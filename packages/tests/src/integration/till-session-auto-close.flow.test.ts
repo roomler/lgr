@@ -8,9 +8,10 @@ import { createTestAccount, createTestContact, createTestFiscalDevice } from '..
 import { AUTO_CLOSE_TURN_WAIT_MS, autoCloseTick, closeMomentInWindow, lastCloseMoment } from 'api/src/invoicing/lib/session-auto-close'
 import { closeSession, CLOSE_INTERRUPTED_ERROR, CLOSE_LEASE_MS, OWED_Z_LEASE_MS } from 'api/src/invoicing/lib/session-close'
 import { EltradeSimulator } from '../helpers/eltrade-simulator'
-import { RECONNECT_DELAY_MS, judgeLostZ, printOwedZ, printOwedZOfDevice, zMayHavePrinted } from 'api/src/invoicing/lib/owed-z'
+import { RECONNECT_DELAY_MS, judgeLostZ, printOwedZ, printOwedZOfDevice, zMayHavePrinted, zRefusedMidPrint } from 'api/src/invoicing/lib/owed-z'
 import { fiscalDeviceController } from 'api/src/controllers/fiscal-device.controller'
 import { EltradeError, EltradeFiscalPrinter } from 'fiscal/eltrade'
+import { TremolRefusedError, parseTremolResponse } from 'fiscal/tremol'
 import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
 import { deviceTurn } from 'fiscal/device-turn'
 import { drainPostings } from 'services/biz/postings/posting.service'
@@ -66,6 +67,15 @@ async function world(opts: Parameters<typeof tillWorld>[1] & { time?: string; ti
   return w
 }
 
+/**
+ * ⚠ Waits out the look for an owed Z that the world's own registration started, `RECONNECT_DELAY_MS` later
+ * (`owed-z.ts#installOwedZ`), so that it has run before the session owes. Left to run later, on a fast machine it landed
+ * after `reconnect`, one look more than the test knew of: it was the refusal the test waited for, and the reconnect's own
+ * look came after it, printing the Z as the system once the test had put the device right (a manager's press then named
+ * no user on the trail, #1380's CI), or asking for it once more (`zAsked` one too many, #1382's CI).
+ */
+const pastTheWorldsLook = () => new Promise(r => setTimeout(r, RECONNECT_DELAY_MS + 500))
+
 /** The device's holder goes away for the night: nothing holds it. */
 const away = (w: TillWorld) => { unregisterPrinter(w.deviceId) }
 
@@ -91,6 +101,13 @@ async function postingOn(w: TillWorld) {
 /** A driver with no reads at all (a Datecs, a Tremol): it prints a Z, and says nothing of its counter or its cash. */
 function noReadsDriver(z: () => Promise<any>) {
   return { printDailyZReport: z } as any
+}
+
+/** A Tremol's ACK frame with its two status bytes, its checksum as the protocol computes it (`unit/tremol-ack-status`). */
+function tremolAck(ste1: number, ste2: number): Buffer {
+  const nbl = 0x21
+  const xor = nbl ^ ste1 ^ ste2
+  return Buffer.from([0x06, nbl, ste1, ste2, ((xor >> 4) & 0x0F) + 0x30, (xor & 0x0F) + 0x30, 0x0A])
 }
 
 const LOCALES = ['en', 'bg', 'de', 'mk'] as const
@@ -480,6 +497,7 @@ describe('an owed Z prints once, when its device is back, before its next receip
   /** Closed by itself with its device away; its holder not back yet. */
   async function owing(o: Parameters<typeof world>[0] = {}) {
     const w = await world(o)
+    await pastTheWorldsLook()
     expect((await w.sell(2)).status).toBe(200)
     away(w)
     await autoCloseTick(AFTER_TIME)
@@ -709,6 +727,7 @@ describe('every door that prints gives way to an owed Z, with nothing written or
   /** Closed by itself owing its Z; the device back, refusing it clearly (not allowed now); a new session open on the warehouse. */
   async function refusing(first?: (w: TillWorld) => Promise<void>) {
     const w = await world()
+    await pastTheWorldsLook()
     await first?.(w)
     // By card: the owed Z empties the device's cash, and a device refuses a cash refund above what it holds.
     const sold = await w.sell(2, { method: 'card' })
@@ -1127,6 +1146,7 @@ describe('the automatic close after the third review (FR-9.11, FR-9.12)', () => 
   it('a keyless storno whose turn meets the owed Z leaves no gap in CS: the next storno takes the next number', async () => {
     const YEAR = new Date().getFullYear()
     const w = await world()
+    await pastTheWorldsLook()
     const sold = await w.sell(2, { method: 'card' })
     expect(sold.status).toBe(200)
     const saleId = String(sold.json.transaction.id)
@@ -1162,6 +1182,7 @@ describe('the automatic close after the third review (FR-9.11, FR-9.12)', () => 
 
   it('the device page\'s Z on a device that owes one is the owed Z: it prints once, and settles it', async () => {
     const w = await world()
+    await pastTheWorldsLook()
     expect((await w.sell(2)).status).toBe(200)
     away(w)
     await autoCloseTick(AFTER_TIME)
@@ -1190,6 +1211,7 @@ describe('the automatic close after the third review (FR-9.11, FR-9.12)', () => 
 
   it('a receipt at issue whose turn meets the owed Z says so by its code, not by the English of receiptError', async () => {
     const w = await world()
+    await pastTheWorldsLook()
     expect((await w.sell(2, { method: 'card' })).status).toBe(200)
     away(w)
     await autoCloseTick(AFTER_TIME)
@@ -1217,6 +1239,7 @@ describe('the automatic close after the third review (FR-9.11, FR-9.12)', () => 
 
   it('an owed Z first in a close\'s turn: the lease covers both Zs and is renewed after the owed one (a fake clock)', async () => {
     const w = await world()
+    await pastTheWorldsLook()
     expect((await w.sell(2)).status).toBe(200)
     away(w)
     await autoCloseTick(AFTER_TIME)
@@ -1290,6 +1313,7 @@ describe('the automatic close after the third review (FR-9.11, FR-9.12)', () => 
 
   it('an owed Z refused for no paper at the device\'s return is unknown too, never a plain refusal printed again', async () => {
     const w = await world()
+    await pastTheWorldsLook()
     expect((await w.sell(2)).status).toBe(200)
     away(w)
     await autoCloseTick(AFTER_TIME)
@@ -1832,6 +1856,85 @@ describe('the automatic close after the fifth review (FR-9.11, FR-9.12)', () => 
   }, 300_000)
 })
 
+describe('the automatic close after the sixth review (FR-9.11, FR-9.12)', () => {
+  /** A person's close the device clearly refused: the session left to the automatic close (`zNotRun` names its error). */
+  async function leftByAPersonsRefusal(w: TillWorld) {
+    const error = 'The fiscal device refused: not allowed now'
+    await POSSession.updateOne({ _id: w.sessionId }, { $set: { fiscalStatus: 'failed', fiscalError: error, zNotRun: { at: new Date(), error } } }).exec()
+  }
+  /** A person's close whose record fails: the close's transaction throws (the posting it owes cannot be queued). */
+  async function personsCloseNotRecorded(w: TillWorld, body: Record<string, unknown>) {
+    const dies = spyOn(PostingJob, 'updateOne').mockImplementation((() => { throw new Error('the database went away') }) as any)
+    try {
+      return await w.call('POST', `/trade/pos/session/${w.sessionId}/close`, { counted: { cash: 100 }, ...body })
+    } finally {
+      dies.mockRestore()
+    }
+  }
+
+  it('a manager\'s close without a fiscal report that could not be recorded drops zNotRun: no pass runs a Z over it', async () => {
+    const w = await world()
+    await postingOn(w)
+    await leftByAPersonsRefusal(w)
+    expect((await personsCloseNotRecorded(w, { closeWithoutFiscal: true })).status).toBe(500)
+    const s = await sessionOf(w.sessionId)
+    expect(s.status).toBe('open')
+    expect(s.zNotRun).toBeUndefined()
+    // The manager closed it without a Z (one printed by hand): the pass leaves it to them.
+    expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([])
+    expect(zs(w)).toBe(0)
+  })
+
+  it('a close with the printer gate off that could not be recorded drops zNotRun: no pass runs a Z over the one by hand', async () => {
+    const w = await world()
+    await postingOn(w)
+    await leftByAPersonsRefusal(w)
+    await Org.updateOne({ _id: w.org._id }, { $set: { 'settings.cashRegister.requireConnectedDevice': false } }).exec()
+    away(w)
+    // The gate off and nothing holding the device: the Z is the device's, printed there by hand (#1266).
+    expect((await personsCloseNotRecorded(w, {})).status).toBe(500)
+    const s = await sessionOf(w.sessionId)
+    expect(s.status).toBe('open')
+    expect(s.zNotRun).toBeUndefined()
+    // The device is held again by the night's pass: a Z would print over the one by hand.
+    reconnect(w)
+    expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([])
+    expect(zs(w)).toBe(0)
+  })
+
+  it('a person\'s close that fails anew after the automatic close left the session for them clears the chip', async () => {
+    const w = await world()
+    w.sim!.refuseZ = true
+    expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([{ sessionId: w.sessionId, closed: false, reason: 'device_refused' }])
+    expect((await sessionOf(w.sessionId)).autoCloseLeft).toMatchObject({ reason: 'device_refused' })
+    // A person presses Close; the device refuses again. Their failure is marked (`zNotRun`), and the chip goes.
+    expect((await w.call('POST', `/trade/pos/session/${w.sessionId}/close`, { counted: { cash: 100 } })).status).toBe(503)
+    const s = await sessionOf(w.sessionId)
+    expect(s.zNotRun?.error).toBe(s.fiscalError)
+    expect(s.autoCloseLeft).toBeUndefined()
+  })
+
+  it('a Tremol Z refused for no paper, an overheated head or a power cut may have run: owed, unknown, for a manager', async () => {
+    const said = (ste1: number) => new TremolRefusedError('Tremol refused the command', 'rejected', [ste1, 0x30])
+    for (const ste1 of [0x31, 0x3C, 0x3D]) {
+      const v = await world()
+      unregisterPrinter(v.deviceId)
+      registerPrinter(v.deviceId, noReadsDriver(async () => { throw said(ste1) }))
+      try {
+        const outcomes = (await autoCloseTick(AFTER_TIME)).outcomes.filter(o => o.sessionId === v.sessionId)
+        expect({ ste1, outcomes }).toEqual({ ste1, outcomes: [{ sessionId: v.sessionId, closed: true, fiscalStatus: 'owed' }] })
+        const s = await sessionOf(v.sessionId)
+        expect(s.zOwed.attemptedAt).toBeTruthy()
+        expect(s.zOwed.state).toBe('unknown')
+        expect(s.zOwed.error).toBe('Tremol refused the command')
+        expect(s.autoCloseLeft).toBeUndefined()
+      } finally {
+        unregisterPrinter(v.deviceId)
+      }
+    }
+  })
+})
+
 describe('what says a Z cannot have printed (FR-9.11)', () => {
   it('a refusal the older drivers make clear: a Tremol NAK, a command refused before it was written', () => {
     for (const said of ['Tremol NAK: command rejected', 'Not connected to fiscal device', 'Not connected to Tremol device', 'Fiscal device not connected', 'Failed to send fiscal command: closed']) {
@@ -1847,6 +1950,24 @@ describe('what says a Z cannot have printed (FR-9.11)', () => {
     expect(zMayHavePrinted(refused({ noPaper: true }))).toBe(true)
     expect(zMayHavePrinted(refused({ printerFailure: true }))).toBe(true)
     expect(zMayHavePrinted(refused({ notAllowed: true }))).toBe(false)
+  })
+
+  it('a Tremol refusal with a paper, a print head or a power state may have run; a locked device did not (sixth review)', () => {
+    const tremol = (ste1: number, ste2 = 0x30) => {
+      try {
+        parseTremolResponse(tremolAck(ste1, ste2))
+      } catch (e) {
+        return e
+      }
+      throw new Error('the frame was accepted')
+    }
+    for (const ste1 of [0x31, 0x3C, 0x3D]) {
+      expect({ ste1, mid: zRefusedMidPrint(tremol(ste1)), may: zMayHavePrinted(tremol(ste1)) }).toEqual({ ste1, mid: true, may: true })
+    }
+    // Incorrect password, the 24-hour block, a command error alone: the Z never ran.
+    for (const [ste1, ste2] of [[0x39, 0x30], [0x3B, 0x30], [0x30, 0x32]]) {
+      expect({ ste1, ste2, may: zMayHavePrinted(tremol(ste1, ste2)) }).toEqual({ ste1, ste2, may: false })
+    }
   })
 })
 
