@@ -1305,5 +1305,14 @@ server half; the forms (an issued document keeps its lines on a contact change) 
 - **Booked hand-made movements**: `PUT /warehouse/movement/:id` with `{ contactId }` (an id or `null`, and `revision`) on a completed
   movement moves its party with the movements work, past a booked edit's refusals, since it books nothing
   (`movement-party-change.ts`); one a document holds is 409 `movement_party_follows_document`, naming it.
-- Tests: `integration/document-party-change.flow.test.ts` (8), `integration/receipt-party.flow.test.ts` (a credit note
+- **The review's round** (PR #1395): a cash sale's invoice follows the sale only if it named the sale's OLD customer
+  (owner's ruling: one made out to another buyer keeps it, only `cashSaleRef.contactId` moves); a document whose
+  compare-and-set lost is no longer walked with the root's party (`follow` says whether it now names it);
+  `updateDocument` passes `rootSaved` and `previousContactId`, so a concurrent PUT that moved the root on is never
+  reverted; a till sale's `billingAddress: {}` is no address, and a new one with the same contact is written on the
+  sale alone; an invoice's number-clash re-issue is walked too; a movement a Files import or a production order holds
+  is refused in words that say its partner is fixed by it. The walk's links got their indexes (`{ orgId,
+  relatedInvoiceId }`, `offerId`, `proformaId`, partial), built by autoIndex at the start, no migration. The words
+  that a later save repairs a half-done walk were wrong (a save with the same contact walks nothing): corrected.
+- Tests: `integration/document-party-change.flow.test.ts` (13), `integration/receipt-party.flow.test.ts` (a credit note
   now follows its invoice).

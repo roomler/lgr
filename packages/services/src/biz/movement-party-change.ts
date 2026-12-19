@@ -4,16 +4,17 @@ import type { IStockMovement } from 'dal/entities'
 import { getRepos } from '../context.js'
 import { createAuditEntry } from './audit-log.service.js'
 import { inactiveContactRefusal } from './inactive-contact.js'
-import { movementHolderOf } from './movement-revert.service.js'
+import { movementHolder } from './movement-revert.service.js'
 
 /**
  * #1391 (owner, 2026-12-19): a hand-made movement's contact changes when it is booked too. A party is no booking: no
  * stock, cost, price, journal entry or count moves, so none of a booked edit's refusals stand in its way
  * (`movement-edit.service`: an import's marker, a posted entry, a reversal), nor its capability (`movements.edit-booked`).
  *
- * - A movement a document holds follows that document (`movementHolderOf`: an invoice, a bill, a till sale, a Files
+ * - A movement a document holds follows that document (`movementHolder`: an invoice, a bill, a till sale, a Files
  *   import, a production order): refused, naming it, `movement_party_follows_document`. Its party is the document's
- *   (`document/movement-party.ts`), and changed there.
+ *   (`document/movement-party.ts`), and changed there. A Files import and a production order have no contact to
+ *   change: the refusal says their movement's partner is fixed by them (`holder: 'file' | 'production_order'`).
  * - Its reversal follows it, if it named the same party: what it made. A reversal changed alone leaves its original.
  * - Each write is a compare-and-set on the party and the `revision` it read, raises `revision` as an edit does (a page
  *   open on the old one is told), and has its own audit entry; the reversal's is correlated by the movement.
@@ -46,10 +47,15 @@ export async function changeMovementParty(
   const m: any = await StockMovement.findOne({ _id: movementId, orgId }).lean().exec()
   if (!m) return null
   const movementNumber = String(m.movementNumber ?? '')
-  const holder = await movementHolderOf(orgId, { ...m, id: String(m._id) })
+  const holder = await movementHolder(orgId, { ...m, id: String(m._id) })
   if (holder) {
-    throw new MovementPartyError(409, 'movement_party_follows_document',
-      `${movementNumber} follows ${holder}: change the contact there, on its document`, { movementNumber, document: holder })
+    // A Files import and a production order have no contact to change: what they booked fixes the partner.
+    const message = holder.kind === 'file'
+      ? `${movementNumber}'s partner is fixed by its import from Files (${holder.name}): it does not change`
+      : holder.kind === 'production_order'
+        ? `${movementNumber}'s partner is fixed by its production order: it does not change`
+        : `${movementNumber} follows ${holder.name}: change the contact there, on its document`
+    throw new MovementPartyError(409, 'movement_party_follows_document', message, { movementNumber, document: holder.name, holder: holder.kind })
   }
   // `null` clears the partner, as a booked edit's does: a hand-made movement may name nobody.
   const contact = contactId === null ? null : mongoose.isValidObjectId(contactId) ? await Contact.findOne({ _id: contactId, orgId }, { _id: 1 }).lean().exec() : null

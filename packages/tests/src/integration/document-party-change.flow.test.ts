@@ -5,7 +5,8 @@ import { draftOf, line, raw, receiptsOf, send } from '../helpers/receipt-world'
 import { createTestContact, createTestStockMovement } from '../helpers/factories'
 import { movementController } from 'api/src/warehouse/controllers/movement.controller'
 import { changeDocumentParty } from 'services/biz/document/party-change'
-import { AuditLog, Contact, Invoice, StockMovement } from 'db/models'
+import { prepareClashCorrection } from 'services/biz/number-clash.service'
+import { AuditLog, Contact, DocFile, Invoice, StockMovement } from 'db/models'
 
 /**
  * #1391 (owner, 2026-12-19): a document's contact changes in every status, a printed receipt or storno too, and what
@@ -187,9 +188,128 @@ describe('a document\'s contact changes after its receipt printed, and what it m
     const { contactId: _d, billingAddress: _e, updatedAt: _f, ...now } = after
     expect(now).toEqual(printed)
     for (const m of await movementsOf(saleId)) expect(String(m.contactId)).toBe(String(to._id))
+    // The sale named no customer: its invoice, made out to a buyer, keeps that buyer (owner's ruling); only whom it
+    // records as the sale's customer moves.
     const inv = await raw(invoiceId)
-    expect(String(inv.contactId)).toBe(String(to._id))
+    expect(String(inv.contactId)).toBe(String(buyer._id))
     expect(String(inv.cashSaleRef.contactId)).toBe(String(to._id))
+  }, 60_000)
+
+  it('a cash sale\'s invoice follows only if it named the sale\'s old customer; one made out to another buyer keeps its buyer', async () => {
+    const w = await tillWorld(app)
+    const sold = await w.sell(2)
+    const saleId = String(sold.json.transaction.id)
+    const lineId = String((await raw(saleId)).lines[0]._id)
+    // Invoiced in two parts while it named nobody (a sale to a named customer is invoiced whole, once).
+    const invoiceFor = async (c: any) => {
+      const r = await w.call('POST', `/invoices/${saleId}/to-invoice`, { contactId: String(c._id), issue: false, lines: [{ lineId, quantity: 1 }] })
+      expect(r.status).toBe(200)
+      return String(r.json.invoice.id ?? r.json.invoice._id)
+    }
+    const old = await someoneElse(w, 'Стар клиент ООД')
+    const ofOld = await invoiceFor(old)
+    const other = await someoneElse(w, 'Друг купувач ООД')
+    const ofOther = await invoiceFor(other)
+    // A sale with no customer takes one: neither invoice named its old customer (none), so both keep their buyers.
+    expect((await moveTo(w, saleId, old)).status).toBe(200)
+    expect([await partyOf(ofOld), await partyOf(ofOther)]).toEqual([String(old._id), String(other._id)])
+    expect(String((await raw(ofOther)).cashSaleRef.contactId)).toBe(String(old._id))
+
+    const to = await someoneElse(w, 'Нов клиент ООД')
+    expect((await moveTo(w, saleId, to)).status).toBe(200)
+    const a = await raw(ofOld)
+    expect([String(a.contactId), String(a.cashSaleRef.contactId)]).toEqual([String(to._id), String(to._id)])
+    const b = await raw(ofOther)
+    expect([String(b.contactId), String(b.cashSaleRef.contactId)]).toEqual([String(other._id), String(to._id)])
+  }, 60_000)
+
+  it('a document another write moved meanwhile keeps its party, and what it holds and made are not carried', async () => {
+    const w = await tillWorld(app)
+    const inv = await paidInvoice(w)
+    const one = await refundedNote(w, inv)
+    const two = await refundedNote(w, inv)
+    const to = await someoneElse(w)
+    const third = await someoneElse(w, 'Трети ООД')
+    const notes = [one.id, two.id]
+    let moved = ''
+    // Once the first note is written, a concurrent write moves the other one to a third party.
+    const audit = async (entry: any) => {
+      if (moved || !notes.includes(String(entry.entityId)) || entry.entityType !== 'invoice') return
+      moved = notes.find(n => n !== String(entry.entityId))!
+      await Invoice.updateOne({ _id: moved }, { $set: { contactId: third._id } }).exec()
+    }
+    const out: any = await changeDocumentParty(w.orgId, inv.id, String(to._id), String(w.user._id), { audit })
+    expect(out.statusCode).toBeUndefined()
+    expect(moved).not.toBe('')
+    const lost = moved === one.id ? one : two
+    expect(await partyOf(lost.id)).toBe(String(third._id))
+    // Its storno and its return were never carried to the root's new party.
+    expect(await partyOf(lost.storno._id)).toBe(inv.contactId)
+    for (const m of await movementsOf(lost.id)) expect(String(m.contactId)).toBe(inv.contactId)
+    expect(out.documents.map((d: any) => d.id)).not.toContain(lost.id)
+  }, 60_000)
+
+  it('after its caller saved the root, a change finds the root moved on by another write and leaves it', async () => {
+    const w = await tillWorld(app)
+    const offer = await draftOf(w, { type: 'offer' })
+    const converted = await w.call('POST', `/invoices/${offer.id}/convert`, { target: 'proforma' })
+    const proformaId = String(converted.json.invoice?.id ?? converted.json.invoice?._id)
+    const meant = await someoneElse(w, 'Б ООД')
+    const later = await someoneElse(w, 'В ООД')
+    // The caller saved B; a concurrent PUT moved the offer to C before the walk ran.
+    await Invoice.updateOne({ _id: offer.id }, { $set: { contactId: later._id } }).exec()
+    const out: any = await changeDocumentParty(w.orgId, offer.id, String(meant._id), String(w.user._id), { rootSaved: true, previousContactId: offer.contactId })
+    expect(out.statusCode).toBe(409)
+    expect(await partyOf(offer.id)).toBe(String(later._id))
+    expect(await partyOf(proformaId)).toBe(offer.contactId)
+  }, 60_000)
+
+  it('a till sale\'s billing address: a new one with the same contact is written on the sale alone; an empty one is none', async () => {
+    const w = await tillWorld(app)
+    const sold = await w.sell(2)
+    const saleId = String(sold.json.transaction.id)
+    const to = await someoneElse(w)
+    // `{}` is no address: the contact's is taken.
+    expect((await moveTo(w, saleId, to, { billingAddress: {} })).status).toBe(200)
+    expect((await raw(saleId)).billingAddress).toMatchObject({ street: 'ул. Нова 1', city: 'Пловдив' })
+    const invoiced = await w.call('POST', `/invoices/${saleId}/to-invoice`, { contactId: String(to._id), issue: false })
+    const invoiceId = String(invoiced.json.invoice.id ?? invoiced.json.invoice._id)
+    const invoiceAddress = (await raw(invoiceId)).billingAddress
+
+    const address = { street: 'бул. Друг 9', city: 'Варна', postalCode: '9000', country: 'BG' }
+    const r = await moveTo(w, saleId, to, { billingAddress: address })
+    expect(r.status).toBe(200)
+    expect((await raw(saleId)).billingAddress).toMatchObject(address)
+    expect((await raw(invoiceId)).billingAddress).toEqual(invoiceAddress)
+    const audit = await auditRow({ orgId: w.org._id, entityId: new Invoice.base.Types.ObjectId(saleId), 'changes.field': 'billingAddress' })
+    expect(audit).not.toBeNull()
+  }, 60_000)
+
+  it('an invoice\'s number-clash re-issue is made from it: it follows with the credit note', async () => {
+    const w = await tillWorld(app)
+    const customer = await someoneElse(w, 'Клиент ООД')
+    const number = `INV-${new Date().getFullYear()}-09901`
+    const doc = (over: Record<string, unknown> = {}) => ({
+      _id: new Invoice.base.Types.ObjectId(), orgId: w.org._id, type: 'invoice', direction: 'outgoing', invoiceNumber: number, status: 'sent',
+      issueDate: new Date(), createdAt: new Date(), contactId: customer._id, currency: 'EUR', exchangeRate: 1, subtotal: 10, taxTotal: 2,
+      total: 12, amountPaid: 0, amountDue: 12, billingAddress: { street: 'Main 1', city: 'Sofia', postalCode: '1000', country: 'BG' },
+      lines: [{ _id: new Invoice.base.Types.ObjectId(), productId: w.product._id, warehouseId: w.warehouse._id, description: 'Bolt', quantity: 1, unit: 'pcs', unitPrice: 10, discount: 0, taxRate: 20, taxAmount: 2, lineTotal: 12 }],
+      payments: [], ...over,
+    })
+    const earlier = doc()
+    await Invoice.collection.insertOne(earlier as any)
+    const later = doc({ numberClash: { withId: earlier._id, withNumber: number, source: 'fenced_export', at: new Date() } })
+    await Invoice.collection.insertOne(later as any)
+    const made = await prepareClashCorrection(w.orgId, String(later._id), { id: String(w.user._id) })
+    expect(made.target).toBe(String(later._id))
+
+    const to = await someoneElse(w)
+    const out: any = await changeDocumentParty(w.orgId, String(later._id), String(to._id), String(w.user._id))
+    expect(out.statusCode).toBeUndefined()
+    expect(await partyOf(made.creditNote.id)).toBe(String(to._id))
+    expect(await partyOf(made.reissue.id)).toBe(String(to._id))
+    // Never upward, nor sideways to the pair's other document.
+    expect(await partyOf(earlier._id)).toBe(String(customer._id))
   }, 60_000)
 
   it('a stornoed till sale and a joined back-office sale take a contact alone; the storno follows its sale, never moved by itself', async () => {
@@ -271,5 +391,26 @@ describe('a document\'s contact changes after its receipt printed, and what it m
     expect(held.json.code).toBe('movement_party_follows_document')
     expect(held.json.message).toContain((await raw(inv.id)).invoiceNumber)
     expect(String((await StockMovement.findById(dispatch._id).lean().exec())?.contactId)).toBe(inv.contactId)
+
+    // A Files import and a production order have no contact to change: their movement's partner is fixed by them.
+    const produced = await createTestStockMovement(w.oid, {
+      type: 'receipt', status: 'completed', toWarehouseId: w.warehouse._id, contactId: was._id, productionOrderId: new Invoice.base.Types.ObjectId(),
+      lines: [{ productId: w.product._id, quantity: 1, unitCost: 4, totalCost: 4 }], totalAmount: 4,
+    } as any)
+    const byOrder = await w.call('PUT', `/warehouse/movement/${produced._id}`, { contactId: String(to._id) }, undefined, asManager)
+    expect([byOrder.status, byOrder.json.code]).toEqual([409, 'movement_party_follows_document'])
+    expect(byOrder.json.message).toContain('production order')
+    expect(byOrder.json.message).not.toContain('change the contact there')
+    const imported = await createTestStockMovement(w.oid, {
+      type: 'receipt', status: 'completed', toWarehouseId: w.warehouse._id, contactId: was._id,
+      lines: [{ productId: w.product._id, quantity: 1, unitCost: 4, totalCost: 4 }], totalAmount: 4,
+    } as any)
+    await DocFile.collection.insertOne({ orgId: w.org._id, originalName: 'доставка.xlsx', committedIds: [imported._id] } as any)
+    const byFile = await w.call('PUT', `/warehouse/movement/${imported._id}`, { contactId: String(to._id) }, undefined, asManager)
+    expect([byFile.status, byFile.json.code]).toEqual([409, 'movement_party_follows_document'])
+    expect(byFile.json.message).toContain('доставка.xlsx')
+    expect(byFile.json.message).toContain('import')
+    expect(byFile.json.message).not.toContain('change the contact there')
+    expect(String((await StockMovement.findById(imported._id).lean().exec())?.contactId)).toBe(String(was._id))
   }, 60_000)
 })

@@ -130,7 +130,9 @@ it, whoever runs it.** That deploy needs four more steps (handover §5):
   back-office sale and a stornoed sale take one through `PUT /invoices/:id` whose body is `{ contactId }`
   (and `billingAddress` beside it, nothing else: `party-change.ts#isPartyOnlyBody`), which goes through
   `changeDocumentParty` and carries it to the sale's movement, its `cash_storno`s and its invoices (#1391,
-  owner 2026-12-19); any other field is still 409. A `cash_storno`, a payment receipt and a payment storno
+  owner 2026-12-19); any other field is still 409. An invoice of the sale follows only if it named the sale's old
+  customer: one made out to another buyer keeps it (only `cashSaleRef.contactId` moves). `billingAddress: {}` is no
+  address; a new one with the same contact is written on the sale alone. A `cash_storno`, a payment receipt and a payment storno
   never move by themselves, a party-only body included: each follows its document's party
   (`immutability.ts#partyMovesAlone`; owner, 2026-12-08, `document/movement-party.ts`).
 

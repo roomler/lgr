@@ -18,13 +18,19 @@ import { refuse, type Refused } from './refused.js'
  * - a quote (offer, proforma) → the document it became (`convertedInvoiceId`) and every document that names it
  *   (`offerId`, `proformaId`): offer → proforma → invoice;
  * - an invoice or a note → its credit and debit notes (`relatedInvoiceId`);
- * - a cash sale → its invoices (`cashSaleRef.cashSaleId`, whose `cashSaleRef.contactId`, the sale's own customer, is
- *   kept in step) and its `cash_storno`s (`relatedInvoiceId`);
+ * - a cash sale → its invoices (`cashSaleRef.cashSaleId`) and its `cash_storno`s (`relatedInvoiceId`). ⚠ An invoice of
+ *   a cash sale is made out to whom the buyer asked, not always the sale's customer (owner's ruling, review of #1395):
+ *   it follows ONLY if it named the sale's OLD customer; one made out to another buyer, or the invoice of a sale that
+ *   named nobody, keeps its party, and only `cashSaleRef.contactId` (whom it records as the sale's customer) moves;
+ * - an outgoing invoice → the re-issue a number clash prepared from it (`numberClash.correction.reissueId`; its credit
+ *   note names it by `relatedInvoiceId`);
  * - each of them → its stock movements and register receipts (`carryDocumentParty`).
  *
  * Every write is a compare-and-set on the party it read, with its own audit entry correlated by the document that
- * started the change. A document already naming the new party is not written, and what it made is still walked: a
- * carry an older change left half done is finished. A document is visited once (`seen`), so a cycle of links ends.
+ * started the change. Only a document that now names the new party is walked further: one another write moved
+ * meanwhile (its compare-and-set lost) keeps its party, and neither what it holds nor what it made is carried. A
+ * document already naming the new party is not written, and what it made is still walked: called again with the same
+ * contact, a carry an older change left half done is finished. A document is visited once (`seen`), so a cycle ends.
  *
  * A downstream document takes the root's billing address with its party: the buyer block of what it made names the
  * same business. Lines, totals, payments, numbers and every fiscal field stay as they were.
@@ -43,6 +49,11 @@ const FIELDS = {
   cashSaleRef: 1, relatedInvoiceId: 1, convertedInvoiceId: 1,
 } as const
 
+/** A billing address a request means: an object with at least one field. `{}` is none (it is truthy). */
+export function givenAddress(v: unknown): Record<string, unknown> | undefined {
+  return v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length ? v as Record<string, unknown> : undefined
+}
+
 export interface PartyChanged {
   /** Every document whose party this change wrote, the root first when it was written. */
   documents: Array<{ id: string; number: string; type: string; from: string | null }>
@@ -52,11 +63,26 @@ export interface PartyChanged {
 }
 
 export interface PartyChangeOptions {
-  /** The root's billing address. Left out, the root keeps its own if it already names the party, else the contact's. */
+  /**
+   * The root's billing address (`{}` is none). Left out, the root keeps its own if it already names the party, else
+   * takes the contact's. Given for a root that already names the party, it is written on the root alone: what the
+   * root made keeps the address it has.
+   */
   billingAddress?: Record<string, unknown>
   /** The audit entries' correlation: the document that started the change by default (an order, for its builder). */
   correlationId?: string
   audit?: (entry: AuditEntry) => unknown
+  /**
+   * The caller already saved the root with the new party (`updateDocument`): the root is never written here, and a
+   * root that no longer names the party (another write moved it since) stops the change, 409 `party_changed`, with
+   * nothing written, so that write is never reverted.
+   */
+  rootSaved?: boolean
+  /**
+   * The party the root named before the change, when the root as read here already names the new one (`rootSaved`).
+   * An invoice of a cash sale follows the sale only if it named this one. Left out: the root's party as read.
+   */
+  previousContactId?: string | null
 }
 
 /** What a request may send to move a register document's party (#1391): `contactId`, and `billingAddress` beside it. */
@@ -107,9 +133,16 @@ export async function changeDocumentParty(
   const party = String(contact._id)
   const correlationId = opts.correlationId ?? String(root._id)
   const out: PartyChanged = { documents: [], movements: 0, receipts: 0 }
+  const given = givenAddress(opts.billingAddress)
+  // Whom the root named before the change: what an invoice of a cash sale must have named to follow it.
+  const was = opts.previousContactId !== undefined ? idText(opts.previousContactId) : idText(root.contactId)
+  const changed = () => refuse(409, { code: 'party_changed', message: `${number} was changed a moment ago: open it again` })
 
   let address = root.billingAddress
-  if (idText(root.contactId) !== party) {
+  if (opts.rootSaved) {
+    // Saved by the caller: never written here. One another write moved since keeps that write.
+    if (idText(root.contactId) !== party) return changed()
+  } else if (idText(root.contactId) !== party) {
     const inactive = await inactivePartyRefusal(orgId, { contactId: party, relatedInvoiceId: root.relatedInvoiceId }, root.contactId)
     if (inactive) return refuse(422, inactive)
     // A note corrects its invoice, and is that invoice's business: it moves with the invoice, never alone.
@@ -119,16 +152,14 @@ export async function changeDocumentParty(
         return refuse(422, { message: `Related invoice ${related.invoiceNumber} belongs to a different contact` })
       }
     }
-    address = opts.billingAddress ?? billingAddressOf(contact)
+    address = given ?? billingAddressOf(contact)
     const res = await Invoice.updateOne(
       { _id: root._id, orgId, contactId: root.contactId ?? null },
       { $set: { contactId: contact._id, billingAddress: address } },
     ).exec()
     if (res.modifiedCount !== 1) {
       const now: any = await Invoice.findOne({ _id: root._id, orgId }, { contactId: 1, billingAddress: 1 }).lean().exec()
-      if (idText(now?.contactId) !== party) {
-        return refuse(409, { code: 'party_changed', message: `${number} was changed a moment ago: open it again` })
-      }
+      if (idText(now?.contactId) !== party) return changed()
       address = now.billingAddress
     } else {
       out.documents.push({ id: String(root._id), number, type: root.type, from: idText(root.contactId) || null })
@@ -138,13 +169,26 @@ export async function changeDocumentParty(
         changes: [{ field: 'contactId', oldValue: idText(root.contactId) || null, newValue: party }],
       })
     }
+  } else if (given && !sameAddress(given, root.billingAddress)) {
+    // The same party with another address: the root's buyer block alone. What it made keeps the address it has.
+    const res = await Invoice.updateOne(
+      { _id: root._id, orgId, contactId: root.contactId },
+      { $set: { billingAddress: given } },
+    ).exec()
+    if (res.modifiedCount !== 1) return changed()
+    address = given
+    await audit({
+      orgId, userId, action: 'update', module: 'invoicing', entityType: 'invoice', entityId: String(root._id),
+      entityName: number, correlationId,
+      changes: [{ field: 'billingAddress', oldValue: root.billingAddress ?? null, newValue: given }],
+    })
   }
 
-  // Downstream, breadth first, each document once.
+  // Downstream, breadth first, each document once; only one that now names the party is walked further.
   const seen = new Set<string>([String(root._id)])
-  const queue: any[] = [root]
+  const queue: Array<{ doc: any; was: string }> = [{ doc: root, was }]
   while (queue.length) {
-    const doc = queue.shift()
+    const { doc, was: docWas } = queue.shift()!
     const carried = await carryDocumentParty(orgId, { ...doc, contactId: party }, userId, audit)
       .catch((e) => {
         logger.warn({ orgId, documentId: String(doc._id), err: e?.message }, 'party-change: its movements and receipts kept their party')
@@ -160,11 +204,18 @@ export async function changeDocumentParty(
         return out
       }
       seen.add(id)
-      queue.push(child)
-      await follow(orgId, doc, child, contact._id, address, userId, correlationId, audit, out)
+      const childWas = idText(child.contactId)
+      if (await follow(orgId, doc, docWas, child, contact._id, address, userId, correlationId, audit, out)) {
+        queue.push({ doc: child, was: childWas })
+      }
     }
   }
   return out
+}
+
+const ADDRESS_FIELDS = ['street', 'city', 'state', 'postalCode', 'country']
+function sameAddress(a: Record<string, unknown>, b: Record<string, unknown> | null | undefined): boolean {
+  return ADDRESS_FIELDS.every(k => String(a[k] ?? '') === String(b?.[k] ?? ''))
 }
 
 /** The documents made from `doc`, in every status: never what it was made from. */
@@ -177,26 +228,39 @@ async function madeFrom(orgId: string, doc: any): Promise<any[]> {
     { relatedInvoiceId: id, type: { $in: CORRECTIONS } },
   ]
   if (doc.convertedInvoiceId) or.push({ _id: doc.convertedInvoiceId })
+  // A number clash's re-issue of an outgoing invoice (`number-clash.service#prepareClashCorrection`): the correction is
+  // kept on the flagged one of the pair, which shares the number, so it is found by the number's key.
+  if (doc.type === 'invoice' && doc.direction === 'outgoing' && doc.invoiceNumber) {
+    const clashes: any[] = await Invoice.find(
+      { orgId, invoiceNumber: doc.invoiceNumber, 'numberClash.correction.target': id },
+      { 'numberClash.correction.reissueId': 1 },
+    ).lean().exec()
+    for (const c of clashes) if (c.numberClash?.correction?.reissueId) or.push({ _id: c.numberClash.correction.reissueId })
+  }
   return Invoice.find({ orgId, _id: { $ne: id }, type: { $nin: NOT_MADE_FROM }, $or: or }, FIELDS).lean().exec()
 }
 
-/** `child` (made from `parent`) takes the party, conditionally on the one it was read with, audited. */
+/**
+ * `child` (made from `parent`, which named `parentWas` before the change) takes the party, conditionally on the one it
+ * was read with, audited. True when the child now names the party: only then is it walked further.
+ */
 async function follow(
-  orgId: string, parent: any, child: any, contactId: unknown, address: unknown, userId: string, correlationId: string,
-  audit: (entry: AuditEntry) => unknown, out: PartyChanged,
-): Promise<void> {
+  orgId: string, parent: any, parentWas: string, child: any, contactId: unknown, address: unknown, userId: string,
+  correlationId: string, audit: (entry: AuditEntry) => unknown, out: PartyChanged,
+): Promise<boolean> {
   const party = String(contactId)
-  // An invoice for a cash sale keeps whom the sale itself names beside its own party.
-  const ofSale = idText(child.cashSaleRef?.cashSaleId) === String(parent._id)
   const before = idText(child.contactId)
-  const partyMoves = before !== party
+  // An invoice of a cash sale records whom the sale names (`cashSaleRef.contactId`), kept in step. Its own party
+  // follows only if it named the sale's old customer: one made out to another buyer keeps that buyer (owner's ruling).
+  const ofSale = idText(child.cashSaleRef?.cashSaleId) === String(parent._id)
+  const partyMoves = before !== party && (!ofSale || (!!before && before === parentWas))
   const saleMoves = ofSale && idText(child.cashSaleRef?.contactId) !== party
-  if (!partyMoves && !saleMoves) return
+  if (!partyMoves && !saleMoves) return before === party
   const set: Record<string, unknown> = {}
   const changes: { field: string; oldValue: unknown; newValue: unknown }[] = []
   if (partyMoves) {
     set.contactId = contactId
-    changes.push({ field: 'contactId', oldValue: idText(child.contactId) || null, newValue: party })
+    changes.push({ field: 'contactId', oldValue: before || null, newValue: party })
     if (address) set.billingAddress = address
   }
   if (saleMoves) {
@@ -209,12 +273,15 @@ async function follow(
   ).exec()
   if (res.modifiedCount !== 1) {
     logger.warn({ orgId, documentId: String(child._id) }, 'party-change: a document changed since it was read and kept its party')
-    return
+    return false
   }
-  child.contactId = contactId
-  out.documents.push({ id: String(child._id), number: String(child.invoiceNumber ?? ''), type: child.type, from: before || null })
+  if (partyMoves) {
+    child.contactId = contactId
+    out.documents.push({ id: String(child._id), number: String(child.invoiceNumber ?? ''), type: child.type, from: before || null })
+  }
   await audit({
     orgId, userId, action: 'update', module: 'invoicing', entityType: 'invoice', entityId: String(child._id),
     entityName: child.invoiceNumber, correlationId, changes,
   })
+  return partyMoves || before === party
 }
