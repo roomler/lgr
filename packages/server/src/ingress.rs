@@ -260,6 +260,15 @@ impl Held<'_> {
     /// read, so the client sends its body during the hold, and the hold sees the client go as for
     /// any other. Answered only at the release, the client would be invisible for the whole hold, and
     /// its close seen only as a body broken off on its way to the API.
+    ///
+    /// ⚠ A known limit: a client that sends anything after a held request's body is not watched: its
+    /// close is seen only when the request is sent. hyper (1.12, `conn.rs` `mid_message_detect_eof`)
+    /// looks for the close only while its read buffer is empty, and a pipelined request or a stray
+    /// CRLF stays in it, so the held request goes to the API at the release. No LGR client pipelines
+    /// (browsers do not, the desktop's proxy is a hyper client), and the sale's `Idempotency-Key`
+    /// backs the rest. `pipelined_client_close_is_not_seen_known_limit` pins it as it is.
+    ///
+    /// While the body is collected it takes about twice its size in memory, at most about 2 × 256 KiB.
     pub async fn read_whole<B>(&mut self, body: B) -> Result<Bytes, NotSent>
     where
         B: hyper::body::Body<Data = Bytes>,
@@ -1620,6 +1629,33 @@ mod tests {
         way.release();
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(heard.load(Ordering::SeqCst), 0, "a request whose client had gone reached the API");
+    }
+
+    /// ⚠ A KNOWN LIMIT, pinned as it is today (FR-20.124): a client that sends anything after a held
+    /// request's body is not watched, and its close is seen only when the request is sent. hyper
+    /// (1.12, `conn.rs` `mid_message_detect_eof`) looks for the close only while its read buffer is
+    /// empty, and a pipelined request (or a stray CRLF) stays in it. No LGR client pipelines, and the
+    /// sale's `Idempotency-Key` backs the rest. A fix (a watcher of the raw socket's FIN) flips this
+    /// test: rename it, and assert that the API hears nothing.
+    #[tokio::test]
+    async fn pipelined_client_close_is_not_seen_known_limit() {
+        let (api, heard) = echo_counting().await;
+        let (lan, way) = held_ingress(api, "s-pipelined", Duration::from_secs(8), 8).await;
+        way.hold();
+        let mut s = TcpStream::connect(("127.0.0.1", lan)).await.unwrap();
+        // Two requests at once, the second behind the first's body.
+        let sale = "POST /api/sale HTTP/1.1\r\nHost: kasa-1\r\nContent-Type: application/json\r\nContent-Length: 13\r\n\r\n{\"total\":120}";
+        s.write_all(format!("{sale}{}", get("/api/presence")).as_bytes()).await.unwrap();
+        until("the sale is held", || way.held() == 1).await;
+        // The page closes: its connection with it.
+        drop(s);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(way.held(), 1, "the client's close was seen during the hold: the limit is fixed, flip this test");
+        way.release();
+        until("the sale reaches the API", || heard.load(Ordering::SeqCst) >= 1).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        // The sale whose client had gone reached the API; the request behind it never did.
+        assert_eq!((heard.load(Ordering::SeqCst), way.held()), (1, 0));
     }
 
     #[tokio::test]

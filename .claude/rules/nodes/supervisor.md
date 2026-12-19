@@ -483,9 +483,19 @@ Desktops pin a master's own CA (FR-20.31), so it is never replaced silently.
   that does not end within the budget 503 at its end, neither sent. `Expect: 100-continue` is let continue during the
   hold, so the client is seen as any other. A request that is not held (the API there, no hold on) streams its body
   as before.
+  While it is collected a held body takes about twice its size in memory: about 2 × 256 KiB at most, per request.
+- ⚠ **A known limit: a client that sends anything after a held request's body is not watched: its close is seen only
+  when the request is sent.** hyper (1.12, `conn.rs` `mid_message_detect_eof`) looks for the close only while its read
+  buffer is empty, and a pipelined request or a stray CRLF stays in it, so the held request goes to the API at the
+  release. Left so in B49: no LGR client pipelines (browsers do not, the desktop's proxy is a hyper client), and the
+  sale's `Idempotency-Key` backs the rest. `ingress.rs#pipelined_client_close_is_not_seen_known_limit` pins it as it
+  is (the request behind it never reached the API, on Windows and Linux); a fix (a watcher of the raw socket's FIN)
+  flips that test.
 - ⚠ **The log line the node lane reads is `ingress::DROPPED_WORDS`, at info**: "a held request was dropped, never
   sent: its client went". `ingress.rs#the_log_says_at_info_that_a_held_request_was_dropped_never_sent` pins both;
-  change neither without the lane.
+  change neither without the lane. ⚠ It is logged for more than a client gone: for a chunked body that is malformed,
+  and for every request still held when a round ends (`Connections::close` ends their connections). The lane reads
+  it only from a window that excludes a round's end.
 - Through the tunnel the body waits unread (global sends no more than the stream's window), global's `tun-cancel`
   aborts the stream's task, and a `tun-ws-close` read while an upgrade is held (`tunnel.rs#gone`) ends it. A held
   WebSocket answered 503 reaches the browser as a close with code 1011: lgrai.app answered its upgrade 101 already.
