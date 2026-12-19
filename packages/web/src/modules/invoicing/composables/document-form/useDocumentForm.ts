@@ -133,7 +133,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     : null))
 
   const {
-    buildPayload, validate, partyChosen, leaveToList, saveIfNeeded, onSave, submitCreate, onSaveAndReceive, receiving,
+    buildPayload, validate, partyChosen, leaveToList, saveIfNeeded, onSave, onSaveParty, submitCreate, onSaveAndReceive, receiving,
     receiptOverlap, onConvert, converting, convertingTo,
   } = useFormSaving(state, totals, lines, load, opts)
   const {
@@ -423,7 +423,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     // a supplier bill's „Складова разписка": the action opens the price dialog, the dialog prints
     stockReceipts, stockReceiptLoading, stockReceiptDialog, onPrintStockReceipt, printStockReceipt, stockReceiptAction,
     // persistence
-    buildPayload, onSave, submitCreate, isDirtyNow,
+    buildPayload, onSave, onSaveParty, submitCreate, isDirtyNow,
     // FR-22.33: save and receive; and what a linker needs to reload the bill it changed; #1264: the way back to the list
     onSaveAndReceive, receiving, receiptOverlap, saveIfNeeded, loadDocument, markSaved, leaveToList,
     /** A linker that made this new document itself tells the view it is the same document (FR-22.16). */

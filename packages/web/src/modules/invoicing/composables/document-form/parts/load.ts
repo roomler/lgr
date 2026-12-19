@@ -9,6 +9,7 @@
 import { onMounted } from 'vue'
 import { getDocument, peekNextDocumentNumber } from '../../../api/documents'
 import { takeHandedDocument } from '../document-preread'
+import { recordStateOf } from '../contact-change'
 import { emptyBillingAddress, type FormState, type Line } from './state'
 import type { FormLines } from './lines'
 import type { FormProductUpdate } from './product-update'
@@ -122,6 +123,34 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
     }
   }
 
+  /** The document's own state, beside the form's fields: its status, its number, and the read itself. */
+  function takeRecordState(inv: any) {
+    const state = recordStateOf(inv)
+    invoiceStatus.value = state.status
+    invoiceNumber.value = state.number
+    invoiceData.value = inv
+  }
+
+  /**
+   * #1391: a restore from Pending Changes (`?restore=`) on a stored document brings back the person's fields and
+   * reads no document, so the form kept its default 'draft': a contact change on a restored issued document re-priced
+   * its lines and the server refused it (`409 fiscally_paid`). The document's state is read first, while the form
+   * still takes no typing (`recordLoadPending`), and the restored fields are then left as they are. True when it was
+   * read; otherwise the form says why, as a load does, and nothing is restored (the entry stays in the panel).
+   */
+  async function readRecordState(): Promise<boolean> {
+    feedback.loadStarted()
+    try {
+      const id = String(route.params.id)
+      const data = takeHandedDocument<Awaited<ReturnType<typeof getDocument>>>(id) ?? (await getDocument(id))
+      takeRecordState(data.invoice)
+      return true
+    } catch (e) {
+      feedback.loadFailed(e)
+      return false
+    }
+  }
+
   /**
    * Read the document into the form. True when it was read; otherwise the form says why (`loadError`, FR-31.6): not
    * found, not allowed, or not loaded. It used to swallow the failure, and an id that did not exist showed „Edit
@@ -138,9 +167,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
       // seeded lines. An edit made while it loaded stays an edit. After a save that stays on the document (FR-22.16)
       // this is the clean state again.
       await markLoaded(async () => {
-        invoiceStatus.value = inv.status || 'draft'
-        invoiceNumber.value = inv.invoiceNumber || ''
-        invoiceData.value = inv
+        takeRecordState(inv)
         // The read names the contact (`{ _id, companyName… }`), or gives the stored id when it is gone.
         form.contactId = typeof inv.contactId === 'object' ? inv.contactId._id : inv.contactId ?? ''
         // The supplier's own invoice number is stored in `reference` (the model has no `supplierInvoiceNumber`).
@@ -200,6 +227,8 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
       if (grColumnsVisible.value) tasks.push(fetchGRCategories())
       await Promise.all(tasks)
       userDefaultWarehouseId.value = loadUserDefaultWarehouse()
+      // #1391: a stored document restored from the panel reads its state first (`readRecordState`).
+      if (isEdit.value && route.query.restore && !(await readRecordState())) return
       if (tryRestore()) {
         syncDocLevelFromLines()
         void seedUnseededLines()
