@@ -7,6 +7,7 @@ import { buildSearchFilter } from 'services/biz/search.utils'
 import { listContactId } from 'services/biz/list-contact-filter'
 import { findDraftsFirstPage } from 'services/biz/drafts-first'
 import { putsDraftsFirst } from 'config/list-sorts'
+import { orgYear } from 'services/biz/org-day'
 
 function mapPaymentOrderBody(body: any) {
   const mapped = { ...body }
@@ -25,7 +26,7 @@ function mapPaymentOrderBody(body: any) {
 
 async function getNextOrderNumber(orgId: string): Promise<string> {
   const r = getRepos()
-  const year = new Date().getFullYear()
+  const year = await orgYear(orgId)
   const prefix = `PO-${year}-`
   const orders = await r.paymentOrders.findMany(
     { orgId, orderNumber: { $regex: `^${prefix}` } } as any,

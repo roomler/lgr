@@ -1,7 +1,7 @@
 import { mongoose } from 'db/connection'
 import { Order, InternalOrder, Invoice, Reservation, StockLevel, Contact, Product, Warehouse } from 'db/models'
 import { getNextNumber } from './sequence.service.js'
-import { orgToday } from './org-day.js'
+import { orgToday, orgYear } from './org-day.js'
 import { loadNewParty, refuseInactiveContacts } from './inactive-contact.js'
 import { getDefaultSuppliers } from './product-suppliers.service.js'
 import { addLineToSupplierGroup } from './order-builder.js'
@@ -64,7 +64,7 @@ export function outranks(a: ReturnType<typeof priorityRank>, b: ReturnType<typeo
 
 /** RES-YYYY-NNNNN with the org's configured prefix from the sequences registry. */
 export async function getNextReservationNumber(orgId: string): Promise<string> {
-  const year = new Date().getFullYear()
+  const year = await orgYear(orgId)
   const key = sequenceDefFor('reservation', 'issued')!.prefix
   const raw = await getNextNumber(orgId, key, 5, year)
   const seqPart = raw.split('-').pop()!

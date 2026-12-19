@@ -1,4 +1,5 @@
 import { getNextNumber } from './sequence.service.js'
+import { orgYear } from './org-day.js'
 import { sequenceDefFor, resolveSequencePrefix } from './sequence-registry.js'
 
 /**
@@ -13,7 +14,7 @@ import { sequenceDefFor, resolveSequencePrefix } from './sequence-registry.js'
 async function nextOrderDocumentNumber(orgId: string, kind: 'order' | 'internal_order', draft: boolean): Promise<string> {
   const variant = draft ? 'draft' : 'issued'
   const key = sequenceDefFor(kind, variant)!.prefix
-  const year = new Date().getFullYear()
+  const year = await orgYear(orgId)
   const numberFromService = await getNextNumber(orgId, key, 5, year)
   const seqPart = numberFromService.split('-').pop()!
   const display = await resolveSequencePrefix(orgId, kind, variant)

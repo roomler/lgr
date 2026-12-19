@@ -71,3 +71,24 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   the other system's invoice of the same number and lists a difference as `DIFF`, and lists one with no
   counterpart there. ⚠ One series, two systems: a number issued here stands for the other system's invoice of
   that number, so the two must not both issue.
+
+## A document of the small hours keeps the org's day and year (2026-12-19, #1402)
+
+CI failed `proforma-convert-numbering.flow.test.ts` at 22:05 UTC (00:05 in Sofia): the test read Sofia's day, and the
+factory's org keeps Berlin time (`createTestOrg`), whose day had not turned. The product's convert was right
+(`orgToday`); the test now reads the org's zone. Looking at every issue path found two places that took the UTC day.
+
+- ⚠ **A yearly number series draws from the org's year: `org-day.ts#orgYear`**, never `new Date().getFullYear()`.
+  The server's clock is UTC, so from 00:00 to 02:00 Sofia time on 1 January it named the year before, and a document
+  dated the 1st took the next number of last year's series. Every invoicing series reads it: the documents
+  (`invoice-numbering.service.ts`, the draft series and the preview), the companion documents, the registry's series,
+  the orders and their previews, reservations, cash and payment orders, an import's issue, and a series drawn with no
+  year named (`sequence.service.ts`). Still on the clock's year, for their own areas: stock movements
+  (`movement-number.ts`), counts (`count-number.ts`), the journal controller's entry number.
+- ⚠ **A form's default date is the org's day: `web/…/invoicing/composables/useOrgDay.ts`**, never
+  `new Date().toISOString()`, the UTC day. The document form (issue date, due date, validity), the order and internal
+  order forms, the payment dialog and the cash sale's invoice dialog read it. Production had 59 documents made in the
+  app from 00:00 to 02:00 local time and dated the day before (2 orgs, 6 nights, none on a month's first day); none
+  was changed.
+- Tests: `integration/issue-day-in-org-zone.flow.test.ts` (a fake clock at 00:30 Sofia time on 1 February and
+  1 January, the server in UTC), `integration/proforma-convert-numbering.flow.test.ts`.

@@ -9,6 +9,7 @@ import { productIdsForList } from 'services/biz/product-list-filter'
 import { listContactId } from 'services/biz/list-contact-filter'
 import { upsertTags } from 'services/biz/tag.service'
 import { getNextNumber, getCurrentNumber } from 'services/biz/sequence.service'
+import { orgYear } from 'services/biz/org-day'
 import { syncInternalOrderDerivedState } from 'services/biz/reservation.service'
 import {
   ReservationOpsError,
@@ -260,7 +261,7 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
     const wantDraft = (query.status as string | undefined) !== 'issued'
     const variant = wantDraft ? 'draft' : 'issued'
     const key = sequenceDefFor('internal_order', variant)!.prefix
-    const year = new Date().getFullYear()
+    const year = await orgYear(orgId)
     const counter = await getCurrentNumber(orgId, key, year)
     const display = await resolveSequencePrefix(orgId, 'internal_order', variant)
     return { next: `${display}-${year}-${String(counter + 1).padStart(5, '0')}`, counter, prefix: display }

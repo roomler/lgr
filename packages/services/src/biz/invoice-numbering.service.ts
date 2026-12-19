@@ -14,6 +14,7 @@ import {
   CONTINUOUS_PAD, getNextNumber, getNextContinuousNumber, getCurrentNumber, highestCounter, isContinuousSeries,
   ensureSequenceAtLeast, getDisplayPrefix, isLegalSeries, seriesFrozenSince, SeriesFrozenError, type SequenceOptions,
 } from './sequence.service.js'
+import { orgYear } from './org-day.js'
 import {
   INVOICING_SEQUENCE_KEYS,
   LEGACY_DISPLAY_ALIASES,
@@ -258,7 +259,7 @@ export async function resolveDisplayPrefix(orgId: string, typePrefix: string, co
 export async function getNextInvoiceNumber(orgId: string, direction: string, type?: string, opts?: SequenceOptions): Promise<string> {
   const t = type || 'invoice'
   const key = sequenceKeyFor(t, direction)
-  const year = new Date().getFullYear()
+  const year = await orgYear(orgId)
 
   // A continuous series: no year, ten digits, on above every number of the series in any form
   // (the yearly ones issued before the switch, and the ones an import brought with it).
@@ -290,7 +291,7 @@ export async function getNextInvoiceNumber(orgId: string, direction: string, typ
 export async function peekNextInvoiceNumber(orgId: string, direction: string, type?: string): Promise<{ next: string; counter: number; prefix: string }> {
   const t = type || 'invoice'
   const key = sequenceKeyFor(t, direction)
-  const year = new Date().getFullYear()
+  const year = await orgYear(orgId)
   const display = await resolveDisplayPrefix(orgId, prefixFor(t, direction), key)
   if (await isContinuousSeries(orgId, key)) {
     const counter = await highestCounter(orgId, key)
@@ -314,7 +315,7 @@ export async function getNextDraftInvoiceNumber(orgId: string, direction: string
   if (!draftKey) return null
   const display = await resolveDocPrefix(orgId, t, direction, 'draft')
   if (!display) return null
-  const year = new Date().getFullYear()
+  const year = await orgYear(orgId)
   const numberFromService = await getNextNumber(orgId, draftKey, 5, year)
   const seqPart = numberFromService.split('-').pop()!
   return `${display}-${year}-${seqPart}`

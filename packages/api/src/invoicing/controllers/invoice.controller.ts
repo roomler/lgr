@@ -16,6 +16,7 @@ import { eventBus } from 'services/events/event-bus'
 import { inTransaction } from 'services/biz/transaction'
 import { enqueuePosting } from 'services/biz/postings/posting.service'
 import { getNextNumber, getCurrentNumber } from 'services/biz/sequence.service'
+import { orgYear } from 'services/biz/org-day'
 import { getInvoiceSummary } from 'services/biz/invoice-summary.service'
 import { sequenceDefFor, resolveSequencePrefix, type SequenceGroup } from 'services/biz/sequence-registry'
 import { Invoice } from 'db/models'
@@ -130,7 +131,7 @@ export function companionNumberField(kind: CompanionDocKind): string {
 export async function getNextCompanionNumber(orgId: string, kind: CompanionDocKind): Promise<string> {
   const { group } = COMPANION_SEQUENCE[kind]
   const key = sequenceDefFor(group, 'issued')!.prefix
-  const year = new Date().getFullYear()
+  const year = await orgYear(orgId)
   const numberFromService = await getNextNumber(orgId, key, 5, year)
   const seqPart = numberFromService.split('-').pop()!
   const display = await resolveSequencePrefix(orgId, group, 'issued')
@@ -291,7 +292,7 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
     // An issued number: the same reading as the allocation, a continuous series included.
     if (!wantDraft) return peekNextInvoiceNumber(orgId, direction, t)
 
-    const year = new Date().getFullYear()
+    const year = await orgYear(orgId)
     const key = draftSequenceKeyFor(t, direction) || sequenceKeyFor(t, direction)
     const prefix = draftPrefixFor(t, direction) || prefixFor(t, direction)
     const counter = await getCurrentNumber(orgId, key, year)

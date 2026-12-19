@@ -10,6 +10,7 @@ import { productIdsForList } from 'services/biz/product-list-filter'
 import { listContactId } from 'services/biz/list-contact-filter'
 import { upsertTags } from 'services/biz/tag.service'
 import { getNextNumber, getCurrentNumber } from 'services/biz/sequence.service'
+import { orgYear } from 'services/biz/org-day'
 import {
   syncOrderDerivedState,
   syncReservedQuantities,
@@ -353,7 +354,7 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
     const wantDraft = (query.status as string | undefined) !== 'issued'
     const variant = wantDraft ? 'draft' : 'issued'
     const key = sequenceDefFor('order', variant)!.prefix
-    const year = new Date().getFullYear()
+    const year = await orgYear(orgId)
     const counter = await getCurrentNumber(orgId, key, year)
     const display = await resolveSequencePrefix(orgId, 'order', variant)
     return { next: `${display}-${year}-${String(counter + 1).padStart(5, '0')}`, counter, prefix: display }

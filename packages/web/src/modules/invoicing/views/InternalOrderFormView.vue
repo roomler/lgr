@@ -362,6 +362,7 @@
 import { ref, reactive, computed, onMounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { useOrgDay } from '../composables/useOrgDay'
 import {
   convertInternalOrder, createInternalOrder, customerOrderRoutes, getInternalOrder, reserveAvailable as reserveAvailableOn,
   updateInternalOrder, type InternalOrderRead,
@@ -441,7 +442,7 @@ const canReserve = computed(() => ['confirmed', 'partially_delivered'].includes(
 
 const form = reactive({
   contactId: '',
-  issueDate: new Date().toISOString().split('T')[0],
+  issueDate: useOrgDay().today(), // the org's day, never the UTC one (#1402)
   requestedDeliveryDate: '',
   priority: 'normal',
   warehouseId: '' as string | undefined,

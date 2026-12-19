@@ -11,6 +11,7 @@ import { logger } from '../../logger/logger.js'
 import { createInvoiceStockMovement, unbookableStockLines, unbookableStockMessage } from '../invoicing.service.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { ensureSequenceAtLeast } from '../sequence.service.js'
+import { orgYear } from '../org-day.js'
 import { syncOrderForInvoice } from '../reservation.service.js'
 import { syncCashSettlement } from '../cash-settlement.service.js'
 import { RegisterRefusal, insertRegisterDocument, runSaleSteps } from '../cash-register/register.service.js'
@@ -314,7 +315,7 @@ export async function convertDraftInvoice(
   const direction = invoice.direction as string
   const type = invoice.type as string
   const draftNumber = invoice.invoiceNumber
-  const year = new Date().getFullYear()
+  const year = await orgYear(orgId)
 
   const orig = clean(invoice.reference)
   let issuedNumber: string

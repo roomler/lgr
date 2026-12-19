@@ -5,10 +5,11 @@ import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
 import { clientCreate, clientUpdate } from 'services/biz/server-owned'
 import { buildSearchFilter } from 'services/biz/search.utils'
 import { listContactId } from 'services/biz/list-contact-filter'
+import { orgYear } from 'services/biz/org-day'
 
 async function getNextOrderNumber(orgId: string): Promise<string> {
   const r = getRepos()
-  const year = new Date().getFullYear()
+  const year = await orgYear(orgId)
   const prefix = `CO-${year}-`
   const orders = await r.cashOrders.findMany(
     { orgId, orderNumber: { $regex: `^${prefix}` } } as any,

@@ -9,6 +9,7 @@ import { resolveDocPrefix } from 'services/biz/invoice-numbering.service'
 import { getCurrentNumber, setDisplayPrefix } from 'services/biz/sequence.service'
 import { Invoice } from 'db/models'
 import { localDayOf } from 'services/biz/local-day'
+import { orgTimeZone, orgYear } from 'services/biz/org-day'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
 // The form's own payload builder, reached by path (`web/src/modules/invoicing` is not a workspace package): the
@@ -50,7 +51,6 @@ async function tokenFor(u: { id: string; orgId: string }) {
   })
 }
 
-const YEAR = new Date().getFullYear()
 const suffix = (number: string) => Number(number.match(/(\d+)$/)![1])
 
 async function world() {
@@ -112,6 +112,8 @@ describe('converting a proforma burns no invoice number (FR-22.3)', () => {
   it('the converted invoice is a draft with a DRAFT number; the issued series does not move', async () => {
     const w = await world()
     await w.issuedInvoice()
+    // The year of the org's day, as the series draws it (#1402): never the year of this process's clock.
+    const YEAR = await orgYear(w.orgId)
     const counterBefore = await getCurrentNumber(w.orgId, 'SALES_DOC', YEAR)
 
     const conv = await w.call('POST', `/${await w.proforma()}/convert`, {})
@@ -150,6 +152,7 @@ describe('converting a proforma burns no invoice number (FR-22.3)', () => {
   it("the draft number takes the org's own prefix for drafts, from the sequences configuration", async () => {
     const w = await world()
     await setDisplayPrefix(w.orgId, 'DRAFT_INV', 'ЧЕРН')
+    const YEAR = await orgYear(w.orgId)
 
     const conv = await w.call('POST', `/${await w.proforma()}/convert`, {})
 
@@ -195,8 +198,10 @@ describe('a converted document is listed on its issue day (#1355)', () => {
     const sent = await w.call('POST', `/${id}/send`, {})
     expect(sent.status).toBe(200)
 
-    // Today in Sofia, kept as a day: 00:00 UTC. It was the moment (13:47 UTC), past the day's end bound.
-    const today = localDayOf(new Date(), 'Europe/Sofia')
+    // Today in the org's own zone, kept as a day: 00:00 UTC. It was the moment (13:47 UTC), past the day's end bound.
+    // The org's zone, not Sofia's: the factory's org keeps Berlin time, and from 00:00 to 01:00 Sofia time (22:00 to
+    // 23:00 UTC in winter) Sofia's day is the next one (#1402: the test read Sofia's, at 22:05 UTC, and failed).
+    const today = localDayOf(new Date(), await orgTimeZone(w.orgId))
     expect(new Date((await w.load(id)).issueDate).toISOString()).toBe(`${today}T00:00:00.000Z`)
 
     const listed = await w.call('GET', `?type=invoice&direction=outgoing&startDate=${today}&endDate=${today}`)

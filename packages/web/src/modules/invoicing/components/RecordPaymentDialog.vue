@@ -60,6 +60,7 @@ import { intlLocale } from 'ui-shared/format'
 import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../store/app.store'
+import { useOrgDay } from '../composables/useOrgDay'
 import { recordPayment, type PaymentBody } from '../api/documents'
 import { createIdempotentAction } from 'ui-shared/composables/idempotency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
@@ -86,7 +87,8 @@ const paymentMethods = usePaymentMethods()
 
 const formRef = ref()
 const saving = ref(false)
-const today = () => new Date().toISOString().split('T')[0]
+/** The org's day, never the UTC one (#1402). */
+const { today } = useOrgDay()
 const form = ref({ amount: 0, method: 'bank_transfer', date: today(), reference: '' })
 /** FR-23: why the last attempt did not go through, and whether it was the print that failed. */
 const refusal = ref('')
