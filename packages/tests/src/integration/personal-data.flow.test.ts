@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
+import { describe, it, expect, beforeAll, afterAll, afterEach, spyOn } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB } from '../setup'
@@ -9,7 +9,8 @@ import { createApiApp } from '../../../api/src/api.js'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { AuditLog, Employee, PersonalDataKey } from 'db/models'
+import { AuditLog, Employee, PayrollRun, PersonalDataKey } from 'db/models'
+import { logger } from 'services/logger'
 import { clearVaultCache, checkPersonalDataKeys, forOrg, keyRowOpens, rewrapKeyRows } from 'services/biz/personal-data/personal-data.service'
 import { openEmployeePersonal, sealPlainEmployees } from 'services/biz/personal-data/employee-personal'
 import { planPersonalDataRestore } from 'services/biz/personal-data/restore'
@@ -45,6 +46,15 @@ async function tokenFor(_user: any, role: string, permissions: string[], org: st
 
 function call(method: string, path: string, token: string, body?: unknown) {
   return app.handle(new Request(`http://localhost/api/org/${orgId}/payroll/employee${path}`, {
+    method,
+    headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  }))
+}
+
+/** Any payroll route of the org (`/contract`, `/run/…`, `/payslip/…`). */
+function payroll(method: string, path: string, token: string, body?: unknown) {
+  return app.handle(new Request(`http://localhost/api/org/${orgId}/payroll${path}`, {
     method,
     headers: { authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}),
@@ -166,6 +176,54 @@ describe('reading a value', () => {
     const text = JSON.stringify(rows).replace(/\b[0-9a-f]{24}\b/g, '<id>')
     for (const secret of [FAKE_EGN, FAKE_IBAN, 'BG80BNBG96611020300000', '2222', 'pd1.', 'Example']) expect(text).not.toContain(secret)
   })
+
+  it('no payroll entry and no log line carries a person\'s values: an employee, a contract, a payslip and a run, changed (#1387)', async () => {
+    const levels = ['trace', 'debug', 'info', 'warn', 'error', 'fatal'] as const
+    const spies = levels.map(level => spyOn(logger, level))
+    try {
+      const employee = await createSealed()
+      const id = String(employee._id ?? employee.id)
+      // An employee update: the name, the email and the salary.
+      const update = { firstName: 'Ivanka', lastName: 'Primerova', email: 'ivanka.primerova@example.test', salary: { baseSalary: 3131, currency: 'EUR', frequency: 'monthly' } }
+      expect((await call('PUT', `/${id}`, adminToken, update)).status).toBe(200)
+      // A contract made and updated: its pay.
+      const contract = await payroll('POST', '/contract', hrToken, { employeeId: id, date: '2026-01-01', number: 'C-1387', position: 'Cashier', salaries: [{ effectiveFrom: '2026-01-01', amount: 2727, currency: 'EUR' }] })
+      expect(contract.status).toBe(200)
+      const contractId = String((await contract.json()).contract._id)
+      expect((await payroll('PUT', `/contract/${contractId}`, hrToken, { position: 'Senior cashier', salaries: [{ effectiveFrom: '2026-01-01', amount: 2828, currency: 'EUR' }] })).status).toBe(200)
+      // A run made and calculated: the generic engine writes the person's gross and net into its lines.
+      const run = await payroll('POST', '/run', adminToken, { name: 'December', period: { from: '2026-12-01', to: '2026-12-31' }, currency: 'EUR' })
+      expect(run.status).toBe(200)
+      const runId = String((await run.json()).payrollRun._id)
+      expect((await payroll('POST', `/run/${runId}/calculate`, adminToken, {})).status).toBe(200)
+      const line: any = ((await PayrollRun.findById(runId).lean()) as any).items.find((i: any) => String(i.employeeId) === id)
+      expect(line.grossPay).toBe(3131)
+      expect((await payroll('PUT', `/run/${runId}`, adminToken, { name: 'December, again' })).status).toBe(200)
+      // A payslip made and updated: its gross and net.
+      const slipBody = { payrollRunId: runId, employeeId: id, period: { from: '2026-12-01', to: '2026-12-31' }, grossPay: 4747, totalDeductions: 909, netPay: 3838, paymentMethod: 'bank_transfer', earnings: [], deductions: [] }
+      const slip = await payroll('POST', '/payslip', adminToken, slipBody)
+      expect(slip.status).toBe(200)
+      const slipId = String((await slip.json()).payslip._id)
+      expect((await payroll('PUT', `/payslip/${slipId}`, adminToken, { grossPay: 4848, totalDeductions: 909, netPay: 3939 })).status).toBe(200)
+      await Bun.sleep(200) // the entries are fire-and-forget
+
+      const rows: any[] = await AuditLog.find({ orgId, module: 'payroll' }).lean()
+      const updates = rows.filter(r => r.action === 'update' && [id, contractId, runId, slipId].includes(String(r.entityId)))
+      expect(updates.map(r => r.entityType).sort()).toEqual(['employee', 'employment_contract', 'payroll_run', 'payslip'])
+      // What changed is kept, by name.
+      const fields = (type: string) => updates.find(r => r.entityType === type)!.changes.map((c: any) => c.field)
+      expect(fields('employee')).toEqual(expect.arrayContaining(['firstName', 'lastName', 'email', 'salary']))
+      expect(fields('payslip')).toEqual(expect.arrayContaining(['grossPay', 'netPay']))
+      // The ids masked first: an ObjectId is 24 hex digits, and one may hold a figure's digits.
+      const audited = JSON.stringify(rows).replace(/\b[0-9a-f]{24}\b/g, '<id>')
+      const logged = JSON.stringify(spies.flatMap(s => s.mock.calls)).replace(/\b[0-9a-f]{24}\b/g, '<id>')
+      const values = [FAKE_EGN, FAKE_IBAN, 'Jane', 'Example', 'Ivanka', 'Primerova', 'ivanka.primerova', 'Cashier', '3131', '2727', '2828', String(line.netPay), '4747', '4848', '3838', '3939']
+      expect(values.filter(v => audited.includes(v))).toEqual([])
+      expect(values.filter(v => logged.includes(v))).toEqual([])
+    } finally {
+      for (const spy of spies) spy.mockRestore()
+    }
+  }, 30_000)
 })
 
 describe('changing a value', () => {

@@ -46,6 +46,13 @@ Why each one exists, and what was built around it: [`docs/history/accounting.md`
 - A missing or wrong key is `PersonalDataLockedError`, a 503 named `personal_data_locked`: never a blank,
   and never a value stored in clear. Everything else keeps working.
 
+- ⚠ **An audit entry of payroll keeps field names only** (FR-25 §3.11, #1387): `audit-log.service.ts#storedChanges`,
+  where every entry is stored, writes each change's old and new values as `[REDACTED]` for `module: 'payroll'` or a
+  payroll entity type, a create's looked-up values included. It keeps only an id (a `…Id` field holding one), a status
+  word, the employee number and a reveal's reason (`PAYROLL_REVEAL_REASONS`, which `REVEAL_REASON` is built from). A
+  field that is provably not a person's joins `plainPayrollValue` there, never a caller's own diff: a caller cannot
+  opt out.
+
 ## Bulgarian payroll (FR-25 P1, P2)
 
 `settings.payroll.engine: 'bg'` turns it on. Unset, a run behaves as it always did. All of it is in
