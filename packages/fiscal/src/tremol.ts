@@ -203,19 +203,22 @@ const TREMOL_COMMAND_ERRORS: readonly string[] = [
   'Insufficient amount on hand',
 ]
 /**
- * STE1 codes that say a receipt is open on the device: the command waits for it, as Eltrade's `busy`. 3Dh, "Interrupted
- * power supply in fiscal receipt", is one too (#1349, seventh review, the coordinator's ruling): an earlier receipt was
- * cut by the power and is still pending, and the command, a Z included, did not run. It waits and is tried again
- * (`receipt_open`), never "may have printed". ⚠ Read from ErpNet.FP's table, never against a physical Tremol.
+ * STE1 codes that say a receipt is open on the device: the command waits for it, as Eltrade's `busy`. ⚠ Not 3Dh
+ * (`TREMOL_MID_PRINT`): it is a latch the device reports once, on whatever command comes next, so it says nothing of
+ * whether that command ran (#1349, eighth review).
  */
-const TREMOL_RECEIPT_OPEN: ReadonlySet<number> = new Set([0x34, 0x36, 0x37, 0x3D])
+const TREMOL_RECEIPT_OPEN: ReadonlySet<number> = new Set([0x34, 0x36, 0x37])
 /**
  * STE1 codes of a print that failed on its way (#1349, sixth review): "Out of paper, printer failure", "Overheated
- * printer thermal head". On a Z the device may have closed its day before the print stopped, as an Eltrade's `noPaper` /
- * `printerFailure`: such a refusal is a Z that may have printed (`owed-z.ts#zRefusedMidPrint`). Not 3Dh, a receipt still
- * pending (`TREMOL_RECEIPT_OPEN`). ⚠ Read from ErpNet.FP's table, never against a physical Tremol.
+ * printer thermal head", "Interrupted power supply in fiscal receipt". On a Z the device may have closed its day before
+ * the print stopped, as an Eltrade's `noPaper` / `printerFailure`: such a refusal is a Z that may have printed
+ * (`owed-z.ts#zRefusedMidPrint`), and retrying it could print a second Z.
+ * ⚠ 3Dh is no receipt still pending (#1349, eighth review, reversing the seventh's ruling): ErpNet.FP's table
+ * (`ErpNet.FP.Core/Drivers/BgZfpFiscalPrinter.Commands.Status.cs`) reads it "3d Interrupt power supply in fiscal
+ * receipt(one time until status is read)", a latch reported ONCE, on whatever command comes next. A Z answered with it
+ * may have run. ⚠ Read from ErpNet.FP's table, never against a physical Tremol.
  */
-export const TREMOL_MID_PRINT: ReadonlySet<number> = new Set([0x31, 0x3C])
+export const TREMOL_MID_PRINT: ReadonlySet<number> = new Set([0x31, 0x3C, 0x3D])
 
 /**
  * A command the device answered and did not execute (#491). `kind: 'busy'` is a receipt left open on it
@@ -564,6 +567,10 @@ export class TremolFiscalPrinter implements IFiscalPrinter {
 
   async printDailyZReport(): Promise<ZReportResult> {
     // Command 7Ch with 'Z' = zeroing (daily fiscal close)
+    // ⚠ Refused with a receipt open (34h, 36h, 37h: `receipt_open`), the receipt is none of LGR's: a Z runs in the
+    // device's turn, so nothing else of LGR's prints meanwhile (`device-turn.ts`). The close says so, for a person to
+    // finish or cancel it on the device (`session-close.ts#RECEIPT_OPEN_NOT_LGRS`). LGR never cancels a Tremol receipt
+    // by itself here: nothing on a physical Tremol proves what that does (#1349, eighth review).
     await this.transport.sendCommand(TREMOL_CMD.DAILY_REPORT, 'Z')
     return { reportNumber: 'unknown', dateTime: new Date(), totalSales: 0, totalReturns: 0, receiptCount: 0 }
   }

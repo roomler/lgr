@@ -136,10 +136,14 @@ const NEVER_SENT = /Tremol NAK|^Not connected to (fiscal|Tremol) device|^Fiscal 
 
 /**
  * A Z the device refused with a paper or a printer state in its answer (an Eltrade's `noPaper`, `printerFailure`; a
- * Tremol's "Out of paper, printer failure", "Overheated printer thermal head", `TREMOL_MID_PRINT`): the device may have
- * closed its day before the print failed, and nothing it says can tell (#1349, third and sixth reviews). Such a refusal
- * is a Z that may have printed, for a manager to settle (`unknown`), never one that never ran. A Tremol's "Interrupted
- * power supply in fiscal receipt" is not one: an earlier receipt is pending and the Z did not run, `busy` (seventh review).
+ * Tremol's "Out of paper, printer failure", "Overheated printer thermal head", "Interrupted power supply in fiscal
+ * receipt", `TREMOL_MID_PRINT`): the device may have closed its day before the print failed, and nothing it says can tell
+ * (#1349, third and sixth reviews). Such a refusal is a Z that may have printed, for a manager to settle (`unknown`),
+ * never one that never ran, and never retried: a retry could print a second Z.
+ * ⚠ The Tremol's 3Dh above all (#1349, eighth review, reversing the seventh's ruling that it was a receipt still pending):
+ * ErpNet.FP's table (`ErpNet.FP.Core/Drivers/BgZfpFiscalPrinter.Commands.Status.cs`) reads it "3d Interrupt power supply
+ * in fiscal receipt(one time until status is read)", a latch the device reports ONCE, on whatever command comes next, so
+ * a Z answered with it may have run.
  */
 export function zRefusedMidPrint(e: unknown): boolean {
   const err = e as { name?: string; kind?: string; status?: unknown } | null | undefined

@@ -38,6 +38,11 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   a message distinguishing a connection failure from a device error. The day is never closed
   on a fiscal error. The one exception is a Z the driver refused because a sale is printing on
   it: nothing failed, so 409 `receipt_open`, the device untouched, and no failure on the session.
+  ⚠ "A sale is printing" only while LGR's own turn is in flight (`device_busy`, an Eltrade's own receipt): a Tremol
+  that refuses the Z with a receipt open (34h, 36h, 37h) answers a Z that holds the device's turn, so the receipt is
+  none of LGR's, and the close says so (409 `receipt_open_not_lgrs`: finish or cancel it on the device, then close
+  again; #1349, eighth review). LGR never cancels a Tremol receipt by itself: nothing on a physical one proves what
+  that does. The automatic close leaves such a session as any wait (no print, the next pass looks again).
 
 - `fiscalStatus: 'skipped'` when the warehouse has **no** active device (regal may run without
   one). A device that exists but fails is never silently skipped — only `closeWithoutFiscal`
@@ -87,11 +92,13 @@ Spec: [`docs/fr/FR-09-pos-end-of-day-close.md`](../../../docs/fr/FR-09-pos-end-o
   counter proves only a Z that printed: one that did not move (a card-only day, registers at 0) is `unknown`, never
   "not printed". ⚠ An Eltrade refusal with `noPaper` / `printerFailure` in its answer is NOT a Z that never ran
   (`zRefusedMidPrint`): it may have closed the day, so it is `unknown` for a manager, its attempt kept. A Tremol's
-  "Out of paper, printer failure" (31h) and "Overheated printer thermal head" (3Ch) (`tremol.ts#TREMOL_MID_PRINT`) are
-  the same (sixth review). ⚠ **A Tremol's "Interrupted power supply in fiscal receipt" (3Dh) is a receipt still
-  pending, not a Z that may have printed** (seventh review, the coordinator's ruling): an earlier receipt was cut by
-  the power, and the Z did not run. It is `busy` as an open receipt (34h, 36h, 37h; `TREMOL_RECEIPT_OPEN`,
-  `receipt_open`): the close waits and is tried again, nothing owed. ⚠ The Tremol status table comes from ErpNet.FP's
+  "Out of paper, printer failure" (31h), "Overheated printer thermal head" (3Ch) and "Interrupted power supply in fiscal
+  receipt" (3Dh) (`tremol.ts#TREMOL_MID_PRINT`) are the same (sixth review). ⚠ **3Dh is a Z that may have printed,
+  never a receipt still pending to wait out and retry** (eighth review, reversing the seventh's ruling): ErpNet.FP's
+  table (`ErpNet.FP.Core/Drivers/BgZfpFiscalPrinter.Commands.Status.cs`) reads it "3d Interrupt power supply in fiscal
+  receipt(one time until status is read)", a latch reported ONCE, on whatever command comes next, so a Z answered with
+  it may have run, and a retry could print a second Z. A sale, a float or a device report refused with it is
+  `device_refused`, as any refusal. ⚠ The Tremol status table comes from ErpNet.FP's
   source and was never read against a physical Tremol: what a real one answers on a Z that stops mid-print is unproven.
   ⚠ **`judgeLostZ` reads what a person on the keypad can change** (fourth review, no guard): registers refilled by hand
   (a service-in) after a Z that printed read "not printed", and the owed Z prints a second, empty Z, which the session
@@ -145,14 +152,21 @@ Spec: [`docs/fr/FR-09-pos-end-of-day-close.md`](../../../docs/fr/FR-09-pos-end-o
   not this one). ⚠ **A person's close that could not be recorded is a failure of its own, never a wait, on ANY
   session** (sixth and seventh reviews): without a fiscal report, with the gate off or with no device, LGR printed no Z
   and the Z may be on the device by hand. It leaves a mark the pass skips: `fiscalStatus: 'failed'` with
-  `CLOSE_NOT_RECORDED_ERROR` and no `zNotRun`, `closeNotRecorded` (in `autoClosable`; POS Sessions shows it, "Close not
-  recorded"), and `zInDoubtAt` where there is a device. Put back with no mark, a session with no earlier failure was the
-  pass's, and it ran a Z over the one by hand. Only the automatic close's own failure to record with nothing printed
-  keeps `zNotRun` (`release()`: the next pass tries again, and owes the Z).
-- ⚠ **A close that could not be recorded says what happened on the device** (500; seventh review): `z_not_recorded`
-  ("The fiscal day was closed on the device") only when LGR printed the Z; `z_in_doubt_not_recorded` when an automatic
-  close's Z got no answer; `close_not_recorded` when LGR printed none. The screens say each by its code, in en, bg, de,
-  mk (`receiptRefusalKey`), never its English.
+  `CLOSE_NOT_RECORDED_ERROR` (or `…_WITHOUT_FISCAL_ERROR`) and no `zNotRun`, `closeNotRecorded` (in `autoClosable`;
+  POS Sessions shows it, "Close not recorded"), and `zInDoubtAt` where there is a device (none without one: nothing
+  can print). Put back with no mark, a session with no earlier failure was the pass's, and it ran a Z over the one by
+  hand. Only the automatic close's own failure to record with nothing printed keeps `zNotRun` (`release()`: the next
+  pass tries again, and owes the Z).
+- ⚠ **A close that could not be recorded says what happened on the device** (500; seventh and eighth reviews):
+  `z_not_recorded` ("The fiscal day was closed on the device"; stored `Z_NOT_RECORDED`, `closeNotRecorded.zPrinted`)
+  when LGR printed the Z, in this close or an earlier one the session still carries (`zReportNumber`, `zReport`,
+  `fiscalClosedAt`): a later close that fails to record never hides it. `z_in_doubt_not_recorded` when an automatic
+  close's Z got no answer; `close_not_recorded_without_fiscal` (close again without a fiscal report) after a close
+  without one or with the Z on the device by hand; `close_not_recorded` (close again the same way) otherwise. Each says
+  HOW to close again. The screens say each by its code, in en, bg, de, mk (`receiptRefusalKey`), never its English.
+- ⚠ **No raw database text on the session or the screen** (eighth review, the 500 rule of `platform/tenancy.md`):
+  `closeNotRecorded.error` and `fiscalError` of a close that could not be recorded are fixed sentences; what the
+  database threw goes to the log only.
 - ⚠ **The device's presence is read again before a close owes a Z it has not yet tried** (`!zOwed.attemptedAt`;
   `deviceHeldNow`, every pod's rows): a bridge that registered on another pod since the pass looked holds the device,
   and the session waits for the next pass; a read that fails is a wait too (`presence_unread`), never a throw that

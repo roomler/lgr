@@ -421,8 +421,14 @@ async function submit() {
     }
     // #1349 (seventh review): the close could not be recorded. What happened on the device, in the org's language: the
     // fiscal day is said to be closed only when LGR printed the Z.
-    if (['close_not_recorded', 'z_not_recorded', 'z_in_doubt_not_recorded'].includes(refused?.code)) {
+    if (['close_not_recorded', 'close_not_recorded_without_fiscal', 'z_not_recorded', 'z_in_doubt_not_recorded'].includes(refused?.code)) {
       result.value = { kind: 'error', title: t('pos.close.notRecordedTitle'), detail: receiptRefusalMessage(t, e, refused.message) }
+      return
+    }
+    // #1349 (eighth review): a receipt open on the device that LGR is not printing: finished or cancelled there by a
+    // person, never "a sale is printing" (that is LGR's own turn in flight).
+    if (refused?.code === 'receipt_open_not_lgrs') {
+      result.value = { kind: 'error', title: t('pos.close.receiptOpenTitle'), detail: receiptRefusalMessage(t, e, refused.message) }
       return
     }
     result.value = refused?.code === 'receipt_open'

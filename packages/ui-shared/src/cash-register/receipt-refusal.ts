@@ -122,8 +122,11 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     // #1349 (seventh review): a close that could not be recorded, by what happened on the device: only a Z LGR printed
     // says the fiscal day was closed.
     case 'close_not_recorded': return 'pos.close.notRecorded'
+    case 'close_not_recorded_without_fiscal': return 'pos.close.notRecordedWithoutFiscal'
     case 'z_not_recorded': return 'pos.close.zNotRecorded'
     case 'z_in_doubt_not_recorded': return 'pos.close.zInDoubtNotRecorded'
+    // #1349 (eighth review): a Tremol refused the Z with a receipt open that none of LGR's turns is printing.
+    case 'receipt_open_not_lgrs': return 'pos.close.receiptOpenNotLgrs'
     case 'z_owed': return Z_OWED_KEYS[String(data.reason)] ?? Z_OWED_KEYS.failed
     // FR-9.12: the owed Z by hand (POS Sessions): it is owed no more, or an attempt may have printed and a manager says.
     case 'z_not_owed': return 'pos.sessions.zNotOwed'

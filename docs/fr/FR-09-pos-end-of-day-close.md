@@ -90,6 +90,10 @@ requirements added since.
    not be recorded, is `zInDoubtAt` as well, never `open` owing nothing. A person's close that printed no Z of LGR's (without a fiscal report, the
    printer gate off, no device) and could not be recorded is a person's too, on any session (`closeNotRecorded`,
    `fiscalStatus: 'failed'` with no `zNotRun`, `zInDoubtAt` where there is a device): its Z may be on the device by hand.
+   A session that carries LGR's Z from an earlier close says so again when a later close fails to record
+   (`z_not_recorded`), and each answer says how to close again. A Tremol that refuses the Z with a receipt open answers
+   `receipt_open_not_lgrs` (a receipt none of LGR's turns is printing: finish or cancel it on the device), never "a
+   sale is printing".
 10. **The automatic close's own close that died in its Z** (its process died; `autoCloseClaimedAt` on the claim) is put
    back by the pass once its lease is past, `zInDoubtAt`, at any hour: left `closing_control` it kept a master's update
    gate shut until somebody pressed. Nobody was told, so the first person to press Close is (`closeInterruptedUntold`,

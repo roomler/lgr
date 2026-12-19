@@ -74,8 +74,9 @@ export const CLOSE_INTERRUPTED_ERROR = 'A close stopped during its Z-report, whi
  *  - `zInDoubtAt`: a Z of its close may have printed; a person's to close.
  *  - `CLOSE_INTERRUPTED_ERROR`: the mark a close interrupted before `zInDoubtAt` existed left.
  *  - A failed close is a person's unless this release marked its Z as never run, for the very error it left (`zNotRun`).
- *  - `closeNotRecorded`: a person's close that printed no Z of LGR's could not be recorded (its `fiscalStatus: 'failed'`
- *    with no `zNotRun` is skipped already; said by name too): its Z may be on the device by hand (#1349, seventh review).
+ *  - `closeNotRecorded`: a person's close that printed no Z of LGR's could not be recorded, or a later close of a session
+ *    carrying LGR's Z (its `fiscalStatus: 'failed'` with no `zNotRun` is skipped already; said by name too, for a session
+ *    an older pod left with both marks): its Z may be on the device by hand (#1349, seventh and eighth reviews).
  */
 export function autoClosable(): Record<string, unknown> {
   return {
@@ -360,18 +361,24 @@ class CloseLapsedError extends Error {
 export const Z_NOT_RECORDED = 'The Z-report printed, but the close could not be recorded. Close the session without a fiscal report.'
 
 /**
- * FR-9.11 (#1349, seventh review): what a session says whose person's close printed no Z of LGR's (without a fiscal
- * report, the printer gate off, no device) and could not be recorded. Its `fiscalStatus: 'failed'` with no `zNotRun`,
- * and its `closeNotRecorded`, are marks the automatic close skips (`autoClosable`): the Z may be on the device by hand.
+ * FR-9.11 (#1349, seventh and eighth reviews): what a session says whose person's close printed no Z of LGR's and could
+ * not be recorded. Its `fiscalStatus: 'failed'` with no `zNotRun`, and its `closeNotRecorded`, are marks the automatic
+ * close skips (`autoClosable`): the Z may be on the device by hand. Each says how to close again: with no device, the
+ * same way (`CLOSE_NOT_RECORDED_ERROR`); without a fiscal report, or with the Z on the device by hand (the printer gate
+ * off), without a fiscal report (`CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR`): a close as usual could print a Z over it.
+ * A session that carries a Z of LGR's says that instead (`Z_NOT_RECORDED`). Fixed sentences: what the database threw
+ * goes to the log only.
  */
-export const CLOSE_NOT_RECORDED_ERROR = 'The close could not be recorded, and LGR printed no Z-report for it. The session is open again: close it again.'
+export const CLOSE_NOT_RECORDED_ERROR = 'The close could not be recorded, and LGR printed no Z-report for it. The session is open again: close it again the same way.'
+export const CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR = 'The close could not be recorded, and LGR printed no Z-report for it. The session is open again: close it again without a fiscal report (a manager can).'
 
 /**
- * #1349 (seventh review): what a close that could not be recorded answers (500), by what happened on the device. Only a Z
- * LGR printed says the fiscal day was closed; the screens say each in the org's language by its code (`receiptRefusalKey`).
+ * #1349 (seventh and eighth reviews): what a close that could not be recorded answers (500), by what happened on the
+ * device, each saying how to close again. Only a Z LGR printed says the fiscal day was closed, and a Z of LGR's the
+ * session already carries always does; the screens say each in the org's language by its code (`receiptRefusalKey`).
  */
 export const CLOSE_NOT_RECORDED = {
-  /** LGR's Z printed: the day is closed on the device, the session open again (`Z_NOT_RECORDED`). */
+  /** LGR's Z printed, in this close or an earlier one: the day is closed on the device, the session open again (`Z_NOT_RECORDED`). */
   zPrinted: {
     code: 'z_not_recorded',
     message: 'The fiscal day was closed on the device, but the session could not be updated. Retry the close without a fiscal report.',
@@ -379,17 +386,46 @@ export const CLOSE_NOT_RECORDED = {
   /** An automatic close's Z got no answer and may have printed: the session is a person's (`zInDoubtAt`). */
   zInDoubt: {
     code: 'z_in_doubt_not_recorded',
-    message: 'The Z-report got no answer and may have printed, and the close could not be recorded. The session is open again. Check the device. If the Z-report printed, close without a fiscal report (a manager can). If it did not, close again.',
+    message: 'The Z-report got no answer and may have printed, and the close could not be recorded. The session is open again. Check the device. If the Z-report printed, close without a fiscal report (a manager can). If it did not, close it again as usual, with a fiscal report.',
   },
   /**
-   * LGR printed no Z for it, and closed no fiscal day. The session is open again, unless the close had lost its hold on
-   * it meanwhile (another close holds it now).
+   * A close without a fiscal report, or with the Z on the device by hand (the printer gate off): LGR printed no Z, and the
+   * device may hold one. The session is open again, unless the close had lost its hold on it meanwhile.
+   */
+  withoutFiscal: {
+    code: 'close_not_recorded_without_fiscal',
+    message: 'The close could not be recorded, and LGR printed no Z-report for it. Look at the session: if it is open, close it again without a fiscal report (a manager can).',
+  },
+  /**
+   * LGR printed no Z for it, and closed no fiscal day (no device, or an automatic close that owes its Z). The session is
+   * open again, unless the close had lost its hold on it meanwhile (another close holds it now).
    */
   nothingPrinted: {
     code: 'close_not_recorded',
-    message: 'The close could not be recorded, and LGR printed no Z-report for it. Look at the session: if it is open, close it again.',
+    message: 'The close could not be recorded, and LGR printed no Z-report for it. Look at the session: if it is open, close it again the same way.',
   },
 } as const
+
+/**
+ * #1349 (eighth review): a Tremol refused the Z with a receipt open on it (34h, 36h, 37h). The Z held the device's turn
+ * (`zReportOwingFloat`), so nothing else of LGR's was printing on it: the receipt is none of LGR's, and waiting for "a
+ * sale" would wait for nothing. A person finishes or cancels it on the device; LGR never cancels a Tremol receipt by
+ * itself (nothing on a physical Tremol proves what that does). "A sale is printing" stays for LGR's own turn in flight
+ * (`device_busy`) and an Eltrade's own receipt, which only its driver knows.
+ */
+export const RECEIPT_OPEN_NOT_LGRS = {
+  code: 'receipt_open_not_lgrs',
+  message: 'The fiscal device has a receipt open that LGR is not printing, so the Z-report did not run. Finish or cancel that receipt on the device, then close again.',
+} as const
+
+/** Whether a Z's refusal is a Tremol's answer that a receipt is open on it, which LGR's own turn cannot be (`RECEIPT_OPEN_NOT_LGRS`). */
+function receiptOpenNotLgrs(e: unknown): boolean {
+  const err = e as { name?: string; kind?: string } | null | undefined
+  return err?.name === 'TremolRefusedError' && err.kind === 'busy'
+}
+
+/** Whether a session carries a Z of LGR's, printed by an earlier close whose record failed (`Z_NOT_RECORDED`). */
+const carriesLgrsZ = (s: any): boolean => !!(s?.zReportNumber || s?.zReport || s?.fiscalClosedAt)
 
 /** FR-9.11: the actor of what a session closed by itself writes to the trail. */
 export const AUTO_CLOSE_ACTOR = 'session-auto-close'
@@ -508,10 +544,11 @@ export async function closeSession(input: CloseInput): Promise<any> {
    *    (in `also`) or none, and `autoCloseLeft` unless `also` sets it again. A person's close that failed anew is no
    *    longer the one the chip "left open for a person" speaks of (#1349, sixth review).
    *  - A person's close that printed no Z of LGR's and could not be recorded (its transaction threw) is a failure of its
-   *    own, never a wait (#1349, sixth and seventh reviews): `release('failed', CLOSE_NOT_RECORDED_ERROR, …)` with its
-   *    `closeNotRecorded`, and `zInDoubtAt` where there is a device (its Z may be on it by hand: the gate off, or a
-   *    manager's `closeWithoutFiscal`). Put back with no mark, any session, not only one carrying `zNotRun`, was the
-   *    pass's, and it could run a Z over the one printed by hand.
+   *    own, never a wait (#1349, sixth and seventh reviews): `release('failed', CLOSE_NOT_RECORDED_ERROR, …)` (or
+   *    `…_WITHOUT_FISCAL_ERROR`, or `Z_NOT_RECORDED` on a session carrying LGR's Z) with its `closeNotRecorded`, and
+   *    `zInDoubtAt` where there is a device (its Z may be on it by hand: the gate off, or a manager's
+   *    `closeWithoutFiscal`). Put back with no mark, any session, not only one carrying `zNotRun`, was the pass's, and it
+   *    could run a Z over the one printed by hand.
    */
   const putBack = async (set: Record<string, unknown>, marks: Record<string, 1>) => {
     await POSSession.updateOne(
@@ -638,6 +675,12 @@ export async function closeSession(input: CloseInput): Promise<any> {
       // and closing again once the sale has finished works. An automatic close tries again on its next pass.
       if (['receipt_open', 'device_busy'].includes(code)) {
         await release()
+        // #1349 (eighth review): a Tremol's receipt open under the Z's own turn is none of LGR's: said so, for a person to
+        // finish or cancel on the device. The automatic close leaves it like every other wait: nothing printed, the next pass looks.
+        if (receiptOpenNotLgrs(e)) {
+          logger.info({ orgId, sessionId: id, deviceId: device.id, err: e?.message }, 'Z-report refused: a receipt LGR is not printing is open on the device — session left open')
+          return status(409, { ...RECEIPT_OPEN_NOT_LGRS })
+        }
         logger.info({ orgId, sessionId: id, deviceId: device.id }, 'Z-report waits for a sale printing on the device — session left open')
         return status(409, { code: 'receipt_open', message: 'A sale is printing on this device. Wait for it to finish, then close again.' })
       }
@@ -777,12 +820,21 @@ export async function closeSession(input: CloseInput): Promise<any> {
     lost = e?.message
   }
   if (lost) {
-    // FR-9 edge case 5: the fiscal day IS closed on the device but we could not record
-    // it. Say so loudly — the recovery is a retry with closeWithoutFiscal.
-    logger.error(
-      { orgId, sessionId: id, err: lost, zReport, zPrinted },
-      'Z-report succeeded but the session update failed — retry the close with closeWithoutFiscal',
-    )
+    // FR-9 edge case 5: the close could not be recorded. What happened on the device decides what the session and the
+    // answer say (#1349, seventh and eighth reviews): LGR's Z printed, in this close or in an earlier one whose record
+    // failed too (the session carries its answer: never hidden by a later close), may have printed, or none of LGR's did.
+    // What the database threw goes to the log only, never onto the session or into the answer (the 500 rule).
+    const zEarlier = !zPrinted && (carriesLgrsZ(claimed) || carriesLgrsZ(await POSSession.findOne(
+      { _id: id, orgId }, { zReportNumber: 1, zReport: 1, fiscalClosedAt: 1 },
+    ).lean().exec().catch(() => /* the read failed too: the claim's copy said what it could */ null)))
+    const happened = zPrinted
+      ? 'The Z-report printed, and the close could not be recorded: the session is open again, to close without a fiscal report'
+      : zEarlier
+        ? 'An earlier close\'s Z-report printed, and this close could not be recorded: the session is open again, to close without a fiscal report'
+        : zOwed?.attemptedAt
+          ? 'The Z-report got no answer and may have printed, and the close could not be recorded: the session is a person\'s'
+          : 'The close could not be recorded, and LGR printed no Z-report for it'
+    logger.error({ orgId, sessionId: id, err: lost, zReport, zPrinted, zEarlier }, happened)
     // ⚠ An automatic close's Z that got no answer (`zOwed.attemptedAt`) may have printed: whatever kept its close from
     // being recorded, the session is a person's from now on, as one whose Z printed is. Released plainly it was `open`,
     // owing nothing, and the next pass ran another Z.
@@ -805,6 +857,14 @@ export async function closeSession(input: CloseInput): Promise<any> {
       }
       await release('failed', Z_NOT_RECORDED, kept)
       await POSSession.updateOne({ _id: id, orgId, status: { $ne: 'closed' } }, { $set: kept }).exec()
+    } else if (zEarlier) {
+      // ⚠ An earlier close's Z of LGR's printed and was not recorded either; this close (without a fiscal report, as that
+      // one asked) could not be recorded now (#1349, eighth review). Its words stay those of the Z that printed, never
+      // "LGR printed no Z": the day is closed on the device, and the session is a person's to close without one.
+      await release('failed', Z_NOT_RECORDED, {
+        closeNotRecorded: { at: new Date(), error: Z_NOT_RECORDED, zPrinted: true },
+        zInDoubtAt: new Date(), ...untold,
+      })
     } else if (auto) {
       // Nothing printed for it (its Z owed with no attempt, or none to run): the next pass tries again, a wait. The
       // `zNotRun` of a person's refusal the pass took over is kept (`release()`), and the next pass closes it.
@@ -812,14 +872,22 @@ export async function closeSession(input: CloseInput): Promise<any> {
     } else {
       // ⚠ A person's close (without a fiscal report, the gate off, no device: LGR printed no Z): a failure of its own,
       // never a wait, on any session (#1349, seventh review). Put back with no mark it was the pass's (`autoClosable`),
-      // which could run a Z over the one printed by hand. `zInDoubtAt` where there is a device: its Z may be on it by hand.
-      await release('failed', CLOSE_NOT_RECORDED_ERROR, {
-        closeNotRecorded: { at: new Date(), error: String(lost).slice(0, 300), ...(zOnDevice ? { zOnDevice: true } : {}) },
+      // which could run a Z over the one printed by hand. `zInDoubtAt` where there is a device: its Z may be on it by
+      // hand; with none, nothing can print, and only `closeNotRecorded` marks it. Its words say how to close again.
+      const withoutFiscal = !!b.closeWithoutFiscal || zOnDevice
+      const error = withoutFiscal ? CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR : CLOSE_NOT_RECORDED_ERROR
+      await release('failed', error, {
+        closeNotRecorded: { at: new Date(), error, ...(zOnDevice ? { zOnDevice: true } : {}), ...(b.closeWithoutFiscal ? { withoutFiscal: true } : {}) },
         ...(device ? { zInDoubtAt: new Date() } : {}),
       })
     }
-    // Only a Z LGR printed says the fiscal day was closed (#1349, seventh review).
-    const said = zPrinted ? CLOSE_NOT_RECORDED.zPrinted : zOwed?.attemptedAt ? CLOSE_NOT_RECORDED.zInDoubt : CLOSE_NOT_RECORDED.nothingPrinted
+    // Only a Z LGR printed says the fiscal day was closed, and one the session carries always does (#1349, seventh and
+    // eighth reviews). Each says how to close again.
+    const said = zPrinted || zEarlier
+      ? CLOSE_NOT_RECORDED.zPrinted
+      : zOwed?.attemptedAt
+        ? CLOSE_NOT_RECORDED.zInDoubt
+        : !auto && (b.closeWithoutFiscal || zOnDevice) ? CLOSE_NOT_RECORDED.withoutFiscal : CLOSE_NOT_RECORDED.nothingPrinted
     return status(500, { ...said })
   }
 
