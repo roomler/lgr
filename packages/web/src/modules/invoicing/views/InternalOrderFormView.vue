@@ -45,25 +45,25 @@
                 :rules="[rules.required]"
                 no-filter
                 class="flex-grow-1"
-                :readonly="readonly"
+                :readonly="clientLocked"
                 :loading="loadingContacts"
                 @update:search="(s: string) => onContactSearch(s, 'client')"
               />
-              <v-btn v-if="!readonly" icon="mdi-magnify-expand" size="x-small" variant="text" tabindex="-1" :title="$t('invoicing.searchContact')" :aria-label="$t('invoicing.searchContact')" @click="openContactPicker({ kind: 'client' })" />
+              <v-btn v-if="!clientLocked" icon="mdi-magnify-expand" size="x-small" variant="text" tabindex="-1" :title="$t('invoicing.searchContact')" :aria-label="$t('invoicing.searchContact')" @click="openContactPicker({ kind: 'client' })" />
               <ContactEditButton :contact-id="form.contactId" :org-url="orgUrl()" size="x-small" @updated="refreshContact" />
             </div>
           </v-col>
           <v-col cols="6" sm="3" md="2">
-            <v-text-field v-model="form.issueDate" :label="$t('invoicing.issueDate')" type="date" :readonly="readonly" />
+            <v-text-field v-model="form.issueDate" :label="$t('invoicing.issueDate')" type="date" :readonly="fieldsLocked" />
           </v-col>
           <v-col cols="6" sm="3" md="2">
-            <v-text-field v-model="form.requestedDeliveryDate" :label="$t('invoicing.requestedDeliveryDate')" type="date" :rules="[rules.required]" :readonly="readonly" />
+            <v-text-field v-model="form.requestedDeliveryDate" :label="$t('invoicing.requestedDeliveryDate')" type="date" :rules="[rules.required]" :readonly="fieldsLocked" />
           </v-col>
           <v-col cols="6" sm="3" md="2">
-            <v-select v-model="form.priority" :label="$t('invoicing.priority.label')" :items="priorityOptions" item-title="title" item-value="value" :readonly="readonly" />
+            <v-select v-model="form.priority" :label="$t('invoicing.priority.label')" :items="priorityOptions" item-title="title" item-value="value" :readonly="fieldsLocked" />
           </v-col>
           <v-col cols="6" sm="3" md="2">
-            <v-autocomplete v-model="form.warehouseId" :items="warehouses" item-title="name" item-value="_id" :label="$t('warehouse.warehouse')" clearable :readonly="readonly" />
+            <v-autocomplete v-model="form.warehouseId" :items="warehouses" item-title="name" item-value="_id" :label="$t('warehouse.warehouse')" clearable :readonly="fieldsLocked" />
           </v-col>
         </v-row>
 
@@ -105,7 +105,7 @@
                       @details="openProductPicker(node.source.lineIndex!, $event)"
                     />
                     <ProductDetailsButton @click="openProductPicker(node.source.lineIndex!)" />
-                    <NewProductButton v-if="!readonly" :org-url="orgUrl()" :name="lineOf(node).productId ? '' : lineOf(node).description" @created="takeNewProduct(lineOf(node), $event)" />
+                    <NewProductButton v-if="!fieldsLocked" :org-url="orgUrl()" :name="lineOf(node).productId ? '' : lineOf(node).description" @created="takeNewProduct(lineOf(node), $event)" />
                   </div>
                   <!-- A reservation of the line (#203): its number, where the goods come from, and the warehouse. -->
                   <div v-else-if="node.kind === 'reservation' && node.reservation" class="d-flex align-center flex-wrap text-body-2" style="min-width: 0; column-gap: 8px">
@@ -149,7 +149,7 @@
                         variant="underlined"
                         :aria-label="$t('invoicing.qty')"
                         :data-line-qty="node.id"
-                        :readonly="readonly"
+                        :readonly="fieldsLocked"
                       />
                       <span v-else class="d-block text-end" :class="node.status === 'cancelled' ? 'text-decoration-line-through text-medium-emphasis' : ''">{{ node.figures.quantity }}</span>
                     </td>
@@ -159,7 +159,7 @@
                         v-model="lineOf(node).unit"
                         :items="uomOptions"
                         :aria-label="$t('invoicing.unit')"
-                        :readonly="readonly"
+                        :readonly="fieldsLocked"
                       />
                     </td>
                     <td data-col="price">
@@ -197,7 +197,7 @@
                           hide-details
                           variant="underlined"
                           :aria-label="$t('invoicing.expectedPrice')"
-                          :readonly="readonly || !typesPrice"
+                          :readonly="fieldsLocked || !typesPrice"
                           :title="typesPrice ? undefined : $t('invoicing.pricePickOnly')"
                           data-testid="order-line-price"
                           @update:model-value="typeLinePrice(lineOf(node), $event)"
@@ -254,7 +254,7 @@
                 </template>
               </OrderTree>
             </div>
-            <v-btn v-if="!readonly" color="primary" variant="text" size="small" prepend-icon="mdi-plus" class="mt-1" @click="form.lines.push(emptyLine())">
+            <v-btn v-if="!fieldsLocked" color="primary" variant="text" size="small" prepend-icon="mdi-plus" class="mt-1" @click="form.lines.push(emptyLine())">
               {{ $t('invoicing.addLine') }}
             </v-btn>
           </v-card-text>
@@ -300,7 +300,7 @@
           v-model:tags="form.tags"
           tag-type="internal_order"
           :org-url="orgUrl()"
-          :readonly="readonly"
+          :readonly="fieldsLocked"
           :is-edit="isEdit"
           :saving="saving"
           :ordered="totalOrdered"
@@ -368,7 +368,6 @@ import {
 } from '../api/internal-orders'
 import { repeatReservation } from '../api/reservations'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
-import { cursorWherePickLeft } from 'ui-shared/composables/pick-cursor'
 import { useAccess } from 'ui-shared/access/useAccess'
 import EntityFormShell, { type FormAction, type StatusDef } from 'ui-shared/components/EntityFormShell.vue'
 import EntityNotesPanel from 'ui-shared/components/EntityNotesPanel.vue'
@@ -405,7 +404,8 @@ import { buildCustomerOrderTree, customerLineNodeId } from '../composables/order
 import { isLateReservation } from '../composables/order-tree/figures'
 import type { TreeActionType, TreeNode } from '../composables/order-tree/types'
 import { useOrderFormBase } from '../composables/order-form/useOrderFormBase'
-import { fillPickedLines, orderStatusDef } from '../composables/order-form/shared'
+import { fillPickedLines, focusQuantityAfterPick, orderStatusDef } from '../composables/order-form/shared'
+import { useCustomerOrderParty } from '../composables/order-form/order-party'
 import {
   NO_FIGURES, coverageColor, customerLinesFrom, customerOrderBody, emptyLine, figuresByLine, rowOrderLink, type LineFigures, type LineRow,
 } from '../composables/order-form/customer-order'
@@ -451,6 +451,11 @@ const form = reactive({
   terms: '',
   tags: [] as string[],
   lines: [emptyLine()] as LineRow[],
+})
+// #1391: the client changes in every status; past `confirmed` the order's own fields are locked (`order-party.ts`).
+const { storedContactId, partyOnly, fieldsLocked, clientLocked, partyMoved, saveParty } = useCustomerOrderParty({
+  base: { isEdit, readonly, orderStatus, saving, succeeded, refused, showSuccess, showError }, t, form,
+  orderId: () => route.params.id as string, markSaved: () => markSaved(),
 })
 
 const priorityOptions = computed(() => (['low', 'normal', 'high', 'urgent'] as const).map((p) => ({ value: p, title: t(`invoicing.priority.${p}`) })))
@@ -585,25 +590,9 @@ function onProductSelected(line: LineRow, product: any) {
 const canAddLines = computed(() => !readonly.value && ['draft', 'confirmed'].includes(orderStatus.value))
 
 const linesRef = ref<HTMLElement>()
-/**
- * FR-28.27: after a pick the cursor goes to the line's quantity, deferred past the article search closing (and a
- * picker dialog handing focus back). Only while the cursor is still where the pick left it (`ui-shared`
- * `pick-cursor.ts`): on this line's row (its search field or Details button), nowhere, or in Details while it leaves.
- * A user who has already moved on to another field, the next blank line's search among them, keeps it (#995). The
- * quantity field says which line it belongs to (`data-line-qty`); its row in the tree is the line's.
- */
+/** FR-28.27: the cursor goes to the picked line's quantity in the lines' tree (`shared.ts#focusQuantityAfterPick`). */
 function focusLineQuantity(idx: number) {
-  if (typeof document === 'undefined') return
-  setTimeout(() => {
-    const line = form.lines[idx]
-    if (!line) return
-    const input = linesRef.value?.querySelector<HTMLInputElement>(`[data-line-qty="${CSS.escape(customerLineNodeId(line, idx))}"] input`)
-    if (!input || input.disabled || input.readOnly) return
-    const row = input.closest('tr')
-    if (!cursorWherePickLeft(document.activeElement, document.body, (el) => !!row?.contains(el))) return
-    input.focus()
-    try { input.select() } catch { /* a number input may refuse select() */ }
-  }, 200)
+  focusQuantityAfterPick(() => (form.lines[idx] ? customerLineNodeId(form.lines[idx], idx) : null), () => linesRef.value)
 }
 
 // ── the lines as a tree (FR-28.44) ──
@@ -618,12 +607,13 @@ const shortages = ref<{ openCoverDialog(): void; openCoverFor(lineId: string, se
 
 const tree = computed(() => buildCustomerOrderTree(form.lines, reservations.value, {
   readonly: readonly.value,
+  linesLocked: fieldsLocked.value,
   canReserve: canReserve.value,
   requestedDeliveryDate: form.requestedDeliveryDate,
   server: lineFigures.value,
 }))
 /** A closed order shows no blank line waiting for an article. */
-const shownNodes = computed(() => readonly.value
+const shownNodes = computed(() => fieldsLocked.value
   ? tree.value.nodes.filter((n) => { const l = form.lines[n.source.lineIndex!]; return !!(l?.productId || l?.description) })
   : tree.value.nodes)
 function lineOf(node: TreeNode): LineRow { return form.lines[node.source.lineIndex!] }
@@ -691,7 +681,7 @@ const statusDef = computed<StatusDef | undefined>(() =>
 
 const { printingId, printOrder } = useCustomerOrderPrint()
 const formActions = computed<FormAction[]>(() => [
-  { label: t('common.save'), icon: 'mdi-content-save', handler: onSave, loading: saving.value, show: !readonly.value && ['draft', 'confirmed'].includes(orderStatus.value), cap: isEdit.value ? ['orders.create', 'orders.edit'] : 'orders.create' },
+  { label: t('common.save'), icon: 'mdi-content-save', handler: onSave, loading: saving.value, show: (!readonly.value && ['draft', 'confirmed'].includes(orderStatus.value)) || partyMoved.value, cap: isEdit.value ? ['orders.create', 'orders.edit'] : 'orders.create' },
   { label: t('invoicing.confirmOrder'), icon: 'mdi-check', color: 'success', handler: confirmOrder, show: isEdit.value && orderStatus.value === 'draft', cap: ['orders.create', 'orders.edit'] },
   { label: t('invoicing.convertToInvoice'), icon: 'mdi-swap-horizontal', color: 'info', handler: convertOrder, show: isEdit.value && ['confirmed', 'partially_delivered', 'delivered'].includes(orderStatus.value), cap: 'sales-docs.create' },
   { label: t('invoicing.completeOrder'), icon: 'mdi-check-all', variant: 'outlined', handler: completeOrder, show: isEdit.value && ['confirmed', 'partially_delivered', 'delivered'].includes(orderStatus.value), cap: ['orders.create', 'orders.edit'] },
@@ -726,6 +716,7 @@ async function onSave() { if (await save()) await backToList() }
  * (Confirm, Print, Convert): the form stays on what it saved. Otherwise it is „Запази", and the list follows.
  */
 async function save(quiet = false): Promise<boolean> {
+  if (partyOnly.value) return saveParty()
   const { valid } = (await formRef.value?.validate()) || { valid: true }
   if (!valid) return false
   if (!form.lines.some((l) => l.productId && (Number(l.quantity) || 0) > 0)) {
@@ -855,6 +846,7 @@ async function loadOrder(id?: string) {
     orderStatus.value = o.status
     orderNumber.value = o.orderNumber
     form.contactId = String(o.contactId || '')
+    storedContactId.value = form.contactId
     form.issueDate = o.issueDate?.split('T')[0] || ''
     form.requestedDeliveryDate = o.requestedDeliveryDate?.split('T')[0] || ''
     form.priority = o.priority || 'normal'

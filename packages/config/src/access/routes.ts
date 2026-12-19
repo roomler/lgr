@@ -327,6 +327,10 @@ export const EXACT_WRITES: ReadonlyMap<string, AccessRule> = new Map([
   // let a role that may only create articles do it.
   ['PUT warehouse/product/:id/suppliers/:supplierId', any('products.edit')],
   ['DELETE warehouse/product/:id/suppliers/:supplierId', any('products.edit')],
+  // #1391: an order's party, alone, in any status, is editing the order; what it made asks its own work in the
+  // controller (`order-party-change#documentsRefusal`, 403).
+  ['PUT invoicing/internal-orders/:id/contact', any('orders.create', 'orders.edit')],
+  ['PUT invoicing/orders/:id/groups/:groupId/supplier', any('orders.create', 'orders.edit')],
 
   // Shared vocabulary on products and contacts.
   ['POST tags', any('tags.edit')],

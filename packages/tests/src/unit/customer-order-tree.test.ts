@@ -52,10 +52,11 @@ const server = (over: Partial<Record<string, CustomerLineServerFigures>> = {}) =
 function build(
   lines: CustomerLineInput[],
   reservations: ServerReservation[] = [],
-  opts: { readonly?: boolean; canReserve?: boolean; requestedDeliveryDate?: string; server?: Record<string, CustomerLineServerFigures> } = {},
+  opts: { readonly?: boolean; linesLocked?: boolean; canReserve?: boolean; requestedDeliveryDate?: string; server?: Record<string, CustomerLineServerFigures> } = {},
 ) {
   return buildCustomerOrderTree(lines, reservations, {
     readonly: opts.readonly ?? false,
+    linesLocked: opts.linesLocked,
     canReserve: opts.canReserve ?? true,
     requestedDeliveryDate: opts.requestedDeliveryDate,
     server: opts.server ?? server(),
@@ -104,6 +105,11 @@ describe('a line with no reservation', () => {
     expect(n.actions).toEqual([])
     expect(kids(n)[0].actions).toEqual([])
     expect(kids(n)[0].reservation!.editable).toBe(false)
+  })
+
+  it('a partly delivered order keeps its lines, still reserved from (#1397: its full save is refused)', () => {
+    const n = lineNode(build([line()], [], { linesLocked: true }))
+    expect(n.actions.map((a) => a.type)).toEqual(['reserve'])
   })
 })
 

@@ -172,6 +172,18 @@ export async function updateOrder(id: string, body: SupplierOrderBody): Promise<
   return data
 }
 
+/**
+ * #1391: one supplier group's supplier alone, in any status (a completed or cancelled order too). That group's bills
+ * follow on the server; `kept` names a document that could not.
+ */
+export async function changeOrderGroupSupplier(id: string, groupId: string, supplierId: string): Promise<{
+  order: SupplierOrder
+  changed: { kept: Array<{ id: string; number: string; message: string }> }
+}> {
+  const { data } = await httpClient.put(orgPath(`${BASE}/${id}/groups/${groupId}/supplier`), { supplierId })
+  return data
+}
+
 /** FR-22.36: an invoice for one client's reservations on the order, as far as the order has delivered (`waiting`). */
 export interface Conversion {
   invoice: InvoiceDocument

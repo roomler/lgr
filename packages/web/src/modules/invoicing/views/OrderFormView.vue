@@ -66,11 +66,11 @@
                   no-filter
                   hide-details
                   class="flex-grow-1"
-                  :readonly="readonly"
+                  :readonly="supplierLocked(group)"
                   :loading="loadingContacts"
                   @update:search="(s: string) => onContactSearch(s, 'supplier')"
                 />
-                <v-btn v-if="!readonly" icon="mdi-magnify-expand" size="x-small" variant="text" tabindex="-1" :title="$t('invoicing.searchContact')" :aria-label="$t('invoicing.searchContact')" @click="openContactPicker({ kind: 'supplier', gi })" />
+                <v-btn v-if="!supplierLocked(group)" icon="mdi-magnify-expand" size="x-small" variant="text" tabindex="-1" :title="$t('invoicing.searchContact')" :aria-label="$t('invoicing.searchContact')" @click="openContactPicker({ kind: 'supplier', gi })" />
                 <ContactEditButton :contact-id="group.supplierId" :org-url="orgUrl()" size="x-small" @updated="refreshContact" />
               </div>
               <v-text-field v-model="group.reference" :label="$t('invoicing.reference')" hide-details style="max-width: 200px" :readonly="readonly" />
@@ -458,7 +458,6 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../store/app.store'
 import { createOrder, exportOrderGroup, getOrder, supplierOrderRoutes, updateOrder } from '../api/orders'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
-import { cursorWherePickLeft } from 'ui-shared/composables/pick-cursor'
 import { triggerBlobDownload } from 'ui-shared/composables/useInvoicingExport'
 import { upsertAmountInWords } from 'config/amount-in-words'
 import EntityFormShell, { type FormAction, type StatusDef } from 'ui-shared/components/EntityFormShell.vue'
@@ -489,7 +488,8 @@ import { internalOrderLineQuery } from '../composables/order-tree/links'
 import { buildSupplierOrderTree, createOrderFigures, lineNodeId } from '../composables/order-tree/supplier-order-tree'
 import type { TreeActionType, TreeNode } from '../composables/order-tree/types'
 import { useOrderFormBase } from '../composables/order-form/useOrderFormBase'
-import { fillPickedLines, orderStatusDef } from '../composables/order-form/shared'
+import { fillPickedLines, focusQuantityAfterPick, orderStatusDef } from '../composables/order-form/shared'
+import { useSupplierContactPicker, useSupplierOrderParty } from '../composables/order-form/order-party'
 import { emptyGroup, emptyLine, supplierGroupsFrom, supplierOrderBody, type AllocRow, type GroupRow, type LineRow } from '../composables/order-form/supplier-order'
 import { useStagedReservations } from '../composables/order-form/useStagedReservations'
 import { useAddingRow } from '../composables/order-form/useAddingRow'
@@ -570,32 +570,6 @@ function onProductsPicked(ps: any[]) {
   })
 }
 
-type ContactPickTarget = { kind: 'supplier'; gi: number } | { kind: 'client' } | { kind: 'draftClient' }
-const contactPickerOpen = ref(false)
-const contactPickerTarget = ref<ContactPickTarget | null>(null)
-function openContactPicker(target: ContactPickTarget) {
-  contactPickerTarget.value = target
-  contactPickerOpen.value = true
-}
-/** What the field the picker fills holds now: a deactivated contact stays choosable there, and nowhere else. */
-const contactPickerHeld = computed(() => {
-  const at = contactPickerTarget.value
-  if (!at) return null
-  if (at.kind === 'supplier') return form.supplierGroups[at.gi]?.supplierId ?? null
-  return at.kind === 'draftClient' ? draft.contactId : reserveDialog.contactId
-})
-function onContactPicked(c: any) {
-  const at = contactPickerTarget.value
-  if (!at) return
-  const id = adoptContact(c, at.kind === 'supplier' ? 'supplier' : 'client')
-  if (!id) return
-  if (at.kind === 'supplier') {
-    const group = form.supplierGroups[at.gi]
-    if (group) group.supplierId = id
-  } else if (at.kind === 'draftClient') draft.contactId = id
-  else reserveDialog.contactId = id
-}
-
 // ── line helpers ──
 /** Owner, 2026-12-14: the article made from the line (New Product beside its search) goes on it, as a picked one does. */
 function takeNewProduct(line: LineRow, p: any) { line.productId = p._id; line.description = p.name; onProductSelected(line, p) }
@@ -607,25 +581,12 @@ function onProductSelected(line: LineRow, product: any) {
   if (!line.quantity) line.quantity = 1
   focusLineQuantity(line)
 }
-/**
- * FR-28.27: after a pick the cursor goes to the line's quantity, deferred past the search closing (and a dialog
- * handing focus back). Only while the cursor is still where the pick left it (`ui-shared` `pick-cursor.ts`): on this
- * line's row, nowhere, or in Details while it leaves (#974). A user who has already moved on to another field keeps
- * it. The quantity field says which line it belongs to (`data-line-qty`).
- */
+/** FR-28.27: the cursor goes to the picked line's quantity (`shared.ts#focusQuantityAfterPick`). */
 function focusLineQuantity(line: LineRow) {
-  if (typeof document === 'undefined') return
-  setTimeout(() => {
+  focusQuantityAfterPick(() => {
     const gi = form.supplierGroups.findIndex((g) => g.lines.includes(line))
-    if (gi < 0) return
-    const id = lineNodeId(line, gi, form.supplierGroups[gi].lines.indexOf(line))
-    const input = document.querySelector<HTMLInputElement>(`[data-line-qty="${CSS.escape(id)}"] input`)
-    if (!input || input.disabled || input.readOnly) return
-    const row = input.closest('tr')
-    if (!cursorWherePickLeft(document.activeElement, document.body, (el) => !!row?.contains(el))) return
-    input.focus()
-    try { input.select() } catch { /* a number input may refuse select() */ }
-  }, 200)
+    return gi < 0 ? null : lineNodeId(line, gi, form.supplierGroups[gi].lines.indexOf(line))
+  }, () => document)
 }
 
 // ── #203: client reservations staged in the form, saved with the order (`reservationChanges`) ──
@@ -736,6 +697,14 @@ const { adding, draft, draftMessages, startAdding, commitAdding, cancelAdding, o
   t,
 })
 
+// ── the parties: the contact picker, and a saved group's supplier changed in every status (#1391, `order-party.ts`) ──
+const { contactPickerOpen, contactPickerTarget, openContactPicker, contactPickerHeld, onContactPicked } =
+  useSupplierContactPicker({ groups: () => form.supplierGroups, draft, reserveDialog, adoptContact })
+const { supplierLocked, movedGroups, rememberSuppliers, saveSuppliers } = useSupplierOrderParty({
+  base: { isEdit, readonly, saving, succeeded, refused, showSuccess, showError }, t, groups: () => form.supplierGroups,
+  orderId: () => route.params.id as string, markSaved: () => markSaved(),
+})
+
 // ── FR-28.46: a link can name the line, and the warehouse ──
 // `?line=<lineId>&allocation=<allocationId>` opens the card, the line (and the warehouse), scrolls to it and marks
 // it for a moment. An id that matches nothing opens the form as usual.
@@ -760,7 +729,7 @@ const statusDef = computed<StatusDef | undefined>(() =>
 
 const convertDialog = ref(false)
 const formActions = computed<FormAction[]>(() => [
-  { label: t('common.save'), icon: 'mdi-content-save', handler: onSave, loading: saving.value, show: !readonly.value, cap: isEdit.value ? ['orders.create', 'orders.edit'] : 'orders.create' },
+  { label: t('common.save'), icon: 'mdi-content-save', handler: onSave, loading: saving.value, show: !readonly.value || movedGroups.value.length > 0, cap: isEdit.value ? ['orders.create', 'orders.edit'] : 'orders.create' },
   { label: t('invoicing.sendOrder'), icon: 'mdi-send', color: 'success', handler: sendOrder, show: isEdit.value && orderStatus.value === 'draft', cap: ['orders.create', 'orders.edit'] },
   { label: t('invoicing.convertToInvoices'), icon: 'mdi-swap-horizontal', color: 'info', handler: () => { convertDialog.value = true }, show: isEdit.value && ['sent', 'partially_received', 'received'].includes(orderStatus.value), cap: 'sales-docs.create' },
   { label: t('invoicing.completeOrder'), icon: 'mdi-check-all', variant: 'outlined', handler: completeOrder, show: isEdit.value && ['sent', 'partially_received', 'received'].includes(orderStatus.value), cap: ['orders.create', 'orders.edit'] },
@@ -800,6 +769,7 @@ async function onSave() { if (await save()) await backToList() }
 
 /** Stored as the form shows it? `step` (Send saves first): quiet, the form stays, a reload drops what was staged. */
 async function save(step = false): Promise<boolean> {
+  if (readonly.value) return saveSuppliers()
   const { valid } = (await formRef.value?.validate()) || { valid: true }
   if (!valid) return false
   saving.value = true
@@ -866,6 +836,7 @@ async function loadOrder(id?: string, opts: { clearStaged?: boolean } = {}) {
     form.tags = o.tags || []
     // What the user opened or closed stays so across this reload: the tree keeps it, by the id of each row.
     form.supplierGroups = supplierGroupsFrom(o.supplierGroups)
+    rememberSuppliers(o.supplierGroups)
     // First-class reservations + names come with the response.
     reservations.value = data.reservations
     linkedInvoices.value = data.lookup.invoices
