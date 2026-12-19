@@ -394,7 +394,8 @@ export const fiscalDeviceController = new Elysia({ prefix: '/org/:orgId/fiscal/d
       const apart = closedByLgrsZ.length ? { closedByLgrsZ } : {}
       const next = closedByLgrsZ.map(s => `Session ${s.number} was closed by LGR's Z-report${s.zReportNumber ? ` No. ${s.zReportNumber}` : ''}`).join('; ')
       const nextDay = next ? ` ${next}; this Z-report closes the device's NEXT fiscal day (empty, or the sales rung after it), and each of them is closed without a fiscal report.` : ''
-      if ((body as any)?.confirmed !== true && sessions.length) {
+      const confirmed = (body as any)?.confirmed === true
+      if (!confirmed && sessions.length) {
         return status(409, {
           code: 'sessions_open',
           sessions,
@@ -402,7 +403,7 @@ export const fiscalDeviceController = new Elysia({ prefix: '/org/:orgId/fiscal/d
           message: `Sessions ${sessions.map(s => s.number).join(', ')} are open on this device's warehouse. A Z-report closes the device's day under them, and their close then reads 0.00 from the device. Close them first, or send it again with confirmed.${nextDay}`,
         })
       }
-      if ((body as any)?.confirmed !== true && closedByLgrsZ.length) {
+      if (!confirmed && closedByLgrsZ.length) {
         return status(409, { code: 'closed_by_lgrs_z', sessions: [], closedByLgrsZ, message: `${nextDay.trim()} Send it again with confirmed to print it.` })
       }
       // FR-9.12 (#1349, third review): a device that owes a session's Z prints that one, once: the page's Z IS the owed Z,

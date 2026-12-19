@@ -562,7 +562,7 @@ export async function closeSession(input: CloseInput): Promise<any> {
    * it throws. Nothing was sent to the device: the session is put back plainly (`release()`) and the person is told 503
    * `close_session_unread` in our words. Uncaught, a throw left the session `closing_control`, reopened later as a close
    * whose Z may have printed, with no Z ever sent. ⚠ A `release()` that throws too is logged, and the answer is the same
-   * 503: the session then stays `closing_control` until its lease lapses and is put back as any dead close is today
+   * 503: the session then stays `closing_control` until its lease lapses and is put back as every dead close is today
    * (`reopenDeadClose`, `zInDoubtAt`: a person's at their next press, the automatic close's by the pass). A database
    * that refuses the write leaves nothing better to write.
    */

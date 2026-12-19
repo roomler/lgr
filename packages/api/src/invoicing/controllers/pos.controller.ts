@@ -369,7 +369,7 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
      * this device (`lgrsZOn`, the close's own test): its day is closed, and it closes without a fiscal report, never "print
      * the Z on the device" (a second Z by hand). With the printer gate off and nothing holding the device anybody's press
      * does that; otherwise only a manager's close without a fiscal report does, and a cashier is told to ask one
-     * (`askManager`). LGR's Z on another device: as any session (#1266's `zOnDevice` when the close runs no Z).
+     * (`askManager`). LGR's Z on another device: like every other session (#1266's `zOnDevice` when the close runs no Z).
      */
     const closesHow = async () => {
       const byHand = await zIsTheDevices(orgId, device, connected)

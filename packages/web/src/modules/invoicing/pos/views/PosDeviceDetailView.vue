@@ -369,8 +369,7 @@
       <div class="text-caption text-medium-emphasis pa-2">{{ t('pos.device.noNotes') }}</div>
     </template>
 
-    <!-- The server named them: a Z closes the device's day under every session of its warehouse. -->
-    <!-- #1349 (twelfth review): with only sessions whose day LGR's Z closed it asks too, in words of their own. -->
+    <!-- The server named them: a Z closes the device's day under every session of its warehouse. #1349 (twelfth review): with only sessions whose day LGR's Z closed it asks too, in words of their own. -->
     <v-dialog :model-value="!!sessionsUnderZ.length || !!closedByLgrsZ.length" max-width="520" persistent data-testid="z-sessions-open">
       <v-card>
         <v-card-title>{{ t(sessionsUnderZ.length ? 'pos.device.reports.zSessionsOpenTitle' : 'pos.device.reports.zClosedByLgrsZTitle') }}</v-card-title>

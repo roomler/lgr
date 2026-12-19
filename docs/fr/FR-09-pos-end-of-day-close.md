@@ -96,10 +96,13 @@ requirements added since.
    from its first failure on (`closeNotRecorded.zPrinted`), and no later failure drops it. A close that would print or
    owe a Z on a session that carries LGR's Z prints nothing: it puts the session back as it was and answers
    `z_not_recorded` (a manager closes it without a fiscal report; the dialog offers no Retry), the automatic close too,
-   its device held or not; a fresh read that fails puts the session back plainly, 503 `close_session_unread`. With the
-   printer gate off such a session closes as without a fiscal report (`skipped`, LGR's Z kept), and the dialog says its
-   day was closed by LGR's Z No. …, never "print the Z on the device" (a second Z by hand). The device page's Z names
-   it apart, to close without a fiscal report, and asks no confirmation for it. A Tremol that refuses the Z
+   its device held or not; any read between the claim and the device's first command that fails puts the session back
+   plainly, 503 `close_session_unread`. With the printer gate off such a session, its Z printed on the device the close
+   resolves, closes as without a fiscal report (`skipped`, LGR's Z kept), and the dialog says its day was closed by
+   LGR's Z No. …, never "print the Z on the device" (a second Z by hand); LGR's Z on another device changes nothing, and
+   no close writes its device over the one LGR's Z printed on. A cashier's preview says a manager must close it when
+   their press would be refused. The device page's Z names it apart, to close without a fiscal report, and asks
+   (`closed_by_lgrs_z`): that Z closes the device's NEXT fiscal day. A Tremol that refuses the Z
    with a receipt open never says whose the receipt is, nor tells anyone to cancel it: a sale of LGR's cut by a dropped
    bridge or a restart may have left it. With a receipt seen left open there, or a document on that device in that org
    not proven (`pending` or `unknown`, every receipt type), it answers `device_receipt_open_in_doubt` (maybe that sale:
