@@ -474,10 +474,10 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
    * Global builds a move's copy; its files are kept outside the upload tree, and then this database
    * becomes the master's: empty, with the node's id and seal key and a node token for lgrai.app.
    */
-  async function onTheMaster(prepare?: (s: Shop, copy: { bundle: string; files: string }) => Promise<void>, onLgrai?: (s: Shop) => Promise<void>) {
+  async function onTheMaster(prepare?: (s: Shop, copy: { bundle: string; files: string }) => Promise<void>, onLgrai?: (s: Shop) => Promise<void>, pastPreflight?: (s: Shop) => Promise<void>) {
     const s = await shop()
     await onLgrai?.(s)
-    const built = await copying(s)
+    const built = await copying(s, pastPreflight)
     const [view] = await movesForNode(s.nodeId)
     const paths = await copyFor(s.nodeId, String(built._id))
     const bundle = join(scratch, `copy-${n}.ndjson.zst`)
@@ -631,8 +631,8 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
    * home row is lgrai.app's at the move back's epoch, and this server's record of that move back keeps the digests
    * it left with. lgrai.app's next move here carries what it verified at that move back.
    */
-  /** `onLgrai` runs on lgrai.app before it builds the copy. */
-  async function onTheMasterAgain(onLgrai?: (s: Shop) => Promise<void>) {
+  /** `onLgrai` runs on lgrai.app before it builds the copy; `pastPreflight` after its preflight (`copying`). */
+  async function onTheMasterAgain(onLgrai?: (s: Shop) => Promise<void>, pastPreflight?: (s: Shop) => Promise<void>) {
     const back = String(new mongoose.Types.ObjectId())
     let kept: Record<string, { count: number; sha256: string }> = {}
     const m = await onTheMaster(async (s, copy) => {
@@ -640,7 +640,7 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       kept = await homeDigests(db(), s.orgId)
       await OrgHome.create({ orgId: s.orgId, home: 'global', epoch: 2, state: 'active', since: new Date() } as any)
       await NodeState.create({ _id: `move:${back}`, value: { phase: 'left', at: new Date(), digests: kept } } as any)
-    }, onLgrai)
+    }, onLgrai, pastPreflight)
     Object.assign(m.lgrai.moves[0], { epochFrom: 2, epochTo: 3, takeOver: { moveBackId: back, epoch: 2, digests: kept, lineVersion: HOME_LINE_VERSION } })
     forgetAllHomes()
     const phase = async () => ((await NodeState.findById(`move:${m.moveId}`).lean()) as any)?.value
@@ -1046,6 +1046,26 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       expect(next.phase).toBe('reported')
       expect(next.takeOver).toBeUndefined()
       expect(await collectionDigests(db(), m.orgId)).toEqual(m.digests)
+    }, 120_000)
+
+    it('#1387: a take-over whose copy carries personal data fails past its licence, and says `personal_data_stays` in its first report and each later one', async () => {
+      // A timesheet past lgrai.app's preflight: the old copy here holds it too (imported without the border, as a
+      // re-seed would), so both proofs pass; the take-over's import, a move's first into this server, refuses it.
+      const m = await onTheMasterAgain(undefined, async s => {
+        await db().collection('timesheets').insertOne({ orgId: s.orgId, employeeId: new mongoose.Types.ObjectId(), date: new Date('2026-11-10'), hoursWorked: 8 })
+      })
+      expect(m.kept.timesheets?.count).toBe(1)
+      expect(await m.tick()).toBe(1)
+      await emptied(m)
+      const [first] = m.reported('/failed')
+      expect(first?.body.code).toBe('personal_data_stays')
+      expect(first?.body.reason).toContain('the copy carries timesheets')
+      expect(first?.body.reason).toContain(NO_COPY)
+      expect(await m.phase()).toMatchObject({ phase: 'failed', code: 'personal_data_stays', licence: { at: expect.any(Date) } })
+      // Until lgrai.app ends the move it hears the same again, the code with it (`endedPastTheLicence`).
+      expect(await m.tick()).toBe(1)
+      expect(m.reported('/failed').map(c => c.body)).toEqual([first!.body, first!.body])
+      expect(m.reported('/copied')).toHaveLength(0)
     }, 120_000)
 
     /**

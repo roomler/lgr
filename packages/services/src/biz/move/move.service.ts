@@ -118,7 +118,8 @@ export async function preflightMove(
   // `PERSONAL_DATA_MODELS` (its key row, an employee, a contract, an absence, a leave balance, a timesheet, a run or a
   // payslip). The master's first import refuses them as well (`move-bundle.ts`). The detail says what in words.
   const personal = await personalDataHeldIn(org)
-  add('personal_data_stays', !personal, `this organisation holds ${personal ? PERSONAL_DATA_WORDS[personal] : ''}: payroll and employees' personal data stay on lgrai.app, never on a store's server`)
+  // Passing, it says nothing: the failure's words name what the org holds.
+  add('personal_data_stays', !personal, personal ? `this organisation holds ${PERSONAL_DATA_WORDS[personal]}: payroll and employees' personal data stay on lgrai.app, never on a store's server` : undefined)
 
   const node: any = await ServerNode.findById(nodeId).lean()
   const registered = !!node && node.status === 'active' && (node.orgIds ?? []).some((id: unknown) => String(id) === orgId)

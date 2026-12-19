@@ -22,6 +22,49 @@ const { Types } = mongoose
 
 const SENSITIVE_FIELDS = new Set(['password', 'token', 'secret', 'apiKey', 'creditCard', 'oauthProviders'])
 
+/** The placeholder a value that is not stored reads as: a payroll entry's, a secret's. */
+export const WITHHELD = '[REDACTED]'
+
+/** FR-25 §3.12: why a sealed value is read. A reveal's entry keeps it (its old value), and the value never. */
+export const PAYROLL_REVEAL_REASONS = ['edit', 'declaration', 'employee_request', 'audit'] as const
+
+/** The entity types of payroll (FR-25 §3.11): an entry about one is payroll's whatever module its caller named. */
+const PAYROLL_ENTITY_TYPES: ReadonlySet<string> = new Set([
+  'employee', 'employment_contract', 'absence', 'leave_balance', 'timesheet', 'payroll_run', 'payroll_month', 'payslip',
+])
+
+const isIdValue = (v: unknown): boolean => {
+  if (v instanceof Types.ObjectId) return true
+  return typeof v === 'string' && /^[0-9a-f]{24}$/i.test(v)
+}
+
+/**
+ * A payroll value provably not a person's: an id (a field `…Id` holding one), a record's status (a code word), an
+ * employee NUMBER, a reveal's reason (one of its fixed words, as its old value). Anything else is withheld.
+ */
+function plainPayrollValue(entry: Pick<AuditEntry, 'action'>, field: string, side: 'old' | 'new', v: unknown): boolean {
+  if (v == null) return true
+  if (field === 'employeeNumber') return typeof v === 'string'
+  if (field === 'status') return typeof v === 'string' && /^[a-z_]{1,32}$/.test(v)
+  if (/^[A-Za-z]*Id$/.test(field)) return isIdValue(v)
+  return entry.action === 'reveal' && side === 'old' && (PAYROLL_REVEAL_REASONS as readonly unknown[]).includes(v)
+}
+
+/**
+ * FR-25 §3.11 ("never in: … audit payloads"): an entry of payroll never carries a person's values. Each change keeps its
+ * field's name, and its old and new values read `[REDACTED]`, but what is provably not a person's
+ * (`plainPayrollValue`). Every entry is stored through here (`auditDoc`, and a create's looked-up values), so no caller
+ * can say otherwise: a payslip's gross and net, an employee's name or email, a contract's pay, a run's lines.
+ */
+export function storedChanges(entry: Pick<AuditEntry, 'action' | 'module' | 'entityType'>, changes: AuditChange[] | undefined): AuditChange[] | undefined {
+  if (!changes || (entry.module !== 'payroll' && !PAYROLL_ENTITY_TYPES.has(entry.entityType))) return changes
+  return changes.map(c => ({
+    field: c.field,
+    oldValue: plainPayrollValue(entry, c.field, 'old', c.oldValue) ? (c.oldValue ?? null) : WITHHELD,
+    newValue: plainPayrollValue(entry, c.field, 'new', c.newValue) ? (c.newValue ?? null) : WITHHELD,
+  }))
+}
+
 /** One changed field, as an entry stores it. */
 export interface AuditChange { field: string; oldValue: unknown; newValue: unknown }
 
@@ -208,7 +251,7 @@ async function writeEntry(entry: AuditEntry, keep: boolean): Promise<'trail' | '
   try {
     doc = auditDoc(entry)
     // A create that says nothing of what it made carries the values the record was made with. Never throws.
-    if (entry.action === 'create' && !doc.changes?.length) doc.changes = await createdValues(entry)
+    if (entry.action === 'create' && !doc.changes?.length) doc.changes = storedChanges(entry, await createdValues(entry))
     await AuditLog.create(doc)
     return 'trail'
   } catch (err) {
@@ -262,7 +305,7 @@ function auditDoc(entry: AuditEntry) {
     entityName: entry.entityName,
     unpNumber: entry.unpNumber,
     correlationId: entry.correlationId ? idOrString(entry.correlationId) : undefined,
-    changes: changesOf(entry.changes),
+    changes: storedChanges(entry, changesOf(entry.changes)),
     ipAddress: entry.ipAddress,
     userAgent: entry.userAgent,
     via: viaOf(entry),

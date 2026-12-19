@@ -4,6 +4,7 @@ import { personalDataLockedBody } from '../../lib/personal-data-answer.js'
 import { UnsupportedPayrollCaseError } from 'services/biz/payroll/bg/engine'
 import { PayrollParameterMissingError } from 'services/biz/payroll/bg/parameters'
 import { DeveloperEikMissingError } from 'services/biz/payroll/bg/import.service'
+import { PAYROLL_REVEAL_REASONS } from 'services/biz/audit-log.service'
 
 /**
  * FR-25 §3.12: a missing or wrong key is a 503 with a name, never a blank. Anything else is a bug. #1387: in words a
@@ -24,7 +25,7 @@ export function payrollAnswer(status: any, e: unknown) {
 
 export const PERSONAL_REFUSAL = { message: 'Permission required: payroll.personal', code: 'permission_required' }
 
-/** Why a sealed value is being read. It goes in the audit row, and the value never does. */
-export const REVEAL_REASON = t.Union([t.Literal('edit'), t.Literal('declaration'), t.Literal('employee_request'), t.Literal('audit')])
+/** Why a sealed value is being read. It goes in the audit row, and the value never does (`audit-log.service.ts#storedChanges`). */
+export const REVEAL_REASON = t.Union(PAYROLL_REVEAL_REASONS.map(r => t.Literal(r)))
 
 export const RECORD_REFUSAL = { message: 'The read could not be recorded, so it was refused', code: 'audit_unavailable' }

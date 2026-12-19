@@ -163,6 +163,9 @@ describe('the borders of a move (FR-20.79, FR-25 §3.11)', () => {
     const s = await shop()
     const failed = async () => (await preflightMove(String(s.orgId), s.nodeId, s.allow)).checks.filter(c => !c.ok).map(c => c.name)
     expect(await failed()).toEqual([])
+    // #1387: passing, the check carries no failure text.
+    const passing = (await preflightMove(String(s.orgId), s.nodeId, s.allow)).checks.find(c => c.name === 'personal_data_stays')
+    expect(passing).toEqual({ name: 'personal_data_stays', ok: true })
     // An employee with nothing sealed: not a books org, and still refused.
     const plain = await Employee.create({ orgId: s.orgId, ...newEmployee() } as any)
     expect(await failed()).toEqual(['personal_data_stays'])
@@ -327,6 +330,29 @@ describe("a master refuses every payroll write, before any database work (#1387)
     await refusedWithItsWords(await call(m.org._id, 'POST', '/payroll/import/employees', m.token, { dryRun: false, people: [] }))
     expect(await counts()).toEqual(before)
     expect(await PayrollRun.collection.findOne({ _id: new mongoose.Types.ObjectId(m.run) })).toEqual(runBefore)
+  }, 60_000)
+
+  it('a foreign org\'s URL still gets the tenant guard\'s 403, and no session a 401, before the 409', async () => {
+    // Another org's admin, made before this process turns master.
+    const stranger = await adminOf((await createTestOrg())._id)
+    const m = await masterWithPayroll()
+    const writes: Array<[string, string, unknown]> = [
+      ['POST', '/payroll/employee', newEmployee()],
+      ['POST', `/payroll/run/${m.run}/calculate`, {}],
+      ['PUT', `/payroll/employee/${m.employee}`, { firstName: 'Ivanka' }],
+      ['POST', '/payroll/timesheet', { employeeId: m.employee, date: '2026-11-10', hoursWorked: 8, overtimeHours: 0, type: 'regular', status: 'submitted' }],
+    ]
+    for (const [method, path, body] of writes) {
+      const anonymous = await app.handle(new Request(`http://localhost/api/org/${String(m.org._id)}${path}`, {
+        method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      }))
+      expect({ path, status: anonymous.status }).toEqual({ path, status: 401 })
+      const foreign = await call(m.org._id, method, path, stranger, body)
+      expect({ path, status: foreign.status }).toEqual({ path, status: 403 })
+      expect((await foreign.json()).code).not.toBe('personal_data_on_lgrai_only')
+    }
+    // The org's own admin meets the 409.
+    await refusedWithItsWords(await call(m.org._id, 'POST', '/payroll/employee', m.token, newEmployee()))
   }, 60_000)
 
   it('every writing route of the payroll API, walked from the route table, is refused; its reads answer', async () => {

@@ -464,3 +464,16 @@ on a missing key (`personal_data_locked`, with the KEK's words). Now each border
     no row locked: another process may have just made it.
 - Not yet: the web app on a master still offers the payroll pages; a person meets the refusal's words there.
 - Tests: `integration/personal-data-on-master.flow.test.ts` (15), each seen red against the refusal taken out.
+- **The third round (the second fresh review).** Payroll's audit entries carried values in clear: a payslip's update
+  its gross and net, an employee's its old and new name and email, a contract's create its position. Production held
+  none such (its reveal entries carry field names and fixed words only, and no payroll `update` entry existed), so no
+  migration.
+  - ⚠ **An audit entry of payroll keeps field names only** (FR-25 §3.11, #1387): `audit-log.service.ts#storedChanges`,
+    where every entry is stored, writes each change's old and new values as `[REDACTED]` for `module: 'payroll'` or a
+    payroll entity type, a create's looked-up values included. It keeps only an id (a `…Id` field holding one), a status
+    word, the employee number and a reveal's reason (`PAYROLL_REVEAL_REASONS`, which `REVEAL_REASON` is built from). A
+    field that is provably not a person's joins `plainPayrollValue` there, never a caller's own diff: a caller cannot
+    opt out.
+  - A take-over refused for personal data says `personal_data_stays` in its first report and each later one; a passing
+    `personal_data_stays` check carries no text; a foreign org's URL on a master's payroll route still gets the tenant
+    guard's 403, and no session a 401, before the 409. Each has its test, seen red.
