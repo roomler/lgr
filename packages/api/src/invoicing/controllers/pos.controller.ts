@@ -19,7 +19,7 @@ import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { buildSessionReport, reportErrorCode, reportErrorRef, type SessionReport } from 'services/biz/cash-register/session-report'
 import { owedZDoor } from '../lib/owed-z.js'
 import {
-  carriesLgrsZ, closeIsDead, closeSession, closedAutomatically, deviceName, lgrsZDevice, lgrsZOf, lgrsZOn, expectedTotals, interruptedAnswer, printSessionReport, reopenDeadClose, tellInterruptedOnce, resolveFiscalDeviceForClose, sessionReportDevice, withWhatTheCloseBooks,
+  carriesLgrsZ, closeIsDead, closeSession, closedAutomatically, deviceName, lgrsZDevice, lgrsZOf, lgrsZOn, expectedTotals, interruptedAnswer, printSessionReport, reopenDeadClose, afterLostReopen, SESSION_PUT_BACK, tellInterruptedOnce, resolveFiscalDeviceForClose, sessionReportDevice, withWhatTheCloseBooks,
 } from '../lib/session-close.js'
 import { fiscalCapabilities } from 'fiscal/capabilities'
 import { accessRefusal, can, grantOf } from 'services/biz/access/evaluate'
@@ -250,10 +250,16 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       const closing: any = await POSSession.findOne({ orgId, cashierId: user.id, status: 'closing_control' }).lean().exec()
       if (closing) {
         if (!closeIsDead(closing)) return status(409, { ...SESSION_CLOSING, sessionNumber: closing.sessionNumber })
-        // #1349 (eighteenth review): one whose Z was never sent is open again as it was, nothing in doubt: the cashier's session.
-        if (await reopenDeadClose(orgId, closing, user) === 'not_sent') return status(400, { message: 'You already have an open session' })
+        // #1349 (eighteenth review): one whose Z was never sent is open again as it was, nothing in doubt: the cashier's
+        // session, which the terminal loads (`session_put_back`, nineteenth review: by its code, in the org's language).
+        const back = await reopenDeadClose(orgId, closing, user)
+        // Nineteenth review: another press reopened it at the same moment: answered by what it left, "may have printed"
+        // only when that was in doubt; closed by that press meanwhile, nothing of this cashier's is open, and this goes on.
+        const { now, inDoubt } = back ? { now: null, inDoubt: false } : await afterLostReopen(orgId, String(closing._id))
         // One that carries LGR's Z is told so, never "may have printed" (#1349, ninth review).
-        return status(409, { ...interruptedAnswer(closing), sessionNumber: closing.sessionNumber })
+        if (back === 'in_doubt' || inDoubt) return status(409, { ...interruptedAnswer(now ?? closing), sessionNumber: closing.sessionNumber })
+        if (back === 'not_sent' || now?.status === 'open') return status(400, { ...SESSION_PUT_BACK, sessionNumber: closing.sessionNumber })
+        if (now?.status === 'closing_control') return status(409, { ...SESSION_CLOSING, sessionNumber: closing.sessionNumber })
       }
 
       let fiscal: Awaited<ReturnType<typeof getFiscalContext>>
@@ -585,7 +591,7 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
         }
       }
 
-      const session = await r.posSessions.findOne({ id, orgId } as any) as any
+      let session = await r.posSessions.findOne({ id, orgId } as any) as any
       if (!session) return status(404, { message: 'POS session not found' })
 
       // The cashier who owns the session may close it; anyone else needs a manager role.
@@ -597,9 +603,14 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       // told, whichever won the write: the Z may have printed, and only a person looking at the device knows
       // which way on, so neither may run a second Z unasked.
       // #1349 (eighteenth review): one whose Z was never sent (`closeZUnsent`) is put back plainly, nothing to tell, and this
-      // press closes it.
-      if (mayClose && closeIsDead(session) && await reopenDeadClose(orgId, session, user) !== 'not_sent') {
-        return status(409, interruptedAnswer(session))
+      // press closes it. Nineteenth review: a press that lost the reopen to another at the same moment reads the session
+      // again: told "may have printed" only when the winner put it back in doubt. Open again, this press closes it, the way
+      // every press on an open session does (one claim wins); being closed by the winner, it says so ("already being closed").
+      if (mayClose && closeIsDead(session)) {
+        const back = await reopenDeadClose(orgId, session, user)
+        const lost = back ? null : await afterLostReopen(orgId, id)
+        if (lost?.now) session = lost.now
+        if (back === 'in_doubt' || lost?.inDoubt) return status(409, interruptedAnswer(session))
       }
       // FR-9.11: the automatic close died in its Z, or could not record it, and nobody was there: the first press is told.
       // ⚠ Its Z printed and could not be recorded: the session carries LGR's Z, and the person is told the fiscal day is

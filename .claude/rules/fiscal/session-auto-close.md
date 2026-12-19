@@ -168,7 +168,9 @@ session carries). Tests:
   failure is never the device's**: the renewal in the turn reached the Z's catch, `fiscalFailure` read it as
   `device_error` ("may have printed"), the device went `status: 'error'` and the raw database text reached the session
   and the screen. A `release()` that throws too is logged and the answer is the same 503: the session then waits out its
-  lease, and goes back plainly (`closeZUnsent`, below). ⚠ **The turn's opener too** (fourteenth review): `owed-z.ts#openTurn`
+  lease, and goes back plainly (`closeZUnsent`, below). The home guard's refusal there (an org freezing for a move: the
+  renewal, the record's removal before the Z or by hand) is `unread` too, and rethrown once the session is back: 409
+  `org_home_elsewhere`, as the opener's (nineteenth review), never 503 "could not be read". ⚠ **The turn's opener too** (fourteenth review): `owed-z.ts#openTurn`
   turns a throw of `settleOwedZInTurn` into `OwedZOpenerError` (`onDevice`: after its first command to the device). Before it,
   `close_session_unread`; after it (an owed Z of an earlier session printed, or may have, and its record failed; or the
   renewal in the turn threw after the opener printed one, `CloseUnreadError.afterOwedZ`: only an answer with a `z`, never
@@ -191,7 +193,7 @@ session carries). Tests:
   `Error`, took the device-failure branch: "may have printed", `zInDoubtAt`, the device `error`, `z_report_failed`; the
   automatic close owed it `unknown`). The Z's catch asks `openerThrew` before `fiscalFailure`: a `HomeElsewhereError`
   puts the session back plainly (best effort, logged) and is rethrown (409 `org_home_elsewhere`; the automatic close's
-  pass logs it); anything else is `unread` (`close_not_run_owed_z` when the opener reached the device). Never
+  pass logs it; all of it in `unread` since the nineteenth review); anything else is `unread` (`close_not_run_owed_z` when the opener reached the device). Never
   `zInDoubtAt`, never owed, never the device `error`. ⚠ **Every other door rethrows what is not the device's**
   (`owed-z.ts#notTheDevices`, installed into `fiscal/errors.ts`), **by name and cause only** (seventeenth review):
   `OwedZOpenerError` (anything the opener threw), `HomeElsewhereError`, and the database's (`Mongo…`, `BSON…`,
@@ -231,8 +233,20 @@ session carries). Tests:
   by a close whose Z is the device's by hand (the gate off); a close without a fiscal report never carries it. A dead
   close that still carries it never sent its Z, and `reopenDeadClose` puts it back plainly (`not_sent`): no `zInDoubtAt`,
   not failed, its `zNotRun` kept, nobody told, and the automatic close may take it again; a person's press then closes
-  it, and the cashier's open (#454) finds it open. In a real freeze the guard refuses the opener's write and the
-  put-back alike, and the session waited out its lease to be reopened "may have printed", a person's for good. Without
-  the mark (sent, by hand, without a fiscal report, or an older pod's close) it is in doubt as before.
+  it, and the cashier's open (#454) finds it open (400 `session_put_back`, in the org's language; the terminal loads that
+  session). In a real freeze the guard refuses the opener's write and the put-back alike, and the session waited out its
+  lease to be reopened "may have printed", a person's for good. Without the mark (sent, by hand, without a fiscal
+  report, or an older pod's close) it is in doubt as before.
+  ⚠ **The record is the claim's own** (nineteenth review): `closeZUnsent` holds the claim's lease (the value of
+  `closeLeaseUntil`, written by the claim and by `renewLease` alike), and `reopenDeadClose` puts back plainly only when
+  the two are equal (`$expr`) and it is a date. A pod of a release before it (master `68679d2b9`) never knew the field:
+  a version mix left a record behind (this release's claim died before its Z; an older pod reopened it "may have
+  printed", leaving the field; a person closed it there, its Z printed, the process died before the commit), and a
+  record trusted as it stood put that close back plainly: a press then printed a SECOND Z. An older pod's claim,
+  renewal or reopen writes the lease alone, so the two differ, and that close is in doubt. A record that is no date
+  (`true`) proves nothing. ⚠ **Two presses at once on such a dead close**: the one that loses the reopen
+  (`reopenDeadClose` false) reads the session again and answers by it (`afterLostReopen`): "may have printed" only when
+  the winner put it back in doubt; open again, it closes as any press does (one claim wins); being closed by the winner,
+  "already being closed" (the cashier's open: `session_put_back`, or `session_closing`).
 - The owed Z's answer reaches the session's stored report too (`report.zReportNumber`, `owed-z.ts#reportHasZ`): its
   close stored the report before the Z printed.

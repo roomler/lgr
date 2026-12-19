@@ -8,7 +8,7 @@ import { createTestAccount, createTestContact, createTestFiscalDevice } from '..
 import { AUTO_CLOSE_TURN_WAIT_MS, autoCloseTick, closeMomentInWindow, lastCloseMoment } from 'api/src/invoicing/lib/session-auto-close'
 import {
   closeSession, autoClosable, CLOSE_INTERRUPTED_ERROR, CLOSE_LEASE_MS, CLOSE_NOT_RECORDED_ERROR, CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR, CLOSE_NOT_RECORDED_Z_ON_DEVICE_ERROR,
-  OWED_Z_LEASE_MS, Z_NOT_RECORDED, lgrsZOf,
+  OWED_Z_LEASE_MS, Z_NOT_RECORDED, lgrsZOf, reopenDeadClose,
 } from 'api/src/invoicing/lib/session-close'
 import { noteReceiptCommand } from 'fiscal/receipt-left'
 import { EltradeSimulator } from '../helpers/eltrade-simulator'
@@ -3456,11 +3456,15 @@ describe('the automatic close after the seventh review (FR-9.11, FR-9.12)', () =
       thrown: () => [attempt.state.thrown, putBack.state.thrown],
     }
   }
-  /** Left by the freeze: still closing, its Z never sent (`closeZUnsent`); then its lease lapses. */
+  /**
+   * Left by the freeze: still closing, its Z never sent (`closeZUnsent`, its claim's lease: nineteenth review); then its
+   * lease lapses, as time does: both stand where they stood, in the past.
+   */
   async function leftClosingThenLapsed(w: TillWorld) {
     const left = await sessionOf(w.sessionId)
-    expect({ status: left.status, closeZUnsent: left.closeZUnsent }).toEqual({ status: 'closing_control', closeZUnsent: true })
-    await POSSession.updateOne({ _id: w.sessionId }, { $set: { closeLeaseUntil: new Date(Date.now() - 60_000) } }).exec()
+    expect({ status: left.status, closeZUnsent: left.closeZUnsent }).toEqual({ status: 'closing_control', closeZUnsent: left.closeLeaseUntil })
+    expect(left.closeZUnsent).toBeInstanceOf(Date)
+    await lapse(w)
   }
   /** Closed by the automatic close, the owed Z first: nothing in doubt, nobody told "may have printed". */
   async function closedByThePass(w: TillWorld, earlier: string) {
@@ -3487,7 +3491,11 @@ describe('the automatic close after the seventh review (FR-9.11, FR-9.12)', () =
     await leftClosingThenLapsed(w)
     // The reopen on the home: the cashier opening a session meets the dead close (#454), which goes back as it was.
     const opened = await w.call('POST', '/trade/pos/session', { warehouseId: String(w.warehouse._id), openingBalance: 0, currency: 'EUR' })
-    expect(opened.status).toBe(400)
+    // Nineteenth review: by its code, in the org's language, and the terminal loads that session (`PosTerminalView.vue`).
+    expect({ status: opened.status, code: opened.json.code }).toEqual({ status: 400, code: 'session_put_back' })
+    const key = receiptRefusalKey(opened.json)
+    expect(key).toBe('pos.close.putBack')
+    for (const loc of LOCALES) expect(typeof textOf(catalogue(loc), key!)).toBe('string')
     const s = await sessionOf(w.sessionId)
     expect({ status: s.status, zInDoubtAt: s.zInDoubtAt, fiscalStatus: s.fiscalStatus, fiscalError: s.fiscalError, closeLeaseUntil: s.closeLeaseUntil })
       .toEqual({ status: 'open', zInDoubtAt: undefined, fiscalStatus: undefined, fiscalError: undefined, closeLeaseUntil: undefined })
@@ -3515,7 +3523,7 @@ describe('the automatic close after the seventh review (FR-9.11, FR-9.12)', () =
 
   it('a press on a dead close that never sent its Z closes it, one Z, nobody told "may have printed"', async () => {
     const w = await world()
-    await POSSession.updateOne({ _id: w.sessionId }, { $set: { status: 'closing_control', closeZUnsent: true, closeLeaseUntil: new Date(Date.now() - 60_000) } }).exec()
+    await deadBeforeItsZ(w)
     const r = await press(w, {})
     expect({ status: r.status, fiscalStatus: r.json.fiscalStatus }).toEqual({ status: 200, fiscalStatus: 'closed' })
     expect(await audits(w, 'close_interrupted')).toBe(0)
@@ -3589,6 +3597,163 @@ describe('the automatic close after the seventh review (FR-9.11, FR-9.12)', () =
     reconnect(w)
     expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([])
     expect(zAsked(w) + zAsked(v)).toBe(0)
+  })
+  // ── The nineteenth review ─────────────────────────────────────────────────────────────────────────────────────
+
+  /** A claim's lease lapses as time does: the lease and its record of a Z not sent stay equal, both in the past. */
+  async function lapse(w: TillWorld) {
+    const lapsed = new Date(Date.now() - 60_000)
+    await POSSession.collection.updateOne({ _id: new mongoose.Types.ObjectId(w.sessionId) }, { $set: { closeLeaseUntil: lapsed, closeZUnsent: lapsed } })
+  }
+  /** A close of this release that claimed the session and died before its Z command: its record is its lease. */
+  async function deadBeforeItsZ(w: TillWorld, extra: Record<string, unknown> = {}) {
+    await POSSession.updateOne({ _id: w.sessionId }, { $set: { status: 'closing_control', ...extra } }).exec()
+    await lapse(w)
+  }
+  /** The last write before the Z command (`beforeZ`): the record's removal alone, conditional on this close's hold. */
+  const beforeZWrite = (_filter: any, update: any) => !!update?.$unset?.closeZUnsent && !update.$set
+
+  it('a record an older pod\'s reopen and claim left behind is not this claim\'s: the dead close is in doubt, and no second Z prints', async () => {
+    const w = await world()
+    const v = await world()
+    // This release's close claimed, and died before its Z command.
+    await deadBeforeItsZ(w)
+    // An older pod (master 68679d2b9) never knew the record: its reopen leaves it ("may have printed")...
+    const _id = new mongoose.Types.ObjectId(w.sessionId)
+    await POSSession.collection.updateOne({ _id }, {
+      $set: { status: 'open', fiscalStatus: 'failed', zInDoubtAt: new Date(), fiscalError: CLOSE_INTERRUPTED_ERROR },
+      $unset: { closeClientKey: '', closeRequestHash: '', closeLeaseUntil: '', autoCloseClaimedAt: '', zNotRun: '' },
+    })
+    // ...and a person's close on it claims with a lease alone; its Z printed, and its process died before the commit.
+    await POSSession.collection.updateOne({ _id }, { $set: { status: 'closing_control', closeLeaseUntil: new Date(Date.now() - 30_000) } })
+    // A record that is no date (`true`, the eighteenth review's) proves nothing either.
+    await POSSession.collection.updateOne({ _id: new mongoose.Types.ObjectId(v.sessionId) }, { $set: { status: 'closing_control', closeZUnsent: true, closeLeaseUntil: new Date(Date.now() - 60_000) } })
+    for (const x of [w, v]) {
+      const r = await press(x, {})
+      expect({ status: r.status, code: r.json.code }).toEqual({ status: 409, code: 'close_interrupted' })
+      const s = await sessionOf(x.sessionId)
+      expect({ status: s.status, fiscalError: s.fiscalError, inDoubt: !!s.zInDoubtAt, closeZUnsent: s.closeZUnsent })
+        .toEqual({ status: 'open', fiscalError: CLOSE_INTERRUPTED_ERROR, inDoubt: true, closeZUnsent: undefined })
+    }
+    expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([])
+    expect(zAsked(w) + zAsked(v)).toBe(0)
+  })
+
+  it('the hold gone at the last write before the Z (another press took the session): no Z is sent, close_taken_over, the device untouched', async () => {
+    const w = await world()
+    const before = (await FiscalDevice.findById(w.deviceId).lean<any>().exec()).status
+    // At that write its lease lapsed, and another press claimed the session.
+    const theirs = new Date(Date.now() + CLOSE_LEASE_MS)
+    const real = POSSession.updateOne.bind(POSSession)
+    const spy = spyOn(POSSession, 'updateOne').mockImplementation(((filter: any, update: any, ...rest: any[]) => {
+      const q: any = (real as any)(filter, update, ...rest)
+      if (!beforeZWrite(filter, update)) return q
+      const exec = q.exec.bind(q)
+      q.exec = async (...a: any[]) => {
+        await POSSession.collection.updateOne({ _id: new mongoose.Types.ObjectId(w.sessionId) }, { $set: { closeLeaseUntil: theirs, closeZUnsent: theirs } })
+        return exec(...a)
+      }
+      return q
+    }) as any)
+    let r: { status: number; json: any }
+    try {
+      r = await press(w, {})
+    } finally {
+      spy.mockRestore()
+    }
+    expect({ status: r.status, code: r.json.code }).toEqual({ status: 400, code: 'close_taken_over' })
+    expect(zAsked(w)).toBe(0)
+    const s = await sessionOf(w.sessionId)
+    expect({ status: s.status, closeLeaseUntil: s.closeLeaseUntil, inDoubt: !!s.zInDoubtAt }).toEqual({ status: 'closing_control', closeLeaseUntil: theirs, inDoubt: false })
+    expect((await FiscalDevice.findById(w.deviceId).lean<any>().exec()).status).toBe(before)
+  })
+
+  it('the last write before the Z that throws (the database): no Z is sent, 503 close_session_unread, put back, the device untouched', async () => {
+    const w = await world()
+    await unreadAndPutBack(w, () => press(w, {}), afterClaimThrows(w, POSSession, 'updateOne', beforeZWrite, driversFailure))
+  })
+
+  it('in a freeze, the last write before the Z refused by the home guard: 409 org_home_elsewhere, put back, no Z, the device untouched', async () => {
+    const w = await world()
+    const refused = afterClaimThrows(w, POSSession, 'updateOne', beforeZWrite, () => new HomeElsewhereError(String(w.org._id), { home: 'global', state: 'active' } as any))
+    let r: { status: number; json: any }
+    try {
+      r = await press(w, {})
+    } finally {
+      refused.restore()
+    }
+    expect(refused.state.thrown).toBe(1)
+    expect({ status: r.status, code: r.json.code }).toEqual({ status: 409, code: 'org_home_elsewhere' })
+    const s = await sessionOf(w.sessionId)
+    expect({ status: s.status, closeLeaseUntil: s.closeLeaseUntil, inDoubt: !!s.zInDoubtAt, fiscalStatus: s.fiscalStatus }).toEqual({ status: 'open', closeLeaseUntil: undefined, inDoubt: false, fiscalStatus: undefined })
+    expect((await FiscalDevice.findById(w.deviceId).lean<any>().exec()).status).not.toBe('error')
+    expect(zAsked(w)).toBe(0)
+  })
+
+  /**
+   * Two presses at once on a dead close that never sent its Z: the other press wins the reopen at the moment this one
+   * writes (`winner`), and this one answers by what the winner left.
+   */
+  function losesTheReopen(w: TillWorld, winner: () => Promise<void>) {
+    const real = POSSession.findOneAndUpdate.bind(POSSession)
+    let seen = 0
+    const spy = spyOn(POSSession, 'findOneAndUpdate').mockImplementation(((filter: any, ...rest: any[]) => {
+      const q: any = (real as any)(filter, ...rest)
+      if (seen || !filter?.$expr || String(filter._id) !== w.sessionId) return q
+      seen++
+      const exec = q.exec.bind(q)
+      q.exec = async (...a: any[]) => {
+        await winner()
+        return exec(...a)
+      }
+      return q
+    }) as any)
+    return { restore: () => spy.mockRestore(), seen: () => seen }
+  }
+
+  it('two presses at once on a dead close that never sent its Z: the loser is never told "may have printed"', async () => {
+    const w = await world()
+    const v = await world()
+    for (const x of [w, v]) await deadBeforeItsZ(x)
+    const user = (x: TillWorld) => ({ id: String(x.user._id), operatorCode: '0001' })
+    // w: the winner put it back, open again: the loser's press closes it, one Z.
+    const open = losesTheReopen(w, async () => { expect(await reopenDeadClose(String(w.org._id), await sessionOf(w.sessionId), user(w))).toBe('not_sent') })
+    let r: { status: number; json: any }
+    try {
+      r = await press(w, {})
+    } finally {
+      open.restore()
+    }
+    expect(open.seen()).toBe(1)
+    expect({ status: r.status, fiscalStatus: r.json.fiscalStatus }).toEqual({ status: 200, fiscalStatus: 'closed' })
+    expect(zs(w)).toBe(1)
+    // v: the winner put it back and is closing it now: the loser is told so, and sends nothing.
+    const closing = losesTheReopen(v, async () => {
+      expect(await reopenDeadClose(String(v.org._id), await sessionOf(v.sessionId), user(v))).toBe('not_sent')
+      await POSSession.collection.updateOne({ _id: new mongoose.Types.ObjectId(v.sessionId) }, { $set: { status: 'closing_control', closeLeaseUntil: new Date(Date.now() + CLOSE_LEASE_MS) } })
+    })
+    try {
+      r = await press(v, {})
+    } finally {
+      closing.restore()
+    }
+    expect(closing.seen()).toBe(1)
+    expect({ status: r.status, code: r.json.code, message: r.json.message }).toEqual({ status: 400, code: undefined, message: 'Session is already being closed' })
+    expect(zAsked(v)).toBe(0)
+    expect(await audits(w, 'close_interrupted') + await audits(v, 'close_interrupted')).toBe(0)
+  })
+
+  it('a person\'s refused close the pass took over, dead before its Z: put back keeping its zNotRun, and the pass closes it', async () => {
+    const w = await world()
+    const error = 'The fiscal device refused: not allowed now'
+    await POSSession.updateOne({ _id: w.sessionId }, { $set: { fiscalStatus: 'failed', fiscalError: error, zNotRun: { at: new Date(), error } } }).exec()
+    await deadBeforeItsZ(w, { autoCloseClaimedAt: new Date() })
+    expect(await reopenDeadClose(String(w.org._id), await sessionOf(w.sessionId), null)).toBe('not_sent')
+    const s = await sessionOf(w.sessionId)
+    expect({ status: s.status, fiscalStatus: s.fiscalStatus, fiscalError: s.fiscalError, zNotRun: s.zNotRun?.error, inDoubt: !!s.zInDoubtAt, closeZUnsent: s.closeZUnsent })
+      .toEqual({ status: 'open', fiscalStatus: 'failed', fiscalError: error, zNotRun: error, inDoubt: false, closeZUnsent: undefined })
+    expect((await autoCloseTick(AFTER_TIME)).outcomes).toEqual([{ sessionId: w.sessionId, closed: true, fiscalStatus: 'closed' }])
+    expect(zs(w)).toBe(1)
   })
 })
 

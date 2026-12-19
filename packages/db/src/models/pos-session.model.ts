@@ -155,8 +155,11 @@ export interface IPOSSession extends Document {
    * Z is the device's by hand (the printer gate off). A dead close that still carries it goes back plainly
    * (`reopenDeadClose`): never `zInDoubtAt`, and the automatic close may take it again. Without it (sent, by hand, without
    * a fiscal report, or an older pod's close) a dead close may have printed.
+   * Nineteenth review: it holds this claim's lease (the value of `closeLeaseUntil`, renewed with it), so it is the record
+   * of this claim alone. An older pod's claim, renewal or reopen leaves the two unequal, and that dead close is in doubt:
+   * a record left behind never says "not sent" of a Z an older pod's close may have printed.
    */
-  closeZUnsent?: boolean
+  closeZUnsent?: Date
   createdAt: Date
   updatedAt: Date
 }
@@ -263,7 +266,7 @@ const posSessionSchema = new Schema<IPOSSession>(
     closeClientKey: String,
     closeRequestHash: String,
     closeLeaseUntil: Date,
-    closeZUnsent: Boolean,
+    closeZUnsent: Date,
   },
   { timestamps: true },
 )
