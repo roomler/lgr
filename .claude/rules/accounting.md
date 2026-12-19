@@ -383,3 +383,17 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
 - On a master `forOrg` refuses first, 409 `personal_data_on_lgrai_only` (`PersonalDataOffMasterError`), never the
   KEK's words; a move's preflight (`personal_data_stays`), the master's import and a restore on a master refuse
   personal data too (`personal-data/sealed-paths.ts`).
+- ⚠ **On a master every write route of the payroll API is refused before anything else** (`api/src/payroll/stays-on-lgrai.ts`,
+  a transform hook each payroll controller uses after `AppAuthService`; 409 `personal_data_on_lgrai_only`). The vault's
+  refusal is not enough: an employee with no personal field stores its salary in clear, and a generic run's calculate
+  writes gross and net. A new payroll controller uses it too, or the route-table walk of
+  `personal-data-on-master.flow.test.ts` fails. Reads stay allowed.
+- ⚠ **The border is ONE list, `PERSONAL_DATA_MODELS`** (`personal-data/sealed-paths.ts`): the key row, §3.11's models,
+  `LeaveBalance` and `Timesheet`. A model of personal data joins it, and so the preflight, a move's first import and a
+  restore on a master refuse it. Its words for a person are `PERSONAL_DATA_WORDS`: a detail never names a model.
+- ⚠ **A person never reads a `PersonalDataLockedError`'s reason**: it may name the org, a model, the KEK or the
+  runbook. `lockedAnswer` and `spaErrorHandler` answer `personalDataLockedBody` (words, a `ref`), and log the reason
+  under that ref.
+- ⚠ **A read never makes a key row.** A search by ЕГН asks `existingVault`, null with no row; only a write goes through
+  `forOrg`, which makes the first one. And `forOrg` reads the row again before it calls an org with sealed values and
+  no row locked: another process may have just made it.

@@ -1661,9 +1661,13 @@ a server linked at Full). lgrai.app runs the move (`services/biz/move/move.servi
   `settings.accounting.books.mode` is `books`), and payroll and people's personal data in an org of any
   mode (`personal_data_stays`, #1387): a `PersonalDataKey` row, or any document of the models that seal a
   person's data (`personal-data/sealed-paths.ts`: employees, contracts, absences, payroll runs, payslips),
-  sealed or not. The server refuses them too, whatever lgrai.app sent: its import stops on the first such
-  document (`PersonalDataStaysError`, code `personal_data_stays`), and what it wrote goes as any failed
-  import's does. A restore on a server refuses a bundle that holds any (`personal_data_on_lgrai_only`).
+  sealed or not, and leave balances and timesheets too: one list, `PERSONAL_DATA_MODELS`. The server refuses
+  them too, whatever lgrai.app sent: a move's first import stops on the first such document
+  (`PersonalDataStaysError`, code `personal_data_stays`), what it wrote goes as any failed import's does, and
+  the server reports the code with the failure, which lgrai.app keeps on the move (`errorCode`) and the
+  Servers page words. A re-seed and its rollback never refuse: they put back what the server held. A restore
+  on a server refuses a bundle that holds any (`personal_data_on_lgrai_only`). On a server every write of
+  the payroll API is refused, before anything else (`api/src/payroll/stays-on-lgrai.ts`); its reads answer.
   - ⚠ A server holds no `PERSONAL_DATA_KEK` and never makes one: its API refuses every key row, seal
     and reveal by name (`forOrg`, 409 `personal_data_on_lgrai_only`), never with the KEK's words. If the
     owner ever lets a server hold personal data, the design of its own KEK and of the keys travelling

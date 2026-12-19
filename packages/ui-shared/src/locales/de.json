@@ -5751,6 +5751,9 @@
         "old_copy_version": "Der Server muss aktualisiert werden, bevor er die Organisation wieder übernehmen kann: Seine Version kann seine alte Kopie nicht ersetzen.",
         "credentials": "Alle haben ein lokales Passwort für den Server"
       },
+      "failure": {
+        "personal_data_stays": "Der Server hat die Kopie abgelehnt: Sie enthielt Lohnabrechnung oder personenbezogene Daten von Mitarbeitern, die auf lgrai.app bleiben. Die Organisation wird wieder auf lgrai.app geschrieben."
+      },
       "missingTitle": "Personen ohne lokales Passwort für den Server",
       "missingHint": "Bis sie eines auf lgrai.app festlegen, können sie sich im Geschäft ohne Internet nicht anmelden. Markieren Sie alle, die ohne eines umziehen dürfen.",
       "start": "Umzug starten",
@@ -6532,6 +6535,7 @@
     "movingBack": "Diese Organisation zieht zurück zu lgrai.app: Bis der Umzug endet, kann nichts geschrieben werden. lgrai.app wartet seit {since} auf {what}{detail}.",
     "writeRefused": "Hier nur lesbar: Diese Organisation wird auf ihrem Server geschrieben.",
     "personalDataOnLgraiOnly": "Lohnabrechnung und personenbezogene Daten der Mitarbeiter werden auf lgrai.app geführt, nie auf dem Server eines Geschäfts.",
+    "personalDataLocked": "Die personenbezogenen Daten der Mitarbeiter können auf diesem Server gerade nicht geöffnet werden, daher wurde nichts geändert. Teilen Sie es Ihrem Administrator mit (ref {ref}).",
     "unknown": "unbekannt",
     "seriesFrozen": "Die gesetzliche Nummerierung wartet: Erfassen Sie die letzten am Standort vergebenen Nummern auf der Seite Server.",
     "fenced": "Dieser Server ist nicht mehr das Zuhause der Organisation: Er schreibt nichts mehr von ihr."

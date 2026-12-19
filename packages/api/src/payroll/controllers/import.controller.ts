@@ -1,13 +1,12 @@
 import { Elysia, t } from 'elysia'
 import { AnObject } from 'services/http/body-schemas'
 import { AppAuthService } from '../auth/app-auth.service.js'
+import { payrollStaysOnLgrai } from '../stays-on-lgrai.js'
 import { getRepos } from 'services/context'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { can } from 'services/biz/access/evaluate'
 import { importContracts, importEmployees, importMonth } from 'services/biz/payroll/bg/import.service'
 import { isEmplRow } from 'services/biz/payroll/bg/files/empl2021'
-import { PERSONAL_DATA_ON_LGRAI_ONLY } from 'services/biz/personal-data/personal-data.service'
-import { nodeRole } from 'config'
 import { lockedAnswer, PERSONAL_REFUSAL } from './answers.js'
 
 /**
@@ -29,8 +28,6 @@ const NOT_THE_HOME = { message: "A split's payroll lives in its home org, not in
  * and one обр. 6 a month, so a store holding part of it would declare part of the company.
  */
 async function importRefusal(orgId: string) {
-  // FR-25 §3.11 (#1387): never on a store's server, whatever the org says of itself.
-  if (nodeRole() === 'master') return PERSONAL_DATA_ON_LGRAI_ONLY
   const org: any = await getRepos().orgs.findById(orgId)
   if (org?.settings?.payroll?.engine !== 'bg') return NOT_A_PAYROLL_ORG
   const books = org.settings?.accounting?.books
@@ -40,6 +37,8 @@ async function importRefusal(orgId: string) {
 
 export const payrollImportController = new Elysia({ prefix: '/org/:orgId/payroll/import' })
   .use(AppAuthService)
+  // FR-25 §3.11 (#1387): on a store's server every write here is refused, before anything else.
+  .use(payrollStaysOnLgrai())
   .post(
     '/employees',
     async ({ params: { orgId }, body, user, status }) => {

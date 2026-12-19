@@ -5751,6 +5751,9 @@
         "old_copy_version": "The server must be updated before it can take the organization again: its version cannot replace its old copy.",
         "credentials": "Everyone has a local password for the server"
       },
+      "failure": {
+        "personal_data_stays": "The server refused the copy: it carried payroll or employees' personal data, which stay on lgrai.app. The organization is written on lgrai.app again."
+      },
       "missingTitle": "People without a local password for the server",
       "missingHint": "Until they set one on lgrai.app, they cannot sign in at the shop while the internet is down. Tick each one who may arrive without it.",
       "start": "Start the move",
@@ -6532,6 +6535,7 @@
     "movingBack": "This organization is moving back to lgrai.app: nothing can be written until the move ends. lgrai.app has been waiting for {what} since {since}{detail}.",
     "writeRefused": "Read-only here: this organization is written on its server.",
     "personalDataOnLgraiOnly": "Payroll and employees' personal data are kept on lgrai.app, never on a store's server.",
+    "personalDataLocked": "Employees' personal data cannot be opened on this server just now, so nothing was changed. Tell your administrator (ref {ref}).",
     "unknown": "an unknown time",
     "seriesFrozen": "Legal numbering waits: record the last numbers issued at the site, on the Servers page.",
     "fenced": "This server was replaced as the organization's home: it writes nothing more of it."

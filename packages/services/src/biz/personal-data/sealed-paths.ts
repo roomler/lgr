@@ -7,7 +7,7 @@ import { runItemPath } from './crypto.js'
  * FR-25 §3.12: where personal data is sealed, and whether an org holds any.
  *
  * Its own module so that the vault (`personal-data.service.ts`), the restore (`restore.ts`) and the borders of a store's
- * server (FR-25 §3.11: a move's preflight, its import) read one list, with no import cycle between them.
+ * server (FR-25 §3.11: a move's preflight, its first import into a master, a restore on a master) read one list, with no import cycle between them.
  */
 
 /** One sealed JSON on the document, or one on each entry of a list, under a path of its own. */
@@ -39,11 +39,30 @@ const collectionOf = (model: string): string => {
 }
 
 /**
- * FR-25 §3.11: the collections a store's server never holds: the key rows and every model that seals a person's data,
- * by collection name (what a move's copy names its sections by).
+ * FR-25 §3.11 (#1387): the models a store's server never holds, sealed or not: the org's key row, the models of §3.11
+ * (`Employee`, `EmploymentContract`, `AbsenceEntry`, `LeaveBalance`, a run's items, `Payslip`) and `Timesheet`. ONE list,
+ * read by a move's preflight (`personalDataHeldIn`), a move's first import into a master (`personalDataCollections`)
+ * and a restore on a master (`restore.ts#planPersonalDataRestore`). A model of personal data joins here.
  */
+export const PERSONAL_DATA_MODELS: readonly string[] = [
+  KEY_MODEL, 'Employee', 'EmploymentContract', 'AbsenceEntry', 'LeaveBalance', 'Timesheet', 'PayrollRun', 'Payslip',
+]
+
+/** Each model of `PERSONAL_DATA_MODELS` in words a person reads: a check's or a refusal's detail names no model. */
+export const PERSONAL_DATA_WORDS: Readonly<Record<string, string>> = {
+  [KEY_MODEL]: "the key to employees' personal data",
+  Employee: 'employees',
+  EmploymentContract: 'employment contracts',
+  AbsenceEntry: 'absences',
+  LeaveBalance: 'leave balances',
+  Timesheet: 'timesheets',
+  PayrollRun: 'payroll runs',
+  Payslip: 'payslips',
+}
+
+/** The collections of `PERSONAL_DATA_MODELS`, by collection name (what a move's copy names its sections by). */
 export function personalDataCollections(): Record<string, string> {
-  return Object.fromEntries([KEY_MODEL, ...Object.keys(SEALED_PATHS)].map(model => [collectionOf(model), model]))
+  return Object.fromEntries(PERSONAL_DATA_MODELS.map(model => [collectionOf(model), model]))
 }
 
 /** A filter that matches a document of `model` holding at least one sealed value. */
@@ -66,10 +85,7 @@ export async function sealedValueHeldIn(orgId: unknown): Promise<string | null> 
   return null
 }
 
-/**
- * FR-25 §3.11: the first model of personal data the org holds any document of (its key row, an employee, a contract, an
- * absence, a run or a payslip, sealed or not), or null.
- */
+/** FR-25 §3.11: the first model of `PERSONAL_DATA_MODELS` the org holds any document of, sealed or not, or null. */
 export async function personalDataHeldIn(orgId: unknown): Promise<string | null> {
   const db = mongoose.connection.db!
   for (const [collection, model] of Object.entries(personalDataCollections())) {

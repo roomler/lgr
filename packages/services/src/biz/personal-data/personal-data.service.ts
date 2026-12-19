@@ -19,11 +19,24 @@ import {
 export class PersonalDataLockedError extends Error {
   readonly code = 'personal_data_locked'
   readonly statusCode = 503
+  /**
+   * ⚠ For the log and the operator only: it may name an org, a model, a KEK or a runbook. A person is answered
+   * `PERSONAL_DATA_LOCKED_WORDS` with a reference (`api/src/lib/personal-data-answer.ts`), never this.
+   */
+  readonly reason: string
   constructor(reason: string) {
     super(`Personal data is locked: ${reason}`)
+    this.reason = reason
     this.name = 'PersonalDataLockedError'
   }
 }
+
+/**
+ * #1387: what a person is told when the org's personal data cannot be opened here (the shell says it in en/bg/de/mk,
+ * `home.personalDataLocked`), with a reference the log line carries beside the reason.
+ */
+export const PERSONAL_DATA_LOCKED_WORDS = "Employees' personal data cannot be opened on this server just now, so nothing was changed. Tell your administrator"
+
 
 /**
  * FR-25 §3.11 (owner, 2026-11-20; #1387): payroll and employees' personal data stay on lgrai.app. A store's server (a
@@ -152,17 +165,36 @@ function vaultOver(keys: OpenedKeys): OrgVault {
  *   until its row is restored.
  */
 export async function forOrg(orgId: unknown): Promise<OrgVault> {
+  return (await vaultOf(orgId, true))!
+}
+
+/**
+ * #1387: the org's vault if it has a key row, else null, and never a row made: for a READ that has nothing to match
+ * without one (a search by ЕГН: with no row, nothing sealed exists to match). Refused on a master like `forOrg`.
+ */
+export async function existingVault(orgId: unknown): Promise<OrgVault | null> {
+  return vaultOf(orgId, false)
+}
+
+async function vaultOf(orgId: unknown, mint: boolean): Promise<OrgVault | null> {
   refusePersonalDataOnMaster()
   const id = String(orgId)
   const cached = vaults.get(id)
   if (cached && Date.now() - cached.at < VAULT_TTL_MS) return cached.vault
 
-  let row: any = await PersonalDataKey.findOne({ orgId: id }).lean().exec()
+  const readRow = () => PersonalDataKey.findOne({ orgId: id }).lean().exec()
+  let row: any = await readRow()
+  if (!row && !mint) return null
   if (!row) {
     const holder = await sealedValueHeldIn(id)
-    if (holder) {
+    // #1387: another process may have made the row and sealed with it between the read above and this check. Read the
+    // row once more before calling the org locked: a row there now is the one.
+    if (holder) row = await readRow()
+    if (!row && holder) {
       throw new PersonalDataLockedError(`org ${id} holds sealed values (${holder}) but no key row. A new key would orphan them: restore the org's key row (docs/guides/personal-data-key.md)`)
     }
+  }
+  if (!row) {
     const fresh = newKeyRow(id, currentKek())
     try {
       await PersonalDataKey.create(fresh)
@@ -170,7 +202,7 @@ export async function forOrg(orgId: unknown): Promise<OrgVault> {
     } catch (e: any) {
       if (e?.code !== 11000) throw e
       // Another pod made the row first: theirs is the one, or two keys would be in use.
-      row = await PersonalDataKey.findOne({ orgId: id }).lean().exec()
+      row = await readRow()
     }
   }
   const vault = vaultOver(openRow(row))

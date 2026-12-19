@@ -2,7 +2,7 @@ import { mongoose } from 'db/connection'
 import { PersonalDataKey } from 'db/models'
 import { nodeRole } from 'config'
 import { clearVaultCache, forOrg, keyRowOpens, PersonalDataLockedError, PersonalDataOffMasterError, vaultFromRow, type OrgVault } from './personal-data.service.js'
-import { holdsValue, KEY_MODEL, SEALED_PATHS, type SealedLocation } from './sealed-paths.js'
+import { holdsValue, KEY_MODEL, PERSONAL_DATA_MODELS, SEALED_PATHS, type SealedLocation } from './sealed-paths.js'
 
 /**
  * FR-25 §3.12: what a restore must do about sealed values.
@@ -47,9 +47,9 @@ export async function planPersonalDataRestore(
   /** The org the documents are being rewritten onto, or null when they keep their ids. */
   remapTo: string | null,
 ): Promise<PersonalDataRestore> {
-  // FR-25 §3.11 (#1387): a store's server never holds personal data, so a bundle that carries any is refused before a
-  // single write, whatever key this server has.
-  if (nodeRole() === 'master' && [KEY_MODEL, ...Object.keys(SEALED_PATHS)].some(model => (byCollection.get(model) ?? []).length)) {
+  // FR-25 §3.11 (#1387): a store's server never holds personal data, so a bundle that carries any document of
+  // `PERSONAL_DATA_MODELS` (a timesheet or a leave balance too) is refused before a single write, whatever key it has.
+  if (nodeRole() === 'master' && PERSONAL_DATA_MODELS.some(model => (byCollection.get(model) ?? []).length)) {
     throw new PersonalDataOffMasterError()
   }
   const bundleRow = (byCollection.get(KEY_MODEL) ?? [])[0]

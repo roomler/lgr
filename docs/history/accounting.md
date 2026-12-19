@@ -435,7 +435,7 @@ on a missing key (`personal_data_locked`, with the KEK's words). Now each border
 - **On a master** (`nodeRole()`), `forOrg` refuses first (`PersonalDataOffMasterError`, 409
   `personal_data_on_lgrai_only`, answered by `spaErrorHandler`, the shell's words in en/bg/de/mk under
   `home.personalDataOnLgraiOnly`): no key row, seal or reveal. The org settings route refuses `settings.payroll.engine`,
-  and the payroll import refuses, before the org is read.
+  and the payroll import refuses (since the second round below, by the guard on every payroll write).
 - **A move's preflight** refuses an org of any mode holding a key row or any document of the sealed models
   (`personal_data_stays`, `personal-data/sealed-paths.ts#personalDataHeldIn`), and **the master's import** refuses a
   copy carrying one (`move-bundle.ts#PersonalDataStaysError`). **A restore on a master** refuses a bundle with one
@@ -446,5 +446,21 @@ on a missing key (`personal_data_locked`, with the KEK's words). Now each border
 - ⚠ **A master holds no `PERSONAL_DATA_KEK`, and its supervisor makes none** (`config.rs#api_secrets`). The custody
   design (a KEK per node, keys sealed across a move) and the review that set it aside are in #1387's comments: if the
   owner ever lets a master hold personal data, the recovery key (S2) comes first.
+- **The second round (the fresh review).** The vault's refusal was not enough: an employee with no personal field
+  stored its salary in clear on a master, and a generic run's calculate wrote gross and net into its items. So:
+  - ⚠ **On a master every write route of the payroll API is refused before anything else** (`api/src/payroll/stays-on-lgrai.ts`,
+    a transform hook each payroll controller uses after `AppAuthService`; 409 `personal_data_on_lgrai_only`). The vault's
+    refusal is not enough: an employee with no personal field stores its salary in clear, and a generic run's calculate
+    writes gross and net. A new payroll controller uses it too, or the route-table walk of
+    `personal-data-on-master.flow.test.ts` fails. Reads stay allowed.
+  - ⚠ **The border is ONE list, `PERSONAL_DATA_MODELS`** (`personal-data/sealed-paths.ts`): the key row, §3.11's models,
+    `LeaveBalance` and `Timesheet`. A model of personal data joins it, and so the preflight, a move's first import and a
+    restore on a master refuse it. Its words for a person are `PERSONAL_DATA_WORDS`: a detail never names a model.
+  - ⚠ **A person never reads a `PersonalDataLockedError`'s reason**: it may name the org, a model, the KEK or the
+    runbook. `lockedAnswer` and `spaErrorHandler` answer `personalDataLockedBody` (words, a `ref`), and log the reason
+    under that ref.
+  - ⚠ **A read never makes a key row.** A search by ЕГН asks `existingVault`, null with no row; only a write goes through
+    `forOrg`, which makes the first one. And `forOrg` reads the row again before it calls an org with sealed values and
+    no row locked: another process may have just made it.
 - Not yet: the web app on a master still offers the payroll pages; a person meets the refusal's words there.
-- Tests: `integration/personal-data-on-master.flow.test.ts` (8), each seen red against the refusal taken out.
+- Tests: `integration/personal-data-on-master.flow.test.ts` (15), each seen red against the refusal taken out.

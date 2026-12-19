@@ -1,7 +1,7 @@
 import { Employee } from 'db/models'
 import { logger } from '../../logger/logger.js'
 import { maskIdentifier } from './crypto.js'
-import { forOrg, personalDataKeyPresent } from './personal-data.service.js'
+import { existingVault, forOrg, personalDataKeyPresent } from './personal-data.service.js'
 
 /**
  * FR-25 §3.12: what is sensitive about one employee. It all lives in one sealed JSON on the document
@@ -94,10 +94,14 @@ export async function revealEmployeeFields(orgId: unknown, doc: any, fields: str
   return out
 }
 
-/** The clause matching an exact ЕГН, or null when this org's keys cannot be opened here. */
+/**
+ * The clause matching an exact ЕГН, or null when this org's keys cannot be opened here. ⚠ A search never makes a key
+ * row (#1387): an org with none holds nothing sealed to match, so it answers no match (null).
+ */
 export async function nationalIdLookup(orgId: unknown, value: string): Promise<Record<string, string> | null> {
   try {
-    const vault = await forOrg(orgId)
+    const vault = await existingVault(orgId)
+    if (!vault) return null
     return { nationalIdHmac: vault.blindIndex('nationalId', value) }
   } catch {
     return null
