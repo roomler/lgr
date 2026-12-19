@@ -2817,7 +2817,7 @@ describe('the automatic close after the seventh review (FR-9.11, FR-9.12)', () =
     return { state, restore: () => spy.mockRestore() }
   }
 
-  it('LGR\'s Z on device A, the gate off, the close resolving device B: as before (the Z of B\'s day by hand), and the session keeps naming A', async () => {
+  it('LGR\'s Z on device A, the gate off, the close resolving device B: B\'s day by hand, both named; the session keeps naming A (thirteenth review)', async () => {
     const w = await world()
     await postingOn(w)
     // LGR's Z prints on A (held), and the close cannot be recorded: the session carries it, naming A.
@@ -2825,19 +2825,29 @@ describe('the automatic close after the seventh review (FR-9.11, FR-9.12)', () =
     expect(zs(w)).toBe(1)
     const left = await sessionOf(w.sessionId)
     expect(String(left.fiscalDeviceId)).toBe(w.deviceId)
+    const a: any = await FiscalDevice.findById(w.deviceId).lean().exec()
     // A second device B, the newest: the one a close of the warehouse takes first with neither held.
-    const b = await createTestFiscalDevice(w.org._id, w.warehouse._id, { deviceNumber: 'ED654321', manufacturer: 'eltrade', isActive: true } as any)
+    const b = await createTestFiscalDevice(w.org._id, w.warehouse._id, { deviceNumber: 'ED654321', name: 'Till B', manufacturer: 'eltrade', isActive: true } as any)
     await gateOffAway(w)
-    // The preview and the close resolve B: LGR's Z is not on it, so neither says its day is closed (master's behaviour).
-    const preview = await w.call('GET', `/trade/pos/session/${w.sessionId}/close-preview`)
+    const cashier = await w.tokenAs('sales')
+    // The preview and the close resolve B: a close as #1266's (`zOnDevice`), whose words say LGR's Z No. … on A closed this
+    // session's day and B's is closed on B by hand: never an unqualified "LGR printed no Z" (thirteenth review).
+    const named = { zReportNumber: left.zReportNumber, printedOn: { name: a.name, deviceNumber: a.deviceNumber }, byHandOn: { name: 'Till B', deviceNumber: 'ED654321' } }
+    const preview = await w.call('GET', `/trade/pos/session/${w.sessionId}/close-preview`, undefined, undefined, cashier)
     expect(preview.json.fiscalDevice.id).toBe(String(b._id))
-    expect(preview.json.lgrsZ).toBeUndefined()
     expect(preview.json.zOnDevice).toBe(true)
-    const r = await press(w, {})
+    expect(preview.json.lgrsZ).toEqual(named)
+    // Its record fails: the cashier closes it again (`gateOff`, a Retry), in words that never say "print no Z" of B's day.
+    const failed = await notRecorded(() => w.call('POST', `/trade/pos/session/${w.sessionId}/close`, { counted: { cash: 100 } }, undefined, cashier))
+    expect(failed.status).toBe(500)
+    expect(failed.json).toMatchObject({ code: 'z_not_recorded', gateOff: true, elsewhere: true })
+    expect(failed.json.message).not.toMatch(/manager/i)
+    expect(receiptRefusalKey(failed.json)).toBe('pos.close.zNotRecordedGateOffElsewhere')
+    const r = await w.call('POST', `/trade/pos/session/${w.sessionId}/close`, { counted: { cash: 100 } }, undefined, cashier)
     expect(r.status).toBe(200)
     expect(r.json.fiscalStatus).toBe('skipped')
-    expect(r.json.lgrsZ).toBeUndefined()
     expect(r.json.zOnDevice).toBe(true)
+    expect(r.json.lgrsZ).toEqual(named)
     // ⚠ Never overwritten: LGR's Z printed on A, and the session says so.
     const s = await sessionOf(w.sessionId)
     expect(s.status).toBe('closed')
@@ -2845,6 +2855,17 @@ describe('the automatic close after the seventh review (FR-9.11, FR-9.12)', () =
     expect(String(r.json.session.fiscalDeviceId)).toBe(w.deviceId)
     expect(s.zReportNumber).toBe(left.zReportNumber)
     expect(zs(w)).toBe(1)
+    for (const loc of LOCALES) {
+      const cat = catalogue(loc)
+      for (const key of ['pos.close.lgrsZElsewhereByHand', 'pos.close.lgrsZElsewhereByHandDone']) {
+        const text = String(textOf(cat, key))
+        const none = String(textOf(cat, `${key}NoNumber`))
+        expect({ loc, key, ok: text.includes('{n}') && [text, none].every(x => x.includes('{device}') && x.includes('{here}')) && !none.includes('{n}') }).toEqual({ loc, key, ok: true })
+      }
+      expect({ loc, text: String(textOf(cat, 'pos.close.zNotRecordedGateOffElsewhere')).length > 0 }).toEqual({ loc, text: true })
+    }
+    expect(String(textOf(catalogue('en'), 'pos.close.lgrsZElsewhereByHandDone'))).not.toContain('LGR printed no Z')
+    expect(String(textOf(catalogue('en'), 'pos.close.zNotRecordedGateOffElsewhere'))).not.toMatch(/manager/i)
   })
 
   it('a close of a session whose day LGR\'s Z closed prints no report on the device, even one connected by the report\'s turn', async () => {
@@ -2984,6 +3005,161 @@ describe('the automatic close after the seventh review (FR-9.11, FR-9.12)', () =
     expect(again.status).toBe(200)
     expect(again.json.lgrsZ).toEqual({ zReportNumber: '0000042' })
     expect(zs(w)).toBe(0)
+  })
+  // ── The thirteenth review ─────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * `model.method`, called with what `match` takes, throws once the close holds the session (`closing_control`): a read or
+   * a write between the claim and the device's first command. Any other call, and every call before the claim, passes.
+   */
+  function afterClaimThrows(w: TillWorld, model: any, method: string, match: (...args: any[]) => boolean) {
+    const real = model[method].bind(model)
+    const state = { thrown: 0 }
+    const spy = spyOn(model, method).mockImplementation(((...args: any[]) => {
+      const q: any = real(...args)
+      if (state.thrown || !match(...args)) return q
+      const exec = q.exec.bind(q)
+      q.exec = async (...a: any[]) => {
+        if (!state.thrown && (await POSSession.findById(w.sessionId, { status: 1 }).lean<any>().exec())?.status === 'closing_control') {
+          state.thrown++
+          throw new Error('the database went away')
+        }
+        return exec(...a)
+      }
+      return q
+    }) as any)
+    return { state, restore: () => spy.mockRestore() }
+  }
+  /** The close's lease renewed (`renewLease`): a write of `closeLeaseUntil` alone. */
+  const renewsLease = (_filter: any, update: any) => !!update?.$set?.closeLeaseUntil && !update.$set.status
+  /** A press whose read or write before the device threw: put back plainly, 503 in our words, the device untouched. */
+  async function unreadAndPutBack(w: TillWorld, press: () => Promise<{ status: number; json: any }>, throws: { state: { thrown: number }; restore: () => void }) {
+    let r: { status: number; json: any }
+    try {
+      r = await press()
+    } finally {
+      throws.restore()
+    }
+    expect(throws.state.thrown).toBe(1)
+    expect({ status: r.status, code: r.json.code }).toEqual({ status: 503, code: 'close_session_unread' })
+    expect(r.json.message).not.toContain('database')
+    const s = await sessionOf(w.sessionId)
+    expect(s.status).toBe('open')
+    expect(s.closeLeaseUntil).toBeUndefined()
+    expect(s.zInDoubtAt).toBeUndefined()
+    expect(s.fiscalStatus).toBeUndefined()
+    expect(s.fiscalError).toBeUndefined()
+    expect(s.zNotRun).toBeUndefined()
+    expect((await FiscalDevice.findById(w.deviceId).lean<any>().exec()).status).not.toBe('error')
+    expect(zAsked(w)).toBe(0)
+  }
+
+  it('the lease\'s renewal in the Z\'s turn that throws is never the device\'s failure: 503 in our words, put back, the device untouched', async () => {
+    const w = await world()
+    await unreadAndPutBack(w, () => press(w, {}), afterClaimThrows(w, POSSession, 'updateOne', renewsLease))
+    expect((await press(w, {})).status).toBe(200)
+    expect(zs(w)).toBe(1)
+  })
+
+  it('the lease\'s renewal for an owed Z, before the turn, that throws: 503 in our words, never left closing', async () => {
+    const w = await world()
+    const exists = POSSession.exists.bind(POSSession)
+    const owes = spyOn(POSSession, 'exists').mockImplementation(((filter: any, ...rest: any[]) =>
+      filter?.['zOwed.deviceId'] ? { exec: async () => ({ _id: new mongoose.Types.ObjectId() }) } : (exists as any)(filter, ...rest)) as any)
+    try {
+      await unreadAndPutBack(w, () => press(w, {}), afterClaimThrows(w, POSSession, 'updateOne', renewsLease))
+    } finally {
+      owes.mockRestore()
+    }
+    expect((await press(w, {})).status).toBe(200)
+    expect(zs(w)).toBe(1)
+  })
+
+  it('the read of an owed Z on the device that throws: 503 in our words, never left closing', async () => {
+    const w = await world()
+    await unreadAndPutBack(w, () => press(w, {}), afterClaimThrows(w, POSSession, 'exists', (filter: any) => !!filter?.['zOwed.deviceId']))
+    expect((await press(w, {})).status).toBe(200)
+    expect(zs(w)).toBe(1)
+  })
+
+  it('the read of the printer gate that throws (a device nothing holds): 503 in our words, never left closing', async () => {
+    const w = await world()
+    away(w)
+    await unreadAndPutBack(w, () => press(w, {}), afterClaimThrows(w, Org, 'findById', (_id: any, projection: any) => projection?.['settings.cashRegister'] === 1))
+    expect((await sessionOf(w.sessionId)).status).toBe('open')
+  })
+
+  it('a close whose own Z printed names its device outright, over another the session named', async () => {
+    const w = await world()
+    await POSSession.updateOne({ _id: w.sessionId }, { $set: { fiscalDeviceId: new mongoose.Types.ObjectId() } }).exec()
+    const r = await press(w, {})
+    expect({ status: r.status, fiscalStatus: r.json.fiscalStatus }).toEqual({ status: 200, fiscalStatus: 'closed' })
+    expect(String((await sessionOf(w.sessionId)).fiscalDeviceId)).toBe(w.deviceId)
+    expect(String(r.json.session.fiscalDeviceId)).toBe(w.deviceId)
+    expect(zs(w)).toBe(1)
+  })
+
+  it('LGR\'s Z on another device, a press that would be refused: the preview names that device, and a cashier asks a manager', async () => {
+    const w = await world()
+    const a = await createTestFiscalDevice(w.org._id, w.warehouse._id, { deviceNumber: 'ED654321', name: 'Till A', manufacturer: 'eltrade', isActive: true } as any)
+    await POSSession.updateOne({ _id: w.sessionId }, { $set: { ...lgrsZ(), fiscalDeviceId: a._id } }).exec()
+    const cashier = await w.tokenAs('sales')
+    const preview = (as?: string) => w.call('GET', `/trade/pos/session/${w.sessionId}/close-preview`, undefined, undefined, as)
+    // The close resolves this warehouse's held device, not A: the guard refuses a fiscal report over LGR's Z on any device.
+    const seen = await preview(cashier)
+    expect(seen.json.fiscalDevice.id).toBe(w.deviceId)
+    expect(seen.json.zOnDevice).toBeUndefined()
+    const printedOn = { name: 'Till A', deviceNumber: 'ED654321' }
+    expect(seen.json.lgrsZ).toEqual({ zReportNumber: '0000042', printedOn, askManager: true })
+    // A manager's: no askManager, and the dialog pre-ticks "Close without a fiscal report" on `lgrsZ` without `zOnDevice`.
+    expect((await preview()).json.lgrsZ).toEqual({ zReportNumber: '0000042', printedOn })
+    const refused = await w.call('POST', `/trade/pos/session/${w.sessionId}/close`, { counted: { cash: 100 } }, undefined, cashier)
+    expect({ status: refused.status, code: refused.json.code }).toEqual({ status: 409, code: 'z_not_recorded' })
+    for (const loc of LOCALES) {
+      for (const key of ['pos.close.lgrsZElsewhere', 'pos.close.lgrsZElsewhereAskManager']) {
+        const text = String(textOf(catalogue(loc), key))
+        const none = String(textOf(catalogue(loc), `${key}NoNumber`))
+        expect({ loc, key, ok: text.includes('{n}') && text.includes('{device}') && none.includes('{device}') && !none.includes('{n}') }).toEqual({ loc, key, ok: true })
+      }
+    }
+    expect((await w.call('POST', `/trade/pos/session/${w.sessionId}/close`, { counted: { cash: 100 }, closeWithoutFiscal: true })).status).toBe(200)
+    expect(zAsked(w)).toBe(0)
+  })
+
+  it('a Z of LGR\'s read by this close is not forgotten when the read after a failed record throws: z_not_recorded, never "LGR printed no Z"', async () => {
+    const w = await world()
+    await postingOn(w)
+    await gateOffAway(w)
+    // LGR's Z lands after the claim (the claim's copy has none): only this close's own fresh read saw it.
+    const claim = POSSession.findOneAndUpdate.bind(POSSession)
+    const lands = spyOn(POSSession, 'findOneAndUpdate').mockImplementation(((filter: any, update: any, opts: any) => {
+      const q: any = claim(filter, update, opts)
+      if (update?.$set?.status !== 'closing_control') return q
+      return { exec: async () => {
+        const pre = await q.exec()
+        await POSSession.updateOne({ _id: w.sessionId }, { $set: lgrsZ() }).exec()
+        return pre
+      } }
+    }) as any)
+    // Every later read of the Z's fields alone fails.
+    const findOne = POSSession.findOne.bind(POSSession)
+    const zRead = (p: any) => !!p && Object.keys(p).sort().join() === 'fiscalClosedAt,zReport,zReportNumber'
+    const reads = spyOn(POSSession, 'findOne').mockImplementation(((filter: any, projection: any, ...rest: any[]) => zRead(projection)
+      ? { lean: () => ({ exec: async () => { throw new Error('the database went away') } }) }
+      : (findOne as any)(filter, projection, ...rest)) as any)
+    let r: Awaited<ReturnType<typeof press>>
+    try {
+      r = await notRecorded(() => press(w, {}))
+    } finally {
+      reads.mockRestore()
+      lands.mockRestore()
+    }
+    expect(r.status).toBe(500)
+    expect(r.json).toMatchObject({ code: 'z_not_recorded', gateOff: true })
+    const s = await sessionOf(w.sessionId)
+    expect(s.fiscalError).toBe(Z_NOT_RECORDED)
+    expect(s.closeNotRecorded?.zPrinted).toBe(true)
+    expect(zAsked(w)).toBe(0)
   })
 })
 

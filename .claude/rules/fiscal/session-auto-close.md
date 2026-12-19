@@ -83,10 +83,16 @@ session carries). Tests:
   first, nothing held), said B's day was closed, and wrote B over A. Now it is a close as before (`zOnDevice`), and
   **no close writes its device over a session that carries LGR's Z** (a conditional write in the close's transaction;
   only a close whose own Z printed names its device outright). The guard that refuses a fiscal report over LGR's Z
-  still asks of any device.
+  still asks of any device. ⚠ **Its words name both devices** (thirteenth review): `lgrsZ` with `printedOn` (A) and
+  `byHandOn` (B), in the preview and the answer: LGR's Z No. … on A closed this session's day, print none on A, and B's
+  day, if it has this session's sales, is closed on B by hand. Never an unqualified "LGR printed no Z: print it on the
+  device", after which a cashier printed a second Z on A by hand. Its unrecorded answer is a Retry for its cashier
+  (`gateOff`, `elsewhere`: `pos.close.zNotRecordedGateOffElsewhere`).
 - ⚠ **The preview says what this person's press does** (twelfth review): on a session whose day LGR's Z closed, with the
   gate on or the device held, a cashier's press is refused (`z_not_recorded`), so their preview says a manager must
-  close it without a fiscal report (`lgrsZ.askManager`). A gate-off `closedByLgrsZ` close that cannot be recorded
+  close it without a fiscal report (`lgrsZ.askManager`). On LGR's Z of ANOTHER device too (thirteenth review): the guard
+  refuses that press, so the preview says so, naming the device (`lgrsZ.printedOn`), and a manager's dialog pre-ticks
+  "Close without a fiscal report" (`lgrsZ` without `zOnDevice`). A gate-off `closedByLgrsZ` close that cannot be recorded
   answers `z_not_recorded` with `gateOff` (`pos.close.zNotRecordedGateOff`): its cashier closes it again, a Retry,
   never "only a manager can".
 - ⚠ **The automatic close never runs a Z over one that may have printed**: `reopenDeadClose`, a person's close whose Z got
@@ -154,11 +160,16 @@ session carries). Tests:
   body) ran a second Z. The dialog offers no Retry on `z_not_recorded`: a manager gets one action, the close without a
   fiscal report, and a cashier is told a manager must close it so (`pos.close.zNotRecorded`; the gate-off words keep
   no manager). The automatic close is refused the same way whether its device is held or not: the guard comes before
-  the branch that owes the Z (eleventh review). ⚠ **Every read between the claim and the device's first command is in
-  one catch** (`unread`; twelfth review: the drawer, the device, the gate, the fresh read, `deviceOwesZ`): a read that
-  throws puts the session back plainly (`release()`) and answers 503 `close_session_unread` in our words; uncaught it
-  left the session `closing_control`, reopened later as a close whose Z may have printed, with none sent. A `release()`
-  that throws too is logged and the answer is the same 503: the session then waits out its lease as any dead close.
+  the branch that owes the Z (eleventh review). ⚠ **Every read or write between the claim and the device's first command
+  is in one catch** (`unread`; twelfth review: the drawer, the device, the gate, the fresh read, `deviceOwesZ`;
+  thirteenth: the lease's renewal for an owed Z, and its renewal in the Z's turn, `CloseUnreadError`): one that throws
+  puts the session back plainly (`release()`) and answers 503 `close_session_unread` in our words; uncaught it left the
+  session `closing_control`, reopened later as a close whose Z may have printed, with none sent. ⚠ **A database's
+  failure is never the device's**: the renewal in the turn reached the Z's catch, `fiscalFailure` read it as
+  `device_error` ("may have printed"), the device went `status: 'error'` and the raw database text reached the session
+  and the screen. A `release()` that throws too is logged and the answer is the same 503: the session then waits out its
+  lease as any dead close. A close that could not be recorded keeps LGR's Z this close read (`lgrsZ`) when the read
+  after it fails too (`zEarlier`).
 - ⚠ **No raw database text on the session or the screen** (eighth review, the 500 rule of `platform/tenancy.md`):
   `closeNotRecorded.error` and `fiscalError` of a close that could not be recorded are fixed sentences; what the
   database threw goes to the log only.

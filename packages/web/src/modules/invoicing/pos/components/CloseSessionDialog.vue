@@ -116,7 +116,7 @@
             <!-- #1266: the org needs no connected printer and nothing holds its device: no Z from here, it is
                  printed on the device itself (regal-sf). -->
             <v-alert
-              v-if="preview?.zOnDevice"
+              v-if="preview?.zOnDevice && !preview.lgrsZ"
               type="info"
               variant="tonal"
               density="compact"
@@ -127,7 +127,8 @@
             </v-alert>
 
             <!-- #1349 (eleventh review): LGR's Z of an earlier close (not recorded) closed this session's fiscal day: it
-                 closes without a fiscal report, and no Z is printed on the device by hand. -->
+                 closes without a fiscal report, and no Z is printed on the device by hand. Thirteenth review: LGR's Z on
+                 another device is named, and with the gate off so is this one, whose day is closed by hand. -->
             <v-alert
               v-if="preview?.lgrsZ"
               type="info"
@@ -136,7 +137,7 @@
               class="mb-3"
               data-testid="close-lgrs-z"
             >
-              {{ lgrsZWords(preview.lgrsZ, preview.lgrsZ.askManager ? 'pos.close.lgrsZAskManager' : 'pos.close.lgrsZ') }}
+              {{ lgrsZWords(preview.lgrsZ) }}
             </v-alert>
 
             <!-- Before the Z prints: it will leave out the session's text receipts, all of them on a unit not yet
@@ -254,7 +255,7 @@
 import { formatMoney } from 'ui-shared/format'
 import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { closePosSession, getClosePreview, printSessionReport, type ClosePreview } from '../../api/pos'
+import { closePosSession, getClosePreview, printSessionReport, type ClosePreview, type LgrsZ } from '../../api/pos'
 import { createIdempotentAction, isOutcomeUnknown } from 'ui-shared/composables/idempotency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { receiptRefusalMessage, zOwedMessage } from 'ui-shared/cash-register/receipt-refusal'
@@ -323,9 +324,15 @@ const result = ref<{
  * #1349 (eleventh review): LGR's Z that closed the session's fiscal day, by its number when the device gave one. Twelfth
  * review: what this person's press does; a cashier whose press would be refused is told a manager closes it.
  */
-function lgrsZWords(z: { zReportNumber?: string }, key: 'pos.close.lgrsZ' | 'pos.close.lgrsZAskManager' | 'pos.close.lgrsZDone'): string {
-  return z.zReportNumber ? t(key, { n: z.zReportNumber }) : t(`${key}NoNumber`)
+function lgrsZWords(z: LgrsZ, done = false): string {
+  // #1349 (thirteenth review): LGR's Z printed on another device (`printedOn`) names it; a gate-off close of such a session
+  // (`byHandOn`) names this device too, whose day is closed on it by hand if it has sales of the session.
+  const key = z.byHandOn ? `pos.close.lgrsZElsewhereByHand${done ? 'Done' : ''}`
+    : done ? 'pos.close.lgrsZDone' : `${z.printedOn ? 'pos.close.lgrsZElsewhere' : 'pos.close.lgrsZ'}${z.askManager ? 'AskManager' : ''}`
+  const params = { n: z.zReportNumber, device: deviceLabel(z.printedOn), here: deviceLabel(z.byHandOn) }
+  return z.zReportNumber ? t(key, params) : t(`${key}NoNumber`, params)
 }
+const deviceLabel = (d?: { name: string; deviceNumber?: string }) => !d ? '' : d.deviceNumber ? `${d.name} (${d.deviceNumber})` : d.name
 
 /** „Other" is noise unless this register actually took some — hide it when it is 0. */
 const visibleMethods = computed(() =>
@@ -420,7 +427,7 @@ async function submit() {
         kind: 'skipped',
         title: t('pos.close.fiscalSkipped'),
         // #1349 (eleventh review): never "print it on the device" over LGR's Z: a second Z by hand.
-        detail: data.lgrsZ ? lgrsZWords(data.lgrsZ, 'pos.close.lgrsZDone') : data.zOnDevice ? t('pos.close.zOnDeviceDone') : undefined,
+        detail: data.lgrsZ ? lgrsZWords(data.lgrsZ, true) : data.zOnDevice ? t('pos.close.zOnDeviceDone') : undefined,
         report: data.report,
         reportError: data.reportError,
       }
