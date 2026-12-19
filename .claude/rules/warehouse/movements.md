@@ -201,8 +201,10 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **A `return` goes the way its warehouses say** (#1378): naming From alone (goods sent back to a supplier, and the
   mirror of a receipt) it takes goods OUT; else they come in. The stock engine reads only the sides; every reader that
   signs a movement by its type asks `config/movement-warehouses#returnLeavesWarehouse`: the product ledger, SUPTO
-  18.8 and the valuation entry. Read as a receipt, the revert of a receipt showed +qty at no warehouse and the
-  ledger's current quantity at twice the shelf. The digest and the warehouse operations report file a return by its
+  18.8 and the valuation entry. That entry ("Inventory purchase return") credits stock at the cost the goods left
+  it at, the line's `resolvedUnitCost` (the average under WAC, the layers consumed under FIFO), never at the note's
+  price, which it falls to only when none was resolved. Read as a receipt, the revert of a receipt showed +qty at no
+  warehouse and the ledger's current quantity at twice the shelf. The digest and the warehouse operations report file a return by its
   side already.
 - ⚠ **`movements.revert` is an extra, in no level and no built-in template** (`config/access` `EXTRAS`). In a level
   it would hand every manager-like role the power to undo booked stock.

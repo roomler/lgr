@@ -870,7 +870,8 @@ goods leave, and the stock engine took them out, but the product ledger read eve
 
 - **A `return` naming From alone is goods out** (`config/movement-warehouses#returnLeavesWarehouse`): the revert of a
   receipt and a return to a supplier. The product ledger signs and places it by its From warehouse, SUPTO 18.8 counts
-  it with the dispatches, and its valuation entry credits the stock account (it debited it). A customer's return, into
+  it with the dispatches, and its valuation entry, "Inventory purchase return", credits the stock account (it
+  debited it) at the cost the goods left the stock at, the level's average or the layers they consumed. A customer's return, into
   To, stays goods in everywhere. The digest and the warehouse operations report already filed a return by its side;
   the contact ledger negates a return's value whichever way it went, as a credit note's line.
 - Tests: `integration/return-direction.flow.test.ts` (the ledger and SUPTO 18.8), `unit/biz/movement-valuation.test.ts`.

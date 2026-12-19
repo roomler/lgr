@@ -365,7 +365,8 @@ export async function createMovementValuationEntry(
   const isReceipt = ['receipt', 'production_in', 'return'].includes(movement.type)
   if (!isDispatch && !isReceipt) return null
 
-  // A supplier's goods and a return to a supplier carry what we paid: that price IS their cost.
+  // A supplier's goods carry what we paid: that price IS their cost. A return to a supplier carries the cost it left
+  // the stock at, once booked (`resolvedUnitCost`); the note's price only when none was resolved.
   const pricedAtSale = isDispatch || (movement.type === 'return' && !movement.fromWarehouseId)
   let totalCost = 0
   if (pricedAtSale) {
@@ -381,14 +382,17 @@ export async function createMovementValuationEntry(
     return null
   }
 
-  // Goods sent back to a supplier leave the stock (#1378): the receipt's entry the other way round, at what we paid.
-  // A `return` is goods in only when it enters a warehouse (`returnLeavesWarehouse`), as the stock engine books it.
+  // Goods sent back to a supplier leave the stock (#1378): the receipt's entry the other way round, at the cost they
+  // left the stock at (a booked line's `resolvedUnitCost`: the level's average under WAC, the layers it consumed under
+  // FIFO; the note's price only when none was resolved). A `return` is goods in only when it enters a warehouse
+  // (`returnLeavesWarehouse`), as the stock engine books it.
+  const leaves = returnLeavesWarehouse(movement)
   const jeLines: JELine[] = isDispatch
     ? [
         buildLine(cogsAccountId, `COGS: ${movement.movementNumber}`, totalCost, 0, 'EUR', 1),
         buildLine(inventoryAccountId, `Inventory out: ${movement.movementNumber}`, 0, totalCost, 'EUR', 1),
       ]
-    : returnLeavesWarehouse(movement)
+    : leaves
     ? [
         buildLine(cogsAccountId, `Purchase return: ${movement.movementNumber}`, totalCost, 0, 'EUR', 1),
         buildLine(inventoryAccountId, `Inventory out: ${movement.movementNumber}`, 0, totalCost, 'EUR', 1),
@@ -411,7 +415,7 @@ export async function createMovementValuationEntry(
       entryNumber,
       date,
       fiscalPeriodId,
-      description: `Inventory ${isDispatch ? 'COGS' : 'receipt'}: ${movement.movementNumber}`,
+      description: `Inventory ${isDispatch ? 'COGS' : leaves ? 'purchase return' : 'receipt'}: ${movement.movementNumber}`,
       type: 'standard',
       status: autoPost ? 'posted' : 'draft',
       lines: balanced,
