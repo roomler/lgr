@@ -77,7 +77,7 @@ const RAW_DRIVER_FILES: Record<string, string> = {
 const MAX_LINES = 1000
 const LARGE_FILES: Record<string, number> = {
   'services/src/biz/cash-register/register.service.ts': 1542,
-  'web/src/modules/inventory/views/MovementFormView.vue': 1228,
+  'web/src/modules/inventory/views/MovementFormView.vue': 1206,
   'services/src/biz/cash-sale-invoice.service.ts': 1379,
   'fiscal/src/eltrade.ts': 1351,
   'services/src/biz/oauth.service.ts': 1162,

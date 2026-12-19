@@ -3815,6 +3815,10 @@
       "save": "Save changes",
       "banner": "You are editing a completed movement. Saving takes back what it moved and books the new lines in its place, under the same number. Nothing changes until you save."
     },
+    "partyEdit": {
+      "save": "Save partner",
+      "followsDocument": "The partner follows the document that holds this movement: change it on the document."
+    },
     "unitCost": "Unit Cost",
     "dischargePrice": "Select discharge price",
     "confirm": "Confirm",

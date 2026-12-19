@@ -276,3 +276,11 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   issued one keeps the party data it was issued with; no line is repriced (`onContactChange` re-resolves the prices, and
   a fixed name must not change one). `unit/document-party-contact-edit.test.ts` and `e2e/contact-inline-create.spec.ts`
   hold it.
+- ⚠ **Another party on an ISSUED document keeps its lines and its total** (#1391, owner 2026-12-19). `onContactChange`
+  re-prices (R6, the document price, the last price) only a new document or a draft
+  (`document-form/contact-change#repricesOnContactChange`); in any other status, with or without a receipt, only the
+  party moves, and the billing address and the related-invoice candidates still follow it. A printed receipt freezes
+  the total: a party change that re-priced was refused `409 fiscally_paid` (prod INV-3000102352). A new path that
+  re-prices on a change of party asks the same helper. A saved cash sale counts as issued whatever its status: its
+  terminal keeps the party field open (a storno or a payment receipt does not), and its Save sends `{ contactId }`
+  ALONE (`parts/saving.ts#onSaveParty`): a till's sale refuses any other field `409 register_document_immutable`.

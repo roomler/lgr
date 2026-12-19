@@ -185,6 +185,16 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
     await persist(payload, { leave: true })
   }
 
+  /**
+   * #1391 (owner, 2026-12-19): a saved cash sale is read-only on its terminal, and its party is the one thing it still
+   * changes. The body names the party alone: a till's sale takes exactly that, and refuses any other field
+   * (`409 register_document_immutable`). Refused, it says why at the top of the form, as every save does.
+   */
+  async function onSaveParty() {
+    if (!isEdit.value || !form.contactId) return
+    await persist({ contactId: form.contactId }, { leave: true })
+  }
+
   /** Low-level create used by hooks after a suspended `onBeforeCreate` (e.g. transfer confirm). */
   async function submitCreate(extra?: Record<string, any>) {
     const payload = { ...buildPayload(), ...(opts.extraPayload ? opts.extraPayload() : {}), ...(extra || {}) }
@@ -255,8 +265,8 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
   }
 
   return {
-    buildPayload, validate, partyChosen, leaveToList, saveIfNeeded, onSave, submitCreate, onSaveAndReceive, receiving,
-    receiptOverlap, onConvert, converting, convertingTo,
+    buildPayload, validate, partyChosen, leaveToList, saveIfNeeded, onSave, onSaveParty, submitCreate, onSaveAndReceive,
+    receiving, receiptOverlap, onConvert, converting, convertingTo,
   }
 }
 

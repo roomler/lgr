@@ -92,13 +92,15 @@
             :label="partnerLabel"
             :org-url="appStore.orgUrl()"
             :new-contact-type="partnerSide ?? undefined"
-            :disabled="readonly"
+            :disabled="readonly && !movement.movesParty"
             data-testid="movement-partner"
             @update:search="partners.onSearch" @contact-created="partners.add"
           />
         </v-defaults-provider>
         <ContactEditButton :contact-id="form.contactId" :org-url="appStore.orgUrl()" class="mt-1" @updated="partners.update" />
       </div>
+      <!-- #1391: a movement a document holds names that document's party, and changes with it there. -->
+      <div v-if="movement.partyFollows" class="text-caption text-medium-emphasis" data-testid="movement-party-follows">{{ $t('warehouse.partyEdit.followsDocument') }}</div>
 
       <div class="d-flex align-center mt-4 mb-2">
         <span class="text-subtitle-2 font-weight-bold">{{ $t('invoicing.lineItems') }}</span>
@@ -311,7 +313,8 @@ import { lineCellAlign, movementColumnStyle, movementFooter, useMovementLineColu
 import { isProductCodeKey, useLineProductCodes } from 'ui-shared/composables/line-product-codes'
 import { useMovementPrint } from '../composables/useMovementPrint'
 import { useBookedEdit } from '../composables/useBookedEdit'
-import { movementActionKeys, movementButton, revertEndsOf, type MovementActionKey, type MovementViewer, type RevertEnds } from '../composables/movement-actions'
+import { movementActionKeys, movementButton, type MovementActionKey, type MovementViewer } from '../composables/movement-actions'
+import { movementStateOf, partyChanged, type MovementState } from '../composables/movement-state'
 import { billHref, saleHref } from '../composables/movement-links'
 import {
   confirmMovement, createMovement, createReceiptWithUpdate, getMovement, updateMovement,
@@ -329,32 +332,6 @@ import {
 } from 'ui-shared/composables/gr-product-update'
 
 interface Warehouse { _id: string; name: string; isDefault?: boolean; isExternal?: boolean }
-interface MovementState {
-  number?: string
-  status: string
-  inventoryCountId?: string
-  /** The From / To warehouse is an external one, as the movement says it (a booked one: as it was booked). */
-  fromExternal?: boolean
-  toExternal?: boolean
-  /** FR-22.31: a supplier bill may be made from it (a completed receipt nobody has billed). */
-  billable?: boolean
-  /** FR-22.31a: it may, once the user says who the supplier is: the receipt names none. */
-  needsSupplier?: boolean
-  /** FR-22.31a: why no bill can be made from it. */
-  notBillable?: { code: string; number?: string }
-  /** FR-22.31: the live bill that holds it. */
-  bill?: { id: string; number: string }
-  /** FR-22.61: a sales invoice may be made from it (a completed dispatch no document holds). */
-  invoiceable?: boolean
-  /** FR-22.61a: it may, once the user says who the customer is: the dispatch names none. */
-  needsCustomer?: boolean
-  /** FR-22.61: why no invoice can be made from it. */
-  notInvoiceable?: { code: string; number?: string }
-  /** FR-22.61: the live sales invoice that holds it. */
-  sale?: { id: string; number: string }
-  /** Owner, 2026-12-07: the two ends of a revert, and whether it may be reverted (`MovementReversal`). */
-  revert?: RevertEnds
-}
 
 const route = useRoute()
 const router = useRouter()
@@ -665,12 +642,14 @@ const run: Record<MovementActionKey, () => void> = {
   'revert': () => reversalPanel.value?.ask(),
   // Owner, 2026-12-10: „Print Stock Movement" asks which prices to show (`MovementPrintDialog`), as the list's does.
   'print': () => askPrint({ _id: String(route.params.id), number: movement.value.number, type: form.value.type, fromWarehouseId: form.value.fromWarehouseId }),
+  'party-save': saveParty,
 }
 /** What shows an action busy: a save under way, its bill or invoice being made, its sheet being printed. */
 const busy: Partial<Record<MovementActionKey, () => boolean>> = {
   'save-and-confirm': () => saving.value,
   'save': () => saving.value,
   'booked-save': () => saving.value,
+  'party-save': () => saving.value,
   'incoming-invoice': () => !!invoicingPanel.value?.billing,
   'sales-invoice': () => !!invoicingPanel.value?.invoicing,
   'print': () => !!printing.value,
@@ -678,6 +657,7 @@ const busy: Partial<Record<MovementActionKey, () => boolean>> = {
 const formActions = computed<FormAction[]>(() => movementActionKeys({
   saved: isEdit.value, status: movement.value.status, type: form.value.type, billable: movement.value.billable,
   invoiceable: movement.value.invoiceable, revert: movement.value.revert, editsBooked: bookedEditable.value, bookedEditing: bookedEditing.value,
+  partyChanged: partyChanged(movement.value, form.value.contactId),
 }, viewer).map((key) => {
   const loading = busy[key]
   // A booked movement's edit is not left while its save is under way.
@@ -753,22 +733,7 @@ async function fetchItem() {
   try {
     const { stockMovement: detail } = await getMovement(route.params.id as string)
     // The page names the movement by its SM- number (FR-22.29): the one read sends it as `number` too.
-    movement.value = {
-      number: detail.number,
-      status: detail.status || 'draft',
-      inventoryCountId: detail.inventoryCountId || undefined,
-      billable: !!detail.billable,
-      needsSupplier: !!detail.needsSupplier,
-      notBillable: detail.notBillable || undefined,
-      bill: detail.bill || undefined,
-      invoiceable: !!detail.invoiceable,
-      needsCustomer: !!detail.needsCustomer,
-      notInvoiceable: detail.notInvoiceable || undefined,
-      sale: detail.sale || undefined,
-      fromExternal: !!detail.fromExternal,
-      toExternal: !!detail.toExternal,
-      revert: revertEndsOf(detail),
-    }
+    movement.value = movementStateOf(detail, viewer)
     bookedLoaded(detail)
     // ⚠ A booked movement names an external side in `externalFromWarehouseId` / `externalToWarehouseId`:
     // its stock fields name only the warehouses whose stock it moved. The page shows the side either way.
@@ -870,6 +835,22 @@ async function handleSubmit() {
   saving.value = true
   try {
     await save()
+    succeeded()
+    showSuccess(t('common.savedSuccessfully'))
+    await backToList()
+  } catch (e: any) {
+    refused(stockRefusalMessage(e, t))
+  } finally {
+    saving.value = false
+  }
+}
+
+/** #1391: a completed movement no document holds saves its partner alone (`movesParty`): the body names nothing else. */
+async function saveParty() {
+  saving.value = true
+  try {
+    await updateMovement(route.params.id as string, { contactId: form.value.contactId || null })
+    markSaved()
     succeeded()
     showSuccess(t('common.savedSuccessfully'))
     await backToList()

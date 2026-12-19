@@ -11,6 +11,7 @@ import { getProduct } from '../../../api/products'
 import { listWarehouses } from '../../../api/warehouses'
 import { reportError } from 'ui-shared/composables/report-error'
 import { copyOfDocument, noteFromInvoice } from '../document-payload'
+import { repricesOnContactChange } from '../contact-change'
 import type { FormState, Line } from './state'
 import type { FormLines } from './lines'
 import type { FormPricing } from './pricing'
@@ -24,7 +25,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
   const { seedUnseededLines } = gr
   const { onProductSelected } = products
 
-  // ── contact change (R6: re-resolve for ALL types; invoice also captures billing) ──
+  // ── contact change (R6: re-resolve for ALL types, a new document or a draft only (#1391); invoice also captures billing) ──
   function captureBilling(contactId: string) {
     const contact = contacts.value.find((c: any) => c._id === contactId)
     if (!contact || !contact.addresses || contact.addresses.length === 0) return
@@ -47,7 +48,9 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
     if (config.captureBillingAddress && id) captureBilling(id)
     // Tag and contact prices differ per contact: options fetched for the previous one are stale.
     priceOptionsCache.clear()
-    if (config.reResolveOnChange || docPriceKey.value || useLastPrice.value) void reResolveLinePrices()
+    // #1391: only a new document or a draft is priced again; an issued one keeps its lines and its total.
+    const reprices = repricesOnContactChange({ isNew: !isEdit.value, status: invoiceStatus.value, docType: config.docType })
+    if (reprices && (config.reResolveOnChange || docPriceKey.value || useLastPrice.value)) void reResolveLinePrices()
     // Narrow the related-invoice candidates to the newly chosen contact.
     if (config.showRelatedInvoice) void fetchInvoices() // reference data, never rejects
   }

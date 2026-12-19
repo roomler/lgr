@@ -3815,6 +3815,10 @@
       "save": "Änderungen speichern",
       "banner": "Sie bearbeiten eine abgeschlossene Bewegung. Beim Speichern wird zurückgenommen, was sie bewegt hat, und die neuen Zeilen werden an ihrer Stelle unter derselben Nummer gebucht. Bis zum Speichern ändert sich nichts."
     },
+    "partyEdit": {
+      "save": "Partner speichern",
+      "followsDocument": "Der Partner folgt dem Dokument, zu dem diese Bewegung gehört: Ändern Sie ihn im Dokument."
+    },
     "unitCost": "Stückkosten",
     "dischargePrice": "Ausbuchungspreis wählen",
     "confirm": "Bestätigen",
