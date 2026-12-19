@@ -135,10 +135,10 @@ describe('a close that dies in its Z (the third read of FR-23, finding 6)', () =
     expect(lease - Date.now()).toBeGreaterThan(CLOSE_LEASE_MS - 60_000)
     expect(CLOSE_LEASE_MS).toBeGreaterThanOrEqual(330_000 + 300_000)
 
-    // A live claim answers as it always did.
+    // A live claim answers as it always did, by its code (#1349, twentieth review: `session_closing`, as the open route).
     const second = await close(w, { counted: { cash: 100 } })
     expect(second.status).toBe(400)
-    expect(second.json.message).toContain('already being closed')
+    expect(second.json.code).toBe('session_closing')
     expect((await session(w)).status).toBe('closing_control')
 
     w.sim!.beforeCommand = null
