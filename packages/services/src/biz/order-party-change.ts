@@ -7,6 +7,7 @@ import { createAuditEntry, type AuditEntry } from './audit-log.service.js'
 import { partyMovesAlone } from './cash-register/immutability.js'
 import { changeDocumentParty, type PartyChanged } from './document/party-change.js'
 import { refuse, Refused } from './document/refused.js'
+import { NOT_PAYMENT_RECEIPT } from './sale-counting.js'
 import { OrdersFromProductsError, checkOrderReferences, customerOrderRefs, type OrderRefs } from './orders-from-products.service.js'
 
 /**
@@ -74,7 +75,7 @@ export async function customerOrderDocuments(orgId: string, ordiId: string, part
     .map((r: any) => r._id)
   const or: Record<string, unknown>[] = [{ internalOrderId: ordiId }, { 'lines.orderRef.internalOrderId': ordiId }]
   if (reservationIds.length) or.push({ 'lines.orderRef.reservationId': { $in: reservationIds } })
-  const docs = await Invoice.find({ orgId, direction: 'outgoing', $or: or }, DOC_FIELDS).lean().exec()
+  const docs = await Invoice.find({ orgId, direction: 'outgoing', ...NOT_PAYMENT_RECEIPT, $or: or }, DOC_FIELDS).lean().exec()
   const named = parties.filter(Boolean)
   return docs.filter((d: any) => partyMovesAlone(d) && named.includes(idStr(d.contactId)))
 }
