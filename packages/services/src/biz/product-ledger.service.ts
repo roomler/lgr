@@ -2,6 +2,7 @@ import { StockMovement, InventoryCount, Warehouse, Invoice } from 'db/models'
 import { NOT_UNPROVED_STORNO, saleScopeFilter } from './sale-counting.js'
 import { endOfDate } from './local-day.js'
 import { mongoose } from 'db/connection'
+import { returnLeavesWarehouse } from 'config/movement-warehouses'
 const { Types } = mongoose
 
 export interface ProductLedgerEntry {
@@ -283,8 +284,10 @@ export async function getProductLedger(
         if (m.toWarehouseId) rawEntries.push(inEntry)
       }
     } else {
-      // Determine sign and warehouse based on movement type
-      const isIncoming = ['receipt', 'return', 'production_in'].includes(m.type)
+      // Determine sign and warehouse based on movement type. A return goes the way its warehouses say, as the
+      // stock engine books it (#1378): naming From alone (a return to a supplier, the revert of a receipt) it is
+      // goods out of From; else goods in.
+      const isIncoming = ['receipt', 'return', 'production_in'].includes(m.type) && !returnLeavesWarehouse(m)
 
       // Bug fix: adjustment movements may only have toWarehouseId (from inventory count)
       let warehouseId: string
