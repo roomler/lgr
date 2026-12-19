@@ -54,7 +54,16 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   call `carryDocumentParty` too: a completed movement and a printed receipt cannot be edited, so a
   missed carry leaves their pages and every report naming a contact the document no longer names, and
   keeps that contact from being deleted for good (a regal-pz dispatch and receipt named a deleted
-  contact, 2026-12-08). ⚠ A release
+  contact, 2026-12-08). ⚠ **A change of party carries DOWN to what the document made** (#1391, owner
+  2026-12-19, `document/party-change.ts#changeDocumentParty`, called by `updateDocument` when `contactId` moves): a
+  quote's proforma or invoice (`convertedInvoiceId`, `offerId`, `proformaId`), an invoice's or note's notes and a
+  sale's till stornos (`relatedInvoiceId`), a cash sale's invoices (`cashSaleRef.cashSaleId`, `cashSaleRef.contactId`
+  kept in step), each with its movements and receipts, every status, voided too, each write conditional and audited
+  (`correlationId` the document that started it). Never UP: the source stays. A note alone still may not leave its
+  invoice's contact (`validateRelatedInvoiceRef`). What it made takes the root's `billingAddress` too; lines, totals
+  and fiscal fields never move. The orders builder calls the same function for what an order made. A completed
+  hand-made movement takes a party alone through `PUT warehouse/movement/:id` (`movement-party-change.ts`); one a
+  document holds is refused there (`movement_party_follows_document`) and follows its document. ⚠ A release
   (void, delete) takes off only a party the claim GAVE (`supplierGivenTo` / `customerGivenTo`): a
   receipt that named its own supplier keeps the one the bill carried last. To put another back, make
   a bill from it and change that bill's supplier.

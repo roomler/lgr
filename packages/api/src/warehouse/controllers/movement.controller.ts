@@ -16,6 +16,7 @@ import { createMovementWithProductUpdates, updateMovementWithProductUpdates, GRV
 import { createNumberedMovement, withMovementNumber } from 'services/biz/movement-number'
 import { MovementRevertError, revertMovement } from 'services/biz/movement-revert.service'
 import { editBookedMovement, MovementEditError, type BookedMovementEdit } from 'services/biz/movement-edit.service'
+import { changeMovementParty, MovementPartyError } from 'services/biz/movement-party-change'
 import { nextCountNumber } from 'services/biz/count-number'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { isRequestIdTaken, readCreateRequestId } from 'services/biz/create-request-id'
@@ -90,6 +91,17 @@ const TRANSFER_ONLY = { code: 'transfer_only', message: 'Your role moves stock b
 const EDIT_BOOKED_REFUSED = { code: 'edit_booked_forbidden', message: 'Your role does not edit completed movements.' } as const
 /** A draft is edited by the movements work, as the route admitted it before `edit-booked` joined that route's rule. */
 const DRAFT_WORK = ['movements.create', 'movements.edit', 'movements.delete', 'movements.create:transfer'] as const
+/** #1391: who moves a booked movement's party: a booked edit's capability, or the movements work that edits one. */
+const PARTY_WORK = ['movements.edit-booked', 'movements.create', 'movements.edit'] as const
+
+/**
+ * A PUT body that changes nothing but a booked movement's party: a `contactId` (an id, or `null` to clear it), and the
+ * `revision` the page loaded. Anything else in it makes it a booked edit (`movement-edit.service`).
+ */
+function isPartyOnlyMovementBody(body: Record<string, unknown>): boolean {
+  if (body.contactId !== null && (typeof body.contactId !== 'string' || !body.contactId)) return false
+  return Object.keys(body).every(k => body[k] === undefined || k === 'contactId' || k === 'revision')
+}
 
 /**
  * FR-29.13: the request's id (`Idempotency-Key`), or the refusal of a malformed one (a 400). `{}` when none was sent:
@@ -545,6 +557,20 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
 
       const existing = await r.stockMovements.findOne({ id, orgId } as any)
       if (!existing) return status(404, { message: 'Stock movement not found' })
+      // #1391: a booked movement's party alone is no booked edit (`movement-party-change`): the movements work moves it.
+      if (existing.status === 'completed' && isPartyOnlyMovementBody(body)) {
+        if (!PARTY_WORK.some(c => can(user, c))) return status(403, EDIT_BOOKED_REFUSED)
+        const notTransfer = transferRefusal(user, existing)
+        if (notTransfer) return status(notTransfer.status, notTransfer.body)
+        try {
+          const moved = await changeMovementParty(orgId, id, body.contactId ?? null, user.id, body.revision !== undefined ? { revision: body.revision } : {})
+          if (!moved) return status(404, { message: 'Stock movement not found' })
+          return { stockMovement: shownTo(user, moved) }
+        } catch (e) {
+          if (e instanceof MovementPartyError) return status(e.status, e.body)
+          throw e
+        }
+      }
       // Owner, 2026-12-08: a booked movement is edited too, by a role that holds `movements.edit-booked`, and booked
       // again in place (`movement-edit.service`, which says what it refuses). Any other status is not edited.
       const booked = existing.status === 'completed'
