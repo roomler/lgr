@@ -85,8 +85,9 @@ export interface IPOSSession extends Document {
   closeInterruptedUntold?: boolean
   /**
    * FR-9.11 (#1349, fourth review): the automatic close left this session open for a person, and why (`reason`:
-   * `device_refused`, the device answered and refused the Z; `error`, its words). POS Sessions shows it on an open
-   * session; a close that completes clears it.
+   * `device_refused`, the device answered and refused the Z; `z_not_run`, the Z did not run on a device that is online
+   * and did not refuse it: `bad_input`, `unsupported`, a Tremol NAK; `error`, the words). POS Sessions shows it on an
+   * open session; a close that completes clears it, and so does a person's close that records a failure of its own.
    */
   autoCloseLeft?: { reason: string; at: Date; error?: string }
   /**

@@ -30,6 +30,7 @@ import { getPrinter, isDeviceConnected, onDeviceHeld } from 'fiscal/fiscal-devic
 import { deviceTurn, setTurnOpener } from 'fiscal/device-turn'
 import { fiscalOperation } from 'fiscal/in-flight'
 import { fiscalFailure } from 'fiscal/errors'
+import { TREMOL_MID_PRINT } from 'fiscal/tremol'
 import type { IFiscalPrinter, ZReportResult } from 'fiscal/types'
 
 /** Who settled an owed Z: the system (a turn, a reconnect), or the manager who pressed. */
@@ -134,13 +135,21 @@ const NEVER_RAN = new Set(['bad_input', 'unsupported', 'receipt_open', 'device_b
 const NEVER_SENT = /Tremol NAK|^Not connected to (fiscal|Tremol) device|^Fiscal device not connected|^Failed to send fiscal command/
 
 /**
- * A Z the device refused with a paper or a printer state in its answer (an Eltrade's `noPaper`, `printerFailure`): the
- * device may have closed its day before the print failed, and nothing it says can tell (#1349, third review). Such a
- * refusal is a Z that may have printed, for a manager to settle (`unknown`), never one that never ran.
+ * A Z the device refused with a paper or a printer state in its answer (an Eltrade's `noPaper`, `printerFailure`; a
+ * Tremol's "Out of paper, printer failure", "Overheated printer thermal head", "Interrupted power supply in fiscal
+ * receipt", `TREMOL_MID_PRINT`): the device may have closed its day before the print failed, and nothing it says can
+ * tell (#1349, third and sixth reviews). Such a refusal is a Z that may have printed, for a manager to settle
+ * (`unknown`), never one that never ran.
  */
 export function zRefusedMidPrint(e: unknown): boolean {
-  const err = e as { name?: string; kind?: string; status?: { noPaper?: boolean; printerFailure?: boolean } } | null | undefined
-  return err?.name === 'EltradeError' && err.kind === 'rejected' && !!(err.status?.noPaper || err.status?.printerFailure)
+  const err = e as { name?: string; kind?: string; status?: unknown } | null | undefined
+  if (err?.kind !== 'rejected') return false
+  if (err.name === 'EltradeError') {
+    const status = err.status as { noPaper?: boolean; printerFailure?: boolean } | undefined
+    return !!(status?.noPaper || status?.printerFailure)
+  }
+  if (err.name === 'TremolRefusedError') return Array.isArray(err.status) && TREMOL_MID_PRINT.has(err.status[0])
+  return false
 }
 
 /**

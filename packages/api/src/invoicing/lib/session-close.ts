@@ -464,21 +464,32 @@ export async function closeSession(input: CloseInput): Promise<any> {
   const holdsIt: Record<string, unknown> = { _id: id, orgId, status: 'closing_control', closeLeaseUntil, ...(autoCloseClaimedAt ? { autoCloseClaimedAt } : {}) }
 
   /**
-   * Put the session back the way we found it — a failed close must not strand it. With no failure of its own (a close
-   * that only waits: a sale, a busy device, a bridge, the presence, an owed Z), the session keeps what the claim found,
-   * its `zNotRun` included (#1349, fifth review): released without it, a session a person's close left failed with its Z
-   * never run was skipped by every later pass (`autoClosable`), with no chip. Only a close that records a failure of its
-   * own replaces the mark (its own `zNotRun`, or none).
+   * Put the session back — a failed close must not strand it. Which release is which:
+   *  - `release()`: a close that only waits (a sale, a busy device, a bridge, the presence, an owed Z, the device
+   *    of an automatic close unclear) puts the session back as its claim found it, its `zNotRun` included (#1349, fifth
+   *    review): released without it, a session a person's close left failed with its Z never run was skipped by every
+   *    later pass (`autoClosable`), with no chip.
+   *  - `release('failed', error, also)`: a close that records a failure of its own replaces the marks: its own `zNotRun`
+   *    (in `also`) or none, and `autoCloseLeft` unless `also` sets it again. A person's close that failed anew is no
+   *    longer the one the chip "left open for a person" speaks of (#1349, sixth review).
+   *  - `releaseUnrecorded()`: a person's close that could not be recorded (its transaction threw) is a failure of its
+   *    own, not a wait: it drops `zNotRun` (#1349, sixth review). Its Z was printed by hand (the gate off) or by a
+   *    manager's word (`closeWithoutFiscal`), and the pass, finding the mark kept, ran a Z over it.
    */
-  const release = async (fiscalStatus?: 'failed', fiscalError?: string, also: Record<string, unknown> = {}) => {
+  const putBack = async (set: Record<string, unknown>, marks: Record<string, 1>) => {
     await POSSession.updateOne(
       holdsIt,
-      {
-        $set: { status: 'open', ...(fiscalStatus ? { fiscalStatus, fiscalError } : {}), ...also },
-        $unset: { closeClientKey: 1, closeRequestHash: 1, closeLeaseUntil: 1, autoCloseClaimedAt: 1, ...(fiscalStatus && !also.zNotRun ? { zNotRun: 1 } : {}) },
-      },
+      { $set: { status: 'open', ...set }, $unset: { closeClientKey: 1, closeRequestHash: 1, closeLeaseUntil: 1, autoCloseClaimedAt: 1, ...marks } },
     ).exec()
   }
+  const release = async (fiscalStatus?: 'failed', fiscalError?: string, also: Record<string, unknown> = {}) => {
+    if (!fiscalStatus) return putBack({}, {})
+    return putBack(
+      { fiscalStatus, fiscalError, ...also },
+      { ...(also.zNotRun ? {} : { zNotRun: 1 }), ...(also.autoCloseLeft ? {} : { autoCloseLeft: 1 }) },
+    )
+  }
+  const releaseUnrecorded = () => putBack({}, { zNotRun: 1 })
 
   /**
    * FR-9.12 (#1349, third review): the lease, renewed for `ms` from now while this close still holds the session (false
@@ -755,8 +766,13 @@ export async function closeSession(input: CloseInput): Promise<any> {
       }
       await release('failed', Z_NOT_RECORDED, kept)
       await POSSession.updateOne({ _id: id, orgId, status: { $ne: 'closed' } }, { $set: kept }).exec()
-    } else {
+    } else if (auto) {
+      // Nothing printed for it (its Z owed with no attempt, or none to run): the next pass tries again, a wait.
       await release()
+    } else {
+      // ⚠ A person's close (without a fiscal report, or the gate off: its Z is on the device by hand): a failure of its
+      // own, never a wait. Released plainly it kept `zNotRun`, and the pass ran a Z over the one printed by hand.
+      await releaseUnrecorded()
     }
     return status(500, {
       message: 'The fiscal day was closed on the device, but the session could not be updated. Retry the close without a fiscal report.',

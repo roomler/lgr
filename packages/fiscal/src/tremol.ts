@@ -204,6 +204,13 @@ const TREMOL_COMMAND_ERRORS: readonly string[] = [
 ]
 /** STE1 codes that say a receipt is open on the device: the command waits for it, as Eltrade's `busy`. */
 const TREMOL_RECEIPT_OPEN = new Set([0x34, 0x36, 0x37])
+/**
+ * STE1 codes of a print that failed on its way (#1349, sixth review): "Out of paper, printer failure", "Overheated
+ * printer thermal head", "Interrupted power supply in fiscal receipt". On a Z the device may have closed its day before
+ * the print stopped, as an Eltrade's `noPaper` / `printerFailure`: such a refusal is a Z that may have printed
+ * (`owed-z.ts#zRefusedMidPrint`). ⚠ Read from ErpNet.FP's table, never against a physical Tremol.
+ */
+export const TREMOL_MID_PRINT: ReadonlySet<number> = new Set([0x31, 0x3C, 0x3D])
 
 /**
  * A command the device answered and did not execute (#491). `kind: 'busy'` is a receipt left open on it

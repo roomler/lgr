@@ -86,7 +86,10 @@ Spec: [`docs/fr/FR-09-pos-end-of-day-close.md`](../../../docs/fr/FR-09-pos-end-o
   Sessions settles it. A dropped bridge mid-Z is NOT `not_connected` for this (`zMayHavePrinted`): it may have run. ⚠ The
   counter proves only a Z that printed: one that did not move (a card-only day, registers at 0) is `unknown`, never
   "not printed". ⚠ An Eltrade refusal with `noPaper` / `printerFailure` in its answer is NOT a Z that never ran
-  (`zRefusedMidPrint`): it may have closed the day, so it is `unknown` for a manager, its attempt kept.
+  (`zRefusedMidPrint`): it may have closed the day, so it is `unknown` for a manager, its attempt kept. A Tremol's
+  "Out of paper, printer failure", "Overheated printer thermal head" and "Interrupted power supply in fiscal receipt"
+  (`tremol.ts#TREMOL_MID_PRINT`) are the same (sixth review). ⚠ The Tremol status table comes from ErpNet.FP's source
+  and was never read against a physical Tremol: what a real one answers on a Z that stops mid-print is unproven.
   ⚠ **`judgeLostZ` reads what a person on the keypad can change** (fourth review, no guard): registers refilled by hand
   (a service-in) after a Z that printed read "not printed", and the owed Z prints a second, empty Z, which the session
   keeps as its own; after a card-only day (registers at 0) a receipt printed by hand on the keypad moves the counter, and
@@ -135,7 +138,11 @@ Spec: [`docs/fr/FR-09-pos-end-of-day-close.md`](../../../docs/fr/FR-09-pos-end-o
 - ⚠ **A close that only waits puts the session back as its claim found it** (`release()` with no failure): `zNotRun`
   and the failure it names stay (fifth review). Unset there, a session a person's refused close had left to the
   automatic close was skipped by every later pass (`autoClosable`), with no chip. Only a close that records a failure
-  of its own replaces the mark.
+  of its own replaces the mark, and it clears `autoCloseLeft` too (the chip spoke of the automatic close's failure,
+  not this one). ⚠ **A person's close that could not be recorded is a failure of its own, never a wait**
+  (`releaseUnrecorded`, sixth review): without a fiscal report or with the gate off its Z is the person's, by hand, and a
+  `zNotRun` kept over it let the next pass run a Z over that one. Only the automatic close's own failure to record
+  with nothing printed keeps the mark (the next pass tries again).
 - ⚠ **The device's presence is read again before a close owes a Z it has not yet tried** (`!zOwed.attemptedAt`;
   `deviceHeldNow`, every pod's rows): a bridge that registered on another pod since the pass looked holds the device,
   and the session waits for the next pass; a read that fails is a wait too (`presence_unread`), never a throw that
