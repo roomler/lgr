@@ -1089,6 +1089,7 @@
     "default": "Default"
   },
   "payroll": {
+    "employeeNumberNationalId": "An employee number must not be a national ID (ЕГН): give the person a number of the firm's own, such as E-0001.",
     "legacyNotComputed": "Overtime, bonuses and allowances are not computed here: the gross pay is the base salary.",
     "timesheetTypes": {
       "regular": "Regular",

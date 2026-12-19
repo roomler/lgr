@@ -332,16 +332,25 @@ describe("a master refuses every payroll write, before any database work (#1387)
     expect(await PayrollRun.collection.findOne({ _id: new mongoose.Types.ObjectId(m.run) })).toEqual(runBefore)
   }, 60_000)
 
-  it('a foreign org\'s URL still gets the tenant guard\'s 403, and no session a 401, before the 409', async () => {
+  it('a foreign org\'s URL still gets the tenant guard\'s 403, and no session a 401, before the 409: a write of each of the eight payroll controllers', async () => {
     // Another org's admin, made before this process turns master.
     const stranger = await adminOf((await createTestOrg())._id)
     const m = await masterWithPayroll()
+    // One write of each controller that carries the guard (`payrollStaysOnLgrai`), and two more of the employee's and the run's.
     const writes: Array<[string, string, unknown]> = [
       ['POST', '/payroll/employee', newEmployee()],
-      ['POST', `/payroll/run/${m.run}/calculate`, {}],
       ['PUT', `/payroll/employee/${m.employee}`, { firstName: 'Ivanka' }],
+      ['POST', '/payroll/run', { name: 'December', period: { from: '2026-12-01', to: '2026-12-31' }, currency: 'EUR' }],
+      ['POST', `/payroll/run/${m.run}/calculate`, {}],
+      ['POST', '/payroll/payslip', { payrollRunId: m.run, employeeId: m.employee, period: { from: '2026-10-01', to: '2026-10-31' }, grossPay: 1000, totalDeductions: 200, netPay: 800, paymentMethod: 'bank_transfer', earnings: [], deductions: [] }],
+      ['POST', '/payroll/contract', { employeeId: m.employee, date: '2026-01-01', number: 'C-1' }],
+      ['POST', '/payroll/absence', { employeeId: m.employee, from: '2026-11-03', to: '2026-11-04', workingDays: 2, code: 'incapacity' }],
+      ['PUT', '/payroll/leave-balance', { employeeId: m.employee, year: 2026, entitled: 20 }],
       ['POST', '/payroll/timesheet', { employeeId: m.employee, date: '2026-11-10', hoursWorked: 8, overtimeHours: 0, type: 'regular', status: 'submitted' }],
+      ['POST', '/payroll/import/employees', { dryRun: false, people: [] }],
     ]
+    // Each of the eight is walked: employee, run, payslip, contract, absence, leave balance, timesheet, import.
+    expect(new Set(writes.map(([, path]) => path.split('/')[2])).size).toBe(8)
     for (const [method, path, body] of writes) {
       const anonymous = await app.handle(new Request(`http://localhost/api/org/${String(m.org._id)}${path}`, {
         method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),

@@ -12,6 +12,7 @@ import { buildSearchFilter } from './search.utils.js'
 import { BULGARIAN_TIME_ZONE, isDateOnly, knownTimeZone, localDayEnd, localDayStart } from './local-day.js'
 import { capCreatedValues, createdRecord } from './audit-create-values.js'
 import { visibleChanges } from './audit-visible.js'
+import { employeeNumberIsNationalId } from './payroll/employee-number.js'
 import { type Grant } from 'config/access'
 import { isRecordId } from 'config/audit-search'
 import { escapeSearchRegex } from 'config/search-text'
@@ -39,12 +40,13 @@ const isIdValue = (v: unknown): boolean => {
 }
 
 /**
- * A payroll value provably not a person's: an id (a field `…Id` holding one), a record's status (a code word), an
- * employee NUMBER, a reveal's reason (one of its fixed words, as its old value). Anything else is withheld.
+ * A payroll value that is not a person's: an id (a field `…Id` holding one), a record's status (a code word), an
+ * employee NUMBER, which is never an ЕГН (`payroll/employee-number.ts`; one from before that rule is withheld), a
+ * reveal's reason (one of its fixed words, as its old value). Anything else is withheld.
  */
 function plainPayrollValue(entry: Pick<AuditEntry, 'action'>, field: string, side: 'old' | 'new', v: unknown): boolean {
   if (v == null) return true
-  if (field === 'employeeNumber') return typeof v === 'string'
+  if (field === 'employeeNumber') return typeof v === 'string' && !employeeNumberIsNationalId(v)
   if (field === 'status') return typeof v === 'string' && /^[a-z_]{1,32}$/.test(v)
   if (/^[A-Za-z]*Id$/.test(field)) return isIdValue(v)
   return entry.action === 'reveal' && side === 'old' && (PAYROLL_REVEAL_REASONS as readonly unknown[]).includes(v)
@@ -52,9 +54,9 @@ function plainPayrollValue(entry: Pick<AuditEntry, 'action'>, field: string, sid
 
 /**
  * FR-25 §3.11 ("never in: … audit payloads"): an entry of payroll never carries a person's values. Each change keeps its
- * field's name, and its old and new values read `[REDACTED]`, but what is provably not a person's
- * (`plainPayrollValue`). Every entry is stored through here (`auditDoc`, and a create's looked-up values), so no caller
- * can say otherwise: a payslip's gross and net, an employee's name or email, a contract's pay, a run's lines.
+ * field's name, and its old and new values read `[REDACTED]`, but what is not a person's (`plainPayrollValue`). Every
+ * entry is stored through here (`auditDoc`, and a create's looked-up values), so no caller can say otherwise: a
+ * payslip's gross and net, an employee's name or email, a contract's pay, a run's lines.
  */
 export function storedChanges(entry: Pick<AuditEntry, 'action' | 'module' | 'entityType'>, changes: AuditChange[] | undefined): AuditChange[] | undefined {
   if (!changes || (entry.module !== 'payroll' && !PAYROLL_ENTITY_TYPES.has(entry.entityType))) return changes

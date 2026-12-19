@@ -4,6 +4,7 @@ import { personalDataLockedBody } from '../../lib/personal-data-answer.js'
 import { UnsupportedPayrollCaseError } from 'services/biz/payroll/bg/engine'
 import { PayrollParameterMissingError } from 'services/biz/payroll/bg/parameters'
 import { DeveloperEikMissingError } from 'services/biz/payroll/bg/import.service'
+import { EmployeeNumberIsNationalIdError } from 'services/biz/payroll/employee-number'
 import { PAYROLL_REVEAL_REASONS } from 'services/biz/audit-log.service'
 
 /**
@@ -15,9 +16,15 @@ export function lockedAnswer(status: any, e: unknown) {
   throw e
 }
 
-/** And what the payroll engine refuses, by name. Those messages name a number and a period, no person. */
+/**
+ * And what the payroll engine and its imports refuse, by name. Those messages name a number and a period, no person;
+ * an employee number that would be an ЕГН is refused without naming it (`employee_number_is_national_id`, 422).
+ */
 export function payrollAnswer(status: any, e: unknown) {
-  if (e instanceof UnsupportedPayrollCaseError || e instanceof PayrollParameterMissingError || e instanceof DeveloperEikMissingError) {
+  if (
+    e instanceof UnsupportedPayrollCaseError || e instanceof PayrollParameterMissingError || e instanceof DeveloperEikMissingError
+    || e instanceof EmployeeNumberIsNationalIdError
+  ) {
     return status(e.statusCode, { message: e.message, code: e.code })
   }
   return lockedAnswer(status, e)
