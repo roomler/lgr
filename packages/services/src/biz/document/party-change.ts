@@ -260,8 +260,9 @@ async function follow(
   // owner's for a cash sale's invoice on #1395): one re-pointed to a third party since, or naming nobody where its
   // parent named someone, keeps its party. "Nobody" is the old party of a sale that named nobody: its till storno,
   // which never moves alone, follows it. One already naming the new party is walked on (a repeat call finishes its
-  // movements and receipts).
-  const partyMoves = before !== party && before === parentWas
+  // movements and receipts). A document that never moves alone (a till storno) always follows its sale: left behind by
+  // a walk that stopped, nothing else could ever move it.
+  const partyMoves = before !== party && (before === parentWas || !partyMovesAlone(child))
   // An invoice of a cash sale records whom the sale names (`cashSaleRef.contactId`), kept in step whether or not its
   // own party follows.
   const ofSale = idText(child.cashSaleRef?.cashSaleId) === String(parent._id)

@@ -133,10 +133,12 @@ export async function sharedSupplierRefusal(
  * 403 when the person may not change one of these documents (FR-27.6: a sale's party is `sales-docs`', a bill's
  * `bills`'): the order's change would move it, so it is refused before anything is written.
  */
-export function documentsRefusal(user: AccessCaller | null | undefined, docs: any[]): Refused | null {
+export function documentsRefusal(user: AccessCaller | null | undefined, docs: any[], to?: string): Refused | null {
   const grant = grantOf(user)
   if (grant.all) return null
   for (const d of docs) {
+    // A document already naming the new party does not move: it asks nothing of the person.
+    if (to && idStr(d.contactId) === to) continue
     const kind = kindOfDocument(d)
     if (writesKind(grant, kind, 'edit')) continue
     const feature = kind === 'sales' ? 'sales-docs' : kind
@@ -236,7 +238,7 @@ export async function changeCustomerOrderParty(
   if (refused) return refused
   const from = idStr(ordi.contactId)
   const docs = await customerOrderDocuments(orgId, ordiId, [from, contactId])
-  const cannot = documentsRefusal(user, docs)
+  const cannot = documentsRefusal(user, docs, contactId)
   if (cannot) return cannot
 
   if (from !== contactId) {
@@ -288,7 +290,7 @@ export async function changeSupplierGroupParty(
     if (shared) return shared
   }
   const docs = await supplierGroupBills(orgId, order, groupId, [from, supplierId])
-  const cannot = documentsRefusal(user, docs)
+  const cannot = documentsRefusal(user, docs, supplierId)
   if (cannot) return cannot
 
   if (from !== supplierId) {

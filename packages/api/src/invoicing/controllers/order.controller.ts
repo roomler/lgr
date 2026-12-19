@@ -528,7 +528,7 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
       try { await checkOrderReferences(orgId, supplierOrderRefs(body.supplierGroups as any[], existing)) } catch (e) { return fromProductsRefusal(status, e) }
       const moves = await supplierMoves(orgId, existing, body.supplierGroups)
       if (moves instanceof Refused) return answered(status, moves)
-      const cannot = documentsRefusal(user, moves.flatMap((m) => m.bills))
+      const cannot = documentsRefusal(user, moves.flatMap((m) => m.bills.filter((b: any) => String(b.contactId ?? '') !== m.supplierId)))
       if (cannot) return answered(status, cannot)
       const carrySuppliers = async () => {
         for (const m of moves) await carrySupplierGroupParty(orgId, existing, m.supplierId, user.id, m.bills)

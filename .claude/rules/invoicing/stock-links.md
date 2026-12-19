@@ -69,7 +69,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   root is never written by the walk, and one moved since stops it. ⚠ **A later save does NOT repair a walk left half
   done**: a save with the same contact runs only `carryDocumentParty` (the document's own movements and receipts); a
   document the walk left (logged `party-change:`) keeps its old party until it is changed itself (another
-  change of the root passes it by: it no longer names the root's old party). A note alone still may not leave its invoice's contact (`validateRelatedInvoiceRef`). What it made
+  change of the root passes it by: it no longer names the root's old party), except a till storno, which never moves
+  alone and so always follows its sale (`partyMovesAlone`). A note alone still may not leave its invoice's contact (`validateRelatedInvoiceRef`). What it made
   takes the root's `billingAddress` too; lines, totals and fiscal fields never move. The orders builder calls the same
   function for what an order made. A completed
   hand-made movement takes a party alone through `PUT warehouse/movement/:id` (`movement-party-change.ts`); one a

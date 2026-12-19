@@ -395,7 +395,7 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
       const partyTo = String(body.contactId ?? '').toLowerCase()
       const partyMoves = partyFrom !== partyTo
       const partyDocs = partyMoves ? await customerOrderDocuments(orgId, id, [partyFrom, partyTo]) : []
-      const cannot = documentsRefusal(user, partyDocs)
+      const cannot = documentsRefusal(user, partyDocs, partyTo)
       if (cannot) return answered(status, cannot)
 
       // Lines carrying reservations or deliveries must survive with enough quantity.

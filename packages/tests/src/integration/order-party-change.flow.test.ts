@@ -430,6 +430,7 @@ describe('a supplier order\'s group changes supplier in every status, and that g
     // Group 1 to group 2's supplier: refused, nothing written.
     const same = await w.api('PUT', `/invoicing/orders/${order._id}`, w.fullOrdoBody(await stored(), [w.s3, w.s3]))
     expect(same.status, JSON.stringify(same.json)).toBe(422)
+    expect(same.json.code).toBe('supplier_in_another_group')
     const after: any = await Order.findById(order._id).lean()
     expect(after.supplierGroups.map((g: any) => str(g.supplierId))).toEqual([str(w.s2._id), str(w.s3._id)])
     expect(str((await raw(bill1)).contactId)).toBe(str(w.s2._id))
