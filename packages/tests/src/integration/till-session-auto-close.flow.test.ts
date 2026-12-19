@@ -3089,6 +3089,83 @@ describe('the automatic close after the seventh review (FR-9.11, FR-9.12)', () =
     expect((await sessionOf(w.sessionId)).status).toBe('open')
   })
 
+  it('the opener\'s read of the Z the device owes that throws: 503 in our words, never the device\'s failure (fourteenth review)', async () => {
+    const w = await world()
+    await unreadAndPutBack(w, () => press(w, {}), afterClaimThrows(w, POSSession, 'find', (filter: any) => !!filter?.['zOwed.deviceId']))
+    expect((await press(w, {})).status).toBe(200)
+    expect(zs(w)).toBe(1)
+  })
+
+  /**
+   * #1349 (fourteenth review): an earlier session of the device owes its Z (a copy of this one, closed by itself), so the
+   * opener of this close's turn prints it first. After the world's look, with a sale's cash in the device's registers.
+   */
+  async function earlierOwes(w: TillWorld): Promise<string> {
+    await pastTheWorldsLook()
+    expect((await w.sell(2)).status).toBe(200)
+    const { _id, deviceFloat: _float, ...s }: any = await POSSession.findById(w.sessionId).lean().exec()
+    const device: any = await FiscalDevice.findById(w.deviceId).lean().exec()
+    const earlier = new mongoose.Types.ObjectId()
+    await POSSession.collection.insertOne({
+      ...s, _id: earlier, sessionNumber: `${s.sessionNumber}-E`, status: 'closed', closedAt: new Date(), fiscalStatus: 'owed',
+      zOwed: { deviceId: new mongoose.Types.ObjectId(w.deviceId), deviceNumber: device.deviceNumber, state: 'owed', since: new Date() },
+    })
+    return String(earlier)
+  }
+  /**
+   * A press whose own Z did not run after the opener's owed Z went to the device: 503 of its own, whose words never say
+   * "nothing was printed", put back plainly, the device untouched; the owed Z printed once, this session's none.
+   */
+  async function notRunAfterOwedZ(w: TillWorld, throws: { state: { thrown: number }; restore: () => void }) {
+    let r: { status: number; json: any }
+    try {
+      r = await press(w, {})
+    } finally {
+      throws.restore()
+    }
+    expect(throws.state.thrown).toBe(1)
+    expect({ status: r.status, code: r.json.code }).toEqual({ status: 503, code: 'close_not_run_owed_z' })
+    expect(r.json.message).not.toContain('database')
+    expect(r.json.message).not.toContain('nothing was printed')
+    const key = receiptRefusalKey(r.json)
+    expect(key).toBe('pos.close.notRunOwedZ')
+    for (const loc of LOCALES) expect(typeof textOf(catalogue(loc), key!)).toBe('string')
+    expect(String(textOf(catalogue('en'), key!))).not.toContain('nothing was printed')
+    const s = await sessionOf(w.sessionId)
+    expect(s.status).toBe('open')
+    expect(s.closeLeaseUntil).toBeUndefined()
+    expect(s.zInDoubtAt).toBeUndefined()
+    expect(s.fiscalStatus).toBeUndefined()
+    expect(s.fiscalError).toBeUndefined()
+    expect(s.zOwed).toBeUndefined()
+    expect((await FiscalDevice.findById(w.deviceId).lean<any>().exec()).status).not.toBe('error')
+    expect(zs(w)).toBe(1)
+  }
+
+  it('an owed Z the opener printed whose record throws: this session\'s Z not run, 503 of its own; the next look finds the owed Z printed', async () => {
+    const w = await world()
+    const earlier = await earlierOwes(w)
+    await notRunAfterOwedZ(w, afterClaimThrows(w, POSSession, 'findOneAndUpdate', (filter: any, update: any) => filter?.fiscalStatus === 'owed' && update?.$set?.['zOwed.state'] === 'printed'))
+    // The owed Z stays owed with its attempt on record: the next look judges it, by the registers it zeroed.
+    const left = await sessionOf(earlier)
+    expect(left.fiscalStatus).toBe('owed')
+    expect(left.zOwed.attemptedAt).toBeTruthy()
+    expect((await press(w, {})).status).toBe(200)
+    expect((await sessionOf(earlier)).zOwed.state).toBe('printed')
+    expect(zs(w)).toBe(2)
+  })
+
+  it('the renewal in the Z\'s turn that throws after the opener printed an owed Z: 503 of its own, never "nothing was printed"', async () => {
+    const w = await world()
+    const earlier = await earlierOwes(w)
+    // The first renewal is the one for the owed Z, before the turn; the second is in the turn, after the opener.
+    let renewals = 0
+    await notRunAfterOwedZ(w, afterClaimThrows(w, POSSession, 'updateOne', (f: any, u: any) => renewsLease(f, u) && ++renewals === 2))
+    expect((await sessionOf(earlier)).fiscalStatus).toBe('closed')
+    expect((await press(w, {})).status).toBe(200)
+    expect(zs(w)).toBe(2)
+  })
+
   it('a close whose own Z printed names its device outright, over another the session named', async () => {
     const w = await world()
     await POSSession.updateOne({ _id: w.sessionId }, { $set: { fiscalDeviceId: new mongoose.Types.ObjectId() } }).exec()

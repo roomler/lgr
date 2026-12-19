@@ -487,10 +487,11 @@ async function submit() {
     result.value = refused?.code === 'receipt_open'
       // Not a failure: a sale is printing on the device, and closing again after it works.
       ? { kind: 'error', title: t('pos.close.receiptOpenTitle'), detail: t('pos.close.receiptOpen') }
-      : refused?.code === 'receipts_unfinished' || refused?.code === 'z_owed' || refused?.code === 'close_session_unread'
+      : refused?.code === 'receipts_unfinished' || refused?.code === 'z_owed' || refused?.code === 'close_session_unread' || refused?.code === 'close_not_run_owed_z'
         // FR-23: nothing failed and no Z printed. It says which receipts stand in the way. FR-9.12: the device owes an
         // earlier session's Z, which did not print, and says why in the org's language. #1349 (eleventh review): the
-        // session could not be read before its Z: nothing printed, and it is open again.
+        // session could not be read before its Z: nothing printed, and it is open again. Fourteenth review: this
+        // session's Z did not run, and an owed Z of an earlier session may have printed first.
         ? { kind: 'error', title: t('pos.close.receiptOpenTitle'), detail: receiptRefusalMessage(t, e, refused.message) }
         : { kind: 'error', title: t('pos.close.fiscalFailed'), detail: refused?.message || t('common.operationFailed') }
   } finally {

@@ -98,6 +98,17 @@ export const SESSION_UNREAD = {
   message: 'The session could not be read before its Z-report: nothing was printed, and the session is open again. Close it again in a moment.',
 } as const
 
+/**
+ * #1349 (fourteenth review): the same, once the turn's opener went to the device for a Z it owed for an earlier session
+ * (it printed, or may have, and its record or this close's read after it failed): never "nothing was printed". This
+ * session's Z was not run, and the session is open again, as it was: nothing of it is in doubt, the device is not at
+ * fault. Said in the org's language by its code (`receiptRefusalKey`).
+ */
+export const CLOSE_NOT_RUN_OWED_Z = {
+  code: 'close_not_run_owed_z',
+  message: 'This session\'s Z-report was not run, and the session is open again. A Z-report the device owed for an earlier session may have printed: keep that slip for that session. Close this one again in a moment.',
+} as const
+
 // What a close answers when its device did not run the Z, or it lost its hold: moved whole out of `session-close.ts`
 // (its size limit, FR-32.26; #1349, thirteenth review).
 

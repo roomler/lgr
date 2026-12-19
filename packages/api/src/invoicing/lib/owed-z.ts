@@ -293,9 +293,10 @@ export interface OwedZSettled { sessions: string[]; z: ZReportResult | null }
 
 /**
  * The owed Z of `deviceId`, in its turn. Nothing owed: nothing done, one indexed read, and undefined. Throws `ZOwedError`
- * when the Z is owed and did not print; the turn's own work is then refused, with nothing of it sent.
+ * when the Z is owed and did not print; the turn's own work is then refused, with nothing of it sent. `at.device` says
+ * whether it got as far as the device (its first command), for what a throw of the database means (`openTurn`).
  */
-export async function settleOwedZInTurn(deviceId: string, actor: OwedZActor = null): Promise<OwedZSettled | undefined> {
+export async function settleOwedZInTurn(deviceId: string, actor: OwedZActor = null, at: { device: boolean } = { device: false }): Promise<OwedZSettled | undefined> {
   const owing = await owingOn(deviceId)
   if (!owing.length) return undefined
   if (owing.some(s => s.zOwed?.state === 'unknown')) throw mayHavePrinted(owing)
@@ -307,6 +308,8 @@ export async function settleOwedZInTurn(deviceId: string, actor: OwedZActor = nu
     throw away(owing)
   }
   const deviceNumber = owing[0].zOwed?.deviceNumber ?? ''
+  // From here on the device is asked, a float may print, and the Z: a throw of the database after it may follow a Z.
+  at.device = true
 
   // An attempt whose answer was lost: what the device says now decides whether it printed (`judgeLostZ`). Nothing of
   // LGR printed on it since, because everything waits for this Z.
@@ -488,12 +491,39 @@ export async function owedZDoor(orgId: string, sessionId: string, printed: boole
   return { ok: true }
 }
 
+/**
+ * #1349 (fourteenth review): what the turn's opener threw that is not the device's refusal (`ZOwedError`): a read or a
+ * write of the database in `settleOwedZInTurn` (the device's own failures it turns into `ZOwedError`, and a float's are
+ * the float's). The turn's own work was not sent. `onDevice`: it came after the opener's first command to the device, so
+ * a Z the device owed for an earlier session may have printed (a Z that printed and could not be recorded stays owed
+ * with its attempt on record, which the next look judges, `judgeLostZ`); before it, nothing printed. A close reads it as
+ * neither its own Z's failure nor the device's (`session-close.ts`, 503). Every other door reads it by its message, as
+ * the error it carries (`fiscalFailure` asks the name and the words: the database's error had neither of a device's).
+ */
+export class OwedZOpenerError extends Error {
+  constructor(readonly failure: unknown, readonly onDevice: boolean) {
+    super(String((failure as { message?: unknown } | null)?.message || failure))
+    this.name = 'OwedZOpenerError'
+  }
+}
+
+/** The opener of every turn on a device: its owed Z, first (`settleOwedZInTurn`), answering what it settled. */
+export async function openTurn(deviceId: string): Promise<OwedZSettled | undefined> {
+  const at = { device: false }
+  try {
+    return await settleOwedZInTurn(deviceId, null, at)
+  } catch (e) {
+    if (e instanceof ZOwedError) throw e
+    throw new OwedZOpenerError(e, at.device)
+  }
+}
+
 let installed = false
 /** Puts the owed Z first in every turn, and prints it when a device is held again. Once per process. */
 export function installOwedZ(): void {
   if (installed) return
   installed = true
-  setTurnOpener(async id => { await settleOwedZInTurn(id) })
+  setTurnOpener(openTurn)
   onDeviceHeld((deviceId) => {
     // After the bridge's own start-up, and never in the caller's way. What fails stays owed for the next turn.
     const timer = setTimeout(() => {

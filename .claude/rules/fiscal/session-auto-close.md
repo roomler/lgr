@@ -168,7 +168,14 @@ session carries). Tests:
   failure is never the device's**: the renewal in the turn reached the Z's catch, `fiscalFailure` read it as
   `device_error` ("may have printed"), the device went `status: 'error'` and the raw database text reached the session
   and the screen. A `release()` that throws too is logged and the answer is the same 503: the session then waits out its
-  lease as any dead close. A close that could not be recorded keeps LGR's Z this close read (`lgrsZ`) when the read
+  lease as any dead close. ⚠ **The turn's opener too** (fourteenth review): `owed-z.ts#openTurn` turns a database throw
+  of `settleOwedZInTurn` into `OwedZOpenerError` (`onDevice`: after its first command to the device). Before it,
+  `close_session_unread`; after it (an owed Z of an earlier session printed, or may have, and its record failed; or the
+  renewal in the turn threw after the opener printed one, `CloseUnreadError.afterOwedZ`), 503 `close_not_run_owed_z`:
+  this session's Z did not run, an owed Z may have printed (keep that slip for its session), never "nothing was
+  printed". Either way put back plainly: never `zInDoubtAt`, never owed, the device never `error`. The owed Z whose
+  record failed stays owed with its attempt on record, and the next look judges it (`judgeLostZ`). Other doors read
+  `OwedZOpenerError` by its message, as before. A close that could not be recorded keeps LGR's Z this close read (`lgrsZ`) when the read
   after it fails too (`zEarlier`).
 - ⚠ **No raw database text on the session or the screen** (eighth review, the 500 rule of `platform/tenancy.md`):
   `closeNotRecorded.error` and `fiscalError` of a close that could not be recorded are fixed sentences; what the

@@ -26,9 +26,9 @@ import { REPORT_MAX_MS, SERVICE_CASH_MAX_MS } from 'fiscal/eltrade'
 import { finishDeadSales, finishInterruptedDocuments, zIsTheDevices, zReportOwingFloat } from './cash-register-till.js'
 import { receiptOpenAnswer, receiptOpenOnDevice } from './z-receipt-open.js'
 import {
-  CARRIES_LGRS_Z, CLOSE_NOT_RECORDED, CLOSE_NOT_RECORDED_ERROR, CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR, CLOSE_NOT_RECORDED_Z_ON_DEVICE_ERROR, SESSION_UNREAD, Z_NOT_RECORDED, CLOSE_TAKEN_OVER, DEVICE_REFUSED_Z, Z_NOT_RUN, carriesLgrsZ, deviceName, lgrsZDevice, lgrsZOf, lgrsZOn, type LgrsZElsewhere,
+  CARRIES_LGRS_Z, CLOSE_NOT_RECORDED, CLOSE_NOT_RECORDED_ERROR, CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR, CLOSE_NOT_RECORDED_Z_ON_DEVICE_ERROR, SESSION_UNREAD, CLOSE_NOT_RUN_OWED_Z, Z_NOT_RECORDED, CLOSE_TAKEN_OVER, DEVICE_REFUSED_Z, Z_NOT_RUN, carriesLgrsZ, deviceName, lgrsZDevice, lgrsZOf, lgrsZOn, type LgrsZElsewhere,
 } from './close-not-recorded.js'
-import { ZOwedError, deviceOwesZ, evidenceKnown, reportHasZ, zAnswerOf, zMayHavePrinted, zRefusedMidPrint, type ZEvidence } from './owed-z.js'
+import { OwedZOpenerError, ZOwedError, deviceOwesZ, evidenceKnown, reportHasZ, zAnswerOf, zMayHavePrinted, zRefusedMidPrint, type ZEvidence } from './owed-z.js'
 
 
 // #1349 (eleventh review): what a close that could not be recorded says, and LGR's Z a session carries, live in
@@ -352,9 +352,12 @@ class CloseLapsedError extends Error {
     this.name = 'CloseLapsedError'
   }
 }
-/** #1349 (thirteenth review): the lease's renewal in the Z's turn threw: a database's failure, never the device's (`unread`). */
+/**
+ * #1349 (thirteenth review): the lease's renewal in the Z's turn threw: a database's failure, never the device's (`unread`).
+ * `afterOwedZ`: the turn's opener printed a Z the device owed for an earlier session before it (fourteenth review).
+ */
 class CloseUnreadError extends Error {
-  constructor(readonly read: unknown) { super('The close could not renew its hold on the session before its Z-report') }
+  constructor(readonly read: unknown, readonly afterOwedZ = false) { super('The close could not renew its hold on the session before its Z-report') }
 }
 
 /** FR-9.11: the actor of what a session closed by itself writes to the trail. */
@@ -537,16 +540,17 @@ export async function closeSession(input: CloseInput): Promise<any> {
    * whose Z may have printed, with no Z ever sent. ⚠ A `release()` that throws too is logged, and the answer is the same
    * 503: the session then stays `closing_control` until its lease lapses and is put back as every dead close is today
    * (`reopenDeadClose`, `zInDoubtAt`: a person's at their next press, the automatic close's by the pass). A database
-   * that refuses the write leaves nothing better to write.
+   * that refuses the write leaves nothing better to write. `owedZ` (fourteenth review): the turn's opener went to the
+   * device for a Z it owed for an earlier session, which may have printed: never "nothing was printed" (`CLOSE_NOT_RUN_OWED_Z`).
    */
-  const unread = async (e: any) => {
-    logger.warn({ orgId, sessionId: id, err: e?.message }, 'A read before the Z-report failed: nothing printed, the session is put back')
+  const unread = async (e: any, owedZ = false) => {
+    logger.warn({ orgId, sessionId: id, err: e?.message, owedZ }, 'A read or a write before this Z-report failed: it did not run, the session is put back')
     try {
       await release()
     } catch (again: any) {
       logger.error({ orgId, sessionId: id, err: again?.message }, 'The session could not be put back either: it stays closing until its lease lapses, then is reopened as a dead close')
     }
-    return status(503, { ...SESSION_UNREAD })
+    return status(503, owedZ ? { ...CLOSE_NOT_RUN_OWED_Z } : { ...SESSION_UNREAD })
   }
 
   let breakdown: ClosingLine[]
@@ -557,7 +561,8 @@ export async function closeSession(input: CloseInput): Promise<any> {
   let lgrsZ: any = null
   /** LGR's Z the session carries, printed on another device than this gate-off close's (thirteenth review). */
   let elsewhere: LgrsZElsewhere | undefined
-  // ⚠ Every read from the claim to the first command to the device is inside this one catch (`unread`, twelfth review).
+  // ⚠ Every read from the claim to the first command to the device is in `unread` (twelfth review): this catch, the owed
+  // Z's read and renewal below, and in the Z's turn its opener's database failures (`OwedZOpenerError`, fourteenth review).
   try {
     // Again, now that nothing new can join it: a sale, a receipt and a storno each look at the session
     // once they are written, so either it finds this claim and gives way, or this finds it.
@@ -673,13 +678,16 @@ export async function closeSession(input: CloseInput): Promise<any> {
       // #473: with the float the session still owes, which goes first in the Z's own turn. The lease is renewed in the
       // turn, once its opener (an owed Z) is done: what is left is this close's float and Z. A renewal that throws is
       // `unread` (thirteenth review): read as the device's, it said "may have printed" and flipped the device to `error`.
-      const inTurn = async () => {
-        if (!(await renewLease(CLOSE_LEASE_MS).catch(e => { throw new CloseUnreadError(e) }))) throw new CloseLapsedError()
+      const inTurn = async (opened: unknown) => {
+        if (!(await renewLease(CLOSE_LEASE_MS).catch(e => { throw new CloseUnreadError(e, opened !== undefined) }))) throw new CloseLapsedError()
       }
       report = await zReportOwingFloat(device.id, device.deviceNumber, id, { inTurn, ...(auto ? { waitMs: auto.waitMs, evidence: (e: ZEvidence) => { evidence = e } } : {}) })
       zPrinted = true
     } catch (e: any) {
-      if (e instanceof CloseUnreadError) return unread(e.read)
+      if (e instanceof CloseUnreadError) return unread(e.read, e.afterOwedZ)
+      // #1349 (fourteenth review): the opener (a Z the device owes) failed on the database. This close's Z never ran, and
+      // the device is not at fault: put back plainly, never `zInDoubtAt`, never owed, the device not `error`.
+      if (e instanceof OwedZOpenerError) return unread(e.failure, e.onDevice)
       const code = fiscalFailure(e).code
       // Its lease went while it waited for the turn: somebody else has the session now, and nothing of this Z was sent.
       if (e instanceof CloseLapsedError) return status(400, { ...CLOSE_TAKEN_OVER })

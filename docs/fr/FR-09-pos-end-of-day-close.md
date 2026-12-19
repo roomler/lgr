@@ -97,7 +97,11 @@ requirements added since.
    owe a Z on a session that carries LGR's Z prints nothing: it puts the session back as it was and answers
    `z_not_recorded` (a manager closes it without a fiscal report; the dialog offers no Retry), the automatic close too,
    its device held or not; any read or write between the claim and the device's first command that fails (the lease's
-   renewal too, in the Z's turn) puts the session back plainly, 503 `close_session_unread`, never a device failure.
+   renewal too, in the Z's turn, and the read of the Z the device owes in the turn's opener) puts the session back
+   plainly, 503 `close_session_unread`, never a device failure. Once the opener went to the device for a Z owed for an
+   earlier session, a database failure after it (that Z's record, the renewal after it) is no device failure either:
+   this session's Z did not run and it is put back plainly, 503 `close_not_run_owed_z` (an owed Z may have printed:
+   keep that slip for its session), never "nothing was printed", never `zInDoubtAt`, the device never `error`.
    With the printer gate off such a session, its Z printed on the device the close resolves, closes as without a fiscal
    report (`skipped`, LGR's Z kept), and the dialog says its day was closed by LGR's Z No. …, never "print the Z on the
    device" (a second Z by hand); LGR's Z on another device A, closing on B, closes as with the gate off before, in

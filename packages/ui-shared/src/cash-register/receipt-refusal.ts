@@ -130,6 +130,9 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'z_in_doubt_not_recorded': return 'pos.close.zInDoubtNotRecorded'
     // #1349 (eleventh review): the close could not read the session afresh before its Z: nothing printed, open again.
     case 'close_session_unread': return 'pos.close.sessionUnread'
+    // #1349 (fourteenth review): the same once an owed Z of an earlier session went to the device first: it may have
+    // printed, so never "nothing was printed".
+    case 'close_not_run_owed_z': return 'pos.close.notRunOwedZ'
     // #1349 (eighth and ninth reviews): a Tremol refused the Z with a receipt open on it. Maybe a sale of LGR's still in
     // doubt (named when the server found it), to settle first; otherwise a manager finishes it on the device.
     // #1349 (eleventh review): a document only waiting for the device's turn is named apart (`waiting`), never in doubt.
