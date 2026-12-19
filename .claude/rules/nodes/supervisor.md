@@ -459,3 +459,18 @@ Desktops pin a master's own CA (FR-20.31), so it is never replaced silently.
 - A connection kept from before the switch, or a TLS session resumed from one, still carries the
   old certificate, legitimately: only that master holds the session. A probe of the old CA must
   make a full handshake (a fresh client) to see it refused.
+
+## The ingresses hold a request while the API is away (2026-12-19, FR-20.124, B49)
+
+- Every ingress reaches the API through `ingress::Way::dial` (`forward`, the tunnel's `http_stream` and `ws_stream`):
+  a refused port or a hold keeps the request waiting, unsent, up to 10 s, then 503 with `Retry-After`; over the cap
+  (256) at once. A request the port took keeps the 502 of today. Never dial the API's port elsewhere for a request.
+- ⚠ **The way is found by the API's first port and secret** (`ingress::ways`), never kept in `Upstream`: `main.rs`
+  builds one `Upstream` for the LAN and the console and another for the tunnel, so only a shared key gives them one
+  hold and one cap. Read where a request goes from `way().place()`, never from `Upstream.port` or `.secret`.
+- ⚠ **A held request whose client has gone is dropped by hyper, not by the hold**: `serve_connection` serves with
+  `half_close(false)`, so a client's close ends the connection's future and the request waiting in it. hyper sees the
+  close only once it holds the request's whole body, which it reads by itself for a small one (a sale). A client that
+  goes before its body has all arrived is not seen: after the hold its request goes on with the body cut short, so
+  nothing that reads the body gets it whole (measured: a declared 100 000 bytes, 6 or 300 000 sent). Through the tunnel, global's `tun-cancel` aborts the stream's task, and a
+  `tun-ws-close` read while an upgrade is held (`tunnel.rs#gone`) ends it.

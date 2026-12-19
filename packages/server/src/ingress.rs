@@ -137,12 +137,20 @@ pub struct Way {
     cap: usize,
 }
 
-/// One held request, counted against the cap until it is dropped.
-struct Held<'a>(&'a Way);
+/// One held request, counted against the cap until it is dropped. Dropped before it was sent or
+/// answered, its client went: the supervisor's log says so (the lane reads it).
+struct Held<'a> {
+    way: &'a Way,
+    since: Instant,
+    over: bool,
+}
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
-        self.0.held.fetch_sub(1, Ordering::SeqCst);
+        self.way.held.fetch_sub(1, Ordering::SeqCst);
+        if !self.over {
+            tracing::info!(waited_ms = self.since.elapsed().as_millis() as u64, "a held request was dropped, never sent: its client went");
+        }
     }
 }
 
@@ -182,7 +190,7 @@ impl Way {
 
     fn enter(&self) -> Result<Held<'_>, NotSent> {
         self.held.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < self.cap).then_some(n + 1)).map_err(|_| NotSent::Cap)?;
-        Ok(Held(self))
+        Ok(Held { way: self, since: Instant::now(), over: false })
     }
 
     /// A connection to the API that serves, and the place it is: at once when the API is there and
@@ -193,22 +201,40 @@ impl Way {
     /// Nothing is sent on the way, so a request whose client goes while it waits is dropped with
     /// this future and never reaches the API.
     pub async fn dial(&self) -> Result<(TcpStream, Place), NotSent> {
+        let mut held: Option<Held<'_>> = None;
+        let dialed = self.reach(&mut held).await;
+        if let Err(why) = &dialed {
+            let waited_ms = held.as_ref().map_or(0, |h| h.since.elapsed().as_millis() as u64);
+            if let Some(h) = held.as_mut() {
+                h.over = true;
+            }
+            tracing::warn!(?why, waited_ms, "a request was not sent: the API did not take it in the hold, answered 503");
+        }
+        dialed
+    }
+
+    async fn reach<'a>(&'a self, held: &mut Option<Held<'a>>) -> Result<(TcpStream, Place), NotSent> {
         let until = Instant::now() + self.budget;
         let mut on = self.on.subscribe();
-        let mut held: Option<Held<'_>> = None;
         loop {
             let holding = *on.borrow_and_update();
             if !holding {
                 let place = self.place();
                 match tokio::time::timeout_at(until, TcpStream::connect(("127.0.0.1", place.port))).await {
-                    Ok(Ok(stream)) => return Ok((stream, place)),
+                    Ok(Ok(stream)) => {
+                        if let Some(h) = held.as_mut() {
+                            h.over = true;
+                            tracing::debug!(waited_ms = h.since.elapsed().as_millis() as u64, port = place.port, "a held request goes on");
+                        }
+                        return Ok((stream, place));
+                    }
                     // Refused: the API is away between two of its starts.
                     Ok(Err(_)) => {}
                     Err(_) => return Err(NotSent::Budget),
                 }
             }
             if held.is_none() {
-                held = Some(self.enter()?);
+                *held = Some(self.enter()?);
             }
             if Instant::now() >= until {
                 return Err(NotSent::Budget);

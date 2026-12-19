@@ -1920,3 +1920,30 @@ row's path is the master's to choose.
 - Tests: `integration/personal-data-on-master.flow.test.ts` (the end-to-end refused move: nothing of the org left on
   the server in any collection the copy carried, lgrai.app aborted and unfrozen, the code kept and read back),
   `integration/reseed.flow.test.ts` (a re-seed and an aborted one of an org whose copy holds an employee).
+
+## A request waits for the API (2026-12-19, FR-20.124, B49)
+
+- Every way into a master reaches the API through one `ingress::Way` per round (`Upstream::way`): `forward` for the
+  shop's network and the console, and the tunnel's `http_stream` and `ws_stream`, which dialled the API's port
+  themselves. `Way::dial` connects only when no hold is on; a refused port (the API away between two starts) or a hold
+  keeps the request waiting, unsent and its body unread, retried every 100 ms, up to `HOLD_BUDGET` (10 s from its
+  arrival, every connect bounded by it: a refused connect to loopback takes about 2 s on Windows). At the end, and at
+  once over `HOLD_CAP` (256, every ingress counted together), `not_sent`: 503, `Retry-After: 5`, `no-store`, through the
+  tunnel as `tun-head` 503 and the words as its body. A WebSocket upgrade waits as a request does; the tunnel keeps
+  what global sends before the upgrade and sends it after `tun-ws-open`.
+- A request the API's port took keeps today's 502 (`api_down` through the tunnel): its outcome is unknown (the design's
+  rows 34 and 51).
+- `Way::hold`, `release` and `send_to` (another port and front secret) are for the handover (B52), which calls them;
+  until then a restart of the API alone is held by the refusal of its port. `stamp` takes the secret of the place the
+  request goes to, read after the hold.
+- ⚠ **The way is found by the API's first port and secret** (`ingress::ways`), never kept in `Upstream`: `main.rs`
+  builds one `Upstream` for the LAN and the console and another for the tunnel, so only a shared key gives them one
+  hold and one cap. Read where a request goes from `way().place()`, never from `Upstream.port` or `.secret`.
+- ⚠ **A held request whose client has gone is dropped by hyper, not by the hold**: `serve_connection` serves with
+  `half_close(false)`, so a client's close ends the connection's future and the request waiting in it. hyper sees the
+  close only once it holds the request's whole body, which it reads by itself for a small one (a sale). A client that
+  goes before its body has all arrived is not seen: after the hold its request goes on with the body cut short, so
+  nothing that reads the body gets it whole (measured: a declared 100 000 bytes, 6 or 300 000 sent). Through the tunnel, global's `tun-cancel` aborts the stream's task, and a
+  `tun-ws-close` read while an upgrade is held (`tunnel.rs#gone`) ends it.
+- Tests: `cargo test ingress:: tunnel::` (the hold's 8 in `ingress.rs`, 6 in `tunnel.rs`, each with its mutation in
+  the pull request).
