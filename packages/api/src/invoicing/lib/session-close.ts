@@ -11,11 +11,9 @@ import { inTransaction } from 'services/biz/transaction'
 import { enqueuePosting } from 'services/biz/postings/posting.service'
 import { logger } from 'services/logger'
 import { Invoice, Org, POSSession } from 'db/models'
-import { PAYMENT_RECEIPT, PAYMENT_STORNO, loadPosRows } from 'services/biz/cash-register/pos-union'
-import { saleInDoubtFilter } from 'services/biz/cash-register/in-doubt'
+import { loadPosRows } from 'services/biz/cash-register/pos-union'
 import { bookedOnItsSession, releaseOrphanClaimsOfSession } from 'services/biz/cash-register/register.service'
 import { isDeviceConnected, getPrinter, lostHereAt } from 'fiscal/fiscal-device.service'
-import { receiptLeftOpen } from 'fiscal/receipt-left'
 import { POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
 import { fiscalSelf } from 'fiscal/fiscal-route'
 import { config } from 'config'
@@ -26,6 +24,7 @@ import { unfinishedReceipts, unfinishedRefusal } from 'services/biz/cash-registe
 import { TURN_WAIT_MS, deviceTurn } from 'fiscal/device-turn'
 import { REPORT_MAX_MS, SERVICE_CASH_MAX_MS } from 'fiscal/eltrade'
 import { finishDeadSales, finishInterruptedDocuments, zIsTheDevices, zReportOwingFloat } from './cash-register-till.js'
+import { receiptOpenAnswer, receiptOpenOnDevice } from './z-receipt-open.js'
 import { ZOwedError, deviceOwesZ, evidenceKnown, reportHasZ, zAnswerOf, zMayHavePrinted, zRefusedMidPrint, type ZEvidence } from './owed-z.js'
 
 
@@ -427,56 +426,6 @@ export const CLOSE_NOT_RECORDED = {
   },
 } as const
 
-/**
- * #1349 (eighth and ninth reviews): a Tremol refused the Z with a receipt open on it (34h, 36h, 37h). The Z holds the
- * device's turn (`zReportOwingFloat`), which proves only that THIS process has no command of LGR's out now: a sale of
- * LGR's cut by a dropped bridge, a pod that restarted or a holder that moved pods leaves its receipt open on a Tremol
- * (its driver has no `cancelFiscalReceipt`; `abandonReceipt` falls back to a close), its sale `unknown` with its money
- * counted. So nothing says whose the receipt is, and nobody is told to cancel it: a Z without a sale the session has.
- *  - `DEVICE_RECEIPT_OPEN_IN_DOUBT` when this process saw a receipt left open there (`receiptLeftOpen`), or a sale or a
- *    storno printed on that device is in doubt (any session, `documentsInDoubtOn`): it may be that one, settled where
- *    sales in doubt are (Cash Register Sales) before the session closes. The documents are named.
- *  - `DEVICE_RECEIPT_OPEN` otherwise: a manager finishes the receipt on the device, then closes again.
- * LGR never cancels a Tremol receipt by itself (nothing on a physical Tremol proves what that does). "A sale is
- * printing" stays for LGR's own turn in flight (`device_busy`) and an Eltrade's own receipt, which only its driver knows.
- */
-export const DEVICE_RECEIPT_OPEN = {
-  code: 'device_receipt_open',
-  message: 'The fiscal device has a receipt open, so the Z-report did not run. A manager finishes that receipt on the device, then closes the session again.',
-} as const
-export const DEVICE_RECEIPT_OPEN_IN_DOUBT = {
-  code: 'device_receipt_open_in_doubt',
-  message: 'The fiscal device has a receipt open, so the Z-report did not run. It may be a sale of LGR\'s still in doubt: settle the sales in doubt under Cash Register Sales, then close the session again.',
-} as const
-
-/** Whether a Z's refusal is a Tremol's answer that a receipt is open on it (`DEVICE_RECEIPT_OPEN`). */
-function receiptOpenOnDevice(e: unknown): boolean {
-  const err = e as { name?: string; kind?: string } | null | undefined
-  return err?.name === 'TremolRefusedError' && err.kind === 'busy'
-}
-
-/**
- * The documents printed on a device that nothing proves (any session): a till sale in doubt (`saleInDoubtFilter`), a
- * storno or a payment's receipt or storno held `unknown` (`holdInDoubt`). Each is settled at the settle door (Cash
- * Register Sales). Read for what a Z refused with a receipt open says (`DEVICE_RECEIPT_OPEN_IN_DOUBT`); a read that
- * fails names none.
- */
-async function documentsInDoubtOn(orgId: string, deviceNumber: string | undefined): Promise<Array<{ id: string; number: string }>> {
-  if (!deviceNumber) return []
-  try {
-    const docs: any[] = await Invoice.find(
-      {
-        orgId, 'register.fiscalDeviceNumber': deviceNumber, status: { $ne: 'voided' },
-        $or: [saleInDoubtFilter(), { type: { $in: ['cash_storno', PAYMENT_STORNO, PAYMENT_RECEIPT] }, 'register.fiscal.state': 'unknown' }],
-      },
-      { invoiceNumber: 1 },
-    ).sort({ _id: 1 }).limit(20).lean().exec()
-    return docs.map(d => ({ id: String(d._id), number: String(d.invoiceNumber ?? d._id) }))
-  } catch {
-    return []
-  }
-}
-
 /** Whether a session carries a Z of LGR's, printed by an earlier close whose record failed (`Z_NOT_RECORDED`). */
 const carriesLgrsZ = (s: any): boolean => !!(s?.zReportNumber || s?.zReport || s?.fiscalClosedAt)
 
@@ -746,16 +695,9 @@ export async function closeSession(input: CloseInput): Promise<any> {
         // the device in doubt, it is said to be maybe that one, to settle first; otherwise a manager finishes it on the
         // device. Never "cancel". The automatic close leaves it like every other wait: nothing printed, the next pass looks.
         if (receiptOpenOnDevice(e)) {
-          const inDoubt = await documentsInDoubtOn(orgId, device.deviceNumber)
-          const maybeLgrs = receiptLeftOpen(String(device.id)) || inDoubt.length > 0
-          logger.info({ orgId, sessionId: id, deviceId: device.id, err: e?.message, inDoubt: inDoubt.map(d => d.number), maybeLgrs }, 'Z-report refused: a receipt is open on the device — session left open')
-          if (!maybeLgrs) return status(409, { ...DEVICE_RECEIPT_OPEN })
-          const numbers = inDoubt.map(d => d.number).join(', ')
-          return status(409, {
-            ...DEVICE_RECEIPT_OPEN_IN_DOUBT,
-            receipts: inDoubt,
-            ...(numbers ? { message: `The fiscal device has a receipt open, so the Z-report did not run. It may be a sale of LGR's still in doubt (${numbers}): settle it under Cash Register Sales, then close the session again.` } : {}),
-          })
+          const answer = await receiptOpenAnswer(orgId, device)
+          logger.info({ orgId, sessionId: id, deviceId: device.id, err: e?.message, code: answer.code, inDoubt: answer.receipts?.map(d => d.number) }, 'Z-report refused: a receipt is open on the device — session left open')
+          return status(409, answer)
         }
         logger.info({ orgId, sessionId: id, deviceId: device.id }, 'Z-report waits for a sale printing on the device — session left open')
         return status(409, { code: 'receipt_open', message: 'A sale is printing on this device. Wait for it to finish, then close again.' })

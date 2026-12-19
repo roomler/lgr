@@ -570,7 +570,7 @@ export class TremolFiscalPrinter implements IFiscalPrinter {
     // ⚠ Refused with a receipt open (34h, 36h, 37h: `receipt_open`). The Z's turn proves only that this process has no
     // command out now: a sale of LGR's cut by a dropped bridge, a restart or a holder that moved pods leaves its receipt
     // open here, its sale in doubt. So the close never says whose it is, and never tells anyone to cancel it
-    // (`session-close.ts#DEVICE_RECEIPT_OPEN_IN_DOUBT`, `DEVICE_RECEIPT_OPEN`). LGR never cancels a Tremol receipt by
+    // (`invoicing/lib/z-receipt-open.ts#receiptOpenAnswer`). LGR never cancels a Tremol receipt by
     // itself here: nothing on a physical Tremol proves what that does (#1349, eighth and ninth reviews).
     await this.transport.sendCommand(TREMOL_CMD.DAILY_REPORT, 'Z')
     return { reportNumber: 'unknown', dateTime: new Date(), totalSales: 0, totalReturns: 0, receiptCount: 0 }

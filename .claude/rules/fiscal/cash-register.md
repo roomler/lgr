@@ -8,7 +8,7 @@ paths:
   - "packages/api/src/invoicing/controllers/invoice.controller.ts"
   - "packages/api/src/invoicing/lib/cash-register-*"
   - "packages/api/src/invoicing/lib/counter-*"
-  - "packages/api/src/invoicing/lib/{session-close,session-auto-close,owed-z}.ts"
+  - "packages/api/src/invoicing/lib/{session-close,session-auto-close,owed-z,z-receipt-open}.ts"
   - "packages/services/src/biz/document/**"
   - "packages/config/src/pos-*"
   - "packages/db/src/models/pos-*"
@@ -70,7 +70,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 ## FR-9.11 / FR-9.12 — a session somebody forgot closes by itself; its Z owed (#1349, 2026-12-17)
 
 Spec: [`docs/fr/FR-09-pos-end-of-day-close.md`](../../../docs/fr/FR-09-pos-end-of-day-close.md). Code: `invoicing/lib/session-close.ts`
-(the close, moved whole out of `pos.controller.ts`), `session-auto-close.ts`, `owed-z.ts`. Tests:
+(the close, moved whole out of `pos.controller.ts`), `session-auto-close.ts`, `owed-z.ts`, `z-receipt-open.ts` (what a
+Z refused with a receipt open says). Tests:
 `integration/till-session-auto-close.flow.test.ts`.
 
 - ⚠ **The close is one function, `session-close.ts#closeSession`**, for a person's close and the automatic one
