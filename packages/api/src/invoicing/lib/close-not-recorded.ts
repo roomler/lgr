@@ -36,6 +36,16 @@ export const CLOSE_NOT_RECORDED = {
     code: 'z_not_recorded',
     message: 'The fiscal day was closed on the device, but the session could not be updated. Close it again without a fiscal report: only a manager can, so a cashier asks a manager to.',
   },
+  /**
+   * The same, after a close of a session whose fiscal day LGR's Z closed, with the printer gate off and nothing holding
+   * the device (`closedByLgrsZ`): its cashier closes it again, the same way (#1266), and no manager is needed (#1349,
+   * twelfth review). A press closes it without a fiscal report by itself.
+   */
+  zPrintedGateOff: {
+    code: 'z_not_recorded',
+    gateOff: true,
+    message: 'The fiscal day was closed on the device by LGR\'s Z-report, but the session could not be updated. Close it again: it closes without a fiscal report. Print no Z-report on the device.',
+  },
   /** An automatic close's Z got no answer and may have printed: the session is a person's (`zInDoubtAt`). */
   zInDoubt: {
     code: 'z_in_doubt_not_recorded',
@@ -77,6 +87,13 @@ export const SESSION_UNREAD = {
 
 /** Whether a session carries a Z of LGR's, printed by an earlier close whose record failed (`Z_NOT_RECORDED`). */
 export const carriesLgrsZ = (s: any): boolean => !!(s?.zReportNumber || s?.zReport || s?.fiscalClosedAt)
+/**
+ * #1349 (twelfth review): whether the session carries LGR's Z printed on THIS device: one it says printed on another
+ * device closed that device's day, not this one's. A session that names no device is taken at its word (an older
+ * release's). The one test of the device page's Z (`sessionsUnderZ`), the close (`closedByLgrsZ`) and its preview.
+ */
+export const lgrsZOn = (s: any, deviceId: unknown): boolean =>
+  !!deviceId && carriesLgrsZ(s) && (!s.fiscalDeviceId || String(s.fiscalDeviceId) === String(deviceId))
 /**
  * #1349 (eleventh review): what a screen says of LGR's Z a session carries: its number when the device gave one (a Tremol
  * gives none), so the words read "the fiscal day was closed by LGR's Z No. …".

@@ -80,7 +80,7 @@ const Z_OWED_KEYS: Record<string, string> = {
 }
 
 /** A refusal's message key, or null when it is none of the receipt's and the server's text will do. */
-export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; note?: boolean; zOnDevice?: boolean; receipts?: unknown[]; waiting?: unknown[] } | null | undefined): string | null {
+export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; note?: boolean; zOnDevice?: boolean; gateOff?: boolean; receipts?: unknown[]; waiting?: unknown[] } | null | undefined): string | null {
   switch (data?.code) {
     case 'fiscal_device_not_connected':
       if (data.noSession) return 'cashRegister.receipt.noSession'
@@ -124,7 +124,8 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'close_not_recorded': return 'pos.close.notRecorded'
     // #1349 (ninth review): with the printer gate off its cashier closes it again themselves, no manager needed.
     case 'close_not_recorded_without_fiscal': return data.zOnDevice ? 'pos.close.notRecordedZOnDevice' : 'pos.close.notRecordedWithoutFiscal'
-    case 'z_not_recorded': return 'pos.close.zNotRecorded'
+    // #1349 (twelfth review): with the printer gate off, a session whose day LGR's Z closed: its cashier closes it again.
+    case 'z_not_recorded': return data.gateOff ? 'pos.close.zNotRecordedGateOff' : 'pos.close.zNotRecorded'
     case 'z_in_doubt_not_recorded': return 'pos.close.zInDoubtNotRecorded'
     // #1349 (eleventh review): the close could not read the session afresh before its Z: nothing printed, open again.
     case 'close_session_unread': return 'pos.close.sessionUnread'

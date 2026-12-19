@@ -147,7 +147,7 @@ export interface ClosePreview {
    * #1349 (eleventh review): the session carries LGR's Z (an earlier close's, not recorded): its fiscal day is closed, and
    * it closes without a fiscal report. Never with `zOnDevice`.
    */
-  lgrsZ?: { zReportNumber?: string }
+  lgrsZ?: { zReportNumber?: string; askManager?: boolean }
 }
 
 export async function getClosePreview(sessionId: string): Promise<ClosePreview> {

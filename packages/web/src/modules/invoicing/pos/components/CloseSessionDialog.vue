@@ -136,7 +136,7 @@
               class="mb-3"
               data-testid="close-lgrs-z"
             >
-              {{ lgrsZWords(preview.lgrsZ, 'pos.close.lgrsZ') }}
+              {{ lgrsZWords(preview.lgrsZ, preview.lgrsZ.askManager ? 'pos.close.lgrsZAskManager' : 'pos.close.lgrsZ') }}
             </v-alert>
 
             <!-- Before the Z prints: it will leave out the session's text receipts, all of them on a unit not yet
@@ -319,8 +319,11 @@ const result = ref<{
   zNotRecorded?: boolean
 } | null>(null)
 
-/** #1349 (eleventh review): LGR's Z that closed the session's fiscal day, by its number when the device gave one. */
-function lgrsZWords(z: { zReportNumber?: string }, key: 'pos.close.lgrsZ' | 'pos.close.lgrsZDone'): string {
+/**
+ * #1349 (eleventh review): LGR's Z that closed the session's fiscal day, by its number when the device gave one. Twelfth
+ * review: what this person's press does; a cashier whose press would be refused is told a manager closes it.
+ */
+function lgrsZWords(z: { zReportNumber?: string }, key: 'pos.close.lgrsZ' | 'pos.close.lgrsZAskManager' | 'pos.close.lgrsZDone'): string {
   return z.zReportNumber ? t(key, { n: z.zReportNumber }) : t(`${key}NoNumber`)
 }
 
@@ -462,7 +465,8 @@ async function submit() {
     if (['close_not_recorded', 'close_not_recorded_without_fiscal', 'z_not_recorded', 'z_in_doubt_not_recorded'].includes(refused?.code)) {
       result.value = {
         kind: 'error', title: t('pos.close.notRecordedTitle'), detail: receiptRefusalMessage(t, e, refused.message),
-        ...(refused.code === 'z_not_recorded' ? { zNotRecorded: true } : {}),
+        // #1349 (twelfth review): with the printer gate off (`gateOff`) the cashier closes it again, the same way: a Retry.
+        ...(refused.code === 'z_not_recorded' && !refused.gateOff ? { zNotRecorded: true } : {}),
       }
       return
     }

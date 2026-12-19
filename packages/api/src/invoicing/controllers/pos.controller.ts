@@ -19,7 +19,7 @@ import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { buildSessionReport, type SessionReport } from 'services/biz/cash-register/session-report'
 import { owedZDoor } from '../lib/owed-z.js'
 import {
-  carriesLgrsZ, closeIsDead, closeSession, closedAutomatically, lgrsZOf, expectedTotals, interruptedAnswer, printSessionReport, reopenDeadClose, tellInterruptedOnce, resolveFiscalDeviceForClose, sessionReportDevice, withWhatTheCloseBooks,
+  closeIsDead, closeSession, closedAutomatically, lgrsZOf, lgrsZOn, expectedTotals, interruptedAnswer, printSessionReport, reopenDeadClose, tellInterruptedOnce, resolveFiscalDeviceForClose, sessionReportDevice, withWhatTheCloseBooks,
 } from '../lib/session-close.js'
 import { fiscalCapabilities } from 'fiscal/capabilities'
 import { accessRefusal, can, grantOf } from 'services/biz/access/evaluate'
@@ -364,6 +364,18 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
     const interrupted = await interruptedDocuments(orgId, { sessionId: id })
     const finishes = new Set([...dead, ...interrupted].map(doc => String(doc._id)))
     const connected = !!device && (isDeviceConnected(device.id) || !!(await livePresence({ orgId, deviceNumber: String(device.deviceNumber) })))
+    /**
+     * #1349 (eleventh and twelfth reviews): what this person's press does on a session that carries LGR's Z printed on
+     * this device (`lgrsZOn`, the close's own test): its day is closed, and it closes without a fiscal report, never "print
+     * the Z on the device" (a second Z by hand). With the printer gate off and nothing holding the device anybody's press
+     * does that; otherwise only a manager's close without a fiscal report does, and a cashier is told to ask one
+     * (`askManager`). LGR's Z on another device: as any session (#1266's `zOnDevice` when the close runs no Z).
+     */
+    const closesHow = async () => {
+      const byHand = await zIsTheDevices(orgId, device, connected)
+      if (device && lgrsZOn(session, device.id)) return { lgrsZ: { ...lgrsZOf(session), ...(byHand || can(user, 'till.manage-sessions') ? {} : { askManager: true }) } }
+      return byHand ? { zOnDevice: true } : {} // #1266: the close runs no Z
+    }
 
     return {
       expected: expectedTotals(withWhatTheCloseBooks(session, [...dead, ...interrupted])),
@@ -375,9 +387,7 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       deadSales: dead.map(doc => ({ id: String(doc._id), number: isPendingNumber(doc.invoiceNumber) ? null : doc.invoiceNumber, settles: saleInDoubt(doc) })),
       deadDocuments: unfinishedRefusal(interrupted).receipts,
       fiscalDevice: device ? { id: device.id, name: device.name, deviceNumber: device.deviceNumber, connected } : null,
-      // #1349 (eleventh review): a session that carries LGR's Z (an earlier close's, not recorded) closes without a fiscal
-      // report, its day closed by that Z: said so, never "print the Z on the device" (a second Z by hand).
-      ...(carriesLgrsZ(session) ? { lgrsZ: lgrsZOf(session) } : await zIsTheDevices(orgId, device, connected) ? { zOnDevice: true } : {}), // #1266: the close runs no Z
+      ...(await closesHow()),
     }
   }, { isSignIn: true, fiscalDevice: deviceFromSession })
 
