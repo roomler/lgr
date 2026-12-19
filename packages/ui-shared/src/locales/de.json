@@ -2866,6 +2866,7 @@
         "zInDoubtAt": "Z-Bericht unklar seit",
         "autoCloseClaimedAt": "Automatischer Abschluss hält sie seit",
         "closeInterruptedUntold": "Unterbrochener Abschluss noch nicht gemeldet",
+        "closeZUnsent": "Z-Bericht des Abschlusses noch nicht gesendet",
         "closeNotRecorded": "Abschluss nicht gespeichert",
         "autoCloseLeft": "Vom automatischen Abschluss offen gelassen",
         "zNotRun": "Z-Bericht nachweislich nicht gelaufen",
