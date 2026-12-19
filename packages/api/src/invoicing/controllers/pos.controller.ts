@@ -19,7 +19,7 @@ import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { buildSessionReport, type SessionReport } from 'services/biz/cash-register/session-report'
 import { owedZDoor } from '../lib/owed-z.js'
 import {
-  closeIsDead, closeSession, closedAutomatically, expectedTotals, interruptedAnswer, printSessionReport, reopenDeadClose, tellInterruptedOnce, resolveFiscalDeviceForClose, sessionReportDevice, withWhatTheCloseBooks,
+  carriesLgrsZ, closeIsDead, closeSession, closedAutomatically, lgrsZOf, expectedTotals, interruptedAnswer, printSessionReport, reopenDeadClose, tellInterruptedOnce, resolveFiscalDeviceForClose, sessionReportDevice, withWhatTheCloseBooks,
 } from '../lib/session-close.js'
 import { fiscalCapabilities } from 'fiscal/capabilities'
 import { accessRefusal, can, grantOf } from 'services/biz/access/evaluate'
@@ -375,7 +375,9 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       deadSales: dead.map(doc => ({ id: String(doc._id), number: isPendingNumber(doc.invoiceNumber) ? null : doc.invoiceNumber, settles: saleInDoubt(doc) })),
       deadDocuments: unfinishedRefusal(interrupted).receipts,
       fiscalDevice: device ? { id: device.id, name: device.name, deviceNumber: device.deviceNumber, connected } : null,
-      ...(await zIsTheDevices(orgId, device, connected) ? { zOnDevice: true } : {}), // #1266: the close runs no Z
+      // #1349 (eleventh review): a session that carries LGR's Z (an earlier close's, not recorded) closes without a fiscal
+      // report, its day closed by that Z: said so, never "print the Z on the device" (a second Z by hand).
+      ...(carriesLgrsZ(session) ? { lgrsZ: lgrsZOf(session) } : await zIsTheDevices(orgId, device, connected) ? { zOnDevice: true } : {}), // #1266: the close runs no Z
     }
   }, { isSignIn: true, fiscalDevice: deviceFromSession })
 

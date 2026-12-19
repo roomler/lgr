@@ -24,6 +24,7 @@ import { deviceTurn } from 'fiscal/device-turn'
 import { fiscalOperation } from 'fiscal/in-flight'
 import type { ZReportResult } from 'fiscal/types'
 import { settleOwedZInTurn } from '../invoicing/lib/owed-z.js'
+import { carriesLgrsZ, lgrsZOf } from '../invoicing/lib/close-not-recorded.js'
 
 /** A report from the device page, audited on the device (POS Sessions audits on the session). */
 function deviceReport(status: Status, orgId: string, userId: string, device: DeviceRow, report: DeviceReportRequest) {
@@ -79,19 +80,36 @@ function sanitizeDevice(device: any, runsDevices: boolean) {
   return safe
 }
 
+/** A session a Z on this device would close the fiscal day under, as the page names it. */
+interface SessionUnderZ { id: string; number: string; cashier: string }
+
 /**
  * The sessions a Z on this device would close the fiscal day under: every one of its warehouse that is not closed. A
  * warehouse's sessions print on its devices. A close's own Z is not this route, and comes with its session's figures.
+ * ⚠ #1349 (eleventh review): a session that carries LGR's Z on this device (an earlier close's, which printed and could
+ * not be recorded) has its fiscal day closed already: it is listed apart (`closedByLgrsZ`, with that Z's number), to be
+ * closed without a fiscal report, and it is no reason to confirm the device's Z. Listed with the others, a manager who
+ * confirmed printed another Z over it. Whether the device's own day takes a Z is a separate question, and unchanged.
  */
-async function sessionsUnderZ(orgId: string, device: any): Promise<{ id: string; number: string; cashier: string }[]> {
-  if (!device.warehouseId) return []
-  const open: any[] = await POSSession.find({ orgId, warehouseId: device.warehouseId, status: { $ne: 'closed' } }, { sessionNumber: 1, cashierId: 1 }).sort({ openedAt: 1 }).lean().exec()
+async function sessionsUnderZ(orgId: string, device: any): Promise<{ sessions: SessionUnderZ[]; closedByLgrsZ: Array<SessionUnderZ & { zReportNumber?: string }> }> {
+  if (!device.warehouseId) return { sessions: [], closedByLgrsZ: [] }
+  const open: any[] = await POSSession.find(
+    { orgId, warehouseId: device.warehouseId, status: { $ne: 'closed' } },
+    { sessionNumber: 1, cashierId: 1, zReportNumber: 1, zReport: 1, fiscalClosedAt: 1, fiscalDeviceId: 1 },
+  ).sort({ openedAt: 1 }).lean().exec()
   const people: any[] = open.length ? await User.find({ _id: { $in: open.map(s => s.cashierId) } }, { firstName: 1, lastName: 1 }).lean().exec() : []
   const nameOf = (id: unknown) => {
     const person = people.find(p => String(p._id) === String(id))
     return person ? `${person.firstName ?? ''} ${person.lastName ?? ''}`.trim() : ''
   }
-  return open.map(s => ({ id: String(s._id), number: s.sessionNumber, cashier: nameOf(s.cashierId) }))
+  const deviceId = String(device.id ?? device._id)
+  // LGR's Z on this device: one the session says printed on another device closed that device's day, not this one's.
+  const lgrsHere = (s: any) => carriesLgrsZ(s) && (!s.fiscalDeviceId || String(s.fiscalDeviceId) === deviceId)
+  const named = (s: any): SessionUnderZ => ({ id: String(s._id), number: s.sessionNumber, cashier: nameOf(s.cashierId) })
+  return {
+    sessions: open.filter(s => !lgrsHere(s)).map(named),
+    closedByLgrsZ: open.filter(lgrsHere).map(s => ({ ...named(s), ...lgrsZOf(s) })),
+  }
 }
 
 // ── Fiscal Devices ──
@@ -366,15 +384,16 @@ export const fiscalDeviceController = new Elysia({ prefix: '/org/:orgId/fiscal/d
     if (!device) return status(404, { message: 'Fiscal device not found' })
 
     return onDevice(status, device, 'Z-Report', { feature: 'zReport' }, async (printer) => {
-      if ((body as any)?.confirmed !== true) {
-        const sessions = await sessionsUnderZ(orgId, device)
-        if (sessions.length) {
-          return status(409, {
-            code: 'sessions_open',
-            sessions,
-            message: `Sessions ${sessions.map(s => s.number).join(', ')} are open on this device's warehouse. A Z-report closes the device's day under them, and their close then reads 0.00 from the device. Close them first, or send it again with confirmed.`,
-          })
-        }
+      // #1349 (eleventh review): the sessions whose day LGR's Z closed are named apart, and ask for no confirmation.
+      const { sessions, closedByLgrsZ } = await sessionsUnderZ(orgId, device)
+      const apart = closedByLgrsZ.length ? { closedByLgrsZ } : {}
+      if ((body as any)?.confirmed !== true && sessions.length) {
+        return status(409, {
+          code: 'sessions_open',
+          sessions,
+          ...apart,
+          message: `Sessions ${sessions.map(s => s.number).join(', ')} are open on this device's warehouse. A Z-report closes the device's day under them, and their close then reads 0.00 from the device. Close them first, or send it again with confirmed.`,
+        })
       }
       // FR-9.12 (#1349, third review): a device that owes a session's Z prints that one, once: the page's Z IS the owed Z,
       // and settles it. Its own after it printed a second, empty one. In one turn, so nothing prints between the look and
@@ -385,13 +404,13 @@ export const fiscalDeviceController = new Elysia({ prefix: '/org/:orgId/fiscal/d
       }, { noOpener: true }))
       if ('owed' in done && done.owed) {
         // The trail is the sessions' (`z_report`, or `z_report_found` for an attempt found to have printed).
-        return { ...(done.owed.z ? { zReport: done.owed.z } : {}), owedZ: { sessions: done.owed.sessions, found: !done.owed.z } }
+        return { ...(done.owed.z ? { zReport: done.owed.z } : {}), owedZ: { sessions: done.owed.sessions, found: !done.owed.z }, ...apart }
       }
       const result = (done as { result: ZReportResult }).result
 
       createAuditEntry({ orgId, userId: user.id, action: 'z_report', module: 'fiscal', entityType: 'fiscal_device', entityId: id, entityName: `Z-Report #${result.reportNumber}` })
 
-      return { zReport: result }
+      return { zReport: result, ...apart }
     })
   }, { isSignIn: true, fiscalDevice: deviceFromParams, body: t.Optional(t.Object({ confirmed: t.Optional(t.Boolean()) })) })
   /**

@@ -126,6 +126,19 @@
               {{ $t('pos.close.zOnDevice') }}
             </v-alert>
 
+            <!-- #1349 (eleventh review): LGR's Z of an earlier close (not recorded) closed this session's fiscal day: it
+                 closes without a fiscal report, and no Z is printed on the device by hand. -->
+            <v-alert
+              v-if="preview?.lgrsZ"
+              type="info"
+              variant="tonal"
+              density="compact"
+              class="mb-3"
+              data-testid="close-lgrs-z"
+            >
+              {{ lgrsZWords(preview.lgrsZ, 'pos.close.lgrsZ') }}
+            </v-alert>
+
             <!-- Before the Z prints: it will leave out the session's text receipts, all of them on a unit not yet
                  fiscalized, and read 0.00 against a session that sold (2026-11-08). -->
             <v-alert
@@ -306,6 +319,11 @@ const result = ref<{
   zNotRecorded?: boolean
 } | null>(null)
 
+/** #1349 (eleventh review): LGR's Z that closed the session's fiscal day, by its number when the device gave one. */
+function lgrsZWords(z: { zReportNumber?: string }, key: 'pos.close.lgrsZ' | 'pos.close.lgrsZDone'): string {
+  return z.zReportNumber ? t(key, { n: z.zReportNumber }) : t(`${key}NoNumber`)
+}
+
 /** „Other" is noise unless this register actually took some — hide it when it is 0. */
 const visibleMethods = computed(() =>
   ['cash', 'card', 'other'].filter(m => m !== 'other' || expected.value.other > 0 || counted.value.other > 0),
@@ -357,6 +375,8 @@ async function loadPreview() {
     // Prefill the counted column with what is expected: the common case is "it matches",
     // and the operator only edits what differs.
     counted.value = { ...expected.value }
+    // #1349 (eleventh review): a session that carries LGR's Z closes only without a fiscal report: a manager's ticked.
+    closeWithoutFiscal.value = !!data.lgrsZ && !data.zOnDevice && !!props.canSkipFiscal
   } catch {
     preview.value = null
   } finally {
@@ -396,7 +416,8 @@ async function submit() {
       result.value = {
         kind: 'skipped',
         title: t('pos.close.fiscalSkipped'),
-        detail: data.zOnDevice ? t('pos.close.zOnDeviceDone') : undefined,
+        // #1349 (eleventh review): never "print it on the device" over LGR's Z: a second Z by hand.
+        detail: data.lgrsZ ? lgrsZWords(data.lgrsZ, 'pos.close.lgrsZDone') : data.zOnDevice ? t('pos.close.zOnDeviceDone') : undefined,
         report: data.report,
         reportError: data.reportError,
       }
@@ -455,9 +476,10 @@ async function submit() {
     result.value = refused?.code === 'receipt_open'
       // Not a failure: a sale is printing on the device, and closing again after it works.
       ? { kind: 'error', title: t('pos.close.receiptOpenTitle'), detail: t('pos.close.receiptOpen') }
-      : refused?.code === 'receipts_unfinished' || refused?.code === 'z_owed'
+      : refused?.code === 'receipts_unfinished' || refused?.code === 'z_owed' || refused?.code === 'close_session_unread'
         // FR-23: nothing failed and no Z printed. It says which receipts stand in the way. FR-9.12: the device owes an
-        // earlier session's Z, which did not print, and says why in the org's language.
+        // earlier session's Z, which did not print, and says why in the org's language. #1349 (eleventh review): the
+        // session could not be read before its Z: nothing printed, and it is open again.
         ? { kind: 'error', title: t('pos.close.receiptOpenTitle'), detail: receiptRefusalMessage(t, e, refused.message) }
         : { kind: 'error', title: t('pos.close.fiscalFailed'), detail: refused?.message || t('common.operationFailed') }
   } finally {

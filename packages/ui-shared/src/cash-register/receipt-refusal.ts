@@ -80,7 +80,7 @@ const Z_OWED_KEYS: Record<string, string> = {
 }
 
 /** A refusal's message key, or null when it is none of the receipt's and the server's text will do. */
-export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; note?: boolean; zOnDevice?: boolean; receipts?: unknown[] } | null | undefined): string | null {
+export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; note?: boolean; zOnDevice?: boolean; receipts?: unknown[]; waiting?: unknown[] } | null | undefined): string | null {
   switch (data?.code) {
     case 'fiscal_device_not_connected':
       if (data.noSession) return 'cashRegister.receipt.noSession'
@@ -126,10 +126,16 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'close_not_recorded_without_fiscal': return data.zOnDevice ? 'pos.close.notRecordedZOnDevice' : 'pos.close.notRecordedWithoutFiscal'
     case 'z_not_recorded': return 'pos.close.zNotRecorded'
     case 'z_in_doubt_not_recorded': return 'pos.close.zInDoubtNotRecorded'
+    // #1349 (eleventh review): the close could not read the session afresh before its Z: nothing printed, open again.
+    case 'close_session_unread': return 'pos.close.sessionUnread'
     // #1349 (eighth and ninth reviews): a Tremol refused the Z with a receipt open on it. Maybe a sale of LGR's still in
     // doubt (named when the server found it), to settle first; otherwise a manager finishes it on the device.
-    case 'device_receipt_open': return 'pos.close.deviceReceiptOpen'
-    case 'device_receipt_open_in_doubt': return data.receipts?.length ? 'pos.close.deviceReceiptOpenInDoubt' : 'pos.close.deviceReceiptOpenMaybeInDoubt'
+    // #1349 (eleventh review): a document only waiting for the device's turn is named apart (`waiting`), never in doubt.
+    case 'device_receipt_open': return data.waiting?.length ? 'pos.close.deviceReceiptOpenWaiting' : 'pos.close.deviceReceiptOpen'
+    case 'device_receipt_open_in_doubt': {
+      const key = data.receipts?.length ? 'pos.close.deviceReceiptOpenInDoubt' : 'pos.close.deviceReceiptOpenMaybeInDoubt'
+      return data.waiting?.length ? `${key}Waiting` : key
+    }
     case 'z_owed': return Z_OWED_KEYS[String(data.reason)] ?? Z_OWED_KEYS.failed
     // FR-9.12: the owed Z by hand (POS Sessions): it is owed no more, or an attempt may have printed and a manager says.
     case 'z_not_owed': return 'pos.sessions.zNotOwed'
@@ -167,11 +173,13 @@ export function isFailedPrint(data: { code?: string } | null | undefined): boole
  * The receipts a refusal names: the one in doubt, or the ones a session cannot close over; the lines a price refusal
  * names; the invoice a credit note's refund has no receipt of (#1247).
  */
-export function receiptRefusalParams(data: { receipt?: { number?: string }; document?: string; receipts?: Array<{ id?: string; number?: string | null; invoice?: string }>; left?: number; deviceNumbers?: string[]; last?: number; lines?: Array<{ line?: number }>; invoice?: { number?: string }; sessions?: string[] } | null | undefined): { number: string; numbers: string; left: string; devices: string; last: string; lines: string; invoice: string; sessions: string } {
+export function receiptRefusalParams(data: { receipt?: { number?: string }; document?: string; receipts?: Array<{ id?: string; number?: string | null; invoice?: string }>; waiting?: Array<{ id?: string; number?: string | null }>; left?: number; deviceNumbers?: string[]; last?: number; lines?: Array<{ line?: number }>; invoice?: { number?: string }; sessions?: string[] } | null | undefined): { number: string; numbers: string; waiting: string; left: string; devices: string; last: string; lines: string; invoice: string; sessions: string } {
   const numbers = (data?.receipts ?? []).map(r => r.number ?? r.invoice ?? r.id ?? '').filter(Boolean).join(', ')
+  // #1349 (eleventh review): the documents only waiting for the device's turn, named apart from those in doubt.
+  const waiting = (Array.isArray(data?.waiting) ? data!.waiting : []).map(r => r?.number ?? r?.id ?? '').filter(Boolean).join(', ')
   const lines = (Array.isArray(data?.lines) ? data!.lines : []).map(l => l?.line).filter(n => n !== undefined && n !== null).join(', ')
   const sessions = (Array.isArray(data?.sessions) ? data!.sessions : []).filter(Boolean).join(', ')
-  return { number: data?.receipt?.number ?? data?.document ?? '', numbers, left: (Number(data?.left) || 0).toFixed(2), devices: (data?.deviceNumbers ?? []).join(', '), last: data?.last === undefined ? '' : String(data.last), lines, invoice: data?.invoice?.number ?? '', sessions }
+  return { number: data?.receipt?.number ?? data?.document ?? '', numbers, waiting, left: (Number(data?.left) || 0).toFixed(2), devices: (data?.deviceNumbers ?? []).join(', '), last: data?.last === undefined ? '' : String(data.last), lines, invoice: data?.invoice?.number ?? '', sessions }
 }
 
 /**

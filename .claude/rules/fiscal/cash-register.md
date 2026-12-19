@@ -8,7 +8,7 @@ paths:
   - "packages/api/src/invoicing/controllers/invoice.controller.ts"
   - "packages/api/src/invoicing/lib/cash-register-*"
   - "packages/api/src/invoicing/lib/counter-*"
-  - "packages/api/src/invoicing/lib/{session-close,session-auto-close,owed-z,z-receipt-open}.ts"
+  - "packages/api/src/invoicing/lib/{session-close,session-auto-close,owed-z,z-receipt-open,close-not-recorded}.ts"
   - "packages/services/src/biz/document/**"
   - "packages/config/src/pos-*"
   - "packages/db/src/models/pos-*"
@@ -47,9 +47,12 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   (`receiptLeftOpen`) or a document printed on that device in that org is not proven (any session, every receipt type:
   `pending` whatever its lease, or `unknown`; a text receipt is none), it answers 409 `device_receipt_open_in_doubt` (it
   may be a sale of LGR's still in doubt, named: settle it under Cash Register Sales, then close again; with none named,
-  also: if Cash Register Sales shows nothing in doubt, a manager finishes the receipt on the device); otherwise 409
-  `device_receipt_open` (a manager finishes the receipt on the device, then closes again). ⚠ 36h ("Opened non-fiscal
-  receipt") is never a sale: always `device_receipt_open` (tenth review). LGR never cancels a Tremol receipt by itself:
+  also: if Cash Register Sales shows nothing in doubt, a manager finishes the receipt on the device; named or not, the
+  words end so, eleventh review); otherwise 409 `device_receipt_open` (a manager finishes the receipt on the device, then
+  closes again). ⚠ 36h ("Opened non-fiscal receipt") is never a sale: always `device_receipt_open` (tenth review).
+  ⚠ A document still `pending` with its lease live and nothing sent yet (no `fiscal.attemptedAt`: only queued for the
+  device's turn, which the Z holds) cannot be the open receipt: it is named apart as waiting to print (`waiting`, under
+  either code), never "in doubt": nothing under Cash Register Sales settles it (eleventh review). LGR never cancels a Tremol receipt by itself:
   nothing on a physical one proves what that does. The automatic close leaves such a session as any wait (no print, the
   next pass looks again).
 
@@ -63,6 +66,11 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   device, and the report is kept, not printed. The preview and the answer say `zOnDevice`, and the
   dialog tells the person to print the Z on the device. A device that is held still runs its Z, and
   with the gate on a device nobody holds is still the loud 503 above.
+  ⚠ **Never on a session that carries LGR's Z** (an earlier close's, which printed and could not be recorded; #1349,
+  eleventh review): its fiscal day was closed by that Z, and "print the Z on the device" was a second Z by hand. It
+  closes as a close without a fiscal report does (`skipped`, keeping `zReportNumber`, `zReport`, `fiscalClosedAt`; no
+  report printed), its cashier too, and the preview and the answer say `lgrsZ` (the dialog: "the fiscal day was closed by
+  LGR's Z-report No. …"), never `zOnDevice`.
 
 - Model: `closingBreakdown[{method,expected,counted?,difference?}]`, `fiscalStatus`,
   `fiscalError`, `zReportNumber`, `fiscalClosedAt`, `fiscalDeviceId`, and **`totalOther`**
@@ -70,145 +78,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   expected value for them). `closingBalance`/`expectedBalance`/`difference` keep their
   cash-only meaning — the JE overage/shortage handler reads them.
 
-## FR-9.11 / FR-9.12 — a session somebody forgot closes by itself; its Z owed (#1349, 2026-12-17)
-
-Spec: [`docs/fr/FR-09-pos-end-of-day-close.md`](../../../docs/fr/FR-09-pos-end-of-day-close.md). Code: `invoicing/lib/session-close.ts`
-(the close, moved whole out of `pos.controller.ts`), `session-auto-close.ts`, `owed-z.ts`, `z-receipt-open.ts` (what a
-Z refused with a receipt open says). Tests:
-`integration/till-session-auto-close.flow.test.ts`.
-
-- ⚠ **The close is one function, `session-close.ts#closeSession`**, for a person's close and the automatic one
-  (`auto`). The route keeps only who may close and its key's replay. A change to the close changes both: the claim and
-  its lease are the automatic close's lock too, which is why two processes never both close one session.
-- ⚠ **Nobody counted an automatic close**: `closingBreakdown` holds `expected` only (`uncountedBreakdown`), and
-  `closingBalance` / `difference` stay unset, so the JE handler books no overage or shortage. Never fill them with
-  zeros: a counted 0 is a shortage of the whole drawer.
-- ⚠ **An owed Z goes first in every turn on its device** (`fiscal/device-turn.ts#setTurnOpener`, installed on import by
-  `invoicing/lib/owed-z.ts`). A turn whose owed Z does not print throws `ZOwedError`, which is a `device_busy` (nothing
-  of the turn's own document was sent): a sale, a storno or a payment receipt nobody started is removed with what it
-  held and refused 409 `z_owed` (`owed-z-sale.ts#givesWayToOwedZ`, never voided), a float stays owed, a close and a
-  device report answer 409 `z_owed`. Every door that prints asks first (`printOwedZOfDevice`: `assertSaleMayOpen` at
-  the sale, the back-office sale, the counter receipt and refund; `stornoDoor` for both storno routes), so a document is
-  refused before it is written or claimed. ⚠ **Only the owed Z of the device the document prints on refuses it** (its
-  `printer.deviceId`): asked of every device of the warehouse, a Z owed (or `unknown`) on D1 stopped the till on D2. A storno (keyed or keyless, `printingStorno`) and a receipt that print draw
-  their number, and a storno its УНП, in the turn after the owed Z (`numberInTurn`): one that gives way spends none.
-  ⚠ **Only a sale can spend a CS number** (the till's sale, and a back-office sale joined to a session): it draws its
-  number before its turn (its receipt needs it), so one that gives way to an owed Z met inside its turn (the device came
-  back between the door and the turn) leaves a gap of one in CS, as a sale giving way to a close always has. Accepted
-  under Н-18 (#1349, third review). **No УНП is ever spent**: every document draws it inside its turn, after the owed Z.
-- ⚠ **An owed Z is never printed twice**: what the device said before it (registers, counter) is on the attempt, and a
-  lost answer is judged by `judgeLostZ`. A device that cannot say leaves it `unknown`, and only a manager's word in POS
-  Sessions settles it. A dropped bridge mid-Z is NOT `not_connected` for this (`zMayHavePrinted`): it may have run. ⚠ The
-  counter proves only a Z that printed: one that did not move (a card-only day, registers at 0) is `unknown`, never
-  "not printed". ⚠ An Eltrade refusal with `noPaper` / `printerFailure` in its answer is NOT a Z that never ran
-  (`zRefusedMidPrint`): it may have closed the day, so it is `unknown` for a manager, its attempt kept. A Tremol's
-  "Out of paper, printer failure" (31h), "Overheated printer thermal head" (3Ch) and "Interrupted power supply in fiscal
-  receipt" (3Dh) (`tremol.ts#TREMOL_MID_PRINT`) are the same (sixth review). ⚠ **3Dh is a Z that may have printed,
-  never a receipt still pending to wait out and retry** (eighth review, reversing the seventh's ruling): ErpNet.FP's
-  table (`ErpNet.FP.Core/Drivers/BgZfpFiscalPrinter.Commands.Status.cs`) reads it "3d Interrupt power supply in fiscal
-  receipt(one time until status is read)", a latch reported ONCE, on whatever command comes next, so a Z answered with
-  it may have run, and a retry could print a second Z. A sale, a float or a device report refused with it is
-  `device_refused`, as any refusal. ⚠ The Tremol status table comes from ErpNet.FP's
-  source and was never read against a physical Tremol: what a real one answers on a Z that stops mid-print is unproven.
-  ⚠ **`judgeLostZ` reads what a person on the keypad can change** (fourth review, no guard): registers refilled by hand
-  (a service-in) after a Z that printed read "not printed", and the owed Z prints a second, empty Z, which the session
-  keeps as its own; after a card-only day (registers at 0) a receipt printed by hand on the keypad moves the counter, and
-  a Z that did not print reads "printed", so the day's totals land in the next Z. While a session's Z is owed nobody
-  prints on its device by hand. A manager who sees either compares the device's last Z (its number and time, the
-  journal) with the session: two Zs need nothing more; a day with no Z of its own gets one printed now from the device
-  page, before the next sale.
-- ⚠ **The automatic close claims with the filter its pass read with** (`autoClosable`, in both): a claim on
-  `status: 'open'` alone took a session a person's close had put back `zInDoubtAt` since the read, and printed a second
-  Z. It closes on the device the session's documents printed on (`autoCloseDevice`), and a session on two devices, or
-  on none of two, is a person's (`device_ambiguous`). ⚠ Its Z closes the device's fiscal day, so the sales of a session
-  opened after the closing moment on the same device (somebody working) land in that Z, not in their own session's: a
-  person's close does the same today, and it is not changed. An owed Z first in a close's turn extends its lease
-  (`OWED_Z_LEASE_MS`), renewed in the turn after it. The device page's Z on a device that owes one IS that Z
-  (`fiscal-device.controller.ts`, `settleOwedZInTurn` in one turn), never a second, empty one.
-- ⚠ **The automatic close never runs a Z over one that may have printed**: `reopenDeadClose`, a person's close whose Z got
-  no answer, and a close whose record failed after its Z set `zInDoubtAt` (never cleared), and the pass skips it (and
-  the words `CLOSE_INTERRUPTED_ERROR` of one reopened before the mark). A Z that printed is never undone: what throws
-  after it keeps the Z's answer on the reopened session. Nothing after the Z may throw before the record: compute
-  before it.
-- ⚠ **No `'system'` into an ObjectId**: an automatic close passes no `userId` to `enqueuePosting` or the
-  `pos.session.closed` event (`PostingJob.userId` is an ObjectId; the posting falls back to the system). It threw a
-  CastError in the close's transaction after the Z printed, the session went back to `open`, and every pass printed
-  another Z.
-- ⚠ **The closing time is a window of 6 hours** (`closeMomentInWindow`): an org turning the close on mid-day closes
-  nothing until that night. A device nothing holds is not owed a Z in the 30 s after its bridge dropped nor in a
-  process's first two minutes (`awayTooRecently`, asked again inside `closeSession`).
-- ⚠ **A refusal of an owed Z is `z_owed` with a `reason` and `sessions`** (`ZOwedError.refusal`); the screens map it
-  (`receiptRefusalKey`), never its English. Inside a turn it is still `device_busy`; the sale, the storno and the payment
-  receipt refuse it (`printInTurn` `refuseOwedZ`, `printReceiptStep`), removing the document nobody started, and a
-  device report or a session report's reprint says `z_owed` (`fiscal/device-command.ts#onDevice`,
-  `printSessionReport`'s `zOwed`), never "busy with another document"; its page says it by the code (`zOwedMessage`).
-- ⚠ **An automatic close's Z that got no answer is a Z that may have printed** (`zOwed.attemptedAt`): when its close
-  cannot be recorded, the session is `zInDoubtAt` and a person's, never put back plainly with `release()`.
-- ⚠ **A failed close is a person's unless this release marked its Z as never run**: the pass skips an open session with
-  `fiscalStatus: 'failed'` unless `zNotRun.error` is its `fiscalError` (a clear refusal of a person's close). What an
-  older release left says nothing, and a plain `release()` after a Z that printed left no trace at all: that history
-  cannot be told apart, the same risk as a person pressing Close on it.
-- ⚠ **A Z is owed only on a device that is not online** (the owner's ruling, fourth review): nothing holds it, or it went
-  before the Z was sent (`not_connected`), or it gave no answer (may have printed). A device that answers and refuses the
-  Z (locked, not fiscalized; code `device_refused`, not busy, not `zRefusedMidPrint`) leaves the session open as a
-  person's close does: `fiscalStatus: 'failed'` with no `zNotRun` (no pass tries it again), `autoCloseLeft`
-  (`device_refused`) for POS Sessions, `auto_close_left` on the trail, and the till keeps selling. A Z that never ran on
-  an online device the device did not refuse (`bad_input`, `unsupported`, a Tremol NAK) is left the same way under its
-  own reason, `z_not_run` (fifth review): never "the device refused" for what the driver said.
-- ⚠ **A close that only waits puts the session back as its claim found it** (`release()` with no failure): `zNotRun`
-  and the failure it names stay (fifth review). Unset there, a session a person's refused close had left to the
-  automatic close was skipped by every later pass (`autoClosable`), with no chip. Only a close that records a failure
-  of its own replaces the mark, and it clears `autoCloseLeft` too (the chip spoke of the automatic close's failure,
-  not this one). ⚠ **A person's close that could not be recorded is a failure of its own, never a wait, on ANY
-  session** (sixth and seventh reviews): without a fiscal report, with the gate off or with no device, LGR printed no Z
-  and the Z may be on the device by hand. It leaves a mark the pass skips: `fiscalStatus: 'failed'` with
-  `CLOSE_NOT_RECORDED_ERROR` (or `…_WITHOUT_FISCAL_ERROR`, `…_Z_ON_DEVICE_ERROR`) and no `zNotRun`, `closeNotRecorded` (in `autoClosable`;
-  POS Sessions shows it, "Close not recorded"), and `zInDoubtAt` where there is a device (none without one: nothing
-  can print). Put back with no mark, a session with no earlier failure was the pass's, and it ran a Z over the one by
-  hand. Only the automatic close's own failure to record with nothing printed keeps `zNotRun` (`release()`: the next
-  pass tries again, and owes the Z).
-- ⚠ **A close that could not be recorded says what happened on the device** (500; seventh and eighth reviews):
-  `z_not_recorded` ("The fiscal day was closed on the device"; stored `Z_NOT_RECORDED`, `closeNotRecorded.zPrinted`)
-  when LGR printed the Z, in this close or an earlier one the session still carries (`zReportNumber`, `zReport`,
-  `fiscalClosedAt`): a later close that fails to record never hides it. `z_in_doubt_not_recorded` when an automatic
-  close's Z got no answer; `close_not_recorded_without_fiscal` (close again without a fiscal report) after a close
-  without one or with the Z on the device by hand (`zOnDevice: true`, and no "(a manager can)": with the printer gate
-  off its cashier closes it again, #1266); `close_not_recorded` (close again the same way) otherwise. Each says HOW to
-  close again. The screens say each by its code, in en, bg, de, mk (`receiptRefusalKey`), never its English.
-- ⚠ **A session that carries LGR's Z keeps saying so** (ninth review): a Z that printed and could not be recorded marks
-  `closeNotRecorded.zPrinted` on the FIRST failure too (POS Sessions: "LGR printed this session's Z-report"), and while
-  the session carries it (`zReportNumber`, `zReport`, `fiscalClosedAt`) no later failure (a close with a fiscal report
-  the device refuses) drops that mark or puts other words in `fiscalError` (`release`, read afresh). A press on a session
-  put back after an interrupted close that carries LGR's Z is told `z_not_recorded`, never `close_interrupted` ("if it
-  did not print, close again", which runs a second Z): `interruptedAnswer`, at the close and at the session's open.
-  `reopenDeadClose` on such a session keeps `Z_NOT_RECORDED` and `closeNotRecorded.zPrinted`, never
-  `CLOSE_INTERRUPTED_ERROR` (tenth review).
-- ⚠ **No second Z by a press** (tenth review): a close that would run or owe a Z (a fiscal report asked, not the Z on
-  the device by hand) reads the session afresh once it has claimed it, and on one that carries LGR's Z prints nothing,
-  fails nothing: it is put back plainly (`release()`) and answers 409 `z_not_recorded`, the automatic close too. Before
-  it, the automatic close's Z printed, its record failed, and the next morning's Retry in the close dialog (the same
-  body) ran a second Z. The dialog offers no Retry on `z_not_recorded`: a manager gets one action, the close without a
-  fiscal report, and a cashier is told a manager must close it so (`pos.close.zNotRecorded`; the gate-off words keep
-  no manager).
-- ⚠ **No raw database text on the session or the screen** (eighth review, the 500 rule of `platform/tenancy.md`):
-  `closeNotRecorded.error` and `fiscalError` of a close that could not be recorded are fixed sentences; what the
-  database threw goes to the log only.
-- ⚠ **The device's presence is read again before a close owes a Z it has not yet tried** (`!zOwed.attemptedAt`;
-  `deviceHeldNow`, every pod's rows): a bridge that registered on another pod since the pass looked holds the device,
-  and the session waits for the next pass; a read that fails is a wait too (`presence_unread`), never a throw that
-  leaves the session `closing_control` to be reopened in doubt. This narrows the window between pods; it does not close
-  it: a bridge registering between that read and the commit is still owed a Z, which then prints first in its next turn.
-- ⚠ **A close that lost its hold says so** (`close_taken_over`, en/bg/de/mk): its lease lapsed while it waited for the
-  device, and another press put the session back or took it. Never "already being closed" over an open session. What a
-  close writes after it lost its hold is only a Z's answer that printed (`Z_NOT_RECORDED`), whoever holds it now; an
-  automatic close's Z that got no answer marks the session only while that close still holds it (`holdsIt`, with its
-  `autoCloseClaimedAt`).
-- ⚠ **The automatic close's own dead close goes back by itself** (`autoCloseClaimedAt` on its claim): past the lease the
-  pass reopens it `zInDoubtAt`, and the first person to press Close is told (`closeInterruptedUntold`). A person's dead
-  close is still reopened only by a press: put back silently, their next press ran a Z unwarned. Only in an org homed
-  here (`homeScope`).
-- The owed Z's answer reaches the session's stored report too (`report.zReportNumber`, `owed-z.ts#reportHasZ`): its
-  close stored the report before the Z printed.
+- The automatic close of a session somebody forgot, and its owed Z (FR-9.11 / FR-9.12, #1349), are in the part
+  [`session-auto-close.md`](session-auto-close.md).
 
 ## FR-21 — one cash register (#171; R1–R5 on production 2026-10-27)
 

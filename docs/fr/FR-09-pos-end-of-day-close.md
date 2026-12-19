@@ -3,7 +3,8 @@
 FR-09 (roomler/lgr#18, 2026-08-25) is the close of a till session: the Z-report first, the session closed only once
 the device confirms it, the drawer counted per method, its journal entry. FR-9.1 to FR-9.10 were built from the issue
 and are told in [`docs/history/fiscal.md`](../history/fiscal.md) („FR-09 — POS end-of-day close"); their traps are in
-[`.claude/rules/fiscal/cash-register.md`](../../.claude/rules/fiscal/cash-register.md). This page holds the
+[`.claude/rules/fiscal/cash-register.md`](../../.claude/rules/fiscal/cash-register.md), and those of FR-9.11 / FR-9.12 in
+[`session-auto-close.md`](../../.claude/rules/fiscal/session-auto-close.md). This page holds the
 requirements added since.
 
 ## FR-9.11 — a session somebody forgot closes by itself (roomler/lgr#1349, the owner 2026-12-17)
@@ -94,13 +95,19 @@ requirements added since.
    (`z_not_recorded`), and each answer says how to close again; a Z that printed and could not be recorded is marked so
    from its first failure on (`closeNotRecorded.zPrinted`), and no later failure drops it. A close that would print or
    owe a Z on a session that carries LGR's Z prints nothing: it puts the session back as it was and answers
-   `z_not_recorded` (a manager closes it without a fiscal report; the dialog offers no Retry). A Tremol that refuses the Z
+   `z_not_recorded` (a manager closes it without a fiscal report; the dialog offers no Retry), the automatic close too,
+   its device held or not; a fresh read that fails puts the session back plainly, 503 `close_session_unread`. With the
+   printer gate off such a session closes as without a fiscal report (`skipped`, LGR's Z kept), and the dialog says its
+   day was closed by LGR's Z No. …, never "print the Z on the device" (a second Z by hand). The device page's Z names
+   it apart, to close without a fiscal report, and asks no confirmation for it. A Tremol that refuses the Z
    with a receipt open never says whose the receipt is, nor tells anyone to cancel it: a sale of LGR's cut by a dropped
    bridge or a restart may have left it. With a receipt seen left open there, or a document on that device in that org
    not proven (`pending` or `unknown`, every receipt type), it answers `device_receipt_open_in_doubt` (maybe that sale:
    settle it under Cash Register Sales, then close again; with none named, a manager finishes the receipt on the device
-   if nothing there is in doubt); otherwise, and always for 36h (a non-fiscal receipt open), `device_receipt_open` (a
-   manager finishes it on the device, then closes again). Never "a sale is printing".
+   if nothing there is in doubt, named or not); otherwise, and always for 36h (a non-fiscal receipt open),
+   `device_receipt_open` (a manager finishes it on the device, then closes again). A document still `pending` with its
+   lease live that sent nothing yet is only queued for the device's turn: named apart as waiting to print, never in
+   doubt. Never "a sale is printing".
 10. **The automatic close's own close that died in its Z** (its process died; `autoCloseClaimedAt` on the claim) is put
    back by the pass once its lease is past, `zInDoubtAt`, at any hour: left `closing_control` it kept a master's update
    gate shut until somebody pressed. Nobody was told, so the first person to press Close is (`closeInterruptedUntold`,
