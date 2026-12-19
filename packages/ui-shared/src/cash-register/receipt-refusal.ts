@@ -164,6 +164,9 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'storno_line_unknown': return 'cashRegister.receipt.stornoLineUnknown'
     case 'storno_quantity_invalid': return 'cashRegister.receipt.stornoQuantityInvalid'
     case 'storno_not_splittable': return 'cashRegister.receipt.stornoNotSplittable'
+    // #1349 (sixteenth review): a session's report the server could not print (it could not read its data): its own
+    // sentence, never a database's text. The device's own failure is said in its words, as before.
+    case 'report_not_printed': return data.reason === 'unreadable' ? 'pos.sessionReport.unreadable' : null
     // #724: a line price the role may not type (FR-27 `sales-docs.manual-price`), on a document or at the till.
     case 'price_not_offered': return 'invoicing.priceNotOffered'
     default: return null
@@ -195,6 +198,15 @@ export function receiptRefusalParams(data: { receipt?: { number?: string }; docu
 export function zOwedMessage(t: (key: string, params?: Record<string, unknown>) => string, e: any): string | null {
   const data = e?.response?.data
   return data?.code === 'z_owed' ? t(receiptRefusalKey(data)!, receiptRefusalParams(data)) : null
+}
+
+/**
+ * #1349 (sixteenth review): why a session's report did not print, as its close and its read answer it (`error`, and
+ * `code` `unreadable` when the server failed, not the device), in the org's language; undefined when it printed.
+ */
+export function sessionReportError(t: (key: string, params?: Record<string, unknown>) => string, error: string | null | undefined, code?: string | null): string | undefined {
+  if (!error) return undefined
+  return code === 'unreadable' ? t('pos.sessionReport.unreadable') : t('pos.sessionReport.notPrinted', { error })
 }
 
 /** The message for a refused request: the receipt's own, the server's, or `fallback`. */

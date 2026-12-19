@@ -12,6 +12,7 @@ import {
 } from 'api/src/invoicing/lib/session-close'
 import { noteReceiptCommand } from 'fiscal/receipt-left'
 import { EltradeSimulator } from '../helpers/eltrade-simulator'
+import { REPORT_UNREADABLE } from 'services/biz/cash-register/session-report'
 import { OwedZOpenerError, RECONNECT_DELAY_MS, judgeLostZ, printOwedZ, printOwedZOfDevice, zMayHavePrinted, zRefusedMidPrint } from 'api/src/invoicing/lib/owed-z'
 import { fiscalDeviceController } from 'api/src/controllers/fiscal-device.controller'
 import { EltradeError, EltradeFiscalPrinter } from 'fiscal/eltrade'
@@ -23,7 +24,7 @@ import { fiscalFailure } from 'fiscal/errors'
 import { receiptRefusalKey } from 'ui-shared/cash-register/receipt-refusal'
 import { config } from 'config'
 import { AuditLog, FiscalDevice, FiscalPresence, Invoice, Journal, Org, OrgHome, POSSession, PostingJob, Sequence } from 'db/models'
-import { forgetAllHomes } from 'db/home/home'
+import { HomeElsewhereError, forgetAllHomes } from 'db/home/home'
 import type { Elysia } from 'elysia'
 import { mongoose } from 'db/connection'
 
@@ -3011,8 +3012,10 @@ describe('the automatic close after the seventh review (FR-9.11, FR-9.12)', () =
   /**
    * `model.method`, called with what `match` takes, throws once the close holds the session (`closing_control`): a read or
    * a write between the claim and the device's first command. Any other call, and every call before the claim, passes.
+   * ⚠ The error is the driver's by its name (sixteenth review): the opener wraps only the machinery's, and a plain
+   * `Error` is the server's own words, which pass as they are.
    */
-  function afterClaimThrows(w: TillWorld, model: any, method: string, match: (...args: any[]) => boolean, error: () => unknown = () => new Error('the database went away')) {
+  function afterClaimThrows(w: TillWorld, model: any, method: string, match: (...args: any[]) => boolean, error: () => unknown = () => Object.assign(new Error('the database went away'), { name: 'MongoNetworkError' })) {
     const real = model[method].bind(model)
     const state = { thrown: 0 }
     const spy = spyOn(model, method).mockImplementation(((...args: any[]) => {
@@ -3348,6 +3351,135 @@ describe('the automatic close after the seventh review (FR-9.11, FR-9.12)', () =
     expect(s.fiscalError).toBe(Z_NOT_RECORDED)
     expect(s.closeNotRecorded?.zPrinted).toBe(true)
     expect(zAsked(w)).toBe(0)
+  })
+})
+
+describe('no database text through any door (FR-9.12, sixteenth review)', () => {
+  /** The driver's own failure: its name, the host and port in its words (`MongoNetworkError`). */
+  const driversFailure = () => Object.assign(new Error('connection 7 to 192.0.2.10:27017 closed'), { name: 'MongoNetworkError' })
+  /** The same driver's failure with "timed out" in its words, which `fiscalFailure` read as the device's 504. */
+  const timedOut = () => Object.assign(new Error('connection 9 to 192.0.2.10:27017 timed out'), { name: 'MongoNetworkTimeoutError' })
+
+  /** The read of what a device owes (`owed-z.ts#owingOn`, every turn's opener) throws `error`, once. */
+  function owingReadThrows(error: () => unknown) {
+    const real = POSSession.find.bind(POSSession)
+    const state = { thrown: 0 }
+    const spy = spyOn(POSSession, 'find').mockImplementation(((...args: any[]) => {
+      const q: any = (real as any)(...args)
+      if (state.thrown || !args[0]?.['zOwed.deviceId']) return q
+      q.exec = async () => { state.thrown++; throw error() }
+      return q
+    }) as any)
+    return { state, restore: () => spy.mockRestore() }
+  }
+  async function withThrow<T>(error: () => unknown, run: () => Promise<T>): Promise<T> {
+    const throws = owingReadThrows(error)
+    try {
+      return await run()
+    } finally {
+      throws.restore()
+      expect(throws.state.thrown).toBe(1)
+    }
+  }
+  /** A 500 by its reference: no host, no port, never the device's code. */
+  function internal(r: { status: number; json: any }) {
+    expect({ status: r.status, code: r.json.code }).toEqual({ status: 500, code: undefined })
+    expect(r.json.message).not.toContain('192.0.2.10')
+    expect(r.json.message).not.toContain('27017')
+    expect(r.json.message).toMatch(/^Internal server error \(ref [0-9a-f]{10}\)$/)
+  }
+  const deviceStatus = async (w: TillWorld) => (await FiscalDevice.findById(w.deviceId).lean<any>().exec()).status
+
+  it('a device report whose turn\'s opener fails on the database: 500 by its reference, never device_error or device_timeout', async () => {
+    const w = await world()
+    await pastTheWorldsLook()
+    const status = await deviceStatus(w)
+    for (const error of [timedOut, driversFailure]) {
+      internal(await withThrow(error, () => w.call('POST', `/fiscal/device/${w.deviceId}/x-report`, {})))
+      internal(await withThrow(error, () => w.call('POST', `/trade/pos/session/${w.sessionId}/device-report`, { kind: 'x' })))
+    }
+    expect(await deviceStatus(w)).toBe(status)
+    // Nothing of the reports was sent; the device answers the next one.
+    expect((await w.call('POST', `/fiscal/device/${w.deviceId}/x-report`, {})).status).toBe(200)
+  })
+
+  it('the device page\'s Z whose read of what the device owes fails: 500 by its reference, never device_error, no Z', async () => {
+    const w = await world()
+    await pastTheWorldsLook()
+    const status = await deviceStatus(w)
+    internal(await withThrow(driversFailure, () => w.call('POST', `/fiscal/device/${w.deviceId}/z-report`, { confirmed: true })))
+    expect(zAsked(w)).toBe(0)
+    expect(await deviceStatus(w)).toBe(status)
+  })
+
+  it('an owed Z at a sale\'s door whose read fails: 500 by its reference, never z_owed failed with the database\'s words', async () => {
+    const w = await world()
+    await pastTheWorldsLook()
+    const earlier = new mongoose.Types.ObjectId()
+    const { _id, deviceFloat: _float, ...s }: any = await POSSession.findById(w.sessionId).lean().exec()
+    const device: any = await FiscalDevice.findById(w.deviceId).lean().exec()
+    await POSSession.collection.insertOne({
+      ...s, _id: earlier, sessionNumber: `${s.sessionNumber}-E`, status: 'closed', closedAt: new Date(), fiscalStatus: 'owed',
+      zOwed: { deviceId: new mongoose.Types.ObjectId(w.deviceId), deviceNumber: device.deviceNumber, state: 'owed', since: new Date() },
+    })
+    internal(await withThrow(driversFailure, () => w.sell(2)))
+    expect(w.sim!.receipts.length).toBe(0)
+    // Still owed, untouched: the next sale prints it first.
+    expect((await sessionOf(String(earlier))).fiscalStatus).toBe('owed')
+    expect((await w.sell(2)).status).toBe(200)
+    expect((await sessionOf(String(earlier))).fiscalStatus).toBe('closed')
+  })
+
+  it('a session report the server could not print: one sentence of ours, stored, answered, and said in four languages', async () => {
+    const w = await world()
+    await pastTheWorldsLook()
+    // The reprint: the turn's opener fails on the database.
+    const reprint = await withThrow(driversFailure, () => w.call('POST', `/trade/pos/session/${w.sessionId}/report/print`, {}))
+    expect(reprint.status).toBe(409)
+    expect(reprint.json).toEqual({ code: 'report_not_printed', reason: 'unreadable', message: REPORT_UNREADABLE })
+    expect(receiptRefusalKey(reprint.json)).toBe('pos.sessionReport.unreadable')
+    // The close: the org's read for the report's language fails (master's own case).
+    const real = Org.findById.bind(Org)
+    let thrown = 0
+    const reads = spyOn(Org, 'findById').mockImplementation(((id: any, projection: any, ...rest: any[]) => {
+      if (thrown || !projection?.['settings.locale'] || !projection?.['settings.timezone']) return (real as any)(id, projection, ...rest)
+      return { lean: () => ({ exec: async () => { thrown++; throw driversFailure() } }) }
+    }) as any)
+    let closed: { status: number; json: any }
+    try {
+      closed = await w.call('POST', `/trade/pos/session/${w.sessionId}/close`, { counted: { cash: 100 } })
+    } finally {
+      reads.mockRestore()
+    }
+    expect(thrown).toBe(1)
+    expect(closed.status).toBe(200)
+    expect({ reportError: closed.json.reportError, reportErrorCode: closed.json.reportErrorCode }).toEqual({ reportError: REPORT_UNREADABLE, reportErrorCode: 'unreadable' })
+    expect((await sessionOf(w.sessionId)).reportError).toBe(REPORT_UNREADABLE)
+    const page = await w.call('GET', `/trade/pos/session/${w.sessionId}/report`)
+    expect({ error: page.json.error, errorCode: page.json.errorCode }).toEqual({ error: REPORT_UNREADABLE, errorCode: 'unreadable' })
+    for (const loc of LOCALES) {
+      const text = textOf(catalogue(loc), 'pos.sessionReport.unreadable')
+      expect({ loc, ok: typeof text === 'string' && text.length > 20 && !String(text).includes('{') }).toEqual({ loc, ok: true })
+    }
+  })
+
+  it('the opener wraps only the machinery\'s: the home guard\'s refusal answers 409 org_home_elsewhere', async () => {
+    const w = await world()
+    await pastTheWorldsLook()
+    const sold = await withThrow(() => new HomeElsewhereError(String(w.org._id), { home: 'global', state: 'active' } as any), () => w.sell(2))
+    expect({ status: sold.status, code: sold.json.code }).toEqual({ status: 409, code: 'org_home_elsewhere' })
+    expect(w.sim!.receipts.length).toBe(0)
+  })
+
+  it('a query past its time limit in the opener answers 503 query_timeout through the wrapper', async () => {
+    const w = await world()
+    await pastTheWorldsLook()
+    const maxTime = () => Object.assign(new Error('operation exceeded time limit'), { name: 'MongoServerError', code: 50, codeName: 'MaxTimeMSExpired' })
+    const sold = await withThrow(maxTime, () => w.sell(2))
+    expect({ status: sold.status, code: sold.json.code }).toEqual({ status: 503, code: 'query_timeout' })
+    const wrapped = new OwedZOpenerError(maxTime(), false)
+    expect({ code: wrapped.code, codeName: wrapped.codeName }).toEqual({ code: 50, codeName: 'MaxTimeMSExpired' })
+    expect(w.sim!.receipts.length).toBe(0)
   })
 })
 

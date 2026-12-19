@@ -16,7 +16,7 @@ import {
 } from 'services/biz/cash-register/register.service'
 import { saleInDoubt, saleProgress } from 'services/biz/cash-register/in-doubt'
 import { isDeviceConnected } from 'fiscal/fiscal-device.service'
-import { buildSessionReport, type SessionReport } from 'services/biz/cash-register/session-report'
+import { buildSessionReport, reportErrorCode, type SessionReport } from 'services/biz/cash-register/session-report'
 import { owedZDoor } from '../lib/owed-z.js'
 import {
   carriesLgrsZ, closeIsDead, closeSession, closedAutomatically, deviceName, lgrsZDevice, lgrsZOf, lgrsZOn, expectedTotals, interruptedAnswer, printSessionReport, reopenDeadClose, tellInterruptedOnce, resolveFiscalDeviceForClose, sessionReportDevice, withWhatTheCloseBooks,
@@ -411,6 +411,8 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       report: session.report ?? buildSessionReport(session, await loadPosRows({ orgId, sessionId: id, withReceipts: true })),
       printedAt: session.reportPrintedAt ?? null,
       error: session.reportError ?? null,
+      // #1349 (sixteenth review): the server's own failure, which a page says in the org's language.
+      ...(reportErrorCode(session.reportError) ? { errorCode: reportErrorCode(session.reportError) } : {}),
     }
   }, { isSignIn: true })
   /** Print the session's report again, on its warehouse's connected device. */
@@ -429,7 +431,7 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
     let owed: Record<string, unknown> | undefined
     const error = await printSessionReport(orgId, device.id, report, user.operatorCode, { zOwed: (refusal) => { owed = refusal } })
     if (owed) return status(409, owed)
-    if (error) return status(409, { code: 'report_not_printed', message: error })
+    if (error) return status(409, { code: 'report_not_printed', ...(reportErrorCode(error) ? { reason: reportErrorCode(error) } : {}), message: error })
     await POSSession.updateOne({ _id: id, orgId }, { $set: { reportPrintedAt: new Date() }, $unset: { reportError: 1 } }).exec()
     createAuditEntry({
       orgId, userId: user.id, operatorCode: user.operatorCode, action: 'print_session_report',

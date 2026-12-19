@@ -17,8 +17,9 @@ import { isDeviceConnected, getPrinter, lostHereAt } from 'fiscal/fiscal-device.
 import { POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
 import { fiscalSelf } from 'fiscal/fiscal-route'
 import { config } from 'config'
+import { errorRef } from '../../lib/server-error.js'
 import type { ZReportResult } from 'fiscal/types'
-import { buildSessionReport, formatSessionReport, type SessionReport } from 'services/biz/cash-register/session-report'
+import { REPORT_UNREADABLE, buildSessionReport, formatSessionReport, reportErrorCode, type SessionReport } from 'services/biz/cash-register/session-report'
 import { fiscalFailure } from 'fiscal/errors'
 import { unfinishedReceipts, unfinishedRefusal } from 'services/biz/cash-register/payment-receipt.service'
 import { TURN_WAIT_MS, deviceTurn } from 'fiscal/device-turn'
@@ -28,7 +29,7 @@ import { receiptOpenAnswer, receiptOpenOnDevice } from './z-receipt-open.js'
 import {
   CARRIES_LGRS_Z, CLOSE_NOT_RECORDED, CLOSE_NOT_RECORDED_ERROR, CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR, CLOSE_NOT_RECORDED_Z_ON_DEVICE_ERROR, SESSION_UNREAD, CLOSE_NOT_RUN_OWED_Z, Z_NOT_RECORDED, CLOSE_TAKEN_OVER, CLOSE_TAKEN_OVER_AFTER_OWED_Z, DEVICE_REFUSED_Z, Z_NOT_RUN, carriesLgrsZ, deviceName, lgrsZDevice, lgrsZOf, lgrsZOn, type LgrsZElsewhere,
 } from './close-not-recorded.js'
-import { OwedZOpenerError, ZOwedError, type OwedZSettled, deviceOwesZ, evidenceKnown, reportHasZ, zAnswerOf, zMayHavePrinted, zRefusedMidPrint, type ZEvidence } from './owed-z.js'
+import { OwedZOpenerError, ZOwedError, notTheDevices, type OwedZSettled, deviceOwesZ, evidenceKnown, reportHasZ, zAnswerOf, zMayHavePrinted, zRefusedMidPrint, type ZEvidence } from './owed-z.js'
 
 
 // #1349 (eleventh review): what a close that could not be recorded says, and LGR's Z a session carries, live in
@@ -303,6 +304,8 @@ export async function printSessionReport(
     // FR-9.12 (#1349): the device owes a session's Z, which went first in this turn and did not print. Nothing of the
     // report was sent: its caller says so by the code (`z_owed`), never as the English of a failed print.
     if (e?.zOwed && e.refusal) opts.zOwed?.({ ...e.refusal, message: e.message })
+    // #1349 (sixteenth review): the server's failure, not the device's: our sentence; the database's text to the log.
+    if (notTheDevices(e)) return (logger.error({ ref: errorRef(), orgId, deviceId, err: e }, 'Session report: the server failed'), REPORT_UNREADABLE)
     return String(e?.message || 'The session report did not print').slice(0, 300)
   }
 }
@@ -988,7 +991,7 @@ export async function closeSession(input: CloseInput): Promise<any> {
   }
 
   return {
-    session: updated, fiscalStatus, zReportNumber, report, ...(reportError ? { reportError } : {}), ...(zOnDevice ? { zOnDevice: true } : {}),
+    session: updated, fiscalStatus, zReportNumber, report, ...(reportError ? { reportError, ...(reportErrorCode(reportError) ? { reportErrorCode: reportErrorCode(reportError) } : {}) } : {}), ...(zOnDevice ? { zOnDevice: true } : {}),
     // #1349 (eleventh review): the fiscal day was closed by LGR's Z No. …, printed by an earlier close: the dialog says so.
     // Thirteenth review: LGR's Z of another device, both devices named (`elsewhere`).
     ...(closedByLgrsZ ? { lgrsZ: lgrsZOf(lgrsZ) } : elsewhere ? { lgrsZ: elsewhere } : {}),

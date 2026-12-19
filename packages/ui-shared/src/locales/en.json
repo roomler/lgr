@@ -3229,6 +3229,7 @@
       "print": "Print report",
       "printed": "The session report was printed on the fiscal device.",
       "notPrinted": "The session report did not print: {error}. The session is closed; print it again from here or from CR Sessions.",
+      "unreadable": "The session report could not be printed: the server could not read its data. Print it again later.",
       "sales": "Sales",
       "refunds": "Credit note refunds",
       "payments": "Invoice payments",

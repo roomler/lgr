@@ -29,7 +29,8 @@ import { registerOpeningFloat } from 'services/biz/cash-register/opening-float'
 import { getPrinter, isDeviceConnected, onDeviceHeld } from 'fiscal/fiscal-device.service'
 import { deviceTurn, setTurnOpener } from 'fiscal/device-turn'
 import { fiscalOperation } from 'fiscal/in-flight'
-import { fiscalFailure } from 'fiscal/errors'
+import { fiscalFailure, setNotTheDevices } from 'fiscal/errors'
+import { isInternalError } from '../../lib/server-error.js'
 import { TREMOL_MID_PRINT } from 'fiscal/tremol'
 import type { IFiscalPrinter, ZReportResult } from 'fiscal/types'
 
@@ -387,6 +388,9 @@ export async function printOwedZ(deviceId: string, actor: OwedZActor = null): Pr
     await fiscalOperation(() => deviceTurn(deviceId, () => settleOwedZInTurn(deviceId, actor), { noOpener: true }))
     return { printed: true }
   } catch (e: any) {
+    // #1349 (sixteenth review): the server's own failure (a read or a write of the database): rethrown, so its 500 carries
+    // a ref and no database's text, never `z_owed` `failed`, which a page says as the device refusing the Z.
+    if (notTheDevices(e)) throw e
     const error = String(e?.message || e)
     return { printed: false, error, refusal: { ...(e instanceof ZOwedError ? e.refusal : { code: 'z_owed', reason: 'failed', sessions: [] }), message: error } }
   }
@@ -494,23 +498,50 @@ export async function owedZDoor(orgId: string, sessionId: string, printed: boole
 /**
  * #1349 (fourteenth review): what the turn's opener threw that is not the device's refusal (`ZOwedError`): a read or a
  * write of the database in `settleOwedZInTurn` (the device's own failures it turns into `ZOwedError`, and a float's are
- * the float's). The turn's own work was not sent. `onDevice`: it came after the opener's first command to the device, so
+ * the float's). The turn's own work was not sent. Sixteenth review: only the machinery's (`isInternalError`, cause
+ * included) is wrapped; the server's own words (a `HomeElsewhereError`, a refusal written for a person) pass as they
+ * are, so `spa-fallback.ts` and every check by name still see them. `onDevice`: it came after the opener's first command to the device, so
  * a Z the device owed for an earlier session may have printed (a Z that printed and could not be recorded stays owed
  * with its attempt on record, which the next look judges, `judgeLostZ`); before it, nothing printed. A close reads it as
- * neither its own Z's failure nor the device's (`session-close.ts`, 503). Every other door reads it by its message, as
- * the error it carries (`fiscalFailure` asks the name and the words: the database's error had neither of a device's).
+ * neither its own Z's failure nor the device's (`session-close.ts`, 503). Every other door rethrows it (`notTheDevices`,
+ * sixteenth review): a device's own command (`fiscal/device-command.ts#onDevice`), a sale, a session's report.
  * ⚠ The error is its `cause`, so a 500 says what it would have said of it (`isInternalError` looks through `cause`:
- * the driver's text, its host and port, never reach a person; fifteenth review), and its `errorLabels` are copied, so
- * a retry that asks them (a transaction's `TransientTransactionError`) still sees them.
+ * the driver's text, its host and port, never reach a person; fifteenth review). Its `errorLabels` are copied for a
+ * check that reads them off the error it is handed (as `services/biz/replication/apply.ts` does; the driver's own retry of a
+ * transaction never sees this wrapper, its callback's throw is the one it reads), and its `code` and `codeName`
+ * (sixteenth review), so `isQueryTimeout` still answers a query past its limit 503 `query_timeout`.
  */
 export class OwedZOpenerError extends Error {
   readonly errorLabels?: string[]
+  readonly code?: unknown
+  readonly codeName?: unknown
+  readonly queryShape?: unknown
   constructor(readonly failure: unknown, readonly onDevice: boolean) {
     super(String((failure as { message?: unknown } | null)?.message || failure), { cause: failure })
     this.name = 'OwedZOpenerError'
-    const labels = (failure as { errorLabels?: unknown } | null)?.errorLabels
-    if (Array.isArray(labels)) this.errorLabels = labels.map(String)
+    const inner = (failure ?? {}) as { errorLabels?: unknown; code?: unknown; codeName?: unknown; queryShape?: unknown }
+    if (Array.isArray(inner.errorLabels)) this.errorLabels = inner.errorLabels.map(String)
+    if (inner.code !== undefined) this.code = inner.code
+    if (inner.codeName !== undefined) this.codeName = inner.codeName
+    if (inner.queryShape !== undefined) this.queryShape = inner.queryShape
   }
+}
+
+/**
+ * #1349 (sixteenth review): whether a throw at a device's door is the server's failure, never the device's: the
+ * opener's (`OwedZOpenerError`), the home guard's refusal (`HomeElsewhereError`, said by `spa-fallback.ts`), or the
+ * machinery's (`isInternalError`, cause included). Such a throw is rethrown, so it answers a 500 with a ref (or the
+ * guard's 409), never `device_error`, `device_timeout` or `z_owed` with a database's host in it. ⚠ A socket's own error
+ * (a TCP device refusing the connection: `syscall`, and a name not the database driver's) stays the device's, and so
+ * does anything not an `Error` (an older bridge may reject with a string).
+ */
+export function notTheDevices(e: unknown): boolean {
+  if (e instanceof ZOwedError) return false
+  if (e instanceof OwedZOpenerError) return true
+  if (!(e instanceof Error)) return false
+  if (e.name === 'HomeElsewhereError') return true
+  if (typeof (e as { syscall?: unknown }).syscall === 'string' && !/^(Mongo|BSON)/.test(e.name)) return false
+  return isInternalError(e)
 }
 
 /** The opener of every turn on a device: its owed Z, first (`settleOwedZInTurn`), answering what it settled. */
@@ -519,7 +550,8 @@ export async function openTurn(deviceId: string): Promise<OwedZSettled | undefin
   try {
     return await settleOwedZInTurn(deviceId, null, at)
   } catch (e) {
-    if (e instanceof ZOwedError) throw e
+    // Only the machinery's (sixteenth review): the server's own words pass as they are.
+    if (e instanceof ZOwedError || !isInternalError(e)) throw e
     throw new OwedZOpenerError(e, at.device)
   }
 }
@@ -530,6 +562,7 @@ export function installOwedZ(): void {
   if (installed) return
   installed = true
   setTurnOpener(openTurn)
+  setNotTheDevices(notTheDevices)
   onDeviceHeld((deviceId) => {
     // After the bridge's own start-up, and never in the caller's way. What fails stays owed for the next turn.
     const timer = setTimeout(() => {

@@ -127,6 +127,19 @@ function deviceZOf(z: any): SessionReport['deviceZ'] {
 }
 
 /**
+ * #1349 (sixteenth review): why a session's report did not print when the server failed, not the device (the turn's
+ * opener on the database, the org's read): one fixed sentence, stored as the session's `reportError` and answered by
+ * the close, the report's read and a reprint (`reason: 'unreadable'`), which a page says in the org's language. The
+ * database's own text, its host and port, go to the log under a ref, never to a person (S-12).
+ */
+export const REPORT_UNREADABLE = 'The session report could not be printed: the server could not read its data. Print it again later.'
+
+/** The code of a session report's failure a page says in its own words (`REPORT_UNREADABLE`), or undefined. */
+export function reportErrorCode(error: unknown): 'unreadable' | undefined {
+  return error === REPORT_UNREADABLE ? 'unreadable' : undefined
+}
+
+/**
  * The report of a session from its till rows, oldest first. Its closing lines and its Z are the session's
  * where it has them, so that one closed before it kept a report rebuilds like any other.
  */

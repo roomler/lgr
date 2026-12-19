@@ -70,3 +70,19 @@ export function fiscalFailure(e: unknown): FiscalFailure {
   if (/timeout|timed out/i.test(message)) return { status: 504, code: 'device_timeout', message }
   return { status: 500, code: 'device_error', message }
 }
+
+/**
+ * #1349 (sixteenth review): whether what a device's door caught is the server's failure, never the device's: the turn's
+ * opener failing on the database (`OwedZOpenerError`, by name: this module loads no till), or what the API says is its
+ * machinery (`setNotTheDevices`, installed with the opener: a database error, a runtime error, cause included). Such an
+ * error is rethrown, so its 500 says "Internal server error (ref …)" (S-12): never `device_error` with a database's host
+ * and port in it, never `device_timeout` blaming a device on a database's "timed out".
+ */
+let notTheDevicesTest: ((e: unknown) => boolean) | null = null
+export function setNotTheDevices(fn: ((e: unknown) => boolean) | null): void {
+  notTheDevicesTest = fn
+}
+export function notTheDevices(e: unknown): boolean {
+  if ((e as { name?: unknown } | null)?.name === 'OwedZOpenerError') return true
+  return !!notTheDevicesTest?.(e)
+}

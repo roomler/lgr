@@ -1503,6 +1503,7 @@
       "print": "Bericht drucken",
       "printed": "Der Sitzungsbericht wurde auf dem Fiskalgerät gedruckt.",
       "notPrinted": "Der Sitzungsbericht wurde nicht gedruckt: {error}. Die Sitzung ist geschlossen; drucken Sie ihn hier oder unter Kassensitzungen erneut.",
+      "unreadable": "Der Sitzungsbericht konnte nicht gedruckt werden: Der Server konnte seine Daten nicht lesen. Drucken Sie ihn später erneut.",
       "sales": "Verkäufe",
       "refunds": "Gutschrift-Erstattungen",
       "payments": "Rechnungszahlungen",

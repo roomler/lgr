@@ -19,7 +19,7 @@
           </v-alert>
           <!-- The session's own figures, printed after the Z-report; the session is closed either way. -->
           <v-alert v-if="result.reportError" type="warning" variant="tonal" density="compact" class="mb-2" data-testid="session-report-error">
-            {{ $t('pos.sessionReport.notPrinted', { error: result.reportError }) }}
+            {{ result.reportError }}
           </v-alert>
           <SessionReportCard v-if="result.report" :report="result.report" />
         </template>
@@ -258,7 +258,7 @@ import { useI18n } from 'vue-i18n'
 import { closePosSession, getClosePreview, printSessionReport, type ClosePreview, type LgrsZ } from '../../api/pos'
 import { createIdempotentAction, isOutcomeUnknown } from 'ui-shared/composables/idempotency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
-import { receiptRefusalMessage, zOwedMessage } from 'ui-shared/cash-register/receipt-refusal'
+import { receiptRefusalMessage, sessionReportError, zOwedMessage } from 'ui-shared/cash-register/receipt-refusal'
 import { useAppStore } from '../../store/app.store'
 import SessionReportCard, { type SessionReportData } from './SessionReportCard.vue'
 
@@ -315,6 +315,7 @@ const result = ref<{
   detail?: string
   /** The session's own figures, which the close printed after the Z-report — or why it did not. */
   report?: SessionReportData
+  /** Why the report did not print, said in the org's language (`sessionReportError`). */
   reportError?: string
   /** #1349 (tenth review): the session carries LGR's Z (`z_not_recorded`): it closes only without a fiscal report. */
   zNotRecorded?: boolean
@@ -420,7 +421,7 @@ async function submit() {
         // Tremol reports no number; showing the literal "unknown" would be worse than nothing.
         detail: data.zReportNumber ? t('pos.close.zReportNumber', { n: data.zReportNumber }) : undefined,
         report: data.report,
-        reportError: data.reportError,
+        reportError: sessionReportError(t, data.reportError, data.reportErrorCode),
       }
     } else {
       result.value = {
@@ -429,7 +430,7 @@ async function submit() {
         // #1349 (eleventh review): never "print it on the device" over LGR's Z: a second Z by hand.
         detail: data.lgrsZ ? lgrsZWords(data.lgrsZ, true) : data.zOnDevice ? t('pos.close.zOnDeviceDone') : undefined,
         report: data.report,
-        reportError: data.reportError,
+        reportError: sessionReportError(t, data.reportError, data.reportErrorCode),
       }
     }
   } catch (e: any) {

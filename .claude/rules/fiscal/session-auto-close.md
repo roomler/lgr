@@ -175,10 +175,17 @@ session carries). Tests:
   `{ z: null }`, an earlier attempt found printed with nothing sent now), 503 `close_not_run_owed_z`:
   this session's Z did not run, an owed Z may have printed (keep that slip for its session), never "nothing was
   printed". Either way put back plainly: never `zInDoubtAt`, never owed, the device never `error`. The owed Z whose
-  record failed stays owed with its attempt on record, and the next look judges it (`judgeLostZ`). Other doors read
-  `OwedZOpenerError` by its message, as before; it carries the error as its `cause` (and its `errorLabels`), so a 500
-  of a driver's error says only `Internal server error (ref …)` (`isInternalError` looks through `cause`, fifteenth
-  review). A close that could not be recorded keeps LGR's Z this close read (`lgrsZ`) when the read
+  record failed stays owed with its attempt on record, and the next look judges it (`judgeLostZ`). It carries the error
+  as its `cause`, so a 500 of a driver's error says only `Internal server error (ref …)` (`isInternalError` looks through
+  `cause`, fifteenth review); its `errorLabels` (for a check that reads them off the error it is handed, as
+  `replication/apply.ts` does), and its `code` and `codeName` (a query past its limit stays 503 `query_timeout`). ⚠ It
+  wraps only the machinery's (sixteenth review): a `HomeElsewhereError` or a refusal written for a person passes as it
+  is. ⚠ **Every other door rethrows what is not the device's** (`owed-z.ts#notTheDevices`, installed into
+  `fiscal/errors.ts`): a device's command (`onDevice`: X, operator, fiscal-memory, EJ reports, the device page's Z),
+  the owed Z at a sale's door (`printOwedZ`) answer a 500 by its ref, never `device_error`, `device_timeout` or
+  `z_owed` `failed` with a database's host in it; a session's report stores and answers `REPORT_UNREADABLE` (`reason`
+  / `reportErrorCode` `unreadable`, four languages), the raw text in the log under a ref. A socket's own error (a TCP
+  device refusing the connection) stays the device's. A close that could not be recorded keeps LGR's Z this close read (`lgrsZ`) when the read
   after it fails too (`zEarlier`).
 - ⚠ **No raw database text on the session or the screen** (eighth review, the 500 rule of `platform/tenancy.md`):
   `closeNotRecorded.error` and `fiscalError` of a close that could not be recorded are fixed sentences; what the
