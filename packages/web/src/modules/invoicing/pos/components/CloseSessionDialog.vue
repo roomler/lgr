@@ -209,7 +209,20 @@
             {{ $t('pos.sessionReport.print') }}
           </v-btn>
           <v-btn variant="text" @click="finish">{{ $t('common.close') }}</v-btn>
-          <v-btn v-if="result.kind === 'error' || result.kind === 'unknown'" color="primary" variant="flat" :loading="submitting" @click="submit">
+          <!-- #1349 (tenth review): a session that carries LGR's Z is never retried as it was (the same body asks a
+               fiscal report, a second Z): a manager gets one action, the close without a fiscal report, and a cashier
+               is told to ask one (`pos.close.zNotRecorded`). -->
+          <v-btn
+            v-if="result.zNotRecorded && canSkipFiscal"
+            color="primary"
+            variant="flat"
+            :loading="submitting"
+            data-testid="close-without-fiscal-after-z"
+            @click="closeWithoutFiscalNow"
+          >
+            {{ $t('pos.close.closeWithoutFiscal') }}
+          </v-btn>
+          <v-btn v-else-if="!result.zNotRecorded && (result.kind === 'error' || result.kind === 'unknown')" color="primary" variant="flat" :loading="submitting" @click="submit">
             {{ $t('pos.close.retry') }}
           </v-btn>
         </template>
@@ -289,6 +302,8 @@ const result = ref<{
   /** The session's own figures, which the close printed after the Z-report — or why it did not. */
   report?: SessionReportData
   reportError?: string
+  /** #1349 (tenth review): the session carries LGR's Z (`z_not_recorded`): it closes only without a fiscal report. */
+  zNotRecorded?: boolean
 } | null>(null)
 
 /** „Other" is noise unless this register actually took some — hide it when it is 0. */
@@ -419,6 +434,24 @@ async function submit() {
       result.value = { kind: 'unknown', title: t('pos.close.takenOverTitle'), detail: receiptRefusalMessage(t, e, refused.message) }
       return
     }
+    // #1349 (seventh review): the close could not be recorded. What happened on the device, in the org's language: the
+    // fiscal day is said to be closed only when LGR printed the Z.
+    // #1349 (tenth review): `z_not_recorded` (LGR's Z printed, in this close or an earlier one) offers no Retry: the same
+    // body asks a fiscal report, a second Z, which the server refuses. A manager closes without one; a cashier asks one.
+    if (['close_not_recorded', 'close_not_recorded_without_fiscal', 'z_not_recorded', 'z_in_doubt_not_recorded'].includes(refused?.code)) {
+      result.value = {
+        kind: 'error', title: t('pos.close.notRecordedTitle'), detail: receiptRefusalMessage(t, e, refused.message),
+        ...(refused.code === 'z_not_recorded' ? { zNotRecorded: true } : {}),
+      }
+      return
+    }
+    // #1349 (eighth and ninth reviews): a Tremol refused the Z with a receipt open on it: maybe a sale of LGR's still in
+    // doubt, to settle first, or one a manager finishes on the device. Never "a sale is printing" (that is LGR's own turn
+    // in flight), and never "cancel".
+    if (refused?.code === 'device_receipt_open' || refused?.code === 'device_receipt_open_in_doubt') {
+      result.value = { kind: 'error', title: t('pos.close.receiptOpenTitle'), detail: receiptRefusalMessage(t, e, refused.message) }
+      return
+    }
     result.value = refused?.code === 'receipt_open'
       // Not a failure: a sale is printing on the device, and closing again after it works.
       ? { kind: 'error', title: t('pos.close.receiptOpenTitle'), detail: t('pos.close.receiptOpen') }
@@ -430,6 +463,15 @@ async function submit() {
   } finally {
     submitting.value = false
   }
+}
+
+/**
+ * #1349 (tenth review): a manager's one action on a session that carries LGR's Z: the close without a fiscal report, its
+ * day already closed on the device. Never the same body again, which asks a second Z.
+ */
+function closeWithoutFiscalNow() {
+  closeWithoutFiscal.value = true
+  return submit()
 }
 
 /** Print the session's report again on the warehouse's device. */

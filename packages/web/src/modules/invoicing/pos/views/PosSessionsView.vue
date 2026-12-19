@@ -73,7 +73,7 @@
           <template #item.status="{ item }">
             <StatusPipeline :steps="[$t('pos.sessions.states.open'), $t('pos.sessions.states.closed')]" :current="$t(`pos.sessions.states.${item.status}`)" />
             <!-- FR-9.11/9.12 (#1349): what a manager sees the next morning: closed by itself, nobody counted, and a Z still owed. -->
-            <div v-if="item.autoClosedAt || item.fiscalStatus === 'owed' || (item.status === 'open' && item.autoCloseLeft)" class="d-flex flex-wrap ga-1 mt-1">
+            <div v-if="item.autoClosedAt || item.fiscalStatus === 'owed' || (item.status === 'open' && (item.autoCloseLeft || item.closeNotRecorded))" class="d-flex flex-wrap ga-1 mt-1">
               <v-chip
                 v-if="item.autoClosedAt"
                 size="x-small"
@@ -107,6 +107,18 @@
                 data-testid="session-auto-close-left"
               >
                 {{ $t('pos.sessions.autoCloseLeft') }}
+              </v-chip>
+              <!-- #1349 (seventh to ninth reviews): a close could not be recorded: the session is open, a person's (the automatic close leaves it). Its title says what happened and how to close again: a Z LGR printed (on the first failure too), a manager's close without a fiscal report, the Z by hand with the printer gate off (its cashier closes again), or no device. No raw error. -->
+              <v-chip
+                v-if="item.status === 'open' && item.closeNotRecorded"
+                size="x-small"
+                color="warning"
+                variant="tonal"
+                prepend-icon="mdi-alert-circle-outline"
+                :title="$t(item.closeNotRecorded.zPrinted ? 'pos.sessions.closeNotRecordedZPrintedTitle' : item.closeNotRecorded.withoutFiscal ? 'pos.sessions.closeNotRecordedWithoutFiscalTitle' : item.closeNotRecorded.zOnDevice ? 'pos.sessions.closeNotRecordedZOnDeviceTitle' : 'pos.sessions.closeNotRecordedTitle')"
+                data-testid="session-close-not-recorded"
+              >
+                {{ $t('pos.sessions.closeNotRecorded') }}
               </v-chip>
             </div>
           </template>

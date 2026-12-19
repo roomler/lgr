@@ -202,13 +202,21 @@ const TREMOL_COMMAND_ERRORS: readonly string[] = [
   'Input registers overflow', 'Zero input registers', 'Unavailable transaction for correction',
   'Insufficient amount on hand',
 ]
-/** STE1 codes that say a receipt is open on the device: the command waits for it, as Eltrade's `busy`. */
-const TREMOL_RECEIPT_OPEN = new Set([0x34, 0x36, 0x37])
+/**
+ * STE1 codes that say a receipt is open on the device: the command waits for it, as Eltrade's `busy`. ⚠ Not 3Dh
+ * (`TREMOL_MID_PRINT`): it is a latch the device reports once, on whatever command comes next, so it says nothing of
+ * whether that command ran (#1349, eighth review).
+ */
+const TREMOL_RECEIPT_OPEN: ReadonlySet<number> = new Set([0x34, 0x36, 0x37])
 /**
  * STE1 codes of a print that failed on its way (#1349, sixth review): "Out of paper, printer failure", "Overheated
  * printer thermal head", "Interrupted power supply in fiscal receipt". On a Z the device may have closed its day before
  * the print stopped, as an Eltrade's `noPaper` / `printerFailure`: such a refusal is a Z that may have printed
- * (`owed-z.ts#zRefusedMidPrint`). ⚠ Read from ErpNet.FP's table, never against a physical Tremol.
+ * (`owed-z.ts#zRefusedMidPrint`), and retrying it could print a second Z.
+ * ⚠ 3Dh is no receipt still pending (#1349, eighth review, reversing the seventh's ruling): ErpNet.FP's table
+ * (`ErpNet.FP.Core/Drivers/BgZfpFiscalPrinter.Commands.Status.cs`) reads it "3d Interrupt power supply in fiscal
+ * receipt(one time until status is read)", a latch reported ONCE, on whatever command comes next. A Z answered with it
+ * may have run. ⚠ Read from ErpNet.FP's table, never against a physical Tremol.
  */
 export const TREMOL_MID_PRINT: ReadonlySet<number> = new Set([0x31, 0x3C, 0x3D])
 
@@ -559,6 +567,11 @@ export class TremolFiscalPrinter implements IFiscalPrinter {
 
   async printDailyZReport(): Promise<ZReportResult> {
     // Command 7Ch with 'Z' = zeroing (daily fiscal close)
+    // ⚠ Refused with a receipt open (34h, 36h, 37h: `receipt_open`). The Z's turn proves only that this process has no
+    // command out now: a sale of LGR's cut by a dropped bridge, a restart or a holder that moved pods leaves its receipt
+    // open here, its sale in doubt. So the close never says whose it is, and never tells anyone to cancel it
+    // (`invoicing/lib/z-receipt-open.ts#receiptOpenAnswer`). LGR never cancels a Tremol receipt by
+    // itself here: nothing on a physical Tremol proves what that does (#1349, eighth and ninth reviews).
     await this.transport.sendCommand(TREMOL_CMD.DAILY_REPORT, 'Z')
     return { reportNumber: 'unknown', dateTime: new Date(), totalSales: 0, totalReturns: 0, receiptCount: 0 }
   }

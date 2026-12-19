@@ -91,6 +91,18 @@ export interface IPOSSession extends Document {
    */
   autoCloseLeft?: { reason: string; at: Date; error?: string }
   /**
+   * FR-9.11 (#1349, seventh and eighth reviews): a person's close could not be recorded, and the session is open again,
+   * `fiscalStatus: 'failed'` with no `zNotRun`, so the automatic close never takes it (`autoClosable`). Either LGR
+   * printed no Z for it (`withoutFiscal`: a manager's close without a fiscal report; `zOnDevice`: the printer gate off,
+   * the Z on the device by hand; neither: a session with no device, where nothing prints), or the session carries a Z
+   * LGR printed, in this close or an earlier one, that could not be recorded (`zPrinted`: the fiscal day is closed on
+   * the device; set on the first failure too, ninth review). `error` is the fixed sentence the session says (never what
+   * the database threw: that is logged). POS Sessions shows it on an open session, by those flags; a close that
+   * completes clears it, and so does a close that records a failure of its own, unless the session carries LGR's Z
+   * (`zPrinted` stays, `session-close.ts#release`).
+   */
+  closeNotRecorded?: { at: Date; error?: string; zOnDevice?: boolean; withoutFiscal?: boolean; zPrinted?: boolean }
+  /**
    * FR-9.12 (#1349): the Z this session's close could not run, because its device did not answer then
    * (`fiscalStatus: 'owed'`). It runs once, first in the device's next turn, and its answer lands here as a close's
    * does (`zReport`, `zReportNumber`, `fiscalClosedAt`, `fiscalStatus: 'closed'`). `attemptedAt`: an attempt went
@@ -194,6 +206,7 @@ const posSessionSchema = new Schema<IPOSSession>(
     autoCloseClaimedAt: Date,
     closeInterruptedUntold: Boolean,
     autoCloseLeft: { type: new Schema({ reason: String, at: Date, error: String }, { _id: false }), default: undefined },
+    closeNotRecorded: { type: new Schema({ at: Date, error: String, zOnDevice: Boolean, withoutFiscal: Boolean, zPrinted: Boolean }, { _id: false }), default: undefined },
     zOwed: {
       type: new Schema(
         {

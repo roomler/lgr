@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test'
-import { TREMOL_CMD, TremolRefusedError, parseTremolResponse, tremolAckStatus } from 'fiscal/tremol'
+import { TREMOL_CMD, TREMOL_MID_PRINT, TremolRefusedError, parseTremolResponse, tremolAckStatus } from 'fiscal/tremol'
 import { WsTremolFiscalPrinter } from 'fiscal/ws-tremol-printer'
 import { fiscalFailure } from 'fiscal/errors'
 
@@ -45,6 +45,17 @@ describe('a Tremol ACK frame\'s status bytes (#491)', () => {
       const e = thrown(() => parseTremolResponse(ack(ste1, 0x30)))
       expect(fiscalFailure(e)).toMatchObject({ status: 409, code: 'receipt_open' })
     }
+  })
+
+  it('a power cut in a fiscal receipt (3Dh) is a refusal that may have printed, never a receipt to wait out (#1349)', () => {
+    // ErpNet.FP's table: "3d Interrupt power supply in fiscal receipt(one time until status is read)", a latch reported
+    // once, on whatever command comes next: a Z answered with it may have run, and a retry could print a second one.
+    const e = thrown(() => parseTremolResponse(ack(0x3D, 0x30)))
+    expect(e).toBeInstanceOf(TremolRefusedError)
+    expect(e.kind).toBe('rejected')
+    expect(e.message).toBe('Tremol refused the command: Interrupted power supply in fiscal receipt')
+    expect(fiscalFailure(e)).toMatchObject({ status: 409, code: 'device_refused' })
+    expect(TREMOL_MID_PRINT.has(0x3D)).toBe(true)
   })
 
   it('what cannot be read is read as before, accepted: a lone ACK, a short frame, a bad checksum, bytes off the tables', () => {

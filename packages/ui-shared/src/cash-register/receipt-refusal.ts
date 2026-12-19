@@ -80,7 +80,7 @@ const Z_OWED_KEYS: Record<string, string> = {
 }
 
 /** A refusal's message key, or null when it is none of the receipt's and the server's text will do. */
-export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; note?: boolean } | null | undefined): string | null {
+export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; note?: boolean; zOnDevice?: boolean; receipts?: unknown[] } | null | undefined): string | null {
   switch (data?.code) {
     case 'fiscal_device_not_connected':
       if (data.noSession) return 'cashRegister.receipt.noSession'
@@ -119,6 +119,17 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'session_closing_automatically': return 'pos.close.closingAutomatically'
     // #1349 (fourth review): this close lost its hold on the session while it waited for the device: another took over.
     case 'close_taken_over': return 'pos.close.takenOver'
+    // #1349 (seventh review): a close that could not be recorded, by what happened on the device: only a Z LGR printed
+    // says the fiscal day was closed.
+    case 'close_not_recorded': return 'pos.close.notRecorded'
+    // #1349 (ninth review): with the printer gate off its cashier closes it again themselves, no manager needed.
+    case 'close_not_recorded_without_fiscal': return data.zOnDevice ? 'pos.close.notRecordedZOnDevice' : 'pos.close.notRecordedWithoutFiscal'
+    case 'z_not_recorded': return 'pos.close.zNotRecorded'
+    case 'z_in_doubt_not_recorded': return 'pos.close.zInDoubtNotRecorded'
+    // #1349 (eighth and ninth reviews): a Tremol refused the Z with a receipt open on it. Maybe a sale of LGR's still in
+    // doubt (named when the server found it), to settle first; otherwise a manager finishes it on the device.
+    case 'device_receipt_open': return 'pos.close.deviceReceiptOpen'
+    case 'device_receipt_open_in_doubt': return data.receipts?.length ? 'pos.close.deviceReceiptOpenInDoubt' : 'pos.close.deviceReceiptOpenMaybeInDoubt'
     case 'z_owed': return Z_OWED_KEYS[String(data.reason)] ?? Z_OWED_KEYS.failed
     // FR-9.12: the owed Z by hand (POS Sessions): it is owed no more, or an attempt may have printed and a manager says.
     case 'z_not_owed': return 'pos.sessions.zNotOwed'
