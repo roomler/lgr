@@ -3164,6 +3164,7 @@
     "lateDelivery": "Erwartet nach dem gewünschten Liefertermin",
     "stockShortage": "Reservierte Menge übersteigt den Lagerbestand",
     "linesRequired": "Mindestens eine Produktposition hinzufügen",
+    "partyKept": "Der Kontakt wurde geändert; diese Belege behielten ihren: {numbers}",
     "tax": "MwSt.",
     "lineNo": "Pos.",
     "lineTotal": "Zeilensumme",

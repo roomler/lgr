@@ -2489,6 +2489,7 @@
     "lateDelivery": "Expected after the requested delivery date",
     "stockShortage": "Reserved quantity exceeds the stock on hand",
     "linesRequired": "Add at least one product line",
+    "partyKept": "The contact changed; these documents kept theirs: {numbers}",
     "tax": "Tax",
     "lineNo": "Line #",
     "lineTotal": "Line Total",

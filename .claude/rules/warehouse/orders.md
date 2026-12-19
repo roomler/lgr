@@ -35,6 +35,18 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 
 - **ORDO-aware purchase import**: unchanged mechanics — `POST /bills/import/draft` accepts `orderId`; ladder alias → exact → AI-vs-order-candidates; bills carry `orderRef {groupId,lineId,allocationId}` (NEVER reservationId — 422). Skill `.claude/skills/import-purchase-invoices/` + `scripts/import-purchase-invoices.ts` are prefix-agnostic (resolve by number search). **Ops:** ORDO-received deliveries must not ALSO be booked by the daily `receive-stock` import.
 
+- ⚠ **An order's party changes in EVERY status, and what it made follows, never upward** (#1391, owner 2026-12-19,
+  `services/biz/order-party-change.ts`). A closed order still refuses the full PUT (a line, a date); the party alone
+  goes through `PUT /internal-orders/:id/contact { contactId }` and `PUT /orders/:id/groups/:groupId/supplier
+  { supplierId }`, and the open statuses' full PUT carries the same way when the client or a group's supplier moves.
+  An ORDI's reservations (`internalOrderId`, every status) take the new client, so the "a reservation names its ORDI's
+  client" rule holds; its sales documents (`internalOrderId`, a line's `orderRef.internalOrderId` or a reservation of
+  it) and an ORDO group's bills (`orderGroupId` / a line's `orderRef.groupId`; an ungrouped bill of the order by the
+  supplier it names) each go through `changeDocumentParty` (`correlationId` = the order), which carries their
+  movements, receipts and notes. The sales invoices an ORDO's reservations made are the clients', never the
+  supplier's. A document the person's role may not edit refuses the whole change first (403); one the walk could not
+  move comes back in `changed.kept`. Only the party moves: no line, price, quantity or total.
+
 ## Orders: the customer order prints (2026-11-16)
 
 - **The sheet** — `reporting/pdf/customer-order.pdf.ts` + `customer-order.i18n.ts` (en/bg/de/mk), in the

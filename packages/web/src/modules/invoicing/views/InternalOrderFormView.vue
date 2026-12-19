@@ -45,11 +45,11 @@
                 :rules="[rules.required]"
                 no-filter
                 class="flex-grow-1"
-                :readonly="readonly"
+                :readonly="clientLocked"
                 :loading="loadingContacts"
                 @update:search="(s: string) => onContactSearch(s, 'client')"
               />
-              <v-btn v-if="!readonly" icon="mdi-magnify-expand" size="x-small" variant="text" tabindex="-1" :title="$t('invoicing.searchContact')" :aria-label="$t('invoicing.searchContact')" @click="openContactPicker({ kind: 'client' })" />
+              <v-btn v-if="!clientLocked" icon="mdi-magnify-expand" size="x-small" variant="text" tabindex="-1" :title="$t('invoicing.searchContact')" :aria-label="$t('invoicing.searchContact')" @click="openContactPicker({ kind: 'client' })" />
               <ContactEditButton :contact-id="form.contactId" :org-url="orgUrl()" size="x-small" @updated="refreshContact" />
             </div>
           </v-col>
@@ -363,7 +363,7 @@ import { ref, reactive, computed, onMounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
-  convertInternalOrder, createInternalOrder, customerOrderRoutes, getInternalOrder, reserveAvailable as reserveAvailableOn,
+  changeInternalOrderContact, convertInternalOrder, createInternalOrder, customerOrderRoutes, getInternalOrder, reserveAvailable as reserveAvailableOn,
   updateInternalOrder, type InternalOrderRead,
 } from '../api/internal-orders'
 import { repeatReservation } from '../api/reservations'
@@ -691,7 +691,7 @@ const statusDef = computed<StatusDef | undefined>(() =>
 
 const { printingId, printOrder } = useCustomerOrderPrint()
 const formActions = computed<FormAction[]>(() => [
-  { label: t('common.save'), icon: 'mdi-content-save', handler: onSave, loading: saving.value, show: !readonly.value && ['draft', 'confirmed'].includes(orderStatus.value), cap: isEdit.value ? ['orders.create', 'orders.edit'] : 'orders.create' },
+  { label: t('common.save'), icon: 'mdi-content-save', handler: onSave, loading: saving.value, show: (!readonly.value && ['draft', 'confirmed'].includes(orderStatus.value)) || partyMoved.value, cap: isEdit.value ? ['orders.create', 'orders.edit'] : 'orders.create' },
   { label: t('invoicing.confirmOrder'), icon: 'mdi-check', color: 'success', handler: confirmOrder, show: isEdit.value && orderStatus.value === 'draft', cap: ['orders.create', 'orders.edit'] },
   { label: t('invoicing.convertToInvoice'), icon: 'mdi-swap-horizontal', color: 'info', handler: convertOrder, show: isEdit.value && ['confirmed', 'partially_delivered', 'delivered'].includes(orderStatus.value), cap: 'sales-docs.create' },
   { label: t('invoicing.completeOrder'), icon: 'mdi-check-all', variant: 'outlined', handler: completeOrder, show: isEdit.value && ['confirmed', 'partially_delivered', 'delivered'].includes(orderStatus.value), cap: ['orders.create', 'orders.edit'] },
@@ -726,6 +726,7 @@ async function onSave() { if (await save()) await backToList() }
  * (Confirm, Print, Convert): the form stays on what it saved. Otherwise it is „Запази", and the list follows.
  */
 async function save(quiet = false): Promise<boolean> {
+  if (partyOnly.value) return saveParty()
   const { valid } = (await formRef.value?.validate()) || { valid: true }
   if (!valid) return false
   if (!form.lines.some((l) => l.productId && (Number(l.quantity) || 0) > 0)) {
@@ -766,6 +767,37 @@ async function save(quiet = false): Promise<boolean> {
 }
 
 const access = useAccess()
+
+// ── #1391: the client changes in every status ──
+/** The client as stored, to tell a changed one. */
+const storedContactId = ref('')
+/** Past `confirmed` the order is closed to edits: the client is all a save may change, and all it sends. */
+const partyOnly = computed(() => isEdit.value && !['draft', 'confirmed'].includes(orderStatus.value))
+/** The client field: open where the order is, and on a saved order in any status to whoever may edit orders. */
+const clientLocked = computed(() => readonly.value && !(isEdit.value && access.can(['orders.create', 'orders.edit'])))
+/** A closed order whose client was changed: Save shows, and sends only the client. */
+const partyMoved = computed(() => partyOnly.value && !!form.contactId && form.contactId !== storedContactId.value)
+
+/** „Запази" on a closed order: the client alone; its reservations and the documents it made follow on the server. */
+async function saveParty(): Promise<boolean> {
+  if (!partyMoved.value) return true
+  saving.value = true
+  try {
+    const { changed } = await changeInternalOrderContact(route.params.id as string, form.contactId)
+    succeeded()
+    if (changed?.kept?.length) showError(t('invoicing.partyKept', { numbers: changed.kept.map((k) => k.number).join(', ') }))
+    else showSuccess(t('common.savedSuccessfully'))
+    storedContactId.value = form.contactId
+    markSaved()
+    return true
+  } catch (e: any) {
+    refused(reservationErrorMessage(e, t))
+    return false
+  } finally {
+    saving.value = false
+  }
+}
+
 /** FR-27 `sales-docs.manual-price`: may this person TYPE a line's price (the invoice charges it, #695), or only pick one? */
 const typesPrice = computed(() => access.can('sales-docs.manual-price'))
 /** The order can still be saved, and by this person: the rule of the Save button (its status, and its capability). */
@@ -855,6 +887,7 @@ async function loadOrder(id?: string) {
     orderStatus.value = o.status
     orderNumber.value = o.orderNumber
     form.contactId = String(o.contactId || '')
+    storedContactId.value = form.contactId
     form.issueDate = o.issueDate?.split('T')[0] || ''
     form.requestedDeliveryDate = o.requestedDeliveryDate?.split('T')[0] || ''
     form.priority = o.priority || 'normal'

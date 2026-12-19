@@ -35,6 +35,10 @@ import { canExport } from '../lib/export-access.js'
 import { renderInternalOrderPdf } from '../lib/internal-order-pdf.js'
 import { lineColumnsAsked } from '../lib/print-line-columns.js'
 import { ORDER_SHEET_LINE_COLUMN_KEYS } from 'config/print-line-columns'
+import { answered } from 'services/biz/document/refused'
+import {
+  carryCustomerOrderParty, changeCustomerOrderParty, customerOrderDocuments, documentsRefusal,
+} from 'services/biz/order-party-change'
 
 // ── numbering ─────────────────────────────────────────────────────────────────
 // Internal orders: issued ORDI-YYYY-NNNNN (key INTERNAL_ORDER), drafts
@@ -384,6 +388,12 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
       // #724: the price chosen on a line, as on POST; one the order already carries is not this save's.
       const typed = await pinnedPriceRefusal(orgId, user as any, { contactId: body.contactId, lines: body.lines as any[] }, existing.lines)
       if (typed) return status(403, typed)
+      // #1391: a new client carries down to what the order made, read now so a document the person may not change
+      // refuses the save before anything is written.
+      const partyMoves = String(existing.contactId ?? '') !== String(body.contactId)
+      const partyDocs = partyMoves ? await customerOrderDocuments(orgId, id) : []
+      const cannot = documentsRefusal(user, partyDocs)
+      if (cannot) return answered(status, cannot)
 
       // Lines carrying reservations or deliveries must survive with enough quantity.
       const liveRes = await Reservation.find(
@@ -422,6 +432,7 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
       existing.tags = body.tags || []
       existing.lines = sanitizeLines(body.lines as any[], before.lines)
       await existing.save()
+      if (partyMoves) await carryCustomerOrderParty(orgId, existing, String(body.contactId), user.id, partyDocs)
 
       const synced = await syncInternalOrderDerivedState(orgId, id, user.id)
       await upsertTags(orgId, 'internal_order', body.tags)
@@ -429,6 +440,17 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
       return { internalOrder: synced || existing }
     },
     { isSignIn: true, body: orderBody },
+  )
+  // #1391 (owner, 2026-12-19): the client, alone, in EVERY status (a delivered, completed or cancelled order too), and
+  // what the order made follows: its reservations, its invoices and, through them, their movements, receipts and notes.
+  // Nothing else of the order changes here; a closed order still refuses the full PUT above.
+  .put(
+    '/:id/contact',
+    async ({ params: { orgId, id }, body, user, status }) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      return answered(status, await changeCustomerOrderParty(orgId, id, body.contactId, user))
+    },
+    { isSignIn: true, body: t.Object({ contactId: t.String() }) },
   )
   .delete('/:id', async ({ params: { orgId, id }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })

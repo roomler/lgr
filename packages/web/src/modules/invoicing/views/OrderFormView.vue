@@ -66,11 +66,11 @@
                   no-filter
                   hide-details
                   class="flex-grow-1"
-                  :readonly="readonly"
+                  :readonly="supplierLocked(group)"
                   :loading="loadingContacts"
                   @update:search="(s: string) => onContactSearch(s, 'supplier')"
                 />
-                <v-btn v-if="!readonly" icon="mdi-magnify-expand" size="x-small" variant="text" tabindex="-1" :title="$t('invoicing.searchContact')" :aria-label="$t('invoicing.searchContact')" @click="openContactPicker({ kind: 'supplier', gi })" />
+                <v-btn v-if="!supplierLocked(group)" icon="mdi-magnify-expand" size="x-small" variant="text" tabindex="-1" :title="$t('invoicing.searchContact')" :aria-label="$t('invoicing.searchContact')" @click="openContactPicker({ kind: 'supplier', gi })" />
                 <ContactEditButton :contact-id="group.supplierId" :org-url="orgUrl()" size="x-small" @updated="refreshContact" />
               </div>
               <v-text-field v-model="group.reference" :label="$t('invoicing.reference')" hide-details style="max-width: 200px" :readonly="readonly" />
@@ -456,7 +456,8 @@ import { ref, reactive, computed, nextTick, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../store/app.store'
-import { createOrder, exportOrderGroup, getOrder, supplierOrderRoutes, updateOrder } from '../api/orders'
+import { changeOrderGroupSupplier, createOrder, exportOrderGroup, getOrder, supplierOrderRoutes, updateOrder } from '../api/orders'
+import { useAccess } from 'ui-shared/access/useAccess'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
 import { cursorWherePickLeft } from 'ui-shared/composables/pick-cursor'
 import { triggerBlobDownload } from 'ui-shared/composables/useInvoicingExport'
@@ -760,7 +761,7 @@ const statusDef = computed<StatusDef | undefined>(() =>
 
 const convertDialog = ref(false)
 const formActions = computed<FormAction[]>(() => [
-  { label: t('common.save'), icon: 'mdi-content-save', handler: onSave, loading: saving.value, show: !readonly.value, cap: isEdit.value ? ['orders.create', 'orders.edit'] : 'orders.create' },
+  { label: t('common.save'), icon: 'mdi-content-save', handler: onSave, loading: saving.value, show: !readonly.value || movedGroups.value.length > 0, cap: isEdit.value ? ['orders.create', 'orders.edit'] : 'orders.create' },
   { label: t('invoicing.sendOrder'), icon: 'mdi-send', color: 'success', handler: sendOrder, show: isEdit.value && orderStatus.value === 'draft', cap: ['orders.create', 'orders.edit'] },
   { label: t('invoicing.convertToInvoices'), icon: 'mdi-swap-horizontal', color: 'info', handler: () => { convertDialog.value = true }, show: isEdit.value && ['sent', 'partially_received', 'received'].includes(orderStatus.value), cap: 'sales-docs.create' },
   { label: t('invoicing.completeOrder'), icon: 'mdi-check-all', variant: 'outlined', handler: completeOrder, show: isEdit.value && ['sent', 'partially_received', 'received'].includes(orderStatus.value), cap: ['orders.create', 'orders.edit'] },
@@ -798,8 +799,46 @@ function buildPayload() {
 /** „Запази": the order as the form shows it, then the orders list (#1264, owner 2026-12-15; FR-22.16 kept it open). */
 async function onSave() { if (await save()) await backToList() }
 
+// ── #1391: a group's supplier changes in every status ──
+const access = useAccess()
+/** Each saved group's supplier as stored, by the group's id, to tell a changed one. */
+const storedSuppliers = ref<Record<string, string>>({})
+/** A group's supplier field: open where the order is, and on a saved group of a closed order to whoever may edit orders. */
+function supplierLocked(group: GroupRow): boolean {
+  return readonly.value && !(isEdit.value && !!group._id && access.can(['orders.create', 'orders.edit']))
+}
+/** The saved groups of a closed order whose supplier was changed: Save shows, and sends only those. */
+const movedGroups = computed(() => (readonly.value
+  ? form.supplierGroups.filter((g) => g._id && g.supplierId && g.supplierId !== storedSuppliers.value[g._id])
+  : []))
+
+/** „Запази" on a closed order: each changed group's supplier alone; that group's bills follow on the server. */
+async function saveSuppliers(): Promise<boolean> {
+  if (!movedGroups.value.length) return true
+  saving.value = true
+  const kept: string[] = []
+  try {
+    for (const g of movedGroups.value) {
+      const { changed } = await changeOrderGroupSupplier(route.params.id as string, g._id as string, g.supplierId)
+      storedSuppliers.value[g._id as string] = g.supplierId
+      kept.push(...(changed?.kept ?? []).map((k) => k.number))
+    }
+    succeeded()
+    if (kept.length) showError(t('invoicing.partyKept', { numbers: kept.join(', ') }))
+    else showSuccess(t('common.savedSuccessfully'))
+    markSaved()
+    return true
+  } catch (e: any) {
+    refused(reservationErrorMessage(e, t))
+    return false
+  } finally {
+    saving.value = false
+  }
+}
+
 /** Stored as the form shows it? `step` (Send saves first): quiet, the form stays, a reload drops what was staged. */
 async function save(step = false): Promise<boolean> {
+  if (readonly.value) return saveSuppliers()
   const { valid } = (await formRef.value?.validate()) || { valid: true }
   if (!valid) return false
   saving.value = true
@@ -866,6 +905,7 @@ async function loadOrder(id?: string, opts: { clearStaged?: boolean } = {}) {
     form.tags = o.tags || []
     // What the user opened or closed stays so across this reload: the tree keeps it, by the id of each row.
     form.supplierGroups = supplierGroupsFrom(o.supplierGroups)
+    storedSuppliers.value = Object.fromEntries((o.supplierGroups || []).map((g: any) => [String(g._id), String(g.supplierId || '')]))
     // First-class reservations + names come with the response.
     reservations.value = data.reservations
     linkedInvoices.value = data.lookup.invoices
