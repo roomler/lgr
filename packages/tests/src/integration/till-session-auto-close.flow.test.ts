@@ -67,6 +67,15 @@ async function world(opts: Parameters<typeof tillWorld>[1] & { time?: string; ti
   return w
 }
 
+/**
+ * ⚠ Waits out the look for an owed Z that the world's own registration started, `RECONNECT_DELAY_MS` later
+ * (`owed-z.ts#installOwedZ`), so that it has run before the session owes. Left to run later, on a fast machine it landed
+ * after `reconnect`, one look more than the test knew of: it was the refusal the test waited for, and the reconnect's own
+ * look came after it, printing the Z as the system once the test had put the device right (a manager's press then named
+ * no user on the trail, #1380's CI), or asking for it once more (`zAsked` one too many, #1382's CI).
+ */
+const pastTheWorldsLook = () => new Promise(r => setTimeout(r, RECONNECT_DELAY_MS + 500))
+
 /** The device's holder goes away for the night: nothing holds it. */
 const away = (w: TillWorld) => { unregisterPrinter(w.deviceId) }
 
@@ -488,11 +497,7 @@ describe('an owed Z prints once, when its device is back, before its next receip
   /** Closed by itself with its device away; its holder not back yet. */
   async function owing(o: Parameters<typeof world>[0] = {}) {
     const w = await world(o)
-    // ⚠ The world's own registration starts a look for an owed Z, `RECONNECT_DELAY_MS` later (`installOwedZ`): it has
-    // run before the session owes. Left to run later, on a fast machine it landed after `reconnect` (one look more than
-    // the test knew of): it was the one refused, and the reconnect's look printed the Z as the system after the test put
-    // the device right, before a manager's press, whose trail then named no user (#1380's CI, shard 3).
-    await new Promise(r => setTimeout(r, RECONNECT_DELAY_MS + 500))
+    await pastTheWorldsLook()
     expect((await w.sell(2)).status).toBe(200)
     away(w)
     await autoCloseTick(AFTER_TIME)
@@ -722,6 +727,7 @@ describe('every door that prints gives way to an owed Z, with nothing written or
   /** Closed by itself owing its Z; the device back, refusing it clearly (not allowed now); a new session open on the warehouse. */
   async function refusing(first?: (w: TillWorld) => Promise<void>) {
     const w = await world()
+    await pastTheWorldsLook()
     await first?.(w)
     // By card: the owed Z empties the device's cash, and a device refuses a cash refund above what it holds.
     const sold = await w.sell(2, { method: 'card' })
@@ -1140,6 +1146,7 @@ describe('the automatic close after the third review (FR-9.11, FR-9.12)', () => 
   it('a keyless storno whose turn meets the owed Z leaves no gap in CS: the next storno takes the next number', async () => {
     const YEAR = new Date().getFullYear()
     const w = await world()
+    await pastTheWorldsLook()
     const sold = await w.sell(2, { method: 'card' })
     expect(sold.status).toBe(200)
     const saleId = String(sold.json.transaction.id)
@@ -1175,6 +1182,7 @@ describe('the automatic close after the third review (FR-9.11, FR-9.12)', () => 
 
   it('the device page\'s Z on a device that owes one is the owed Z: it prints once, and settles it', async () => {
     const w = await world()
+    await pastTheWorldsLook()
     expect((await w.sell(2)).status).toBe(200)
     away(w)
     await autoCloseTick(AFTER_TIME)
@@ -1203,6 +1211,7 @@ describe('the automatic close after the third review (FR-9.11, FR-9.12)', () => 
 
   it('a receipt at issue whose turn meets the owed Z says so by its code, not by the English of receiptError', async () => {
     const w = await world()
+    await pastTheWorldsLook()
     expect((await w.sell(2, { method: 'card' })).status).toBe(200)
     away(w)
     await autoCloseTick(AFTER_TIME)
@@ -1230,6 +1239,7 @@ describe('the automatic close after the third review (FR-9.11, FR-9.12)', () => 
 
   it('an owed Z first in a close\'s turn: the lease covers both Zs and is renewed after the owed one (a fake clock)', async () => {
     const w = await world()
+    await pastTheWorldsLook()
     expect((await w.sell(2)).status).toBe(200)
     away(w)
     await autoCloseTick(AFTER_TIME)
@@ -1303,6 +1313,7 @@ describe('the automatic close after the third review (FR-9.11, FR-9.12)', () => 
 
   it('an owed Z refused for no paper at the device\'s return is unknown too, never a plain refusal printed again', async () => {
     const w = await world()
+    await pastTheWorldsLook()
     expect((await w.sell(2)).status).toBe(200)
     away(w)
     await autoCloseTick(AFTER_TIME)
