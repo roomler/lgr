@@ -2006,6 +2006,19 @@ the release is the block "An API that starts beside the one that runs" (B51)'s. 
 from before this has no record of the confirmation and reads as settled, so this protects a switch only once
 a version with it is the known good one, whose helper writes the record; no later block changes that. (B46)
 
+**FR-20.124 — A request waits for the API instead of failing.** Every way into a master (the shop's network, the
+console, and an org's address through lgrai.app) sends a request to the API only once the API's port takes it. A
+request that the port refuses, the API being away between two of its starts under a supervisor that runs, or that
+finds the supervisor's hold on, waits, unsent and with its body unread, up to 10 s from its arrival, and then goes to
+the API the supervisor names at that moment. A request still waiting at 10 s is answered 503 with `Retry-After: 5`,
+and one that would make more than 256 wait at once, on the master's ingresses together, is answered so at once:
+neither reached the API, so sending it again books nothing twice. A WebSocket upgrade waits as a request does. A
+request whose client goes while it waits is dropped and never sent: on the shop's network and the console the client
+that closes its connection, once the ingress holds the request's whole body; through lgrai.app the browser whose
+request lgrai.app cancels or whose socket it closes. A request the API's port took and never answered keeps the 502
+of before: its outcome is unknown. The supervisor turns the hold on and names another API around a handover (the
+block "The supervisor hands over"); until then a restart of the API alone is held by the refusal of its port. (B49)
+
 ---
 
 ## 6. Edge cases and traps
