@@ -45,3 +45,24 @@ describe('a typed decimal reads the same with a point or a comma', () => {
     expect(parseTyped('abc')).toBeNull()
   })
 })
+
+describe('a shown amount rounds its decimal value, not its float noise (#1373)', () => {
+  // 0.05 × 1.1 + 0.022 × 5 is 0.165, which a double holds as 0.16499999999999998: Intl alone shows 0.16.
+  const sum = 0.05 * 1.1 + 0.022 * 5
+
+  it('every formatter shows the half cent rounded up', async () => {
+    const { formatMoney, formatNumber } = await import('ui-shared/format')
+    expect(sum).toBe(0.16499999999999998)
+    expect(formatMoney(sum, 'EUR', { lang: 'en' })).toBe('€0.17')
+    expect(formatNumber(sum, { decimals: 2 })).toBe('0.17')
+    expect(numberFormat('en-US', { maximumFractionDigits: 2 }).format(sum)).toBe('0.17')
+    expect(formatCurrency(-sum, 'EUR', 'en-US')).toBe('-€0.17')
+  })
+
+  it('what is not a finite number is shown as before', () => {
+    const f = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 })
+    expect(withDecimalPoint(f, Number.NaN)).toBe('NaN')
+    expect(withDecimalPoint(f, Number.POSITIVE_INFINITY)).toBe('∞')
+    expect(withDecimalPoint(f, 12n)).toBe('12')
+  })
+})
