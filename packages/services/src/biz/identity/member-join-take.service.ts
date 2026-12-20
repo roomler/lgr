@@ -135,6 +135,8 @@ async function readJoin(j: MemberJoinItem, person: IdentityChange) {
     memberRow: row ? { orgId: String(row.orgId), identityId: row.identityId ? String(row.identityId) : null } : null,
     held,
     ...(held && row ? { heldMember: await heldMemberFacts(row, item) } : {}),
+    // B40: the cloud's word, read when it listed the join; an older cloud says nothing, which adopts nothing.
+    addressProven: j.addressProven === true,
     otherMembership: !!other,
     // ⚠ Nothing on a server tells a person the cloud knows from one it does not: the identity feed and the move
     // recognise a person by id only, and no field of a person says where they came from. Null, so such a join
@@ -210,6 +212,15 @@ async function take(j: MemberJoinItem, person: IdentityChange, item: any, now: D
   return { joinId: j.joinId, verdict: 'take', operatorCode, ...(role ? {} : { withoutRole: true as const }) }
 }
 
+/**
+ * The item says this join left the membership with a role: an adoption (B40, `existingMember`), which keeps the role the
+ * member held, or a take recorded `joined` with its starting role.
+ */
+function givenByJoin(item: any): boolean {
+  if (item?.payload?.existingMember === true) return true
+  return item?.join?.outcome === 'joined' && item.join.withoutRole !== true
+}
+
 async function present(j: MemberJoinItem, person: IdentityChange, item: any, row: any, now: Date): Promise<JoinApplied> {
   // Rule 1 holds for a membership already here: it is acknowledged only beside its person. One here without its
   // person gets the person from the join's message first, as a take writes one; a person that cannot be written
@@ -225,7 +236,10 @@ async function present(j: MemberJoinItem, person: IdentityChange, item: any, row
   }
   let withoutRole = false
   if (!row.roleId) {
-    const role = await startingRole(j, item)
+    // A role this join gave, or a membership it adopted with the role it held, is never given back here: without one
+    // now, an administrator took it away, and a replayed join must not undo that. Only a membership this join made
+    // without a role (or one taken before the item's record) gets its starting role.
+    const role = givenByJoin(item) ? null : await startingRole(j, item)
     if (role) await giveStartingRole(j.orgId, j.userId, { role, chosen: true }, await inviterHere(j))
     else withoutRole = true
   }

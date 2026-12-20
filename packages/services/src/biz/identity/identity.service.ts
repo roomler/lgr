@@ -66,6 +66,8 @@ export type IdentityRefusal =
   // Owner, 2026-12-13: adding a person by address finds no one the actor works with: the one answer for no account
   // and for a stranger alike (`account.service#addExistingMember`)
   | 'invite_instead'
+  // FR-20 B40: an invitation that names a membership a server holds is accepted only with a proven address
+  | 'address_unproven'
 
 const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   identity_exists: {
@@ -135,6 +137,10 @@ const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   invite_instead: {
     status: 422,
     message: 'There is no one we can add by this address. Send an invitation instead.',
+  },
+  address_unproven: {
+    status: 403,
+    message: 'This invitation is for a membership the organization’s server holds already, so your email address must be proven first: use “Forgot password” and open the link mailed to it, or sign in with Google at this address. Then accept again.',
   },
 }
 

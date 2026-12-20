@@ -124,14 +124,36 @@ export async function proposeForMember(req: Omit<InvitationRequest, 'assignRoleI
 }
 
 /**
- * B40: one item per member. Free when there is none, or when the cloud refused the one there, which then recorded
- * nothing: that one goes, so that the member can be invited again. Any other stands.
+ * B40: the filter that still matches a member's item when it is spent, or null when it stands. Spent: the cloud refused
+ * it (it recorded nothing); its join was refused here (the cloud's invitation is spent with it); recorded, and past its
+ * expiry with no join; or withdrawn while the cloud holds nothing live of it (never sent, or its revoke done). Standing:
+ * waiting or being sent, recorded and live, accepted (its join waits or joined), unanswered for good (the cloud may
+ * have recorded it), or withdrawn while its revoke is owed or was never answered.
  */
-export async function memberItemFree(orgId: string, memberId: string): Promise<boolean> {
-  const before = await Outbox.findOne({ _id: memberId, kind: 'invite', orgId }, { state: 1, answer: 1 }).lean<{ state: string; answer?: { code?: unknown } }>().exec()
+function spentItem(item: any, now: Date): Record<string, unknown> | null {
+  if (item.join?.outcome === 'refused') return { 'join.outcome': 'refused' }
+  if (item.join) return null
+  const noJoin = { join: { $exists: false } }
+  if (item.state === 'failed' && typeof item.answer?.code === 'string') return { ...noJoin, state: 'failed', 'answer.code': item.answer.code }
+  const expiresAt = item.answer?.expiresAt ? new Date(item.answer.expiresAt) : null
+  if (item.state === 'sent' && expiresAt && expiresAt.getTime() <= now.getTime()) return { ...noJoin, state: 'sent', 'answer.expiresAt': { $lte: now } }
+  if (item.state === 'withdrawn' && item.revoke?.state === 'done') return { ...noJoin, state: 'withdrawn', 'revoke.state': 'done' }
+  if (item.state === 'withdrawn' && !item.revoke && !(item.attempts > 0)) return { ...noJoin, state: 'withdrawn', revoke: { $exists: false }, attempts: { $not: { $gt: 0 } } }
+  return null
+}
+
+/**
+ * B40: one item per member. Free when there is none, or when the one there is spent ({@link spentItem}): that one goes,
+ * so that the member can be invited again after a refusal, an expiry or a withdrawal. Any other stands
+ * (`member_invited`). The cloud keeps one invitation per membership as well: a new proposal replaces only its spent
+ * one, and answers a live one as a repeat (`invite-relay.service.ts#SPENT_MEMBER_ROW`).
+ */
+export async function memberItemFree(orgId: string, memberId: string, now = new Date()): Promise<boolean> {
+  const before = await Outbox.findOne({ _id: memberId, kind: 'invite', orgId }, { state: 1, answer: 1, join: 1, revoke: 1, attempts: 1 }).lean().exec()
   if (!before) return true
-  if (!(before.state === 'failed' && typeof before.answer?.code === 'string')) return false
-  return (await Outbox.deleteOne({ _id: memberId, kind: 'invite', orgId, state: 'failed', 'answer.code': before.answer.code }).exec()).deletedCount === 1
+  const spent = spentItem(before, now)
+  if (!spent) return false
+  return (await Outbox.deleteOne({ _id: memberId, kind: 'invite', orgId, ...spent }).exec()).deletedCount === 1
 }
 
 /** One `invite` item, sent at once: message 1 as the cloud takes it, and what the administrator is told. */
@@ -160,17 +182,19 @@ async function queue(req: Pick<InvitationRequest, 'orgId' | 'inviter' | 'expires
   // Sent at once, through the worker's own sender, for a few seconds at most.
   const outcome = await sendNow(proposalId)
   const item = await Outbox.findById(proposalId, { state: 1, answer: 1, lastError: 1 }).lean<{ state: string; answer?: Record<string, unknown>; lastError?: string }>().exec()
-  return answerOf(proposalId, targetEmail, item, outcome === 'no_token')
+  return answerOf(proposalId, targetEmail, item, outcome === 'no_token', extra.existingMember === true)
 }
 
 /**
  * What the administrator is told of an item just sent: recorded (200), the cloud's refusal passed on
  * with what came with it, or waiting (202) with the reason when there is one. The item leaves on a later round.
+ * B40: a member's invitation (`member`) is told without its link, whatever the cloud gave: whoever opens it takes that
+ * membership, so it goes only by mail to the member's address.
  */
-function answerOf(id: string, targetEmail: string, item: { state: string; answer?: Record<string, unknown>; lastError?: string } | null, noToken: boolean): RouteAnswer {
-  const { status, ...answer } = item?.answer ?? {}
+function answerOf(id: string, targetEmail: string, item: { state: string; answer?: Record<string, unknown>; lastError?: string } | null, noToken: boolean, member: boolean): RouteAnswer {
+  const { status, link, ...answer } = item?.answer ?? {}
   if (item?.state === 'sent') {
-    return { status: 200, body: { state: 'recorded', id, targetEmail, inviteId: answer.inviteId, expiresAt: answer.expiresAt, mail: answer.mail, link: answer.link } }
+    return { status: 200, body: { state: 'recorded', id, targetEmail, inviteId: answer.inviteId, expiresAt: answer.expiresAt, mail: answer.mail, ...(member ? {} : { link }) } }
   }
   if (item?.state === 'failed' && typeof status === 'number') {
     // An answer the cloud gave as a success but this server does not understand is still not an invitation.

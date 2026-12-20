@@ -13,7 +13,7 @@
  * `services/biz/identity/member-join.service.ts`: the web package never imports a server file, and the unit test
  * compares the two lists.
  */
-export const JOIN_REFUSALS = ['address_held', 'member_id_taken', 'already_member', 'withdrawn', 'member_changed', 'member_shared'] as const
+export const JOIN_REFUSALS = ['address_held', 'member_id_taken', 'already_member', 'withdrawn', 'member_changed', 'member_shared', 'address_unproven'] as const
 /** Why nobody took an acceptance. A MIRROR of `JOIN_ENDINGS` in the same file. */
 export const JOIN_ENDINGS = ['home_changed', 'not_taken'] as const
 
@@ -66,6 +66,8 @@ export type RefusalAction = 'account' | 'forgotPassword' | 'openOrg' | 'signOut'
 export function refusalAction(code: string, ctx: { onServer: boolean; hasOrgSession: boolean }): RefusalAction {
   switch (code) {
     case 'own_password_required': return ctx.hasOrgSession ? 'account' : 'forgotPassword'
+    // FR-20 B40: a reset mails a link to the address, and opening it proves the address.
+    case 'address_unproven': return 'forgotPassword'
     case 'already_member': return ctx.onServer ? 'account' : 'openOrg'
     case 'invite_for_other_email':
     case 'not_a_person': return 'signOut'

@@ -2064,7 +2064,8 @@
         "already_member": "Die Person ist bereits Mitglied dieser Organisation.",
         "withdrawn": "Die Einladung wurde auf diesem Server zurückgezogen.",
         "member_changed": "Das Mitglied, das diese Einladung nannte, ist nicht mehr wie eingeladen: Die Mitgliedschaft ist weg, ihre Person hat ein Konto bei lgrai.app, oder ihre Adresse hat sich geändert. Niemand wurde hinzugefügt.",
-        "member_shared": "Die Person des Mitglieds hat auf diesem Server auch eine Mitgliedschaft in einer anderen Organisation, daher konnte diese Mitgliedschaft ihr lgrai.app-Konto nicht übernehmen. Niemand wurde hinzugefügt."
+        "member_shared": "Die Person des Mitglieds hat auf diesem Server auch eine Mitgliedschaft in einer anderen Organisation, daher konnte diese Mitgliedschaft ihr lgrai.app-Konto nicht übernehmen. Niemand wurde hinzugefügt.",
+        "address_unproven": "lgrai.app hat nicht bestätigt, dass die Person, die angenommen hat, die eingeladene Adresse nachgewiesen hat, daher wurde ihr die Mitgliedschaft nicht gegeben. Niemand wurde hinzugefügt. Laden Sie das Mitglied erneut ein: Es weist seine Adresse zuerst auf lgrai.app nach."
       },
       "joinWaits": {
         "address_untold": "Die Person hat auf lgrai.app angenommen, aber eine andere Person auf diesem Server hat diese Adresse bereits. Der Beitritt geht von selbst weiter, sobald diese Adresse geändert ist, oder Sie ziehen die Einladung zurück.",
@@ -2559,6 +2560,7 @@
         "expenseAccountId": "Aufwandskonto",
         "experienceAtStart": "Berufserfahrung bei Eintritt",
         "existingMember": "Mitglied, das der Server bereits führt",
+        "replacedProposalId": "Ersetzte Einladung des Mitglieds",
         "expiresAt": "Läuft ab am",
         "expiryDate": "Ablaufdatum",
         "externalFromWarehouseId": "Von externem Lager",
@@ -6383,6 +6385,7 @@
       "unverified_email": "Ihr Anmeldeanbieter hat diese E-Mail-Adresse nicht bestätigt. Registrieren Sie sich stattdessen mit einem Passwort.",
       "link_unconfirmed": "Diese Anmeldung ist mit einem Konto verknüpft, aber Ihr Anbieter bestätigt dessen E-Mail-Adresse nicht. Melden Sie sich mit Ihrem Passwort an.",
       "own_password_required": "Legen Sie zuerst ein eigenes Passwort fest: Ändern Sie es auf Ihrer Kontoseite oder nutzen Sie „Passwort vergessen“.",
+      "address_unproven": "Diese Einladung gilt für eine Mitgliedschaft, die der Server der Organisation bereits führt, daher muss Ihre E-Mail-Adresse zuerst nachgewiesen werden: Nutzen Sie „Passwort vergessen“ und öffnen Sie den Link, der an sie geschickt wird, oder melden Sie sich mit Google unter dieser Adresse an. Nehmen Sie die Einladung danach erneut an.",
       "already_member": "Sie sind bereits Mitglied dieser Organisation.",
       "membership_deactivated": "Ihre Mitgliedschaft in dieser Organisation wurde deaktiviert. Wenden Sie sich an deren Administration.",
       "invite_invalid": "Diese Einladung ist nicht mehr gültig.",
@@ -6524,6 +6527,7 @@
         "withdrawn": "Die Administration hat die Einladung auf dem Server der Organisation zurückgezogen.",
         "member_changed": "Die Mitgliedschaft, für die diese Einladung galt, hat sich auf dem Server der Organisation geändert, daher wurden Sie nicht hinzugefügt. Fragen Sie die Person, die Sie eingeladen hat.",
         "member_shared": "Der Server der Organisation konnte Ihnen diese Mitgliedschaft nicht geben, da ihre Person dort auch zu einer anderen Organisation auf diesem Server gehört. Fragen Sie die Person, die Sie eingeladen hat.",
+        "address_unproven": "Der Server der Organisation konnte Ihnen diese Mitgliedschaft nicht geben, da Ihre E-Mail-Adresse auf lgrai.app nicht nachgewiesen ist. Weisen Sie sie nach (nutzen Sie „Passwort vergessen“ und öffnen Sie den Link aus der E-Mail) und bitten Sie dann die Person, die Sie eingeladen hat, um eine neue Einladung.",
         "other": "Der Server der Organisation konnte Sie nicht hinzufügen."
       },
       "endedTitle": "Die Einladung ist beendet",

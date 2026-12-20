@@ -36,7 +36,7 @@ const ADOPT: JoinVerdict = { verdict: 'adopt' }
 const LOCAL = 'b00000000000000000000003'
 const named = { orgId: ORG, identityId: LOCAL }
 const asInvited = { personKnown: false, address: 'lena@shop.test', invited: 'lena@shop.test', shared: false }
-const b40 = (over: Partial<JoinFacts> = {}, member: Partial<typeof asInvited> = {}): Partial<JoinFacts> => ({ held: true, memberRow: named, heldMember: { ...asInvited, ...member }, ...over })
+const b40 = (over: Partial<JoinFacts> = {}, member: Partial<typeof asInvited> = {}): Partial<JoinFacts> => ({ held: true, memberRow: named, heldMember: { ...asInvited, ...member }, addressProven: true, ...over })
 
 const ROWS: Array<[string, Partial<JoinFacts>, JoinVerdict]> = [
   ['nothing of the join is here: take', {}, TAKE],
@@ -112,6 +112,12 @@ const ROWS: Array<[string, Partial<JoinFacts>, JoinVerdict]> = [
   ['B40: its address is no longer the join\'s: refused', b40({}, { address: 'moved@shop.test' }), refuse('member_changed')],
   ['B40: the item invited another address: refused', b40({}, { invited: 'old@shop.test' }), refuse('member_changed')],
   ['B40: its person holds another membership here: refused', b40({}, { shared: true }), refuse('member_shared')],
+  // Mend 3: an address the cloud did not say is proven adopts nothing; an older cloud says nothing.
+  ['B40: the cloud does not say the address is proven: refused', b40({ addressProven: false }), refuse('address_unproven')],
+  ['B40: the cloud says nothing of the address (an older one): refused', b40({ addressProven: undefined }), refuse('address_unproven')],
+  ['B40: an unproven address of a membership that names no person: refused', b40({ memberRow: { orgId: ORG, identityId: null }, addressProven: undefined }), refuse('address_unproven')],
+  ['B40: a membership already this person\'s needs no proof: present', b40({ memberRow: { orgId: ORG, identityId: PERSON }, addressProven: undefined }), { verdict: 'present' }],
+  ['B40: a plain join needs no proof: take', { addressProven: undefined }, TAKE],
   ['B40: a withdrawn item refuses first', b40({ item: withdrawn }, { shared: true }), refuse('withdrawn')],
   ['B40: the person holds another membership of the org: already_member', b40({ otherMembership: true }), refuse('already_member')],
   ['B40: another person holds the address: wait', b40({ memberRow: { orgId: ORG, identityId: null }, addressHeldBy: heldUntold }), wait('address_untold')],

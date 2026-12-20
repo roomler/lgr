@@ -185,6 +185,7 @@ describe('the refusals of this journey have texts, and no action that cannot wor
     'membership_deactivated',
     'home_unavailable',
     'org_home_elsewhere',
+    'address_unproven',
   ]
   const OTHER_REFUSALS = ['not_activated', 'kept_on_server', 'no_operator_code']
 
@@ -197,6 +198,9 @@ describe('the refusals of this journey have texts, and no action that cannot wor
     const server = { onServer: true, hasOrgSession: true }
     expect(refusalAction('own_password_required', here)).toBe('account')
     expect(refusalAction('own_password_required', { onServer: false, hasOrgSession: false })).toBe('forgotPassword')
+    // FR-20 B40: a reset's link proves the address, in a session or out of one.
+    expect(refusalAction('address_unproven', server)).toBe('forgotPassword')
+    expect(refusalAction('address_unproven', { onServer: true, hasOrgSession: false })).toBe('forgotPassword')
     expect(refusalAction('already_member', here)).toBe('openOrg')
     // Its server keeps that membership: a switch into it answers kept_on_server, so it is not offered.
     expect(refusalAction('already_member', server)).toBe('account')

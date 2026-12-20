@@ -10,8 +10,9 @@ import type { JoinRefusal } from './member-join.service.js'
  *   acknowledgement was lost); acknowledged `joined` again.
  * - **adopt** (B40): the membership under the join's id is one this server made before B29, and the
  *   invitation named it (`held`): it takes the join's person in place of its local one, and no membership
- *   is made; acknowledged `joined`. Only while it is as it was invited ({@link adoptionRefusal}): its person
- *   is local, at the address the invitation went to, which is the join's, and holds no other membership here.
+ *   is made; acknowledged `joined`. Only while it is as it was invited ({@link adoptionRefusal}): lgrai.app
+ *   says the joiner proved the address (`addressProven`), its person is local, at the address the invitation
+ *   went to, which is the join's, and holds no other membership here.
  * - **refuse**: one of the cloud's reasons (`JOIN_REFUSALS`); acknowledged `refused`. Nothing is tried
  *   again by itself.
  * - **wait**: nothing is written and nothing acknowledged; a later round decides.
@@ -33,6 +34,11 @@ export interface JoinFacts {
   held: boolean
   /** B40: the membership the item named, as this server holds it now, when it is there (`held` and `memberRow`). */
   heldMember?: HeldMemberFacts
+  /**
+   * B40: the join says lgrai.app found its person's address proven when it listed it (`addressProven: true`): a link
+   * of a mail to it, or a provider that confirms it. An older cloud says nothing, which is not proven.
+   */
+  addressProven?: boolean
   /** The join's person holds another membership in the join's org. */
   otherMembership: boolean
   /**
@@ -64,15 +70,19 @@ export interface HeldMemberFacts {
 }
 
 /**
- * B40: why the membership the invitation named cannot be adopted, or null. The person who accepted proved the address
- * the invitation went to: it must still be the member's, and the member's person must be one the cloud never knew.
- * Otherwise whoever holds an old address would take a known person's membership (`member_changed`). A person here who
- * holds memberships of other organisations keeps them, and with them the address, which the cloud's person cannot
- * then take (`member_shared`).
+ * B40: why the membership the invitation named cannot be adopted, or null. Whoever accepted takes the membership, its
+ * role and its operator code, so their address must be PROVEN on lgrai.app (`addressProven`): an address alone proves
+ * nothing, since anyone may be given an account at an address they do not read (an administrator's "Add user"), and
+ * an inviter sees the member's address. Otherwise `address_unproven`. The proven address must still be the member's,
+ * the one the invitation went to, and the member's person must be one the cloud never knew. Otherwise whoever holds
+ * an old address would take a known person's membership (`member_changed`). A person here who holds memberships of
+ * other organisations keeps them, and with them the address, which the cloud's person cannot then take
+ * (`member_shared`).
  */
-export function adoptionRefusal(joinAddress: string | undefined, m: HeldMemberFacts | undefined): JoinRefusal | null {
+export function adoptionRefusal(joinAddress: string | undefined, m: HeldMemberFacts | undefined, addressProven?: boolean): JoinRefusal | null {
   if (!m || m.personKnown) return 'member_changed'
   if (!joinAddress || !m.address || m.address !== joinAddress || m.invited !== joinAddress) return 'member_changed'
+  if (addressProven !== true) return 'address_unproven'
   if (m.shared) return 'member_shared'
   return null
 }
@@ -112,7 +122,7 @@ export function joinVerdict(join: { orgId: string; person: { iid: string; email?
   if (facts.held && !row) return { verdict: 'refuse', reason: 'member_changed' }
   if (facts.otherMembership) return { verdict: 'refuse', reason: 'already_member' }
   if (row) {
-    const refusal = adoptionRefusal(join.person.email, facts.heldMember)
+    const refusal = adoptionRefusal(join.person.email, facts.heldMember, facts.addressProven)
     if (refusal) return { verdict: 'refuse', reason: refusal }
   }
   // The membership's own local person, whom the adoption replaces, holds the address by right.

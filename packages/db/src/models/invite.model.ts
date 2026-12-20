@@ -43,6 +43,12 @@ export interface IInvite extends Document {
    */
   existingMember?: boolean
   /**
+   * B40: the `proposalId` this row had until a newer invitation of the same membership replaced it, once this one was
+   * spent (revoked, expired unused, or its join refused or ended). One live invitation per membership: the newer
+   * one holds the id now (`relay/invite-relay.service.ts#SPENT_MEMBER_ROW`).
+   */
+  replacedProposalId?: Types.ObjectId
+  /**
    * B29: the person who accepted a server's invitation, when, and where the join stands. Written on global by
    * the one conditional update of the acceptance, which also claims the use. Global makes no membership then:
    * the org's server makes it when it takes the join.
@@ -88,6 +94,7 @@ const inviteSchema = new Schema<IInvite>(
     roleLabel: { type: String, maxlength: 120 },
     mailOutcome: { type: String, enum: ['sent', 'not_sent'] },
     existingMember: { type: Boolean },
+    replacedProposalId: { type: Schema.Types.ObjectId },
     // A single nested subdocument with no default: "no join" is the path's absence, which the acceptance's
     // update asks for (`join: {$exists: false}`).
     join: {

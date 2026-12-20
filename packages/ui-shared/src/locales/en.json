@@ -1389,7 +1389,8 @@
         "already_member": "The person is already a member of this organization.",
         "withdrawn": "The invitation was withdrawn on this server.",
         "member_changed": "The member this invitation named is no longer as invited: the membership is gone, its person has an lgrai.app account, or its address changed. Nobody was added.",
-        "member_shared": "The member's person on this server also holds a membership of another organization here, so this membership could not take their lgrai.app account. Nobody was added."
+        "member_shared": "The member's person on this server also holds a membership of another organization here, so this membership could not take their lgrai.app account. Nobody was added.",
+        "address_unproven": "lgrai.app did not confirm that the person who accepted had proven the address invited, so the membership was not given to them. Nobody was added. Invite the member again: they prove their address on lgrai.app first."
       },
       "joinWaits": {
         "address_untold": "The person accepted on lgrai.app, but another person already has that address on this server. The join goes on by itself once that address is changed, or you can withdraw the invitation.",
@@ -1884,6 +1885,7 @@
         "expenseAccountId": "Expense account",
         "experienceAtStart": "Experience at start",
         "existingMember": "Member the server already holds",
+        "replacedProposalId": "Replaced invitation of the member",
         "expiresAt": "Expires at",
         "expiryDate": "Expiry date",
         "externalFromWarehouseId": "From external warehouse",
@@ -6383,6 +6385,7 @@
       "unverified_email": "Your sign-in provider did not confirm this email address. Sign up with a password instead.",
       "link_unconfirmed": "This sign-in is linked to an account, but your provider does not confirm that account's email address. Sign in with your password instead.",
       "own_password_required": "Set a password of your own first: change it on your account page, or use “Forgot password”.",
+      "address_unproven": "This invitation is for a membership the organization's server holds already, so your email address must be proven first: use “Forgot password” and open the link mailed to it, or sign in with Google at this address. Then accept again.",
       "already_member": "You are already a member of this organization.",
       "membership_deactivated": "Your membership in this organization was switched off. Ask its administrator.",
       "invite_invalid": "This invitation is no longer valid.",
@@ -6524,6 +6527,7 @@
         "withdrawn": "The administrator withdrew the invitation on the organization's server.",
         "member_changed": "The membership this invitation was for has changed on the organization's server, so you were not added. Ask the person who invited you.",
         "member_shared": "The organization's server could not give you this membership, as its person there also belongs to another organization on that server. Ask the person who invited you.",
+        "address_unproven": "The organization's server could not give you this membership, because your email address was not proven on lgrai.app. Prove it (use “Forgot password” and open the link mailed to you), then ask the person who invited you for a new invitation.",
         "other": "The organization's server could not add you."
       },
       "endedTitle": "The invitation ended",

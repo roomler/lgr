@@ -142,7 +142,7 @@ export function resultView(o: InviteOutcome): ResultView {
 export const LISTED_STATES = ['waiting', 'active', 'expired', 'refused', 'not_sent', 'withdrawn', 'joined', 'join_refused', 'join_waiting'] as const
 
 /** Why the server refused a join (`JOIN_REFUSALS` in `services/biz/identity/member-join.service.ts`). */
-export const JOIN_REFUSALS = ['address_held', 'member_id_taken', 'already_member', 'withdrawn', 'member_changed', 'member_shared'] as const
+export const JOIN_REFUSALS = ['address_held', 'member_id_taken', 'already_member', 'withdrawn', 'member_changed', 'member_shared', 'address_unproven'] as const
 
 /** Why a join waits for a person to end it (`RECORDED_WAITS` in `services/biz/identity/member-join-verdict.ts`). */
 export const JOIN_WAITS = ['address_untold', 'address_member'] as const

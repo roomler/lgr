@@ -2054,5 +2054,14 @@ ways to change a password answered `edit_on_lgrai` for someone the cloud had no 
   the copy the person's address and names (`apply.ts#membership`).
 - A verifier found the first version gave a known person's membership, and every membership of the local person in
   other orgs, to whoever accepted; the mend round (same PR) added the checks above.
+- Mend round 3 (a second fresh review): an inviter could take a local member's membership with an account of their own
+  at the member's address ("Add user" in an org of theirs on lgrai.app makes an active account with no proven mailbox,
+  and the inviter saw the invitation's link). Now the cloud accepts such an invitation only from a person whose address
+  is proven (`emailVerified`, `address_unproven`), route 3 carries `addressProven`, the server adopts only on it (an
+  older cloud's silence adopts nothing), and the link is never shown to the inviter on either side. A refused, expired
+  or withdrawn member invitation can be sent again: the server frees its spent item, and the cloud lets the new
+  proposal take the id from its spent row (`replacedProposalId`), never from a live one. Also: a replayed join gives
+  back no role an administrator took (`present`), and the mirror's person write on a newly linked copy is counted among
+  the raw write sites (`apply.ts`, 6).
 - Tests: `linked-invite.flow.test.ts`, the B40 describes, among them the journey across a cloud and a server in one
   test (`twoSides`: each side's database waits in memory while the other acts).

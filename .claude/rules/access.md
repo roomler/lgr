@@ -64,10 +64,21 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
 
 - `POST /org/:orgId/invite { memberId }` on a linked server proposes an invitation whose `proposalId` IS that
   membership's id (`existingMember` on the item and on the cloud's row), at the address the server holds for the
-  member and no other (`member_address`), with no role (`member_keeps_role`), one item a member (`member_invited`, a
-  refused one is replaced), and only for a role the inviter may give (`assertAssignable`). The cloud records it only
-  when its copy of that id is of that org and names no person, and the person the membership names (`memberIid`) is
-  not one it knows (`member_person_known`).
+  member and no other (`member_address`), with no role (`member_keeps_role`), one item a member (`member_invited`),
+  and only for a role the inviter may give (`assertAssignable`). The cloud records it only when its copy of that id is
+  of that org and names no person, and the person the membership names (`memberIid`) is not one it knows
+  (`member_person_known`).
+- ⚠ **Whoever accepts it TAKES the membership, its role and operator code, so the address must be PROVEN** (mend 3): the
+  cloud accepts it only from a person with `emailVerified` (an activation link, a reset link, a provider that confirms
+  the address), else `address_unproven` (`member-join.service.ts#acceptNodeInvite`); route 3 says it again per join
+  (`addressProven`, read when listed), and the server adopts only on `addressProven === true`, so an older cloud that
+  says nothing adopts nothing. An address alone proves nothing: "Add user" makes an ACTIVE account at any address, with
+  no mail. ⚠ Its link is never shown to the inviter (route 1's answer on the cloud, the server's answer and list): it
+  goes only by mail to the member's address.
+- A spent invitation is renewable on both sides: the server frees an item whose join was refused, that expired unjoined,
+  or whose withdrawal the cloud confirmed (`invite-proposal.service.ts#spentItem`); the cloud lets a new proposal take the
+  id of a spent row (`invite-relay.service.ts#SPENT_MEMBER_ROW`, the old row keeps `replacedProposalId`), never of a
+  live one: one live invitation per membership.
 - ⚠ **Accepting it never makes a second membership**: the join comes back under the membership's own id and is
   ADOPTED (`member-join-verdict.ts`), never taken: a person holding another membership of the org is refused
   `already_member`, and the cloud's copy is linked in place (`apply.ts#linkHeld`), its `{identityId, orgId}` index
@@ -76,7 +87,8 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   says the cloud knows them: `member-join-take.service.ts#cloudKnowsPerson`), still at the address invited, which is
   the join's (both normalised), else `member_changed`; a person who holds another membership here, in any org, is
   `member_shared`, never moved with it. The local person and their local credentials go only with their last
-  membership. A duplicate key in its transaction is a refusal, never a failure every round repeats.
+  membership. A duplicate key in its transaction is a refusal, never a failure every round repeats. A replayed join
+  (`present`) gives back no role the join gave or the adoption kept (`givenByJoin`): an administrator took it.
 - ⚠ A new join refusal code reaches the cloud first: one it does not know refuses the whole acknowledgement (`ackProblem`).
 
 ## Each browser tab keeps its own org (the SPAs, Phase 3)

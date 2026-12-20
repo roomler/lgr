@@ -68,11 +68,17 @@ async function homeServerTakesJoins(orgId: unknown): Promise<boolean> {
  * the same.
  */
 export async function acceptNodeInvite(
-  identity: Pick<IIdentity, '_id' | 'email'>,
-  invite: Pick<IInvite, '_id'>,
+  identity: Pick<IIdentity, '_id' | 'email' | 'emailVerified'>,
+  invite: Pick<IInvite, '_id' | 'existingMember'>,
   org: IOrg,
   now = new Date(),
 ): Promise<NodeJoinAnswer> {
+  // B40: whoever accepts an invitation that names a membership the server holds TAKES that membership, its role and
+  // its operator code. An address alone proves nothing (an administrator's "Add user" makes an active account at any
+  // address, and the inviter sees the member's), so the person's address must be proven here: a link of a mail to it
+  // (the activation of a registration, a password reset) or a provider that confirms it. Their join tells the server
+  // so again (`addressProven`), read when it is listed.
+  if (invite.existingMember === true && identity.emailVerified !== true) throw new IdentityError('address_unproven')
   if (!(await homeServerTakesJoins(org._id))) throw new IdentityError('home_unavailable')
   await assertNotMember(identity, org._id)
   const claimed = await Invite.findOneAndUpdate(
@@ -149,6 +155,11 @@ export interface MemberJoinItem {
   /** Global's copy of the inviter's membership, which has the same id on the server. */
   inviterUserId: string
   acceptedAt: Date
+  /**
+   * B40, for an invitation that named a membership the server holds (`existingMember`) only: the person's address is
+   * proven on global now (`emailVerified`, read when listed). The server adopts the membership only when it is `true`.
+   */
+  addressProven?: boolean
 }
 
 export type MemberJoinsAnswer =
@@ -189,10 +200,10 @@ export async function memberJoinsFor(node: any, now = new Date()): Promise<Membe
   for (const row of waited) await settleJoin(row, now)
   const rows: any[] = await Invite.find(
     { orgId: { $in: orgIds }, origin: 'node', 'join.state': 'accepted', 'join.acceptedAt': { $gt: waitedFrom } },
-    { orgId: 1, proposalId: 1, inviterId: 1, assignRoleId: 1, join: 1 },
+    { orgId: 1, proposalId: 1, inviterId: 1, assignRoleId: 1, join: 1, existingMember: 1 },
   ).sort({ 'join.acceptedAt': 1, _id: 1 }).limit(JOINS_PER_CALL).lean().exec()
   const people: any[] = rows.length
-    ? await Identity.find({ _id: { $in: rows.map(r => r.join.identityId) } }).select(PERSON_FIELDS).lean().exec()
+    ? await Identity.find({ _id: { $in: rows.map(r => r.join.identityId) } }).select(`${PERSON_FIELDS} emailVerified`).lean().exec()
     : []
   const byId = new Map(people.map(p => [String(p._id), p]))
   const items: MemberJoinItem[] = []
@@ -208,18 +219,20 @@ export async function memberJoinsFor(node: any, now = new Date()): Promise<Membe
       ...(r.assignRoleId ? { assignRoleId: String(r.assignRoleId) } : {}),
       inviterUserId: String(r.inviterId),
       acceptedAt: r.join.acceptedAt,
+      ...(r.existingMember === true ? { addressProven: person.emailVerified === true } : {}),
     })
   }
   return { status: 200, body: { items } }
 }
 
 /**
- * Why a server could not add the person: a fixed list, because the newcomer is shown it. B40's two: `member_changed`, the
- * membership the invitation named is gone, names a person lgrai.app knows, or no longer has the address invited;
- * `member_shared`, its person on the server holds a membership of another organisation there too.
+ * Why a server could not add the person: a fixed list, because the newcomer is shown it. B40's three: `member_changed`,
+ * the membership the invitation named is gone, names a person lgrai.app knows, or no longer has the address invited;
+ * `member_shared`, its person on the server holds a membership of another organisation there too; `address_unproven`,
+ * lgrai.app did not say that the person's address is proven (`addressProven`).
  * ⚠ The cloud learns a new code before a server sends it: one it does not know refuses the whole acknowledgement.
  */
-export const JOIN_REFUSALS = ['address_held', 'member_id_taken', 'already_member', 'withdrawn', 'member_changed', 'member_shared'] as const
+export const JOIN_REFUSALS = ['address_held', 'member_id_taken', 'already_member', 'withdrawn', 'member_changed', 'member_shared', 'address_unproven'] as const
 export type JoinRefusal = (typeof JOIN_REFUSALS)[number]
 
 /** One item of route 4: a join the server took (`joined`, with the operator code it gave) or could not take. */
@@ -300,9 +313,10 @@ export async function acknowledgeJoins(node: any, items: readonly JoinAck[], now
 
 /** One item of route 4. `again` is the one retry of an item whose join another writer moved between the read and the update. */
 async function acknowledgeOne(item: JoinAck, orgIds: unknown[], now: Date | undefined, again = true): Promise<JoinAckResult> {
-  // Global's own row: every value of the copy comes from it, never from the acknowledgement's body.
+  // Global's own row: every value of the copy comes from it, never from the acknowledgement's body. One that a newer
+  // invitation of its membership replaced (B40, no `proposalId` now) names no membership, and is unknown here.
   const row: any = orgIds.length
-    ? await Invite.findOne({ _id: item.joinId, orgId: { $in: orgIds }, origin: 'node', 'join.state': { $exists: true } }, { orgId: 1, proposalId: 1, join: 1 }).lean().exec()
+    ? await Invite.findOne({ _id: item.joinId, orgId: { $in: orgIds }, origin: 'node', proposalId: { $exists: true }, 'join.state': { $exists: true } }, { orgId: 1, proposalId: 1, join: 1 }).lean().exec()
     : null
   if (!row) return { joinId: item.joinId, result: 'unknown' }
   const named = item.outcome === 'refused' ? 'refused' : 'joined'

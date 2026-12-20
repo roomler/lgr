@@ -635,7 +635,9 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
                     person = m.person
                   }
                   await coll.updateOne({ _id: doc._id, orgId: page.orgId }, mirrorPipeline(doc, p.entry, fallbacks), { upsert: true, session })
-                  if (person) await coll.updateOne({ _id: doc._id, orgId: page.orgId }, { $set: person }, { session })
+                  // B40: the person's address and names on a copy a page newly links (`membership`), global's own fields.
+                  // Through `db.collection` by name, so that the raw write sites' count sees it (`home-write-guard.flow`).
+                  if (person) await db.collection<any>('users').updateOne({ _id: doc._id, orgId: page.orgId }, { $set: person }, { session })
                   applied++
                 }
               } catch (e: any) {
