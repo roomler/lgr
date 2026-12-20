@@ -21,7 +21,7 @@ import { revokeDesktop, signDesktopToken, updateDesktop } from 'services/biz/des
 import { resetDesktopReleaseCache } from 'services/biz/desktop/release-download'
 import { setHubAnsweringSince } from 'services/biz/desktop/till-sells.service'
 import {
-  TAKE_BACK_MS, LEGACY_HOLD_MS, LEGACY_PASS_MS, SILENT_AFTER_INSTALL_MS, HEARD_MS, YES_BUDGET_MS, RolloutError, askTurn,
+  TAKE_BACK_MS, LEGACY_HOLD_MS, LEGACY_PASS_MS, SILENT_AFTER_INSTALL_MS, HEARD_MS, YES_BUDGET_MS, BUSY_AGAIN_SEC, RolloutError, askTurn, busyWait,
   deviceRefusedBy, goOnFrom, goOnWithout, legacyManifestTurn, markUpdateRequested, noteReportedVersion, rolloutsOf, takeTurnWord,
   tillRefusedBy, tillTurnForGate, turnFree, type TurnCtx,
 } from 'services/biz/desktop/till-turn.service'
@@ -761,7 +761,7 @@ describe('mend 3, F1: the yes is kept while every part of it is alive, or it is 
       takeBack: yesParts.takeBack,
     }
     const { answer } = await confirmWith(w, slow, () => at)
-    expect(answer).toMatchObject({ answer: 'no', reason: 'busy' })
+    expect(answer).toMatchObject({ answer: 'no', reason: 'busy', retryAfterSec: 0 })
     expect((await rollout(w)).turn).toBeNull()
     expect(yesPartHolds(w.deviceId)).toBe(false)
     expect(await tillRefusedBy(w.orgId, { deviceId: w.deviceId, desktopId: w.tillA.id })).toBeNull()
@@ -787,7 +787,7 @@ describe('mend 3, F1: the yes is kept while every part of it is alive, or it is 
     try {
       const { answer } = await confirmWith(w, yesParts, () => at)
       expect(slowed).toBe(true)
-      expect(answer).toMatchObject({ answer: 'no', reason: 'busy' })
+      expect(answer).toMatchObject({ answer: 'no', reason: 'busy', retryAfterSec: 0 })
     } finally {
       ;(DesktopRollout as any).updateOne = original
     }
@@ -804,7 +804,7 @@ describe('mend 3, F1: the yes is kept while every part of it is alive, or it is 
     await DesktopRollout.updateOne({ orgId: w.orgId, 'turn.name': asked.turn }, { $set: { 'turn.step': 'confirmed', 'turn.refusing': true, 'turn.confirmId': 'other', 'turn.sealed': false } })
     expect(await word(w, w.tillA, { step: 'installing', turn: asked.turn, version: OFFER.version })).toMatchObject({ ack: false })
     const again: any = await confirmTurn(w.orgId, desktop, { turn: asked.turn, version: OFFER.version }, { ...w.ctx(w.tillA.id), parts: yesParts })
-    expect(again).toMatchObject({ answer: 'no', reason: 'busy' })
+    expect(again).toMatchObject({ answer: 'no', reason: 'busy', retryAfterSec: 0 })
     expect((await rollout(w)).turn).toBeNull()
     // Sealed: a confirm repeated is never answered yes again (#1427 mend 1): the yes is ended, and the till asks again.
     const t = await yes(w, w.tillA)
@@ -953,7 +953,7 @@ describe('mend 3, F5: a device held until just now by another process gets no pa
     expect(STALE_HOLDER_MS).toBe(40_000)
     await FiscalPresence.updateOne({ deviceId: w.device._id }, { $set: { podId: 'pod-b#1', podAddr: 'http://pod-b:4001', heartbeatAt: new Date(Date.now() - 30_000) } })
     const { answer } = await confirmWith(w, yesParts, () => performance.now())
-    expect(answer).toMatchObject({ answer: 'no', reason: 'busy' })
+    expect(answer).toMatchObject({ answer: 'no', reason: 'busy', retryAfterSec: BUSY_AGAIN_SEC })
     expect((await rollout(w)).turn).toBeNull()
     // Older than twice the presence's window: no process holds it, and the record refuses wherever its bridge comes back.
     await FiscalPresence.updateOne({ deviceId: w.device._id }, { $set: { heartbeatAt: new Date(Date.now() - STALE_HOLDER_MS - 5_000) } })
@@ -1007,7 +1007,7 @@ describe('#1425, item 1: the confirm answers inside the shell\'s wait, and a til
     const answer = await confirmTurn(w.orgId, desktop, { turn: asked.turn, version: OFFER.version }, {
       ...w.ctx(w.tillA.id, { sells: hangs }), parts: yesParts, arrived: t0 - (CONFIRM_ANSWER_MS - 200),
     })
-    expect(answer).toMatchObject({ answer: 'no', reason: 'busy', turn: asked.turn })
+    expect(answer).toMatchObject({ answer: 'no', reason: 'busy', turn: asked.turn, retryAfterSec: 0 })
     expect(performance.now() - t0).toBeLessThan(1_500)
     expect(await eventually(async () => (await rollout(w)).turn === null)).toBe(true)
   }, 10_000)
@@ -1031,7 +1031,7 @@ describe('#1425, item 1: the confirm answers inside the shell\'s wait, and a til
     expect(hooked).toBe(2)
     // 3 + 3 + 3 s of "does it sell" over three reads: past the 8 s, whatever the retries.
     expect(at).toBe(9_000)
-    expect(result).toMatchObject({ answer: 'no', reason: 'busy' })
+    expect(result).toMatchObject({ answer: 'no', reason: 'busy', retryAfterSec: 0 })
     expect(await eventually(async () => (await rollout(w)).turn === null)).toBe(true)
     expect(yesPartHolds(w.deviceId)).toBe(false)
   })
@@ -1161,6 +1161,41 @@ describe('#1427, mend 1: a yes the shell did not hear is never trusted; `runs_ve
     expect(yesPartHolds(w.deviceId)).toBe(false)
   })
 
+  it('`busy` is asked again at once only where the till\'s devices may stay refused: one wait per path', () => {
+    expect(BUSY_AGAIN_SEC).toBe(10)
+    for (const p of ['deadline', 'late_keep', 'kept_yes_met'] as const) expect(busyWait(p)).toBe(0)
+    for (const p of ['parts_held', 'device_moved', 'ended_meanwhile', 'out_of_tries', 'before_read'] as const) expect(busyWait(p)).toBe(BUSY_AGAIN_SEC)
+  })
+
+  it('out of tries before anything was kept: `busy` after a short wait, and the turn is ended', async () => {
+    const w = await world()
+    const desktop = await w.row(w.tillA.id)
+    const asked: any = await askTurn(w.orgId, desktop, { version: OFFER.version, wayBack: true }, w.ctx(w.tillA.id))
+    const { result, hooked } = await hookingUpdate(
+      keeping,
+      // Every keep loses to another write.
+      async (exec, args) => { await (DesktopRollout as any).collection.updateOne({ _id: args[0]._id }, { $inc: { rev: 1 } }); return exec() },
+      () => confirmTurn(w.orgId, desktop, { turn: asked.turn, version: OFFER.version }, { ...w.ctx(w.tillA.id), parts: yesParts }),
+      4,
+    )
+    expect(hooked).toBe(4)
+    expect(result).toMatchObject({ answer: 'no', reason: 'busy', retryAfterSec: BUSY_AGAIN_SEC })
+    expect(await eventually(async () => (await rollout(w)).turn === null)).toBe(true)
+    expect(await deviceRefusedBy(w.deviceId)).toBeNull()
+  })
+
+  it('a deadline before the record was read: `busy` after a short wait; the turn at `asked` refuses nothing', async () => {
+    const w = await world()
+    const desktop = await w.row(w.tillA.id)
+    const asked: any = await askTurn(w.orgId, desktop, { version: OFFER.version, wayBack: true }, w.ctx(w.tillA.id))
+    const answer = await confirmTurn(w.orgId, desktop, { turn: asked.turn, version: OFFER.version }, {
+      ...w.ctx(w.tillA.id), parts: yesParts, arrived: performance.now() - CONFIRM_ANSWER_MS - 1,
+    })
+    expect(answer).toMatchObject({ answer: 'no', reason: 'busy', retryAfterSec: BUSY_AGAIN_SEC })
+    expect((await rollout(w)).turn).toMatchObject({ name: asked.turn, step: 'asked', refusing: false })
+    expect(await deviceRefusedBy(w.deviceId)).toBeNull()
+  })
+
   it('the token\'s check on the turn\'s route is inside the deadline: its read bounded, 503 `busy` past it', async () => {
     const w = await world()
     masterRelease()
@@ -1287,7 +1322,7 @@ describe('#1425, item 5: no device is moved onto a till in its turn', () => {
       () => confirmTurn(w.orgId, desktop, { turn: asked.turn, version: OFFER.version }, { ...w.ctx(w.tillA.id), parts: yesParts }),
     )
     expect(hooked).toBe(1)
-    expect(result).toMatchObject({ answer: 'no', reason: 'busy' })
+    expect(result).toMatchObject({ answer: 'no', reason: 'busy', retryAfterSec: BUSY_AGAIN_SEC })
     expect((await rollout(w)).turn).toBeNull()
     expect(await deviceRefusedBy(w.deviceId)).toBeNull()
   })
@@ -1330,8 +1365,8 @@ describe('#1425, item 6: the interleave of two confirms, and a later turn given 
       confirm,
     )
     expect(hooked).toBe(1)
-    expect(second).toMatchObject({ answer: 'no', reason: 'busy' })
-    expect(first).toMatchObject({ answer: 'no', reason: 'busy' })
+    expect(second).toMatchObject({ answer: 'no', reason: 'busy', retryAfterSec: 0 })
+    expect(first).toMatchObject({ answer: 'no', reason: 'busy', retryAfterSec: BUSY_AGAIN_SEC })
     expect((await rollout(w)).turn).toBeNull()
     expect(await word(w, w.tillA, { step: 'installing', turn: asked.turn, version: OFFER.version })).toMatchObject({ ack: false })
     expect(yesPartHolds(w.deviceId)).toBe(false)

@@ -3,7 +3,7 @@ import { Desktop, DesktopRollout, type IDesktopRollout } from 'db/models'
 import { HomeElsewhereError } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import {
-  TRIES, YES_BUDGET_MS, endTurn, no, same, turnFree, writeIf, type Till, type TurnAnswer, type TurnCtx,
+  TRIES, YES_BUDGET_MS, busyNo, endTurn, no, same, turnFree, writeIf, type BusyPath, type Till, type TurnAnswer, type TurnCtx,
 } from './till-turn.service.js'
 
 /**
@@ -131,7 +131,7 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
   const bounded = <T>(p: Promise<T>): Promise<T> => within(p, answerLeft)
   // The hops of "does it sell" to the devices' processes obey the deadline too.
   const signal = AbortSignal.timeout(cut(answerLeft))
-  const busy = () => no('busy', { turn: input.turn })
+  const busy = (path: BusyPath) => busyNo(path, { turn: input.turn })
   const deviceIds = (till.fiscalDeviceIds ?? []).map(String)
   /** The turn's end: waited for while the deadline allows, and left to run after it. */
   const ending = async (p: Promise<unknown>): Promise<void> => {
@@ -158,7 +158,7 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
         // ended by its name, its parts given back, and the till asks again from the first question.
         if (await bounded(endTurn(r, t.name, { 'turn.step': 'confirmed' }))) {
           if (t.confirmId && t.deviceIds?.length) fire(ctx.parts.takeBack(orgId, t.deviceIds.map(String), t.confirmId), 'giving the parts of a yes back')
-          return busy()
+          return busy('kept_yes_met')
         }
         continue
       }
@@ -197,7 +197,8 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
       if (!parts.ok || left() <= 0) {
         giveBack(part)
         await ending(endTurn(r, t.name))
-        return no(parts.ok ? 'busy' : parts.reason ?? 'receipt_open', { turn: input.turn })
+        if (parts.ok) return busy('deadline')
+        return parts.reason === 'busy' ? busy('parts_held') : no(parts.reason ?? 'receipt_open', { turn: input.turn })
       }
       let kept: boolean | null
       try {
@@ -228,14 +229,14 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
         // confirm's own name, and the till asks again from the first question.
         giveBack(part)
         await ending(endTurn(r, t.name, ours(part)))
-        return busy()
+        return busy('late_keep')
       }
       // #1425 (item 5): a device moved onto the till since its row was read is in no part: no yes.
       const carried = await bounded(Desktop.findOne({ _id: till._id, orgId }, { fiscalDeviceIds: 1 }).maxTimeMS(cut(answerLeft)).lean().exec())
       if (!carried || ((carried as { fiscalDeviceIds?: unknown[] }).fiscalDeviceIds ?? []).some(d => !deviceIds.includes(String(d)))) {
         giveBack(part)
         await ending(endTurn(r, t.name, ours(part)))
-        return busy()
+        return busy('device_moved')
       }
       // Every part was alive when the record kept the yes: sealed, and said.
       const sealed = await bounded(DesktopRollout.updateOne(
@@ -244,10 +245,10 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
       ).maxTimeMS(cut(answerLeft)).exec())
       // The record refuses from now on (or the yes was ended): the parts are given back, not waited for.
       giveBack(part)
-      return sealed.matchedCount ? { answer: 'yes', turn: t.name, version: r.version } : busy()
+      return sealed.matchedCount ? { answer: 'yes', turn: t.name, version: r.version } : busy('ended_meanwhile')
     }
     if (held) await ending(endTurn(held.r, held.name, ours(held.part)))
-    return busy()
+    return busy('out_of_tries')
   } catch (e: unknown) {
     if (held) {
       if (held.part) giveBack(held.part)
@@ -256,7 +257,8 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
     }
     if (e instanceof TurnDeadlineError) {
       logger.warn({ turn: input.turn }, 'The turn: the second question ran past its deadline; answered busy')
-      return busy()
+      // Once the turn was read, a yes of this confirm may be kept or sealed and its end not landed: asked again at once.
+      return busy(held ? 'deadline' : 'before_read')
     }
     throw e
   }

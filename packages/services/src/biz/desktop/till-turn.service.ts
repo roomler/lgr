@@ -106,12 +106,29 @@ export interface TurnCtx {
 export type Till = { _id: unknown; orgId: unknown; fiscalDeviceIds?: unknown[]; appVersion?: string }
 
 const ms = (d: Date | string | number | null | undefined): number => (d == null ? 0 : new Date(d).getTime())
-/**
- * A no, and when to ask again. `busy` (#1427 mend 1) is asked again at once (`retryAfterSec: 0`): it may leave the till's
- * devices refused until its next ask, which ends its own turn (`askTurn`).
- */
 export const no = (reason: TurnRefusalCode, more: { why?: TillSellsReason[]; holder?: string; turn?: string } = {}): TurnAnswer =>
-  ({ answer: 'no', reason, retryAfterSec: reason === 'busy' ? 0 : ASK_AGAIN_SEC, ...more })
+  ({ answer: 'no', reason, retryAfterSec: ASK_AGAIN_SEC, ...more })
+
+/**
+ * #1427 mend 1: the ways a turn's question answers `busy`. After the first three the till's devices may stay refused
+ * until it asks again (a yes kept or sealed whose end may not have landed), and its ask ends its own turn; after the
+ * others nothing of this question refuses them.
+ */
+export type BusyPath =
+  | 'deadline' | 'late_keep' | 'kept_yes_met'
+  | 'parts_held' | 'device_moved' | 'ended_meanwhile' | 'out_of_tries' | 'before_read'
+/** A `busy` after which nothing of the question refuses: asked again after this, so a shell never loops its notice. */
+export const BUSY_AGAIN_SEC = 10
+const BUSY_WAIT: Record<BusyPath, number> = {
+  deadline: 0, late_keep: 0, kept_yes_met: 0,
+  parts_held: BUSY_AGAIN_SEC, device_moved: BUSY_AGAIN_SEC, ended_meanwhile: BUSY_AGAIN_SEC, out_of_tries: BUSY_AGAIN_SEC, before_read: BUSY_AGAIN_SEC,
+}
+/** #1427 mend 1: when a `busy` is asked again, by its path: 0 (at once) where the till's devices may stay refused. */
+export function busyWait(path: BusyPath): number {
+  return BUSY_WAIT[path]
+}
+/** A `busy`, named by its path, with its wait. */
+export const busyNo = (path: BusyPath, more: { turn?: string } = {}): TurnAnswer => ({ ...no('busy', more), retryAfterSec: busyWait(path) } as TurnAnswer)
 export const same = (a: unknown, b: unknown) => a != null && b != null && String(a) === String(b)
 
 // ── Reading the record ─────────────────────────────────────────────────────────────────────────
@@ -453,7 +470,7 @@ export async function askTurn(orgId: string, till: Till, input: AskInput, ctx: T
     }
     r = await recordOf(orgId, input.version)
   }
-  return no('busy')
+  return busyNo('out_of_tries')
 }
 
 // ── The second question: `till-turn-confirm.service.ts` (#1425 split it off) ─────────────────────

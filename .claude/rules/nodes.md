@@ -259,8 +259,11 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   record refuses, the parts are given back unawaited too. Never await a step there without `within`, and never note the
   arrival inside the loop. The arrival is noted by the desktop's guard before the token's check, whose read on this
   route is bounded by the deadline (`maxTimeMS` and `within`; past it 503 `busy`; #1427 mend 1).
-- ⚠ **Every `busy` is asked again at once** (`retryAfterSec: 0`, #1427 mend 1) and, once the confirm read the turn,
-  ends it: on its name at `asked` (the turn last read, a read after a compare-and-set that lost included), or this
+- ⚠ **A `busy` names its path, and its wait is `busyWait(path)`** (#1427 mend 1): `retryAfterSec: 0` (at once) only
+  where the till's devices may stay refused until it asks again (`deadline` once the turn was read, a late seal
+  included; `late_keep`; `kept_yes_met`), else `BUSY_AGAIN_SEC` (10 s: `parts_held`, `device_moved`,
+  `ended_meanwhile`, `out_of_tries`, `before_read`), so a shell never loops its notice. A new `busy` takes a path
+  there, never a bare `no('busy')`. Once the confirm read the turn, a `busy` ends it: on its name at `asked` (the turn last read, a read after a compare-and-set that lost included), or this
   confirm's own yes, SEALED OR NOT (`ours`): a seal that lands before that end is taken by it, one after it matches
   nothing. Left to the till's next ask: a deadline before the record was read (the turn at `asked`, which the re-ask
   answers with the same turn) and an end that does not land. Never end only an unsealed yes on `busy`.

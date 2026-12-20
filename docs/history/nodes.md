@@ -2360,7 +2360,10 @@ Mend 1 of #1427 (the fresh review blocked; the coordinator's rulings):
   over the sale in hand. Now the re-ask ends the till's own `confirmed` turn, sealed or not, of any version, and gives
   a turn afresh through every check; a confirm that meets a kept yes ends it (`busy`). This also ends `turn_held` with
   itself as the holder across versions.
-- **`busy` is asked again at once** (`retryAfterSec: 0`), and ends the turn wherever the confirm read it: on its name
+- **`busy` names its path** (`busyWait`): asked again at once (`retryAfterSec: 0`) only where the till's devices may
+  stay refused until it asks (a deadline once the turn was read, a late keep, a kept yes met), else after 10 s (a
+  device held elsewhere, a device moved, the yes ended meanwhile, out of tries, a deadline before the read), so a
+  shell never loops its notice. A `busy` ends the turn wherever the confirm read it: on its name
   at `asked`, or on its own yes sealed or not, so a seal that lands after the deadline no longer leaves the turn
   sealed and refusing while the shell is told `busy`; a lost compare-and-set followed by a late read no longer leaves
   it at `asked`. A deadline before the record was read, or an end that does not land, is left to the till's next ask.
@@ -2368,8 +2371,9 @@ Mend 1 of #1427 (the fresh review blocked; the coordinator's rulings):
   after a way back, and made the refusal permanent); `from` is taken from it too.
 - **The token's check inside the deadline**: the guard notes the arrival before it, and bounds the row's read on the
   turn's route (`maxTimeMS`, `within`; 503 `busy` past it).
-- Tests: `till-turn.flow` +5 (56 in all): the review's R1, R4 and R7 as tests, red before the fix; a lost
-  compare-and-set then a late read; the token's check bounded.
+- Tests: `till-turn.flow` +8 (59 in all): the review's R1, R4 and R7 as tests, red before the fix; a lost
+  compare-and-set then a late read; the token's check bounded; the wait per `busy` path, out of tries, a deadline
+  before the read.
 
 ## The ingress watches a held request's client (2026-12-20, FR-20.124, #1404)
 
