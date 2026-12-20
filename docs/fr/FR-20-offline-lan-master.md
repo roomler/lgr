@@ -2032,6 +2032,125 @@ never answered keeps the 502 of before: its outcome is unknown. The supervisor t
 around a handover (the block "The supervisor hands over"); until then a restart of the API alone is held by the
 refusal of its port. (B49)
 
+**FR-20.126 — The way back at the server, the five lines of a release, and the restore refused.** After its
+confirmation and while its way back is open (FR-20.123), a person goes back to the version before at the server
+with `lgr-server update back`, by a restart of the service, from disk, and nothing written is lost: the version
+before starts on the data as the version left it. Before the yes it says from which version to which, since when
+the version left is confirmed, that nothing is restored, that a till's open page meets the older API until it
+reloads (pay or empty open carts first), and that the helper returns by itself if the version before does not run.
+It is refused, with the reason and nothing written, before the confirmation (the watch's own verdict goes back
+then), once the version is settled, with no version before on disk, while another way back is watched, and where
+the version left says that the version before cannot read what it writes. It waits up to 60 s for fiscal work and
+background tasks in flight, as the helper's own way back does (FR-20.120), and is called off after that, saying that
+a receipt is printing or how many background tasks run; an API that gives no answer within 5 s is said to the
+person, with a sale under way at a till then of unknown outcome, and the way back goes on after a second yes. The
+way back is written in the update state before it is made: the version left, the version gone back to, who asked,
+why, and the ask from the shop's page or the cloud it answers. The person's command never stops the service itself:
+once the mark is written it starts the update helper, a service of its own, and from then on only follows what the
+helper does, read only, saying each step as it comes (the service stopping, which can wait for a Z report; pointed;
+the version that runs) and what the helper retries by itself; ended at any moment after the mark (a console closed,
+Ctrl-C, a session dropped) it changes nothing, and before the mark nothing has happened. The helper makes the way
+back as it makes any mark it finds: it waits for fiscal work and background tasks begun since (five minutes at most,
+never calling the way back off), stops the service, points it and restarts it; the version left's supervisor wakes
+it, a minute apart, while the mark stands, so a helper that could not be started takes it up within a minute.
+`lgr-server update apply` hands its switch to the helper the same way while the service runs; with nothing running
+there is no stop to wait for, and it points and starts the service itself. Once the service is stopped for it,
+nothing leaves it stopped: a pointer that will not move is tried a second time and the service is then started on
+the version it still names, which the helper points again; a start refused after the stop is said plainly by the
+status and by the person's command (the service does not run, the helper starts it again, and how to start it by
+hand), and the helper's run starts the service before it watches anything, a minute apart while that is refused,
+for as long as its run lasts (below).
+After any stop or restart of its own (a switch, its way back, a way back asked for, a return, a run that finds a
+switch half made), the helper makes the version the update state names serve, by one step and in one way: it reads
+what the state says must run, what the service is pointed at and what runs, where a service seen down is judged only
+once it stays down for about fifteen seconds; with nothing running it starts the version the pointer names; with
+another version running it restarts the service only when the pointer names the state's version, and never on a
+pointer that did not move: a pointing that failed is counted, said by the status (`POINTING FAILED n times`, and
+which version the server keeps running), and tried again with no stop, a minute later and then at doubled waits,
+sixteen minutes at most, so a pointer that keeps failing restarts nothing and wakes nothing every minute. A refused
+start is never an error that ends the step: it is counted on the state with until when the run retries, said as it
+is, and retried at the same waits, and it never judges a version, and nothing the helper writes before a start (a
+state that cannot be read or saved) keeps the start from being made. A restart accepted and then lost, which leaves
+another version answering while the service is pointed at the state's version, is owed: a later run restarts it
+again at the same waits, counted and said (`RESTART LOST n times`), and the supervisor's wake waits for it too; a
+service where nothing answers is not restarted (a person may have stopped it). What the status and the person's
+command say is what runs: on Linux a refused restart stops nothing, so the version before still runs and the service
+is not said to be stopped; on Windows a firewall rule that fails after the service was pointed at the version gone
+back to leaves the service on it, which is said as the rest of a pointing (never as a version not pointed at), and
+the rule is set again by a later run with no stop and no restart. A pointing failure ends with its cause: once the
+service names the state's version (a package's install or `update apply` pointed it), it is dropped, is never said
+again and holds no watch. The version left goes on the failed list and stays
+the known good one meanwhile: it stays on disk, the helper that runs is its own, no update is looked for, and no
+other version is switched to. The helper watches the version gone back to by the update's full numbers, five clean
+minutes and three crashes within ten, and never confirms it before those ten minutes have passed; when it passes, it
+is the known good version, settled, and the mark ends, and only then is the version left removed from disk. When it
+fails, the helper returns, once, to the version left, takes it off the failed list and says loudly that the way back
+failed; the return is written in the update state before it is made, and its own start is watched and judged. A
+return is made only by a start: a run of the helper that finds the version left pointed at and nothing running
+starts it at once, since no supervisor runs then to wake a later run, and one that finds the version gone back to
+still answering restarts the service, a minute after the last restart, doubled each time, sixteen minutes at most. A
+restart refused (the service manager away) or lost says nothing of the version left and never judges the return: it
+is tried again, sixteen minutes apart at most, for as long as it takes, and the status says what runs meanwhile; with
+nothing running and the restart refused, the run itself waits and tries again, and the same when the restart the
+helper makes to finish a return it saved and did not make is refused after its stop. That run has an end where the
+service manager limits it (on Ubuntu the helper's unit, ten hours, 45 minutes on an older package): the status says
+until when it retries, and that after it only the next start of the service (a restart of the machine, or a person's
+start) takes the return up. Only the version left's own start
+judges the return: when that start does not run, or does not serve, through its watch, the status says that both
+failed, that no version serves and that a person must act at the machine, and the helper is no longer woken for it.
+The return's record ends, kept as history and no longer said by the status or its alarm, when a later version is
+confirmed, or when, after it was judged failed, the version left is started again AFTER that verdict and runs clean
+through a watch by the same full numbers. The run of the supervisor that ran it at the verdict is recorded with it:
+that supervisor runs on, restarting its API with no end, and is never woken for nor taken for a start after the
+verdict, so an API that never serves wakes the helper no more, and one that serves between its crashes never ends the
+alarm. A later start that fails its watch too is recorded the same way. A stop a person makes during a watch is not told
+from a failure: it is judged as one, and the helper starts the service again. While
+a return is not judged, `update settle` and `update back` are refused, as during any watch. At the first start after that return the steps the version left had applied are applied again, once, so what
+the version before wrote is read in the version left's meaning; they stay to be applied until the return's start is
+confirmed, or until a start that serves has applied them: once that start's API serves, the supervisor records it,
+and no later start applies them again, whether or not the helper's watch of that start ended. A run of the helper
+ended inside that watch is followed by one that takes it up: the supervisor, from its own start, before its
+database, and whatever the settings of the automatic updates, wakes the helper, a minute apart at most, while a way
+back is marked, while an attempt of the version it runs is marked, while a return is not yet judged, and while the
+update state names another version than the one that runs (the helper's own way back, or a return, marked and not
+made). The update state counts its
+ways back and keeps the names of the last 20 asks it took, and an ask it took already, or one that names a version
+that does not run, is acknowledged and not acted on. After a way back the status lists the steps of the version gone
+back from, as the migration records name them, that the version that runs may read in its own older meaning; the
+steps of the version that runs, applied again after a return, are not among them. A `HOME.json` whose lines cannot be
+read refuses the way back, `update apply` and the status's answer for `update back`, naming the file.
+
+A release's signed `HOME.json` carries five lines: whether its API knows standby, the oldest supervisor its API runs
+under, the oldest API its supervisor starts, the oldest version that reads what it writes while it is not settled,
+and the oldest desktop app it needs. The release build writes the first three and takes the last two from the
+release file a person writes (`packages/server/release.json`), read whole or refused, so no release is cut without
+them. A person's way back from a version to one older than its fourth line is refused, and `update apply` and an
+install say before they switch to such a version that it cannot be gone back from once it serves. The update's gate
+reads the fifth line of the version on disk that it is about to install, and holds while a till registered to the
+server and not revoked runs a desktop app below it, or one whose version is not known, or while the API cannot say:
+each such window counts toward the alarm after seven, and the reason names the till; a `HOME.json` there whose
+lines cannot be read holds it the same way, naming the file. `lgr-server update apply` judges the same line and
+refuses, naming the till; with no API to ask it says so and switches. A release whose fifth line is set is not
+promoted while the oldest master global talks to is older than the first release with this requirement, 0.1.17 (the
+version its build first carries: the source said 0.1.16 before it), the promote check reading the line from the
+signed bundles, and global offers it only to a master that says, in its requests, that
+it runs that release or a later one, a pre-release read by its version without the tag: a master older than
+global's minimum stays connected for its updates.
+
+The backup taken before an update is no step of any way back and stays for a database that will not open. A Replace
+from it counts, in each of its sections, the org's documents created or changed since the backup began (`startedAt`
+in its manifest, taken before its first section is read, since a document written while it ran may be in no section),
+and since a transaction's lifetime (60 s) before that, since a document is stamped when it is built, before its
+transaction commits; it is refused when that is more than nothing, saying how many and where; the restore's own audit entries are not
+counted. Every section a Replace deletes and writes again is counted by when its records say they were written (a
+notification by when it was made and when it was read, the audit trail by its time); one whose records say not is
+refused, fail-closed, naming it. The backup is known as one taken before an update by its manifest (`reason`), not by its file name; one from
+before its manifest said when it began is refused. A Merge, and a backup that was not taken before an update, are
+not refused for it. Known limits, as built: a person's way back inside the watch is refused, as the watch goes back
+by itself; a supervisor from before this does not wake the helper for a mark, which is then taken up at the
+service's next start; and the way back is by a restart, the handover in reverse being the block "The supervisor
+hands over". (B47)
+
 ---
 
 ## 6. Edge cases and traps
