@@ -51,6 +51,11 @@ export interface ControlHandlers {
    * answer says `released`.
    */
   migrations?: { release: () => Promise<Record<string, unknown>> }
+  /**
+   * B51 step 3: the supervisor's word to an API that stands by to serve (`front/standby.ts#serve`), in the handover's
+   * hold. Answers once it serves (`serving: true`, the word), or why it does not (500: it stays a standby).
+   */
+  serve?: () => Promise<{ serving: boolean } & Record<string, unknown>>
 }
 
 export interface ReplicationHandlers {
@@ -85,6 +90,10 @@ export function startControlSocket(path: string, secret: string, handlers: Contr
     if (request.method === 'GET' && pathname === '/fiscal' && handlers.fiscal) return json(200, handlers.fiscal())
     if (request.method === 'GET' && pathname === '/status') return json(200, await handlers.status())
     if (request.method === 'GET' && pathname === '/setup' && handlers.setup) return json(200, await handlers.setup())
+    if (request.method === 'POST' && pathname === '/serve' && handlers.serve) {
+      const answer = await handlers.serve()
+      return json(answer.serving ? 200 : 500, answer)
+    }
     if (request.method === 'POST' && pathname === '/migrations/release' && handlers.migrations) return json(200, await handlers.migrations.release())
     if (request.method === 'POST' && pathname === '/backup' && handlers.backup) {
       // Awaited: the helper switches only on an answer that says the backup is done.

@@ -13,10 +13,10 @@ import { NEW_UNIQUE_INDEXES, type NewUniqueIndex } from './unique-indexes.js'
  *
  * B46 (FR-20.123): a unique index that waits (`./unique-indexes.ts`) is built here, and only when the API was told that
  * its version is settled ({@link toldSettled}); until then it is said apart (`waiting`), never as a failure.
- * ⚠ As built that is a start of the API told settled: a start held for the confirmation is released later in the same
- * process (`migrations/start.ts#releaseHeld`), which does not call this. The call at the release is left to B51, which
- * changes that file. Until then a waiting index is built at the API's next start told settled, which is safe because no
- * code relies on an index that waits (`unique-indexes.ts`, and `integration/waiting-index.flow.test.ts`).
+ * B51: and at the supervisor's release of a start held for the confirmation, later in the same process
+ * (`migrations/start.ts#releaseHeld`, its `afterRelease`, which `unified.ts` gives `verifyIndexes({ settled: true })`).
+ *
+ * B51 step 3: an API that stood by connected without building an index ({@link buildDeclaredIndexes}).
  */
 export interface IndexFailure {
   model: string
@@ -50,6 +50,47 @@ let last: IndexReport | null = null
 /** The last verification's report, or null before the first. */
 export function lastIndexReport(): IndexReport | null {
   return last
+}
+
+/**
+ * B51 step 3: build every index the models declare, but the unique ones that wait for settled, as a start that serves
+ * builds them when its models meet the connection (`autoIndex`). For an API that stood by (`connection.ts#connectDB({
+ * readOnly })`), whose models met a connection that built none, and whose `init()` Mongoose never makes again: called by
+ * its serve, before its word, after `connection.ts#buildFromNowOn`. What did not build is returned, and said again by the
+ * verification its schedulers run. Never throws.
+ */
+export async function buildDeclaredIndexes(o: { models?: string[] } = {}): Promise<Array<{ model: string; reason: string }>> {
+  const failed: Array<{ model: string; reason: string }> = []
+  const build = async (name: string) => {
+    const model = mongoose.model(name)
+    // What `init()` builds: every declared index but one that says `_autoIndex: false` (a unique index that waits),
+    // made as {@link verifyIndexes} makes one that waits.
+    const specs = model.schema.indexes().flatMap(([fields, options]) => {
+      const { _autoIndex, background: _, ...createOptions } = (options ?? {}) as Record<string, unknown>
+      return _autoIndex === false ? [] : [{ ...createOptions, key: fields as Record<string, 1 | -1> }]
+    })
+    if (!specs.length) return
+    try {
+      // One command for the collection: an index that exists already costs nothing, so on the database the version
+      // before kept, this is a round trip a collection (the serve has 30 s, row 10).
+      await model.collection.createIndexes(specs)
+    } catch {
+      // Which of them did not build, one by one.
+      for (const { key, ...createOptions } of specs) {
+        try {
+          await model.collection.createIndex(key, createOptions)
+        } catch (e) {
+          failed.push({ model: name, reason: e instanceof Error ? e.message : String(e) })
+        }
+      }
+    }
+  }
+  const names = [...(o.models ?? mongoose.modelNames())]
+  // A few collections at a time: a small machine's database is not asked for all of them at once.
+  await Promise.all(Array.from({ length: 8 }, async () => {
+    for (let name = names.shift(); name !== undefined; name = names.shift()) await build(name)
+  }))
+  return failed
 }
 
 const nameOf = (key: Record<string, unknown>) => Object.entries(key).map(([k, v]) => `${k}_${v}`).join('_')
