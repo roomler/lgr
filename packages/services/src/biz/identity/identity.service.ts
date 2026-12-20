@@ -723,8 +723,9 @@ const editsSelf = (member: IUser, caller?: AdminEditCaller) =>
  *
  * The one exception to `identity_shared`: an admin's own NAME, which is theirs to change wherever
  * they work (as on their account page). Their own email and password stay refused here, proven or not
- * (`change_on_account`, #1426, #1430 F1): a session alone must not change what recovers the account. The account page changes
- * them (`account.service.ts#changePassword`, `address-change.service.ts`). Without `caller`, nobody is "themselves".
+ * (`change_on_account`, #1426, #1430 F1): a session alone must not change what recovers the account. The account
+ * page changes them (`account.service.ts#changePassword`, `address-change.service.ts`). Without `caller`, nobody is
+ * "themselves".
  */
 export async function applyAdminIdentityEdit(
   member: IUser,

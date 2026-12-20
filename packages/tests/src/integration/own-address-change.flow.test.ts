@@ -355,6 +355,8 @@ describe('mend 1 of #1430: what the first review found', () => {
     const ended = await post('/api/auth/email/confirm', { code: mailbox.confirmationCode(NEW), newPassword: `mallory-${randomUUID()}` }, A.token)
     expect([ended.status, ended.body?.code]).toEqual([409, 'confirmation_spent'])
     expect((await personOf(A.identityId)).email).toBe(A.email)
+    // Refused before the transaction, and spent: the version is read there first (the transaction reads it again).
+    expect(await openChanges(A.identityId)).toBe(0)
     // A session signed in after the move of the version holds the person's version, but the code was asked before it.
     const newer = await login(A.email, OWN)
     const r = await post('/api/auth/email/confirm', { code: mailbox.confirmationCode(NEW), newPassword: `mallory-${randomUUID()}` }, newer.body.token)
