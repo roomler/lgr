@@ -19,8 +19,8 @@
 //! **The hold** (FR-20.124, B49) is [`Way`]: every ingress, the tunnel's two streams too, reaches the
 //! API through [`Way`] ([`Way::dial`], or [`forward`]'s own steps of it), which waits while the API
 //! is away between two of its starts or a hold is on, up to [`HOLD_BUDGET`], and sends nothing
-//! meanwhile. A held request's body is read whole on the LAN and the console, so that a client that
-//! goes is seen ([`Held::read_whole`]).
+//! meanwhile. A held request's body is read whole on the LAN and the console, and its client's socket
+//! is watched below hyper, so that a client that goes is seen ([`Held::read_whole`], [`ClientWatch`]).
 
 use bytes::Bytes;
 use http_body_util::{combinators::BoxBody, BodyExt, Empty, Full, LengthLimitError, Limited};
@@ -261,12 +261,9 @@ impl Held<'_> {
     /// any other. Answered only at the release, the client would be invisible for the whole hold, and
     /// its close seen only as a body broken off on its way to the API.
     ///
-    /// ⚠ A known limit: a client that sends anything after a held request's body is not watched: its
-    /// close is seen only when the request is sent. hyper (1.12, `conn.rs` `mid_message_detect_eof`)
-    /// looks for the close only while its read buffer is empty, and a pipelined request or a stray
-    /// CRLF stays in it, so the held request goes to the API at the release. No LGR client pipelines
-    /// (browsers do not, the desktop's proxy is a hyper client), and the sale's `Idempotency-Key`
-    /// backs the rest. `pipelined_client_close_is_not_seen_known_limit` pins it as it is.
+    /// A client that sent anything after the body (a pipelined request, a stray CRLF) is not seen by
+    /// hyper, which looks for the close only while its read buffer is empty: [`ClientWatch`] sees it
+    /// (#1404).
     ///
     /// While the body is collected it takes about twice its size in memory, at most about 2 × 256 KiB.
     pub async fn read_whole<B>(&mut self, body: B) -> Result<Bytes, NotSent>
@@ -470,21 +467,26 @@ fn empty() -> Body {
 /// [`HOLD_BODY_MAX`]), and it waits ([`Held::wait`]) with nothing sent, until it is answered
 /// [`not_sent`] at the end of the budget, at once over the cap or over that bound. A client that
 /// closes its connection meanwhile ends this future with it (`serve_connection`), so the request is
-/// never sent. Once the API's port took it, a failure is the 502 of today: the request may have
-/// reached the API.
+/// never sent: hyper sees the close when its read buffer is empty, the connection's [`ClientWatch`]
+/// when it is not (#1404). Once the API's port took it, a failure is the 502 of today: the request
+/// may have reached the API.
 pub async fn forward(mut req: Request<Incoming>, source: Source, peer: SocketAddr, up: &Upstream, tls: bool) -> Response<Body> {
     let way = up.way();
     let Ok(mut held) = way.enter(source) else { return not_sent() };
+    let client = req.extensions().get::<Arc<ClientWatch>>().cloned();
     let upgrade = is_websocket_upgrade(req.headers());
     let from_client = upgrade.then(|| hyper::upgrade::on(&mut req));
     let (mut parts, incoming) = req.into_parts();
     let (stream, place, body) = match held.now().await {
         Some((stream, place)) => (stream, place, incoming.boxed()),
         None => {
+            // Its client's socket is watched for as long as it is held, and no longer.
+            let watching = client.as_ref().map(|c| c.watching());
             let Ok(whole) = held.read_whole(incoming).await else { return not_sent() };
             // Its body is here already: nothing for the API to let continue.
             parts.headers.remove(EXPECT);
             let Ok((stream, place)) = held.wait().await else { return not_sent() };
+            drop(watching);
             (stream, place, Full::new(whole).map_err(|never| match never {}).boxed())
         }
     };
@@ -524,29 +526,193 @@ pub async fn forward(mut req: Request<Incoming>, source: Source, peer: SocketAdd
 }
 
 /// One connection: its requests go to `handle` with the peer's address, and its WebSocket upgrades
-/// stay open past the response.
-async fn serve_connection<S, H, F>(stream: S, peer: SocketAddr, handle: H)
+/// stay open past the response. `socket` is the client's socket under `stream` (under its TLS too),
+/// which [`ClientWatch`] watches while a request of the connection is held.
+async fn serve_connection<S, H, F>(stream: S, socket: RawSock, peer: SocketAddr, handle: H)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     H: Fn(Request<Incoming>, SocketAddr) -> F + Clone + Send + Sync + 'static,
     F: Future<Output = Response<Body>> + Send + 'static,
 {
-    let service = hyper::service::service_fn(move |req| {
+    let client = Arc::new(ClientWatch::new(socket));
+    let watched = client.clone();
+    let service = hyper::service::service_fn(move |mut req: Request<Incoming>| {
         let handle = handle.clone();
+        req.extensions_mut().insert(watched.clone());
         async move { Ok::<_, Infallible>(handle(req, peer).await) }
     });
-    let _ = hyper::server::conn::http1::Builder::new()
+    let connection = hyper::server::conn::http1::Builder::new()
         .timer(TokioTimer::new())
         // A client that never finishes its headers must not hold a connection forever.
         .header_read_timeout(Duration::from_secs(30))
         // ⚠ A client that closes its side ends the connection, and with it the request it waits on:
         // that is how a held request whose client has gone is never sent (FR-20.124). hyper sees the
         // close only once it has reached the end of the request's body, which is why a held request's
-        // body is read whole (`Held::read_whole`).
+        // body is read whole (`Held::read_whole`), and only while its read buffer is empty, which is
+        // why the socket is watched below it (`ClientWatch`, #1404).
         .half_close(false)
         .serve_connection(TokioIo::new(stream), service)
-        .with_upgrades()
-        .await;
+        .with_upgrades();
+    tokio::select! {
+        _ = connection => {}
+        // The connection is dropped, and the request held in it: never sent, its place in the hold
+        // given back, and the drop logged (`Held`'s drop). Nothing more of it is read: a request
+        // pipelined behind it goes nowhere either.
+        () = client.gone() => tracing::debug!(%peer, "the client of a held request went: its connection is ended"),
+    }
+}
+
+/// The client's socket by its OS handle, as the connection's stream owns it.
+#[cfg(unix)]
+pub(crate) type RawSock = std::os::fd::RawFd;
+#[cfg(windows)]
+pub(crate) type RawSock = std::os::windows::io::RawSocket;
+
+#[cfg(unix)]
+fn raw_sock(tcp: &TcpStream) -> RawSock {
+    std::os::fd::AsRawFd::as_raw_fd(tcp)
+}
+#[cfg(windows)]
+fn raw_sock(tcp: &TcpStream) -> RawSock {
+    std::os::windows::io::AsRawSocket::as_raw_socket(tcp)
+}
+
+/// How often the client's socket of a held request is looked at on Windows (see [`peer_closed`]).
+#[cfg(windows)]
+const WATCH_EVERY: Duration = Duration::from_millis(50);
+
+/// A connection's client, watched below hyper while one of its requests is held (FR-20.124, #1404).
+///
+/// ⚠ hyper (1.12, `conn.rs` `mid_message_detect_eof`) looks for its client's close during a request
+/// only while its read buffer is empty. A client that sent anything after a held request's body (a
+/// pipelined request, a stray CRLF, RFC 9112 §2.2) and then went was not seen, and its request went
+/// to the API at the release: a sale whose page closed, booked anyway. So the socket itself is asked,
+/// never read: no byte hyper has not read is taken, and hyper reads it all as before. When the peer
+/// has sent its FIN or reset the connection while a request is held, [`ClientWatch::gone`] ends,
+/// and `serve_connection` drops the connection with the request in it.
+///
+/// It watches only while a [`Watching`] lives, which `forward` holds from the moment a request is
+/// held until the API's port took it: never a request the API has, never a WebSocket's pipe.
+pub(crate) struct ClientWatch {
+    socket: RawSock,
+    /// How many requests of the connection are held now (one at most: HTTP/1.1 serves in order).
+    holding: watch::Sender<usize>,
+}
+
+/// A request of the connection is held: its client is watched until this is dropped.
+pub(crate) struct Watching(Arc<ClientWatch>);
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        self.0.holding.send_modify(|n| *n -= 1);
+    }
+}
+
+impl ClientWatch {
+    fn new(socket: RawSock) -> Self {
+        Self { socket, holding: watch::Sender::new(0) }
+    }
+
+    /// Watch the client from now until the result is dropped.
+    pub(crate) fn watching(self: &Arc<Self>) -> Watching {
+        self.holding.send_modify(|n| *n += 1);
+        Watching(self.clone())
+    }
+
+    /// Ends once the client has gone while a request of the connection is held. Between two holds it
+    /// waits, and leaves the socket alone.
+    ///
+    /// ⚠ Polled only beside the connection that owns the socket (`serve_connection`), so the socket
+    /// is open whenever [`peer_closed`] looks at it: dropped together, and a request is held only
+    /// while hyper still has the stream (an upgrade takes it after the hold, never during one).
+    pub(crate) async fn gone(&self) {
+        let (mut on, mut off) = (self.holding.subscribe(), self.holding.subscribe());
+        loop {
+            // The sender is `self`'s: neither wait fails while this runs.
+            let _ = on.wait_for(|n| *n > 0).await;
+            tokio::select! {
+                biased;
+                _ = off.wait_for(|n| *n == 0) => {}
+                () = peer_closed(self.socket) => {
+                    // A close seen as the hold ended is left to hyper: the request is the API's now.
+                    if *self.holding.borrow() > 0 {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Ends when the peer of `socket` has sent its FIN or reset the connection: Linux.
+///
+/// A duplicate of the socket, registered with tokio's reactor on its own (`AsyncFd`), wakes this at
+/// each event of the socket: data, the FIN, a reset. Its registration is edge-triggered, so data
+/// left unread (hyper's, behind a full read buffer) wakes it once, not again and again. At each
+/// wake `poll(2)` is asked for `POLLRDHUP` (the peer shut its side: the FIN, even behind unread
+/// data), `POLLHUP` or `POLLERR` (a reset). Nothing is read from the socket. Dropped, the
+/// duplicate leaves the reactor and is closed.
+#[cfg(target_os = "linux")]
+async fn peer_closed(socket: RawSock) {
+    use std::os::fd::{AsRawFd, BorrowedFd};
+    use tokio::io::{unix::AsyncFd, Interest};
+    // SAFETY: the connection that owns `socket` is open while this runs (`ClientWatch::gone`).
+    let dup = match unsafe { BorrowedFd::borrow_raw(socket) }.try_clone_to_owned() {
+        Ok(dup) => dup,
+        Err(e) => {
+            tracing::warn!(error = %e, "the client of a held request cannot be watched: its close is seen only when its read buffer is empty");
+            return std::future::pending().await;
+        }
+    };
+    // SAFETY: `dup` is an `OwnedFd`: open, and the same descriptor, for as long as `watched` has it.
+    let watched = match unsafe { AsyncFd::register_with_interest(dup, Interest::READABLE) } {
+        Ok(watched) => watched,
+        Err(e) => {
+            tracing::warn!(error = %e, "the client of a held request cannot be watched: its close is seen only when its read buffer is empty");
+            return std::future::pending().await;
+        }
+    };
+    loop {
+        // Asked after each readiness is cleared, so an event that comes meanwhile wakes it again.
+        let mut asked = libc::pollfd { fd: watched.as_raw_fd(), events: libc::POLLRDHUP, revents: 0 };
+        // SAFETY: one `pollfd` of an open descriptor, and no wait.
+        let n = unsafe { libc::poll(&mut asked, 1, 0) };
+        if n > 0 && asked.revents & (libc::POLLRDHUP | libc::POLLHUP | libc::POLLERR) != 0 {
+            return;
+        }
+        match watched.readable().await {
+            Ok(mut ready) => ready.clear_ready(),
+            Err(_) => return std::future::pending().await,
+        }
+    }
+}
+
+/// Ends when the peer of `socket` has sent its FIN or reset the connection: Windows.
+///
+/// `WSAPoll` with no wait, every [`WATCH_EVERY`]: it says `POLLHUP` once the peer has shut its side
+/// (the FIN, even behind data not read yet) or reset the connection, `POLLERR` for a reset, and
+/// reads nothing. Not on the reactor: its readiness for the socket (AFD's poll, under mio) is
+/// level-triggered for data, so data left unread would wake a watcher there without end, and mio
+/// has no way to register a socket's duplicate beside it. A look every 50 ms of each request held,
+/// at most 256 of them for 10 seconds, is nothing to the machine.
+#[cfg(windows)]
+async fn peer_closed(socket: RawSock) {
+    use windows_sys::Win32::Networking::WinSock::{WSAPoll, POLLERR, POLLHUP, POLLRDNORM, SOCKET, WSAPOLLFD};
+    loop {
+        let mut asked = WSAPOLLFD { fd: socket as SOCKET, events: POLLRDNORM, revents: 0 };
+        // SAFETY: one `WSAPOLLFD` of an open socket (`ClientWatch::gone`), and no wait.
+        let n = unsafe { WSAPoll(&mut asked, 1, 0) };
+        if n > 0 && asked.revents & (POLLHUP | POLLERR) != 0 {
+            return;
+        }
+        tokio::time::sleep(WATCH_EVERY).await;
+    }
+}
+
+/// Elsewhere (no target of the server's) the client is not watched: hyper's own look is all.
+#[cfg(all(unix, not(target_os = "linux")))]
+async fn peer_closed(_socket: RawSock) {
+    std::future::pending().await
 }
 
 /// Where the LAN ingress hands out the master's CA (FR-20.29).
@@ -637,7 +803,8 @@ where
             tokio::time::sleep(Duration::from_millis(50)).await;
             continue;
         };
-        connections.spawn(serve_connection(stream, peer, handle.clone()));
+        let socket = raw_sock(&stream);
+        connections.spawn(serve_connection(stream, socket, peer, handle.clone()));
     }
 }
 
@@ -655,10 +822,11 @@ where
             continue;
         };
         let (acceptor, handle) = (acceptor.clone(), handle.clone());
+        let socket = raw_sock(&tcp);
         connections.spawn(async move {
             // A handshake that never finishes must not hold a connection either.
             if let Ok(Ok(stream)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)).await {
-                serve_connection(stream, peer, handle).await;
+                serve_connection(stream, socket, peer, handle).await;
             }
         });
     }
@@ -1631,31 +1799,155 @@ mod tests {
         assert_eq!(heard.load(Ordering::SeqCst), 0, "a request whose client had gone reached the API");
     }
 
-    /// ⚠ A KNOWN LIMIT, pinned as it is today (FR-20.124): a client that sends anything after a held
-    /// request's body is not watched, and its close is seen only when the request is sent. hyper
-    /// (1.12, `conn.rs` `mid_message_detect_eof`) looks for the close only while its read buffer is
-    /// empty, and a pipelined request (or a stray CRLF) stays in it. No LGR client pipelines, and the
-    /// sale's `Idempotency-Key` backs the rest. A fix (a watcher of the raw socket's FIN) flips this
-    /// test: rename it, and assert that the API hears nothing.
-    #[tokio::test]
-    async fn pipelined_client_close_is_not_seen_known_limit() {
+    /// A sale of 13 bytes, its body whole, its connection kept alive.
+    const SALE: &str = "POST /api/sale HTTP/1.1\r\nHost: kasa-1\r\nContent-Type: application/json\r\nContent-Length: 13\r\n\r\n{\"total\":120}";
+
+    /// How a held request's client goes.
+    #[derive(Clone, Copy)]
+    enum Goes {
+        /// It closes its connection: a FIN.
+        Closes,
+        /// It resets it: an RST (no linger).
+        Resets,
+    }
+
+    /// [`SALE`] held, `behind` sent with it after its body, then its client gone: its place in the
+    /// hold is given back during the hold, and the API hears nothing (#1404). hyper looks for the
+    /// close only while its read buffer is empty, and `behind` is in it, so only the connection's
+    /// [`ClientWatch`] sees it.
+    async fn held_then_gone(secret: &str, behind: &str, goes: Goes) {
         let (api, heard) = echo_counting().await;
-        let (lan, way) = held_ingress(api, "s-pipelined", Duration::from_secs(8), 8).await;
+        let (lan, way) = held_ingress(api, secret, Duration::from_secs(8), 8).await;
         way.hold();
         let mut s = TcpStream::connect(("127.0.0.1", lan)).await.unwrap();
-        // Two requests at once, the second behind the first's body.
-        let sale = "POST /api/sale HTTP/1.1\r\nHost: kasa-1\r\nContent-Type: application/json\r\nContent-Length: 13\r\n\r\n{\"total\":120}";
-        s.write_all(format!("{sale}{}", get("/api/presence")).as_bytes()).await.unwrap();
+        s.write_all(format!("{SALE}{behind}").as_bytes()).await.unwrap();
         until("the sale is held", || way.held() == 1).await;
+        // hyper has read what came behind the body by now, and reads no more.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(way.held(), 1, "dropped before its client went");
         // The page closes: its connection with it.
+        if let Goes::Resets = goes {
+            s.set_zero_linger().unwrap();
+        }
         drop(s);
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert_eq!(way.held(), 1, "the client's close was seen during the hold: the limit is fixed, flip this test");
+        until("the sale is dropped during the hold", || way.held() == 0).await;
         way.release();
-        until("the sale reaches the API", || heard.load(Ordering::SeqCst) >= 1).await;
         tokio::time::sleep(Duration::from_millis(300)).await;
-        // The sale whose client had gone reached the API; the request behind it never did.
-        assert_eq!((heard.load(Ordering::SeqCst), way.held()), (1, 0));
+        assert_eq!(heard.load(Ordering::SeqCst), 0, "a request whose client had gone reached the API");
+    }
+
+    /// Was the known limit of B49 (`pipelined_client_close_is_not_seen_known_limit`): the sale went
+    /// to the API at the release. Its client sent a second request behind it, as a client that
+    /// pipelines does.
+    #[tokio::test]
+    async fn a_held_request_with_another_pipelined_behind_it_whose_client_goes_is_never_sent() {
+        held_then_gone("s-pipelined", &get("/api/presence"), Goes::Closes).await;
+    }
+
+    #[tokio::test]
+    async fn a_held_request_with_a_stray_crlf_behind_it_whose_client_goes_is_never_sent() {
+        // RFC 9112 §2.2: a client may send a CRLF after a request's body.
+        held_then_gone("s-crlf", "\r\n", Goes::Closes).await;
+    }
+
+    #[tokio::test]
+    async fn a_held_request_whose_client_resets_its_connection_is_never_sent() {
+        held_then_gone("s-reset", &get("/api/presence"), Goes::Resets).await;
+    }
+
+    #[tokio::test]
+    async fn a_held_request_whose_client_goes_behind_bytes_hyper_has_not_read_is_never_sent() {
+        // 48 KiB behind the sale: hyper reads its first 8 KiB, and the rest waits unread in the
+        // socket, ahead of the FIN. A look that read or peeked the socket would see data, never the
+        // close behind it.
+        let import = "x".repeat(48 * 1024);
+        let behind = format!("POST /api/import HTTP/1.1\r\nHost: kasa-1\r\nContent-Length: {}\r\n\r\n{import}", import.len());
+        held_then_gone("s-unread", &behind, Goes::Closes).await;
+    }
+
+    #[tokio::test]
+    async fn a_held_request_whose_client_sends_more_and_stays_reaches_the_api_after_the_hold() {
+        let (api, heard) = echo_counting().await;
+        let (lan, way) = held_ingress(api, "s-more-stays", Duration::from_secs(8), 8).await;
+        way.hold();
+        let mut s = TcpStream::connect(("127.0.0.1", lan)).await.unwrap();
+        s.write_all(format!("{SALE}\r\n").as_bytes()).await.unwrap();
+        until("the sale is held", || way.held() == 1).await;
+        // More comes during the hold, a request behind the sale, and the client stays.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        s.write_all(get("/api/presence").as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(way.held(), 1, "a client that stayed was taken for gone");
+        let mut byte = [0u8; 1];
+        assert!(tokio::time::timeout(Duration::from_millis(10), s.read(&mut byte)).await.is_err(), "answered during the hold");
+        way.release();
+        let mut out = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut out)).await.unwrap().unwrap();
+        let out = String::from_utf8_lossy(&out);
+        // The sale's answer, then the next request's: both reached the API, in order.
+        assert_eq!(out.matches("HTTP/1.1 200").count(), 2, "{out}");
+        let sale_at = out.find("{\\\"total\\\":120}").expect("the sale's body reached the API");
+        assert!(sale_at < out.rfind("HTTP/1.1 200").unwrap(), "{out}");
+        assert_eq!((heard.load(Ordering::SeqCst), way.held()), (2, 0));
+    }
+
+    #[tokio::test]
+    async fn over_tls_a_held_request_with_another_pipelined_behind_it_whose_client_goes_is_never_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let names = crate::certs::wanted_names(&["kasa-1".into()], &[]);
+        let identity = crate::certs::LanIdentity::ensure(dir.path(), &names).unwrap();
+        let (api, heard) = echo_counting().await;
+        let way = Arc::new(Way::new(Place { port: api, secret: "s-tls-pipelined".into() }, Duration::from_secs(8), 8, 8));
+        ways().lock().unwrap().insert((api, "s-tls-pipelined".into()), way.clone());
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let lan = listener.local_addr().unwrap().port();
+        let up = Arc::new(Upstream { port: api, secret: "s-tls-pipelined".into() });
+        tokio::spawn(serve_tls(listener, identity.server_config().unwrap(), Connections::default(), move |req, peer| {
+            let up = up.clone();
+            async move { forward(req, Source::Lan, peer, &up, true).await }
+        }));
+        let mut roots = rustls::RootCertStore::empty();
+        use rustls::pki_types::pem::PemObject;
+        roots.add(rustls::pki_types::CertificateDer::from_pem_slice(identity.ca_pem.as_bytes()).unwrap()).unwrap();
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let tcp = TcpStream::connect(("127.0.0.1", lan)).await.unwrap();
+        let name = rustls::pki_types::ServerName::try_from("kasa-1").unwrap();
+        way.hold();
+        let mut tls = tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, tcp).await.unwrap();
+        tls.write_all(format!("{SALE}{}", get("/api/presence")).as_bytes()).await.unwrap();
+        until("the sale is held", || way.held() == 1).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // The page closes its socket, no TLS close first: a FIN under the TLS.
+        drop(tls);
+        until("the sale is dropped during the hold", || way.held() == 0).await;
+        way.release();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(heard.load(Ordering::SeqCst), 0, "a request whose client had gone reached the API");
+    }
+
+    #[tokio::test]
+    async fn the_client_s_socket_is_watched_only_while_a_request_of_it_is_held() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        let watch = Arc::new(ClientWatch::new(raw_sock(&server)));
+        // Its client goes while nothing is held: not seen, and not looked for.
+        drop(client);
+        let gone = watch.gone();
+        tokio::pin!(gone);
+        assert!(tokio::time::timeout(Duration::from_millis(300), &mut gone).await.is_err(), "seen with nothing held");
+        // A hold that begins sees it.
+        let held = watch.watching();
+        tokio::time::timeout(Duration::from_secs(2), &mut gone).await.expect("not seen while a request was held");
+        // A hold that ended no longer looks.
+        drop(held);
+        assert!(tokio::time::timeout(Duration::from_millis(300), watch.gone()).await.is_err(), "seen after the hold ended");
+        assert_eq!(*watch.holding.borrow(), 0);
+        drop(server);
     }
 
     #[tokio::test]

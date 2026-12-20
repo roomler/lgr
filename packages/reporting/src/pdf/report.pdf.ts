@@ -12,6 +12,7 @@
  * its own grey-grid style, which they were not.
  */
 
+import { fullPrecision } from 'config/pos-totals'
 import { PRICE_DECIMALS, PRICE_MIN_DECIMALS, formatQtyText } from 'config/price-precision'
 import { markdownToPdf, escHtml as esc, flattenHtml } from './base.pdf.js'
 import {
@@ -92,7 +93,7 @@ function money(n: unknown, locale?: string, decimals = 2, maxDecimals = decimals
   const v = Number(n)
   if (Number.isNaN(v)) return ''
   try {
-    return new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: decimals, maximumFractionDigits: maxDecimals }).format(v)
+    return new Intl.NumberFormat(localeTag(locale), { minimumFractionDigits: decimals, maximumFractionDigits: maxDecimals }).format(fullPrecision(v)) // #1373: the decimal value, not its float noise
   } catch {
     return v.toFixed(decimals)
   }

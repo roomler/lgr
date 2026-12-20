@@ -2009,13 +2009,12 @@ The coordinator granted B46 these lines outside its paths, each for the reason n
   hold, so the client is seen as any other. A request that is not held (the API there, no hold on) streams its body
   as before.
   While it is collected a held body takes about twice its size in memory: about 2 × 256 KiB at most, per request.
-- ⚠ **A known limit: a client that sends anything after a held request's body is not watched: its close is seen only
-  when the request is sent.** hyper (1.12, `conn.rs` `mid_message_detect_eof`) looks for the close only while its read
-  buffer is empty, and a pipelined request or a stray CRLF stays in it, so the held request goes to the API at the
-  release. Left so in B49: no LGR client pipelines (browsers do not, the desktop's proxy is a hyper client), and the
-  sale's `Idempotency-Key` backs the rest. `ingress.rs#pipelined_client_close_is_not_seen_known_limit` pins it as it
-  is (the request behind it never reached the API, on Windows and Linux); a fix (a watcher of the raw socket's FIN)
-  flips that test.
+- **A known limit of B49, closed by #1404 (the section "The ingress watches a held request's client"): a client that
+  sent anything after a held request's body was not watched: its close was seen only when the request was sent.**
+  hyper (1.12, `conn.rs` `mid_message_detect_eof`) looks for the close only while its read buffer is empty, and a
+  pipelined request or a stray CRLF stays in it, so the held request went to the API at the release. Left so in B49:
+  no LGR client pipelines (browsers do not, the desktop's proxy is a hyper client), and the sale's `Idempotency-Key`
+  backs the rest. `ingress.rs#pipelined_client_close_is_not_seen_known_limit` pinned it.
 - ⚠ **The log line the node lane reads is `ingress::DROPPED_WORDS`, at info**: "a held request was dropped, never
   sent: its client went". `ingress.rs#the_log_says_at_info_that_a_held_request_was_dropped_never_sent` pins both;
   change neither without the lane. ⚠ It is logged for more than a client gone: for a chunked body that is malformed,
@@ -2128,6 +2127,33 @@ another version: it now ends once the service names the state's version, and the
 pointing is said and retried as what it is. A state that cannot be read or saved never keeps a start from being made.
 The server's version went to 0.1.17 in this pull request, and the fifth line is trusted from 0.1.17 on (global's
 `offeredTo` and lgr-deploy's promote check): master had said 0.1.16 since #1073, before B47.
+
+Before the 0.1.17 cut (#1414), the seventh review's follow-ups. The field runs 0.1.14, so every way back from 0.1.17
+goes to a version whose supervisor never wakes the helper: a helper killed inside that watch, while 0.1.14's API
+crash-looped under a supervisor that kept running, left the return unmade until the service restarted, and the words
+before the yes promised a return "by itself". The helper now keeps itself alive while the state marks what a run must
+take up: at each turn it turns on its own service manager's restart after an abnormal end (a systemd drop-in with
+`Restart=on-failure` a minute later, from systemd 244 where a oneshot may have it; the SCM's failure actions), and
+turns it off once nothing is marked. A restart was chosen over a timer or a scheduled task because both service
+managers have it, it starts the same program the helper's pointer names, it needs no unit of its own, and it never
+undoes a person's stop; the words before the yes now say, for a version before 0.1.17, that only the helper's run makes
+the return and that a person's stop of it leaves it unmade. A start of the helper asked while a run was ending started
+nothing, and `update back` and `update apply` said the helper made the switch: the command now checks that a run holds
+its mark or took the mark up, starts it once more if not, and otherwise says that nothing makes it yet and what will,
+ending in 3. The supervisor wakes the helper for `update apply`'s switch while the service still names the version
+before, never once the switch is made. `update install-bundle --start` no longer stops the service itself: while it
+runs the switch is handed to the helper, and with nothing running it is started through `ensure_serving`.
+
+A fresh review of that change (#1414's follow-up) found two gaps, mended before the cut. The three checks of whether a
+start was taken up (`update back`, `update apply`, `install-bundle --start`) never ran under a test, because the
+tests' machine ignored them; it now runs a scripted helper run and answers by each command's own check, and a test per
+command proves the check reads what the run did. On Windows a person's `Stop-Service` of the helper, followed by an
+error later in its run (a lock wait that ran out, a save that failed), ended the service with an error, and the failure
+actions the helper had set restarted it a minute later; the service now reports success whenever a stop was asked.
+`update apply` also lets its update lock go before it starts the helper, as `update back` does, so the helper's run
+takes the switch up at once instead of waiting for the command. Two limits are written down rather than fixed: a run
+that fails at once is restarted a minute apart while the mark stands, and a reinstall of the same version with
+`--start` restarts nothing, on purpose.
 
 ## The people a linked server made before invitations get their person (2026-12-20, FR-20.42, A.6.8, B40)
 
@@ -2300,3 +2326,41 @@ Mend 3 (review 2's findings, the coordinator's rulings: fix the class, not the i
   only when the process that holds the device said no.
 - Known limit: the record is class N, so after an org moves home its stopped rollouts and the tills kept refused stay
   on the home it left.
+
+## The ingress watches a held request's client (2026-12-20, FR-20.124, #1404)
+
+B49's known limit is closed: a held request whose client went is dropped during the hold, never sent, even when the
+client sent bytes after its body (a pipelined request, a stray CRLF, RFC 9112 §2.2) or reset the connection.
+
+- Every connection the LAN and the console accept (`ingress::serve`, `serve_tls`, under the TLS too) gets a
+  `ClientWatch` on its socket's OS handle, which `serve_connection` puts in each request's extensions. `forward` holds
+  a `Watching` from the moment a request is held (before its body is read whole) until the API's port took it, and
+  never longer: not on the way to the API, not a WebSocket's pipe. `ClientWatch::gone` ends when the peer has sent its
+  FIN or reset while a request is held; `serve_connection` then drops the hyper connection, and the request in it with
+  it: never sent, its place in the hold given back, `DROPPED_WORDS` logged by `Held`'s drop, and nothing pipelined
+  behind it read or sent.
+- ⚠ **A held request's client is watched below hyper (`ingress::ClientWatch`, #1404)**: hyper (1.12,
+  `mid_message_detect_eof`) looks for the close only while its read buffer is empty, and a pipelined request or a
+  stray CRLF stays in it. The socket is asked, never read, so no byte hyper has not read is taken:
+  - Linux: a duplicate of the socket (`F_DUPFD_CLOEXEC`) on tokio's reactor (`AsyncFd`, its own epoll item,
+    edge-triggered) wakes the watch at each event: data, the FIN, a reset. At each wake `poll(2)` is asked with no wait
+    for `POLLRDHUP` (the FIN, even behind unread data), `POLLHUP` or `POLLERR` (a reset). Made when a hold begins,
+    dropped (off the reactor, closed) when it ends.
+  - Windows: `WSAPoll` with no wait every 50 ms, for `POLLHUP` (the FIN, behind unread data too) and `POLLERR` (a
+    reset). Not on the reactor: AFD's poll under mio is level-triggered for data, so a watcher there would wake without
+    end on bytes hyper left unread, and mio has no way to register a socket's duplicate beside it. 256 held requests
+    looked at 20 times a second for 10 seconds is nothing.
+  - Measured with a probe in the test of 48 KiB behind the sale: the FIN was seen with 41 132 bytes still unread in
+    the socket, on both (Linux `POLLRDHUP`, Windows `POLLHUP`); a reset gave `POLLRDHUP | POLLHUP | POLLERR` on Linux
+    and `POLLHUP | POLLERR` on Windows. A `peek` would have seen the data and never the FIN behind it.
+  - Off Linux and Windows (no target of the server's) the client is not watched: hyper's own look is all.
+- What the tunnel holds is not touched: global's `tun-cancel` and `tun-ws-close` end it, as in B49.
+- The backstop stays: a sale, a cash-sale invoice and an order re-sent with their `Idempotency-Key` get the first
+  answer (`pos-idempotency.flow.test.ts` "a retry after success returns the first response and does nothing new",
+  `invoice-idempotency.flow.test.ts` "a retry returns the same document; a different body with the key is 422",
+  `create-request-id.flow.test.ts` "the same id twice makes one document, and the second answer is the first
+  document", for a supplier order and a customer order).
+- Tests: `cargo test ingress::` (36). `pipelined_client_close_is_not_seen_known_limit` is now
+  `a_held_request_with_another_pipelined_behind_it_whose_client_goes_is_never_sent`, beside the stray CRLF, the reset,
+  48 KiB unread behind the FIN, the same over TLS, a client that sends more during the hold and stays (forwarded, both
+  answered), and `the_client_s_socket_is_watched_only_while_a_request_of_it_is_held`.

@@ -74,11 +74,15 @@ export const roundPercent = (value: unknown): number => roundTo(value, PERCENT_D
 /** A stock figure to {@link LEVEL_DECIMALS} places: what a level stores, and what a screen shows of one. Never -0. */
 export const roundLevel = (value: unknown): number => roundTo(value, LEVEL_DECIMALS)
 
-/** The figure with exactly `decimals` places, as a field shows it at rest. Empty for no figure at all. */
+/**
+ * The figure with exactly `decimals` places, as a field shows it at rest. Empty for no figure at all. It rounds the
+ * decimal value, at the fifteen significant digits `config/pos-totals#fullPrecision` keeps a line at, never the binary
+ * noise of its arithmetic: 0.05 × 1.1 + 0.022 × 5 is 0.16499999999999998, a real 0.165, and shows 0.17 (#1420).
+ */
 export function formatFixed(value: unknown, decimals: number): string {
   if (value === null || value === undefined || value === '') return ''
   const n = Number(value)
-  return Number.isFinite(n) ? roundTo(n, decimals).toFixed(decimals) : ''
+  return Number.isFinite(n) ? roundTo(Number(n.toPrecision(15)), decimals).toFixed(decimals) : ''
 }
 
 /**

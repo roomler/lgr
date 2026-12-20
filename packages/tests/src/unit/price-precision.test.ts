@@ -117,6 +117,17 @@ describe('formatFixed: what a field shows at rest', () => {
     expect(formatFixed(0, 3)).toBe('0.000')
   })
 
+  it('rounds the decimal value, never its float noise, and so does every print and sheet amount (#1420)', async () => {
+    // 0.05 × 1.1 + 0.022 × 5 is 0.165, which a double holds as 0.16499999999999998.
+    const sum = 0.05 * 1.1 + 0.022 * 5
+    expect(sum).toBe(0.16499999999999998)
+    expect([formatFixed(sum, 2), formatFixed(-sum, 2)]).toEqual(['0.17', '-0.17'])
+    expect(formatFixed(3.575, 2)).toBe('3.58')
+    const { formatCurrency } = await import('reporting/excel/base.excel')
+    const { money } = await import('reporting/pdf/line-format')
+    expect([formatCurrency(sum), formatCurrency(3.575), money(sum)]).toEqual(['0.17', '3.58', '0.17'])
+  })
+
   it('a figure with more decimals is shown rounded, and a tiny negative one as zero', () => {
     expect(formatFixed(0.04723, 4)).toBe('0.0472')
     expect(formatFixed(-0.00001, 4)).toBe('0.0000')
