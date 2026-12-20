@@ -3164,6 +3164,7 @@
     "lateDelivery": "Erwartet nach dem gewünschten Liefertermin",
     "stockShortage": "Reservierte Menge übersteigt den Lagerbestand",
     "linesRequired": "Mindestens eine Produktposition hinzufügen",
+    "partyKept": "Der Kontakt wurde geändert; diese Belege behielten ihren: {numbers}",
     "tax": "MwSt.",
     "lineNo": "Pos.",
     "lineTotal": "Zeilensumme",
@@ -3817,6 +3818,10 @@
       "hint": "Diese abgeschlossene Bewegung ändern. Beim Speichern wird sie unter derselben Nummer neu gebucht.",
       "save": "Änderungen speichern",
       "banner": "Sie bearbeiten eine abgeschlossene Bewegung. Beim Speichern wird zurückgenommen, was sie bewegt hat, und die neuen Zeilen werden an ihrer Stelle unter derselben Nummer gebucht. Bis zum Speichern ändert sich nichts."
+    },
+    "partyEdit": {
+      "save": "Partner speichern",
+      "followsDocument": "Der Partner folgt dem Dokument, zu dem diese Bewegung gehört: Ändern Sie ihn im Dokument."
     },
     "unitCost": "Stückkosten",
     "dischargePrice": "Ausbuchungspreis wählen",

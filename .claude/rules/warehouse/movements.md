@@ -241,6 +241,15 @@ under its own number: no mirror document, no event, no journal entry. The audit 
 - **Access**: `movements.edit-booked`, an extra in no level (`EXTRAS`). `PUT warehouse/movement/:id` has an exact rule
   admitting it alone; the handler keeps drafts to the movements work (`DRAFT_WORK`). FR-26.7 still holds: a role
   without `movements.create` (a Seller) edits booked TRANSFERS only.
+- ⚠ **A party alone is no booked edit** (#1391, owner 2026-12-19, `movement-party-change.ts`). A body that is a
+  `contactId` (an id, or `null`, which takes the partner off) and at most the `revision` goes there, before the edit-booked check: the movements work
+  (`movements.create`, `movements.edit`) or `movements.edit-booked` moves it, and none of a booked edit's refusals but
+  the holder apply (an import's marker, a posted entry, a reversal move no stock). A movement a document holds is 409
+  `movement_party_follows_document`, naming it: it follows its document (`invoicing/stock-links.md`); one a Files
+  import or a production order holds is refused with the same code, saying its partner is fixed by that import or
+  order (`holder: 'file' | 'production_order'`: they have no contact to change). It raises
+  `revision`, writes on the party and revision it read, and carries to its reversal if that named the same party.
+  Anything else beside it makes the body a booked edit.
 - A correction's inventory count follows (`followCount`): a count made first keeps every article it counted (one no
   longer moved, at no difference); a count the correction made lists what the correction moves.
 
@@ -269,3 +278,17 @@ moment").
   on the owner's word: FR-22.16 kept the form open until then. A refused save stays. A confirm refused after its save
   moves onto the saved draft (`showSaved`) and stays there, so pressing again confirms that draft rather than saving a
   second one. `code-ratchets` holds the view to its line count: a change there is paid for in the same view.
+
+## A booked movement's partner, changed alone (owner, 2026-12-19, #1391)
+
+- **A completed movement no document holds (no `invoiceId`) keeps its partner field open** on its page, without Edit
+  (`movement-actions#movesParty`: `movements.edit-booked`, `movements.create` or `movements.edit`, the three the
+  server's PUT takes for a `contactId` alone, else 403 `edit_booked_forbidden`; a transfer-only session its transfers).
+  Once the field names another partner the bar offers „Запази контрагента" (`party-save`, Ctrl+S too), which sends
+  `PUT /warehouse/movement/:id` with `{ contactId }` ALONE: no lines, no revision, nothing booked again. A movement a
+  document holds keeps the field closed and says it follows its document (`partyFollowsDocument`): the document's
+  save carries its party there (`document/movement-party.ts`). What the page holds of its read is
+  `composables/movement-state.ts` (`movementStateOf`), moved out of the view to pay for this.
+- ⚠ **A restore from Pending Changes (`?restore=`) reads the movement's state first** (`fetchItem({ stateOnly: true })`
+  before `tryRestore()`): the restore brings back the fields alone, and the page kept `{ status: 'draft' }`, so a
+  restored completed movement offered Save and Save and confirm with a full body.

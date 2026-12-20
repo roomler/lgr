@@ -3,7 +3,7 @@
     :title="isEdit ? $t(config.titleEditKey) : $t(config.titleNewKey)"
     :subtitle="isEdit ? invoiceNumber : ''"
     :status="statusDef"
-    :actions="formActions"
+    :actions="shownActions"
     :loading="loading"
     :back-to="config.backTo"
     :back-label="config.backLabelKey ? $t(config.backLabelKey) : undefined"
@@ -30,8 +30,9 @@
                 :org-url="orgUrl()"
                 :required="config.partyRequired"
                 :loading="loadingContacts"
-                :disabled="readonly"
+                :disabled="readonly && !partyMovable"
                 class="flex-grow-1"
+                data-testid="cash-sale-party"
                 @update:model-value="onContactChange"
                 @update:search="onContactSearch"
                 @contact-created="onContactCreated"
@@ -40,7 +41,7 @@
                 icon="mdi-magnify-expand"
                 size="small"
                 variant="text"
-                :disabled="readonly"
+                :disabled="readonly && !partyMovable"
                 :title="$t('invoicing.searchContact')"
                 :aria-label="$t('invoicing.searchContact')"
                 @click="contactPickerOpen = true"
@@ -331,6 +332,7 @@
 import { ref, computed, onMounted, defineAsyncComponent } from 'vue'
 import DecimalField from 'ui-shared/components/DecimalField.vue'
 import EntityFormShell from 'ui-shared/components/EntityFormShell.vue'
+import type { FormAction } from 'ui-shared/components/EntityFormShell.vue'
 import EntityNotesPanel from 'ui-shared/components/EntityNotesPanel.vue'
 import ExportDialog from 'ui-shared/components/ExportDialog'
 import TagInput from 'ui-shared/components/TagInput.vue'
@@ -355,6 +357,7 @@ import CashSaleInvoiceDialog from '../CashSaleInvoiceDialog.vue'
 import { joinedSaleReceipt } from '../../composables/document-issue'
 import { useRouter } from 'vue-router'
 import { useDocumentForm, type UseDocumentFormOptions } from '../../composables/document-form/useDocumentForm'
+import { cashSalePartyMovable, storedPartyId } from '../../composables/document-form/contact-change'
 import { cashSaleHoldOfForm } from 'ui-shared/cash-register/till-word'
 import { useTillWordHold } from 'ui-shared/cash-register/use-till-word-hold'
 import type { DocumentTypeConfig } from '../../composables/document-form/types'
@@ -389,7 +392,7 @@ const {
   formRef, loading, form, contacts, loadingContacts, rules,
   onContactChange, onContactCreated, onContactSearch, contactPickerOpen, onContactPicked,
   notesModel, appStore, ledgerDialog, showExportDialog, exportLoading, onExportSingle, companionNote, lineChoice,
-  onSave, submitCreate, onAddLedgerLines, orgUrl, warehouses,
+  onSave, onSaveParty, submitCreate, onAddLedgerLines, orgUrl, warehouses,
   docWarehouseId, onDocWarehouseChange, pinDefaultWarehouse, isPinnedDefaultWarehouse,
   paymentMethods, fmtCurrency, subtotal, discountTotal, taxTotal, documentTotal, uniformTaxRate,
   computeLineTotal, removeLine, addLine, resolvePriceForLine,
@@ -400,6 +403,18 @@ const {
 
 /** Cash sales are issued (paid) the moment they are saved — existing ones are read-only. */
 const readonly = computed(() => isEdit.value)
+
+/**
+ * #1391 (owner, 2026-12-19): a saved sale, a till's too, still changes its customer, and nothing else: the field stays
+ * open, the lines and the total keep what was sold (`contact-change#repricesOnContactChange`), and Save sends the party
+ * alone (`onSaveParty`). A storno or a payment receipt opened here stays read-only.
+ */
+const partyMovable = computed(() => isEdit.value && cashSalePartyMovable(doc.invoiceData.value))
+const partySave = computed<FormAction>(() => ({
+  key: 'save', label: t('common.save'), color: 'primary', handler: onSaveParty, loading: loading.value, save: true, testId: 'cash-sale-party-save',
+  disabled: !form.contactId || form.contactId === storedPartyId(doc.invoiceData.value?.contactId),
+}))
+const shownActions = computed<FormAction[]>(() => (partyMovable.value ? [partySave.value, ...formActions.value] : formActions.value))
 
 /** FR-27 `sales-docs.manual-price`: a price TYPED on a line is the role's to give; the others pick one. */
 const typesPrice = computed(() => useAccess().can('sales-docs.manual-price'))

@@ -814,6 +814,12 @@ invoiceSchema.index(
   { orgId: 1, 'cashSaleRef.cashSaleId': 1 },
   { partialFilterExpression: { 'cashSaleRef.cashSaleId': { $exists: true } } },
 )
+// #1391: what a document made, which a change of its party walks (`document/party-change.ts#madeFrom`): its notes and
+// stornos, the proformas and invoices of a quote. Partial: only the few documents that carry the link. autoIndex builds
+// them at the start, as it built FR-30's; until it has, the walk reads the org's documents, the same rows.
+invoiceSchema.index({ orgId: 1, relatedInvoiceId: 1 }, { partialFilterExpression: { relatedInvoiceId: { $exists: true } } })
+invoiceSchema.index({ orgId: 1, offerId: 1 }, { partialFilterExpression: { offerId: { $exists: true } } })
+invoiceSchema.index({ orgId: 1, proformaId: 1 }, { partialFilterExpression: { proformaId: { $exists: true } } })
 // FR-30.4: no text index. Nothing ran a `$text` query, and every write kept one up; migration 0016 drops it.
 // FR-30.1: the documents lists' default sort, the newest first, inside a direction (Sales invoices, Bills).
 invoiceSchema.index({ orgId: 1, direction: 1, createdAt: -1 })

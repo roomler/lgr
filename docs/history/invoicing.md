@@ -1282,3 +1282,37 @@ cash register's page printed the stored figure under the sale's total, 24.62.
 - Tests: `unit/line-amounts` (the sale, the noise, `roundMoney`), `unit/receipt-lines` (the share rule on a sale stored
   either way, three thousand random carts each), `unit/pos-totals`, `unit/document-payload`, `unit/document-amounts`,
   `unit/cash-sale-invoice`.
+
+## A document's contact changes after its receipt printed, and what it made follows (2026-12-19, #1391, server)
+
+regal-pz's INV-3000102352 could not move to another contact: its form re-priced every line for the new one, the total
+moved, and the printed receipt froze it (409 `fiscally_paid`). The owner: the contact changes on every document in
+every status, a printed receipt or storno included, a till sale and a booked hand-made movement too, and everything the
+document made follows. The slip names no contact, so nothing printed, no total and no SUPTO figure moves. This is the
+server half; the forms (an issued document keeps its lines on a contact change) and the orders are their own changes.
+
+- **`changeDocumentParty`** (`document/party-change.ts`): the document's `contactId` by a compare-and-set on the old
+  one, then, breadth first and each document once, everything made from it in every status: a quote's proforma or
+  invoice (`convertedInvoiceId`, `offerId`, `proformaId`), an invoice's or note's credit and debit notes and a sale's
+  till stornos (`relatedInvoiceId`), a cash sale's invoices (`cashSaleRef.cashSaleId`; `cashSaleRef.contactId` kept in
+  step), each with its movements and register receipts (`carryDocumentParty`). Never upward. A document already naming
+  the party is not written and is still walked, so a half-done carry is finished. Each write is audited, correlated by
+  the document that started it; what it made takes the root's billing address with the party. `updateDocument` calls
+  it after its own save when the party moved (instead of `carryDocumentParty` alone).
+- **Till sales**: a register-immutable sale (a till sale, a joined back-office sale, a stornoed one) takes
+  `PUT /invoices/:id` with `{ contactId }` (and `billingAddress` beside it) and nothing else; any other field is still
+  409 `register_document_immutable`, and a `cash_storno`, a payment receipt or a payment storno never moves by itself.
+- **Booked hand-made movements**: `PUT /warehouse/movement/:id` with `{ contactId }` (an id or `null`, and `revision`) on a completed
+  movement moves its party with the movements work, past a booked edit's refusals, since it books nothing
+  (`movement-party-change.ts`); one a document holds is 409 `movement_party_follows_document`, naming it.
+- **The review's round** (PR #1395): a cash sale's invoice follows the sale only if it named the sale's OLD customer
+  (owner's ruling: one made out to another buyer keeps it, only `cashSaleRef.contactId` moves); a document whose
+  compare-and-set lost is no longer walked with the root's party (`follow` says whether it now names it);
+  `updateDocument` passes `rootSaved` and `previousContactId`, so a concurrent PUT that moved the root on is never
+  reverted; a till sale's `billingAddress: {}` is no address, and a new one with the same contact is written on the
+  sale alone; an invoice's number-clash re-issue is walked too; a movement a Files import or a production order holds
+  is refused in words that say its partner is fixed by it. The walk's links got their indexes (`{ orgId,
+  relatedInvoiceId }`, `offerId`, `proformaId`, partial), built by autoIndex at the start, no migration. The words
+  that a later save repairs a half-done walk were wrong (a save with the same contact walks nothing): corrected.
+- Tests: `integration/document-party-change.flow.test.ts` (13), `integration/receipt-party.flow.test.ts` (a credit note
+  now follows its invoice).

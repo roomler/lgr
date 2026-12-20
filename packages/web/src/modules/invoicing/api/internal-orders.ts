@@ -107,6 +107,18 @@ export async function updateInternalOrder(id: string, body: InternalOrderBody): 
   return data
 }
 
+/**
+ * #1391: the client alone, in any status (a delivered, completed or cancelled order too). Its reservations and the
+ * documents it made follow on the server; `kept` names a document that could not.
+ */
+export async function changeInternalOrderContact(id: string, contactId: string): Promise<{
+  internalOrder: InternalOrder
+  changed: { kept: Array<{ id: string; number: string; message: string }> }
+}> {
+  const { data } = await httpClient.put(orgPath(`${BASE}/${id}/contact`), { contactId })
+  return data
+}
+
 export async function peekNextInternalOrderNumber(): Promise<{ next: string; counter: number; prefix: string }> {
   const { data } = await httpClient.get(orgPath(`${BASE}/peek-next`))
   return data

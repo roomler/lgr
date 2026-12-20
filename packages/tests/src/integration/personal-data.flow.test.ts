@@ -32,6 +32,17 @@ const FAKE_IBAN = 'BG80BNBG96611020345678'
 /** The entity types of payroll (FR-25 §3.11): an entry about one is payroll's whatever module it names. */
 const PAYROLL_ENTITY_TYPES = ['employee', 'employment_contract', 'absence', 'leave_balance', 'timesheet', 'payroll_run', 'payroll_month', 'payslip']
 
+/**
+ * What a search for a person's values must not read as one: an ObjectId (24 hex digits), a time as JSON writes it
+ * (`…T22:41:05.251Z` holds "5.25") and a log line's epoch milliseconds (`"time":1797713131…` holds "3131"). CI of
+ * 12-19 failed on a `createdAt` that held the timesheet's 5.25 hours (#1387).
+ */
+const masked = (v: unknown): string =>
+  JSON.stringify(v)
+    .replace(/\b[0-9a-f]{24}\b/g, '<id>')
+    .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z/g, '<at>')
+    .replace(/\b\d{13}\b/g, '<ms>')
+
 const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
 const realKek = config.personalData.kek
 
@@ -177,7 +188,7 @@ describe('reading a value', () => {
     expect(rows.length).toBeGreaterThan(0)
     // The ids masked first: an ObjectId is 24 hex digits, and one that holds 2222 is not the salary
     // (CI on 11-28: `…b81122225807` failed this test).
-    const text = JSON.stringify(rows).replace(/\b[0-9a-f]{24}\b/g, '<id>')
+    const text = masked(rows)
     for (const secret of [FAKE_EGN, FAKE_IBAN, 'BG80BNBG96611020300000', '2222', 'pd1.', 'Example']) expect(text).not.toContain(secret)
   })
 
@@ -238,8 +249,8 @@ describe('reading a value', () => {
       expect(fields('employee')).toEqual(expect.arrayContaining(['firstName', 'lastName', 'email', 'salary']))
       expect(fields('payslip')).toEqual(expect.arrayContaining(['grossPay', 'netPay']))
       // The ids masked first: an ObjectId is 24 hex digits, and one may hold a figure's digits.
-      const audited = JSON.stringify(rows).replace(/\b[0-9a-f]{24}\b/g, '<id>')
-      const logged = JSON.stringify(spies.flatMap(s => s.mock.calls)).replace(/\b[0-9a-f]{24}\b/g, '<id>')
+      const audited = masked(rows)
+      const logged = masked(spies.flatMap(s => s.mock.calls))
       const values = [FAKE_EGN, FAKE_IBAN, 'Jane', 'Example', 'Ivanka', 'Primerova', 'ivanka.primerova', 'Cashier', '3131', '2727', '2828', String(line.netPay), '4747', '4848', '3838', '3939', '6.75', '5.25', 'clinic', 'half day', 'БЛ']
       expect(values.filter(v => audited.includes(v))).toEqual([])
       expect(values.filter(v => logged.includes(v))).toEqual([])

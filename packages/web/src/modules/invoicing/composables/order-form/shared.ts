@@ -2,6 +2,7 @@
  * FR-32.23 (#797): what the supplier order form (`OrderFormView`, ORDO) and the customer order form
  * (`InternalOrderFormView`, ORDI) do the same way, as plain functions. The state they share is `useOrderFormBase`.
  */
+import { cursorWherePickLeft } from 'ui-shared/composables/pick-cursor'
 
 /** The `t` of vue-i18n, as these helpers call it. */
 export type Translate = (key: string, params?: Record<string, unknown>) => string
@@ -50,4 +51,26 @@ export function orderStatusDef(steps: string[], current: string, status: string)
     current: `invoicing.status.${current}`,
     colors: status === 'cancelled' ? { [`invoicing.status.cancelled`]: 'error' } : undefined,
   }
+}
+
+/**
+ * FR-28.27: after a pick the cursor goes to the line's quantity, deferred past the article search closing (and a
+ * picker dialog handing focus back). Only while the cursor is still where the pick left it (`ui-shared`
+ * `pick-cursor.ts`): on this line's row (its search field or Details button), nowhere, or in Details while it leaves
+ * (#974). A user who has already moved on to another field, the next blank line's search among them, keeps it (#995).
+ * The quantity field says which line it belongs to (`data-line-qty`): `lineId` names it when the timer runs, inside
+ * `root`; its row is the line's.
+ */
+export function focusQuantityAfterPick(lineId: () => string | null, root: () => ParentNode | null | undefined): void {
+  if (typeof document === 'undefined') return
+  setTimeout(() => {
+    const id = lineId()
+    if (!id) return
+    const input = root()?.querySelector<HTMLInputElement>(`[data-line-qty="${CSS.escape(id)}"] input`)
+    if (!input || input.disabled || input.readOnly) return
+    const row = input.closest('tr')
+    if (!cursorWherePickLeft(document.activeElement, document.body, (el) => !!row?.contains(el))) return
+    input.focus()
+    try { input.select() } catch { /* a number input may refuse select() */ }
+  }, 200)
 }

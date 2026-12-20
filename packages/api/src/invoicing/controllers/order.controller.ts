@@ -40,6 +40,32 @@ import { buildOrderSheetCtx, nameMaps, withoutExpectedPrices } from '../lib/orde
 import { lineColumnsAsked } from '../lib/print-line-columns.js'
 import { ORDER_SHEET_LINE_COLUMN_KEYS } from 'config/print-line-columns'
 import { conversionAnswer } from '../lib/reservation-convert.js'
+import { answered, Refused } from 'services/biz/document/refused'
+import {
+  carrySupplierGroupParty, changeSupplierGroupParty, documentsRefusal, sharedSupplierRefusal, supplierGroupBills,
+} from 'services/biz/order-party-change'
+
+/**
+ * #1391: the groups whose supplier this save changes (same `_id`, another supplier), each with the bills that follow it,
+ * read before the save so a bill the person may not change refuses the save before anything is written. A group moved
+ * to the supplier of another group as the save leaves them (a swap passes) is refused, 422. An id in capitals is the
+ * same id.
+ */
+async function supplierMoves(orgId: string, existing: any, groups: ReadonlyArray<{ _id?: string; supplierId?: string }> | undefined) {
+  const stored = new Map<string, any>((existing.supplierGroups ?? []).map((g: any) => [String(g._id), g]))
+  const moves: Array<{ groupId: string; supplierId: string; bills: any[] }> = []
+  for (const g of groups ?? []) {
+    const groupId = String(g?._id ?? '').toLowerCase()
+    const was = groupId ? stored.get(groupId) : undefined
+    const supplierId = String(g?.supplierId ?? '').toLowerCase()
+    if (!was || !supplierId || String(was.supplierId ?? '') === supplierId) continue
+    const shared = await sharedSupplierRefusal(orgId, groups ?? [], groupId, supplierId)
+    if (shared) return shared
+    const bills = await supplierGroupBills(orgId, existing, groupId, [String(was.supplierId ?? ''), supplierId])
+    moves.push({ groupId, supplierId, bills })
+  }
+  return moves
+}
 
 // ── numbering ─────────────────────────────────────────────────────────────────
 // External orders get their own counters: issued ORDO-YYYY-NNNNN (key ORDER), drafts
@@ -500,6 +526,13 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
       // FR-28.20: what this save introduces is one of THIS organization's, and active when new. What the order already
       // held is left alone: an article deactivated since must not lock the order out of its own notes and dates.
       try { await checkOrderReferences(orgId, supplierOrderRefs(body.supplierGroups as any[], existing)) } catch (e) { return fromProductsRefusal(status, e) }
+      const moves = await supplierMoves(orgId, existing, body.supplierGroups)
+      if (moves instanceof Refused) return answered(status, moves)
+      const cannot = documentsRefusal(user, moves.flatMap((m) => m.bills.filter((b: any) => String(b.contactId ?? '') !== m.supplierId)))
+      if (cannot) return answered(status, cannot)
+      const carrySuppliers = async () => {
+        for (const m of moves) await carrySupplierGroupParty(orgId, existing, m.supplierId, user.id, m.bills)
+      }
 
       // #203: the form's reservation changes and the order, in one transaction. The rules are
       // checked on the result, so lowering an allocation together with its reservations is one save.
@@ -523,6 +556,7 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
         } catch (e: any) {
           return reservationRefusal(status, e)
         }
+        await carrySuppliers()
         const synced = await syncOrderDerivedState(orgId, id, user.id)
         await syncReservedQuantities(orgId, beforeKeys)
         await upsertTags(orgId, 'order', body.tags)
@@ -572,6 +606,7 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
       existing.tags = body.tags || []
       existing.supplierGroups = sanitizeGroups(body.supplierGroups as any[])
       await existing.save()
+      await carrySuppliers()
 
       // Re-derive received/invoiced counters + holds; also refresh pairs the edit removed.
       const synced = await syncOrderDerivedState(orgId, id, user.id)
@@ -583,6 +618,17 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
       return { order: synced || existing }
     },
     { isSignIn: true, body: orderBody },
+  )
+  // #1391 (owner, 2026-12-19): one supplier group's supplier, alone, in EVERY status (a completed or cancelled order
+  // too), and that group's bills follow with their movements, receipts and notes. The other groups stay as they are;
+  // a closed order still refuses the full PUT above.
+  .put(
+    '/:id/groups/:groupId/supplier',
+    async ({ params: { orgId, id, groupId }, body, user, status }) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      return answered(status, await changeSupplierGroupParty(orgId, id, groupId, body.supplierId, user))
+    },
+    { isSignIn: true, body: t.Object({ supplierId: t.String() }) },
   )
   .delete('/:id', async ({ params: { orgId, id }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })

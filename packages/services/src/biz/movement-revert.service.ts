@@ -107,12 +107,20 @@ const fmtQty = (n: number) => formatQtyText(n)
  * changed there too: an edit of a booked movement refuses it as well (`movement-edit.service`).
  */
 export async function movementHolderOf(orgId: string, m: IStockMovement): Promise<string | null> {
+  return (await movementHolder(orgId, m))?.name ?? null
+}
+
+/** What holds a movement: a document (an invoice, a bill, a register document), a Files import, a till sale or a production order. */
+export type MovementHolderKind = 'document' | 'file' | 'till_sale' | 'production_order'
+
+/** The holder of `m` with its kind (`movementHolderOf` gives its name alone), or null. */
+export async function movementHolder(orgId: string, m: IStockMovement): Promise<{ kind: MovementHolderKind; name: string } | null> {
   const id = String(m.id)
   if (m.invoiceId) {
     const inv = await Invoice.findOne({ _id: m.invoiceId, orgId }, { invoiceNumber: 1 }).lean().exec()
-    return inv?.invoiceNumber || 'a document'
+    return { kind: 'document', name: inv?.invoiceNumber || 'a document' }
   }
-  if (m.productionOrderId) return 'a production order'
+  if (m.productionOrderId) return { kind: 'production_order', name: 'a production order' }
   const [doc, file, sale] = await Promise.all([
     Invoice.findOne({
       orgId,
@@ -126,9 +134,9 @@ export async function movementHolderOf(orgId: string, m: IStockMovement): Promis
     DocFile.findOne({ orgId, committedIds: id }, { originalName: 1 }).lean().exec(),
     POSTransaction.findOne({ orgId, movementId: id }, { transactionNumber: 1 }).lean().exec(),
   ])
-  if (doc) return doc.invoiceNumber || 'a document'
-  if (file) return file.originalName || 'a file in Files'
-  if (sale) return sale.transactionNumber || 'a till sale'
+  if (doc) return { kind: 'document', name: doc.invoiceNumber || 'a document' }
+  if (file) return { kind: 'file', name: file.originalName || 'a file in Files' }
+  if (sale) return { kind: 'till_sale', name: sale.transactionNumber || 'a till sale' }
   return null
 }
 
