@@ -1258,11 +1258,29 @@ mod tests {
         assert_eq!(&echo, b"ping");
     }
 
+    /// A listener on a port that no other test is given once it is closed, for a test that closes it
+    /// and then looks at the port again: below the ports the OS hands out for port 0 and for a
+    /// connect's own end (Linux 32768-60999, Windows and macOS 49152-65535).
+    ///
+    /// ⚠ Not port 0: a port closed there was given to a test running beside it within the 100 ms the
+    /// look waits, and the look failed (#1421, 2 runs in 50 on Linux).
+    async fn listener_off_the_ephemeral_ports() -> TcpListener {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let from = std::process::id() as usize;
+        for _ in 0..1000 {
+            let port = 20_000 + (from + NEXT.fetch_add(1, Ordering::SeqCst) * 7_919) % 12_000;
+            if let Ok(listener) = TcpListener::bind(("127.0.0.1", port as u16)).await {
+                return listener;
+            }
+        }
+        panic!("no port between 20000 and 32000 to listen on");
+    }
+
     #[tokio::test]
     async fn the_console_opens_with_its_token_only_and_keeps_its_session_to_itself() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("setup-complete");
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = listener_off_the_ephemeral_ports().await;
         let port = listener.local_addr().unwrap().port();
         let up = Arc::new(Upstream { port: echo_upstream().await, secret: "the-front-secret".into() });
         let console = Arc::new(Console::new(port, "the-setup-token".into(), up, marker.clone()));
@@ -1370,7 +1388,7 @@ mod tests {
     #[tokio::test]
     async fn a_console_stopped_with_its_round_lets_go_of_its_port() {
         let dir = tempfile::tempdir().unwrap();
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let listener = listener_off_the_ephemeral_ports().await;
         let port = listener.local_addr().unwrap().port();
         let up = Arc::new(Upstream { port: echo_upstream().await, secret: "the-front-secret".into() });
         let console = Arc::new(Console::new(port, "the-setup-token".into(), up, dir.path().join("setup-complete")));
@@ -1543,9 +1561,18 @@ mod tests {
 
     // ── The hold (FR-20.124, B49): a request waits for the API instead of a 502 ────────────────────
 
-    /// A port on loopback that nothing listens on, for now.
-    fn free_port() -> u16 {
-        std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()
+    /// An API that is away: a port on loopback that refuses, and stays the test's. Bound and not
+    /// listening, so a connect to it is refused, and no other test is given the port (a listener on
+    /// port 0, or a connect's own end) while this lives. `listen` on it is the API back.
+    ///
+    /// ⚠ Never a port found free and let go (bind, read the port, drop): another test running at the
+    /// same time was given it for its stand-in API, which then answered the requests that were to be
+    /// held (#1421, about 2 runs in 11 on Linux).
+    fn away_api() -> (tokio::net::TcpSocket, u16) {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        let port = socket.local_addr().unwrap().port();
+        (socket, port)
     }
 
     /// An ingress in front of `api` whose way has this budget and cap. Each test names its own
@@ -1586,7 +1613,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_request_waits_for_an_api_that_is_away_and_reaches_it_once_it_is_back() {
-        let api = free_port();
+        let (away, api) = away_api();
         let (lan, way) = held_ingress(api, "s-away", Duration::from_secs(8), 8).await;
         let ask = get("/api/x");
         let asked = tokio::spawn(async move { raw(lan, &ask).await });
@@ -1594,7 +1621,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!asked.is_finished(), "answered while the API was away");
         // The API's next start takes the port, and the request that waited is its first.
-        let heard = echo_on(TcpListener::bind(("127.0.0.1", api)).await.unwrap());
+        let heard = echo_on(away.listen(1024).unwrap());
         let (status, _, body) = asked.await.unwrap();
         assert_eq!(status, 200, "{body}");
         assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["headers"]["x-lgr-front"], "s-away");
@@ -1603,7 +1630,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_request_held_to_the_end_of_its_budget_is_a_503_with_retry_after_and_never_sent() {
-        let api = free_port();
+        let (_away, api) = away_api();
         let (lan, way) = held_ingress(api, "s-budget", Duration::from_millis(700), 8).await;
         let began = std::time::Instant::now();
         let (status, head, body) = raw(lan, &get("/api/x")).await;
@@ -1891,6 +1918,65 @@ mod tests {
         assert_eq!((heard.load(Ordering::SeqCst), way.held()), (2, 0));
     }
 
+    /// A stand-in API that answers a sale with its body once `answer` is notified, and any other
+    /// request at once: the count of the requests it heard.
+    fn answering_a_sale_when_told(listener: TcpListener, answer: Arc<tokio::sync::Notify>) -> Arc<AtomicUsize> {
+        let heard = Arc::new(AtomicUsize::new(0));
+        let count = heard.clone();
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (count, answer) = (count.clone(), answer.clone());
+                tokio::spawn(async move {
+                    let service = hyper::service::service_fn(move |req: Request<Incoming>| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        let answer = answer.clone();
+                        async move {
+                            let sale = req.uri().path() == "/api/sale";
+                            let body = req.into_body().collect().await.map(|b| b.to_bytes()).unwrap_or_default();
+                            if sale {
+                                answer.notified().await;
+                            }
+                            Ok::<_, Infallible>(text(StatusCode::OK, &String::from_utf8_lossy(&body)))
+                        }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), service).await;
+                });
+            }
+        });
+        heard
+    }
+
+    /// The watch ends where the API's port took the held request (`forward` drops its `Watching`),
+    /// and no later (#1421). A client that pipelines, whose sale was held and has gone on, then shuts
+    /// its sending side (`shutdown(SHUT_WR)`) while the API works on the sale, and reads the sale's
+    /// answer: hyper does not see that half-close (the request pipelined behind is in its read
+    /// buffer), and the watch no longer looks. A watch that outlived the hold took it for gone.
+    #[tokio::test]
+    async fn a_client_that_half_closes_once_its_held_request_has_gone_on_still_reads_its_answer() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let api = listener.local_addr().unwrap().port();
+        let answer = Arc::new(tokio::sync::Notify::new());
+        let heard = answering_a_sale_when_told(listener, answer.clone());
+        let (lan, way) = held_ingress(api, "s-half-close-after", Duration::from_secs(8), 8).await;
+        way.hold();
+        let mut s = TcpStream::connect(("127.0.0.1", lan)).await.unwrap();
+        s.write_all(format!("{SALE}{}", get("/api/presence")).as_bytes()).await.unwrap();
+        until("the sale is held", || way.held() == 1).await;
+        way.release();
+        // The API has the sale and has not answered yet: the hold is over, and its watch with it.
+        until("the sale reaches the API", || heard.load(Ordering::SeqCst) == 1).await;
+        assert_eq!(way.held(), 0);
+        s.shutdown().await.unwrap();
+        // Longer than a watch takes to see the FIN, on either platform (50 ms on Windows).
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        answer.notify_one();
+        let mut out = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut out)).await;
+        let out = String::from_utf8_lossy(&out);
+        assert!(out.starts_with("HTTP/1.1 200") && out.contains("{\"total\":120}"), "the sale's answer never came back: {out:?}");
+    }
+
     #[tokio::test]
     async fn over_tls_a_held_request_with_another_pipelined_behind_it_whose_client_goes_is_never_sent() {
         let dir = tempfile::tempdir().unwrap();
@@ -2065,7 +2151,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_request_is_counted_in_its_first_connect_and_the_cap_answers_at_once() {
-        let way = Way::new(Place { port: free_port(), secret: "s-first".into() }, Duration::from_secs(8), 1, 1).connecting_by(never_connects);
+        let (_away, api) = away_api();
+        let way = Way::new(Place { port: api, secret: "s-first".into() }, Duration::from_secs(8), 1, 1).connecting_by(never_connects);
         let (lan, way) = ingress_on(way).await;
         let ask = get("/api/first");
         let first = tokio::spawn(async move { raw(lan, &ask).await });

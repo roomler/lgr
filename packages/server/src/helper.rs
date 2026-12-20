@@ -1783,7 +1783,7 @@ fn begin(systemd: bool, keep: &mut dyn FnMut()) -> bool {
 fn keep_unit_stop_limit() {
     #[cfg(target_os = "linux")]
     match crate::service::keep_stop_limit(Path::new(crate::service::STOP_LIMIT_DROPIN), &mut || pointer::systemctl(&["daemon-reload"]).map(|_| ())) {
-        Ok(true) => tracing::info!(file = crate::service::STOP_LIMIT_DROPIN, secs = crate::service::UNIT_STOP_LIMIT.as_secs(), "the service's stop limit was written beside its unit, and systemd read it again"),
+        Ok(true) => tracing::info!(file = crate::service::STOP_LIMIT_DROPIN, secs = crate::service::UNIT_STOP_LIMIT.as_secs(), files = crate::service::UNIT_OPEN_FILES, "the service's stop limit and limit of open descriptors were written beside its unit, and systemd read it again"),
         Ok(false) => {}
         Err(e) => tracing::warn!(error = %format!("{e:#}"), "the service's stop limit could not be written: a stop that waits for a fiscal operation may be cut at the unit's own limit"),
     }

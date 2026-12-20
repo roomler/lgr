@@ -2354,6 +2354,9 @@ client sent bytes after its body (a pipelined request, a stray CRLF, RFC 9112 §
     the socket, on both (Linux `POLLRDHUP`, Windows `POLLHUP`); a reset gave `POLLRDHUP | POLLHUP | POLLERR` on Linux
     and `POLLHUP | POLLERR` on Windows. A `peek` would have seen the data and never the FIN behind it.
   - Off Linux and Windows (no target of the server's) the client is not watched: hyper's own look is all.
+  - A client that half-closes (`shutdown(SHUT_WR)`) while its request is held and still reads is taken for gone and
+    gets nothing back, as hyper's own `half_close(false)` does when it sees the EOF itself; no LGR client half-closes
+    (said in #1421).
 - What the tunnel holds is not touched: global's `tun-cancel` and `tun-ws-close` end it, as in B49.
 - The backstop stays: a sale, a cash-sale invoice and an order re-sent with their `Idempotency-Key` get the first
   answer (`pos-idempotency.flow.test.ts` "a retry after success returns the first response and does nothing new",
@@ -2364,3 +2367,41 @@ client sent bytes after its body (a pipelined request, a stray CRLF, RFC 9112 §
   `a_held_request_with_another_pipelined_behind_it_whose_client_goes_is_never_sent`, beside the stray CRLF, the reset,
   48 KiB unread behind the FIN, the same over TLS, a client that sends more during the hold and stays (forwarded, both
   answered), and `the_client_s_socket_is_watched_only_while_a_request_of_it_is_held`.
+
+## The #1404 watch's follow-ups (2026-12-20, FR-20.124, #1421)
+
+- Said: a client that half-closes while its request is held is taken for gone (the B49 ⚠ of
+  `.claude/rules/nodes/supervisor.md`, and the #1404 section above).
+- Pinned where `forward` ends the watch:
+  `a_client_that_half_closes_once_its_held_request_has_gone_on_still_reads_its_answer`. A client pipelines a GET
+  behind a held sale; the hold ends and the stand-in API takes the sale and waits; the client half-closes and still
+  reads the sale's 200. hyper does not see that half-close (the GET is in its read buffer), and the watch has stopped
+  looking. Red when `forward` keeps its `Watching` past the API's port (`drop(watching)` →
+  `std::mem::forget(watching)`), which all 36 tests of #1404 let pass.
+- Headroom for the watch's descriptor: the systemd unit (`service::systemd_unit`, and
+  `packaging/linux/lgr-server.service`, which must say the same) sets `LimitNOFILE=65536`
+  (`service::UNIT_OPEN_FILES`). Each held request keeps a duplicate of its client's socket on Linux, about 256 more at
+  a full LAN hold, against the soft default of 1024. `service.rs#the_unit_leaves_room_for_a_full_hold_s_descriptors`
+  pins it. A unit reaches a master only with its package (B44's trap), so the drop-in the update helper writes at each
+  of its starts (`service::stop_limit_dropin`, `/etc/systemd/system/lgr-server.service.d/stop-limit.conf`, B44's
+  `TimeoutStopSec`) carries `LimitNOFILE` too, from the same constant, for a master updated by a bundle. Every
+  drop-in written before says otherwise, so the helper writes it again once and runs `daemon-reload`
+  (`service::keep_stop_limit`, which reloads after each write; at the service's start `stop_limit::run` wakes the
+  helper for it, as for B44 W6). systemd applies the limit when it next starts the service (an update's switch, a
+  restart, a reboot), never to the one that runs. `service.rs#the_drop_in_carries_the_units_limit_of_open_descriptors`
+  pins it: the drop-in says what the unit says, and one from before #1421 is written again and reloaded.
+- The flake of B49: `a_request_waits_for_an_api_that_is_away_and_reaches_it_once_it_is_back` and
+  `a_request_held_to_the_end_of_its_budget_is_a_503_with_retry_after_and_never_sent` failed 2 runs in 25 of
+  `cargo test ingress::` on Linux, and `a_hold_holds_every_request…` with them. Their API that is away was a port
+  found free and let go (`free_port`), which a test running beside them was given for its stand-in API: it answered
+  requests that were to be held, or held the port when the API came back. `away_api()` binds a socket and keeps it,
+  not listening, so a connect is refused and no other test gets the port; `listen` on it is the API back. The
+  tunnel's tests of the hold had the same `free_port` (`a_stream_waits_for_an_api_that_is_away_and_reaches_it_once_it_is_back`
+  and `held_to_the_end_of_its_budget_a_stream_is_a_503_with_retry_after_and_never_sent` failed together in a whole
+  `cargo test` on Linux): they take `tunnel.rs`'s own `away_api()`.
+- The same race, the other way, in two tests of the console that close their port and then look at it again
+  (`a_console_stopped_with_its_round_lets_go_of_its_port`, 2 runs in 50 once the first was fixed, and
+  `the_console_opens_with_its_token_only_and_keeps_its_session_to_itself`): a test beside them was given the port
+  within the 100 ms they wait. `listener_off_the_ephemeral_ports()` listens below the ports the OS hands out (Linux
+  32768-60999, Windows and macOS 49152-65535), so no port 0 and no connect gets it once it is closed.
+- With all of it: `cargo test ingress::` (37) passed 50 runs in 50 on Linux (WSL Ubuntu 24.04).

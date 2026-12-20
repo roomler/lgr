@@ -28,6 +28,9 @@ KillMode=mixed
 # B44: a whole stop waits for each fiscal operation in flight, then stops the database: up to
 # 3520 s. The update helper writes this limit in a drop-in too, for a unit an older package laid.
 TimeoutStopSec=3600
+# #1421: a request the ingress holds keeps a second descriptor of its client's socket (its
+# watch), so a full hold takes about 256 more than its connections: room above the 1024 default.
+LimitNOFILE=65536
 
 [Install]
 WantedBy=multi-user.target

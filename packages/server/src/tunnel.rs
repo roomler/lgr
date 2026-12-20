@@ -833,8 +833,14 @@ mod tests {
 
     use crate::ingress::{Place, Way, HOLD_WORDS, RETRY_AFTER_SECS};
 
-    fn free_port() -> u16 {
-        std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()
+    /// An API that is away: a port on loopback that refuses, and stays the test's (bound, not
+    /// listening), so no other test is given it while this lives; `listen` on it is the API back.
+    /// ⚠ Never a port found free and let go: a test beside it was given that port (#1421).
+    fn away_api() -> (tokio::net::TcpSocket, u16) {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        let port = socket.local_addr().unwrap().port();
+        (socket, port)
     }
 
     /// A tunnel in front of `api` whose way has this budget and cap: its own, by its secret.
@@ -876,12 +882,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_stream_waits_for_an_api_that_is_away_and_reaches_it_once_it_is_back() {
-        let port = free_port();
+        let (away, port) = away_api();
         let (mut t, mut rx, way) = held_tunnel(port, "t-away", Duration::from_secs(8), 8);
         t.control(&open_frame(1, "GET", false));
         until("the stream is held", || way.held() == 1).await;
         nothing_out(&mut rx).await;
-        let heard = api_on(TcpListener::bind(("127.0.0.1", port)).await.unwrap(), b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok");
+        let heard = api_on(away.listen(1024).unwrap(), b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok");
         let head = control_of(next_out(&mut rx).await);
         assert_eq!((head["t"].as_str(), head["status"].as_u64()), (Some("tun-head"), Some(200)));
         assert!(heard.lock().unwrap().head.to_ascii_lowercase().contains("x-lgr-front: t-away"));
@@ -890,7 +896,7 @@ mod tests {
 
     #[tokio::test]
     async fn held_to_the_end_of_its_budget_a_stream_is_a_503_with_retry_after_and_never_sent() {
-        let port = free_port();
+        let (_away, port) = away_api();
         let (mut t, mut rx, way) = held_tunnel(port, "t-budget", Duration::from_millis(700), 8);
         t.control(&open_frame(1, "POST", true));
         let head = control_of(next_out(&mut rx).await);
@@ -989,7 +995,8 @@ mod tests {
                 ws.send(Message::text(format!("echo:{}", t.as_str()))).await.unwrap();
             }
         });
-        let (mut t, mut rx, way) = held_tunnel(free_port(), "t-ws", Duration::from_secs(8), 8);
+        let (_away, away) = away_api();
+        let (mut t, mut rx, way) = held_tunnel(away, "t-ws", Duration::from_secs(8), 8);
         way.hold();
         let mut open = open_frame(7, "GET", false);
         open["kind"] = "ws".into();
@@ -1050,7 +1057,8 @@ mod tests {
     #[tokio::test]
     async fn the_tunnel_takes_at_most_its_share_of_the_cap_and_the_lan_keeps_the_rest() {
         // A cap of 3, of which the tunnel takes 2: as 256 and 192.
-        let (mut t, mut rx, way) = held_tunnel_on(Way::new(Place { port: free_port(), secret: "t-share".into() }, Duration::from_secs(8), 3, 2));
+        let (_away, away) = away_api();
+        let (mut t, mut rx, way) = held_tunnel_on(Way::new(Place { port: away, secret: "t-share".into() }, Duration::from_secs(8), 3, 2));
         way.hold();
         t.control(&open_frame(1, "GET", false));
         let mut ws = open_frame(2, "GET", false);
