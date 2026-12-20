@@ -433,8 +433,13 @@ describe('the answer from the drivers\' open receipts, asked of the process that
   it('a receipt open on a device this process holds', async () => {
     const w = await world()
     let release!: () => void
-    const printing = deviceTurn(w.deviceId, () => new Promise<void>(r => { release = r }))
+    let began!: () => void
+    const started = new Promise<void>(r => { began = r })
+    const printing = deviceTurn(w.deviceId, () => new Promise<void>(r => { release = r; began() }))
     expect((await answer(w.orgId, w.tillA.desktopId))!.why).toEqual(['receipt_open'])
+    // The turn's work begins only after its read of the rollout's record (`refusal`, #1287): a loaded runner answered
+    // the question first, and `release` was not set yet.
+    await started
     release()
     await printing
     expect((await answer(w.orgId, w.tillA.desktopId))!.sells).toBe(false)
