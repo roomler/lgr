@@ -122,13 +122,13 @@ describe('page-registry matchPage — new-document forms', () => {
     expect(matchPage('/invoicing/bills/new')?.id).toBe('/invoicing/bills/new')
     // FR-26.8.6 (D-1): the form makes every type, so its row is the stock movement's.
     expect(matchPage('/inventory/movements/new')?.labelKey).toBe('nav.newDocPage.stockMovement')
-    expect(matchPage('/invoicing/internal-orders/new')?.id).toBe('/invoicing/internal-orders/new')
+    expect(matchPage('/orders/customer-orders/new')?.id).toBe('/orders/customer-orders/new')
   })
 
   it('a document that exists still resolves to its list', () => {
     expect(matchPage('/inventory/movements/6a1b2c')?.id).toBe('/inventory/movements')
-    expect(matchPage('/invoicing/orders/6a1b2c/edit')?.id).toBe('/invoicing/orders')
-    expect(matchPage('/invoicing/reservations/6a1b2c')?.id).toBe('/invoicing/reservations')
+    expect(matchPage('/orders/supplier-orders/6a1b2c/edit')?.id).toBe('/orders/supplier-orders')
+    expect(matchPage('/orders/reservations/6a1b2c')?.id).toBe('/orders/reservations')
   })
 
   it('the invoice form opened as a credit or debit note is that note’s page', () => {
@@ -242,6 +242,21 @@ describe('the till, inside the invoicing app', () => {
     }
   })
 
+  // FR-35 (#1437): Invoicing's Orders menu moved into the Orders & Deliveries app, its pages with it.
+  it('a favourite on an order or reservation page of Invoicing moves to the same page in Orders & Deliveries', () => {
+    const moved: Record<string, string> = {
+      '/invoicing/internal-orders': '/orders/customer-orders',
+      '/invoicing/internal-orders/new': '/orders/customer-orders/new',
+      '/invoicing/orders': '/orders/supplier-orders',
+      '/invoicing/orders/new': '/orders/supplier-orders/new',
+      '/invoicing/reservations': '/orders/reservations',
+      '/invoicing/reservations/new': '/orders/reservations/new',
+    }
+    for (const [from, to] of Object.entries(moved)) {
+      expect({ from, id: currentPageId(from), page: pageById(from)?.id ?? null, app: pageById(to)?.appId }).toEqual({ from, id: to, page: null, app: 'orders' })
+    }
+  })
+
   // `currentPageId` is one hop: an id that led to another old id would keep a dead star.
   it('every remapped id lands on a page in one hop', () => {
     for (const to of Object.values(LEGACY_PAGE_IDS)) expect(pageById(to), to).not.toBeNull()
@@ -338,7 +353,7 @@ describe('newDocumentMenu — „+ Нов" (FR-22.49)', () => {
       ['/invoicing/invoices/new', '/invoicing/invoices/new?type=credit_note', '/invoicing/proforma/new', '/invoicing/offer/new'],
       ['/invoicing/cash-sales/new'],
       ['/invoicing/bills/new', '/inventory/movements/new'],
-      ['/invoicing/internal-orders/new', '/invoicing/orders/new', '/invoicing/reservations/new'],
+      ['/orders/customer-orders/new', '/orders/supplier-orders/new', '/orders/reservations/new'],
     ])
   })
 
@@ -376,9 +391,9 @@ describe('newDocumentMenu — „+ Нов" (FR-22.49)', () => {
       '/invoicing/cash-sales/new': '/api/org/:orgId/trade/pos/session/:id/transaction',
       '/invoicing/bills/new': '/api/org/:orgId/invoices',
       '/inventory/movements/new': '/api/org/:orgId/warehouse/movement',
-      '/invoicing/internal-orders/new': '/api/org/:orgId/invoicing/internal-orders',
-      '/invoicing/orders/new': '/api/org/:orgId/invoicing/orders',
-      '/invoicing/reservations/new': '/api/org/:orgId/invoicing/reservations',
+      '/orders/customer-orders/new': '/api/org/:orgId/invoicing/internal-orders',
+      '/orders/supplier-orders/new': '/api/org/:orgId/invoicing/orders',
+      '/orders/reservations/new': '/api/org/:orgId/invoicing/reservations',
     }
     for (const { pageId } of NEW_DOCUMENT_MENU.flat()) {
       for (const c of PAGE_ACCESS[pageId].anyOf) expect({ pageId, c, saves: routeTakes(c, 'POST', saves[pageId]) }).toEqual({ pageId, c, saves: true })

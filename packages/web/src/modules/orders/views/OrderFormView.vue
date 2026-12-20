@@ -9,7 +9,7 @@
     :refusal="refusal"
     @retry="loadOrder()"
     @dismiss-refusal="dismissRefusal"
-    back-to="/orders"
+    back-to="/supplier-orders"
     :back-label="$t('nav.externalOrders')"
     :entity-id="isEdit ? (route.params.id as string) : undefined"
   >
@@ -145,8 +145,8 @@
                   <!-- A client's reservation: who, its number and the customer order it serves, as links. -->
                   <div v-else-if="node.kind === 'reservation' && node.reservation" class="d-flex align-center flex-wrap gc-3 text-body-2" style="min-width: 0">
                     <span :class="node.reservation.cancelled ? 'text-decoration-line-through text-medium-emphasis' : ''" :title="node.label">{{ node.label }}</span>
-                    <EntityLink v-if="node.reservation.number && node.reservation.resId" class="text-no-wrap flex-shrink-0" :label="node.reservation.number" :to="{ name: 'invoicing.reservations.detail', params: { id: String(node.reservation.resId) } }" />
-                    <EntityLink v-if="node.reservation.internalOrderId" class="text-no-wrap flex-shrink-0" :label="internalOrderNumbers[node.reservation.internalOrderId] || '…'" :to="{ name: 'invoicing.internalOrders.edit', params: { id: node.reservation.internalOrderId }, query: internalOrderLineQuery(node.reservation) }" />
+                    <EntityLink v-if="node.reservation.number && node.reservation.resId" class="text-no-wrap flex-shrink-0" :label="node.reservation.number" :to="{ name: 'orders.reservations.detail', params: { id: String(node.reservation.resId) } }" />
+                    <EntityLink v-if="node.reservation.internalOrderId" class="text-no-wrap flex-shrink-0" :label="internalOrderNumbers[node.reservation.internalOrderId] || '…'" :to="{ name: 'orders.customer.edit', params: { id: node.reservation.internalOrderId }, query: internalOrderLineQuery(node.reservation) }" />
                   </div>
                   <!-- The row being added (FR-28.40): Enter adds it, Escape drops it. -->
                   <div v-else-if="node.editing" data-tree-editor class="d-flex align-center ga-1 flex-grow-1" style="min-width: 0" @keydown.capture="onEditorKeydown">
@@ -455,9 +455,9 @@
 import { ref, reactive, computed, nextTick, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { useAppStore } from '../store/app.store'
+import { useAppStore } from '../../invoicing/store/app.store'
 import { useOrgDay } from 'ui-shared/composables/useOrgDay'
-import { createOrder, exportOrderGroup, getOrder, supplierOrderRoutes, updateOrder } from '../api/orders'
+import { createOrder, exportOrderGroup, getOrder, supplierOrderRoutes, updateOrder } from '../../invoicing/api/orders'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
 import { triggerBlobDownload } from 'ui-shared/composables/useInvoicingExport'
 import { upsertAmountInWords } from 'config/amount-in-words'
@@ -473,30 +473,30 @@ import { PRICE_DECIMALS, PRICE_MIN_DECIMALS } from 'ui-shared/composables/price-
 import ContactPickerDialog from 'ui-shared/components/ContactPickerDialog'
 import ContactEditButton from 'ui-shared/components/ContactEditButton.vue'
 import CollapsiblePanel from 'ui-shared/components/CollapsiblePanel.vue'
-import ProductLineDescription from '../components/ProductLineDescription.vue'
-import OrderCascadeDialog from '../components/OrderCascadeDialog.vue'
-import OrderInvoicesCard from '../components/OrderInvoicesCard.vue'
-import DocumentBanner from '../components/document-form/DocumentBanner.vue'
-import OrderTree from '../components/order-tree/OrderTree.vue'
-import OrderFormFooter from '../components/order-form/OrderFormFooter.vue'
-import SupplierReservationsCard from '../components/order-form/SupplierReservationsCard.vue'
-import TreeColumnsButton from '../components/order-form/TreeColumnsButton.vue'
-import { useTreeCodeColumns } from '../composables/order-form/tree-codes'
-import ClientChangeDialog from '../components/order-form/ClientChangeDialog.vue'
-import ConvertToInvoicesDialog from '../components/order-form/ConvertToInvoicesDialog.vue'
-import { reservationErrorMessage } from '../composables/reservation-errors'
-import { internalOrderLineQuery } from '../composables/order-tree/links'
-import { buildSupplierOrderTree, createOrderFigures, lineNodeId } from '../composables/order-tree/supplier-order-tree'
-import type { TreeActionType, TreeNode } from '../composables/order-tree/types'
-import { useOrderFormBase } from '../composables/order-form/useOrderFormBase'
-import { fillPickedLines, focusQuantityAfterPick, orderStatusDef } from '../composables/order-form/shared'
-import { useSupplierContactPicker, useSupplierOrderParty } from '../composables/order-form/order-party'
-import { emptyGroup, emptyLine, supplierGroupsFrom, supplierOrderBody, type AllocRow, type GroupRow, type LineRow } from '../composables/order-form/supplier-order'
-import { useStagedReservations } from '../composables/order-form/useStagedReservations'
-import { useAddingRow } from '../composables/order-form/useAddingRow'
+import ProductLineDescription from '../../invoicing/components/ProductLineDescription.vue'
+import OrderCascadeDialog from '../../invoicing/components/OrderCascadeDialog.vue'
+import OrderInvoicesCard from '../../invoicing/components/OrderInvoicesCard.vue'
+import DocumentBanner from '../../invoicing/components/document-form/DocumentBanner.vue'
+import OrderTree from '../../invoicing/components/order-tree/OrderTree.vue'
+import OrderFormFooter from '../../invoicing/components/order-form/OrderFormFooter.vue'
+import SupplierReservationsCard from '../../invoicing/components/order-form/SupplierReservationsCard.vue'
+import TreeColumnsButton from '../../invoicing/components/order-form/TreeColumnsButton.vue'
+import { useTreeCodeColumns } from '../../invoicing/composables/order-form/tree-codes'
+import ClientChangeDialog from '../../invoicing/components/order-form/ClientChangeDialog.vue'
+import ConvertToInvoicesDialog from '../../invoicing/components/order-form/ConvertToInvoicesDialog.vue'
+import { reservationErrorMessage } from '../../invoicing/composables/reservation-errors'
+import { internalOrderLineQuery } from '../../invoicing/composables/order-tree/links'
+import { buildSupplierOrderTree, createOrderFigures, lineNodeId } from '../../invoicing/composables/order-tree/supplier-order-tree'
+import type { TreeActionType, TreeNode } from '../../invoicing/composables/order-tree/types'
+import { useOrderFormBase } from '../../invoicing/composables/order-form/useOrderFormBase'
+import { fillPickedLines, focusQuantityAfterPick, orderStatusDef } from '../../invoicing/composables/order-form/shared'
+import { useSupplierContactPicker, useSupplierOrderParty } from '../../invoicing/composables/order-form/order-party'
+import { emptyGroup, emptyLine, supplierGroupsFrom, supplierOrderBody, type AllocRow, type GroupRow, type LineRow } from '../../invoicing/composables/order-form/supplier-order'
+import { useStagedReservations } from '../../invoicing/composables/order-form/useStagedReservations'
+import { useAddingRow } from '../../invoicing/composables/order-form/useAddingRow'
 import {
   invoicedAndDispatched as invoicedAndDispatchedOf, supplierActionIcon, supplierActionText, supplierActionTitle, supplierStatusChips, supplierTreeColumns,
-} from '../composables/order-form/supplier-tree-view'
+} from '../../invoicing/composables/order-form/supplier-tree-view'
 import { inactiveContactItemProps } from 'ui-shared/composables/inactive-contact'
 
 // The supplier order (ORDO). What it shares with the customer order's form is `useOrderFormBase` and
@@ -514,7 +514,7 @@ const {
   createAttempt, fetchPeekedNumber, deleteOrder, backToList, doAction, cascade, cascadeNow, cancelOrder, completeOrder, confirmCascade,
 } = useOrderFormBase({
   routes: supplierOrderRoutes,
-  listRoute: 'invoicing.orders',
+  listRoute: 'orders.supplier',
   side: 'supplier',
   deleteConfirmKey: 'invoicing.deleteOrderConfirm',
   readonlyStatuses: ['completed', 'cancelled'],
@@ -740,7 +740,7 @@ const formActions = computed<FormAction[]>(() => [
 
 // ── pending changes ──
 const { markSaved, markClean, tryRestore, isDirty, snapshot: snapshotPending } = usePendingChanges({
-  appId: 'invoicing',
+  appId: 'orders',
   entityType: 'order',
   icon: 'mdi-clipboard-list-outline',
   // What is open is the tree's own state, not the form's: opening a row is looking, not editing.

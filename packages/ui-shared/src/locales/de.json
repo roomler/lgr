@@ -19,6 +19,8 @@
     "inventoryDesc": "Produkte, Bestand, Bewegungen, Bewertungen",
     "invoicing": "Rechnungen",
     "invoicingDesc": "Kontakte, Rechnungen, Zahlungen",
+    "orders": "Bestellungen & Lieferungen",
+    "ordersDesc": "Kunden- und Lieferantenbestellungen, Reservierungen, Lieferungen",
     "trade": "Handel",
     "tradeDesc": "Produkte, Bestand, Rechnungen, Kontakte, Zahlungen",
     "payroll": "Lohnbuchhaltung",
@@ -58,6 +60,8 @@
     "inventoryDesc": "Produkte, Bestand, Bewegungen, Bewertungen",
     "invoicing": "Rechnungen",
     "invoicingDesc": "Kontakte, Rechnungen, Zahlungen",
+    "orders": "Bestellungen & Lieferungen",
+    "ordersDesc": "Kunden- und Lieferantenbestellungen, Reservierungen, Lieferungen",
     "trade": "Handel",
     "tradeDesc": "Produkte, Lager, Rechnungen, Kontakte, Zahlungen",
     "payroll": "Lohnabrechnung",
@@ -147,6 +151,7 @@
     "internalOrdersHint": "von Kunden",
     "externalOrdersHint": "an Lieferanten",
     "reservations": "Reservierungen",
+    "deliveries": "Lieferungen",
     "creditNotes": "Gutschriften",
     "posTerminal": "POS-Terminal",
     "contacts": "Kontakte",
@@ -198,6 +203,12 @@
     "sequences": "Nummerierung",
     "backup": "Sicherung & Wiederherstellung",
     "fiscalYears": "Geschäftsjahre"
+  },
+  "orders": {
+    "deliveries": {
+      "comingTitle": "Die Liste der Lieferungen folgt",
+      "comingHint": "Hier werden die Lieferungen der Verkaufsbelege aufgelistet: ansehen, Details, anlegen und stornieren."
+    }
   },
   "auth": {
     "login": "Anmelden",

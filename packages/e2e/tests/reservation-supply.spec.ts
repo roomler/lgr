@@ -191,7 +191,7 @@ test.describe('The reservation page — where the reservation sits (FR-28.45)', 
     await loginForApp(page)
     await openReservation(page, s.rA)
     await supplyOf(page).locator(`tr[data-node-id="r:${s.rB1._id}"]`).getByRole('link', { name: s.rB1.reservationNumber }).click()
-    await page.waitForURL(new RegExp(`/invoicing/reservations/${s.rB1._id}$`))
+    await page.waitForURL(new RegExp(`/orders/reservations/${s.rB1._id}$`))
     await expect(page.getByTestId('reservation-number')).toHaveText(s.rB1.reservationNumber, { timeout: 15000 })
 
     // The same supply, read from the other reservation: now B's first row is shaded and A's row is the one with a link.
@@ -275,7 +275,7 @@ test.describe('The reservation page — links that name the line (FR-28.46)', ()
 
     // The page of the reservation: the same two links.
     await row.getByRole('link', { name: s.rA.reservationNumber }).click()
-    await page.waitForURL(new RegExp(`/invoicing/reservations/${s.rA._id}$`))
+    await page.waitForURL(new RegExp(`/orders/reservations/${s.rA._id}$`))
     await expect(page.getByTestId('reservation-number')).toHaveText(s.rA.reservationNumber, { timeout: 15000 })
     await expect(page.getByRole('link', { name: s.order.orderNumber })).toHaveAttribute('href', ordoHref)
     await expect(page.getByRole('link', { name: s.ordi.orderNumber })).toHaveAttribute('href', ordiHref)

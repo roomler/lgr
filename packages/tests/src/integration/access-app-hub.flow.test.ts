@@ -84,7 +84,7 @@ describe("FR-27.5: the App Hub shows the role's apps, live", () => {
   })
 
   it('the Administrator has every tile', async () => {
-    expect(await tiles(adminToken)).toEqual(['accounting', 'files', 'inventory', 'invoicing', 'payroll', 'reports'])
+    expect(await tiles(adminToken)).toEqual(['accounting', 'files', 'inventory', 'invoicing', 'orders', 'payroll', 'reports'])
   })
 
   it('the token carries no permissions (FR-27 P3-5): the role decides, whatever the org\'s old model field says', async () => {

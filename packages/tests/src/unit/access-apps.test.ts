@@ -43,15 +43,25 @@ describe('appsOpenedBy: the apps whose pages a role opens', () => {
       // its Reports hub was empty; the menus now list only what opens, and its tile goes with the empty hub.
       if (role === 'hr_manager') expect({ role, pages }).toEqual({ role, pages: legacy.filter(a => a !== 'reports') })
       else if (role === 'warehouse_manager') expect({ role, pages }).toEqual({ role, pages: [...new Set([...legacy, 'invoicing'])].sort((a, b) => APP_IDS.indexOf(a) - APP_IDS.indexOf(b)) })
+      // FR-26 carved the orders out of the Seller's template (`TEMPLATE_WITHHOLDS`), so its grant opens no page of
+      // Orders & Deliveries (FR-35), whatever `invoicing.read` gave the legacy tile.
+      else if (role === 'seller') expect({ role, pages }).toEqual({ role, pages: legacy.filter(a => a !== 'orders') })
       else expect({ role, pages }).toEqual({ role, pages: legacy })
     }
   })
 
-  it('the Seller and the Sales Consultant templates open Inventory and Invoicing', () => {
+  it('the Seller and the Sales Consultant templates open Inventory and Invoicing; the Consultant, who takes orders, Orders & Deliveries too', () => {
     const keys = ROLE_TEMPLATES.map(t => t.key)
-    for (const key of ['seller', 'sales_consultant']) {
-      expect(keys).toContain(key)
-      expect(appsOpenedBy(templateGrant(key))).toEqual(['inventory', 'invoicing'])
-    }
+    expect(keys).toContain('seller')
+    expect(keys).toContain('sales_consultant')
+    expect(appsOpenedBy(templateGrant('seller'))).toEqual(['inventory', 'invoicing'])
+    expect(appsOpenedBy(templateGrant('sales_consultant'))).toEqual(['inventory', 'invoicing', 'orders'])
+  })
+
+  // FR-35 (#1437): the orders' pages moved out of Invoicing, so they open their own app, and Invoicing no more.
+  it('the orders open Orders & Deliveries: all of it with `orders.view`, the supplier orders with `orders.browse`', () => {
+    expect(appsOpenedBy(caps('orders.view'))).toEqual(['orders'])
+    expect(appsOpenedBy(caps('orders.browse'))).toEqual(['orders'])
+    expect(appsOpenedBy(caps('orders.lookup'))).toEqual([])
   })
 })

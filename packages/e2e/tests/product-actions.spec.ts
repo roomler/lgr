@@ -86,7 +86,7 @@ async function expectReservation(page: Page, p: any): Promise<void> {
   await expect(dialog).toContainText(`${p.name} (${p.sku})`)
   // The sources come for this article: it has free stock in the seeded warehouses.
   await expect(dialog.getByRole('radio').first()).toBeVisible()
-  await expect(page).toHaveURL(/\/invoicing\/reservations(\?|$)/)
+  await expect(page).toHaveURL(/\/orders\/reservations(\?|$)/)
   expect(page.url()).not.toContain('productId')
 }
 

@@ -19,6 +19,8 @@
     "inventoryDesc": "Products, stock, movements, valuations",
     "invoicing": "Invoicing",
     "invoicingDesc": "Contacts, invoices, payments",
+    "orders": "Orders & Deliveries",
+    "ordersDesc": "Customer and supplier orders, reservations, deliveries",
     "trade": "Trade",
     "tradeDesc": "Products, stock, invoices, contacts, payments",
     "payroll": "Payroll",
@@ -58,6 +60,8 @@
     "inventoryDesc": "Products, stock, movements, valuations",
     "invoicing": "Invoicing",
     "invoicingDesc": "Contacts, invoices, payments",
+    "orders": "Orders & Deliveries",
+    "ordersDesc": "Customer and supplier orders, reservations, deliveries",
     "trade": "Trade",
     "tradeDesc": "Products, stock, invoices, contacts, payments",
     "payroll": "Payroll",
@@ -147,6 +151,7 @@
     "internalOrdersHint": "from customers",
     "externalOrdersHint": "to suppliers",
     "reservations": "Reservations",
+    "deliveries": "Deliveries",
     "creditNotes": "Credit Notes",
     "posTerminal": "POS Terminal",
     "contacts": "Contacts",
@@ -198,6 +203,12 @@
     "sequences": "Sequences",
     "backup": "Backup & restore",
     "fiscalYears": "Fiscal Years"
+  },
+  "orders": {
+    "deliveries": {
+      "comingTitle": "The deliveries list is coming",
+      "comingHint": "The deliveries of the sales documents will be listed here: view, details, create and storno."
+    }
   },
   "auth": {
     "login": "Sign In",
