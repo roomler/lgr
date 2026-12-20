@@ -84,8 +84,11 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   its own) and then only follow it, read only (`helper.rs#follow`). The helper makes it by its resume path
   (`reconcile`, then `back_watch` or the attempt's watch). Never add a stop to a CLI path: on Windows the stop waits up
   to `HELPER_STOP_WAIT`, and a console that dies in it left nothing running and nothing to start it. A way back's
-  mark is woken for by the version left's supervisor; an attempt of another version is not (each run would take
-  `restart_lost`'s backup), so `update apply` killed before the helper's start leaves the version before running.
+  mark is woken for by the version left's supervisor; since #1414 `update apply`'s attempt is too
+  (`updates.rs#apply_wake_due`), but ONLY while the service still names the version that runs (the switch not
+  made): never once it names the attempt's version, whose lost restart would take `restart_lost`'s backup at every
+  wake, never for a pointer that cannot be read, a package's or the helper's own attempt, or a pointing fault.
+  `update install-bundle --start` hands over the same way (#1414 F5, `package_steps`: no `Step::Stop` exists).
 - ⚠ **After ANY stop or restart of the helper's own, ONE step makes the state's version serve:
   `helper.rs#ensure_serving`** (mend 6), under the update lock. Never handle "after the stop" in a path of its own;
   call it (`reconcile`, `turn`, `switch_to_offered`, `go_back`, `restart_lost`, `back_watch` at its start, its lost
@@ -113,7 +116,9 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   for it. Never when nothing answers (a person's stop), while a pointing fault stands, or after a return judged failed.
 - ⚠ **`wait_to_retry` ends with the helper's unit on Linux** (`TimeoutStartSec`, 10 h, 45 min on older packages;
   no timer, the path unit is touched only by a supervisor): the status says until when (`Returned.retried_until`,
-  `pointer::helper_run_limit`) and that after it only the service's next start takes it up. Never claim "no end".
+  `pointer::helper_run_limit`) and that after it only the service's next start takes it up. Never claim "no end"
+  while that holds; since #1414 it does not while the helper's own restart is in force
+  (`pointer::helper_restart_in_force`, `turns`'s `until`): systemd starts the run again a minute after its limit.
 - A person's stop during a watch is NOT told from a failure (mend 5, F4): systemd and the SCM tell a clean stop from a
   crash, but the helper's own stop with a refused start looks the same, and the helper now starts the service then.
 - ⚠ The return's record ends (`Returned.ended`, kept as history) when a later version is confirmed
@@ -134,11 +139,29 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   and applies them again (idempotent steps).
 - ⚠ The supervisor that runs during the mark is the version gone back to's: only a B47 supervisor wakes the
   helper for a mark (`updates.rs#mark_wake_due`, every 15 s, a minute apart); an older one leaves it to the
-  service's next start. The wake is spawned at the supervisor's own start (`updates.rs#spawn_wake`, `main.rs`
+  helper's own restart (#1414, below) or the service's next start. The wake is spawned at the supervisor's own start (`updates.rs#spawn_wake`, `main.rs`
   BEFORE `mongod::bootstrap`, which loops while a mongod does not come up), never inside `Updates::run`, which
   needs the HTTPS client, the boot nonce and valid update settings. It wakes too while, with no attempt, the state
   names another version than the one that runs (a return saved and not made), and while a return is not judged;
   never for a return judged failed, unless a supervisor started after that verdict runs the version returned to.
+- ⚠ **A run of the helper that ends abnormally while the state `needs_a_run` is started again by its OWN service
+  manager** (#1414 F1, `helper.rs#keep_restart`, at each turn and at the run's end): a drop-in beside its unit
+  (`Restart=on-failure`, `RestartSec=60`, `pointer::HELPER_RESTART_DROPIN`) or the SCM's failure actions (three
+  restarts a minute apart, the non-crash flag on), on while a switch, a way back, a return not judged or a start
+  owed with nothing running is marked, off otherwise; never a timer or a task, which would need a unit of its own
+  kept in step with the version the helper's pointer names. A person's stop (`systemctl stop`, `Stop-Service`,
+  the MSI's) is never restarted, on either platform, and `back_word` says so when the version gone back to
+  predates the wake (`MARK_WAKE_SINCE`, 0.1.17). ⚠ Never write `Restart=` for the oneshot below systemd 244
+  (`pointer::SYSTEMD_ONESHOT_RESTART`): an older one refuses to load the unit, and the helper never runs again.
+  The drop-in goes with `service uninstall` and the postrm on a removal.
+- ⚠ **A start of the helper is checked** (#1414 F2, `World::hand_over`, `helper.rs#handed_over`): a start asked
+  while a run ends merges into it (systemd's oneshot) or finds it running (the SCM), and nothing takes the mark up.
+  A run seen holding its mark for `HAND_OVER_HOLD` (10 s), or the mark taken up, counts; a run seen and gone, or
+  none in `HAND_OVER_GRACE` (15 s), is started once more; then `not_taken_word` says nothing makes it yet, that
+  nothing was stopped, and what wakes the helper (the supervisor that runs, when it wakes for marks; else a
+  person or the service's next start, never "the supervisor" while the service does not run, F3), and the command
+  ends in `NOT_TAKEN_UP` (3) without following. A run that looked for an update while a way back was marked takes
+  it up before it ends (`marked_meanwhile`, `Turn::Done`).
 - ⚠ **An unreadable `HOME.json` refuses** the way back, `update apply` and `update status`'s answer for `update back`,
   naming the file (`ReleaseLines::read(...)?`), and closes the gate as busy (`updates.rs#desktop_line` returns
   `Err`): never `unwrap_or_default()` or a fallback to the kept line, which read it as a release that says nothing.
