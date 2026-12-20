@@ -3,6 +3,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { unlink } from 'fs/promises'
 import { randomUUID } from 'crypto'
+import { formatFixed } from 'config/price-precision'
 
 export async function createWorkbook(): Promise<{ workbook: ExcelJS.stream.xlsx.WorkbookWriter; tmpFile: string }> {
   // ⚠ Never the clock alone: two exports in one millisecond shared a file, each writing over the other's rows, and the first to finish deleted it under the second.
@@ -182,8 +183,9 @@ export function toExcelDate(d: Date | string | undefined | null): Date | null {
   return new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()))
 }
 
+/** An amount to the cent, a half away from zero, of its decimal value and never its float noise (`formatFixed`, #1420). */
 export function formatCurrency(value: number): string {
-  return value.toFixed(2)
+  return formatFixed(Number(value) || 0, 2)
 }
 
 export function formatDate(date: Date): string {

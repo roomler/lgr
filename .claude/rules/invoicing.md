@@ -118,4 +118,6 @@ asks for the same; a column the user sorts by wins. Under the number, in either 
   zero, as the formatter (`ui-shared/format`, Intl on the decimal value) does.
 - **A formatter takes a number to fifteen significant digits before Intl rounds it** (`number-display.ts#withDecimalPoint`,
   the PDFs' `money()`; #1373): a sum of full-precision lines can land a hair under a half cent (0.05 × 1.1 + 0.022 × 5
-  is `0.16499999999999998`), which Intl alone shows 0.16 for 0.165. A new display formatter does the same.
+  is `0.16499999999999998`), which Intl alone shows 0.16 for 0.165. A new display formatter does the same. A plain-text
+  amount in a print or a sheet goes through `config/price-precision#formatFixed` (`line-format#money`,
+  `excel/base.excel#formatCurrency`), which does it too (#1420), never `toFixed(2)`.

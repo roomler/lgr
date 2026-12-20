@@ -1,4 +1,5 @@
 import { markdownToPdf, mdText, fmtDate } from './base.pdf.js'
+import { formatFixed } from 'config/price-precision'
 
 /**
  * One person's payslip as a PDF (#830), printed by the shared renderer every markdown form uses.
@@ -71,7 +72,8 @@ export function payslipLabels(sent: Record<string, unknown> | undefined): Paysli
   return out
 }
 
-const money = (n: number | undefined) => (Number(n) || 0).toFixed(2)
+/** A half away from zero, of the decimal value and never its float noise (`formatFixed`, #1420). */
+const money = (n: number | undefined) => formatFixed(Number(n) || 0, 2)
 
 /** The markdown the PDF is printed from. Exported so what it says can be asserted without Chrome. */
 export function buildPayslipMarkdown(data: PayslipPdfData, labels: PayslipPdfLabels = PAYSLIP_PDF_LABELS): string {
