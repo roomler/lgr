@@ -34,7 +34,8 @@ export function usersPageButtons(viaCloud: boolean): UsersPageButtons {
 
 /**
  * A page loaded before its server was linked still posts the user form, and a linked server refuses it with 409
- * `invite_only`: its words, never the server's message; so does `credentials_are_theirs` (#1411 mend 5). Null for every
+ * `invite_only`: its words, never the server's message; so do `credentials_are_theirs` (#1411 mend 5) and `change_on_account`
+ * (#1426). Null for every
  * other refusal, which the page shows as before.
  */
 export function userFormRefusalKey(e: unknown): string | null {
@@ -42,6 +43,8 @@ export function userFormRefusalKey(e: unknown): string | null {
   if (code === 'invite_only') return 'settings.inviteErrors.invite_only'
   // #1411 (mend 5): a page loaded before the person confirmed their email still offers their address.
   if (code === 'credentials_are_theirs') return 'settings.addressProvenHint'
+  // #1426: the admin's own address (and a proven admin's own password) is changed on their account page.
+  if (code === 'change_on_account') return 'settings.ownAddressHint'
   return null
 }
 

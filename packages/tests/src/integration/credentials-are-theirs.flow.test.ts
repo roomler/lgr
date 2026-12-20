@@ -8,7 +8,9 @@ import { createTestOrg, createTestUser } from '../helpers/factories'
 import { openMailbox, type Mailbox } from '../helpers/mailbox'
 import { Identity, IdpCode, Invite, LoginThrottle, OAuthHandoff, Role, User } from 'db/models'
 import { inviteDao } from 'services/dao/invite.dao'
-import { inviteMailKeysOf } from 'services/biz/login-throttle.service'
+import { ADMIN_RESETS_PER_ADDRESS, addNowKeysOf, adminResetKeysOf, inviteMailKeysOf } from 'services/biz/login-throttle.service'
+import { applyAdminIdentityEdit } from 'services/biz/identity/identity.service'
+import { requestPasswordReset, resetPassword } from 'services/biz/identity/account.service'
 
 /**
  * #1411, mend 5: what review 4 found after a proof of the address ended every credential set before it.
@@ -25,6 +27,10 @@ import { inviteMailKeysOf } from 'services/biz/login-throttle.service'
  * invitation alone, before it asked whose it was: a stranger spent the owner's allowance. N2: "Add now" for an unproven
  * address mails the invitation that proves it. N3: the org picker named an invitation's org and role to whoever held an
  * account at an address nothing proved. N5: a proof also ends the person's open sign-in hand-offs.
+ *
+ * #1426 (review 5's probes made tests): T1, the admin edit's in-transaction re-check is what refuses a proof that lands
+ * between its two checks; T4, an administrator's reset links are limited per org and address, under a per-address
+ * ceiling; T5, "Add now" for an unproven coworker mails no more than an invitation's own mail allows.
  */
 
 let app: Elysia
@@ -319,5 +325,134 @@ describe('N5: a proof ends the person\'s open sign-in hand-offs', () => {
     expect(((await OAuthHandoff.findById(byPerson._id).lean().exec()) as any).usedAt).toBeInstanceOf(Date)
     expect(((await OAuthHandoff.findById(byMember._id).lean().exec()) as any).usedAt).toBeInstanceOf(Date)
     expect(((await OAuthHandoff.findById(someoneElse._id).lean().exec()) as any).usedAt).toBeUndefined()
+  })
+})
+
+describe('#1426 T1: the admin edit asks again inside its transaction', () => {
+  it('a proof that lands between the first check and the write is refused there (`credentials_are_theirs`)', async () => {
+    const E = await orgWithAdmin('mallory-t1')
+    const lena = `${next('lena')}@x.test`
+    const made = await post(`/api/org/${E.orgId}/user`, { email: lena, username: next('l'), password: `adm-${randomUUID()}`, firstName: 'Lena', lastName: 'L' }, E.token)
+    expect(made.status).toBe(200)
+    const member: any = await User.findOne({ orgId: E.orgId, email: lena }).exec()
+    const LENA = `lena-own-${randomUUID()}`
+    const Q = `q-${randomUUID()}`
+    // Lena's reset (her first proof) lands right after the edit's FIRST check read her address as unproven: the read of
+    // `emailVerified` outside any transaction.
+    const realExists = (Identity as any).exists
+    let fired = false
+    ;(Identity as any).exists = function (this: unknown, ...args: unknown[]) {
+      const q: any = realExists.apply(this, args)
+      const realExec = q.exec.bind(q)
+      q.exec = async () => {
+        const r = await realExec()
+        if (!fired && JSON.stringify(args[0] ?? {}).includes('emailVerified')) {
+          fired = true
+          await requestPasswordReset(lena)
+          const token = linkMailedTo(lena, RESET)
+          expect(token).toBeDefined()
+          await resetPassword(token!, LENA)
+        }
+        return r
+      }
+      return q
+    }
+    let outcome: string
+    try {
+      outcome = await applyAdminIdentityEdit(member, E.orgId, { password: Q }, { iid: String(E.identity._id) })
+        .then(() => 'applied', (e: any) => `refused:${e?.code}`)
+    } finally {
+      ;(Identity as any).exists = realExists
+    }
+    expect(fired).toBe(true)
+    expect(outcome).toBe('refused:credentials_are_theirs')
+    const after = await personOf(lena)
+    expect([after.emailVerified, after.passwordSetBy]).toEqual([true, 'self'])
+    expect((await login(lena, LENA)).status).toBe(200)
+    expect((await login(lena, Q)).status).toBe(401)
+  })
+})
+
+describe('#1426 T4: one org\'s administrator never spends another org\'s reset links for a shared person', () => {
+  it('three per org and address, under a ceiling per address that all the orgs together reach', async () => {
+    const saved = { ...config.loginThrottle }
+    Object.assign(config.loginThrottle, { enabled: true })
+    try {
+      const lena = `${next('lena')}@x.test`
+      const lenaId: any = await Identity.create({ email: lena, password: await Bun.password.hash(OWN), passwordSetBy: 'self', emailVerified: true, isActive: true, firstName: 'Lena', lastName: 'L' })
+      const orgs = [await orgWithAdmin('t4-e'), await orgWithAdmin('t4-x'), await orgWithAdmin('t4-y'), await orgWithAdmin('t4-z')]
+      const members: any[] = []
+      for (const o of orgs) members.push(await createTestUser(o.org._id, { email: lena, identityId: lenaId._id } as any))
+      const send = (i: number) => post(`/api/org/${orgs[i]!.orgId}/user/${members[i]._id}/reset-link`, {}, orgs[i]!.token).then(r => r.status)
+      const sentBefore = mailbox.sent.length
+
+      const fromE: number[] = []
+      for (let k = 0; k < 4; k++) fromE.push(await send(0))
+      expect(fromE).toEqual([200, 200, 200, 429])
+      // X's administrator is not held by what E's sent (review 5's T4: 429 before).
+      const fromX: number[] = []
+      for (let k = 0; k < 3; k++) fromX.push(await send(1))
+      expect(fromX).toEqual([200, 200, 200])
+      expect(await LoginThrottle.exists({ key: adminResetKeysOf(orgs[0]!.orgId, lena)[0], lockedUntil: { $gt: new Date() } })).not.toBeNull()
+      expect(await LoginThrottle.exists({ key: adminResetKeysOf(orgs[1]!.orgId, lena)[0], lockedUntil: { $gt: new Date() } })).not.toBeNull()
+
+      // The ceiling: every org together mails the address no more than ADMIN_RESETS_PER_ADDRESS links in the window.
+      const rest: number[] = []
+      for (let k = 0; k < 3; k++) rest.push(await send(2))
+      for (let k = 0; k < 2; k++) rest.push(await send(3))
+      expect(ADMIN_RESETS_PER_ADDRESS).toBe(10)
+      expect(rest).toEqual([200, 200, 200, 200, 429])
+      expect(mailbox.sent.slice(sentBefore).filter(m => mailbox.to(m).toLowerCase() === lena).length).toBe(ADMIN_RESETS_PER_ADDRESS)
+      // Her own "Forgot password" keeps its allowance.
+      expect((await post('/api/auth/password/forgot', { email: lena }, undefined, { 'x-real-ip': '203.0.113.78' })).status).toBe(200)
+    } finally {
+      Object.assign(config.loginThrottle, saved)
+      await LoginThrottle.deleteMany({}).exec()
+    }
+  })
+})
+
+describe('#1426 T5: "Add now" for an unproven coworker is limited as the invitation\'s mail is', () => {
+  it('per invitation and actor, counted only for a mail that went out, and refused before anything is made', async () => {
+    const saved = { ...config.loginThrottle }
+    Object.assign(config.loginThrottle, { enabled: true })
+    try {
+      // A administers its org and works in B with the coworker, whose address nothing proved.
+      const A = await orgWithAdmin('adder')
+      const B: any = await createTestOrg({ name: `B ${next('o')}` } as any)
+      await createTestUser(B._id, { email: A.member.email, identityId: A.identity._id } as any)
+      const co = `${next('co')}@x.test`
+      const coId: any = await Identity.create({ email: co, password: await Bun.password.hash(OWN), passwordSetBy: 'admin', emailVerified: false, isActive: true, firstName: 'Co', lastName: 'W' })
+      await createTestUser(B._id, { email: co, identityId: coId._id } as any)
+
+      const sentBefore = mailbox.sent.length
+      const answers: string[] = []
+      for (let i = 0; i < 5; i++) {
+        const r = await post(`/api/org/${A.orgId}/user/add-existing`, { email: co }, A.token)
+        answers.push(`${r.status}:${r.body?.invited ?? r.body?.code}`)
+      }
+      expect(answers).toEqual(['200:true', '200:true', '200:true', '429:invite_mail_limit', '429:invite_mail_limit'])
+      expect(mailbox.sent.slice(sentBefore).filter(m => mailbox.to(m).toLowerCase() === co).length).toBe(3)
+      const invites: any[] = await Invite.find({ orgId: A.orgId, targetEmail: co }).lean().exec()
+      expect(invites.length).toBe(1)
+      const [pair, perAddress] = addNowKeysOf(String(invites[0]._id), String(A.identity._id), co)
+      expect(await LoginThrottle.exists({ key: pair, lockedUntil: { $gt: new Date() } })).not.toBeNull()
+      expect((await LoginThrottle.findOne({ key: perAddress }).lean().exec() as any)?.failures).toBe(3)
+      // Nobody was added on the way.
+      expect(await User.exists({ orgId: A.orgId, identityId: coId._id })).toBeNull()
+
+      // Another administrator of A, who works with the coworker too, is not held by the first one's clicks.
+      const otherEmail = `${next('a2')}@admin.test`
+      const other: any = await Identity.create({ email: otherEmail, password: await Bun.password.hash(OWN), passwordSetBy: 'self', emailVerified: true, isActive: true, firstName: 'A', lastName: 'Two' })
+      await createTestUser(A.org._id, { email: otherEmail, identityId: other._id } as any)
+      await createTestUser(B._id, { email: otherEmail, identityId: other._id } as any)
+      const asOther = await post('/api/auth/switch', { orgId: A.orgId }, (await login(otherEmail, OWN)).body.token)
+      expect(asOther.status).toBe(200)
+      const byOther = await post(`/api/org/${A.orgId}/user/add-existing`, { email: co }, asOther.body.token)
+      expect([byOther.status, byOther.body?.inviteId]).toEqual([200, String(invites[0]._id)])
+    } finally {
+      Object.assign(config.loginThrottle, saved)
+      await LoginThrottle.deleteMany({}).exec()
+    }
   })
 })

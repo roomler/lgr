@@ -106,19 +106,37 @@ export async function recordPasswordResetRequest(email: string, ip?: string): Pr
 }
 
 /**
- * #1411 (mend 5): an administrator's "Send a reset link" (`POST /org/:orgId/user/:id/reset-link`), limited per address
- * in a key of its own: no inbox is flooded, and the person's own "Forgot password" keeps its whole allowance.
+ * #1411 (mend 5): an administrator's "Send a reset link" (`POST /org/:orgId/user/:id/reset-link`), limited in keys of its
+ * own: no inbox is flooded, and the person's own "Forgot password" keeps its whole allowance.
+ *
+ * #1426: keyed by the ORG and the address (`reset-admin:<org>|<address>`, three in the window), under a per-address
+ * ceiling above it (`reset-admin-addr:<address>`, {@link ADMIN_RESETS_PER_ADDRESS}). Keyed by the address alone, one
+ * org's administrator spent the allowance of every other org's for a person they share: E's admin sent three, and X's
+ * admin got 429 for Lena. The ceiling still caps what all of her orgs together mail her.
  */
-const adminResetKey = (email: string) => `reset-admin:${email.trim().toLowerCase()}`
+export const ADMIN_RESETS_PER_ADDRESS = 10
 
-export async function adminResetRetryAfterSeconds(email: string): Promise<number> {
-  if (!loginThrottleEnabled()) return 0
-  return lockedFor([adminResetKey(email)])
+function adminResetKeys(orgId: string, email: string): Keyed[] {
+  const address = email.trim().toLowerCase()
+  return [
+    { key: `reset-admin:${orgId.trim().toLowerCase()}|${address}`, max: RESETS_PER_ADDRESS },
+    { key: `reset-admin-addr:${address}`, max: ADMIN_RESETS_PER_ADDRESS },
+  ]
 }
 
-export async function recordAdminReset(email: string): Promise<void> {
+/** The keys an administrator's reset link counts under ({@link adminResetKeys}), for the tests. */
+export function adminResetKeysOf(orgId: string, email: string): string[] {
+  return adminResetKeys(orgId, email).map(k => k.key)
+}
+
+export async function adminResetRetryAfterSeconds(orgId: string, email: string): Promise<number> {
+  if (!loginThrottleEnabled()) return 0
+  return lockedFor(adminResetKeys(orgId, email).map(k => k.key))
+}
+
+export async function recordAdminReset(orgId: string, email: string): Promise<void> {
   if (!loginThrottleEnabled()) return
-  await bump([{ key: adminResetKey(email), max: RESETS_PER_ADDRESS }], { backoff: false })
+  await bump(adminResetKeys(orgId, email), { backoff: false })
 }
 
 // ── Activation links (#1411, mend 2) ─────────────────────────────────────────────────────────
@@ -208,6 +226,64 @@ export async function inviteMailRetryAfterSeconds(inviteId: string, identityId: 
 export async function recordInviteMail(inviteId: string, identityId: string, ip?: string): Promise<void> {
   if (!loginThrottleEnabled()) return
   await bump(inviteMailKeys(inviteId, identityId, ip), { backoff: false })
+}
+
+/**
+ * #1426: "Add now" for a coworker whose address nothing proved mails them an invitation (`account.service.ts#
+ * inviteToConfirm`), and every click mailed. Limited as the invitation's own mail is: per invitation and actor
+ * (`add-now:<invite>|<actor>`, three in the window), under a per-address ceiling (`add-now-addr:<address>`,
+ * {@link ADMIN_RESETS_PER_ADDRESS}) that no single org reaches alone. Counted only for a mail that went out. Before the
+ * invitation exists (the first click for an address and role) only the ceiling is read.
+ */
+function addNowKeys(inviteId: string | null, actor: string, email: string): Keyed[] {
+  const keys: Keyed[] = [{ key: `add-now-addr:${email.trim().toLowerCase()}`, max: ADMIN_RESETS_PER_ADDRESS }]
+  if (inviteId) keys.unshift({ key: `add-now:${inviteId.trim().toLowerCase()}|${actor.trim().toLowerCase()}`, max: RESETS_PER_ADDRESS })
+  return keys
+}
+
+/** The keys an "Add now" mail counts under ({@link addNowKeys}), for the tests. */
+export function addNowKeysOf(inviteId: string | null, actor: string, email: string): string[] {
+  return addNowKeys(inviteId, actor, email).map(k => k.key)
+}
+
+export async function addNowRetryAfterSeconds(inviteId: string | null, actor: string, email: string): Promise<number> {
+  if (!loginThrottleEnabled()) return 0
+  return lockedFor(addNowKeys(inviteId, actor, email).map(k => k.key))
+}
+
+export async function recordAddNowMail(inviteId: string, actor: string, email: string): Promise<void> {
+  if (!loginThrottleEnabled()) return
+  await bump(addNowKeys(inviteId, actor, email), { backoff: false })
+}
+
+// ── A person's change of their own address (#1426) ──────────────────────────────────────────
+//
+// `POST /auth/email` mails a code to the NEW address. Limited per person (`email-change:<person>`, every request counted,
+// so a session cannot spray addresses) and per new address (`email-change-addr:<address>`, so no inbox is flooded),
+// whether or not the address is taken: the answer, and what is counted, are the same either way.
+
+export const EMAIL_CHANGES_PER_PERSON = 5
+
+function emailChangeKeys(identityId: string, email: string): Keyed[] {
+  return [
+    { key: `email-change:${identityId.trim().toLowerCase()}`, max: EMAIL_CHANGES_PER_PERSON },
+    { key: `email-change-addr:${email.trim().toLowerCase()}`, max: RESETS_PER_ADDRESS },
+  ]
+}
+
+/** The keys a change of address counts under ({@link emailChangeKeys}), for the tests. */
+export function emailChangeKeysOf(identityId: string, email: string): string[] {
+  return emailChangeKeys(identityId, email).map(k => k.key)
+}
+
+export async function emailChangeRetryAfterSeconds(identityId: string, email: string): Promise<number> {
+  if (!loginThrottleEnabled()) return 0
+  return lockedFor(emailChangeKeys(identityId, email).map(k => k.key))
+}
+
+export async function recordEmailChange(identityId: string, email: string): Promise<void> {
+  if (!loginThrottleEnabled()) return
+  await bump(emailChangeKeys(identityId, email), { backoff: false })
 }
 
 // ── The counters ────────────────────────────────────────────────────────────────────────────

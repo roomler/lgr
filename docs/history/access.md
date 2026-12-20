@@ -635,3 +635,48 @@ else chooses what signs in as them.
   NodePort is reached through that proxy alone. `client-ip.ts` needed no change.
 - Tests: `credentials-are-theirs.flow.test.ts` (G both ways, the list's mark, the reset link's limits, N1, N2, N3, N5),
   `backup-identities.flow.test.ts` (N6, and the trusted replace), `add-existing-member.flow.test.ts` (N2).
+
+## A person changes their own address by a code mailed to the new one (2026-12-20, #1426)
+
+The fifth review of #1411 found nothing blocking, and five follow-ups. The first was a regression #1411 brought.
+
+- **A proven person could not change their own address anywhere.** Mend 5 asked `adminCredentialsRefusal` for an
+  admin's edit of their own row too, so a proven admin got 409 `credentials_are_theirs` ("send them a reset link") for
+  their own address, and `PUT /auth/profile` takes only the name. That hit the 13 proven people on production and every
+  new self-registered person. Now the account page changes it (`identity/address-change.service.ts`, the coordinator's
+  ruling):
+  - `POST /auth/email { email, currentPassword }` proves the password and mails an 8-character code to the NEW
+    address. The code is stored only as an HMAC, lasts 15 minutes, takes five tries, and only the newest one is open.
+    It is bound to the person, the new address and the address held when it was asked.
+  - `POST /auth/email/confirm { code, newPassword }` changes the address and proves it in one transaction, through
+    `addressTurns`: `change`, then `mail`. The two existing kinds compose, so no new kind was added. The password
+    chosen there becomes the account's only one. Every provider link, every session, every on-prem credential and
+    every open link ends. The route gives the confirming browser a fresh session and refresh token (it survives; the
+    others end), and the old address gets a notice naming the new one.
+  - An address that is someone else's is answered exactly as a free one, with the same work, and its mail says it is
+    taken (no code). The confirmation re-checks the address and answers `email_taken` if it was taken meanwhile.
+  - Limits: five requests per person (only those that proved the password) and three codes per new address. Wrong
+    passwords count under the password change's own sign-in key.
+  - The users form never changes the admin's own address, proven or not, nor a proven admin's own password: 409
+    `change_on_account`, and the dialog points to the account page. A shared admin still gets `identity_shared`. On a
+    linked master both steps answer `edit_on_lgrai`, as before.
+  - Decided: the current password is asked at the request (a session alone must not change what recovers the
+    account), and a new password at the confirmation (every proof of an address by mail is reset-grade since #1411).
+    A person who signs in only with a provider sets a password first, by the mailed link.
+- **Reset links per org** (review 5's T4): `reset-admin:<address>` let E's admin send three links and leave X's admin a
+  429 for the person they share. The key is now `reset-admin:<org>|<address>` (three), under a per-address ceiling
+  `reset-admin-addr:<address>` (`ADMIN_RESETS_PER_ADDRESS`, ten).
+- **"Add now" is limited** (T5): every click on an unproven coworker mailed the invitation. It is limited as the
+  invitation's own mail is: `add-now:<invite>|<actor>` (three) under `add-now-addr:<address>` (ten), read before
+  anything is made, counted only for a mail that went out (429 `invite_mail_limit`).
+- **An IdP code carries `tv`**: `authorize` stores the agreeing session's `tv` on the `IdpCode`, and `redeem` refuses a
+  code whose person's `tokenVersion` moved since. A change of role (`endSessionsOf`) ends sessions but spends no code,
+  and the session check caches for a minute, so such a code signed in on the person's new version. A code without
+  `tv`, issued before this change, is refused; codes last 60 seconds.
+- **T1 is a test**: the admin edit's re-check inside its transaction is now held by a test that lands a reset (the first
+  proof) between the edit's two checks.
+- `.claude/rules/access.md` passed its size with these rules, so its #1411 section moved whole into the part
+  `access/address-proof.md`, beside this one.
+- Tests: `own-address-change.flow.test.ts` (new: the users form's refusal, the whole change, an attacker with a session,
+  a taken address, an address taken meanwhile, the limits, a provider-only person, a linked master),
+  `credentials-are-theirs.flow.test.ts` (T1, T4, T5), `sign-in-with-lgr.flow.test.ts` (the code's `tv`).

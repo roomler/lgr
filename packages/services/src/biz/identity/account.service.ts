@@ -18,6 +18,7 @@ import { forgetIdentity, forgetMembership, verifyPassword } from './session.serv
 import { revokeRefreshTokensOf } from './refresh-token.service.js'
 import { isLinkedMaster } from '../node/link.js'
 import { recordAuditEntry } from '../audit-log.service.js'
+import { addNowRetryAfterSeconds, recordAddNowMail } from '../login-throttle.service.js'
 
 /**
  * The person's own account (multi-org sign-in, Phase 4): their password and their name, and the
@@ -586,12 +587,23 @@ export interface InvitedToConfirm {
  * to the address, with the role chosen, is made (or the org's open one for that address and role is reused) and mailed.
  * Accepting it mails the code that proves the address (`confirmsAddressFirst`), and joins only then. ⚠ goran's open
  * question: a staffer whose address is not a real mailbox can never prove it, so never joins a second org this way.
+ *
+ * #1426: every click mailed. Limited as the invitation's own mail is (`login-throttle.service.ts#addNowKeys`): per
+ * invitation and actor, under a per-address ceiling, read BEFORE anything is made, and counted only for a mail that went
+ * out. Past it the click makes nothing and mails nothing: 429 `invite_mail_limit`.
  */
 async function inviteToConfirm(actor: AddingActor, org: IOrg, address: string, roleId: string): Promise<InvitedToConfirm> {
   const open = await Invite.findOne({ orgId: org._id, targetEmail: address, assignRoleId: roleId, status: 'active', existingMember: { $ne: true } })
     .sort({ createdAt: -1 })
     .exec()
   const reuse = open && inviteDao.validate(open).valid && !isWithheldInviteCode(open.code) ? open : null
+  const who = String(actor.iid ?? actor.id)
+  // A throttle that cannot be read fails OPEN, as the sign-in's does.
+  const retryAfter = await addNowRetryAfterSeconds(reuse ? String(reuse._id) : null, who, address).catch(err => {
+    logger.warn({ err }, 'Add now throttle read failed')
+    return 0
+  })
+  if (retryAfter > 0) throw new IdentityError('invite_mail_limit')
   const invite = reuse ?? (await inviteDao.createInvite({ orgId: String(org._id), inviterId: actor.id, targetEmail: address, assignRoleId: roleId }))
   if (!reuse) {
     await recordAuditEntry({
@@ -601,6 +613,7 @@ async function inviteToConfirm(actor: AddingActor, org: IOrg, address: string, r
   const inviter = await User.findOne({ _id: actor.id, orgId: org._id }, { firstName: 1, lastName: 1, email: 1 }).lean().exec()
   const inviterName = `${inviter?.firstName ?? ''} ${inviter?.lastName ?? ''}`.trim() || inviter?.email || 'LGR'
   const email = await mailInvite(invite, { _id: org._id, name: org.name, settings: { locale: org.settings?.locale, timezone: org.settings?.timezone } }, inviterName)
+  if (email?.sent) await recordAddNowMail(String(invite._id), who, address).catch(err => logger.warn({ err }, 'Add now throttle write failed'))
   return { invited: true, invite, email }
 }
 
@@ -708,10 +721,10 @@ export async function freeUsername(orgId: unknown, base: string): Promise<string
 
 // ── The reset email ─────────────────────────────────────────────────────────────────────────
 
-type Locale = 'en' | 'bg' | 'de' | 'mk'
+export type Locale = 'en' | 'bg' | 'de' | 'mk'
 
 /** The language of the org the person was last in, else their first org's, else English. */
-async function localeOf(identity: IIdentity): Promise<Locale> {
+export async function localeOf(identity: Pick<IIdentity, '_id' | 'lastOrgId'>): Promise<Locale> {
   const orgId = identity.lastOrgId ?? (await User.findOne({ identityId: identity._id }, { orgId: 1 }).lean().exec())?.orgId
   const org = orgId ? await Org.findById(orgId, { 'settings.locale': 1 }).lean().exec() : null
   const locale = (org as any)?.settings?.locale

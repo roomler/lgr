@@ -9,10 +9,11 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser } from '../helpers/factories'
 import { makeNodeStub, nodeEnrollBody } from '../helpers/node-stub'
 import { createApiApp } from '../../../api/src/api.js'
-import { Identity } from 'db/models'
+import { Identity, IdpCode } from 'db/models'
 import { forgetAllHomes, homeNewOrg } from 'db/home/home'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz/node/node.service'
 import { sessionFor } from 'services/biz/auth.service'
+import { endSessionsOf } from 'services/biz/identity/session.service'
 import { redirectAllowed } from 'services/biz/idp/idp.service'
 import { acceptedIdpKeys, signAssertion, verifyAssertion } from 'services/biz/idp/idp-token'
 import { ephemeralSigningKey } from 'services/biz/crypto/ed-jws'
@@ -159,6 +160,31 @@ describe('the server redeems the code', () => {
     await enrollNode({ ...nodeEnrollBody(other, ENROLL), code: enroll } as any, [ENROLL])
     const otherToken = (await issueNodeToken(other.assertion({ sub: other.nodeId, audience: TOKEN }), [TOKEN])).token
     expect((await redeem(code3, three.verifier, otherToken)).status).toBe(400)
+  })
+})
+
+describe('#1426: the code is tied to the agreeing session\'s version of the person', () => {
+  it('carries the session\'s `tv`, and a change of the person\'s version since refuses it', async () => {
+    const p = await aPersonAndTheirServer()
+    const redeem = (code: string, verifier: string) => call(p.app, 'POST', '/api/node/v1/idp/redeem', p.nodeToken, { code, codeVerifier: verifier, redirectUri: REDIRECT })
+
+    const one = pkce()
+    const code = await aCode(p, one.challenge)
+    const row: any = await IdpCode.findOne({ identityId: p.identity._id }).sort({ createdAt: -1 }).lean().exec()
+    expect(row.tv).toBe(p.identity.tokenVersion ?? 0)
+    // The session's version moves after the consent (a change of role ends every session, and spends no code): the
+    // session that agreed is over, so its code signs nobody in.
+    expect(await endSessionsOf(p.identity._id)).toBe(true)
+    const late = await redeem(code, one.verifier)
+    expect([late.status, (await late.json()).code]).toEqual([400, 'invalid_grant'])
+
+    // A code issued on the person's current version still works.
+    const fresh = await (await jwt()).sign({ ...(await sessionFor(p.member, (await Identity.findById(p.identity._id).exec())!)), exp: Math.floor(Date.now() / 1000) + 3600 })
+    const two = pkce()
+    const r = await call(p.app, 'POST', '/api/idp/authorize', fresh, { clientId: p.nodeId, orgId: p.orgId, redirectUri: REDIRECT, state: 'state-0123456789abcdef', codeChallenge: two.challenge, codeChallengeMethod: 'S256' })
+    expect(r.status).toBe(200)
+    const code2 = new URL((await r.json()).redirect).searchParams.get('code')!
+    expect((await redeem(code2, two.verifier)).status).toBe(200)
   })
 })
 

@@ -1,0 +1,130 @@
+---
+paths:
+  - "packages/services/src/biz/identity/**"
+  - "packages/services/src/biz/auth.service.ts"
+  - "packages/services/src/biz/oauth.service.ts"
+  - "packages/services/src/biz/login-throttle.service.ts"
+  - "packages/services/src/biz/idp/**"
+  - "packages/services/src/biz/backup/**"
+  - "packages/api/src/controllers/auth.controller.ts"
+  - "packages/api/src/controllers/user.controller.ts"
+  - "packages/api/src/controllers/invite.controller.ts"
+  - "packages/db/src/models/auth-token.model.ts"
+  - "packages/web/src/modules/portal/views/account/**"
+  - "packages/tests/src/integration/*address*"
+---
+
+# Rules and traps: Access: people, orgs, sessions, roles: A proof or a change of an address
+
+Part of [`access.md`](../access.md), the rule of its area: a proof or a change of a person's address (`addressTurns`), activation, reset and invitation codes, codes as credentials, restores of people, a proven address's credentials, a person's change of their own address, the reset-link, "Add now" and IdP code limits
+The #1411 section stands here as it stood in [`access.md`](../access.md) until #1426 moved it whole, to keep that file under its size. Why each one exists: [`docs/history/access.md`](../../../docs/history/access.md).
+
+## A mailed link that proves the address ends every credential set before it (#1411)
+
+- ⚠ **A proof of an address, or a change of it, ends what came before it, through ONE function**
+  (`identity.service.ts#addressTurns`, mend 4): `provenByMail`, `provenByProvider`, B40's `acceptNodeInvite` `reset`,
+  `adminActivated` (`registrant`), `applyAdminIdentityEdit` and the feed's `afterPersonChange` (`change`). Each drops
+  EVERY provider link, the person's and the memberships', verified or not (but the one making a provider's proof), and
+  ends every session; a change leaves the password and makes the address unproven (probes E, E2: a verified link
+  crossed a change and a proof). A new path that proves or changes an address calls it; a link is never kept for being
+  `verified`.
+
+- ⚠ **A proof of the address by ANY channel ends every credential set before it** (pre-account takeover): a provider's
+  (`provenByProvider`, above), and a link or code mailed to the address (`identity.service.ts#provenByMail`). An
+  activation link, of a membership (`auth.service.ts#activateMembership`) or of a person (`activatePerson`), always; a
+  reset link (`account.service.ts#resetPassword`) when it is the FIRST proof; an invitation's address code (below). In
+  one transaction with the use of the code: the password becomes the one the reader chose (`passwordSetBy: self`, the
+  legacy copies too, and the memberships' own provider links go), the address is proven and the person live,
+  `tokenVersion` moves, `endCredentialsOf` revokes every refresh family, tombstones every `OnpremCredential` and ends
+  every open reset, activation and confirmation token, and a provider link nobody confirmed goes. Any new place that
+  sets `emailVerified` from a mailed link or code goes through it.
+- ⚠ **The activation asks for the password** (`POST /auth/activate { userId | identityId, token, newPassword }`, 12 to
+  256 characters, else 422 before anything is read); the registration's password never survives it (nothing reliably
+  tells the registering browser from another). The activating browser gets the login's own answer
+  (`auth.controller.ts#sessionAfterActivation`), read after the activation.
+- A link that proves nothing (no address, or not the person's current one) activates nothing: one answer for every
+  refusal, 400 `Invalid or expired activation token`, a code of the wrong length too (mend 3: a 7-character link of
+  before #1411 is a bad link, never a 422; the page refuses it at once, `join-view.ts#readActivationLink`). A refused
+  code that matched is spent; a proven person's membership link activates and rotates nothing (`unproven`).
+- ⚠ **An administrator's switch-on never makes a registrant's password live** (mend 2): `register()` and
+  `registerForServerInvite` mark it `passwordSetBy: 'registration'`, and `auth.service.ts#adminActivated`
+  (`PUT /user/:id { isActive: true }`), for an unproven address and a registrant's password (`registration`, or `self`
+  on a person who never activated), ends it in one transaction and mails the activation link.
+- ⚠ **No sign-in is refused for an unproven address** (the coordinator's ruling): 81 of production's 94 active people
+  sign in with an `admin` or `legacy` password at one (store staff). Never add such a refusal.
+- ⚠ **An invitation pinned to an address nothing proved is accepted only with a code mailed to it** (mend 3,
+  `account.service.ts#confirmsAddressFirst`: `targetEmail` and `emailVerified` not true, WHATEVER `passwordSetBy` says).
+  An account at an address proves nothing of its mailbox: "Add user" makes one at any address, then an admin's
+  `PUT /user/:id { password }`, the holder's own password change, or an address change to another's make it anyone's.
+  `joinOrgByInvite` mails B40's code (`member-confirmation.service.ts#mailAddressConfirmation`, `confirms: 'address'`,
+  no `proposalId`) and joins nothing; `POST /invite/:code/confirm { confirmation, newPassword }` redeems it, proves the
+  address by `provenByMail` (reset-grade) and only then joins (`confirmAddressByInvite`; a membership here answers the
+  org session). `/auth/orgs` lists such an invitation marked `confirmAddress`; the org picker sends the person to the
+  invitation page. Mend 2's refusal of a registrant (`pinnedRefused`, `invite_address_unproven`) is gone. ⚠ Mend 4:
+  `/auth/orgs` lists it WITHOUT its code (`inviteId`; `POST /auth/invitations/:inviteId/mail` mails it), and
+  `addExistingMember` makes no new membership for an unproven address (`invite_instead`).
+- ⚠ **A one-time code is a credential, and so is an invitation's code: none is stored readable or leaves in a backup**
+  (mend 3). A membership's activation code is 256 bits and stored as its SHA-256 (`Code.tokenHash`,
+  `code.dao.ts#hashActivationCode`), as every `AuthToken`. `Code` and `OAuthHandoff` are operational, in no bundle
+  (`backup-bundle.service.ts#OPERATIONAL_COLLECTIONS`); every invitation's code is withheld from a bundle
+  (`withoutInviteCodes`), and the mail log keeps a mail's body without its one-time link (`email.service.ts`
+  `logBody` / `withoutLink`; a bundle strips older rows' links, `withoutMailedLinks`). The rest are global (no `orgId`)
+  or hashed. A new one-time secret is hashed AND out of bundles; `backup-identities.flow.test.ts` (probe A) holds a
+  built bundle to it.
+- ⚠ **No wrong code spends a link, and the throttle names the address** (mend 3): a stranger's misses never lock a
+  person out of their own link. `/auth/activate` counts refusals under `activate-pair:<ip>|<link>` and `activate-ip:`
+  (`login-throttle.service.ts#activationKeys`), never a key of the link alone. ⚠ It reads the lock only AFTER a code was
+  refused (mend 4): a correct code always passes. `/activate/resend` is limited as `/password/forgot` is. `ACTIVATION_TOKEN_TTL_MINUTES` defaults
+  to 60.
+- ⚠ **The org-slug OAuth path signs in through a membership only as its person would**
+  (`identity/person-admits.ts#personAdmits`, mend 2).
+- ⚠ **A restore inserts a person with their credentials only from a bundle this server made**
+  (`backup/restore-bounds.ts#bundleTrusted`: its SHA-256 is a `BackupRun`'s or a restore's safety bundle's). From any
+  other bundle a missing person comes with no password, no provider link and `emailVerified: false`
+  (`withoutCredentials`); its memberships without passwords and links, linked only to a person this restore added or
+  the one this org's live membership names (`untrustedMembership`); its `UNTRUSTED_RESTORE_SKIPS` (desktop keys and
+  enrolment codes, and since mend 3 its INVITATIONS with their `join.*` records) not written; its roles as they are (they
+  reach only this org); a row of another org refuses it (`untrustedRefusal`). ⚠ After a total loss of the database no
+  bundle is trusted (the records of what this server made went with it): the org, its data, roles and memberships come
+  back, every person proves their address (a reset) to sign in, and the org invites people again. Mend 4: its
+  inspection and report name the people (addresses to a system administrator only) and roles it adds (`untrustedAdmits`).
+- ⚠ **Every restore gives each restored invitation a fresh random code** (mend 4, probe F, `restoredInvites`): a
+  bundle's `withheld-…` stand-in opens nothing (`findByCode`), and no list shows one.
+- ⚠ **An untrusted restore never changes a LIVE membership row** (mend 5, N6, `liveMembershipsKept`): such rows are left
+  out, its `User` section is a merge in a replace too, and `admits.changedRoles` names the live roles it rewrites.
+- ⚠ **A proven address's credentials are its person's** (mend 5, G): an admin's write of another's password or address
+  asks ONE check, `identity.service.ts#adminCredentialsRefusal` (`identity_shared`, then `credentials_are_theirs` for
+  `emailVerified`); the admin mails `POST /org/:orgId/user/:id/reset-link`. Else the admin of the org planted before
+  the proof sets the password it ended. A new admin path that writes someone's credentials calls it.
+- Mend 5: the invitation's mail asks ownership FIRST (`ownInvitation`) and counts only a sent mail, per invitation and
+  person (N1); `/auth/orgs` gives an unproven holder only `{ inviteId, confirmAddress }` (N3); "Add now" for an unproven
+  coworker mails a pinned invitation (N2); a proof spends IdP codes and OAuth hand-offs (N5).
+
+## A person changes their own address by a code mailed to the new one (#1426)
+
+- ⚠ **A person's own address changes only by a code mailed to the NEW address** (`identity/address-change.service.ts`):
+  `POST /auth/email { email, currentPassword }` mails it, `POST /auth/email/confirm { code, newPassword }` changes the
+  address and proves it in ONE transaction by `addressTurns` `change` then `mail` (reset-grade: the password chosen
+  there becomes the account's only one, and every provider link, session, on-prem credential and open link ends; the
+  route signs the confirming browser in again, and the old address is told). The users form never changes the admin's
+  OWN address, proven or not, nor a proven admin's own password (409 `change_on_account`): a session alone never
+  changes what recovers the account, so the request asks the current password, and a wrong one counts under the
+  password change's own sign-in key (`#password`). On a linked master both steps answer `edit_on_lgrai`.
+- ⚠ **A new address that is someone else's is answered exactly as a free one** (the same status, body and work: a
+  token written, spent at once, and a mail sent): its mail says the address is taken and holds no code. Never answer
+  `email_taken` at the request; the confirmation may, since only the mailbox's reader holds a code.
+- The code is B40's kind: 8 characters, its HMAC under a label of its own (`lgr-email-change/1`), 15 minutes, five tries,
+  only the newest open, bound to the person, the new address (`email`) and the address held when it was asked
+  (`fromEmail`). A global `AuthToken`, so in no bundle; in no answer and no log (`log: false`). Limited per person
+  (`email-change:<person>`, five, counting only requests that proved the password) and per new address
+  (`email-change-addr:<address>`, three).
+- ⚠ **An administrator's reset links are limited per org and address, under a per-address ceiling**
+  (`login-throttle.service.ts#adminResetKeys`: `reset-admin:<org>|<address>`, three; `reset-admin-addr:<address>`,
+  `ADMIN_RESETS_PER_ADDRESS`), never by a key of the address alone: one org's administrator then spent every other org's
+  links for a person they share. "Add now"'s mail (`account.service.ts#inviteToConfirm`) is limited the same way
+  (`add-now:<invite>|<actor>`, three, under `add-now-addr:<address>`), read before anything is made and counted only for
+  a mail that went out (429 `invite_mail_limit`).
+- ⚠ **An IdP code carries the agreeing session's `tv`, and the redemption refuses it once the person's `tokenVersion`
+  moved** (`idp.service.ts#redeem`; a code without one is refused): a session that a password change, a turn of the
+  address or a change of role ended is still honoured for up to a minute (`identityStillValid`'s cache), and a code it
+  issued must not outlive that.

@@ -120,6 +120,8 @@ export async function idpClient(input: { clientId: string; redirectUri: string; 
 /** The person agreed: a 60-second code for this server, this redirect and this browser. */
 export async function authorize(input: {
   identityId: string
+  /** The agreeing session's `tv` (#1426): the code signs in only while the person's `tokenVersion` is still it. */
+  tv: number
   amr: readonly string[]
   clientId: string
   orgId: string
@@ -146,6 +148,7 @@ export async function authorize(input: {
     redirectUri: input.redirectUri,
     codeChallenge: input.codeChallenge,
     amr: [...new Set(input.amr.length ? input.amr : ['pwd'])].slice(0, 5),
+    tv: input.tv,
     expiresAt: new Date(now.getTime() + CODE_TTL_MS),
   })
   return { code }
@@ -157,6 +160,11 @@ const invalidGrant = () => new IdpError(400, 'invalid_grant', 'The code is unkno
  * The server redeems a code: claimed once (a conditional update), then checked against this server,
  * the redirect and the verifier. A mismatch spends the code. The answer is an assertion on the
  * person and the membership as they are NOW.
+ *
+ * #1426: and only while the person's `tokenVersion` is still the one of the session that agreed (`tv` on the code). A
+ * code carries no `tv` of its own otherwise: issued by a session that a password change, a proof or a change of the
+ * address, or a change of role had ended (the minute's cache still honoured it), it signed in on the person's NEW
+ * version. A code without one (issued before #1426) proves nothing and is refused.
  */
 export async function redeem(node: any, input: { code: string; codeVerifier: string; redirectUri: string }, now = new Date()): Promise<{ assertion: string; expiresAt: Date }> {
   const key = idpIssuerKey()
@@ -179,6 +187,7 @@ export async function redeem(node: any, input: { code: string; codeVerifier: str
     User.findOne({ _id: row.userId, orgId: row.orgId, identityId: row.identityId, isActive: true }).select('_id').lean(),
   ])
   if (!identity?.isActive || !member) throw new IdpError(403, 'not_a_member', 'That person is no longer a member there.')
+  if (typeof row.tv !== 'number' || row.tv !== (identity.tokenVersion ?? 0)) throw invalidGrant()
   const { jws, expiresAt } = signAssertion({
     aud: String(node._id),
     sub: String(row.identityId),
