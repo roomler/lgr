@@ -78,10 +78,18 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   (`ReturnEnd::NothingRuns`, `BackEnd::ReturnWaits`, `wait_to_retry`). Only the version's own start failing its watch
   judges it failed: the status says both failed and a person must act (`Returned::said`, `update status`'s
   `WAY BACK AND RETURN FAILED`), and the helper is woken no more for it until a start after that verdict.
+- ⚠ **A person's command NEVER stops the service (mend 7, F1)**: `update back` (`helper.rs#back_with`) and `update
+  apply` while the service runs (`switch_by_hand`) ask, make the person's waits (60 s in flight, called off; the
+  silent API's second yes) BEFORE the mark, write the mark under the lock, let it go, start the helper (a service of
+  its own) and then only follow it, read only (`helper.rs#follow`). The helper makes it by its resume path
+  (`reconcile`, then `back_watch` or the attempt's watch). Never add a stop to a CLI path: on Windows the stop waits up
+  to `HELPER_STOP_WAIT`, and a console that dies in it left nothing running and nothing to start it. A way back's
+  mark is woken for by the version left's supervisor; an attempt of another version is not (each run would take
+  `restart_lost`'s backup), so `update apply` killed before the helper's start leaves the version before running.
 - ⚠ **After ANY stop or restart of the helper's own, ONE step makes the state's version serve:
   `helper.rs#ensure_serving`** (mend 6), under the update lock. Never handle "after the stop" in a path of its own;
   call it (`reconcile`, `turn`, `switch_to_offered`, `go_back`, `restart_lost`, `back_watch` at its start, its lost
-  restart and its return, `return_watch`, `back_with`). It reads what the state names, what the pointer names and
+  restart and its return, `return_watch`, `switch_by_hand` with nothing running). It reads what the state names, what the pointer names and
   what runs (`stays_down`, 15 s; `!running()` only right after a stop the caller waited for); nothing runs: it starts
   what the pointer names; another version runs: it restarts ONLY when the pointer names the state's version
   (`restart_other`), never on an unmoved pointer. A refused start and a failed pointing are counted on the state
@@ -92,7 +100,17 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   (`updates.rs#mark_wake_due_at`). Words say what runs: on Linux a refused `systemctl restart` stops nothing; on
   Windows a firewall rule failed after `install_at` leaves the service on the new version (`back_said`). The pointer
   is still tried twice (`point_twice`), and `data_dir()` is read BEFORE the stop. `count_today` counts no day while
-  a return says a person must act.
+  a return says a person must act. Nothing written before a start stops it (mend 7, N3): a state that cannot be read
+  or saved is said loudly, and the service is started all the same.
+- ⚠ **`ServingFault.pointing` means the pointer names ANOTHER version** (mend 7, F3): `reconcile` drops it once the
+  pointer names `current` (never a wait, never a turn's fault: an attempt is watched at once), and `update status`
+  reads the pointer (`said_at`). A pointing that moved the pointer and failed after it (Windows' firewall rule) is
+  `rest`, retried once due with no stop and no restart. A new decision keeps only `ServingFault::decided_again()` (a
+  refused start while nothing runs): the mark, `update apply`'s mark, a switch not made, a package's switch.
+- ⚠ **A restart accepted and then lost is OWED** (mend 7, F2, `helper.rs#owed_restart`, `ServingFault.restarted`):
+  a `Resumed::Nothing` turn that finds another version answering while the pointer names `current` restarts it
+  through `ensure_serving` (`After.lost`), the first at once, then a minute doubled to 16 minutes, and the wake waits
+  for it. Never when nothing answers (a person's stop), while a pointing fault stands, or after a return judged failed.
 - ⚠ **`wait_to_retry` ends with the helper's unit on Linux** (`TimeoutStartSec`, 10 h, 45 min on older packages;
   no timer, the path unit is touched only by a supervisor): the status says until when (`Returned.retried_until`,
   `pointer::helper_run_limit`) and that after it only the service's next start takes it up. Never claim "no end".
@@ -128,13 +146,16 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   (`readsBack`, `oldestDesktop`, read whole or refused: a release is never cut without them) and read by the helper
   as `install.rs#ReleaseLines`, never by `HomeManifest`, whose test literals other blocks hold. Bump `readsBack` with
   the release: `unit/release-lines.test.ts` fails one that is not older than `Cargo.toml`'s version.
-- ⚠ **A release whose `oldestDesktop` is set is kept from masters before 0.1.16 (B47's first release) by two
+- ⚠ **A release whose `oldestDesktop` is set is kept from masters before 0.1.17 (B47's first release) by two
   checks**, since such a master never reads the line: lgr-deploy's `promote-server-release.sh` reads it from the
-  signed bundles and refuses while `NODE_MIN_MASTER_VERSION` is below 0.1.16, and writes it as
+  signed bundles and refuses while `NODE_MIN_MASTER_VERSION` is below 0.1.17, and writes it as
   `SERVER_RELEASE_OLDEST_DESKTOP`; global's `/server-release` then offers it only to a master whose User-Agent says
-  `lgr-server/<version>` 0.1.16 or later (`server-release.service.ts#offeredTo`, fails closed; a pre-release is read
+  `lgr-server/<version>` 0.1.17 or later (`server-release.service.ts#offeredTo`, fails closed; a pre-release is read
   by its base version). Never drop the second
   because the minimum is raised: a master below the minimum stays connected for updates and still asks for the offer.
+  ⚠ 0.1.17, not 0.1.16: master said 0.1.16 from #1073 on, before B47, so #1410 set `Cargo.toml` to 0.1.17 (mend 7,
+  N7). This repo bumps the server's version in its own commit ahead of a cut, never at it: name a threshold only
+  for a version whose every build carries the feature.
 - ⚠ The gate reads the fifth line from the newest version on disk above the one that runs and not failed, and keeps
   it for its offer (`state/update-desktop-need.json`); a till with no reported `appVersion` counts as below it.
   `update apply` asks the tills only when the release has the line, and with no API answer switches.

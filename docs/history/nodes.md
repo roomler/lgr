@@ -2113,6 +2113,22 @@ another version only when the pointer names the state's, counts a refused start 
 service down only when it stays down. The restore's count of what is newer than a backup taken before an update
 counts notifications by when they were made and read, and refuses a section whose model says not when it wrote.
 
+The sixth fresh review (mend 7) found that every stop the helper made went through `ensure_serving`, and that the
+person's own command still stopped the service itself: on Windows `update back` waited up to half an hour for the
+stop, silently, and a console closed, a Ctrl-C or a dropped session in that wait left the service stopped with no
+helper and no supervisor to start it, until a reboot. The coordinator ruled that the command never stops the service:
+`update back` asks and waits as before, writes the mark, starts the helper and then only follows it, read only,
+saying each step and that the window may be closed; the helper makes the way back by the path that already took up a
+mark, and the version left's supervisor wakes it while the mark stands. `update apply` does the same while the
+service runs. A restart that `systemctl` accepted and then lost, after the helper's own way back, left the failed
+version serving while the wake started a helper every minute that did nothing: such a restart is now owed and made
+again at doubled waits, and the wake waits for it. A pointing fault outlived its cause after a package or `update
+apply` pointed the service, holding an attempt's watch for up to 16 minutes and making the status say the server ran
+another version: it now ends once the service names the state's version, and the firewall rule that failed after a
+pointing is said and retried as what it is. A state that cannot be read or saved never keeps a start from being made.
+The server's version went to 0.1.17 in this pull request, and the fifth line is trusted from 0.1.17 on (global's
+`offeredTo` and lgr-deploy's promote check): master had said 0.1.16 since #1073, before B47.
+
 ## The people a linked server made before invitations get their person (2026-12-20, FR-20.42, A.6.8, B40)
 
 Before B29 a linked server made people itself ("Add user"). Such a person lived only on the server; the cloud's copy
