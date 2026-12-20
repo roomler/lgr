@@ -1921,6 +1921,59 @@ row's path is the master's to choose.
   the server in any collection the copy carried, lgrai.app aborted and unfrozen, the code kept and read back),
   `integration/reseed.flow.test.ts` (a re-seed and an aborted one of an org whose copy holds an employee).
 
+## Settled: the way back stays open for days (2026-12-19, FR-20.123, B46)
+
+A confirmed version used to be final at once: within seconds the supervisor released the contract steps and the
+compatibility routine raised the database, so a fault seen in the next morning's trade met a version that could not
+be left. The owner ruled seven days (2026-12-15). `UpdateState.confirmation` now says since when the known good
+version is confirmed, the dates it ran on and whether it is settled; the helper counts a date when the supervisor
+wakes it and the API of that version serves, and settles it on the seventh, or on `lgr-server update settle`. While
+the way back is open the contract steps stay held, the compatibility version is not raised, a unique index that
+waits is not built, and no newer version is switched to; the status's `update.wayBack` and its `reason` say until
+when, and ride in the health frame. Every new unique index is declared as one of three
+(`packages/db/src/indexes/unique-indexes.ts`), against the 106 the models declared before.
+
+The review closed every edge the same way, failing closed while the way back is open: every start of the API is
+held then, whatever version starts; `install::plan` lets no other version in over a damaged current home, and a
+first install is settled only where the state names no known good version; a `state.json` missing beside a version
+on disk holds as an unreadable one does, until `lgr-server update settle` writes a settled record for the version
+that serves; a migration that builds a unique index is a contract step or declared
+(`unit/migration-unique-indexes.test.ts`, with 0010 and 0025 as the settled baseline); and a unique index's id keys
+on the options that change what is unique (`partialFilterExpression`, `collation`, `sparse`).
+
+The second review found that `update settle` on a missing state could settle a version no watch had confirmed, even
+while its watch ran. It now refuses, writing nothing, while another update holds the update lock or a run of the
+helper holds its own mark (`update/helper-run.lock`, held from the run's start to its end, its watch outside the
+update lock included; the command waits 30 s for either to end), and on a missing state until the version that
+serves has run clean by the watch's own test (`helper.rs#ran_clean`: its supervisor and its API each the watch's
+clean seconds) and the service's pointer can be read and names it. What it writes is marked `unproven`, which the
+status says. Every settle records and logs who asked, as `settledBy: "person:<OS user>"` (the uid and its name or
+sudo's user on Linux, the account on Windows). The normal settle also refuses while the API that serves is not the
+state's `current`. A first install cut after its rename and before its save is installed again by the same package
+(its version found whole is excluded from the disk check as a new one is), while a master that updated keeps
+`previous` on disk and still reads `StateMissing`. `uniqueIndexId` reads `sparse: false` as absent. The loop's look
+is one function (`updates.rs#held_look`), so its hold and its choice of a missing state's way back are tested.
+
+The coordinator granted B46 these lines outside its paths, each for the reason named:
+- `packages/server/src/config.rs` and `packages/server/src/stop_limit.rs`: one `..Default::default()` in each one's
+  `UpdateState` test literal, which lists every field;
+- `packages/server/src/main.rs`: the `UpdateAction::Settle` variant and its dispatch beside `Commit`
+  (`lgr-server update settle`);
+- `.github/workflows/server-release.yml`: `update settle` right after `confirmed $v2`, in the Windows MSI step
+  (`& $exe update settle`, with its `Fail` guard) and in the Linux .deb step
+  (`sudo $root/installer/lgr-server update settle || fail ...`), because the lane installs a newer version next,
+  which B46 refuses until the way back is settled;
+- `packages/tests/src/integration/reference-feed.flow.test.ts` (the census): `unique-indexes.ts` counted once in
+  the catalogue list, since its baseline names the DIN catalogue's model, a name and no row;
+- `plan/fr-20/owners.toml`: B46's own new files on its list (`unique-indexes.ts` and the three tests);
+- `packages/tests/src/unit/migration-unique-indexes.test.ts`: the ratchet over `packages/migrations/src/migrations`,
+  with its baseline list, no released migration touched;
+- `docs/architecture/updates-without-a-gap.md`: one sentence in row 66, the exception of a settle from a missing
+  state;
+- `.claude/rules/nodes/lan-ca.md`: the section on the LAN CA's rotation, moved whole out of `nodes/supervisor.md`
+  to keep that part under 40 000 characters, with its row in `nodes.md`. The held-out question of
+  `docs/tools/docs-find-heldout.tsv` that names it still names `nodes/supervisor.md`.
+
 ## A request waits for the API (2026-12-19, FR-20.124, B49)
 
 - Every way into a master reaches the API through one `ingress::Way` per round (`Upstream::way`): `forward` for the
