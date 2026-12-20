@@ -6367,6 +6367,37 @@
         "home_thawed": "Its organization has just become writable on this server again: it holds until its page speaks again, and a till with a fiscal device holds the full 90 seconds",
         "key_rotated": "Its key was renewed since its page last spoke: its page is heard again once its app renews its access"
       }
+    },
+    "rollout": {
+      "title": "Rollout of version {version}",
+      "offered": "Offered to the tills: {version}",
+      "open": "Tills take it one at a time",
+      "stopped": "Stopped",
+      "stoppedByFailure": "Stopped: it failed on a till ({reason})",
+      "holder": "{name} holds the turn",
+      "step": {
+        "asked": "asked for its turn",
+        "confirmed": "about to install: its printing is refused",
+        "installing": "installing",
+        "started": "started on the new version, checking",
+        "going_back": "going back to the version before"
+      },
+      "silent": "Nothing heard from it for 15 minutes since its install. It finishes, or goes back, by itself at its next start.",
+      "first": "First till: {name}",
+      "passed": "Passed: {count}",
+      "failed": "Failed on: {names}",
+      "waiting": "Waiting for their turn: {names}",
+      "goOn": "Go on without it",
+      "stop": "Stop",
+      "releaseAgain": "Release again",
+      "makeFirst": "Make it the first till",
+      "done": "Done",
+      "none": "No till has taken a version yet."
+    },
+    "wait": {
+      "day": "Waits for a free moment since {time}",
+      "days": "Has waited {days} days for a free moment",
+      "advice": "This till is never free long enough to update. Restart LGR Desktop on it at a quiet moment: it installs the waiting version as it starts."
     }
   },
   "identity": {

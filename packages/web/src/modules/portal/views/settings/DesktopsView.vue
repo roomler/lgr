@@ -40,6 +40,46 @@
       />
     </div>
 
+    <!--
+      #1287, "The turn": the shop's rollout of the version offered. The tills take it one at a time, never on a till
+      that sells. Who holds the turn and where it is, the first till, which passed, failed and wait; *Go on without
+      it* for a till silent since its install, *Stop*, and *Release again* after a stop or a failure.
+    -->
+    <v-card v-if="rollout" variant="outlined" class="mb-4" data-testid="desktops-rollout">
+      <v-card-title class="text-subtitle-1 d-flex align-center flex-wrap ga-2">
+        {{ $t('desktops.rollout.title', { version: rollout.version }) }}
+        <v-chip size="small" variant="tonal" :color="rollout.state === 'stopped' ? 'error' : 'info'" data-testid="rollout-state">
+          {{ rollout.state === 'stopped'
+            ? (rollout.stoppedBy === 'failure' ? $t('desktops.rollout.stoppedByFailure', { reason: rollout.stopReason ?? '—' }) : $t('desktops.rollout.stopped'))
+            : $t('desktops.rollout.open') }}
+        </v-chip>
+      </v-card-title>
+      <v-card-text>
+        <div v-if="rollout.turn" data-testid="rollout-holder">
+          {{ $t('desktops.rollout.holder', { name: tillName(rollout.turn.desktopId) }) }}:
+          {{ $t(`desktops.rollout.step.${rollout.turn.step}`) }}
+        </div>
+        <v-alert v-if="rollout.turn?.silent" type="warning" density="compact" variant="tonal" class="my-2" data-testid="rollout-silent">
+          {{ $t('desktops.rollout.silent') }}
+        </v-alert>
+        <div v-if="rollout.firstTillId" data-testid="rollout-first">{{ $t('desktops.rollout.first', { name: tillName(rollout.firstTillId) }) }}</div>
+        <div>{{ $t('desktops.rollout.passed', { count: rollout.passed.length }) }}</div>
+        <div v-if="rollout.failed.length">{{ $t('desktops.rollout.failed', { names: rollout.failed.map(f => tillName(f.desktopId)).join(', ') }) }}</div>
+        <div v-if="rollout.waiting.length">{{ $t('desktops.rollout.waiting', { names: rollout.waiting.map(w => tillName(w.desktopId)).join(', ') }) }}</div>
+      </v-card-text>
+      <v-card-actions>
+        <v-btn v-if="rollout.turn?.silent || waitsForFirst" v-cap="'desktops.manage'" variant="text" color="warning" data-testid="rollout-go-on" @click="rolloutAction('go-on')">
+          {{ $t('desktops.rollout.goOn') }}
+        </v-btn>
+        <v-btn v-if="rollout.state === 'open'" v-cap="'desktops.manage'" variant="text" color="error" data-testid="rollout-stop" @click="rolloutAction('stop')">
+          {{ $t('desktops.rollout.stop') }}
+        </v-btn>
+        <v-btn v-else v-cap="'desktops.manage'" variant="text" color="primary" data-testid="rollout-release" @click="rolloutAction('release')">
+          {{ $t('desktops.rollout.releaseAgain') }}
+        </v-btn>
+      </v-card-actions>
+    </v-card>
+
     <v-data-table-server
       :headers="headers"
       :items="items"
@@ -113,6 +153,16 @@
           </template>
           <div v-for="line in recoveryDetails(item.updateRecovery)" :key="line">{{ line }}</div>
         </v-tooltip>
+        <!-- #1287: a till that has waited a day for a free moment is marked; after three, listed as a crash loop is. -->
+        <v-tooltip v-if="waitDays(item) >= 1" location="top" max-width="360">
+          <template #activator="{ props }">
+            <v-chip v-bind="props" :color="waitDays(item) >= 3 ? 'error' : 'warning'" size="x-small" variant="tonal" class="mt-1" :data-testid="`update-wait-${item.id}`">
+              {{ waitDays(item) >= 3 ? $t('desktops.wait.days', { days: waitDays(item) }) : $t('desktops.wait.day', { time: formatDateTime(item.updateWait!.since!) }) }}
+            </v-chip>
+          </template>
+          <div v-if="waitDays(item) >= 3">{{ $t('desktops.wait.advice') }}</div>
+          <div v-else>{{ $t('desktops.wait.day', { time: formatDateTime(item.updateWait!.since!) }) }}</div>
+        </v-tooltip>
       </template>
 
       <template #item.os="{ item }">
@@ -162,6 +212,10 @@
             <v-list-item :disabled="item.status !== 'active'" @click="handleUpdate(item)">
               <template #prepend><v-icon size="small">mdi-update</v-icon></template>
               <v-list-item-title>{{ $t('desktops.updateNow') }}</v-list-item-title>
+            </v-list-item>
+            <v-list-item v-if="offered" :disabled="item.status !== 'active'" @click="makeFirst(item)">
+              <template #prepend><v-icon size="small">mdi-update</v-icon></template>
+              <v-list-item-title>{{ $t('desktops.rollout.makeFirst') }}</v-list-item-title>
             </v-list-item>
             <v-list-item :disabled="item.status !== 'active'" @click="openRotate(item)">
               <template #prepend><v-icon size="small">mdi-key-change</v-icon></template>
@@ -429,7 +483,52 @@ async function loadTillStates() {
     tillStates.value = Object.fromEntries((data?.tills ?? []).map((s: TillState) => [s.desktopId, s]))
   } catch { /* the rows stand without it; the next refresh asks again */ }
 }
-watch(items, () => { void loadTillStates() })
+watch(items, () => { void loadTillStates(); void loadRollout() })
+
+// ── #1287: the shop's rollout, and how long a till has waited for a free moment ───────────────
+interface Rollout {
+  version: string; state: 'open' | 'stopped'; stoppedBy: string | null; stopReason: string | null; firstTillId: string | null
+  turn: null | { desktopId: string; step: string; since: string; installingAt: string | null; refusing: boolean; legacy: boolean; silent: boolean }
+  passed: string[]; failed: Array<{ desktopId: string; reason: string | null }>; skipped: string[]; waiting: Array<{ desktopId: string; since: string; reason: string }>
+}
+const offered = ref<string | null>(null)
+const rollouts = ref<Rollout[]>([])
+/** The rollout of the version offered, else the newest. */
+const rollout = computed(() => rollouts.value.find(r => r.version === offered.value) ?? rollouts.value[0] ?? null)
+/** The first till named has neither passed nor been gone on without, and holds no turn: the others wait for it. */
+const waitsForFirst = computed(() => {
+  const r = rollout.value
+  return !!r?.firstTillId && !r.passed.includes(r.firstTillId) && !r.skipped.includes(r.firstTillId) && r.turn?.desktopId !== r.firstTillId
+})
+async function loadRollout() {
+  try {
+    const { data } = await httpClient.get(`${appStore.orgUrl()}/desktops/rollout`)
+    offered.value = data?.offered ?? null
+    rollouts.value = data?.rollouts ?? []
+  } catch { /* the rows stand without it; the next refresh asks again */ }
+}
+function tillName(id: string) {
+  return (items.value as Desktop[]).find(d => d.id === id)?.name ?? id
+}
+async function rolloutAction(action: 'go-on' | 'stop' | 'release') {
+  const r = rollout.value
+  if (!r) return
+  await httpClient.post(`${appStore.orgUrl()}/desktops/rollout/${encodeURIComponent(r.version)}/${action}`, {})
+  showSnackbar(t('desktops.rollout.done'), 'success', 3000)
+  await loadRollout()
+}
+async function makeFirst(item: Desktop) {
+  if (!offered.value) return
+  await httpClient.post(`${appStore.orgUrl()}/desktops/rollout/${encodeURIComponent(offered.value)}/first`, { desktopId: item.id })
+  showSnackbar(t('desktops.rollout.done'), 'success', 3000)
+  await loadRollout()
+}
+const DAY_MS = 24 * 60 * 60 * 1000
+/** Whole days a fetched version has waited for a free moment on this till: 1 marks it, 3 lists it with the crash loops. */
+function waitDays(item: Desktop): number {
+  const since = item.updateWait?.since ? Date.parse(item.updateWait.since) : NaN
+  return Number.isFinite(since) ? Math.floor((Date.now() - since) / DAY_MS) : 0
+}
 
 // ── Presence ────────────────────────────────────────────────────────────────────────────────
 function presenceColor(p: string) {

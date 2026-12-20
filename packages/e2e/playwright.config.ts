@@ -47,6 +47,7 @@ export default defineConfig({
         'shell-rail.spec.ts',
         // FR-30 G (#795): the first load: a clean sign-in page, one language, the drag library with its picker, caching.
         'first-load.spec.ts',
+        'desktops-rollout.spec.ts',
       ],
     },
     {

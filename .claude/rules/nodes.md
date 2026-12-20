@@ -172,6 +172,28 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   refuses the Replace, fail-closed (`uncountedSections`, mend 6): a new model with no `timestamps` needs its line
   in `WRITTEN_AT`, or such a backup can no longer be restored over the data.
 
+## The turn (B56, #1287)
+
+- ⚠ **The turn is the rollout's record, never a process's memory** (`DesktopRollout`, one per org and version, class
+  N, only the org's home writes it): ask and confirm are compare-and-sets on `rev`, so of two tills one wins (row 47).
+  A turn taken back after 2 minutes, or a legacy hold run out, is read free by everyone (`turnFree`) and written so
+  by the next write: never add a sweep that frees it, and never free one whose `installing` was acknowledged.
+- ⚠ **Every word of the holder is matched by the turn's name, and its version** (`takeTurnWord`): a word of an
+  earlier turn, or of a version the turn has left, is acknowledged and acted on in nothing (row 90), but a verdict,
+  which is kept under the version it names. `installing` is acknowledged (`ack: true`) only to the holder of the turn
+  it names, while that turn is not taken back: the shell starts its installer on nothing else.
+- ⚠ From that yes until `started`, or until the turn comes back, nothing prints on the till's devices: at the device's
+  turn, and sooner at the doors of a sale, a storno, a counter receipt and a counter refund, before anything is written,
+  by the device and by the till's token (`till_updating`, 409).
+- ⚠ A turn is taken back after 2 minutes without a word, only while `installing` is not acknowledged; `installing` is
+  acknowledged only to the holder. A word of an earlier turn or of a version the turn has left is acknowledged and acted
+  on in nothing; a verdict of one is kept under its version (row 90).
+- ⚠ **`GET /api/desktop/v1/update` writes** (it gives a shell from before the turn the turn, row 71): listed in
+  `route-class.ts#GET_WRITERS`. A shell of the turn says `turn=1` there, and is served as always.
+- ⚠ **The gate's `tillTurn`**: absent or null is "cannot say", and the gate stays shut, as busy
+  (`updates.rs#till_turn_from`). An API and its supervisor ship together, so a supervisor of B56 under an API
+  without it is shut until the API is too.
+
 ## The two-node harness (FR-20 plan Part F.2, step T-1)
 
 - ⚠ WebSocket close codes 1005/1006/1015 are only ever REPORTED: passing one to `close()` throws, and

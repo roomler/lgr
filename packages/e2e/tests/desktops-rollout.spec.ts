@@ -1,0 +1,101 @@
+/**
+ * #1287, "The turn" (FR-20 B56, step 3): the Desktops page shows the shop's rollout and its actions, and marks a till
+ * that has waited a day for a free moment, listing it after three with the advice to restart its shell.
+ *
+ * The page's three reads (the desktops, their till states, the rollout) are answered in the browser (`page.route`), so
+ * the spec needs no till and writes nothing: the rollout's own logic and its routes are the suite's
+ * (`integration/till-turn.flow.test.ts`). What is held here is what a person sees and what each button sends.
+ */
+import { test, expect, type Page, type Request } from '@playwright/test'
+import { loginAsAdmin } from './helpers/login'
+
+const DAY = 24 * 60 * 60 * 1000
+const TILL_A = 'aaaaaaaaaaaaaaaaaaaaaaaa'
+const TILL_B = 'bbbbbbbbbbbbbbbbbbbbbbbb'
+const TILL_C = 'cccccccccccccccccccccccc'
+
+function desktop(id: string, name: string, waitDays: number | null) {
+  return {
+    id, name, nameAdminSet: true, machineId: `m-${name}`, installationId: `i-${name}`, os: { platform: 'windows', version: '11', arch: 'x86_64' },
+    hostname: name, status: 'active', ephemeral: false, appVersion: '0.2.0', capabilities: {}, fiscalDeviceIds: [], startPath: '',
+    lastSeenAt: new Date().toISOString(), keyEpoch: 1, enrolledAt: new Date(Date.now() - 30 * DAY).toISOString(), presence: 'online',
+    ...(waitDays === null ? {} : { updateWait: { version: '1.2.3', since: new Date(Date.now() - waitDays * DAY - 60_000).toISOString() } }),
+  }
+}
+
+const rollout = (over: Record<string, unknown> = {}) => ({
+  version: '1.2.3', state: 'open', stoppedBy: null, stopReason: null, stoppedAt: null, firstTillId: TILL_B,
+  turn: { desktopId: TILL_A, step: 'installing', since: new Date().toISOString(), installingAt: new Date(Date.now() - 20 * 60_000).toISOString(), refusing: true, legacy: false, silent: true },
+  passed: [], failed: [], skipped: [], waiting: [{ desktopId: TILL_C, since: new Date().toISOString(), reason: 'turn_held' }],
+  ...over,
+})
+
+/** The page's reads answered here; every rollout action the page sends, kept. */
+async function stub(page: Page, state: { rollout: Record<string, unknown> }) {
+  const sent: string[] = []
+  await page.route(/\/api\/org\/[^/]+\/desktops(\?.*)?$/, route => route.fulfill({
+    json: { desktops: [desktop(TILL_A, 'TILL-A', null), desktop(TILL_B, 'TILL-B', 1), desktop(TILL_C, 'TILL-C', 3)], total: 3, page: 0, size: 25 },
+  }))
+  await page.route(/\/desktops\/till-states$/, route => route.fulfill({ json: { tills: [] } }))
+  await page.route(/\/desktops\/rollout(\/.*)?$/, async route => {
+    const req: Request = route.request()
+    if (req.method() === 'GET') return route.fulfill({ json: { offered: '1.2.3', rollouts: [state.rollout] } })
+    sent.push(`${req.method()} ${new URL(req.url()).pathname.replace(/^.*\/desktops\/rollout/, '')} ${req.postData() ?? ''}`)
+    return route.fulfill({ json: { ok: true } })
+  })
+  return sent
+}
+
+test.describe('the Desktops page: the rollout of a version', () => {
+  test('names the till that holds the turn and the first till, and offers Go on without it and Stop', async ({ page }) => {
+    await loginAsAdmin(page)
+    const state = { rollout: rollout() }
+    const sent = await stub(page, state)
+    await page.goto('/settings/desktops', { waitUntil: 'networkidle' })
+
+    const card = page.getByTestId('desktops-rollout')
+    await expect(card).toContainText('1.2.3')
+    await expect(page.getByTestId('rollout-holder')).toContainText('TILL-A')
+    await expect(page.getByTestId('rollout-first')).toContainText('TILL-B')
+    await expect(page.getByTestId('rollout-silent')).toBeVisible()
+    await expect(card).toContainText('TILL-C')
+
+    await page.getByTestId('rollout-go-on').click()
+    await page.getByTestId('rollout-stop').click()
+    await expect.poll(() => sent.map(s => s.split(' ').slice(0, 2).join(' '))).toEqual(['POST /1.2.3/go-on', 'POST /1.2.3/stop'])
+  })
+
+  test('a stopped rollout offers Release again, and a till can be made the first', async ({ page }) => {
+    await loginAsAdmin(page)
+    const state = { rollout: rollout({ state: 'stopped', stoppedBy: 'failure', stopReason: 'page_check', turn: null, firstTillId: null, failed: [{ desktopId: TILL_A, reason: 'page_check' }] }) }
+    const sent = await stub(page, state)
+    await page.goto('/settings/desktops', { waitUntil: 'networkidle' })
+
+    await expect(page.getByTestId('rollout-state')).toContainText('page_check')
+    await expect(page.getByTestId('rollout-stop')).toHaveCount(0)
+    await page.getByTestId('rollout-release').click()
+    await expect.poll(() => sent[0]?.split(' ').slice(0, 2).join(' ')).toBe('POST /1.2.3/release')
+
+    // The row's menu: make TILL-C the first till.
+    const row = page.locator('tr', { hasText: 'TILL-C' })
+    await row.locator('button').first().click()
+    await page.getByRole('menuitem', { name: /first till/i }).or(page.locator('.v-list-item', { hasText: /first till/i })).first().click()
+    await expect.poll(() => sent.find(s => s.includes('/first'))).toContain(TILL_C)
+  })
+
+  test('a till that has waited a day for a free moment is marked; after three days it is listed with the advice', async ({ page }) => {
+    await loginAsAdmin(page)
+    await stub(page, { rollout: rollout() })
+    await page.goto('/settings/desktops', { waitUntil: 'networkidle' })
+
+    await expect(page.getByTestId(`update-wait-${TILL_A}`)).toHaveCount(0)
+    const day = page.getByTestId(`update-wait-${TILL_B}`)
+    await expect(day).toBeVisible()
+    await expect(day).toHaveClass(/text-warning/)
+    const three = page.getByTestId(`update-wait-${TILL_C}`)
+    await expect(three).toContainText('3')
+    await expect(three).toHaveClass(/text-error/)
+    await three.hover()
+    await expect(page.getByText(/restart LGR Desktop/i)).toBeVisible()
+  })
+})

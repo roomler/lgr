@@ -23,6 +23,7 @@ export const REPLICATION_META: Readonly<Record<string, Readonly<MetaEntry>>> = {
   DesktopEnrollmentCode: { collection: 'desktopenrollmentcodes', class: 'N', orgPath: 'orgId' },
   DesktopEnrollmentKey: { collection: 'desktopenrollmentkeys', class: 'N', orgPath: 'orgId' },
   DesktopEnrollmentKeyUse: { collection: 'desktopenrollmentkeyuses', class: 'N', orgPath: 'orgId' },
+  DesktopRollout: { collection: 'desktoprollouts', class: 'N', orgPath: 'orgId' },
   DigestRun: { collection: 'digestruns', class: 'N', orgPath: 'orgId' },
   DinCatalog: { collection: 'din_catalog', class: 'G', orgPath: null },
   DocFile: { collection: 'docfiles', class: 'R', orgPath: 'orgId' },

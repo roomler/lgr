@@ -30,7 +30,14 @@ export interface NewUniqueIndex {
 }
 
 /** Every unique index a release adds from B46 on, each with its class. */
-export const NEW_UNIQUE_INDEXES: readonly NewUniqueIndex[] = []
+export const NEW_UNIQUE_INDEXES: readonly NewUniqueIndex[] = [
+  {
+    model: 'DesktopRollout',
+    key: { orgId: 1, version: 1 },
+    release: 'same-rule',
+    why: 'a collection the version before never writes (B56, the turn): nothing it writes can clash',
+  },
+]
 
 /**
  * The options of a unique index that waits for the version to be settled: Mongoose's own per-index switch keeps

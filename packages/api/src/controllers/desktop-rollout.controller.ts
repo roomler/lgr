@@ -1,0 +1,104 @@
+import { Elysia, t } from 'elysia'
+import { can } from 'services/biz/access/evaluate'
+import { createAuditEntry } from 'services/biz/audit-log.service'
+import { RolloutError, goOnWithout, nameFirstTill, releaseAgain, rolloutsOf, stopRollout } from 'services/biz/desktop/till-turn.service'
+import { HomeElsewhereError } from 'db/home/home'
+import { AuthService } from '../auth/auth.service.js'
+import { offerNow, tellTills } from './desktop-v1.controller.js'
+
+/**
+ * #1287, "The turn": the shop's rollout on the Desktops page, and the admin's word on it (FR-20 B56, step 3).
+ *
+ * - `GET  /org/:orgId/desktops/rollout`: the version offered, and the org's rollouts, the newest first: who holds the
+ *   turn and at which step, the first till, which passed, failed, were gone on without, and wait.
+ * - `POST …/rollout/:version/stop`: *Stop*. No till takes the version until *Release again*.
+ * - `POST …/rollout/:version/release`: *Release again*, after a stop or a failure.
+ * - `POST …/rollout/:version/go-on`: *Go on without it*: the till silent since its install (row 41), or the first till
+ *   named, is no longer waited for, and its refusal ends.
+ * - `POST …/rollout/:version/first`: the admin names the first till.
+ *
+ * Under the `desktops` rule (`config/access/routes.ts`, each named). "Update now" and "Update all" stay where they were
+ * (`desktop.controller.ts`): they make the tills ask, and each still waits for its turn.
+ */
+
+function refused(status: any, e: unknown) {
+  if (e instanceof RolloutError) return status(e.statusCode, { code: e.code, message: e.message })
+  if (e instanceof HomeElsewhereError) return status(409, { code: 'org_home_elsewhere', message: e.message })
+  throw e
+}
+
+const version = t.Object({ orgId: t.String(), version: t.String({ minLength: 1, maxLength: 40 }) })
+/** An action that takes nothing but the version in its path: no body, or an empty one. */
+const nothing = t.Optional(t.Object({}, { additionalProperties: false }))
+
+export const desktopRolloutController = new Elysia({ prefix: '/org/:orgId/desktops/rollout' })
+  .use(AuthService)
+  .get(
+    '',
+    async ({ params: { orgId }, user, status }: any) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      if (!can(user, 'desktops.manage')) return status(403, { message: 'Forbidden' })
+      return { offered: offerNow()?.version ?? null, rollouts: await rolloutsOf(orgId) }
+    },
+    { isSignIn: true },
+  )
+  .post(
+    '/:version/stop',
+    async ({ params: { orgId, version: v }, user, status }: any) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      if (!can(user, 'desktops.manage')) return status(403, { message: 'Forbidden' })
+      try {
+        await stopRollout(orgId, v)
+      } catch (e) {
+        return refused(status, e)
+      }
+      createAuditEntry({ orgId, userId: user.id, operatorCode: user.operatorCode, action: 'update', module: 'admin', entityType: 'desktop', entityId: v, entityName: `rollout ${v}`, changes: [{ field: 'state', oldValue: null, newValue: 'stopped' }] })
+      return { ok: true }
+    },
+    { isSignIn: true, params: version, body: nothing },
+  )
+  .post(
+    '/:version/release',
+    async ({ params: { orgId, version: v }, user, status }: any) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      if (!can(user, 'desktops.manage')) return status(403, { message: 'Forbidden' })
+      try {
+        await tellTills(orgId, await releaseAgain(orgId, v))
+      } catch (e) {
+        return refused(status, e)
+      }
+      createAuditEntry({ orgId, userId: user.id, operatorCode: user.operatorCode, action: 'update', module: 'admin', entityType: 'desktop', entityId: v, entityName: `rollout ${v}`, changes: [{ field: 'state', oldValue: null, newValue: 'open' }] })
+      return { ok: true }
+    },
+    { isSignIn: true, params: version, body: nothing },
+  )
+  .post(
+    '/:version/go-on',
+    async ({ params: { orgId, version: v }, user, status }: any) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      if (!can(user, 'desktops.manage')) return status(403, { message: 'Forbidden' })
+      try {
+        await tellTills(orgId, await goOnWithout(orgId, v))
+      } catch (e) {
+        return refused(status, e)
+      }
+      createAuditEntry({ orgId, userId: user.id, operatorCode: user.operatorCode, action: 'update', module: 'admin', entityType: 'desktop', entityId: v, entityName: `rollout ${v}`, changes: [{ field: 'skipped', oldValue: null, newValue: 'the till waited for' }] })
+      return { ok: true }
+    },
+    { isSignIn: true, params: version, body: nothing },
+  )
+  .post(
+    '/:version/first',
+    async ({ params: { orgId, version: v }, body, user, status }: any) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      if (!can(user, 'desktops.manage')) return status(403, { message: 'Forbidden' })
+      try {
+        await nameFirstTill(orgId, v, body.desktopId)
+      } catch (e) {
+        return refused(status, e)
+      }
+      createAuditEntry({ orgId, userId: user.id, operatorCode: user.operatorCode, action: 'update', module: 'admin', entityType: 'desktop', entityId: v, entityName: `rollout ${v}`, changes: [{ field: 'firstTillId', oldValue: null, newValue: body.desktopId }] })
+      return { ok: true }
+    },
+    { isSignIn: true, params: version, body: t.Object({ desktopId: t.String({ pattern: '^[0-9a-fA-F]{24}$' }) }) },
+  )

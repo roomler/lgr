@@ -157,6 +157,12 @@ export interface IDesktop extends Document {
     /** The report the hub keeps (row 93): the shell's counter, or its `clientTime` for a shell that counts none. */
     report?: { seq?: number; clientTime?: Date; takenAt?: Date }
     /**
+     * #1287, "The turn": since when a fetched version waits for a free moment on this till, as its shell says it in its
+     * report (`since` by the till's clock). The Desktops page marks a till that has waited a day, and lists it with the
+     * crash loops after three. Unset when nothing waits.
+     */
+    updateWait?: { version?: string; since?: Date }
+    /**
      * This till's own page, from its last word that carried the till's credential: its build and load, when the hub took
      * that load (`takenAt`, row 93), when it last spoke, whichever load spoke (`at`), and the loads it replaced (`left`),
      * whose late words never take it back.
@@ -234,6 +240,7 @@ const desktopSchema = new Schema<IDesktop>(
       connectedSince: Date,
       window: { open: Boolean, since: Date, firstAt: Date, takenAt: Date },
       report: { seq: Number, clientTime: Date, takenAt: Date },
+      updateWait: { version: String, since: Date },
       page: { load: String, build: String, loadedAt: Date, takenAt: Date, at: Date, left: { type: [String], default: undefined } },
       words: { type: [tillWordSchema], default: undefined },
       wordsRev: Number,

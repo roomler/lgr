@@ -663,6 +663,8 @@ export async function reportSelf(
     seq?: number
     ip?: string
     updateRecovery?: UpdateRecoveryInput
+    /** #1287: since when a fetched version waits for a free moment; null when nothing waits. A shell before it says neither. */
+    updateWait?: { version: string; since: string } | null
   },
 ): Promise<{ recoveryReceived: boolean; older: boolean; lost?: true }> {
   // #1286: `heardAt` with `lastSeenAt` (`seenNow`), and, when a version that keeps none of the till's marks wrote the
@@ -686,6 +688,11 @@ export async function reportSelf(
   if (input.ip !== undefined) set['lastPresence.ip'] = input.ip
   const skew = newer ? clockSkewMs(input.clientTime) : undefined
   if (skew !== undefined) set['lastPresence.clockSkewMs'] = skew
+  // #1287: only the latest report says what waits now (row 93).
+  if (newer && input.updateWait === null) unset['lastPresence.updateWait'] = ''
+  else if (newer && input.updateWait && Number.isFinite(Date.parse(input.updateWait.since))) {
+    set['lastPresence.updateWait'] = { version: input.updateWait.version, since: new Date(input.updateWait.since) }
+  }
 
   // lgr#999 — sent once by the desktop and kept until the hub says it has it. A report the version
   // it arrives with has already made moot is taken (so the desktop forgets it) and not shown.

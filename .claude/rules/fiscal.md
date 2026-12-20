@@ -48,3 +48,15 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   seeds it above every number issued; until it has run, a device with old counters REFUSES to allocate
   rather than restart at 1. For one release the old per-operator counters and the new one `$max` each
   other on every allocation, so a binary rollback (and the re-upgrade after it) never repeats a number.
+
+## The turn's refusal (B56, #1287, row 67)
+
+- ⚠ **From the hub's yes at a till's second question until it says `started`, or the turn comes back, nothing prints
+  on its devices**: refused at the device's turn (`device-turn.ts`, `DeviceUpdatingError`, a `DeviceBusyError` by
+  kind, so a document written before its turn is marked failed with the reason), and sooner at the doors, before
+  anything is written: a sale, a counter receipt and a counter refund in `assertPrinterConnected`, a storno in
+  `stornoDoor` (`api/lib/till-turn.ts#assertTillNotUpdating`, by the device and by the till's token, `via: lan:`).
+  A new door that prints goes through one of the two.
+- ⚠ **The device's part of the yes is synchronous with its look** (`giveYesPart`): no receipt open and no turn taken
+  in the process that holds it, and from that step its turns refuse (`YES_PART_MS`) until the record keeps the yes,
+  which every process reads in the turn, before the opener. Never put an `await` between the look and the part.

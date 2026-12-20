@@ -1,0 +1,518 @@
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
+import { Elysia } from 'elysia'
+import jwt from '@elysiajs/jwt'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { config } from 'config'
+import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
+import { Desktop, DesktopRollout, FiscalPresence, Invoice, OrgHome } from 'db/models'
+import { forgetAllHomes } from 'db/home/home'
+import { REPLICATION_META } from 'db/replication/meta.generated'
+import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
+import {
+  createTestFiscalDevice, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse,
+} from '../helpers/factories'
+import { captureRejection } from '../helpers/capture-rejection'
+import { EltradeSimulator } from '../helpers/eltrade-simulator'
+import { getRepos } from 'services/context'
+import { getNextNumber } from 'services/biz/sequence.service'
+import { signDesktopToken } from 'services/biz/desktop/desktop.service'
+import { resetDesktopReleaseCache } from 'services/biz/desktop/release-download'
+import { setHubAnsweringSince } from 'services/biz/desktop/till-sells.service'
+import {
+  TAKE_BACK_MS, LEGACY_HOLD_MS, LEGACY_PASS_MS, askTurn, confirmTurn, legacyManifestTurn, takeTurnWord, tillTurnForGate, turnFree,
+  type TurnCtx,
+} from 'services/biz/desktop/till-turn.service'
+import { POD_ID } from 'services/biz/fiscal-presence.service'
+import { EltradeFiscalPrinter } from 'fiscal/eltrade'
+import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
+import { DeviceUpdatingError, deviceTurn, giveYesPart, takeYesPartBack, yesPartHolds } from 'fiscal/device-turn'
+import { createApiApp } from '../../../api/src/api.js'
+import { tillSellsHere } from '../../../api/src/lib/till-receipts.js'
+import { yesParts } from '../../../api/src/lib/till-turn.js'
+import { assertPrinterConnected, tillContext } from '../../../api/src/invoicing/lib/cash-register-till.js'
+import { prepareReceipt } from '../../../api/src/invoicing/lib/counter-receipt.js'
+
+/**
+ * #1287, "The turn" (FR-20 B56): the tills of a shop install one at a time, and never on a till that sells.
+ *
+ * The turn as one write that one till wins, taken back after 2 minutes and stopped; the order (the admin's first
+ * till, a till below the manifest's minimum before the others and alone, the first till's way back); the refusal of
+ * the holder's printing from the yes at its second question, at the doors (a sale, a storno, a counter receipt, the
+ * door a counter refund passes) and at the device's turn, by its device and by its token, and each served again after
+ * `started`, after the turn comes back and after the shell gives it back; a word of an earlier turn acknowledged and
+ * acted on in nothing (row 90); the manifest route for a shell from before the turn (row 71); the cloud (row 40); the
+ * Desktops page's routes; the gate's answer.
+ *
+ * ⚠ No `.rejects` / `.resolves` (CLAUDE.md).
+ */
+
+let app: any
+const signer = (new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret })) as any).decorator.jwt
+const registered: string[] = []
+const saved = {
+  role: config.node.role, id: config.node.id, front: config.front.secret, lan: { ...config.front.lan },
+  dir: config.desktop.releasesDir, version: config.desktop.releaseVersion, token: config.outbox.tokenFile,
+}
+let tmp = ''
+
+beforeAll(async () => {
+  await setupTestDB()
+  app = createApiApp()
+}, 60_000)
+afterAll(async () => {
+  await teardownTestDB()
+}, 60_000)
+afterEach(async () => {
+  for (const id of registered.splice(0)) unregisterPrinter(id)
+  Object.assign(config.node, { role: saved.role, id: saved.id })
+  config.front.secret = saved.front
+  Object.assign(config.front.lan, saved.lan)
+  Object.assign(config.desktop, { releasesDir: saved.dir, releaseVersion: saved.version })
+  config.outbox.tokenFile = saved.token
+  resetDesktopReleaseCache()
+  forgetAllHomes()
+  if (tmp) rmSync(tmp, { recursive: true, force: true })
+  tmp = ''
+  await clearCollections()
+}, 30_000)
+
+const OFFER = { version: '1.2.3', minVersion: null }
+
+/** 2 × 10.00 net at 20 % → 24.00 to pay. */
+function saleBody(productId: string) {
+  return {
+    type: 'sale',
+    lines: [{ productId, name: 'Болт', quantity: 2, unitPrice: 10, discount: 0, taxRate: 20, taxAmount: 4, lineTotal: 20 }],
+    subtotal: 20, discountTotal: 0, taxTotal: 4, total: 24, payments: [{ method: 'cash', amount: 24 }], changeDue: 0,
+  }
+}
+
+/** A shop: one warehouse, its printer on till A, a till B with none, an admin's open session at the printer. */
+async function world() {
+  setHubAnsweringSince(Date.now() - 10 * 60_000)
+  const org = await createTestOrg()
+  const orgId = String(org._id)
+  const admin = await createTestUser(org._id, { role: 'admin', operatorCode: '0001' } as any)
+  const seller = await createTestUser(org._id, { role: 'sales', email: `s-${orgId}@t.test` } as any)
+  const sign = (u: any, extra: Record<string, unknown> = {}) => signer.sign({
+    id: String(u._id), orgId, email: u.email, username: u.username, firstName: 'T', lastName: 'S', ...extra,
+  })
+  const adminToken = await sign(admin, { role: 'admin', operatorCode: '0001', permissions: DEFAULT_ROLE_PERMISSIONS.admin, ownRecordsModules: [] })
+  const wh = await createTestWarehouse(org._id)
+  const product = await createTestProduct(org._id, { sellingPrice: 10, taxRate: 20 } as any)
+  await createTestStockLevel(org._id, product._id, wh._id, { quantity: 100 })
+  const device = await createTestFiscalDevice(org._id, wh._id, {
+    name: 'Eltrade A3', deviceNumber: 'ED123456', manufacturer: 'eltrade', connectionType: 'desktop', status: 'online',
+  } as any)
+  const deviceId = String(device._id)
+  const sim = new EltradeSimulator()
+  registerPrinter(deviceId, new EltradeFiscalPrinter(async (frame: Buffer) => sim.exchange(frame), deviceId))
+  registered.push(deviceId)
+  await FiscalPresence.create({
+    orgId: org._id, deviceNumber: device.deviceNumber, deviceId: device._id, kind: 'desktop', label: 'TILL-A',
+    podId: POD_ID, podAddr: 'http://pod-a:4001', connId: 'c-a', connectedAt: new Date(), heartbeatAt: new Date(),
+  } as any)
+  const session = await getRepos().posSessions.create({
+    orgId, warehouseId: String(wh._id), cashierId: String(admin._id), sessionNumber: await getNextNumber(orgId, 'POS', 6),
+    openedAt: new Date(), status: 'open', openingBalance: 0, currency: 'EUR',
+    totalSales: 0, totalReturns: 0, totalCash: 0, totalCard: 0, transactionCount: 0,
+  } as any)
+  const till = async (name: string, appVersion: string, devices: unknown[]) => {
+    const d = await Desktop.create({
+      orgId: org._id, name, installationId: `inst-${name}-${Math.random()}`, machineId: `m-${name}`, publicKey: 'x'.repeat(60),
+      status: 'active', appVersion, fiscalDeviceIds: devices, lastSeenAt: new Date(),
+    })
+    return { id: String(d._id), token: signDesktopToken({ desktopId: String(d._id), orgId, keyEpoch: 1 }).token }
+  }
+  const tillA = await till('TILL-A', '0.2.0', [device._id])
+  const tillB = await till('TILL-B', '0.2.0', [])
+  const row = async (id: string): Promise<any> => Desktop.findOne({ _id: id, orgId }).lean()
+  const ctx = (id: string, over: Partial<TurnCtx> = {}): TurnCtx => ({
+    offer: OFFER, cloud: false, serverOnTrial: async () => false, sells: () => tillSellsHere(orgId, id), ...over,
+  })
+  const sell = async (headers: Record<string, string> = {}) => {
+    const res = await app.handle(new Request(`http://localhost/api/org/${orgId}/trade/pos/session/${session.id}/transaction`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}`, ...headers },
+      body: JSON.stringify(saleBody(String(product._id))),
+    }))
+    return { status: res.status, body: (await res.json().catch(() => null)) as any }
+  }
+  const storno = async (id: string) => {
+    const res = await app.handle(new Request(`http://localhost/api/org/${orgId}/trade/pos/session/${session.id}/storno`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ originalTransactionId: id, reason: 'operator_error', payments: [{ method: 'cash', amount: 24 }] }),
+    }))
+    return { status: res.status, body: (await res.json().catch(() => null)) as any }
+  }
+  const user = { id: String(admin._id), operatorCode: '0001', role: 'admin', permissions: DEFAULT_ROLE_PERMISSIONS.admin } as any
+  return { org, orgId, admin, seller, adminToken, sellerToken: await sign(seller), wh, product, device, deviceId, sim, session, tillA, tillB, row, ctx, sell, storno, user }
+}
+
+type World = Awaited<ReturnType<typeof world>>
+
+/** The first and second questions, through the service, as the route asks them: the yes, and its turn's name. */
+async function yes(w: World, till: { id: string }, version = OFFER.version, now = Date.now()): Promise<string> {
+  const desktop = await w.row(till.id)
+  const ctx = w.ctx(till.id, { offer: { version, minVersion: null }, now })
+  const asked: any = await askTurn(w.orgId, desktop, { version, wayBack: true }, ctx)
+  expect(asked.answer).toBe('yes')
+  const confirmed: any = await confirmTurn(w.orgId, desktop, { turn: asked.turn, version }, { ...ctx, parts: yesParts })
+  expect(confirmed.answer).toBe('yes')
+  return asked.turn
+}
+
+const word = async (w: World, till: { id: string }, body: any, now = Date.now()) => takeTurnWord(w.orgId, await w.row(till.id), body, now)
+const rollout = (w: World, version = OFFER.version): Promise<any> => DesktopRollout.findOne({ orgId: w.orgId, version }).lean()
+
+describe('the turn: one write that one till wins, taken back, stopped', () => {
+  it('two tills that ask at the same instant: one wins, the other waits (row 47), and the record is one', async () => {
+    const w = await world()
+    const [a, b]: any[] = await Promise.all([
+      askTurn(w.orgId, await w.row(w.tillA.id), { version: '1.2.3', wayBack: true }, w.ctx(w.tillA.id)),
+      askTurn(w.orgId, await w.row(w.tillB.id), { version: '1.2.3', wayBack: true }, w.ctx(w.tillB.id)),
+    ])
+    expect([a.answer, b.answer].sort()).toEqual(['no', 'yes'])
+    expect((a.answer === 'no' ? a : b).reason).toBe('turn_held')
+    expect(await DesktopRollout.countDocuments({ orgId: w.orgId })).toBe(1)
+    // The one that waits is told when the turn is free.
+    expect((await rollout(w)).waiting).toHaveLength(1)
+  })
+
+  it('a till that sells, an unoffered version, the first till without its way back, the server on trial: no turn', async () => {
+    const w = await world()
+    const a = await w.row(w.tillA.id)
+    const no = async (input: any, over: Partial<TurnCtx> = {}) => ((await askTurn(w.orgId, a, { version: '1.2.3', wayBack: true, ...input }, w.ctx(w.tillA.id, over))) as any).reason
+    expect(await no({}, { sells: async () => ({ sells: true, why: ['sale_in_hand'] } as any) })).toBe('sells')
+    expect(await no({ version: '9.9.9' })).toBe('not_offered')
+    expect(await no({ wayBack: false })).toBe('way_back_needed')
+    expect(await no({}, { serverOnTrial: async () => true })).toBe('server_on_trial')
+    // A server that cannot say is on trial, never clean.
+    expect(await no({}, { serverOnTrial: async () => null })).toBe('server_on_trial')
+  })
+
+  it('taken back after 2 minutes without a word, only while `installing` is not acknowledged (rows 78, 89)', async () => {
+    const w = await world()
+    const t0 = Date.now()
+    const first = await yes(w, w.tillA, OFFER.version, t0)
+    const b = await w.row(w.tillB.id)
+    // Within the 2 minutes: held.
+    expect(((await askTurn(w.orgId, b, { version: '1.2.3', wayBack: true }, w.ctx(w.tillB.id, { now: t0 + TAKE_BACK_MS - 1000 }))) as any).reason).toBe('turn_held')
+    // Past them: the turn is B's, and A's late `installing` is not acknowledged: it installs nothing.
+    const later: any = await askTurn(w.orgId, b, { version: '1.2.3', wayBack: true }, w.ctx(w.tillB.id, { now: t0 + TAKE_BACK_MS + 1000 }))
+    expect(later.answer).toBe('yes')
+    expect(await word(w, w.tillA, { step: 'installing', turn: first, version: '1.2.3' }, t0 + TAKE_BACK_MS + 2000)).toMatchObject({ ack: false, acted: false })
+
+    // Acknowledged `installing`: never taken back, whatever the time (row 41).
+    const w2 = await world()
+    const t = await yes(w2, w2.tillA, '1.2.3', t0)
+    expect(await word(w2, w2.tillA, { step: 'installing', turn: t, version: '1.2.3' }, t0 + 5000)).toMatchObject({ ack: true, acted: true })
+    const b2 = await w2.row(w2.tillB.id)
+    expect(((await askTurn(w2.orgId, b2, { version: '1.2.3', wayBack: true }, w2.ctx(w2.tillB.id, { now: t0 + 30 * 60_000 }))) as any).reason).toBe('turn_held')
+    // `installing` from a till that does not hold the turn is not acknowledged.
+    expect(await word(w2, w2.tillB, { step: 'installing', turn: t, version: '1.2.3' })).toMatchObject({ ack: false, acted: false })
+  })
+
+  it('a stopped rollout gives no turn; released again, it does', async () => {
+    const w = await world()
+    await yes(w, w.tillA)
+    await DesktopRollout.updateOne({ orgId: w.orgId, version: '1.2.3' }, { $set: { state: 'stopped', turn: null } })
+    expect(((await askTurn(w.orgId, await w.row(w.tillB.id), { version: '1.2.3', wayBack: true }, w.ctx(w.tillB.id))) as any).reason).toBe('stopped')
+  })
+})
+
+describe('the order', () => {
+  it('the admin\'s first till goes first; a till below the minimum goes before the others, and still alone', async () => {
+    const w = await world()
+    await DesktopRollout.create({ orgId: w.org._id, version: '1.2.3', firstTillId: w.tillB.id })
+    const a = await w.row(w.tillA.id)
+    expect(((await askTurn(w.orgId, a, { version: '1.2.3', wayBack: true }, w.ctx(w.tillA.id))) as any).reason).toBe('first_till')
+
+    const w2 = await world()
+    // Till B runs at the minimum; till A, there now, is below it.
+    await Desktop.updateOne({ _id: w2.tillB.id }, { $set: { appVersion: '1.0.0' } })
+    const min = { offer: { version: '1.2.3', minVersion: '1.0.0' } }
+    expect(((await askTurn(w2.orgId, await w2.row(w2.tillB.id), { version: '1.2.3', wayBack: true }, w2.ctx(w2.tillB.id, min))) as any).reason).toBe('below_min_first')
+    expect(((await askTurn(w2.orgId, await w2.row(w2.tillA.id), { version: '1.2.3', wayBack: true }, w2.ctx(w2.tillA.id, min))) as any).answer).toBe('yes')
+    // Still alone: the other waits for its turn.
+    expect(((await askTurn(w2.orgId, await w2.row(w2.tillB.id), { version: '1.2.3', wayBack: true }, w2.ctx(w2.tillB.id, min))) as any).reason).toBe('turn_held')
+  })
+})
+
+describe('the refusal of the holder\'s printing (row 67)', () => {
+  it('a sale, a storno, a counter receipt and the counter refund\'s door refused after the yes, nothing written; the device\'s turn refuses before anything reaches it; all served after `started`', async () => {
+    const w = await world()
+    const sold = await w.sell()
+    expect(sold.status).toBe(200)
+    const before = { docs: await Invoice.countDocuments({ orgId: w.orgId }), receipts: w.sim.receipts.length }
+
+    const turn = await yes(w, w.tillA)
+    const sale = await w.sell()
+    expect(sale.status).toBe(409)
+    expect(sale.body.code).toBe('till_updating')
+    const st = await w.storno(sold.body.transaction.id)
+    expect(st.status).toBe(409)
+    expect(st.body.code).toBe('till_updating')
+    const doc = { _id: w.org._id, direction: 'outgoing', type: 'invoice', status: 'issued', createdAt: new Date() }
+    const counter = await captureRejection(prepareReceipt(w.orgId, w.user, doc, { method: 'cash', amount: 10 } as any, false))
+    expect(counter?.body?.code).toBe('till_updating')
+    // A counter refund passes the same door, with the context of the device its storno prints on.
+    const context = await tillContext(w.orgId, w.user, await getRepos().posSessions.findOne({ id: w.session.id, orgId: w.orgId } as any), { needsOperator: false })
+    const refund = await captureRejection(assertPrinterConnected(w.orgId, String(w.wh._id), context))
+    expect(refund?.body?.code).toBe('till_updating')
+    // Anything else that would print on the device: refused at its turn, before anything reaches it.
+    let ran = false
+    const other = await captureRejection(deviceTurn(w.deviceId, async () => { ran = true }))
+    expect(other).toBeInstanceOf(DeviceUpdatingError)
+    expect(ran).toBe(false)
+    expect(await Invoice.countDocuments({ orgId: w.orgId })).toBe(before.docs)
+    expect(w.sim.receipts.length).toBe(before.receipts)
+
+    expect(await word(w, w.tillA, { step: 'installing', turn, version: '1.2.3' })).toMatchObject({ ack: true, acted: true })
+    expect((await w.sell()).status).toBe(409)
+    expect(await word(w, w.tillA, { step: 'started', turn, version: '1.2.3' })).toMatchObject({ ack: true, acted: true })
+    expect((await w.sell()).status).toBe(200)
+  })
+
+  it('served again once the turn comes back after 2 minutes, and at once when the shell gives it back', async () => {
+    const w = await world()
+    const turn = await yes(w, w.tillA)
+    expect((await w.sell()).status).toBe(409)
+    // Two minutes without a word.
+    await DesktopRollout.updateOne({ orgId: w.orgId, 'turn.name': turn }, { $set: { 'turn.lastWordAt': new Date(Date.now() - TAKE_BACK_MS - 1000) } })
+    expect((await w.sell()).status).toBe(200)
+
+    const again = await yes(w, w.tillA, '1.2.4')
+    expect((await w.sell()).status).toBe(409)
+    expect(await word(w, w.tillA, { step: 'give_back', turn: again })).toMatchObject({ ack: true, acted: true })
+    expect((await w.sell()).status).toBe(200)
+  })
+
+  it('by the till\'s token behind a shop\'s server: a till with no device of its own', async () => {
+    const w = await world()
+    config.front.secret = 'front-secret-for-the-test'
+    await yes(w, w.tillB)
+    const lan = (token: string) => ({ 'x-lgr-source': 'lan', 'x-lgr-desktop-token': token })
+    const refused = await w.sell(lan(w.tillB.token))
+    expect(refused.status).toBe(409)
+    expect(refused.body.code).toBe('till_updating')
+    // Another till's request, on a device no yes names, sells.
+    expect((await w.sell(lan(w.tillA.token))).status).toBe(200)
+  })
+
+  it('the yes is not given while a receipt is open: each process gives its part in one step with its look', async () => {
+    const w = await world()
+    // A document is printing on the device here: its turn is taken.
+    let release!: () => void
+    const printing = deviceTurn(w.deviceId, () => new Promise<void>(r => { release = r }))
+    await new Promise(r => setTimeout(r, 50))
+    const a = await w.row(w.tillA.id)
+    const asked: any = await askTurn(w.orgId, a, { version: '1.2.3', wayBack: true }, w.ctx(w.tillA.id, { sells: async () => ({ sells: false, why: [] } as any) }))
+    expect(asked.answer).toBe('yes')
+    const confirmed: any = await confirmTurn(w.orgId, a, { turn: asked.turn, version: '1.2.3' }, { ...w.ctx(w.tillA.id, { sells: async () => ({ sells: false, why: [] } as any) }), parts: yesParts })
+    expect(confirmed).toMatchObject({ answer: 'no', reason: 'receipt_open' })
+    release()
+    await printing
+    // The turn ended with nothing installed: nothing is refused.
+    expect((await rollout(w)).turn).toBeNull()
+    expect((await w.sell()).status).toBe(200)
+    // And a part given refuses from that step on, before any record: no turn starts between the look and the yes.
+    expect(giveYesPart(w.deviceId, 'part', false)).toBe(true)
+    expect(yesPartHolds(w.deviceId)).toBe(true)
+    expect(await captureRejection(deviceTurn(w.deviceId, async () => 1))).toBeInstanceOf(DeviceUpdatingError)
+    takeYesPartBack(w.deviceId, 'part')
+    expect(await deviceTurn(w.deviceId, async () => 1)).toBe(1)
+  })
+})
+
+describe('row 90: a word of an earlier turn, or of a version the turn has left', () => {
+  it('is acknowledged and acted on in nothing; a verdict of one is recorded under its version', async () => {
+    const w = await world()
+    const first = await yes(w, w.tillA)
+    // The shell gives the turn back; its first copy is held back on its way.
+    expect(await word(w, w.tillA, { step: 'give_back', turn: first })).toMatchObject({ acted: true })
+    const second = await yes(w, w.tillA)
+    expect(await word(w, w.tillA, { step: 'installing', turn: second, version: '1.2.3' })).toMatchObject({ ack: true, acted: true })
+    // The late copy, in the next turn.
+    expect(await word(w, w.tillA, { step: 'give_back', turn: first })).toMatchObject({ ack: true, acted: false })
+    const r = await rollout(w)
+    expect(r.turn).toMatchObject({ name: second, step: 'installing', refusing: true })
+    expect(((await askTurn(w.orgId, await w.row(w.tillB.id), { version: '1.2.3', wayBack: true }, w.ctx(w.tillB.id))) as any).reason).toBe('turn_held')
+    expect((await w.sell()).status).toBe(409)
+
+    // A word of another version than the turn's: acknowledged, nothing done.
+    expect(await word(w, w.tillA, { step: 'started', turn: second, version: '1.2.2' })).toMatchObject({ ack: true, acted: false })
+    expect((await rollout(w)).turn.step).toBe('installing')
+    // A verdict of the earlier turn: kept under its version, the present turn untouched.
+    expect(await word(w, w.tillA, { step: 'verdict', turn: first, version: '1.2.3', verdict: 'failed' })).toMatchObject({ ack: true, acted: false })
+    const kept = await rollout(w)
+    expect(kept.verdicts.map((v: any) => [v.turn, v.verdict])).toEqual([[first, 'failed']])
+    expect(kept.state).toBe('open')
+
+    // The present turn: started, failed, its way back; `started` under the version it left does nothing, under X ends it.
+    expect(await word(w, w.tillA, { step: 'started', turn: second, version: '1.2.3' })).toMatchObject({ acted: true })
+    expect(await word(w, w.tillA, { step: 'verdict', turn: second, version: '1.2.3', verdict: 'failed', reason: 'page_check', backTo: '0.2.0' })).toMatchObject({ acted: true })
+    expect((await rollout(w)).state).toBe('stopped')
+    expect(await word(w, w.tillA, { step: 'started', turn: second, version: '1.2.3' })).toMatchObject({ ack: true, acted: false })
+    expect((await rollout(w)).turn.step).toBe('going_back')
+    expect(await word(w, w.tillA, { step: 'started', turn: second, version: '0.2.0' })).toMatchObject({ acted: true })
+    expect((await rollout(w)).turn).toBeNull()
+  })
+
+  it('a verdict that passed frees the turn for the next till, and tells the tills that wait', async () => {
+    const w = await world()
+    const t = await yes(w, w.tillA)
+    expect(((await askTurn(w.orgId, await w.row(w.tillB.id), { version: '1.2.3', wayBack: true }, w.ctx(w.tillB.id))) as any).reason).toBe('turn_held')
+    await word(w, w.tillA, { step: 'installing', turn: t, version: '1.2.3' })
+    await word(w, w.tillA, { step: 'started', turn: t, version: '1.2.3' })
+    const passed = await word(w, w.tillA, { step: 'verdict', turn: t, version: '1.2.3', verdict: 'passed', printerAnswered: true })
+    expect(passed).toMatchObject({ acted: true, notify: [w.tillB.id] })
+    const r = await rollout(w)
+    expect(r.passed.map((p: any) => String(p.desktopId))).toEqual([w.tillA.id])
+    expect(r.printerAnswered).toBe(true)
+    expect(((await askTurn(w.orgId, await w.row(w.tillB.id), { version: '1.2.3', wayBack: true }, w.ctx(w.tillB.id))) as any).answer).toBe('yes')
+  })
+})
+
+/** A cache as a master's supervisor leaves it, offering 1.2.3. */
+function masterRelease(minVersion: string | null = null) {
+  tmp = mkdtempSync(join(tmpdir(), 'lgr-turn-'))
+  const v = join(tmp, '1.2.3')
+  mkdirSync(v)
+  const setup = 'LGR.Desktop_1.2.3_x64-setup.exe'
+  writeFileSync(join(v, setup), 'INSTALLER!')
+  writeFileSync(join(v, 'release.json'), JSON.stringify({ version: '1.2.3', notes: null, minVersion, files: [{ name: setup, size: 10 }], updater: { 'windows-x86_64': { file: setup, signature: 'c2ln' } } }))
+  writeFileSync(join(tmp, 'current.json'), JSON.stringify({ version: '1.2.3' }))
+  config.desktop.releasesDir = tmp
+  config.front.lan.url = 'https://10.0.0.5:8443'
+  // The supervisor's status: the server is past its own trial.
+  config.outbox.tokenFile = join(tmp, 'node-token')
+  writeFileSync(join(tmp, 'status.json'), JSON.stringify({ writtenAt: new Date().toISOString(), apiWatch: { underWatch: false } }))
+  resetDesktopReleaseCache()
+}
+
+async function asMasterHome(orgId: unknown, home = 'node-this-master') {
+  Object.assign(config.node, { role: 'master', id: 'node-this-master' })
+  await OrgHome.collection.insertOne({ orgId, home, epoch: 1, state: 'active', since: new Date(Date.now() - 60 * 60_000) } as any)
+  forgetAllHomes()
+}
+
+const v1 = (path: string, token: string, init: RequestInit = {}) =>
+  app.handle(new Request(`http://localhost/api/desktop/v1${path}`, { ...init, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...(init.headers ?? {}) } }))
+
+describe('the routes on a shop\'s server', () => {
+  it('ask, confirm, `installing` and `started` on the turn\'s route and the report\'s', async () => {
+    const w = await world()
+    masterRelease()
+    await asMasterHome(w.org._id)
+    const ask = await (await v1('/turn', w.tillA.token, { method: 'POST', body: JSON.stringify({ step: 'ask', version: '1.2.3', wayBack: true, window: { open: false, since: new Date().toISOString() } }) })).json()
+    expect(ask.answer).toBe('yes')
+    const confirm = await (await v1('/turn', w.tillA.token, { method: 'POST', body: JSON.stringify({ step: 'confirm', version: '1.2.3', turn: ask.turn }) })).json()
+    expect(confirm).toMatchObject({ answer: 'yes', turn: ask.turn })
+    const installing = await (await v1('/self', w.tillA.token, { method: 'PUT', body: JSON.stringify({ appVersion: '0.2.0', seq: 1, turn: { step: 'installing', turn: ask.turn, version: '1.2.3' } }) })).json()
+    expect(installing.turn).toEqual({ step: 'installing', turn: ask.turn, ack: true, acted: true })
+    const started = await (await v1('/self', w.tillA.token, { method: 'PUT', body: JSON.stringify({ appVersion: '1.2.3', seq: 2, turn: { step: 'started', turn: ask.turn, version: '1.2.3' } }) })).json()
+    expect(started.turn).toMatchObject({ ack: true, acted: true })
+    // The gate's answer: a till in its turn, its install begun.
+    const gate = await tillTurnForGate()
+    expect(gate.held).toBe(true)
+    expect(gate.installSecsAgo).toBeGreaterThanOrEqual(0)
+  })
+
+  it('a server the org has left gives no turn, and writes no record', async () => {
+    const w = await world()
+    masterRelease()
+    await asMasterHome(w.org._id, 'node-another')
+    const ask = await (await v1('/turn', w.tillA.token, { method: 'POST', body: JSON.stringify({ step: 'ask', version: '1.2.3', wayBack: true }) })).json()
+    expect(ask).toMatchObject({ answer: 'no', reason: 'home_elsewhere' })
+    expect(await DesktopRollout.countDocuments({ orgId: w.orgId })).toBe(0)
+  })
+
+  it('a shell from before the turn: given the turn by its manifest request, 204 while another holds it, held 20 minutes at most (row 71)', async () => {
+    const w = await world()
+    masterRelease()
+    await asMasterHome(w.org._id)
+    const update = (token: string, extra = '') => v1(`/update?platform=windows-x86_64&current=0.2.0${extra}`, token)
+    expect((await update(w.tillA.token)).status).toBe(200)
+    expect((await update(w.tillB.token)).status).toBe(204)
+    // Its next attempt is served again, and holds the turn on.
+    expect((await update(w.tillA.token)).status).toBe(200)
+    // A shell of the turn is served whatever: it asks for its turn before it installs.
+    expect((await update(w.tillB.token, '&turn=1')).status).toBe(200)
+    // Past the 20 minutes: the next till's.
+    const r = await rollout(w)
+    expect(r.turn).toMatchObject({ legacy: true, step: 'asked' })
+    await DesktopRollout.updateOne({ _id: r._id }, { $set: { 'turn.legacyUntil': new Date(Date.now() - 1000) } })
+    expect((await update(w.tillB.token)).status).toBe(200)
+    expect((await update(w.tillA.token)).status).toBe(204)
+    // Till B reports the version: installed; with no count of its reports, it passes 5 minutes later.
+    await v1('/self', w.tillB.token, { method: 'PUT', body: JSON.stringify({ appVersion: '1.2.3', clientTime: new Date().toISOString() }) })
+    const started = await rollout(w)
+    expect(started.turn).toMatchObject({ step: 'started', legacy: true })
+    expect(turnFree(started.turn, Date.now() + LEGACY_PASS_MS)).toBe(true)
+    expect(await legacyManifestTurn(w.orgId, await w.row(w.tillA.id), { version: '1.2.3', minVersion: null }, '0.2.0', Date.now() + LEGACY_PASS_MS + 1000)).toBe('serve')
+    expect((await rollout(w)).passed.map((p: any) => String(p.desktopId))).toEqual([w.tillB.id])
+    expect(LEGACY_HOLD_MS).toBe(20 * 60_000)
+  })
+})
+
+describe('the cloud (row 40)', () => {
+  it('gives a till its turn only when its shell asks at its start; a shell that cannot install then is answered as before the turn', async () => {
+    const w = await world()
+    config.desktop.releaseVersion = '1.2.3'
+    const ask = async (more: Record<string, unknown>) => (await v1('/turn', w.tillA.token, { method: 'POST', body: JSON.stringify({ step: 'ask', version: '1.2.3', wayBack: true, ...more }) })).json()
+    expect(await ask({})).toMatchObject({ answer: 'no_turn' })
+    expect(await ask({ startInstall: true })).toMatchObject({ answer: 'no', reason: 'cloud_at_start' })
+    expect(await ask({ startInstall: true, atStart: true })).toMatchObject({ answer: 'yes' })
+  })
+})
+
+describe('the Desktops page\'s routes', () => {
+  it('the rollout, Stop, Release again, Go on without it, the first till: an admin\'s, never a seller\'s', async () => {
+    const w = await world()
+    config.desktop.releaseVersion = '1.2.3'
+    const t = await yes(w, w.tillA)
+    await word(w, w.tillA, { step: 'installing', turn: t, version: '1.2.3' })
+    const call = (path: string, token: string, method = 'POST', body?: unknown) => app.handle(new Request(`http://localhost/api/org/${w.orgId}/desktops/rollout${path}`, {
+      method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}),
+    }))
+    expect((await call('', w.sellerToken, 'GET')).status).toBe(403)
+    const view = await (await call('', w.adminToken, 'GET')).json()
+    expect(view.offered).toBe('1.2.3')
+    expect(view.rollouts[0]).toMatchObject({ version: '1.2.3', state: 'open', turn: { desktopId: w.tillA.id, step: 'installing', refusing: true, silent: false } })
+    expect((await call('/1.2.3/stop', w.sellerToken)).status).toBe(403)
+    expect((await call('/1.2.3/stop', w.adminToken)).status).toBe(200)
+    expect((await rollout(w)).state).toBe('stopped')
+    expect((await call('/1.2.3/release', w.adminToken)).status).toBe(200)
+    expect((await rollout(w)).state).toBe('open')
+    // Go on without the till silent in its install: its refusal ends.
+    expect((await w.sell()).status).toBe(409)
+    expect((await call('/1.2.3/go-on', w.adminToken)).status).toBe(200)
+    expect((await rollout(w)).turn).toBeNull()
+    expect((await w.sell()).status).toBe(200)
+    expect((await call('/1.2.3/first', w.adminToken, 'POST', { desktopId: w.tillB.id })).status).toBe(200)
+    expect(String((await rollout(w)).firstTillId)).toBe(w.tillB.id)
+    expect((await call('/9.9.9/stop', w.adminToken)).status).toBe(404)
+  })
+})
+
+describe('the rollout\'s record and the gate\'s answer', () => {
+  it('declares what replicates: node-local, written only on the shop\'s home', () => {
+    expect(REPLICATION_META.DesktopRollout?.class).toBe('N')
+  })
+
+  it('a yes with no turn counts as a till that holds the turn; free, it holds nothing', async () => {
+    const w = await world()
+    expect(await tillTurnForGate()).toEqual({ held: false, installSince: null, installSecsAgo: null })
+    const at = new Date(Date.now() - 60_000)
+    await DesktopRollout.create({ orgId: w.org._id, version: '1.2.3', yeses: [{ name: 'per-machine', desktopId: w.tillB.id, deviceIds: [w.deviceId], at, until: new Date(Date.now() + 60_000) }] })
+    const gate = await tillTurnForGate()
+    expect(gate.held).toBe(true)
+    expect(gate.installSince).toBe(at.toISOString())
+    // It refuses the device it names too.
+    expect((await w.sell()).status).toBe(409)
+  })
+})

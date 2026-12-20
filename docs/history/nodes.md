@@ -2211,3 +2211,41 @@ ways to change a password answered `edit_on_lgrai` for someone the cloud had no 
   links a member's copy only with the proof; `register()` and the OAuth invite path refuse a member's invitation.
 - Tests: `linked-invite.flow.test.ts`, the B40 describes, among them the journey across a cloud and a server in one
   test (`twoSides`: each side's database waits in memory while the other acts).
+
+## The turn (2026-12-20, B56, #1287), the hub's side
+
+The tills of a shop install one at a time, and never on a till that sells. The hub keeps a rollout's record for each
+org and version (`DesktopRollout`, class N, written only on the org's home, left out of bundles): who holds the turn
+and since when, its step, the yes that refuses the holder's printing, and which tills passed, failed, were gone on
+without and wait. A shell asks for the turn (`POST /api/desktop/v1/turn`, `ask`) once its version is fetched and its
+till is free, and asks again after the notice (`confirm`); its words in the turn (`installing`, `started`, the
+verdict, the turn given back) go on its report (`PUT /api/desktop/v1/self`, `turn`). The protocol, for the shell's
+builder, is in the pull request's section "The turn's protocol (for the shell)".
+
+- The yes at the first question needs: no other till holds the turn, the rollout is not stopped, the order lets the
+  till go (the admin's first till; a till below the manifest's minimum before the others, and still alone), the first
+  till has its way back kept, a till with a device waits for a printer that answered under the version once a till
+  with a device took it, the server is not on its own trial (`server-status.ts#serverOnTrial`, the supervisor's
+  `apiWatch.underWatch`, B44; unknown is on trial), and the till does not sell (`tillSells`, B55).
+- The yes at the second question asks each device's process for its part, given in the same step in which that
+  device's turn shows no receipt open (`fiscal-hop/turn-yes`), then the record keeps it and the refusal begins.
+- ⚠ From that yes until `started`, or until the turn comes back, nothing prints on the till's devices: at the device's
+  turn, and sooner at the doors of a sale, a storno, a counter receipt and a counter refund, before anything is written,
+  by the device and by the till's token (`till_updating`, 409).
+- ⚠ A turn is taken back after 2 minutes without a word, only while `installing` is not acknowledged; `installing` is
+  acknowledged only to the holder. A word of an earlier turn or of a version the turn has left is acknowledged and acted
+  on in nothing; a verdict of one is kept under its version (row 90).
+- A shell from before the turn is ordered by the manifest route: given the turn by its request, 204 while another till
+  holds it, held 20 minutes at most from its last request answered with the version, passed 5 minutes after it reports
+  it (row 71). On the cloud a till gets its turn only when its shell asks at its start; a shell that cannot install
+  then is answered `no_turn`, and installs as built (row 40).
+- The gate of the server's own update reads the API's `tillTurn` (`unified.ts`): it waits while a till holds the turn,
+  15 minutes at most from that till's install, and stays shut when the API cannot say (`updates.rs`, row 84). A yes
+  with no turn (B59's, B62's, kept in `yeses`) counts as a till that holds the turn.
+- The Desktops page shows the rollout of the version offered (`GET /org/:orgId/desktops/rollout`): the holder and its
+  step, the first till, who passed, failed and waits; *Go on without it*, *Stop*, *Release again*, and "Make it the
+  first till" in a row's menu. A till whose shell says a version has waited a day for a free moment is marked, and after
+  three days listed beside the crash loops with the advice to restart its shell at a quiet moment.
+
+Left for later blocks: the shell's side (B56 step 2, its own pull request), the check after an update and the verdict
+it sends (B57), an install at the shell's start (B58), a per-machine till's yes (B59), a page that holds a port (B62).

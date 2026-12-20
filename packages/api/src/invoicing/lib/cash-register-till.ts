@@ -43,6 +43,7 @@ import { printerForOperation } from 'fiscal/bridge-hold'
 import { fiscalSelf } from 'fiscal/fiscal-route'
 import { stagedPrint } from 'fiscal/print-stage'
 import { roundCents } from 'config/pos-totals'
+import { assertTillNotUpdating } from '../../lib/till-turn.js'
 
 export { fiscalUnitPrice }
 
@@ -799,6 +800,8 @@ export async function stornoDoor(input: StornoDoorInput): Promise<ReturnType<typ
     }
 
     const c = tillSale ? await tillContext(orgId, user, session, { needsOperator: printedFiscally(original) }) : backOffice()
+    // #1287 (row 67): before the claim, so a storno refused while its till updates writes nothing.
+    await assertTillNotUpdating(orgId, c.printer?.deviceId)
     // #281 (owner, 2026-10-27): a sale that printed a FISCAL receipt is reversed by a storno receipt
     // on the device (Н-18). With no device connected it went through printing nothing: the cash left
     // the drawer, the goods came back, and the device's records and the books disagreed. It is
@@ -977,7 +980,9 @@ export const PRINTER_GATE_SWITCH = 'An organization that prints nothing here tur
  * print it, unless the org turned the rule off (a demo or test org with no device). Called before
  * anything is written, so a refused sale draws no number and no УНП.
  */
-export async function assertPrinterConnected(orgId: string, warehouseId: string, ctx: { printer?: unknown } | null): Promise<void> {
+export async function assertPrinterConnected(orgId: string, warehouseId: string, ctx: { printer?: { deviceId?: string } | null } | null): Promise<void> {
+  // #1287 (row 67): the till that carries the device, or whose token the request carries, is updating.
+  await assertTillNotUpdating(orgId, ctx?.printer?.deviceId)
   if (ctx?.printer) return
   if (!(await tillSettings(orgId)).requireConnectedDevice) return
   const configured = (await getRepos().fiscalDevices.count({ orgId, warehouseId, isActive: true } as any)) > 0
