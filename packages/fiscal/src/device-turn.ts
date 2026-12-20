@@ -68,34 +68,46 @@ export function setTurnRefusal(fn: TurnRefusal | null): void {
 /**
  * How long the part of a yes this process gave holds by itself, before the record that keeps the yes is written.
  * The record is written within a request's milliseconds; this bounds a yes whose asker died before it wrote it.
+ * ⚠ The asker's whole confirm runs inside a budget well inside this (`till-turn.service.ts#YES_BUDGET_MS`, B56 mend 3,
+ * F1): a yes whose record was kept after a part ran out is no yes.
  */
 export const YES_PART_MS = 15_000
-/** The parts of a yes this process gave, by device: the turn's name and when. */
-const yesParts = new Map<string, { name: string; at: number }>()
+/**
+ * The parts of a yes this process gave, by device: each confirm's own part, by its own name, and when (B56 mend 3, F1).
+ * ⚠ Several per device: two confirms of one turn give two parts, and the one that gives its part back never takes the
+ * other's with it, so a part is never given back by one confirm and then read as alive by another.
+ */
+const yesParts = new Map<string, Map<string, number>>()
 
 /**
  * #1287: this process's part of a yes for the device, given in the same step in which the device's turn shows no
  * receipt open (`open` says whether one is, by what this process's driver saw: `receipt-left.ts`). Synchronous on
  * purpose: no turn can be taken between the look and the yes, and from the yes every turn asked here is refused.
+ * `name`: the confirm's own name for its part, never shared with another confirm.
  */
 export function giveYesPart(deviceId: string, name: string, open: boolean, now = Date.now()): boolean {
   if (open || tails.has(deviceId)) return false
-  yesParts.set(deviceId, { name, at: now })
+  const parts = yesParts.get(deviceId) ?? new Map<string, number>()
+  parts.set(name, now)
+  yesParts.set(deviceId, parts)
   return true
 }
 
-/** The part given back: the yes was not kept, or its record is written and refuses from now on. */
+/** The part given back: the yes was not kept, or its record is written and refuses from now on. Only this one. */
 export function takeYesPartBack(deviceId: string, name: string): void {
-  if (yesParts.get(deviceId)?.name === name) yesParts.delete(deviceId)
+  const parts = yesParts.get(deviceId)
+  if (!parts) return
+  parts.delete(name)
+  if (!parts.size) yesParts.delete(deviceId)
 }
 
-/** Whether a part of a yes given here refuses the device now (tests, and the turn itself). */
+/** Whether a part of a yes given here refuses the device now (tests, and the turn itself): any part still alive. */
 export function yesPartHolds(deviceId: string, now = Date.now()): boolean {
-  const part = yesParts.get(deviceId)
-  if (!part) return false
-  if (now - part.at < YES_PART_MS) return true
-  yesParts.delete(deviceId)
-  return false
+  const parts = yesParts.get(deviceId)
+  if (!parts) return false
+  for (const [name, at] of parts) if (now - at >= YES_PART_MS) parts.delete(name)
+  if (!parts.size) yesParts.delete(deviceId)
+  return parts.size > 0
 }
 
 /** The driver methods that print a document, each a turn of its own when not already in one. */

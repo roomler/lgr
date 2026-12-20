@@ -184,11 +184,36 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   free (`turnsElsewhere`), and clears a free one there first (`clearFree`): a free turn still holds the index. A clash
   (11000) is a lost compare-and-set (`writeIf`). A new way to take a turn goes through the same two steps.
 - ⚠ **Go on without it is the server's to refuse** (`goOnFrom`): 409 `holder_not_silent` unless the holder is silent
-  (`holderSilent`: at `installing`/`going_back` 15 minutes from `installingAt`, at `started` 15 minutes from
-  `startedAt`) or the first till waits; the write is conditioned on the turn's name and step (`turn_changed`). Only the
-  turn passes on: a holder whose printing was refused is kept in `silentRefused`, refused at the device and the doors
-  until it speaks again (`started`, `give_back` or a verdict naming that turn; `installing` is not). Never clear it
-  any other way: a till switched off mid-install may still hold a receipt's port when it comes back.
+  (`holderSilent`: at `installing` 15 minutes from `installingAt`, at `going_back` 15 minutes from `wayBackAt`, the
+  verdict that failed, and in both NOT heard from (`holderHeard`: `lastSeenAt` within `HEARD_MS`, 90 s, on the
+  version it installs from, `turn.from`, or at `going_back` the turn's version); at `started` 15 minutes from
+  `startedAt`) or the first till waits; the write is conditioned on the turn's name and step (`turn_changed`). A till
+  heard under the NEW version without saying `started` (row 88) stays silent: never count every word as "heard".
+- ⚠ **Only the turn passes on**: a holder whose printing was refused is kept in `silentRefused`, refused at the device
+  and the doors until it speaks again: `started`, `give_back` or a verdict naming that turn (`heardAgain`;
+  `installing` is not), or any word of a LATER turn of that till acted on (`heardInLaterTurn`, mend 3). Besides those,
+  only `releaseSilentRefused` clears it: the till revoked, a device moved off it (that device only), or the Desktops
+  page's "release its devices" (`POST …/desktops/rollout/tills/:desktopId/release-devices`, audited). Never clear it
+  any other way, and never by a sweep or an age: a till switched off mid-install may still hold a receipt's port when
+  it comes back. `rolloutsOf` returns every record that keeps one, and the page shows it, whatever its version.
+- ⚠ **The yes is kept inside one budget** (mend 3, F1): `confirmTurn` notes the time before the first part and runs
+  the parts, their reads and hops and the record's write inside `YES_BUDGET_MS` (7 s, well inside a part's 15 s and the shell's 10 s wait,
+  `YES_PART_MS`), each bounded by what is left (`maxTimeMS`, the hop's signal). A write that comes back after it is
+  ended on its own confirm's name (`turn.confirmId`), the parts given back, and the answer is `busy`; otherwise a
+  second write seals it (`turn.sealed`) and only then is yes said. A confirm that meets a `confirmed` turn answers yes
+  only when it is sealed, and ends an unsealed one. `installing` is acknowledged from `confirmed` only when sealed.
+  Never move the budget's start after the first part, and never answer yes before the seal.
+- ⚠ **A part of the yes is its confirm's own** (`device-turn.ts#giveYesPart`): named by the confirm, several per
+  device, and given back only by name, so one confirm never gives back another's part while that one still counts on
+  it.
+- ⚠ **A device with no live presence row is granted its part in the asking process only when no OTHER process's row
+  went stale within `STALE_HOLDER_MS`** (twice `DEAD_MS`, 40 s; mend 3, F5): otherwise `busy`. A read or hop that runs
+  past its deadline is `busy` too; `receipt_open` is said only when the process that holds the device said no.
+- ⚠ **A way back counts as an install** (mend 3, F4): at `going_back` the gate's 15 minutes (`tillTurnForGate`) and
+  the holder's silence run from `wayBackAt`, never from the install it goes back from.
+- ⚠ **The record is class N** (mend 3, F6): after an org moves home, its `stopped` rollouts and `silentRefused`
+  entries stay on the home it left, and the new home starts with none: a rollout stopped there is open on the new
+  home, and a till refused there prints. A known limit, not a bug to work around with a replicated copy.
 - ⚠ **A shell from before the turn has begun nothing at `asked`**: the gate's `installSince` is null for its whole
   hold (20 minutes from its last manifest), and its report of the version times it. A report of the version that
   carries `seq` ENDS its turn, as passed (`noteReportedVersion`): a B56 shell never says the verdict with no turn

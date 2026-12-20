@@ -6382,8 +6382,9 @@
         "started": "mit der neuen Version gestartet, wird geprüft",
         "going_back": "kehrt zur vorherigen Version zurück"
       },
-      "silent": "Seit 15 Minuten nach der Installation, oder nach dem Start der neuen Version, nichts von ihr gehört. Sie schließt beim nächsten Start selbst ab oder kehrt zurück; ihr Drucken bleibt gesperrt, bis sie sich wieder meldet.",
-      "silentRefused": "Drucken bleibt gesperrt auf {names}, bis sich jede wieder meldet",
+      "silent": "Seit 90 Sekunden auf der Version, von der aus sie installiert, nichts von ihr gehört, und 15 Minuten seit Beginn ihrer Installation oder ihres Rückwegs, oder seit dem Start der neuen Version. Sie schließt beim nächsten Start selbst ab oder kehrt zurück; ihr Drucken bleibt gesperrt, bis sie sich wieder meldet.",
+      "silentRefused": "Drucken bleibt gesperrt auf {names}, bis sich jede wieder meldet, in diesem oder einem späteren Update, oder bis ihre Geräte freigegeben werden",
+      "releaseDevices": "Geräte von {name} freigeben",
       "refused": "Nicht ausgeführt: sehen Sie sich die Verteilung erneut an.",
       "first": "Erste Kasse: {name}",
       "passed": "Bestanden: {count}",

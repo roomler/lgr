@@ -17,6 +17,8 @@ import { replicate } from '../replication/declare.js'
  *   the hub the tills talk to, as a till's presence is: class N, and left out of bundles (operational).
  * - **Every process reads it**: the refusal at the device's turn and at the doors, and the gate's answer, read the yes
  *   it keeps (`turn.refusing`, `yeses`), never a process's memory alone.
+ * - ⚠ **Class N** (B56 mend 3, F6): it does not move with the org. After an org moves home, its `stopped` rollouts and
+ *   its `silentRefused` entries stay on the home it left, and the new home starts with none.
  */
 
 export type TurnStep = 'asked' | 'confirmed' | 'installing' | 'started' | 'going_back'
@@ -47,6 +49,23 @@ export interface IRolloutTurn {
   legacyUntil?: Date
   /** The version the till goes back to, after a verdict that failed (it keeps the turn until `started` under it). */
   backTo?: string
+  /**
+   * B56 mend 3 (F4): when the verdict that failed was taken: a way back counts as an install, so at `going_back` the
+   * gate's 15 minutes and the holder's silence run from here, never from the install it goes back from.
+   */
+  wayBackAt?: Date
+  /**
+   * B56 mend 3 (F2): the version the till ran when it took the turn, the one it installs from. A holder heard from on it
+   * within 90 seconds is not silent.
+   */
+  from?: string
+  /** B56 mend 3 (F1): the name of the confirm that wrote `confirmed`, so that only that confirm ends it. */
+  confirmId?: string
+  /**
+   * B56 mend 3 (F1): the confirm that wrote `confirmed` found its budget unspent after the write, so every part of the
+   * yes was alive when the record kept it: the yes is said, and only now. A confirm repeated answers yes only then.
+   */
+  sealed?: boolean
 }
 
 /** A yes that names no turn (a per-machine till, B59; a page that holds a port, B62): it refuses and holds the gate. */
@@ -131,6 +150,10 @@ const turnSchema = new Schema<IRolloutTurn>(
     legacy: Boolean,
     legacyUntil: Date,
     backTo: String,
+    wayBackAt: Date,
+    from: String,
+    confirmId: String,
+    sealed: Boolean,
   },
   { _id: false },
 )

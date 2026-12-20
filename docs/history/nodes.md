@@ -2275,3 +2275,28 @@ action guarded on the server):
   `updateRequestedBy`), so an admin's *Update now* installs where automatic updates are off; a refused bridge command
   answers `fiscal:response:error` with the text `till_updating`, which the hub takes as the command's error (it reads
   no code there); `updateWait` on every report, and a kept word given up by the shell after a day, are accepted.
+
+Mend 3 (review 2's findings, the coordinator's rulings: fix the class, not the instance):
+
+- **The yes is kept while every part of it is alive, or it is no yes.** A device's part lives 15 s by itself, and the
+  confirm gathered the parts device by device (3 s reads and a 3 s hop each, with no bound on the whole) and then wrote
+  the record with no deadline, so a part could run out before the record kept the yes and a sale enter between. Now
+  the confirm notes the time before the first part, runs inside one budget of 7 s (`YES_BUDGET_MS`, inside the shell's 10 s wait for its answer), bounds each read,
+  hop and the write by what is left of it, and ends a yes whose write came back late on its own confirm's name
+  (`busy`, the till asks again from the first question). The yes is said only once a second write has sealed it, so a
+  confirm repeated or racing answers yes only for a sealed turn. Each confirm's part is its own, by name, several per
+  device: one confirm never gives back another's.
+- ***Go on without it* waits while the holder is heard from**: a holder seen within 90 seconds (its report, heartbeat
+  or socket) on the version it installs from is not silent, whatever the time since its install. A till heard under
+  the new version without saying `started` (row 88) stays silent, and may be gone on without.
+- **A till gone on without prints again once it works**: any word of a later turn of that till acted on frees it too
+  (its `installing` acknowledged, its `started`), as do revoking it and moving a device off it (that device), and the
+  Desktops page has "release its devices" for a till that will not speak again (an admin's, audited, refused when no
+  rollout keeps one). The page shows every rollout that keeps a till refused, whatever its version.
+- **A way back counts as an install**: at `going_back` the gate's 15 minutes and the silence run from the verdict that
+  failed, not from the install.
+- **A device held until just now by another process** (its row stale by less than twice the presence's window, 40 s)
+  gets no part in the asking process: the yes is `busy`. A read or hop past its deadline is `busy` too; `receipt_open`
+  only when the process that holds the device said no.
+- Known limit: the record is class N, so after an org moves home its stopped rollouts and the tills kept refused stay
+  on the home it left.

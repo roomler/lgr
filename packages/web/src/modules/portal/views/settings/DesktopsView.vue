@@ -76,6 +76,21 @@
         <div v-if="rollout.waiting.length">{{ $t('desktops.rollout.waiting', { names: rollout.waiting.map(w => tillName(w.desktopId)).join(', ') }) }}</div>
         <div v-if="rollout.silentRefused?.length" class="text-warning" data-testid="rollout-silent-refused">
           {{ $t('desktops.rollout.silentRefused', { names: rollout.silentRefused.map(tillName).join(', ') }) }}
+          <!-- B56 mend 3 (F3): an admin's word releases a till that will not speak again; the server refuses it otherwise. -->
+          <div class="d-flex flex-wrap ga-2 mt-1">
+            <v-btn
+              v-for="id in rollout.silentRefused"
+              :key="id"
+              v-cap="'desktops.manage'"
+              size="small"
+              variant="tonal"
+              color="warning"
+              data-testid="rollout-release-devices"
+              @click="releaseDevices(id)"
+            >
+              {{ $t('desktops.rollout.releaseDevices', { name: tillName(id) }) }}
+            </v-btn>
+          </div>
         </div>
       </v-card-text>
       <v-card-actions>
@@ -508,12 +523,14 @@ const offered = ref<string | null>(null)
 const rollouts = ref<Rollout[]>([])
 /**
  * The rollout of the version offered, else the newest; and before it the rollout whose turn is held, when that is of
- * another version (mend 2, F1): the shop has one turn whatever its version, so a turn held is always shown.
+ * another version (mend 2, F1): the shop has one turn whatever its version, so a turn held is always shown. After them
+ * every rollout that keeps a till's printing refused (mend 3, F3), whatever its version, so the admin sees why.
  */
 const shownRollouts = computed(() => {
   const main = rollouts.value.find(r => r.version === offered.value) ?? rollouts.value[0] ?? null
   const held = rollouts.value.find(r => r.turn) ?? null
-  return [held, main].filter((r, i, all): r is Rollout => !!r && all.indexOf(r) === i)
+  const refusing = rollouts.value.filter(r => r.silentRefused?.length)
+  return [held, main, ...refusing].filter((r, i, all): r is Rollout => !!r && all.indexOf(r) === i)
 })
 /** The first till named has neither passed nor been gone on without, and holds no turn: the others wait for it. */
 function waitsForFirst(r: Rollout): boolean {
@@ -535,6 +552,16 @@ async function rolloutAction(r: Rollout, action: 'go-on' | 'stop' | 'release') {
     showSnackbar(t('desktops.rollout.done'), 'success', 3000)
   } catch (e: any) {
     // A 4xx is the caller's to say: *Go on without it* refused for a holder heard from, or a turn that moved on.
+    if (e?.response?.status < 500) showSnackbar(e.response.data?.message ?? t('desktops.rollout.refused'), 'error', 6000)
+  }
+  await loadRollout()
+}
+/** B56 mend 3 (F3): the till's devices, kept refused after *Go on without it*, print again by the admin's word. */
+async function releaseDevices(desktopId: string) {
+  try {
+    await httpClient.post(`${appStore.orgUrl()}/desktops/rollout/tills/${encodeURIComponent(desktopId)}/release-devices`, {})
+    showSnackbar(t('desktops.rollout.done'), 'success', 3000)
+  } catch (e: any) {
     if (e?.response?.status < 500) showSnackbar(e.response.data?.message ?? t('desktops.rollout.refused'), 'error', 6000)
   }
   await loadRollout()

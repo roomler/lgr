@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { Desktop, DesktopRollout, type IDesktopRollout, type IRolloutTurn } from 'db/models'
-import { homeScope } from 'db/home/home'
+import { HomeElsewhereError, homeScope } from 'db/home/home'
+import { mongoose } from 'db/connection'
 import { isUpgrade, meetsMinimum } from './version'
+import { logger } from '../../logger/logger.js'
 import type { TillSells, TillSellsReason } from './till-sells.service'
 
 /**
@@ -22,7 +24,9 @@ import type { TillSells, TillSellsReason } from './till-sells.service'
  *   a till with a device took it, the server is not on its own trial (`underWatch`), and the till does not sell.
  * - **Confirm** (the second question, after the notice): the till's own answer again, and each device's part of the
  *   yes from the process that holds it, given in the same step in which its turn shows no receipt open
- *   (`fiscal/device-turn.ts#giveYesPart`); then the record keeps the yes, and the refusal begins.
+ *   (`fiscal/device-turn.ts#giveYesPart`); then the record keeps the yes, and the refusal begins. A part lives 15 s
+ *   by itself (`YES_PART_MS`): the whole confirm, from before the first part to the record's write, runs inside one
+ *   budget well inside it (`YES_BUDGET_MS`, mend 3, F1), and a yes kept after it is ended and answered `busy`.
  * - **The holder's words** (on `PUT /api/desktop/v1/self`): `installing` (acknowledged only to the holder, and only
  *   while its turn is not taken back), `started`, the verdict, and the turn given back. Every word names the turn, and
  *   all but the last the version: a word of an earlier turn, or of a version the turn has left, is acknowledged and
@@ -56,6 +60,19 @@ export const ASK_AGAIN_SEC = 60
 const THERE_MS = 90_000
 /** A compare-and-set that lost reads again, this many times at most. */
 const TRIES = 4
+/**
+ * B56 mend 3 (F1): the second question's budget, from before the first device's part to the record's write that keeps
+ * the yes. Each read, hop and the write is bounded by what is left of it, and a yes whose write came back after it is
+ * ended and answered `busy`: every part was alive when the record kept it. Well inside a part's own life
+ * (`fiscal/device-turn.ts#YES_PART_MS`, 15 s), which counts from a moment after this budget began; and short enough
+ * that the answer reaches a shell inside the 10 seconds it waits for its turn's question (the page's row 88).
+ */
+export const YES_BUDGET_MS = 7_000
+/**
+ * B56 mend 3 (F2): a holder heard from (its report, its heartbeat, its socket) this recently, still on the version it
+ * installs from, is not silent, whatever the time since its install.
+ */
+export const HEARD_MS = 90_000
 
 export type TurnRefusalCode =
   | 'not_offered' | 'stopped' | 'passed' | 'turn_held' | 'first_till' | 'below_min_first' | 'way_back_needed'
@@ -109,15 +126,41 @@ export function turnRefuses(turn: IRolloutTurn | null | undefined, now: number):
 }
 
 /**
- * Whether the holder has gone silent (row 41, mend 2, F2 and F4): at `installing` or `going_back` for more than 15
- * minutes since its install, or at `started` for more than 15 minutes since it said so. Only then may an admin go on
- * without it. A turn not begun is taken back by itself (2 minutes), a legacy hold runs out by itself (20 minutes).
+ * When the holder's install began, for the gate and for its silence: its `installing`, and at `going_back` the verdict
+ * that failed (mend 3, F4: a way back counts as an install, timed afresh from that verdict).
  */
-export function holderSilent(turn: IRolloutTurn | null | undefined, now: number): boolean {
+function installBegan(turn: IRolloutTurn): number {
+  if (turn.step === 'going_back') return ms(turn.wayBackAt) || ms(turn.installingAt) || ms(turn.startedAt) || ms(turn.since)
+  return ms(turn.installingAt) || ms(turn.startedAt) || ms(turn.since)
+}
+
+/** What `holderHeard` reads of the holder's own row. */
+export type HeardRow = { lastSeenAt?: Date | string | null; appVersion?: string | null } | null | undefined
+
+/**
+ * Whether the holder is heard from on the version it installs FROM (mend 3, F2): its row was seen within `HEARD_MS`
+ * (a report, a heartbeat, its socket: `lastSeenAt`), running that version. At `installing` that is the version it ran
+ * when it took the turn; at `going_back` the turn's version, which it goes back from. A till heard under the new
+ * version without saying `started` (row 88: it cannot reach its server's check) is not heard so, and stays silent.
+ */
+export function holderHeard(turn: IRolloutTurn | null | undefined, version: string, row: HeardRow, now: number): boolean {
+  if (!turn || !row || !row.lastSeenAt || now - ms(row.lastSeenAt) > HEARD_MS) return false
+  const runs = row.appVersion ?? null
+  if (turn.step === 'going_back') return runs === version
+  if (turn.step === 'installing') return turn.from ? runs === turn.from : runs !== version
+  return false
+}
+
+/**
+ * Whether the holder has gone silent (row 41, mend 2, F2 and F4; mend 3, F2 and F4): at `installing` for more than 15
+ * minutes since its install, or at `going_back` since its way back began (the verdict that failed), and not heard from
+ * on the version it installs from within 90 seconds (`heard`, by `holderHeard`); or at `started` for more than 15
+ * minutes since it said so. Only then may an admin go on without it. A turn not begun is taken back by itself (2
+ * minutes), a legacy hold runs out by itself (20 minutes).
+ */
+export function holderSilent(turn: IRolloutTurn | null | undefined, now: number, heard = false): boolean {
   if (!turn || turnFree(turn, now)) return false
-  if (turn.step === 'installing' || turn.step === 'going_back') {
-    return now - (ms(turn.installingAt) || ms(turn.startedAt) || ms(turn.since)) > SILENT_AFTER_INSTALL_MS
-  }
+  if (turn.step === 'installing' || turn.step === 'going_back') return !heard && now - installBegan(turn) > SILENT_AFTER_INSTALL_MS
   if (turn.step === 'started') return now - ms(turn.startedAt) > SILENT_AFTER_INSTALL_MS
   return false
 }
@@ -180,6 +223,7 @@ export async function tillRefusedBy(orgId: string, who: { deviceId?: string; des
  * manifest, and may install at any moment of its hold, so the gate stays shut for that hold (20 minutes at most from
  * its last manifest request). Once its till reports the version, its install is timed from that report.
  * A till gone on without (`silentRefused`) holds no gate: it was silent past the gate's 15 minutes already.
+ * A way back (`going_back`) counts as an install (mend 3, F4): timed from the verdict that failed.
  */
 export async function tillTurnForGate(now = Date.now()): Promise<{ held: boolean; installSince: string | null; installSecsAgo: number | null }> {
   const rows = await DesktopRollout.find(
@@ -193,7 +237,7 @@ export async function tillTurnForGate(now = Date.now()): Promise<{ held: boolean
     const t = r.turn
     if (t && !turnFree(t, now)) {
       held = true
-      const since = t.legacy ? (t.step === 'started' ? ms(t.startedAt) : 0) : ms(t.installingAt)
+      const since = t.legacy ? (t.step === 'started' ? ms(t.startedAt) : 0) : t.step === 'going_back' ? installBegan(t) : ms(t.installingAt)
       if (!since) notBegun = true
       else latest = Math.max(latest, since)
     }
@@ -228,12 +272,17 @@ async function recordOf(orgId: string, version: string): Promise<IDesktopRollout
  * One write that wins only on the record as it was read (`rev`). A turn written while another record of the org keeps
  * one clashes on the unique `one_turn_per_org` (F1): lost, as a compare-and-set that lost, and the caller reads again.
  */
-async function writeIf(r: IDesktopRollout, set: Record<string, unknown>, more: Record<string, unknown> = {}, extra: Record<string, unknown> = {}): Promise<boolean> {
+async function writeIf(
+  r: IDesktopRollout, set: Record<string, unknown>, more: Record<string, unknown> = {}, extra: Record<string, unknown> = {}, maxTimeMS?: number,
+): Promise<boolean> {
   try {
-    const res = await DesktopRollout.updateOne(
+    const q = DesktopRollout.updateOne(
       { _id: r._id, orgId: r.orgId, rev: r.rev, ...extra },
       { $set: { ...set }, $inc: { rev: 1 }, ...more },
     )
+    // Mend 3 (F1): the confirm's write is bounded by what is left of its budget.
+    if (maxTimeMS) q.maxTimeMS(maxTimeMS)
+    const res = await q
     return res.matchedCount > 0
   } catch (e: unknown) {
     if ((e as { code?: number })?.code === 11000) return false
@@ -300,6 +349,8 @@ const passOfFreed = (t: IRolloutTurn | null | undefined, now: number): Record<st
 const turnOf = (till: Till, now: number, more: Partial<IRolloutTurn> = {}): Record<string, unknown> => ({
   name: randomUUID(),
   desktopId: till._id,
+  // Mend 3 (F2): the version it installs from, for its silence.
+  ...(till.appVersion ? { from: till.appVersion } : {}),
   since: new Date(now),
   step: 'asked',
   lastWordAt: new Date(now),
@@ -364,58 +415,124 @@ export async function askTurn(orgId: string, till: Till, input: AskInput, ctx: T
 // ── The second question ────────────────────────────────────────────────────────────────────────
 
 export interface YesParts {
-  /** Each device's part of the yes, from the process that holds it: all given, or none kept. */
-  give: (orgId: string, deviceIds: string[], name: string) => Promise<{ ok: boolean; given: string[] }>
+  /**
+   * Each device's part of the yes, from the process that holds it: all given, or none kept. `name`: this confirm's own
+   * name for its parts. `left`: what is left of the confirm's budget (mend 3, F1), each read and hop bounded by it.
+   * `reason` when not: `receipt_open` (a holder said no), `busy` (no one could say in time, or another process held a
+   * device until just now, mend 3, F5).
+   */
+  give: (orgId: string, deviceIds: string[], name: string, left: () => number) => Promise<{ ok: boolean; given: string[]; reason?: 'receipt_open' | 'busy' }>
   /** The parts given back: the yes not kept, or kept by the record from now on. */
   takeBack: (orgId: string, deviceIds: string[], name: string) => Promise<void>
 }
 
-/** The turn ends with nothing installed: the hub's own write, on the record as read. */
-async function endTurn(r: IDesktopRollout, name: string): Promise<void> {
-  await DesktopRollout.updateOne({ _id: r._id, orgId: r.orgId, 'turn.name': name }, { $set: { turn: null }, $inc: { rev: 1 } })
+/** What the second question reads besides the first's: the parts, and the clock its budget is measured by (a test's own). */
+export interface ConfirmCtx extends TurnCtx {
+  parts: YesParts
+  /** A monotonic clock in milliseconds, for the budget (mend 3, F1); `performance.now()` by default. */
+  clock?: () => number
 }
 
-/** The second question: the yes that refuses the till's printing from now on, or no, and the turn ends. */
-export async function confirmTurn(orgId: string, till: Till, input: { turn: string; version: string }, ctx: TurnCtx & { parts: YesParts }): Promise<TurnAnswer> {
+/**
+ * The turn ends with nothing installed: the hub's own write, on the turn as read (its name) and only while it is at
+ * `asked`, so that a confirm of the same turn that kept its yes meanwhile is never ended by this one.
+ */
+async function endTurn(r: IDesktopRollout, name: string, at: Record<string, unknown> = { 'turn.step': 'asked' }): Promise<boolean> {
+  const res = await DesktopRollout.updateOne({ _id: r._id, orgId: r.orgId, 'turn.name': name, ...at }, { $set: { turn: null }, $inc: { rev: 1 } })
+  return res.matchedCount > 0
+}
+
+/**
+ * The second question: the yes that refuses the till's printing from now on, or no, and the turn ends.
+ *
+ * Mend 3 (F1): the yes is valid only if the record kept it while every device's part was still alive. The time is
+ * noted before the first part, and the parts, their reads and hops and the record's write all run inside one budget
+ * (`YES_BUDGET_MS`), each bounded by what is left of it. The write keeps the yes under this confirm's name
+ * (`turn.confirmId`); if the budget is spent when it comes back, the turn is ended on that name, the parts are given
+ * back and the answer is `busy`. Otherwise a second write seals it (`turn.sealed`), and only then is yes said: a
+ * confirm repeated, or racing this one, answers yes only for a sealed turn, and ends an unsealed one (both say no).
+ */
+export async function confirmTurn(orgId: string, till: Till, input: { turn: string; version: string }, ctx: ConfirmCtx): Promise<TurnAnswer> {
   const now = ctx.now ?? Date.now()
-  const r = await DesktopRollout.findOne({ orgId, version: input.version, 'turn.name': input.turn }).lean<IDesktopRollout>()
-  const t = r?.turn
-  if (!r || !t || !same(t.desktopId, till._id)) return no('stale', { turn: input.turn })
-  if (turnFree(t, now)) return no('taken_back', { turn: input.turn })
-  if (t.step === 'confirmed') return { answer: 'yes', turn: t.name, version: r.version }
-  if (t.step !== 'asked' || t.legacy) return no('stale', { turn: input.turn })
-  if (r.state === 'stopped') {
-    await endTurn(r, t.name)
-    return no('stopped', { turn: input.turn })
+  const clock = ctx.clock ?? (() => performance.now())
+  for (let i = 0; i < TRIES; i++) {
+    const r = await DesktopRollout.findOne({ orgId, version: input.version, 'turn.name': input.turn }).lean<IDesktopRollout>()
+    const t = r?.turn
+    if (!r || !t || !same(t.desktopId, till._id)) return no('stale', { turn: input.turn })
+    if (turnFree(t, now)) return no('taken_back', { turn: input.turn })
+    if (t.step === 'confirmed') {
+      if (t.sealed) return { answer: 'yes', turn: t.name, version: r.version }
+      // Another confirm of this turn kept its yes and has not sealed it: ended here (both answer no), or read sealed.
+      if (await endTurn(r, t.name, { 'turn.step': 'confirmed', 'turn.sealed': { $ne: true } })) return no('busy', { turn: input.turn })
+      continue
+    }
+    if (t.step !== 'asked' || t.legacy) return no('stale', { turn: input.turn })
+    if (r.state === 'stopped') {
+      await endTurn(r, t.name)
+      return no('stopped', { turn: input.turn })
+    }
+    // A sale or a storno begun in the notice's seconds is seen here (row 39).
+    const sells = await ctx.sells()
+    if (!sells || sells.sells) {
+      await endTurn(r, t.name)
+      return no('sells', { why: sells?.why ?? [], turn: input.turn })
+    }
+    if ((await ctx.serverOnTrial()) !== false) {
+      await endTurn(r, t.name)
+      return no('server_on_trial', { turn: input.turn })
+    }
+    const deviceIds = (till.fiscalDeviceIds ?? []).map(String)
+    // This confirm's own name for its parts: never given back by another confirm (`device-turn.ts#giveYesPart`).
+    const part = randomUUID()
+    const began = clock()
+    const left = () => YES_BUDGET_MS - (clock() - began)
+    const parts = await ctx.parts.give(orgId, deviceIds, part, left)
+    if (!parts.ok || left() <= 0) {
+      await ctx.parts.takeBack(orgId, parts.given, part)
+      await endTurn(r, t.name)
+      return no(parts.ok ? 'busy' : parts.reason ?? 'receipt_open', { turn: input.turn })
+    }
+    let kept: boolean | null
+    try {
+      kept = await writeIf(
+        r,
+        {
+          'turn.step': 'confirmed', 'turn.confirmedAt': new Date(now), 'turn.lastWordAt': new Date(now), 'turn.refusing': true, 'turn.deviceIds': deviceIds,
+          'turn.confirmId': part, 'turn.sealed': false,
+        },
+        {},
+        { 'turn.name': t.name, 'turn.step': 'asked' },
+        Math.max(1, Math.floor(left())),
+      )
+    } catch (e: unknown) {
+      if (e instanceof HomeElsewhereError) {
+        await ctx.parts.takeBack(orgId, parts.given, part)
+        throw e
+      }
+      // Past its deadline, or lost on its way: whether it was kept cannot be said, so it is ended below if it was.
+      logger.warn({ err: e, turn: t.name }, 'The turn: the write that keeps the yes did not answer in time; the yes is ended')
+      kept = null
+    }
+    let answer: TurnAnswer | null = null
+    if (kept && left() > 0) {
+      // Every part was alive when the record kept the yes: sealed, and said.
+      const sealed = await DesktopRollout.updateOne(
+        { _id: r._id, orgId: r.orgId, 'turn.name': t.name, 'turn.confirmId': part, 'turn.step': 'confirmed' },
+        { $set: { 'turn.sealed': true }, $inc: { rev: 1 } },
+      )
+      answer = sealed.matchedCount ? { answer: 'yes', turn: t.name, version: r.version } : no('busy', { turn: input.turn })
+    } else if (kept !== false) {
+      // Kept after the budget, or not known: a part may have run out before the record kept the yes. Ended on this
+      // confirm's own name, and the till asks again from the first question.
+      await endTurn(r, t.name, { $or: [{ 'turn.step': 'asked' }, { 'turn.confirmId': part, 'turn.sealed': { $ne: true } }] })
+      answer = no('busy', { turn: input.turn })
+    }
+    // Kept or not, the record says from now on what the parts said until it.
+    await ctx.parts.takeBack(orgId, parts.given, part)
+    if (answer) return answer
+    // The record changed under the write: read again (another confirm of this turn may have kept its yes).
   }
-  // A sale or a storno begun in the notice's seconds is seen here (row 39).
-  const sells = await ctx.sells()
-  if (!sells || sells.sells) {
-    await endTurn(r, t.name)
-    return no('sells', { why: sells?.why ?? [], turn: input.turn })
-  }
-  if ((await ctx.serverOnTrial()) !== false) {
-    await endTurn(r, t.name)
-    return no('server_on_trial', { turn: input.turn })
-  }
-  const deviceIds = (till.fiscalDeviceIds ?? []).map(String)
-  const parts = await ctx.parts.give(orgId, deviceIds, t.name)
-  if (!parts.ok) {
-    await ctx.parts.takeBack(orgId, parts.given, t.name)
-    await endTurn(r, t.name)
-    return no('receipt_open', { turn: input.turn })
-  }
-  const kept = await writeIf(
-    r,
-    {
-      'turn.step': 'confirmed', 'turn.confirmedAt': new Date(now), 'turn.lastWordAt': new Date(now), 'turn.refusing': true, 'turn.deviceIds': deviceIds,
-    },
-    {},
-    { 'turn.name': t.name, 'turn.step': 'asked' },
-  )
-  // Kept or not, the record says from now on what the parts said until it.
-  await ctx.parts.takeBack(orgId, parts.given, t.name)
-  return kept ? { answer: 'yes', turn: t.name, version: r.version } : no('stale', { turn: input.turn })
+  return no('busy', { turn: input.turn })
 }
 
 // ── The holder's words ─────────────────────────────────────────────────────────────────────────
@@ -451,6 +568,40 @@ async function heardAgain(orgId: string, till: Till, turn: string): Promise<void
 }
 
 /**
+ * Mend 3 (F3): a till gone on without that works again in a LATER turn (its `installing` acknowledged, its `started`, any
+ * word of that turn acted on) prints again: every refusal kept for it by an earlier turn ends. Its own turn refuses its
+ * printing from that turn's yes until its `started`, as for any till.
+ */
+async function heardInLaterTurn(orgId: string, till: Till, turn: string): Promise<void> {
+  await DesktopRollout.updateMany(
+    { orgId, silentRefused: { $elemMatch: { desktopId: till._id, name: { $ne: turn } } } },
+    { $pull: { silentRefused: { desktopId: till._id, name: { $ne: turn } } }, $inc: { rev: 1 } },
+  )
+}
+
+/**
+ * Mend 3 (F3): the refusal kept for a till gone on without, released. Without `deviceIds`, all of it (the till revoked,
+ * or an admin's "release its devices"); with them, those devices only (moved off the till), which print at once on the
+ * till they moved to. Returns the versions whose records kept one.
+ */
+export async function releaseSilentRefused(orgId: string, desktopId: string, deviceIds?: string[]): Promise<string[]> {
+  if (!mongoose.isValidObjectId(desktopId)) return []
+  const id = new mongoose.Types.ObjectId(String(desktopId))
+  const rows = await DesktopRollout.find({ orgId, 'silentRefused.desktopId': id }, { version: 1 }).lean<IDesktopRollout[]>()
+  if (!rows.length) return []
+  if (!deviceIds) {
+    await DesktopRollout.updateMany({ orgId, 'silentRefused.desktopId': id }, { $pull: { silentRefused: { desktopId: id } }, $inc: { rev: 1 } })
+  } else if (deviceIds.length) {
+    await DesktopRollout.updateMany(
+      { orgId, 'silentRefused.desktopId': id },
+      { $pull: { 'silentRefused.$[e].deviceIds': { $in: deviceIds } }, $inc: { rev: 1 } },
+      { arrayFilters: [{ 'e.desktopId': id }] },
+    )
+  }
+  return rows.map(r => r.version)
+}
+
+/**
  * One of the holder's words, of the turn it names. `at`: the hub's clock for a test; without it every read of the time
  * is fresh, so `installing` is written only while its turn is not taken back at the moment of the write (N1).
  */
@@ -478,7 +629,8 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
       case 'installing':
         if (!ofVersion || freeNow) return answer(false, false)
         if (t.step === 'installing') return answer(true, true)
-        if (!(t.step === 'confirmed' || (t.step === 'asked' && t.atStart))) return answer(false, false)
+        // Mend 3 (F1): from `confirmed` only once its yes is sealed, the only yes a shell is ever told.
+        if (!((t.step === 'confirmed' && t.sealed) || (t.step === 'asked' && t.atStart))) return answer(false, false)
         // A till with a device has taken the version: the next one with a device waits for a printer that answered.
         set = { 'turn.step': 'installing', 'turn.installingAt': new Date(now), 'turn.lastWordAt': new Date(now), ...(t.deviceIds.length ? { deviceTillTook: true } : {}) }
         // N1: written only while the turn is not taken back, by the clock read again for the write.
@@ -518,7 +670,8 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
           // Failed: the rollout stops in this shop, and the till keeps the turn through its way back.
           set = {
             state: 'stopped', stoppedAt: new Date(now), stoppedBy: 'failure', stopReason: word.reason ?? word.verdict,
-            'turn.step': 'going_back', 'turn.lastWordAt': new Date(now), ...(word.backTo ? { 'turn.backTo': word.backTo } : {}),
+            // Mend 3 (F4): a way back counts as an install, timed afresh from this verdict.
+            'turn.step': 'going_back', 'turn.lastWordAt': new Date(now), 'turn.wayBackAt': new Date(now), ...(word.backTo ? { 'turn.backTo': word.backTo } : {}),
           }
           more = { ...more, $push: { ...(more.$push as object), failed: { desktopId: till._id, turn: t.name, at: new Date(now), reason: word.reason ?? word.verdict } } }
         }
@@ -530,7 +683,11 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
         notify = await waitersOf(r.orgId, till._id)
         break
     }
-    if (await writeIf(r, set ?? {}, more, { 'turn.name': t.name, ...only })) return answer(true, true, notify)
+    if (await writeIf(r, set ?? {}, more, { 'turn.name': t.name, ...only })) {
+      // Mend 3 (F3): a word of this, a later, turn acted on: the till works again, and a turn gone on without frees it.
+      await heardInLaterTurn(orgId, till, t.name)
+      return answer(true, true, notify)
+    }
   }
   // The record changed under every try: not acknowledged, so the shell says it again.
   return answer(false, false)
@@ -637,14 +794,22 @@ export interface RolloutView {
 
 const iso = (d: Date | string | null | undefined) => (d ? new Date(d).toISOString() : null)
 
+/** The holder's own row, as `holderHeard` reads it. */
+async function holderRow(orgId: unknown, desktopId: unknown): Promise<HeardRow> {
+  return Desktop.findOne({ _id: desktopId, orgId }, { lastSeenAt: 1, appVersion: 1 }).lean<{ lastSeenAt?: Date; appVersion?: string }>()
+}
+
 /**
  * The org's rollouts, the newest first: what the Desktops page shows. The record that keeps the org's turn is among
- * them whatever its age (F1): the page shows the turn held even when its version is no longer the one offered.
+ * them whatever its age (F1): the page shows the turn held even when its version is no longer the one offered. So is
+ * every record that keeps a till's printing refused after *Go on without it* (mend 3, F3), so the admin sees why.
  */
 export async function rolloutsOf(orgId: string, now = Date.now()): Promise<RolloutView[]> {
   const newest = await DesktopRollout.find({ orgId }).sort({ createdAt: -1 }).limit(3).lean<IDesktopRollout[]>()
-  const holding = await DesktopRollout.find({ orgId, 'turn.name': { $exists: true } }).lean<IDesktopRollout[]>()
+  const holding = await DesktopRollout.find({ orgId, $or: [{ 'turn.name': { $exists: true } }, { 'silentRefused.0': { $exists: true } }] }).lean<IDesktopRollout[]>()
   const rows = [...newest, ...holding.filter(h => !newest.some(n => same(n._id, h._id)))]
+  const heard = new Map<string, HeardRow>()
+  for (const r of rows) if (r.turn && !turnFree(r.turn, now)) heard.set(String(r._id), await holderRow(r.orgId, r.turn.desktopId))
   return rows.map(r => {
     const t = r.turn && !turnFree(r.turn, now) ? r.turn : null
     return {
@@ -657,7 +822,7 @@ export async function rolloutsOf(orgId: string, now = Date.now()): Promise<Rollo
       turn: t
         ? {
             desktopId: String(t.desktopId), step: t.step, since: iso(t.since)!, installingAt: iso(t.installingAt), refusing: turnRefuses(t, now), legacy: !!t.legacy,
-            silent: holderSilent(t, now),
+            silent: holderSilent(t, now, holderHeard(t, r.version, heard.get(String(r._id)), now)),
           }
         : null,
       passed: r.passed.map(p => String(p.desktopId)),
@@ -709,12 +874,13 @@ export async function goOnWithout(orgId: string, version: string, now = Date.now
 /**
  * *Go on without it* on the record as read. A silent holder's turn passes on: the write wins only on the turn read
  * (its name and its step), so a turn that moved on meanwhile, or another till's, is never ended by it. Only the turn
- * passes on: a holder whose printing was refused stays refused (`silentRefused`) until it speaks again (N3); it
- * finishes, or goes back, by itself at its next start.
+ * passes on: a holder whose printing was refused stays refused (`silentRefused`) until it speaks again (N3), in that
+ * turn or a later one (mend 3, F3), or an admin releases its devices; it finishes, or goes back, by itself at its next
+ * start. A holder still heard from on the version it installs from is not silent (mend 3, F2).
  */
 export async function goOnFrom(r: IDesktopRollout, now = Date.now()): Promise<string[]> {
   const t = r.turn && !turnFree(r.turn, now) ? r.turn : null
-  if (t && holderSilent(t, now)) {
+  if (t && holderSilent(t, now, holderHeard(t, r.version, await holderRow(r.orgId, t.desktopId), now))) {
     const still = turnRefuses(t, now) ? { silentRefused: { name: t.name, desktopId: t.desktopId, deviceIds: t.deviceIds ?? [], at: new Date(now) } } : {}
     const res = await DesktopRollout.updateOne(
       { _id: r._id, orgId: r.orgId, 'turn.name': t.name, 'turn.step': t.step },
@@ -731,8 +897,29 @@ export async function goOnFrom(r: IDesktopRollout, now = Date.now()): Promise<st
     )
     return waitersOf(r.orgId, first)
   }
-  if (t) throw new RolloutError(409, 'holder_not_silent', 'The till that holds the turn has been heard from within 15 minutes. Wait for it, or Stop the rollout.')
+  if (t) {
+    throw new RolloutError(
+      409,
+      'holder_not_silent',
+      'The till that holds the turn is not silent: it was heard from in the last 90 seconds on the version it installs from, '
+        + 'or its install, its way back or its start on the new version began less than 15 minutes ago. Wait for it, or Stop the rollout.',
+    )
+  }
   throw new RolloutError(409, 'nothing_to_skip', 'No till is waited for in this rollout.')
+}
+
+/**
+ * Mend 3 (F3): the Desktops page's "release its devices": the refusal a till gone on without still keeps (its devices
+ * and requests by its token) ends, by an admin's word, for a till that will not speak again (switched off for good,
+ * retired) or that the admin has seen work. Refused (409) when no rollout keeps one for that till. Returns the
+ * versions whose records kept one, for the audit.
+ */
+export async function releaseTillDevices(orgId: string, desktopId: string): Promise<string[]> {
+  const till = await Desktop.findOne({ _id: desktopId, orgId }, { _id: 1 }).lean()
+  if (!till) throw new RolloutError(404, 'desktop_not_found', 'Desktop not found')
+  const versions = await releaseSilentRefused(orgId, desktopId)
+  if (!versions.length) throw new RolloutError(409, 'nothing_refused', 'No rollout keeps this till\'s printing refused. Look at the rollout again.')
+  return versions
 }
 
 /** The admin names the first till: the others wait until it has passed, or *Go on without it*. */

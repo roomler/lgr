@@ -118,4 +118,18 @@ test.describe('the Desktops page: the rollout of a version', () => {
     await old.getByTestId('rollout-go-on').click()
     await expect.poll(() => sent.map(s => s.split(' ').slice(0, 2).join(' '))).toEqual(['POST /1.2.3/go-on'])
   })
+
+  test('a rollout that keeps a till refused is shown whatever its version, with "release its devices" (mend 3)', async ({ page }) => {
+    await loginAsAdmin(page)
+    const offered = rollout({ version: '1.2.4', turn: null, firstTillId: null, waiting: [] })
+    const old = rollout({ version: '1.2.1', turn: null, firstTillId: null, waiting: [], silentRefused: [TILL_B] })
+    const sent = await stub(page, { rollout: offered, offered: '1.2.4', more: [rollout({ version: '1.2.2', turn: null, firstTillId: null, waiting: [] }), old] })
+    await page.goto('/settings/desktops', { waitUntil: 'networkidle' })
+
+    const card = page.locator('[data-testid="desktops-rollout"][data-version="1.2.1"]')
+    await expect(card.getByTestId('rollout-silent-refused')).toContainText('TILL-B')
+    await expect(page.locator('[data-testid="desktops-rollout"][data-version="1.2.2"]')).toHaveCount(0)
+    await card.getByTestId('rollout-release-devices').click()
+    await expect.poll(() => sent.map(s => s.split(' ').slice(0, 2).join(' '))).toEqual([`POST /tills/${TILL_B}/release-devices`])
+  })
 })

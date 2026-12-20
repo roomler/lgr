@@ -1,11 +1,11 @@
 import { Elysia, t } from 'elysia'
-import { FiscalDevice } from 'db/models'
+import { FiscalDevice, FiscalPresence } from 'db/models'
 import { currentRequest } from 'db/home/request-context'
 import { giveYesPart, setTurnRefusal, takeYesPartBack } from 'fiscal/device-turn'
 import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { fiscalForwarding } from 'fiscal/fiscal-route'
 import { receiptLeftOpen } from 'fiscal/receipt-left'
-import { POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
+import { DEAD_MS, POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
 import { deviceRefusedBy, tillRefusedBy, type YesParts } from 'services/biz/desktop/till-turn.service'
 import { RegisterRefusal } from 'services/biz/cash-register/register.service'
 
@@ -20,7 +20,11 @@ import { RegisterRefusal } from 'services/biz/cash-register/register.service'
  *   a shop's server, by the till whose token its window's proxy stamps on it (`via: lan:<desktopId>`).
  * - **The yes** (`yesParts`): each device's part from the process that holds it, as a request that names a device is
  *   sent there (FR-24.50), given in the same step in which its turn shows no receipt open (`giveYesPart`). A device
- *   held by no process is given its part here: the record refuses it wherever its bridge comes back.
+ *   held by no process is given its part here: the record refuses it wherever its bridge comes back. A device whose
+ *   row of another process went stale only just now gets no part here (mend 3, F5): that process may still print on
+ *   it, and only its own look can say there is no receipt open.
+ * - Every read and hop of the yes is bounded by what is left of the confirm's budget (`left`, mend 3, F1): a part is
+ *   asked for only while the record can still keep the yes inside every part's life.
  */
 
 setTurnRefusal(deviceId => deviceRefusedBy(deviceId))
@@ -52,29 +56,51 @@ export const TURN_YES_PATH = '/api/fiscal-hop/turn-yes'
 export const TURN_YES_BACK_PATH = '/api/fiscal-hop/turn-yes-back'
 
 /**
- * The process that holds the device, when it is another: its address. Null when this process answers for it. Each of
- * its reads has the hop's own deadline (mend 2, N2): a read that runs past it fails, and the yes is not given.
+ * B56 mend 3 (F5): a device whose row of ANOTHER process stopped being live this recently may still be printing there
+ * (a process slow to heartbeat, a pod being replaced): no part is given here for it, and the yes is `busy`. Twice the
+ * presence's own window (`DEAD_MS`, 20 s). The handover of two APIs (B52) has no overlap of its own yet; when it has
+ * one, the longer of the two goes here.
  */
-async function holderElsewhere(orgId: string, deviceId: string): Promise<{ addr: string } | null | 'unknown'> {
+export const STALE_HOLDER_MS = 2 * DEAD_MS
+
+/** The deadline of one read or hop: the hop's own, or what is left of the confirm's budget, whichever is shorter. */
+const bound = (left: () => number) => Math.max(1, Math.min(ASK_MS, Math.floor(left())))
+
+/**
+ * The process that holds the device, when it is another: its address. Null when this process answers for it. Each of
+ * its reads has the hop's own deadline, cut to what is left of the confirm's budget (mend 2, N2; mend 3, F1): a read
+ * that runs past it fails, and the yes is not given. `busy`: another process held it until just now (mend 3, F5), or
+ * who holds it cannot be said.
+ */
+async function holderElsewhere(orgId: string, deviceId: string, left: () => number = () => ASK_MS): Promise<{ addr: string } | null | 'busy'> {
   if (isDeviceConnected(deviceId)) return null
-  const device = await FiscalDevice.findOne({ _id: deviceId, orgId }, { deviceNumber: 1 }).maxTimeMS(ASK_MS).lean()
+  const device = await FiscalDevice.findOne({ _id: deviceId, orgId }, { deviceNumber: 1 }).maxTimeMS(bound(left)).lean()
   if (!device) return null
-  const row = await livePresence({ orgId, deviceNumber: String(device.deviceNumber) }, { maxTimeMS: ASK_MS })
+  const row = await livePresence({ orgId, deviceNumber: String(device.deviceNumber) }, { maxTimeMS: bound(left) })
   const forwarding = fiscalForwarding()
   const self = forwarding?.self?.() ?? null
-  if (!row || row.podId === POD_ID || (!!self && row.podAddr === self)) return null
-  if (!forwarding || !row.podAddr) return 'unknown'
+  const mine = (r: { podId: string; podAddr?: string | null }) => r.podId === POD_ID || (!!self && r.podAddr === self)
+  if (!row) {
+    // No live row: granted here only when no other process's row went stale within `STALE_HOLDER_MS`.
+    const recent = await FiscalPresence.findOne(
+      { orgId, deviceNumber: String(device.deviceNumber), heartbeatAt: { $gte: new Date(Date.now() - STALE_HOLDER_MS) } },
+      { podId: 1, podAddr: 1 },
+    ).maxTimeMS(bound(left)).lean()
+    return recent && !mine(recent) ? 'busy' : null
+  }
+  if (mine(row)) return null
+  if (!forwarding || !row.podAddr) return 'busy'
   return { addr: row.podAddr }
 }
 
-async function hop(addr: string, path: string, name: string): Promise<any> {
+async function hop(addr: string, path: string, name: string, left: () => number = () => ASK_MS): Promise<any> {
   const forwarding = fiscalForwarding()
   if (!forwarding) return null
   const request = new Request(`${addr}${path}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ name }),
-    signal: AbortSignal.timeout(ASK_MS),
+    signal: AbortSignal.timeout(bound(left)),
   })
   const answer = await forwarding.forward(addr, request, null).catch(() => /* the holder did not answer */ null)
   if (!answer?.ok) return null
@@ -86,20 +112,28 @@ function partHere(deviceId: string, name: string): boolean {
   return giveYesPart(deviceId, name, receiptLeftOpen(deviceId))
 }
 
-/** Each device's part of the yes, from the process that holds it. */
+/**
+ * Each device's part of the yes, from the process that holds it. `receipt_open`: the process that holds a device said
+ * no (a receipt open, a document printing). `busy`: no one could say in time, or another process held it until just
+ * now: nothing is known to print, but nothing is known not to.
+ */
 export const yesParts: YesParts = {
-  async give(orgId, deviceIds, name) {
+  async give(orgId, deviceIds, name, left = () => ASK_MS) {
     const given: string[] = []
     for (const deviceId of deviceIds) {
-      const holder = await holderElsewhere(orgId, deviceId).catch(() => /* a read past its deadline cannot say who holds it: no yes */ 'unknown' as const)
+      if (left() <= 0) return { ok: false, given, reason: 'busy' }
+      const holder = await holderElsewhere(orgId, deviceId, left).catch(() => /* a read past its deadline cannot say who holds it: no yes */ 'busy' as const)
       let yes = false
+      let reason: 'receipt_open' | 'busy' = 'receipt_open'
       if (holder === null) yes = partHere(deviceId, name)
-      else if (holder !== 'unknown') {
-        const body = await hop(`${holder.addr}`, `${TURN_YES_PATH}/${encodeURIComponent(deviceId)}`, name)
+      else if (holder === 'busy') reason = 'busy'
+      else {
+        const body = await hop(`${holder.addr}`, `${TURN_YES_PATH}/${encodeURIComponent(deviceId)}`, name, left)
         // ⚠ A process that no longer holds the device knows only its own commands: no yes from it.
         yes = body?.yes === true && body?.here === true
+        if (!yes && !(body?.here === true)) reason = 'busy'
       }
-      if (!yes) return { ok: false, given }
+      if (!yes) return { ok: false, given, reason }
       given.push(deviceId)
     }
     return { ok: true, given }
@@ -108,7 +142,7 @@ export const yesParts: YesParts = {
     for (const deviceId of deviceIds) {
       takeYesPartBack(deviceId, name)
       const holder = await holderElsewhere(orgId, deviceId).catch(() => /* its part ages out by itself (YES_PART_MS) */ null)
-      if (holder && holder !== 'unknown') await hop(holder.addr, `${TURN_YES_BACK_PATH}/${encodeURIComponent(deviceId)}`, name)
+      if (holder && holder !== 'busy') await hop(holder.addr, `${TURN_YES_BACK_PATH}/${encodeURIComponent(deviceId)}`, name)
     }
   },
 }

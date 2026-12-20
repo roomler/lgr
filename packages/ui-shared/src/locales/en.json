@@ -6382,8 +6382,9 @@
         "started": "started on the new version, checking",
         "going_back": "going back to the version before"
       },
-      "silent": "Nothing heard from it for 15 minutes since its install, or since it started on the new version. It finishes, or goes back, by itself at its next start; its printing stays refused until it is heard from again.",
-      "silentRefused": "Printing stays refused on {names} until each is heard from again",
+      "silent": "Not heard from on the version it installs from for 90 seconds, and 15 minutes since its install or its way back began, or since it started on the new version. It finishes, or goes back, by itself at its next start; its printing stays refused until it is heard from again.",
+      "silentRefused": "Printing stays refused on {names} until each is heard from again, in that turn or a later one, or until its devices are released",
+      "releaseDevices": "Release the devices of {name}",
       "refused": "Not done: look at the rollout again.",
       "first": "First till: {name}",
       "passed": "Passed: {count}",
