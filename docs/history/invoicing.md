@@ -1353,8 +1353,15 @@ shown on the form and accepted, and an issued document is not re-dated, so none 
   held: a continuous number (ten digits, behind any prefix) names none and moves freely. Only an edit that MOVES the
   date's year is refused: a save that keeps the year the date holds passes (the form sends the date on every save),
   also for a document whose date and number disagreed before the rule. A proforma, an offer and an incoming document
-  are not held (no tax document of ours; an incoming one's date is its supplier's). ⚠ Not guarded: a date edit of an
-  order, an internal order, a journal entry, a movement or a count (#1406).
+  are not held (no tax document of ours; an incoming one's date is its supplier's). Every other numbered series is
+  held by the same helper, code and sentence (#1406): a sent supplier order and a confirmed customer order (their full
+  PUT; a draft order holds a draft number only, and its `ORDO`/`ORDI` number is drawn for the date it holds when it
+  is issued), a journal entry made by hand (the journal PUT: a draft holds its `JE` number from the moment it is made,
+  so it is held; a posted entry is not edited at all), a stock movement, draft or booked (its PUT, before the booked
+  edit: a movement holds its `SM` number from the moment it is made), and an inventory count in progress (its PUT; a
+  completed count is not edited). ⚠ A new path that edits a numbered document's date calls it too. On production on
+  2026-12-20 no document of these series had a number year other than its date's in Sofia (0 of 9 supplier orders, 8
+  customer orders, 55 409 journal entries, 13 946 movements, 123 counts), so the lock traps none.
 - ⚠ **The till: a receipt is dated as it prints, in its number's year.** A sale is numbered for its own `issueDate`
   (the moment it was rung). A payment's receipt or storno that is to print is numbered for the moment its number is
   drawn (`numberPending`, kept as the number's `allocatedAt`), and `datedAsItPrints` stamps the print's moment, unless
@@ -1388,7 +1395,8 @@ shown on the form and accepted, and an issued document is not re-dated, so none 
 - Tests: `integration/issue-day-in-org-zone.flow.test.ts` (a fake clock around midnight in Sofia, the server in UTC:
   the forms' days, 23:50 to 00:10, a back-dated document, a continuous series, every series for a Sofia and a Berlin
   org, the journal counter, the till's receipt dates and a turn that never came, the edit refused across a year, the
-  default zone), `unit/org-day-forms.test.ts` (the sign-in answer's zone, the real `useOrgDay` and form defaults at
+  default zone), `integration/number-year-lock-every-series.flow.test.ts` (#1406: each other series refused across a
+  year, taken within it and on an untouched save of a mismatched one; a draft order moves), `unit/org-day-forms.test.ts` (the sign-in answer's zone, the real `useOrgDay` and form defaults at
   00:30 on 1 January, a stale stored org, the previews' `issueDate`), `integration/org-zone-answers.flow.test.ts`
   (`/auth/me`'s zone, the settings route's 422, no UTC fallback),
   `integration/proforma-convert-numbering.flow.test.ts`, `integration/bulgarian-orgs-keep-sofia-time.migration.test.ts`.

@@ -39,6 +39,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   `services/biz/order-party-change.ts`). A closed order still refuses the full PUT (a line, a date); the party alone
   goes through `PUT /internal-orders/:id/contact { contactId }` and `PUT /orders/:id/groups/:groupId/supplier
   { supplierId }`, and the open statuses' full PUT carries the same way when the client or a group's supplier moves.
+  A sent ORDO's and a confirmed ORDI's full PUT keeps the issue date in its number's year (#1406, 422
+  `date_leaves_number_year`, `invoicing/numbering.md`); a draft order moves to any year.
   An ORDI's reservations (`internalOrderId`, every status) take the new client, so the "a reservation names its ORDI's
   client" rule holds; its sales documents (`internalOrderId`, a line's `orderRef.internalOrderId` or a reservation of
   it) and an ORDO group's bills (`orderGroupId` / a line's `orderRef.groupId`; an ungrouped bill of the order by the
