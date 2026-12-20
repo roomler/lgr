@@ -11,6 +11,7 @@ import { AuditLog, InternalOrder, Order, Reservation, StockLevel } from 'db/mode
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
 import { MAX_ORDER_ITEMS } from 'services/biz/orders-from-products.service'
+import { orgToday } from 'services/biz/org-day'
 
 /**
  * FR-28.18 — a customer order from the Products list: ONE draft ORDI, idempotent on `requestId`, that confirms,
@@ -125,7 +126,8 @@ describe('the create: one draft customer order (FR-28.18)', () => {
     expect(res.status).toBe(200)
     expect(res.json.order).toMatchObject({ contactId: String(w.both._id), priority: 'normal' })
     expect(res.json.order.warehouseId).toBeUndefined()
-    expect(res.json.order.issueDate.slice(0, 10)).toBe(new Date().toISOString().slice(0, 10))
+    // Today in the org's zone, as the service dates it (`orgToday`): the UTC date differs from it before midnight UTC.
+    expect(res.json.order.issueDate.slice(0, 10)).toBe((await orgToday(w.org._id)).toISOString().slice(0, 10))
   })
 
   it('writes an audit entry: a create of a customer order, with its source and the number of articles', async () => {
