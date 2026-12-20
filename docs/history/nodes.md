@@ -2462,3 +2462,28 @@ Its rules:
 - ⚠ **A standby's control socket has no handler that writes**: `backup`, `replication` and `migrations` are given only
   to an API that serves (`unified.ts#serving`). The handlers are read at each ask: the serve adds them to the same
   object.
+
+## The grace mail (2026-12-20, FR-20.55, B38, #1107)
+
+FR-20.55 asks, beside the banner, for a daily mail to the admins in the 30 days of grace. lgrai.app sends it, never a
+server: it signs a linked server's licence and holds the admins' addresses, so the mail goes while the server is
+offline too. An air-gapped server never registers, and has its banner only.
+- `services/biz/licence/grace-mail.service.ts#graceMailTick`, the scheduler `licence-grace-mail` (every pod, every
+  `LICENCE_GRACE_MAIL_INTERVAL_MS`, 30 minutes; 0 off, as `.env.test`; on global only). It takes every org of an
+  active `ServerNode`, and mails its active Administrators (`administratorFilter`) in the org's language (`en`, `bg`,
+  `de`, `mk`; any other reads English): the paid-through date, the days of grace left, the date new till sales and
+  sales documents stop and what keeps working, and a button to `/settings/billing`.
+- **The days are the banner's** (`grace-mail.ts#graceMailDue` runs `licenceStatus`): from the paid-through instant to
+  the day before `restrictedFrom`, on the org's clock (`zoneOrBulgarian`), from 09:00. So a pilot paid through
+  1 March (UTC) is mailed 2 March to 1 April in Sofia, 31 mails, the last saying it is the last day.
+- **The date:** the later of what global last signed for the org (`LicenceGrace.paidThrough`, written by
+  `issueLicences` each time it signs) and what the org is entitled to now. Global signs nothing once the org stops
+  being entitled (a subscription past due or cancelled, a pilot revoked), and the server keeps the licence it holds:
+  the row is how global still knows the date. Entitled later (paid again while the server is offline): no mail.
+- ⚠ **The org's `LicenceGrace` row (`_id` = the org's id) is the day's lock**: one conditional write claims the
+  org-local day (`mailedDay` not that day, and no claim of that day younger than 30 minutes), so two processes, or one
+  after a restart, never mail a day twice. A claim a dead process left is taken over after 30 minutes; a day every
+  send of which the provider refused is given back for the next tick; a day with no admin or no mail key is settled
+  without mail (`lastMail.reason`).
+- ⚠ **The grace mail writes none of the org's data**: the org's home is a server. No `EmailLog` row (`log: false`); the
+  row's `lastMail` is the trace. `LicenceGrace` has no `orgId` path, so no bundle carries it.

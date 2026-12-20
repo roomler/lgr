@@ -1,0 +1,233 @@
+import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
+import { config } from 'config'
+import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
+import { createTestOrg, createTestUser } from '../helpers/factories'
+import { EmailLog, LicenceGrace, OrgHome, OrgLicence, ServerNode } from 'db/models'
+import { forgetAllHomes } from 'db/home/home'
+import { issueLicences } from 'services/biz/licence/licence-issue.service'
+import { GRACE_MAIL_STALE_CLAIM_MS, graceMailTick } from 'services/biz/licence/grace-mail.service'
+
+/**
+ * FR-20.55 (B38, #1107) — in the 30 days of grace after a linked server's licence is paid through, lgrai.app mails the
+ * organization's admins once a day, in the organization's language, and never before or after the grace; never from a
+ * server, and never for an air-gapped one.
+ *
+ * The clock is the tick's `now`, moved across days. SendGrid is faked: every mail it was asked to send is kept.
+ * No `.rejects` / `.resolves` (Known Issues).
+ */
+
+const DAY = 86_400_000
+const NODE = 'master-aaaaaaaaaaaaaaaa'
+const OTHER_NODE = 'master-bbbbbbbbbbbbbbbb'
+const realFetch = globalThis.fetch
+const saved = { key: config.email.sendgridApiKey, role: config.node.role }
+
+beforeAll(async () => { await setupTestDB() }, 60_000)
+afterAll(async () => { await teardownTestDB() }, 60_000)
+afterEach(async () => {
+  globalThis.fetch = realFetch
+  ;(config.email as any).sendgridApiKey = saved.key
+  ;(config.node as any).role = saved.role
+  forgetAllHomes()
+  await clearCollections()
+}, 30_000)
+
+interface Mail { to: string; subject: string; html: string }
+
+/** SendGrid, faked: every mail is kept, and answered `status()`. */
+function fakeSendGrid(status: () => number = () => 202): Mail[] {
+  ;(config.email as any).sendgridApiKey = 'SG.test-key'
+  const sent: Mail[] = []
+  globalThis.fetch = (async (url: any, init: any) => {
+    if (String(url).startsWith('https://api.sendgrid.com/')) {
+      const code = status()
+      const body = JSON.parse(init.body)
+      if (code < 300) sent.push({ to: body.personalizations[0].to[0].email, subject: body.subject, html: body.content[0].value })
+      return new Response(code < 300 ? '' : 'provider down', { status: code })
+    }
+    return realFetch(url, init)
+  }) as any
+  return sent
+}
+
+/**
+ * An org on a linked server, homed there, with two admins, a manager and a switched-off admin. Its pilot ran until
+ * `until` (the whole of that UTC day), and global signed the server's licence for it, as the uplink does.
+ */
+async function linkedOrg(opts: { locale?: string; timezone?: string; until: string; name?: string; node?: string }) {
+  ;(config.node as any).role = 'global'
+  const org = await createTestOrg({ name: opts.name ?? 'Shop Ltd', settings: { locale: opts.locale ?? 'bg', timezone: opts.timezone ?? 'Europe/Sofia' } } as any)
+  const orgId = String(org._id)
+  const tag = orgId.slice(-6)
+  await createTestUser(org._id as any, { role: 'admin', email: `owner-${tag}@shop.test` } as any)
+  await createTestUser(org._id as any, { role: 'admin', email: `second-${tag}@shop.test` } as any)
+  await createTestUser(org._id as any, { role: 'manager', email: `manager-${tag}@shop.test` } as any)
+  await createTestUser(org._id as any, { role: 'admin', email: `gone-${tag}@shop.test`, isActive: false } as any)
+  const node = opts.node ?? NODE
+  if (!(await ServerNode.exists({ _id: node }))) {
+    await ServerNode.create({ _id: node, name: `Server ${node.slice(-4)}`, installationId: `inst-${node}`, publicKey: 'AAAA', orgIds: [org._id], enrolledAt: new Date() })
+  } else {
+    await ServerNode.updateOne({ _id: node }, { $push: { orgIds: org._id } })
+  }
+  await OrgLicence.create({ orgId: org._id, kind: 'pilot', until: new Date(`${opts.until}T23:59:59.999Z`), issuedBy: 'sys@lgr.test', issuedAt: new Date() })
+  // The link up: global signs the server's licence (`uplink.ts` at its welcome, and every 10 minutes).
+  expect((await issueLicences(node, [orgId])).size).toBe(1)
+  // The org is written on its server: global writes none of its data for this mail.
+  await OrgHome.create({ orgId: org._id, home: node, epoch: 1, state: 'active' } as any)
+  forgetAllHomes()
+  return { org, orgId, tag }
+}
+
+/** The link cut, and nothing more to sign: the pilot revoked, so global signs no licence and the server keeps its own. */
+const revokePilot = (orgId: string) => OrgLicence.updateOne({ orgId }, { $set: { revokedAt: new Date(), revokedBy: 'sys@lgr.test' } })
+
+/** 10:00 (or `hour`) on the org-local day `d` in Sofia, which is UTC+2 in winter and UTC+3 from 29 March 2026. */
+function sofia(d: string, hour = 10): Date {
+  const summer = d >= '2026-03-29' && d < '2026-10-25'
+  return new Date(Date.parse(`${d}T00:00:00Z`) + (hour - (summer ? 3 : 2)) * 3_600_000)
+}
+const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * DAY).toISOString().slice(0, 10)
+
+describe('B38: the grace mail goes once a day in the grace, and never outside it', () => {
+  it('across the days around the grace (link cut): none before, one a day in it to each active admin, none after', async () => {
+    const sent = fakeSendGrid()
+    const { orgId, tag } = await linkedOrg({ until: '2026-03-01' })
+    await revokePilot(orgId)
+
+    const byDay = new Map<string, Mail[]>()
+    for (let d = '2026-02-25'; d <= '2026-04-08'; d = addDays(d, 1)) {
+      const before = sent.length
+      await graceMailTick(sofia(d, 7)) // before 09:00 on the org's clock: never
+      expect(sent.length).toBe(before)
+      await graceMailTick(sofia(d, 10))
+      await graceMailTick(sofia(d, 15)) // a restart, a later tick: the day is mailed
+      await graceMailTick(sofia(d, 23))
+      byDay.set(d, sent.slice(before))
+    }
+    const mailed = [...byDay].filter(([, m]) => m.length).map(([d]) => d)
+    // Paid through 1 March (UTC), which is 2 March 01:59 in Sofia: the grace starts on the 2nd. It ends 30 days later,
+    // 1 April 02:59 Sofia (summer time), so the banner says "stops on 2 April", and the 1st is the last day mailed.
+    expect(mailed[0]).toBe('2026-03-02')
+    expect(mailed[mailed.length - 1]).toBe('2026-04-01')
+    expect(mailed.length).toBe(31)
+    for (const [d, mails] of byDay) {
+      if (!mails.length) continue
+      expect(mails.map(m => m.to).sort()).toEqual([`owner-${tag}@shop.test`, `second-${tag}@shop.test`])
+      expect(new Set(mails.map(m => m.subject)).size).toBe(1)
+      expect(d >= '2026-03-02' && d <= '2026-04-01').toBe(true)
+    }
+    // It says how many days are left, and the last day says it is the last.
+    expect(byDay.get('2026-03-02')![0].html).toContain('Остават 31 дни гратисен период')
+    expect(byDay.get('2026-03-31')![0].html).toContain('Остават 2 дни гратисен период')
+    expect(byDay.get('2026-04-01')![0].html).toContain('Днес е последният ден от гратисния период.')
+    expect(byDay.get('2026-04-01')![0].subject).toContain('изтича след 1 ден')
+    // What happens after, and the link to pay.
+    expect(byDay.get('2026-03-02')![0].html).toContain('2 април 2026')
+    expect(byDay.get('2026-03-02')![0].html).toContain(`${config.email.appUrl}/settings/billing`)
+
+    const row: any = await LicenceGrace.findById(orgId).lean()
+    expect(row.mailedDay).toBe('2026-04-01')
+    expect(row.lastMail).toMatchObject({ day: '2026-04-01', status: 'sent', daysLeft: 1, locale: 'bg' })
+    expect(row.claim).toBeUndefined()
+    // The mail is global's own: no row of the org's mail log, which is the org's data on its server.
+    expect(await EmailLog.countDocuments({})).toBe(0)
+  }, 120_000)
+
+  it('with the link up, re-signing every check on the same dates: still once a day', async () => {
+    const sent = fakeSendGrid()
+    const { orgId } = await linkedOrg({ until: '2026-03-01' })
+    for (const d of ['2026-03-05', '2026-03-06']) {
+      for (const h of [10, 11, 12]) {
+        await issueLicences(NODE, [orgId]) // the 10-minute re-check signs the same paid-through
+        await graceMailTick(sofia(d, h))
+      }
+    }
+    expect(sent.length).toBe(4) // two admins, two days
+  })
+
+  it('never twice on one day across two processes, and a claim a dead process left is taken over', async () => {
+    const sent = fakeSendGrid()
+    const { orgId } = await linkedOrg({ until: '2026-03-01' })
+    const at = sofia('2026-03-10')
+    const [a, b] = await Promise.all([graceMailTick(at), graceMailTick(at)])
+    expect(a.sent + b.sent).toBe(1)
+    expect(sent.length).toBe(2)
+
+    // The next day another process claimed and died while sending. Within 30 minutes nobody sends over it ...
+    const next = sofia('2026-03-11')
+    await LicenceGrace.updateOne({ _id: orgId }, { $set: { claim: { day: '2026-03-11', at: new Date(next.getTime() - 5 * 60_000) } } })
+    expect((await graceMailTick(next)).sent).toBe(0)
+    expect(sent.length).toBe(2)
+    // ... after them, the day is not lost.
+    const later = new Date(next.getTime() + GRACE_MAIL_STALE_CLAIM_MS)
+    expect((await graceMailTick(later)).sent).toBe(1)
+    expect(sent.length).toBe(4)
+    expect((await graceMailTick(later)).sent).toBe(0)
+  })
+
+  it('in the organization\'s language, each org its own, English for one the mail does not speak', async () => {
+    const sent = fakeSendGrid()
+    const orgs = {
+      bg: await linkedOrg({ locale: 'bg', until: '2026-03-01', name: 'Магазин ООД' }),
+      de: await linkedOrg({ locale: 'de', timezone: 'Europe/Berlin', until: '2026-03-01', name: 'Laden GmbH' }),
+      mk: await linkedOrg({ locale: 'mk', timezone: 'Europe/Skopje', until: '2026-03-01', name: 'Продавница ДООЕЛ' }),
+      en: await linkedOrg({ locale: 'en', timezone: 'Europe/London', until: '2026-03-01', name: 'Shop Ltd' }),
+      fr: await linkedOrg({ locale: 'fr', timezone: 'Europe/Paris', until: '2026-03-01', name: 'Boutique SARL' }),
+    }
+    expect((await graceMailTick(new Date('2026-03-12T12:00:00Z'))).sent).toBe(5)
+    const of = (k: keyof typeof orgs) => sent.filter(m => m.to.endsWith(`-${orgs[k].tag}@shop.test`))
+    expect(of('bg')[0].subject).toBe('LGR: лицензът на сървъра на Магазин ООД изтича след 21 дни')
+    expect(of('de')[0].subject).toBe('LGR: Die Serverlizenz von Laden GmbH endet in 21 Tagen')
+    expect(of('de')[0].html).toContain('Es bleiben 21 Tage Nachfrist')
+    expect(of('mk')[0].subject).toBe('LGR: лиценцата на серверот на Продавница ДООЕЛ истекува за 21 дена')
+    expect(of('en')[0].subject).toBe('LGR: the server licence of Shop Ltd ends in 21 days')
+    expect(of('fr')[0].subject).toBe('LGR: the server licence of Boutique SARL ends in 21 days')
+    for (const k of Object.keys(orgs) as Array<keyof typeof orgs>) expect(of(k).length).toBe(2)
+    // Both orgs share the one server, which the mail names.
+    expect(of('en')[0].html).toContain('Server aaaa')
+  })
+
+  it('none from a server, and none for an air-gapped one, which global only ever gave a licence file', async () => {
+    const sent = fakeSendGrid()
+    await linkedOrg({ until: '2026-03-01' })
+    ;(config.node as any).role = 'master'
+    expect(await graceMailTick(sofia('2026-03-10'))).toEqual({ checked: 0, due: 0, sent: 0 })
+    expect(sent.length).toBe(0)
+
+    // An air-gapped server never registers: its org is on no linked server, whatever global signed for it.
+    ;(config.node as any).role = 'global'
+    await clearCollections()
+    const org = await createTestOrg({ settings: { locale: 'bg', timezone: 'Europe/Sofia' } } as any)
+    await createTestUser(org._id as any, { role: 'admin', email: 'airgap@shop.test' } as any)
+    await OrgLicence.create({ orgId: org._id, kind: 'pilot', until: new Date('2026-03-01T23:59:59.999Z'), issuedBy: 'sys@lgr.test', issuedAt: new Date() })
+    expect((await issueLicences(OTHER_NODE, [String(org._id)])).size).toBe(1) // the licence file
+    expect((await graceMailTick(sofia('2026-03-10'))).checked).toBe(0)
+    expect(sent.length).toBe(0)
+  })
+
+  it('none once paid again, while the server is still offline on its old licence', async () => {
+    const sent = fakeSendGrid()
+    const { orgId } = await linkedOrg({ until: '2026-03-01' })
+    // Renewed on lgrai.app; the server has not linked since, so nothing new was signed for it.
+    await OrgLicence.updateOne({ orgId }, { $set: { until: new Date('2026-06-30T23:59:59.999Z') } })
+    expect((await graceMailTick(sofia('2026-03-10'))).due).toBe(0)
+    expect(sent.length).toBe(0)
+  })
+
+  it('a day every send failed is given back and tried again; a day with no mail key is settled without mail', async () => {
+    let code = 500
+    const sent = fakeSendGrid(() => code)
+    const { orgId } = await linkedOrg({ until: '2026-03-01' })
+    expect((await graceMailTick(sofia('2026-03-10', 10))).sent).toBe(0)
+    expect(((await LicenceGrace.findById(orgId).lean()) as any).mailedDay).toBeUndefined()
+    code = 202
+    expect((await graceMailTick(sofia('2026-03-10', 11))).sent).toBe(1)
+    expect(sent.length).toBe(2)
+
+    ;(config.email as any).sendgridApiKey = ''
+    expect((await graceMailTick(sofia('2026-03-11'))).sent).toBe(0)
+    const row: any = await LicenceGrace.findById(orgId).lean()
+    expect(row.mailedDay).toBe('2026-03-11')
+    expect(row.lastMail).toMatchObject({ status: 'skipped', reason: 'email_not_configured' })
+  })
+})

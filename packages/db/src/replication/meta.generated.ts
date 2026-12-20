@@ -51,6 +51,7 @@ export const REPLICATION_META: Readonly<Record<string, Readonly<MetaEntry>>> = {
   Journal: { collection: 'journals', class: 'R', orgPath: 'orgId' },
   JournalEntry: { collection: 'journalentries', class: 'R', orgPath: 'orgId' },
   LeaveBalance: { collection: 'leavebalances', class: 'R', orgPath: 'orgId' },
+  LicenceGrace: { collection: 'licence_graces', class: 'N', orgPath: '_id' },
   LocalCredential: { collection: 'local_credentials', class: 'N', orgPath: null },
   LoginThrottle: { collection: 'login_throttles', class: 'N', orgPath: null },
   MirrorBlob: { collection: 'mirror_blobs', class: 'N', orgPath: 'orgId' },

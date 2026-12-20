@@ -365,16 +365,15 @@ export const config = {
   /** FR-20.55 — the licence of an org whose home is a master (plan step P2-3b). */
   licence: {
     signingKey: readLicenceSigningKey(process.env.LICENCE_SIGNING_KEY, readNodeRole(process.env.LGR_NODE_ROLE)),
-    /**
-     * On a master: where the supervisor keeps its licences, one `<orgId>.jws` per org, as global
-     * sent them or an operator imported them. Unset elsewhere.
-     */
+    /** On a master: where the supervisor keeps its licences, one `<orgId>.jws` per org, as global sent them or an operator imported them. Unset elsewhere. */
     dir: (process.env.LGR_LICENCE_DIR || '').trim(),
     /**
      * On a master: when it was made (seconds since the epoch, from `state/node.json`). An org with
      * no licence here is evaluated for 30 days from it.
      */
     nodeCreatedAt: Number(process.env.LGR_NODE_CREATED_AT) || undefined,
+    /** On global (B38): how often the grace mail looks for a linked server's org in its grace (`grace-mail.service.ts`). 0 disables it, as `.env.test` does. */
+    graceMailIntervalMs: numEnv(process.env.LICENCE_GRACE_MAIL_INTERVAL_MS, 30 * 60 * 1000),
   },
   host: process.env.HOST || '0.0.0.0',
   port: Number(process.env.PORT) || 4001,
