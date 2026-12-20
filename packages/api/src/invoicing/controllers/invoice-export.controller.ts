@@ -769,6 +769,9 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
       if (lineColumns.refused) return status(422, lineColumns.refused)
       const filename = `${(invoice as any).invoiceNumber}.${format}`
       const doc = query.doc as string | undefined
+      // #1438: `copy=original` prints the ОРИГИНАЛ page alone (the list Export's „Original / ZIP"); nothing else is a copy.
+      if (query.copy !== undefined && query.copy !== 'original') return status(400, { message: 'copy must be original' })
+      const copyMark = query.copy === 'original' ? 'original' as const : undefined
 
       // ── „Print Stock Movement" (?doc=stock_receipt): the receipts a supplier bill booked, each its own document ──
       if (doc === STOCK_RECEIPT_DOC) {
@@ -834,7 +837,7 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
         // #1253: the print note the PDF prints, this request's own when it brings one, else the stored one. The PDF's
         // route keeps a writer's new note; the sheet only prints it.
         const printNote = query.note === undefined ? invoice.printNote : String(query.note).trim().slice(0, HEADER_NOTE_MAX)
-        const buffer = await generateInvoicingSingleXLSX({ ...sheet.row, printNote }, mode, columns, locale, sheet.spec)
+        const buffer = await generateInvoicingSingleXLSX({ ...sheet.row, printNote }, mode, columns, locale, sheet.spec, copyMark)
         set.headers['content-type'] = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         set.headers['content-disposition'] = `attachment; filename="${filename}"`
         return new Response(buffer)
@@ -848,6 +851,7 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
           lineColumns: lineColumns.keys, grant: grantOf(user),
           note: query.note === undefined ? undefined : String(query.note),
           canPersistNote: canWrite(user),
+          copyMark,
         })
         if (!rendered.ok) {
           const detail = (rendered as any).detail
