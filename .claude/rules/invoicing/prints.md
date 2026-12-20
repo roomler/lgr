@@ -17,11 +17,18 @@ paths:
   - "packages/web/src/modules/inventory/composables/useMovementPrint.ts"
   - "packages/tests/src/**/*{companion,stock-receipt-price,movement-print}*"
   - "packages/e2e/tests/{companion-documents,document-form-actions}.spec.ts"
+  - "packages/api/src/invoicing/controllers/delivery.controller.ts"
+  - "packages/api/src/invoicing/lib/companion-data.ts"
+  - "packages/services/src/biz/deliveries/**"
+  - "packages/config/src/deliveries.ts"
+  - "packages/db/src/models/{delivery,delivery-certificate}.model.ts"
+  - "packages/migrations/src/migrations/0034-deliveries-from-companion-numbers.ts"
+  - "packages/tests/src/**/*deliver*"
 ---
 
 # Rules and traps: Invoicing documents: Prints of documents
 
-Part of [`invoicing.md`](../invoicing.md), the rule of its area: a bill's stock receipt print (the receipts' own movement documents, price levels, priceLevel / priceLevels), companion documents (declaration of conformity, handover protocol) numbered by their first print, x-document-number, the sales list's related documents
+Part of [`invoicing.md`](../invoicing.md), the rule of its area: a bill's stock receipt print (the receipts' own movement documents, price levels, priceLevel / priceLevels), companion documents (declaration of conformity, handover protocol) numbered by their first print, x-document-number, the sales list's related documents, deliveries with their protocols and certificates (FR-35)
 Every section stands here as it stood there. Why each one exists: [`docs/history/invoicing.md`](../../../docs/history/invoicing.md).
 
 ## A bill's „Складова разписка" asks which price to print (2026-11-15, FR-22.33a)
@@ -71,6 +78,9 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 
 ## Companion documents keep their number: the Print dialog and the list say it (2026-12-03)
 
+- ⚠ **Since FR-35 (2026-12-21) this holds for a proforma, an offer and a cash sale only.** A sales invoice, credit note
+  or debit note has its protocols and certificates by its deliveries (next section): this print reprints a number such
+  a document already has, and issues it none (409 `companion_by_delivery`).
 - „Декларация за съответствие" (CERT-YYYY-NNNNN) and „Приемо-предавателен протокол" (PPP-YYYY-NNNNN)
   are numbered by their FIRST print (`invoice-export.controller#ensureCompanionNumber`: a conditional
   claim on `certificateNumber` / `ppProtocolNumber`, so two first prints at once settle on one number),
@@ -91,3 +101,41 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   one document stands in 12 px type on an 11 px line each, so three fit the 36 px row.
 - Tests: `integration/companion-documents.flow.test.ts`, `e2e/tests/companion-documents.spec.ts`,
   and `document-form-actions.spec` (the issue-and-print file names).
+
+## Deliveries, their protocols and certificates (FR-35, 2026-12-21)
+
+- **Which documents** (R2): `config/deliveries#inDeliveryScope`: outgoing `invoice` (a cash sale's invoice too),
+  `credit_note`, `debit_note`. Issued only: a draft is 422 `not_issued`, a voided one `document_voided`, any other
+  `not_in_scope`. ⚠ A delivery is paperwork (R1): nothing in `services/biz/deliveries/` touches stock or a ledger.
+- **One transaction per write, and it writes the document** (`refreshDeliveryState`: `deliveryStatus`,
+  `deliveryCount`, `certificateCount`, with `timestamps: false`). That write is what makes two writes on one document
+  conflict, so two deliveries at once never hand over more than the document holds, and a certificate never takes a
+  delivery another took a moment ago. ⚠ A new write path on deliveries goes through `inTransaction` and ends with
+  `refreshDeliveryState(…, session)`, or that guarantee is gone. Numbers (DEL, PPP, CERT) are drawn inside the same
+  session: a refused delivery draws none.
+- **A delivery names document lines by id** (`lineKeyOf`: `_id`, or the index). A PUT of lines makes new ids (the
+  body carries none), so `update-document.service` keeps the stored id of a line at the same place with the same
+  article (`keepDeliveredLineIds`) on a document with deliveries, and takes the status again after the save. A line
+  replaced or moved gets a new id: what was delivered of the old one counts against nothing.
+- **R5 as built**: a storno of a delivery that an active certificate covers storno's that certificate too (same
+  reason, prefixed with the delivery's number), answered as `certificate`; its other deliveries stay active and free
+  for a new one. A void of the document (`POST /invoices/:id/void`, and `doc-delete.service#voidInvoice`) storno's
+  every active delivery and certificate (`stornoDeliveriesOfDocument`). Numbers are never reused.
+- **The three fields on the invoice are the server's**: the POST/PUT bodies do not declare them, so Elysia drops them
+  (as `certificateNumber`). Not in `server-owned.ts`: that table is for the controllers that store a raw body, and
+  `unit/server-owned.test.ts` holds it to them. Unset reads as `none` / 0, and the list filter
+  `deliveryStatus=none` takes unset too.
+- **R6** is shown, never refused: `settings.invoicing.deliveryRequiredPaymentMethods` (⚠ `default: undefined` in the
+  schema: an array path defaults to `[]`, which would read as "none required"); unset is `['bank_transfer']`
+  (`deliveryRequiredMethodsOf`). A document's method is its `paymentMethod`, else its payments' (`paymentMethodsOf`).
+  The list's `deliveryRequired=open` and `GET /invoices/:id/deliveries`'s `required` read the same rule.
+- **R7**: `adoptLegacyCompanions` turns a document's `ppProtocolNumber` / `certificateNumber` into one full migrated
+  delivery and certificate. Migration `0034-deliveries-from-companion-numbers` runs it over every printed document,
+  and the first delivery or certificate write on a document runs it first, so a document printed before the
+  migration ran is never delivered twice. A document with any delivery is left alone; index `one_migrated_delivery`
+  allows one. A voided document's are made storno'd. The two invoice fields stay (contract in a later release).
+- **Prints** (`GET …/deliveries/:id/print`, `…/delivery-certificates/:id/print`, `format=pdf|xlsx`) reuse
+  `lib/companion-data#buildCompanionData` with `over`: the delivery's date, lines, note and `receivedBy` (printed
+  after „Приел"); a certificate prints the union of its deliveries' lines in the document's order and names each
+  protocol (`sourceDoc.ppprotocol`). Both answer `x-document-number` and are named by it.
+- Tests: `integration/deliveries.flow.test.ts`; `companion-documents.flow.test.ts` numbers a proforma since.

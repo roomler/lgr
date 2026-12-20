@@ -50,25 +50,67 @@ goes, so the handover protocol belongs to a **delivery**, not to the invoice.
   storno, so lists filter on it) and `deliveryCount` / `certificateCount` of active ones (the list badge).
 - Org setting `deliveryRequiredPaymentMethods: string[]`.
 
-## 4. API (under `/api/org/:orgId`, each with its rule in `config/src/access/routes.ts`)
+## 4. API, as built
 
-| Route | What |
-|---|---|
-| `GET /deliveries` | list: filters `invoiceId`, `contactId`, `status`, date range, `q` (numbers, customer); paged |
-| `GET /deliveries/:id` | one, with its document's number/type and its certificate |
-| `POST /deliveries` | `{ invoiceId, date?, lines: [{ lineId, quantity }], receivedBy?, note?, withCertificate?: boolean }`: issues DEL + PPP (and a CERT over this delivery when `withCertificate`) in one go |
-| `POST /deliveries/:id/storno` | `{ reason }` |
-| `GET /deliveries/:id/print?format=pdf\|xlsx` | its PPP: the delivery's lines and quantities, not the document's |
-| `GET /delivery-certificates?invoiceId=` | a document's certificates |
-| `POST /delivery-certificates` | `{ invoiceId, deliveryIds }` |
-| `POST /delivery-certificates/:id/storno` | `{ reason }` |
-| `GET /delivery-certificates/:id/print?format=pdf\|xlsx` | the CERT over the union of its deliveries' lines |
-| `GET /invoices/:id/deliveries` | the document's deliveries, certificates, per-line remaining quantities, `deliveryStatus`, and `required` (R6) |
+Under `/api/org/:orgId`. Each route has its rule in `config/src/access/routes.ts`: reads take `sales-docs.view`,
+writes `sales-docs.create` or `sales-docs.edit` (the work the companion's first print needed). Writes are refused
+off the org's home (409 `org_home_elsewhere`). A refusal answers `{ code, message, …details }`. Code:
+`api/src/invoicing/controllers/delivery.controller.ts`, `services/biz/deliveries/`, `config/deliveries.ts`.
 
-Reads take the invoice read capability, writes the invoice write capability (unless the access model asks for a
-capability of their own: say so in the PR). Prints answer `x-document-number` as today's companion prints do.
-The old `?doc=certificate|ppprotocol` print of an IN-SCOPE document keeps working for a number it already has
-(after R7 these are the migrated delivery's and certificate's), and no longer issues a new one there.
+| Route | Body / query | Answer |
+|---|---|---|
+| `GET /invoicing/deliveries` | `invoiceId`, `contactId`, `status` (`active`/`storno`), `startDate`, `endDate` (on `date`), `q` (DEL, PPP, document number, `receivedBy`, customer name), `page` (1-based), `size` (default 50, max 500) | `{ deliveries: [Delivery + contactName + certificateNumber], total, page, pageSize }`, newest first |
+| `GET /invoicing/deliveries/:id` | | `{ delivery: Delivery + contactName, invoice: { _id, invoiceNumber, type, status, issueDate, contactId }, certificate: Certificate \| null }` (its ACTIVE certificate) |
+| `POST /invoicing/deliveries` | `{ invoiceId, date?: 'YYYY-MM-DD' (default the org's today), lines: [{ lineId, quantity }], receivedBy? (≤200), note? (≤1000), withCertificate?: boolean }` | `{ delivery, certificate: Certificate \| null, state: { deliveryStatus, deliveryCount, certificateCount } }` |
+| `POST /invoicing/deliveries/:id/storno` | `{ reason }` (1..500) | `{ delivery, certificate: the certificate storno'd with it \| null, state }` |
+| `GET /invoicing/deliveries/:id/print` | `format=pdf\|xlsx` (pdf), `locale` (bg) | the PPP file, named `<PPP number>.<ext>`, `x-document-number` = the PPP number (URI-encoded) |
+| `GET /invoicing/delivery-certificates` | `invoiceId`, `status` | `{ certificates: [Certificate + deliveries: [{ _id, number, pppNumber }]] }`, newest first, at most 500 |
+| `POST /invoicing/delivery-certificates` | `{ invoiceId, deliveryIds: string[] (1..500), date? }` | `{ certificate, state }` |
+| `POST /invoicing/delivery-certificates/:id/storno` | `{ reason }` | `{ certificate, state }` |
+| `GET /invoicing/delivery-certificates/:id/print` | `format`, `locale` | the CERT over the union of its deliveries' lines (one row per document line, in its order; it names the document and each PPP), `x-document-number` = the CERT number |
+| `GET /invoices/:id/deliveries` | | `{ invoice: { _id, invoiceNumber, type, status, issueDate, paymentMethod }, inScope, deliveries: [Delivery + certificateNumber] (all, storno'd too, oldest first), certificates (all), lines: [{ lineId, index, productId?, name, unit, quantity, delivered, remaining }], deliveryStatus, deliveryCount, certificateCount, required (R6), legacy: { ppProtocolNumber, certificateNumber } }` |
+
+**Documents.** `Delivery`: `_id, orgId, number (DEL), pppNumber, invoiceId, invoiceNumber, invoiceType, contactId?, date,
+lines: [{ lineId, productId?, name, unit, quantity }], receivedBy?, note?, status ('active'|'storno'), certificateId?
+(its ACTIVE certificate), stornoAt?, stornoBy?, stornoReason?, migrated? (R7), createdBy, createdAt, updatedAt`.
+`DeliveryCertificate`: `_id, orgId, number (CERT), invoiceId, invoiceNumber, invoiceType, contactId?, date, deliveryIds[],
+status, stornoAt?, stornoBy?, stornoReason?, migrated?, createdBy, createdAt, updatedAt`. A line's `lineId` is the
+document line's `_id` as a string (its index when lines carry none).
+
+**On the document** (server-owned, not in any body): `deliveryStatus` (`none`|`partial`|`full`; unset = `none`),
+`deliveryCount`, `certificateCount` (active ones). `GET /invoices` filters `deliveryStatus=none,partial,full`
+(`none` takes unset) and `deliveryRequired=open` (required by R6 and not `full`). A document line saved again keeps
+its id where the line at its place is the same article, so its deliveries still point at it.
+
+**Org setting** `settings.invoicing.deliveryRequiredPaymentMethods`: `PUT /org/:orgId` with
+`{ settings: { invoicing: { deliveryRequiredPaymentMethods: [...] } } }`, keys of `config/deliveries#PAYMENT_METHOD_KEYS`
+(`cash, bank_transfer, card, cash_on_delivery, other, mobile, voucher`; another is 422). Unset reads `['bank_transfer']`;
+`[]` requires none. The web reads the rule from `config/deliveries` (`deliveryRequired`, `deliveryRequiredMethodsOf`).
+
+**Refusals.** 404 `not_found` (a document, delivery or certificate not of this org, or no id); 422 `not_in_scope`,
+`not_issued` (a draft), `document_voided`, `no_lines`, `unknown_line` `{ lineId }`, `duplicate_line` `{ lineId }`,
+`invalid_quantity` `{ lineId }`, `over_delivered` `{ lineId, remaining, asked }`, `invalid_date`, `reason_required`,
+`no_deliveries`, `unknown_delivery` `{ deliveryIds }`, `delivery_of_another_document` `{ deliveryId }`,
+`delivery_storno` `{ deliveryId }`; 409 `delivery_certified` `{ deliveryId, certificateNumber }`, `already_storno`.
+A body that breaks its schema is Elysia's 422.
+
+**R5, as built: a storno of a delivery that an active certificate covers storno's that certificate too** (its reason
+is the delivery's number and the reason), and the answer carries it as `certificate`: the UI says so before it
+confirms. The certificate's other deliveries stay active, free for a new certificate. Voiding the document storno's
+every active delivery and certificate of it, with the reason „The document was voided".
+
+**The old print.** `GET /invoicing/export/:id?doc=certificate|ppprotocol` of an in-scope document reprints the number
+it already has (after R7, the migrated delivery's PPP and certificate's CERT) and issues none: 409
+`companion_by_delivery`. A proforma, an offer and a cash sale print as before.
+
+**R7, as built**: migration `0034-deliveries-from-companion-numbers` (on `AT_A_RESTART`). Each in-scope document with
+a `ppProtocolNumber` and/or `certificateNumber` and no delivery becomes one full delivery (every line of a quantity
+above zero) dated its issue date, with a new DEL, its PPP (a new one when it had a CERT only), and a certificate
+keeping its CERT when it had one; a voided document's are made storno'd. The same conversion runs before the first
+delivery or certificate write on a document, so one printed before the migration ran is never delivered twice.
+
+**Audit**: `create` and `storno` entries of entity types `delivery` and `delivery_certificate` (module `invoicing`).
+**Sequences**: `DELIVERY` (group `delivery`, display `DEL`) joins the sequences page; PPP and CERT keep theirs.
 
 ## 5. Web
 
