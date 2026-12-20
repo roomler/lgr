@@ -56,6 +56,234 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   `partialFilterExpression`, `collation` and `sparse` too, so a baseline index whose options change
   counts as new.
 
+## The way back at the server (B47, FR-20.126)
+
+- ⚠ **A person's way back is marked in `UpdateState.going_back` BEFORE it is made** (`helper.rs#back_with`):
+  the version left goes on the failed list and STAYS `last_known_good`, so its helper runs and it stays on disk
+  (`UpdateState::keep`) until the mark ends. Every run takes the watch up (`Resumed::Back`, `helper.rs#back_watch`);
+  the mark ends when the version gone back to passes (`back_made`: it is known good and settled again) or with the
+  return (`returned_to_left`), which is saved before the pointers move, so it is made once.
+- ⚠ **A person's way back is watched by the update's FULL numbers** (`helper.rs#back_numbers`: five clean minutes,
+  three crashes in ten) and is never confirmed before the crash window has passed (`Watch::at_least`): a confirmation
+  settles it, drops `previous` and prunes the version left, and a version before that crashes at minute 6 would then
+  leave nothing to return to. Never cap it as `watch_after_a_way_back` does.
+- ⚠ **A return is judged by its own watch, and taken up until it is** (`Returned.verdict`,
+  `UpdateState::return_pending`, `helper.rs#return_watch`): its save is not its making. `reconcile` restarts only a
+  service that ran, so `Turn::Return` carries `Reconciled.restarted`, NEVER `moved`: a pointer moved while nothing
+  ran starts nothing (mend 4). A run that finds nothing running starts the version returned to at once, counted (no
+  supervisor runs to wake a later run); one that finds another version answering (`World::answering`) restarts it
+  `return_restart_wait` after the last (16 min at most), the count saved BEFORE the restart.
+- ⚠ **A refused or lost restart NEVER judges a return**: no cap, retried with no end, `Returned.seen` saying what
+  runs instead; with nothing running and the restart refused the run itself waits and tries again
+  (`ReturnEnd::NothingRuns`, `BackEnd::ReturnWaits`, `wait_to_retry`). Only the version's own start failing its watch
+  judges it failed: the status says both failed and a person must act (`Returned::said`, `update status`'s
+  `WAY BACK AND RETURN FAILED`), and the helper is woken no more for it until a start after that verdict.
+- ⚠ **A person's command NEVER stops the service (mend 7, F1)**: `update back` (`helper.rs#back_with`) and `update
+  apply` while the service runs (`switch_by_hand`) ask, make the person's waits (60 s in flight, called off; the
+  silent API's second yes) BEFORE the mark, write the mark under the lock, let it go, start the helper (a service of
+  its own) and then only follow it, read only (`helper.rs#follow`). ⚠ Never hand over under the update lock: the
+  helper's run takes it at its first turn, and could take nothing up meanwhile (`update apply` let `apply`'s lock
+  go only since #1414's W2: `switch_by_hand`'s `lock`). The helper makes it by its resume path
+  (`reconcile`, then `back_watch` or the attempt's watch). Never add a stop to a CLI path: on Windows the stop waits up
+  to `HELPER_STOP_WAIT`, and a console that dies in it left nothing running and nothing to start it. A way back's
+  mark is woken for by the version left's supervisor; since #1414 `update apply`'s attempt is too
+  (`updates.rs#apply_wake_due`), but ONLY while the service still names the version that runs (the switch not
+  made): never once it names the attempt's version, whose lost restart would take `restart_lost`'s backup at every
+  wake, never for a pointer that cannot be read, a package's or the helper's own attempt, or a pointing fault.
+  `update install-bundle --start` hands over the same way (#1414 F5, `package_steps`: no `Step::Stop` exists).
+- ⚠ **After ANY stop or restart of the helper's own, ONE step makes the state's version serve:
+  `helper.rs#ensure_serving`** (mend 6), under the update lock. Never handle "after the stop" in a path of its own;
+  call it (`reconcile`, `turn`, `switch_to_offered`, `go_back`, `restart_lost`, `back_watch` at its start, its lost
+  restart and its return, `return_watch`, `switch_by_hand` with nothing running). It reads what the state names, what the pointer names and
+  what runs (`stays_down`, 15 s; `!running()` only right after a stop the caller waited for); nothing runs: it starts
+  what the pointer names; another version runs: it restarts ONLY when the pointer names the state's version
+  (`restart_other`), never on an unmoved pointer. A refused start and a failed pointing are counted on the state
+  (`UpdateState.serving`, `install::ServingFault`: `POINTING FAILED n time(s)`, `THE SERVICE DOES NOT RUN`,
+  `RESTART REFUSED` in `update status`), never returned as an error, and retried at `return_restart_wait` (a minute,
+  doubled, 16 min at most): the run waits with nothing running (`Turn::Waits`, `BackEnd::StartRefused`,
+  `ReturnEnd::NothingRuns`, each with `note_retry_end`), and a pointing waits with no stop and no wake
+  (`updates.rs#mark_wake_due_at`). Words say what runs: on Linux a refused `systemctl restart` stops nothing; on
+  Windows a firewall rule failed after `install_at` leaves the service on the new version (`back_said`). The pointer
+  is still tried twice (`point_twice`), and `data_dir()` is read BEFORE the stop. `count_today` counts no day while
+  a return says a person must act. Nothing written before a start stops it (mend 7, N3): a state that cannot be read
+  or saved is said loudly, and the service is started all the same.
+- ⚠ **`ServingFault.pointing` means the pointer names ANOTHER version** (mend 7, F3): `reconcile` drops it once the
+  pointer names `current` (never a wait, never a turn's fault: an attempt is watched at once), and `update status`
+  reads the pointer (`said_at`). A pointing that moved the pointer and failed after it (Windows' firewall rule) is
+  `rest`, retried once due with no stop and no restart. A new decision keeps only `ServingFault::decided_again()` (a
+  refused start while nothing runs): the mark, `update apply`'s mark, a switch not made, a package's switch.
+- ⚠ **A restart accepted and then lost is OWED** (mend 7, F2, `helper.rs#owed_restart`, `ServingFault.restarted`):
+  a `Resumed::Nothing` turn that finds another version answering while the pointer names `current` restarts it
+  through `ensure_serving` (`After.lost`), the first at once, then a minute doubled to 16 minutes, and the wake waits
+  for it. Never when nothing answers (a person's stop), while a pointing fault stands, or after a return judged failed.
+- ⚠ **`wait_to_retry` ends with the helper's unit on Linux** (`TimeoutStartSec`, 10 h, 45 min on older packages;
+  no timer, the path unit is touched only by a supervisor): the status says until when (`Returned.retried_until`,
+  `pointer::helper_run_limit`) and that after it only the service's next start takes it up. Never claim "no end"
+  while that holds; since #1414 it does not while the helper's own restart is in force
+  (`pointer::helper_restart_in_force`, `turns`'s `until`): systemd starts the run again a minute after its limit.
+- A person's stop during a watch is NOT told from a failure (mend 5, F4): systemd and the SCM tell a clean stop from a
+  crash, but the helper's own stop with a refused start looks the same, and the helper now starts the service then.
+- ⚠ The return's record ends (`Returned.ended`, kept as history) when a later version is confirmed
+  (`install::confirmed`, `back_made`), or when after a failed verdict a start AFTER it runs clean through the full
+  watch (`helper.rs#return_started_again`). ⚠ **Never "it serves now"** (mend 5, F1): the supervisor judged runs on,
+  its API restarted forever, and serves between crashes. `ReturnVerdict.judged` records that run
+  (`install::SupervisorRun`: pid and start, `now - uptimeSecs`); the wake (`mark_wake_due`, given its own run) and the
+  helper take only another run; a later start that fails too is recorded the same way. `update status`, the
+  API's `wayBack.returned`, `person_needed` and the wake read `UpdateState::return_live`, never `returned` itself.
+  `settle` and `back_to` refuse while a return is not judged.
+- ⚠ The first start after a return names the version left among the failed versions (`migration_hold.rs#decide_after`,
+  `Returned.steps_again`) until the helper's watch of that start CONFIRMS it (`return_judged`: never a watch that
+  failed, nor a start that never came), or until the supervisor
+  has recorded that start's API serving with the steps applied again (`<data>/state/steps-again.json`,
+  `migration_hold.rs#AgainDone`, keyed on the return's `at`). The record is what ends it: a return whose watch never
+  ends (a restart of the machine, the helper ended, a failure after its save) leaves `steps_again` in the state, and
+  no later run has a mark to clear it by. A respawn of the API within one supervisor run has the same environment
+  and applies them again (idempotent steps).
+- ⚠ The supervisor that runs during the mark is the version gone back to's: only a B47 supervisor wakes the
+  helper for a mark (`updates.rs#mark_wake_due`, every 15 s, a minute apart); an older one leaves it to the
+  helper's own restart (#1414, below) or the service's next start. The wake is spawned at the supervisor's own start (`updates.rs#spawn_wake`, `main.rs`
+  BEFORE `mongod::bootstrap`, which loops while a mongod does not come up), never inside `Updates::run`, which
+  needs the HTTPS client, the boot nonce and valid update settings. It wakes too while, with no attempt, the state
+  names another version than the one that runs (a return saved and not made), and while a return is not judged;
+  never for a return judged failed, unless a supervisor started after that verdict runs the version returned to.
+- ⚠ **A run of the helper that ends abnormally while the state `needs_a_run` is started again by its OWN service
+  manager** (#1414 F1, `helper.rs#keep_restart`, at each turn and at the run's end): a drop-in beside its unit
+  (`Restart=on-failure`, `RestartSec=60`, `pointer::HELPER_RESTART_DROPIN`) or the SCM's failure actions (three
+  restarts a minute apart, the non-crash flag on), on while a switch, a way back, a return not judged or a start
+  owed with nothing running is marked, off otherwise; never a timer or a task, which would need a unit of its own
+  kept in step with the version the helper's pointer names. A person's stop (`systemctl stop`, `Stop-Service`,
+  the MSI's, a shutdown) is never restarted, on either platform, and `back_word` says so when the version gone
+  back to predates the wake (`MARK_WAKE_SINCE`, 0.1.17). Each holds it its own way: systemd never restarts a unit
+  after a stop it was asked, whatever its exit; the SCM restarts on ANY `STOPPED` with an error (the non-crash
+  flag), so ⚠ the Windows service reports 0 whenever a stop was asked, whatever its run then returned
+  (`helper.rs#service_exit`, #1414 W2): never report the run's error after `STOP` as `ServiceSpecific`. ⚠ Never
+  write `Restart=` for the oneshot below systemd 244 (`pointer::SYSTEMD_ONESHOT_RESTART`): an older one refuses to
+  load the unit, and the helper never runs again. The drop-in goes with `service uninstall` and the postrm on a
+  removal.
+- Known limit (#1414 W2): **a run that fails at once restarts a minute apart, with no back-off, while the mark
+  stands** (an unreadable `state.json`; an attempt marked while `point_helper` keeps failing), a failure line in the
+  journal or `helper.log` each time. Not backed off: systemd 249 (Ubuntu 22.04) has no `RestartSteps`, and a
+  `StartLimitBurst` would refuse the supervisor's wake too until a `reset-failed`. The mark's cause is a person's to
+  fix; `update status` says it.
+- ⚠ **A start of the helper is checked** (#1414 F2, `World::hand_over`, `helper.rs#handed_over`): a start asked
+  while a run ends merges into it (systemd's oneshot) or finds it running (the SCM), and nothing takes the mark up.
+  A run seen holding its mark for `HAND_OVER_HOLD` (10 s), or the mark taken up, counts; a run seen and gone, or
+  none in `HAND_OVER_GRACE` (15 s), is started once more; then `not_taken_word` says nothing makes it yet, that
+  nothing was stopped, and what wakes the helper (the supervisor that runs, when it wakes for marks; else a
+  person or the service's next start, never "the supervisor" while the service does not run, F3), and the command
+  ends in `NOT_TAKEN_UP` (3) without following. A run that looked for an update while a way back was marked takes
+  it up before it ends (`marked_meanwhile`, `Turn::Done`). Each caller's `taken` (`back_with`, `switch_by_hand`,
+  `install_package`'s `Step::HandOver`) is under test: the tests' `Recorded.helper_run` scripts what the run did,
+  and the hand-over then answers by `taken` alone (#1414 W2); a test that sets only `not_taken` never reads it.
+- **The same version again with `--start` restarts nothing** (#1414 F5, intended): `package_steps` hands over
+  (`Save, PointHelper, HandOver`), `taken` holds at once (no attempt), and the helper's `reconcile` points the
+  service again only where its pointer is apart from the state. Nothing new is on disk to restart into; a person
+  who wants a restart asks it (`systemctl restart lgr-server`, `Restart-Service LGRServer`). On Windows the MSI
+  stops the service before and starts it after anyway.
+- ⚠ **An unreadable `HOME.json` refuses** the way back, `update apply` and `update status`'s answer for `update back`,
+  naming the file (`ReleaseLines::read(...)?`), and closes the gate as busy (`updates.rs#desktop_line` returns
+  `Err`): never `unwrap_or_default()` or a fallback to the kept line, which read it as a release that says nothing.
+- ⚠ The five lines of a release are written by `scripts/assemble-server-home.ts` from `packages/server/release.json`
+  (`readsBack`, `oldestDesktop`, read whole or refused: a release is never cut without them) and read by the helper
+  as `install.rs#ReleaseLines`, never by `HomeManifest`, whose test literals other blocks hold. Bump `readsBack` with
+  the release: `unit/release-lines.test.ts` fails one that is not older than `Cargo.toml`'s version.
+- ⚠ **A release whose `oldestDesktop` is set is kept from masters before 0.1.17 (B47's first release) by two
+  checks**, since such a master never reads the line: lgr-deploy's `promote-server-release.sh` reads it from the
+  signed bundles and refuses while `NODE_MIN_MASTER_VERSION` is below 0.1.17, and writes it as
+  `SERVER_RELEASE_OLDEST_DESKTOP`; global's `/server-release` then offers it only to a master whose User-Agent says
+  `lgr-server/<version>` 0.1.17 or later (`server-release.service.ts#offeredTo`, fails closed; a pre-release is read
+  by its base version). Never drop the second
+  because the minimum is raised: a master below the minimum stays connected for updates and still asks for the offer.
+  ⚠ 0.1.17, not 0.1.16: master said 0.1.16 from #1073 on, before B47, so #1410 set `Cargo.toml` to 0.1.17 (mend 7,
+  N7). This repo bumps the server's version in its own commit ahead of a cut, never at it: name a threshold only
+  for a version whose every build carries the feature.
+- ⚠ The gate reads the fifth line from the newest version on disk above the one that runs and not failed, and keeps
+  it for its offer (`state/update-desktop-need.json`); a till with no reported `appVersion` counts as below it.
+  `update apply` asks the tills only when the release has the line, and with no API answer switches.
+- ⚠ The backup before an update is restored by a Replace only when nothing in its sections is newer than it
+  (`services/biz/backup/restore-newer.ts`, the restore's own audit entries not counted); a Merge and a night's backup
+  are never refused for it. It counts from the manifest's `startedAt`, taken before the first section is read, never
+  from `createdAt`, stamped after the last: a sale booked during the backup is in no section; and from a
+  transaction's lifetime before it (`TRANSACTION_LIMIT_MS`, 60 s), since Mongoose stamps a document when it is built,
+  before its transaction commits. It knows the backup by
+  the manifest's `reason: 'pre-update'`, not its file name; a bundle with neither field (older) named `pre-update-`
+  is refused, since it says not when it began. A model of a bundle section that says when a document was written
+  under another name is in `WRITTEN_AT` (`AuditLog.timestamp`, `Notification`'s `createdAt` and `readAt`: it has no
+  `updatedAt`); node state (`NODE_STATE_MODELS`) is no section. ⚠ A section whose model cannot say when it wrote
+  refuses the Replace, fail-closed (`uncountedSections`, mend 6): a new model with no `timestamps` needs its line
+  in `WRITTEN_AT`, or such a backup can no longer be restored over the data.
+
+## The turn (B56, #1287)
+
+- ⚠ **The turn is the rollout's record, never a process's memory** (`DesktopRollout`, one per org and version, class
+  N, only the org's home writes it): ask and confirm are compare-and-sets on `rev`, so of two tills one wins (row 47).
+  A turn taken back after 2 minutes, or a legacy hold run out, is read free by everyone (`turnFree`) and written so
+  by the next write: never add a sweep that frees it, and never free one whose `installing` was acknowledged.
+- ⚠ **One turn per org, whatever its version** (mend 2): the turn lives on its version's record, and the unique
+  `one_turn_per_org` (`{orgId: -1}`, partial on `turn.name`) lets one record of an org keep one. Every way to take a
+  turn (`askTurn`, `legacyManifestTurn`, the cloud's at its start) refuses while another record keeps a turn not
+  free (`turnsElsewhere`), and clears a free one there first (`clearFree`): a free turn still holds the index. A clash
+  (11000) is a lost compare-and-set (`writeIf`). A new way to take a turn goes through the same two steps.
+- ⚠ **Go on without it is the server's to refuse** (`goOnFrom`): 409 `holder_not_silent` unless the holder is silent
+  (`holderSilent`: at `installing` 15 minutes from `installingAt`, at `going_back` 15 minutes from `wayBackAt`, the
+  verdict that failed, and in both NOT heard from (`holderHeard`: `lastSeenAt` within `HEARD_MS`, 90 s, on the
+  version it installs from, `turn.from`, or at `going_back` the turn's version); at `started` 15 minutes from
+  `startedAt`) or the first till waits; the write is conditioned on the turn's name and step (`turn_changed`). A till
+  heard under the NEW version without saying `started` (row 88) stays silent: never count every word as "heard".
+- ⚠ **Only the turn passes on**: a holder whose printing was refused is kept in `silentRefused`, refused at the device
+  and the doors until it speaks again: `started`, `give_back` or a verdict naming that turn (`heardAgain`;
+  `installing` is not), or any word of a LATER turn of that till acted on (`heardInLaterTurn`, mend 3). Besides those,
+  only `releaseSilentRefused` clears it: the till revoked, a device moved off it (that device only), or the Desktops
+  page's "release its devices" (`POST …/desktops/rollout/tills/:desktopId/release-devices`, audited). Never clear it
+  any other way, and never by a sweep or an age: a till switched off mid-install may still hold a receipt's port when
+  it comes back. `rolloutsOf` returns every record that keeps one, and the page shows it, whatever its version.
+- ⚠ **The yes is kept inside one budget** (mend 3, F1): `confirmTurn` notes the time before the first part and runs
+  the parts, their reads and hops and the record's write inside `YES_BUDGET_MS` (7 s, well inside a part's 15 s and the shell's 10 s wait,
+  `YES_PART_MS`), each bounded by what is left (`maxTimeMS`, the hop's signal). A write that comes back after it is
+  ended on its own confirm's name (`turn.confirmId`), the parts given back, and the answer is `busy`; otherwise a
+  second write seals it (`turn.sealed`) and only then is yes said. A confirm that meets a `confirmed` turn answers yes
+  only when it is sealed, and ends an unsealed one. `installing` is acknowledged from `confirmed` only when sealed.
+  Never move the budget's start after the first part, and never answer yes before the seal.
+- ⚠ **A part of the yes is its confirm's own** (`device-turn.ts#giveYesPart`): named by the confirm, several per
+  device, and given back only by name, so one confirm never gives back another's part while that one still counts on
+  it.
+- ⚠ **A device with no live presence row is granted its part in the asking process only when no OTHER process's row
+  went stale within `STALE_HOLDER_MS`** (twice `DEAD_MS`, 40 s; mend 3, F5): otherwise `busy`. A read or hop that runs
+  past its deadline is `busy` too; `receipt_open` is said only when the process that holds the device said no.
+- ⚠ **A way back counts as an install** (mend 3, F4): at `going_back` the gate's 15 minutes (`tillTurnForGate`) and
+  the holder's silence run from `wayBackAt`, never from the install it goes back from.
+- ⚠ **The record is class N** (mend 3, F6): after an org moves home, its `stopped` rollouts and `silentRefused`
+  entries stay on the home it left, and the new home starts with none: a rollout stopped there is open on the new
+  home, and a till refused there prints. A known limit, not a bug to work around with a replicated copy.
+- ⚠ **A shell from before the turn has begun nothing at `asked`**: the gate's `installSince` is null for its whole
+  hold (20 minutes from its last manifest), and its report of the version times it. A report of the version that
+  carries `seq` ENDS its turn, as passed (`noteReportedVersion`): a B56 shell never says the verdict with no turn
+  (B57's), so waiting for it would hold the shop for ever. B57 may move that end to its verdict.
+- ⚠ **Every word of the holder is matched by the turn's name, and its version** (`takeTurnWord`): a word of an
+  earlier turn, or of a version the turn has left, is acknowledged and acted on in nothing (row 90), but a verdict,
+  which is kept under the version it names. `installing` is acknowledged (`ack: true`) only to the holder of the turn
+  it names, while that turn is not taken back: the shell starts its installer on nothing else.
+- ⚠ From that yes until `started`, or until the turn comes back, nothing prints on the till's devices: at the device's
+  turn, and sooner at the doors of a sale, a storno, a counter receipt and a counter refund, before anything is written,
+  by the device and by the till's token (`till_updating`, 409).
+- ⚠ A turn is taken back after 2 minutes without a word, only while `installing` is not acknowledged; `installing` is
+  acknowledged only to the holder, and written only while `turn.lastWordAt` is within the 2 minutes by a clock read
+  for that write (mend 2, N1). A word of an earlier turn or of a version the turn has left is acknowledged and acted
+  on in nothing; a verdict of one is kept under its version (row 90).
+- ⚠ `sells`, `server_on_trial` and `receipt_open` at the second question END the turn: the till asks again from the
+  first question. The confirm is never repeated after a no.
+- ⚠ A verdict `back` (the shell already went back, a crash loop's way back included) is acted on from `installing`,
+  `started` and `going_back`: kept, the rollout stopped, the turn ENDED. `failed` (only from `started`) keeps the turn
+  at `going_back` until `started` under the version gone back to.
+- ⚠ **`desktop:update` says who asked** (`by`, the row's `updateRequestedBy`): `admin` (*Update now*/*Update all*,
+  installs even where automatic updates are off) or `turn` (the turn is free). A turn's notice never overwrites an
+  admin's request still being delivered (`markUpdateRequested`); a new sender says `by`, and absent reads `admin`.
+- ⚠ **`GET /api/desktop/v1/update` writes** (it gives a shell from before the turn the turn, row 71): listed in
+  `route-class.ts#GET_WRITERS`. A shell of the turn says `turn=1` there, and is served as always.
+- ⚠ **The gate's `tillTurn`**: absent or null is "cannot say", and the gate stays shut, as busy
+  (`updates.rs#till_turn_from`). An API and its supervisor ship together, so a supervisor of B56 under an API
+  without it is shut until the API is too.
+
 ## The two-node harness (FR-20 plan Part F.2, step T-1)
 
 - ⚠ WebSocket close codes 1005/1006/1015 are only ever REPORTED: passing one to `close()` throws, and

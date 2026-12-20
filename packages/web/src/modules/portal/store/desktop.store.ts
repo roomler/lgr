@@ -52,6 +52,8 @@ export interface Desktop {
   revokeReason?: string
   presence: DesktopPresence
   updateRecovery?: DesktopUpdateRecovery
+  /** #1287: since when a fetched version waits for a free moment on it. */
+  updateWait?: { version?: string; since?: string }
 }
 
 export interface MintedCode {

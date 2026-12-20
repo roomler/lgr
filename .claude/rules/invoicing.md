@@ -116,3 +116,11 @@ asks for the same; a column the user sorts by wins. Under the number, in either 
   shows its cent: the till rounded the VAT first, so 1 × 20.513 at 20 % stored 24.61 under a total of 24.62 (regal-sf
   CS-2026-00140). Never `+(x).toFixed(2)` for money, which rounds 24.615 down: `roundMoney` rounds half away from
   zero, as the formatter (`ui-shared/format`, Intl on the decimal value) does.
+- **A formatter takes a number to fifteen significant digits before Intl rounds it** (`number-display.ts#withDecimalPoint`,
+  the PDFs' `money()`; #1373): a sum of full-precision lines can land a hair under a half cent (0.05 × 1.1 + 0.022 × 5
+  is `0.16499999999999998`), which Intl alone shows 0.16 for 0.165. A new display formatter does the same. A plain-text
+  amount in a print or a sheet goes through `config/price-precision#formatFixed` (`line-format#money`,
+  `excel/base.excel#formatCurrency`), which does it too (#1420), never `toFixed(2)`.
+- ⚠ **A document stored before #1368 is never rewritten to full precision** (owner, 2026-12-20): its cent-rounded
+  `lineTotal` and `taxAmount` are what its client was given, and an audit compares the two. No migration, script or
+  sweep recomputes them; only a document saved from now on takes the full precision.

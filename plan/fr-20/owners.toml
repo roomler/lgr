@@ -556,6 +556,13 @@ paths = [
   "lgr:packages/server/src/helper.rs",
   "lgr:packages/server/src/migration_hold.rs",
   "lgr:packages/api/src/unified.ts",
+  "lgr:packages/server/release.json",
+  "lgr:packages/services/src/biz/node/desktop-apps.ts",
+  "lgr:packages/services/src/biz/node/misread-steps.ts",
+  "lgr:packages/services/src/biz/backup/restore-newer.ts",
+  "lgr:packages/tests/src/unit/release-lines.test.ts",
+  "lgr:packages/tests/src/integration/desktop-apps-gate.flow.test.ts",
+  "lgr:packages/tests/src/integration/restore-newer.flow.test.ts",
 ]
 
 [blocks.B48]

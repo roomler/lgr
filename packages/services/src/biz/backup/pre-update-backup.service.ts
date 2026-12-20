@@ -59,6 +59,8 @@ export async function backupBeforeUpdate(now = new Date()): Promise<PreUpdateBac
         claimKey: stamp,
         filenameSuffix: stamp,
         mail: false,
+        // FR-20.126 (B47 mend): what the restore reads it by, never its file name (`restore-newer.ts`).
+        reason: 'pre-update',
       })
       runs.push({
         orgId,

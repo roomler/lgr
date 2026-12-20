@@ -2009,13 +2009,12 @@ The coordinator granted B46 these lines outside its paths, each for the reason n
   hold, so the client is seen as any other. A request that is not held (the API there, no hold on) streams its body
   as before.
   While it is collected a held body takes about twice its size in memory: about 2 × 256 KiB at most, per request.
-- ⚠ **A known limit: a client that sends anything after a held request's body is not watched: its close is seen only
-  when the request is sent.** hyper (1.12, `conn.rs` `mid_message_detect_eof`) looks for the close only while its read
-  buffer is empty, and a pipelined request or a stray CRLF stays in it, so the held request goes to the API at the
-  release. Left so in B49: no LGR client pipelines (browsers do not, the desktop's proxy is a hyper client), and the
-  sale's `Idempotency-Key` backs the rest. `ingress.rs#pipelined_client_close_is_not_seen_known_limit` pins it as it
-  is (the request behind it never reached the API, on Windows and Linux); a fix (a watcher of the raw socket's FIN)
-  flips that test.
+- **A known limit of B49, closed by #1404 (the section "The ingress watches a held request's client"): a client that
+  sent anything after a held request's body was not watched: its close was seen only when the request was sent.**
+  hyper (1.12, `conn.rs` `mid_message_detect_eof`) looks for the close only while its read buffer is empty, and a
+  pipelined request or a stray CRLF stays in it, so the held request went to the API at the release. Left so in B49:
+  no LGR client pipelines (browsers do not, the desktop's proxy is a hyper client), and the sale's `Idempotency-Key`
+  backs the rest. `ingress.rs#pipelined_client_close_is_not_seen_known_limit` pinned it.
 - ⚠ **The log line the node lane reads is `ingress::DROPPED_WORDS`, at info**: "a held request was dropped, never
   sent: its client went". `ingress.rs#the_log_says_at_info_that_a_held_request_was_dropped_never_sent` pins both;
   change neither without the lane. ⚠ It is logged for more than a client gone: for a chunked body that is malformed,
@@ -2026,6 +2025,135 @@ The coordinator granted B46 these lines outside its paths, each for the reason n
   WebSocket answered 503 reaches the browser as a close with code 1011: lgrai.app answered its upgrade 101 already.
 - Tests: `cargo test ingress:: tunnel::` (the hold's 17 in `ingress.rs`, 7 in `tunnel.rs`, each with its mutation in
   the pull request).
+
+## The way back at the server (2026-12-20, FR-20.126, B47)
+
+A person in trouble goes back to the version before with one command at the server, `lgr-server update back`, after
+the confirmation and while the way back is open, by a restart as built, and loses nothing written. It says before the
+yes from which version to which, since when it is confirmed, that nothing is restored and nothing written is lost,
+and that a till's open page meets the older API until it reloads (row 82). It waits up to 60 seconds for fiscal work
+and background tasks and is called off saying which; with no answer from the API in 5 seconds it says so, and goes on
+after a second yes. The way back is marked in the update state before it is made (the version left, the version gone
+back to, who and why, the ask it answers), the version left on the failed list and still the known good one, whose
+helper watches the version gone back to. When that version fails the watch's numbers the helper returns to the
+version left, once, takes it off the failed list and says loudly that the way back failed; the first start after the
+return applies the version left's steps again. A run ended inside that watch leaves the mark, and the supervisor wakes
+the helper while a mark stands, so the next run takes it up (row 21). The state counts its ways back and keeps the
+names of the asks it took (row 91), for the shop's page and the cloud (B48).
+
+A release's signed `HOME.json` carries five lines (its API knows standby, the oldest supervisor its API runs under,
+the oldest API its supervisor starts, the oldest version that reads what it writes, the oldest desktop app it needs),
+the last two from `packages/server/release.json`. A person's way back to a version older than the fourth is refused,
+confirmed or not, and the update says before it installs that it cannot be gone back from. The gate holds an update
+while a till registered to the server and not revoked runs below the fifth (the API's `desktopApps`), counting each
+window toward the alarm with the till named, and `update apply` refuses naming the till, or switches with no API to
+ask. A Replace from the backup taken before an update is refused while anything in it is newer.
+
+The mend round of #1410, after a fresh review: a person's way back is watched by the update's full numbers through the
+whole ten-minute crash window, not two clean minutes, so a version before that crashes at minute 6 is still returned
+from while the version left is on disk. A return whose own watch never ends (a restart of the machine inside it, the
+helper ended, a failure after its save) no longer applies its steps again at every start: the supervisor records the
+first start whose API served with them applied (`state/steps-again.json`). The supervisor wakes the helper whatever
+the update settings, and also for a return saved and not made. The restore counts from the time the backup began
+(`startedAt` in the manifest), knows a backup before an update by its manifest's `reason`, counts the audit trail but
+the restore's own entries (round 2 also counted an import's items by `at`, a model no bundle has, which round 3
+dropped). An unreadable `HOME.json` refuses rather than reading as a
+release that says nothing, and the API's `misread` leaves out the steps of the version that runs. Promoting a release
+whose `oldestDesktop` is set waits, by a written gate, until every master runs B47 or later.
+
+The second fresh review (mend 3): the return to the version left could be cut for good. Its restart, refused while
+systemd's bus was away (#1062) or lost, left the version that had failed running, with the pointer already moved, so
+every later run found nothing to do, and `steps_again` was cleared all the same. A return is now judged by its own
+watch: every run takes up a return not yet judged, restarts the service for it when another version answers or none
+runs (five times at most, a minute doubled between them, the count saved first) and judges it failed after that;
+only its confirmation ends `steps_again`. When the return fails too, `update status` and the API's status say both
+failed and that a person must act, and the supervisor no longer wakes the helper for it. The wake is spawned before
+the database's bootstrap, which a mongod that never comes up kept it behind. The restore counts a transaction's
+lifetime (60 s) before `startedAt`, since a document is stamped before its transaction commits. The gate's own read of
+the fifth line closes, as busy, on an unreadable `HOME.json`. The written gate became two checks: lgr-deploy's promote
+script reads the line from the signed bundles and refuses it while `NODE_MIN_MASTER_VERSION` is below 0.1.16
+(roomler/lgr-deploy#217), and global offers such a release only to a master whose `lgr-server/<version>` is 0.1.16 or
+later, since an outdated master stays connected for updates and still asks for the offer.
+
+The third fresh review (mend 4): a return could be judged failed without ever being started. `reconcile` moves the
+pointer and restarts only a service that runs, but the run passed "moved" on as "restarted": a return saved, cut
+before its pointer, and found with nothing running was pointed, never started, judged failed with no restart, and
+nothing woke the helper again. A run now passes on only a restart it made, and starts the version returned to at once
+when nothing runs. The cap of five restarts counted restarts refused or lost, and after about half an hour said "no
+version serves" while the version gone back to served: a refused or lost restart now never judges a return, it is
+tried again sixteen minutes apart at most with no end, the status saying what runs (`Returned.seen`), and with nothing
+running and the restart refused the run itself waits and tries again. Only the version left's own start failing its
+watch judges it failed. The return's record and its alarm never ended: now they end (`Returned.ended`, kept as
+history) when a later version is confirmed, or when after a failed verdict the version left serves again, a person
+having restarted it. `update settle` and `update back` are refused while a return is not judged. Global reads a
+master's `lgr-server/0.1.17-rc.1` by its base version; it had refused it.
+
+The fourth fresh review (mend 5): a return saved, its helper ended before the stop, and the version gone back to's
+supervisor still running made the next run's `reconcile` stop it, point the service and have its restart refused;
+the `?` then ended the run with nothing running and no supervisor to wake another (the review's probe). After a stop
+nothing ends a run now: the pointer is tried twice, the restart starts what it names, and a refused restart goes to
+the return's or the way back's watch, which starts the service and waits to try again; `update back` whose start is
+refused says that the service is stopped and how to start it, starts the helper all the same, and the helper starts
+the service before it watches. Mend 4's end of the alarm read "the version returned to serves" as a person's restart,
+while the supervisor judged runs on with its API restarted forever: an API that never served woke the helper every
+minute, and a crash loop ended the alarm in a window it served. The verdict now records that supervisor's run (its
+process and start), and only a later start, watched by the full numbers, ends the record. The run that waits with
+nothing running ends with the helper's unit on Linux; the status now says until when, and that the service's next
+start takes it up after. A person's stop during a watch is still judged a failure: stated, not built.
+
+The fifth fresh review (mend 6) found "after the stop" handled path by path, each a little differently: a pointing
+that kept failing restarted the service every minute on the same version, `back_watch`'s lost restart refused on
+Windows ended the run with nothing running, a failed update's way back or a switch whose restart was refused left
+nothing running or the failed version serving, `update back` said THE SERVICE IS STOPPED on Linux where a refused
+restart stops nothing, and a day was counted while a return said a person must act. One step now follows every stop
+or restart of the helper's own, `ensure_serving`: it starts what the pointer names when nothing runs, restarts
+another version only when the pointer names the state's, counts a refused start and a failed pointing on the state
+(said by `update status`, retried at doubled waits to 16 minutes, never an error that ends the run) and judges a
+service down only when it stays down. The restore's count of what is newer than a backup taken before an update
+counts notifications by when they were made and read, and refuses a section whose model says not when it wrote.
+
+The sixth fresh review (mend 7) found that every stop the helper made went through `ensure_serving`, and that the
+person's own command still stopped the service itself: on Windows `update back` waited up to half an hour for the
+stop, silently, and a console closed, a Ctrl-C or a dropped session in that wait left the service stopped with no
+helper and no supervisor to start it, until a reboot. The coordinator ruled that the command never stops the service:
+`update back` asks and waits as before, writes the mark, starts the helper and then only follows it, read only,
+saying each step and that the window may be closed; the helper makes the way back by the path that already took up a
+mark, and the version left's supervisor wakes it while the mark stands. `update apply` does the same while the
+service runs. A restart that `systemctl` accepted and then lost, after the helper's own way back, left the failed
+version serving while the wake started a helper every minute that did nothing: such a restart is now owed and made
+again at doubled waits, and the wake waits for it. A pointing fault outlived its cause after a package or `update
+apply` pointed the service, holding an attempt's watch for up to 16 minutes and making the status say the server ran
+another version: it now ends once the service names the state's version, and the firewall rule that failed after a
+pointing is said and retried as what it is. A state that cannot be read or saved never keeps a start from being made.
+The server's version went to 0.1.17 in this pull request, and the fifth line is trusted from 0.1.17 on (global's
+`offeredTo` and lgr-deploy's promote check): master had said 0.1.16 since #1073, before B47.
+
+Before the 0.1.17 cut (#1414), the seventh review's follow-ups. The field runs 0.1.14, so every way back from 0.1.17
+goes to a version whose supervisor never wakes the helper: a helper killed inside that watch, while 0.1.14's API
+crash-looped under a supervisor that kept running, left the return unmade until the service restarted, and the words
+before the yes promised a return "by itself". The helper now keeps itself alive while the state marks what a run must
+take up: at each turn it turns on its own service manager's restart after an abnormal end (a systemd drop-in with
+`Restart=on-failure` a minute later, from systemd 244 where a oneshot may have it; the SCM's failure actions), and
+turns it off once nothing is marked. A restart was chosen over a timer or a scheduled task because both service
+managers have it, it starts the same program the helper's pointer names, it needs no unit of its own, and it never
+undoes a person's stop; the words before the yes now say, for a version before 0.1.17, that only the helper's run makes
+the return and that a person's stop of it leaves it unmade. A start of the helper asked while a run was ending started
+nothing, and `update back` and `update apply` said the helper made the switch: the command now checks that a run holds
+its mark or took the mark up, starts it once more if not, and otherwise says that nothing makes it yet and what will,
+ending in 3. The supervisor wakes the helper for `update apply`'s switch while the service still names the version
+before, never once the switch is made. `update install-bundle --start` no longer stops the service itself: while it
+runs the switch is handed to the helper, and with nothing running it is started through `ensure_serving`.
+
+A fresh review of that change (#1414's follow-up) found two gaps, mended before the cut. The three checks of whether a
+start was taken up (`update back`, `update apply`, `install-bundle --start`) never ran under a test, because the
+tests' machine ignored them; it now runs a scripted helper run and answers by each command's own check, and a test per
+command proves the check reads what the run did. On Windows a person's `Stop-Service` of the helper, followed by an
+error later in its run (a lock wait that ran out, a save that failed), ended the service with an error, and the failure
+actions the helper had set restarted it a minute later; the service now reports success whenever a stop was asked.
+`update apply` also lets its update lock go before it starts the helper, as `update back` does, so the helper's run
+takes the switch up at once instead of waiting for the command. Two limits are written down rather than fixed: a run
+that fails at once is restarted a minute apart while the mark stands, and a reinstall of the same version with
+`--start` restarts nothing, on purpose.
 
 ## The people a linked server made before invitations get their person (2026-12-20, FR-20.42, A.6.8, B40)
 
@@ -2109,3 +2237,130 @@ ways to change a password answered `edit_on_lgrai` for someone the cloud had no 
   links a member's copy only with the proof; `register()` and the OAuth invite path refuse a member's invitation.
 - Tests: `linked-invite.flow.test.ts`, the B40 describes, among them the journey across a cloud and a server in one
   test (`twoSides`: each side's database waits in memory while the other acts).
+
+## The turn (2026-12-20, B56, #1287), the hub's side
+
+The tills of a shop install one at a time, and never on a till that sells. The hub keeps a rollout's record for each
+org and version (`DesktopRollout`, class N, written only on the org's home, left out of bundles): who holds the turn
+and since when, its step, the yes that refuses the holder's printing, and which tills passed, failed, were gone on
+without and wait. A shell asks for the turn (`POST /api/desktop/v1/turn`, `ask`) once its version is fetched and its
+till is free, and asks again after the notice (`confirm`); its words in the turn (`installing`, `started`, the
+verdict, the turn given back) go on its report (`PUT /api/desktop/v1/self`, `turn`). The protocol, for the shell's
+builder, is in the pull request's section "The turn's protocol (for the shell)".
+
+- The yes at the first question needs: no other till holds the turn, the rollout is not stopped, the order lets the
+  till go (the admin's first till; a till below the manifest's minimum before the others, and still alone), the first
+  till has its way back kept, a till with a device waits for a printer that answered under the version once a till
+  with a device took it, the server is not on its own trial (`server-status.ts#serverOnTrial`, the supervisor's
+  `apiWatch.underWatch`, B44; unknown is on trial), and the till does not sell (`tillSells`, B55).
+- The yes at the second question asks each device's process for its part, given in the same step in which that
+  device's turn shows no receipt open (`fiscal-hop/turn-yes`), then the record keeps it and the refusal begins.
+- ⚠ From that yes until `started`, or until the turn comes back, nothing prints on the till's devices: at the device's
+  turn, and sooner at the doors of a sale, a storno, a counter receipt and a counter refund, before anything is written,
+  by the device and by the till's token (`till_updating`, 409).
+- ⚠ A turn is taken back after 2 minutes without a word, only while `installing` is not acknowledged; `installing` is
+  acknowledged only to the holder. A word of an earlier turn or of a version the turn has left is acknowledged and acted
+  on in nothing; a verdict of one is kept under its version (row 90).
+- A shell from before the turn is ordered by the manifest route: given the turn by its request, 204 while another till
+  holds it, held 20 minutes at most from its last request answered with the version, passed 5 minutes after it reports
+  it (row 71). On the cloud a till gets its turn only when its shell asks at its start; a shell that cannot install
+  then is answered `no_turn`, and installs as built (row 40).
+- The gate of the server's own update reads the API's `tillTurn` (`unified.ts`): it waits while a till holds the turn,
+  15 minutes at most from that till's install, and stays shut when the API cannot say (`updates.rs`, row 84). A yes
+  with no turn (B59's, B62's, kept in `yeses`) counts as a till that holds the turn.
+- The Desktops page shows the rollout of the version offered (`GET /org/:orgId/desktops/rollout`): the holder and its
+  step, the first till, who passed, failed and waits; *Go on without it*, *Stop*, *Release again*, and "Make it the
+  first till" in a row's menu. A till whose shell says a version has waited a day for a free moment is marked, and after
+  three days listed beside the crash loops with the advice to restart its shell at a quiet moment.
+
+Left for later blocks: the shell's side (B56 step 2, its own pull request), the check after an update and the verdict
+it sends (B57), an install at the shell's start (B58), a per-machine till's yes (B59), a page that holds a port (B62).
+
+Mend 2 (review 1's findings, the coordinator's ruling: one turn per org, held where every process reads it, and every
+action guarded on the server):
+
+- **One turn per org, whatever its version.** The record stays per org and version, but at most one record of an org
+  keeps a turn: the unique `one_turn_per_org` (partial on `turn.name`), and every way to take a turn refuses while
+  another record keeps one not free, and clears a free one first. Before, a version that changed mid-rollout opened a
+  second turn beside a till still installing. The Desktops page shows the record that keeps the turn whatever its
+  version, in a card of its own.
+- ***Go on without it* is refused (409) unless the holder is silent**: at `installing` or `going_back` 15 minutes from
+  its install, at `started` 15 minutes from it; or the first till waits. Its write is conditioned on the turn's name
+  and step. Only the turn passes on: a holder whose printing was refused stays refused (`silentRefused`) until it
+  speaks again (`started`, its turn given back, or a verdict naming that turn).
+- **A shell from before the turn**: its turn at `asked` has begun nothing, so the gate stays shut for its hold (20
+  minutes at most), and is timed from its report of the version. A version that counts its reports (`seq`) ends that
+  turn at its first report, as passed: a B56 shell never says the verdict with no turn, which is B57's.
+- `installing` is written only while the turn is not taken back, by a clock read for the write. The reads that find
+  the process holding a device for the yes have the hop's 3 s deadline (`maxTimeMS`).
+- The protocol's section of the pull request now says what the code did: `sells`, `server_on_trial` and
+  `receipt_open` at the second question end the turn, and the till asks again.
+- The shell builder's questions (#1418), as the coordinator ruled: a verdict `back` from `installing` (a crash loop's
+  way back that never reached `started`) or from `started` is kept, stops the rollout and ends the turn; `passed`
+  without `printerAnswered` ends the turn; `desktop:update` says who asked (`by: admin | turn`, kept on the row as
+  `updateRequestedBy`), so an admin's *Update now* installs where automatic updates are off; a refused bridge command
+  answers `fiscal:response:error` with the text `till_updating`, which the hub takes as the command's error (it reads
+  no code there); `updateWait` on every report, and a kept word given up by the shell after a day, are accepted.
+
+Mend 3 (review 2's findings, the coordinator's rulings: fix the class, not the instance):
+
+- **The yes is kept while every part of it is alive, or it is no yes.** A device's part lives 15 s by itself, and the
+  confirm gathered the parts device by device (3 s reads and a 3 s hop each, with no bound on the whole) and then wrote
+  the record with no deadline, so a part could run out before the record kept the yes and a sale enter between. Now
+  the confirm notes the time before the first part, runs inside one budget of 7 s (`YES_BUDGET_MS`, inside the shell's 10 s wait for its answer), bounds each read,
+  hop and the write by what is left of it, and ends a yes whose write came back late on its own confirm's name
+  (`busy`, the till asks again from the first question). The yes is said only once a second write has sealed it, so a
+  confirm repeated or racing answers yes only for a sealed turn. Each confirm's part is its own, by name, several per
+  device: one confirm never gives back another's.
+- ***Go on without it* waits while the holder is heard from**: a holder seen within 90 seconds (its report, heartbeat
+  or socket) on the version it installs from is not silent, whatever the time since its install. A till heard under
+  the new version without saying `started` (row 88) stays silent, and may be gone on without.
+- **A till gone on without prints again once it works**: any word of a later turn of that till acted on frees it too
+  (its `installing` acknowledged, its `started`), as do revoking it and moving a device off it (that device), and the
+  Desktops page has "release its devices" for a till that will not speak again (an admin's, audited, refused when no
+  rollout keeps one). The page shows every rollout that keeps a till refused, whatever its version.
+- **A way back counts as an install**: at `going_back` the gate's 15 minutes and the silence run from the verdict that
+  failed, not from the install.
+- **A device held until just now by another process** (its row stale by less than twice the presence's window, 40 s)
+  gets no part in the asking process: the yes is `busy`. A read or hop past its deadline is `busy` too; `receipt_open`
+  only when the process that holds the device said no.
+- Known limit: the record is class N, so after an org moves home its stopped rollouts and the tills kept refused stay
+  on the home it left.
+
+## The ingress watches a held request's client (2026-12-20, FR-20.124, #1404)
+
+B49's known limit is closed: a held request whose client went is dropped during the hold, never sent, even when the
+client sent bytes after its body (a pipelined request, a stray CRLF, RFC 9112 §2.2) or reset the connection.
+
+- Every connection the LAN and the console accept (`ingress::serve`, `serve_tls`, under the TLS too) gets a
+  `ClientWatch` on its socket's OS handle, which `serve_connection` puts in each request's extensions. `forward` holds
+  a `Watching` from the moment a request is held (before its body is read whole) until the API's port took it, and
+  never longer: not on the way to the API, not a WebSocket's pipe. `ClientWatch::gone` ends when the peer has sent its
+  FIN or reset while a request is held; `serve_connection` then drops the hyper connection, and the request in it with
+  it: never sent, its place in the hold given back, `DROPPED_WORDS` logged by `Held`'s drop, and nothing pipelined
+  behind it read or sent.
+- ⚠ **A held request's client is watched below hyper (`ingress::ClientWatch`, #1404)**: hyper (1.12,
+  `mid_message_detect_eof`) looks for the close only while its read buffer is empty, and a pipelined request or a
+  stray CRLF stays in it. The socket is asked, never read, so no byte hyper has not read is taken:
+  - Linux: a duplicate of the socket (`F_DUPFD_CLOEXEC`) on tokio's reactor (`AsyncFd`, its own epoll item,
+    edge-triggered) wakes the watch at each event: data, the FIN, a reset. At each wake `poll(2)` is asked with no wait
+    for `POLLRDHUP` (the FIN, even behind unread data), `POLLHUP` or `POLLERR` (a reset). Made when a hold begins,
+    dropped (off the reactor, closed) when it ends.
+  - Windows: `WSAPoll` with no wait every 50 ms, for `POLLHUP` (the FIN, behind unread data too) and `POLLERR` (a
+    reset). Not on the reactor: AFD's poll under mio is level-triggered for data, so a watcher there would wake without
+    end on bytes hyper left unread, and mio has no way to register a socket's duplicate beside it. 256 held requests
+    looked at 20 times a second for 10 seconds is nothing.
+  - Measured with a probe in the test of 48 KiB behind the sale: the FIN was seen with 41 132 bytes still unread in
+    the socket, on both (Linux `POLLRDHUP`, Windows `POLLHUP`); a reset gave `POLLRDHUP | POLLHUP | POLLERR` on Linux
+    and `POLLHUP | POLLERR` on Windows. A `peek` would have seen the data and never the FIN behind it.
+  - Off Linux and Windows (no target of the server's) the client is not watched: hyper's own look is all.
+- What the tunnel holds is not touched: global's `tun-cancel` and `tun-ws-close` end it, as in B49.
+- The backstop stays: a sale, a cash-sale invoice and an order re-sent with their `Idempotency-Key` get the first
+  answer (`pos-idempotency.flow.test.ts` "a retry after success returns the first response and does nothing new",
+  `invoice-idempotency.flow.test.ts` "a retry returns the same document; a different body with the key is 422",
+  `create-request-id.flow.test.ts` "the same id twice makes one document, and the second answer is the first
+  document", for a supplier order and a customer order).
+- Tests: `cargo test ingress::` (36). `pipelined_client_close_is_not_seen_known_limit` is now
+  `a_held_request_with_another_pipelined_behind_it_whose_client_goes_is_never_sent`, beside the stray CRLF, the reset,
+  48 KiB unread behind the FIN, the same over TLS, a client that sends more during the hold and stays (forwarded, both
+  answered), and `the_client_s_socket_is_watched_only_while_a_request_of_it_is_held`.

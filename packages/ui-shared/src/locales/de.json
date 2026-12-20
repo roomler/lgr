@@ -6379,6 +6379,40 @@
         "home_thawed": "Seine Organisation wird gerade wieder auf diesem Server geschrieben: die Kasse wartet, bis sich ihre Seite wieder meldet, eine Kasse mit Fiskalgerät die vollen 90 Sekunden",
         "key_rotated": "Sein Schlüssel wurde erneuert, seit sich seine Seite zuletzt gemeldet hat: sie wird wieder gehört, sobald die App ihren Zugang erneuert"
       }
+    },
+    "rollout": {
+      "title": "Verteilung von Version {version}",
+      "offered": "Den Kassen angeboten: {version}",
+      "open": "Die Kassen übernehmen sie nacheinander",
+      "stopped": "Angehalten",
+      "stoppedByFailure": "Angehalten: auf einer Kasse fehlgeschlagen ({reason})",
+      "holder": "{name} ist an der Reihe",
+      "step": {
+        "asked": "hat um ihre Reihe gebeten",
+        "confirmed": "installiert gleich: ihr Druck ist gesperrt",
+        "installing": "installiert",
+        "started": "mit der neuen Version gestartet, wird geprüft",
+        "going_back": "kehrt zur vorherigen Version zurück"
+      },
+      "silent": "Seit 90 Sekunden auf der Version, von der aus sie installiert, nichts von ihr gehört, und 15 Minuten seit Beginn ihrer Installation oder ihres Rückwegs, oder seit dem Start der neuen Version. Sie schließt beim nächsten Start selbst ab oder kehrt zurück; ihr Drucken bleibt gesperrt, bis sie sich wieder meldet.",
+      "silentRefused": "Drucken bleibt gesperrt auf {names}, bis sich jede wieder meldet, in diesem oder einem späteren Update, oder bis ihre Geräte freigegeben werden",
+      "releaseDevices": "Geräte von {name} freigeben",
+      "refused": "Nicht ausgeführt: sehen Sie sich die Verteilung erneut an.",
+      "first": "Erste Kasse: {name}",
+      "passed": "Bestanden: {count}",
+      "failed": "Fehlgeschlagen auf: {names}",
+      "waiting": "Warten auf ihre Reihe: {names}",
+      "goOn": "Ohne sie weitermachen",
+      "stop": "Anhalten",
+      "releaseAgain": "Erneut freigeben",
+      "makeFirst": "Zur ersten Kasse machen",
+      "done": "Erledigt",
+      "none": "Noch keine Kasse hat eine Version übernommen."
+    },
+    "wait": {
+      "day": "Wartet seit {time} auf einen freien Moment",
+      "days": "Wartet seit {days} Tagen auf einen freien Moment",
+      "advice": "Diese Kasse ist nie lange genug frei, um sich zu aktualisieren. Starten Sie LGR Desktop dort in einem ruhigen Moment neu: beim Start installiert es die wartende Version."
     }
   },
   "identity": {

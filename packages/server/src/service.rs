@@ -546,6 +546,8 @@ pub mod platform {
             let _ = std::fs::remove_file("/etc/systemd/system/lgr-server.service");
             // B44 W5: the stop limit the update helper wrote beside it; an operator's drop-ins stay.
             super::remove_stop_limit(Path::new(STOP_LIMIT_DROPIN));
+            // #1414 (F1): the restart the helper writes beside its own unit while a mark stands.
+            super::remove_stop_limit(Path::new(crate::pointer::HELPER_RESTART_DROPIN));
             let _ = sh("systemctl", &["daemon-reload"]);
         }
         Ok(())
@@ -664,6 +666,14 @@ mod tests {
         );
         let removal = postrm.find(&block).unwrap_or_else(|| panic!("postrm removes the drop-in on a removal only:\n{block}\nin\n{postrm}"));
         assert_eq!(postrm.matches(&format!("rm -f {STOP_LIMIT_DROPIN}")).count(), 1, "nowhere else");
+        assert!(removal < postrm.find("systemctl daemon-reload").unwrap(), "before the reload");
+        // #1414 (F1): the helper's own restart, the same way.
+        let helper = "/etc/systemd/system/lgr-server-update.service.d/restart.conf";
+        #[cfg(unix)]
+        assert_eq!(helper, crate::pointer::HELPER_RESTART_DROPIN);
+        assert!(uninstall.contains("super::remove_stop_limit(Path::new(crate::pointer::HELPER_RESTART_DROPIN));"), "{uninstall}");
+        let block = format!("if [ \"$1\" = remove ] || [ \"$1\" = purge ] || [ \"$1\" = 0 ]; then\n  rm -f {helper}\n  rmdir {} 2>/dev/null || true\nfi\n", Path::new(helper).parent().unwrap().display());
+        let removal = postrm.find(&block).unwrap_or_else(|| panic!("postrm removes the helper's drop-in on a removal only:\n{block}\nin\n{postrm}"));
         assert!(removal < postrm.find("systemctl daemon-reload").unwrap(), "before the reload");
     }
 

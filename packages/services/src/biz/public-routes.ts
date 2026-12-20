@@ -160,6 +160,12 @@ const PUBLIC_ROUTES = new Set<string>([
   // whether a receipt is open.
   'GET /api/fiscal-hop/receipt-open/:deviceId',
 
+  // #1287, "The turn": one pod asking the pod that holds a fiscal device for its part of a till's yes, given only when no
+  // receipt is open on it, and giving it back. Its caller is a pod, authenticated by the fiscal hop as the route above,
+  // 404 to anything else (`api/src/lib/till-turn.ts`).
+  'POST /api/fiscal-hop/turn-yes/:deviceId',
+  'POST /api/fiscal-hop/turn-yes-back/:deviceId',
+
   // #1286: a page in a till's window says what it holds (idle at its load and every 60 s, before anyone signs in, the
   // PIN pad, as after; a sale or a storno in hand, and its "done"). Its credential is the till's own, which the shell's
   // loopback proxy adds to every request of its window (`X-LGR-Desktop-Token`): its signature and its active row are

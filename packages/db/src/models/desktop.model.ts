@@ -157,6 +157,12 @@ export interface IDesktop extends Document {
     /** The report the hub keeps (row 93): the shell's counter, or its `clientTime` for a shell that counts none. */
     report?: { seq?: number; clientTime?: Date; takenAt?: Date }
     /**
+     * #1287, "The turn": since when a fetched version waits for a free moment on this till, as its shell says it in its
+     * report (`since` by the till's clock). The Desktops page marks a till that has waited a day, and lists it with the
+     * crash loops after three. Unset when nothing waits.
+     */
+    updateWait?: { version?: string; since?: Date }
+    /**
      * This till's own page, from its last word that carried the till's credential: its build and load, when the hub took
      * that load (`takenAt`, row 93), when it last spoke, whichever load spoke (`at`), and the loads it replaced (`left`),
      * whose late words never take it back.
@@ -178,6 +184,12 @@ export interface IDesktop extends Document {
    * delivers the request at the next heartbeat, so it reaches a desktop connected anywhere (#565).
    */
   updateRequestedAt?: Date
+  /**
+   * #1287 (B56 mend 2): who asked, said on `desktop:update` as `by`. `admin`: *Update now* / *Update all*, an explicit
+   * request that installs even where automatic updates are off (still under the turn). `turn`: the turn is free, so a
+   * till waiting for it asks again. Absent on a row from before: read as `admin`, as built.
+   */
+  updateRequestedBy?: 'admin' | 'turn'
 
   // ── What an update owes the admin (lgr#999) ───────────────────────────────────────────────
   /**
@@ -234,6 +246,7 @@ const desktopSchema = new Schema<IDesktop>(
       connectedSince: Date,
       window: { open: Boolean, since: Date, firstAt: Date, takenAt: Date },
       report: { seq: Number, clientTime: Date, takenAt: Date },
+      updateWait: { version: String, since: Date },
       page: { load: String, build: String, loadedAt: Date, takenAt: Date, at: Date, left: { type: [String], default: undefined } },
       words: { type: [tillWordSchema], default: undefined },
       wordsRev: Number,
@@ -242,6 +255,7 @@ const desktopSchema = new Schema<IDesktop>(
     fiscalDeviceIds: { type: [{ type: Schema.Types.ObjectId, ref: 'FiscalDevice' }], default: [] },
     startPath: String,
     updateRequestedAt: Date,
+    updateRequestedBy: { type: String, enum: ['admin', 'turn'] },
 
     updateRecovery: {
       type: new Schema(
@@ -289,7 +303,9 @@ replicate(desktopSchema, {
   // The registry moves with the org, so a till keeps its id; its presence is the node's it talks to.
   home: ['name', 'nameAdminSet', 'machineId', 'installationId', 'os', 'hostname', 'publicKey', 'keyEpoch', 'keyRotatedAt', 'status', 'ephemeral', 'ephemeralTtlSec', 'enrollKeyId', 'enrolledBy', 'enrolledAt', 'revokedAt', 'revokedBy', 'revokeReason', 'appVersion', 'capabilities', 'fiscalDeviceIds', 'startPath', 'updateRequestedAt', 'updateRecovery', 'createdAt', 'updatedAt'],
   global: [],
-  node: ['lastSeenAt', 'lastPresence'],
+  // #1287 (B56 mend 2): who asked is the delivering node's own word, beside its socket; a node that has none reads
+  // `admin`, as built. Kept off the home parts, so the move's digests of the home parts do not change with it.
+  node: ['lastSeenAt', 'lastPresence', 'updateRequestedBy'],
 })
 
 export const Desktop = model<IDesktop>('Desktop', desktopSchema)

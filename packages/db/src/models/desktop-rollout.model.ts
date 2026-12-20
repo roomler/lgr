@@ -1,0 +1,228 @@
+import { Schema, model, type Document, type Types } from 'mongoose'
+import { tenantPlugin } from '../plugins/tenant.plugin.js'
+import { replicate } from '../replication/declare.js'
+
+/**
+ * #1287, "The turn" (FR-20 B56, `docs/architecture/updates-without-a-gap.md`, "One till at a time"): the rollout of one
+ * desktop version in one org, the shop. Who holds the turn and since when, the step the holder is at, which tills
+ * passed and which failed, the yes that refuses the holder's printing, and the admin's word (the first till, a stop).
+ *
+ * - **One record per org and version** (the unique `{orgId, version}`): the turn is a compare-and-set on `rev`, so of
+ *   two tills that ask at the same instant one wins (row 47).
+ * - **One turn per org, whatever its version** (B56 mend 2, F1): a turn is kept on the record of the version it is of,
+ *   and at most one record of an org keeps one (the unique `one_turn_per_org` over the records whose `turn.name` is set). A
+ *   turn read free (taken back, a legacy hold run out) is cleared from its record before another record takes one, so
+ *   a version that changes mid-rollout never opens a second turn beside the first.
+ * - **Only the org's home writes it**: `tenantPlugin`'s write guard refuses a write off the home. It is node state of
+ *   the hub the tills talk to, as a till's presence is: class N, and left out of bundles (operational).
+ * - **Every process reads it**: the refusal at the device's turn and at the doors, and the gate's answer, read the yes
+ *   it keeps (`turn.refusing`, `yeses`), never a process's memory alone.
+ * - ⚠ **Class N** (B56 mend 3, F6): it does not move with the org. After an org moves home, its `stopped` rollouts and
+ *   its `silentRefused` entries stay on the home it left, and the new home starts with none.
+ */
+
+export type TurnStep = 'asked' | 'confirmed' | 'installing' | 'started' | 'going_back'
+
+export interface IRolloutTurn {
+  /** The turn's name: every word of the holder carries it (row 90). */
+  name: string
+  desktopId: Types.ObjectId
+  /** When the turn was given. */
+  since: Date
+  step: TurnStep
+  /** The holder's last word the hub took: the 2 minutes of the take-back run from it. */
+  lastWordAt: Date
+  /** The yes at the second question: the till's printing is refused from it. */
+  confirmedAt?: Date
+  /** When the hub acknowledged `installing`: the turn is no longer taken back, and the gate's 15 minutes run from it. */
+  installingAt?: Date
+  startedAt?: Date
+  /** Whether its printing is refused now: from the yes at the second question until `started`, or the turn's end. */
+  refusing: boolean
+  /** The fiscal devices the till carries, refused while `refusing`. */
+  deviceIds: string[]
+  /** Asked at the shell's start, before its window opened: no second question. */
+  atStart?: boolean
+  /** A shell from before the turn, given the turn by its manifest request (the manifest route orders it). */
+  legacy?: boolean
+  /** A legacy turn ends here unless the till reports the version: its last manifest answered with it, plus 20 minutes. */
+  legacyUntil?: Date
+  /** The version the till goes back to, after a verdict that failed (it keeps the turn until `started` under it). */
+  backTo?: string
+  /**
+   * B56 mend 3 (F4): when the verdict that failed was taken: a way back counts as an install, so at `going_back` the
+   * gate's 15 minutes and the holder's silence run from here, never from the install it goes back from.
+   */
+  wayBackAt?: Date
+  /**
+   * B56 mend 3 (F2): the version the till ran when it took the turn, the one it installs from. A holder heard from on it
+   * within 90 seconds is not silent.
+   */
+  from?: string
+  /** B56 mend 3 (F1): the name of the confirm that wrote `confirmed`, so that only that confirm ends it. */
+  confirmId?: string
+  /**
+   * B56 mend 3 (F1): the confirm that wrote `confirmed` found its budget unspent after the write, so every part of the
+   * yes was alive when the record kept it: the yes is said, and only now. A confirm repeated answers yes only then.
+   */
+  sealed?: boolean
+}
+
+/** A yes that names no turn (a per-machine till, B59; a page that holds a port, B62): it refuses and holds the gate. */
+export interface IRolloutYes {
+  name: string
+  desktopId?: Types.ObjectId
+  deviceIds: string[]
+  at: Date
+  /** It ends here by itself. */
+  until: Date
+}
+
+/**
+ * A till gone on without (*Go on without it*) while its printing was refused (B56 mend 2, N3, row 41): its devices,
+ * and requests by its token, stay refused until that till speaks again, a `started`, its turn given back or a verdict
+ * naming this turn. Only the turn passes on.
+ */
+export interface IRolloutSilent {
+  name: string
+  desktopId: Types.ObjectId
+  deviceIds: string[]
+  at: Date
+}
+
+export interface IRolloutTill {
+  desktopId: Types.ObjectId
+  turn?: string
+  at: Date
+  reason?: string
+}
+
+export interface IDesktopRollout extends Document {
+  _id: Types.ObjectId
+  orgId: Types.ObjectId
+  version: string
+  state: 'open' | 'stopped'
+  stoppedAt?: Date
+  /** `failure`: a till's verdict; `admin`: *Stop*. */
+  stoppedBy?: 'failure' | 'admin'
+  stopReason?: string
+  /** The admin's first till: the others wait until it has passed, or *Go on without it*. */
+  firstTillId?: Types.ObjectId
+  turn?: IRolloutTurn | null
+  yeses: IRolloutYes[]
+  passed: IRolloutTill[]
+  failed: IRolloutTill[]
+  /** Tills an admin went on without (*Go on without it*): no longer waited for. */
+  skipped: IRolloutTill[]
+  /** Of those, the ones whose printing was refused: refused still, until each speaks again (row 41). */
+  silentRefused: IRolloutSilent[]
+  /** Tills that asked and were told to wait: the hub tells them at once when the turn is free. */
+  waiting: Array<{ desktopId: Types.ObjectId; since: Date; reason: string }>
+  /** Verdicts of earlier turns, kept under the version they name (row 90). */
+  verdicts: Array<{ desktopId: Types.ObjectId; turn: string; verdict: string; at: Date }>
+  /** A printer has answered under this version somewhere in the shop. */
+  printerAnswered: boolean
+  /** A till with a fiscal device has taken this version. */
+  deviceTillTook: boolean
+  rev: number
+  createdAt: Date
+  updatedAt: Date
+}
+
+const tillSchema = new Schema<IRolloutTill>(
+  { desktopId: { type: Schema.Types.ObjectId, required: true }, turn: String, at: { type: Date, required: true }, reason: String },
+  { _id: false },
+)
+
+const turnSchema = new Schema<IRolloutTurn>(
+  {
+    name: { type: String, required: true },
+    desktopId: { type: Schema.Types.ObjectId, required: true },
+    since: { type: Date, required: true },
+    step: { type: String, enum: ['asked', 'confirmed', 'installing', 'started', 'going_back'], required: true },
+    lastWordAt: { type: Date, required: true },
+    confirmedAt: Date,
+    installingAt: Date,
+    startedAt: Date,
+    refusing: { type: Boolean, default: false },
+    deviceIds: { type: [String], default: [] },
+    atStart: Boolean,
+    legacy: Boolean,
+    legacyUntil: Date,
+    backTo: String,
+    wayBackAt: Date,
+    from: String,
+    confirmId: String,
+    sealed: Boolean,
+  },
+  { _id: false },
+)
+
+const yesSchema = new Schema<IRolloutYes>(
+  {
+    name: { type: String, required: true },
+    desktopId: Schema.Types.ObjectId,
+    deviceIds: { type: [String], default: [] },
+    at: { type: Date, required: true },
+    until: { type: Date, required: true },
+  },
+  { _id: false },
+)
+
+const silentSchema = new Schema<IRolloutSilent>(
+  {
+    name: { type: String, required: true },
+    desktopId: { type: Schema.Types.ObjectId, required: true },
+    deviceIds: { type: [String], default: [] },
+    at: { type: Date, required: true },
+  },
+  { _id: false },
+)
+
+const desktopRolloutSchema = new Schema<IDesktopRollout>(
+  {
+    version: { type: String, required: true },
+    state: { type: String, enum: ['open', 'stopped'], default: 'open' },
+    stoppedAt: Date,
+    stoppedBy: { type: String, enum: ['failure', 'admin'] },
+    stopReason: String,
+    firstTillId: Schema.Types.ObjectId,
+    turn: { type: turnSchema, default: null },
+    yeses: { type: [yesSchema], default: [] },
+    passed: { type: [tillSchema], default: [] },
+    failed: { type: [tillSchema], default: [] },
+    skipped: { type: [tillSchema], default: [] },
+    silentRefused: { type: [silentSchema], default: [] },
+    waiting: {
+      type: [new Schema({ desktopId: { type: Schema.Types.ObjectId, required: true }, since: { type: Date, required: true }, reason: String }, { _id: false })],
+      default: [],
+    },
+    verdicts: {
+      type: [new Schema({ desktopId: { type: Schema.Types.ObjectId, required: true }, turn: String, verdict: String, at: Date }, { _id: false })],
+      default: [],
+    },
+    printerAnswered: { type: Boolean, default: false },
+    deviceTillTook: { type: Boolean, default: false },
+    rev: { type: Number, default: 0 },
+  },
+  { timestamps: true },
+)
+
+desktopRolloutSchema.plugin(tenantPlugin)
+/** One record per org and version: two tills asking at once create one (row 47). */
+desktopRolloutSchema.index({ orgId: 1, version: 1 }, { unique: true })
+/**
+ * B56 mend 2 (F1): one turn per org, whatever its version. Only a record that keeps a turn is held by it (a record
+ * whose turn is null has no `turn.name`), so of two tills that take a turn of two versions at once, one wins.
+ * ⚠ Keyed `orgId: -1`: `tenantPlugin` already declares the plain `orgId: 1`, and a second index on the same key
+ * clashes on its name and is reported a duplicate; the direction changes nothing for a unique key of one field.
+ */
+desktopRolloutSchema.index({ orgId: -1 }, { name: 'one_turn_per_org', unique: true, partialFilterExpression: { 'turn.name': { $exists: true } } })
+/** The refusal at the device's turn, by the device alone (`api/lib/till-turn.ts`). */
+desktopRolloutSchema.index({ 'turn.deviceIds': 1 })
+desktopRolloutSchema.index({ 'yeses.deviceIds': 1 })
+desktopRolloutSchema.index({ 'silentRefused.deviceIds': 1 })
+
+replicate(desktopRolloutSchema, { class: 'N' })
+
+export const DesktopRollout = model<IDesktopRollout>('DesktopRollout', desktopRolloutSchema)

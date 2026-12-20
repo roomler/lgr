@@ -156,12 +156,15 @@ export async function requestEviction(filter: { desktopId?: string; orgId?: stri
 }
 
 /** The live row of a device, or null. */
-export async function livePresence(key: PresenceKey): Promise<IFiscalPresence | null> {
-  return FiscalPresence.findOne({
+export async function livePresence(key: PresenceKey, opts: { maxTimeMS?: number } = {}): Promise<IFiscalPresence | null> {
+  const q = FiscalPresence.findOne({
     orgId: new mongoose.Types.ObjectId(key.orgId),
     deviceNumber: key.deviceNumber,
     heartbeatAt: { $gte: liveSince() },
-  }).lean().exec() as any
+  })
+  // B56 mend 2 (N2): a caller with a deadline of its own (the turn's yes) bounds the read by it.
+  if (opts.maxTimeMS) q.maxTimeMS(opts.maxTimeMS)
+  return q.lean().exec() as any
 }
 
 /** Every live row of an org, by device number: what a device list reads once for all its rows. */

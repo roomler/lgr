@@ -1,6 +1,6 @@
 [package]
 name = "lgr-server"
-version = "0.1.16"
+version = "0.1.17"
 edition = "2021"
 description = "LGR Server: the supervisor an on-premises master runs (FR-20, plan step P1-1)"
 publish = false
@@ -79,6 +79,8 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_SystemInformation",
   "Win32_Storage_FileSystem",
   "Win32_Networking_WinHttp",
+  # FR-20.124, #1404 — the ingress looks at a held request's client socket for its close (WSAPoll).
+  "Win32_Networking_WinSock",
   # FR-20.28 — the master's DNS-SD advert through Windows' own mDNS (`advert.rs`), which already has
   # the firewall's leave to answer the LAN; a socket of our own would not.
   "Win32_NetworkManagement_Dns",

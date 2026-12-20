@@ -27,7 +27,11 @@ export interface BackupBundleManifest {
   kind: 'full' | 'delta'
   /** Org-local `YYYY-MM-DD` the run was claimed under. */
   date: string
+  /** FR-20.126 (B47 mend): when the run began, before the first section was read. Absent in older bundles. */
+  startedAt?: string
   createdAt: string
+  /** FR-20.126 (B47 mend): `pre-update` on the backup a master takes before an update. Absent otherwise. */
+  reason?: 'pre-update'
   coversFrom?: string
   coversTo?: string
   schemaVersion: string

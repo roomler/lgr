@@ -2,7 +2,7 @@ import { markdownToPdf, escHtml as esc, fmtDate, currencyMark, flattenHtml } fro
 import { logoTitleRow, LOGO_CSS } from './logo.js'
 import { GRID_CELL_PADDING_X, GRID_FIT_CLASS, LINE_GRID_CSS } from './line-grid.js'
 import { pageMargin } from './page-margins.js'
-import { formatPriceText, formatQtyText } from 'config/price-precision'
+import { formatFixed, formatPriceText, formatQtyText } from 'config/price-precision'
 import { formFootTemplate } from './page-foot.js'
 import { tierLabel } from 'config/price-tiers'
 import { stockMovementI18n, stockMovementTitleKind, type StockMovementDocumentKind, type StockMovementI18n } from '../stock-movement.i18n.js'
@@ -145,7 +145,7 @@ function fmtPrice(v: unknown): string {
 }
 
 function fmtMoney(v: unknown): string {
-  return round2(Number(v)).toFixed(2)
+  return formatFixed(Number(v) || 0, 2) // #1420: of the decimal value, never its float noise
 }
 
 /** What a line with no price at a level prints, in its price and in its value. */

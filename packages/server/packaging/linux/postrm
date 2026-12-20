@@ -8,6 +8,12 @@ if [ "$1" = remove ] || [ "$1" = purge ] || [ "$1" = 0 ]; then
   rm -f /etc/systemd/system/lgr-server.service.d/stop-limit.conf
   rmdir /etc/systemd/system/lgr-server.service.d 2>/dev/null || true
 fi
+# #1414 (F1): the restart the update helper writes beside its own unit while a switch, a way back or a
+# return is marked, the same way.
+if [ "$1" = remove ] || [ "$1" = purge ] || [ "$1" = 0 ]; then
+  rm -f /etc/systemd/system/lgr-server-update.service.d/restart.conf
+  rmdir /etc/systemd/system/lgr-server-update.service.d 2>/dev/null || true
+fi
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload >/dev/null 2>&1 || true
 fi

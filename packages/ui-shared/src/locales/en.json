@@ -6379,6 +6379,40 @@
         "home_thawed": "Its organization has just become writable on this server again: it holds until its page speaks again, and a till with a fiscal device holds the full 90 seconds",
         "key_rotated": "Its key was renewed since its page last spoke: its page is heard again once its app renews its access"
       }
+    },
+    "rollout": {
+      "title": "Rollout of version {version}",
+      "offered": "Offered to the tills: {version}",
+      "open": "Tills take it one at a time",
+      "stopped": "Stopped",
+      "stoppedByFailure": "Stopped: it failed on a till ({reason})",
+      "holder": "{name} holds the turn",
+      "step": {
+        "asked": "asked for its turn",
+        "confirmed": "about to install: its printing is refused",
+        "installing": "installing",
+        "started": "started on the new version, checking",
+        "going_back": "going back to the version before"
+      },
+      "silent": "Not heard from on the version it installs from for 90 seconds, and 15 minutes since its install or its way back began, or since it started on the new version. It finishes, or goes back, by itself at its next start; its printing stays refused until it is heard from again.",
+      "silentRefused": "Printing stays refused on {names} until each is heard from again, in that turn or a later one, or until its devices are released",
+      "releaseDevices": "Release the devices of {name}",
+      "refused": "Not done: look at the rollout again.",
+      "first": "First till: {name}",
+      "passed": "Passed: {count}",
+      "failed": "Failed on: {names}",
+      "waiting": "Waiting for their turn: {names}",
+      "goOn": "Go on without it",
+      "stop": "Stop",
+      "releaseAgain": "Release again",
+      "makeFirst": "Make it the first till",
+      "done": "Done",
+      "none": "No till has taken a version yet."
+    },
+    "wait": {
+      "day": "Waits for a free moment since {time}",
+      "days": "Has waited {days} days for a free moment",
+      "advice": "This till is never free long enough to update. Restart LGR Desktop on it at a quiet moment: it installs the waiting version as it starts."
     }
   },
   "identity": {

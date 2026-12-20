@@ -72,7 +72,7 @@ const sha256 = (s: string | Buffer) => createHash('sha256').update(s).digest('he
  * as a hash only (`DesktopEnrollmentCode`, `DesktopEnrollmentKey`); an invitation's code is withheld from every bundle
  * ({@link withoutInviteCodes}). `backup-bundle.flow.test.ts` holds a built bundle to it.
  */
-const OPERATIONAL_COLLECTIONS = new Set(['BackupRun', 'DigestRun', 'RestoreRun', 'Code', 'OAuthHandoff'])
+const OPERATIONAL_COLLECTIONS = new Set(['BackupRun', 'DesktopRollout', 'DigestRun', 'RestoreRun', 'Code', 'OAuthHandoff'])
 
 /** FR-20.3 — node state about an org, never its data (`db/home/node-state.ts`, plan step P0b-10). */
 const NODE_STATE_COLLECTIONS = NODE_STATE_MODELS
@@ -207,6 +207,8 @@ export interface BuildBundleOptions {
    * an explicit manual re-run) need to distinguish themselves within a day.
    */
   filenameSuffix?: string
+  /** FR-20.126 (B47 mend): written into the manifest: `pre-update` for the backup before an update (`restore-newer.ts`). */
+  reason?: 'pre-update'
 }
 
 export interface BuiltBundle {
@@ -283,6 +285,9 @@ export function bundledRow(modelName: string | undefined, row: any): any {
  * to build a query-delta.
  */
 export async function buildBundle(orgId: string, opts: BuildBundleOptions): Promise<BuiltBundle> {
+  // FR-20.126 (B47 mend): before anything is read. A document written while the sections are read may be missing from
+  // the bundle, so what is newer than a backup is counted from here, never from `createdAt`, stamped at the end.
+  const startedAt = new Date().toISOString()
   const kind = opts.kind || 'full'
   // Checked HERE, not only at the controller, because this is the function that turns the
   // value into a filesystem path. A future caller that forgets the route-level check must
@@ -371,7 +376,9 @@ export async function buildBundle(orgId: string, opts: BuildBundleOptions): Prom
     orgName: org.name || '',
     kind,
     date: opts.date,
+    startedAt,
     createdAt: new Date().toISOString(),
+    ...(opts.reason ? { reason: opts.reason } : {}),
     coversFrom: opts.coversFrom?.toISOString(),
     coversTo: opts.coversTo?.toISOString(),
     schemaVersion: BUNDLE_FORMAT,

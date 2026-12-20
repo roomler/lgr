@@ -523,7 +523,9 @@ fn update_env(env: &mut BTreeMap<String, String>, paths: &Paths, root: Option<&c
     env.remove(CONTRACT_ENV);
     env.remove(FAILED_ENV);
     if let Some(root) = root {
-        let decision = crate::migration_hold::decide(&crate::install::UpdateState::load(root), &version);
+        // B47 mend (F1): with the supervisor's record of a return's steps applied again and served.
+        let done = crate::migration_hold::AgainDone::load(&crate::migration_hold::again_file(&paths.data));
+        let decision = crate::migration_hold::decide_after(&crate::install::UpdateState::load(root), &version, done.as_ref());
         env.insert(CONTRACT_ENV.to_string(), decision.contract().to_string());
         if !decision.failed.is_empty() {
             env.insert(FAILED_ENV.to_string(), decision.failed.join(","));

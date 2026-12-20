@@ -175,6 +175,8 @@ export const EXACT_READS: ReadonlyMap<string, AccessRule> = new Map([
   ['trade/pos/session/:id/device-report', self('devices.report, as the device page (pos.controller)')],
   // #1286: whether each till sells, beside its row on the Desktops page: the `desktops` rule, said here by name.
   ['desktops/till-states', self(ADMIN_OR_SETTINGS)],
+  // #1287, "The turn": the shop's rollout of a desktop version, beside the tills on the Desktops page.
+  ['desktops/rollout', self(ADMIN_OR_SETTINGS)],
   // A filing's files name a person: they go to who files them and who audits them (FR-25 D10).
   ['accounting/vat/:period/file/:name', any('vat.file', 'audit-log.lookup')],
 ])
@@ -260,6 +262,13 @@ export const WRITE_PREFIXES: ReadonlyArray<readonly [string, AccessRule]> = [
 ]
 
 export const EXACT_WRITES: ReadonlyMap<string, AccessRule> = new Map([
+  // #1287, "The turn": the admin's word on a rollout (Stop, Release again, Go on without it, the first till).
+  ['POST desktops/rollout/:version/stop', self(ADMIN_OR_SETTINGS)],
+  ['POST desktops/rollout/:version/release', self(ADMIN_OR_SETTINGS)],
+  ['POST desktops/rollout/:version/go-on', self(ADMIN_OR_SETTINGS)],
+  ['POST desktops/rollout/:version/first', self(ADMIN_OR_SETTINGS)],
+  // B56 mend 3 (F3): "release its devices", for a till gone on without whose printing stays refused.
+  ['POST desktops/rollout/tills/:desktopId/release-devices', self(ADMIN_OR_SETTINGS)],
   ['POST accounting/journal/:id/post', any('journal.post')],
   ['POST accounting/journal/:id/void', any('journal.post')],
   // FR-25 R2: LGR produces the files and records who filed them.

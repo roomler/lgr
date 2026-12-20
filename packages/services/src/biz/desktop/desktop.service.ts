@@ -18,6 +18,7 @@ import { endDesktopFamilies } from '../identity/refresh-scope.js'
 import { isUpgrade, meetsMinimum, parseVersion } from './version.js'
 import { marksOfAnotherVersion, seenNow, takeReport } from './till-sells.service.js'
 import { fingerprintWords } from './fingerprint-words.js'
+import { releaseSilentRefused } from './till-turn.service.js'
 import {
   generateEnrollmentCode,
   generateEnrollmentKey,
@@ -663,6 +664,8 @@ export async function reportSelf(
     seq?: number
     ip?: string
     updateRecovery?: UpdateRecoveryInput
+    /** #1287: since when a fetched version waits for a free moment; null when nothing waits. A shell before it says neither. */
+    updateWait?: { version: string; since: string } | null
   },
 ): Promise<{ recoveryReceived: boolean; older: boolean; lost?: true }> {
   // #1286: `heardAt` with `lastSeenAt` (`seenNow`), and, when a version that keeps none of the till's marks wrote the
@@ -686,6 +689,11 @@ export async function reportSelf(
   if (input.ip !== undefined) set['lastPresence.ip'] = input.ip
   const skew = newer ? clockSkewMs(input.clientTime) : undefined
   if (skew !== undefined) set['lastPresence.clockSkewMs'] = skew
+  // #1287: only the latest report says what waits now (row 93).
+  if (newer && input.updateWait === null) unset['lastPresence.updateWait'] = ''
+  else if (newer && input.updateWait && Number.isFinite(Date.parse(input.updateWait.since))) {
+    set['lastPresence.updateWait'] = { version: input.updateWait.version, since: new Date(input.updateWait.since) }
+  }
 
   // lgr#999 — sent once by the desktop and kept until the hub says it has it. A report the version
   // it arrives with has already made moot is taken (so the desktop forgets it) and not shown.
@@ -737,6 +745,8 @@ export async function revokeDesktop(
   if (desktop.ephemeral) {
     await Desktop.deleteOne({ _id: desktop._id })
     await endDesktopFamilies(String(desktop._id))
+    // #1287 (B56 mend 3, F3): a till gone on without keeps its devices refused no more once it is gone.
+    await releaseSilentRefused(orgId, String(desktop._id))
     return desktop
   }
 
@@ -745,6 +755,8 @@ export async function revokeDesktop(
   desktop.revokedBy = userId as any
   desktop.revokeReason = reason
   await desktop.save()
+  // #1287 (B56 mend 3, F3): revoked, it will never speak again: its devices print again on the till they go to.
+  await releaseSilentRefused(orgId, String(desktop._id))
   // The sign-ins redeemed on it and its till's PIN sessions stop refreshing. A refresh re-reads the
   // row anyway (`loadActiveDesktop`); ending them here makes it show at once, with its reason.
   await endDesktopFamilies(String(desktop._id))
@@ -775,9 +787,14 @@ export async function updateDesktop(
     // ⚠ From now on the desktop's own reported name loses, including across re-enrollment.
     desktop.nameAdminSet = true
   }
+  const movedOff = input.fiscalDeviceIds === undefined
+    ? []
+    : (desktop.fiscalDeviceIds ?? []).map(String).filter(id => !input.fiscalDeviceIds!.includes(id))
   if (input.fiscalDeviceIds !== undefined) desktop.fiscalDeviceIds = input.fiscalDeviceIds as any
   if (input.startPath !== undefined) desktop.startPath = input.startPath || undefined
   await desktop.save()
+  // #1287 (B56 mend 3, F3): a device moved off a till gone on without is refused for it no more.
+  if (movedOff.length) await releaseSilentRefused(orgId, String(desktop._id), movedOff)
   return desktop
 }
 
