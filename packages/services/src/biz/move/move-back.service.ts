@@ -42,6 +42,7 @@ import { MoveError, abortMove, type PreflightCheck } from './move.service.js'
 import { oldCopyRemovedAt } from './old-copy.service.js'
 import { ISSUED_SALE_FIELDS, issuedSale } from '../replication/issued-sales.js'
 import { SALE_COLLECTIONS, SALE_IDS_MAX, type SaleIds } from './sale-ids.js'
+import { endMemberInvitations } from '../identity/member-join.service.js'
 
 type ObjectId = mongo.ObjectId
 
@@ -360,6 +361,8 @@ async function flipBack(m: any): Promise<boolean> {
       await Org.collection.updateOne({ _id: m.orgId }, { $set: { homeEpochHighWater: m.epochTo } }, { session })
       // No more pages: the org is written here again.
       await mongoose.connection.db!.collection('mirror_state').deleteOne({ orgId: m.orgId }, { session })
+      // B40 (mend 5): no server takes a member's join now: its open invitations end.
+      await endMemberInvitations(m.orgId, session)
       flipped = true
     })
   } finally {

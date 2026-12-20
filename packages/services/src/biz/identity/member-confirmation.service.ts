@@ -1,6 +1,7 @@
-import { createHash, randomInt, timingSafeEqual } from 'crypto'
+import { createHmac, randomInt, timingSafeEqual } from 'crypto'
+import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { AuthToken, type IIdentity, type IInvite, type IOrg } from 'db/models'
+import { AuthToken, Invite, type IIdentity, type IInvite, type IOrg } from 'db/models'
 import { logger } from '../../logger/logger.js'
 import { inviteDao } from '../../dao/invite.dao.js'
 import { sendEmail } from '../email.service.js'
@@ -17,16 +18,20 @@ import { assertNotMember, homeServerTakesJoins, type MemberProof } from './membe
  * invitation code, an account at the member's address that an inviter made, or an address once proven and no longer
  * the person's: none of them reads the member's mailbox now.
  *
- * The code (an `AuthToken` of purpose `member_confirmation`, only a salted SHA-256 of it stored):
+ * The code (an `AuthToken` of purpose `member_confirmation`, only its HMAC stored, keyed by the server's secret: mend 5,
+ * a database read alone, a backup say, cannot test a guess of 40 bits):
  * - lasts 15 minutes and is used once (a conditional update on `usedAt: null`);
- * - takes at most five tries, counted before the comparison, and a new code ends the earlier ones of the invitation;
+ * - takes at most five tries, counted before the comparison, and only the newest code of the invitation is tried at all
+ *   (mend 5: its `seq` is the invitation's `confirmationSeq`, which each mail moves, so two acceptances at once never
+ *   leave two codes open);
  * - is bound to the invitation (`inviteId`, and the membership it named then, `proposalId`), to the accepting person
  *   (`identityId`) and to the address it was mailed to (`email`), which must still be the person's and the
  *   invitation's when it comes back. The invitation must still wait unused, unexpired and unrevoked. Anything else
  *   voids it (`confirmation_spent`), and a change of the person's address ends it outright (`address-tokens.ts`).
- * - is in no answer and no log: it exists in the mail alone.
- * At most three are mailed for one invitation and person in 15 minutes (`confirmation_limit`), so that the member's
- * mailbox is not flooded and the tries do not multiply.
+ * - is in no answer and no log, the mail log included (`log: false`, mend 5): it exists in the mail alone.
+ * At most three are mailed for one invitation in 15 minutes (`confirmation_limit`), so that the member's mailbox is not
+ * flooded and the tries do not multiply. Mend 5: counted by ONE conditional update of the invitation
+ * (`confirmationsMailedAt`), which concurrent acceptances cannot all pass.
  */
 
 export const CONFIRMATION_TTL_MS = 15 * 60_000
@@ -54,8 +59,12 @@ export function readCode(input: unknown): string {
   return String(input ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '')
 }
 
-/** Salted by the token's own id, so that one hash says nothing about another row's code. */
-const hashOf = (id: unknown, code: string) => createHash('sha256').update(`${String(id)}:${code}`).digest('hex')
+/** The key of the codes' HMAC, derived from the server's own secret under a label of its own (as `tunnel/hop.ts`). */
+let codeKey: Buffer | undefined
+const keyOfCodes = () => (codeKey ??= createHmac('sha256', config.jwt.secret).update('lgr-member-confirmation/1').digest())
+
+/** Keyed by the server's secret, and salted by the token's own id, so that one hash says nothing about another row's code. */
+const hashOf = (id: unknown, code: string) => createHmac('sha256', keyOfCodes()).update(`${String(id)}:${code}`).digest('hex')
 
 function sameHash(a: string, b: string): boolean {
   const x = Buffer.from(a, 'hex')
@@ -81,22 +90,43 @@ export async function mailMemberConfirmation(
   if (!address || address !== normalizeEmail(identity.email)) throw new IdentityError('invite_for_other_email')
   if (!invite.proposalId) throw new IdentityError('invite_invalid')
 
-  const mine = { purpose: 'member_confirmation' as const, identityId: identity._id, inviteId: invite._id }
-  const recent = await AuthToken.countDocuments({ ...mine, createdAt: { $gt: new Date(now.getTime() - CONFIRMATION_TTL_MS) } }).exec()
-  if (recent >= CONFIRMATIONS_PER_WINDOW) throw new IdentityError('confirmation_limit')
-  // Only the newest code works: the earlier ones of this invitation end, whoever asked for them.
-  await AuthToken.updateMany({ purpose: 'member_confirmation', inviteId: invite._id, usedAt: null }, { $set: { usedAt: now } }).exec()
+  // Mend 5: the mail limit and the newest code, in ONE conditional update of the invitation: it passes only while fewer
+  // than three went in the last 15 minutes, records this one and moves the sequence, so that concurrent acceptances
+  // can neither pass the limit together nor leave two codes open.
+  const since = new Date(now.getTime() - CONFIRMATION_TTL_MS)
+  const counted: any = await Invite.findOneAndUpdate(
+    {
+      _id: invite._id,
+      $expr: { $lt: [{ $size: { $filter: { input: { $ifNull: ['$confirmationsMailedAt', []] }, cond: { $gt: ['$$this', since] } } } }, CONFIRMATIONS_PER_WINDOW] },
+    },
+    { $push: { confirmationsMailedAt: { $each: [now], $slice: -CONFIRMATIONS_PER_WINDOW } }, $inc: { confirmationSeq: 1 } },
+    { new: true, projection: { confirmationSeq: 1 } },
+  ).lean().exec()
+  if (!counted) throw new IdentityError('confirmation_limit')
+  const seq: number = counted.confirmationSeq
 
+  const mine = { purpose: 'member_confirmation' as const, identityId: identity._id, inviteId: invite._id }
   const _id = new mongoose.Types.ObjectId()
   const code = newCode()
   const expiresAt = new Date(now.getTime() + CONFIRMATION_TTL_MS)
-  await AuthToken.create({ _id, ...mine, tokenHash: hashOf(_id, code), expiresAt, email: address, proposalId: invite.proposalId, attempts: 0 })
+  await AuthToken.create({ _id, ...mine, tokenHash: hashOf(_id, code), expiresAt, email: address, proposalId: invite.proposalId, attempts: 0, seq })
+  // Only the newest code works (the redemption tries only the invitation's `confirmationSeq`): the earlier ones of this
+  // invitation end, whoever asked for them, and this one too when a newer one was counted meanwhile.
+  await AuthToken.updateMany({ purpose: 'member_confirmation', inviteId: invite._id, usedAt: null, seq: { $not: { $gte: seq } } }, { $set: { usedAt: now } }).exec()
+  const newest: any = await Invite.findById(invite._id, { confirmationSeq: 1 }).lean().exec()
+  if (newest?.confirmationSeq !== seq) {
+    // A newer acceptance (the person's second click) counted after this one: its code is the one that goes.
+    await AuthToken.updateOne({ _id, usedAt: null }, { $set: { usedAt: now } }).exec()
+    return { joined: 'confirm', org, expiresAt }
+  }
 
   const text = CONFIRMATION_EMAIL[localeOfOrg(org)]
   const shown = `${code.slice(0, 4)}-${code.slice(4)}`
   const sent = await sendEmail({
     to: address,
     subject: text.subject.replace('{org}', String(org.name ?? '')),
+    // Mend 5: the code is in no log, the mail log included.
+    log: false,
     html: `<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
 <p>${esc(text.intro.replace('{org}', String(org.name ?? '')).replace('{email}', address))}</p>
 <p style="margin: 24px 0; font-size: 28px; font-weight: bold; letter-spacing: 4px; font-family: monospace;">${shown}</p>
@@ -128,7 +158,11 @@ export async function redeemMemberConfirmation(
   given: unknown,
   now = new Date(),
 ): Promise<MemberProof> {
-  const mine = { purpose: 'member_confirmation' as const, identityId: identity._id, inviteId: invite._id, usedAt: null, expiresAt: { $gt: now } }
+  // Only the invitation's newest code (mend 5): an older one, open or not, is never the one tried.
+  const mine = {
+    purpose: 'member_confirmation' as const, identityId: identity._id, inviteId: invite._id, usedAt: null, expiresAt: { $gt: now },
+    seq: invite.confirmationSeq ?? -1,
+  }
   const token = await AuthToken.findOneAndUpdate({ ...mine, attempts: { $lt: CONFIRMATION_TRIES } }, { $inc: { attempts: 1 } }, { new: true }).exec()
   if (!token) {
     const triedOut = await AuthToken.exists({ ...mine, attempts: { $gte: CONFIRMATION_TRIES } }).exec()

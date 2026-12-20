@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
-import { createHash, randomBytes } from 'crypto'
+import { createHash, createHmac, randomBytes } from 'crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -9,7 +9,7 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { captureRejection } from '../helpers/capture-rejection'
 import { builtinRoleIdOf, createTestOrg, createTestUser } from '../helpers/factories'
 import { createApiApp } from '../../../api/src/api.js'
-import { AuditLog, AuthToken, Code, Identity, Invite, LocalCredential, MirrorState, Org, OrgHome, Outbox, RefreshToken, RelayReceipt, Role, ServerNode, User } from 'db/models'
+import { AuditLog, AuthToken, Code, EmailLog, Identity, Invite, LocalCredential, MirrorState, Org, OrgHome, OrgMove, Outbox, RefreshToken, RelayReceipt, Role, ServerNode, User } from 'db/models'
 import { mongoose } from 'db/connection'
 import { inviteDao } from 'services/dao/invite.dao'
 import { forgetAllHomes, homeNewOrg } from 'db/home/home'
@@ -18,7 +18,8 @@ import { sessionFor } from 'services/biz/auth.service'
 import { BSON, chainHash } from 'services/biz/replication/pages'
 import { applyPage } from 'services/biz/replication/apply'
 import { acknowledgementOf, applyMemberJoins, forgetJoinRound, memberJoinsTick } from 'services/biz/identity/member-join-take.service'
-import type { MemberJoinItem } from 'services/biz/identity/member-join.service'
+import { acceptNodeInvite, type MemberJoinItem } from 'services/biz/identity/member-join.service'
+import { moveBackTick } from 'services/biz/move/move-back.service'
 import { issueRefreshToken } from 'services/biz/identity/refresh-token.service'
 import { identityStillValid } from 'services/biz/identity/session.service'
 import { applyIdentityChanges } from 'services/biz/identity/identity-feed.service'
@@ -596,7 +597,8 @@ const aCloudPerson = (email = `joe-${randomBytes(3).toString('hex')}@mail.test`,
 async function heldAndAccepted(s: Server, memberId: unknown, who: any, extra: Record<string, unknown> = {}) {
   const r = await propose(s, proposal(s, { proposalId: String(memberId), targetEmail: who.email, existingMember: true, ...extra }))
   expect(r.status).toBe(200)
-  const join = { identityId: who._id, acceptedAt: new Date(), state: 'accepted' }
+  // As the confirmation records it (mend 4), which alone links the copy (mend 5, `apply.ts#linkHeld`).
+  const join = { identityId: who._id, acceptedAt: new Date(), state: 'accepted', addressProvenAt: new Date() }
   await Invite.updateOne({ proposalId: String(memberId) }, { $set: { status: 'exhausted', useCount: 1, join } })
   return await Invite.findOne({ proposalId: String(memberId) }).lean().exec() as any
 }
@@ -826,7 +828,11 @@ describe('B40, the cloud: an invitation that names a membership its server holds
     }
     const confirm = (code: string) => confirmAs(s, row.code, token, code)
     const unrecorded = async () => expect((await Invite.findById(row._id).lean().exec() as any).join).toBeUndefined()
-    const anew = () => AuthToken.deleteMany({})
+    // A fresh start: no code, and none counted against the mail limit (mend 5: on the invitation).
+    const anew = async () => {
+      await AuthToken.deleteMany({})
+      await Invite.updateOne({ _id: row._id }, { $unset: { confirmationsMailedAt: 1 } })
+    }
 
     // Expired.
     let code = await fresh()
@@ -1779,3 +1785,282 @@ describe('B40, across a cloud and a server', () => {
     expect((await copyOf(held._id)).identityId).toBeUndefined()
   })
 })
+
+// ── Mend 5: the fourth review ──────────────────────────────────────────────────────────────────
+
+describe('B40 mend 5: a person whose member join is recorded is shared, and their credential stays their own', () => {
+  /**
+   * Review 4's F1 cast: Lena's membership on the shop's server, its invitation on the cloud, and Ana, who also runs an
+   * organisation of her own on lgrai.app, signed in as its administrator there.
+   */
+  async function cast() {
+    const s = await aLinkedServer()
+    const held = heldMembership(s, await builtinRoleIdOf(s.oid, 'member'))
+    await sendPage(s, [held])
+    const lenaEmail = `lena-${randomBytes(3).toString('hex')}@shop.test`
+    expect((await propose(s, proposal(s, { proposalId: String(held._id), targetEmail: lenaEmail, existingMember: true }))).status).toBe(200)
+    const row: any = await Invite.findOne({ proposalId: String(held._id) }).lean().exec()
+    const own = await createTestOrg({ name: 'Ana Own' } as any)
+    const anaOwn: any = await createTestUser(own._id, { role: 'admin', identityId: s.ana._id, email: s.ana.email } as any)
+    const anaToken = await bearerOf(anaOwn, s.ana)
+    const sent = mailsBeside()
+    // 1. Ana adds a user at Lena's address in her organisation: an account of Lena's address whose password Ana chose.
+    const given = `given-${crypto.randomUUID()}`
+    const added = await call(s.app, 'POST', `/api/org/${own._id}/user`, anaToken, { email: lenaEmail, username: 'lena-own', password: given, firstName: 'Lena', lastName: 'Own' })
+    expect(added.status).toBe(200)
+    const lenaThere: any = await User.findOne({ orgId: own._id, email: lenaEmail }).lean().exec()
+    const lena: any = await Identity.findOne({ email: lenaEmail }).lean().exec()
+    expect(lena).toMatchObject({ passwordSetBy: 'admin' })
+    const edit = (body: Record<string, unknown>) => call(s.app, 'PUT', `/api/org/${own._id}/user/${lenaThere._id}`, anaToken, body)
+    const listed = async () => ((await (await call(s.app, 'GET', `/api/org/${own._id}/user`, anaToken)).json()) as any).users.find((u: any) => String(u._id) === String(lenaThere._id))
+    return { s, held, row, own, anaToken, sent, given, lenaEmail, lena, lenaThere, edit, listed }
+  }
+
+  it('review 4, F1: once Lena confirmed her join, the administrator of her only other organisation sets nothing of hers (refused at step 3)', async () => {
+    const c = await cast()
+    // 2. Lena resets the account's password by the mailed link, accepts the member's invitation and confirms with the code.
+    await requestPasswordReset(c.lenaEmail)
+    await resetPassword(resetTokenIn(c.sent.at(-1)), PW)
+    const lenaToken = await signIn(c.s, c.lenaEmail)
+    const accepted = await acceptAs(c.s, c.row.code, lenaToken)
+    expect([accepted.status, accepted.body?.joined]).toEqual([202, 'confirm'])
+    // The code mailed is no join yet: until it comes back, Lena works in Ana's organisation alone.
+    expect((await c.listed()).multiOrg).toBe(false)
+    expect(await confirmAs(c.s, c.row.code, lenaToken, codesTo(c.sent, c.lenaEmail).at(-1)!)).toEqual([202, undefined])
+    expect((await Invite.findById(c.row._id).lean().exec() as any).join).toMatchObject({ identityId: c.lena._id, state: 'accepted' })
+    const before: any = await Identity.findById(c.lena._id).select('+password').lean().exec()
+
+    // 3. Ana sets nothing of Lena's: her password, her address, her name. Through the route and the service alike.
+    const ana = `ana-chose-${crypto.randomUUID()}`
+    for (const body of [{ password: ana }, { email: `ana-box-${randomBytes(3).toString('hex')}@mail.test` }, { firstName: 'Not Lena' }]) {
+      const r = await c.edit(body)
+      expect({ body, answer: [r.status, ((await r.json()) as any).code] }).toEqual({ body, answer: [403, 'identity_shared'] })
+    }
+    const lenaThere = (await User.findById(c.lenaThere._id).exec())!
+    expect((await captureRejection(applyAdminIdentityEdit(lenaThere, String(c.own._id), { password: ana })))?.code).toBe('identity_shared')
+    // The users list says so, and its form leaves her fields alone.
+    expect((await c.listed()).multiOrg).toBe(true)
+    const after: any = await Identity.findById(c.lena._id).select('+password').lean().exec()
+    expect([after.password, after.passwordSetBy, after.email, after.tokenVersion, after.firstName]).toEqual([before.password, 'self', c.lenaEmail, before.tokenVersion, before.firstName])
+    // 4. Ana cannot sign in as Lena: neither the password she gave nor the one she tried works.
+    for (const password of [c.given, ana]) {
+      expect((await call(c.s.app, 'POST', '/api/auth/login', undefined, { username: c.lenaEmail, password })).status).toBe(401)
+    }
+    // Whatever the join's state but refused: joined, or ended (a late `joined` still takes it).
+    for (const state of ['joined', 'ended']) {
+      await Invite.updateOne({ _id: c.row._id }, { $set: { 'join.state': state } })
+      expect({ state, status: (await c.edit({ firstName: 'Not Lena' })).status }).toEqual({ state, status: 403 })
+    }
+    // A refused join gives her nothing elsewhere: her one organisation's administrator manages her again.
+    await Invite.updateOne({ _id: c.row._id }, { $set: { 'join.state': 'refused', 'join.reason': 'member_changed' } })
+    expect((await c.edit({ firstName: 'Lena B' })).status).toBe(200)
+  })
+
+  it('a person whose password an administrator set cannot confirm until they set their own', async () => {
+    const c = await cast()
+    await requestPasswordReset(c.lenaEmail)
+    await resetPassword(resetTokenIn(c.sent.at(-1)), PW)
+    const accepted = await acceptAs(c.s, c.row.code, await signIn(c.s, c.lenaEmail))
+    expect(accepted.status).toBe(202)
+    const code = codesTo(c.sent, c.lenaEmail).at(-1)!
+    // While the code is on its way, Ana sets the account's password (no join yet: she still may).
+    const ana = `ana-chose-${crypto.randomUUID()}`
+    expect((await c.edit({ password: ana })).status).toBe(200)
+    expect((await Identity.findById(c.lena._id).lean().exec() as any).passwordSetBy).toBe('admin')
+    // Signed in with the password an administrator chose, the code does not record the join, and costs no try.
+    const withGiven = await signIn(c.s, c.lenaEmail, ana)
+    expect(await confirmAs(c.s, c.row.code, withGiven, code)).toEqual([403, 'own_password_required'])
+    expect((await Invite.findById(c.row._id).lean().exec() as any).join).toBeUndefined()
+    expect((await AuthToken.findOne({ purpose: 'member_confirmation', usedAt: null }).lean().exec() as any).attempts).toBe(0)
+    // She makes the password her own: then the same code records it.
+    const changed = await call(c.s.app, 'POST', '/api/auth/password', withGiven, { currentPassword: ana, newPassword: PW })
+    expect(changed.status).toBe(200)
+    expect(await confirmAs(c.s, c.row.code, ((await changed.json()) as any).token, code)).toEqual([202, undefined])
+    expect((await Invite.findById(c.row._id).lean().exec() as any).join).toMatchObject({ identityId: c.lena._id, state: 'accepted' })
+    expect((await c.edit({ password: `again-${crypto.randomUUID()}` })).status).toBe(403)
+  })
+
+  it('a credential that changed between the confirmation\'s read and its record records nothing (an administrator\'s edit at that moment)', async () => {
+    const c = await cast()
+    await requestPasswordReset(c.lenaEmail)
+    await resetPassword(resetTokenIn(c.sent.at(-1)), PW)
+    const read: any = await Identity.findById(c.lena._id).exec()
+    const invite: any = await Invite.findById(c.row._id).exec()
+    const org: any = await Org.findById(c.s.oid).exec()
+    const proof = { proposalId: invite.proposalId, targetEmail: invite.targetEmail, at: new Date() }
+    // Ana's new password lands after the confirmation read Lena, before it records the join.
+    expect((await c.edit({ password: `ana-chose-${crypto.randomUUID()}` })).status).toBe(200)
+    expect((await captureRejection(acceptNodeInvite(read, invite, org, proof.at, proof)))?.code).toBe('own_password_required')
+    expect(await Invite.findById(c.row._id).lean().exec()).toMatchObject({ status: 'active', useCount: 0 })
+    expect((await Invite.findById(c.row._id).lean().exec() as any).join).toBeUndefined()
+    // Her address, the same.
+    const reread: any = await Identity.findById(c.lena._id).exec()
+    expect((await c.edit({ email: `ana-box-${randomBytes(3).toString('hex')}@mail.test` })).status).toBe(200)
+    expect((await captureRejection(acceptNodeInvite(reread, invite, org, proof.at, proof)))?.code).toBe('invite_for_other_email')
+    expect((await Invite.findById(c.row._id).lean().exec() as any).join).toBeUndefined()
+    // Unchanged since it was read, it records the join, and the person's row is written with it.
+    await Identity.updateOne({ _id: c.lena._id }, { $set: { email: c.lenaEmail } })
+    const back: any = await Identity.findById(c.lena._id).exec()
+    expect((await acceptNodeInvite(back, invite, org, proof.at, proof)).joined).toBe('pending')
+    expect((await Invite.findById(c.row._id).lean().exec() as any).join).toMatchObject({ identityId: c.lena._id, state: 'accepted' })
+    expect((await Identity.findById(c.lena._id).lean().exec() as any).updatedAt.getTime()).toBeGreaterThan(back.updatedAt.getTime())
+  })
+})
+
+describe('B40 mend 5: a member\'s invitation once the organisation\'s home changed', () => {
+  it('is refused at the acceptance and at the confirmation once the home is lgrai.app, and makes no membership there', async () => {
+    const s = await aLinkedServer()
+    const held = heldMembership(s, await builtinRoleIdOf(s.oid, 'member'))
+    await sendPage(s, [held])
+    const lena = await aCloudPerson(`lena-${randomBytes(3).toString('hex')}@shop.test`, 'Lena')
+    expect((await propose(s, proposal(s, { proposalId: String(held._id), targetEmail: lena.email, existingMember: true }))).status).toBe(200)
+    const row: any = await Invite.findOne({ proposalId: String(held._id) }).lean().exec()
+    const sent = mailsBeside()
+    const token = await signIn(s, lena.email)
+    expect((await acceptAs(s, row.code, token)).status).toBe(202)
+    const code = codesTo(sent, lena.email).at(-1)!
+    // The organisation comes back to lgrai.app (its home written as the flip writes it, the invitation left open).
+    await OrgHome.updateOne({ orgId: s.oid }, { $set: { home: 'global', epoch: 2, state: 'active', since: new Date() } })
+    forgetAllHomes()
+    expect(await confirmAs(s, row.code, token, code)).toEqual([400, 'invite_invalid'])
+    expect((await AuthToken.findOne({ purpose: 'member_confirmation' }).lean().exec() as any).attempts).toBe(0)
+    const again = await acceptAs(s, row.code, token)
+    expect([again.status, again.code]).toEqual([400, 'invite_invalid'])
+    expect(await User.countDocuments({ orgId: s.oid, identityId: lena._id })).toBe(0)
+    expect(await Invite.findById(row._id).lean().exec()).toMatchObject({ status: 'active', useCount: 0 })
+    expect(codesTo(sent, lena.email)).toHaveLength(1)
+  })
+
+  it('ends the open member invitations when the organisation moves back: their codes go with them, a plain one and a recorded join stay', async () => {
+    const s = await aLinkedServer()
+    const memberRole = await builtinRoleIdOf(s.oid, 'member')
+    const held = heldMembership(s, memberRole)
+    const other = heldMembership(s, memberRole, { username: 'kim', operatorCode: '0008' })
+    await sendPage(s, [held, other])
+    const lena = await aCloudPerson(`lena-${randomBytes(3).toString('hex')}@shop.test`, 'Lena')
+    expect((await propose(s, proposal(s, { proposalId: String(held._id), targetEmail: lena.email, existingMember: true }))).status).toBe(200)
+    const kim = await aCloudPerson()
+    const joined = await heldAndAccepted(s, other._id, kim)
+    const plain = proposal(s)
+    expect((await propose(s, plain)).status).toBe(200)
+    const row: any = await Invite.findOne({ proposalId: String(held._id) }).lean().exec()
+    const sent = mailsBeside()
+    const token = await signIn(s, lena.email)
+    expect((await acceptAs(s, row.code, token)).status).toBe(202)
+    const code = codesTo(sent, lena.email).at(-1)!
+
+    await OrgMove.create({ orgId: s.oid, kind: 'to_global', state: 'verifying', from: s.nodeId, to: 'global', epochFrom: 1, epochTo: 2, startedBy: new mongoose.Types.ObjectId(), startedAt: new Date(), steps: [] } as any)
+    expect(await moveBackTick()).toBe(1)
+    forgetAllHomes()
+    expect((await OrgHome.findOne({ orgId: s.oid }).lean().exec() as any).home).toBe('global')
+    expect((await Invite.findById(row._id).lean().exec() as any).status).toBe('revoked')
+    expect((await Invite.findById(joined._id).lean().exec() as any)).toMatchObject({ status: 'exhausted', join: { state: 'accepted' } })
+    expect((await Invite.findOne({ proposalId: plain.proposalId }).lean().exec() as any).status).toBe('active')
+    expect(await confirmAs(s, row.code, token, code)).toEqual([400, 'invite_invalid'])
+    expect((await Invite.findById(row._id).lean().exec() as any).join).toBeUndefined()
+  })
+})
+
+describe('B40 mend 5: the code and the invitation\'s link are in no log, and the limit holds at once', () => {
+  it('neither the member\'s invitation nor its code is in the mail log; a plain invitation\'s mail is', async () => {
+    const s = await aLinkedServer()
+    const held = heldMembership(s, await builtinRoleIdOf(s.oid, 'member'))
+    await sendPage(s, [held])
+    const lena = await aCloudPerson(`lena-${randomBytes(3).toString('hex')}@shop.test`, 'Lena')
+    const sent = mailsBeside()
+    expect((await propose(s, proposal(s, { proposalId: String(held._id), targetEmail: lena.email, existingMember: true }))).status).toBe(200)
+    const row: any = await Invite.findOne({ proposalId: String(held._id) }).lean().exec()
+    expect(sent.filter(m => mailedTo(m) === lena.email && JSON.stringify(m).includes(row.code))).toHaveLength(1)
+    expect(await accepted(s, row, lena)).toBe(202)
+    const code = codesTo(sent, lena.email).at(-1)!
+    const logged = JSON.stringify(await EmailLog.find({}).lean().exec())
+    expect(logged).not.toContain(row.code)
+    expect(logged).not.toContain(`${code.slice(0, 4)}-${code.slice(4)}`)
+    expect(await EmailLog.countDocuments({ to: lena.email })).toBe(0)
+    // A plain invitation's mail is logged as before.
+    const plain = proposal(s)
+    expect((await propose(s, plain)).status).toBe(200)
+    expect(await EmailLog.countDocuments({ to: plain.targetEmail })).toBe(1)
+  })
+
+  it('the code is stored as an HMAC under a key of the server\'s secret, never a hash a database read could test a guess against', async () => {
+    const s = await aLinkedServer()
+    const held = heldMembership(s, await builtinRoleIdOf(s.oid, 'member'))
+    await sendPage(s, [held])
+    const lena = await aCloudPerson(`lena-${randomBytes(3).toString('hex')}@shop.test`, 'Lena')
+    expect((await propose(s, proposal(s, { proposalId: String(held._id), targetEmail: lena.email, existingMember: true }))).status).toBe(200)
+    const row: any = await Invite.findOne({ proposalId: String(held._id) }).lean().exec()
+    const sent = mailsBeside()
+    expect(await accepted(s, row, lena)).toBe(202)
+    const code = codesTo(sent, lena.email).at(-1)!
+    const token: any = await AuthToken.findOne({ purpose: 'member_confirmation' }).lean().exec()
+    const key = createHmac('sha256', config.jwt.secret).update('lgr-member-confirmation/1').digest()
+    expect(token.tokenHash).not.toBe(sha256(`${String(token._id)}:${code}`))
+    expect(token.tokenHash).toBe(createHmac('sha256', key).update(`${String(token._id)}:${code}`).digest('hex'))
+  })
+
+  it('six acceptances at once mail at most three codes, refuse the rest, and leave one code open: the newest, which alone works', async () => {
+    const s = await aLinkedServer()
+    const held = heldMembership(s, await builtinRoleIdOf(s.oid, 'member'))
+    await sendPage(s, [held])
+    const lena = await aCloudPerson(`lena-${randomBytes(3).toString('hex')}@shop.test`, 'Lena')
+    expect((await propose(s, proposal(s, { proposalId: String(held._id), targetEmail: lena.email, existingMember: true }))).status).toBe(200)
+    const row: any = await Invite.findOne({ proposalId: String(held._id) }).lean().exec()
+    const sent = mailsBeside()
+    const token = await signIn(s, lena.email)
+    const answers = await Promise.all(Array.from({ length: 6 }, () => acceptAs(s, row.code, token)))
+    expect(answers.map(a => a.status).sort()).toEqual([202, 202, 202, 429, 429, 429])
+    expect(answers.filter(a => a.status === 429).every(a => a.code === 'confirmation_limit')).toBe(true)
+    const codes = codesTo(sent, lena.email)
+    expect(codes.length).toBeGreaterThanOrEqual(1)
+    expect(codes.length).toBeLessThanOrEqual(3)
+    const open: any[] = await AuthToken.find({ purpose: 'member_confirmation', usedAt: null }).lean().exec()
+    expect(open).toHaveLength(1)
+    expect(open[0].seq).toBe((await Invite.findById(row._id).lean().exec() as any).confirmationSeq)
+    // Each code mailed is tried: the older ones are measured against the newest and are not it, the newest records it.
+    const results: string[] = []
+    for (const c of codes) {
+      if (results.includes('202')) break
+      const [status, refusal] = await confirmAs(s, row.code, token, c)
+      results.push(status === 202 ? '202' : `${status} ${refusal}`)
+    }
+    expect(results.at(-1)).toBe('202')
+    expect(results.slice(0, -1).every(r => r === '403 confirmation_wrong')).toBe(true)
+  })
+
+  it('a member\'s join without the proof of the mailbox links no copy at the acknowledgement', async () => {
+    const s = await aLinkedServer()
+    const held = heldMembership(s, await builtinRoleIdOf(s.oid, 'member'))
+    await sendPage(s, [held])
+    const joe = await aCloudPerson()
+    const row = await heldAndAccepted(s, held._id, joe)
+    await Invite.updateOne({ _id: row._id }, { $unset: { 'join.addressProvenAt': 1 } })
+    expect((await ack(s, [{ joinId: String(row._id), outcome: 'joined', operatorCode: '0007' }])).body.results[0].result).toBe('collision')
+    expect((await copyOf(held._id)).identityId).toBeUndefined()
+    expect((await Invite.findById(row._id).lean().exec() as any).join.state).toBe('accepted')
+    expect(await User.countDocuments({ identityId: joe._id })).toBe(0)
+  })
+})
+
+describe('B40 mend 5: a raw duplicate key of an acceptance is a refusal', () => {
+  it('two acceptances at once of a cloud invitation by one person: one membership, and the other is already_member', async () => {
+    const org = await createTestOrg()
+    await homeNewOrg(String(org._id))
+    const inviter: any = await createTestUser(org._id, { role: 'admin' } as any)
+    const kim = await aCloudPerson()
+    const invite: any = await Invite.create({ code: `c-${randomBytes(8).toString('hex')}`, orgId: org._id, inviterId: inviter._id, maxUses: 5, useCount: 0, status: 'active', expiresAt: new Date(Date.now() + 3600_000) })
+    const app = createApiApp()
+    const tab = await signIn({ app } as any, kim.email)
+    const answers = await Promise.all([0, 1, 2].map(() => call(app, 'POST', `/api/invite/${invite.code}/accept`, tab)))
+    const bodies: any[] = await Promise.all(answers.map(a => a.json().catch(() => null)))
+    expect(answers.map(a => a.status).filter(st => st >= 500)).toEqual([])
+    expect(answers.filter(a => a.status === 200)).toHaveLength(1)
+    expect(bodies.filter(b => b?.code === 'already_member').length).toBe(2)
+    expect(await User.countDocuments({ orgId: org._id, identityId: kim._id })).toBe(1)
+  })
+})
+
+/** Lena signs in and accepts the member's invitation `row`: the answer's status. */
+async function accepted(s: Server, row: any, who: any): Promise<number> {
+  return (await acceptAs(s, row.code, await signIn(s, who.email))).status
+}

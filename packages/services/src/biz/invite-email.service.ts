@@ -65,10 +65,13 @@ export type InviteMailOutcome = { sent: true; queued?: true } | { sent: false; r
  * themselves when it did not.
  */
 export async function mailInvite(
-  invite: { code: string; targetEmail?: string | null; expiresAt?: Date | null; _id?: unknown },
+  invite: { code: string; targetEmail?: string | null; expiresAt?: Date | null; _id?: unknown; existingMember?: boolean },
   org: { _id?: unknown; name: string; settings?: { locale?: string; timezone?: string } },
   inviterName: string,
 ): Promise<InviteMailOutcome | null> {
+  // B40 (mend 5): a member's invitation (`existingMember`) goes by mail alone. Its link is in no log: not the mail log
+  // (`EmailLog` keeps a mail's body, and the backup bundle carries it), and not the local-use line below.
+  const secret = invite.existingMember === true
   if (!invite.targetEmail) return null
   const locale = (org.settings?.locale && org.settings.locale in INVITE_EMAIL ? org.settings.locale : 'en') as Locale
   const text = INVITE_EMAIL[locale]
@@ -94,6 +97,7 @@ export async function mailInvite(
     orgId: org._id ? String(org._id) : undefined,
     entityType: 'invite',
     entityId: invite._id ? String(invite._id) : undefined,
+    ...(secret ? { log: false } : {}),
   }).catch(err => {
     logger.warn({ err, inviteId: invite._id }, 'Failed to send an invitation email')
     return { ok: false as const, reason: 'provider_error' as const }
@@ -102,7 +106,7 @@ export async function mailInvite(
   if (result.ok) return result.queued ? { sent: true, queued: true } : { sent: true }
   // With no SendGrid key (local dev) say where the link is. Never in production: there a missing key
   // is a misconfiguration, and the admin is shown the link in the dialog anyway.
-  if (result.reason === 'not_configured' && process.env.NODE_ENV !== 'production') {
+  if (result.reason === 'not_configured' && process.env.NODE_ENV !== 'production' && !secret) {
     logger.warn({ to: invite.targetEmail, inviteUrl: url }, 'Email not configured — invitation link for local use')
   }
   return { sent: false, reason: result.reason }

@@ -314,16 +314,21 @@ async function serially<T>(key: string, fn: () => Promise<T>): Promise<T> {
 
 /**
  * B40: the copy of a membership its server held before B29, linked to the join's person when an invitation
- * that named it (`existingMember`) was accepted by that person. Null when the id holds no such row: the plain
- * join's upsert decides then. `written` when this call linked it, `present` when it was linked to this person
+ * that named it (`existingMember`) was accepted by that person, with the invited mailbox proven (`addressProvenAt`).
+ * Null when the id holds no such row: the plain join's upsert decides then. `written` when this call linked it, `present` when it was linked to this person
  * already, `collision` when the row is there but no such invitation names it.
  */
 async function linkHeld(db: Db, join: BornJoin, person: Record<string, any>, now: Date): Promise<'written' | 'present' | 'collision' | null> {
   const users = db.collection<any>('users')
   const held = await users.findOne({ _id: join.userId, orgId: join.orgId, identityId: null }, { projection: { _id: 1 } })
   if (!held) return null
+  // Mend 5: only a join whose person proved the invited mailbox at the acceptance (`addressProvenAt`), the one join the
+  // server may adopt, links the copy.
   const named = await db.collection<any>('invites').findOne(
-    { orgId: join.orgId, proposalId: join.userId, existingMember: true, 'join.identityId': join.identityId, 'join.state': { $ne: 'refused' } },
+    {
+      orgId: join.orgId, proposalId: join.userId, existingMember: true, 'join.identityId': join.identityId, 'join.state': { $ne: 'refused' },
+      'join.addressProvenAt': { $type: 'date' },
+    },
     { projection: { _id: 1 } },
   )
   if (!named) return 'collision'

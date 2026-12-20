@@ -1,9 +1,11 @@
 import { Identity, Invite, MirrorState, ServerNode, User, type IIdentity, type IInvite, type IOrg } from 'db/models'
 import { mongoose } from 'db/connection'
+import type { ClientSession } from 'mongoose'
 import { homeOf } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { bornMembership } from '../replication/apply.js'
 import { IdentityError } from './identity.service.js'
+import { inTransaction } from '../transaction.js'
 import { PERSON_FIELDS, identityChangeOf, type IdentityChange } from './identity-feed.service.js'
 
 /**
@@ -83,9 +85,17 @@ export interface MemberProof {
  * back (`account.service.ts#confirmJoinByInvite`). The claim then also asks that the invitation still names that
  * membership and that address, and the join records when the mailbox was proven (`addressProvenAt`): the server
  * adopts only such a join (route 3's `addressProven`). Without proof nothing is written.
+ *
+ * B40 (mend 5): from the moment it is recorded the join counts as a membership elsewhere
+ * (`identity.service.ts#JOIN_STATES_HELD`), so no organisation's admin may set the person's password or address from
+ * then on. The claim and a write of the person are one transaction, which goes through only while the person still
+ * holds the credential and the address the acceptance read (`identity`: `tokenVersion`, which an admin's new password
+ * moves, and `email`). An admin's edit asks again in its own transaction, which writes the person too: of the two,
+ * one gives way. A credential that changed meanwhile records nothing (`own_password_required`, or
+ * `invite_for_other_email` for a changed address).
  */
 export async function acceptNodeInvite(
-  identity: Pick<IIdentity, '_id' | 'email'>,
+  identity: Pick<IIdentity, '_id' | 'email' | 'tokenVersion'>,
   invite: Pick<IInvite, '_id' | 'existingMember'>,
   org: IOrg,
   now = new Date(),
@@ -94,13 +104,34 @@ export async function acceptNodeInvite(
   if (invite.existingMember === true && !proof) throw new IdentityError('confirmation_spent')
   if (!(await homeServerTakesJoins(org._id))) throw new IdentityError('home_unavailable')
   await assertNotMember(identity, org._id)
-  const claimed = await Invite.findOneAndUpdate(
-    {
-      _id: invite._id, origin: 'node', status: 'active', useCount: 0, join: { $exists: false }, expiresAt: { $gt: now },
-      ...(proof ? { existingMember: true, proposalId: proof.proposalId, targetEmail: proof.targetEmail } : {}),
-    },
-    { $inc: { useCount: 1 }, $set: { status: 'exhausted', join: { identityId: identity._id, acceptedAt: now, state: 'accepted', ...(proof ? { addressProvenAt: proof.at } : {}) } } },
-  ).lean().exec()
+  const changed = new Error('the person changed')
+  let claimed: unknown
+  try {
+    claimed = await inTransaction(async session => {
+      const row = await Invite.findOneAndUpdate(
+        {
+          _id: invite._id, origin: 'node', status: 'active', useCount: 0, join: { $exists: false }, expiresAt: { $gt: now },
+          ...(proof ? { existingMember: true, proposalId: proof.proposalId, targetEmail: proof.targetEmail } : {}),
+        },
+        { $inc: { useCount: 1 }, $set: { status: 'exhausted', join: { identityId: identity._id, acceptedAt: now, state: 'accepted', ...(proof ? { addressProvenAt: proof.at } : {}) } } },
+        { session },
+      ).lean().exec()
+      if (!row) return null
+      // The person as the acceptance read them. The write always changes the row (one millisecond past its
+      // `updatedAt` at the least), so that it meets an admin's edit of the same person.
+      const held = await Identity.updateOne(
+        { _id: identity._id, tokenVersion: identity.tokenVersion ? identity.tokenVersion : { $in: [0, null] }, email: identity.email },
+        [{ $set: { updatedAt: { $add: [{ $max: ['$updatedAt', '$$NOW'] }, 1] } } }],
+        { session, timestamps: false },
+      ).exec()
+      if (!held.matchedCount) throw changed
+      return row
+    }, { attempts: 1 })
+  } catch (err) {
+    if (err !== changed) throw err
+    const person: any = await Identity.findById(identity._id, { email: 1 }).lean().exec()
+    throw new IdentityError(person?.email === identity.email ? 'own_password_required' : 'invite_for_other_email')
+  }
   if (!claimed) {
     // Two at once: the other request's update won. When that was this person's, the answer is the same.
     const row = await Invite.findById(invite._id, { origin: 1, join: 1 }).lean().exec()
@@ -108,6 +139,22 @@ export async function acceptNodeInvite(
     throw new IdentityError('invite_invalid')
   }
   return { joined: 'pending', org }
+}
+
+/**
+ * B40 (mend 5): the org's home changed (a move to a server, a move back to lgrai.app: `move.service.ts#flip`,
+ * `move-back.service.ts#flipBack`, in their transaction). A member's invitation that waits to be accepted names a
+ * membership of the server that held the org, which no longer takes its join, so it ends (`revoked`), and with it every
+ * code mailed for it (the redemption reads the invitation). A join recorded already is settled as any other
+ * (`settleJoin`: `home_changed`). Answers how many ended.
+ */
+export async function endMemberInvitations(orgId: unknown, session: ClientSession): Promise<number> {
+  const r = await Invite.updateMany(
+    { orgId, origin: 'node', existingMember: true, status: 'active', join: { $exists: false } },
+    { $set: { status: 'revoked' } },
+    { session },
+  ).exec()
+  return r.modifiedCount
 }
 
 // ── A join that no server takes ─────────────────────────────────────────────────────────────────

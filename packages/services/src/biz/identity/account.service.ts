@@ -246,6 +246,10 @@ export async function joinOrgByInvite(identityId: unknown, code: string): Promis
 
   const org = await Org.findById(invite.orgId).exec()
   if (!org) throw new IdentityError('invite_invalid')
+  // B40 (mend 5): a member's invitation names a membership the org's SERVER holds, and gives it only by that server's
+  // adoption. With the org's home here (moved back to lgrai.app) there is no such server: it is void, and never falls
+  // through to a plain join below, which would make a membership here with no code asked.
+  if (invite.existingMember === true && (invite.origin !== 'node' || (await isHomeHere(org._id)))) throw new IdentityError('invite_invalid')
   // FR-20.5: never a membership in an org whose home is elsewhere; joining it is carried to its master.
   if (!(await isHomeHere(org._id))) {
     // FR-20.42 (B29): an invitation the org's server proposed is accepted here as a join, which that server takes.
@@ -264,8 +268,11 @@ export async function joinOrgByInvite(identityId: unknown, code: string): Promis
     // the org's default role, else the built-in Member.
     await giveStartingRole(org._id, member._id, await startingRoleOf(org._id, { roleId: invite.assignRoleId }), invite.inviterId)
     return { member, org }
-  } catch (err) {
+  } catch (err: any) {
     await inviteDao.releaseUse(String(invite._id)).catch(() => undefined)
+    // B40 (mend 5): two acceptances at once by one person, or a row of the org at the person's address made meanwhile:
+    // a membership is there already, which is a refusal the person is told, never a raw duplicate key.
+    if (err?.code === 11000) throw new IdentityError('already_member')
     throw err
   }
 }
@@ -284,6 +291,8 @@ export async function confirmJoinByInvite(identityId: unknown, code: string, giv
   const org = await Org.findById(invite.orgId).exec()
   if (!org) throw new IdentityError('invite_invalid')
   if (isOwnWaitingJoin(invite, identity._id)) return { joined: 'pending', org }
+  // B40 (mend 5): as at the acceptance, void once the org's home is lgrai.app; refused before a try of the code is spent.
+  if (await isHomeHere(org._id)) throw new IdentityError('invite_invalid')
   if (!invite.targetEmail || normalizeEmail(invite.targetEmail) !== identity.email) throw new IdentityError('invite_for_other_email')
   if (!hasOwnCredential(identity)) throw new IdentityError('own_password_required')
   const proof = await redeemMemberConfirmation(identity, invite, given)

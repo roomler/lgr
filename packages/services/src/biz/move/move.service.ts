@@ -53,6 +53,7 @@ import { sealedCredentialsForMove } from '../identity/onprem-credentials.service
 import { presenceOfNodes } from '../node/node.service.js'
 import { collectionDigests, digestMismatch, writeMoveBundle, type Digests } from './move-bundle.js'
 import { masterVersionRefusal, takeOverVersionRefusal } from './master-version.js'
+import { endMemberInvitations } from '../identity/member-join.service.js'
 // A cycle, by design: move-back reads MoveError from here, and nothing of either runs at load.
 import { tenureEnd } from './move-back.service.js'
 
@@ -413,6 +414,8 @@ async function flip(m: any): Promise<boolean> {
       await Org.collection.updateOne({ _id: m.orgId }, { $set: { homeEpochHighWater: m.epochTo } }, { session })
       // The mirror's chain starts again at the move: the master's first pages re-send the copy.
       await mongoose.connection.db!.collection('mirror_state').deleteOne({ orgId: m.orgId }, { session })
+      // B40 (mend 5): a member's invitation of the org's former home names a membership no server takes now.
+      await endMemberInvitations(m.orgId, session)
       flipped = true
     })
   } finally {

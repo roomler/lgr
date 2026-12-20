@@ -1,11 +1,12 @@
-import { Identity, User, type IIdentity, type IUser, type PasswordSetBy } from 'db/models'
+import { Identity, Invite, User, type IIdentity, type IUser, type PasswordSetBy } from 'db/models'
 import { homeScope } from 'db/home/home'
-import type { Types } from 'mongoose'
+import type { ClientSession, Types } from 'mongoose'
 import { logger } from '../../logger/logger.js'
 import { normalizeEmail } from './email.js'
 import { forgetIdentity } from './session.service.js'
 import { endAddressTokens, endMemberActivations } from './address-tokens.js'
 import { isLinkedMaster } from '../node/link.js'
+import { inTransaction } from '../transaction.js'
 
 /**
  * The person behind every org membership (multi-org sign-in, Phase 1B).
@@ -245,14 +246,47 @@ export async function discardIdentity(identityId: unknown): Promise<void> {
     .catch(err => logger.warn({ err, identityId }, 'Could not remove an identity after a failed sign-up'))
 }
 
-/** Active memberships this person holds outside `orgId`. */
-export async function activeMembershipsElsewhere(identityId: unknown, orgId: unknown): Promise<number> {
-  return User.countDocuments({ identityId, orgId: { $ne: orgId }, isActive: true }).exec()
+/**
+ * B40 (mend 5): the states of a join that count as a membership of its organisation. A join of an organisation that
+ * lives on its own server, recorded here (`member-join.service.ts#acceptNodeInvite`), becomes that organisation's
+ * membership when the server takes it, and a member's join (`existingMember`) the membership the server holds, with its
+ * role and operator code. So the person is shared from the moment it is recorded, not from the moment the server
+ * took it: `accepted`, `joined`, and `ended`, which a late `joined` still takes (`member-join.service.ts#movableFrom`).
+ * Only a `refused` join gives nothing. ⚠ Without it, the admin of the one organisation the person works in here could
+ * set their password while the join waits, and sign in as them once the server adopted the membership.
+ */
+export const JOIN_STATES_HELD = ['accepted', 'joined', 'ended'] as const
+
+/**
+ * Active memberships this person holds outside `orgId`, and the joins recorded for them of another organisation
+ * ({@link JOIN_STATES_HELD}). Read in `session` when one is given: an admin's edit asks again inside its write.
+ */
+export async function activeMembershipsElsewhere(identityId: unknown, orgId: unknown, session?: ClientSession): Promise<number> {
+  const members = await User.countDocuments({ identityId, orgId: { $ne: orgId }, isActive: true }).session(session ?? null).exec()
+  const joins = await Invite.countDocuments({
+    origin: 'node', 'join.identityId': identityId, 'join.state': { $in: [...JOIN_STATES_HELD] }, orgId: { $ne: orgId },
+  }).session(session ?? null).exec()
+  return members + joins
 }
 
-/** An org admin may set a person's password, email or name only while they work nowhere else. */
-export async function canOrgAdminManageCredentials(identityId: unknown, orgId: unknown): Promise<boolean> {
-  return (await activeMembershipsElsewhere(identityId, orgId)) === 0
+/** An org admin may set a person's password, email or name only while they work nowhere else, and join nowhere else. */
+export async function canOrgAdminManageCredentials(identityId: unknown, orgId: unknown, session?: ClientSession): Promise<boolean> {
+  return (await activeMembershipsElsewhere(identityId, orgId, session)) === 0
+}
+
+/**
+ * Of these people, those who work in another organisation than `orgId`, or join one ({@link activeMembershipsElsewhere}
+ * for many at once): the users list marks them, and its form leaves their password, email and name alone.
+ */
+export async function peopleSharedElsewhere(identityIds: readonly unknown[], orgId: unknown): Promise<Set<string>> {
+  if (!identityIds.length) return new Set()
+  const [members, joins] = await Promise.all([
+    User.distinct('identityId', { identityId: { $in: identityIds }, orgId: { $ne: orgId }, isActive: true }).exec(),
+    Invite.distinct('join.identityId', {
+      origin: 'node', 'join.identityId': { $in: identityIds }, 'join.state': { $in: [...JOIN_STATES_HELD] }, orgId: { $ne: orgId },
+    }).exec(),
+  ])
+  return new Set([...members, ...joins].map(String))
 }
 
 /**
@@ -422,9 +456,11 @@ export async function applyAdminIdentityEdit(
   if (emailChange && (await emailInUse(edit.email!, { userId: member._id, identityId: member.identityId }))) {
     throw new IdentityError('email_taken')
   }
-  if (member.identityId && !(await canOrgAdminManageCredentials(member.identityId, orgId))) {
-    if (edit.password || emailChange || !editsSelf(member, caller)) throw new IdentityError('identity_shared')
-  }
+  // What a shared person refuses: their password and email, and their name unless it is the admin's own.
+  const sharedRefusal = async (session?: ClientSession): Promise<boolean> =>
+    !!member.identityId && (!!edit.password || emailChange || !editsSelf(member, caller))
+    && !(await canOrgAdminManageCredentials(member.identityId, orgId, session))
+  if (await sharedRefusal()) throw new IdentityError('identity_shared')
 
   const passwordHash = edit.password ? await Bun.password.hash(edit.password) : undefined
   if (!member.identityId) {
@@ -456,7 +492,13 @@ export async function applyAdminIdentityEdit(
     }
   }
   try {
-    await Identity.updateOne({ _id: member.identityId }, update).exec()
+    // B40 (mend 5): asked again in the write's own transaction. A join recorded for the person meanwhile writes the
+    // person in its transaction too (`member-join.service.ts#acceptNodeInvite`), so one of the two gives way: this
+    // edit then reads the join and is refused, or the join reads the changed credential and is not recorded.
+    await inTransaction(async session => {
+      if (await sharedRefusal(session)) throw new IdentityError('identity_shared')
+      await Identity.updateOne({ _id: member.identityId }, update, { session }).exec()
+    }, { attempts: 1 })
   } catch (err: any) {
     if (err?.code === 11000) throw new IdentityError('email_taken')
     throw err
