@@ -586,7 +586,10 @@ fn start_turn_reporter(app: &AppHandle) {
 /// ⚠ `deferred` is a promise, and the shell keeps it (lgr#976): the press becomes an
 /// `InstallRequest` that the background loop carries out once the till is free, with automatic
 /// updates on or off.
-#[tauri::command]
+///
+/// ⚠ B56: off the main thread (`async`). The turn holds this call for the notice's 10 seconds, and
+/// *Not now* (`update_not_now`) and the notice's window both need the main thread meanwhile.
+#[tauri::command(async)]
 fn install_update(app: AppHandle, version: String) -> Result<String, String> {
     let running = app.package_info().version.to_string();
     let state = app.state::<AppState>();
