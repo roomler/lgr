@@ -125,6 +125,8 @@ export const inviteController = new Elysia()
     async ({ params: { orgId }, body, user, status }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
       if (!can(user, 'invites.manage')) return status(403, { message: 'Admin only' })
+      // Who gives the role (FR-27.8), as `role.service` reads the session's person.
+      const actor = user as any
 
       // #510: an address that is sent must be one. A blank one used to make the invite an open link
       // with unlimited uses, which anyone holding it could join through.
@@ -144,6 +146,17 @@ export const inviteController = new Elysia()
         if (body.assignRoleId !== undefined) return status(422, { code: 'member_keeps_role', message: 'A member keeps the role they hold: the invitation names none.' })
         const member = await heldMember(orgId, body.memberId)
         if (!member) return status(404, { code: 'member_not_found', message: 'This organization has no such member.' })
+        // Whoever accepts takes the membership with its role, so the inviter may give that role (FR-27.8), as for any
+        // invitation. A membership with no person keeps its own address, which `users.edit` may change, whatever role
+        // the member holds: without this, an editor could aim a higher role's invitation at an address of their own.
+        if (member.roleId) {
+          try {
+            await assertAssignable(actor, orgId, member.roleId)
+          } catch (e) {
+            if (e instanceof RoleRefusal) return status(e.status, e.body)
+            throw e
+          }
+        }
         // Whoever accepts becomes the person of that membership, with its role: the invitation goes to the address
         // this server holds for the member, so that an inviter never chooses who that is.
         if (!member.address || (targetEmail !== undefined && normalizeEmail(targetEmail) !== member.address)) {
@@ -163,7 +176,7 @@ export const inviteController = new Elysia()
       let assignRoleId = body.assignRoleId
       if (!assignRoleId) {
         const fallback = await defaultRoleOf(orgId)
-        if (fallback) assignRoleId = await assertAssignable(user as any, orgId, fallback).then(() => fallback, () => undefined)
+        if (fallback) assignRoleId = await assertAssignable(actor, orgId, fallback).then(() => fallback, () => undefined)
       }
       if (!assignRoleId) {
         const member: any = await Role.findOne({ orgId, isBuiltin: true, templateKey: 'member' }, { _id: 1 }).lean().exec()
@@ -171,7 +184,7 @@ export const inviteController = new Elysia()
         assignRoleId = String(member._id)
       }
       try {
-        await assertAssignable(user as any, orgId, assignRoleId)
+        await assertAssignable(actor, orgId, assignRoleId)
       } catch (e) {
         if (e instanceof RoleRefusal) return status(e.status, e.body)
         throw e

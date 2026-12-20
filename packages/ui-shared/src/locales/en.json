@@ -1330,7 +1330,10 @@
         "member_address": "A member is invited at the address this server holds for them.",
         "member_invited": "This member has an invitation to lgrai.app already. See Invitations.",
         "member_invite_linked_only": "Only a server linked to lgrai.app invites a member it holds.",
-        "member_keeps_role": "A member keeps the role they hold: the invitation names none."
+        "member_keeps_role": "A member keeps the role they hold: the invitation names none.",
+        "administrator_only": "Only an Administrator invites a member who holds the Administrator role or the right to manage roles.",
+        "beyond_your_role": "This member's role allows more than your own: someone who holds that role invites them.",
+        "role_not_found": "This member's role is no longer in this organization. Give them a role first."
       }
     },
     "sendInvite": "Send Invite",
@@ -1384,7 +1387,9 @@
         "address_held": "A person of this server holds that address, and lgrai.app does not know them.",
         "member_id_taken": "Another membership on this server already has the id of this invitation.",
         "already_member": "The person is already a member of this organization.",
-        "withdrawn": "The invitation was withdrawn on this server."
+        "withdrawn": "The invitation was withdrawn on this server.",
+        "member_changed": "The member this invitation named is no longer as invited: the membership is gone, its person has an lgrai.app account, or its address changed. Nobody was added.",
+        "member_shared": "The member's person on this server also holds a membership of another organization here, so this membership could not take their lgrai.app account. Nobody was added."
       },
       "joinWaits": {
         "address_untold": "The person accepted on lgrai.app, but another person already has that address on this server. The join goes on by itself once that address is changed, or you can withdraw the invitation.",
@@ -1464,6 +1469,7 @@
       "already_invited": "That address already has an invitation to this organization. Withdraw it before you invite again.",
       "member_id_taken": "lgrai.app already holds a membership under this invitation's id. Invite again: the new invitation gets a new id.",
       "proposal_conflict": "lgrai.app already recorded another invitation under this id. Invite again: the new invitation gets a new id.",
+      "member_person_known": "lgrai.app already knows this member's person: they have an account there, and this membership is linked from there. Nothing was sent.",
       "one_address": "On a server linked to lgrai.app an invitation names one address and is used once.",
       "inviter_unknown": "lgrai.app does not know you as an active member of this organization, so it cannot send an invitation in your name. Sign out and sign in again.",
       "invalid_expiry": "An invitation lasts from 1 to 720 hours.",
@@ -6516,6 +6522,8 @@
         "member_id_taken": "The organization's server already has another member under this invitation.",
         "already_member": "You are already a member of this organization on its server: sign in there.",
         "withdrawn": "The administrator withdrew the invitation on the organization's server.",
+        "member_changed": "The membership this invitation was for has changed on the organization's server, so you were not added. Ask the person who invited you.",
+        "member_shared": "The organization's server could not give you this membership, as its person there also belongs to another organization on that server. Ask the person who invited you.",
         "other": "The organization's server could not add you."
       },
       "endedTitle": "The invitation ended",

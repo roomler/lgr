@@ -224,7 +224,7 @@ function openInvite() {
   }
 }
 /** FR-20 B40: the refusals of a member's invitation that the route makes itself, each with words of this page. */
-const MEMBER_INVITE_CODES = ['member_not_found', 'member_address', 'member_invited', 'member_invite_linked_only', 'member_keeps_role']
+const MEMBER_INVITE_CODES = ['member_not_found', 'member_address', 'member_invited', 'member_invite_linked_only', 'member_keeps_role', 'administrator_only', 'beyond_your_role', 'role_not_found']
 const memberInviting = ref<string | null>(null)
 /**
  * FR-20 B40: invite a member this linked server made before invitations, at the address it holds for them, so that

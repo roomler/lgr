@@ -86,22 +86,33 @@ export interface HeldMember {
   id: string
   /** The address this server holds for the member: the only one the invitation goes to. */
   address: string
+  /** The person the membership names, when it names one: the cloud refuses a person it knows (`member_person_known`). */
+  iid?: string
   roleId?: string
 }
 
-/** B40: a member of the org, with the address this server holds for them (their person's, else the membership's). */
+/**
+ * B40: the address this server holds for a member (their person's, else the membership's own), normalised, and the
+ * person the membership names. The route invites at it, and the join's adoption checks it again (`member-join-take`).
+ */
+export async function addressOfMember(member: { identityId?: unknown; email?: string | null }): Promise<{ address: string; iid?: string }> {
+  const person = member.identityId ? await Identity.findById(member.identityId, { email: 1 }).lean<{ email?: string }>().exec() : null
+  return { address: normalizeEmail(person?.email ?? member.email ?? ''), ...(member.identityId ? { iid: String(member.identityId) } : {}) }
+}
+
+/** B40: a member of the org, with the address this server holds for them and the person it names. */
 export async function heldMember(orgId: string, memberId: string): Promise<HeldMember | null> {
   const member = await User.findOne({ _id: memberId, orgId }, { identityId: 1, email: 1, roleId: 1 }).lean<{ _id: unknown; identityId?: unknown; email?: string; roleId?: unknown }>().exec()
   if (!member) return null
-  const person = member.identityId ? await Identity.findById(member.identityId, { email: 1 }).lean<{ email?: string }>().exec() : null
-  return { id: String(member._id), address: normalizeEmail(person?.email ?? member.email ?? ''), ...(member.roleId ? { roleId: String(member.roleId) } : {}) }
+  return { id: String(member._id), ...(await addressOfMember(member)), ...(member.roleId ? { roleId: String(member.roleId) } : {}) }
 }
 
 /**
  * B40: the invitation that gives its person to a membership this server made before B29, a person the cloud
  * never sanctioned. The route found the member, pinned the address and checked that no other item of the member
  * stands ({@link memberItemFree}). Its `proposalId` is that membership's id, so the join comes back to it and
- * makes none (`member-join-verdict.ts`, adopt), and the cloud checks that its copy names no person. The member
+ * makes none (`member-join-verdict.ts`, adopt), and the cloud checks that its copy names no person and that it does not
+ * know the person the membership names here (`memberIid`), which only the cloud can tell. The member
  * keeps their role, which the item names only for the cloud's page. A second at once fails on the item's id.
  */
 export async function proposeForMember(req: Omit<InvitationRequest, 'assignRoleId' | 'targetEmail'>, member: HeldMember): Promise<RouteAnswer> {
@@ -109,7 +120,7 @@ export async function proposeForMember(req: Omit<InvitationRequest, 'assignRoleI
   if (!req.inviter.iid) return refusal(403, 'inviter_unknown')
   const hours = req.expiresInHours
   if (hours !== undefined && !(Number.isInteger(hours) && hours >= 1 && hours <= MAX_EXPIRY_HOURS)) return refusal(422, 'invalid_expiry')
-  return queue(req, member.id, member.address, member.roleId, { existingMember: true })
+  return queue(req, member.id, member.address, member.roleId, { existingMember: true, ...(member.iid ? { memberIid: member.iid } : {}) })
 }
 
 /**
@@ -124,7 +135,7 @@ export async function memberItemFree(orgId: string, memberId: string): Promise<b
 }
 
 /** One `invite` item, sent at once: message 1 as the cloud takes it, and what the administrator is told. */
-async function queue(req: Pick<InvitationRequest, 'orgId' | 'inviter' | 'expiresInHours'>, proposalId: string, targetEmail: string, assignRoleId: string | undefined, extra: { existingMember?: true } = {}): Promise<RouteAnswer> {
+async function queue(req: Pick<InvitationRequest, 'orgId' | 'inviter' | 'expiresInHours'>, proposalId: string, targetEmail: string, assignRoleId: string | undefined, extra: { existingMember?: true; memberIid?: string } = {}): Promise<RouteAnswer> {
   const hours = req.expiresInHours
   const role = assignRoleId ? await Role.findOne({ _id: assignRoleId, orgId: req.orgId }, { name: 1 }).lean<{ name?: string }>().exec() : null
   const roleLabel = fitRoleLabel(role?.name)

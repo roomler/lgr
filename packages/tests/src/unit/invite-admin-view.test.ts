@@ -221,7 +221,7 @@ describe('the list of a linked server (property 5)', () => {
       ...view.JOIN_WAITS.map((reason): [Record<string, unknown>, Record<string, unknown>] =>
         [{ state: 'join_waiting', reason, waitingSince: at }, { stateKey: S('join_waiting'), color: 'warning', details: [{ key: R(`joinWaits.${reason}`) }, { key: R('waitingSince'), params: { date: '[2026-12-08]' } }], link: null }]),
     ]
-    expect(cases.length).toBe(9)
+    expect(cases.length).toBe(11)
     for (const [row, shown] of cases) expect({ row, shown: view.rowView({ ...base, ...row }, date) }).toEqual({ row, shown: { role: 'r1', by: 'An Admin', ...shown } })
   })
 

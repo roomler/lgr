@@ -13,7 +13,7 @@
  * `services/biz/identity/member-join.service.ts`: the web package never imports a server file, and the unit test
  * compares the two lists.
  */
-export const JOIN_REFUSALS = ['address_held', 'member_id_taken', 'already_member', 'withdrawn'] as const
+export const JOIN_REFUSALS = ['address_held', 'member_id_taken', 'already_member', 'withdrawn', 'member_changed', 'member_shared'] as const
 /** Why nobody took an acceptance. A MIRROR of `JOIN_ENDINGS` in the same file. */
 export const JOIN_ENDINGS = ['home_changed', 'not_taken'] as const
 

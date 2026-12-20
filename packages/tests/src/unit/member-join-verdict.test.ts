@@ -14,7 +14,7 @@ const ORG = 'a00000000000000000000001'
 const OTHER_ORG = 'a00000000000000000000002'
 const PERSON = 'b00000000000000000000001'
 const SOMEONE = 'b00000000000000000000002'
-const JOIN = { orgId: ORG, person: { iid: PERSON } }
+const JOIN = { orgId: ORG, person: { iid: PERSON, email: 'lena@shop.test' } }
 
 /** A linked server where the org lives, holding nothing of this join: TAKE. */
 const clear: JoinFacts = { linked: true, homeHere: true, item: null, memberRow: null, otherMembership: false, addressHeldBy: null, addressInOrg: false }
@@ -30,6 +30,13 @@ const withdrawn = { state: 'withdrawn' }
 const heldKnown = { iid: SOMEONE, cloudKnows: true }
 const heldUnknown = { iid: SOMEONE, cloudKnows: false }
 const heldUntold = { iid: SOMEONE, cloudKnows: null }
+
+// B40: the membership the item named (`held`), its local person, and what the adoption is checked against.
+const ADOPT: JoinVerdict = { verdict: 'adopt' }
+const LOCAL = 'b00000000000000000000003'
+const named = { orgId: ORG, identityId: LOCAL }
+const asInvited = { personKnown: false, address: 'lena@shop.test', invited: 'lena@shop.test', shared: false }
+const b40 = (over: Partial<JoinFacts> = {}, member: Partial<typeof asInvited> = {}): Partial<JoinFacts> => ({ held: true, memberRow: named, heldMember: { ...asInvited, ...member }, ...over })
 
 const ROWS: Array<[string, Partial<JoinFacts>, JoinVerdict]> = [
   ['nothing of the join is here: take', {}, TAKE],
@@ -93,6 +100,21 @@ const ROWS: Array<[string, Partial<JoinFacts>, JoinVerdict]> = [
   ['the address held by a person the cloud knows, and in this org: wait for the identity feed', { addressHeldBy: heldKnown, addressInOrg: true }, wait('address_governed')],
   ['the address held by a person the cloud does not know, and in this org: refused', { addressHeldBy: heldUnknown, addressInOrg: true }, refuse('address_held')],
   ['the address held by a person nothing here tells of, and in this org: wait', { addressHeldBy: heldUntold, addressInOrg: true }, wait('address_untold')],
+
+  // B40: the membership the item named is adopted only as it was invited.
+  ['B40: the membership the item named, as invited: adopt', b40(), ADOPT],
+  ['B40: one that names no person, at its own address: adopt', b40({ memberRow: { orgId: ORG, identityId: null } }), ADOPT],
+  ['B40: its own local person holds the address: adopt', b40({ addressHeldBy: { iid: LOCAL, cloudKnows: null } }), ADOPT],
+  ['B40: a membership of another org under the id: member_id_taken', b40({ memberRow: { orgId: OTHER_ORG, identityId: LOCAL } }), refuse('member_id_taken')],
+  ['B40: an item that named a membership which is gone: refused, never taken', b40({ memberRow: null, heldMember: undefined }), refuse('member_changed')],
+  ['B40: nothing read of the membership: refused', b40({ heldMember: undefined }), refuse('member_changed')],
+  ['B40: its person is one the cloud knows: refused', b40({}, { personKnown: true }), refuse('member_changed')],
+  ['B40: its address is no longer the join\'s: refused', b40({}, { address: 'moved@shop.test' }), refuse('member_changed')],
+  ['B40: the item invited another address: refused', b40({}, { invited: 'old@shop.test' }), refuse('member_changed')],
+  ['B40: its person holds another membership here: refused', b40({}, { shared: true }), refuse('member_shared')],
+  ['B40: a withdrawn item refuses first', b40({ item: withdrawn }, { shared: true }), refuse('withdrawn')],
+  ['B40: the person holds another membership of the org: already_member', b40({ otherMembership: true }), refuse('already_member')],
+  ['B40: another person holds the address: wait', b40({ memberRow: { orgId: ORG, identityId: null }, addressHeldBy: heldUntold }), wait('address_untold')],
 ]
 
 describe('what a linked server does with a join (joinVerdict)', () => {

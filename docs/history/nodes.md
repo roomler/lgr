@@ -2036,10 +2036,23 @@ ways to change a password answered `edit_on_lgrai` for someone the cloud had no 
   `POST /org/:orgId/invite { memberId }` (`invite.controller.ts`, `invite-proposal.service.ts#proposeForMember`): an
   `invite` item under the membership's id, flagged `existingMember`, at the member's own address.
 - The cloud (`invite-relay.service.ts#memberIdRefusal`) lifts `member_id_taken` only for such a proposal and a copy of
-  that org that names no person; one that names a person is `already_member`.
-- The server's round adopts the join (`member-join-take.service.ts#adopt`): the local person and their local
-  credentials go, the cloud's person is written as a take writes one, and their memberships here point at it. The
+  that org that names no person; one that names a person is `already_member`. The proposal names the membership's
+  person (`memberIid`), and one the cloud knows is `member_person_known`, whatever the copy says: the copy can name no
+  person while the server's membership names a known one (made for a known person outside a join), and accepting would
+  have given that person's membership to whoever held the address invited.
+- The route holds the inviter to the member's role (`assertAssignable`), as a plain invitation: a membership with no
+  person keeps its own address, which `users.edit` changes whatever role the member holds.
+- The server's round adopts the join (`member-join-take.service.ts#adopt`) only as it was invited
+  (`member-join-verdict.ts#adoptionRefusal`): the membership's person is local (no credential the cloud delivered, no
+  join taken for them), at the address the item invited, which is the join's, and holds no other membership here.
+  Otherwise `member_changed`, or `member_shared` for a person with another membership, which no inviter of that
+  organisation saw. An item whose membership is gone is `member_changed`, never taken. The cloud's person is written
+  as a take writes one, the one membership points at it, and the local person and their local credentials go when it
+  was their last. A duplicate key in the transaction is a refusal (`already_member`, `address_held`), never a failure
+  every round repeats. The audit entry names the local person replaced and the cloud's person (`identityId`). The
   acknowledgement links the cloud's copy in place (`apply.ts#linkHeld`), and a page that brings the link first gives
   the copy the person's address and names (`apply.ts#membership`).
+- A verifier found the first version gave a known person's membership, and every membership of the local person in
+  other orgs, to whoever accepted; the mend round (same PR) added the checks above.
 - Tests: `linked-invite.flow.test.ts`, the B40 describes, among them the journey across a cloud and a server in one
   test (`twoSides`: each side's database waits in memory while the other acts).

@@ -65,12 +65,19 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
 - `POST /org/:orgId/invite { memberId }` on a linked server proposes an invitation whose `proposalId` IS that
   membership's id (`existingMember` on the item and on the cloud's row), at the address the server holds for the
   member and no other (`member_address`), with no role (`member_keeps_role`), one item a member (`member_invited`, a
-  refused one is replaced). The cloud records it only when its copy of that id is of that org and names no person.
+  refused one is replaced), and only for a role the inviter may give (`assertAssignable`). The cloud records it only
+  when its copy of that id is of that org and names no person, and the person the membership names (`memberIid`) is
+  not one it knows (`member_person_known`).
 - ⚠ **Accepting it never makes a second membership**: the join comes back under the membership's own id and is
   ADOPTED (`member-join-verdict.ts`), never taken: a person holding another membership of the org is refused
   `already_member`, and the cloud's copy is linked in place (`apply.ts#linkHeld`), its `{identityId, orgId}` index
-  holding one per person. The adoption deletes the local person and their local credentials, and points every
-  membership of theirs on that server at the cloud's person; one in an org not homed there fails it.
+  holding one per person. An item whose membership is gone is refused `member_changed`, never taken.
+- ⚠ **The adoption moves one membership, and only as invited** (`adoptionRefusal`): its person is local (nothing here
+  says the cloud knows them: `member-join-take.service.ts#cloudKnowsPerson`), still at the address invited, which is
+  the join's (both normalised), else `member_changed`; a person who holds another membership here, in any org, is
+  `member_shared`, never moved with it. The local person and their local credentials go only with their last
+  membership. A duplicate key in its transaction is a refusal, never a failure every round repeats.
+- ⚠ A new join refusal code reaches the cloud first: one it does not know refuses the whole acknowledgement (`ackProblem`).
 
 ## Each browser tab keeps its own org (the SPAs, Phase 3)
 

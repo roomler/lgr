@@ -33,6 +33,11 @@ export interface ProposeInviteBody {
   expiresInHours?: number
   /** B40: `proposalId` is the id of a membership the server holds already, whose person global never sanctioned. */
   existingMember?: boolean
+  /**
+   * B40, with `existingMember`: the person that membership names on the server, when it names one. Global refuses one it
+   * knows (`member_person_known`): that person has their account here, and their membership is linked by the pages.
+   */
+  memberIid?: string
 }
 
 export type InviteRelayAnswer =
@@ -91,8 +96,18 @@ async function isMemberAlready(orgId: string, address: string, except?: string):
  * any org. B40: a membership the server held before B29 (`existingMember`) may be one, of THIS org and naming
  * no person; at the Control link level global has no copy of it at all. One that names a person has the
  * person global sanctioned already: there is nothing to give it, and the answer is `already_member`.
+ *
+ * ⚠ Global's copy can name no person while the server's membership names one global knows (a membership made for a
+ * known person outside a join, whose link the mirror dropped). Accepting would give that person's membership to
+ * whoever holds the address invited, so a flagged proposal names the person (`memberIid`), and one global knows is
+ * refused, whatever the copy says or whether there is one: `member_person_known`.
  */
 async function memberIdRefusal(body: ProposeInviteBody): Promise<InviteRelayAnswer | null> {
+  if (body.existingMember === true && body.memberIid !== undefined) {
+    if (!/^[0-9a-f]{24}$/.test(body.memberIid) || (await Identity.exists({ _id: body.memberIid }).exec())) {
+      return refuse(409, 'member_person_known', 'That member\'s person has an account on lgrai.app already: they sign in with it, and their membership is linked from there.')
+    }
+  }
   const held: any = await User.findOne({ _id: body.proposalId }, { orgId: 1, identityId: 1 }).lean().exec()
   if (!held) return null
   if (body.existingMember !== true || String(held.orgId) !== body.orgId) return refuse(409, 'member_id_taken', 'That id is a membership already.')

@@ -2005,7 +2005,10 @@
         "member_address": "Ein Mitglied wird an die Adresse eingeladen, die dieser Server für es führt.",
         "member_invited": "Dieses Mitglied hat bereits eine Einladung zu lgrai.app. Siehe Einladungen.",
         "member_invite_linked_only": "Nur ein mit lgrai.app verbundener Server lädt ein Mitglied ein, das er führt.",
-        "member_keeps_role": "Ein Mitglied behält seine Rolle: Die Einladung nennt keine."
+        "member_keeps_role": "Ein Mitglied behält seine Rolle: Die Einladung nennt keine.",
+        "administrator_only": "Nur die Administration lädt ein Mitglied mit der Administratorrolle oder dem Recht zur Rollenverwaltung ein.",
+        "beyond_your_role": "Die Rolle dieses Mitglieds erlaubt mehr als Ihre eigene: Einladen kann es nur jemand mit dieser Rolle.",
+        "role_not_found": "Die Rolle dieses Mitglieds gibt es in dieser Organisation nicht mehr. Geben Sie ihm zuerst eine Rolle."
       }
     },
     "sendInvite": "Einladung senden",
@@ -2059,7 +2062,9 @@
         "address_held": "Eine Person dieses Servers hat diese Adresse, und lgrai.app kennt sie nicht.",
         "member_id_taken": "Eine andere Mitgliedschaft auf diesem Server hat bereits die ID dieser Einladung.",
         "already_member": "Die Person ist bereits Mitglied dieser Organisation.",
-        "withdrawn": "Die Einladung wurde auf diesem Server zurückgezogen."
+        "withdrawn": "Die Einladung wurde auf diesem Server zurückgezogen.",
+        "member_changed": "Das Mitglied, das diese Einladung nannte, ist nicht mehr wie eingeladen: Die Mitgliedschaft ist weg, ihre Person hat ein Konto bei lgrai.app, oder ihre Adresse hat sich geändert. Niemand wurde hinzugefügt.",
+        "member_shared": "Die Person des Mitglieds hat auf diesem Server auch eine Mitgliedschaft in einer anderen Organisation, daher konnte diese Mitgliedschaft ihr lgrai.app-Konto nicht übernehmen. Niemand wurde hinzugefügt."
       },
       "joinWaits": {
         "address_untold": "Die Person hat auf lgrai.app angenommen, aber eine andere Person auf diesem Server hat diese Adresse bereits. Der Beitritt geht von selbst weiter, sobald diese Adresse geändert ist, oder Sie ziehen die Einladung zurück.",
@@ -2139,6 +2144,7 @@
       "already_invited": "Diese Adresse hat bereits eine Einladung in diese Organisation. Ziehen Sie sie zurück, bevor Sie erneut einladen.",
       "member_id_taken": "lgrai.app führt unter der Kennung dieser Einladung bereits eine Mitgliedschaft. Laden Sie erneut ein: Die neue Einladung erhält eine neue Kennung.",
       "proposal_conflict": "lgrai.app hat unter dieser Kennung bereits eine andere Einladung erfasst. Laden Sie erneut ein: Die neue Einladung erhält eine neue Kennung.",
+      "member_person_known": "lgrai.app kennt die Person dieses Mitglieds bereits: Sie hat dort ein Konto, und diese Mitgliedschaft wird von dort verknüpft. Es wurde nichts gesendet.",
       "one_address": "Auf einem mit lgrai.app verbundenen Server gilt eine Einladung für eine Adresse und wird einmal verwendet.",
       "inviter_unknown": "lgrai.app kennt Sie nicht als aktives Mitglied dieser Organisation und kann daher keine Einladung in Ihrem Namen senden. Melden Sie sich ab und wieder an.",
       "invalid_expiry": "Eine Einladung gilt 1 bis 720 Stunden.",
@@ -6516,6 +6522,8 @@
         "member_id_taken": "Der Server der Organisation hat unter dieser Einladung bereits ein anderes Mitglied.",
         "already_member": "Sie sind auf dem Server dieser Organisation bereits Mitglied: Melden Sie sich dort an.",
         "withdrawn": "Die Administration hat die Einladung auf dem Server der Organisation zurückgezogen.",
+        "member_changed": "Die Mitgliedschaft, für die diese Einladung galt, hat sich auf dem Server der Organisation geändert, daher wurden Sie nicht hinzugefügt. Fragen Sie die Person, die Sie eingeladen hat.",
+        "member_shared": "Der Server der Organisation konnte Ihnen diese Mitgliedschaft nicht geben, da ihre Person dort auch zu einer anderen Organisation auf diesem Server gehört. Fragen Sie die Person, die Sie eingeladen hat.",
         "other": "Der Server der Organisation konnte Sie nicht hinzufügen."
       },
       "endedTitle": "Die Einladung ist beendet",

@@ -10,7 +10,8 @@ import type { JoinRefusal } from './member-join.service.js'
  *   acknowledgement was lost); acknowledged `joined` again.
  * - **adopt** (B40): the membership under the join's id is one this server made before B29, and the
  *   invitation named it (`held`): it takes the join's person in place of its local one, and no membership
- *   is made; acknowledged `joined`.
+ *   is made; acknowledged `joined`. Only while it is as it was invited ({@link adoptionRefusal}): its person
+ *   is local, at the address the invitation went to, which is the join's, and holds no other membership here.
  * - **refuse**: one of the cloud's reasons (`JOIN_REFUSALS`); acknowledged `refused`. Nothing is tried
  *   again by itself.
  * - **wait**: nothing is written and nothing acknowledged; a later round decides.
@@ -30,6 +31,8 @@ export interface JoinFacts {
   memberRow: { orgId: string; identityId: string | null } | null
   /** B40: this server's invite item of the join named that membership as one it held (`existingMember`). */
   held: boolean
+  /** B40: the membership the item named, as this server holds it now, when it is there (`held` and `memberRow`). */
+  heldMember?: HeldMemberFacts
   /** The join's person holds another membership in the join's org. */
   otherMembership: boolean
   /**
@@ -42,6 +45,36 @@ export interface JoinFacts {
    * join's membership cannot be written beside it (an address is one membership's in an org).
    */
   addressInOrg: boolean
+}
+
+/** B40: what an adoption is checked against, read from the membership the invitation named and its person. */
+export interface HeldMemberFacts {
+  /**
+   * The membership names a person here that something on this server says the cloud knows (a credential the cloud
+   * delivered, or a join this server took for them). Such a person has their account already: the membership is
+   * linked by the cloud's pages, never adopted.
+   */
+  personKnown: boolean
+  /** The address this server holds for the member now (their person's, else the membership's own), normalised. */
+  address: string
+  /** The address the invitation went to (the item's `targetEmail`), normalised. */
+  invited: string
+  /** The membership's person holds another membership on this server, of any organisation. */
+  shared: boolean
+}
+
+/**
+ * B40: why the membership the invitation named cannot be adopted, or null. The person who accepted proved the address
+ * the invitation went to: it must still be the member's, and the member's person must be one the cloud never knew.
+ * Otherwise whoever holds an old address would take a known person's membership (`member_changed`). A person here who
+ * holds memberships of other organisations keeps them, and with them the address, which the cloud's person cannot
+ * then take (`member_shared`).
+ */
+export function adoptionRefusal(joinAddress: string | undefined, m: HeldMemberFacts | undefined): JoinRefusal | null {
+  if (!m || m.personKnown) return 'member_changed'
+  if (!joinAddress || !m.address || m.address !== joinAddress || m.invited !== joinAddress) return 'member_changed'
+  if (m.shared) return 'member_shared'
+  return null
 }
 
 /** Why a join waits: never sent. */
@@ -60,7 +93,7 @@ export type JoinVerdict =
   | { verdict: 'refuse'; reason: JoinRefusal }
   | { verdict: 'wait'; why: JoinWait }
 
-export function joinVerdict(join: { orgId: string; person: { iid: string } }, facts: JoinFacts): JoinVerdict {
+export function joinVerdict(join: { orgId: string; person: { iid: string; email?: string } }, facts: JoinFacts): JoinVerdict {
   if (!facts.linked) return { verdict: 'wait', why: 'not_linked' }
   if (!facts.homeHere) return { verdict: 'wait', why: 'not_home' }
   // What exists is acknowledged, whatever the item says: a membership already this person's is present.
@@ -74,7 +107,14 @@ export function joinVerdict(join: { orgId: string; person: { iid: string } }, fa
   // Only a withdrawal refuses: after a move the new server holds no item of what the old one proposed, and an
   // item given up after 45 days was never withdrawn by anybody.
   if (facts.item?.state === 'withdrawn') return { verdict: 'refuse', reason: 'withdrawn' }
+  // B40: an item that named a membership which is gone is never taken: a take would make a new one, with the role
+  // the item recorded and no check of it.
+  if (facts.held && !row) return { verdict: 'refuse', reason: 'member_changed' }
   if (facts.otherMembership) return { verdict: 'refuse', reason: 'already_member' }
+  if (row) {
+    const refusal = adoptionRefusal(join.person.email, facts.heldMember)
+    if (refusal) return { verdict: 'refuse', reason: refusal }
+  }
   // The membership's own local person, whom the adoption replaces, holds the address by right.
   const holder = facts.addressHeldBy && !(row && facts.addressHeldBy.iid === row.identityId) ? facts.addressHeldBy : null
   if (holder) {

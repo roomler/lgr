@@ -1,20 +1,21 @@
 import { config } from 'config'
 import { Identity, LocalCredential, Outbox, Role, User, type OutboxJoin } from 'db/models'
-import { homeOf, homeScope, thisNode } from 'db/home/home'
+import { homeOf, thisNode } from 'db/home/home'
 import type { ClientSession } from 'mongoose'
 import { logger } from '../../logger/logger.js'
 import { giveStartingRole, roleHistoryEntry } from '../access/role.service.js'
 import { createAuditEntry, systemActor } from '../audit-log.service.js'
 import { isLinkedMaster } from '../node/link.js'
 import { fetchWithTimeout } from '../outbound-fetch.js'
+import { addressOfMember } from '../relay/invite-proposal.service.js'
 import { backoff, readNodeToken, type NodeToken } from '../relay/outbox-worker.js'
 import { allocateOperatorCode } from '../sequence.service.js'
-import { inTransaction } from '../transaction.js'
+import { inTransaction, isDuplicateKey } from '../transaction.js'
 import { freeUsername, preferredUsername } from './account.service.js'
 import { normalizeEmail } from './email.js'
 import { afterPersonChange, personChanges, type IdentityChange } from './identity-feed.service.js'
 import { JOINS_PER_CALL, ackProblem, type JoinAck, type JoinRefusal, type MemberJoinItem } from './member-join.service.js'
-import { RECORDED_WAITS, joinVerdict, type JoinFacts, type JoinWait } from './member-join-verdict.js'
+import { RECORDED_WAITS, joinVerdict, type HeldMemberFacts, type JoinFacts, type JoinWait } from './member-join-verdict.js'
 import { revokeRefreshTokensOf } from './refresh-token.service.js'
 import { forgetIdentity } from './session.service.js'
 
@@ -35,7 +36,8 @@ import { forgetIdentity } from './session.service.js'
  * - A join already taken (its acknowledgement was lost) is present: it gets its starting role if it has
  *   none, by the same rule, and nothing else changes.
  * - B40: a join of an invitation that named a membership this server made before B29 adopts it (`adopt`):
- *   the membership takes the cloud's person, and no membership is made.
+ *   the membership takes the cloud's person, and no membership is made. Only that membership: its local person
+ *   keeps any other, and is refused then (`member_shared`), since the address stays theirs.
  * - The invite item of the join, when this server holds it, records what became of it (`OutboxJoin`):
  *   joined (in the take's own transaction), refused, or waiting for a person to end the wait. The list
  *   of invitations shows that record (`relay/invite-items.service.ts`).
@@ -92,12 +94,36 @@ async function record(j: MemberJoinItem, item: any, r: JoinRecord): Promise<void
   await Outbox.updateOne(itemOf(j), { $set: { join: recordOf(j, r) } }).exec()
 }
 
+/**
+ * B40: whether something on this server says the cloud knows this person. A person carries no mark of where they
+ * came from (see `readJoin`), so only two traces tell: a credential the cloud's feed delivered for them (set on
+ * lgrai.app), or a join this server took for them (they accepted an invitation there). Neither is there for a person
+ * this server made itself; a person a move brought may have neither, which the cloud's own check of the proposal
+ * covers (`invite-relay.service.ts#memberIdRefusal`, `member_person_known`).
+ */
+export async function cloudKnowsPerson(iid: unknown): Promise<boolean> {
+  if (await LocalCredential.exists({ identityId: iid, source: 'lgrai' }).exec()) return true
+  return !!(await Outbox.exists({ kind: 'invite', 'join.iid': String(iid), 'join.outcome': 'joined' }).exec())
+}
+
+/** B40: the membership the item named, and its person, as they are now: what the adoption is checked against. */
+async function heldMemberFacts(row: any, item: any): Promise<HeldMemberFacts> {
+  const { address, iid } = await addressOfMember(row)
+  return {
+    personKnown: iid ? await cloudKnowsPerson(iid) : false,
+    address,
+    invited: normalizeEmail(typeof item?.payload?.targetEmail === 'string' ? item.payload.targetEmail : ''),
+    shared: iid ? !!(await User.exists({ identityId: iid, _id: { $ne: row._id } }).exec()) : false,
+  }
+}
+
 /** What this server holds of a join: the facts of its verdict, and its item and id row for the action. */
 async function readJoin(j: MemberJoinItem, person: IdentityChange) {
   const home = await homeOf(j.orgId, { fresh: true })
   const here = thisNode()
   const item: any = await Outbox.findOne(itemOf(j), { state: 1, payload: 1, join: 1 }).lean().exec()
-  const row: any = await User.findById(j.userId, { orgId: 1, identityId: 1, operatorCode: 1, roleId: 1, createdAt: 1 }).lean().exec()
+  const row: any = await User.findById(j.userId, { orgId: 1, identityId: 1, email: 1, operatorCode: 1, roleId: 1, createdAt: 1 }).lean().exec()
+  const held = item?.payload?.existingMember === true
   const other = await User.exists({ orgId: j.orgId, identityId: person.iid, _id: { $ne: j.userId } }).exec()
   const holder: any = await Identity.findOne({ email: person.email, _id: { $ne: person.iid } }, { _id: 1 }).lean().exec()
   // A membership of the org with the address, not this person's: the membership could not be written beside it.
@@ -107,7 +133,8 @@ async function readJoin(j: MemberJoinItem, person: IdentityChange) {
     homeHere: !!here && home.home === here && home.state === 'active',
     item: item ? { state: String(item.state) } : null,
     memberRow: row ? { orgId: String(row.orgId), identityId: row.identityId ? String(row.identityId) : null } : null,
-    held: item?.payload?.existingMember === true,
+    held,
+    ...(held && row ? { heldMember: await heldMemberFacts(row, item) } : {}),
     otherMembership: !!other,
     // ⚠ Nothing on a server tells a person the cloud knows from one it does not: the identity feed and the move
     // recognise a person by id only, and no field of a person says where they came from. Null, so such a join
@@ -208,46 +235,65 @@ async function present(j: MemberJoinItem, person: IdentityChange, item: any, row
 }
 
 /**
- * B40: the join of an invitation that named a membership this server made before B29. In one transaction: the
- * membership's local person goes, with the credentials set here (they are set again on the cloud), the cloud's
- * person is written as a take writes one, and every membership of the local person here takes the cloud's person,
- * this one first and only while it still names the local one. Its id, role, operator code and user name stay:
- * the person takes the membership they hold, and none is made. A local person with a membership of an org that
- * does not live here fails the adoption, so that no membership is left naming a person who is gone.
+ * B40: the join of an invitation that named a membership this server made before B29. In one transaction: the cloud's
+ * person is written as a take writes one, and this membership, and no other, takes it while it still names the local
+ * person the verdict read. Its id, role, operator code and user name stay: the person takes the membership they hold,
+ * and none is made. The local person goes, with the credentials set here (they are set again on the cloud), only when
+ * this was their last membership here; the verdict refused one who holds another (`member_shared`), which no inviter
+ * of that organisation saw.
+ *
+ * A duplicate key inside it (a person or a membership another writer gave the address, or the person a membership of
+ * the organisation, after the verdict read) is said as a refusal, never a failure the next 30 days of rounds repeat.
  */
 async function adopt(j: MemberJoinItem, person: IdentityChange, item: any, row: any, now: Date): Promise<JoinApplied> {
   const local = row.identityId ? String(row.identityId) : null
   let changed: Record<string, unknown> | null = null
-  await inTransaction(async session => {
-    if (local) {
-      await LocalCredential.deleteMany({ identityId: local }, { session }).exec()
-      await Identity.deleteOne({ _id: local }, { session }).exec()
-    }
-    changed = await writePerson(person, session)
-    const held: any = await Identity.findById(person.iid).session(session).lean().exec()
-    if (!held) throw new Error('the person cannot be read back')
-    const fields = { identityId: held._id, email: held.email, firstName: held.firstName, lastName: held.lastName }
-    const moved = await User.updateOne({ _id: j.userId, orgId: j.orgId, identityId: local ?? null }, { $set: fields }, { session }).exec()
-    if (!moved.matchedCount) throw new Error('the membership changed meanwhile')
-    if (local) {
-      await User.updateMany({ identityId: local, ...(await homeScope()) }, { $set: fields }, { session }).exec()
-      if (await User.exists({ identityId: local }).session(session).exec()) throw new Error('the local person holds a membership of an organisation that does not live here')
-    }
-    if (item) {
-      const written = await Outbox.updateOne({ ...itemOf(j), state: { $ne: 'withdrawn' } }, { $set: { join: recordOf(j, { outcome: 'joined', at: now }) } }, { session }).exec()
-      if (!written.matchedCount) throw new Error('the invitation was withdrawn meanwhile')
-    }
-  })
-  if (local) {
+  let gone = false
+  try {
+    await inTransaction(async session => {
+      gone = false
+      // The address the verdict checked, read again inside: one changed since is decided afresh by the next round.
+      const holds: any = local
+        ? await Identity.findById(local, { email: 1 }).session(session).lean().exec()
+        : await User.findById(j.userId, { email: 1 }).session(session).lean().exec()
+      if (holds && normalizeEmail(holds.email ?? '') !== person.email) throw new Error('the member\'s address changed meanwhile')
+      // Their last membership here: the person and their local credentials go first, so that the address is free.
+      if (local && !(await User.exists({ identityId: local, _id: { $ne: j.userId } }).session(session).exec())) {
+        await LocalCredential.deleteMany({ identityId: local }, { session }).exec()
+        await Identity.deleteOne({ _id: local }, { session }).exec()
+        gone = true
+      }
+      changed = await writePerson(person, session)
+      const held: any = await Identity.findById(person.iid).session(session).lean().exec()
+      if (!held) throw new Error('the person cannot be read back')
+      const fields = { identityId: held._id, email: held.email, firstName: held.firstName, lastName: held.lastName }
+      const moved = await User.updateOne({ _id: j.userId, orgId: j.orgId, identityId: local ?? null }, { $set: fields }, { session }).exec()
+      if (!moved.matchedCount) throw new Error('the membership changed meanwhile')
+      if (item) {
+        const written = await Outbox.updateOne({ ...itemOf(j), state: { $ne: 'withdrawn' } }, { $set: { join: recordOf(j, { outcome: 'joined', at: now }) } }, { session }).exec()
+        if (!written.matchedCount) throw new Error('the invitation was withdrawn meanwhile')
+      }
+    })
+  } catch (e: any) {
+    if (!isDuplicateKey(e)) throw e
+    // The person holds a membership of the organisation already, or the address is another's here.
+    const reason: JoinRefusal = e?.keyPattern?.identityId ? 'already_member' : 'address_held'
+    logger.warn({ orgId: j.orgId, userId: j.userId, joinId: j.joinId, keyPattern: e?.keyPattern }, `Join: the adoption met a duplicate key, refused as ${reason}`)
+    await record(j, item, { outcome: 'refused', at: now, reason })
+    return { joinId: j.joinId, verdict: 'refuse', reason }
+  }
+  if (local && gone) {
     forgetIdentity(local)
     await revokeRefreshTokensOf(local)
   }
   if (changed && Object.keys(changed).length) await afterPersonChange(person, changed)
+  // FR-20 B40: who was replaced and who took over, by id (never a credential).
   createAuditEntry({
     orgId: j.orgId, ...(await inviterHere(j).then(actor => (actor ? { userId: actor } : { actor: systemActor('member-join') }))),
     action: 'update', module: 'admin', entityType: 'user', entityId: j.userId, entityName: `${person.firstName} ${person.lastName}`.trim(),
+    changes: { identityId: { from: local, to: person.iid } },
   })
-  logger.info({ orgId: j.orgId, userId: j.userId, joinId: j.joinId }, 'Join: a membership made here before invitations took its person from lgrai.app')
+  logger.info({ orgId: j.orgId, userId: j.userId, joinId: j.joinId, replaced: local, person: person.iid, removed: gone }, 'Join: a membership made here before invitations took its person from lgrai.app')
   return { joinId: j.joinId, verdict: 'adopt', ...(row.operatorCode ? { operatorCode: String(row.operatorCode) } : {}) }
 }
 
@@ -266,7 +312,8 @@ async function applyOne(raw: { joinId?: unknown } | null | undefined, now: Date)
   try {
     const person = personOf(j.person)
     const { facts, item, row } = await readJoin(j, person)
-    const v = joinVerdict(j, facts)
+    // The person as read (`personOf`): their address normalised, as the facts' addresses are.
+    const v = joinVerdict({ orgId: j.orgId, person }, facts)
     if (v.verdict === 'wait') {
       once(`wait:${joinId}:${v.why}`, () => logger.info({ joinId, orgId: j.orgId, why: v.why }, `Join: waits, as ${v.why}; every round decides it again`))
       // Only a wait a person can end is recorded; the record of an earlier outcome stays as it is otherwise.
