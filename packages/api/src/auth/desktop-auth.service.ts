@@ -5,6 +5,7 @@ import {
   verifyDesktopToken,
 } from 'services/biz/desktop/desktop.service'
 import { isPublicRoute } from 'services/biz/public-routes'
+import { CONFIRM_ANSWER_MS, TurnDeadlineError, within } from 'services/biz/desktop/till-turn-confirm.service'
 import type { IDesktop } from 'db/models'
 
 /**
@@ -28,20 +29,37 @@ import type { IDesktop } from 'db/models'
  * every request, so a revoked desktop is refused on its next call whatever its token's remaining
  * life, and a rotated key invalidates every token already issued — without any token blacklist.
  * That re-read is the entire reason these tokens can be short and stateless.
+ *
+ * ## The turn's route: the check inside the confirm's deadline (#1427 mend 1)
+ *
+ * On `POST /api/desktop/v1/turn` the arrival is noted before the check (`desktopArrived`, from which the confirm's
+ * one deadline runs), and the row's read is bounded by that deadline, on the server (`maxTimeMS`) and here (`within`).
+ * Past it the answer is 503 `busy`, before any step of the turn: the shell asks again from the first question.
  */
+const TURN_ROUTE = '/api/desktop/v1/turn'
+const isMaxTime = (e: unknown) => (e as { code?: number; codeName?: string })?.code === 50 || (e as { codeName?: string })?.codeName === 'MaxTimeMSExpired'
+
 export const DesktopAuth = new Elysia({ name: 'Service.DesktopAuth' })
-  .derive({ as: 'scoped' }, async ({ headers }) => {
+  .derive({ as: 'scoped' }, async ({ headers, request, route }) => {
+    const desktopArrived = performance.now()
     const raw = headers.authorization
     const token = raw?.startsWith('Bearer ') ? raw.slice(7) : raw
     const claims = verifyDesktopToken(token)
-    if (!claims) return { desktop: null as IDesktop | null, desktopError: null as DesktopError | null }
+    if (!claims) return { desktop: null as IDesktop | null, desktopError: null as DesktopError | null, desktopArrived }
+    const turn = request.method === 'POST' && route === TURN_ROUTE
     try {
-      return { desktop: await loadActiveDesktop(claims), desktopError: null as DesktopError | null }
+      const load = loadActiveDesktop(claims, turn ? { maxTimeMS: CONFIRM_ANSWER_MS } : {})
+      const desktop = turn ? await within(load, () => CONFIRM_ANSWER_MS - (performance.now() - desktopArrived)) : await load
+      return { desktop: desktop as IDesktop | null, desktopError: null as DesktopError | null, desktopArrived }
     } catch (e) {
+      if (turn && (e instanceof TurnDeadlineError || isMaxTime(e))) {
+        const busy = new DesktopError(503, 'busy', 'The server could not check this till in time. Ask again.')
+        return { desktop: null as IDesktop | null, desktopError: busy as DesktopError | null, desktopArrived }
+      }
       // ⚠ Carried rather than thrown, so the guard below can answer with the specific code —
       // `desktop_revoked` vs `key_rotated` — which is what tells the shell whether to delete its
       // key or just re-authenticate (FR-14.22).
-      return { desktop: null as IDesktop | null, desktopError: e instanceof DesktopError ? e : null }
+      return { desktop: null as IDesktop | null, desktopError: e instanceof DesktopError ? e : null, desktopArrived }
     }
   })
   // S-15: refused in the transform hook as well, before the body or query is validated. From the

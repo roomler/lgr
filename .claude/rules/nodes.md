@@ -241,15 +241,57 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   the parts, their reads and hops and the record's write inside `YES_BUDGET_MS` (7 s, well inside a part's 15 s and the shell's 10 s wait,
   `YES_PART_MS`), each bounded by what is left (`maxTimeMS`, the hop's signal). A write that comes back after it is
   ended on its own confirm's name (`turn.confirmId`), the parts given back, and the answer is `busy`; otherwise a
-  second write seals it (`turn.sealed`) and only then is yes said. A confirm that meets a `confirmed` turn answers yes
-  only when it is sealed, and ends an unsealed one. `installing` is acknowledged from `confirmed` only when sealed.
-  Never move the budget's start after the first part, and never answer yes before the seal.
+  second write seals it (`turn.sealed`) and only then is yes said. A confirm that meets a `confirmed` turn, sealed or
+  not, ends it and says `busy` (#1427 mend 1): a yes is said once. `installing` is acknowledged from `confirmed` only
+  when sealed. Never move the budget's start after the first part, and never answer yes before the seal.
 - ⚠ **A part of the yes is its confirm's own** (`device-turn.ts#giveYesPart`): named by the confirm, several per
   device, and given back only by name, so one confirm never gives back another's part while that one still counts on
   it.
 - ⚠ **A device with no live presence row is granted its part in the asking process only when no OTHER process's row
   went stale within `STALE_HOLDER_MS`** (twice `DEAD_MS`, 40 s; mend 3, F5): otherwise `busy`. A read or hop that runs
   past its deadline is `busy` too; `receipt_open` is said only when the process that holds the device said no.
+- ⚠ **One deadline for the whole confirm** (#1425; `till-turn-confirm.service.ts`): answered within
+  `CONFIRM_ANSWER_MS` (8 s) of the request's arrival, noted by the route before the window's word, inside the shell's
+  10 s wait. Every read, hop and write on its path is bounded in the process (`within`, the hop's signal) as well as on
+  the server (`maxTimeMS`), the steps before the parts too; a compare-and-set that lost restarts neither the deadline
+  nor the yes's budget, which leaves `SEAL_MS` of the deadline to the seal. Past it the answer is `busy` at once, and
+  the turn's end and the parts given back run on unawaited (`fire`; a part left behind dies at its 15 s). Once the
+  record refuses, the parts are given back unawaited too. Never await a step there without `within`, and never note the
+  arrival inside the loop. The arrival is noted by the desktop's guard before the token's check, whose read on this
+  route is bounded by the deadline (`maxTimeMS` and `within`; past it 503 `busy`; #1427 mend 1).
+- ⚠ **A `busy` names its path, and its wait is `busyWait(path)`** (#1427 mend 1): `retryAfterSec: 0` (at once) only
+  where the till's devices may stay refused until it asks again (`deadline` once the turn was read, a late seal
+  included; `late_keep`; `kept_yes_met`), else `BUSY_AGAIN_SEC` (10 s: `parts_held`, `device_moved`,
+  `ended_meanwhile`, `out_of_tries`, `before_read`), so a shell never loops its notice. A new `busy` takes a path
+  there, never a bare `no('busy')`. Once the confirm read the turn, a `busy` ends it: on its name at `asked` (the turn last read, a read after a compare-and-set that lost included), or this
+  confirm's own yes, SEALED OR NOT (`ours`): a seal that lands before that end is taken by it, one after it matches
+  nothing. Left to the till's next ask: a deadline before the record was read (the turn at `asked`, which the re-ask
+  answers with the same turn) and an end that does not land. Never end only an unsealed yes on `busy`.
+- ⚠ **A yes the shell did not hear is never trusted** (#1427 mend 1, replacing #1425's same yes): at its ask, the
+  till's own turn at `confirmed`, sealed or not, of ANY version, and its own turn of another version at `asked`, are
+  ended by name (`endedOwn`, the parts given back by `ctx.takeBack`) and a turn is given afresh through every check:
+  a sale taken since the lost yes is seen (row 39). Safe because the installer starts only on `installing`'s `ack:
+  true`, which an ended turn never gets. Never answer a re-ask with the old yes, and never `turn_held` with itself as
+  the holder (only at `installing` and after, where its installer may run, is its own turn kept).
+- ⚠ **`started` is acted on from `confirmed` only when sealed** (#1425), as `installing` is: an unsealed yes was never
+  said, and a word that names it is acknowledged and acted on in nothing.
+- ⚠ **The part of a yes is in the record before any process is asked for its own** (#1425, item 3): `turn.parts`
+  (the confirm's name, its devices, `until` = `RECORD_PART_MS`, 15 s, the hub's clock), read by `deviceRefusedBy` and
+  `tillRefusedBy`; the keeping write pulls it, the turn's end takes it. A device's process writes its presence row
+  before it prints, and the confirm writes the part before it reads that row, so a bridge that comes back on another
+  process in the confirm's seconds is either seen there (its process is asked) or refused by the record. Never swap
+  either order.
+- ⚠ **No turn for the version the till runs** (#1425): `askTurn` answers `runs_version` only when the ask's own
+  `runs` (#1427 mend 1) equals the version, never from the row's `appVersion`, which lags the shell (a way back not
+  reported yet) and would refuse that version for good; an ask without `runs` never gets it. `from` is `runs` too.
+- ⚠ **No device is moved onto a till in its turn** (#1425, item 5): `updateDesktop` refuses (409 `till_updating`, our
+  own words) before anything is written while the till holds a live turn that is not a legacy hold (`liveTurnOf`), and
+  after its write looks again: a yes kept meanwhile, past `asked`, takes the device off again and refuses. The confirm
+  reads the till's devices again after its keeping write and answers `busy` for one it did not cover. Of the move and
+  the yes, the later reader sees the other's write. A device moved OFF a till in its turn stays refused until the turn
+  ends.
+- A part's life in its own process runs on `performance.now()` (#1425, item 7), never the wall clock; the record's
+  `until` is the hub's wall clock, read by every process.
 - ⚠ **A way back counts as an install** (mend 3, F4): at `going_back` the gate's 15 minutes (`tillTurnForGate`) and
   the holder's silence run from `wayBackAt`, never from the install it goes back from.
 - ⚠ **The record is class N** (mend 3, F6): after an org moves home, its `stopped` rollouts and `silentRefused`

@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { Desktop, DesktopRollout, type IDesktopRollout, type IRolloutTurn } from 'db/models'
-import { HomeElsewhereError, homeScope } from 'db/home/home'
+import { homeScope } from 'db/home/home'
 import { mongoose } from 'db/connection'
-import { isUpgrade, meetsMinimum } from './version'
 import { logger } from '../../logger/logger.js'
+import { isUpgrade, meetsMinimum } from './version'
 import type { TillSells, TillSellsReason } from './till-sells.service'
 
 /**
@@ -22,11 +22,12 @@ import type { TillSells, TillSellsReason } from './till-sells.service'
  *   lets this till go (the admin's first till; a till below the manifest's minimum before the others, still alone),
  *   the first till has its way back kept, a till with a device waits for a printer that answered under the version once
  *   a till with a device took it, the server is not on its own trial (`underWatch`), and the till does not sell.
- * - **Confirm** (the second question, after the notice): the till's own answer again, and each device's part of the
- *   yes from the process that holds it, given in the same step in which its turn shows no receipt open
- *   (`fiscal/device-turn.ts#giveYesPart`); then the record keeps the yes, and the refusal begins. A part lives 15 s
- *   by itself (`YES_PART_MS`): the whole confirm, from before the first part to the record's write, runs inside one
- *   budget well inside it (`YES_BUDGET_MS`, mend 3, F1), and a yes kept after it is ended and answered `busy`.
+ * - **Confirm** (the second question, after the notice; `till-turn-confirm.service.ts`): the till's own answer again,
+ *   and each device's part of the yes from the process that holds it, given in the same step in which its turn shows no
+ *   receipt open (`fiscal/device-turn.ts#giveYesPart`); then the record keeps the yes, and the refusal begins. A part
+ *   lives 15 s by itself (`YES_PART_MS`): the whole confirm, from before the first part to the record's write, runs
+ *   inside one budget well inside it (`YES_BUDGET_MS`, mend 3, F1), and a yes kept after it is ended and answered
+ *   `busy`.
  * - **The holder's words** (on `PUT /api/desktop/v1/self`): `installing` (acknowledged only to the holder, and only
  *   while its turn is not taken back), `started`, the verdict, and the turn given back. Every word names the turn, and
  *   all but the last the version: a word of an earlier turn, or of a version the turn has left, is acknowledged and
@@ -59,7 +60,7 @@ export const ASK_AGAIN_SEC = 60
 /** A till seen this recently counts as there, for the order (the presence's own limit). */
 const THERE_MS = 90_000
 /** A compare-and-set that lost reads again, this many times at most. */
-const TRIES = 4
+export const TRIES = 4
 /**
  * B56 mend 3 (F1): the second question's budget, from before the first device's part to the record's write that keeps
  * the yes. Each read, hop and the write is bounded by what is left of it, and a yes whose write came back after it is
@@ -77,7 +78,7 @@ export const HEARD_MS = 90_000
 export type TurnRefusalCode =
   | 'not_offered' | 'stopped' | 'passed' | 'turn_held' | 'first_till' | 'below_min_first' | 'way_back_needed'
   | 'printer_unproven' | 'server_on_trial' | 'sells' | 'receipt_open' | 'stale' | 'taken_back' | 'cloud_at_start'
-  | 'home_elsewhere' | 'busy'
+  | 'home_elsewhere' | 'busy' | 'runs_version'
 
 export type TurnAnswer =
   | { answer: 'yes'; turn: string; version: string }
@@ -87,23 +88,48 @@ export type TurnAnswer =
 
 export interface TurnOffer { version: string; minVersion: string | null }
 
-export interface AskInput { version: string; wayBack?: boolean; atStart?: boolean; startInstall?: boolean }
+/** `runs` (#1427 mend 1): the version the shell says it runs now; absent from an older shell. */
+export interface AskInput { version: string; wayBack?: boolean; atStart?: boolean; startInstall?: boolean; runs?: string }
 
 export interface TurnCtx {
   offer: TurnOffer | null
   cloud: boolean
   /** Whether the server is on its own trial now: true, false, or null when it cannot say (read as on trial). */
   serverOnTrial: () => Promise<boolean | null>
-  sells: () => Promise<TillSells | null>
+  /** Does the till sell. `signal`: the confirm's deadline (#1425), which its hops to the devices' processes obey. */
+  sells: (signal?: AbortSignal) => Promise<TillSells | null>
+  /** #1427 mend 1: the parts of a yes ended at an ask, given back by their name (`yesParts.takeBack`), not waited for. */
+  takeBack?: (orgId: string, deviceIds: string[], name: string) => Promise<void>
   now?: number
 }
 
-type Till = { _id: unknown; orgId: unknown; fiscalDeviceIds?: unknown[]; appVersion?: string }
+export type Till = { _id: unknown; orgId: unknown; fiscalDeviceIds?: unknown[]; appVersion?: string }
 
 const ms = (d: Date | string | number | null | undefined): number => (d == null ? 0 : new Date(d).getTime())
-const no = (reason: TurnRefusalCode, more: { why?: TillSellsReason[]; holder?: string; turn?: string } = {}): TurnAnswer =>
+export const no = (reason: TurnRefusalCode, more: { why?: TillSellsReason[]; holder?: string; turn?: string } = {}): TurnAnswer =>
   ({ answer: 'no', reason, retryAfterSec: ASK_AGAIN_SEC, ...more })
-const same = (a: unknown, b: unknown) => a != null && b != null && String(a) === String(b)
+
+/**
+ * #1427 mend 1: the ways a turn's question answers `busy`. After the first three the till's devices may stay refused
+ * until it asks again (a yes kept or sealed whose end may not have landed), and its ask ends its own turn; after the
+ * others nothing of this question refuses them.
+ */
+export type BusyPath =
+  | 'deadline' | 'late_keep' | 'kept_yes_met'
+  | 'parts_held' | 'device_moved' | 'ended_meanwhile' | 'out_of_tries' | 'before_read'
+/** A `busy` after which nothing of the question refuses: asked again after this, so a shell never loops its notice. */
+export const BUSY_AGAIN_SEC = 10
+const BUSY_WAIT: Record<BusyPath, number> = {
+  deadline: 0, late_keep: 0, kept_yes_met: 0,
+  parts_held: BUSY_AGAIN_SEC, device_moved: BUSY_AGAIN_SEC, ended_meanwhile: BUSY_AGAIN_SEC, out_of_tries: BUSY_AGAIN_SEC, before_read: BUSY_AGAIN_SEC,
+}
+/** #1427 mend 1: when a `busy` is asked again, by its path: 0 (at once) where the till's devices may stay refused. */
+export function busyWait(path: BusyPath): number {
+  return BUSY_WAIT[path]
+}
+/** A `busy`, named by its path, with its wait. */
+export const busyNo = (path: BusyPath, more: { turn?: string } = {}): TurnAnswer => ({ ...no('busy', more), retryAfterSec: busyWait(path) } as TurnAnswer)
+export const same = (a: unknown, b: unknown) => a != null && b != null && String(a) === String(b)
 
 // ── Reading the record ─────────────────────────────────────────────────────────────────────────
 
@@ -182,6 +208,8 @@ export async function deviceRefusedBy(deviceId: string, now = Date.now()): Promi
     {
       $or: [
         { 'turn.deviceIds': deviceId, ...refusingFilter(now) },
+        // #1425 (item 3): the part of a yes being asked for, kept where every process reads it.
+        { 'turn.parts': { $elemMatch: { deviceIds: deviceId, until: { $gt: new Date(now) } } } },
         { yeses: { $elemMatch: { deviceIds: deviceId, until: { $gt: new Date(now) } } } },
         // A till gone on without while refused: refused until it speaks again (row 41, mend 2, N3).
         { silentRefused: { $elemMatch: { deviceIds: deviceId } } },
@@ -191,6 +219,7 @@ export async function deviceRefusedBy(deviceId: string, now = Date.now()): Promi
   ).lean()
   if (!r) return null
   if (r.turn?.deviceIds?.includes(deviceId) && turnRefuses(r.turn, now)) return r.turn.name
+  if (r.turn?.parts?.some(p => p.deviceIds.includes(deviceId) && ms(p.until) > now)) return r.turn.name
   const y = r.yeses?.find(x => x.deviceIds.includes(deviceId) && ms(x.until) > now)
   if (y) return y.name
   return r.silentRefused?.find(x => x.deviceIds.includes(deviceId))?.name ?? 'yes'
@@ -201,6 +230,7 @@ export async function tillRefusedBy(orgId: string, who: { deviceId?: string; des
   const ors: Record<string, unknown>[] = []
   if (who.deviceId) {
     ors.push({ 'turn.deviceIds': who.deviceId, ...refusingFilter(now) })
+    ors.push({ 'turn.parts': { $elemMatch: { deviceIds: who.deviceId, until: { $gt: new Date(now) } } } })
     ors.push({ yeses: { $elemMatch: { deviceIds: who.deviceId, until: { $gt: new Date(now) } } } })
     ors.push({ silentRefused: { $elemMatch: { deviceIds: who.deviceId } } })
   }
@@ -272,7 +302,7 @@ async function recordOf(orgId: string, version: string): Promise<IDesktopRollout
  * One write that wins only on the record as it was read (`rev`). A turn written while another record of the org keeps
  * one clashes on the unique `one_turn_per_org` (F1): lost, as a compare-and-set that lost, and the caller reads again.
  */
-async function writeIf(
+export async function writeIf(
   r: IDesktopRollout, set: Record<string, unknown>, more: Record<string, unknown> = {}, extra: Record<string, unknown> = {}, maxTimeMS?: number,
 ): Promise<boolean> {
   try {
@@ -346,11 +376,11 @@ async function orderSays(r: IDesktopRollout, till: Till, offer: TurnOffer, now: 
 const passOfFreed = (t: IRolloutTurn | null | undefined, now: number): Record<string, unknown> =>
   t?.legacy && t.step === 'started' && turnFree(t, now) ? { $push: { passed: { desktopId: t.desktopId, turn: t.name, at: new Date(now) } } } : {}
 
-const turnOf = (till: Till, now: number, more: Partial<IRolloutTurn> = {}): Record<string, unknown> => ({
+const turnOf = (till: Till, now: number, runs: string | undefined, more: Partial<IRolloutTurn> = {}): Record<string, unknown> => ({
   name: randomUUID(),
   desktopId: till._id,
-  // Mend 3 (F2): the version it installs from, for its silence.
-  ...(till.appVersion ? { from: till.appVersion } : {}),
+  // Mend 3 (F2): the version it installs from, for its silence: the shell's own word when it says it (#1427 mend 1).
+  ...((runs ?? till.appVersion) ? { from: runs ?? till.appVersion } : {}),
   since: new Date(now),
   step: 'asked',
   lastWordAt: new Date(now),
@@ -361,12 +391,32 @@ const turnOf = (till: Till, now: number, more: Partial<IRolloutTurn> = {}): Reco
 
 // ── The first question ─────────────────────────────────────────────────────────────────────────
 
+/**
+ * #1427 mend 1: the till's own turn under which no installer runs, ended at its ask by its name: a yes (`confirmed`,
+ * sealed or not) its shell did not hear, since it asks again, or its turn of another version at `asked`. The parts of
+ * that yes are given back. The installer starts only on `installing`'s `ack: true`, which an ended turn never gets.
+ * True when it was the till's own (ended, or changed meanwhile: read again).
+ */
+async function endedOwn(orgId: string, r: IDesktopRollout, till: Till, version: string, ctx: TurnCtx): Promise<boolean> {
+  const t = r.turn
+  if (!t || t.legacy || !same(t.desktopId, till._id)) return false
+  if (t.step !== 'confirmed' && !(t.step === 'asked' && r.version !== version)) return false
+  if ((await endTurn(r, t.name, { 'turn.step': t.step })) && t.confirmId && t.deviceIds?.length && ctx.takeBack) {
+    ctx.takeBack(orgId, t.deviceIds.map(String), t.confirmId)
+      .catch(err => logger.warn({ err }, 'The turn: the parts of an ended yes were not given back; they end by themselves'))
+  }
+  return true
+}
+
 /** The first question: the turn, or why not. */
 export async function askTurn(orgId: string, till: Till, input: AskInput, ctx: TurnCtx): Promise<TurnAnswer> {
   const now = ctx.now ?? Date.now()
   // The cloud: only at the shell's start, before its window opens (row 40).
   if (ctx.cloud && !input.atStart) return input.startInstall ? no('cloud_at_start') : { answer: 'no_turn' }
   if (!ctx.offer || ctx.offer.version !== input.version) return no('not_offered')
+  // #1425 (item 4): the version it already runs is no update. #1427 mend 1: by the shell's own word (`runs`), never the
+  // row, which lags it (a way back not reported yet) and would refuse that version for good. An older shell says none.
+  if (input.runs && input.runs === input.version) return no('runs_version')
   let r = await recordOf(orgId, input.version)
   for (let i = 0; i < TRIES; i++) {
     if (r.state === 'stopped') return no('stopped')
@@ -374,12 +424,23 @@ export async function askTurn(orgId: string, till: Till, input: AskInput, ctx: T
     const t = r.turn
     if (t && !turnFree(t, now)) {
       // Its own first question again (its yes lost on the way): the same turn, as long as nothing came of it.
-      if (same(t.desktopId, till._id) && t.step === 'asked' && !t.legacy) return { answer: 'yes', turn: t.name, version: r.version }
+      if (same(t.desktopId, till._id) && !t.legacy && t.step === 'asked') return { answer: 'yes', turn: t.name, version: r.version }
+      // #1427 mend 1: its own yes, sealed or not, that its shell did not hear: ended, and the till asked about afresh
+      // through every check (a sale taken since is seen). Never `turn_held` with itself as the holder.
+      if (await endedOwn(orgId, r, till, input.version, ctx)) {
+        r = await recordOf(orgId, input.version)
+        continue
+      }
       await keepWaiting(r, till._id, 'turn_held', now)
       return no('turn_held', { holder: String(t.desktopId) })
     }
-    // F1: a turn of another version, still held, holds this one too.
+    // F1: a turn of another version, still held, holds this one too; #1427 mend 1: its own at `asked` or `confirmed`
+    // is ended, as above (finding 3).
     const elsewhere = await turnsElsewhere(r, now)
+    if (elsewhere.held && (await endedOwn(orgId, elsewhere.held, till, input.version, ctx))) {
+      r = await recordOf(orgId, input.version)
+      continue
+    }
     if (elsewhere.held) {
       await keepWaiting(r, till._id, 'turn_held', now)
       return no('turn_held', { holder: String(elsewhere.held.turn?.desktopId) })
@@ -402,137 +463,25 @@ export async function askTurn(orgId: string, till: Till, input: AskInput, ctx: T
       await keepWaiting(r, till._id, 'sells', now)
       return no('sells', { why: sells?.why ?? [] })
     }
-    const turn = turnOf(till, now, input.atStart ? { atStart: true } : {})
+    const turn = turnOf(till, now, input.runs, input.atStart ? { atStart: true } : {})
     if ((await clearFree(elsewhere.free, now)) && (await writeIf(r, { turn }, { ...passOfFreed(t, now), $pull: { waiting: { desktopId: till._id } } }))) {
       await waitsNoMore(r.orgId, till._id)
       return { answer: 'yes', turn: String(turn.name), version: r.version }
     }
     r = await recordOf(orgId, input.version)
   }
-  return no('busy')
+  return busyNo('out_of_tries')
 }
 
-// ── The second question ────────────────────────────────────────────────────────────────────────
-
-export interface YesParts {
-  /**
-   * Each device's part of the yes, from the process that holds it: all given, or none kept. `name`: this confirm's own
-   * name for its parts. `left`: what is left of the confirm's budget (mend 3, F1), each read and hop bounded by it.
-   * `reason` when not: `receipt_open` (a holder said no), `busy` (no one could say in time, or another process held a
-   * device until just now, mend 3, F5).
-   */
-  give: (orgId: string, deviceIds: string[], name: string, left: () => number) => Promise<{ ok: boolean; given: string[]; reason?: 'receipt_open' | 'busy' }>
-  /** The parts given back: the yes not kept, or kept by the record from now on. */
-  takeBack: (orgId: string, deviceIds: string[], name: string) => Promise<void>
-}
-
-/** What the second question reads besides the first's: the parts, and the clock its budget is measured by (a test's own). */
-export interface ConfirmCtx extends TurnCtx {
-  parts: YesParts
-  /** A monotonic clock in milliseconds, for the budget (mend 3, F1); `performance.now()` by default. */
-  clock?: () => number
-}
+// ── The second question: `till-turn-confirm.service.ts` (#1425 split it off) ─────────────────────
 
 /**
  * The turn ends with nothing installed: the hub's own write, on the turn as read (its name) and only while it is at
  * `asked`, so that a confirm of the same turn that kept its yes meanwhile is never ended by this one.
  */
-async function endTurn(r: IDesktopRollout, name: string, at: Record<string, unknown> = { 'turn.step': 'asked' }): Promise<boolean> {
+export async function endTurn(r: IDesktopRollout, name: string, at: Record<string, unknown> = { 'turn.step': 'asked' }): Promise<boolean> {
   const res = await DesktopRollout.updateOne({ _id: r._id, orgId: r.orgId, 'turn.name': name, ...at }, { $set: { turn: null }, $inc: { rev: 1 } })
   return res.matchedCount > 0
-}
-
-/**
- * The second question: the yes that refuses the till's printing from now on, or no, and the turn ends.
- *
- * Mend 3 (F1): the yes is valid only if the record kept it while every device's part was still alive. The time is
- * noted before the first part, and the parts, their reads and hops and the record's write all run inside one budget
- * (`YES_BUDGET_MS`), each bounded by what is left of it. The write keeps the yes under this confirm's name
- * (`turn.confirmId`); if the budget is spent when it comes back, the turn is ended on that name, the parts are given
- * back and the answer is `busy`. Otherwise a second write seals it (`turn.sealed`), and only then is yes said: a
- * confirm repeated, or racing this one, answers yes only for a sealed turn, and ends an unsealed one (both say no).
- */
-export async function confirmTurn(orgId: string, till: Till, input: { turn: string; version: string }, ctx: ConfirmCtx): Promise<TurnAnswer> {
-  const now = ctx.now ?? Date.now()
-  const clock = ctx.clock ?? (() => performance.now())
-  for (let i = 0; i < TRIES; i++) {
-    const r = await DesktopRollout.findOne({ orgId, version: input.version, 'turn.name': input.turn }).lean<IDesktopRollout>()
-    const t = r?.turn
-    if (!r || !t || !same(t.desktopId, till._id)) return no('stale', { turn: input.turn })
-    if (turnFree(t, now)) return no('taken_back', { turn: input.turn })
-    if (t.step === 'confirmed') {
-      if (t.sealed) return { answer: 'yes', turn: t.name, version: r.version }
-      // Another confirm of this turn kept its yes and has not sealed it: ended here (both answer no), or read sealed.
-      if (await endTurn(r, t.name, { 'turn.step': 'confirmed', 'turn.sealed': { $ne: true } })) return no('busy', { turn: input.turn })
-      continue
-    }
-    if (t.step !== 'asked' || t.legacy) return no('stale', { turn: input.turn })
-    if (r.state === 'stopped') {
-      await endTurn(r, t.name)
-      return no('stopped', { turn: input.turn })
-    }
-    // A sale or a storno begun in the notice's seconds is seen here (row 39).
-    const sells = await ctx.sells()
-    if (!sells || sells.sells) {
-      await endTurn(r, t.name)
-      return no('sells', { why: sells?.why ?? [], turn: input.turn })
-    }
-    if ((await ctx.serverOnTrial()) !== false) {
-      await endTurn(r, t.name)
-      return no('server_on_trial', { turn: input.turn })
-    }
-    const deviceIds = (till.fiscalDeviceIds ?? []).map(String)
-    // This confirm's own name for its parts: never given back by another confirm (`device-turn.ts#giveYesPart`).
-    const part = randomUUID()
-    const began = clock()
-    const left = () => YES_BUDGET_MS - (clock() - began)
-    const parts = await ctx.parts.give(orgId, deviceIds, part, left)
-    if (!parts.ok || left() <= 0) {
-      await ctx.parts.takeBack(orgId, parts.given, part)
-      await endTurn(r, t.name)
-      return no(parts.ok ? 'busy' : parts.reason ?? 'receipt_open', { turn: input.turn })
-    }
-    let kept: boolean | null
-    try {
-      kept = await writeIf(
-        r,
-        {
-          'turn.step': 'confirmed', 'turn.confirmedAt': new Date(now), 'turn.lastWordAt': new Date(now), 'turn.refusing': true, 'turn.deviceIds': deviceIds,
-          'turn.confirmId': part, 'turn.sealed': false,
-        },
-        {},
-        { 'turn.name': t.name, 'turn.step': 'asked' },
-        Math.max(1, Math.floor(left())),
-      )
-    } catch (e: unknown) {
-      if (e instanceof HomeElsewhereError) {
-        await ctx.parts.takeBack(orgId, parts.given, part)
-        throw e
-      }
-      // Past its deadline, or lost on its way: whether it was kept cannot be said, so it is ended below if it was.
-      logger.warn({ err: e, turn: t.name }, 'The turn: the write that keeps the yes did not answer in time; the yes is ended')
-      kept = null
-    }
-    let answer: TurnAnswer | null = null
-    if (kept && left() > 0) {
-      // Every part was alive when the record kept the yes: sealed, and said.
-      const sealed = await DesktopRollout.updateOne(
-        { _id: r._id, orgId: r.orgId, 'turn.name': t.name, 'turn.confirmId': part, 'turn.step': 'confirmed' },
-        { $set: { 'turn.sealed': true }, $inc: { rev: 1 } },
-      )
-      answer = sealed.matchedCount ? { answer: 'yes', turn: t.name, version: r.version } : no('busy', { turn: input.turn })
-    } else if (kept !== false) {
-      // Kept after the budget, or not known: a part may have run out before the record kept the yes. Ended on this
-      // confirm's own name, and the till asks again from the first question.
-      await endTurn(r, t.name, { $or: [{ 'turn.step': 'asked' }, { 'turn.confirmId': part, 'turn.sealed': { $ne: true } }] })
-      answer = no('busy', { turn: input.turn })
-    }
-    // Kept or not, the record says from now on what the parts said until it.
-    await ctx.parts.takeBack(orgId, parts.given, part)
-    if (answer) return answer
-    // The record changed under the write: read again (another confirm of this turn may have kept its yes).
-  }
-  return no('busy', { turn: input.turn })
 }
 
 // ── The holder's words ─────────────────────────────────────────────────────────────────────────
@@ -602,6 +551,18 @@ export async function releaseSilentRefused(orgId: string, desktopId: string, dev
 }
 
 /**
+ * #1425 (item 5): the turn the till holds now, when it is live and not a legacy hold (which refuses nothing). A device
+ * moved onto such a till would be in none of its turn's parts and none of its refused devices, and could print while
+ * the till installs: the move is refused while it lasts (`desktop.service.ts#updateDesktop`).
+ */
+export async function liveTurnOf(orgId: string, desktopId: string, now = Date.now()): Promise<IRolloutTurn | null> {
+  if (!mongoose.isValidObjectId(desktopId)) return null
+  const r = await DesktopRollout.findOne({ orgId, 'turn.desktopId': new mongoose.Types.ObjectId(String(desktopId)) }, { turn: 1 }).lean<IDesktopRollout>()
+  const t = r?.turn
+  return t && !t.legacy && !turnFree(t, now) ? t : null
+}
+
+/**
  * One of the holder's words, of the turn it names. `at`: the hub's clock for a test; without it every read of the time
  * is fresh, so `installing` is written only while its turn is not taken back at the moment of the write (N1).
  */
@@ -645,7 +606,9 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
         }
         if (!ofVersion) return answer(true, false)
         if (t.step === 'started') return answer(true, true)
-        if (t.step !== 'installing' && t.step !== 'confirmed' && !(t.step === 'asked' && t.atStart)) return answer(true, false)
+        // #1425 (item 2): from `confirmed` only once its yes is sealed, as `installing`: an unsealed yes was never said,
+        // so a `started` that names it is acknowledged and acted on in nothing.
+        if (!(t.step === 'installing' || (t.step === 'confirmed' && t.sealed) || (t.step === 'asked' && t.atStart))) return answer(true, false)
         set = { 'turn.step': 'started', 'turn.startedAt': new Date(now), 'turn.refusing': false, 'turn.lastWordAt': new Date(now) }
         break
       case 'verdict':
@@ -731,7 +694,7 @@ export async function legacyManifestTurn(orgId: string, till: Till, offer: TurnO
       return 'withhold'
     }
     if (await orderSays(r, till, offer, now)) return 'withhold'
-    const turn = turnOf(till, now, { legacy: true, legacyUntil: new Date(now + LEGACY_HOLD_MS) })
+    const turn = turnOf(till, now, undefined, { legacy: true, legacyUntil: new Date(now + LEGACY_HOLD_MS) })
     if ((await clearFree(elsewhere.free, now)) && (await writeIf(r, { turn }, { ...passOfFreed(t, now), $pull: { waiting: { desktopId: till._id } } }))) {
       await waitsNoMore(r.orgId, till._id)
       return 'serve'
