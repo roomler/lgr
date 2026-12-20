@@ -175,6 +175,78 @@ pub fn timespan_secs(text: &str) -> Option<u64> {
     any.then_some(total as u64)
 }
 
+/// #1414 (F1): the systemd release from which a `Type=oneshot` unit may say `Restart=on-failure`. An
+/// older one refuses to load such a unit at all, and the helper would then never run again: the
+/// drop-in is written only from it on ([`helper_can_restart`]).
+#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+pub const SYSTEMD_ONESHOT_RESTART: u32 = 244;
+
+/// #1414 (F1): how long after a run of the helper ended abnormally (killed, out of memory, its unit's
+/// limit, an error) while the update state marks what a run must take up, its own service manager
+/// starts it again: a minute, as the supervisor's wake (`updates.rs#MARK_WAKE_EVERY`), on both.
+pub const HELPER_RESTART_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// #1414 (F1): systemd's release, from `systemctl --version`'s first line (`systemd 255 (255.4-1ubuntu8)`).
+#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+pub fn systemd_release(text: &str) -> Option<u32> {
+    text.lines().next()?.strip_prefix("systemd ")?.split_whitespace().next()?.parse().ok()
+}
+
+/// #1414 (F1): the drop-in the helper writes beside its own unit while the update state marks what a
+/// run must take up ([`HELPER_RESTART_AFTER`]). Its default start limit (5 in 10 s) is never reached a
+/// minute apart.
+#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+pub fn helper_restart_dropin() -> String {
+    format!(
+        "# Written by the LGR Server update helper (#1414) while a switch, a way back, a return or a start of\n\
+         # the service is marked: a run that ends abnormally inside its watch is started again, whatever\n\
+         # supervisor runs (one before 0.1.17 does not wake the helper). Taken away once nothing is marked.\n\
+         [Service]\n\
+         Restart=on-failure\n\
+         RestartSec={}\n",
+        HELPER_RESTART_AFTER.as_secs()
+    )
+}
+
+/// #1414 (F1): `file` made to say `wanted` (None: taken away, and its folder when nothing else is in
+/// it), and systemd made to read it again (`reload`) when it changed. `true` when it changed. A reload
+/// that fails puts back what was there, so the next run writes and reloads once more.
+#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+pub fn keep_dropin(file: &Path, wanted: Option<&str>, reload: &mut dyn FnMut() -> Result<()>) -> Result<bool> {
+    let was = std::fs::read_to_string(file).ok();
+    if was.as_deref() == wanted {
+        return Ok(false);
+    }
+    match wanted {
+        Some(text) => {
+            if let Some(dir) = file.parent() {
+                std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+            }
+            let incoming = file.with_extension("conf.incoming");
+            std::fs::write(&incoming, text).with_context(|| format!("writing {}", incoming.display()))?;
+            std::fs::rename(&incoming, file).with_context(|| format!("writing {}", file.display()))?;
+        }
+        None => std::fs::remove_file(file).with_context(|| format!("removing {}", file.display()))?,
+    }
+    if let Err(e) = reload() {
+        match &was {
+            Some(text) => {
+                let _ = std::fs::write(file, text);
+            }
+            None => {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+        return Err(e.context("systemd did not read the unit again"));
+    }
+    if wanted.is_none() {
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+    Ok(true)
+}
+
 #[cfg(windows)]
 pub use self::windows::*;
 #[cfg(unix)]
@@ -376,10 +448,19 @@ mod windows {
         }
     }
 
-    /// Start the helper if it is not running already.
+    /// Start the helper if it is not running already. #1414 (F2): a run that is ending (STOP_PENDING)
+    /// is waited for, ten seconds at most, and the helper then started: a start asked while a run ends
+    /// started nothing. A person's command checks afterwards that a run took its mark up
+    /// (`helper.rs#handed_over`).
     pub fn start_helper() -> Result<()> {
         let m = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
         let s = m.open_service(HELPER, ServiceAccess::QUERY_STATUS | ServiceAccess::START)?;
+        for _ in 0..20 {
+            if s.query_status()?.current_state != ServiceState::StopPending {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
         if s.query_status()?.current_state == ServiceState::Stopped {
             s.start::<&str>(&[])?;
         }
@@ -393,8 +474,62 @@ mod windows {
     }
 
     /// Wake the helper, as the service account may (its DACL): it asks the supervisor itself what to do.
+    /// Never waits for a run that is ending (the supervisor's wake looks again 15 s later).
     pub fn wake_helper(_data: &Path) -> Result<()> {
-        start_helper()
+        let m = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
+        let s = m.open_service(HELPER, ServiceAccess::QUERY_STATUS | ServiceAccess::START)?;
+        if s.query_status()?.current_state == ServiceState::Stopped {
+            s.start::<&str>(&[])?;
+        }
+        Ok(())
+    }
+
+    /// #1414 (F1): the SCM's failure actions start a service whose process ends without reporting
+    /// STOPPED (killed, out of memory) and, with the non-crash flag, one that reports STOPPED with an
+    /// error: always, on every Windows.
+    pub fn helper_can_restart() -> bool {
+        true
+    }
+
+    /// #1414 (F1): the helper's failure actions: `on`, restarted [`super::HELPER_RESTART_AFTER`] after
+    /// each abnormal end (the last action repeats for every failure after the third); off, none.
+    pub fn helper_failure_actions(on: bool) -> windows_service::service::ServiceFailureActions {
+        use windows_service::service::{ServiceAction, ServiceActionType, ServiceFailureActions, ServiceFailureResetPeriod};
+        let restart = ServiceAction { action_type: ServiceActionType::Restart, delay: super::HELPER_RESTART_AFTER };
+        ServiceFailureActions {
+            reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(24 * 3600)),
+            reboot_msg: None,
+            command: None,
+            actions: Some(if on { vec![restart.clone(), restart.clone(), restart] } else { vec![] }),
+        }
+    }
+
+    /// #1414 (F1): the helper's own service started again by the SCM after an abnormal end (`on`), or
+    /// not; written only when it says otherwise. `true` when it was written. A stop asked of it (a
+    /// person's `Stop-Service`, the MSI's) ends its run with no error, and starts nothing again.
+    pub fn keep_helper_restart(on: bool) -> Result<bool> {
+        let m = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
+        let s = m.open_service(HELPER, ServiceAccess::QUERY_CONFIG | ServiceAccess::CHANGE_CONFIG | ServiceAccess::START).context("opening the helper service")?;
+        let wanted = helper_failure_actions(on);
+        let has = s.get_failure_actions().ok().and_then(|a| a.actions).unwrap_or_default();
+        if Some(&has) == wanted.actions.as_ref() && (!on || s.get_failure_actions_on_non_crash_failures().unwrap_or(false)) {
+            return Ok(false);
+        }
+        s.update_failure_actions(wanted).context("setting the helper's failure actions")?;
+        if on {
+            s.set_failure_actions_on_non_crash_failures(true).context("setting the helper's failure actions")?;
+        }
+        Ok(true)
+    }
+
+    /// #1414 (F1): whether the SCM starts the helper again after an abnormal end now.
+    pub fn helper_restart_in_force() -> bool {
+        (|| -> Option<bool> {
+            let m = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).ok()?;
+            let s = m.open_service(HELPER, ServiceAccess::QUERY_CONFIG).ok()?;
+            Some(s.get_failure_actions().ok()?.actions?.iter().any(|a| a.action_type == windows_service::service::ServiceActionType::Restart))
+        })()
+        .unwrap_or(false)
     }
 
     /// Remove the helper service (the package's removal).
@@ -491,8 +626,32 @@ mod unix {
         super::timespan_secs(value.trim()).filter(|&s| s > 0).map(std::time::Duration::from_secs)
     }
 
+    /// ⚠ A start asked while a run of the oneshot is ending merges into that run and starts nothing:
+    /// a person's command checks afterwards that a run took its mark up (`helper.rs#handed_over`, #1414).
     pub fn start_helper() -> Result<()> {
         systemctl(&["--no-block", "start", HELPER_UNIT]).map(|_| ())
+    }
+
+    /// #1414 (F1): where the helper writes its own restart beside its unit ([`super::helper_restart_dropin`]).
+    pub const HELPER_RESTART_DROPIN: &str = "/etc/systemd/system/lgr-server-update.service.d/restart.conf";
+
+    /// #1414 (F1): whether systemd here may start the helper's oneshot unit again by itself
+    /// (`Restart=on-failure`, systemd 244 and later; an older one refuses to load the unit at all).
+    pub fn helper_can_restart() -> bool {
+        has_systemd() && systemctl(&["--version"]).ok().and_then(|t| super::systemd_release(&t)).is_some_and(|r| r >= super::SYSTEMD_ONESHOT_RESTART)
+    }
+
+    /// #1414 (F1): the helper's unit started again by systemd after an abnormal end (`on`: the drop-in
+    /// written, where systemd may), or not (taken away). `true` when it changed. `systemctl stop` (a
+    /// person's) is never followed by a restart: systemd restarts only a unit that was not asked to stop.
+    pub fn keep_helper_restart(on: bool) -> Result<bool> {
+        let wanted = (on && helper_can_restart()).then(super::helper_restart_dropin);
+        super::keep_dropin(Path::new(HELPER_RESTART_DROPIN), wanted.as_deref(), &mut || systemctl(&["daemon-reload"]).map(|_| ()))
+    }
+
+    /// #1414 (F1): whether systemd starts the helper again after an abnormal end now, by what it read.
+    pub fn helper_restart_in_force() -> bool {
+        systemctl(&["show", HELPER_UNIT, "--property=Restart"]).is_ok_and(|t| t.lines().any(|l| l.trim() == "Restart=on-failure"))
     }
 
     pub fn remove_helper() -> Result<()> {
@@ -595,6 +754,64 @@ mod tests {
             }
             assert_eq!(scm(ServiceState::Stopped, 1067).crashed, Some(true));
         }
+    }
+
+    /// #1414 (F1): systemd's release read off `systemctl --version`; the drop-in restarts the helper
+    /// a minute after an abnormal end; it is written only from the release that may load it.
+    #[test]
+    fn the_helpers_own_restart_is_written_only_where_systemd_loads_it() {
+        assert_eq!(systemd_release("systemd 255 (255.4-1ubuntu8)\n+PAM +AUDIT +SELINUX\n"), Some(255));
+        assert_eq!(systemd_release("systemd 249 (249.11-0ubuntu3.12)"), Some(249));
+        assert_eq!(systemd_release("systemd 241\n"), Some(241));
+        assert_eq!(systemd_release("not systemd"), None);
+        assert_eq!(SYSTEMD_ONESHOT_RESTART, 244);
+        let text = helper_restart_dropin();
+        assert!(text.contains("\n[Service]\nRestart=on-failure\nRestartSec=60\n"), "{text}");
+        assert_eq!(HELPER_RESTART_AFTER, std::time::Duration::from_secs(60));
+        #[cfg(windows)]
+        {
+            use windows_service::service::{ServiceActionType, ServiceFailureResetPeriod};
+            let on = helper_failure_actions(true);
+            let actions = on.actions.unwrap();
+            assert_eq!(actions.len(), 3);
+            assert!(actions.iter().all(|a| a.action_type == ServiceActionType::Restart && a.delay == HELPER_RESTART_AFTER));
+            assert_eq!(on.reset_period, ServiceFailureResetPeriod::After(std::time::Duration::from_secs(24 * 3600)));
+            assert_eq!(helper_failure_actions(false).actions, Some(vec![]), "off: none, deleted");
+        }
+    }
+
+    /// #1414 (F1): the drop-in written and read again only when it says otherwise, taken away with its
+    /// folder when nothing else is in it (an operator's drop-ins stay), and put back as it was when
+    /// systemd does not read it again.
+    #[test]
+    fn the_helpers_drop_in_is_kept_taken_away_and_put_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("lgr-server-update.service.d").join("restart.conf");
+        let mut reloads = 0;
+        assert!(keep_dropin(&file, Some("on"), &mut || {
+            reloads += 1;
+            Ok(())
+        })
+        .unwrap());
+        assert!(!keep_dropin(&file, Some("on"), &mut || {
+            reloads += 1;
+            Ok(())
+        })
+        .unwrap());
+        assert_eq!((std::fs::read_to_string(&file).unwrap().as_str(), reloads), ("on", 1));
+        // A reload refused: what was there is put back.
+        assert!(keep_dropin(&file, None, &mut || anyhow::bail!("no bus")).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "on");
+        assert!(keep_dropin(&file, Some("other"), &mut || anyhow::bail!("no bus")).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "on");
+        // Taken away, and the folder with it; an operator's drop-in keeps the folder.
+        assert!(keep_dropin(&file, None, &mut || Ok(())).unwrap());
+        assert!(!file.exists() && !file.parent().unwrap().exists());
+        assert!(!keep_dropin(&file, None, &mut || panic!("nothing to read again")).unwrap());
+        keep_dropin(&file, Some("on"), &mut || Ok(())).unwrap();
+        std::fs::write(file.parent().unwrap().join("override.conf"), "[Service]\n").unwrap();
+        keep_dropin(&file, None, &mut || Ok(())).unwrap();
+        assert!(!file.exists() && file.parent().unwrap().join("override.conf").exists());
     }
 
     #[test]

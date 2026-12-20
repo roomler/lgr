@@ -383,6 +383,19 @@ pub fn mark_wake_due_at(state: Option<&UpdateState>, running: &str, own: &instal
     marked && since_last.is_none_or(|d| d >= MARK_WAKE_EVERY)
 }
 
+/// #1414 (F2): `update apply`'s switch, marked and not yet made, woken for a minute apart as a way back's
+/// mark is: an attempt of an operator's (`by`), of another version than the one that runs, while the
+/// service still names the one that runs (`pointer`, asked only then; None, as when it cannot be read,
+/// never wakes). The run woken makes the switch (`reconcile`: the wait, the stop, the pointers, the
+/// restart). ⚠ Never once the service names the attempt's version, the switch made: its restart lost,
+/// every run woken would take `restart_lost`'s backup. Nor while a pointing fault stands, which
+/// [`mark_wake_due_at`] wakes for once its wait has passed.
+pub fn apply_wake_due(state: Option<&UpdateState>, running: &str, pointer: &dyn Fn() -> Option<String>, since_last: Option<Duration>) -> bool {
+    let Some(s) = state else { return false };
+    let unmade = s.attempting.as_ref().is_some_and(|a| a.by == "operator" && a.version != running && a.version == s.current);
+    unmade && s.serving.as_ref().is_none_or(|f| f.pointing.is_none()) && since_last.is_none_or(|d| d >= MARK_WAKE_EVERY) && pointer().as_deref() == Some(running)
+}
+
 /// B47 mend (F6): the wake, spawned at the supervisor's own start (`main.rs`) on a versioned home
 /// whose helper a service manager runs, whatever the automatic updates' settings, the HTTPS client
 /// or the boot nonce: a way back is made and watched with none of them.
@@ -398,7 +411,8 @@ async fn wake_while_marked(root: Root, running: String, data: PathBuf, own: inst
     let mut last: Option<Instant> = None;
     loop {
         let state = UpdateState::load(&root).ok();
-        if mark_wake_due(state.as_ref(), &running, &own, last.map(|t| t.elapsed())) {
+        let since_last = last.map(|t| t.elapsed());
+        if mark_wake_due(state.as_ref(), &running, &own, since_last) || apply_wake_due(state.as_ref(), &running, &|| crate::pointer::service_version(&root), since_last) {
             tracing::info!(version = %running, "the update state marks a switch or a way back: waking the update helper, which takes its watch up");
             match crate::pointer::wake_helper(&data) {
                 Ok(()) => last = Some(Instant::now()),
@@ -1636,6 +1650,35 @@ mod tests {
         // A start that ran clean ends the record: nothing is woken for after that.
         let ended = both.return_served("0.1.17", 4).expect("ran clean");
         assert!(!mark_wake_due(Some(&ended), "0.1.17", &me, None) && way_back_of(Some(&ended), "0.1.17", None)["returned"].is_null());
+    }
+
+    /// #1414 (F2): `update apply`'s switch, marked and not made, is woken for a minute apart while the
+    /// service still names the version that runs; never once it names the attempt's version (its
+    /// restart lost: each run would take `restart_lost`'s backup), nor when the pointer cannot be read,
+    /// for a package's or the helper's own attempt, nor while a pointing fault stands. The wake loop asks it.
+    #[test]
+    fn update_applys_switch_not_made_is_woken_for_and_never_once_it_is_made() {
+        let attempt = |by: &str| UpdateState {
+            current: "0.1.18".into(),
+            last_known_good: "0.1.17".into(),
+            attempting: Some(crate::install::Attempt { version: "0.1.18".into(), from: "0.1.17".into(), at: 1, by: by.into() }),
+            ..Default::default()
+        };
+        let names = |v: &'static str| move || Some(v.to_string());
+        let s = attempt("operator");
+        assert!(apply_wake_due(Some(&s), "0.1.17", &names("0.1.17"), None));
+        assert!(apply_wake_due(Some(&s), "0.1.17", &names("0.1.17"), Some(MARK_WAKE_EVERY)));
+        assert!(!apply_wake_due(Some(&s), "0.1.17", &names("0.1.17"), Some(Duration::from_secs(59))), "a minute apart");
+        assert!(!apply_wake_due(Some(&s), "0.1.17", &names("0.1.18"), None), "made: its restart lost is restart_lost's");
+        assert!(!apply_wake_due(Some(&s), "0.1.17", &|| None, None), "the pointer unread");
+        assert!(!apply_wake_due(Some(&s), "0.1.18", &names("0.1.18"), None), "the attempt's version runs: mark_wake_due's");
+        assert!(!apply_wake_due(Some(&attempt("package")), "0.1.17", &names("0.1.17"), None));
+        assert!(!apply_wake_due(Some(&attempt("helper")), "0.1.17", &names("0.1.17"), None));
+        let pointing = UpdateState { serving: Some(crate::install::ServingFault { pointing: Some(crate::install::Tries { times: 1, error: "denied".into(), at: 1, until: None }), ..Default::default() }), ..s.clone() };
+        assert!(!apply_wake_due(Some(&pointing), "0.1.17", &names("0.1.17"), None));
+        assert!(!apply_wake_due(None, "0.1.17", &names("0.1.17"), None));
+        let src = include_str!("updates.rs").replace("\r\n", "\n");
+        assert!(src.contains("|| apply_wake_due(state.as_ref(), &running, &|| crate::pointer::service_version(&root), since_last)"), "the wake loop asks it");
     }
 
     /// B47 mend (F6): the wake is spawned by the supervisor's own start, in the block that starts the

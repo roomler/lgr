@@ -2129,6 +2129,22 @@ pointing is said and retried as what it is. A state that cannot be read or saved
 The server's version went to 0.1.17 in this pull request, and the fifth line is trusted from 0.1.17 on (global's
 `offeredTo` and lgr-deploy's promote check): master had said 0.1.16 since #1073, before B47.
 
+Before the 0.1.17 cut (#1414), the seventh review's follow-ups. The field runs 0.1.14, so every way back from 0.1.17
+goes to a version whose supervisor never wakes the helper: a helper killed inside that watch, while 0.1.14's API
+crash-looped under a supervisor that kept running, left the return unmade until the service restarted, and the words
+before the yes promised a return "by itself". The helper now keeps itself alive while the state marks what a run must
+take up: at each turn it turns on its own service manager's restart after an abnormal end (a systemd drop-in with
+`Restart=on-failure` a minute later, from systemd 244 where a oneshot may have it; the SCM's failure actions), and
+turns it off once nothing is marked. A restart was chosen over a timer or a scheduled task because both service
+managers have it, it starts the same program the helper's pointer names, it needs no unit of its own, and it never
+undoes a person's stop; the words before the yes now say, for a version before 0.1.17, that only the helper's run makes
+the return and that a person's stop of it leaves it unmade. A start of the helper asked while a run was ending started
+nothing, and `update back` and `update apply` said the helper made the switch: the command now checks that a run holds
+its mark or took the mark up, starts it once more if not, and otherwise says that nothing makes it yet and what will,
+ending in 3. The supervisor wakes the helper for `update apply`'s switch while the service still names the version
+before, never once the switch is made. `update install-bundle --start` no longer stops the service itself: while it
+runs the switch is handed to the helper, and with nothing running it is started through `ensure_serving`.
+
 ## The people a linked server made before invitations get their person (2026-12-20, FR-20.42, A.6.8, B40)
 
 Before B29 a linked server made people itself ("Add user"). Such a person lived only on the server; the cloud's copy
