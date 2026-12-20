@@ -2045,7 +2045,11 @@ background tasks in flight, as the helper's own way back does (FR-20.120), and i
 a receipt is printing or how many background tasks run; an API that gives no answer within 5 s is said to the
 person, with a sale under way at a till then of unknown outcome, and the way back goes on after a second yes. The
 way back is written in the update state before it is made: the version left, the version gone back to, who asked,
-why, and the ask from the shop's page or the cloud it answers. The version left goes on the failed list and stays
+why, and the ask from the shop's page or the cloud it answers. Once the service is stopped for it, nothing leaves it
+stopped: a pointer that will not move is tried a second time and the service is then started on the version it still
+names, which the helper points again; a start refused after the stop is said plainly (the service is stopped, the
+helper starts it again, and how to start it by hand), the helper is started all the same, and its run starts the
+service before it watches anything, a minute apart while that is refused, for as long as its run lasts (below). The version left goes on the failed list and stays
 the known good one meanwhile: it stays on disk, the helper that runs is its own, no update is looked for, and no
 other version is switched to. The helper watches the version gone back to by the update's full numbers, five clean
 minutes and three crashes within ten, and never confirms it before those ten minutes have passed; when it passes, it
@@ -2057,11 +2061,20 @@ starts it at once, since no supervisor runs then to wake a later run, and one th
 still answering restarts the service, a minute after the last restart, doubled each time, sixteen minutes at most. A
 restart refused (the service manager away) or lost says nothing of the version left and never judges the return: it
 is tried again, sixteen minutes apart at most, for as long as it takes, and the status says what runs meanwhile; with
-nothing running and the restart refused, the run itself waits and tries again. Only the version left's own start
+nothing running and the restart refused, the run itself waits and tries again, and the same when the restart the
+helper makes to finish a return it saved and did not make is refused after its stop. That run has an end where the
+service manager limits it (on Ubuntu the helper's unit, ten hours, 45 minutes on an older package): the status says
+until when it retries, and that after it only the next start of the service (a restart of the machine, or a person's
+start) takes the return up. Only the version left's own start
 judges the return: when that start does not run, or does not serve, through its watch, the status says that both
 failed, that no version serves and that a person must act at the machine, and the helper is no longer woken for it.
 The return's record ends, kept as history and no longer said by the status or its alarm, when a later version is
-confirmed, or when, after it was judged failed, the version left is seen serving again (a person restarted it). While
+confirmed, or when, after it was judged failed, the version left is started again AFTER that verdict and runs clean
+through a watch by the same full numbers. The run of the supervisor that ran it at the verdict is recorded with it:
+that supervisor runs on, restarting its API with no end, and is never woken for nor taken for a start after the
+verdict, so an API that never serves wakes the helper no more, and one that serves between its crashes never ends the
+alarm. A later start that fails its watch too is recorded the same way. A stop a person makes during a watch is not told
+from a failure: it is judged as one, and the helper starts the service again. While
 a return is not judged, `update settle` and `update back` are refused, as during any watch. At the first start after that return the steps the version left had applied are applied again, once, so what
 the version before wrote is read in the version left's meaning; they stay to be applied until the return's start is
 confirmed, or until a start that serves has applied them: once that start's API serves, the supervisor records it,
