@@ -3,6 +3,7 @@ import { AppAuthService } from '../auth/app-auth.service.js'
 import { getRepos } from 'services/context'
 import { ensureFiscalPeriod, JournalEntryRefusedError, postJournalEntry, voidJournalEntry } from 'services/biz/accounting.service'
 import { nextJournalEntryNumber } from 'services/biz/journal-number'
+import { dateLeavesNumberYear } from 'services/biz/number-year-lock'
 import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
 import { listJournalEntries, withHeaderReferences } from 'services/biz/journal-header.service'
 import { openPostings, retryPosting } from 'services/biz/postings/posting.service'
@@ -274,6 +275,10 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
       // FR-25a: what the books import wrote is as booked, for everyone and whatever the body holds.
       if (isAsBooked(existing)) return status(422, AS_BOOKED)
       if ((existing as any).status !== 'draft') return status(400, { message: 'Can only edit draft entries' })
+      // #1406: its date stays in its number's year (`number-year-lock.ts`). A draft entry holds its `JE` number from the
+      // moment it is made and keeps it when posted, so a draft is held; a posted entry is not edited at all (above).
+      const leaves = await dateLeavesNumberYear(orgId, existing.entryNumber, (existing as { date?: unknown }).date, fullBody.date)
+      if (leaves) return status(422, leaves)
 
       const { rest, header } = splitHeader(fullBody)
       const body = rest as typeof fullBody

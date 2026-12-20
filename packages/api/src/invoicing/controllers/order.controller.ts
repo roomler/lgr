@@ -11,6 +11,7 @@ import { listContactId } from 'services/biz/list-contact-filter'
 import { upsertTags } from 'services/biz/tag.service'
 import { getNextNumber, getCurrentNumber } from 'services/biz/sequence.service'
 import { numberYear } from 'services/biz/org-day'
+import { dateLeavesNumberYear } from 'services/biz/number-year-lock'
 import { isDateOnly } from 'services/biz/local-day'
 import {
   syncOrderDerivedState,
@@ -521,6 +522,12 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
       if (!existing) return status(404, { message: 'Order not found' })
       if (['completed', 'cancelled'].includes(existing.status)) {
         return status(400, { message: `Cannot edit a ${existing.status} order` })
+      }
+      // #1406: a sent order's issue date stays in its number's year (`number-year-lock.ts`). A draft holds no number of
+      // its series yet: its `ORDO` number is drawn for the date it holds when it is sent.
+      if (existing.status !== 'draft') {
+        const leaves = await dateLeavesNumberYear(orgId, existing.orderNumber, existing.issueDate, body.issueDate)
+        if (leaves) return status(422, leaves)
       }
 
       const invalid = validateSupplierGroups(body.supplierGroups as any[])
