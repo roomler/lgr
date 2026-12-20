@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { Desktop, DesktopRollout, type IDesktopRollout } from 'db/models'
 import { HomeElsewhereError } from 'db/home/home'
+import { isQueryTimeout } from 'db/plugins/query-time-limit'
 import { logger } from '../../logger/logger.js'
 import {
   TRIES, YES_BUDGET_MS, busyNo, endTurn, no, same, turnFree, writeIf, type BusyPath, type Till, type TurnAnswer, type TurnCtx,
@@ -50,6 +51,16 @@ export function within<T>(p: Promise<T>, left: () => number): Promise<T> {
 
 /** A server-side bound (`maxTimeMS`) of what is left: at least 1, since 0 means none. */
 const cut = (left: () => number): number => Math.max(1, Math.floor(left()))
+
+/**
+ * #1434 (N1): a bounded step that failed by its bound or on its way: the server's `maxTimeMS` (`MaxTimeMSExpired`), or
+ * the driver's network, its pool or its choice of a server. Answered `busy` as the deadline is, never a 500.
+ */
+export function boundedStepFailed(e: unknown): boolean {
+  if (e instanceof TurnDeadlineError || isQueryTimeout(e)) return true
+  const name = (e as { name?: unknown } | null | undefined)?.name
+  return typeof name === 'string' && /^Mongo(Network|NetworkTimeout|ServerSelection|PoolCleared|Topology\w*)Error$/.test(name)
+}
 
 /** Work the answer does not wait for: a failure is logged, never thrown (a part left behind dies at its 15 s). */
 function fire(p: Promise<unknown>, what: string): void {
@@ -131,12 +142,15 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
   const bounded = <T>(p: Promise<T>): Promise<T> => within(p, answerLeft)
   // The hops of "does it sell" to the devices' processes obey the deadline too.
   const signal = AbortSignal.timeout(cut(answerLeft))
-  const busy = (path: BusyPath) => busyNo(path, { turn: input.turn })
+  const busy = (path: BusyPath, ended = true) => busyNo(path, { turn: input.turn }, ended)
   const deviceIds = (till.fiscalDeviceIds ?? []).map(String)
-  /** The turn's end: waited for while the deadline allows, and left to run after it. */
-  const ending = async (p: Promise<unknown>): Promise<void> => {
+  /**
+   * The turn's end: waited for while the deadline allows, and left to run after it. #1434 (N2): true once its write
+   * answered; false when it failed or runs on past the deadline, so it may not have landed.
+   */
+  const ending = async (p: Promise<unknown>): Promise<boolean> => {
     fire(p, 'ending the turn')
-    await within(p, answerLeft).catch(() => /* past the deadline: it runs on, logged by `fire` */ undefined)
+    return within(p, answerLeft).then(() => true, () => /* past the deadline: it runs on, logged by `fire` */ false)
   }
   /** This confirm's parts, given back by its own name on every device, never waited for (`device-turn.ts#giveYesPart`). */
   const giveBack = (part: string) => { if (deviceIds.length) fire(ctx.parts.takeBack(orgId, deviceIds, part), 'giving the parts of a yes back') }
@@ -235,8 +249,7 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
       const carried = await bounded(Desktop.findOne({ _id: till._id, orgId }, { fiscalDeviceIds: 1 }).maxTimeMS(cut(answerLeft)).lean().exec())
       if (!carried || ((carried as { fiscalDeviceIds?: unknown[] }).fiscalDeviceIds ?? []).some(d => !deviceIds.includes(String(d)))) {
         giveBack(part)
-        await ending(endTurn(r, t.name, ours(part)))
-        return busy('device_moved')
+        return busy('device_moved', await ending(endTurn(r, t.name, ours(part))))
       }
       // Every part was alive when the record kept the yes: sealed, and said.
       const sealed = await bounded(DesktopRollout.updateOne(
@@ -247,16 +260,16 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
       giveBack(part)
       return sealed.matchedCount ? { answer: 'yes', turn: t.name, version: r.version } : busy('ended_meanwhile')
     }
-    if (held) await ending(endTurn(held.r, held.name, ours(held.part)))
-    return busy('out_of_tries')
+    return busy('out_of_tries', held ? await ending(endTurn(held.r, held.name, ours(held.part))) : true)
   } catch (e: unknown) {
     if (held) {
       if (held.part) giveBack(held.part)
       // Every no ends the turn: on its name at `asked`, or this confirm's own yes, sealed or not (#1427 mend 1).
       if (!(e instanceof HomeElsewhereError)) fire(endTurn(held.r, held.name, ours(held.part)), 'ending the turn after its deadline')
     }
-    if (e instanceof TurnDeadlineError) {
-      logger.warn({ turn: input.turn }, 'The turn: the second question ran past its deadline; answered busy')
+    // #1434 (N1): a step's own bound (`maxTimeMS`) or its way (the network) failed it: as past the deadline, never a 500.
+    if (boundedStepFailed(e)) {
+      logger.warn({ err: e, turn: input.turn }, 'The turn: a step of the second question ran past its deadline or failed on its way; answered busy')
       // Once the turn was read, a yes of this confirm may be kept or sealed and its end not landed: asked again at once.
       return busy(held ? 'deadline' : 'before_read')
     }

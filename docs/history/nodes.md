@@ -2375,6 +2375,31 @@ Mend 1 of #1427 (the fresh review blocked; the coordinator's rulings):
   compare-and-set then a late read; the token's check bounded; the wait per `busy` path, out of tries, a deadline
   before the read.
 
+The second follow-ups of #1427's fresh review (#1434, the coordinator's rulings), before the shell's side (#1418)
+aligns to the protocol:
+
+- **A till's own turn answered by its name.** At `installing` and after, the ask answered `turn_held` with the asker
+  as the holder, for the same version too: a shell whose install aborted and which lost the turn's name was refused
+  for good (its printing refused, *Go on without it* `holder_not_silent` while it was heard on its old version,
+  *Release its devices* `nothing_refused`). Now its ask, of any version and before `runs_version`, is answered
+  `own_turn` with the turn's name, version and step, `retryAfterSec: 0`, and the shell ends it by its word
+  (`give_back`, `verdict: back`, `started`, its verdict). An own legacy hold ends at an ask that says `runs` (passed
+  when it runs that version); without `runs` it is answered `own_turn` with `legacy: true`, and its `give_back` now ends
+  it.
+- **The presence row read for a device registered here.** `holderElsewhere` and `receiptOpenOn` trusted a local
+  registration without reading the row: one left behind after another process took the bridge over gave the yes's
+  part, and counted the receipts, in a process that no longer held the device. Now the live row decides.
+- **The turn's protocol in one page**, `docs/architecture/the-turn-protocol.md`: every question, answer, code, word and
+  wait, and what a shell does on each. The design page's rows 39, 41 and 78 and its block step 2 agree with it (row 78
+  still had the shell give the turn back after a second question it got no answer to).
+- N1: a failed bounded step in the confirm (`MaxTimeMSExpired`, a network or server-selection error) is `busy`, no
+  longer a 500. N2: `device_moved` and `out_of_tries` whose end of the turn may not have landed wait 0. N5: a device
+  move refused after its write undoes all of it (the name, the start page, the devices moved off), not only the devices
+  moved on. N6: the device turn's read of the record is bounded (`REFUSAL_READ_MS`, 3 s, `maxTimeMS` too), and a read
+  that fails or runs past it prints nothing, in our own words (`DeviceRefusalUnreadError`, a `device_busy`).
+- Tests: `till-turn.flow` +8: review 2's V4 as tests (red before the fix), the legacy hold, the row of another
+  process, N1, N2, N5 and N6.
+
 ## The ingress watches a held request's client (2026-12-20, FR-20.124, #1404)
 
 B49's known limit is closed: a held request whose client went is dropped during the hold, never sent, even when the

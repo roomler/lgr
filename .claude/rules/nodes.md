@@ -215,6 +215,9 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 
 ## The turn (B56, #1287)
 
+The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`](../../docs/architecture/the-turn-protocol.md).
+⚠ A change of a question, answer, code, word or wait changes that page in the same PR (`PROTOCOL CHANGED in #<n>`).
+
 - ⚠ **The turn is the rollout's record, never a process's memory** (`DesktopRollout`, one per org and version, class
   N, only the org's home writes it): ask and confirm are compare-and-sets on `rev`, so of two tills one wins (row 47).
   A turn taken back after 2 minutes, or a legacy hold run out, is read free by everyone (`turnFree`) and written so
@@ -263,7 +266,8 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   where the till's devices may stay refused until it asks again (`deadline` once the turn was read, a late seal
   included; `late_keep`; `kept_yes_met`), else `BUSY_AGAIN_SEC` (10 s: `parts_held`, `device_moved`,
   `ended_meanwhile`, `out_of_tries`, `before_read`), so a shell never loops its notice. A new `busy` takes a path
-  there, never a bare `no('busy')`. Once the confirm read the turn, a `busy` ends it: on its name at `asked` (the turn last read, a read after a compare-and-set that lost included), or this
+  there, never a bare `no('busy')`. A `busy` whose `ending()` may not have landed waits 0 whatever its path
+  (`busyWait(path, ended)`, #1434 N2). Once the confirm read the turn, a `busy` ends it: on its name at `asked` (the turn last read, a read after a compare-and-set that lost included), or this
   confirm's own yes, SEALED OR NOT (`ours`): a seal that lands before that end is taken by it, one after it matches
   nothing. Left to the till's next ask: a deadline before the record was read (the turn at `asked`, which the re-ask
   answers with the same turn) and an end that does not land. Never end only an unsealed yes on `busy`.
@@ -272,7 +276,7 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   ended by name (`endedOwn`, the parts given back by `ctx.takeBack`) and a turn is given afresh through every check:
   a sale taken since the lost yes is seen (row 39). Safe because the installer starts only on `installing`'s `ack:
   true`, which an ended turn never gets. Never answer a re-ask with the old yes, and never `turn_held` with itself as
-  the holder (only at `installing` and after, where its installer may run, is its own turn kept).
+  the holder: at `installing` and after it is kept, and answered `own_turn` by name (#1434).
 - ⚠ **`started` is acted on from `confirmed` only when sealed** (#1425), as `installing` is: an unsealed yes was never
   said, and a word that names it is acknowledged and acted on in nothing.
 - ⚠ **The part of a yes is in the record before any process is asked for its own** (#1425, item 3): `turn.parts`
@@ -290,6 +294,14 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   reads the till's devices again after its keeping write and answers `busy` for one it did not cover. Of the move and
   the yes, the later reader sees the other's write. A device moved OFF a till in its turn stays refused until the turn
   ends.
+- ⚠ **#1434.** (1) A till's own turn at `installing`/`started`/`going_back`, of any version, is answered at its ask
+  `own_turn` with its name, version and step (`ownTurn`, read before `runs_version`), so the shell ends it by its word;
+  an own legacy hold ends at an ask with `runs`, else `own_turn` + `legacy`, and `give_back` ends it. (2) A device
+  registered here is this process's only while its LIVE presence row is this process's (`holderElsewhere`,
+  `receiptOpenOn`): never shortcut on `isDeviceConnected`. (N1) A failed bounded step (`maxTimeMS`, the network) in the
+  confirm is `busy`, never a 500 (`boundedStepFailed`). (N5) A move refused after its write undoes the whole request
+  (`undoUpdate`). (N6) The device turn's read of the record has its deadline (`REFUSAL_READ_MS`) and fails closed in our
+  words (`DeviceRefusalUnreadError`).
 - A part's life in its own process runs on `performance.now()` (#1425, item 7), never the wall clock; the record's
   `until` is the hub's wall clock, read by every process.
 - ⚠ **A way back counts as an install** (mend 3, F4): at `going_back` the gate's 15 minutes (`tillTurnForGate`) and

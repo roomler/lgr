@@ -1,7 +1,7 @@
 import { Elysia, t } from 'elysia'
 import { FiscalDevice, FiscalPresence } from 'db/models'
 import { currentRequest } from 'db/home/request-context'
-import { giveYesPart, setTurnRefusal, takeYesPartBack } from 'fiscal/device-turn'
+import { giveYesPart, setTurnRefusal, takeYesPartBack, type TurnRefusal } from 'fiscal/device-turn'
 import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { fiscalForwarding } from 'fiscal/fiscal-route'
 import { receiptLeftOpen } from 'fiscal/receipt-left'
@@ -30,7 +30,9 @@ import { RegisterRefusal } from 'services/biz/cash-register/register.service'
  *   while the record can still keep the yes inside every part's life.
  */
 
-setTurnRefusal(deviceId => deviceRefusedBy(deviceId))
+/** The device's turn reads the record's word, bounded on the server by the turn's own deadline (#1434, N6). */
+export const refusalOfRecord: TurnRefusal = (deviceId, maxTimeMS) => deviceRefusedBy(deviceId, Date.now(), maxTimeMS)
+setTurnRefusal(refusalOfRecord)
 
 /** The words a refused door says: the till is updating. */
 export const TILL_UPDATING = {
@@ -74,9 +76,12 @@ const bound = (left: () => number) => Math.max(1, Math.min(ASK_MS, Math.floor(le
  * its reads has the hop's own deadline, cut to what is left of the confirm's budget (mend 2, N2; mend 3, F1): a read
  * that runs past it fails, and the yes is not given. `busy`: another process held it until just now (mend 3, F5), or
  * who holds it cannot be said.
+ *
+ * ⚠ #1434 (item 2): the device's live presence row is read even when the device is registered here: a registration
+ * left behind (its bridge taken over by another process, this one not told yet) is not the holder's word. The row
+ * says who holds it; only a row of this process, or none, makes it this process's part.
  */
 async function holderElsewhere(orgId: string, deviceId: string, left: () => number = () => ASK_MS): Promise<{ addr: string } | null | 'busy'> {
-  if (isDeviceConnected(deviceId)) return null
   const device = await within(FiscalDevice.findOne({ _id: deviceId, orgId }, { deviceNumber: 1 }).maxTimeMS(bound(left)).lean().exec(), left)
   if (!device) return null
   const row = await within(livePresence({ orgId, deviceNumber: String(device.deviceNumber) }, { maxTimeMS: bound(left) }), left)
