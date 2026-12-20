@@ -1,8 +1,8 @@
 import { ref } from 'vue'
-import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { useInvoicingExport, lineColumnsParam, triggerBlobDownload, type DocType, type ExportFormat } from 'ui-shared/composables/useInvoicingExport'
 import { buildZip, uniqueNames, zipSafeName } from 'ui-shared/composables/zip'
 import { useAppStore } from '../store/app.store'
+import { exportDocuments, type ExportDocumentsBody } from '../api/export-documents'
 import { readPrintSettings } from './print-settings'
 import { documentLineColumns, lineColumnsContext, type PrintedDoc } from './print-line-columns'
 
@@ -37,12 +37,11 @@ export function useListZipExport() {
   ): Promise<void> {
     progress.value = { done: 0, total: 0 }
     try {
-      const body: Record<string, any> = { docType }
+      const body: Record<string, unknown> = { docType }
       for (const [key, value] of Object.entries(filters)) if (value !== undefined && value !== '') body[key] = value
       if (opts.sortBy) body.sortBy = opts.sortBy
       if (opts.sortOrder) body.sortOrder = opts.sortOrder
-      const { data } = await httpClient.post(`${appStore.orgUrl()}/invoicing/export/documents`, body)
-      const docs: ZipDocument[] = data?.documents ?? []
+      const docs: ZipDocument[] = (await exportDocuments(body as unknown as ExportDocumentsBody)).documents ?? []
       progress.value = { done: 0, total: docs.length }
 
       const settings = readPrintSettings()
