@@ -26,7 +26,7 @@ import {
   discardIdentity,
   emailInUse,
   linkProviderToIdentity,
-  normalizeEmail,
+  normalizeEmail, provenByProvider,
   resolveOAuthJoin,
   type OAuthJoin,
 } from './identity/identity.service.js'
@@ -492,6 +492,7 @@ export async function getOrCreateUser(
         'This invitation is tied to a specific email address that your sign-in provider has not verified. Complete your sign-up with a password instead.',
       )
     }
+    if (invite.existingMember === true) throw new IdentityError('invite_invalid') // B40 mend 6: only with its mailed code
   }
 
   // Multi-org (Phase 1B): who is joining, decided before the invite is consumed so a refusal costs
@@ -750,12 +751,11 @@ export async function signInWithOAuth(info: OAuthUserInfo, opts: { prefer?: stri
   if (!identity) {
     throw new OAuthSignInError('no_account', 'There is no LGR account for this sign-in. Ask your organization for an invitation.')
   }
+  // B40 mend 6: a provider's first proof ends what was set before it; the session is on the person read again.
+  await provenByProvider(identity._id, info)
+  identity = (await Identity.findById(identity._id).exec()) ?? identity
   if (!identity.isActive) {
     throw new OAuthSignInError('not_activated', 'Account not activated. Check your email for the activation link.')
-  }
-  // The provider has just proven the person holds their own address.
-  if (info.emailVerified && address === identity.email && !identity.emailVerified) {
-    await Identity.updateOne({ _id: identity._id }, { $set: { emailVerified: true, emailVerifiedAt: new Date() } }).exec()
   }
 
   const memberships = await membershipsOf(identity._id)

@@ -1998,6 +1998,19 @@
     "roleAdminOnly": "Nur ein Administrator kann eine Rolle ändern.",
     "roleSelfBlocked": "Sie können Ihre eigene Rolle nicht ändern — bitten Sie einen anderen Administrator.",
     "inviteUser": "Benutzer einladen",
+    "memberInvite": {
+      "action": "Zu lgrai.app einladen: Ein Mitglied, das dieser Server vor den Einladungen angelegt hat, erhält sein lgrai.app-Konto und behält diese Mitgliedschaft",
+      "errors": {
+        "member_not_found": "Diese Organisation hat kein solches Mitglied.",
+        "member_address": "Ein Mitglied wird an die Adresse eingeladen, die dieser Server für es führt.",
+        "member_invited": "Dieses Mitglied hat bereits eine Einladung zu lgrai.app. Siehe Einladungen.",
+        "member_invite_linked_only": "Nur ein mit lgrai.app verbundener Server lädt ein Mitglied ein, das er führt.",
+        "member_keeps_role": "Ein Mitglied behält seine Rolle: Die Einladung nennt keine.",
+        "administrator_only": "Nur die Administration lädt ein Mitglied mit der Administratorrolle oder dem Recht zur Rollenverwaltung ein.",
+        "beyond_your_role": "Die Rolle dieses Mitglieds erlaubt mehr als Ihre eigene: Einladen kann es nur jemand mit dieser Rolle.",
+        "role_not_found": "Die Rolle dieses Mitglieds gibt es in dieser Organisation nicht mehr. Geben Sie ihm zuerst eine Rolle."
+      }
+    },
     "sendInvite": "Einladung senden",
     "user": "Benutzer",
     "dailyDigest": {
@@ -2049,7 +2062,10 @@
         "address_held": "Eine Person dieses Servers hat diese Adresse, und lgrai.app kennt sie nicht.",
         "member_id_taken": "Eine andere Mitgliedschaft auf diesem Server hat bereits die ID dieser Einladung.",
         "already_member": "Die Person ist bereits Mitglied dieser Organisation.",
-        "withdrawn": "Die Einladung wurde auf diesem Server zurückgezogen."
+        "withdrawn": "Die Einladung wurde auf diesem Server zurückgezogen.",
+        "member_changed": "Das Mitglied, das diese Einladung nannte, ist nicht mehr wie eingeladen: Die Mitgliedschaft ist weg, ihre Person hat ein Konto bei lgrai.app, oder ihre Adresse hat sich geändert. Niemand wurde hinzugefügt.",
+        "member_shared": "Die Person des Mitglieds hat auf diesem Server auch eine Mitgliedschaft in einer anderen Organisation, daher konnte diese Mitgliedschaft ihr lgrai.app-Konto nicht übernehmen. Niemand wurde hinzugefügt.",
+        "address_unproven": "lgrai.app hat nicht bestätigt, dass die Person, die angenommen hat, die eingeladene Adresse nachgewiesen hat, daher wurde ihr die Mitgliedschaft nicht gegeben. Niemand wurde hinzugefügt. Laden Sie das Mitglied erneut ein: Es weist seine Adresse zuerst auf lgrai.app nach."
       },
       "joinWaits": {
         "address_untold": "Die Person hat auf lgrai.app angenommen, aber eine andere Person auf diesem Server hat diese Adresse bereits. Der Beitritt geht von selbst weiter, sobald diese Adresse geändert ist, oder Sie ziehen die Einladung zurück.",
@@ -2129,10 +2145,12 @@
       "already_invited": "Diese Adresse hat bereits eine Einladung in diese Organisation. Ziehen Sie sie zurück, bevor Sie erneut einladen.",
       "member_id_taken": "lgrai.app führt unter der Kennung dieser Einladung bereits eine Mitgliedschaft. Laden Sie erneut ein: Die neue Einladung erhält eine neue Kennung.",
       "proposal_conflict": "lgrai.app hat unter dieser Kennung bereits eine andere Einladung erfasst. Laden Sie erneut ein: Die neue Einladung erhält eine neue Kennung.",
+      "member_person_known": "lgrai.app kennt die Person dieses Mitglieds bereits: Sie hat dort ein Konto, und diese Mitgliedschaft wird von dort verknüpft. Es wurde nichts gesendet.",
       "one_address": "Auf einem mit lgrai.app verbundenen Server gilt eine Einladung für eine Adresse und wird einmal verwendet.",
       "inviter_unknown": "lgrai.app kennt Sie nicht als aktives Mitglied dieser Organisation und kann daher keine Einladung in Ihrem Namen senden. Melden Sie sich ab und wieder an.",
       "invalid_expiry": "Eine Einladung gilt 1 bis 720 Stunden.",
-      "invalid_email": "Geben Sie die E-Mail-Adresse ein, für die die Einladung gilt."
+      "invalid_email": "Geben Sie die E-Mail-Adresse ein, für die die Einladung gilt.",
+      "member_person_untold": "Der Server hat die Person dieses Mitglieds, die er führt, nicht genannt, daher hat lgrai.app nichts gespeichert. Aktualisieren Sie den Server und versuchen Sie es erneut."
     },
     "cashRegister": {
       "title": "Kasse",
@@ -2542,6 +2560,10 @@
         "expectedDate": "Erwartetes Datum",
         "expenseAccountId": "Aufwandskonto",
         "experienceAtStart": "Berufserfahrung bei Eintritt",
+        "existingMember": "Mitglied, das der Server bereits führt",
+        "replacedProposalId": "Ersetzte Einladung des Mitglieds",
+        "confirmationsMailedAt": "Bestätigungscodes gesendet am",
+        "confirmationSeq": "Neuester Bestätigungscode",
         "expiresAt": "Läuft ab am",
         "expiryDate": "Ablaufdatum",
         "externalFromWarehouseId": "Von externem Lager",
@@ -6378,7 +6400,13 @@
       "not_a_person": "Melden Sie sich ab und erneut an, um Ihre Organisationen zu verwalten.",
       "not_a_member": "Sie sind kein Mitglied dieser Organisation.",
       "bearer_required": "Laden Sie die Seite neu und versuchen Sie es erneut.",
-      "edit_on_lgrai": "Dieser Server ist mit lgrai.app verbunden: Name, E-Mail und Passwort einer Person werden dort geändert."
+      "edit_on_lgrai": "Dieser Server ist mit lgrai.app verbunden: Name, E-Mail und Passwort einer Person werden dort geändert.",
+      "confirmation_wrong": "Das ist nicht der Code, den wir gesendet haben. Prüfen Sie die E-Mail und versuchen Sie es erneut.",
+      "confirmation_spent": "Dieser Code gilt nicht mehr: Er gilt 15 Minuten und nur einmal, und eine Änderung Ihrer Adresse oder der Einladung beendet ihn. Nehmen Sie erneut an, um einen neuen zu erhalten.",
+      "confirmation_attempts": "Zu viele falsche Codes. Nehmen Sie erneut an, um einen neuen zu erhalten.",
+      "confirmation_limit": "In den letzten 15 Minuten wurden mehrere Codes gesendet. Verwenden Sie den neuesten, oder warten Sie einige Minuten und nehmen Sie erneut an.",
+      "confirmation_not_sent": "Der Code konnte gerade nicht gesendet werden. Versuchen Sie es gleich noch einmal.",
+      "confirmation_password": "Wählen Sie ein neues Passwort mit mindestens 12 Zeichen. Mit der Bestätigung gehört dieses Konto nur Ihnen: Alle anderen Passwörter, verknüpften Anmeldungen und Sitzungen des Kontos enden."
     }
   },
   "orgSwitcher": {
@@ -6505,6 +6533,9 @@
         "member_id_taken": "Der Server der Organisation hat unter dieser Einladung bereits ein anderes Mitglied.",
         "already_member": "Sie sind auf dem Server dieser Organisation bereits Mitglied: Melden Sie sich dort an.",
         "withdrawn": "Die Administration hat die Einladung auf dem Server der Organisation zurückgezogen.",
+        "member_changed": "Die Mitgliedschaft, für die diese Einladung galt, hat sich auf dem Server der Organisation geändert, daher wurden Sie nicht hinzugefügt. Fragen Sie die Person, die Sie eingeladen hat.",
+        "member_shared": "Der Server der Organisation konnte Ihnen diese Mitgliedschaft nicht geben, da ihre Person dort auch zu einer anderen Organisation auf diesem Server gehört. Fragen Sie die Person, die Sie eingeladen hat.",
+        "address_unproven": "Der Server der Organisation konnte Ihnen diese Mitgliedschaft nicht geben, da Ihre E-Mail-Adresse auf lgrai.app nicht nachgewiesen ist. Weisen Sie sie nach (nutzen Sie „Passwort vergessen“ und öffnen Sie den Link aus der E-Mail) und bitten Sie dann die Person, die Sie eingeladen hat, um eine neue Einladung.",
         "other": "Der Server der Organisation konnte Sie nicht hinzufügen."
       },
       "endedTitle": "Die Einladung ist beendet",
@@ -6529,7 +6560,20 @@
     "signOutAndLogin": "Abmelden und erneut anmelden",
     "joinAs": "{org} als {email} beitreten",
     "joinFailed": "Der Organisation konnte nicht beigetreten werden.",
-    "openOrg": "{org} öffnen"
+    "openOrg": "{org} öffnen",
+    "confirm": {
+      "title": "Prüfen Sie Ihre E-Mail",
+      "why": "Diese Einladung gibt Ihnen die Mitgliedschaft, die der Server von {org} bereits für Sie führt. Um sicherzugehen, dass es Ihre ist, haben wir einen Code an {email} gesendet.",
+      "expires": "Geben Sie ihn innerhalb von 15 Minuten unten ein.",
+      "code": "Code",
+      "submit": "Bestätigen und beitreten",
+      "resend": "Neuen Code senden",
+      "newPasswordWhy": "Mit der Bestätigung gehört dieses Konto nur Ihnen: Wählen Sie hier sein neues Passwort. Alle anderen Passwörter, verknüpften Anmeldungen (Google, Microsoft) und Sitzungen des Kontos enden; Ihren Anbieter verknüpfen Sie wieder, indem Sie sich mit ihm anmelden.",
+      "newPassword": "Neues Passwort",
+      "newPasswordHint": "Mindestens 12 Zeichen.",
+      "newPasswordAgain": "Neues Passwort wiederholen",
+      "passwordsDiffer": "Die beiden Passwörter stimmen nicht überein."
+    }
   },
   "mirror": {
     "file_not_mirrored": "Diese Datei ist vom Server der Organisation noch nicht auf lgrai.app angekommen. Sie öffnet sich jetzt dort und hier, sobald sie ankommt.",

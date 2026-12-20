@@ -6,7 +6,7 @@ import { setupTestDB, teardownTestDB } from '../setup'
 import { createTestOrg, createTestUser } from '../helpers/factories'
 import { withFakeGoogle, type FakeIdentity } from '../helpers/fake-oauth-provider'
 import { createApiApp } from '../../../api/src/api.js'
-import { Desktop, Identity, User } from 'db/models'
+import { Desktop, Identity, OnpremCredential, RefreshToken, User } from 'db/models'
 import { inviteDao } from 'services/dao/invite.dao'
 import type { Types } from 'mongoose'
 
@@ -202,6 +202,101 @@ describe('OAuth without an org', () => {
       expect(res.status).toBe(302)
       expect(stateOf(res).orgSlug).toBe(b.slug)
     })
+  })
+})
+
+/**
+ * FR-20 B40 mend 6 (pre-account takeover, every account on lgrai.app): a provider's first proof that a person holds their
+ * address ends every password and session set before it, when nothing had proven the address (`emailVerified` false).
+ * Only then: a person whose address a mail link proved keeps their password when they add a provider.
+ */
+describe('B40 mend 6: a provider\'s first proof of an address ends what was set before it', () => {
+  const PW = `pw-${randomUUID()}`
+  const login = (username: string, password: string) =>
+    app.handle(new Request('http://localhost/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username, password }) }))
+  const me = (token: string) => app.handle(new Request('http://localhost/api/auth/me', { headers: { authorization: `Bearer ${token}` } }))
+
+  /** An account whose password someone chose and whose address nobody proved (an administrator's "Add user"), signed in. */
+  async function preset(prefix: string, opts: { emailVerified?: boolean; passwordSetBy?: 'admin' | 'self'; isActive?: boolean } = {}) {
+    const a = await org(prefix)
+    const email = `${prefix}-${seq}@x.test`
+    const hash = Bun.password.hashSync(PW)
+    const identity = await Identity.create({
+      email, firstName: 'P', lastName: 'Re', password: hash, passwordSetBy: opts.passwordSetBy ?? 'admin',
+      ...(opts.passwordSetBy === 'self' ? {} : { passwordSetByOrgId: a._id }),
+      emailVerified: opts.emailVerified ?? false, isActive: opts.isActive ?? true,
+    })
+    const member = await createTestUser(a._id, { email, identityId: identity._id } as any)
+    await User.updateOne({ _id: member._id }, { $set: { password: hash } })
+    await OnpremCredential.create({ identityId: identity._id, orgId: a._id, kind: 'password', verifier: hash, tvAtSet: 0, setAt: new Date() } as any)
+    let token = ''
+    if (opts.isActive !== false) {
+      const res = await login(email, PW)
+      expect(res.status).toBe(200)
+      token = ((await res.json()) as any).token
+    }
+    const families = (await RefreshToken.find({ identityId: identity._id }, { _id: 1 }).lean().exec()).map(r => String(r._id))
+    return { a, email, identity, member, token, families }
+  }
+
+  it('an administrator\'s account with a password, then a Google sign-in: the old password and session end, the Google session works', async () => {
+    const p = await preset('pre-admin')
+    expect(p.families.length).toBeGreaterThan(0)
+    expect((await me(p.token)).status).toBe(200)
+
+    const { redeemed } = await signIn({ providerId: `g-pre-${seq}`, email: p.email, name: 'P' })
+    expect(redeemed.status).toBe(200)
+    expect((await me(redeemed.body.token)).status).toBe(200)
+
+    expect((await login(p.email, PW)).status).toBe(401)
+    expect((await me(p.token)).status).toBe(401)
+    const before = await RefreshToken.find({ _id: { $in: p.families } }).lean().exec()
+    expect(before.every(r => r.revokedAt instanceof Date)).toBe(true)
+    const after: any = await Identity.findById(p.identity._id).select('+password').lean().exec()
+    expect([after.password, after.passwordSetBy, after.passwordSetByOrgId, after.emailVerified, after.tokenVersion]).toEqual([undefined, undefined, undefined, true, 1])
+    expect(after.oauthProviders.map((l: any) => [l.providerId, l.verified])).toEqual([[`g-pre-${seq}`, true]])
+    expect(((await User.findById(p.member._id).select('+password').lean().exec()) as any).password).toBeUndefined()
+    expect(await OnpremCredential.findOne({ identityId: p.identity._id }).lean().exec()).toMatchObject({ removedAt: expect.any(Date) })
+    expect((await OnpremCredential.findOne({ identityId: p.identity._id }).lean().exec() as any).verifier).toBeUndefined()
+  })
+
+  it('the same on the org path (org_slug), where the membership links the provider first', async () => {
+    const p = await preset('pre-org')
+    const { redeemed } = await signIn({ providerId: `g-org-${seq}`, email: p.email, name: 'P' }, { orgSlug: p.a.slug })
+    expect(redeemed.status).toBe(200)
+    expect((await me(redeemed.body.token)).status).toBe(200)
+    expect((await login(p.email, PW)).status).toBe(401)
+    expect((await me(p.token)).status).toBe(401)
+    expect((await Identity.findById(p.identity._id).lean().exec())!.emailVerified).toBe(true)
+  })
+
+  it('a person who registered and proved the address by mail keeps their password and sessions when they add Google', async () => {
+    const p = await preset('pre-own', { emailVerified: true, passwordSetBy: 'self' })
+    const { redeemed } = await signIn({ providerId: `g-own-${seq}`, email: p.email, name: 'P' })
+    expect(redeemed.status).toBe(200)
+    expect((await login(p.email, PW)).status).toBe(200)
+    expect((await me(p.token)).status).toBe(200)
+    const after: any = await Identity.findById(p.identity._id).select('+password').lean().exec()
+    expect([!!after.password, after.passwordSetBy, after.tokenVersion]).toEqual([true, 'self', 0])
+    expect((await RefreshToken.find({ _id: { $in: p.families } }).lean().exec()).every(r => !r.revokedAt)).toBe(true)
+    expect((await OnpremCredential.findOne({ identityId: p.identity._id }).lean().exec() as any).removedAt).toBeUndefined()
+  })
+
+  it('a person still waiting for activation loses the password set before it, and keeps the address unproven for their link', async () => {
+    const p = await preset('pre-wait', { passwordSetBy: 'self', isActive: false })
+    const { location } = await signIn({ providerId: `g-wait-${seq}`, email: p.email, name: 'P' })
+    expect(refusedWith(location, 'not_activated')).toBe(true)
+    const after: any = await Identity.findById(p.identity._id).select('+password').lean().exec()
+    expect([after.password, after.emailVerified, after.isActive, after.tokenVersion]).toEqual([undefined, false, false, 1])
+  })
+
+  it('a migration\'s unconfirmed link of another provider account goes with the first proof', async () => {
+    const a = await org('pre-mig')
+    const email = `pre-mig-${seq}@x.test`
+    const identity = await person(email, [a], { links: [{ providerId: `g-stale-${seq}`, verified: false }] })
+    const { redeemed } = await signIn({ providerId: `g-fresh-${seq}`, email, name: 'P' })
+    expect(redeemed.status).toBe(200)
+    expect((await Identity.findById(identity._id).lean().exec())!.oauthProviders.map(l => l.providerId)).toEqual([`g-fresh-${seq}`])
   })
 })
 

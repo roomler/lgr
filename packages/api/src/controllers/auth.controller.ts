@@ -79,6 +79,9 @@ async function invitationsFor(email: string) {
   const invites = await Invite.find({
     targetEmail: email,
     status: 'active',
+    // FR-20 B40 (mend 4): a member's invitation is never listed with its code: whoever opens it takes the membership
+    // its server holds, so it is opened only from the mail to the member's address.
+    existingMember: { $ne: true },
     $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }],
   })
     .collation({ locale: 'en', strength: 2 })
@@ -511,8 +514,9 @@ export const authController = new Elysia({ prefix: '/auth' })
 
         user.isActive = true
         await user.save()
-        // The link proved the address: the person behind this membership is live and verified.
-        await completeActivation(user)
+        // The link proved the address it was mailed to: the person behind this membership is live, and verified while
+        // that is still their address (B40, mend 4).
+        await completeActivation(user, code.email)
         await codeDao.deleteForUser(userId)
 
         // Send success email (non-fatal)

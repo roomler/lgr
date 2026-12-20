@@ -8,16 +8,20 @@ import { inviteDao } from 'services/dao/invite.dao'
 import { orgDao } from 'services/dao/org.dao'
 import { userDao } from 'services/dao/user.dao'
 import { Identity, Invite } from 'db/models'
+import { sessionFor } from 'services/biz/auth.service'
+import { identityClaims } from 'services/biz/identity/session.service'
+import { SESSION_TTL_SECONDS, setSessionCookie } from '../auth/session-cookie.js'
 import { paginateQuery } from 'services/utils/pagination'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { IdentityError } from 'services/biz/identity/identity.service'
 import { isLinkedMaster, linkedServer } from 'services/biz/node/link'
-import { joinOrgByInvite } from 'services/biz/identity/account.service'
+import { confirmJoinByInvite, joinOrgByInvite } from 'services/biz/identity/account.service'
 import { personNameOf, settleJoin } from 'services/biz/identity/member-join.service'
 import { inviteUrl, isEmailAddress, mailInvite } from 'services/biz/invite-email.service'
-import { proposeInvitation } from 'services/biz/relay/invite-proposal.service'
+import { heldMember, memberItemFree, memberRequestRefusal, proposeForMember, proposeInvitation } from 'services/biz/relay/invite-proposal.service'
+import { normalizeEmail } from 'services/biz/identity/email'
 import { listInvitations, withdrawInvitation } from 'services/biz/relay/invite-items.service'
-import { BEARER_REQUIRED, NOT_A_PERSON, bearerPresent, callerOf, enterOrg } from '../auth/session-answer.js'
+import { BEARER_REQUIRED, NOT_A_PERSON, bearerPresent, callerOf, enterOrg, grantRefreshToken } from '../auth/session-answer.js'
 
 /** The role an invitation gives, for display (`roleDisplay`); empty when it names none (FR-27 P3-9: no legacy key). */
 async function inviteRoleDisplay(invite: Pick<IInvite, 'orgId' | 'assignRoleId'>): Promise<string> {
@@ -25,6 +29,16 @@ async function inviteRoleDisplay(invite: Pick<IInvite, 'orgId' | 'assignRoleId'>
     ? await Role.findOne({ _id: invite.assignRoleId, orgId: invite.orgId }, { name: 1, isBuiltin: 1, templateKey: 1 }).lean().exec()
     : null
   return role ? roleDisplay(role) : ''
+}
+
+/** B40: an invitation for a member who has one already, waiting, recorded or accepted. */
+const MEMBER_INVITED = { code: 'member_invited', message: 'This member has an invitation to lgrai.app already: see Invitations.' }
+
+/** B40 (mend 4): a listed invitation row, without the code (and so the link) of a member's invitation. */
+function listedRow<T extends { existingMember?: boolean; code?: string }>(row: T): T | Omit<T, 'code'> {
+  if (row.existingMember !== true) return row
+  const { code: _code, ...rest } = row
+  return rest
 }
 
 /** B29: where a join stands, and the code of why it was refused or ended (`joinReason`), never more. */
@@ -88,6 +102,10 @@ export const inviteController = new Elysia()
     if (!caller?.iid) return status(403, NOT_A_PERSON)
     try {
       const joined = await joinOrgByInvite(caller.iid, code)
+      // FR-20 B40 (mend 4): a member's invitation waits for the code mailed to the invited address. The code is in no answer.
+      if ('joined' in joined && joined.joined === 'confirm') {
+        return status(202, { joined: 'confirm', org: { name: joined.org.name, slug: joined.org.slug }, expiresAt: joined.expiresAt })
+      }
       // FR-20.42 (B29): the org's server makes the membership when it takes the join; there is none to enter yet.
       if ('joined' in joined) return status(202, { joined: joined.joined, org: { name: joined.org.name, slug: joined.org.slug } })
       const identity = await Identity.findById(caller.iid, { tokenVersion: 1 }).exec()
@@ -97,6 +115,50 @@ export const inviteController = new Elysia()
       throw err
     }
   })
+  /**
+   * FR-20 B40 (mend 4): the code mailed to the invited address when the signed-in person accepted a member's
+   * invitation comes back. Only then is the join recorded (202 pending), proving that this person read the member's
+   * mailbox at this acceptance. ⚠ Bearer only, as the acceptance.
+   *
+   * Mend 6: with the new password the person chose here, which the record makes the account's only credential: every
+   * session of the person ends, this one too, so this browser is given a fresh one where it is (`token`, the cookie and
+   * a refresh token), as a password change gives one.
+   */
+  .post(
+    '/invite/:code/confirm',
+    async ({ params: { code }, body, jwt, user, person, headers, cookie, status }) => {
+      if (isLinkedMaster()) {
+        const refusal = new IdentityError('accept_on_cloud')
+        return status(refusal.status, { code: refusal.code, message: refusal.message, manageOn: linkedServer() })
+      }
+      if (!bearerPresent(headers.authorization)) return status(401, BEARER_REQUIRED)
+      const caller = callerOf(user, person)
+      if (!caller?.iid) return status(403, NOT_A_PERSON)
+      try {
+        const joined = await confirmJoinByInvite(caller.iid, code, body.confirmation, body.newPassword, user?.id)
+        const answer = { joined: joined.joined, org: { name: joined.org.name, slug: joined.org.slug } }
+        if (!joined.identity) return status(202, answer)
+        const exp = caller.exp ?? Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS
+        if (joined.member) {
+          const claims = await sessionFor(joined.member, joined.identity)
+          const token: string = await jwt.sign({ ...claims, exp })
+          setSessionCookie(cookie, token, Math.max(0, exp - Math.floor(Date.now() / 1000)))
+          await grantRefreshToken(cookie, claims, headers)
+          return status(202, { ...answer, token, user: claims })
+        }
+        const personClaims = identityClaims(joined.identity)
+        await grantRefreshToken(cookie, personClaims, headers)
+        return status(202, { ...answer, token: await jwt.sign({ ...personClaims, exp }) })
+      } catch (err) {
+        if (err instanceof IdentityError) return status(err.status, { message: err.message, code: err.code })
+        throw err
+      }
+    },
+    {
+      // S-09: the new password has at least 12 characters (and the service says so in the person's words to a direct caller).
+      body: t.Object({ confirmation: t.String({ minLength: 1, maxLength: 32 }), newPassword: t.String({ minLength: 12, maxLength: 256 }) }),
+    },
+  )
   // Admin: list org invites
   .get(
     '/org/:orgId/invite',
@@ -111,7 +173,10 @@ export const inviteController = new Elysia()
       // FR-27 P3-7: an invite's `legacyArchive` (migration 0017) is never sent. No schema names it since P3-9, and
       // migration 0020 drops it; until it has run on this node, the projection still keeps it out.
       const result = await paginateQuery(Invite, filter, query, { select: '-legacyArchive' })
-      return { invites: result.items, ...result }
+      // FR-20 B40 (mend 4): a member's invitation gives whoever opens it the membership its server holds, so its code is
+      // never listed, to anyone: the code goes only by mail to the member's address (`listedRow`).
+      const items = (result.items as Array<{ existingMember?: boolean; code?: string }>).map(listedRow)
+      return { ...result, invites: items, items }
     },
     { isSignIn: true },
   )
@@ -121,6 +186,8 @@ export const inviteController = new Elysia()
     async ({ params: { orgId }, body, user, status }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
       if (!can(user, 'invites.manage')) return status(403, { message: 'Admin only' })
+      // Who gives the role (FR-27.8), as `role.service` reads the session's person.
+      const actor = user as any
 
       // #510: an address that is sent must be one. A blank one used to make the invite an open link
       // with unlimited uses, which anyone holding it could join through.
@@ -133,11 +200,49 @@ export const inviteController = new Elysia()
       if (body.assignRole !== undefined) {
         return status(422, { code: 'legacy_role_field', message: 'Name the role by its id (assignRoleId): a legacy role (assignRole) is no longer accepted.' })
       }
+      // B40: on a linked server, an invitation that gives its person to a member this server made before B29. The
+      // member keeps the role they hold, so the body names none; anywhere else a person is made by the invitation.
+      if (body.memberId !== undefined) {
+        if (!isLinkedMaster()) return status(422, { code: 'member_invite_linked_only', message: 'Only a server linked to lgrai.app invites a member it holds.' })
+        if (body.assignRoleId !== undefined) return status(422, { code: 'member_keeps_role', message: 'A member keeps the role they hold: the invitation names none.' })
+        const member = await heldMember(orgId, body.memberId)
+        if (!member) return status(404, { code: 'member_not_found', message: 'This organization has no such member.' })
+        // Whoever accepts takes the membership with its role, so the inviter may give that role (FR-27.8), as for any
+        // invitation. A membership with no person keeps its own address, which `users.edit` may change, whatever role
+        // the member holds: without this, an editor could aim a higher role's invitation at an address of their own.
+        if (member.roleId) {
+          try {
+            await assertAssignable(actor, orgId, member.roleId)
+          } catch (e) {
+            if (e instanceof RoleRefusal) return status(e.status, e.body)
+            throw e
+          }
+        }
+        // Whoever accepts becomes the person of that membership, with its role: the invitation goes to the address
+        // this server holds for the member, so that an inviter never chooses who that is.
+        if (!member.address || (targetEmail !== undefined && normalizeEmail(targetEmail) !== member.address)) {
+          return status(422, { code: 'member_address', message: 'A member is invited at the address this server holds for them.' })
+        }
+        const request = { orgId, inviter: { id: user.id, iid: user.iid }, maxUses: body.maxUses, expiresInHours: body.expiresInHours }
+        // Mend 4 (F4): the request is checked BEFORE a spent item is freed, as the plain path checks it before it writes:
+        // a refused re-invitation leaves the member's item exactly as it was.
+        const refused = memberRequestRefusal(request)
+        if (refused) return status(refused.status, refused.body)
+        if (!(await memberItemFree(orgId, member.id))) return status(409, MEMBER_INVITED)
+        try {
+          const answer = await proposeForMember(request, member)
+          return status(answer.status, answer.body)
+        } catch (e: any) {
+          // Two at once: the other request's item stands.
+          if (e?.code === 11000) return status(409, MEMBER_INVITED)
+          throw e
+        }
+      }
       // Naming none is the org's default role (FR-27.3) when this admin may give it, else the built-in Member.
       let assignRoleId = body.assignRoleId
       if (!assignRoleId) {
         const fallback = await defaultRoleOf(orgId)
-        if (fallback) assignRoleId = await assertAssignable(user as any, orgId, fallback).then(() => fallback, () => undefined)
+        if (fallback) assignRoleId = await assertAssignable(actor, orgId, fallback).then(() => fallback, () => undefined)
       }
       if (!assignRoleId) {
         const member: any = await Role.findOne({ orgId, isBuiltin: true, templateKey: 'member' }, { _id: 1 }).lean().exec()
@@ -145,7 +250,7 @@ export const inviteController = new Elysia()
         assignRoleId = String(member._id)
       }
       try {
-        await assertAssignable(user as any, orgId, assignRoleId)
+        await assertAssignable(actor, orgId, assignRoleId)
       } catch (e) {
         if (e instanceof RoleRefusal) return status(e.status, e.body)
         throw e
@@ -185,6 +290,8 @@ export const inviteController = new Elysia()
         assignRole: t.Optional(t.Unknown()),
         assignRoleId: t.Optional(t.String()),
         expiresInHours: t.Optional(t.Number()),
+        // B40: a member of the org that a linked server made before B29.
+        memberId: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
       }),
     },
   )

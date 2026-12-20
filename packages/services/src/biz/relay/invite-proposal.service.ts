@@ -1,5 +1,5 @@
 import { mongoose } from 'db/connection'
-import { Outbox, Role } from 'db/models'
+import { Identity, Outbox, Role, User } from 'db/models'
 import { normalizeEmail } from '../identity/email.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { ROLE_LABEL } from './invite-relay.service.js'
@@ -78,20 +78,114 @@ export async function proposeInvitation(req: InvitationRequest): Promise<RouteAn
   if (!req.inviter.iid) return refusal(403, 'inviter_unknown')
   const hours = req.expiresInHours
   if (hours !== undefined && !(Number.isInteger(hours) && hours >= 1 && hours <= MAX_EXPIRY_HOURS)) return refusal(422, 'invalid_expiry')
+  return queue(req, new mongoose.Types.ObjectId().toHexString(), normalizeEmail(req.targetEmail), req.assignRoleId)
+}
 
-  const role = await Role.findOne({ _id: req.assignRoleId, orgId: req.orgId }, { name: 1 }).lean<{ name?: string }>().exec()
+/** B40: a membership of the org that this server made before B29, as the route found it. */
+export interface HeldMember {
+  id: string
+  /** The address this server holds for the member: the only one the invitation goes to. */
+  address: string
+  /** The person the membership names, when it names one: the cloud refuses a person it knows (`member_person_known`). */
+  iid?: string
+  roleId?: string
+}
+
+/**
+ * B40: the address this server holds for a member (their person's, else the membership's own), normalised, and the
+ * person the membership names. The route invites at it, and the join's adoption checks it again (`member-join-take`).
+ */
+export async function addressOfMember(member: { identityId?: unknown; email?: string | null }): Promise<{ address: string; iid?: string }> {
+  const person = member.identityId ? await Identity.findById(member.identityId, { email: 1 }).lean<{ email?: string }>().exec() : null
+  return { address: normalizeEmail(person?.email ?? member.email ?? ''), ...(member.identityId ? { iid: String(member.identityId) } : {}) }
+}
+
+/** B40: a member of the org, with the address this server holds for them and the person it names. */
+export async function heldMember(orgId: string, memberId: string): Promise<HeldMember | null> {
+  const member = await User.findOne({ _id: memberId, orgId }, { identityId: 1, email: 1, roleId: 1 }).lean<{ _id: unknown; identityId?: unknown; email?: string; roleId?: unknown }>().exec()
+  if (!member) return null
+  return { id: String(member._id), ...(await addressOfMember(member)), ...(member.roleId ? { roleId: String(member.roleId) } : {}) }
+}
+
+/**
+ * B40: what the plain path refuses of a request before it writes anything (one use, a known inviter, an expiry of 1 to
+ * 720 hours, so never 0), or null. Mend 4 (F4): the route asks it BEFORE {@link memberItemFree} deletes a spent item,
+ * so that a refused re-invitation leaves the member's item as it was.
+ */
+export function memberRequestRefusal(req: Omit<InvitationRequest, 'assignRoleId' | 'targetEmail'>): RouteAnswer | null {
+  if (req.maxUses !== undefined && req.maxUses !== 1) return refusal(422, 'one_address')
+  if (!req.inviter.iid) return refusal(403, 'inviter_unknown')
+  const hours = req.expiresInHours
+  if (hours !== undefined && !(Number.isInteger(hours) && hours >= 1 && hours <= MAX_EXPIRY_HOURS)) return refusal(422, 'invalid_expiry')
+  return null
+}
+
+/**
+ * B40: the invitation that gives its person to a membership this server made before B29, a person the cloud
+ * never sanctioned. The route found the member, pinned the address, checked the request ({@link memberRequestRefusal})
+ * and that no other item of the member stands ({@link memberItemFree}). Its `proposalId` is that membership's id, so
+ * the join comes back to it and makes none (`member-join-verdict.ts`, adopt), and the cloud checks that its copy names
+ * no person and that it does not know the person the membership names here (`memberIid`), which only the cloud can
+ * tell. The member keeps their role, which the item names only for the cloud's page. A second at once fails on the
+ * item's id.
+ */
+export async function proposeForMember(req: Omit<InvitationRequest, 'assignRoleId' | 'targetEmail'>, member: HeldMember): Promise<RouteAnswer> {
+  const refused = memberRequestRefusal(req)
+  if (refused) return refused
+  return queue(req, member.id, member.address, member.roleId, { existingMember: true, ...(member.iid ? { memberIid: member.iid } : {}) })
+}
+
+/**
+ * B40: the filter that still matches a member's item when it is spent, or null when it stands. Spent: the cloud refused
+ * it (it recorded nothing); its join was refused here and the cloud took that refusal (the cloud's invitation is spent with it); recorded, and past its
+ * expiry with no join; or withdrawn while the cloud holds nothing live of it (never sent, or its revoke done). Standing:
+ * waiting or being sent, recorded and live, accepted (its join waits or joined), unanswered for good (the cloud may
+ * have recorded it), or withdrawn while its revoke is owed or was never answered.
+ */
+function spentItem(item: any, now: Date): Record<string, unknown> | null {
+  // Mend 4 (F3): a join refused here is spent only once the cloud took that refusal (`join.ackedAt`). Until then the
+  // cloud still lists the join as accepted, and an item made in its place would let the next round adopt it.
+  if (item.join?.outcome === 'refused') return item.join.ackedAt ? { 'join.outcome': 'refused', 'join.ackedAt': { $exists: true } } : null
+  if (item.join) return null
+  const noJoin = { join: { $exists: false } }
+  if (item.state === 'failed' && typeof item.answer?.code === 'string') return { ...noJoin, state: 'failed', 'answer.code': item.answer.code }
+  const expiresAt = item.answer?.expiresAt ? new Date(item.answer.expiresAt) : null
+  if (item.state === 'sent' && expiresAt && expiresAt.getTime() <= now.getTime()) return { ...noJoin, state: 'sent', 'answer.expiresAt': { $lte: now } }
+  if (item.state === 'withdrawn' && item.revoke?.state === 'done') return { ...noJoin, state: 'withdrawn', 'revoke.state': 'done' }
+  if (item.state === 'withdrawn' && !item.revoke && !(item.attempts > 0)) return { ...noJoin, state: 'withdrawn', revoke: { $exists: false }, attempts: { $not: { $gt: 0 } } }
+  return null
+}
+
+/**
+ * B40: one item per member. Free when there is none, or when the one there is spent ({@link spentItem}): that one goes,
+ * so that the member can be invited again after a refusal, an expiry or a withdrawal. Any other stands
+ * (`member_invited`). The cloud keeps one invitation per membership as well: a new proposal replaces only its spent
+ * one, and answers a live one as a repeat (`invite-relay.service.ts#SPENT_MEMBER_ROW`).
+ */
+export async function memberItemFree(orgId: string, memberId: string, now = new Date()): Promise<boolean> {
+  const before = await Outbox.findOne({ _id: memberId, kind: 'invite', orgId }, { state: 1, answer: 1, join: 1, revoke: 1, attempts: 1 }).lean().exec()
+  if (!before) return true
+  const spent = spentItem(before, now)
+  if (!spent) return false
+  return (await Outbox.deleteOne({ _id: memberId, kind: 'invite', orgId, ...spent }).exec()).deletedCount === 1
+}
+
+/** One `invite` item, sent at once: message 1 as the cloud takes it, and what the administrator is told. */
+async function queue(req: Pick<InvitationRequest, 'orgId' | 'inviter' | 'expiresInHours'>, proposalId: string, targetEmail: string, assignRoleId: string | undefined, extra: { existingMember?: true; memberIid?: string } = {}): Promise<RouteAnswer> {
+  const hours = req.expiresInHours
+  const role = assignRoleId ? await Role.findOne({ _id: assignRoleId, orgId: req.orgId }, { name: 1 }).lean<{ name?: string }>().exec() : null
   const roleLabel = fitRoleLabel(role?.name)
-  const proposalId = new mongoose.Types.ObjectId().toHexString()
-  const targetEmail = normalizeEmail(req.targetEmail)
   await Outbox.create({
     _id: proposalId,
     orgId: req.orgId,
     kind: 'invite',
     // Message 1 as the cloud takes it: the worker posts it as it stands.
     payload: {
-      proposalId, orgId: req.orgId, inviterIid: req.inviter.iid, targetEmail, assignRoleId: req.assignRoleId,
+      proposalId, orgId: req.orgId, inviterIid: req.inviter.iid, targetEmail,
+      ...(assignRoleId ? { assignRoleId } : {}),
       ...(roleLabel ? { roleLabel } : {}),
       ...(hours !== undefined ? { expiresInHours: hours } : {}),
+      ...extra,
     },
     state: 'queued',
     // The route's own attempt goes first; the worker takes the item after a minute should that never happen.
@@ -102,17 +196,19 @@ export async function proposeInvitation(req: InvitationRequest): Promise<RouteAn
   // Sent at once, through the worker's own sender, for a few seconds at most.
   const outcome = await sendNow(proposalId)
   const item = await Outbox.findById(proposalId, { state: 1, answer: 1, lastError: 1 }).lean<{ state: string; answer?: Record<string, unknown>; lastError?: string }>().exec()
-  return answerOf(proposalId, targetEmail, item, outcome === 'no_token')
+  return answerOf(proposalId, targetEmail, item, outcome === 'no_token', extra.existingMember === true)
 }
 
 /**
  * What the administrator is told of an item just sent: recorded (200), the cloud's refusal passed on
  * with what came with it, or waiting (202) with the reason when there is one. The item leaves on a later round.
+ * B40: a member's invitation (`member`) is told without its link, whatever the cloud gave: whoever opens it takes that
+ * membership, so it goes only by mail to the member's address.
  */
-function answerOf(id: string, targetEmail: string, item: { state: string; answer?: Record<string, unknown>; lastError?: string } | null, noToken: boolean): RouteAnswer {
-  const { status, ...answer } = item?.answer ?? {}
+function answerOf(id: string, targetEmail: string, item: { state: string; answer?: Record<string, unknown>; lastError?: string } | null, noToken: boolean, member: boolean): RouteAnswer {
+  const { status, link, ...answer } = item?.answer ?? {}
   if (item?.state === 'sent') {
-    return { status: 200, body: { state: 'recorded', id, targetEmail, inviteId: answer.inviteId, expiresAt: answer.expiresAt, mail: answer.mail, link: answer.link } }
+    return { status: 200, body: { state: 'recorded', id, targetEmail, inviteId: answer.inviteId, expiresAt: answer.expiresAt, mail: answer.mail, ...(member ? {} : { link }) } }
   }
   if (item?.state === 'failed' && typeof status === 'number') {
     // An answer the cloud gave as a success but this server does not understand is still not an invitation.

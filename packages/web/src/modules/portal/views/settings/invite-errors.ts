@@ -11,7 +11,7 @@ export const CODES = [
   // A linked server's own refusals.
   'one_address', 'inviter_unknown', 'invalid_expiry', 'invite_refused', 'cloud_unreachable',
   // The cloud's, passed on by a linked server.
-  'org_not_on_node', 'invalid_role_label', 'already_member', 'already_invited', 'member_id_taken', 'proposal_conflict',
+  'org_not_on_node', 'invalid_role_label', 'already_member', 'already_invited', 'member_id_taken', 'proposal_conflict', 'member_person_known', 'member_person_untold',
   'already_accepted', 'unknown_proposal', 'not_home', 'clone_alarm', 'rate_limited',
 ] as const
 

@@ -20,6 +20,53 @@
           </v-card-actions>
         </v-card>
 
+        <!-- FR-20 B40 (mend 4): a member's invitation waits for the code mailed to the invited address. -->
+        <v-card v-else-if="confirming && inviteInfo" elevation="8" class="pa-6" data-testid="invite-confirm">
+          <v-card-title class="text-center">
+            <v-icon color="info" size="48">mdi-email-outline</v-icon>
+          </v-card-title>
+          <v-card-text class="text-center text-h6">{{ $t('invite.confirm.title') }}</v-card-text>
+          <v-card-text>
+            <div class="text-body-2 mb-2">{{ $t('invite.confirm.why', { org: inviteInfo.orgName, email: signedInAs }) }}</div>
+            <div class="text-body-2 mb-4">{{ $t('invite.confirm.expires') }}</div>
+            <v-text-field
+              v-model="confirmation"
+              :label="$t('invite.confirm.code')"
+              autocomplete="one-time-code"
+              maxlength="16"
+              data-testid="invite-confirm-code"
+              @keyup.enter="confirm"
+            />
+            <!-- Mend 6: confirming takes the account over, so it sets the account's new password in the same step. -->
+            <div class="text-body-2 mb-2">{{ $t('invite.confirm.newPasswordWhy') }}</div>
+            <v-text-field
+              v-model="newPassword"
+              :label="$t('invite.confirm.newPassword')"
+              type="password"
+              autocomplete="new-password"
+              :hint="$t('invite.confirm.newPasswordHint')"
+              persistent-hint
+              data-testid="invite-confirm-password"
+            />
+            <v-text-field
+              v-model="newPasswordAgain"
+              :label="$t('invite.confirm.newPasswordAgain')"
+              type="password"
+              autocomplete="new-password"
+              :error-messages="passwordsDiffer ? [$t('invite.confirm.passwordsDiffer')] : []"
+              data-testid="invite-confirm-password-again"
+              @keyup.enter="confirm"
+            />
+            <v-btn color="primary" block size="large" :loading="confirmingBusy" :disabled="!canConfirm" data-testid="invite-confirm-submit" @click="confirm">
+              {{ $t('invite.confirm.submit') }}
+            </v-btn>
+            <v-btn variant="text" block class="mt-2" :loading="joining" data-testid="invite-confirm-resend" @click="join">
+              {{ $t('invite.confirm.resend') }}
+            </v-btn>
+            <v-alert v-if="joinError" type="error" variant="tonal" density="compact" class="mt-4 text-left">{{ joinError }}</v-alert>
+          </v-card-text>
+        </v-card>
+
         <!-- Invalid invite -->
         <v-card v-else-if="unavailable" elevation="8" class="pa-6">
           <v-card-title class="text-center">
@@ -125,7 +172,7 @@ import { useI18n } from 'vue-i18n'
 import { useInviteStore } from '../../store/invite.store'
 import { useAppStore } from '../../store/app.store'
 import { claims, hasOrgSession } from 'ui-shared/session/session'
-import { acceptInvite, fetchMyOrgs, isPendingJoin, refusalCode, switchOrg } from 'ui-shared/session/useOrgSession'
+import { acceptInvite, confirmInvite, fetchMyOrgs, isConfirmationMailed, isPendingJoin, refusalCode, switchOrg } from 'ui-shared/session/useOrgSession'
 import { keptOnServer, landingCard, refusalAction } from './join-view'
 
 /**
@@ -167,6 +214,15 @@ const joinError = ref('')
 const joinCode = ref('')
 /** This tab's acceptance of a server's invitation was answered: the join is recorded. */
 const acceptedNow = ref(false)
+/** FR-20 B40 (mend 4): a member's invitation was accepted, and its one-time code went to the invited address. */
+const confirming = ref(false)
+const confirmation = ref('')
+const confirmingBusy = ref(false)
+/** Mend 6: the account's new password, set with the code (S-09: at least 12 characters). */
+const newPassword = ref('')
+const newPasswordAgain = ref('')
+const passwordsDiffer = computed(() => !!newPasswordAgain.value && newPassword.value !== newPasswordAgain.value)
+const canConfirm = computed(() => !!confirmation.value.trim() && newPassword.value.length >= 12 && newPassword.value === newPasswordAgain.value)
 const card = computed(() => (inviteInfo.value ? landingCard(inviteInfo.value, acceptedNow.value) : null))
 const unavailable = computed(() => (card.value?.kind === 'unavailable' ? card.value : null))
 const offer = computed(() => (card.value?.kind === 'offer' ? card.value : null))
@@ -190,6 +246,13 @@ async function join() {
   joinCode.value = ''
   try {
     const answer = await acceptInvite(code.value)
+    if (isConfirmationMailed(answer)) {
+      // Nothing is recorded until the code mailed to the invited address comes back (`confirm`).
+      confirming.value = true
+      confirmation.value = ''
+      joining.value = false
+      return
+    }
     if (isPendingJoin(answer)) {
       // Nothing to enter yet: the tab keeps its session, and this page says what happens next.
       sessionStorage.removeItem('lgr_invite_code')
@@ -208,6 +271,31 @@ async function join() {
         /* The card stays as it was: the refusal's text above already says the invitation no longer waits. */
       })
     }
+  }
+}
+
+/**
+ * FR-20 B40 (mend 4): the code from the mail. The join is recorded then, and this page says where it stands.
+ * Mend 6: with the account's new password, which ends every other credential and session of it.
+ */
+async function confirm() {
+  if (!canConfirm.value || confirmingBusy.value) return
+  confirmingBusy.value = true
+  joinError.value = ''
+  joinCode.value = ''
+  try {
+    const answer = await confirmInvite(code.value, confirmation.value.trim(), newPassword.value)
+    // Every session of the account ended with the confirmation, this tab's too: it goes on with the fresh one.
+    if (answer.token) appStore.replaceToken(answer.token)
+    newPassword.value = newPasswordAgain.value = ''
+    sessionStorage.removeItem('lgr_invite_code')
+    confirming.value = false
+    acceptedNow.value = true
+  } catch (err) {
+    joinCode.value = refusalCode(err)
+    joinError.value = refusalText(err, t('invite.joinFailed'))
+  } finally {
+    confirmingBusy.value = false
   }
 }
 

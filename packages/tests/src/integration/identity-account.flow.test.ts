@@ -249,6 +249,8 @@ describe('forgot and reset', () => {
       purpose: 'password_reset',
       identityId: identity._id,
       tokenHash: createHash('sha256').update(token).digest('hex'),
+      // As `requestPasswordReset` makes it (B40, mend 4): the address it is mailed to, which the link then proves.
+      email: identity.email,
       expiresAt: new Date(Date.now() + 60_000),
     })
 
@@ -310,7 +312,9 @@ describe('a member an administrator switches off', () => {
   }
   async function linkFor(identityId: unknown) {
     const token = randomBytes(32).toString('base64url')
-    await AuthToken.create({ purpose: 'password_reset', identityId, tokenHash: createHash('sha256').update(token).digest('hex'), expiresAt: new Date(Date.now() + 60_000) })
+    // As `requestPasswordReset` makes it (B40, mend 4): with the address it is mailed to.
+    const email = ((await Identity.findById(identityId, { email: 1 }).lean().exec()) as any)?.email
+    await AuthToken.create({ purpose: 'password_reset', identityId, tokenHash: createHash('sha256').update(token).digest('hex'), email, expiresAt: new Date(Date.now() + 60_000) })
     return token
   }
   const stateOf = async (id: unknown) => {
