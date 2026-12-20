@@ -1251,12 +1251,22 @@ fn keep_unit_stop_limit() {
     }
 }
 
-/// B46-W3: [`install::Lock::helper_run`] for a run of the helper, kept by [`run`] to its end. None
-/// when another run holds it (a run started by hand beside the OS's), which marks a run all the same,
-/// or when it cannot be taken: the run goes on, and says so.
+/// How long a run waits for its mark ([`hold_run`]): a settle's check holds it for an instant, a run
+/// started by hand beside the OS's for its whole length.
+const RUN_MARK_PATIENCE: Duration = Duration::from_secs(3);
+
+/// B46-W3: [`install::Lock::helper_run`] for a run of the helper, kept by [`run`] to its end, taken
+/// with [`RUN_MARK_PATIENCE`] so a settle's check of the mark in the instant the run starts does not
+/// leave the run unmarked (B46-RV3 F1). None when another run holds it past that (a run started by hand
+/// beside the OS's, which marks a run all the same), or when it cannot be taken: the run goes on, and
+/// says so.
 fn hold_run(root: &Root) -> Option<Lock> {
-    match Lock::helper_run(root) {
-        Ok(held) => held,
+    match Lock::helper_run_within(root, RUN_MARK_PATIENCE) {
+        Ok(Some(held)) => Some(held),
+        Ok(None) => {
+            tracing::info!("another run of the update helper holds the mark of a run: this run is marked by it while both go on");
+            None
+        }
         Err(e) => {
             tracing::warn!(error = %format!("{e:#}"), "the mark of a helper run could not be taken: `update settle` cannot see this run");
             None
@@ -4207,6 +4217,24 @@ mod tests {
         assert!(settle_with(&root, 30, &asked).is_ok());
         assert!(began.elapsed() >= Duration::from_millis(500), "{:?}", began.elapsed());
         ends.join().unwrap();
+    }
+
+    /// B46-RV3 F1: a run that starts while a settle checks the mark (holding it for an instant) still
+    /// takes it, and holds it: the mark is not lost to the check.
+    #[test]
+    fn a_run_that_starts_while_a_settle_checks_the_mark_still_takes_it() {
+        let (_dir, root) = installed(&HOMES[..3], &runs("1.1.0"));
+        let check = Lock::helper_run(&root).unwrap().expect("the check holds the mark for an instant");
+        let lets_go = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(check);
+        });
+        let run = hold_run(&root);
+        lets_go.join().unwrap();
+        assert!(run.is_some(), "the run went unmarked");
+        assert!(Lock::helper_runs(&root).unwrap());
+        drop(run);
+        assert!(!Lock::helper_runs(&root).unwrap());
     }
 
     /// B46-W3: who settles is the OS user who runs `update settle`: on Linux the uid and its name,

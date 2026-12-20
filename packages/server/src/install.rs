@@ -928,7 +928,17 @@ pub const HELPER_RUN_LOCK: &str = "helper-run.lock";
 
 /// Held while a version is installed or switched: the package's action, the helper and an operator
 /// never interleave. An OS lock, released if the holder dies.
-pub struct Lock(#[allow(dead_code)] std::fs::File);
+pub struct Lock(std::fs::File);
+
+/// Unlocked at once when dropped: on Windows a lock left to the handle's close is released "when the
+/// system has resources to" (LockFileEx), which let a settle's check of the run mark outlast its
+/// instant and a run that started then go unmarked (B46-RV3 F1). A process that dies is still released
+/// by the OS.
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
 
 impl Lock {
     pub fn take(root: &Root, wait: std::time::Duration) -> Result<Lock> {
@@ -946,7 +956,14 @@ impl Lock {
     /// is in progress, even where the state that would name the watch is missing. An OS lock, as the
     /// update lock is: released when the run ends or dies. None when another run holds it.
     pub fn helper_run(root: &Root) -> Result<Option<Lock>> {
-        Self::take_named(root, HELPER_RUN_LOCK, std::time::Duration::ZERO)
+        Self::helper_run_within(root, std::time::Duration::ZERO)
+    }
+
+    /// [`Lock::helper_run`], waiting up to `wait` for it: a run takes its mark with a little patience,
+    /// as a settle's check ([`Lock::helper_runs`]) holds it for an instant and must not leave a run
+    /// that starts in that instant unmarked for its whole length (B46-RV3 F1).
+    pub fn helper_run_within(root: &Root, wait: std::time::Duration) -> Result<Option<Lock>> {
+        Self::take_named(root, HELPER_RUN_LOCK, wait)
     }
 
     /// B46-W3: whether a run of the update helper holds [`Lock::helper_run`] now.
