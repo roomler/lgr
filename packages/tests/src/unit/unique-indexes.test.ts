@@ -85,6 +85,16 @@ describe('B46: every new unique index says which of the three it is', () => {
     expect(uniqueIndexId('Probe', key, { unique: true, sparse: true, collation: { locale: 'bg' } })).toBe('Probe {"orgId":1,"saleKey":1} {"collation":{"locale":"bg"},"sparse":true}')
   })
 
+  it('sparse: false is what an index is without it: the same id as one that does not say (B46-W3)', () => {
+    const key = { orgId: 1 as const, saleKey: 1 as const }
+    expect(uniqueIndexId('Probe', key, { unique: true, sparse: false })).toBe(uniqueIndexId('Probe', key, { unique: true }))
+    expect(uniqueIndexId('Probe', key, { unique: true, sparse: false })).toBe('Probe {"orgId":1,"saleKey":1}')
+    const old = new Set([uniqueIndexId('Probe', key, { unique: true })])
+    expect(uniqueIndexProblems([probe('Probe', key, { unique: true, sparse: false })], [], old, [])).toEqual([])
+    // sparse: true still counts as new.
+    expect(uniqueIndexId('Probe', key, { unique: true, sparse: true })).not.toBe(uniqueIndexId('Probe', key, { unique: true }))
+  })
+
   it('the API is told settled by its supervisor: hold is not, try and no word are, and a word it does not know is not', () => {
     expect(toldSettled({ LGR_MIGRATIONS_CONTRACT: 'hold' })).toBe(false)
     expect(toldSettled({ LGR_MIGRATIONS_CONTRACT: 'later' })).toBe(false)

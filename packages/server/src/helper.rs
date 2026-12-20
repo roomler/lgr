@@ -409,7 +409,7 @@ impl Watch {
                         return failed;
                     }
                 }
-                if h.uptime_secs >= t.clean_secs && h.api_serving_secs.is_some_and(|s| s >= t.clean_secs) {
+                if ran_clean(t, h.uptime_secs, h.api_serving_secs) {
                     return Verdict::Confirmed;
                 }
             }
@@ -457,6 +457,13 @@ impl Watch {
             _ => None,
         }
     }
+}
+
+/// FR-20.20: the watch's test of a confirmation: the supervisor has run `clean_secs` in one process,
+/// and its API has served as long. B46-W3: `update settle` on a missing state asks the same of the
+/// version that serves ([`settle_missing`]).
+fn ran_clean(t: &Tuning, uptime_secs: u64, api_serving_secs: Option<u64>) -> bool {
+    uptime_secs >= t.clean_secs && api_serving_secs.is_some_and(|s| s >= t.clean_secs)
 }
 
 /// Set by the OS's stop: the watch ends, the attempt stays marked, and the next start resumes it.
@@ -1244,6 +1251,19 @@ fn keep_unit_stop_limit() {
     }
 }
 
+/// B46-W3: [`install::Lock::helper_run`] for a run of the helper, kept by [`run`] to its end. None
+/// when another run holds it (a run started by hand beside the OS's), which marks a run all the same,
+/// or when it cannot be taken: the run goes on, and says so.
+fn hold_run(root: &Root) -> Option<Lock> {
+    match Lock::helper_run(root) {
+        Ok(held) => held,
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"), "the mark of a helper run could not be taken: `update settle` cannot see this run");
+            None
+        }
+    }
+}
+
 /// How a turn of [`run`] begins ([`turn`]).
 #[derive(Debug, PartialEq, Eq)]
 enum Turn {
@@ -1289,6 +1309,8 @@ pub fn run(root: &Root) -> Result<()> {
     if !begin(systemd, &mut keep_unit_stop_limit) {
         return Ok(());
     }
+    // B46-W3: held to the run's end, its watch included: `update settle` refuses while it is.
+    let _run = hold_run(root);
     let t = Tuning::load(root);
     // #1062: a switch's lost restart is tried once a run ([`restart_lost`]).
     let mut restart_tried = false;
@@ -1298,7 +1320,7 @@ pub fn run(root: &Root) -> Result<()> {
                 Turn::Done => return Ok(()),
                 Turn::Nothing => {
                     // B46: today, as a day the confirmed version ran on, before anything else.
-                    if let Err(e) = count_today(root, serving_version().as_deref(), crate::updates::local_now().map(|(d, _)| d), install::now_secs()) {
+                    if let Err(e) = count_today(root, serving_version().map(|s| s.version).as_deref(), crate::updates::local_now().map(|(d, _)| d), install::now_secs()) {
                         tracing::warn!(error = %format!("{e:#}"), "today could not be counted as a day the version ran on: counted at a later run");
                     }
                     // Nothing to watch: an update, if one is due (P1-8c). A switch made here, one
@@ -1481,18 +1503,29 @@ fn confirmed_today(state: &UpdateState, attempt: &Attempt, today: Option<time::D
     next
 }
 
+/// B46: the version whose API serves now ([`serving_version`]), and for how long, by the supervisor's
+/// own account: what [`ran_clean`] reads (B46-W3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Serving {
+    version: String,
+    /// The supervisor's process.
+    uptime_secs: u64,
+    /// Its API, since it last began to serve.
+    api_serving_secs: u64,
+}
+
 /// B46: the version whose API serves now, by the supervisor's own account (`homeVersion` beside an
-/// API that answers ok). None when nothing answers, or the API does not serve. ⚠ Until a handover
-/// makes two (B52, the design's row 87) that is the supervisor's own version.
-fn serving_version() -> Option<String> {
+/// API that answers ok), with its seconds. None when nothing answers, or the API does not serve.
+/// ⚠ Until a handover makes two (B52, the design's row 87) that is the supervisor's own version.
+fn serving_version() -> Option<Serving> {
     serving_version_at(&crate::ipc::default_endpoint())
 }
 
 /// [`serving_version`], asked of the supervisor at `endpoint`.
-fn serving_version_at(endpoint: &str) -> Option<String> {
+fn serving_version_at(endpoint: &str) -> Option<Serving> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
     let h = health(&rt, endpoint)?;
-    h.api_serving_secs.and(h.version)
+    Some(Serving { version: h.version?, uptime_secs: h.uptime_secs, api_serving_secs: h.api_serving_secs? })
 }
 
 /// B46: why [`try_update`] asks global for nothing now: the way back from the version known good is
@@ -1535,34 +1568,122 @@ fn count_today(root: &Root, serving: Option<&str>, today: Option<time::Date>, no
 }
 
 /// `update settle`: the way back from the version that runs ends now, on a person's word. Refused,
-/// with the reason, while it is not confirmed (B46, the design's row 66).
+/// with the reason, while it is not confirmed (B46, the design's row 66), and in every case
+/// [`settle_with`] names.
 pub fn settle() -> Result<i32> {
     let root = Root::here().context("this lgr-server is not part of an installed server")?;
-    println!("{}", settle_at(&root, install::now_secs())?);
+    let by = settled_by();
+    let asked = Asked { serving: &serving_version, pointed: &|| pointer::service_version(&root), tuning: Tuning::load(&root), by: &by, patience: SETTLE_PATIENCE };
+    println!("{}", settle_with(&root, install::now_secs(), &asked)?);
     Ok(0)
 }
 
-/// What `update settle` does under the update lock, and what it says.
-fn settle_at(root: &Root, now: i64) -> Result<String> {
-    settle_with(root, now, &serving_version, &|| pointer::service_version(root))
+/// B46-W3: who settles, for the record and the log: `person:` and the OS user who runs the command
+/// ([`invoking_user`]).
+fn settled_by() -> String {
+    format!("person:{}", invoking_user())
 }
 
-/// [`settle_at`], with what it reads of the machine passed in: the version whose API serves
-/// ([`serving_version`]) and the version the service is pointed at (`pointer::service_version`).
-/// Both are read only for a state that is missing.
-fn settle_with(root: &Root, now: i64, serving: &dyn Fn() -> Option<String>, pointed: &dyn Fn() -> Option<String>) -> Result<String> {
-    let _lock = Lock::take(root, Duration::from_secs(600))?;
+/// B46-W3: the OS user who runs this command. On Linux the real uid and its name (`USER`), or, when
+/// root runs it through sudo, the user sudo names (`SUDO_USER`, `SUDO_UID`); on Windows the account
+/// (`USERDOMAIN\USERNAME`).
+fn invoking_user() -> String {
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    #[cfg(unix)]
+    {
+        // SAFETY: getuid(2) cannot fail.
+        let uid = unsafe { libc::getuid() };
+        user_of(Some(uid), var("USER").or_else(|| var("LOGNAME")).as_deref(), var("SUDO_USER").zip(var("SUDO_UID")).as_ref().map(|(u, id)| (u.as_str(), id.as_str())))
+    }
+    #[cfg(not(unix))]
+    {
+        let account = match (var("USERDOMAIN"), var("USERNAME")) {
+            (Some(domain), Some(user)) => Some(format!("{domain}\\{user}")),
+            (None, user) => user,
+            (Some(_), None) => None,
+        };
+        user_of(None, account.as_deref(), None)
+    }
+}
+
+/// [`invoking_user`] from what it read: the real uid (none on Windows), the user's name, and the
+/// user and uid sudo ran it for, if it did.
+fn user_of(uid: Option<u32>, name: Option<&str>, sudo: Option<(&str, &str)>) -> String {
+    match (uid, sudo) {
+        (Some(0), Some((user, id))) => format!("{user} (uid {id}, through sudo)"),
+        (Some(uid), _) => format!("{} (uid {uid})", name.unwrap_or("?")),
+        (None, _) => name.unwrap_or("an account that does not say its name").to_string(),
+    }
+}
+
+/// B46-W3: how long `update settle` waits for another update's lock or a helper's run to end before
+/// it refuses: the end of the run that confirmed a version (its last save, pointer and prune) and an
+/// hourly count of a day take seconds, a watch takes minutes.
+const SETTLE_PATIENCE: Duration = Duration::from_secs(30);
+
+/// What `update settle` reads of the machine, and who asks: the version whose API serves and for
+/// how long ([`serving_version`]), the version the service is pointed at (`pointer::service_version`,
+/// read only for a state that is missing), the watch's numbers, `person:<user>` ([`settled_by`]), and
+/// how long it waits for another update or a helper's run to end ([`SETTLE_PATIENCE`]).
+struct Asked<'a> {
+    serving: &'a dyn Fn() -> Option<Serving>,
+    pointed: &'a dyn Fn() -> Option<String>,
+    tuning: Tuning,
+    by: &'a str,
+    patience: Duration,
+}
+
+/// B46-W3: the update lock, once neither another update holds it nor a helper's run is in progress
+/// ([`Lock::helper_run`]), within `patience`; refused, with which of the two, after it. The run's
+/// mark is looked at without the lock held between looks: a run that needs the lock to end is let
+/// end.
+fn settle_lock(root: &Root, patience: Duration) -> Result<Lock> {
+    let until = Instant::now() + patience;
+    loop {
+        // The scrutinee's lock, when it is not returned, is let go at the end of this statement.
+        let why = match Lock::take_within(root, Duration::ZERO)? {
+            Some(lock) if !Lock::helper_runs(root)? => return Ok(lock),
+            Some(_) => "the update helper is running (a watch, a day counted or an update): nothing is settled; settle once it has ended (`lgr-server update status` says what is watched)",
+            None => "another update is in progress (the update lock is held): nothing is settled; settle once it has ended",
+        };
+        if Instant::now() >= until {
+            anyhow::bail!("{why}");
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// What `update settle` does, and what it says. Refused, with the reason, and nothing written:
+/// - B46-W3: while another update holds the update lock, or a run of the helper is in progress
+///   (`Lock::helper_run`, which its watch outside the update lock holds too), past `patience`
+///   ([`settle_lock`]);
+/// - while the version that runs is not confirmed (`UpdateState::settle`);
+/// - B46-W3 N1: while the version whose API serves is not the state's `current`;
+/// - on a missing state, in every case [`settle_missing`] names.
+fn settle_with(root: &Root, now: i64, asked: &Asked) -> Result<String> {
+    let _lock = settle_lock(root, asked.patience)?;
     let mut state = match UpdateState::load(root) {
         Ok(state) => state,
-        Err(e) if UpdateState::is_missing(&e) => return settle_missing(root, now, serving(), pointed()),
+        Err(e) if UpdateState::is_missing(&e) => return settle_missing(root, now, asked),
         Err(e) => return Err(e),
     };
-    match state.settle(now) {
+    if matches!(state.way_back(&state.current), install::WayBack::Open { .. }) {
+        let serving = (asked.serving)().map(|s| s.version);
+        if serving.as_deref() != Some(state.current.as_str()) {
+            anyhow::bail!(
+                "{} is not settled: the update state names it as the version that runs, and {} now: settle it once {} serves (`lgr-server status` says what runs)",
+                state.current,
+                serving.map(|s| format!("the API that serves is {s}'s")).unwrap_or_else(|| "no API serves".into()),
+                state.current
+            );
+        }
+    }
+    match state.settle(now, asked.by) {
         Err(why) => anyhow::bail!("{why}"),
         Ok(install::Settle::Already) => Ok(format!("{} is settled already: the way back to the version before is closed.", state.current)),
         Ok(install::Settle::Now) => {
             state.save(root)?;
-            tracing::info!(version = %state.current, "settled by a person: the way back to the version before is closed");
+            tracing::info!(version = %state.current, by = %asked.by, "settled by a person: the way back to the version before is closed");
             Ok(format!(
                 "Settled {}. The way back to {} is closed: the server runs the contract steps it held within seconds, raises the database's compatibility version, and a newer version installs at the next open gate.",
                 state.current,
@@ -1573,26 +1694,45 @@ fn settle_with(root: &Root, now: i64, serving: &dyn Fn() -> Option<String>, poin
 }
 
 /// B46-W2 F2: `update settle` on a root whose state is missing: a person's word that the version that
-/// serves is known good and settled, written as a new state, and logged. Refused while anything says
-/// a switch may be in flight: no API serves, the version that serves is not whole on disk, or the
-/// service is pointed at another version than the one that serves.
-fn settle_missing(root: &Root, now: i64, serving: Option<String>, pointed: Option<String>) -> Result<String> {
-    let Some(v) = serving else {
-        anyhow::bail!("the update state is missing, and no API serves now: start the service, and settle the version that serves once its API answers");
+/// serves is known good and settled, written as a new state, and logged with who said it. No watch
+/// confirmed it, so the record says `unproven` (B46-W3). Refused, under the update lock and with no
+/// helper run in progress ([`settle_with`]), while anything says a switch may be in flight or the
+/// version has not proven itself: no API serves; the service's pointer cannot be read; it names
+/// another version than the one that serves; the version that serves is not whole on disk; or it
+/// has not run clean by the watch's own test ([`ran_clean`]: its supervisor and its API, each the
+/// watch's clean seconds).
+fn settle_missing(root: &Root, now: i64, asked: &Asked) -> Result<String> {
+    let Some(s) = (asked.serving)() else {
+        anyhow::bail!("the update state is missing, and no API serves now: start the service, and settle the version that serves once its API has served {} seconds", asked.tuning.clean_secs);
     };
-    install::verify_home(&root.version_dir(&v)).with_context(|| format!("the update state is missing, and {v}, the version that serves, is not whole on disk: not settled"))?;
-    if let Some(p) = pointed.filter(|p| *p != v) {
+    let v = s.version.clone();
+    let Some(p) = (asked.pointed)() else {
+        anyhow::bail!("the update state is missing, and the version the service is pointed at cannot be read: a switch may be in flight; not settled");
+    };
+    if p != v {
         anyhow::bail!("the update state is missing, and the service is pointed at {p} while {v} serves: a switch may be in flight; restart the service, and settle the version that serves after that");
+    }
+    install::verify_home(&root.version_dir(&v)).with_context(|| format!("the update state is missing, and {v}, the version that serves, is not whole on disk: not settled"))?;
+    if !ran_clean(&asked.tuning, s.uptime_secs, Some(s.api_serving_secs)) {
+        anyhow::bail!(
+            "the update state is missing, and {v} has not yet run clean as long as the watch asks ({} seconds): its supervisor has run {} and its API served {}; not settled, settle it once both have",
+            asked.tuning.clean_secs,
+            s.uptime_secs,
+            s.api_serving_secs
+        );
     }
     let state = UpdateState {
         current: v.clone(),
         last_known_good: v.clone(),
-        confirmation: Some(install::Confirmation { version: v.clone(), at: now, days: vec![], settled_at: Some(now), settled_by: Some("person".into()) }),
+        confirmation: Some(install::Confirmation { version: v.clone(), at: now, days: vec![], settled_at: Some(now), settled_by: Some(asked.by.to_string()), unproven: true }),
         ..Default::default()
     };
     state.save(root)?;
-    tracing::warn!(version = %v, "the update state was missing: written on a person's word, the version that serves known good and settled");
-    Ok(format!("The update state was missing: written now, {v}, the version that serves, known good and settled. The server runs the contract steps it held within seconds, and a newer version installs at the next open gate."))
+    tracing::warn!(version = %v, by = %asked.by, uptime_secs = s.uptime_secs, api_serving_secs = s.api_serving_secs, "the update state was missing: written on a person's word, the version that serves known good and settled, with no proven confirmation");
+    Ok(format!(
+        "The update state was missing: written now, {v}, the version that serves, known good and settled on the word of {}, with no proven confirmation (no watch confirmed it: its API had served {} seconds clean). The server runs the contract steps it held within seconds, and a newer version installs at the next open gate.",
+        asked.by, s.api_serving_secs
+    ))
 }
 
 /// FR-20 P1-2: what the running server says its data is compatible with, over its control channel.
@@ -1714,10 +1854,11 @@ fn install_package(root: &Root, bundle: &Path, data: &Path, start: bool, undoabl
     let _lock = Lock::take(root, Duration::from_secs(600))?;
     let installed = install::install_bundle(root, bundle)?;
     let v = installed.version().to_string();
-    // B46: the version just unpacked, alone on disk, is a first install; a state missing beside any
-    // other is refused as one that cannot be read (`UpdateState::load`).
-    let unpacked = matches!(installed, install::Installed::New(_)).then_some(v.as_str());
-    let state = UpdateState::load_for_install(root, unpacked)?;
+    // B46: the package's own version, alone on disk, is a first install; a state missing beside any
+    // other is refused as one that cannot be read (`UpdateState::load`). B46-W3: whether it was just
+    // unpacked (`New`) or found whole (`Already`): a first install cut after its rename and before
+    // its state was saved is installed again by the same package.
+    let state = UpdateState::load_for_install(root, Some(v.as_str()))?;
     if undoable {
         let undo = Undo { before: state.clone(), made: matches!(installed, install::Installed::New(_)).then(|| v.clone()) };
         std::fs::write(undo_file(root), serde_json::to_string_pretty(&undo)?)?;
@@ -1955,14 +2096,35 @@ pub fn status(json: bool) -> Result<i32> {
         println!("failed         {} ({})", f.version, f.reason);
     }
     // B46: whether the way back from the version known good is still open.
-    match state.way_back(&state.last_known_good) {
-        install::WayBack::Settled => println!("settled        yes"),
-        install::WayBack::Open { days } => println!("settled        no: {} of {} days counted (`lgr-server update settle` ends it sooner)", days.len(), install::SETTLE_DAYS),
-        install::WayBack::NotConfirmed(_) => {}
+    if let Some(line) = settled_line(&state) {
+        println!("settled        {line}");
     }
     println!("pointed at     {} (what the service starts; `lgr-server status` says what runs)", service.as_deref().unwrap_or("?"));
     println!("on disk        {}", root.installed().join(", "));
     Ok(0)
+}
+
+/// B46: what `update status` says of the way back from the version known good: settled, by whom and
+/// whether unproven (B46-W3), or the days counted and what ends it sooner. None while it is not
+/// confirmed.
+fn settled_line(state: &UpdateState) -> Option<String> {
+    let c = state.confirmation.as_ref().filter(|c| c.version == state.last_known_good);
+    match state.way_back(&state.last_known_good) {
+        install::WayBack::Settled => Some(match c {
+            Some(c) if c.unproven => format!(
+                "yes, unproven: settled from a missing state by {}, with no watch that confirmed it",
+                c.settled_by.as_deref().unwrap_or("a person")
+            ),
+            Some(install::Confirmation { settled_by: Some(by), .. }) => format!("yes ({by})"),
+            _ => "yes".to_string(),
+        }),
+        install::WayBack::Open { days } => Some(format!(
+            "no: {} of {} days counted (`lgr-server update settle` ends it sooner, while this version serves and no update runs)",
+            days.len(),
+            install::SETTLE_DAYS
+        )),
+        install::WayBack::NotConfirmed(_) => None,
+    }
 }
 
 /// The helper's log: in `update/`, never in the data directory.
@@ -3346,6 +3508,9 @@ mod tests {
         let run = &source[source.find("\npub fn run(root: &Root) -> Result<()> {\n").expect("run")..];
         let run = &run[..run.find("\n    let t = Tuning::load(root);").expect("its start")];
         assert!(run.contains("if !begin(systemd, &mut keep_unit_stop_limit) {"), "{run}");
+        // B46-W3: the run's mark is taken before anything is watched, and kept to the run's end (a
+        // named binding: `let _ =` would drop it at once).
+        assert!(run.contains("\n    let _run = hold_run(root);"), "{run}");
         let keep = &source[source.find("\nfn keep_unit_stop_limit() {\n").expect("the keep")..];
         let keep = &keep[..keep.find("\n}\n").unwrap()];
         assert!(keep.contains("#[cfg(target_os = \"linux\")]\n    match crate::service::keep_stop_limit(Path::new(crate::service::STOP_LIMIT_DROPIN)"), "{keep}");
@@ -3887,6 +4052,48 @@ mod tests {
         assert_eq!(UpdateState::load(&root).unwrap(), runs("1.1.0"));
     }
 
+    /// B46-W3 F2: a first install cut after its version was renamed into place and before its state
+    /// was saved is installed again by the same package: that version alone on disk, found whole
+    /// (`Installed::Already`), is a first install, as it is when just unpacked (`New`). A master that
+    /// did update keeps `previous` on disk: its missing state still reads `StateMissing`, and the
+    /// same package is refused.
+    #[test]
+    fn a_first_install_cut_before_its_state_was_saved_is_installed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().to_path_buf());
+        let deb = bundle(dir.path(), "1.0.0", "7.0.30", &["6.0", "7.0"]);
+        // The cut: the version renamed into place, no state saved.
+        assert_eq!(install::install_bundle(&root, &deb).unwrap(), install::Installed::New("1.0.0".into()));
+        assert!(!root.state_file().exists());
+        // The same package again: whole on disk already, and a first install all the same.
+        assert_eq!(install::install_bundle(&root, &deb).unwrap(), install::Installed::Already("1.0.0".into()));
+        let world = Recorded::on(&root);
+        assert_eq!(install_package(&root, &deb, Path::new("data"), false, false, &world).map_err(|e| format!("{e:#}")), Ok(0));
+        let s = UpdateState::load(&root).unwrap();
+        assert_eq!((s.current.as_str(), s.last_known_good.as_str(), s.attempting.is_none()), ("1.0.0", "1.0.0", true));
+        assert_eq!(s.way_back("1.0.0"), install::WayBack::Settled);
+        // A master that updated from 1.0.0 to 1.1.0, its state lost: 1.1.0's package is refused.
+        let updated = UpdateState { previous: "1.0.0".into(), ..runs("1.1.0") };
+        let (dir, root) = installed(&[HOMES[0], HOMES[2]], &updated);
+        std::fs::remove_file(root.state_file()).unwrap();
+        let deb = bundle(dir.path(), "1.1.0", "8.0.4", &["7.0", "8.0"]);
+        let e = install_package(&root, &deb, Path::new("data"), false, false, &Recorded::on(&root)).unwrap_err();
+        assert!(UpdateState::is_missing(&e), "{e:#}");
+        assert!(!root.state_file().exists());
+    }
+
+    /// B46-W3: who settles in the tests.
+    const BY: &str = "person:goran (uid 1000)";
+
+    /// B46-W3: `update settle` as [`settle`] runs it, with what it reads of the machine given: the
+    /// version that serves and its seconds (the supervisor's and its API's), and the version the
+    /// service is pointed at.
+    fn settle_as(root: &Root, now: i64, serving: Option<(&str, u64, u64)>, pointed: Option<&str>) -> Result<String> {
+        let serving = serving.map(|(v, up, api)| Serving { version: v.into(), uptime_secs: up, api_serving_secs: api });
+        let pointed = pointed.map(str::to_string);
+        settle_with(root, now, &Asked { serving: &|| serving.clone(), pointed: &|| pointed.clone(), tuning: Tuning::default(), by: BY, patience: Duration::ZERO })
+    }
+
     #[test]
     fn update_settle_is_refused_before_the_confirmation_and_settles_after_it() {
         let t = tempfile::tempdir().unwrap();
@@ -3894,45 +4101,126 @@ mod tests {
         // Watched: refused with the reason, and the state on disk is as it was.
         let watched = install::apply(&runs("1.0.0"), "1.1.0", &Plan::Attempt { from: "1.0.0".into() }, "helper");
         watched.save(&root).unwrap();
-        let refused = settle_at(&root, 10).unwrap_err().to_string();
+        let refused = settle_as(&root, 10, Some(("1.1.0", 400, 400)), None).unwrap_err().to_string();
         assert!(refused.contains("1.1.0 is not confirmed yet"), "{refused}");
         assert_eq!(UpdateState::load(&root).unwrap(), watched);
-        // Confirmed: settled, and said so.
+        // Confirmed: settled, said so, and who settled it recorded (B46-W3).
         confirmed_on_disk(&root, Some(dec(1)));
-        let said = settle_at(&root, 20).unwrap();
+        let said = settle_as(&root, 20, Some(("1.1.0", 400, 400)), None).unwrap();
         assert!(said.starts_with("Settled 1.1.0. The way back to 1.0.0 is closed"), "{said}");
-        let c = UpdateState::load(&root).unwrap().confirmation.unwrap();
-        assert_eq!((c.settled_at, c.settled_by.as_deref()), (Some(20), Some("person")));
-        assert!(settle_at(&root, 30).unwrap().contains("settled already"));
+        let s = UpdateState::load(&root).unwrap();
+        let c = s.confirmation.clone().unwrap();
+        assert_eq!((c.settled_at, c.settled_by.as_deref(), c.unproven), (Some(20), Some(BY), false));
+        assert_eq!(settled_line(&s).unwrap(), format!("yes ({BY})"));
+        assert!(settle_as(&root, 30, Some(("1.1.0", 400, 400)), None).unwrap().contains("settled already"));
     }
 
-    /// B46-W2 F2: `update settle` on a root whose state is missing writes a settled record for the
-    /// version that serves, as a person's act; refused while no API serves, while the service is
-    /// pointed at another version (a switch in flight), or when the version that serves is not whole.
+    /// B46-W3 N1: the normal `settle` refuses while the version whose API serves is not the state's
+    /// `current` (or none serves), with a sentence that names both, and writes nothing.
+    #[test]
+    fn update_settle_is_refused_while_another_version_serves() {
+        let t = tempfile::tempdir().unwrap();
+        let root = Root(t.path().to_path_buf());
+        let confirmed = confirmed_on_disk(&root, Some(dec(1)));
+        let refused = settle_as(&root, 20, Some(("1.0.0", 400, 400)), None).unwrap_err().to_string();
+        assert!(refused.contains("names it as the version that runs") && refused.contains("1.1.0 is not settled") && refused.contains("the API that serves is 1.0.0's"), "{refused}");
+        let refused = settle_as(&root, 20, None, None).unwrap_err().to_string();
+        assert!(refused.contains("1.1.0 is not settled") && refused.contains("no API serves"), "{refused}");
+        assert_eq!(UpdateState::load(&root).unwrap(), confirmed);
+        assert!(settle_as(&root, 20, Some(("1.1.0", 400, 400)), None).unwrap().starts_with("Settled 1.1.0."));
+    }
+
+    /// B46-W2 F2 and B46-W3: `update settle` on a root whose state is missing writes a settled record
+    /// for the version that serves, as a person's act, marked unproven; refused while no API serves,
+    /// while the service's pointer cannot be read (N2) or names another version (a switch in flight),
+    /// when the version that serves is not whole, and before it has run clean by the watch's own test.
     #[test]
     fn update_settle_writes_a_missing_state_for_the_version_that_serves() {
         let (_dir, root) = installed(&HOMES[..3], &runs("1.1.0"));
         std::fs::remove_file(root.state_file()).unwrap();
         assert!(UpdateState::is_missing(&UpdateState::load(&root).unwrap_err()));
-        let some = |v: &'static str| move || Some(v.to_string());
-        let refused = settle_with(&root, 10, &|| None, &some("1.1.0")).unwrap_err().to_string();
+        let clean = Some(("1.1.0", 300, 300));
+        let refused = settle_as(&root, 10, None, Some("1.1.0")).unwrap_err().to_string();
         assert!(refused.contains("no API serves now"), "{refused}");
-        let refused = settle_with(&root, 10, &some("1.1.0"), &some("1.0.0")).unwrap_err().to_string();
+        let refused = settle_as(&root, 10, clean, Some("1.0.0")).unwrap_err().to_string();
         assert!(refused.contains("pointed at 1.0.0 while 1.1.0 serves"), "{refused}");
-        let refused = format!("{:#}", settle_with(&root, 10, &some("1.2.0"), &some("1.2.0")).unwrap_err());
+        // B46-W3 N2: a pointer that cannot be read is a refusal, never "no switch in flight".
+        let refused = settle_as(&root, 10, clean, None).unwrap_err().to_string();
+        assert!(refused.contains("cannot be read"), "{refused}");
+        let refused = format!("{:#}", settle_as(&root, 10, Some(("1.2.0", 300, 300)), Some("1.2.0")).unwrap_err());
         assert!(refused.contains("not whole on disk"), "{refused}");
+        // B46-W3 F1: not before the watch's clean seconds, of the supervisor and of its API each.
+        for (up, api) in [(299, 300), (300, 299), (5000, 10)] {
+            let refused = settle_as(&root, 10, Some(("1.1.0", up, api)), Some("1.1.0")).unwrap_err().to_string();
+            assert!(refused.contains("has not yet run clean as long as the watch asks (300 seconds)"), "{up}/{api}: {refused}");
+        }
         // Nothing was written by a refusal.
         assert!(!root.state_file().exists());
-        let said = settle_with(&root, 20, &some("1.1.0"), &some("1.1.0")).unwrap();
-        assert!(said.starts_with("The update state was missing: written now, 1.1.0"), "{said}");
+        let said = settle_as(&root, 20, clean, Some("1.1.0")).unwrap();
+        assert!(said.starts_with("The update state was missing: written now, 1.1.0") && said.contains(BY) && said.contains("no proven confirmation"), "{said}");
         let s = UpdateState::load(&root).unwrap();
         assert_eq!((s.current.as_str(), s.last_known_good.as_str(), s.attempting.is_none()), ("1.1.0", "1.1.0", true));
         assert_eq!(s.way_back("1.1.0"), install::WayBack::Settled);
-        let c = s.confirmation.unwrap();
-        assert_eq!((c.version.as_str(), c.settled_at, c.settled_by.as_deref()), ("1.1.0", Some(20), Some("person")));
-        // No pointer read (an unknown one) is no switch in flight.
+        let c = s.confirmation.clone().unwrap();
+        assert_eq!((c.version.as_str(), c.settled_at, c.settled_by.as_deref(), c.unproven), ("1.1.0", Some(20), Some(BY), true));
+        // Its record says so, on disk and in the status.
+        assert!(std::fs::read_to_string(root.state_file()).unwrap().contains("\"unproven\": true"));
+        assert!(settled_line(&s).unwrap().starts_with(&format!("yes, unproven: settled from a missing state by {BY}")));
+        assert_eq!(crate::updates::way_back_of(Some(&s), "1.1.0", None)["unproven"], true);
+    }
+
+    /// B46-W3 F1: `update settle` refuses while another update holds the update lock, and while a
+    /// run of the helper is in progress, its watch (outside the update lock) included: on a missing
+    /// state, where nothing else would say a watch runs, and on one that is read.
+    #[test]
+    fn update_settle_is_refused_while_a_helper_run_or_another_update_is_in_progress() {
+        let (_dir, root) = installed(&HOMES[..3], &runs("1.1.0"));
         std::fs::remove_file(root.state_file()).unwrap();
-        assert!(settle_with(&root, 30, &some("1.1.0"), &|| None).is_ok());
+        let clean = Some(("1.1.0", 300, 300));
+        let run = hold_run(&root).expect("the mark of a run");
+        assert!(Lock::helper_runs(&root).unwrap());
+        let refused = settle_as(&root, 10, clean, Some("1.1.0")).unwrap_err().to_string();
+        assert!(refused.contains("the update helper is running"), "{refused}");
+        drop(run);
+        assert!(!Lock::helper_runs(&root).unwrap());
+        let held = Lock::take(&root, LET_GO).unwrap();
+        let refused = settle_as(&root, 10, clean, Some("1.1.0")).unwrap_err().to_string();
+        assert!(refused.contains("another update is in progress"), "{refused}");
+        drop(held);
+        assert!(!root.state_file().exists());
+        // A state that is read: refused the same while a run is in progress.
+        let confirmed = confirmed_on_disk(&root, Some(dec(1)));
+        let run = hold_run(&root).unwrap();
+        assert!(settle_as(&root, 20, clean, None).unwrap_err().to_string().contains("the update helper is running"));
+        assert_eq!(UpdateState::load(&root).unwrap(), confirmed);
+        drop(run);
+        // A run that ends within the patience is waited for, and the missing state is settled.
+        std::fs::remove_file(root.state_file()).unwrap();
+        let run = hold_run(&root).unwrap();
+        let ends = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            drop(run);
+        });
+        let serving = Some(Serving { version: "1.1.0".into(), uptime_secs: 300, api_serving_secs: 300 });
+        let asked = Asked { serving: &|| serving.clone(), pointed: &|| Some("1.1.0".into()), tuning: Tuning::default(), by: BY, patience: LET_GO };
+        let began = Instant::now();
+        assert!(settle_with(&root, 30, &asked).is_ok());
+        assert!(began.elapsed() >= Duration::from_millis(500), "{:?}", began.elapsed());
+        ends.join().unwrap();
+    }
+
+    /// B46-W3: who settles is the OS user who runs `update settle`: on Linux the uid and its name,
+    /// or sudo's user; on Windows the account. The record reads `person:<user>`.
+    #[test]
+    fn who_settles_is_the_os_user_that_runs_the_command() {
+        assert_eq!(user_of(Some(1000), Some("goran"), None), "goran (uid 1000)");
+        assert_eq!(user_of(Some(0), Some("root"), Some(("goran", "1000"))), "goran (uid 1000, through sudo)");
+        assert_eq!(user_of(Some(0), Some("root"), None), "root (uid 0)");
+        // Not root: sudo's word is not taken (`sudo -u ops` names the caller in SUDO_USER; ops runs it).
+        assert_eq!(user_of(Some(1001), Some("ops"), Some(("goran", "1000"))), "ops (uid 1001)");
+        assert_eq!(user_of(None, Some(r"ROX\goran"), None), r"ROX\goran");
+        let by = settled_by();
+        assert!(by.starts_with("person:") && by.len() > "person:".len() && !by.contains("does not say"), "{by}");
     }
 
     /// B46-W2 F5: `try_update` returns before any network call while the way back is open
@@ -3948,7 +4236,7 @@ mod tests {
         let mut tried = None;
         assert!(!try_update(&root, &mut tried).unwrap());
         assert_eq!(tried, None);
-        settle_at(&root, 20).unwrap();
+        settle_as(&root, 20, Some(("1.1.0", 400, 400)), None).unwrap();
         assert_eq!(held_back(&root).unwrap(), None);
         std::fs::remove_file(root.state_file()).unwrap();
         std::fs::create_dir_all(root.version_dir("1.1.0")).unwrap();
@@ -3961,7 +4249,9 @@ mod tests {
     fn the_version_that_serves_is_the_supervisors_while_its_api_answers() {
         let nowhere = if cfg!(windows) { r"\\.\pipe\lgr-server-nobody-serves".to_string() } else { std::env::temp_dir().join("lgr-server-nobody-serves.sock").display().to_string() };
         assert_eq!(serving_version_at(&nowhere), None);
-        for (api_ok, want) in [(true, Some("1.1.0".to_string())), (false, None)] {
+        // B46-W3: with its seconds, the supervisor's and its API's, which `update settle` reads.
+        let serving = Serving { version: "1.1.0".into(), uptime_secs: 400, api_serving_secs: 390 };
+        for (api_ok, want) in [(true, Some(serving)), (false, None)] {
             let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
             let endpoint = if cfg!(windows) {
                 format!(r"\\.\pipe\lgr-server-serving-test-{}-{api_ok}", std::process::id())

@@ -43,6 +43,9 @@ export function waitsForSettled<T extends Record<string, unknown>>(options: T): 
 /** The options that change which documents a unique index holds or how it compares them. */
 export const UNIQUE_SCOPE_OPTIONS = ['partialFilterExpression', 'collation', 'sparse'] as const
 
+/** A scope option set to what MongoDB does without it, read as absent: `sparse: false` is no sparse index (B46-W3). */
+const UNIQUE_SCOPE_DEFAULTS: ReadonlySet<string> = new Set(['sparse=false'])
+
 /**
  * `Model {"field":1}`, and its {@link UNIQUE_SCOPE_OPTIONS} after it when it has any: how a unique index is named in
  * {@link UNIQUE_INDEXES_BEFORE_B46}. Keyed on those options too, because they change what is unique: a baseline index
@@ -50,7 +53,7 @@ export const UNIQUE_SCOPE_OPTIONS = ['partialFilterExpression', 'collation', 'sp
  */
 export function uniqueIndexId(model: string, key: Record<string, unknown>, options: Record<string, unknown> = {}): string {
   const scope: Record<string, unknown> = {}
-  for (const o of UNIQUE_SCOPE_OPTIONS) if (options[o] !== undefined) scope[o] = options[o]
+  for (const o of UNIQUE_SCOPE_OPTIONS) if (options[o] !== undefined && !UNIQUE_SCOPE_DEFAULTS.has(`${o}=${JSON.stringify(options[o])}`)) scope[o] = options[o]
   return `${model} ${JSON.stringify(key)}${Object.keys(scope).length ? ` ${JSON.stringify(scope)}` : ''}`
 }
 

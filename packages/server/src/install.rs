@@ -496,9 +496,14 @@ pub struct Confirmation {
     pub days: Vec<String>,
     /// Unix seconds: when it was settled. None while the way back is open.
     pub settled_at: Option<i64>,
-    /// `days` (the last day counted), `person` (`update settle`) or `install` (a first install, which
-    /// has nothing to go back to).
+    /// `days` (the last day counted), `person:<user>` (`update settle`, with the OS user who asked) or
+    /// `install` (a first install, which has nothing to go back to).
     pub settled_by: Option<String>,
+    /// B46-W3: settled by `update settle` from a missing state: no watch confirmed this version, and
+    /// nothing proves it but the clean minutes its API had served when a person settled it. Written
+    /// only when true.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unproven: bool,
 }
 
 /// B46: where a version stands after its confirmation ([`UpdateState::way_back`]).
@@ -561,7 +566,9 @@ pub fn now_secs() -> i64 {
 /// B46 (FR-20.123): no `state.json` on a root that has versions on disk. Not read as a state with
 /// nothing installed: that would tell the API `try` (its contract steps would run while a way back
 /// may be open) and let a newer version in as a first install. It is held as a state that cannot be
-/// read is, until `lgr-server update settle` writes one for the version that serves.
+/// read is, until a person's `lgr-server update settle` writes one for the version that serves, which it
+/// does only once that version's API has served the watch's clean minutes and no helper run, watch
+/// or install is in progress (`helper::settle_missing`), and marks `unproven`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateMissing {
     pub file: PathBuf,
@@ -573,7 +580,7 @@ impl std::fmt::Display for StateMissing {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} is missing while {} is on disk: held as a state that cannot be read (contract steps held, no update); `lgr-server update settle` writes it for the version that serves",
+            "{} is missing while {} is on disk: held as a state that cannot be read (contract steps held, no update). `lgr-server update settle` writes it for the version that serves, once its API has served the watch's clean minutes (5 unless tuned) and no update runs; that version is then settled with no proven confirmation",
             self.file.display(),
             self.on_disk.join(", ")
         )
@@ -583,7 +590,7 @@ impl std::fmt::Display for StateMissing {
 impl std::error::Error for StateMissing {}
 
 /// B46: the status's short word for a missing state (what global keeps of a reason: 160 characters).
-pub const STATE_MISSING_REASON: &str = "the update state is missing: contract steps held, no update; `lgr-server update settle` writes it for the version that serves";
+pub const STATE_MISSING_REASON: &str = "update state missing: contract steps held, no update; `lgr-server update settle` writes it once the version that serves ran 5 clean minutes and no update runs";
 
 impl UpdateState {
     /// The state, or an error when it cannot be read. ⚠ B46: a missing file is a state with nothing
@@ -691,11 +698,11 @@ impl UpdateState {
         Counted::Day(c.days.len())
     }
 
-    /// B46: `lgr-server update settle`: the version that runs settled now, on a person's word.
-    /// Refused, with the reason, while it is not confirmed: it may still be gone back from by itself,
-    /// and once settled its contract steps run, after which the version before could not read the
-    /// data (the design's row 66).
-    pub fn settle(&mut self, now: i64) -> std::result::Result<Settle, String> {
+    /// B46: `lgr-server update settle`: the version that runs settled now, on the word of `by`
+    /// (`person:<user>`). Refused, with the reason, while it is not confirmed: it may still be gone
+    /// back from by itself, and once settled its contract steps run, after which the version before
+    /// could not read the data (the design's row 66).
+    pub fn settle(&mut self, now: i64, by: &str) -> std::result::Result<Settle, String> {
         let version = self.current.clone();
         if version.is_empty() {
             return Err("no version is installed here: there is nothing to settle".into());
@@ -712,7 +719,7 @@ impl UpdateState {
                     *c = Confirmation { version: version.clone(), at: now, ..Default::default() };
                 }
                 c.settled_at = Some(now);
-                c.settled_by = Some("person".into());
+                c.settled_by = Some(by.to_string());
                 Ok(Settle::Now)
             }
         }
@@ -863,7 +870,7 @@ pub fn apply(state: &UpdateState, candidate: &str, plan: &Plan, by: &str) -> Upd
             s.attempting = None;
             let now = now_secs();
             if !known {
-                s.confirmation = Some(Confirmation { version: candidate.to_string(), at: now, days: vec![], settled_at: Some(now), settled_by: Some("install".into()) });
+                s.confirmation = Some(Confirmation { version: candidate.to_string(), at: now, days: vec![], settled_at: Some(now), settled_by: Some("install".into()), unproven: false });
             } else if !same {
                 s.confirmation = Some(Confirmation { version: candidate.to_string(), at: now, ..Default::default() });
             }
@@ -916,6 +923,9 @@ pub fn to_prune(installed: &[String], state: &UpdateState) -> Vec<String> {
 // ---------------------------------------------------------------------------------------------
 // One at a time
 
+/// B46-W3: the file of [`Lock::helper_run`], in `update/`.
+pub const HELPER_RUN_LOCK: &str = "helper-run.lock";
+
 /// Held while a version is installed or switched: the package's action, the helper and an operator
 /// never interleave. An OS lock, released if the holder dies.
 pub struct Lock(#[allow(dead_code)] std::fs::File);
@@ -928,8 +938,25 @@ impl Lock {
     /// [`Lock::take`], with `None` when another holder keeps the lock past `wait`: the caller then
     /// says what that means in its own words.
     pub fn take_within(root: &Root, wait: std::time::Duration) -> Result<Option<Lock>> {
+        Self::take_named(root, "lock", wait)
+    }
+
+    /// B46-W3: held by the update helper's run from its start to its end (`helper::run`), its watch
+    /// outside the update lock included: what tells a person's `update settle` that a run or a watch
+    /// is in progress, even where the state that would name the watch is missing. An OS lock, as the
+    /// update lock is: released when the run ends or dies. None when another run holds it.
+    pub fn helper_run(root: &Root) -> Result<Option<Lock>> {
+        Self::take_named(root, HELPER_RUN_LOCK, std::time::Duration::ZERO)
+    }
+
+    /// B46-W3: whether a run of the update helper holds [`Lock::helper_run`] now.
+    pub fn helper_runs(root: &Root) -> Result<bool> {
+        Ok(Self::helper_run(root)?.is_none())
+    }
+
+    fn take_named(root: &Root, name: &str, wait: std::time::Duration) -> Result<Option<Lock>> {
         readable_dir(&root.update())?;
-        let path = root.update().join("lock");
+        let path = root.update().join(name);
         let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).with_context(|| format!("opening {}", path.display()))?;
         let until = std::time::Instant::now() + wait;
         loop {
@@ -1132,24 +1159,24 @@ mod tests {
         // Watched: refused, with the reason, and nothing changes.
         let watched = apply(&state("0.1.0", "0.1.0"), "0.2.0", &Plan::Attempt { from: "0.1.0".into() }, "helper");
         let mut s = watched.clone();
-        assert!(matches!(s.settle(10), Err(why) if why.contains("0.2.0 is not confirmed yet") && why.contains("it may be settled after that")));
+        assert!(matches!(s.settle(10, "person:goran"), Err(why) if why.contains("0.2.0 is not confirmed yet") && why.contains("it may be settled after that")));
         assert_eq!(s, watched);
         // Nothing installed: refused.
-        assert!(UpdateState::default().settle(10).is_err());
+        assert!(UpdateState::default().settle(10, "person:goran").is_err());
         // Running and not the version known good (a state someone repaired by hand): refused.
         let mut repaired = state("0.2.0", "0.1.0");
-        assert!(matches!(repaired.settle(10), Err(why) if why.contains("does not name 0.2.0 as the version known good")));
+        assert!(matches!(repaired.settle(10, "person:goran"), Err(why) if why.contains("does not name 0.2.0 as the version known good")));
         assert_eq!(repaired, state("0.2.0", "0.1.0"));
         // Confirmed, two days counted: settled now, on a person's word.
         let mut s = just_confirmed();
         s.count_day("0.2.0", dec(1), 10);
         s.count_day("0.2.0", dec(2), 10);
-        assert_eq!(s.settle(20), Ok(Settle::Now));
+        assert_eq!(s.settle(20, "person:goran"), Ok(Settle::Now));
         assert_eq!(s.way_back("0.2.0"), WayBack::Settled);
-        assert_eq!(s.confirmation.as_ref().and_then(|c| c.settled_by.clone()).as_deref(), Some("person"));
-        assert_eq!(s.settle(21), Ok(Settle::Already));
+        assert_eq!(s.confirmation.as_ref().and_then(|c| c.settled_by.clone()).as_deref(), Some("person:goran"));
+        assert_eq!(s.settle(21, "person:goran"), Ok(Settle::Already));
         // A state from before B46 (no record) is settled already.
-        assert_eq!(state("0.2.0", "0.2.0").settle(10), Ok(Settle::Already));
+        assert_eq!(state("0.2.0", "0.2.0").settle(10, "person:goran"), Ok(Settle::Already));
     }
 
     #[test]
@@ -1161,7 +1188,7 @@ mod tests {
         // Still a repair of what runs.
         assert_eq!(plan(&s, "0.2.0", true), Plan::Same);
         // Settled: the newer version is an attempt again.
-        s.settle(20).unwrap();
+        s.settle(20, "person:goran").unwrap();
         assert_eq!(plan(&s, "0.3.0", true), Plan::Attempt { from: "0.2.0".into() });
     }
 
@@ -1183,7 +1210,7 @@ mod tests {
         // Settled, a damaged home takes a newer version as a first install: its way back opens, and
         // is never settled by the install.
         let mut settled = s.clone();
-        settled.settle(20).unwrap();
+        settled.settle(20, "person:goran").unwrap();
         assert_eq!(plan(&settled, "0.3.0", false), Plan::First);
         let next = apply(&settled, "0.3.0", &Plan::First, "package");
         assert_eq!(next.way_back("0.3.0"), WayBack::Open { days: vec![] });

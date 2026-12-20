@@ -226,6 +226,7 @@ mod tests {
                 days: (1..=days).map(|d| format!("2026-12-{d:02}")).collect(),
                 settled_at: settled_by.map(|_| 2),
                 settled_by: settled_by.map(str::to_string),
+                unproven: false,
             }),
             ..state(version, version, None, &[])
         }

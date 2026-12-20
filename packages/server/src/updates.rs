@@ -362,6 +362,33 @@ pub fn offer_step<'a>(candidate: Option<&'a Candidate>, gate: &Gate, held: bool,
     }
 }
 
+/// B46-W3 N3: what one look of the loop ([`Updates::run`]) makes of the update state as it loaded
+/// (`loaded`; None where nothing is versioned).
+struct Held<'a> {
+    /// The state, when it could be read.
+    state: Option<UpdateState>,
+    /// #1062: a version a package installed, waiting for the service's next start.
+    waiting: Option<String>,
+    /// B46: the way back the status reports, a missing state's own ([`missing_way_back`]) included.
+    way_back: serde_json::Value,
+    /// What is done with the offer: nothing while a version waits or the way back is open
+    /// ([`offer_step`]).
+    step: OfferStep<'a>,
+}
+
+/// [`Held`], from what one look of the loop read: the state, the version that runs, today, the
+/// offer, the gate, and the version the helper was last woken for and how long ago.
+fn held_look<'a>(loaded: Option<Result<UpdateState>>, running: &str, today: Option<time::Date>, candidate: Option<&'a Candidate>, gate: &Gate, last_wake: Option<(&str, Duration)>) -> Held<'a> {
+    let missing = matches!(&loaded, Some(Err(e)) if UpdateState::is_missing(e));
+    let state = loaded.and_then(Result::ok);
+    let waiting = installed_by_package_waiting(state.as_ref(), running);
+    // B46-W2 F2: a state missing on a versioned root is held, and the status says so.
+    let way_back = if missing { missing_way_back(running) } else { way_back_of(state.as_ref(), running, today) };
+    let open = open_reason(&way_back).is_some();
+    let step = offer_step(candidate, gate, waiting.is_some() || open, last_wake);
+    Held { state, waiting, way_back, step }
+}
+
 /// B46-W2 F2: what the status says while the update state is missing on a root with versions on disk
 /// (`install::StateMissing`): held, why, and how it ends.
 pub fn missing_way_back(running: &str) -> serde_json::Value {
@@ -389,6 +416,8 @@ pub fn way_back_of(state: Option<&UpdateState>, running: &str, today: Option<tim
             "settled": true,
             "settledAt": c.and_then(|c| c.settled_at).and_then(rfc3339),
             "settledBy": c.and_then(|c| c.settled_by.clone()),
+            // B46-W3: settled from a missing state, with no watch that confirmed it.
+            "unproven": c.is_some_and(|c| c.unproven),
         }),
         install::WayBack::Open { days } => serde_json::json!({
             "version": running,
@@ -718,18 +747,20 @@ impl Updates {
                 continue;
             }
             let (gate, day) = self.gate_now(sup.api_control()).await;
-            let loaded = self.root.as_ref().map(UpdateState::load);
-            let missing = matches!(&loaded, Some(Err(e)) if UpdateState::is_missing(e));
-            let state = loaded.and_then(Result::ok);
             // #1062: a version a package installed, waiting for the service's next start. The helper
             // is not woken for it, nor for anything newer, and no window is counted against the tills.
-            let waiting = installed_by_package_waiting(state.as_ref(), &self.running);
             // B46: the way back from the version that runs. While it is open the helper is woken once
             // for each date not yet counted, and never for a newer version.
             let today = local_now().map(|(d, _)| d);
-            // B46-W2 F2: a state missing on a versioned root is held, and the status says so.
-            let way_back = if missing { missing_way_back(&self.running) } else { way_back_of(state.as_ref(), &self.running, today) };
-            let open = open_reason(&way_back).is_some();
+            let held = held_look(
+                self.root.as_ref().map(UpdateState::load),
+                &self.running,
+                today,
+                candidate.as_ref(),
+                &gate,
+                last_wake.as_ref().map(|(w, at, _)| (w.as_str(), at.elapsed())),
+            );
+            let Held { state, waiting, way_back, step } = held;
             if let Some(date) = day_wake_due(state.as_ref(), &self.running, today, last_day_wake.map(|(d, at)| (d, at.elapsed()))) {
                 tracing::info!(version = %self.running, %date, "a day the confirmed version runs on, not yet counted: waking the update helper");
                 match crate::pointer::wake_helper(&self.registrar.data) {
@@ -737,7 +768,7 @@ impl Updates {
                     Err(e) => tracing::error!(error = %format!("{e:#}"), "the update helper could not be woken"),
                 }
             }
-            match offer_step(candidate.as_ref(), &gate, waiting.is_some() || open, last_wake.as_ref().map(|(w, at, _)| (w.as_str(), at.elapsed()))) {
+            match step {
                 OfferStep::Nothing => {}
                 OfferStep::Wake(v) => {
                     tracing::info!(version = %v, "an update is available and nothing is in its way: waking the update helper");
@@ -1040,8 +1071,35 @@ mod tests {
         let open = way_back_of(Some(&confirmed_with(&[1])), "0.1.913", Some(date(2026, 12, 1)));
         assert!(open_reason(&open).is_some());
         let mut settled = confirmed_with(&[1]);
-        settled.settle(20).unwrap();
+        settled.settle(20, "person:goran").unwrap();
         assert!(open_reason(&way_back_of(Some(&settled), "0.1.913", Some(date(2026, 12, 1)))).is_none());
+    }
+
+    /// B46-W3 N3: the loop's look ([`held_look`]): an offer is held while a package's version waits OR
+    /// the way back is open, and a missing state reports its own way back, which holds too.
+    #[test]
+    fn the_look_holds_the_offer_while_a_version_waits_or_the_way_back_is_open_or_the_state_is_missing() {
+        let c = candidate("0.1.914");
+        let today = Some(date(2026, 12, 2));
+        let look = |loaded: Result<UpdateState>| held_look(Some(loaded), "0.1.913", today, Some(&c), &Gate::Open, None);
+        let mut settled = confirmed_with(&[1]);
+        settled.settle(20, "person:goran").unwrap();
+        // Settled, nothing waiting: woken for the offer.
+        assert_eq!(look(Ok(settled.clone())).step, OfferStep::Wake("0.1.914"));
+        // The way back open, nothing waiting: held.
+        let open = look(Ok(confirmed_with(&[1])));
+        assert_eq!((open.step, open.waiting), (OfferStep::Nothing, None));
+        // Settled, and a version a package installed waits for the next start: held.
+        let mut waits = settled.clone();
+        waits.attempting = Some(install::Attempt { version: "0.1.914".into(), from: "0.1.913".into(), at: 1, by: "package".into() });
+        let waiting = look(Ok(waits));
+        assert_eq!((waiting.step, waiting.waiting.as_deref()), (OfferStep::Nothing, Some("0.1.914")));
+        // Missing: its own way back, held.
+        let missing = look(Err(anyhow::Error::new(install::StateMissing { file: "state.json".into(), on_disk: vec!["0.1.913".into()] })));
+        assert_eq!((missing.way_back["stateMissing"].as_bool(), missing.step, missing.state), (Some(true), OfferStep::Nothing, None));
+        // Another error is no missing state: no way back to report (the helper it wakes refuses at its load, `held_back`).
+        let unreadable = look(Err(anyhow::anyhow!("damaged")));
+        assert_eq!((unreadable.way_back.is_null(), unreadable.step), (true, OfferStep::Wake("0.1.914")));
     }
 
     /// B46-W2 F2: a state missing on a versioned root: the status says it is held, why, and how it ends,
@@ -1069,7 +1127,7 @@ mod tests {
         assert_eq!(day_to_count(Some(&watched), "0.1.913", Some(date(2026, 12, 3))), None);
         // Settled, or a state from before B46: never woken for a day.
         let mut settled = s.clone();
-        settled.settle(20).unwrap();
+        settled.settle(20, "person:goran").unwrap();
         assert_eq!(day_to_count(Some(&settled), "0.1.913", Some(date(2026, 12, 3))), None);
         let old = UpdateState { current: "0.1.913".into(), last_known_good: "0.1.913".into(), ..Default::default() };
         assert_eq!(day_to_count(Some(&old), "0.1.913", Some(date(2026, 12, 3))), None);
@@ -1100,9 +1158,9 @@ mod tests {
         assert_eq!((s3["state"].as_str(), s3["reason"].as_str()), (Some("up-to-date"), Some(reason)));
         // Settled: the way back says so, and a newer version installs at an open gate.
         let mut settled = s.clone();
-        settled.settle(1_764_100_000).unwrap();
+        settled.settle(1_764_100_000, "person:goran").unwrap();
         let w = way_back_of(Some(&settled), "0.1.913", Some(date(2026, 12, 6)));
-        assert_eq!((w["settled"].as_bool(), w["settledBy"].as_str(), w["settledAt"].as_str()), (Some(true), Some("person"), Some("2025-11-25T19:46:40Z")));
+        assert_eq!((w["settled"].as_bool(), w["settledBy"].as_str(), w["settledAt"].as_str(), w["unproven"].as_bool()), (Some(true), Some("person:goran"), Some("2025-11-25T19:46:40Z"), Some(false)));
         let s4 = status_of(&Look { way_back: &w, ..look(Some(&c), &Gate::Open, &d, None, None) });
         assert_eq!(s4["state"], "installing");
         // Watched, or nothing versioned.

@@ -609,7 +609,7 @@ mod tests {
         assert!(matches!(standing(&Ok(UpdateState::default()), "1.1.0"), Standing::Unconfirmed(_)));
         assert!(matches!(standing(&Err(anyhow::anyhow!("access denied")), "1.1.0"), Standing::Unconfirmed(why) if why.contains("access denied")));
         // B46: confirmed by a helper that writes the record, and the way back still open: not yet.
-        let record = |v: &str, settled: bool| crate::install::Confirmation { version: v.into(), at: 1, days: vec!["2026-12-01".into()], settled_at: settled.then_some(2), settled_by: settled.then(|| "person".into()) };
+        let record = |v: &str, settled: bool| crate::install::Confirmation { version: v.into(), at: 1, days: vec!["2026-12-01".into()], settled_at: settled.then_some(2), settled_by: settled.then(|| "person".into()), unproven: false };
         let with = |c| Ok(UpdateState { previous: "1.0.0".into(), confirmation: Some(c), ..state("1.1.0", "1.1.0", None).unwrap() });
         assert!(matches!(standing(&with(record("1.1.0", false)), "1.1.0"), Standing::Unconfirmed(why) if why.contains("way back from 1.1.0 to 1.0.0 stays open") && why.contains("1 of 7")));
         assert_eq!(standing(&with(record("1.1.0", true)), "1.1.0"), Standing::Confirmed);
@@ -890,7 +890,7 @@ mod tests {
         }
         assert_eq!(db.read().await.unwrap().compatibility, "6.0", "confirmed and not settled: never raised");
         // `update settle`: raised at the next pass, to the binaries' release.
-        assert_eq!(s.settle(20), Ok(crate::install::Settle::Now));
+        assert_eq!(s.settle(20, "person:goran"), Ok(crate::install::Settle::Now));
         s.save(&root).unwrap();
         assert_eq!(pass(&db, here()).await.outcome, Outcome::Raised { from: Series(6, 0) });
         assert_eq!(db.read().await.unwrap().compatibility, "7.0");

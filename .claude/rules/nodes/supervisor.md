@@ -12,7 +12,7 @@ paths:
 
 # Rules and traps: Nodes: masters, the supervisor, the mirror, desktops: The supervisor, lgr-server
 
-Part of [`nodes.md`](../nodes.md), the rule of its area: lgr-server supervisor: backoff, API environment, update helper, mongod, oplog retention, featureCompatibilityVersion, LAN ingress and CA, CA rotation, setup console, egress, address conflicts, desktop pinning and window proxy, the API behind the front
+Part of [`nodes.md`](../nodes.md), the rule of its area: lgr-server supervisor: backoff, API environment, update helper, mongod, oplog retention, featureCompatibilityVersion, LAN ingress and CA, setup console, egress, address conflicts, desktop pinning and window proxy, the API behind the front
 Every section stands here as it stood there. Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md).
 
 ## The API behind the supervisor (FR-20 plan step P1-3)
@@ -409,8 +409,14 @@ authentication, and PAC off Windows.
   - ⚠ **Fail closed while the way back is open** (B46-W2): `decide` holds EVERY start, whatever version;
     `plan` refuses any version but current, even over a damaged home; `apply(First)` settles only where no
     version is known good. ⚠ A missing `state.json` beside a version on disk is `StateMissing`: held as
-    unreadable, the status says `stateMissing`, and `update settle` writes a settled record for the version
-    that serves; a package's first install reads it empty (`load_for_install`). Migrations: `nodes.md`.
+    unreadable, the status says `stateMissing`; the package's own version alone on disk, unpacked or found
+    whole (a first install cut before its save), reads it empty (`load_for_install`). Migrations: `nodes.md`.
+  - ⚠ **`update settle` is a person's act, logged and recorded as `settledBy: "person:<OS user>"`** (B46-W3).
+    It refuses, writing nothing: another update holds the lock or a helper run holds `helper-run.lock` (its
+    watch runs outside the update lock; 30 s of patience); the version is not confirmed; the API that serves
+    is not `current`'s. On a missing state also: no API serves, the pointer is unreadable or names another
+    version, the home is not whole, or the version has not passed the watch's own test (`ran_clean`). It is
+    then settled `unproven`: no watch confirmed it, and the status says so.
   - The days are one machine's local dates: a zone difference between helper and supervisor costs hourly
     wakes, never a wrong count.
   - ⚠ Nothing is remembered between passes: that is what makes a raise safe to repeat and heals a
@@ -449,31 +455,6 @@ authentication, and PAC off Windows.
   driver (rustls → `ring`) needs a C compiler for its target, clippy with `--target` from Windows no
   longer works: Linux is checked by CI natively. Installing the service for real is a vmtest cell
   (T-3), not CI.
-
-## The LAN CA rotates with a week's notice (2026-10-25, FR-20.30, plan step P1-4)
-
-Desktops pin a master's own CA (FR-20.31), so it is never replaced silently.
-`lgr-server ca rotate` (`--in <seconds>`, a week by default) announces the change:
-- **The next CA is made at once and served beside the current one** at `/__lgr/ca.json`, on the LAN
-  ingress. A paired desktop reads it hourly through the TLS it already trusts (`trust::follow`),
-  adds the next CA to its pin and saves it (`settings.master.next*`). The window's proxy re-trusts
-  in place (`Running::retrust`), so the switch drops nobody who came by during the week.
-- **At the switch** (`switch_if_due`, checked each minute) the next CA signs a new server
-  certificate and becomes the current one. Desktops then promote it and drop the old one. A
-  desktop that never came by pairs again.
-- ⚠ **The switch is resumable.** `lan-ca-rotation.json` is marked `switching` before a file moves,
-  and `ensure` finishes a started switch BEFORE it reads the CA. Cut off between the two CA files,
-  they belong to different CAs until it does.
-- ⚠ **A next CA is only ever taken from `ca.json` read through the pinned TLS.** Unpinned, the same
-  document proves nothing, since anyone on the LAN could serve one. `follow` returns `Unknown` for
-  a current CA the pin has never heard of.
-- **`state/lan.json`** (`LGR_LAN_STATE_FILE`) is what a pairing code names and pins, kept current
-  by the supervisor. The API reads it (`currentLan`), so a rotation or a DHCP move needs no
-  restart; the environment's values are only the fallback. A new address used to leave codes
-  naming the old one until the API restarted.
-- A connection kept from before the switch, or a TLS session resumed from one, still carries the
-  old certificate, legitimately: only that master holds the session. A probe of the old CA must
-  make a full handshake (a fresh client) to see it refused.
 
 ## The ingresses hold a request while the API is away (2026-12-19, FR-20.124, B49)
 
