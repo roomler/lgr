@@ -20,6 +20,8 @@ export interface IFiscalDevice extends TenantEntity {
   workstationId?: string
   status: string
   lastCommunicationAt?: Date
+  /** B51 (row 94): the server holds it over TCP, since a person's Connect opened it then (`db/models/fiscal-device.model.ts`). */
+  serverHeldAt?: Date
   firmwareVersion?: string
   isActive: boolean
   deactivatedAt?: Date

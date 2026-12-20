@@ -2513,7 +2513,7 @@ Its rules:
   to an API that serves (`unified.ts#serving`). The handlers are read at each ask: the serve adds them to the same
   object.
 
-## An API told to serve (2026-12-20, FR-20.125, B51 step 3, #1282)
+## An API told to serve (2026-12-20, FR-20.125, B51 steps 3 and 4, #1282)
 
 **What the review of steps 1 and 2 found, and its rulings.**
 - *The lock.* A standby's run took the migrations' lock, which the version that serves takes at every start: a respawn
@@ -2536,19 +2536,31 @@ Its rules:
   `ctx.sinceFilter`, or either destructured from the context, with comments left out.
 - *`LGR_API_MODE=serve`* is the start as before; any other word this API does not know still stands by.
 
-**Step 3, "serve" on the control socket** (`front/standby.ts#serve`, `POST /serve`, `unified.ts`). In order: the
-marked steps once more (`runMarkedAgain`; a step that still waits and is not marked refuses the serve, 500, and the API stays a standby), the legal series' checks a normal start
+**Step 3, "serve" on the control socket** (`front/standby.ts#serve`, `POST /serve`, `unified.ts`). In order: each
+device the server held over TCP marked as lost (step 4), the marked steps once more (`runMarkedAgain`; a step that still
+waits and is not marked refuses the serve, 500, and the API stays a standby), the legal series' checks a normal start
 makes before it serves, the indexes (`connection.ts#buildFromNowOn`, then `indexes/verify.ts#buildDeclaredIndexes`: a
 standby's connection built none, and Mongoose builds a model's indexes once, at its `init()`, so turning the
 connection's options back on afterwards builds nothing), the control socket's writers, and the word: its port answers
 everything and takes the bridges. Only after the word, on the next turn of the loop: the finish mark of the marked
 steps, the start-up tasks and the schedulers (their leases are taken by their first ticks; the API before gave them
-back at its stop, and one an ended API kept lapses, row 81). The answer says what the word found
+back at its stop, and one an ended API kept lapses, row 81), and the devices. The answer says what the word found
 started and opened (`atWord`: nothing). B46's leftover is done: `verifyIndexes({ settled: true })` runs once the
 supervisor's release has run what the start held (`start.ts#StartOptions.afterRelease`), and once at a release that
 found nothing held. `integration/standby-start.flow.test.ts` tells a real master that stands by to serve: it says that
-it serves in about 3.5 s (the indexes, on a database with none; on one the version before kept, a round trip a
-collection), with no scheduler started and no device open at its word; told with a step that waits, it stays a standby.
+it serves in about 3 s, with no scheduler started and no device open at its word; the printer it held is lost when it is
+told and opened after; another home's printer is not touched; told with a step that waits, it stays a standby.
+
+**Step 4, the devices the server holds over TCP** (`websocket/fiscal-server-holds.ts`, `controllers/fiscal-device.controller.ts`,
+row 94). `FiscalDevice.serverHeldAt`, a field of the node (`meta.generated.ts`), so a move never carries it: written by a
+Connect that opens a device over TCP; removed by a Disconnect, a Connect that fails (the printer off, an address
+refused, another holder), another holder that takes it (`heartbeatServerHolds`), a deactivation by its route or an
+edit, an edit off TCP, and an edit to another manufacturer while it is open (which now also frees its presence row).
+The stop lets the device go and keeps the mark. On a master, the API told to serve marks each such device as lost when
+it is told (`markServerHeldLost`, `bridgeLostAt`), and `startTasksAndSchedulers` opens them (`reopenServerHeld`), so
+after the word at a serve, and at a plain start: each with the Connect route's checks, of the orgs whose home is here,
+once no live presence row of another process holds it (20 s at most); one held still at the end is another's, its mark
+removed; one that does not open keeps its mark and is not marked `error`. `integration/fiscal-server-held.flow.test.ts`.
 
 Its rules:
 - ⚠ **A marked step is finished only when an API carrying it begins to serve** (`finishedAt`, written after the word,
@@ -2565,4 +2577,7 @@ Its rules:
 - ⚠ **Nothing that writes, holds or opens runs before the serve's word, but what the serve itself needs**: no scheduler
   (no lease), no device opened, no bridge. A new part of the start that does goes after the word (`afterWord` in
   `unified.ts`), and the answer's `atWord` must stay `{ schedulers: 0, devicesOpen: 0 }`.
+- ⚠ **A device the server held over TCP is opened again only from its mark** (`serverHeldAt`), and every path that ends
+  the server's hold removes it: a start opens again only what a stop let go. A device that does not open keeps its mark
+  and is never marked `error`.
 

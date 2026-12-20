@@ -12,6 +12,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { createServer, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { MongoMemoryReplSet } from 'mongodb-memory-server'
@@ -198,22 +199,52 @@ describe('B51: an API started as a standby', () => {
 })
 
 /**
- * B51 step 3 (the design's step 10, row 10): the supervisor's word to serve, on the control socket, to a real master
- * started as a standby.
+ * B51 step 3 (the design's step 10, rows 10 and 94): the supervisor's word to serve, on the control socket. A real master
+ * started as a standby, beside a printer on the shop's network that the API before it held over TCP (a listener on
+ * loopback, which a server that is not a production one may reach: `fiscal/tcp-target.ts`), and a printer of an org
+ * whose home is another server.
  */
 describe('B51: told to serve', () => {
-  test('it serves at its word, with no scheduler started and no device opened before it; then its schedulers', async () => {
+  let printer: Server
+  let port = 0
+  let accepted = 0
+  const sockets: Socket[] = []
+  beforeAll(async () => {
+    printer = createServer(s => { accepted++; sockets.push(s); s.on('error', () => undefined) })
+    await new Promise<void>(resolve => printer.listen(0, '127.0.0.1', resolve))
+    port = (printer.address() as any).port
+  })
+  afterAll(async () => {
+    for (const s of sockets) s.destroy()
+    await new Promise<void>(resolve => printer.close(() => resolve()))
+  })
+
+  test('it serves at its word, with no scheduler started and no device opened before it; then its schedulers, and the printer it held is opened again', async () => {
     const name = 'standby-serve'
     await versionBefore(name)
     const db = client.db(name)
+    const here = new ObjectId()
+    const away = new ObjectId()
+    await db.collection('org_homes').insertMany([
+      { orgId: here, home: NODE_ID, epoch: 1, state: 'active', since: new Date() },
+      { orgId: away, home: 'master-anotherserver01', epoch: 1, state: 'active', since: new Date() },
+    ])
+    const tcp = (orgId: InstanceType<typeof ObjectId>, deviceNumber: string) => ({
+      _id: new ObjectId(), orgId, deviceNumber, name: deviceNumber, manufacturer: 'datecs', connectionType: 'tcp', connectionParams: { ip: '127.0.0.1', tcpPort: port },
+      warehouseId: new ObjectId(), status: 'online', isActive: true, serverHeldAt: new Date(Date.now() - 86_400_000), createdAt: new Date(), updatedAt: new Date(),
+    })
+    const held = tcp(here, 'DT000001')
+    const theirs = tcp(away, 'DT000002')
+    await db.collection('fiscaldevices').insertMany([held, theirs])
     const socket = join(scratch, 'c.sock')
-    const node = await standby(name, socket)
+    const node = await standby(name, socket, { NODE_ENV: 'test', FISCAL_TCP_ALLOW_LOOPBACK: '1' })
     let stopped = false
     try {
       expect((await fetch(`${node.url}/api/auth/me`, { headers: FRONT })).status).toBe(503)
       await Bun.sleep(1500)
       const before = await (await control(socket, '/status')).json() as any
       expect(before.schedulers).toEqual([])
+      expect(accepted).toBe(0)
 
       const told = Date.now()
       const res = await control(socket, '/serve', { method: 'POST' })
@@ -225,20 +256,31 @@ describe('B51: told to serve', () => {
       expect(word).toMatchObject({ serving: true, version: VERSION, migrations: { applied: [], caughtUp: [] } })
       // Nothing started and nothing opened before the word: an API ended before it holds no device and runs no job.
       expect(word.atWord).toEqual({ schedulers: 0, devicesOpen: 0 })
+      // When it was told, the printer the server held is lost, so a sale waits for it; another home's is not touched.
+      const lost = await db.collection('fiscaldevices').findOne({ _id: held._id }) as any
+      expect(lost.bridgeLostAt.getTime()).toBeGreaterThanOrEqual(told - 1000)
+      expect((await db.collection('fiscaldevices').findOne({ _id: theirs._id }) as any).bridgeLostAt).toBeUndefined()
       // The indexes its standby built none of: built before the word.
       expect((await db.collection('fiscaldevices').indexes()).map(i => i.name)).toEqual(expect.arrayContaining(['orgId_1_deviceNumber_1']))
 
-      // After the word: it answers everything, its writers are given, its schedulers start.
+      // After the word: it answers everything, its writers are given, its schedulers start, the printer opens.
       expect((await fetch(`${node.url}/api/auth/me`, { headers: FRONT })).status).not.toBe(503)
       expect((await control(socket, '/migrations/release', { method: 'POST' })).status).toBe(200)
       let status: any
       for (let i = 0; i < 100; i++) {
         status = await (await control(socket, '/status')).json()
-        if (status.schedulers.length) break
+        const d = await db.collection('fiscaldevices').findOne({ _id: held._id }) as any
+        if (status.schedulers.length && d.lastCommunicationAt) break
         await Bun.sleep(100)
       }
       expect(status.standby).toBeUndefined()
       expect(status.schedulers.length).toBeGreaterThan(5)
+      // Another home's printer is never opened: given the time it would take, still the one connection.
+      await Bun.sleep(1500)
+      expect(accepted).toBe(1)
+      const opened = await db.collection('fiscaldevices').findOne({ _id: held._id }) as any
+      expect(opened.serverHeldAt).toBeInstanceOf(Date)
+      expect(opened.lastCommunicationAt.getTime()).toBeGreaterThanOrEqual(told)
       // Asked again: it serves.
       expect(await (await control(socket, '/serve', { method: 'POST' })).json()).toMatchObject({ serving: true })
       await stopThrough(socket, node)
@@ -275,13 +317,14 @@ describe('B51: told to serve', () => {
     expect(await changes.stop()).toEqual([])
   }, 240_000)
 
-  test('its order: the marked steps, the checks, the indexes, the writers, the word; only then what follows it', async () => {
+  test('its order: lost, the marked steps, the checks, the indexes, the writers, the word; only then what follows it', async () => {
     const said: string[] = []
     const log = { info: () => undefined, error: () => undefined }
     let following!: () => void
     const followed = new Promise<void>(resolve => { following = resolve })
     const steps = (fail?: string): ServeSteps => ({
-      migrate: async () => { said.push(`migrate ${isStandby()}`); return fail === 'waits' ? { applied: [], waiting: ['0099-x'] } : { applied: [], caughtUp: ['0098-y'] } },
+      markLost: async () => { said.push(`lost ${isStandby()}`) },
+      migrate: async () => { said.push('migrate'); return fail === 'waits' ? { applied: [], waiting: ['0099-x'] } : { applied: [], caughtUp: ['0098-y'] } },
       checks: async () => { said.push('checks'); if (fail === 'checks') throw new Error('the journal could not be read') },
       indexes: async () => { said.push('indexes') },
       handlers: () => { said.push(`handlers ${isStandby()}`) },
@@ -306,11 +349,11 @@ describe('B51: told to serve', () => {
       const answer = await asked
       expect(answer).toMatchObject({ serving: true, atWord: { schedulers: 0, devicesOpen: 0 }, migrations: { applied: [], caughtUp: ['0098-y'] } })
       // The answer is out before anything follows the word.
-      expect(said).toEqual(['migrate true', 'checks', 'indexes', 'atWord', 'handlers true'])
+      expect(said).toEqual(['lost true', 'migrate', 'checks', 'indexes', 'atWord', 'handlers true'])
       await followed
       expect(said.at(-1)).toBe('after the word false')
       expect(await serve(steps(), log)).toMatchObject({ serving: true })
-      expect(said.filter(s => s.startsWith('migrate')).length).toBe(1)
+      expect(said.filter(s => s === 'migrate').length).toBe(1)
     } finally {
       startAs({})
     }

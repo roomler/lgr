@@ -349,7 +349,7 @@ before. What it writes, and why the version before lives with it: [`docs/history
   to an API that serves (`unified.ts#serving`). The handlers are read at each ask: the serve adds them to the same
   object.
 
-Told to serve (`POST /serve`, `front/standby.ts#serve`, B51 step 3):
+Told to serve (`POST /serve`, `front/standby.ts#serve`, B51 step 3) and the devices the server holds over TCP (step 4):
 [`docs/history/nodes.md`](../../docs/history/nodes.md), "An API told to serve".
 
 - ⚠ **A marked step is finished only when an API carrying it begins to serve** (`finishedAt`, written after the word,
@@ -366,6 +366,9 @@ Told to serve (`POST /serve`, `front/standby.ts#serve`, B51 step 3):
 - ⚠ **Nothing that writes, holds or opens runs before the serve's word, but what the serve itself needs**: no scheduler
   (no lease), no device opened, no bridge. A new part of the start that does goes after the word (`afterWord` in
   `unified.ts`), and the answer's `atWord` must stay `{ schedulers: 0, devicesOpen: 0 }`.
+- ⚠ **A device the server held over TCP is opened again only from its mark** (`serverHeldAt`), and every path that ends
+  the server's hold removes it: a start opens again only what a stop let go. A device that does not open keeps its mark
+  and is never marked `error`.
 
 ## The two-node harness (FR-20 plan Part F.2, step T-1)
 

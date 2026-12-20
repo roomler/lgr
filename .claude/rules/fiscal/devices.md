@@ -286,6 +286,14 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   device `status: 'error'`, which makes the server 503 every sale once no bridge holds it. An admin
   idly pressing Connect used to take the till out of service.
 
+- ⚠ **A device the server holds over TCP carries `serverHeldAt`** (B51, row 94), a field of the node: a Connect that
+  opens it over TCP writes it; a Disconnect, a Connect that fails, another holder's takeover
+  (`heartbeatServerHolds`), a deactivation by its route or an edit, an edit off TCP and an edit to another
+  manufacturer while it is open remove it. The stop keeps it, and on a master the next API opens the device again from
+  it (`websocket/fiscal-server-holds.ts#reopenServerHeld`). A new path that ends the server's hold removes the mark
+  too (`forgetServerHeld`), or the next start opens a printer nobody asked for. Rules and story:
+  [`nodes.md`](../nodes.md), "An API that stands by", and `docs/history/nodes.md`, "An API told to serve".
+
 - **Fiscal bridge WebSocket**: `ws[s]://host/ws/fiscal-bridge` — a browser tab (Web Serial) or a
   registered LGR Desktop (Rust `serialport`) relays commands from the LGR server to a USB fiscal
   printer. Protocol: `fiscal:bridge:register` → `fiscal:command` / `fiscal:response`, with

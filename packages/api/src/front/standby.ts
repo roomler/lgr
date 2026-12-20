@@ -149,6 +149,8 @@ export async function standbyStatus(o: { migrations: MigrationsNow; now?: number
  * order is {@link serve}'s, and its test's (`integration/standby-start.flow.test.ts`).
  */
 export interface ServeSteps {
+  /** At once, when it is told: each device the server held over TCP is marked as lost, so a sale waits for it (row 94). */
+  markLost: () => Promise<unknown>
   /** The marked steps once more, over what the version before wrote since (`migrations/start.ts#runMarkedAgain`). */
   migrate: () => Promise<{ applied: string[]; caughtUp?: string[]; waiting?: string[] } | null>
   /** What a normal start does before it serves: the legal series' checks, each of which may lock one. */
@@ -159,7 +161,7 @@ export interface ServeSteps {
   handlers: () => void
   /** What this process has started of its schedulers and opened of its devices, read at the word: none. */
   atWord: () => Promise<{ schedulers: number; devicesOpen: number }>
-  /** After the word: the finish of the marked steps, the start-up tasks and the schedulers. */
+  /** After the word: the finish of the marked steps, the start-up tasks and schedulers, the devices held over TCP. */
   afterWord: () => Promise<unknown>
 }
 
@@ -181,12 +183,11 @@ let serving: Promise<ServeAnswer> | null = null
 
 /**
  * B51 step 3: the supervisor's word to a standby to serve (`POST /serve` on its control socket), made in the handover's
- * hold. In order: the marked steps once more (one that still waits and is not marked refuses the serve: the version
- * is switched to by a restart, row 7), the legal series' checks, the indexes,
+ * hold. In order: the devices the server held marked as lost, the marked steps once more (one that still waits and is
+ * not marked refuses the serve: the version is switched to by a restart, row 7), the legal series' checks, the indexes,
  * the control socket's writers, and THE WORD: it serves, its port answers everything and accepts the bridges. Only
- * after the word, on the next turn of the loop, its finish of the marked steps and its schedulers (their leases with
- * them, and the time sync, which talks to the devices): an API ended at the serve's 30 seconds started none and holds
- * none (step 10, row 10).
+ * after the word, on the next turn of the loop, its finish of the marked steps, its schedulers (their leases with them)
+ * and the devices it opens: an API ended at the serve's 30 seconds started none and holds none (step 10, row 10).
  *
  * Asked again while it runs, the same answer; asked of an API that serves, that it does. A part that fails leaves it a
  * standby, said in `error`, never half serving.
@@ -205,6 +206,7 @@ export function serve(steps: ServeSteps, log: { info: (o: object, m: string) => 
       }
     }
     try {
+      await timed('markLost', steps.markLost)
       const run = await timed('migrate', steps.migrate)
       if (run?.waiting?.length) {
         throw new Error(`${run.waiting.length} migration step(s) wait that are not marked as safe beside the version before (${run.waiting.join(', ')}): this version is switched to by a restart.`)
