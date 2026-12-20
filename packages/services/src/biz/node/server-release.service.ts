@@ -34,9 +34,10 @@ export const SERVER_RELEASE_VERSION_RE = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/
 /**
  * FR-20.126 (B47): the first release whose supervisor and update helper read a release's fifth line, `oldestDesktop`
  * (`packages/server/src/updates.rs#gate`, `helper.rs#desktop_judged`). An older master installs a release that needs
- * a newer desktop app under tills that run an older one.
+ * a newer desktop app under tills that run an older one. B47 mend 7 (N7): 0.1.17, the version B47's own pull request
+ * sets in `Cargo.toml`: master said 0.1.16 from #1073 on, before B47, so a 0.1.16 build may not read the line.
  */
-export const READS_DESKTOP_LINE = '0.1.16'
+export const READS_DESKTOP_LINE = '0.1.17'
 
 /**
  * B47 mend 3 (the second layer of the promote check): whether the release on offer goes to the master that asks, by

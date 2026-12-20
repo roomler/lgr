@@ -361,17 +361,25 @@ pub fn mark_wake_due(state: Option<&UpdateState>, running: &str, own: &install::
 /// the state's: each run would try the pointing again and fail. It is woken once the pointing's next
 /// try is due (`Tries::next_at`: a minute, doubled, 16 minutes at most), and that run points with no
 /// stop and restarts only once the service names the state's version: never a flap.
+///
+/// B47 mend 7 (F2): a restart owed to the state's version after one was found lost
+/// (`ServingFault::restarted`) is woken for once its wait has passed, never every minute: the run
+/// woken restarts it then, a minute, doubled, 16 minutes apart at most. (F3) The rest of a pointing
+/// (the firewall rule) is woken for once its wait has passed, like a pointing.
 pub fn mark_wake_due_at(state: Option<&UpdateState>, running: &str, own: &install::SupervisorRun, since_last: Option<Duration>, now: i64) -> bool {
     let Some(s) = state else { return false };
     let person_needed = s.return_live().is_some_and(|r| r.version == s.current && r.person_needed());
     let started_again = s.return_live().is_some_and(|r| r.version == running && r.started_after_verdict(own));
     let pointing = s.serving.as_ref().and_then(|f| f.pointing.as_ref());
+    let rest = s.serving.as_ref().and_then(|f| f.rest.as_ref());
+    let owed = s.serving.as_ref().and_then(|f| f.restarted.as_ref());
     let marked = s.going_back.is_some()
         || s.attempting.as_ref().is_some_and(|a| a.version == running)
         || s.return_pending().is_some()
         || started_again
         || pointing.is_some_and(|p| now >= p.next_at())
-        || (s.attempting.is_none() && !s.current.is_empty() && s.current != running && !person_needed && pointing.is_none());
+        || rest.is_some_and(|r| now >= r.next_at())
+        || (s.attempting.is_none() && !s.current.is_empty() && s.current != running && !person_needed && pointing.is_none() && owed.is_none_or(|o| now >= o.next_at()));
     marked && since_last.is_none_or(|d| d >= MARK_WAKE_EVERY)
 }
 

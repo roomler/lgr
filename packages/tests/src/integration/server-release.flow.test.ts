@@ -140,11 +140,14 @@ describe('the server release lgrai.app offers', () => {
     expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.1.15')).status).toBe(204)
     expect((await m.get('/api/node/v1/server-release', true, 'curl/8')).status).toBe(204)
     expect((await m.get('/api/node/v1/server-release')).status).toBe(204)
-    expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.1.16')).status).toBe(200)
+    // B47 mend 7 (N7): 0.1.16 is master's version from before B47 (#1073), never trusted to read the line.
+    expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.1.16')).status).toBe(204)
+    expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.1.17')).status).toBe(200)
     expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.2.3')).status).toBe(200)
     // B47 mend 4: a pre-release or a build is read by its base version; a line it cannot read still refuses.
     expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.1.17-rc.1')).status).toBe(200)
-    expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.1.16-rc.1+b7')).status).toBe(200)
+    expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.1.17-rc.1+b7')).status).toBe(200)
+    expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.1.16-rc.9+b7')).status).toBe(204)
     expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.1.15-rc.9')).status).toBe(204)
     expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.1.17-')).status).toBe(204)
     expect((await m.get('/api/node/v1/server-release', true, 'lgr-server/0.1.17rc1')).status).toBe(204)

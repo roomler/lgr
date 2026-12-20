@@ -863,8 +863,11 @@ struct After {
     /// The version that ran before the caller's stop, or that its watch saw running: what runs when
     /// the supervisor gives no answer.
     ran: Option<String>,
-    /// The caller's pointing of the service at the state's version failed: why.
-    pointing: Option<String>,
+    /// The caller's pointing of the service at the state's version: None when it made none, else
+    /// what came of it (`Err`: why it failed). B47 mend 7 (F3): a failure that left the pointer at the
+    /// state's version (on Windows the firewall rule after it) is its rest
+    /// ([`install::ServingFault::rest`]), never a pointing that failed.
+    pointing: Option<std::result::Result<(), String>>,
     /// Another version that runs may be restarted: the caller owes it a restart (after its own stop
     /// and pointing, or a watch that saw another version still answering). False at the start of a
     /// watch, where a restart just asked may still be under way.
@@ -873,6 +876,10 @@ struct After {
     /// restart, its wait between restarts kept while another version answers, and what runs said on
     /// it ([`install::Returned::seen`]).
     ret: Option<i64>,
+    /// B47 mend 7 (F2): the caller found another version running with the service already pointed at
+    /// the state's version, after a restart: that restart was lost, and is owed. Made only once the
+    /// wait after the last one has passed ([`install::ServingFault::restarted`]), and counted.
+    lost: bool,
 }
 
 /// B47 mend 6: what [`ensure_serving`] found, and did.
@@ -893,29 +900,54 @@ enum Ensured {
 /// under the update lock, which the caller holds: the version the update state names is made to serve,
 /// and what is wrong is recorded on the state ([`UpdateState::serving`]) and said, never returned as
 /// an error. Every path that stops or restarts the service calls it (`reconcile`, `turn`,
-/// `switch_to_offered`, `restart_lost`, `go_back`, `back_watch` in every branch, `return_watch`,
-/// `back_with`), and none handles "after the stop" on its own.
+/// `switch_to_offered`, `restart_lost`, `go_back`, `back_watch` in every branch, `return_watch`), and
+/// none handles "after the stop" on its own. B47 mend 7 (F1): a person's command never stops the
+/// service; it marks, and the helper's `reconcile` makes the switch.
 /// 1. What must run (`current`), what the service names (its pointer) and what runs: nothing, when it
 ///    stays down ([`After::stopped`], else [`World::stays_down`]); else the version its supervisor
 ///    answers with, or what the caller saw running, or what the pointer names.
 /// 2. Nothing runs: started at once on what the pointer names. Refused: recorded with the count, and
 ///    [`Ensured::Waits`] until the next try (a minute, doubled, 16 minutes at most; a return's own
-///    wait for a return), never an error: no supervisor runs to wake a later run.
+///    wait for a return), never an error: no supervisor runs to wake a later run. B47 mend 7 (N3):
+///    nothing written before the start stops it: a state that cannot be read or saved is said loudly,
+///    and the service is started all the same.
 /// 3. Another version runs: restarted only when the pointer names `current` and the caller owes it;
 ///    with the pointer not moved NEVER (it would start that version again: an endless outage), the
 ///    pointing failures counted and said (`POINTING FAILED n time(s)`), tried again by `reconcile`
 ///    once their wait has passed, with no stop. A refused restart that left nothing running (the SCM's
-///    restart is a stop, then a start) is case 2.
+///    restart is a stop, then a start) is case 2. B47 mend 7 (F2): a restart found lost
+///    ([`After::lost`]) is owed, counted, and made again only once its wait has passed.
 /// 4. A refused start judges no version: the watches never run on it.
 fn ensure_serving(root: &Root, world: &dyn World, after: &After, now: &dyn Fn() -> i64) -> Result<Ensured> {
-    let state = UpdateState::load(root)?;
+    let looks_down = || if after.stopped { !world.running() } else { world.stays_down() };
+    let state = match UpdateState::load(root) {
+        Ok(state) => state,
+        // B47 mend 7 (N3): a state that cannot be read never keeps the service stopped: no supervisor
+        // runs to wake a later run. Started on what the service names, said loudly; the run then ends.
+        Err(e) => {
+            if looks_down() {
+                let started = world.restart().map_err(|e| format!("{e:#}"));
+                tracing::error!(error = %format!("{e:#}"), ?started, "THE UPDATE STATE CANNOT BE READ after a stop of the update helper's own: the service is started on the version it names all the same");
+            }
+            return Err(e);
+        }
+    };
     let want = state.current.clone();
     let pointer = world.service_version(root);
     let pointed = pointer.as_deref() == Some(want.as_str());
     let before = state.serving.clone();
     let mut fault = before.clone().unwrap_or_default();
     match &after.pointing {
-        Some(e) => fault.pointing = Some(install::Tries::again(fault.pointing.as_ref(), e, now())),
+        // B47 mend 7 (F3): the pointer moved, and the rest of the pointing failed.
+        Some(Err(e)) if pointed => {
+            fault.rest = Some(install::Tries::again(fault.rest.as_ref(), e, now()));
+            fault.pointing = None;
+        }
+        Some(Err(e)) => fault.pointing = Some(install::Tries::again(fault.pointing.as_ref(), e, now())),
+        Some(Ok(())) => {
+            fault.pointing = None;
+            fault.rest = None;
+        }
         None if pointed => fault.pointing = None,
         None => {}
     }
@@ -936,16 +968,23 @@ fn ensure_serving(root: &Root, world: &dyn World, after: &After, now: &dyn Fn() 
         }
         Ok(())
     };
+    // B47 mend 7 (N3): with nothing running, a record that cannot be written never stops the start.
+    let said_unrecorded = |what: &str, r: Result<()>| {
+        if let Err(e) = r {
+            tracing::error!(error = %format!("{e:#}"), "{what} COULD NOT BE RECORDED in the update state: the service is started all the same");
+        }
+    };
     let return_due = || UpdateState::load(root).ok().and_then(|s| s.return_pending().filter(|r| Some(r.at) == ret).map(install::Returned::next_restart_at));
-    let down = if after.stopped { !world.running() } else { world.stays_down() };
+    let down = looks_down();
     let ensured = if down {
         let starts = pointer.clone().unwrap_or_else(|| want.clone());
         let seen = "no version runs".to_string();
-        restarted_for_return(&seen)?;
+        said_unrecorded("THE RETURN'S RESTART", restarted_for_return(&seen));
         tracing::warn!(version = %starts, wanted = %want, "nothing runs after a stop of the update helper's own: starting the service");
         match world.restart() {
             Ok(()) => {
                 fault.refused = None;
+                fault.restarted = None;
                 fault.runs = if pointed { String::new() } else { starts.clone() };
                 if pointed {
                     Ensured::Serves { started: true }
@@ -957,7 +996,7 @@ fn ensure_serving(root: &Root, world: &dyn World, after: &After, now: &dyn Fn() 
                 let e = format!("{e:#}");
                 fault.refused = Some(install::Tries::again(fault.refused.as_ref(), &e, now()));
                 fault.runs = String::new();
-                seen_on_return(&format!("{seen}, and the restart for it was refused ({e})"))?;
+                said_unrecorded("WHAT RUNS INSTEAD OF THE VERSION RETURNED TO", seen_on_return(&format!("{seen}, and the restart for it was refused ({e})")));
                 let due = return_due().unwrap_or_else(|| fault.refused.as_ref().map_or(now(), install::Tries::next_at));
                 tracing::error!(version = %starts, error = %e, due, "THE SERVICE DOES NOT RUN: its start was refused; it is tried again, 16 minutes apart at most");
                 Ensured::Waits { due, refused: e }
@@ -969,37 +1008,49 @@ fn ensure_serving(root: &Root, world: &dyn World, after: &After, now: &dyn Fn() 
         let runs = world.answering().or_else(|| after.ran.clone()).or_else(|| pointer.clone()).unwrap_or_else(|| want.clone());
         if runs == want {
             fault.refused = None;
+            fault.restarted = None;
             fault.runs = String::new();
             Ensured::Serves { started: false }
         } else {
             fault.runs = runs.clone();
             let seen = format!("{runs} runs instead");
             if !pointed {
-                let p = fault.pointing.as_ref();
-                tracing::error!(%runs, wanted = %want, times = p.map_or(0, |p| p.times), error = %p.map_or("", |p| p.error.as_str()), "POINTING FAILED: the service is not pointed at the version the update state names; it is not restarted, and keeps running the one it names");
+                match fault.pointing.as_ref() {
+                    Some(p) => tracing::error!(%runs, wanted = %want, times = p.times, error = %p.error, "POINTING FAILED: the service is not pointed at the version the update state names; it is not restarted, and keeps running the one it names"),
+                    // B47 mend 7 (N2): nothing failed to point: the stop before the pointing failed.
+                    None => tracing::warn!(%runs, wanted = %want, "the service is not pointed at the version the update state names yet (nothing was pointed): it is not restarted, and keeps running the one it names until a run points it"),
+                }
                 seen_on_return(&seen)?;
                 Ensured::Other { runs, started: false, refused: None }
             } else if !after.restart_other {
                 Ensured::Other { runs, started: false, refused: None }
             } else {
-                let due = if ret.is_some() { return_due() } else { fault.refused.as_ref().map(install::Tries::next_at) };
+                // B47 mend 7 (F2): a restart owed after one found lost waits as long as a refused one.
+                let owed = fault.restarted.as_ref().filter(|_| after.lost).map(install::Tries::next_at);
+                let due = if ret.is_some() { return_due() } else { fault.refused.as_ref().map(install::Tries::next_at).max(owed) };
                 if due.is_some_and(|d| now() < d) {
                     seen_on_return(&seen)?;
                     tracing::warn!(%runs, wanted = %want, "another version runs: the service is restarted for the version the update state names at a later run");
                     Ensured::Other { runs, started: false, refused: None }
                 } else {
                     restarted_for_return(&seen)?;
-                    tracing::warn!(%runs, wanted = %want, "another version runs than the update state names: restarting the service");
+                    tracing::warn!(%runs, wanted = %want, lost = after.lost, "another version runs than the update state names: restarting the service");
                     match world.restart() {
                         Ok(()) => {
                             fault.refused = None;
-                            fault.runs = String::new();
+                            if after.lost {
+                                // Kept on disk (`UpdateState::keep`) while it may still run.
+                                fault.restarted = Some(install::Tries::again(fault.restarted.as_ref(), &format!("{runs} still ran after the restart before"), now()));
+                            } else {
+                                fault.runs = String::new();
+                                fault.restarted = None;
+                            }
                             Ensured::Serves { started: true }
                         }
                         Err(e) => {
                             let e = format!("{e:#}");
                             fault.refused = Some(install::Tries::again(fault.refused.as_ref(), &e, now()));
-                            seen_on_return(&format!("{seen}, and the restart for it was refused ({e})"))?;
+                            said_unrecorded("WHAT RUNS INSTEAD OF THE VERSION RETURNED TO", seen_on_return(&format!("{seen}, and the restart for it was refused ({e})")));
                             // B47 mend 6 (F2): the SCM's restart is a stop, then a start: refused, it
                             // may have left nothing running.
                             if world.running() {
@@ -1038,15 +1089,23 @@ fn ensured_fault(e: &Ensured) -> Option<String> {
 }
 
 /// B47 mend 6: a pointing of the service that failed (`Err`) or was made (`Ok`), recorded where no
-/// start follows it ([`reconcile`] with nothing running).
-fn record_pointing(root: &Root, pointed: &Result<()>, now: i64) -> Result<()> {
+/// start follows it ([`reconcile`] with nothing running). B47 mend 7 (F3): one that failed after it
+/// moved the pointer to the state's version (`names`) is its rest, never a pointing that failed.
+fn record_pointing(root: &Root, pointed: &Result<()>, names: bool, now: i64) -> Result<()> {
     let state = UpdateState::load(root)?;
     let before = state.serving.clone();
     let mut fault = before.clone().unwrap_or_default();
-    fault.pointing = match pointed {
-        Ok(()) => None,
-        Err(e) => Some(install::Tries::again(fault.pointing.as_ref(), &format!("{e:#}"), now)),
-    };
+    match pointed {
+        Ok(()) => {
+            fault.pointing = None;
+            fault.rest = None;
+        }
+        Err(e) if names => {
+            fault.pointing = None;
+            fault.rest = Some(install::Tries::again(fault.rest.as_ref(), &format!("{e:#}"), now));
+        }
+        Err(e) => fault.pointing = Some(install::Tries::again(fault.pointing.as_ref(), &format!("{e:#}"), now)),
+    }
     let fault = Some(fault).filter(install::ServingFault::stands);
     if fault != before {
         UpdateState { serving: fault, ..state }.save(root)?;
@@ -1071,7 +1130,12 @@ fn record_pointing(root: &Root, pointed: &Result<()>, now: i64) -> Result<()> {
 /// its wait has passed, and then with NO stop: pointed while it runs (Windows adds the firewall rule
 /// beside, #590), and restarted only once it names the state's version. Failing again stops nothing,
 /// restarts nothing, and counts. On Windows a pointer moved whose firewall rule failed is pointed
-/// again the same way, for the rule.
+/// again the same way, for the rule (its rest, B47 mend 7).
+///
+/// B47 mend 7 (F3): a pointing fault whose pointer already names the state's version is over (a
+/// switch made outside the helper, `update apply` or a package, pointed it): dropped here, never
+/// waited for and never a fault that ends the turn. Only the rest of a pointing (the firewall rule)
+/// is tried again then, once its wait has passed, and its failing ends no turn either.
 fn reconcile(root: &Root, state: &UpdateState, world: &dyn World) -> Result<Reconciled> {
     let mut made = Reconciled { moved: false, restarted: false, fault: None, ensured: None };
     if state.current.is_empty() || !root.version_dir(&state.current).is_dir() {
@@ -1080,11 +1144,22 @@ fn reconcile(root: &Root, state: &UpdateState, world: &dyn World) -> Result<Reco
     let pointer = world.service_version(root);
     let moved = pointer.as_deref() != Some(state.current.as_str());
     made.moved = moved;
-    let failed_before = state.serving.as_ref().and_then(|f| f.pointing.clone());
+    let recorded = state.serving.clone().unwrap_or_default();
+    if !moved && recorded.pointing.is_some() {
+        tracing::info!(current = %state.current, "the service names the version the update state names: the pointing fault recorded before is over");
+        let mut s = UpdateState::load(root)?;
+        if let Some(f) = s.serving.as_mut() {
+            f.pointing = None;
+        }
+        s.serving = s.serving.filter(install::ServingFault::stands);
+        s.save(root)?;
+    }
+    let failed_before = recorded.pointing.clone().filter(|_| moved);
+    let rest_due = !moved && recorded.rest.as_ref().is_some_and(|r| install::now_secs() >= r.next_at());
     let mut faults = vec![];
     if let Some(p) = failed_before.as_ref().filter(|p| install::now_secs() < p.next_at()) {
         faults.push(format!("POINTING FAILED {} time(s): {}; tried again once its wait has passed", p.times, p.error));
-    } else if moved || failed_before.is_some() {
+    } else if moved || rest_due {
         if moved {
             tracing::warn!(current = %state.current, "the service was not pointed where the update state says: pointing it there");
         }
@@ -1118,25 +1193,31 @@ fn reconcile(root: &Root, state: &UpdateState, world: &dyn World) -> Result<Reco
             }
             Some(stopped) => {
                 let pointed = point_twice(root, world, &state.current, &data);
+                // B47 mend 7 (F3): failed after the pointer moved: its rest, which ends no turn.
+                let names = world.service_version(root).as_deref() == Some(state.current.as_str());
                 if let Err(e) = &pointed {
-                    faults.push(format!("the service could not be pointed at {} ({e:#})", state.current));
+                    if names {
+                        tracing::warn!(current = %state.current, error = %format!("{e:#}"), "the service is pointed at the version the update state names, and the rest of its pointing failed: tried again once its wait has passed, with no stop");
+                    } else {
+                        faults.push(format!("the service could not be pointed at {} ({e:#})", state.current));
+                    }
                 }
                 if running {
                     // B44: the restart a try after a failed pointing owes waits for what is in flight
                     // too, once the pointing has moved (a pointing that fails again restarts nothing).
-                    if !stop && moved && pointed.is_ok() {
+                    if !stop && moved && names {
                         world.quiet();
                     }
-                    let after = After { stopped, ran: pointer.clone(), pointing: pointed.as_ref().err().map(|e| format!("{e:#}")), restart_other: moved, ret: None };
+                    let after = After { stopped, ran: pointer.clone(), pointing: Some(pointed.as_ref().map(|_| ()).map_err(|e| format!("{e:#}"))), restart_other: moved, ..After::default() };
                     let e = ensure_serving(root, world, &after, &install::now_secs)?;
                     made.restarted = moved && matches!(e, Ensured::Serves { started: true });
-                    if pointed.is_ok() {
+                    if names {
                         faults.extend(ensured_fault(&e));
                     }
                     made.ensured = Some(e);
                 } else {
                     // B47 mend 4 (finding 1): nothing ran, and nothing is started here.
-                    record_pointing(root, &pointed, install::now_secs())?;
+                    record_pointing(root, &pointed, names, install::now_secs())?;
                 }
             }
         }
@@ -1588,7 +1669,7 @@ fn switch_to_offered(root: &Root, version: &str, world: &dyn World) -> Result<Sw
     // B47 mend 6 (F4): the state as decided, written again when the switch is not made after all: the
     // version before runs, and the state says so (with what `ensure_serving` recorded).
     let not_made = |why: String| -> Result<Switch> {
-        let serving = UpdateState::load(root)?.serving.map(|f| install::ServingFault { pointing: None, runs: String::new(), ..f }).filter(install::ServingFault::stands);
+        let serving = UpdateState::load(root)?.serving.and_then(install::ServingFault::decided_again);
         UpdateState { serving, ..state.clone() }.save(root)?;
         anyhow::bail!("not switched to: {why}")
     };
@@ -1603,7 +1684,7 @@ fn switch_to_offered(root: &Root, version: &str, world: &dyn World) -> Result<Sw
         tracing::warn!(version = %next.last_known_good, error = %format!("{e:#}"), "the helper could not be pointed at the version known good: pointed again by the next run");
     }
     tracing::info!(version, "switching to an update");
-    let after = After { stopped: true, ran: Some(state.current.clone()), pointing: pointed.as_ref().err().map(|e| format!("{e:#}")), restart_other: true, ret: None };
+    let after = After { stopped: true, ran: Some(state.current.clone()), pointing: Some(pointed.as_ref().map(|_| ()).map_err(|e| format!("{e:#}"))), restart_other: true, ..After::default() };
     let ensured = ensure_serving(root, world, &after, &install::now_secs)?;
     // The service does not name the version: nothing was switched (it runs the version before again,
     // or, its start refused, the next turn starts that), and a later chance tries again, at a gate.
@@ -1727,13 +1808,21 @@ fn turn(root: &Root, world: &dyn World, after_way_back: &mut dyn FnMut(&str)) ->
     let resumed = resumed_watch(&state, made.moved);
     let watches_itself = matches!(resumed, Resumed::Back(_) | Resumed::Return(_));
     // B47 mend 6 (F4): a start the helper owes after a stop of its own (its refusal recorded on the
-    // state: an earlier run's stop, `go_back`, `switch_to_offered`, `update back`) is made now, before
+    // state: an earlier run's stop, `go_back`, `switch_to_offered`, the helper's own run of a person's mark) is made now, before
     // anything is watched, unless `reconcile` has just looked. A way back and a return look first in
     // their own watch. Another version that runs is restarted here only when nothing is watched: an
     // attempt's lost restart is `restart_lost`'s, at an open gate.
     if made.ensured.is_none() && !watches_itself && UpdateState::load(root)?.serving.as_ref().is_some_and(|f| f.refused.is_some()) {
         let after = After { restart_other: matches!(resumed, Resumed::Nothing | Resumed::WayBack(_)), ..After::default() };
         made.ensured = Some(ensure_serving(root, world, &after, &install::now_secs)?);
+    }
+    // B47 mend 7 (F2): a restart accepted and then lost (`systemctl --no-block restart` answers Ok,
+    // and its job is lost, #1062) after `go_back`, `reconcile` or any restart of the helper's own:
+    // another version answers while the service is pointed at the state's version, and no watch is
+    // left to see it. Owed, it is made again here, once the wait after the last has passed, counted
+    // on the state ([`install::ServingFault::restarted`]); the supervisor's wake waits for it too.
+    if made.ensured.is_none() && matches!(resumed, Resumed::Nothing) {
+        made.ensured = owed_restart(root, world, &install::now_secs)?;
     }
     if let Some(Ensured::Waits { due, refused }) = &made.ensured {
         if !watches_itself {
@@ -1766,6 +1855,32 @@ fn turn(root: &Root, world: &dyn World, after_way_back: &mut dyn FnMut(&str)) ->
         Resumed::Attempt(a) => Ok(Turn::Attempt(a)),
         Resumed::Back(m) => Ok(Turn::Back(m)),
         Resumed::Return(r) => Ok(Turn::Return(r, made.restarted)),
+    }
+}
+
+/// B47 mend 7 (F2): the restart owed to the state's version when another answers while the service
+/// is pointed at it, made through [`ensure_serving`] once the wait after the last one found lost has
+/// passed (the first at once); its record ended once the state's version answers. None when nothing
+/// was owed or due. Never while the service is not pointed at it (a pointing that failed, retried by
+/// `reconcile`), while nothing answers (a person's stop is not undone), or after a return judged
+/// failed (a person acts).
+fn owed_restart(root: &Root, world: &dyn World, now: &dyn Fn() -> i64) -> Result<Option<Ensured>> {
+    let s = UpdateState::load(root)?;
+    let fault = s.serving.clone().unwrap_or_default();
+    if s.current.is_empty() || fault.pointing.is_some() || world.service_version(root).as_deref() != Some(s.current.as_str()) || s.return_live().is_some_and(install::Returned::person_needed) {
+        return Ok(None);
+    }
+    match world.answering() {
+        Some(runs) if runs != s.current => {
+            if let Some(due) = fault.restarted.as_ref().map(install::Tries::next_at).filter(|d| now() < *d) {
+                tracing::info!(%runs, wanted = %s.current, due, "another version still runs after a restart owed to the version the update state names: restarted again once its wait has passed");
+                return Ok(None);
+            }
+            tracing::warn!(%runs, wanted = %s.current, "another version runs while the service is pointed at the version the update state names: its restart was lost; restarting it");
+            Ok(Some(ensure_serving(root, world, &After { ran: Some(runs), restart_other: true, lost: true, ..After::default() }, now)?))
+        }
+        Some(_) if fault.restarted.is_some() => Ok(Some(ensure_serving(root, world, &After::default(), now)?)),
+        _ => Ok(None),
     }
 }
 
@@ -2042,7 +2157,7 @@ fn go_back(root: &Root, state: &UpdateState, attempt: &Attempt, reason: &str, wo
     if let Err(e) = world.point_helper(root, &next.last_known_good) {
         tracing::warn!(version = %next.last_known_good, error = %format!("{e:#}"), "the helper could not be pointed at the version known good: pointed again by the next run");
     }
-    let after = After { stopped: true, ran: Some(attempt.version.clone()), pointing: pointed.err().map(|e| format!("{e:#}")), restart_other: true, ret: None };
+    let after = After { stopped: true, ran: Some(attempt.version.clone()), pointing: Some(pointed.as_ref().map(|_| ()).map_err(|e| format!("{e:#}"))), restart_other: true, ..After::default() };
     let ensured = ensure_serving(root, world, &after, &install::now_secs)?;
     Ok((next, ensured))
 }
@@ -2087,7 +2202,7 @@ enum BackEnd {
 fn back_watch(root: &Root, mark: &install::GoingBack, world: &dyn World, watch: &mut dyn FnMut(&str) -> Verdict, now: &dyn Fn() -> i64) -> Result<BackEnd> {
     tracing::info!(left = %mark.left, to = %mark.to, by = %mark.by, "watching the version a person went back to");
     // B47 mend 5 (F2, F5), mend 6: what runs is made sure of before the watch, under the lock while the
-    // mark stands: nothing runs (the way back's start refused after its stop, by `update back` or by
+    // mark stands: nothing runs (the way back's start refused after its stop, by the run that made the mark or by
     // `reconcile`), and a watch of nothing would judge the version gone back to by a refused start.
     // Refused again, the run waits and takes the watch up again. The service not pointed at the
     // version gone back to (its pointing failed): nothing to watch until it is.
@@ -2161,7 +2276,7 @@ fn back_watch(root: &Root, mark: &install::GoingBack, world: &dyn World, watch: 
             if let Err(e) = world.point_helper(root, &next.last_known_good) {
                 tracing::warn!(version = %next.last_known_good, error = %format!("{e:#}"), "the helper could not be pointed at the version known good: pointed again by the next run");
             }
-            let after = After { stopped: true, ran: Some(mark.to.clone()), pointing: pointed.err().map(|e| format!("{e:#}")), restart_other: true, ret: None };
+            let after = After { stopped: true, ran: Some(mark.to.clone()), pointing: Some(pointed.as_ref().map(|_| ()).map_err(|e| format!("{e:#}"))), restart_other: true, ..After::default() };
             let restarted = matches!(ensure_serving(root, world, &after, now)?, Ensured::Serves { started: true });
             drop(lock);
             // B47 mend 4 (finding 3): a start refused takes the return up now, as any run would.
@@ -2297,6 +2412,11 @@ struct BackAsked<'a> {
 /// B47 (FR-20.126): `lgr-server update back`: a person at the server goes back to the version before,
 /// after its confirmation and while its way back is open, by a restart, with the API, the LAN and the
 /// internet down too.
+///
+/// B47 mend 7 (F1): this command never stops the service. It asks, marks, starts the helper (a
+/// service of its own, never a child of this console), and then only follows what the helper does,
+/// read only ([`follow`]): ended at any moment after the mark (Ctrl-C, a console closed, a session
+/// dropped), it changes nothing.
 pub fn back(yes: bool, reason: Option<String>) -> Result<i32> {
     a_switch_can_be_watched()?;
     let root = Root::here().context("this lgr-server is not part of an installed server")?;
@@ -2316,16 +2436,18 @@ pub fn back(yes: bool, reason: Option<String>) -> Result<i32> {
         std::io::stdin().read_line(&mut line).is_ok() && line.trim().eq_ignore_ascii_case("yes")
     };
     let asked = BackAsked { by: &by, reason: &reason, now: install::now_secs(), yes: &mut confirm, wait: &mut wait, patience: SETTLE_PATIENCE };
-    match back_with(&root, &Live, asked)? {
-        Some(said) => {
-            println!("{said}");
-            Ok(0)
-        }
-        None => {
-            println!("Not gone back: nothing was changed.");
-            Ok(1)
-        }
+    let Some(said) = back_with(&root, &Live, asked)? else {
+        println!("Not gone back: nothing was changed.");
+        return Ok(1);
+    };
+    println!("{said}");
+    if let Some(mark) = UpdateState::load(&root)?.going_back {
+        let ended = |s: &UpdateState| back_ended(s, &mark);
+        let followed = Followed { to: &mark.to, from: &mark.left, ended: &ended };
+        let last = follow(&followed, &mut || seen_here(&root), &mut Wall(Instant::now()), FOLLOW_LIMIT, &mut |line| println!("{line}"));
+        println!("{last}");
     }
+    Ok(0)
 }
 
 /// What a person reads before the yes: from which version to which, since when it is confirmed, that
@@ -2349,8 +2471,18 @@ fn back_word(state: &UpdateState, to: &str, now: i64) -> String {
 /// Then the person's yes, and the wait for what is in flight: called off after [`PERSON_WAITS`],
 /// saying that a receipt is printing or how many background tasks run; with no answer from the API,
 /// a second yes to going on, with no wait. Then, under the update lock and with no helper run in
-/// progress, on the state read before the yes: the mark, then the stop, the pointers (the helper stays
-/// the version left's), the start, and the helper, which watches the version gone back to.
+/// progress, on the state read before the yes: the mark, and the helper started.
+///
+/// B47 mend 7 (F1, the coordinator's ruling): the CLI never stops the service. The stop on Windows
+/// waits up to [`pointer::HELPER_STOP_WAIT`] (a Z report's fiscal work), and a person's console that
+/// dies in it (Ctrl-C, closed, a session dropped) left the service stopped with nothing to start it:
+/// no helper ran, and no supervisor to wake one. So the helper makes it, as it makes any mark it finds
+/// (`reconcile`: the wait for what is in flight, the stop, the pointers, the restart, through
+/// [`ensure_serving`]; then `back_watch`), started here as the service it is, and woken a minute
+/// apart by the version left's supervisor while the mark stands. Killed before the mark, nothing
+/// happened; after it, nothing depends on this process. The person's waits (in flight, the silent
+/// API's second yes) are made here, BEFORE the mark; the helper's own wait (B44, five minutes, never
+/// a refusal) only delays the stop for work begun since, and never calls the way back off.
 fn back_with(root: &Root, world: &dyn World, asked: BackAsked) -> Result<Option<String>> {
     let state = UpdateState::load(root)?;
     let to = state.back_to().map_err(|why| anyhow::anyhow!("not gone back: {why}"))?;
@@ -2381,77 +2513,137 @@ fn back_with(root: &Root, world: &dyn World, asked: BackAsked) -> Result<Option<
         }
         Quiet::Stopped => return Ok(None),
     }
-    let _lock = settle_lock(root, asked.patience).map_err(|e| anyhow::anyhow!("not gone back: {e:#}"))?;
+    let lock = settle_lock(root, asked.patience).map_err(|e| anyhow::anyhow!("not gone back: {e:#}"))?;
     if UpdateState::load(root)? != state {
         anyhow::bail!("not gone back: the update state changed while you were asked; nothing was changed, ask again");
     }
     let left = state.current.clone();
-    let data = data_dir()?;
-    let next = state.going_back_marked(install::GoingBack { left: left.clone(), to: to.clone(), at: asked.now, by: asked.by.to_string(), reason: asked.reason.to_string(), ask: None });
+    let mut next = state.going_back_marked(install::GoingBack { left: left.clone(), to: to.clone(), at: asked.now, by: asked.by.to_string(), reason: asked.reason.to_string(), ask: None });
+    // B47 mend 7 (F3): what was recorded of the pointing at the version left is over with this mark.
+    next.serving = next.serving.and_then(install::ServingFault::decided_again);
     next.save(root)?;
-    tracing::warn!(%left, %to, by = %asked.by, reason = %asked.reason, "a person goes back to the version before");
-    let now = || asked.now;
-    // B47 mend 5 (F5), mend 6: from the stop on, nothing ends this before `ensure_serving` has made
-    // sure of what runs, and the helper is started whatever came of it: the pointer tried twice, the
-    // helper's pointer at worst left to the helper. What is said is what runs (F5): on Linux a
-    // refused `systemctl` stops nothing; on Windows a firewall rule that fails after the service was
-    // pointed leaves it on {to}.
-    let said = match world.stop_for_switch() {
-        Err(e) => {
-            let ensured = ensure_serving(root, world, &After { ran: Some(left.clone()), ..After::default() }, &now)?;
-            let runs = match &ensured {
-                Ensured::Waits { refused, .. } => format!("nothing runs: its start was refused ({refused}); to start it by hand now: {START_BY_HAND}"),
-                Ensured::Other { runs, .. } => format!("it still runs {runs}"),
-                Ensured::Serves { .. } => format!("it runs {to}"),
-            };
-            format!("Going back from {left} to {to}: the service could not be stopped ({e:#}), and {runs}. The way back stands marked: the update helper points the service at {to}, restarts it and watches it. `lgr-server update status` says how it stands.")
-        }
-        Ok(()) => {
-            let pointed = point_twice(root, world, &to, &data);
-            if let Err(e) = world.point_helper(root, &next.last_known_good) {
-                tracing::warn!(version = %next.last_known_good, error = %format!("{e:#}"), "the helper could not be pointed at the version left: pointed again by its next run");
-            }
-            let after = After { stopped: true, ran: Some(left.clone()), pointing: pointed.as_ref().err().map(|e| format!("{e:#}")), restart_other: true, ret: None };
-            let ensured = ensure_serving(root, world, &after, &now)?;
-            back_said(&left, &to, &pointed, &ensured)
-        }
-    };
-    let mut said = said;
+    drop(lock);
+    tracing::warn!(%left, %to, by = %asked.by, reason = %asked.reason, "a person goes back to the version before: marked, and the update helper makes it");
+    let mut said = format!(
+        "Going back from {left} to {to}: marked. The update helper makes it now, as a service of its own: it waits for what is in flight, stops the service, points it at {to}, restarts it and watches it ten minutes at least, and returns to {left} by itself if {to} does not run.\n\
+         Nothing depends on this window from here on: closing it, Ctrl-C or a dropped session changes nothing. `lgr-server update status` says how it stands."
+    );
     if let Err(e) = world.start_helper() {
         said.push_str(&format!(
-            "\nThe update helper could not be started ({e:#}): nothing watches the way back until it is. Start it by hand: {}; the server's next start starts it too.",
-            HELPER_BY_HAND
+            "\nThe update helper could not be started ({e:#}): the server's supervisor starts it within a minute while the way back is marked. To start it by hand: {HELPER_BY_HAND}."
         ));
     }
     Ok(Some(said))
 }
 
-/// B47 mend 6 (F5): what `update back` says after its stop, by what its pointing came to and what
-/// [`ensure_serving`] found running: always what runs, never "stopped" unless nothing runs.
-fn back_said(left: &str, to: &str, pointed: &Result<()>, ensured: &Ensured) -> String {
+/// B47 mend 7 (F1): what a person's command reads while the update helper makes what it marked:
+/// the update state, what the service names, the version whose supervisor answers, and whether the
+/// service is being stopped. Looks only: nothing is asked of the machine that changes it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Seen {
+    state: Option<UpdateState>,
+    pointer: Option<String>,
+    answering: Option<String>,
+    stopping: bool,
+}
+
+/// B47 mend 7 (F1): this machine's [`Seen`].
+fn seen_here(root: &Root) -> Seen {
+    Seen { state: UpdateState::load(root).ok(), pointer: pointer::service_version(root), answering: Live.answering(), stopping: pointer::observe().is_ok_and(|o| o.stopping) }
+}
+
+/// B47 mend 7 (F1): what a person's command follows: the version it marked to run (`to`), the one it
+/// leaves (`from`), and the words once the helper has ended the mark (`ended`; None while it stands).
+struct Followed<'a> {
+    to: &'a str,
+    from: &'a str,
+    ended: &'a dyn Fn(&UpdateState) -> Option<String>,
+}
+
+/// B47 mend 7 (F1): how long a person's command follows the helper at most: past the longest stop the
+/// helper waits for ([`pointer::HELPER_STOP_WAIT`]), then it says where to look.
+const FOLLOW_LIMIT: Duration = Duration::from_secs(35 * 60);
+
+/// B47 mend 7 (F1): a person's `update back` and `update apply` after their mark: what the helper does,
+/// read only (`look`) and said as it comes (`say`), with a line a minute while it waits, until `to`
+/// runs, a fault is recorded that the helper now retries (said as `update status` says it), the mark
+/// ends, or `limit` passes. The last words, returned. Ending the command at any moment changes
+/// nothing: the helper makes the switch with or without it.
+fn follow(f: &Followed, look: &mut dyn FnMut() -> Seen, clock: &mut dyn Clock, limit: Duration, say: &mut dyn FnMut(&str)) -> String {
     let status = "`lgr-server update status` says how it stands.";
-    match (ensured, pointed) {
-        (Ensured::Serves { .. }, Ok(())) => format!("Going back from {left} to {to}: the service restarts on {to}. The update helper watches it, and returns to {left} by itself if {to} does not run. {status}"),
-        // Windows: `install_at` pointed the service, and the firewall rule after it failed.
-        (Ensured::Serves { .. }, Err(e)) => format!(
-            "Going back from {left} to {to}: the service restarts on {to}, and the rest of its pointing failed ({e:#}): the tills on the LAN may not reach it until its firewall rule is set. The update helper sets it again, watches {to}, and returns to {left} by itself if {to} does not run. {status}"
-        ),
-        (Ensured::Waits { refused, .. }, _) => format!(
-            "THE SERVICE IS STOPPED: going back from {left} to {to}, it was stopped, and its start was refused ({refused}). The update helper starts it again, a minute later and then at longer waits, 16 minutes apart at most, until it runs, then watches {to}. To start it by hand now: {START_BY_HAND}. {status}"
-        ),
-        (Ensured::Other { runs, started: true, .. }, Err(e)) => format!(
-            "Going back from {left} to {to}: the service could not be pointed at {to} ({e:#}), and was started again on {runs}. The way back stands: the update helper points the service at {to}, restarts it and watches it. {status}"
-        ),
-        (Ensured::Other { runs, refused: Some(r), .. }, _) => format!(
-            "Going back from {left} to {to}: its restart was refused ({r}), so the service was not stopped, and still runs {runs}, not {to}. The way back stands: the update helper restarts it on {to} and watches it. {status}"
-        ),
-        (Ensured::Other { runs, .. }, Err(e)) => format!(
-            "Going back from {left} to {to}: the service could not be pointed at {to} ({e:#}), so it was not restarted, and still runs {runs}. The way back stands: the update helper points the service at {to}, restarts it and watches it. {status}"
-        ),
-        (Ensured::Other { runs, .. }, Ok(())) => format!(
-            "Going back from {left} to {to}: the service still runs {runs}, not {to}. The way back stands: the update helper restarts it on {to} and watches it. {status}"
-        ),
+    let mut said_at = clock.elapsed();
+    let (mut stopping_said, mut pointed_said) = (false, false);
+    let mut faults_said: Vec<String> = vec![];
+    loop {
+        let seen = look();
+        if let Some(state) = &seen.state {
+            if let Some(words) = (f.ended)(state) {
+                return words;
+            }
+            let fault = state.serving.clone().unwrap_or_default();
+            for line in fault.said_at(&state.current, seen.pointer.as_deref(), START_BY_HAND) {
+                if !faults_said.contains(&line) {
+                    say(&line);
+                    faults_said.push(line);
+                    said_at = clock.elapsed();
+                }
+            }
+            // What the helper now retries by itself: nothing more to follow.
+            if fault.refused.is_some() || (fault.pointing.is_some() && seen.pointer.as_deref() != Some(state.current.as_str())) {
+                return format!("The update helper goes on by itself, as said above, with or without this command. {status}");
+            }
+        }
+        if seen.answering.as_deref() == Some(f.to) && seen.pointer.as_deref() == Some(f.to) {
+            return format!("{} runs. The update helper watches it, and goes back to {} by itself if it does not run. {status}", f.to, f.from);
+        }
+        if seen.stopping && !stopping_said {
+            say("The service is stopping: its API first lets each fiscal operation in flight end (a Z report can take up to half an hour).");
+            stopping_said = true;
+            said_at = clock.elapsed();
+        }
+        if seen.pointer.as_deref() == Some(f.to) && !pointed_said {
+            say(&format!("The service is pointed at {}, and starts on it.", f.to));
+            pointed_said = true;
+            said_at = clock.elapsed();
+        }
+        let t = clock.elapsed();
+        if t >= limit {
+            return format!("{} does not run yet after {}: the update helper goes on with or without this command. {status}", f.to, span(t.as_secs()));
+        }
+        if t.saturating_sub(said_at) >= Duration::from_secs(60) {
+            say(&format!("Still under way after {}: the update helper makes it; this window may be closed.", span(t.as_secs())));
+            said_at = t;
+        }
+        clock.sleep(Duration::from_secs(1));
     }
+}
+
+/// B47 mend 7 (F1): the words once the helper has ended a person's mark (`mark`), or None while it
+/// stands: made, or returned from.
+fn back_ended(state: &UpdateState, mark: &install::GoingBack) -> Option<String> {
+    if state.going_back.as_ref() == Some(mark) {
+        return None;
+    }
+    Some(match state.return_live() {
+        Some(r) if r.from == mark.to => returned_line(r),
+        _ if state.current == mark.to && state.last_known_good == mark.to => format!("The way back is made: {} ran its watch through, and is the known good version.", mark.to),
+        _ => "The way back's mark has ended. `lgr-server update status` says how it stands.".to_string(),
+    })
+}
+
+/// B47 mend 7 (N4): the words once the helper has ended `update apply`'s attempt of `version` (from
+/// `from`), or None while it stands.
+fn apply_ended(state: &UpdateState, version: &str, from: &str) -> Option<String> {
+    if state.attempting.as_ref().is_some_and(|a| a.version == version) {
+        return None;
+    }
+    Some(if state.last_known_good == version {
+        format!("{version} ran its watch through: it is the known good version.")
+    } else if state.failed.iter().any(|f| f.version == version) {
+        format!("{version} failed its watch: the update helper went back to {from}. `lgr-server update status` says why.")
+    } else {
+        "The attempt has ended. `lgr-server update status` says how it stands.".to_string()
+    })
 }
 
 /// B47 mend 5 (F5): how a person starts the service by hand, on this platform.
@@ -2933,14 +3125,25 @@ fn install_package(root: &Root, bundle: &Path, data: &Path, start: bool, undoabl
         );
     }
     // What follows the plan, in order (`package_steps`): after a refusal, nothing.
-    for step in package_steps(&plan, start) {
-        match step {
+    let steps = package_steps(&plan, start);
+    for step in &steps {
+        match *step {
             Step::Save => next.save(root)?,
             Step::Stop => world.stop_for_switch()?,
             Step::PointService { first } => world.point_service(root, &next.current, data, first)?,
             Step::PointHelper => world.point_helper(root, &next.last_known_good)?,
             Step::Restart => world.restart()?,
             Step::StartHelper => world.start_helper()?,
+        }
+    }
+    // B47 mend 7 (F3): the service pointed by the package, and started when it restarted it: what the
+    // helper recorded of an earlier pointing (and start) is over, and is never said again.
+    if steps.iter().any(|s| matches!(s, Step::PointService { .. })) {
+        let mut s = UpdateState::load(root)?;
+        let serving = if steps.contains(&Step::Restart) { None } else { s.serving.clone().and_then(install::ServingFault::decided_again) };
+        if s.serving != serving {
+            s.serving = serving;
+            s.save(root)?;
         }
     }
     // ⚠ 0 after a refusal too, on purpose. The package IS installed: its version is on disk until
@@ -3019,13 +3222,14 @@ pub fn apply(bundle: PathBuf, sig: PathBuf, asc: Option<PathBuf>, no_backup: boo
     let asc = std::fs::read_to_string(asc.as_ref().context("a Linux update needs its .asc (--asc)")?).context("reading the .asc")?;
     #[cfg(windows)]
     let _ = asc;
-    let _lock = Lock::take(&root, Duration::from_secs(600))?;
+    let lock = Lock::take(&root, Duration::from_secs(600))?;
     let staging = root.staging();
     install::remove_tree(&staging)?;
     std::fs::create_dir_all(&staging)?;
     let name = bundle.file_name().context("the bundle has no file name")?;
     let copy = staging.join(name);
     std::fs::copy(&bundle, &copy).with_context(|| format!("copying {}", bundle.display()))?;
+    let mut version = None;
     let result = (|| -> Result<i32> {
         let keys = crate::signatures::UpdateKeys::for_root(&root);
         crate::signatures::verify_update_signature(&copy, &signature, &keys)?;
@@ -3037,15 +3241,38 @@ pub fn apply(bundle: PathBuf, sig: PathBuf, asc: Option<PathBuf>, no_backup: boo
             let _ = home;
             Ok(())
         })?;
+        version = Some(installed.version().to_string());
         switch_by_hand(&root, installed.version(), &data, no_backup, &Live)
     })();
     let _ = install::remove_tree(&staging);
+    drop(lock);
+    // B47 mend 7 (N4): the helper makes the switch marked; this command only follows it, read only.
+    if let (Ok(0), Some(v)) = (&result, version) {
+        if let Some(a) = UpdateState::load(&root).ok().and_then(|s| s.attempting).filter(|a| a.version == v && a.by == "operator") {
+            let ended = |s: &UpdateState| apply_ended(s, &a.version, &a.from);
+            let followed = Followed { to: &a.version, from: &a.from, ended: &ended };
+            let last = follow(&followed, &mut || seen_here(&root), &mut Wall(Instant::now()), FOLLOW_LIMIT, &mut |line| println!("{line}"));
+            println!("{last}");
+        }
+    }
     result
 }
 
 /// `update apply`'s switch to `version`, which is installed and verified, under the lock `apply`
-/// holds: planned, judged (`judged`), backed up, and then the state, the stop, the pointers and the
-/// start, the helper's too.
+/// holds: planned, judged (`judged`), backed up, and then the state and the helper started, which
+/// makes the switch.
+///
+/// B47 mend 7 (N4, as `update back`, F1): the person's command never stops the service. Its stop on
+/// Windows waits up to [`pointer::HELPER_STOP_WAIT`], and a console that died in it left nothing
+/// running and nothing to start it. The attempt is marked, and the helper, a service of its own,
+/// makes the switch as it makes any attempt marked and not made (`reconcile`: the wait for what is
+/// in flight, the stop, the pointers, the restart through [`ensure_serving`]), then watches it.
+/// Killed between the mark and the helper's start (an instant), or with that start refused, nothing
+/// was stopped: the version before runs on, and the attempt is taken up by the helper's next run (the
+/// service's next start, or a person's start of it). The version before's supervisor does not wake
+/// it for an attempt of another version: woken while such an attempt's restart is lost, each run
+/// would take `restart_lost`'s backup. With nothing running there is no stop to wait for: the service
+/// is pointed and started here, through [`ensure_serving`], whose refusal the helper retries.
 ///
 /// ⚠ A refused version is an error, and nothing is asked of the machine: no backup is taken, the
 /// state is not saved, no pointer is written and nothing is stopped or started.
@@ -3084,14 +3311,33 @@ fn switch_by_hand(root: &Root, version: &str, data: &Path, no_backup: bool, worl
     } else {
         world.backup().context("not switched: no backup was taken first (a server that is not running needs --no-backup)")?;
     }
-    let next = install::apply(&state, version, &plan, "operator");
+    let mut next = install::apply(&state, version, &plan, "operator");
+    // B47 mend 7 (F3): what was recorded of the pointing at the version before is over with this switch.
+    next.serving = next.serving.and_then(install::ServingFault::decided_again);
     next.save(root)?;
-    world.stop_for_switch()?;
-    world.point_service(root, &next.current, data, false)?;
-    world.point_helper(root, &next.last_known_good)?;
-    world.restart()?;
-    world.start_helper()?;
-    println!("Switched to {version}. The update helper watches it run, and goes back to {from} if it does not.");
+    let said = if world.running() {
+        format!(
+            "Switched to {version} in the update state. The update helper makes it now, as a service of its own: it waits for what is in flight, stops the service, points it at {version}, restarts it and watches it, and goes back to {from} by itself if it does not run.\n\
+             Nothing depends on this window from here on: closing it, Ctrl-C or a dropped session changes nothing. `lgr-server update status` says how it stands."
+        )
+    } else {
+        // Nothing runs: no stop to wait for, so nothing a person's console can cut.
+        let pointed = point_twice(root, world, &next.current, data);
+        if let Err(e) = world.point_helper(root, &next.last_known_good) {
+            tracing::warn!(version = %next.last_known_good, error = %format!("{e:#}"), "the helper could not be pointed at the version known good: pointed again by its next run");
+        }
+        let after = After { stopped: true, pointing: Some(pointed.as_ref().map(|_| ()).map_err(|e| format!("{e:#}"))), restart_other: true, ..After::default() };
+        match ensure_serving(root, world, &after, &install::now_secs)? {
+            Ensured::Serves { .. } => format!("Switched to {version}: the service starts on it. The update helper watches it run, and goes back to {from} if it does not."),
+            Ensured::Waits { refused, .. } => format!("Switched to {version} in the update state, and the service's start was refused ({refused}): the update helper starts it again, 16 minutes apart at most, then watches it. To start it by hand: {START_BY_HAND}."),
+            Ensured::Other { runs, .. } => format!("Switched to {version} in the update state; the service could not be pointed at it ({}), and starts on {runs}. The update helper points it again and restarts it once it may.", pointed.err().map_or_else(|| "it names another version".to_string(), |e| format!("{e:#}"))),
+        }
+    };
+    let said = match world.start_helper() {
+        Ok(()) => said,
+        Err(e) => format!("{said}\nThe update helper could not be started ({e:#}): nothing makes or watches the switch until it is. To start it by hand: {HELPER_BY_HAND}; the server's next start starts it too."),
+    };
+    println!("{said}");
     Ok(0)
 }
 
@@ -3220,8 +3466,8 @@ pub fn status(json: bool) -> Result<i32> {
         println!("{}", returned_line(r));
     }
     // B47 mend 6: what a stop of the helper's own left, loudly: a pointing that failed, a start or a
-    // restart refused, and what runs meanwhile.
-    for line in state.serving.as_ref().map(|f| f.said(&state.current, START_BY_HAND)).unwrap_or_default() {
+    // restart refused, and what runs meanwhile. B47 mend 7 (F3): by what the service names now.
+    for line in state.serving.as_ref().map(|f| f.said_at(&state.current, service.as_deref(), START_BY_HAND)).unwrap_or_default() {
         println!("{line}");
     }
     if state.ways_back > 0 {
@@ -4506,6 +4752,8 @@ mod tests {
         /// B47 mend 6 (F6): the service does not run yet and is coming up (a start under way,
         /// systemd's `RestartSec`): `running()` says no, `stays_down()` says no too.
         coming_up: bool,
+        /// B47 mend 7 (F1): the helper's start is refused.
+        fail_helper: bool,
     }
 
     impl Recorded {
@@ -4533,6 +4781,7 @@ mod tests {
                 fail_rule: Default::default(),
                 restart_stops: false,
                 coming_up: false,
+                fail_helper: false,
             }
         }
 
@@ -4653,6 +4902,9 @@ mod tests {
         }
         fn start_helper(&self) -> Result<()> {
             self.note("start-helper");
+            if self.fail_helper {
+                anyhow::bail!("Access is denied. (os error 5)");
+            }
             Ok(())
         }
         fn unregister(&self) -> Result<()> {
@@ -5156,14 +5408,14 @@ mod tests {
         // started to watch it.
         let world = Recorded::on(&root).saying(Data::said("7.0"));
         assert_eq!(switch_by_hand(&root, "1.1.0", data, false, &world).unwrap(), 0);
-        assert_eq!(world.asked(), ["data-compatibility", "backup", "state: 1.1.0 watched, back to 1.0.0", "stop", "point-service 1.1.0", "point-helper 1.0.0", "restart", "start-helper"]);
+        assert_eq!(world.asked(), ["data-compatibility", "backup", "state: 1.1.0 watched, back to 1.0.0", "start-helper"]);
         assert_eq!(UpdateState::load(&root).unwrap().attempting.map(|a| a.by), Some("operator".to_string()));
 
         // --no-backup: none is asked for. A backup that fails: an error, and nothing changed.
         let (_dir, root) = start();
         let world = Recorded::on(&root).saying(Data::said("7.0"));
         assert_eq!(switch_by_hand(&root, "1.1.0", data, true, &world).unwrap(), 0);
-        assert_eq!(world.asked(), ["data-compatibility", "state: 1.1.0 watched, back to 1.0.0", "stop", "point-service 1.1.0", "point-helper 1.0.0", "restart", "start-helper"]);
+        assert_eq!(world.asked(), ["data-compatibility", "state: 1.1.0 watched, back to 1.0.0", "start-helper"]);
         let (_dir, root) = start();
         let world = Recorded { backup: Err("no backup: no server answers".into()), ..Recorded::on(&root).saying(Data::said("7.0")) };
         let why = format!("{:#}", switch_by_hand(&root, "1.1.0", data, false, &world).unwrap_err());
@@ -5190,7 +5442,7 @@ mod tests {
         let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
         let world = Recorded::on(&root).saying(Data::NotSupervised);
         assert_eq!(switch_by_hand(&root, "1.2.0", Path::new("data"), false, &world).unwrap(), 0);
-        assert_eq!(world.asked(), ["data-compatibility", "backup", "state: 1.2.0 watched, back to 1.0.0", "stop", "point-service 1.2.0", "point-helper 1.0.0", "restart", "start-helper"]);
+        assert_eq!(world.asked(), ["data-compatibility", "backup", "state: 1.2.0 watched, back to 1.0.0", "start-helper"]);
         assert_eq!(install::LastAttempt::load(&root), None);
     }
 
@@ -5601,19 +5853,28 @@ mod tests {
 
     /// B47 (FR-20.126): `update back` after the confirmation, its way back open: what it says before
     /// the yes, then the mark written BEFORE the way back is made (the version left on the failed list,
-    /// still the known good one, kept on disk), the stop, the service pointed at the version before,
-    /// the helper left the version left's, the start, and the helper started to watch it.
+    /// still the known good one, kept on disk), and the helper started, which makes it: the wait for
+    /// what is in flight, the stop, the service pointed at the version before, the start, the helper
+    /// left the version left's, then the watch (B47 mend 7, F1: the person's command stops nothing).
     #[test]
     fn update_back_marks_the_way_back_before_it_makes_it_and_keeps_the_version_left() {
         let (_dir, root, open) = back_open();
         let world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
         let (said, words) = back_as(&root, &world, &[true], Quiet::Idle);
         let said = said.unwrap().unwrap();
-        assert!(said.starts_with("Going back from 1.1.0 to 1.0.0"), "{said}");
+        assert!(said.starts_with("Going back from 1.1.0 to 1.0.0: marked. The update helper makes it now"), "{said}");
+        assert!(said.contains("closing it, Ctrl-C or a dropped session changes nothing"), "{said}");
         assert!(words[0].starts_with("This goes back from 1.1.0, confirmed ") && words[0].contains(" ago to 1.0.0, by a restart of the service"), "{}", words[0]);
         assert!(words[0].contains("nothing written since is lost") && words[0].contains("Pay or empty open carts first"), "{}", words[0]);
-        assert_eq!(world.asked(), ["state: 1.0.0 runs", "stop", "point-service 1.0.0", "point-helper 1.1.0", "restart", "start-helper"]);
-        assert!(world.all_under_the_lock());
+        assert_eq!(world.asked(), ["state: 1.0.0 runs", "start-helper"]);
+        // The mark under the lock; the helper started after it is let go, so its run takes it at once.
+        assert_eq!(world.asked_without_the_lock(), ["start-helper"]);
+        // The helper's run makes it.
+        let mark = UpdateState::load(&root).unwrap().going_back.unwrap();
+        let helper = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
+        assert_eq!(turn(&root, &helper, &mut |_| panic!("not a way back of the helper's own")).unwrap(), Turn::Back(mark));
+        assert_eq!(helper.asked(), ["quiet", "stop", "point-service 1.0.0", "restart", "point-helper 1.1.0"]);
+        assert!(helper.all_under_the_lock());
         let s = UpdateState::load(&root).unwrap();
         let mark = s.going_back.clone().unwrap();
         assert_eq!((mark.left.as_str(), mark.to.as_str(), mark.by.as_str(), mark.at), ("1.1.0", "1.0.0", BY, 65));
@@ -5686,7 +5947,7 @@ mod tests {
         let world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
         let (r, words) = back_as(&root, &world, &[true, true], Quiet::NoAnswer);
         assert!(r.unwrap().is_some() && words.len() == 2);
-        assert_eq!(world.asked(), ["state: 1.0.0 runs", "stop", "point-service 1.0.0", "point-helper 1.1.0", "restart", "start-helper"]);
+        assert_eq!(world.asked(), ["state: 1.0.0 runs", "start-helper"]);
     }
 
     /// B47 (rows 21, 65, 73): the watch of a way back a person asked is taken up by every run while
@@ -6189,43 +6450,65 @@ mod tests {
         assert!(UpdateState::load(&root).unwrap().serving.is_some_and(|f| f.refused.is_some_and(|r| r.error.contains("Transport endpoint is not connected")) && f.runs.is_empty()));
     }
 
-    /// B47 mend 5 (F5): `update back` whose start is refused after its stop says plainly that the
-    /// service is stopped, that the helper starts it again, and how to start it by hand; the helper is
-    /// started all the same, and its run starts the service before it watches anything, and waits a
-    /// minute to try again while that is refused. A pointer that will not move: started again on the
-    /// version left, said so, and the helper's run points it.
+    /// B47 mend 7 (F1): what the person's `update back` says while it follows the helper, read only
+    /// ([`follow`]), on `world` as it stands: the lines, then the last words.
+    fn followed(root: &Root, world: &Recorded, mark: &install::GoingBack) -> Vec<String> {
+        let ended = |s: &UpdateState| back_ended(s, mark);
+        let f = Followed { to: &mark.to, from: &mark.left, ended: &ended };
+        let mut lines = vec![];
+        let seen = || Seen { state: UpdateState::load(root).ok(), pointer: world.service_version(root), answering: world.answers.clone(), stopping: false };
+        let last = follow(&f, &mut || seen(), &mut FakeClock::default(), Duration::from_secs(3), &mut |l| lines.push(l.to_string()));
+        lines.push(last);
+        lines
+    }
+
+    /// B47 mend 5 (F5), mend 7 (F1): `update back` whose start is refused after the helper's stop: the
+    /// helper records it, never as an error, and the person's command, following read only, says
+    /// plainly that the service does not run, that the helper starts it again, and how to start it by
+    /// hand. The helper's watch starts the service before it watches anything, and waits to try again
+    /// while that is refused. A pointer that will not move: started again on the version left, said
+    /// so, and the helper's run points it.
     #[test]
     fn update_back_whose_start_is_refused_says_the_service_is_stopped_and_the_helper_starts_it() {
         let (_dir, root, _) = back_open();
-        let world = Recorded { service: Some("1.1.0".into()), fail_restart: true, ..Recorded::on(&root) };
-        let said = back_as(&root, &world, &[true], Quiet::Idle).0.unwrap().unwrap();
-        assert!(said.starts_with("THE SERVICE IS STOPPED: going back from 1.1.0 to 1.0.0") && said.contains("its start was refused (Failed to restart lgr-server.service"), "{said}");
-        assert!(said.contains("The update helper starts it again, a minute later and then at longer waits, 16 minutes apart at most, until it runs") && said.contains(&format!("To start it by hand now: {START_BY_HAND}")), "{said}");
-        assert_eq!(world.asked(), ["state: 1.0.0 runs", "stop", "point-service 1.0.0", "point-helper 1.1.0", "restart", "state: 1.0.0 runs", "start-helper"], "the refusal recorded, and the helper started all the same");
-        // B47 mend 6: recorded on the state, and said by `update status`.
-        let f = UpdateState::load(&root).unwrap().serving.expect("the refusal recorded");
-        assert_eq!((f.refused.as_ref().map(|r| (r.times, r.at)), f.runs.as_str()), (Some((1, 65)), ""));
-        assert!(f.said("1.0.0", START_BY_HAND)[0].starts_with("THE SERVICE DOES NOT RUN: its start was refused 1 time(s)"), "{:?}", f.said("1.0.0", START_BY_HAND));
+        let world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
+        back_as(&root, &world, &[true], Quiet::Idle).0.unwrap().unwrap();
         let mark = UpdateState::load(&root).unwrap().going_back.expect("the mark stands");
-        // The helper's run: nothing runs, so the service is started before any watch; refused, it waits.
+        // The helper's run: its stop, the pointing, the start refused: recorded, and its watch goes on.
+        let helper = Recorded { service: Some("1.1.0".into()), fail_restart: true, ..Recorded::on(&root) };
+        assert_eq!(turn(&root, &helper, &mut |_| panic!("not a way back")).unwrap(), Turn::Back(mark.clone()));
+        assert_eq!(helper.asked(), ["quiet", "stop", "point-service 1.0.0", "restart", "state: 1.0.0 runs", "point-helper 1.1.0"], "the refusal recorded");
+        // B47 mend 6: recorded on the state, said by `update status` and by the person's command.
+        let f = UpdateState::load(&root).unwrap().serving.expect("the refusal recorded");
+        assert_eq!((f.refused.as_ref().map(|r| r.times), f.runs.as_str()), (Some(1), ""));
+        let said = followed(&root, &helper, &mark);
+        assert!(said[0].starts_with("THE SERVICE DOES NOT RUN: its start was refused 1 time(s) (Failed to restart lgr-server.service") && said[0].contains(&format!("To start it by hand: {START_BY_HAND}")), "{said:?}");
+        assert!(said[1].starts_with("The update helper goes on by itself"), "{said:?}");
+        // The helper's watch: nothing runs, so the service is started before any watch; refused, it waits.
         let world = Recorded { service: Some("1.0.0".into()), running: false, fail_restart: true, ..Recorded::on(&root) };
-        assert_eq!(turn(&root, &world, &mut |_| panic!("not a way back")).unwrap(), Turn::Back(mark.clone()));
         assert_eq!(back_watch(&root, &mark, &world, &mut |_| panic!("never watched: nothing was started"), &|| 100).unwrap(), BackEnd::StartRefused(100 + install::return_restart_wait(1)), "the second refusal: two minutes");
         assert_eq!(UpdateState::load(&root).unwrap().going_back.as_ref(), Some(&mark), "never judged by a refused start");
         // Allowed: started, then watched and judged by its own start.
         let world = Recorded { service: Some("1.0.0".into()), running: false, ..Recorded::on(&root) };
         assert_eq!(back_watch(&root, &mark, &world, &mut |_| Verdict::Confirmed, &|| 200).unwrap(), BackEnd::Made);
         assert_eq!(world.asked()[0], "restart");
+        assert_eq!(followed(&root, &world, &mark), ["The way back is made: 1.0.0 ran its watch through, and is the known good version."]);
 
         // The pointer not moved: started again on 1.1.0, said so; the helper's run points it.
         let (_dir, root, _) = back_open();
-        let world = Recorded { service: Some("1.1.0".into()), fail_point: std::cell::Cell::new(2), ..Recorded::on(&root) };
-        let said = back_as(&root, &world, &[true], Quiet::Idle).0.unwrap().unwrap();
-        assert!(said.contains("could not be pointed at 1.0.0 (Access is denied") && said.contains("was started again on 1.1.0"), "{said}");
-        assert_eq!(world.asked(), ["state: 1.0.0 runs", "stop", "point-service 1.0.0", "point-service 1.0.0", "point-helper 1.1.0", "restart", "state: 1.0.0 runs", "start-helper"]);
+        let world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
+        back_as(&root, &world, &[true], Quiet::Idle).0.unwrap().unwrap();
         let mark = UpdateState::load(&root).unwrap().going_back.unwrap();
+        let helper = Recorded { service: Some("1.1.0".into()), fail_point: std::cell::Cell::new(2), ..Recorded::on(&root) };
+        assert_eq!(turn(&root, &helper, &mut |_| panic!("not a way back")).unwrap(), Turn::Back(mark.clone()));
+        assert_eq!(helper.asked(), ["quiet", "stop", "point-service 1.0.0", "point-service 1.0.0", "restart", "state: 1.0.0 runs", "point-helper 1.1.0"]);
+        let said = followed(&root, &helper, &mark);
+        assert!(said[0].starts_with("POINTING FAILED 1 time(s): Access is denied") && said[0].contains("the server keeps running 1.1.0, not 1.0.0"), "{said:?}");
         // B47 mend 6 (F1): its wait passed, the helper's run points it again with no stop, and restarts
         // only once it names 1.0.0; the record then ends.
+        let mut s = UpdateState::load(&root).unwrap();
+        s.serving.as_mut().unwrap().pointing.as_mut().unwrap().at = 0;
+        s.save(&root).unwrap();
         let world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
         assert_eq!(turn(&root, &world, &mut |_| panic!("not a way back")).unwrap(), Turn::Back(mark));
         assert_eq!(world.asked(), ["point-service 1.0.0", "quiet", "restart", "state: 1.0.0 runs", "point-helper 1.1.0"]);
@@ -6324,11 +6607,14 @@ mod tests {
         // The service not pointed at 1.0.0 (Linux, its pointing failed): no restart, no watch, the
         // mark stands.
         let (_dir, root, _) = back_open();
-        let world = Recorded { service: Some("1.1.0".into()), linux: true, answers: Some("1.1.0".into()), fail_point: std::cell::Cell::new(2), ..Recorded::on(&root) };
-        let said = back_as(&root, &world, &[true], Quiet::Idle).0.unwrap().unwrap();
-        assert!(!world.asked().contains(&"restart".to_string()), "{:?}", world.asked());
-        assert!(said.contains("could not be pointed at 1.0.0") && said.contains("so it was not restarted, and still runs 1.1.0"), "{said}");
+        let world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
+        back_as(&root, &world, &[true], Quiet::Idle).0.unwrap().unwrap();
         let mark = UpdateState::load(&root).unwrap().going_back.unwrap();
+        let world = Recorded { service: Some("1.1.0".into()), linux: true, answers: Some("1.1.0".into()), fail_point: std::cell::Cell::new(2), ..Recorded::on(&root) };
+        assert_eq!(turn(&root, &world, &mut |_| panic!("not a way back")).unwrap(), Turn::Back(mark.clone()));
+        assert!(!world.asked().contains(&"restart".to_string()), "{:?}", world.asked());
+        let said = followed(&root, &world, &mark);
+        assert!(said[0].starts_with("POINTING FAILED 1 time(s)") && said[0].contains("the server keeps running 1.1.0, not 1.0.0"), "{said:?}");
         let world = Recorded { service: Some("1.1.0".into()), linux: true, answers: Some("1.1.0".into()), ..Recorded::on(&root) };
         assert_eq!(back_watch(&root, &mark, &world, &mut |_| panic!("nothing to watch: 1.0.0 is not pointed at"), &|| 80).unwrap(), BackEnd::Stands);
         assert!(!world.asked().contains(&"restart".to_string()));
@@ -6432,25 +6718,34 @@ mod tests {
     #[test]
     fn update_back_says_what_runs_when_its_restart_is_refused_on_linux_or_its_firewall_rule_fails_on_windows() {
         let (_dir, root, _) = back_open();
-        let world = Recorded { service: Some("1.1.0".into()), answers: Some("1.1.0".into()), linux: true, fail_restart: true, ..Recorded::on(&root) };
-        let said = back_as(&root, &world, &[true], Quiet::Idle).0.unwrap().unwrap();
-        assert!(!said.contains("STOPPED") && said.contains("its restart was refused (Failed to restart") && said.contains("still runs 1.1.0, not 1.0.0"), "{said}");
-        assert!(world.running());
-        let s = UpdateState::load(&root).unwrap();
-        assert!(s.serving.as_ref().unwrap().said(&s.current, START_BY_HAND)[0].contains("the server still runs 1.1.0, not 1.0.0"));
+        let world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
+        back_as(&root, &world, &[true], Quiet::Idle).0.unwrap().unwrap();
+        let mark = UpdateState::load(&root).unwrap().going_back.unwrap();
+        let helper = Recorded { service: Some("1.1.0".into()), answers: Some("1.1.0".into()), linux: true, fail_restart: true, ..Recorded::on(&root) };
+        assert_eq!(turn(&root, &helper, &mut |_| panic!("not a way back")).unwrap(), Turn::Back(mark.clone()));
+        assert!(helper.running());
+        let said = followed(&root, &helper, &mark);
+        assert!(said[0].starts_with("RESTART REFUSED 1 time(s) (Failed to restart") && said[0].contains("the server still runs 1.1.0, not 1.0.0"), "{said:?}");
+        assert!(!said.iter().any(|l| l.contains("STOPPED") || l.contains("DOES NOT RUN")), "{said:?}");
 
-        // Windows: pointed, the firewall rule refused.
+        // Windows: pointed, the firewall rule refused: the rest of the pointing (B47 mend 7, F3), never
+        // a pointing that failed; the service runs 1.0.0.
         let (_dir, root, _) = back_open();
-        let world = Recorded { service: Some("1.1.0".into()), fail_rule: std::cell::Cell::new(2), ..Recorded::on(&root) };
-        let said = back_as(&root, &world, &[true], Quiet::Idle).0.unwrap().unwrap();
-        assert!(said.contains("the service restarts on 1.0.0, and the rest of its pointing failed (netsh could not add the firewall rule") && !said.contains("started again on 1.1.0"), "{said}");
-        assert_eq!(world.service_version(&root).as_deref(), Some("1.0.0"));
+        let world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
+        back_as(&root, &world, &[true], Quiet::Idle).0.unwrap().unwrap();
+        let helper = Recorded { service: Some("1.1.0".into()), fail_rule: std::cell::Cell::new(2), answers: Some("1.0.0".into()), ..Recorded::on(&root) };
+        assert_eq!(turn(&root, &helper, &mut |_| panic!("not a way back")).unwrap(), Turn::Back(mark.clone()));
+        assert_eq!(helper.service_version(&root).as_deref(), Some("1.0.0"));
+        assert!(helper.asked().contains(&"restart".to_string()), "{:?}", helper.asked());
         let mut s = UpdateState::load(&root).unwrap();
-        assert!(s.serving.as_ref().is_some_and(|f| f.pointing.is_some() && f.refused.is_none()), "{:?}", s.serving);
+        assert!(s.serving.as_ref().is_some_and(|f| f.rest.is_some() && f.pointing.is_none() && f.refused.is_none()), "{:?}", s.serving);
+        let said = followed(&root, &helper, &mark);
+        assert!(said[0].starts_with("POINTING NOT FINISHED 1 time(s): netsh could not add the firewall rule") && said[0].contains("the service is pointed at 1.0.0"), "{said:?}");
+        assert!(said[1].starts_with("1.0.0 runs. The update helper watches it"), "{said:?}");
+        assert!(!said.iter().any(|l| l.contains("not 1.0.0")), "{said:?}");
         // Its wait passed: the helper's run points it again with no stop and no restart: the rule set.
-        s.serving.as_mut().unwrap().pointing.as_mut().unwrap().at = 0;
+        s.serving.as_mut().unwrap().rest.as_mut().unwrap().at = 0;
         s.save(&root).unwrap();
-        let mark = s.going_back.clone().unwrap();
         let world = Recorded { service: Some("1.0.0".into()), ..Recorded::on(&root) };
         assert_eq!(turn(&root, &world, &mut |_| panic!("not a way back")).unwrap(), Turn::Back(mark));
         assert_eq!(world.asked(), ["point-service 1.0.0", "state: 1.0.0 runs", "point-helper 1.1.0"]);
@@ -6463,8 +6758,10 @@ mod tests {
     #[test]
     fn a_run_that_waits_with_nothing_running_says_until_when() {
         let (_dir, root, _) = back_open();
-        let world = Recorded { service: Some("1.1.0".into()), fail_restart: true, ..Recorded::on(&root) };
+        let world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
         back_as(&root, &world, &[true], Quiet::Idle).0.unwrap().unwrap();
+        let helper = Recorded { service: Some("1.1.0".into()), fail_restart: true, ..Recorded::on(&root) };
+        turn(&root, &helper, &mut |_| panic!("not a way back")).unwrap();
         note_retry_end(&root, Some(1_800_000_000));
         let s = UpdateState::load(&root).unwrap();
         let f = s.serving.clone().unwrap();
@@ -6612,7 +6909,7 @@ mod tests {
         // No API to ask: switched.
         let world = Recorded { tills: None, ..Recorded::on(&root).saying(Data::said("7.0")) };
         assert_eq!(switch_by_hand(&root, "1.1.0", data, false, &world).unwrap(), 0);
-        assert_eq!(world.asked(), ["data-compatibility", "tills", "backup", "state: 1.1.0 watched, back to 1.0.0", "stop", "point-service 1.1.0", "point-helper 1.0.0", "restart", "start-helper"]);
+        assert_eq!(world.asked(), ["data-compatibility", "tills", "backup", "state: 1.1.0 watched, back to 1.0.0", "start-helper"]);
         // Every till at or above it: switched.
         let (_dir, root) = start();
         let world = Recorded { tills: Some(vec![till("Каса 1", Some("0.2.0"))]), ..Recorded::on(&root).saying(Data::said("7.0")) };
@@ -6658,5 +6955,230 @@ mod tests {
         assert!(why.contains("not switched to") && why.contains("HOME.json"), "{why}");
         assert!(!world.asked().iter().any(|a| a == "backup" || a == "stop"), "nothing is done");
         assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
+    }
+
+    /// B47 mend 7 (F1, the coordinator's ruling): a person's `update back` never stops the service: it
+    /// asks, marks, starts the helper and then only follows, read only. Killed at any moment after the
+    /// mark (before it started the helper, or while it followed the helper's stop), it changes nothing:
+    /// the version left runs on and its supervisor wakes the helper for the mark, and that run makes
+    /// the switch (the wait, the stop, the pointers, the restart) and ends with a version serving, on
+    /// Windows and on Linux. The helper's start refused: said, with the wake that makes up for it.
+    #[test]
+    fn a_persons_way_back_killed_after_its_mark_is_made_by_a_later_helper_run_and_ends_serving() {
+        for linux in [false, true] {
+            let (_dir, root, _) = back_open();
+            // The command up to its start of the helper; killed there, nothing after it runs.
+            let cli = Recorded { service: Some("1.1.0".into()), linux, ..Recorded::on(&root) };
+            back_as(&root, &cli, &[true], Quiet::Idle).0.unwrap().unwrap();
+            assert!(!cli.asked().iter().any(|a| a == "stop" || a == "restart" || a.starts_with("point-")), "the command stops and points nothing: {:?}", cli.asked());
+            let s = UpdateState::load(&root).unwrap();
+            let mark = s.going_back.clone().unwrap();
+            // The version left still runs, and its supervisor wakes the helper while the mark stands.
+            assert!(crate::updates::mark_wake_due_at(Some(&s), "1.1.0", &ANY_RUN, None, install::now_secs()));
+            // Killed while following the helper's stop: it read, said, and wrote nothing.
+            let ended = |st: &UpdateState| back_ended(st, &mark);
+            let f = Followed { to: "1.0.0", from: "1.1.0", ended: &ended };
+            let mut lines = vec![];
+            let stopping = || Seen { state: UpdateState::load(&root).ok(), pointer: Some("1.1.0".into()), answering: None, stopping: true };
+            let last = follow(&f, &mut || stopping(), &mut FakeClock::default(), Duration::from_secs(90), &mut |l| lines.push(l.to_string()));
+            assert!(lines[0].starts_with("The service is stopping") && lines.iter().any(|l| l.starts_with("Still under way after 60 seconds")), "{lines:?}");
+            assert!(last.contains("the update helper goes on with or without this command"), "{last}");
+            assert_eq!(UpdateState::load(&root).unwrap(), s, "following writes nothing");
+            // The helper's run, woken: the wait for what is in flight, the stop, the pointers, the
+            // restart, through `ensure_serving`; then the watch of the version gone back to.
+            let helper = Recorded { service: Some("1.1.0".into()), answers: Some("1.1.0".into()), linux, ..Recorded::on(&root) };
+            assert_eq!(turn(&root, &helper, &mut |_| panic!("not a way back of the helper's own")).unwrap(), Turn::Back(mark.clone()));
+            assert_eq!(helper.asked(), ["quiet", "stop", "point-service 1.0.0", "restart", "point-helper 1.1.0"], "linux {linux}");
+            assert!(helper.running() && helper.service_version(&root).as_deref() == Some("1.0.0"), "linux {linux}");
+            let world = Recorded { service: Some("1.0.0".into()), answers: Some("1.0.0".into()), linux, ..Recorded::on(&root) };
+            assert_eq!(followed(&root, &world, &mark).last().unwrap(), "1.0.0 runs. The update helper watches it, and goes back to 1.1.0 by itself if it does not run. `lgr-server update status` says how it stands.");
+            assert_eq!(back_watch(&root, &mark, &world, &mut |_| Verdict::Confirmed, &|| 700).unwrap(), BackEnd::Made);
+            let s = UpdateState::load(&root).unwrap();
+            assert_eq!((s.current.as_str(), s.last_known_good.as_str(), s.going_back.is_none(), s.serving.is_none()), ("1.0.0", "1.0.0", true, true), "linux {linux}");
+        }
+        // The helper's start refused: the mark stands, said with the wake and the start by hand.
+        let (_dir, root, _) = back_open();
+        let cli = Recorded { service: Some("1.1.0".into()), fail_helper: true, ..Recorded::on(&root) };
+        let said = back_as(&root, &cli, &[true], Quiet::Idle).0.unwrap().unwrap();
+        assert!(said.contains("The update helper could not be started (Access is denied") && said.contains("the server's supervisor starts it within a minute") && said.contains(HELPER_BY_HAND), "{said}");
+        assert!(UpdateState::load(&root).unwrap().going_back.is_some());
+    }
+
+    /// B47 mend 7 (N4): `update apply` hands its switch to the helper as `update back` does: the
+    /// attempt marked and the helper started, nothing stopped by the person's command; the helper's
+    /// run makes it (the wait, the stop, the pointers, the restart) and watches it. With nothing
+    /// running there is no stop to wait for: pointed and started by the command, through
+    /// `ensure_serving`, whose refusal is recorded for the helper to retry.
+    #[test]
+    fn update_apply_marks_and_hands_its_switch_to_the_helper_and_starts_a_stopped_service_itself() {
+        let data = Path::new("data");
+        let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
+        let cli = Recorded { service: Some("1.0.0".into()), ..Recorded::on(&root).saying(Data::said("7.0")) };
+        assert_eq!(switch_by_hand(&root, "1.1.0", data, false, &cli).unwrap(), 0);
+        assert_eq!(cli.asked(), ["data-compatibility", "backup", "state: 1.1.0 watched, back to 1.0.0", "start-helper"]);
+        let a = UpdateState::load(&root).unwrap().attempting.unwrap();
+        let helper = Recorded { service: Some("1.0.0".into()), ..Recorded::on(&root) };
+        assert_eq!(turn(&root, &helper, &mut |_| panic!("not a way back")).unwrap(), Turn::Attempt(a.clone()));
+        assert_eq!(helper.asked(), ["quiet", "stop", "point-service 1.1.0", "restart", "point-helper 1.0.0"]);
+        // What the command says while it follows, and once the watch has ended it.
+        let ended = |s: &UpdateState| apply_ended(s, &a.version, &a.from);
+        let f = Followed { to: "1.1.0", from: "1.0.0", ended: &ended };
+        let seen = || Seen { state: UpdateState::load(&root).ok(), pointer: Some("1.1.0".into()), answering: Some("1.1.0".into()), stopping: false };
+        let mut lines = vec![];
+        assert!(follow(&f, &mut || seen(), &mut FakeClock::default(), FOLLOW_LIMIT, &mut |l| lines.push(l.to_string())).starts_with("1.1.0 runs. The update helper watches it"));
+        let confirmed = install::confirmed(&UpdateState::load(&root).unwrap(), &a);
+        assert_eq!(apply_ended(&confirmed, "1.1.0", "1.0.0").unwrap(), "1.1.0 ran its watch through: it is the known good version.");
+
+        // Nothing runs: pointed and started here, then the helper.
+        let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
+        let cli = Recorded { service: Some("1.0.0".into()), running: false, ..Recorded::on(&root).saying(Data::said("7.0")) };
+        assert_eq!(switch_by_hand(&root, "1.1.0", data, true, &cli).unwrap(), 0);
+        assert_eq!(cli.asked(), ["data-compatibility", "state: 1.1.0 watched, back to 1.0.0", "point-service 1.1.0", "point-helper 1.0.0", "restart", "start-helper"]);
+        // Its start refused: recorded, never an error; the helper's run starts it.
+        let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
+        let cli = Recorded { service: Some("1.0.0".into()), running: false, fail_restart: true, ..Recorded::on(&root).saying(Data::said("7.0")) };
+        assert_eq!(switch_by_hand(&root, "1.1.0", data, true, &cli).unwrap(), 0);
+        assert!(owes_a_start(&root));
+    }
+
+    /// B47 mend 7 (F2): a restart accepted and then lost after the helper's own way back (`go_back`:
+    /// `systemctl --no-block restart` answered Ok, its job lost, #1062) is owed. A later turn that
+    /// finds the failed version answering while the service names the state's version restarts it
+    /// again, counted and said, a minute, doubled, 16 minutes apart at most; the supervisor's wake waits
+    /// for it, never every minute; the record ends once the state's version answers. Nothing answering
+    /// (a person's stop) restarts nothing.
+    #[test]
+    fn a_lost_restart_is_owed_and_made_again_by_a_later_turn_with_its_wait_counted_and_said() {
+        let homes = [HOMES[0], HOMES[3]];
+        let attempt = Attempt { version: "1.2.0".into(), from: "1.0.0".into(), at: 1, by: "helper".into() };
+        let watched = UpdateState { current: "1.2.0".into(), last_known_good: "1.0.0".into(), attempting: Some(attempt.clone()), ..Default::default() };
+        let gone_back = install::rolled_back(&watched, &attempt, "its API exited 3 times within 10 minutes");
+        let (_dir, root) = installed(&homes, &gone_back);
+        // go_back's restart was lost: 1.2.0 still answers, and the service names 1.0.0.
+        let lost = || Recorded { service: Some("1.0.0".into()), answers: Some("1.2.0".into()), linux: true, ..Recorded::on(&root) };
+        let restarts = |w: &Recorded| w.asked().iter().filter(|a| *a == "restart").count();
+        let world = lost();
+        assert_eq!(turn(&root, &world, &mut |_| panic!("not a way back")).unwrap(), Turn::Nothing);
+        assert_eq!(restarts(&world), 1, "{:?}", world.asked());
+        let s = UpdateState::load(&root).unwrap();
+        let f = s.serving.clone().expect("the restart owed is recorded");
+        let r = f.restarted.clone().unwrap();
+        assert_eq!(r.times, 1);
+        let said = f.said_at(&s.current, Some("1.0.0"), START_BY_HAND);
+        assert!(said[0].starts_with("RESTART LOST 1 time(s): 1.2.0 still ran after the restart before, though the service is pointed at 1.0.0"), "{said:?}");
+        assert!(s.keep().contains(&"1.2.0".to_string()), "the version that may still run stays on disk");
+        // The wake waits for it: never every minute.
+        assert!(!crate::updates::mark_wake_due_at(Some(&s), "1.2.0", &ANY_RUN, None, r.next_at() - 1));
+        assert!(crate::updates::mark_wake_due_at(Some(&s), "1.2.0", &ANY_RUN, None, r.next_at()));
+        // A turn inside the wait restarts nothing.
+        let world = lost();
+        turn(&root, &world, &mut |_| panic!("not a way back")).unwrap();
+        assert_eq!(restarts(&world), 0, "{:?}", world.asked());
+        // Once it has passed: restarted again, counted, with a doubled wait.
+        let mut s = UpdateState::load(&root).unwrap();
+        s.serving.as_mut().unwrap().restarted.as_mut().unwrap().at = 0;
+        s.save(&root).unwrap();
+        let world = lost();
+        turn(&root, &world, &mut |_| panic!("not a way back")).unwrap();
+        assert_eq!(restarts(&world), 1);
+        let r = UpdateState::load(&root).unwrap().serving.unwrap().restarted.unwrap();
+        assert_eq!((r.times, r.next_at() - r.at), (2, install::return_restart_wait(1)));
+        // 1.0.0 answers: no restart, and the record ends.
+        let world = Recorded { service: Some("1.0.0".into()), answers: Some("1.0.0".into()), linux: true, ..Recorded::on(&root) };
+        turn(&root, &world, &mut |_| panic!("not a way back")).unwrap();
+        assert_eq!((restarts(&world), UpdateState::load(&root).unwrap().serving), (0, None));
+        // Nothing answers (a person's stop): nothing is restarted.
+        let world = Recorded { service: Some("1.0.0".into()), running: false, linux: true, ..Recorded::on(&root) };
+        turn(&root, &world, &mut |_| panic!("not a way back")).unwrap();
+        assert_eq!(restarts(&world), 0);
+    }
+
+    /// B47 mend 7 (F3): a pointing fault outlives no cause. Recorded at the version before, it is over
+    /// once the service names the state's version: `reconcile` drops it at once (no wait, no fault that
+    /// ends the turn), so an attempt marked by a switch made outside the helper is watched at once;
+    /// `update status` never says "POINTING FAILED … not <current>" while the pointer names it; a
+    /// package's switch and `update apply`'s mark clear it themselves.
+    #[test]
+    fn a_pointing_fault_is_over_once_the_service_names_the_states_version_and_never_holds_an_attempt() {
+        let stale = || install::ServingFault { runs: "1.0.0".into(), pointing: Some(install::Tries { times: 1, error: "Access is denied. (os error 5)".into(), at: install::now_secs(), until: None }), ..Default::default() };
+        // A package switched to 1.1.0 by itself, its pointing made, the old record left (before mend 7).
+        let a = Attempt { version: "1.1.0".into(), from: "1.0.0".into(), at: 1, by: "package".into() };
+        let state = UpdateState { current: "1.1.0".into(), last_known_good: "1.0.0".into(), attempting: Some(a.clone()), serving: Some(stale()), ..Default::default() };
+        let (_dir, root) = installed(&HOMES, &state);
+        let said = stale().said_at("1.1.0", Some("1.1.0"), START_BY_HAND);
+        assert!(!said.iter().any(|l| l.contains("POINTING FAILED")), "{said:?}");
+        let world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
+        assert_eq!(turn(&root, &world, &mut |_| panic!("not a way back")).unwrap(), Turn::Attempt(a), "watched at once, never held for the stale fault");
+        assert_eq!(world.asked(), ["state: 1.1.0 watched, back to 1.0.0", "point-helper 1.0.0"]);
+        assert_eq!(UpdateState::load(&root).unwrap().serving, None, "dropped");
+        // A pointer that names another version keeps its fault, and its wait (mend 6).
+        let state = UpdateState { serving: Some(stale()), ..runs("1.0.0") };
+        let (_dir, root) = installed(&HOMES, &state);
+        let world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
+        assert!(reconcile(&root, &state, &world).unwrap().fault.is_some_and(|f| f.starts_with("POINTING FAILED 1 time(s)")));
+
+        // `update apply`'s mark clears it.
+        let (_dir, root) = installed(&HOMES, &UpdateState { serving: Some(stale()), ..runs("1.0.0") });
+        let cli = Recorded { service: Some("1.0.0".into()), ..Recorded::on(&root).saying(Data::said("7.0")) };
+        assert_eq!(switch_by_hand(&root, "1.1.0", Path::new("data"), true, &cli).unwrap(), 0);
+        assert_eq!(UpdateState::load(&root).unwrap().serving, None);
+        // A package's switch clears it too.
+        let (dir, root) = installed(&HOMES, &UpdateState { serving: Some(stale()), ..runs("1.0.0") });
+        let deb = bundle(dir.path(), "1.3.0", "7.0.30", &["6.0", "7.0"]);
+        let world = Recorded::on(&root).saying(Data::said("7.0"));
+        assert_eq!(install_package(&root, &deb, Path::new("data"), false, false, &world).map_err(|e| format!("{e:#}")), Ok(0));
+        let s = UpdateState::load(&root).unwrap();
+        assert_eq!((s.current.as_str(), s.serving), ("1.3.0", None));
+    }
+
+    /// B47 mend 7 (N3): a state that cannot be read after a stop of the helper's own never keeps the
+    /// service stopped: started on what it names, said loudly, and the error returned.
+    #[test]
+    fn a_state_that_cannot_be_read_after_a_stop_never_keeps_the_service_stopped() {
+        let (_dir, root, _) = back_open();
+        std::fs::write(root.state_file(), "{ not json").unwrap();
+        let world = Recorded { service: Some("1.0.0".into()), running: false, ..Recorded::on(&root) };
+        assert!(ensure_serving(&root, &world, &After { stopped: true, ..After::default() }, &|| 70).is_err());
+        assert_eq!(world.asked(), ["restart"]);
+        assert!(world.running());
+        // Something runs: nothing is started.
+        let world = Recorded { service: Some("1.0.0".into()), ..Recorded::on(&root) };
+        assert!(ensure_serving(&root, &world, &After::default(), &|| 70).is_err());
+        assert_eq!(world.asked(), Vec::<String>::new());
+    }
+
+    /// B47 mend 7 (F1): what a person's command says while it follows: each step once as it comes,
+    /// a line a minute while it waits, what the helper retries by itself (and then it ends), and the
+    /// limit's words.
+    #[test]
+    fn a_persons_command_follows_the_helper_read_only_and_says_each_step_once() {
+        let mark = install::GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 65, by: BY.into(), reason: "x".into(), ask: None };
+        let state = UpdateState { current: "1.0.0".into(), last_known_good: "1.1.0".into(), going_back: Some(mark.clone()), ..Default::default() };
+        let ended = |s: &UpdateState| back_ended(s, &mark);
+        let f = Followed { to: "1.0.0", from: "1.1.0", ended: &ended };
+        // Stopping for 70 s, then pointed, then 1.0.0 answers.
+        let clock = FakeClock::default();
+        let at = clock.0.clone();
+        let look = || {
+            let t = at.get().as_secs();
+            Seen { state: Some(state.clone()), pointer: Some(if t < 70 { "1.1.0" } else { "1.0.0" }.into()), answering: (t >= 75).then(|| "1.0.0".into()), stopping: t < 70 }
+        };
+        let mut lines = vec![];
+        let last = follow(&f, &mut || look(), &mut FakeClock(clock.0.clone()), FOLLOW_LIMIT, &mut |l| lines.push(l.to_string()));
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(lines[0].starts_with("The service is stopping") && lines[1].starts_with("Still under way after 60 seconds") && lines[2] == "The service is pointed at 1.0.0, and starts on it.", "{lines:?}");
+        assert!(last.starts_with("1.0.0 runs."), "{last}");
+        // A refused start the helper retries: said as `update status` says it, and the command ends.
+        let refused = UpdateState { serving: Some(install::ServingFault { refused: Some(install::Tries { times: 1, error: "denied".into(), at: 70, until: None }), ..Default::default() }), ..state.clone() };
+        let mut lines = vec![];
+        let last = follow(&f, &mut || Seen { state: Some(refused.clone()), ..Seen::default() }, &mut FakeClock::default(), FOLLOW_LIMIT, &mut |l| lines.push(l.to_string()));
+        assert!(lines[0].starts_with("THE SERVICE DOES NOT RUN: its start was refused 1 time(s) (denied)") && last.starts_with("The update helper goes on by itself"), "{lines:?} {last}");
+        // The limit.
+        let last = follow(&f, &mut || Seen { state: Some(state.clone()), ..Seen::default() }, &mut FakeClock::default(), Duration::from_secs(120), &mut |_| {});
+        assert!(last.starts_with("1.0.0 does not run yet after 2 minutes"), "{last}");
+        // The mark ended by a return: the return's line.
+        let back = install::Returned { version: "1.1.0".into(), from: "1.0.0".into(), at: 80, reason: "its API exited 3 times within 10 minutes".into(), ..Default::default() };
+        let returned = UpdateState { going_back: None, returned: Some(back.clone()), current: "1.1.0".into(), ..state.clone() };
+        assert!(back_ended(&returned, &mark).unwrap().starts_with("WAY BACK FAILED"), "{:?}", back_ended(&returned, &mark));
     }
 }

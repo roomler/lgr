@@ -559,6 +559,18 @@ pub struct ServingFault {
     /// again only once [`Tries::next_at`] has passed, with no stop.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pointing: Option<Tries>,
+    /// B47 mend 7 (F3): the pointings that moved the service's pointer to `current` and failed after
+    /// it (on Windows the firewall rule beside the service, #590): the service names `current`, so
+    /// nothing is held for it; the rest is tried again once [`Tries::next_at`] has passed, with no
+    /// stop and no restart. Never a [`ServingFault::pointing`], which means the pointer names another.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rest: Option<Tries>,
+    /// B47 mend 7 (F2): the restarts OWED to `current`: a later look found another version still
+    /// running with the service already pointed at `current` (a restart accepted and then lost,
+    /// #1062). Each is made again, through `helper.rs#ensure_serving`, once [`Tries::next_at`] has
+    /// passed (a minute, doubled, 16 minutes at most); `error` says what ran. Ends once `current` runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restarted: Option<Tries>,
 }
 
 /// B47 mend 6: tries that failed in a row: how many, the last one's error and time, and, while
@@ -596,15 +608,31 @@ impl ServingFault {
     /// Whether there is anything to say: a refusal or a pointing that failed (what runs alone is not
     /// kept).
     pub fn stands(&self) -> bool {
-        self.refused.is_some() || self.pointing.is_some()
+        self.refused.is_some() || self.pointing.is_some() || self.rest.is_some() || self.restarted.is_some()
+    }
+
+    /// B47 mend 7 (F3): what is kept once another version is decided to run (a mark of a way back, a
+    /// switch by hand, a package's switch, a switch not made): only a start refused while nothing
+    /// runs, which the helper still owes. A pointing, its rest and a restart owed were the old
+    /// `current`'s. None when nothing is left.
+    pub fn decided_again(self) -> Option<ServingFault> {
+        Some(ServingFault { refused: self.refused.filter(|_| self.runs.is_empty()), ..ServingFault::default() }).filter(ServingFault::stands)
     }
 
     /// B47 mend 6: the lines `update status` prints, loudly and truthfully: what runs, and what the
     /// helper does about it. `current` is the version the state names; `by_hand` how a person starts
     /// the service on this platform.
+    #[cfg(test)]
     pub fn said(&self, current: &str, by_hand: &str) -> Vec<String> {
+        self.said_at(current, None, by_hand)
+    }
+
+    /// [`ServingFault::said`], knowing what the service's pointer names (`pointer`, None: not known).
+    /// B47 mend 7 (F3): never "POINTING FAILED … not `current`" while the pointer names `current`:
+    /// such a record is stale (`reconcile` drops it at its next run).
+    pub fn said_at(&self, current: &str, pointer: Option<&str>, by_hand: &str) -> Vec<String> {
         let mut lines = vec![];
-        if let Some(p) = &self.pointing {
+        if let Some(p) = self.pointing.as_ref().filter(|_| pointer != Some(current)) {
             let runs = if self.runs.is_empty() { "nothing (see below)".to_string() } else { self.runs.clone() };
             lines.push(format!(
                 "POINTING FAILED {} time(s): {}; the server keeps running {runs}, not {current}. The update helper tries again at {}, with no stop, and restarts the service only once it names {current}",
@@ -629,6 +657,22 @@ impl ServingFault {
                     r.times, r.error, self.runs
                 ));
             }
+        }
+        if let Some(r) = &self.rest {
+            lines.push(format!(
+                "POINTING NOT FINISHED {} time(s): {}; the service is pointed at {current}, and the rest of its pointing (on Windows the firewall rule that lets the tills on the LAN reach it) is tried again at {}, with no stop and no restart",
+                r.times,
+                r.error,
+                rfc3339(r.next_at())
+            ));
+        }
+        if let Some(r) = self.restarted.as_ref().filter(|_| self.refused.is_none()) {
+            lines.push(format!(
+                "RESTART LOST {} time(s): {}, though the service is pointed at {current}; the update helper restarts it again at {}, 16 minutes apart at most",
+                r.times,
+                r.error,
+                rfc3339(r.next_at())
+            ));
         }
         lines
     }
