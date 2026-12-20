@@ -3428,7 +3428,8 @@ pub fn apply(bundle: PathBuf, sig: PathBuf, asc: Option<PathBuf>, no_backup: boo
     let asc = std::fs::read_to_string(asc.as_ref().context("a Linux update needs its .asc (--asc)")?).context("reading the .asc")?;
     #[cfg(windows)]
     let _ = asc;
-    let lock = Lock::take(&root, Duration::from_secs(600))?;
+    // #1414 (W2): let go by `switch_by_hand` once the attempt is saved, before the helper is started.
+    let mut lock = Some(Lock::take(&root, Duration::from_secs(600))?);
     let staging = root.staging();
     install::remove_tree(&staging)?;
     std::fs::create_dir_all(&staging)?;
@@ -3448,9 +3449,14 @@ pub fn apply(bundle: PathBuf, sig: PathBuf, asc: Option<PathBuf>, no_backup: boo
             Ok(())
         })?;
         version = Some(installed.version().to_string());
-        switch_by_hand(&root, installed.version(), &data, no_backup, &Live)
+        // Installed: the copy is needed no more, and is removed while the lock is held.
+        let _ = install::remove_tree(&staging);
+        switch_by_hand(&root, installed.version(), &data, no_backup, &Live, &mut lock)
     })();
-    let _ = install::remove_tree(&staging);
+    // Only under the lock: let go, the staging folder is the helper's (an automatic update's download).
+    if lock.is_some() {
+        let _ = install::remove_tree(&staging);
+    }
     drop(lock);
     // B47 mend 7 (N4): the helper makes the switch marked; this command only follows it, read only.
     if let (Ok(0), Some(v)) = (&result, version) {
@@ -3490,7 +3496,14 @@ pub fn apply(bundle: PathBuf, sig: PathBuf, asc: Option<PathBuf>, no_backup: boo
 /// did before the routine: let go, it would let the helper's next run remove the version it has
 /// just installed and not yet switched to (`prune`). It is an operator's command, and a package
 /// installed by hand during it waits for it.
-fn switch_by_hand(root: &Root, version: &str, data: &Path, no_backup: bool, world: &dyn World) -> Result<i32> {
+///
+/// #1414 (W2): `lock` (the one `apply` holds; None in a test that holds none) is let go once the
+/// attempt is saved (it names the version installed, which `prune` then keeps) and, with nothing
+/// running, the service is started, BEFORE the helper is started, as `update back` lets its own go:
+/// the helper's run takes the lock at its first turn, so held through the hand-over the run could
+/// change nothing, and "taken up" rested on its mark of a run alone. Let go, the run takes the
+/// attempt up at once, and the hand-over sees the state it changed or the service it pointed.
+fn switch_by_hand(root: &Root, version: &str, data: &Path, no_backup: bool, world: &dyn World, lock: &mut Option<Lock>) -> Result<i32> {
     let state = UpdateState::load(root)?;
     let plan = judged(root, &state, version, install::plan(&state, version, current_is_whole(root, &state)), &|| world.data_compatibility());
     let Plan::Attempt { from } = &plan else {
@@ -3545,7 +3558,10 @@ fn switch_by_hand(root: &Root, version: &str, data: &Path, no_backup: bool, worl
     };
     // #1414 (F2): taken up when the helper changed the state, or pointed the service at `version`;
     // with nothing running the command pointed it itself, so only a run of the helper counts.
+    // #1414 (W2): the state as marked, read under the update lock; the hand-over outside it, which the
+    // helper's run takes.
     let marked = UpdateState::load(root).ok();
+    drop(lock.take());
     let taken = || running && (UpdateState::load(root).ok() != marked || world.service_version(root).as_deref() == Some(version));
     let runs = world.running().then(|| world.answering().unwrap_or_else(|| if running { from.clone() } else { version.to_string() }));
     let what = if running { "nothing makes the switch" } else { "nothing watches the switch" };
@@ -3769,6 +3785,22 @@ pub fn entry() -> Result<i32> {
     }
 }
 
+/// #1414 (W2): the exit code the helper's Windows service reports to the SCM when its run ends (`ran`,
+/// None when it had no root to run on): 0 when it ended well, and 0 too whenever a stop was asked of
+/// it (`stop_asked`: a person's `Stop-Service`, the MSI's, the machine's shutdown), whatever the run
+/// then returned; 1 otherwise. The SCM's failure actions (`pointer::keep_helper_restart`, with the
+/// non-crash flag on) restart a service that reports STOPPED with an error, so an error after a stop
+/// (a lock wait that ran out, a save that failed as the run ended) must never read as one: a person's
+/// stop is never followed by a restart, as `systemctl stop` never is under `Restart=on-failure`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn service_exit(ran: Option<&Result<()>>, stop_asked: bool) -> u32 {
+    match ran {
+        Some(Ok(())) => 0,
+        _ if stop_asked => 0,
+        _ => 1,
+    }
+}
+
 #[cfg(windows)]
 mod windows {
     use super::*;
@@ -3820,14 +3852,13 @@ mod windows {
             process_id: None,
         };
         let _ = handle.set_service_status(status(ServiceState::Running, 0));
-        let code = match ROOT.get().map(super::run) {
-            Some(Ok(())) => 0,
-            Some(Err(e)) => {
-                tracing::error!(error = %format!("{e:#}"), "the helper failed");
-                1
-            }
-            None => 1,
-        };
+        let ran = ROOT.get().map(super::run);
+        let stop_asked = STOP.load(Ordering::SeqCst);
+        if let Some(Err(e)) = &ran {
+            tracing::error!(error = %format!("{e:#}"), stop_asked, "the helper failed");
+        }
+        // #1414 (W2): a stop asked is never reported as a failure, which the SCM would restart.
+        let code = service_exit(ran.as_ref(), stop_asked);
         let _ = handle.set_service_status(status(ServiceState::Stopped, code));
     }
 }
@@ -4931,6 +4962,9 @@ mod tests {
     /// what a test told it to and records what it was asked, in order, each with whether the update
     /// lock was held at that moment. A change of the update state on disk is recorded where it
     /// happened, in a few words.
+    /// #1414 (W2): what a scripted run of the helper does to the tests' machine once started.
+    type HelperRun = Box<dyn Fn(&Recorded)>;
+
     struct Recorded {
         root: Root,
         /// The version the service is pointed at, and whether it runs.
@@ -4981,6 +5015,13 @@ mod tests {
         fail_helper: bool,
         /// #1414 (F2): the helper is started, and no run of it takes the mark up.
         not_taken: bool,
+        /// #1414 (W2): what a run of the helper does once started, before the caller's `taken` is asked
+        /// (scripted by a test): set, the hand-over is taken up exactly when `taken` says so, as
+        /// [`handed_over`] takes it; None, `not_taken` answers.
+        helper_run: Option<HelperRun>,
+        /// #1414 (W2): what the caller's `taken` answered at each hand-over, in order. It is asked at
+        /// every hand-over the helper's start was not refused at.
+        taken: std::cell::RefCell<Vec<bool>>,
     }
 
     impl Recorded {
@@ -5010,7 +5051,14 @@ mod tests {
                 coming_up: false,
                 fail_helper: false,
                 not_taken: false,
+                helper_run: None,
+                taken: Default::default(),
             }
+        }
+
+        /// #1414 (W2): what the caller's `taken` answered at each hand-over, in order.
+        fn taken(&self) -> Vec<bool> {
+            self.taken.borrow().clone()
         }
 
         /// The gate's answers, in turn.
@@ -5128,12 +5176,22 @@ mod tests {
             self.ran.set(Some(true));
             Ok(())
         }
-        fn hand_over(&self, _root: &Root, _taken: &dyn Fn() -> bool) -> Result<HandedOver> {
+        fn hand_over(&self, _root: &Root, taken: &dyn Fn() -> bool) -> Result<HandedOver> {
             self.note("start-helper");
             if self.fail_helper {
                 anyhow::bail!("Access is denied. (os error 5)");
             }
-            Ok(if self.not_taken { HandedOver::NotTaken } else { HandedOver::TakenUp })
+            if let Some(run) = &self.helper_run {
+                run(self);
+            }
+            let seen = taken();
+            self.taken.borrow_mut().push(seen);
+            Ok(match (&self.helper_run, seen) {
+                (Some(_), true) => HandedOver::TakenUp,
+                (Some(_), false) => HandedOver::NotTaken,
+                (None, _) if self.not_taken => HandedOver::NotTaken,
+                (None, _) => HandedOver::TakenUp,
+            })
         }
         fn unregister(&self) -> Result<()> {
             self.note("unregister");
@@ -5619,7 +5677,7 @@ mod tests {
         let (_dir, root) = start();
         let before = std::fs::read(root.state_file()).unwrap();
         let world = Recorded::on(&root).saying(Data::said("7.0"));
-        let why = format!("{:#}", switch_by_hand(&root, "1.2.0", data, false, &world).unwrap_err());
+        let why = format!("{:#}", switch_by_hand(&root, "1.2.0", data, false, &world, &mut None).unwrap_err());
         assert!(why.starts_with("1.2.0 is on disk until the update helper next runs, and not switched to: its database is mongod 9.0.1"), "{why}");
         assert_eq!(world.asked(), ["data-compatibility"]);
         assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
@@ -5628,32 +5686,32 @@ mod tests {
         assert!(last.version == "1.2.0" && last.refused && why.ends_with(last.error.as_deref().unwrap()), "{last:?}");
         // A downgrade is refused the same way, and the data's version is not asked for it.
         let world = Recorded::on(&root);
-        let why = format!("{:#}", switch_by_hand(&root, "0.9.0", data, false, &world).unwrap_err());
+        let why = format!("{:#}", switch_by_hand(&root, "0.9.0", data, false, &world, &mut None).unwrap_err());
         assert!(why.contains("an update is never a downgrade"), "{why}");
         assert_eq!(world.asked(), Vec::<String>::new());
 
         // A version that opens the data: the backup, the attempt marked, the switch, and the helper
         // started to watch it.
         let world = Recorded::on(&root).saying(Data::said("7.0"));
-        assert_eq!(switch_by_hand(&root, "1.1.0", data, false, &world).unwrap(), 0);
+        assert_eq!(switch_by_hand(&root, "1.1.0", data, false, &world, &mut None).unwrap(), 0);
         assert_eq!(world.asked(), ["data-compatibility", "backup", "state: 1.1.0 watched, back to 1.0.0", "start-helper"]);
         assert_eq!(UpdateState::load(&root).unwrap().attempting.map(|a| a.by), Some("operator".to_string()));
 
         // --no-backup: none is asked for. A backup that fails: an error, and nothing changed.
         let (_dir, root) = start();
         let world = Recorded::on(&root).saying(Data::said("7.0"));
-        assert_eq!(switch_by_hand(&root, "1.1.0", data, true, &world).unwrap(), 0);
+        assert_eq!(switch_by_hand(&root, "1.1.0", data, true, &world, &mut None).unwrap(), 0);
         assert_eq!(world.asked(), ["data-compatibility", "state: 1.1.0 watched, back to 1.0.0", "start-helper"]);
         let (_dir, root) = start();
         let world = Recorded { backup: Err("no backup: no server answers".into()), ..Recorded::on(&root).saying(Data::said("7.0")) };
-        let why = format!("{:#}", switch_by_hand(&root, "1.1.0", data, false, &world).unwrap_err());
+        let why = format!("{:#}", switch_by_hand(&root, "1.1.0", data, false, &world, &mut None).unwrap_err());
         assert!(why.starts_with("not switched: no backup was taken first"), "{why}");
         assert_eq!(world.asked(), ["data-compatibility", "backup"]);
         assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
 
         // The version that runs already: nothing to do, and nothing asked.
         let world = Recorded::on(&root);
-        assert_eq!(switch_by_hand(&root, "1.0.0", data, false, &world).unwrap(), 0);
+        assert_eq!(switch_by_hand(&root, "1.0.0", data, false, &world, &mut None).unwrap(), 0);
         assert_eq!(world.asked(), Vec::<String>::new());
     }
 
@@ -5669,7 +5727,7 @@ mod tests {
 
         let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
         let world = Recorded::on(&root).saying(Data::NotSupervised);
-        assert_eq!(switch_by_hand(&root, "1.2.0", Path::new("data"), false, &world).unwrap(), 0);
+        assert_eq!(switch_by_hand(&root, "1.2.0", Path::new("data"), false, &world, &mut None).unwrap(), 0);
         assert_eq!(world.asked(), ["data-compatibility", "backup", "state: 1.2.0 watched, back to 1.0.0", "start-helper"]);
         assert_eq!(install::LastAttempt::load(&root), None);
     }
@@ -7127,21 +7185,21 @@ mod tests {
         let (_dir, root) = start();
         let before = std::fs::read(root.state_file()).unwrap();
         let world = Recorded { tills: Some(vec![till("Каса 1", Some("0.2.1")), till("Каса 2", Some("0.1.9"))]), ..Recorded::on(&root).saying(Data::said("7.0")) };
-        let why = format!("{:#}", switch_by_hand(&root, "1.1.0", data, false, &world).unwrap_err());
+        let why = format!("{:#}", switch_by_hand(&root, "1.1.0", data, false, &world, &mut None).unwrap_err());
         assert!(why.contains("it needs desktop app 0.2.0 or newer, and the till Каса 2 (desktop app 0.1.9) run(s) older"), "{why}");
         assert_eq!(world.asked(), ["data-compatibility", "tills"]);
         assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
         // A till whose desktop app is not known counts.
         let world = Recorded { tills: Some(vec![till("Каса 3", None)]), ..Recorded::on(&root).saying(Data::said("7.0")) };
-        assert!(format!("{:#}", switch_by_hand(&root, "1.1.0", data, false, &world).unwrap_err()).contains("Каса 3 (desktop app not known)"));
+        assert!(format!("{:#}", switch_by_hand(&root, "1.1.0", data, false, &world, &mut None).unwrap_err()).contains("Каса 3 (desktop app not known)"));
         // No API to ask: switched.
         let world = Recorded { tills: None, ..Recorded::on(&root).saying(Data::said("7.0")) };
-        assert_eq!(switch_by_hand(&root, "1.1.0", data, false, &world).unwrap(), 0);
+        assert_eq!(switch_by_hand(&root, "1.1.0", data, false, &world, &mut None).unwrap(), 0);
         assert_eq!(world.asked(), ["data-compatibility", "tills", "backup", "state: 1.1.0 watched, back to 1.0.0", "start-helper"]);
         // Every till at or above it: switched.
         let (_dir, root) = start();
         let world = Recorded { tills: Some(vec![till("Каса 1", Some("0.2.0"))]), ..Recorded::on(&root).saying(Data::said("7.0")) };
-        assert_eq!(switch_by_hand(&root, "1.1.0", data, false, &world).unwrap(), 0);
+        assert_eq!(switch_by_hand(&root, "1.1.0", data, false, &world, &mut None).unwrap(), 0);
         // The judgement alone, and the update's line from the fourth.
         let lines = install::ReleaseLines { oldest_desktop: Some("0.2.0".into()), reads_back: Some("1.0.1".into()), ..Default::default() };
         assert!(matches!(desktop_judged("1.1.0", &lines, &|| None), Desktops::Unasked(w) if w.contains("could not be asked") && w.contains("switched to all the same")));
@@ -7179,7 +7237,7 @@ mod tests {
         damage(&root, "1.1.0");
         let before = std::fs::read(root.state_file()).unwrap();
         let world = Recorded { tills: Some(vec![]), ..Recorded::on(&root).saying(Data::said("7.0")) };
-        let why = format!("{:#}", switch_by_hand(&root, "1.1.0", Path::new("data"), false, &world).unwrap_err());
+        let why = format!("{:#}", switch_by_hand(&root, "1.1.0", Path::new("data"), false, &world, &mut None).unwrap_err());
         assert!(why.contains("not switched to") && why.contains("HOME.json"), "{why}");
         assert!(!world.asked().iter().any(|a| a == "backup" || a == "stop"), "nothing is done");
         assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
@@ -7242,7 +7300,7 @@ mod tests {
         let data = Path::new("data");
         let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
         let cli = Recorded { service: Some("1.0.0".into()), ..Recorded::on(&root).saying(Data::said("7.0")) };
-        assert_eq!(switch_by_hand(&root, "1.1.0", data, false, &cli).unwrap(), 0);
+        assert_eq!(switch_by_hand(&root, "1.1.0", data, false, &cli, &mut None).unwrap(), 0);
         assert_eq!(cli.asked(), ["data-compatibility", "backup", "state: 1.1.0 watched, back to 1.0.0", "start-helper"]);
         let a = UpdateState::load(&root).unwrap().attempting.unwrap();
         let helper = Recorded { service: Some("1.0.0".into()), ..Recorded::on(&root) };
@@ -7260,12 +7318,12 @@ mod tests {
         // Nothing runs: pointed and started here, then the helper.
         let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
         let cli = Recorded { service: Some("1.0.0".into()), running: false, ..Recorded::on(&root).saying(Data::said("7.0")) };
-        assert_eq!(switch_by_hand(&root, "1.1.0", data, true, &cli).unwrap(), 0);
+        assert_eq!(switch_by_hand(&root, "1.1.0", data, true, &cli, &mut None).unwrap(), 0);
         assert_eq!(cli.asked(), ["data-compatibility", "state: 1.1.0 watched, back to 1.0.0", "point-service 1.1.0", "point-helper 1.0.0", "restart", "start-helper"]);
         // Its start refused: recorded, never an error; the helper's run starts it.
         let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
         let cli = Recorded { service: Some("1.0.0".into()), running: false, fail_restart: true, ..Recorded::on(&root).saying(Data::said("7.0")) };
-        assert_eq!(switch_by_hand(&root, "1.1.0", data, true, &cli).unwrap(), 0);
+        assert_eq!(switch_by_hand(&root, "1.1.0", data, true, &cli, &mut None).unwrap(), 0);
         assert!(owes_a_start(&root));
     }
 
@@ -7348,7 +7406,7 @@ mod tests {
         // `update apply`'s mark clears it.
         let (_dir, root) = installed(&HOMES, &UpdateState { serving: Some(stale()), ..runs("1.0.0") });
         let cli = Recorded { service: Some("1.0.0".into()), ..Recorded::on(&root).saying(Data::said("7.0")) };
-        assert_eq!(switch_by_hand(&root, "1.1.0", Path::new("data"), true, &cli).unwrap(), 0);
+        assert_eq!(switch_by_hand(&root, "1.1.0", Path::new("data"), true, &cli, &mut None).unwrap(), 0);
         assert_eq!(UpdateState::load(&root).unwrap().serving, None);
         // A package's switch clears it too.
         let (dir, root) = installed(&HOMES, &UpdateState { serving: Some(stale()), ..runs("1.0.0") });
@@ -7571,7 +7629,7 @@ mod tests {
         for (not_taken, fail_helper) in [(true, false), (false, true)] {
             let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
             let cli = Recorded { service: Some("1.0.0".into()), not_taken, fail_helper, ..Recorded::on(&root).saying(Data::said("7.0")) };
-            assert_eq!(switch_by_hand(&root, "1.1.0", data, true, &cli).unwrap(), NOT_TAKEN_UP);
+            assert_eq!(switch_by_hand(&root, "1.1.0", data, true, &cli, &mut None).unwrap(), NOT_TAKEN_UP);
             assert!(!cli.asked().iter().any(|a| a == "stop" || a == "restart" || a.starts_with("point-")), "{:?}", cli.asked());
             let s = UpdateState::load(&root).unwrap();
             assert_eq!(s.attempting.as_ref().map(|a| a.by.as_str()), Some("operator"));
@@ -7610,5 +7668,119 @@ mod tests {
             assert_eq!(cli.asked()[0], "state: 1.3.0 watched, back to 1.0.0", "marked before the pointer moves");
             assert_eq!(owes_a_start(&root), fail_restart);
         }
+    }
+
+    /// #1414 (W2): `update back`'s hand-over is taken up only by what a run of the helper did, read
+    /// from the machine by `back_with`'s own `taken`: the state changed (the mark ended), or the
+    /// service pointed at the version gone back to. A run that did neither is not taken up, and the
+    /// words say that nothing makes the way back yet.
+    #[test]
+    fn a_way_backs_hand_over_is_taken_up_only_by_what_the_helpers_run_did() {
+        let ask = |run: HelperRun| {
+            let (_dir, root, _) = back_open();
+            let mut world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
+            world.helper_run = Some(run);
+            let mut yes = |_: &str| true;
+            let mut wait = || Quiet::Idle;
+            let (said, handed) = back_with(&root, &world, BackAsked { by: BY, reason: "x", now: 65, yes: &mut yes, wait: &mut wait, patience: Duration::ZERO, restarts: true }).unwrap().unwrap();
+            (world.taken(), handed, said)
+        };
+        let (taken, handed, said) = ask(Box::new(|_: &Recorded| {}));
+        assert_eq!((taken, handed), (vec![false], Some(HandedOver::NotTaken)), "a run that did nothing");
+        assert!(said.contains("nothing makes the way back yet"), "{said}");
+        let ended = |w: &Recorded| {
+            let mut s = UpdateState::load(&w.root).unwrap();
+            s.going_back = None;
+            s.save(&w.root).unwrap();
+        };
+        let (taken, handed, said) = ask(Box::new(ended));
+        assert_eq!((taken, handed), (vec![true], Some(HandedOver::TakenUp)), "the mark ended by the run");
+        assert!(said.contains("The update helper makes it now"), "{said}");
+        let (taken, handed, _) = ask(Box::new(|w: &Recorded| *w.pointed.borrow_mut() = Some("1.0.0".into())));
+        assert_eq!((taken, handed), (vec![true], Some(HandedOver::TakenUp)), "the service pointed at 1.0.0 by the run");
+        // Pointed at the version left again: nothing taken up.
+        let (taken, handed, _) = ask(Box::new(|w: &Recorded| *w.pointed.borrow_mut() = Some("1.1.0".into())));
+        assert_eq!((taken, handed), (vec![false], Some(HandedOver::NotTaken)));
+    }
+
+    /// #1414 (W2): `update apply`'s hand-over is taken up only by what a run of the helper did, read by
+    /// `switch_by_hand`'s own `taken`: the state changed (the attempt confirmed) or the service pointed
+    /// at the attempt's version, while the service ran. With nothing running the command pointed and
+    /// started it itself, so only a run's mark counts, never what the machine names. The update lock is
+    /// let go before the helper is started, so its run can take the attempt up at once.
+    #[test]
+    fn update_applys_hand_over_is_taken_up_only_by_what_the_helpers_run_did() {
+        let apply = |run: HelperRun, running: bool| {
+            let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
+            let mut cli = Recorded { service: Some("1.0.0".into()), running, ..Recorded::on(&root).saying(Data::said("7.0")) };
+            cli.helper_run = Some(run);
+            let mut lock = Some(Lock::take(&root, LET_GO).unwrap());
+            let code = switch_by_hand(&root, "1.1.0", Path::new("data"), true, &cli, &mut lock).unwrap();
+            assert!(lock.is_none(), "let go");
+            assert_eq!(cli.asked_without_the_lock(), ["start-helper"], "the helper started once the lock is let go: {:?}", cli.asked());
+            (code, cli.taken())
+        };
+        assert_eq!(apply(Box::new(|_: &Recorded| {}), true), (NOT_TAKEN_UP, vec![false]), "a run that did nothing");
+        assert_eq!(apply(Box::new(|w: &Recorded| *w.pointed.borrow_mut() = Some("1.1.0".into())), true), (0, vec![true]), "the service pointed at 1.1.0 by the run");
+        let confirmed = |w: &Recorded| {
+            let s = UpdateState::load(&w.root).unwrap();
+            install::confirmed(&s, s.attempting.as_ref().unwrap()).save(&w.root).unwrap();
+        };
+        assert_eq!(apply(Box::new(confirmed), true), (0, vec![true]), "the attempt confirmed by the run");
+        // Nothing running: the command pointed the service at 1.1.0 itself, which is no run's doing.
+        assert_eq!(apply(Box::new(|_: &Recorded| {}), false), (NOT_TAKEN_UP, vec![false]), "nothing running");
+        assert_eq!(apply(Box::new(confirmed), false), (NOT_TAKEN_UP, vec![false]), "nothing running, the state changed");
+    }
+
+    /// #1414 (W2): `install-bundle --start`'s hand-over (`Step::HandOver`) is taken up only by what a
+    /// run of the helper did, read by `install_package`'s own `taken`: for an attempt while the
+    /// service ran, the state changed or the service pointed at the version installed; with nothing
+    /// running, the command pointed it itself, so only a run's mark counts. Not an attempt: nothing
+    /// to take up, taken at once.
+    #[test]
+    fn a_packages_hand_over_is_taken_up_only_by_what_the_helpers_run_did() {
+        let install = |version: &str, run: HelperRun, running: bool| {
+            let (dir, root) = installed(&HOMES, &runs("1.0.0"));
+            let deb = bundle(dir.path(), version, "7.0.30", &["6.0", "7.0"]);
+            let mut cli = Recorded { service: Some("1.0.0".into()), running, ..Recorded::on(&root).saying(Data::said("7.0")) };
+            cli.helper_run = Some(run);
+            assert_eq!(install_package(&root, &deb, Path::new("data"), true, false, &cli).map_err(|e| format!("{e:#}")), Ok(0));
+            assert_eq!(cli.asked().iter().filter(|a| *a == "start-helper").count(), 1, "{:?}", cli.asked());
+            cli.taken()
+        };
+        assert_eq!(install("1.3.0", Box::new(|_: &Recorded| {}), true), [false], "a run that did nothing");
+        assert_eq!(install("1.3.0", Box::new(|w: &Recorded| *w.pointed.borrow_mut() = Some("1.3.0".into())), true), [true], "the service pointed at 1.3.0 by the run");
+        let confirmed = |w: &Recorded| {
+            let s = UpdateState::load(&w.root).unwrap();
+            install::confirmed(&s, s.attempting.as_ref().unwrap()).save(&w.root).unwrap();
+        };
+        assert_eq!(install("1.3.0", Box::new(confirmed), true), [true], "the attempt confirmed by the run");
+        // Nothing running: pointed and started here, which is no run's doing.
+        assert_eq!(install("1.3.0", Box::new(|_: &Recorded| {}), false), [false], "nothing running");
+        assert_eq!(install("1.3.0", Box::new(confirmed), false), [false], "nothing running, the state changed");
+        // The version that runs, again: no attempt, nothing to take up.
+        assert_eq!(install("1.0.0", Box::new(|_: &Recorded| {}), true), [true], "not an attempt");
+    }
+
+    /// #1414 (W2): a stop asked of the helper's Windows service (a person's `Stop-Service`, the MSI's,
+    /// a shutdown) is reported with exit code 0, whatever its run then returned: the SCM's failure
+    /// actions, on with the non-crash flag while a mark stands, would restart one reported with an
+    /// error a minute later. An error with no stop asked is a failure, and is restarted.
+    #[test]
+    fn a_stop_asked_of_the_helpers_service_is_never_reported_as_a_failure() {
+        let failed: Result<()> = Err(anyhow::anyhow!("the update lock was not taken within 300 s"));
+        assert_eq!(service_exit(Some(&Ok(())), false), 0);
+        assert_eq!(service_exit(Some(&failed), false), 1, "an error, no stop asked: a failure");
+        assert_eq!(service_exit(None, false), 1, "no root: a failure");
+        assert_eq!(service_exit(Some(&failed), true), 0, "an error after a stop asked: never a failure");
+        assert_eq!(service_exit(None, true), 0);
+        assert_eq!(service_exit(Some(&Ok(())), true), 0);
+        // The seam: the service reports it, with the stop flag its control handler sets.
+        let source = include_str!("helper.rs").replace("\r\n", "\n");
+        let main = &source[source.find("    fn helper_main(_args: Vec<OsString>) {\n").unwrap()..];
+        let main = &main[..main.find("\n    }\n").unwrap()];
+        assert!(main.contains("ServiceControl::Stop | ServiceControl::Shutdown => {\n                STOP.store(true, Ordering::SeqCst);"), "{main}");
+        assert!(main.contains("let stop_asked = STOP.load(Ordering::SeqCst);") && main.contains("let code = service_exit(ran.as_ref(), stop_asked);"), "{main}");
+        assert!(main.contains("handle.set_service_status(status(ServiceState::Stopped, code))"), "{main}");
     }
 }
