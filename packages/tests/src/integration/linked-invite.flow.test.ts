@@ -9,7 +9,7 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { captureRejection } from '../helpers/capture-rejection'
 import { builtinRoleIdOf, createTestOrg, createTestUser } from '../helpers/factories'
 import { createApiApp } from '../../../api/src/api.js'
-import { AuditLog, AuthToken, Code, EmailLog, Identity, Invite, LocalCredential, MirrorState, Org, OrgHome, OrgMove, Outbox, RefreshToken, RelayReceipt, Role, ServerNode, User } from 'db/models'
+import { AuditLog, AuthToken, Code, EmailLog, Identity, Invite, LocalCredential, MirrorState, OnpremCredential, Org, OrgHome, OrgMove, Outbox, RefreshToken, RelayReceipt, Role, ServerNode, User } from 'db/models'
 import { mongoose } from 'db/connection'
 import { inviteDao } from 'services/dao/invite.dao'
 import { forgetAllHomes, homeNewOrg } from 'db/home/home'
@@ -22,9 +22,10 @@ import { acceptNodeInvite, type MemberJoinItem } from 'services/biz/identity/mem
 import { mailMemberConfirmation } from 'services/biz/identity/member-confirmation.service'
 import { moveBackTick } from 'services/biz/move/move-back.service'
 import { issueRefreshToken } from 'services/biz/identity/refresh-token.service'
-import { identityStillValid } from 'services/biz/identity/session.service'
+import { identityClaims, identityStillValid } from 'services/biz/identity/session.service'
 import { applyIdentityChanges } from 'services/biz/identity/identity-feed.service'
-import { applyAdminIdentityEdit } from 'services/biz/identity/identity.service'
+import { applyAdminIdentityEdit, canOrgAdminManageCredentials, peopleSharedElsewhere } from 'services/biz/identity/identity.service'
+import { getOrCreateUser, signInWithOAuth } from 'services/biz/oauth.service'
 import { requestPasswordReset, resetPassword } from 'services/biz/identity/account.service'
 import { activatePerson } from 'services/biz/auth.service'
 import { codeDao } from 'services/dao/code.dao'
@@ -636,12 +637,17 @@ async function acceptAs(s: Server, code: string, token: string) {
   const body: any = await res.json().catch(() => null)
   return { status: res.status as number, code: body?.code as string | undefined, body }
 }
-/** Give back the code mailed at the acceptance: the status and the refusal's code. */
-async function confirmAs(s: Server, code: string, token: string, confirmation: string) {
-  const res = await call(s.app, 'POST', `/api/invite/${code}/confirm`, token, { confirmation })
+/** The new password a confirmation sets (mend 6: it takes the account over). */
+const NEW_PW = `confirmed-${crypto.randomUUID()}`
+/** Give back the code mailed at the acceptance, with the account's new password: the status and the refusal's code. */
+async function confirmAs(s: Server, code: string, token: string, confirmation: string, newPassword = NEW_PW) {
+  const res = await call(s.app, 'POST', `/api/invite/${code}/confirm`, token, { confirmation, newPassword })
   const body: any = await res.json().catch(() => null)
+  lastConfirmBody = body
   return [res.status as number, body?.code as string | undefined] as const
 }
+/** The last confirmation's answer: its fresh token (mend 6), when it recorded the join. */
+let lastConfirmBody: any = null
 const listedJoins = async (s: Server) => ((await (await call(s.app, 'GET', '/api/node/v1/member-joins', s.nodeToken)).json()) as any).items as any[]
 
 describe('B40, the cloud: an invitation that names a membership its server holds', () => {
@@ -800,8 +806,12 @@ describe('B40, the cloud: an invitation that names a membership its server holds
     expect(joined.join).toMatchObject({ identityId: lena._id, state: 'accepted' })
     expect(joined.join.addressProvenAt).toBeInstanceOf(Date)
     expect((await listedJoins(s)).map(i => [i.userId, i.addressProven, typeof i.addressProvenAt])).toEqual([[String(held._id), true, 'string']])
+    // Mend 6: the confirmation ended every session of the account, the confirming one too, which got a fresh one.
+    const fresh = lastConfirmBody.token as string
+    expect(typeof fresh).toBe('string')
+    expect(await confirmAs(s, row.code, token, code)).toEqual([401, undefined])
     // Asked again: the same answer, and nothing written.
-    expect(await confirmAs(s, row.code, token, code)).toEqual([202, undefined])
+    expect(await confirmAs(s, row.code, fresh, code)).toEqual([202, undefined])
     // A member's join recorded without the code (as the last round's cloud did) is not proven, whatever the person's flag.
     await Invite.updateOne({ _id: row._id }, { $unset: { 'join.addressProvenAt': 1 } })
     expect((await listedJoins(s)).map(i => [i.addressProven, 'addressProvenAt' in i])).toEqual([[false, false]])
@@ -821,7 +831,7 @@ describe('B40, the cloud: an invitation that names a membership its server holds
     expect((await propose(s, proposal(s, { proposalId: String(held._id), targetEmail: lena.email, existingMember: true }))).status).toBe(200)
     const row: any = await Invite.findOne({ proposalId: String(held._id) }).lean().exec()
     const sent = mailsBeside()
-    const token = await signIn(s, lena.email)
+    let token = await signIn(s, lena.email)
     const fresh = async () => {
       const a = await acceptAs(s, row.code, token)
       expect([a.status, a.body?.joined]).toEqual([202, 'confirm'])
@@ -880,6 +890,8 @@ describe('B40, the cloud: an invitation that names a membership its server holds
     await anew()
     code = await fresh()
     expect(await confirm(code)).toEqual([202, undefined])
+    // Mend 6: the confirmation ended the confirming session too; this browser goes on with the fresh one it was given.
+    token = lastConfirmBody.token
     await Invite.updateOne({ _id: row._id }, { $set: { status: 'active', useCount: 0 }, $unset: { join: 1 } })
     expect(await confirm(code)).toEqual([409, 'confirmation_spent'])
     await unrecorded()
@@ -1857,27 +1869,32 @@ describe('B40 mend 5: a person whose member join is recorded is shared, and thei
     expect((await c.edit({ firstName: 'Lena B' })).status).toBe(200)
   })
 
-  it('a person whose password an administrator set cannot confirm until they set their own', async () => {
+  it('mend 6: a password an administrator set while the code was on its way dies at the confirmation, which sets the account\'s own', async () => {
     const c = await cast()
     await requestPasswordReset(c.lenaEmail)
     await resetPassword(resetTokenIn(c.sent.at(-1)), PW)
     const accepted = await acceptAs(c.s, c.row.code, await signIn(c.s, c.lenaEmail))
     expect(accepted.status).toBe(202)
     const code = codesTo(c.sent, c.lenaEmail).at(-1)!
-    // While the code is on its way, Ana sets the account's password (no join yet: she still may).
+    // While the code is on its way, Ana sets the account's password (no join yet: she still may), and signs in with it.
     const ana = `ana-chose-${crypto.randomUUID()}`
     expect((await c.edit({ password: ana })).status).toBe(200)
     expect((await Identity.findById(c.lena._id).lean().exec() as any).passwordSetBy).toBe('admin')
-    // Signed in with the password an administrator chose, the code does not record the join, and costs no try.
-    const withGiven = await signIn(c.s, c.lenaEmail, ana)
-    expect(await confirmAs(c.s, c.row.code, withGiven, code)).toEqual([403, 'own_password_required'])
-    expect((await Invite.findById(c.row._id).lean().exec() as any).join).toBeUndefined()
+    const anaSession = await signIn(c.s, c.lenaEmail, ana)
+    expect((await call(c.s.app, 'GET', '/api/auth/me', anaSession)).status).toBe(200)
+    // The code with a new password too short is refused, and costs no try.
+    expect(await confirmAs(c.s, c.row.code, anaSession, code, 'short')).toEqual([422, 'confirmation_password'])
     expect((await AuthToken.findOne({ purpose: 'member_confirmation', usedAt: null }).lean().exec() as any).attempts).toBe(0)
-    // She makes the password her own: then the same code records it.
-    const changed = await call(c.s.app, 'POST', '/api/auth/password', withGiven, { currentPassword: ana, newPassword: PW })
-    expect(changed.status).toBe(200)
-    expect(await confirmAs(c.s, c.row.code, ((await changed.json()) as any).token, code)).toEqual([202, undefined])
+    // Mend 5 asked "a password of her own" first; now the confirmation sets one, and takes the account over.
+    expect(await confirmAs(c.s, c.row.code, anaSession, code)).toEqual([202, undefined])
     expect((await Invite.findById(c.row._id).lean().exec() as any).join).toMatchObject({ identityId: c.lena._id, state: 'accepted' })
+    const after: any = await Identity.findById(c.lena._id).select('+password').lean().exec()
+    expect([after.passwordSetBy, after.passwordSetByOrgId, after.emailVerified]).toEqual(['self', undefined, true])
+    // Ana's password and session are over; the new password signs in, and the confirming browser has a fresh session.
+    expect((await call(c.s.app, 'POST', '/api/auth/login', undefined, { username: c.lenaEmail, password: ana })).status).toBe(401)
+    expect((await call(c.s.app, 'GET', '/api/auth/me', anaSession)).status).toBe(401)
+    expect(typeof (await signIn(c.s, c.lenaEmail, NEW_PW))).toBe('string')
+    expect((await call(c.s.app, 'GET', '/api/auth/me', lastConfirmBody.token)).status).toBe(200)
     expect((await c.edit({ password: `again-${crypto.randomUUID()}` })).status).toBe(403)
   })
 
@@ -1891,18 +1908,18 @@ describe('B40 mend 5: a person whose member join is recorded is shared, and thei
     const proof = { proposalId: invite.proposalId, targetEmail: invite.targetEmail, at: new Date() }
     // Ana's new password lands after the confirmation read Lena, before it records the join.
     expect((await c.edit({ password: `ana-chose-${crypto.randomUUID()}` })).status).toBe(200)
-    expect((await captureRejection(acceptNodeInvite(read, invite, org, proof.at, proof)))?.code).toBe('own_password_required')
+    expect((await captureRejection(acceptNodeInvite(read, invite, org, proof.at, proof, { passwordHash: Bun.password.hashSync(NEW_PW) })))?.code).toBe('own_password_required')
     expect(await Invite.findById(c.row._id).lean().exec()).toMatchObject({ status: 'active', useCount: 0 })
     expect((await Invite.findById(c.row._id).lean().exec() as any).join).toBeUndefined()
     // Her address, the same.
     const reread: any = await Identity.findById(c.lena._id).exec()
     expect((await c.edit({ email: `ana-box-${randomBytes(3).toString('hex')}@mail.test` })).status).toBe(200)
-    expect((await captureRejection(acceptNodeInvite(reread, invite, org, proof.at, proof)))?.code).toBe('invite_for_other_email')
+    expect((await captureRejection(acceptNodeInvite(reread, invite, org, proof.at, proof, { passwordHash: Bun.password.hashSync(NEW_PW) })))?.code).toBe('invite_for_other_email')
     expect((await Invite.findById(c.row._id).lean().exec() as any).join).toBeUndefined()
     // Unchanged since it was read, it records the join, and the person's row is written with it.
     await Identity.updateOne({ _id: c.lena._id }, { $set: { email: c.lenaEmail } })
     const back: any = await Identity.findById(c.lena._id).exec()
-    expect((await acceptNodeInvite(back, invite, org, proof.at, proof)).joined).toBe('pending')
+    expect((await acceptNodeInvite(back, invite, org, proof.at, proof, { passwordHash: Bun.password.hashSync(NEW_PW) })).joined).toBe('pending')
     expect((await Invite.findById(c.row._id).lean().exec() as any).join).toMatchObject({ identityId: c.lena._id, state: 'accepted' })
     expect((await Identity.findById(c.lena._id).lean().exec() as any).updatedAt.getTime()).toBeGreaterThan(back.updatedAt.getTime())
   })
@@ -2094,3 +2111,238 @@ describe('B40 mend 5: a raw duplicate key of an acceptance is a refusal', () => 
 async function accepted(s: Server, row: any, who: any): Promise<number> {
   return (await acceptAs(s, row.code, await signIn(s, who.email))).status
 }
+
+// ── Mend 6: the fifth review ────────────────────────────────────────────────────────────────────
+
+describe('B40 mend 6: the confirmation takes the account over (reset-grade), whatever was set before it', () => {
+  /** Lena's membership on the shop's server and its invitation; Ana, who also runs an organisation of her own on lgrai.app. */
+  async function stage() {
+    const s = await aLinkedServer()
+    const held = heldMembership(s, await builtinRoleIdOf(s.oid, 'member'))
+    await sendPage(s, [held])
+    const lenaEmail = `lena-${randomBytes(3).toString('hex')}@shop.test`
+    expect((await propose(s, proposal(s, { proposalId: String(held._id), targetEmail: lenaEmail, existingMember: true }))).status).toBe(200)
+    const row: any = await Invite.findOne({ proposalId: String(held._id) }).lean().exec()
+    const own = await createTestOrg({ name: 'Ana Own' } as any)
+    const anaOwn: any = await createTestUser(own._id, { role: 'admin', identityId: s.ana._id, email: s.ana.email } as any)
+    const anaToken = await bearerOf(anaOwn, s.ana)
+    const sent = mailsBeside()
+    return { s, held, row, own, anaToken, sent, lenaEmail }
+  }
+  const login = (s: Server, username: string, password: string) => call(s.app, 'POST', '/api/auth/login', undefined, { username, password })
+  const me = async (s: Server, token: string) => (await call(s.app, 'GET', '/api/auth/me', token)).status
+  const google = (email: string, providerId: string) => ({ provider: 'google', providerId, email, name: 'Lena Google', emailVerified: true })
+
+  /**
+   * Review 5, A: 1. Ana adds a user at Lena's address in her organisation; 2. signs in as it and makes its password hers
+   * (`passwordSetBy: self`); 3. Lena signs in with Google; 4. Lena accepts and confirms with the mailed code. Run with
+   * the address unproven, as Add user leaves it, and with it proven by a stored measure (so the provider's first proof
+   * ends nothing, and the confirmation alone must).
+   */
+  for (const provenBefore of [false, true]) {
+    it(`review 5, A: the attacker's password, sessions and tokens end at the confirmation, and no path signs them in (address ${provenBefore ? 'proven' : 'unproven'} before)`, async () => {
+      const t = await stage()
+      const given = `given-${crypto.randomUUID()}`
+      const added = await call(t.s.app, 'POST', `/api/org/${t.own._id}/user`, t.anaToken, { email: t.lenaEmail, username: 'lena-fake', password: given, firstName: 'Lena', lastName: 'Fake' })
+      expect(added.status).toBe(200)
+      const lenaThere: any = await User.findOne({ orgId: t.own._id, email: t.lenaEmail }).lean().exec()
+      const attackerPw = `attacker-${crypto.randomUUID()}`
+      const first: any = await (await login(t.s, t.lenaEmail, given)).json()
+      const changed = await call(t.s.app, 'POST', '/api/auth/password', first.token, { currentPassword: given, newPassword: attackerPw })
+      expect(changed.status).toBe(200)
+      const attackerToken = ((await changed.json()) as any).token as string
+      const person: any = await Identity.findOne({ email: t.lenaEmail }).lean().exec()
+      expect(person).toMatchObject({ passwordSetBy: 'self', emailVerified: false })
+      // What else the attacker may have left: an on-prem credential, and an open reset (it went to Lena's mailbox).
+      await OnpremCredential.create({ identityId: person._id, orgId: t.own._id, kind: 'password', verifier: Bun.password.hashSync(attackerPw), tvAtSet: person.tokenVersion, setAt: new Date() } as any)
+      await requestPasswordReset(t.lenaEmail)
+      const attackerFamilies = (await RefreshToken.find({ identityId: person._id }, { _id: 1 }).lean().exec()).map(r => r._id)
+      expect(attackerFamilies.length).toBeGreaterThan(0)
+      if (provenBefore) await Identity.updateOne({ _id: person._id }, { $set: { emailVerified: true, emailVerifiedAt: new Date() } })
+
+      // 3. Lena signs in with Google: the provider names her address.
+      const signedIn = await signInWithOAuth(google(t.lenaEmail, `g-lena-${randomBytes(3).toString('hex')}`) as any)
+      expect(signedIn.kind).toBe('session')
+      // Unproven before, the provider's first proof already ended the attacker's password (the cloud-wide rule); proven
+      // before, it changed nothing, and the attacker still signs in: the confirmation alone must end it.
+      expect((await login(t.s, t.lenaEmail, attackerPw)).status).toBe(provenBefore ? 200 : 401)
+      expect(await me(t.s, attackerToken)).toBe(provenBefore ? 200 : 401)
+      const lenaToken = await bearerOf(await User.findById(lenaThere._id).exec(), await Identity.findById(person._id).exec())
+
+      // 4. Lena accepts and confirms with the code mailed to her address, and the new password she chooses.
+      const accepted = await acceptAs(t.s, t.row.code, lenaToken)
+      expect([accepted.status, accepted.body?.joined]).toEqual([202, 'confirm'])
+      const before: any = await Identity.findById(person._id).lean().exec()
+      expect(await confirmAs(t.s, t.row.code, lenaToken, codesTo(t.sent, t.lenaEmail).at(-1)!)).toEqual([202, undefined])
+      expect((await Invite.findById(t.row._id).lean().exec() as any).join).toMatchObject({ identityId: person._id, state: 'accepted', addressProvenAt: expect.any(Date) })
+
+      // The account is Lena's alone: one password (hers), no provider link, a new token version, the address proven.
+      const after: any = await Identity.findById(person._id).select('+password').lean().exec()
+      expect([after.passwordSetBy, after.passwordSetByOrgId, after.emailVerified, after.oauthProviders, after.tokenVersion]).toEqual(['self', undefined, true, [], before.tokenVersion + 1])
+      expect(await Bun.password.verify(NEW_PW, after.password)).toBe(true)
+      // The legacy copy of her membership in Ana's organisation is the new one, and carries no provider link.
+      const copy: any = await User.findById(lenaThere._id).select('+password').lean().exec()
+      expect([await Bun.password.verify(NEW_PW, copy.password), copy.oauthProviders ?? []]).toEqual([true, []])
+      // Every session, refresh family, open token and on-prem credential set before it is over.
+      expect(await me(t.s, attackerToken)).toBe(401)
+      expect(await me(t.s, lenaToken)).toBe(401)
+      expect((await RefreshToken.find({ _id: { $in: attackerFamilies } }).lean().exec()).every(r => r.revokedAt instanceof Date)).toBe(true)
+      expect(await AuthToken.countDocuments({ identityId: person._id, usedAt: null })).toBe(0)
+      const onprem: any = await OnpremCredential.findOne({ identityId: person._id }).lean().exec()
+      expect([onprem.removedAt instanceof Date, onprem.verifier]).toEqual([true, undefined])
+
+      // The attacker cannot sign in by any path: the passwords they knew (by address and by their user name in their own
+      // organisation), a reset (it goes to Lena's mailbox only), their own Google account, and an administrator's edit.
+      for (const password of [attackerPw, given]) {
+        expect((await login(t.s, t.lenaEmail, password)).status).toBe(401)
+        expect((await call(t.s.app, 'POST', '/api/auth/login', undefined, { username: 'lena-fake', password, orgSlug: (t.own as any).slug })).status).toBe(401)
+      }
+      const mailsBefore = t.sent.length
+      await requestPasswordReset(t.lenaEmail)
+      expect(t.sent.slice(mailsBefore).map(mailedTo)).toEqual([t.lenaEmail])
+      expect((await captureRejection(signInWithOAuth(google(`ana-${randomBytes(3).toString('hex')}@mail.test`, 'g-ana') as any)))?.message).toContain('no LGR account')
+      for (const body of [{ password: `ana-again-${crypto.randomUUID()}` }, { email: `ana-box-${randomBytes(3).toString('hex')}@mail.test` }]) {
+        const r = await call(t.s.app, 'PUT', `/api/org/${t.own._id}/user/${lenaThere._id}`, t.anaToken, body)
+        expect({ body, answer: [r.status, ((await r.json()) as any).code] }).toEqual({ body, answer: [403, 'identity_shared'] })
+      }
+      // Lena: her new password signs in, and the confirming browser goes on with the fresh session it was given.
+      expect((await login(t.s, t.lenaEmail, NEW_PW)).status).toBe(200)
+      expect(await me(t.s, lastConfirmBody.token)).toBe(200)
+      expect(claimsOfToken(lastConfirmBody.token).tv).toBe(after.tokenVersion)
+    })
+  }
+
+  it('the legitimate member who signs in only with Google completes: sets a password, then signs in with it and with Google again', async () => {
+    const t = await stage()
+    const providerId = `g-only-${randomBytes(3).toString('hex')}`
+    const lena: any = await Identity.create({
+      email: t.lenaEmail, firstName: 'Lena', lastName: 'Google', isActive: true, emailVerified: true, emailVerifiedAt: new Date(),
+      oauthProviders: [{ provider: 'google', providerId, verified: true, linkedAt: new Date() }],
+    })
+    const token = await (await jwt()).sign({ ...identityClaims(lena), exp: Math.floor(Date.now() / 1000) + 3600 }) as string
+    const accepted = await acceptAs(t.s, t.row.code, token)
+    expect([accepted.status, accepted.body?.joined]).toEqual([202, 'confirm'])
+    expect(await confirmAs(t.s, t.row.code, token, codesTo(t.sent, t.lenaEmail).at(-1)!)).toEqual([202, undefined])
+    const after: any = await Identity.findById(lena._id).select('+password').lean().exec()
+    expect([after.passwordSetBy, after.oauthProviders, after.tokenVersion]).toEqual(['self', [], 1])
+    expect(claimsOfToken(lastConfirmBody.token)).toMatchObject({ iid: String(lena._id), tv: 1 })
+    expect((await login(t.s, t.lenaEmail, NEW_PW)).status).toBe(200)
+    // Google signs her in again and links back, her address being proven: her password and the version stay.
+    expect((await signInWithOAuth(google(t.lenaEmail, providerId) as any)).kind).toBe('choose')
+    const again: any = await Identity.findById(lena._id).select('+password').lean().exec()
+    expect([again.password, again.tokenVersion, again.oauthProviders.map((l: any) => l.providerId)]).toEqual([after.password, 1, [providerId]])
+  })
+
+  it('review 5, B (M16): a join recorded between the administrator\'s first check and its transaction refuses the edit there', async () => {
+    const t = await stage()
+    const given = `given-${crypto.randomUUID()}`
+    expect((await call(t.s.app, 'POST', `/api/org/${t.own._id}/user`, t.anaToken, { email: t.lenaEmail, username: 'lena-own', password: given, firstName: 'Lena', lastName: 'Own' })).status).toBe(200)
+    await requestPasswordReset(t.lenaEmail)
+    await resetPassword(resetTokenIn(t.sent.at(-1)), PW)
+    const lenaToken = await signIn(t.s, t.lenaEmail)
+    expect((await acceptAs(t.s, t.row.code, lenaToken)).status).toBe(202)
+    const code = codesTo(t.sent, t.lenaEmail).at(-1)!
+    const lenaThere = (await User.findOne({ orgId: t.own._id, email: t.lenaEmail }).exec())!
+    // The edit's first check reads the joins (none yet); Lena's confirmation records hers right after that read, before
+    // the edit's transaction.
+    const realFind = Invite.find
+    let fired = false
+    ;(Invite as any).find = function (this: unknown, ...args: unknown[]) {
+      const q: any = (realFind as any).apply(this, args)
+      if (!fired) {
+        fired = true
+        const exec = q.exec.bind(q)
+        q.exec = async () => {
+          const out = await exec()
+          expect(await confirmAs(t.s, t.row.code, lenaToken, code)).toEqual([202, undefined])
+          return out
+        }
+      }
+      return q
+    }
+    let refusal: any
+    try {
+      refusal = await captureRejection(applyAdminIdentityEdit(lenaThere, String(t.own._id), { password: `ana-chose-${crypto.randomUUID()}` }))
+    } finally {
+      ;(Invite as any).find = realFind
+    }
+    expect(fired).toBe(true)
+    expect(refusal?.code).toBe('identity_shared')
+    const after: any = await Identity.findById(lenaThere.identityId).select('+password').lean().exec()
+    expect([after.passwordSetBy, await Bun.password.verify(NEW_PW, after.password)]).toEqual(['self', true])
+    expect((await Invite.findById(t.row._id).lean().exec() as any).join).toMatchObject({ state: 'accepted' })
+  })
+
+  it('review 5, C: a join holds the person shared only while it can still give a membership', async () => {
+    const s = await aLinkedServer()
+    const own = await createTestOrg({ name: 'Own' } as any)
+    const lena = await aCloudPerson(`lena-${randomBytes(3).toString('hex')}@shop.test`, 'Lena')
+    await createTestUser(own._id, { identityId: lena._id, email: lena.email } as any)
+    const shared = async () => {
+      const one = !(await canOrgAdminManageCredentials(lena._id, own._id))
+      const many = (await peopleSharedElsewhere([lena._id], own._id)).has(String(lena._id))
+      expect(many).toBe(one)
+      return one
+    }
+    const held = heldMembership(s, await builtinRoleIdOf(s.oid, 'member'))
+    await sendPage(s, [held])
+    const row = await heldAndAccepted(s, held._id, lena)
+    const longAgo = new Date(Date.now() - 31 * 86_400_000)
+    const setJoin = (set: Record<string, unknown>) => Invite.updateOne({ _id: row._id }, { $set: set })
+    const setCopy = (set: Record<string, unknown>, unset: Record<string, unknown> = {}) => User.collection.updateOne({ _id: asId(held._id) }, { $set: set, ...(Object.keys(unset).length ? { $unset: unset } : {}) })
+    const cases: Array<[string, () => Promise<unknown>, boolean]> = [
+      ['accepted', () => setJoin({ 'join.state': 'accepted' }), true],
+      ['ended inside the window', () => setJoin({ 'join.state': 'ended', 'join.reason': 'home_changed' }), true],
+      ['ended past the window, its copy unlinked', () => setJoin({ 'join.acceptedAt': longAgo }), true],
+      ['ended past the window, its copy another person\'s', () => setCopy({ identityId: new mongoose.Types.ObjectId() }), false],
+      ['ended past the window, its copy gone', () => User.collection.deleteOne({ _id: asId(held._id) }), false],
+      ['joined, no copy', () => setJoin({ 'join.state': 'joined' }), false],
+      ['joined, its copy active', () => User.collection.insertOne({ ...held, email: lena.email, firstName: 'Lena', lastName: 'L', identityId: lena._id, isActive: true } as any), true],
+      ['joined, its copy switched off', () => setCopy({ isActive: false }), false],
+      ['refused', () => setJoin({ 'join.state': 'refused', 'join.reason': 'member_changed' }), false],
+    ]
+    for (const [name, apply, expected] of cases) {
+      await apply()
+      expect({ name, shared: await shared() }).toEqual({ name, shared: expected })
+    }
+  })
+
+  it('review 5, D: a page brings no link for a member\'s join without the proof of the mailbox', async () => {
+    const s = await aLinkedServer()
+    const held = heldMembership(s, await builtinRoleIdOf(s.oid, 'member'))
+    await sendPage(s, [held])
+    const lena = await aCloudPerson(`lena-${randomBytes(3).toString('hex')}@shop.test`, 'Lena')
+    await heldAndAccepted(s, held._id, lena)
+    await Invite.updateOne({ proposalId: String(held._id) }, { $unset: { 'join.addressProvenAt': 1 } })
+    const alarms = await unsanctioned(s)
+    await sendPage(s, [{ ...held, identityId: lena._id, updatedAt: new Date() }])
+    expect((await copyOf(held._id)).identityId).toBeUndefined()
+    expect(await unsanctioned(s)).toBe(alarms + 1)
+    // With the proof, the same page links it.
+    await Invite.updateOne({ proposalId: String(held._id) }, { $set: { 'join.addressProvenAt': new Date() } })
+    await sendPage(s, [{ ...held, identityId: lena._id, updatedAt: new Date() }])
+    expect(String((await copyOf(held._id)).identityId)).toBe(String(lena._id))
+  })
+
+  it('review 5, E: a member\'s invitation is refused by a registration and by a provider sign-in with its code', async () => {
+    const s = await aLinkedServer()
+    const held = heldMembership(s, await builtinRoleIdOf(s.oid, 'member'))
+    await sendPage(s, [held])
+    const email = `lena-${randomBytes(3).toString('hex')}@shop.test`
+    expect((await propose(s, proposal(s, { proposalId: String(held._id), targetEmail: email, existingMember: true }))).status).toBe(200)
+    const row: any = await Invite.findOne({ proposalId: String(held._id) }).lean().exec()
+    // The provider path, whatever the home.
+    const viaProvider = await captureRejection(getOrCreateUser(google(email, 'g-e') as any, (await Org.findById(s.oid).lean().exec() as any).slug, row.code))
+    expect((viaProvider as any)?.code).toBe('invite_invalid')
+    // Home on lgrai.app: the plain registration (the server's own registration path no longer takes it).
+    await OrgHome.updateOne({ orgId: s.oid }, { $set: { home: 'global', epoch: 2, state: 'active', since: new Date() } })
+    forgetAllHomes()
+    const res = await call(s.app, 'POST', '/api/auth/register', undefined, { email, username: 'lena', password: `pw-${crypto.randomUUID()}`, firstName: 'Lena', lastName: 'L', inviteCode: row.code })
+    expect([res.status, ((await res.json()) as any).code]).toEqual([400, 'invite_invalid'])
+    expect(await Identity.countDocuments({ email })).toBe(0)
+    expect(await User.countDocuments({ orgId: s.oid, email })).toBe(0)
+    expect(await Invite.findById(row._id).lean().exec()).toMatchObject({ status: 'active', useCount: 0 })
+  })
+})
+
+const claimsOfToken = (token: string) => JSON.parse(Buffer.from(String(token).split('.')[1], 'base64url').toString())

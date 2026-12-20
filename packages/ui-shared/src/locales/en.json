@@ -6405,7 +6405,8 @@
       "confirmation_spent": "This code no longer works: it lasts 15 minutes and is used once, and a change of your address or of the invitation ends it. Accept again for a new one.",
       "confirmation_attempts": "Too many wrong codes. Accept again for a new one.",
       "confirmation_limit": "Several codes were emailed in the last 15 minutes. Use the latest one, or wait a few minutes and accept again.",
-      "confirmation_not_sent": "The code could not be emailed just now. Try again in a moment."
+      "confirmation_not_sent": "The code could not be emailed just now. Try again in a moment.",
+      "confirmation_password": "Choose a new password of at least 12 characters. Confirming makes this account yours alone: every other password, linked sign-in and session of it ends."
     }
   },
   "orgSwitcher": {
@@ -6566,7 +6567,12 @@
       "expires": "Enter it below within 15 minutes.",
       "code": "Code",
       "submit": "Confirm and join",
-      "resend": "Email a new code"
+      "resend": "Email a new code",
+      "newPasswordWhy": "Confirming makes this account yours alone: choose its new password here. Every other password, linked sign-in (Google, Microsoft) and session of the account ends; you link your provider again by signing in with it.",
+      "newPassword": "New password",
+      "newPasswordHint": "At least 12 characters.",
+      "newPasswordAgain": "New password again",
+      "passwordsDiffer": "The two passwords differ."
     }
   },
   "mirror": {

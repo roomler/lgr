@@ -4,7 +4,8 @@ import type { ClientSession } from 'mongoose'
 import { homeOf } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { bornMembership } from '../replication/apply.js'
-import { IdentityError } from './identity.service.js'
+import { IdentityError, JOIN_WAIT_MS, endCredentialsOf } from './identity.service.js'
+import { forgetIdentity } from './session.service.js'
 import { inTransaction } from '../transaction.js'
 import { PERSON_FIELDS, identityChangeOf, type IdentityChange } from './identity-feed.service.js'
 
@@ -71,6 +72,11 @@ export interface MemberProof {
   at: Date
 }
 
+/** B40 (mend 6): what the confirmation of a member's invitation sets on the person: the new password they chose (a hash). */
+export interface MemberReset {
+  passwordHash: string
+}
+
 /**
  * Accept an invitation that the org's server proposed, as the signed-in person. `joinOrgByInvite` has
  * checked the invitation, its address and the person's own credential. Then, in order: the org's server
@@ -93,6 +99,14 @@ export interface MemberProof {
  * moves, and `email`). An admin's edit asks again in its own transaction, which writes the person too: of the two,
  * one gives way. A credential that changed meanwhile records nothing (`own_password_required`, or
  * `invite_for_other_email` for a changed address).
+ *
+ * B40 (mend 6): for a member's invitation the confirmation TAKES THE ACCOUNT OVER, in the same transaction (`reset`):
+ * the person's password becomes the new one they chose at the confirmation (`passwordSetBy: self`), their address is
+ * proven (`emailVerified`), every provider link goes, `tokenVersion` moves, and {@link endCredentialsOf} revokes every
+ * refresh family, removes every on-prem credential and ends every open reset, activation and confirmation token. So
+ * whoever set a credential on the account before (an administrator's "Add user", someone who changed its password, a
+ * session) holds nothing once the join is recorded, whatever the order in which those credentials were set. The join is
+ * recorded under the new `tokenVersion`: route 3 gives the server the person as the reset left them.
  */
 export async function acceptNodeInvite(
   identity: Pick<IIdentity, '_id' | 'email' | 'tokenVersion'>,
@@ -100,8 +114,9 @@ export async function acceptNodeInvite(
   org: IOrg,
   now = new Date(),
   proof?: MemberProof,
+  reset?: MemberReset,
 ): Promise<NodeJoinAnswer> {
-  if (invite.existingMember === true && !proof) throw new IdentityError('confirmation_spent')
+  if (invite.existingMember === true && (!proof || !reset?.passwordHash)) throw new IdentityError('confirmation_spent')
   if (!(await homeServerTakesJoins(org._id))) throw new IdentityError('home_unavailable')
   await assertNotMember(identity, org._id)
   const changed = new Error('the person changed')
@@ -118,13 +133,26 @@ export async function acceptNodeInvite(
       ).lean().exec()
       if (!row) return null
       // The person as the acceptance read them. The write always changes the row (one millisecond past its
-      // `updatedAt` at the least), so that it meets an admin's edit of the same person.
-      const held = await Identity.updateOne(
-        { _id: identity._id, tokenVersion: identity.tokenVersion ? identity.tokenVersion : { $in: [0, null] }, email: identity.email },
-        [{ $set: { updatedAt: { $add: [{ $max: ['$updatedAt', '$$NOW'] }, 1] } } }],
-        { session, timestamps: false },
-      ).exec()
+      // `updatedAt` at the least, or the reset of a member's confirmation), so that it meets an admin's edit of the same
+      // person.
+      const asRead = { _id: identity._id, tokenVersion: identity.tokenVersion ? identity.tokenVersion : { $in: [0, null] }, email: identity.email }
+      const held = reset
+        ? await Identity.updateOne(
+          asRead,
+          {
+            $set: { password: reset.passwordHash, passwordSetBy: 'self', passwordChangedAt: now, emailVerified: true, emailVerifiedAt: now, oauthProviders: [] },
+            $unset: { passwordSetByOrgId: 1 },
+            $inc: { tokenVersion: 1 },
+          },
+          { session },
+        ).exec()
+        : await Identity.updateOne(
+          asRead,
+          [{ $set: { updatedAt: { $add: [{ $max: ['$updatedAt', '$$NOW'] }, 1] } } }],
+          { session, timestamps: false },
+        ).exec()
       if (!held.matchedCount) throw changed
+      if (reset) await endCredentialsOf(identity._id, now, session, { password: reset.passwordHash, tokens: true })
       return row
     }, { attempts: 1 })
   } catch (err) {
@@ -138,6 +166,8 @@ export async function acceptNodeInvite(
     if (row && isOwnWaitingJoin(row, identity._id)) return { joined: 'pending', org }
     throw new IdentityError('invite_invalid')
   }
+  // Mend 6: this process stops honouring the person's sessions at once (the new `tokenVersion` ends them everywhere).
+  if (reset) forgetIdentity(identity._id)
   return { joined: 'pending', org }
 }
 
@@ -159,8 +189,8 @@ export async function endMemberInvitations(orgId: unknown, session: ClientSessio
 
 // ── A join that no server takes ─────────────────────────────────────────────────────────────────
 
-/** How long a join waits for its org's server after the acceptance, before it ends `not_taken`. */
-export const JOIN_WAIT_MS = 30 * 86_400_000
+/** How long a join waits for its org's server after the acceptance, before it ends `not_taken` (`identity.service.ts`). */
+export { JOIN_WAIT_MS }
 
 /** Why global ended a join that no server took: a fixed list, because the newcomer is shown it. */
 export const JOIN_ENDINGS = ['home_changed', 'not_taken'] as const

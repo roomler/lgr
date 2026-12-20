@@ -277,14 +277,34 @@ export async function joinOrgByInvite(identityId: unknown, code: string): Promis
   }
 }
 
+/** S-09: a password has at least 12 characters (the route's body says so too). */
+export const PASSWORD_MIN = 12
+
 /**
  * B40 (mend 4): the code mailed to the invited address at the acceptance of a member's invitation comes back, from the
- * signed-in person. The acceptance's checks hold again (the invitation names the person's address, their credential is
- * their own), then the code is redeemed (`member-confirmation.service#redeemMemberConfirmation`: one try counted, the
- * code, its bounds), and only then is the join recorded, with the proof (`acceptNodeInvite`). Asked again once it is
- * recorded, it answers the same and writes nothing.
+ * signed-in person. The acceptance's checks hold again (the invitation names the person's address), then the code is
+ * redeemed (`member-confirmation.service#redeemMemberConfirmation`: one try counted, the code, its bounds), and only
+ * then is the join recorded, with the proof (`acceptNodeInvite`). Asked again once it is recorded, it answers the same
+ * and writes nothing.
+ *
+ * B40 (mend 6): the confirmation is RESET-GRADE. Proving the mailbox here takes the account over: the person sets a
+ * new password in this same step (`newPassword`, checked before a try of the code is spent), and the record of the
+ * join, in its transaction, makes it the only credential of the account (`acceptNodeInvite`'s `reset`: every other
+ * password, provider link, session, refresh family, on-prem credential and open token ends). So no credential set
+ * before the confirmation, by anyone, in any order, survives it; mend 5's "a password of your own" check is no longer
+ * asked here, as the confirmation sets one. A person who signs in only with a provider sets a password here too, and
+ * links the provider again at their next provider sign-in (their address is proven now). Answers the person as the
+ * reset left them when it recorded the join (`identity`: the route gives this browser a fresh session on it, in the
+ * membership its session was in, `member`, while that is still theirs and active).
  */
-export async function confirmJoinByInvite(identityId: unknown, code: string, given: unknown): Promise<NodeJoinAnswer> {
+export async function confirmJoinByInvite(
+  identityId: unknown,
+  code: string,
+  given: unknown,
+  newPassword: unknown,
+  /** The membership the confirming session is in, if any: its fresh session is for it, while it is still theirs. */
+  sessionMemberId?: string,
+): Promise<NodeJoinAnswer & { identity?: IIdentity; member?: IUser | null }> {
   const identity = await Identity.findById(identityId).select('+password').exec()
   const invite = await inviteDao.findByCode(code)
   if (!identity || !invite || invite.origin !== 'node' || invite.existingMember !== true) throw new IdentityError('invite_invalid')
@@ -294,9 +314,14 @@ export async function confirmJoinByInvite(identityId: unknown, code: string, giv
   // B40 (mend 5): as at the acceptance, void once the org's home is lgrai.app; refused before a try of the code is spent.
   if (await isHomeHere(org._id)) throw new IdentityError('invite_invalid')
   if (!invite.targetEmail || normalizeEmail(invite.targetEmail) !== identity.email) throw new IdentityError('invite_for_other_email')
-  if (!hasOwnCredential(identity)) throw new IdentityError('own_password_required')
+  if (typeof newPassword !== 'string' || newPassword.length < PASSWORD_MIN || newPassword.length > 256) {
+    throw new IdentityError('confirmation_password')
+  }
+  const passwordHash = await Bun.password.hash(newPassword)
   const proof = await redeemMemberConfirmation(identity, invite, given)
-  return acceptNodeInvite(identity, invite, org, proof.at, proof)
+  const joined = await acceptNodeInvite(identity, invite, org, proof.at, proof, { passwordHash })
+  const member = sessionMemberId ? await User.findOne({ _id: sessionMemberId, identityId: identity._id, isActive: true }).exec() : null
+  return { ...joined, identity: (await Identity.findById(identity._id).exec()) ?? undefined, member }
 }
 
 /** Who adds a person (`addExistingMember`): the session's membership (`id`), its person (`iid`) and its role's grant. */

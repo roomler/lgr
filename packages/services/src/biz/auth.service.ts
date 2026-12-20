@@ -173,6 +173,9 @@ export async function register(
 
     const validation = inviteDao.validate(invite)
     if (!validation.valid) throw new Error(validation.reason || 'Invite is not valid')
+    // FR-20 B40 (mend 6, review 5 E): an invitation that names a membership an org's server holds makes no membership
+    // here, as `account.service#joinOrgByInvite` refuses it (its org moved back to lgrai.app, or it never was a server's).
+    if (invite.existingMember === true) throw new IdentityError('invite_invalid')
 
     if (invite.targetEmail && normalizeEmail(invite.targetEmail) !== normalizeEmail(input.email)) {
       throw new Error('This invite is for a different email address')

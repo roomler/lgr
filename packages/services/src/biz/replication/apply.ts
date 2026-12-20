@@ -255,7 +255,8 @@ function decide(st: Record<string, any> | null, page: Page): 'genesis' | 'apply'
  * joined by THIS person, or ended here (`not_taken`, `home_changed`: `JOIN_ENDINGS`), because a page
  * from the org's home is the server's word that the membership exists, which outranks global's
  * conclusion that nobody took the join, as a late `joined` acknowledgement does. A `refused` join
- * sanctions nothing. Nothing else: not the same person under another id or in another org.
+ * sanctions nothing, and a member's join (`existingMember`) without `join.addressProvenAt` neither (B40 mend 6).
+ * Nothing else: not the same person under another id or in another org.
  *
  * `person`: the person fields a copy takes when a join links it to its person here for the first time (B40: a
  * membership its server made before B29, whose copy held no person and the inert fields). The address only when
@@ -270,7 +271,12 @@ async function membership(db: Db, session: ClientSession, orgId: ObjectId, doc: 
     const join = await db.collection<any>('invites').findOne(
       {
         orgId, proposalId: doc._id, 'join.identityId': doc.identityId,
-        $or: [{ 'join.state': { $in: ['accepted', 'joined'] } }, { 'join.state': 'ended', 'join.reason': { $in: ['not_taken', 'home_changed'] } }],
+        $and: [
+          { $or: [{ 'join.state': { $in: ['accepted', 'joined'] } }, { 'join.state': 'ended', 'join.reason': { $in: ['not_taken', 'home_changed'] } }] },
+          // B40 (mend 6, review 5 D): a member's join sanctions the link only with the proof of the invited mailbox, as
+          // `linkHeld` asks at the acknowledgement.
+          { $or: [{ existingMember: { $ne: true } }, { 'join.addressProvenAt': { $type: 'date' } }] },
+        ],
       },
       { session, projection: { _id: 1 } },
     )

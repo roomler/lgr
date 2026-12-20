@@ -6405,7 +6405,8 @@
       "confirmation_spent": "Dieser Code gilt nicht mehr: Er gilt 15 Minuten und nur einmal, und eine Änderung Ihrer Adresse oder der Einladung beendet ihn. Nehmen Sie erneut an, um einen neuen zu erhalten.",
       "confirmation_attempts": "Zu viele falsche Codes. Nehmen Sie erneut an, um einen neuen zu erhalten.",
       "confirmation_limit": "In den letzten 15 Minuten wurden mehrere Codes gesendet. Verwenden Sie den neuesten, oder warten Sie einige Minuten und nehmen Sie erneut an.",
-      "confirmation_not_sent": "Der Code konnte gerade nicht gesendet werden. Versuchen Sie es gleich noch einmal."
+      "confirmation_not_sent": "Der Code konnte gerade nicht gesendet werden. Versuchen Sie es gleich noch einmal.",
+      "confirmation_password": "Wählen Sie ein neues Passwort mit mindestens 12 Zeichen. Mit der Bestätigung gehört dieses Konto nur Ihnen: Alle anderen Passwörter, verknüpften Anmeldungen und Sitzungen des Kontos enden."
     }
   },
   "orgSwitcher": {
@@ -6566,7 +6567,12 @@
       "expires": "Geben Sie ihn innerhalb von 15 Minuten unten ein.",
       "code": "Code",
       "submit": "Bestätigen und beitreten",
-      "resend": "Neuen Code senden"
+      "resend": "Neuen Code senden",
+      "newPasswordWhy": "Mit der Bestätigung gehört dieses Konto nur Ihnen: Wählen Sie hier sein neues Passwort. Alle anderen Passwörter, verknüpften Anmeldungen (Google, Microsoft) und Sitzungen des Kontos enden; Ihren Anbieter verknüpfen Sie wieder, indem Sie sich mit ihm anmelden.",
+      "newPassword": "Neues Passwort",
+      "newPasswordHint": "Mindestens 12 Zeichen.",
+      "newPasswordAgain": "Neues Passwort wiederholen",
+      "passwordsDiffer": "Die beiden Passwörter stimmen nicht überein."
     }
   },
   "mirror": {

@@ -8,6 +8,9 @@ import { inviteDao } from 'services/dao/invite.dao'
 import { orgDao } from 'services/dao/org.dao'
 import { userDao } from 'services/dao/user.dao'
 import { Identity, Invite } from 'db/models'
+import { sessionFor } from 'services/biz/auth.service'
+import { identityClaims } from 'services/biz/identity/session.service'
+import { SESSION_TTL_SECONDS, setSessionCookie } from '../auth/session-cookie.js'
 import { paginateQuery } from 'services/utils/pagination'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { IdentityError } from 'services/biz/identity/identity.service'
@@ -18,7 +21,7 @@ import { inviteUrl, isEmailAddress, mailInvite } from 'services/biz/invite-email
 import { heldMember, memberItemFree, memberRequestRefusal, proposeForMember, proposeInvitation } from 'services/biz/relay/invite-proposal.service'
 import { normalizeEmail } from 'services/biz/identity/email'
 import { listInvitations, withdrawInvitation } from 'services/biz/relay/invite-items.service'
-import { BEARER_REQUIRED, NOT_A_PERSON, bearerPresent, callerOf, enterOrg } from '../auth/session-answer.js'
+import { BEARER_REQUIRED, NOT_A_PERSON, bearerPresent, callerOf, enterOrg, grantRefreshToken } from '../auth/session-answer.js'
 
 /** The role an invitation gives, for display (`roleDisplay`); empty when it names none (FR-27 P3-9: no legacy key). */
 async function inviteRoleDisplay(invite: Pick<IInvite, 'orgId' | 'assignRoleId'>): Promise<string> {
@@ -116,10 +119,14 @@ export const inviteController = new Elysia()
    * FR-20 B40 (mend 4): the code mailed to the invited address when the signed-in person accepted a member's
    * invitation comes back. Only then is the join recorded (202 pending), proving that this person read the member's
    * mailbox at this acceptance. ⚠ Bearer only, as the acceptance.
+   *
+   * Mend 6: with the new password the person chose here, which the record makes the account's only credential: every
+   * session of the person ends, this one too, so this browser is given a fresh one where it is (`token`, the cookie and
+   * a refresh token), as a password change gives one.
    */
   .post(
     '/invite/:code/confirm',
-    async ({ params: { code }, body, user, person, headers, status }) => {
+    async ({ params: { code }, body, jwt, user, person, headers, cookie, status }) => {
       if (isLinkedMaster()) {
         const refusal = new IdentityError('accept_on_cloud')
         return status(refusal.status, { code: refusal.code, message: refusal.message, manageOn: linkedServer() })
@@ -128,14 +135,29 @@ export const inviteController = new Elysia()
       const caller = callerOf(user, person)
       if (!caller?.iid) return status(403, NOT_A_PERSON)
       try {
-        const joined = await confirmJoinByInvite(caller.iid, code, body.confirmation)
-        return status(202, { joined: joined.joined, org: { name: joined.org.name, slug: joined.org.slug } })
+        const joined = await confirmJoinByInvite(caller.iid, code, body.confirmation, body.newPassword, user?.id)
+        const answer = { joined: joined.joined, org: { name: joined.org.name, slug: joined.org.slug } }
+        if (!joined.identity) return status(202, answer)
+        const exp = caller.exp ?? Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS
+        if (joined.member) {
+          const claims = await sessionFor(joined.member, joined.identity)
+          const token: string = await jwt.sign({ ...claims, exp })
+          setSessionCookie(cookie, token, Math.max(0, exp - Math.floor(Date.now() / 1000)))
+          await grantRefreshToken(cookie, claims, headers)
+          return status(202, { ...answer, token, user: claims })
+        }
+        const personClaims = identityClaims(joined.identity)
+        await grantRefreshToken(cookie, personClaims, headers)
+        return status(202, { ...answer, token: await jwt.sign({ ...personClaims, exp }) })
       } catch (err) {
         if (err instanceof IdentityError) return status(err.status, { message: err.message, code: err.code })
         throw err
       }
     },
-    { body: t.Object({ confirmation: t.String({ minLength: 1, maxLength: 32 }) }) },
+    {
+      // S-09: the new password has at least 12 characters (the service says so in the person's words).
+      body: t.Object({ confirmation: t.String({ minLength: 1, maxLength: 32 }), newPassword: t.String({ maxLength: 256 }) }),
+    },
   )
   // Admin: list org invites
   .get(

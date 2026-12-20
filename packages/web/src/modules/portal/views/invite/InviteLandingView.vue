@@ -37,7 +37,27 @@
               data-testid="invite-confirm-code"
               @keyup.enter="confirm"
             />
-            <v-btn color="primary" block size="large" :loading="confirmingBusy" :disabled="!confirmation.trim()" data-testid="invite-confirm-submit" @click="confirm">
+            <!-- Mend 6: confirming takes the account over, so it sets the account's new password in the same step. -->
+            <div class="text-body-2 mb-2">{{ $t('invite.confirm.newPasswordWhy') }}</div>
+            <v-text-field
+              v-model="newPassword"
+              :label="$t('invite.confirm.newPassword')"
+              type="password"
+              autocomplete="new-password"
+              :hint="$t('invite.confirm.newPasswordHint')"
+              persistent-hint
+              data-testid="invite-confirm-password"
+            />
+            <v-text-field
+              v-model="newPasswordAgain"
+              :label="$t('invite.confirm.newPasswordAgain')"
+              type="password"
+              autocomplete="new-password"
+              :error-messages="passwordsDiffer ? [$t('invite.confirm.passwordsDiffer')] : []"
+              data-testid="invite-confirm-password-again"
+              @keyup.enter="confirm"
+            />
+            <v-btn color="primary" block size="large" :loading="confirmingBusy" :disabled="!canConfirm" data-testid="invite-confirm-submit" @click="confirm">
               {{ $t('invite.confirm.submit') }}
             </v-btn>
             <v-btn variant="text" block class="mt-2" :loading="joining" data-testid="invite-confirm-resend" @click="join">
@@ -198,6 +218,11 @@ const acceptedNow = ref(false)
 const confirming = ref(false)
 const confirmation = ref('')
 const confirmingBusy = ref(false)
+/** Mend 6: the account's new password, set with the code (S-09: at least 12 characters). */
+const newPassword = ref('')
+const newPasswordAgain = ref('')
+const passwordsDiffer = computed(() => !!newPasswordAgain.value && newPassword.value !== newPasswordAgain.value)
+const canConfirm = computed(() => !!confirmation.value.trim() && newPassword.value.length >= 12 && newPassword.value === newPasswordAgain.value)
 const card = computed(() => (inviteInfo.value ? landingCard(inviteInfo.value, acceptedNow.value) : null))
 const unavailable = computed(() => (card.value?.kind === 'unavailable' ? card.value : null))
 const offer = computed(() => (card.value?.kind === 'offer' ? card.value : null))
@@ -249,14 +274,20 @@ async function join() {
   }
 }
 
-/** FR-20 B40 (mend 4): the code from the mail. The join is recorded then, and this page says where it stands. */
+/**
+ * FR-20 B40 (mend 4): the code from the mail. The join is recorded then, and this page says where it stands.
+ * Mend 6: with the account's new password, which ends every other credential and session of it.
+ */
 async function confirm() {
-  if (!confirmation.value.trim() || confirmingBusy.value) return
+  if (!canConfirm.value || confirmingBusy.value) return
   confirmingBusy.value = true
   joinError.value = ''
   joinCode.value = ''
   try {
-    await confirmInvite(code.value, confirmation.value.trim())
+    const answer = await confirmInvite(code.value, confirmation.value.trim(), newPassword.value)
+    // Every session of the account ended with the confirmation, this tab's too: it goes on with the fresh one.
+    if (answer.token) appStore.replaceToken(answer.token)
+    newPassword.value = newPasswordAgain.value = ''
     sessionStorage.removeItem('lgr_invite_code')
     confirming.value = false
     acceptedNow.value = true
