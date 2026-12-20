@@ -2032,6 +2032,51 @@ never answered keeps the 502 of before: its outcome is unknown. The supervisor t
 around a handover (the block "The supervisor hands over"); until then a restart of the API alone is held by the
 refusal of its port. (B49)
 
+**FR-20.126 — The way back at the server, the five lines of a release, and the restore refused.** After its
+confirmation and while its way back is open (FR-20.123), a person goes back to the version before at the server
+with `lgr-server update back`, by a restart of the service, from disk, and nothing written is lost: the version
+before starts on the data as the version left it. Before the yes it says from which version to which, since when
+the version left is confirmed, that nothing is restored, that a till's open page meets the older API until it
+reloads (pay or empty open carts first), and that the helper returns by itself if the version before does not run.
+It is refused, with the reason and nothing written, before the confirmation (the watch's own verdict goes back
+then), once the version is settled, with no version before on disk, while another way back is watched, and where
+the version left says that the version before cannot read what it writes. It waits up to 60 s for fiscal work and
+background tasks in flight, as the helper's own way back does (FR-20.120), and is called off after that, saying that
+a receipt is printing or how many background tasks run; an API that gives no answer within 5 s is said to the
+person, with a sale under way at a till then of unknown outcome, and the way back goes on after a second yes. The
+way back is written in the update state before it is made: the version left, the version gone back to, who asked,
+why, and the ask from the shop's page or the cloud it answers. The version left goes on the failed list and stays
+the known good one meanwhile: it stays on disk, the helper that runs is its own, no update is looked for, and no
+other version is switched to. The helper watches the version gone back to by the watch's numbers; when it passes,
+it is the known good version, settled, and the mark ends. When it fails, the helper returns, once, to the version
+left, takes it off the failed list and says loudly that the way back failed; at the first start after that return
+the steps the version left had applied are applied again, once, so what the version before wrote is read in the
+version left's meaning. A run of the helper ended inside that watch is followed by one that takes it up: the
+supervisor wakes the helper, a minute apart at most, while a way back is marked, while an attempt of the version it
+runs is marked, and after the helper's own way back is marked and before it is made. The update state counts its
+ways back and keeps the names of the last 20 asks it took, and an ask it took already, or one that names a version
+that does not run, is acknowledged and not acted on. After a way back the status lists the steps of the version gone
+back from, as the migration records name them, that the version that runs may read in its own older meaning.
+
+A release's signed `HOME.json` carries five lines: whether its API knows standby, the oldest supervisor its API runs
+under, the oldest API its supervisor starts, the oldest version that reads what it writes while it is not settled,
+and the oldest desktop app it needs. The release build writes the first three and takes the last two from the
+release file a person writes (`packages/server/release.json`), read whole or refused, so no release is cut without
+them. A person's way back from a version to one older than its fourth line is refused, and `update apply` and an
+install say before they switch to such a version that it cannot be gone back from once it serves. The update's gate
+reads the fifth line of the version on disk that it is about to install, and holds while a till registered to the
+server and not revoked runs a desktop app below it, or one whose version is not known, or while the API cannot say:
+each such window counts toward the alarm after seven, and the reason names the till. `lgr-server update apply`
+judges the same line and refuses, naming the till; with no API to ask it says so and switches.
+
+The backup taken before an update is no step of any way back and stays for a database that will not open. A Replace
+from it counts, in each of its sections, the org's documents created or changed after it, and is refused when that
+is more than nothing, saying how many and where; a Merge, and a backup that was not taken before an update, are
+not refused for it. Known limits, as built: a person's way back inside the watch is refused, as the watch goes back
+by itself; a supervisor from before this does not wake the helper for a mark, which is then taken up at the
+service's next start; and the way back is by a restart, the handover in reverse being the block "The supervisor
+hands over". (B47)
+
 ---
 
 ## 6. Edge cases and traps
