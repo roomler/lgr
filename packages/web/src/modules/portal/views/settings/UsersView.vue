@@ -56,7 +56,7 @@
             <v-btn
               v-cap="'invites.manage'"
               v-bind="tip"
-              icon="mdi-account-arrow-up"
+              icon="mdi-email-plus"
               size="small"
               variant="text"
               :loading="memberInviting === String(item._id)"

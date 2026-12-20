@@ -1877,6 +1877,7 @@
         "expectedDate": "Expected date",
         "expenseAccountId": "Expense account",
         "experienceAtStart": "Experience at start",
+        "existingMember": "Member the server already holds",
         "expiresAt": "Expires at",
         "expiryDate": "Expiry date",
         "externalFromWarehouseId": "From external warehouse",

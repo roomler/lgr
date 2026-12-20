@@ -2552,6 +2552,7 @@
         "expectedDate": "Очекуван датум",
         "expenseAccountId": "Сметка за трошоци",
         "experienceAtStart": "Работен стаж при вработување",
+        "existingMember": "Член што серверот веќе го има",
         "expiresAt": "Истекува на",
         "expiryDate": "Рок на траење",
         "externalFromWarehouseId": "Од надворешен магацин",

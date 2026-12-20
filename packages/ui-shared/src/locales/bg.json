@@ -1877,6 +1877,7 @@
         "expectedDate": "Очаквана дата",
         "expenseAccountId": "Сметка за разходи",
         "experienceAtStart": "Трудов стаж при постъпване",
+        "existingMember": "Член, когото сървърът вече има",
         "expiresAt": "Изтича на",
         "expiryDate": "Срок на годност",
         "externalFromWarehouseId": "От външен склад",

@@ -2552,6 +2552,7 @@
         "expectedDate": "Erwartetes Datum",
         "expenseAccountId": "Aufwandskonto",
         "experienceAtStart": "Berufserfahrung bei Eintritt",
+        "existingMember": "Mitglied, das der Server bereits führt",
         "expiresAt": "Läuft ab am",
         "expiryDate": "Ablaufdatum",
         "externalFromWarehouseId": "Von externem Lager",
