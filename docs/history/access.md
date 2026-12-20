@@ -591,3 +591,47 @@ function does both, and every proof and every change goes through it.
   membership with no person, the resend limit, the list without the code), `restore-invite-codes.flow.test.ts` (probe
   F, a replace, a row that holds a stand-in), `backup-identities.flow.test.ts` (what an untrusted bundle admits),
   `unproven-address.flow.test.ts` (a correct code from a locked address), `add-existing-member.flow.test.ts`.
+
+### Mend 5: a proven address's credentials belong to its person (2026-12-20, #1411)
+
+The fourth review blocked on one finding. The coordinator's ruling: once a person has proven their address, nobody
+else chooses what signs in as them.
+
+- **G, the admin of the org planted before the proof** (blocked): Mallory makes lena@x a member of her org E, by a
+  registration through E's invitation or by "Add user", and E is that account's only org. Lena proves her address (the
+  activation link, or a reset), which ends Mallory's password. E still passed `canOrgAdminManageCredentials` (Lena
+  worked nowhere else), so Mallory set Lena's password (`PUT /org/E/user/:id`), signed in, made it her own and accepted
+  X's invitation as Lena. Now `identity.service.ts#adminCredentialsRefusal` is the one check an admin's write of someone
+  else's password or address asks: `identity_shared` as before, then `credentials_are_theirs` (409) for a proven address.
+  The admin may still correct the name, and mails a reset link instead (`POST /org/:orgId/user/:id/reset-link`,
+  `users.edit`, limited per address in a key of its own, so the person's own "Forgot password" keeps its allowance). The
+  users list marks a proven person (`addressProven`), and the edit dialog replaces the address by "Send a reset link".
+  Production's 81 people with an unproven address stay their admins' to manage. The admin paths that write another
+  person's credentials were searched: only `applyAdminIdentityEdit` does ("Add user" makes a new person only; the
+  `seed-user` and `import-regal-pz` scripts keep an existing person's password; on-prem credentials and provider links
+  are the person's own to set; `adminActivated` only ends a registrant's password).
+- **N1, the invitation mail's counter**: `POST /auth/invitations/:id/mail` counted every post under the invitation
+  alone before it asked whose it was, so a stranger spent its owner's allowance. Ownership is asked first
+  (`account.service.ts#ownInvitation`), the counter is keyed by the invitation and the person, and only a mail that went
+  out is counted.
+- **N2**: "Add now" for a person whose address nothing proved still attaches no membership, but the same click makes
+  (or reuses) an invitation pinned to the address with the chosen role and mails it: "We sent them an invitation to
+  confirm their email." Open question for goran: a staffer whose address is not a real mailbox can never prove it, so
+  can never join a second org.
+- **N3**: `/auth/orgs` named an invitation's org, slug and role to whoever held an account at an address nothing proved.
+  It now lists only that an invitation waits (`inviteId`, `confirmAddress`), and the mail names the org and, newly, the
+  role.
+- **N4** (accepted): an admin's set of a registrant's password before the switch-on keeps it, as "Add user" would, and
+  the first proof ends it.
+- **N5**: `addressTurns` also spends the person's open IdP codes (a master's redemption reads the person's current
+  `tokenVersion`, so a code issued before a proof signed in after it) and every OAuth hand-off, the person's or a
+  membership's. A pending OAuth registration names no person, and the links and codes were already ended.
+- **N6**: an untrusted restore never changes a live membership row. Such a bundle's rows with a live membership's id are
+  left out (`restore-bounds.ts#liveMembershipsKept`), its `User` section is written as a merge in either mode, and the
+  inspection names the live roles it holds otherwise (`admits.changedRoles`), which a replace rewrites. A trusted
+  restore of this install's own bundle restores whole, as before.
+- **The client address**: `X-Real-IP` is set by the nginx container on mars from `$remote_addr`, which replaces what a
+  client sent; DNS points at mars with no CDN in front, and the cluster's nodes have only private addresses, so the
+  NodePort is reached through that proxy alone. `client-ip.ts` needed no change.
+- Tests: `credentials-are-theirs.flow.test.ts` (G both ways, the list's mark, the reset link's limits, N1, N2, N3, N5),
+  `backup-identities.flow.test.ts` (N6, and the trusted replace), `add-existing-member.flow.test.ts` (N2).

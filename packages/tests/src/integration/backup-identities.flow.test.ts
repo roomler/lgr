@@ -329,13 +329,13 @@ describe('#1411: a person comes back with credentials only from a bundle this se
     const inspection: any = await inspectBundle(a.orgId, { type: 'path', path }, a.actor)
     expect(inspection.warnings.join(' ')).toContain('this server did not make this bundle')
     // #1411 (mend 4, finding 3): the operator sees whom it lets in: one person (Ana is live), by address, before the apply.
-    expect(inspection.admits).toEqual({ people: 1, addresses: ['lena.forged@people.test'], roles: [] })
+    expect(inspection.admits).toEqual({ people: 1, addresses: ['lena.forged@people.test'], roles: [], changedRoles: [] })
     expect(inspection.warnings.join(' ')).toContain('restoring it adds 1 people')
     expect(inspection.warnings.join(' ')).not.toContain('lena.forged@people.test')
     const applied: any = await applyRestore(a.orgId, { type: 'path', path }, { mode: 'merge', inspectionId: String(inspection._id), actor: a.actor })
     expect(applied.status).toBe('completed')
     expect(applied.warnings.join(' ')).toContain('this server did not make this bundle')
-    expect(applied.admits).toEqual({ people: 1, addresses: ['lena.forged@people.test'], roles: [] })
+    expect(applied.admits).toEqual({ people: 1, addresses: ['lena.forged@people.test'], roles: [], changedRoles: [] })
 
     const lena: any = await Identity.findById(planted).select('+password').lean().exec()
     expect([lena.email, lena.password, lena.passwordSetBy, lena.emailVerified, lena.emailVerifiedAt, lena.oauthProviders])
@@ -415,7 +415,7 @@ describe('#1411: a person comes back with credentials only from a bundle this se
     const inspection: any = await inspectBundle(a.orgId, { type: 'path', path }, a.actor)
     expect(inspection.warnings.join(' ')).toContain('its invitations, desktop keys and enrolment codes are not restored')
     // #1411 (mend 4, finding 3): the role it adds is named before the apply, so the operator sees what it admits.
-    expect(inspection.admits).toEqual({ people: 0, addresses: [], roles: [{ id: shadowRole, name: 'Shadow' }] })
+    expect(inspection.admits).toEqual({ people: 0, addresses: [], roles: [{ id: shadowRole, name: 'Shadow' }], changedRoles: [] })
     expect(inspection.warnings.join(' ')).toContain('1 roles (Shadow)')
     for (const mode of ['merge', 'replace'] as const) {
       const fresh: any = mode === 'merge' ? inspection : await inspectBundle(a.orgId, { type: 'path', path }, a.actor)
@@ -523,5 +523,72 @@ describe('#1411: a person comes back with credentials only from a bundle this se
     expect(applied.status).toBe('completed')
     expect(await Bun.password.verify(PASSWORD, String(await passwordOf(ana.identity._id)))).toBe(true)
     expect(((await Identity.findById(ana.identity._id).lean().exec()) as any).emailVerified).toBe(true)
+  })
+})
+
+/**
+ * #1411 (mend 5, N6): a bundle this server did not make never changes a LIVE membership row: not its role, not its status,
+ * not its person, by a merge or by a replace (`restore-bounds.ts#liveMembershipsKept`; the restore writes such a bundle's
+ * `User` section as a merge). Before, a row of the bundle with a live membership's id and its person was "allowed" and a
+ * replace wrote the bundle's role and status onto it. And the inspection names the live roles the bundle holds otherwise
+ * (`admits.changedRoles`): a replace rewrites those for every member holding one.
+ */
+describe('#1411 mend 5 (N6): an untrusted restore leaves every live membership as it is', () => {
+  it('a forged bundle that switches a member off, raises another\'s role and rewrites a live role changes no live row', async () => {
+    const a = await org('n6-forged')
+    const ana = await person('ana.n6@people.test', [a.orgId])
+    const boris = await person('boris.n6@people.test', [a.orgId])
+    const { absolutePath } = await bundleOf(a.orgId)
+    // A member who joined after the bundle: a replace of the bundle's memberships would delete them.
+    const late = await person('late.n6@people.test', [a.orgId])
+    const adminRole: any = await Role.findOne({ orgId: a.orgId, templateKey: 'admin' }).lean().exec()
+    const anaRow = String(ana.members[0]._id)
+    const borisRow = String(boris.members[0]._id)
+    const before = async () => (await User.find({ orgId: a.orgId }).select('+password').sort({ _id: 1 }).lean().exec())
+      .map((u: any) => JSON.stringify({ ...u, updatedAt: undefined }))
+    const live = await before()
+    const rewritten = String(ana.members[0].roleId ?? '')
+    const path = forged(absolutePath, a.orgId, 'n6.ndjson.zst', sections => {
+      sections.set('User', sections.get('User')!.map(u =>
+        String(u._id) === anaRow ? { ...u, roleId: String(adminRole._id), position: 'Owner now' }
+          : String(u._id) === borisRow ? { ...u, isActive: false, deactivatedAt: new Date().toISOString() }
+            : u))
+      sections.set('Role', sections.get('Role')!.map(r => (String(r._id) === rewritten ? { ...r, all: true, name: 'Everything' } : r)))
+    })
+
+    const inspection: any = await inspectBundle(a.orgId, { type: 'path', path }, a.actor)
+    expect(inspection.admits.changedRoles).toEqual([{ id: rewritten, name: 'Everything' }])
+    expect(inspection.warnings.join(' ')).toContain('a replace rewrites 1 of its roles (Everything)')
+    for (const mode of ['merge', 'replace'] as const) {
+      const fresh: any = mode === 'merge' ? inspection : await inspectBundle(a.orgId, { type: 'path', path }, a.actor)
+      const applied: any = await applyRestore(a.orgId, { type: 'path', path }, {
+        mode, inspectionId: String(fresh._id), actor: a.actor, ...(mode === 'replace' ? { confirmSlug: 'n6-forged' } : {}),
+      } as any)
+      expect([mode, applied.status]).toEqual([mode, 'completed'])
+      expect(applied.warnings.join(' ')).toContain('memberships of this bundle are live in this organisation and were left exactly as they are')
+      expect([mode, await before()]).toEqual([mode, live])
+      expect(await User.exists({ _id: late.members[0]._id, isActive: true })).toBeTruthy()
+    }
+  })
+
+  it('this server\'s own bundle still restores its memberships whole, a replace included', async () => {
+    const a = await org('n6-own')
+    const ana = await person('ana.n6own@people.test', [a.orgId])
+    const { absolutePath } = await bundleOf(a.orgId)
+    const dir = join(bundleDir(a.orgId), 'uploads')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'n6-own.ndjson.zst'), readFileSync(absolutePath))
+    // After the backup an administrator changed Ana's membership; the operator restores the org as it was.
+    await User.updateOne({ _id: ana.members[0]._id }, { $set: { position: 'Changed after the backup', isActive: false } }).exec()
+
+    const path = join('uploads', 'n6-own.ndjson.zst')
+    const inspection: any = await inspectBundle(a.orgId, { type: 'path', path }, a.actor)
+    expect(inspection.warnings.join(' ')).not.toContain('this server did not make this bundle')
+    const applied: any = await applyRestore(a.orgId, { type: 'path', path }, {
+      mode: 'replace', inspectionId: String(inspection._id), actor: a.actor, confirmSlug: 'n6-own',
+    } as any)
+    expect(applied.status).toBe('completed')
+    const row: any = await User.findById(ana.members[0]._id).lean().exec()
+    expect([row.position ?? null, row.isActive]).toEqual([ana.members[0].position ?? null, true])
   })
 })

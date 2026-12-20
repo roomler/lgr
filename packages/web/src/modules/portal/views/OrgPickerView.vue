@@ -56,10 +56,15 @@
           <v-list lines="two" class="py-0">
             <v-list-item v-for="i in invitations" :key="invitationKey(i)" rounded="lg" :disabled="!!busy && busy !== invitationKey(i)">
               <template #prepend>
-                <span class="org-initials org-initials--invite mr-4">{{ initials(i.name) }}</span>
+                <span class="org-initials org-initials--invite mr-4">
+                  <v-icon v-if="i.confirmAddress" size="small">mdi-email-outline</v-icon>
+                  <template v-else>{{ initials(i.name ?? '') }}</template>
+                </span>
               </template>
-              <v-list-item-title class="font-weight-medium">{{ i.name }}</v-list-item-title>
-              <v-list-item-subtitle>{{ roleLabel(i.role) }}</v-list-item-subtitle>
+              <!-- #1411 (mend 5, N3): to an address nothing proved, only that an invitation waits; its mail names the org and role. -->
+              <v-list-item-title v-if="i.confirmAddress" class="font-weight-medium" data-testid="org-picker-waiting-invite">{{ $t('orgSwitcher.inviteWaiting') }}</v-list-item-title>
+              <v-list-item-title v-else class="font-weight-medium">{{ i.name }}</v-list-item-title>
+              <v-list-item-subtitle v-if="!i.confirmAddress">{{ roleLabel(i.role ?? '') }}</v-list-item-subtitle>
               <!-- #1411 (mend 3): the address is not proven yet; the invitation page mails a code to it before it accepts.
                    Mend 4: listed without its code, so it is opened from the mail to the address, mailed again on request. -->
               <v-list-item-subtitle v-if="i.confirmAddress" class="text-warning" data-testid="org-picker-confirm-address">
@@ -240,7 +245,7 @@ async function join(i: Invitation) {
     if (isPendingJoin(answer)) {
       // FR-20 B29: a server's invitation. Nothing to enter until its server adds the person.
       invitations.value = invitations.value.filter(x => x.code !== i.code)
-      accepted.value = answer.org?.name || i.name
+      accepted.value = answer.org?.name || i.name || ''
       busy.value = ''
       return
     }

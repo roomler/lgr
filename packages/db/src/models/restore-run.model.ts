@@ -121,7 +121,8 @@ export interface IRestoreRun extends Document {
    * count, and their addresses, which only a system administrator is shown: `backup.controller.ts#forViewer`) and the
    * roles it adds (`restore-bounds.ts#untrustedAdmits`). Absent for a bundle this server made.
    */
-  admits?: { people: number; addresses: string[]; roles: Array<{ id: string; name: string }> }
+  /** #1411 (mend 4): whom an untrusted bundle adds; mend 5: and which live roles it rewrites (`changedRoles`). */
+  admits?: { people: number; addresses: string[]; roles: Array<{ id: string; name: string }>; changedRoles?: Array<{ id: string; name: string }> }
   error?: string
   /** Who did it. A restore always has a human actor — the scheduler never restores. */
   actorUserId?: Types.ObjectId
@@ -194,7 +195,12 @@ const restoreRunSchema = new Schema<IRestoreRun>(
     rollbackDetail: String,
     warnings: [String],
     admits: {
-      type: new Schema({ people: Number, addresses: [String], roles: [{ _id: false, id: String, name: String }] }, { _id: false }),
+      type: new Schema({
+        people: Number,
+        addresses: [String],
+        roles: [{ _id: false, id: String, name: String }],
+        changedRoles: [{ _id: false, id: String, name: String }],
+      }, { _id: false }),
       default: undefined,
     },
     error: String,

@@ -37,6 +37,7 @@ import {
   changePassword,
   createOrgForPerson,
   mailOwnInvitation,
+  ownInvitation,
   requestPasswordReset,
   resetPassword,
 } from 'services/biz/identity/account.service'
@@ -148,15 +149,19 @@ async function invitationsFor(identity: Pick<IIdentity, 'email' | 'emailVerified
   const roleOf = new Map(roles.map(r => [String(r._id), roleDisplay(r)]))
   return invites
     .filter(i => byId.has(String(i.orgId)) && !isWithheldInviteCode(i.code))
-    .map(i => ({
-      ...(confirmAddress ? { inviteId: String(i._id) } : { code: i.code }),
-      orgId: String(i.orgId),
-      name: byId.get(String(i.orgId))!.name,
-      slug: byId.get(String(i.orgId))!.slug,
-      role: (i.assignRoleId && roleOf.get(String(i.assignRoleId))) || '',
-      expiresAt: i.expiresAt,
-      ...(confirmAddress ? { confirmAddress: true } : {}),
-    }))
+    // #1411 (mend 5, N3): to a holder whose address nothing proved, only THAT an invitation waits: its `inviteId`, by
+    // which they ask for it to be mailed, and nothing that names its org or its role. The account's holder may not be
+    // the mailbox's reader, and an invitation tells who works where, as what; the mail to the address names both.
+    .map(i => confirmAddress
+      ? { inviteId: String(i._id), confirmAddress: true as const, expiresAt: i.expiresAt }
+      : {
+        code: i.code,
+        orgId: String(i.orgId),
+        name: byId.get(String(i.orgId))!.name,
+        slug: byId.get(String(i.orgId))!.slug,
+        role: (i.assignRoleId && roleOf.get(String(i.assignRoleId))) || '',
+        expiresAt: i.expiresAt,
+      })
 }
 
 export const authController = new Elysia({ prefix: '/auth' })
@@ -346,26 +351,37 @@ export const authController = new Elysia({ prefix: '/auth' })
   })
   /**
    * #1411 (mend 4): mail an invitation pinned to the signed-in person's address to that address again: the org picker
-   * lists one that asks the address confirmed first without its code (`invitationsFor`), and the person opens it from
-   * the mail. The same answer whether or not anything was mailed (another's invitation, a spent one), so it tells nothing
-   * of invitations that are not the person's; limited per invitation and per IP (`inviteMailRetryAfterSeconds`).
+   * lists one that asks the address confirmed first with nothing naming it (`invitationsFor`), and the person opens it
+   * from the mail. The same answer whether or not anything was mailed (another's invitation, a spent one), so it tells
+   * nothing of invitations that are not the person's. Mend 5 (N1): ownership is asked FIRST (`ownInvitation`); only
+   * then is the limit read, per invitation and person and per IP, and only a mail that went out is counted, so a
+   * stranger's posts never throttle the invitation's owner.
    */
   .post('/invitations/:inviteId/mail', async ({ params: { inviteId }, user, person, headers, status }) => {
     const iid = user?.iid ?? person?.iid
     if (!iid) return status(401, { message: 'Unauthorized' })
+    const answer = { message: 'If this invitation is yours, it is on its way to your address.' }
+    const own = await ownInvitation(iid, inviteId).catch(e => {
+      console.warn('Invitation lookup failed:', e)
+      return null
+    })
+    if (!own) return answer
     const ip = clientIp(headers)
     // A throttle that cannot be read fails OPEN, as the sign-in's does.
-    const retryAfter = await inviteMailRetryAfterSeconds(inviteId, ip).catch(e => {
+    const retryAfter = await inviteMailRetryAfterSeconds(inviteId, String(iid), ip).catch(e => {
       console.warn('Invitation mail throttle read failed:', e)
       return 0
     })
     if (retryAfter > 0) {
       return status(429, { message: 'Too many requests. Try again later.', code: 'too_many_attempts', retryAfterSeconds: retryAfter })
     }
-    await recordInviteMail(inviteId, ip).catch(e => console.warn('Invitation mail throttle write failed:', e))
-    await mailOwnInvitation(iid, inviteId).catch(e => console.warn('Invitation mail failed:', e))
-    return { message: 'If this invitation is yours, it is on its way to your address.' }
-  }, { params: t.Object({ inviteId: t.String({ maxLength: 24 }) }) })
+    const sent = await mailOwnInvitation(own).catch(e => {
+      console.warn('Invitation mail failed:', e)
+      return false
+    })
+    if (sent) await recordInviteMail(inviteId, String(iid), ip).catch(e => console.warn('Invitation mail throttle write failed:', e))
+    return answer
+}, { params: t.Object({ inviteId: t.String({ maxLength: 24 }) }) })
   /**
    * Enter one of the person's orgs. The answer is an ordinary org session for that membership:
    * the tenant guard and every permission check work on it exactly as on a sign-in's.

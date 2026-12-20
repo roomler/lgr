@@ -204,6 +204,16 @@ export async function requestPasswordReset(email: string): Promise<void> {
 }
 
 /**
+ * #1411 (mend 5, finding G): the address an administrator's "Send a reset link" goes to: the person's own, which the
+ * link proves when it comes back. Null for a membership with no person (before the migration).
+ */
+export async function personAddressOf(identityId: unknown): Promise<string | null> {
+  if (!identityId) return null
+  const person = await Identity.findById(identityId, { email: 1 }).lean().exec()
+  return person?.email ?? null
+}
+
+/**
  * Use a reset link: the password becomes the person's own, and the address is proven (they read
  * the mail), so a person still waiting for activation is live, with the memberships that waited
  * with them. Every other session and every other open link of theirs ends.
@@ -418,25 +428,47 @@ async function confirmAddressByInvite(
   return { joined: 'here', org: joined.org, member: joined.member, identity: fresh }
 }
 
+/** An open invitation pinned to the person's own address, as {@link ownInvitation} finds it. */
+export interface OwnInvitation {
+  invite: IInvite
+  org: IOrg
+}
+
 /**
- * #1411 (mend 4): mail an invitation pinned to the person's own address to that address again (the org picker lists one
- * that asks the address confirmed first without its code: `auth.controller.ts#invitationsFor`). Only an open invitation
- * pinned to their address, not a member's (B40's goes by its own mail) and not a bundle's stand-in; anything else mails
- * nothing, and the route answers the same. Resolves to nothing.
+ * #1411 (mend 4): the invitation this id names, if it is an open one pinned to the person's own address: not a member's
+ * (B40's goes by its own mail) and not a bundle's stand-in. Null for anything else, which the route answers as it
+ * answers the owner, so it tells nothing of invitations that are not the person's. Mend 5 (N1): asked BEFORE the mail's
+ * limit is read or counted, so a stranger's posts never spend the owner's allowance.
  */
-export async function mailOwnInvitation(identityId: unknown, inviteId: string): Promise<void> {
-  if (isLinkedMaster() || !/^[0-9a-f]{24}$/i.test(inviteId)) return
+export async function ownInvitation(identityId: unknown, inviteId: string): Promise<OwnInvitation | null> {
+  if (isLinkedMaster() || !/^[0-9a-f]{24}$/i.test(inviteId)) return null
   const identity = await Identity.findById(identityId, { email: 1 }).lean().exec()
-  if (!identity) return
+  if (!identity) return null
   const invite = await Invite.findOne({ _id: inviteId, targetEmail: identity.email, status: 'active', existingMember: { $ne: true } })
     .collation({ locale: 'en', strength: 2 })
     .exec()
-  if (!invite || !inviteDao.validate(invite).valid || isWithheldInviteCode(invite.code)) return
+  if (!invite || !inviteDao.validate(invite).valid || isWithheldInviteCode(invite.code)) return null
   const org = await Org.findById(invite.orgId).exec()
-  if (!org) return
+  return org ? { invite, org } : null
+}
+
+/**
+ * #1411 (mend 4): mail the person's own invitation ({@link ownInvitation}) to their address again: the org picker lists
+ * one that asks the address confirmed first with nothing naming its org or role (mend 5, N3:
+ * `auth.controller.ts#invitationsFor`), so the mail names both. Answers whether a mail went out (mend 5, N1: only such a
+ * mail is counted against the limit).
+ */
+export async function mailOwnInvitation({ invite, org }: OwnInvitation): Promise<boolean> {
   const inviter = invite.inviterId ? await User.findOne({ _id: invite.inviterId, orgId: invite.orgId }, { firstName: 1, lastName: 1 }).lean().exec() : null
   const inviterName = `${inviter?.firstName ?? ''} ${inviter?.lastName ?? ''}`.trim() || org.name
-  await mailInvite(invite, { _id: org._id, name: org.name, settings: { locale: org.settings?.locale, timezone: org.settings?.timezone } }, inviterName)
+  const role: any = invite.assignRoleId ? await Role.findOne({ _id: invite.assignRoleId, orgId: invite.orgId }, { name: 1 }).lean().exec() : null
+  const outcome = await mailInvite(
+    invite,
+    { _id: org._id, name: org.name, settings: { locale: org.settings?.locale, timezone: org.settings?.timezone } },
+    inviterName,
+    { roleName: role?.name },
+  )
+  return !!outcome?.sent
 }
 
 /** Who adds a person (`addExistingMember`): the session's membership (`id`), its person (`iid`) and its role's grant. */
@@ -470,7 +502,7 @@ export async function addExistingMember(
   actor: AddingActor,
   orgId: string,
   input: { email: string; roleId?: string },
-): Promise<{ member: IUser; reactivated: boolean }> {
+): Promise<AddedMember | InvitedToConfirm> {
   const org = await Org.findById(orgId).exec()
   if (!org || !(await isHomeHere(org._id))) throw new IdentityError('org_home_elsewhere')
   const roleId = input.roleId || (await roleWhenNoneNamed(actor, orgId))
@@ -485,7 +517,9 @@ export async function addExistingMember(
     throw new IdentityError('already_member')
   }
   if (!identity || !(await worksWith(actor.iid, identity._id, org._id))) throw new IdentityError('invite_instead')
-  if (!here && identity.emailVerified !== true) throw new IdentityError('invite_instead')
+  // #1411 (mend 5, N2): the refusal stays (nothing proved the address is this account's), but the same click mails the
+  // invitation that proves it: one step, not two.
+  if (!here && identity.emailVerified !== true) return inviteToConfirm(actor, org, address, roleId)
 
   const start = await startingRoleOf(org._id, { roleId })
   let member: IUser
@@ -530,6 +564,44 @@ export async function addExistingMember(
     ],
   })
   return { member, reactivated: !!here }
+}
+
+/** What an add made: the membership, and whether it was one switched off and now on again. */
+export interface AddedMember {
+  member: IUser
+  reactivated: boolean
+}
+
+/** #1411 (mend 5, N2): what an add of a person whose address nothing proved did instead: it mailed them an invitation. */
+export interface InvitedToConfirm {
+  invited: true
+  invite: IInvite
+  /** Whether the mail went out (`mailInvite`'s outcome). */
+  email: Awaited<ReturnType<typeof mailInvite>>
+}
+
+/**
+ * #1411 (mend 5, N2): "Add now" for a person the actor works with whose address nothing proved. No membership is attached
+ * (an account at an address proves nothing of its mailbox: finding 6), but the click is not wasted: an invitation pinned
+ * to the address, with the role chosen, is made (or the org's open one for that address and role is reused) and mailed.
+ * Accepting it mails the code that proves the address (`confirmsAddressFirst`), and joins only then. ⚠ goran's open
+ * question: a staffer whose address is not a real mailbox can never prove it, so never joins a second org this way.
+ */
+async function inviteToConfirm(actor: AddingActor, org: IOrg, address: string, roleId: string): Promise<InvitedToConfirm> {
+  const open = await Invite.findOne({ orgId: org._id, targetEmail: address, assignRoleId: roleId, status: 'active', existingMember: { $ne: true } })
+    .sort({ createdAt: -1 })
+    .exec()
+  const reuse = open && inviteDao.validate(open).valid && !isWithheldInviteCode(open.code) ? open : null
+  const invite = reuse ?? (await inviteDao.createInvite({ orgId: String(org._id), inviterId: actor.id, targetEmail: address, assignRoleId: roleId }))
+  if (!reuse) {
+    await recordAuditEntry({
+      orgId: String(org._id), userId: actor.id, action: 'create', module: 'admin', entityType: 'invite', entityId: String(invite._id), entityName: address,
+    })
+  }
+  const inviter = await User.findOne({ _id: actor.id, orgId: org._id }, { firstName: 1, lastName: 1, email: 1 }).lean().exec()
+  const inviterName = `${inviter?.firstName ?? ''} ${inviter?.lastName ?? ''}`.trim() || inviter?.email || 'LGR'
+  const email = await mailInvite(invite, { _id: org._id, name: org.name, settings: { locale: org.settings?.locale, timezone: org.settings?.timezone } }, inviterName)
+  return { invited: true, invite, email }
 }
 
 /** The role an add that names none gives: the org's default when the actor may give it, else the built-in Member (as an invitation). */

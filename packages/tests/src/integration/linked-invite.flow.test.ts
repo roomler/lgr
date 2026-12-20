@@ -629,6 +629,16 @@ const mailedTo = (m: any): string => m?.personalizations?.[0]?.to?.[0]?.email ??
 const codeIn = (m: any): string => (JSON.stringify(m ?? {}).match(/\b([A-HJ-NP-Z2-9]{4})-([A-HJ-NP-Z2-9]{4})\b/) ?? []).slice(1).join('')
 /** The confirmation mails sent to an address, newest last. */
 const codesTo = (sent: any[], address: string) => sent.filter(m => mailedTo(m) === address && codeIn(m)).map(codeIn)
+/**
+ * #1411 mend 5: the person makes the account's password their own (`passwordSetBy: self`) WITHOUT proving the address:
+ * a password change, never a reset. A proven address's password is no administrator's to set any more
+ * (`credentials_are_theirs`), so the tests of an administrator's edit while a code is on its way start from this.
+ */
+async function ownPasswordUnproven(s: Server, email: string, given: string): Promise<void> {
+  const first: any = await (await call(s.app, 'POST', '/api/auth/login', undefined, { username: email, password: given })).json()
+  expect((await call(s.app, 'POST', '/api/auth/password', first.token, { currentPassword: given, newPassword: PW })).status).toBe(200)
+  expect(await Identity.findOne({ email }).lean().exec()).toMatchObject({ passwordSetBy: 'self', emailVerified: false })
+}
 const signIn = async (s: Server, email: string, password = PW) =>
   ((await (await call(s.app, 'POST', '/api/auth/login', undefined, { username: email, password })).json()) as any).token as string
 /** Accept an invitation by its code, as the session's person: the status, the refusal's code, and the body. */
@@ -1875,8 +1885,7 @@ describe('B40 mend 5: a person whose member join is recorded is shared, and thei
 
   it('mend 6: a password an administrator set while the code was on its way dies at the confirmation, which sets the account\'s own', async () => {
     const c = await cast()
-    await requestPasswordReset(c.lenaEmail)
-    await resetPassword(resetTokenIn(c.sent.at(-1)), PW)
+    await ownPasswordUnproven(c.s, c.lenaEmail, c.given)
     const accepted = await acceptAs(c.s, c.row.code, await signIn(c.s, c.lenaEmail))
     expect(accepted.status).toBe(202)
     const code = codesTo(c.sent, c.lenaEmail).at(-1)!
@@ -1906,8 +1915,7 @@ describe('B40 mend 5: a person whose member join is recorded is shared, and thei
 
   it('a credential that changed between the confirmation\'s read and its record records nothing (an administrator\'s edit at that moment)', async () => {
     const c = await cast()
-    await requestPasswordReset(c.lenaEmail)
-    await resetPassword(resetTokenIn(c.sent.at(-1)), PW)
+    await ownPasswordUnproven(c.s, c.lenaEmail, c.given)
     const read: any = await Identity.findById(c.lena._id).exec()
     const invite: any = await Invite.findById(c.row._id).exec()
     const org: any = await Org.findById(c.s.oid).exec()
@@ -2243,17 +2251,16 @@ describe('B40 mend 6: the confirmation takes the account over (reset-grade), wha
     const t = await stage()
     const given = `given-${crypto.randomUUID()}`
     expect((await call(t.s.app, 'POST', `/api/org/${t.own._id}/user`, t.anaToken, { email: t.lenaEmail, username: 'lena-own', password: given, firstName: 'Lena', lastName: 'Own' })).status).toBe(200)
-    await requestPasswordReset(t.lenaEmail)
-    await resetPassword(resetTokenIn(t.sent.at(-1)), PW)
+    await ownPasswordUnproven(t.s, t.lenaEmail, given)
     const lenaToken = await signIn(t.s, t.lenaEmail)
     expect((await acceptAs(t.s, t.row.code, lenaToken)).status).toBe(202)
     const code = codesTo(t.sent, t.lenaEmail).at(-1)!
     const lenaThere = (await User.findOne({ orgId: t.own._id, email: t.lenaEmail }).exec())!
-    // The edit's first check reads the joins (none yet); Lena's confirmation records hers right after that read, before
-    // the edit's transaction.
-    const realFind = Invite.find
+    // The edit's first check reads the joins (none yet) and the address (unproven yet: #1411 mend 5 asks it last); Lena's
+    // confirmation records her join, and proves her address, right after that read, before the edit's transaction.
+    const realFind = Identity.exists
     let fired = false
-    ;(Invite as any).find = function (this: unknown, ...args: unknown[]) {
+    ;(Identity as any).exists = function (this: unknown, ...args: unknown[]) {
       const q: any = (realFind as any).apply(this, args)
       if (!fired) {
         fired = true
@@ -2270,7 +2277,7 @@ describe('B40 mend 6: the confirmation takes the account over (reset-grade), wha
     try {
       refusal = await captureRejection(applyAdminIdentityEdit(lenaThere, String(t.own._id), { password: `ana-chose-${crypto.randomUUID()}` }))
     } finally {
-      ;(Invite as any).find = realFind
+      ;(Identity as any).exists = realFind
     }
     expect(fired).toBe(true)
     expect(refusal?.code).toBe('identity_shared')

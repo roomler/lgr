@@ -121,6 +121,15 @@ async function mallorysGoogleFindsNothing(google: any) {
   expect(err?.code).toBe('no_account')
 }
 
+/**
+ * #1411 mend 5: an admin changes only an address nothing proved (`credentials_are_theirs`). Probes E and E2 hold the
+ * change of address itself, so Mallory's m2 is made unproven again with her verified link on it, as an account that holds
+ * a link nothing proved (one linked before #1407, or copied by the identity migration).
+ */
+async function unproveForTheChange(m2: string) {
+  await Identity.updateOne({ email: m2 }, { $set: { emailVerified: false }, $unset: { emailVerifiedAt: 1 } }).exec()
+}
+
 describe('#1411 mend 4: probes E and E2', () => {
   it('probe E: the change of address ends Mallory\'s verified link and session; Lena\'s reset leaves her no way in', async () => {
     const { E, m2, google, memberId } = await mallorysSecondAccount()
@@ -130,6 +139,12 @@ describe('#1411 mend 4: probes E and E2', () => {
     expect((await call('GET', '/api/auth/orgs', undefined, session.body.token)).status).toBe(200)
     const lena = `${next('lena')}@x.test`
 
+    // #1411 mend 5 (G): her Google proved m2, so the address is the account's person's: no admin changes it, E's own
+    // included. That closes probe E at its first step.
+    const refused = await call('PUT', `/api/org/${E.orgId}/user/${memberId}`, { email: lena }, E.token)
+    expect([refused.status, refused.body?.code]).toEqual([409, 'credentials_are_theirs'])
+    // The change itself, on an account whose verified link nothing proved (one linked before #1407, or by a migration).
+    await unproveForTheChange(m2)
     expect((await call('PUT', `/api/org/${E.orgId}/user/${memberId}`, { email: lena }, E.token)).status).toBe(200)
     const atLena = await personOf(lena)
     // The change carries no proof and no provider link across it, and ends every session.
@@ -147,8 +162,9 @@ describe('#1411 mend 4: probes E and E2', () => {
   })
 
   it('probe E2: the same through Lena\'s Google, the provider\'s first proof: only her link is left', async () => {
-    const { E, google, memberId } = await mallorysSecondAccount()
+    const { E, m2, google, memberId } = await mallorysSecondAccount()
     const lena = `${next('lena')}@x.test`
+    await unproveForTheChange(m2)
     expect((await call('PUT', `/api/org/${E.orgId}/user/${memberId}`, { email: lena }, E.token)).status).toBe(200)
     const lenaGoogle = googleOf(lena)
     await signInWithOAuth(lenaGoogle as any)
@@ -282,8 +298,9 @@ describe('#1411 mend 4 (finding 6): the person\'s list never discloses the code 
     const other: any = await inviteDao.createInvite({ orgId: X.orgId, inviterId: String(X.member._id), targetEmail: `${next('someone')}@x.test` } as any)
     const session = await login(lena, password)
     const listed = await call('GET', '/api/auth/orgs', undefined, session.body.token)
-    const item = listed.body.invitations.find((i: any) => i.orgId === X.orgId)
-    expect(item).toMatchObject({ confirmAddress: true, inviteId: String(invite._id) })
+    const item = listed.body.invitations.find((i: any) => i.inviteId === String(invite._id))
+    // #1411 mend 5 (N3): nothing that names the org or the role either.
+    expect(item).toEqual({ confirmAddress: true, inviteId: String(invite._id) })
     expect(item.code).toBeUndefined()
     expect(JSON.stringify(listed.body)).not.toContain(invite.code)
 

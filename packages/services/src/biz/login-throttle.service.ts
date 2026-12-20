@@ -105,6 +105,22 @@ export async function recordPasswordResetRequest(email: string, ip?: string): Pr
   await bump(resetKeys(email, ip), { backoff: false })
 }
 
+/**
+ * #1411 (mend 5): an administrator's "Send a reset link" (`POST /org/:orgId/user/:id/reset-link`), limited per address
+ * in a key of its own: no inbox is flooded, and the person's own "Forgot password" keeps its whole allowance.
+ */
+const adminResetKey = (email: string) => `reset-admin:${email.trim().toLowerCase()}`
+
+export async function adminResetRetryAfterSeconds(email: string): Promise<number> {
+  if (!loginThrottleEnabled()) return 0
+  return lockedFor([adminResetKey(email)])
+}
+
+export async function recordAdminReset(email: string): Promise<void> {
+  if (!loginThrottleEnabled()) return
+  await bump([{ key: adminResetKey(email), max: RESETS_PER_ADDRESS }], { backoff: false })
+}
+
 // ── Activation links (#1411, mend 2) ─────────────────────────────────────────────────────────
 //
 // `POST /auth/activate` takes a code from a mailed link. A code is 256 bits, so this is not what stops a guess (the size
@@ -168,20 +184,30 @@ export async function recordActivationResend(email: string, ip?: string): Promis
   await bump(resendKeys(email, ip), { backoff: false })
 }
 
-function inviteMailKeys(inviteId: string, ip?: string): Keyed[] {
-  const keys: Keyed[] = [{ key: `invite-mail:${inviteId.trim().toLowerCase()}`, max: RESETS_PER_ADDRESS }]
+/**
+ * #1411 (mend 5, N1): keyed by the invitation AND the person asking (`invite-mail:<invite>|<person>`), and counted only for
+ * a mail that went out (`auth.controller.ts`): a stranger's posts for an invitation that is not theirs mail nothing,
+ * count nothing, and so never throttle its owner.
+ */
+function inviteMailKeys(inviteId: string, identityId: string, ip?: string): Keyed[] {
+  const keys: Keyed[] = [{ key: `invite-mail:${inviteId.trim().toLowerCase()}|${identityId.trim().toLowerCase()}`, max: RESETS_PER_ADDRESS }]
   if (ip) keys.push({ key: `invite-mail-ip:${ip}`, max: config.loginThrottle.perIp })
   return keys
 }
 
-export async function inviteMailRetryAfterSeconds(inviteId: string, ip?: string): Promise<number> {
-  if (!loginThrottleEnabled()) return 0
-  return lockedFor(inviteMailKeys(inviteId, ip).map(k => k.key))
+/** The keys a mailed invitation counts under ({@link inviteMailKeys}), for the tests. */
+export function inviteMailKeysOf(inviteId: string, identityId: string, ip?: string): string[] {
+  return inviteMailKeys(inviteId, identityId, ip).map(k => k.key)
 }
 
-export async function recordInviteMail(inviteId: string, ip?: string): Promise<void> {
+export async function inviteMailRetryAfterSeconds(inviteId: string, identityId: string, ip?: string): Promise<number> {
+  if (!loginThrottleEnabled()) return 0
+  return lockedFor(inviteMailKeys(inviteId, identityId, ip).map(k => k.key))
+}
+
+export async function recordInviteMail(inviteId: string, identityId: string, ip?: string): Promise<void> {
   if (!loginThrottleEnabled()) return
-  await bump(inviteMailKeys(inviteId, ip), { backoff: false })
+  await bump(inviteMailKeys(inviteId, identityId, ip), { backoff: false })
 }
 
 // ── The counters ────────────────────────────────────────────────────────────────────────────

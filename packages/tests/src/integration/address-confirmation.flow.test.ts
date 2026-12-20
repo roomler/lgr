@@ -80,7 +80,9 @@ async function mallorysTurn(lena: string, password: string, invite: any, xOrgId:
   expect(session.status).toBe(200)
   const token = session.body.token as string
   const listed = await call('GET', '/api/auth/orgs', undefined, token)
-  expect(listed.body.invitations.find((i: any) => i.orgId === xOrgId)).toMatchObject({ confirmAddress: true })
+  // #1411 mend 5 (N3): listed by its id only, nothing naming X or the role.
+  expect(listed.body.invitations.find((i: any) => i.inviteId === String(invite._id))).toEqual({ confirmAddress: true, inviteId: String(invite._id) })
+  expect(JSON.stringify(listed.body.invitations)).not.toContain(xOrgId)
 
   const mailsBefore = mailbox.sent.length
   const accepted = await post(`/api/invite/${invite.code}/accept`, {}, token)

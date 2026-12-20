@@ -986,7 +986,7 @@ export async function applyRestore(
       const docs = await personalData.prepare(name, rawDocs, rawDocs.map(d => remapDoc(d, remapTo, String(manifest.orgId), idMap)))
       touched.push(name)
 
-      if (opts.mode === 'replace') {
+      if (opts.mode === 'replace' && !(untrusted && name === 'User')) {   // #1411 mend 5 (N6): `liveMembershipsKept`
         const del: any = await model.collection.deleteMany({
           orgId: new mongoose.Types.ObjectId(String(orgId)),
         })

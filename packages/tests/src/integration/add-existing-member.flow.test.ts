@@ -9,7 +9,7 @@ import { builtinRoleIdOf, createTestOrg, createTestUser } from '../helpers/facto
 import { captureRejection } from '../helpers/capture-rejection'
 import { createApiApp } from '../../../api/src/api.js'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
-import { AuditLog, AuthToken, Identity, Org, OrgHome, Role, User } from 'db/models'
+import { AuditLog, AuthToken, Identity, Invite, Org, OrgHome, Role, User } from 'db/models'
 import { forgetAllHomes, homeNewOrg, isHomeHere } from 'db/home/home'
 import { forgetMember, forgetRole } from 'services/biz/access/live'
 import { inviteDao } from 'services/dao/invite.dao'
@@ -115,16 +115,17 @@ async function shops() {
 }
 
 describe('#1411 mend 4 (finding 6): an account whose address nothing proved', () => {
-  it('gets no new membership by an add: the one answer, invite_instead, and the invitation proves the address', async () => {
+  it('gets no new membership by an add: the same click mails the invitation, which proves the address (mend 5, N2)', async () => {
     const A = await org('shop-a')
     const B = await org('shop-b')
     const actor = await person('owner', [{ org: A }, { org: B }])
     const staff = await person('staff', [{ org: A, role: 'member' }], { proven: false })
     const actorB = await sessionIn(actor.email, B)
     const res = await add(actorB, B, { email: staff.email })
-    // The same answer as no account: the dialog offers the invitation, whose acceptance mails a code to the address.
-    expect([res.status, res.body?.code]).toEqual([422, 'invite_instead'])
+    // No membership: an invitation pinned to the address, whose acceptance mails a code to it. One step, not two.
+    expect([res.status, res.body?.invited, res.body?.message]).toEqual([200, true, 'We sent them an invitation to confirm their email.'])
     expect(await User.exists({ orgId: B._id, identityId: staff.identity._id })).toBeNull()
+    expect(await Invite.countDocuments({ orgId: B._id, targetEmail: staff.email, status: 'active' })).toBe(1)
     // Proven, the same person is added at once.
     await Identity.updateOne({ _id: staff.identity._id }, { $set: { emailVerified: true } }).exec()
     expect((await add(actorB, B, { email: staff.email })).status).toBe(200)

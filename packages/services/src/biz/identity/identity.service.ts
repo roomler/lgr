@@ -1,4 +1,4 @@
-import { AuthToken, Code, Identity, Invite, OnpremCredential, RefreshToken, User, type IIdentity, type IUser, type PasswordSetBy } from 'db/models'
+import { AuthToken, Code, Identity, IdpCode, Invite, OAuthHandoff, OnpremCredential, RefreshToken, User, type IIdentity, type IUser, type PasswordSetBy } from 'db/models'
 import { homeScope } from 'db/home/home'
 import type { ClientSession, Types } from 'mongoose'
 import { logger } from '../../logger/logger.js'
@@ -77,6 +77,8 @@ export type IdentityRefusal =
   | 'confirmation_not_sent'
   // FR-20 B40 (mend 6): the confirmation takes the account over, so it sets a new password in the same step
   | 'confirmation_password'
+  // #1411 (mend 5, finding G): a proven address's credentials belong to its person; an org admin sends a reset link
+  | 'credentials_are_theirs'
 
 const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   identity_exists: {
@@ -158,6 +160,10 @@ const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   confirmation_password: {
     status: 422,
     message: 'Choose a new password of at least 12 characters. Confirming makes this account yours alone: every other password, linked sign-in and session of it ends.',
+  },
+  credentials_are_theirs: {
+    status: 409,
+    message: 'This person has confirmed their email; they set their own password. Send them a reset link instead.',
   },
 }
 
@@ -322,6 +328,30 @@ export async function canOrgAdminManageCredentials(identityId: unknown, orgId: u
 }
 
 /**
+ * #1411 (mend 5, finding G): **a proven address's credentials belong to its person.** The ONE check every admin path that
+ * writes someone else's password, address, provider links or on-prem credentials asks (today `applyAdminIdentityEdit`,
+ * behind `PUT /org/:orgId/user/:id`; no other admin path writes one: "Add user" makes a new person only, the scripts
+ * leave an existing person's password as it is, and on-prem credentials and provider links are the person's own to set):
+ * - `identity_shared`: they work or join elsewhere (B40), so no admin of one org holds what opens the others;
+ * - `credentials_are_theirs`: their address is proven (`emailVerified`). Once a person has proven their mailbox, nobody
+ *   else chooses the password that signs in as them: the admin of an org planted BEFORE the proof (Mallory's E, the
+ *   person's only org) would otherwise set it the moment the proof ended hers, and sign in as them. The admin sends the
+ *   mailed reset instead (`POST /org/:orgId/user/:id/reset-link`), which only the mailbox's reader can use.
+ * A person whose address nothing proved (production's 81 store staff, all with an admin's or a migrated password) is the
+ * admin's to manage, as before. Read in `session` when one is given: the edit asks again inside its write, and a proof
+ * writes the person in its own transaction, so one of the two gives way.
+ */
+export async function adminCredentialsRefusal(
+  identityId: unknown,
+  orgId: unknown,
+  session?: ClientSession,
+): Promise<'identity_shared' | 'credentials_are_theirs' | null> {
+  if (!(await canOrgAdminManageCredentials(identityId, orgId, session))) return 'identity_shared'
+  const proven = await Identity.exists({ _id: identityId, emailVerified: true }).session(session ?? null).exec()
+  return proven ? 'credentials_are_theirs' : null
+}
+
+/**
  * Of these people, those who work in another organisation than `orgId`, or join one ({@link activeMembershipsElsewhere}
  * for many at once): the users list marks them, and its form leaves their password, email and name alone.
  */
@@ -332,6 +362,16 @@ export async function peopleSharedElsewhere(identityIds: readonly unknown[], org
     joinsHeld({ 'join.identityId': { $in: identityIds } }, orgId),
   ])
   return new Set([...members, ...joins].map(String))
+}
+
+/**
+ * #1411 (mend 5): of these people, those whose address is proven: the users list marks them (`addressProven`), and its
+ * form offers "Send a reset link" in place of their address and password ({@link adminCredentialsRefusal}).
+ */
+export async function peopleWithProvenAddress(identityIds: readonly unknown[]): Promise<Set<string>> {
+  if (!identityIds.length) return new Set()
+  const ids = await Identity.distinct('_id', { _id: { $in: identityIds }, emailVerified: true }).exec()
+  return new Set(ids.map(String))
 }
 
 /** What a provider says of the address it signed in: compared with the person's own. */
@@ -494,10 +534,21 @@ export async function endCredentialsOf(identityId: unknown, now: Date, session: 
         ? { $set: { password: opts.password, oauthProviders: [] } }
         : { $set: { oauthProviders: [] }, $unset: { password: 1 } }
   await User.updateMany(scope, members, { session }).exec()
+  // #1411 (mend 5, N5): every short-lived sign-in hand-off still open for the person ends with the turn, whatever its
+  // kind: an IdP code a master has yet to redeem (`idp.service.ts#redeem` reads the person's CURRENT `tokenVersion`,
+  // so a code issued before the turn would sign in after it), and an OAuth hand-off, a browser's or a desktop's, by the
+  // person or by one of their memberships. A pending OAuth registration names no person (it founds one, refused at an
+  // address that has one), and an activation or reset link is ended by `tokens` below.
+  await IdpCode.updateMany({ identityId, usedAt: { $exists: false } }, { $set: { usedAt: now } }, { session }).exec()
+  const memberIds = (await User.find({ identityId }, { _id: 1 }).session(session).lean().exec()).map(m => m._id)
+  await OAuthHandoff.updateMany(
+    { usedAt: null, $or: [{ identityId }, ...(memberIds.length ? [{ userId: { $in: memberIds } }] : [])] },
+    { $set: { usedAt: now } },
+    { session },
+  ).exec()
   if (!opts.tokens) return
   await AuthToken.updateMany({ identityId, usedAt: null }, { $set: { usedAt: now } }, { session }).exec()
-  const rows = await User.find({ identityId }, { _id: 1 }).session(session).lean().exec()
-  if (rows.length) await Code.deleteMany({ userId: { $in: rows.map(m => m._id) }, type: 'user_activation' }, { session }).exec()
+  if (memberIds.length) await Code.deleteMany({ userId: { $in: memberIds }, type: 'user_activation' }, { session }).exec()
 }
 
 /**
@@ -670,11 +721,17 @@ export async function applyAdminIdentityEdit(
   if (emailChange && (await emailInUse(edit.email!, { userId: member._id, identityId: member.identityId }))) {
     throw new IdentityError('email_taken')
   }
-  // What a shared person refuses: their password and email, and their name unless it is the admin's own.
-  const sharedRefusal = async (session?: ClientSession): Promise<boolean> =>
-    !!member.identityId && (!!edit.password || emailChange || !editsSelf(member, caller))
-    && !(await canOrgAdminManageCredentials(member.identityId, orgId, session))
-  if (await sharedRefusal()) throw new IdentityError('identity_shared')
+  // What a shared person refuses: their password and email, and their name unless it is the admin's own. #1411 (mend 5,
+  // finding G): a person whose address is proven refuses their password and email to every admin, their own org's too
+  // (`adminCredentialsRefusal`); their name stays the admin's to correct.
+  const credentials = !!edit.password || emailChange
+  const sharedRefusal = async (session?: ClientSession): Promise<IdentityRefusal | null> => {
+    if (!member.identityId || (!credentials && editsSelf(member, caller))) return null
+    const refusal = await adminCredentialsRefusal(member.identityId, orgId, session)
+    return refusal === 'credentials_are_theirs' && !credentials ? null : refusal
+  }
+  const refusedFirst = await sharedRefusal()
+  if (refusedFirst) throw new IdentityError(refusedFirst)
 
   const passwordHash = edit.password ? await Bun.password.hash(edit.password) : undefined
   if (!member.identityId) {
@@ -714,7 +771,8 @@ export async function applyAdminIdentityEdit(
     // person in its transaction too (`member-join.service.ts#acceptNodeInvite`), so one of the two gives way: this
     // edit then reads the join and is refused, or the join reads the changed credential and is not recorded.
     await inTransaction(async session => {
-      if (await sharedRefusal(session)) throw new IdentityError('identity_shared')
+      const refused = await sharedRefusal(session)
+      if (refused) throw new IdentityError(refused)
       await Identity.updateOne({ _id: member.identityId }, update, { session }).exec()
       // #1411 (mend 4): a change of the address ends every provider link and every session, and leaves it unproven. B40
       // (mend 4): every link or code still open for the person was mailed to the old address, and ends with it.

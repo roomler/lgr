@@ -212,6 +212,22 @@ export interface UntrustedAdmits {
   /** The people's addresses: only a system administrator (the operator) is shown them. */
   addresses: string[]
   roles: Array<{ id: string; name: string }>
+  /**
+   * #1411 (mend 5, N6): the org's LIVE roles the bundle holds otherwise (another name, other capabilities): a replace
+   * writes them as the bundle has them, and every member holding one may then do what the bundle's writer chose.
+   */
+  changedRoles: Array<{ id: string; name: string }>
+}
+
+/** A role as it decides what its members may do: every field but the bookkeeping, in the bundle's own representation. */
+function roleShape(role: any): string {
+  const { createdAt: _c, updatedAt: _u, __v: _v, ...rest } = JSON.parse(JSON.stringify(role ?? {}))
+  const canonical = (value: any): string => {
+    if (value === null || typeof value !== 'object') return JSON.stringify(value ?? null)
+    if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
+    return `{${Object.keys(value).sort().map(k => `${JSON.stringify(k)}:${canonical(value[k])}`).join(',')}}`
+  }
+  return canonical(rest)
 }
 
 /**
@@ -230,25 +246,48 @@ export async function untrustedAdmits(byCollection: Map<string, any[]>, orgId: s
   const taken = new Set((emails.length ? await Identity.find({ email: { $in: emails } }, { email: 1 }).lean().exec() : []).map(p => p.email))
   const addresses = emails.filter(e => !taken.has(e)).sort()
   const roles = byCollection.get('Role') ?? []
-  const live = new Set((await Role.find({ orgId, _id: { $in: valid(roles) } }, { _id: 1 }).lean().exec()).map(r => String(r._id)))
+  const live = new Map((await Role.find({ orgId, _id: { $in: valid(roles) } }).lean().exec()).map(r => [String(r._id), r]))
+  const named = (r: any) => ({ id: String(r?._id ?? ''), name: String(r?.name ?? '') })
   return {
     people: addresses.length,
     addresses,
-    roles: roles.filter(r => !live.has(String(r?._id ?? ''))).map(r => ({ id: String(r?._id ?? ''), name: String(r?.name ?? '') })),
+    roles: roles.filter(r => !live.has(String(r?._id ?? ''))).map(named),
+    changedRoles: roles.filter(r => live.has(String(r?._id ?? '')) && roleShape(r) !== roleShape(live.get(String(r._id)))).map(named),
   }
 }
 
 /** #1411 (mend 4): the warning that says what {@link untrustedAdmits} found, by count and role name (no address). */
 export function admitsWarning(a: UntrustedAdmits): string | null {
-  if (!a.people && !a.roles.length) return null
-  const roles = a.roles.length ? `${a.roles.length} roles (${a.roles.map(r => r.name || r.id).join(', ')})` : 'no role'
+  const changed = a.changedRoles ?? []
+  if (!a.people && !a.roles.length && !changed.length) return null
+  const list = (rs: Array<{ id: string; name: string }>) => rs.map(r => r.name || r.id).join(', ')
+  const roles = a.roles.length ? `${a.roles.length} roles (${list(a.roles)})` : 'no role'
+  // #1411 (mend 5, N6): a live role the bundle holds otherwise changes what its members may do on a replace.
+  const rewrites = changed.length
+    ? `, and a replace rewrites ${changed.length} of its roles (${list(changed)}) as the bundle has them, for every member who holds one`
+    : ''
   return `${PEOPLE_MODEL}: this server did not make this bundle, and restoring it adds ${a.people} people (their addresses ` +
-    `are listed in this report for a system administrator) and ${roles} to this organisation: restore it only if they belong here`
+    `are listed in this report for a system administrator) and ${roles} to this organisation${rewrites}: restore it only if they belong here`
 }
 
+/**
+ * #1411 (mend 5, N6): a membership row of the bundle is linked to its person only when THIS restore inserted that person.
+ * A row whose id is one of the org's live memberships is never written at all ({@link liveMembershipsKept}), so its
+ * person is never the bundle's to name; before mend 5 such a row was linked when it named the live row's person, and a
+ * replace then wrote the bundle's role and status onto it.
+ */
 const mayLink = (doc: any, links: UntrustedLinks) =>
-  doc?.identityId != null &&
-  (links.inserted.some(id => String(id) === String(doc.identityId)) || links.live.get(String(doc?._id)) === String(doc.identityId))
+  doc?.identityId != null && links.inserted.some(id => String(id) === String(doc.identityId))
+
+/**
+ * #1411 (mend 5, N6): the rows of the bundle's `User` section whose id is NOT a live membership of this org. The rest are
+ * never written, and `backup-restore.service.ts#applyRestore` writes an untrusted `User` section as a merge in a replace
+ * too: a replace would delete the org's live memberships and write the bundle's in their place.
+ */
+export function liveMembershipsKept(docs: any[], links: UntrustedLinks): { absent: any[]; kept: number } {
+  const absent = docs.filter(d => !links.live.has(String(d?._id ?? '')))
+  return { absent, kept: docs.length - absent.length }
+}
 
 /**
  * #1411 (mend 2): a membership from a bundle this server did not make, as an operator's restore writes it: no password
@@ -256,13 +295,15 @@ const mayLink = (doc: any, links: UntrustedLinks) =>
  * person, a live one, is written with no person: else whoever wrote the bundle plants a membership of their own on
  * someone's person and signs in as them through it (the org-slug OAuth path, then `/auth/switch` into every org of
  * theirs), or makes this org the person's only one and so its administrator the keeper of their password.
+ * #1411 (mend 5, N6): and only for a membership the org does not hold live: a live one is left exactly as it is, by a
+ * merge and by a replace alike (`backup-restore.service.ts` writes an untrusted `User` section as a merge).
  */
 export function untrustedMembership(doc: any, links: UntrustedLinks): any {
   const { password: _p, oauthProviders: _o, identityId, ...rest } = doc ?? {}
   return { ...rest, oauthProviders: [], ...(mayLink(doc, links) ? { identityId } : {}) }
 }
 
-/** #1411 (mend 2): how many of these membership rows {@link untrustedMembership} writes without the person they name. */
+/** #1411 (mend 2): how many of these membership rows {@link untrustedMembership} writes without the person they name (mend 5: of the rows not live here). */
 export function unlinkedByUntrusted(docs: any[], links: UntrustedLinks): number {
   return docs.filter(d => d?.identityId != null && !mayLink(d, links)).length
 }
@@ -278,7 +319,8 @@ export function untrustedRefusal(manifest: BackupBundleManifest, byCollection: M
 
 const UNTRUSTED_ACCESS =
   'this server did not make this bundle, so its memberships come without passwords or provider links, each linked only to a ' +
-  'person this restore adds (a membership naming a person already here comes with no person: invite them again), and its ' +
+  'person this restore adds (a membership naming a person already here comes with no person: invite them again), a ' +
+  'membership live in this organisation is left exactly as it is (a replace too), and its ' +
   'invitations, desktop keys and enrolment codes are not restored: invite people again'
 
 /**
@@ -346,9 +388,12 @@ export async function sectionToWrite(
   if (how.untrusted && UNTRUSTED_RESTORE_SKIPS.has(name) && (await keptSection(name, docs, orgId, results))) return null
   if (name === 'Invite') return restoredInvites(docs, orgId)   // #1411 (mend 4), any restore
   if (!how.untrusted || name !== 'User') return docs
-  const unlinked = unlinkedByUntrusted(docs, how.untrusted)
+  // #1411 (mend 5, N6): a live membership is never the bundle's to change (role, status, person, anything).
+  const { absent, kept } = liveMembershipsKept(docs, how.untrusted)
+  if (kept) warnings.push(`User: ${kept} memberships of this bundle are live in this organisation and were left exactly as they are`)
+  const unlinked = unlinkedByUntrusted(absent, how.untrusted)
   if (unlinked) warnings.push(`User: ${unlinked} memberships of this bundle name a person who is already on this server, and were restored with no person: invite them again`)
-  return docs.map(d => untrustedMembership(d, how.untrusted!))
+  return absent.map(d => untrustedMembership(d, how.untrusted!))
 }
 
 /**

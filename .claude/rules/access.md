@@ -106,7 +106,7 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   waits, and signs in as them after the adoption. The record (`acceptNodeInvite`) and an admin's edit each write the
   person in a transaction (the record bumps `updatedAt` only while `tokenVersion` and `email` are as read), so one gives
   way; the confirmation sets the account's password itself (mend 6, below). Any new path that changes another
-  person's password, address or providers asks `canOrgAdminManageCredentials` the same way.
+  person's password, address or providers asks `adminCredentialsRefusal` (#1411 mend 5) the same way.
 - A member's invitation dies with its server's home: refused at accept and confirm once the org lives on lgrai.app
   (`invite_invalid`, never a plain join), and ended (`revoked`) by both flips (`endMemberInvitations`). Its mail and
   the confirmation code's are never in `EmailLog` (`log: false`); the code is stored as an HMAC keyed off
@@ -214,6 +214,15 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   inspection and report name the people (addresses to a system administrator only) and roles it adds (`untrustedAdmits`).
 - ⚠ **Every restore gives each restored invitation a fresh random code** (mend 4, probe F, `restoredInvites`): a
   bundle's `withheld-…` stand-in opens nothing (`findByCode`), and no list shows one.
+- ⚠ **An untrusted restore never changes a LIVE membership row** (mend 5, N6, `liveMembershipsKept`): such rows are left
+  out, its `User` section is a merge in a replace too, and `admits.changedRoles` names the live roles it rewrites.
+- ⚠ **A proven address's credentials are its person's** (mend 5, G): an admin's write of another's password or address
+  asks ONE check, `identity.service.ts#adminCredentialsRefusal` (`identity_shared`, then `credentials_are_theirs` for
+  `emailVerified`); the admin mails `POST /org/:orgId/user/:id/reset-link`. Else the admin of the org planted before
+  the proof sets the password it ended. A new admin path that writes someone's credentials calls it.
+- Mend 5: the invitation's mail asks ownership FIRST (`ownInvitation`) and counts only a sent mail, per invitation and
+  person (N1); `/auth/orgs` gives an unproven holder only `{ inviteId, confirmAddress }` (N3); "Add now" for an unproven
+  coworker mails a pinned invitation (N2); a proof spends IdP codes and OAuth hand-offs (N5).
 
 ## Each browser tab keeps its own org (the SPAs, Phase 3)
 

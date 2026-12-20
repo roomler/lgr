@@ -36,10 +36,14 @@ export interface Invitation {
   code?: string
   /** #1411 (mend 4): an invitation listed without its code (`confirmAddress`): mailed again by {@link mailInvitation}. */
   inviteId?: string
-  orgId: string
-  name: string
-  slug: string
-  role: string
+  /**
+   * #1411 (mend 5, N3): the org and the role are absent too when `confirmAddress`: to a holder whose address nothing
+   * proved, the list says only that an invitation waits; the mail to the address names its org and role.
+   */
+  orgId?: string
+  name?: string
+  slug?: string
+  role?: string
   expiresAt?: string | null
   /**
    * #1411 (mend 3): the person's address is not proven yet, so accepting this invitation mails a code to it first, and

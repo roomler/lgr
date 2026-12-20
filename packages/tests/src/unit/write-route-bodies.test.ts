@@ -32,6 +32,7 @@ const READS_NO_BODY: Record<string, string> = {
   'POST /api/stripe/webhook': 'Stripe\'s raw payload, read as text and verified by its signature',
   'POST /api/org/:orgId/logo/': MULTIPART,
   'POST /api/org/:orgId/backup/test-email': ACTION,
+  'POST /api/org/:orgId/user/:userId/reset-link': ACTION,
   'POST /api/org/:orgId/backup/upload': MULTIPART,
   'PUT /api/org/:orgId/notification/:id/read': ACTION,
   'PUT /api/org/:orgId/notification/read-all': 'it marks every notification of the session\'s user',

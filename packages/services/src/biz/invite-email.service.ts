@@ -12,10 +12,11 @@ import { logger } from '../logger/logger.js'
 
 type Locale = 'en' | 'bg' | 'de' | 'mk'
 
-const INVITE_EMAIL: Record<Locale, { subject: string; intro: string; button: string; how: string; expires: string }> = {
+const INVITE_EMAIL: Record<Locale, { subject: string; intro: string; role: string; button: string; how: string; expires: string }> = {
   en: {
     subject: '{inviter} invited you to {org} on LGR',
     intro: '{inviter} invited you to join {org} on LGR.',
+    role: 'Your role there: {role}.',
     button: 'Accept the invitation',
     how: 'Sign in, or create an account, with {email} to join.',
     expires: 'The invitation expires on {date}.',
@@ -23,6 +24,7 @@ const INVITE_EMAIL: Record<Locale, { subject: string; intro: string; button: str
   bg: {
     subject: '{inviter} ви покани в {org} в LGR',
     intro: '{inviter} ви покани да се присъедините към {org} в LGR.',
+    role: 'Вашата роля там: {role}.',
     button: 'Приемете поканата',
     how: 'Влезте или създайте акаунт с адреса {email}, за да се присъедините.',
     expires: 'Поканата изтича на {date}.',
@@ -30,6 +32,7 @@ const INVITE_EMAIL: Record<Locale, { subject: string; intro: string; button: str
   de: {
     subject: '{inviter} hat Sie zu {org} in LGR eingeladen',
     intro: '{inviter} hat Sie eingeladen, {org} in LGR beizutreten.',
+    role: 'Ihre Rolle dort: {role}.',
     button: 'Einladung annehmen',
     how: 'Melden Sie sich mit {email} an oder legen Sie damit ein Konto an, um beizutreten.',
     expires: 'Die Einladung läuft am {date} ab.',
@@ -37,6 +40,7 @@ const INVITE_EMAIL: Record<Locale, { subject: string; intro: string; button: str
   mk: {
     subject: '{inviter} ве покани во {org} во LGR',
     intro: '{inviter} ве покани да се приклучите на {org} во LGR.',
+    role: 'Вашата улога таму: {role}.',
     button: 'Прифатете ја поканата',
     how: 'Најавете се или создадете сметка со адресата {email} за да се приклучите.',
     expires: 'Поканата истекува на {date}.',
@@ -68,6 +72,8 @@ export async function mailInvite(
   invite: { code: string; targetEmail?: string | null; expiresAt?: Date | null; _id?: unknown; existingMember?: boolean },
   org: { _id?: unknown; name: string; settings?: { locale?: string; timezone?: string } },
   inviterName: string,
+  /** #1411 (mend 5, N3): the role it gives, named in the mail when the caller reads it (the org picker shows none). */
+  opts: { roleName?: string } = {},
 ): Promise<InviteMailOutcome | null> {
   // B40 (mend 5): a member's invitation (`existingMember`) goes by mail alone. Its link is in no log: not the mail log
   // (`EmailLog` keeps a mail's body, and the backup bundle carries it), and not the local-use line below.
@@ -82,10 +88,12 @@ export async function mailInvite(
     .replace('{org}', () => org.name)
     .replace('{email}', () => invite.targetEmail!)
     .replace('{date}', () => date)
+    .replace('{role}', () => opts.roleName ?? '')
   const url = inviteUrl(invite.code)
 
   const html = `<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
-<p>${esc(fill(text.intro))}</p>
+<p>${esc(fill(text.intro))}</p>${opts.roleName ? `
+<p>${esc(fill(text.role))}</p>` : ''}
 <p style="margin: 32px 0;">
   <a href="${esc(url)}" style="background:#1976d2;color:#fff;padding:12px 24px;border-radius:6px;text-decoration:none;font-weight:bold;">${esc(text.button)}</a>
 </p>

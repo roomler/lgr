@@ -83,12 +83,31 @@
           <v-alert v-else-if="identityLocked" type="info" variant="tonal" density="compact" class="mb-4">
             {{ $t('settings.multiOrgHint') }}
           </v-alert>
+          <!-- #1411 (mend 5): a person who confirmed their email sets their own password, and their address is theirs:
+               in place of those fields, the administrator mails them a reset link (`credentials_are_theirs`). -->
+          <v-alert v-if="provenLocked" type="info" variant="tonal" density="compact" class="mb-4" data-testid="user-address-proven">
+            {{ $t('settings.addressProvenHint') }}
+            <div class="mt-2">
+              <v-btn
+                v-cap="'users.edit'"
+                size="small"
+                color="primary"
+                variant="tonal"
+                :loading="sendingReset"
+                :disabled="resetSent"
+                data-testid="user-send-reset-link"
+                @click="sendResetLink"
+              >
+                {{ $t('settings.sendResetLink') }}
+              </v-btn>
+            </div>
+          </v-alert>
           <v-row>
             <v-col cols="4"><v-text-field v-model="form.firstName" :label="$t('common.firstName')" :disabled="nameLocked" /></v-col>
             <v-col cols="4"><v-text-field v-model="form.middleName" :label="$t('common.middleName')" :disabled="nameLocked" /></v-col>
             <v-col cols="4"><v-text-field v-model="form.lastName" :label="$t('common.lastName')" :disabled="nameLocked" /></v-col>
           </v-row>
-          <v-text-field v-model="form.email" :label="$t('common.email')" type="email" class="mb-2" :disabled="identityLocked" />
+          <v-text-field v-model="form.email" :label="$t('common.email')" type="email" class="mb-2" :disabled="identityLocked || provenLocked" />
           <v-text-field v-model="form.username" :label="$t('auth.username')" class="mb-2" />
           <v-text-field v-if="!editing" v-model="form.password" :label="$t('auth.password')" type="password" :rules="[passwordRule]" class="mb-2" />
           <!-- The address already belongs to a person: an org admin never takes over their account (rule 2). -->
@@ -286,6 +305,12 @@ const inviteResult = ref<InviteResult | null>(null)
  */
 const editingMultiOrg = ref(false)
 const identityLocked = computed(() => editing.value && editingMultiOrg.value)
+/** #1411 (mend 5): the person confirmed their email (`addressProven`): their address and password are theirs alone. */
+const editingProven = ref(false)
+const provenLocked = computed(() => editing.value && editingProven.value)
+const sendingReset = ref(false)
+/** The reset link went out from this dialog: not sent twice from it. */
+const resetSent = ref(false)
 /** Set when creating a user whose address already has an account: invite that person instead. */
 const existingPerson = ref('')
 
@@ -356,6 +381,8 @@ const roleSummary = computed(() => {
 function openDialog(item?: any) {
   existingPerson.value = ''
   editingMultiOrg.value = !!item?.multiOrg
+  editingProven.value = !!item?.addressProven
+  resetSent.value = false
   if (item) {
     editing.value = true
     // Only the fields the form owns. The row also carries `roleHistory`, `operatorCode` and
@@ -420,6 +447,20 @@ async function save() {
     }
   } finally {
     saving.value = false
+  }
+}
+
+/** #1411 (mend 5): mail the person a link to choose a new password, in place of setting one for them. */
+async function sendResetLink() {
+  sendingReset.value = true
+  try {
+    await httpClient.post(`${appStore.orgUrl()}/user/${form._id}/reset-link`)
+    resetSent.value = true
+    showSuccess(t('settings.resetLinkSent'))
+  } catch (e: any) {
+    showError(e?.response?.data?.message || t('common.operationFailed'))
+  } finally {
+    sendingReset.value = false
   }
 }
 

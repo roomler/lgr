@@ -16,9 +16,11 @@ import {
   emailInUse,
   normalizeEmail,
   peopleSharedElsewhere,
+  peopleWithProvenAddress,
 } from 'services/biz/identity/identity.service'
 import { endSessionsOf, forgetMembership } from 'services/biz/identity/session.service'
-import { addExistingMember } from 'services/biz/identity/account.service'
+import { addExistingMember, personAddressOf, requestPasswordReset } from 'services/biz/identity/account.service'
+import { adminResetRetryAfterSeconds, recordAdminReset } from 'services/biz/login-throttle.service'
 import { adminActivated } from 'services/biz/auth.service'
 import { isEmailAddress } from 'services/biz/invite-email.service'
 import { isLinkedMaster, linkedServer } from 'services/biz/node/link'
@@ -63,8 +65,14 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
     // on the admin's own row, only the email.
     // B40 (mend 5): a join of another organisation recorded for them counts too (`peopleSharedElsewhere`).
     const people = result.items.map((u: any) => u.identityId).filter(Boolean)
-    const shared = await peopleSharedElsewhere(people, orgId)
-    const users = result.items.map((u: any) => ({ ...u, multiOrg: !!u.identityId && shared.has(String(u.identityId)) }))
+    const [shared, proven] = await Promise.all([peopleSharedElsewhere(people, orgId), peopleWithProvenAddress(people)])
+    // #1411 (mend 5): `addressProven`: the person confirmed their address, so their password and address are theirs, and
+    // the form offers "Send a reset link" instead (`adminCredentialsRefusal`).
+    const users = result.items.map((u: any) => ({
+      ...u,
+      multiOrg: !!u.identityId && shared.has(String(u.identityId)),
+      addressProven: !!u.identityId && proven.has(String(u.identityId)),
+    }))
     // FR-20.42 (B29): on a linked server a newcomer is invited and accepts on lgrai.app; the page offers that instead
     // of the user form. Absent on the cloud and on a server that is not linked.
     return { ...result, users, items: users, ...(isLinkedMaster() ? { viaCloud: true } : {}) }
@@ -190,7 +198,13 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
       const email = body.email.trim()
       if (!isEmailAddress(email)) return status(422, { code: 'invalid_email', message: 'Enter the email address of the person to add.' })
       try {
-        const { member, reactivated } = await addExistingMember(user, orgId, { email, roleId: body.roleId })
+        const added = await addExistingMember(user, orgId, { email, roleId: body.roleId })
+        // #1411 (mend 5, N2): a person whose address nothing proved is not added; they were mailed an invitation, which
+        // proves it at its acceptance. Its code is in no answer: it goes only by mail to the address.
+        if ('invited' in added) {
+          return { invited: true, inviteId: String(added.invite._id), ...(added.email ? { email: added.email } : {}), message: 'We sent them an invitation to confirm their email.' }
+        }
+        const { member, reactivated } = added
         // `multiOrg`: they work in another org of the actor's, which is what let them be added.
         return { user: { ...publicUser(member.toJSON() as Record<string, any>), multiOrg: true }, reactivated }
       } catch (e) {
@@ -323,6 +337,38 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
       }),
     },
   )
+  /**
+   * #1411 (mend 5, finding G): "Send a reset link". A person whose address is proven sets their own password, and an
+   * administrator's `PUT` of it is refused (`credentials_are_theirs`); this mails them the reset link instead, to the
+   * address they hold, which only its reader can use. Any member's person may be sent one (a reset link changes nothing
+   * until it comes back), so it asks `users.edit` and nothing of the person. Limited per address in a key of its own
+   * (`adminResetRetryAfterSeconds`), so the person's own "Forgot password" keeps its allowance.
+   */
+  .post('/:userId/reset-link', async ({ params: { orgId, userId }, user, status }) => {
+    if (!user) return status(401, { message: 'Unauthorized' })
+    if (!can(user, 'users.edit')) return status(403, { message: 'Admin only' })
+    // FR-20.42: on a linked server a person's password is lgrai.app's, and so is its reset.
+    if (isLinkedMaster()) {
+      const r = refused(new IdentityError('edit_on_lgrai'))!
+      return status(r.status, { ...r.body, manageOn: linkedServer() })
+    }
+    const existing = await userDao.findInOrg(userId, orgId)
+    if (!existing) return status(404, { message: 'User not found' })
+    const address = await personAddressOf(existing.identityId)
+    if (!address) return status(422, { code: 'no_person', message: 'This membership has no account to send a link to yet.' })
+    // A throttle that cannot be read fails OPEN, as the sign-in's does.
+    const retryAfter = await adminResetRetryAfterSeconds(address).catch(e => {
+      console.warn('Reset throttle read failed:', e)
+      return 0
+    })
+    if (retryAfter > 0) {
+      return status(429, { message: 'Several links went to this person recently. Try again later.', code: 'too_many_attempts', retryAfterSeconds: retryAfter })
+    }
+    await recordAdminReset(address).catch(e => console.warn('Reset throttle write failed:', e))
+    await requestPasswordReset(address)
+    createAuditEntry({ orgId, userId: user.id, action: 'email', module: 'admin', entityType: 'user', entityId: userId, entityName: `${existing.firstName} ${existing.lastName}` })
+    return { message: 'We sent them a link to choose a new password.' }
+  }, { isSignIn: true })
   // Soft-delete: deactivate instead of hard delete (Appendix 29 compliance)
   .delete('/:userId', async ({ params: { orgId, userId }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
