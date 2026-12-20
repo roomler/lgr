@@ -144,7 +144,8 @@ export const inventoryCountController = new Elysia({ prefix: '/org/:orgId/wareho
     if (heldNow(existing)) return status(409, countBusy(existing))
     // #1406: its date stays in its number's year (`number-year-lock.ts`). A count holds its `IC` number from the moment
     // it is made; a completed one is not edited at all (above).
-    const leaves = await dateLeavesNumberYear(params.orgId, (existing as any).countNumber, (existing as any).date, (body as { date?: unknown }).date)
+    const held = existing as { countNumber?: unknown; date?: unknown }
+    const leaves = await dateLeavesNumberYear(params.orgId, held.countNumber, held.date, (body as { date?: unknown }).date)
     if (leaves) return status(422, leaves)
     // FR-27.11.C.4: priced here, from the stock level's average cost; the body's figure is ignored.
     const update: any = clientUpdate('InventoryCount', body, existing)
