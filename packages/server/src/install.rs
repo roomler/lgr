@@ -535,6 +535,103 @@ pub struct UpdateState {
     /// settle asked before a way back names fewer, and is refused after it (B48).
     #[serde(skip_serializing_if = "is_zero")]
     pub ways_back: u32,
+    /// B47 mend 6: what a stop or restart of the helper's own left that it could not make right at
+    /// once, until it is (`helper.rs#ensure_serving`): a start refused, the service's pointer not moved
+    /// to `current`. Said by `update status`; the supervisor's wake waits for the pointing's next try.
+    /// None once `current` runs and the service names it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serving: Option<ServingFault>,
+}
+
+/// B47 mend 6 ([`UpdateState::serving`]): what is wrong with what the service runs, after a stop or
+/// restart of the helper's own.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ServingFault {
+    /// What ran at the last look when it was not `current`: another version; empty when nothing ran.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub runs: String,
+    /// The starts or restarts of the service refused in a row (`systemctl`, the SCM).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<Tries>,
+    /// The pointings of the service at `current` that failed in a row. ⚠ While it stands the service
+    /// is never restarted (it would start the version it still names again), and the pointing is tried
+    /// again only once [`Tries::next_at`] has passed, with no stop.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pointing: Option<Tries>,
+}
+
+/// B47 mend 6: tries that failed in a row: how many, the last one's error and time, and, while
+/// nothing runs, the end of the run that tries again (its unit's limit on Linux; None: none known).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Tries {
+    pub times: u32,
+    pub error: String,
+    /// Unix seconds: the last.
+    pub at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+}
+
+impl Tries {
+    /// One more after `before`, failed now with `error`.
+    pub fn again(before: Option<&Tries>, error: &str, now: i64) -> Tries {
+        Tries { times: before.map_or(0, |t| t.times).saturating_add(1), error: error.to_string(), at: now, until: None }
+    }
+
+    /// When the next try is due: a minute after the first, doubled each time, 16 minutes at most
+    /// ([`return_restart_wait`]).
+    pub fn next_at(&self) -> i64 {
+        self.at.saturating_add(return_restart_wait(self.times.saturating_sub(1)))
+    }
+}
+
+/// B47 mend 6: a unix second as `update status` writes it.
+fn rfc3339(t: i64) -> String {
+    time::OffsetDateTime::from_unix_timestamp(t).ok().and_then(|t| t.format(&time::format_description::well_known::Rfc3339).ok()).unwrap_or_default()
+}
+
+impl ServingFault {
+    /// Whether there is anything to say: a refusal or a pointing that failed (what runs alone is not
+    /// kept).
+    pub fn stands(&self) -> bool {
+        self.refused.is_some() || self.pointing.is_some()
+    }
+
+    /// B47 mend 6: the lines `update status` prints, loudly and truthfully: what runs, and what the
+    /// helper does about it. `current` is the version the state names; `by_hand` how a person starts
+    /// the service on this platform.
+    pub fn said(&self, current: &str, by_hand: &str) -> Vec<String> {
+        let mut lines = vec![];
+        if let Some(p) = &self.pointing {
+            let runs = if self.runs.is_empty() { "nothing (see below)".to_string() } else { self.runs.clone() };
+            lines.push(format!(
+                "POINTING FAILED {} time(s): {}; the server keeps running {runs}, not {current}. The update helper tries again at {}, with no stop, and restarts the service only once it names {current}",
+                p.times,
+                p.error,
+                rfc3339(p.next_at())
+            ));
+        }
+        if let Some(r) = &self.refused {
+            if self.runs.is_empty() {
+                let until = match r.until {
+                    Some(t) => format!(", until {} (the end of its run), and after that only at the next start of the service: a restart of the machine, or a person's {by_hand}", rfc3339(t)),
+                    None => String::new(),
+                };
+                lines.push(format!(
+                    "THE SERVICE DOES NOT RUN: its start was refused {} time(s) ({}). The update helper starts it again, 16 minutes apart at most{until}. To start it by hand: {by_hand}",
+                    r.times, r.error
+                ));
+            } else {
+                lines.push(format!(
+                    "RESTART REFUSED {} time(s) ({}): the server still runs {}, not {current}; the update helper restarts it again, 16 minutes apart at most",
+                    r.times, r.error, self.runs
+                ));
+            }
+        }
+        lines
+    }
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -1206,6 +1303,10 @@ impl UpdateState {
         if let Some(m) = &self.going_back {
             keep.push(m.left.clone());
             keep.push(m.to.clone());
+        }
+        // B47 mend 6: a version that runs while the service could not be pointed away from it.
+        if let Some(f) = &self.serving {
+            keep.push(f.runs.clone());
         }
         keep.retain(|v| !v.is_empty());
         keep.sort();

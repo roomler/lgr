@@ -16,6 +16,7 @@
  * earlier only refuses more.
  */
 import { mongoose } from 'db/connection'
+import { PEOPLE_MODEL, bundleExclusion } from './backup-bundle.service.js'
 import type { BackupBundleManifest } from './backup-bundle.types.js'
 
 /** What the manifest of a backup taken before an update says (`backupBeforeUpdate`). */
@@ -43,7 +44,29 @@ export const TRANSACTION_LIMIT_MS = 60_000
  * Where a model says when a document was written under other names than `createdAt` and `updatedAt`. Only models a
  * bundle has sections of (B47 mend 3: `FencedImportItem` is node state, never a section, and is not here).
  */
-const WRITTEN_AT: Record<string, string[]> = { AuditLog: ['timestamp'] }
+const WRITTEN_AT: Record<string, string[]> = {
+  AuditLog: ['timestamp'],
+  // B47 mend 6 (F8): no `updatedAt` (no `timestamps`); its only change, marking it read, stamps `readAt`.
+  Notification: ['createdAt', 'readAt'],
+}
+
+/**
+ * B47 mend 6 (F8): the sections a Replace deletes and writes again whose model cannot say when a document was
+ * written (no `orgId`, or none of its fields): nothing newer can be counted there, so a Replace of a backup taken
+ * before an update that holds one is refused, fail-closed. Left out: the people (only ever inserted), what a restore
+ * never writes (node state, operational records) and a section with no model here (reported, never written).
+ * At B47 mend 6 no section is one (`AuditLog` says it by `timestamp`, `Notification` by `createdAt` and `readAt`).
+ */
+export function uncountedSections(sections: Iterable<string>): string[] {
+  const out: string[] = []
+  for (const name of sections) {
+    const model = mongoose.models[name]
+    if (!model || name === PEOPLE_MODEL || bundleExclusion(name)) continue
+    const fields = (WRITTEN_AT[name] ?? ['createdAt', 'updatedAt']).filter(f => model.schema.path(f))
+    if (!model.schema.path('orgId') || !fields.length) out.push(name)
+  }
+  return out
+}
 /** The restore's own trail: its Inspect writes an audit entry after any backup, which is no document a Replace loses. */
 const NOT_COUNTED: Record<string, Record<string, unknown>> = { AuditLog: { entityType: { $ne: 'restore' } } }
 
@@ -75,7 +98,14 @@ export async function refusedForNewer(
     return 'this backup was taken before an update and says not when it began, so what was written during and after it cannot be counted: ' +
       'it is not restored over the data (a Merge, which only adds what is missing, is)'
   }
-  const newer = await newerThanTheBackup(orgId, sections, new Date(since.getTime() - TRANSACTION_LIMIT_MS))
+  // Read twice: the restore passes the bundle's keys, an iterator.
+  const names = [...sections]
+  const uncounted = uncountedSections(names)
+  if (uncounted.length) {
+    return `this backup was taken before an update, and what was written after it cannot be counted in ${uncounted.join(', ')} ` +
+      '(their records say not when they were written): it is not restored over the data (a Merge, which only adds what is missing, is)'
+  }
+  const newer = await newerThanTheBackup(orgId, names, new Date(since.getTime() - TRANSACTION_LIMIT_MS))
   if (!newer.length) return null
   const total = newer.reduce((n, s) => n + s.count, 0)
   const listed = newer.slice(0, 5).map(s => `${s.name} ${s.count}`).join(', ')

@@ -3,18 +3,18 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestContact, createTestOrg, createTestUser } from '../helpers/factories'
+import { createTestContact, createTestNotification, createTestOrg, createTestUser } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { AuditLog, BackupRun, Contact } from 'db/models'
+import { AuditLog, BackupRun, Contact, Notification } from 'db/models'
 import { NODE_STATE_MODELS } from 'db/home/node-state'
 import { forgetAllHomes } from 'db/home/home'
 import { runBackupForOrg } from 'services/biz/backup/backup-runner.service'
 import { preUpdateStamp } from 'services/biz/backup/pre-update-backup.service'
 import { applyRestore, inspectBundle } from 'services/biz/backup/backup-restore.service'
-import { readBundleManifest } from 'services/biz/backup/backup-bundle.service'
-import { TRANSACTION_LIMIT_MS, newerThanTheBackup, refusedForNewer } from 'services/biz/backup/restore-newer'
+import { readBundleManifest, tenantCollections } from 'services/biz/backup/backup-bundle.service'
+import { TRANSACTION_LIMIT_MS, newerThanTheBackup, refusedForNewer, uncountedSections } from 'services/biz/backup/restore-newer'
 
 /**
  * FR-20 B47 (FR-20.126): the backup a master takes before every switch is restored only when nothing was written
@@ -178,5 +178,30 @@ describe('a backup taken before an update is restored only when nothing was writ
     // B47 mend 3: a fenced import's items are node state, in no bundle's sections, so never counted.
     const source = await bundle(orgId, true)
     expect(source.manifest.collections.map(c => c.name).filter(n => NODE_STATE_MODELS.has(n))).toEqual([])
+  })
+
+  it('counts a notification read after the backup by its readAt, and refuses a section whose model says not when it wrote (B47 mend 6, F8)', async () => {
+    const { org, orgId, actor } = await seeded()
+    const note = await createTestNotification(org._id as never, new mongoose.Types.ObjectId(actor.userId) as never)
+    await aged(orgId)
+    const since = new Date()
+    await new Promise(r => setTimeout(r, 20))
+    expect(await newerThanTheBackup(orgId, ['Notification'], since)).toEqual([])
+    // Marked read after the backup: its only change, and it has no `updatedAt`.
+    await Notification.findOneAndUpdate({ _id: note._id, orgId }, { read: true, readAt: new Date() }).exec()
+    expect(await newerThanTheBackup(orgId, ['Notification'], since)).toEqual([{ name: 'Notification', count: 1 }])
+    // Every section a bundle has today says when it wrote; a model that does not is refused, fail-closed, while the
+    // people, node state and a section with no model here (none of them replaced) are not.
+    expect(uncountedSections(tenantCollections())).toEqual([])
+    const Undated = mongoose.model('B47Undated', new mongoose.Schema({ orgId: mongoose.Schema.Types.ObjectId, name: String }))
+    try {
+      expect(uncountedSections(['Contact', 'B47Undated', 'Identity', 'NoSuchModel', ...NODE_STATE_MODELS])).toEqual(['B47Undated'])
+      const manifest = { startedAt: since.toISOString(), reason: 'pre-update' as const }
+      expect(await refusedForNewer(orgId, 'x.ndjson.zst', new Map([['Contact', []], ['B47Undated', []]]).keys(), manifest)).toContain('cannot be counted in B47Undated')
+      // An iterator of the sections, as the restore passes them, read whole for each count.
+      expect(await refusedForNewer(orgId, 'x.ndjson.zst', new Map([['Notification', []]]).keys(), manifest)).toContain('(Notification 1)')
+    } finally {
+      mongoose.deleteModel(Undated.modelName)
+    }
   })
 })

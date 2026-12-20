@@ -351,14 +351,27 @@ pub fn desktop_line(root: &Root, running: &str, failed: &[String], kept: Option<
 /// `Restart=always`): woken for it, a helper would be asked every minute with no end, or end the
 /// alarm at a moment its crash loop served.
 pub fn mark_wake_due(state: Option<&UpdateState>, running: &str, own: &install::SupervisorRun, since_last: Option<Duration>) -> bool {
+    mark_wake_due_at(state, running, own, since_last, install::now_secs())
+}
+
+/// [`mark_wake_due`] at `now` (unix seconds).
+///
+/// B47 mend 6 (F1): while the service's pointing at the state's version has failed (recorded by
+/// `helper.rs#ensure_serving`), the version that runs is not woken for every minute because it is not
+/// the state's: each run would try the pointing again and fail. It is woken once the pointing's next
+/// try is due (`Tries::next_at`: a minute, doubled, 16 minutes at most), and that run points with no
+/// stop and restarts only once the service names the state's version: never a flap.
+pub fn mark_wake_due_at(state: Option<&UpdateState>, running: &str, own: &install::SupervisorRun, since_last: Option<Duration>, now: i64) -> bool {
     let Some(s) = state else { return false };
     let person_needed = s.return_live().is_some_and(|r| r.version == s.current && r.person_needed());
     let started_again = s.return_live().is_some_and(|r| r.version == running && r.started_after_verdict(own));
+    let pointing = s.serving.as_ref().and_then(|f| f.pointing.as_ref());
     let marked = s.going_back.is_some()
         || s.attempting.as_ref().is_some_and(|a| a.version == running)
         || s.return_pending().is_some()
         || started_again
-        || (s.attempting.is_none() && !s.current.is_empty() && s.current != running && !person_needed);
+        || pointing.is_some_and(|p| now >= p.next_at())
+        || (s.attempting.is_none() && !s.current.is_empty() && s.current != running && !person_needed && pointing.is_none());
     marked && since_last.is_none_or(|d| d >= MARK_WAKE_EVERY)
 }
 
