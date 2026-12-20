@@ -2894,3 +2894,25 @@ air-gapped since keeps its `ServerNode`, and is mailed.
   31 minutes, three admins: three mails), a sender killed mid-list (the takeover mails only the rest), a slow live
   sender not taken over, a refused day given back whole, the link naming the org; `unit/org-link.test.ts`; the org
   list's `administrator` (`identity-session.flow.test.ts`).
+
+## The turn, the shell's side (2026-12-20, FR-20 B56, #1287)
+
+The shell asks the hub for its turn (#1416's route) before it installs, so a shop's tills install one at a time and
+never on a till that sells.
+- Fetch once and keep: the manifest asked with `turn=1`; the bytes kept as the candidate and, at a later attempt,
+  verified again rather than downloaded (`install.rs#kept_fetch`).
+- The first question, the notice over the till's window (10 seconds, *Not now*, the shell's own window brought
+  forward, `desktop-ui` `App.vue`), the second question; the installer only on the acknowledgement of `installing`
+  within 50 seconds (`update.rs#take_turn`).
+- No install after a yes: the till carries commands again and keeps `give_back`; any `no` at the second question
+  ends the turn (#1416 review 1, F5).
+- The built wait as a look that holds (`bridge.rs#hold_when_idle`, `begin_command`): new commands answered
+  `till_updating` until the install ends or is called off.
+- `turn-state.json`: the report counter `seq` (every report, the start guard's too), the kept words (`started` at the
+  new version's start, `verdict passed` at its UI, `back` and `started` of the version a crash loop went back to,
+  `give_back`), said at once and every 15 seconds until acknowledged (`main.rs#start_turn_reporter`), and since when
+  a version waits (`updateWait`).
+- The window of `lgr-web`, open and since when, on the heartbeat, every report and both questions, and a report when
+  it opens or closes; `desktop:update` starts the check now.
+- Tests: `update::turn_tests` on doubles of the hub and the till, the bridge's hold, the heartbeat's window, the report's
+  body; eight mutations, each caught.

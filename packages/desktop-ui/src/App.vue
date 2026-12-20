@@ -56,7 +56,11 @@ function hideNotice() {
   clearInterval(tick)
 }
 async function notNow() {
-  await updateNotNow().catch(() => false)
+  try {
+    await updateNotNow()
+  } catch {
+    /* an older shell, with no Not now: the notice runs out, as it would have */
+  }
   hideNotice()
 }
 
@@ -67,8 +71,12 @@ onMounted(async () => {
   await reportReady()
 
   onUpdateNotice(showNotice, hideNotice)
-  const up = await updateNotice().catch(() => null)
-  if (up) showNotice({ version: up, seconds: 10 })
+  try {
+    const up = await updateNotice()
+    if (up) showNotice({ version: up, seconds: 10 })
+  } catch {
+    /* an older shell has no notice to show */
+  }
 
   // ⚠ The stored choice wins; an empty `locale` means follow the OS, which the i18n instance
   // already did at construction. Doing this here rather than in `main.ts` keeps the mount

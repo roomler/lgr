@@ -228,6 +228,27 @@ aligns to, whole: [`docs/architecture/the-turn-protocol.md`](../../docs/architec
 - ⚠ Lifting a blackhole closes the connections that went silent, or a client's pooled connection
   hangs its next request: a blackholed TCP connection is dead to its client.
 
+## The turn, the shell's side (B56, #1287)
+
+- ⚠ **The installer starts only on the hub's acknowledgement of `installing`**, of that very word and turn
+  (`update.rs#take_turn`, `TurnWord::acknowledged_by`), within 50 seconds (row 89). Anything else after a yes gives
+  the turn back as a kept word and releases the bridge: never install on "no answer".
+- ⚠ **Any `no` at the second question ends the turn** (`sells`, `server_on_trial` and `receipt_open` too): the shell
+  never confirms a turn again, and asks after `retryAfterSec`.
+- ⚠ **The built wait is a look that holds** (`bridge.rs#hold_when_idle`): the look, the hold and a command's start
+  (`begin_command`) share the bridge's `gate`, so no command begins between the wait's true answer and the installer;
+  each is answered `till_updating`. `wait_until_idle` stays the quit's wait and the as-built path's.
+- ⚠ **A kept word (`started`, the verdict, `give_back`) is forgotten only on its own acknowledgement**
+  (`TurnState::heard`), said again every 15 seconds, and the turn is asked again only once none is kept
+  (`request_step`'s `word_kept`). A word never acknowledged in a day is dropped, logged.
+- ⚠ **The report counter `seq` lives in `turn-state.json`** beside `update-state.json`, taken before every report, the
+  start guard's too: never reset it (row 93).
+- ⚠ **The manifest is asked with `turn=1`** (`install.rs`): without it the hub takes the shell for one from before
+  the turn, and that request takes the turn (row 71).
+- ⚠ **"Waits for its turn" is `UpdateAction::Wait`** (`Pending::waits`): neither a deferral nor a failure, it counts
+  neither. A hub with no turn (`POST /turn` 404, or `no_turn`) is answered by the install as built.
+- ⚠ `shell_ready` settles the kept installers once a run, so a reload of the shell's page keeps a fetched candidate.
+
 ## The synthetic field-test org (FR-20.112/113, plan step T-2)
 
 - ⚠ Nothing real: names from word lists, ЕИКs with a deliberately WRONG check digit, every e-mail
