@@ -10,6 +10,7 @@ import { listContactId } from 'services/biz/list-contact-filter'
 import { upsertTags } from 'services/biz/tag.service'
 import { getNextNumber, getCurrentNumber } from 'services/biz/sequence.service'
 import { numberYear } from 'services/biz/org-day'
+import { dateLeavesNumberYear } from 'services/biz/number-year-lock'
 import { isDateOnly } from 'services/biz/local-day'
 import { syncInternalOrderDerivedState } from 'services/biz/reservation.service'
 import {
@@ -381,6 +382,12 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
       if (!existing) return status(404, { message: 'Incoming order not found' })
       if (!['draft', 'confirmed'].includes(existing.status)) {
         return status(400, { message: `Cannot edit a ${existing.status} incoming order` })
+      }
+      // #1406: a confirmed order's issue date stays in its number's year (`number-year-lock.ts`). A draft holds no
+      // number of its series yet: its `ORDI` number is drawn for the date it holds when it is confirmed.
+      if (existing.status !== 'draft') {
+        const leaves = await dateLeavesNumberYear(orgId, existing.orderNumber, existing.issueDate, body.issueDate)
+        if (leaves) return status(422, leaves)
       }
       // FR-28.20: what this save introduces is one of THIS organization's, and active when new. The client, warehouse and
       // articles the order already held are left alone: one deactivated since must not lock the order out of its own dates.

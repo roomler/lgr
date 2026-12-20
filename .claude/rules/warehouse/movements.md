@@ -235,6 +235,9 @@ under its own number: no mirror document, no event, no journal entry. The audit 
   owed (a `PostingJob` not `done`, or `done` with an entry: revert it instead, which takes the entry back); layered
   costing; a reversal, a reverted movement, `recordOnly`; no lines (revert instead); a count-linked correction's
   warehouse. Transfers and corrections never have a posting job (`VALUED_MOVEMENT_TYPES`).
+- ⚠ **Its date stays in its number's year** (#1406, `invoicing/numbering.md`): the PUT refuses a date in another year
+  than its `SM` number's (422 `date_leaves_number_year`) before it splits into a draft's edit and a booked one, so a
+  draft is held too (its number is drawn when it is made). A count in progress is held the same way on its own PUT.
 - ⚠ **A role that sees no costs sends 0s.** `keepCosts` keeps each line's cost per article (one it adds costs what it
   costs on our side: To, or From when To is another company's) and the total is recomputed from the kept lines.
   Taking the page's 0s would revalue the stock.

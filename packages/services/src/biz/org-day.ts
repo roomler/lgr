@@ -63,8 +63,8 @@ function isCalendarDay(day: unknown): boolean {
  * document's first print, a series' preview with no date) is it the year of now in the org's zone (`orgYear`).
  *
  * Afterwards: a till receipt is dated in its number's year (`datedAsItPrints`), and an edit that moves a numbered
- * document's, cash order's or payment order's date into another year is refused (`number-year-lock.ts`). ⚠ An order's,
- * an internal order's, a journal entry's, a movement's or a count's date edit is not guarded.
+ * document's, cash order's or payment order's date into another year is refused (`number-year-lock.ts`), and so is
+ * one of an order's, an internal order's, a journal entry's, a movement's or a count's (#1406).
  *
  * A calendar date needs no zone, so no Org is read for it.
  */

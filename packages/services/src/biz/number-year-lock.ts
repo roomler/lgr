@@ -14,7 +14,11 @@ import { orgTimeZone, yearOfDay } from './org-day.js'
  * number's year.
  *
  * Applied to a document's edit (`document/update-document.service.ts`) and a cash or payment order's
- * (`cash-order.controller.ts`, `payment-order.controller.ts`).
+ * (`cash-order.controller.ts`, `payment-order.controller.ts`), and since #1406 to the date edit of every other numbered
+ * series: a sent supplier order and a confirmed customer order (`order.controller.ts`, `internal-order.controller.ts`;
+ * a draft holds a draft number only), a journal entry made by hand (`journal.controller.ts`; only a draft is edited), a
+ * stock movement, draft or booked (`movement.controller.ts`), and an inventory count in progress
+ * (`inventory-count.controller.ts`; a completed one is not edited).
  */
 export const DATE_LEAVES_NUMBER_YEAR = 'date_leaves_number_year'
 
