@@ -68,8 +68,9 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
     if (moved instanceof Refused) return moved
     return { invoice: await r.invoices.findOne({ id, orgId }) }
   }
-  // #1402: an issued document's date stays in its number's year (`number-year-lock.ts`). A draft holds no number yet.
-  if (existing.status !== 'draft' && !isPendingNumber(existing.invoiceNumber)) {
+  // #1402: an issued document's date stays in its number's year (`number-year-lock.ts`). A draft holds no number yet;
+  // a proforma or an offer is no tax document, and an incoming one's date is its supplier's, so neither is held.
+  if (existing.status !== 'draft' && !isPendingNumber(existing.invoiceNumber) && existing.direction !== 'incoming' && existing.type !== 'proforma' && existing.type !== 'offer') {
     const leaves = await dateLeavesNumberYear(orgId, existing.invoiceNumber, existing.issueDate, body.issueDate)
     if (leaves) return refuse(422, leaves)
   }

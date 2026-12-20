@@ -25,7 +25,7 @@ import { legalSeriesOf } from 'services/biz/move/promote.service'
 import { continueSeries } from 'services/biz/move/fenced-import.service'
 import { numberPending, numberUnprinted, printSaleStep } from 'services/biz/cash-register/register.service'
 import { numberedAt } from 'services/biz/cash-register/dated-as-it-prints'
-import { DATE_LEAVES_NUMBER_YEAR } from 'services/biz/number-year-lock'
+import { DATE_LEAVES_NUMBER_YEAR, yearOfNumber } from 'services/biz/number-year-lock'
 import { PENDING_NUMBER } from 'services/biz/cash-register/pending-number'
 import { getRepos } from 'services/context'
 import { Invoice, JournalEntry, Org, Sequence } from 'db/models'
@@ -544,6 +544,41 @@ describe("an edit keeps a numbered document's date in its number's year (#1402)"
     const id = await w.draftOnTheForm('invoice', '2026-12-31')
     const moved = await w.edit(id, '2027-01-02')
     expect([moved.status, moved.json?.code]).toEqual([200, undefined])
+  })
+
+  it('a save that does not move the date passes, also when date and number disagree from before the rule (#1405 RV3 F1)', async () => {
+    const w = await world()
+    at(JAN_1_0030_SOFIA)
+    const issued = await w.issuedOnTheForm('invoice', '2026-12-31')
+    // As a document numbered by the clock's year before #1402: INV-2026-… dated 30 December 2025.
+    await Invoice.updateOne({ _id: issued._id }, { $set: { issueDate: new Date('2025-12-30T00:00:00.000Z') } }).exec()
+    const untouched = await w.edit(String(issued._id), '2025-12-30')
+    expect([untouched.status, untouched.json?.code]).toEqual([200, undefined])
+    const within = await w.edit(String(issued._id), '2025-12-20')
+    expect([within.status, within.json?.code]).toEqual([200, undefined])
+    const back = await w.edit(String(issued._id), '2026-01-10')
+    expect([back.status, back.json?.code]).toEqual([200, undefined])
+    // Once in its number's year, out of it again is refused.
+    const out = await w.edit(String(issued._id), '2027-01-02')
+    expect([out.status, out.json?.code]).toEqual([422, DATE_LEAVES_NUMBER_YEAR])
+  })
+
+  it('a continuous number names no year, and a proforma is no tax document: both move to another year (#1405 RV3 F2, F3)', async () => {
+    const w = await world()
+    at(JAN_1_0030_SOFIA)
+    const continuous = await w.issuedOnTheForm('invoice', '2026-12-31')
+    await Invoice.updateOne({ _id: continuous._id }, { $set: { invoiceNumber: '2000000001' } }).exec()
+    const moved = await w.edit(String(continuous._id), '2027-01-02')
+    expect([moved.status, moved.json?.code]).toEqual([200, undefined])
+    const proforma = await w.issuedOnTheForm('proforma', '2026-12-31')
+    expect(proforma.invoiceNumber).toMatch(/-2026-\d+$/)
+    const renewed = await w.edit(String(proforma._id), '2027-01-02')
+    expect([renewed.status, renewed.json?.code]).toEqual([200, undefined])
+  })
+
+  it('the year a number names: a yearly series names it, a continuous one never, behind any prefix (#1405 RV3 F4)', () => {
+    expect(['INV-2026-00012', 'CO-2025-00001', 'INV-2000130766', 'X-2024-0000000012', '2000130766', '', null].map(yearOfNumber))
+      .toEqual([2026, 2025, null, null, null, null, null])
   })
 
   it('a cash order and a payment order: another year refused, the same year taken', async () => {

@@ -7,6 +7,12 @@ import { orgTimeZone, yearOfDay } from './org-day.js'
  * in the VAT period and in the series a person checks. A change within the year stays allowed; a draft, which holds no
  * number of its series yet, is not asked (the caller decides what is numbered).
  *
+ * Only a number that names its year is held (a yearly series): a continuous series (`INV-2000130766`, ten digits)
+ * names none, so its date and number cannot disagree about a year. And only an edit that MOVES the date is refused:
+ * a save that keeps the date's year (the form sends the date on every save) passes, also for a document whose date and
+ * number already disagree from before the rule (#1405 RV3 F1), and so does one that brings the date back into its
+ * number's year.
+ *
  * Applied to a document's edit (`document/update-document.service.ts`) and a cash or payment order's
  * (`cash-order.controller.ts`, `payment-order.controller.ts`).
  */
@@ -15,13 +21,19 @@ export const DATE_LEAVES_NUMBER_YEAR = 'date_leaves_number_year'
 /** A year a number's head names: `INV-2026` of `INV-2026-00012`, `CO-2026` of `CO-2026-00001`. */
 const HEAD_YEAR = /-((?:19|20)\d{2})$/
 
+/** The digits of a continuous series: ten (ЗДДС art. 114), never a yearly series' counter. */
+const CONTINUOUS_DIGITS = 10
+
 /**
- * The year a drawn number belongs to: the one it names (`<prefix>-<YYYY>-<digits>`), or, for a number that names none
- * (a continuous series), the year of the date it holds now, in the org's zone, which is the date it was drawn for.
+ * The year a drawn number names (`<prefix>-<YYYY>-<digits>`), or null for one that names none: a continuous series,
+ * also behind a prefix that happens to end in a year (`X-2024-0000000012`: ten digits are continuous, #1405 RV3 F4).
  */
-export function yearOfNumber(number: unknown, storedDay: unknown, zone: string): number | null {
+export function yearOfNumber(number: unknown): number | null {
+  if (typeof number !== 'string') return null
+  const tail = number.slice(number.lastIndexOf('-') + 1)
+  if (tail.length >= CONTINUOUS_DIGITS) return null
   const named = HEAD_YEAR.exec(numberPartsOf(number).numberHead)
-  return named ? Number(named[1]) : yearOfDay(storedDay, zone)
+  return named ? Number(named[1]) : null
 }
 
 /**
@@ -31,10 +43,13 @@ export function yearOfNumber(number: unknown, storedDay: unknown, zone: string):
  */
 export async function dateLeavesNumberYear(orgId: string, number: unknown, stored: unknown, next: unknown): Promise<{ code: string; message: string; numberYear: number } | null> {
   if (next === undefined || next === null || next === '') return null
+  const from = yearOfNumber(number)
+  if (from === null) return null
   const zone = await orgTimeZone(orgId)
   const to = yearOfDay(next, zone)
-  const from = yearOfNumber(number, stored, zone)
-  if (to === null || from === null || to === from) return null
+  if (to === null || to === from) return null
+  // The date's year is not moved (an untouched save, or one within the year it already holds): nothing new to refuse.
+  if (to === yearOfDay(stored, zone)) return null
   return {
     code: DATE_LEAVES_NUMBER_YEAR,
     numberYear: from,

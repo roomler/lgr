@@ -1349,9 +1349,12 @@ shown on the form and accepted, and an issued document is not re-dated, so none 
   that moves an issued document's issue date (`update-document.service.ts`), or a cash or payment order's date (their
   PUT), into another year is refused: 422 `date_leaves_number_year`, "This document's number belongs to 2026: its date
   must stay in 2026. Issue a new document for 2027." A change within the year is taken, and a draft (no number of its
-  series yet) moves to any year. The number's year is the one it names (`<prefix>-<YYYY>-<n>`), or, for a continuous
-  number, the year of the date it holds. ⚠ Not guarded: a date edit of an order, an internal order, a journal entry, a
-  movement or a count; there an edit can still part number and date.
+  series yet) moves to any year. Only a number that names its year (`<prefix>-<YYYY>-<n>`, fewer than ten digits) is
+  held: a continuous number (ten digits, behind any prefix) names none and moves freely. Only an edit that MOVES the
+  date's year is refused: a save that keeps the year the date holds passes (the form sends the date on every save),
+  also for a document whose date and number disagreed before the rule. A proforma, an offer and an incoming document
+  are not held (no tax document of ours; an incoming one's date is its supplier's). ⚠ Not guarded: a date edit of an
+  order, an internal order, a journal entry, a movement or a count (#1406).
 - ⚠ **The till: a receipt is dated as it prints, in its number's year.** A sale is numbered for its own `issueDate`
   (the moment it was rung). A payment's receipt or storno that is to print is numbered for the moment its number is
   drawn (`numberPending`, kept as the number's `allocatedAt`), and `datedAsItPrints` stamps the print's moment, unless
