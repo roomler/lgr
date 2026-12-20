@@ -1,0 +1,228 @@
+/**
+ * B51 (FR-20.20, `docs/architecture/updates-without-a-gap.md`, "An API that starts beside the one that runs", the
+ * handover's steps 4 and 5, rows 5 to 7): a real master process started as a STANDBY (`LGR_API_MODE=standby`), as the
+ * supervisor starts the next version's API beside the one that serves, on a database the version before left.
+ *
+ * Proven on the database itself, by its change stream from before the start to after the stop: the standby writes
+ * nothing (the database holds no marked step to run), builds no index and no collection, starts no scheduler (so takes
+ * no lease), opens no device and accepts no bridge. And by what it answers: its status says standby, its version and a
+ * check of itself that passed, and a step that waits and is not marked fails that check and is never run.
+ *
+ * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { MongoMemoryReplSet } from 'mongodb-memory-server'
+import { mongoose } from 'db/connection'
+import { checksumOf, COLLECTION } from 'migrations/runner'
+import { MIGRATIONS } from 'migrations/registry'
+import { startNode, startReplSet, type Node } from '../two-node/harness'
+import { apiModeFromEnv, isStandby, standbyRefusal, startAs } from '../../../api/src/front/standby'
+
+const { MongoClient, ObjectId } = mongoose.mongo
+type Client = InstanceType<typeof MongoClient>
+
+const random = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url')
+const SECRET = random()
+const VERSION = '9.9.9'
+const FRONT = { 'x-lgr-front': SECRET, 'x-lgr-source': 'console' }
+
+let scratch: string
+let mongo: MongoMemoryReplSet
+let client: Client
+
+beforeAll(async () => {
+  // Short: an AF_UNIX path is limited to 108 bytes, on Windows as everywhere.
+  scratch = mkdtempSync(join(tmpdir(), 'lgr-sb-'))
+  mongo = await startReplSet()
+  client = await MongoClient.connect(mongo.getUri())
+}, 120_000)
+
+afterAll(async () => {
+  await client?.close()
+  await mongo?.stop()
+  rmSync(scratch, { recursive: true, force: true })
+})
+
+/** A database as the version before left it: its migrations recorded (but `missing`), and an org. */
+async function versionBefore(name: string, missing: string[] = []): Promise<void> {
+  const db = client.db(name)
+  await db.collection(COLLECTION).insertMany(MIGRATIONS.filter(m => !missing.includes(m.id)).map(m => ({
+    _id: m.id as any, description: m.description, appliedAt: new Date(), durationMs: 1, appVersion: '9.9.8', checksum: checksumOf(m),
+  })))
+  await db.collection('orgs').insertOne({ _id: new ObjectId(), name: 'Standby Shop', slug: 'standby-shop', createdAt: new Date(), updatedAt: new Date() })
+}
+
+/** Every change the database records from now until `stop()`: a write, a collection or an index made. */
+async function watch(name: string): Promise<{ stop: () => Promise<string[]> }> {
+  const stream = client.db(name).watch([], { showExpandedEvents: true })
+  const seen: string[] = []
+  // The cursor is made on the server now: nothing the standby writes after this is missed.
+  const early: any = await stream.tryNext()
+  if (early) seen.push(`before the start: ${early.operationType}`)
+  return {
+    async stop() {
+      try {
+        for (let quiet = 0; quiet < 3;) {
+          const e: any = await stream.tryNext()
+          if (e) seen.push(`${e.operationType} ${e.ns?.coll ?? ''}`.trim())
+          else quiet++
+        }
+      } finally {
+        await stream.close()
+      }
+      return seen
+    },
+  }
+}
+
+/** A master started as the supervisor starts a standby beside the API that serves. */
+async function standby(name: string, socket: string): Promise<Node> {
+  return startNode('master', scratch, {
+    mongoUri: mongo.getUri(name),
+    env: {
+      LGR_API_MODE: 'standby',
+      LGR_FRONT_SECRET: SECRET,
+      LGR_CONTROL_SOCKET: socket,
+      LGR_MIGRATIONS_CONTRACT: 'hold',
+      LGR_SERVER_VERSION: VERSION,
+      LGR_NODE_ID: 'master-standbyflowtest23',
+      LGR_STOP_WAIT_MS: '3000',
+    },
+    probeHeaders: FRONT,
+  })
+}
+
+/** Over the API's control socket, as the supervisor talks to it. */
+const control = (socket: string, path: string, init: RequestInit = {}) =>
+  fetch(`http://lgr-api${path}`, { ...init, unix: socket, headers: { 'x-lgr-front': SECRET } } as any)
+
+/** Stops it as the supervisor does, through its control socket (SIGTERM ends Bun at once on Windows). */
+async function stopThrough(socket: string, node: Node): Promise<void> {
+  expect((await control(socket, '/stop', { method: 'POST' })).status).toBe(202)
+  await node.exited
+}
+
+describe('B51: an API started as a standby', () => {
+  test('connected, it builds no index, starts no scheduler, takes no lease, accepts no bridge, and writes nothing; its status and its check say so', async () => {
+    const name = 'standby'
+    await versionBefore(name)
+    const changes = await watch(name)
+    const socket = join(scratch, 'a.sock')
+    const node = await standby(name, socket)
+    let stopped = false
+    try {
+      // The proof the supervisor makes on loopback: the health page and the web app's first page.
+      expect((await fetch(`${node.url}/api/health`, { headers: FRONT })).status).toBe(200)
+      expect((await fetch(`${node.url}/`, { headers: FRONT })).status).not.toBe(503)
+      // Nothing else: a write, another read, a socket (a fiscal bridge's).
+      for (const [method, path, headers] of [
+        ['POST', '/api/auth/login', {}],
+        ['GET', '/api/auth/me', {}],
+        ['GET', '/api/org/000000000000000000000000/fiscal-devices', {}],
+        ['GET', '/ws/fiscal-bridge', { upgrade: 'websocket', connection: 'Upgrade', 'sec-websocket-version': '13', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==' }],
+        ['GET', '/ws/desktop', {}],
+      ] as const) {
+        const r = await fetch(`${node.url}${path}`, { method, headers: { ...FRONT, ...headers }, ...(method === 'POST' ? { body: '{}' } : {}) })
+        expect({ path, status: r.status }).toEqual({ path, status: 503 })
+        expect((await r.json()).code).toBe('standby')
+      }
+
+      // Its control socket: what reads, and the stop. Nothing that writes or hands out what it captured.
+      for (const [method, path] of [['POST', '/backup'], ['POST', '/migrations/release'], ['GET', '/replication'], ['POST', '/replication/page']] as const) {
+        expect({ path, status: (await control(socket, path, { method })).status }).toEqual({ path, status: 404 })
+      }
+      // A normal start begins its schedulers 100 ms after it listens, each first tick at once: give them time to show.
+      await Bun.sleep(1500)
+      const status = await (await control(socket, '/status')).json() as any
+      expect(status.standby.mode).toBe('standby')
+      expect(status.standby.version).toBe(VERSION)
+      expect(status.standby.check.ok).toBe(true)
+      expect(status.standby.check.problems).toEqual([])
+      expect(status.standby.check.database).toBe(true)
+      expect(status.standby.check.migrations).toEqual({ run: [], held: [], waiting: [] })
+      expect(status.standby.check.models.failed).toEqual([])
+      expect(status.standby.check.models.read).toBeGreaterThan(50)
+      // The org the version before wrote, read through this version's model.
+      expect(status.standby.check.models.found).toBeGreaterThanOrEqual(1)
+      expect(status.migrations.standby).toMatchObject({ applied: [], caughtUp: [], waiting: [] })
+      expect(status.schedulers).toEqual([])
+      expect(status.indexes).toBeNull()
+      expect(status.fiscalInFlight).toBe(0)
+
+      await stopThrough(socket, node)
+      stopped = true
+    } finally {
+      if (!stopped) await node.stop()
+    }
+
+    // From before its start to after its stop: not one write, collection or index.
+    expect(await changes.stop()).toEqual([])
+    const db = client.db(name)
+    const collections = (await db.listCollections({}, { nameOnly: true }).toArray()).map(c => c.name).sort()
+    expect(collections).toEqual([COLLECTION, 'orgs'])
+    for (const c of collections) {
+      expect({ c, indexes: (await db.collection(c).indexes()).map(i => i.name) }).toEqual({ c, indexes: ['_id_'] })
+    }
+    expect(await db.collection(COLLECTION).countDocuments()).toBe(MIGRATIONS.length)
+  }, 240_000)
+
+  test('a step that waits and is not marked fails its check, is said, and is never run (row 7)', async () => {
+    const name = 'standby-waits'
+    const last = MIGRATIONS[MIGRATIONS.length - 1].id
+    await versionBefore(name, [last])
+    const changes = await watch(name)
+    const socket = join(scratch, 'b.sock')
+    const node = await standby(name, socket)
+    let stopped = false
+    try {
+      const status = await (await control(socket, '/status')).json() as any
+      expect(status.standby.check.ok).toBe(false)
+      expect(status.standby.check.migrations.waiting).toEqual([last])
+      expect(status.standby.check.problems.join(' ')).toContain('switched to by a restart')
+      expect(status.migrations.standby.waiting).toEqual([last])
+      expect(status.migrations.standby.applied).toEqual([])
+      await stopThrough(socket, node)
+      stopped = true
+    } finally {
+      if (!stopped) await node.stop()
+    }
+    expect(await changes.stop()).toEqual([])
+    expect(await client.db(name).collection(COLLECTION).findOne({ _id: last as any })).toBeNull()
+  }, 240_000)
+})
+
+describe('B51: the word that makes a standby, and what it answers', () => {
+  test('LGR_API_MODE=standby stands by; no word is the start as before; a word it does not know stands by and is said', () => {
+    expect(apiModeFromEnv({})).toEqual({ mode: 'serve' })
+    expect(apiModeFromEnv({ LGR_API_MODE: '  ' })).toEqual({ mode: 'serve' })
+    expect(apiModeFromEnv({ LGR_API_MODE: 'standby' })).toEqual({ mode: 'standby' })
+    expect(apiModeFromEnv({ LGR_API_MODE: 'serve-later' })).toEqual({ mode: 'standby', unknown: 'serve-later' })
+  })
+
+  test('a standby answers the proof only, GET or HEAD and no upgrade; an API that serves refuses nothing here', () => {
+    const ask = (method: string, path: string, headers: Record<string, string> = {}) => standbyRefusal(new Request(`http://127.0.0.1${path}`, { method, headers }))
+    try {
+      startAs({ LGR_API_MODE: 'standby' })
+      expect(isStandby()).toBe(true)
+      for (const path of ['/', '/index.html', '/api/health', '/api/ready', '/API/Health/', '/ui/assets/index.js']) {
+        expect({ path, refused: ask('GET', path)?.status ?? null }).toEqual({ path, refused: null })
+      }
+      expect(ask('HEAD', '/api/health')).toBeUndefined()
+      for (const [method, path, headers] of [
+        ['POST', '/api/health', {}], ['GET', '/api/auth/me', {}], ['GET', '/login', {}], ['GET', '/ws/tasks', {}],
+        ['GET', '/', { upgrade: 'websocket' }], ['OPTIONS', '/api/health', {}], ['GET', '/api/health/../org/x', {}],
+      ] as const) {
+        expect({ method, path, refused: ask(method, path, headers)?.status }).toEqual({ method, path, refused: 503 })
+      }
+      startAs({})
+      expect(isStandby()).toBe(false)
+      expect(ask('POST', '/api/auth/login')).toBeUndefined()
+      expect(ask('GET', '/ws/fiscal-bridge', { upgrade: 'websocket' })).toBeUndefined()
+    } finally {
+      startAs({})
+    }
+  })
+})

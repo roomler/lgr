@@ -599,6 +599,12 @@ paths = [
   "lgr:packages/db/src/replication/meta.generated.ts",
   "lgr:packages/api/src/controllers/fiscal-device.controller.ts",
   "lgr:packages/api/src/websocket/fiscal-server-holds.ts",
+  "lgr:packages/migrations/src/runner.ts",
+  "lgr:packages/migrations/src/types.ts",
+  "lgr:packages/api/src/front/standby.ts",
+  "lgr:packages/tests/src/unit/migration-kinds.test.ts",
+  "lgr:packages/tests/src/integration/migrations-standby.flow.test.ts",
+  "lgr:packages/tests/src/integration/standby-start.flow.test.ts",
 ]
 
 [blocks.B52]

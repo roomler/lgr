@@ -37,7 +37,11 @@ function hookWarmup(): void {
   mongoose.connection.on('reconnected', () => { void warmupSchemas() })
 }
 
-/** `readOnly`: registering a model builds its indexes and its collection, unless told not to. */
+/**
+ * `readOnly`: registering a model builds its indexes and its collection, unless told not to. B51: an API that stands
+ * by beside the one that serves connects so (`api/src/front/standby.ts`): it builds no index, not even a plain one,
+ * and creates no collection; a new version's plain index is built by a marked migration step (`registry.ts#BESIDE`).
+ */
 export async function connectDB(opts: { readOnly?: boolean } = {}): Promise<typeof mongoose> {
   if (isConnected) return mongoose
   hookWarmup()

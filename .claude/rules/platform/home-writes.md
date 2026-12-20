@@ -94,6 +94,9 @@ default, the kill switch); `bun run migrate` runs it by hand.
   `unit/migration-fingerprints.test.ts` fails until it does. A record made under the old checksum is
   re-recorded by the first SOURCE run (`Re-recorded … under its file fingerprint`); a bundle cannot
   recompute the old one, so a database meets a source runner of this version before a bundled one.
+- ⚠ **B51: a new step goes on ONE of the three lists of `registry.ts`** (`CONTRACT`, `BESIDE`, `AT_A_RESTART`) when
+  it is written; `unit/migration-kinds.test.ts` fails one on none. What each means, and what a step marked `BESIDE`
+  must do: [`nodes.md`](../nodes.md), "An API that stands by".
 - **Idempotent** (AC 8: every registered migration is re-run on a seeded DB in
   `migrations.flow.test.ts` and must change nothing), **expand-then-contract** across a release, and scoped
   by `ctx.orgFilter` (every org today; P0b-3 narrows it to the orgs whose home is this node).

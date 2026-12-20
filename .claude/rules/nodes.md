@@ -284,6 +284,28 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   (`updates.rs#till_turn_from`). An API and its supervisor ship together, so a supervisor of B56 under an API
   without it is shut until the API is too.
 
+## An API that stands by (B51, FR-20.125)
+
+The supervisor starts the next version's API as a standby with `LGR_API_MODE=standby` (`api/src/front/standby.ts`);
+what it leaves out of the start is each `standby` in `unified.ts`. What it writes, and why the version before lives
+with it: [`docs/history/nodes.md`](../../docs/history/nodes.md), "An API that stands by".
+
+- ⚠ **Every migration step is on ONE of the three lists of `registry.ts`**: `CONTRACT`, `BESIDE` or `AT_A_RESTART`,
+  put there when it is written. `unit/migration-kinds.test.ts` fails a step on none, on two, or a list naming a step
+  that is not released. When in doubt, `AT_A_RESTART`: it costs a restart at the quiet gate, never a misread.
+- ⚠ **A step marked `BESIDE` adds and never changes** what the version before reads, and its run again is bounded by
+  `ctx.since`: it finds its documents by an index that holds the time field, never by a scan of the collection, and its
+  own writes do not move that field (a raw driver write stamps no `updatedAt`). A step whose documents have no such
+  index is not marked. `unit/migration-kinds.test.ts` fails a marked step whose file never reads `since`.
+- ⚠ **A standby writes nothing at its start but what a marked step needs**: a new write at the start (a start-up
+  task, a check that may lock, a scheduler, an index build) goes behind `standby` in `unified.ts`, or the serve's word
+  (B51 step 3). `integration/standby-start.flow.test.ts` fails any write, collection or index a standby makes.
+- ⚠ **A standby's run never re-records or accepts a checksum** (`runner.ts#checkSums`): the version that serves reads
+  those records too. A changed one stops it as it stops any run.
+- ⚠ **A standby's control socket has no handler that writes**: `backup`, `replication` and `migrations` are given only
+  to an API that serves (`unified.ts#serving`). The handlers are read at each ask: the serve adds them to the same
+  object.
+
 ## The two-node harness (FR-20 plan Part F.2, step T-1)
 
 - ⚠ WebSocket close codes 1005/1006/1015 are only ever REPORTED: passing one to `close()` throws, and
