@@ -2075,3 +2075,16 @@ the fifth line closes, as busy, on an unreadable `HOME.json`. The written gate b
 script reads the line from the signed bundles and refuses it while `NODE_MIN_MASTER_VERSION` is below 0.1.16
 (roomler/lgr-deploy#217), and global offers such a release only to a master whose `lgr-server/<version>` is 0.1.16 or
 later, since an outdated master stays connected for updates and still asks for the offer.
+
+The third fresh review (mend 4): a return could be judged failed without ever being started. `reconcile` moves the
+pointer and restarts only a service that runs, but the run passed "moved" on as "restarted": a return saved, cut
+before its pointer, and found with nothing running was pointed, never started, judged failed with no restart, and
+nothing woke the helper again. A run now passes on only a restart it made, and starts the version returned to at once
+when nothing runs. The cap of five restarts counted restarts refused or lost, and after about half an hour said "no
+version serves" while the version gone back to served: a refused or lost restart now never judges a return, it is
+tried again sixteen minutes apart at most with no end, the status saying what runs (`Returned.seen`), and with nothing
+running and the restart refused the run itself waits and tries again. Only the version left's own start failing its
+watch judges it failed. The return's record and its alarm never ended: now they end (`Returned.ended`, kept as
+history) when a later version is confirmed, or when after a failed verdict the version left serves again, a person
+having restarted it. `update settle` and `update back` are refused while a return is not judged. Global reads a
+master's `lgr-server/0.1.17-rc.1` by its base version; it had refused it.

@@ -68,12 +68,21 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   settles it, drops `previous` and prunes the version left, and a version before that crashes at minute 6 would then
   leave nothing to return to. Never cap it as `watch_after_a_way_back` does.
 - ⚠ **A return is judged by its own watch, and taken up until it is** (`Returned.verdict`,
-  `UpdateState::return_pending`, `helper.rs#return_watch`): its save is not its making. A restart refused while
-  systemd's bus is away (#1062), or lost, leaves the version that failed running with the pointer already moved, so
-  `reconcile` moves nothing. Every run restarts the service for a return whose version does not run or answers
-  another (`World::answering`), `install::RETURN_RESTARTS` (5) at most, `return_restart_wait` apart, the count saved BEFORE
-  the restart; past them it is judged failed, the status says both failed and a person must act
-  (`Returned::said`, `update status`'s `WAY BACK AND RETURN FAILED`), and the helper is woken no more for it.
+  `UpdateState::return_pending`, `helper.rs#return_watch`): its save is not its making. `reconcile` restarts only a
+  service that ran, so `Turn::Return` carries `Reconciled.restarted`, NEVER `moved`: a pointer moved while nothing
+  ran starts nothing (mend 4). A run that finds nothing running starts the version returned to at once, counted (no
+  supervisor runs to wake a later run); one that finds another version answering (`World::answering`) restarts it
+  `return_restart_wait` after the last (16 min at most), the count saved BEFORE the restart.
+- ⚠ **A refused or lost restart NEVER judges a return**: no cap, retried with no end, `Returned.seen` saying what
+  runs instead; with nothing running and the restart refused the run itself waits and tries again
+  (`ReturnEnd::NothingRuns`, `BackEnd::ReturnWaits`, `wait_to_retry`). Only the version's own start failing its watch
+  judges it failed: the status says both failed and a person must act (`Returned::said`, `update status`'s
+  `WAY BACK AND RETURN FAILED`), and the helper is woken no more for it until that version runs again.
+- ⚠ The return's record ends (`Returned.ended`, kept as history) when a later version is confirmed
+  (`install::confirmed`, `back_made`), or when after a failed verdict the version returned to serves again
+  (`helper.rs#return_seen_serving`; the supervisor wakes the helper while that version runs). `update status`, the
+  API's `wayBack.returned`, `person_needed` and the wake read `UpdateState::return_live`, never `returned` itself.
+  `settle` and `back_to` refuse while a return is not judged.
 - ⚠ The first start after a return names the version left among the failed versions (`migration_hold.rs#decide_after`,
   `Returned.steps_again`) until the helper's watch of that start CONFIRMS it (`return_judged`: never a watch that
   failed, nor a start that never came), or until the supervisor
@@ -88,7 +97,7 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   BEFORE `mongod::bootstrap`, which loops while a mongod does not come up), never inside `Updates::run`, which
   needs the HTTPS client, the boot nonce and valid update settings. It wakes too while, with no attempt, the state
   names another version than the one that runs (a return saved and not made), and while a return is not judged;
-  never for a return judged failed.
+  never for a return judged failed, unless the version returned to runs again (a person restarted it).
 - ⚠ **An unreadable `HOME.json` refuses** the way back, `update apply` and `update status`'s answer for `update back`,
   naming the file (`ReleaseLines::read(...)?`), and closes the gate as busy (`updates.rs#desktop_line` returns
   `Err`): never `unwrap_or_default()` or a fallback to the kept line, which read it as a release that says nothing.
@@ -100,7 +109,8 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   checks**, since such a master never reads the line: lgr-deploy's `promote-server-release.sh` reads it from the
   signed bundles and refuses while `NODE_MIN_MASTER_VERSION` is below 0.1.16, and writes it as
   `SERVER_RELEASE_OLDEST_DESKTOP`; global's `/server-release` then offers it only to a master whose User-Agent says
-  `lgr-server/<version>` 0.1.16 or later (`server-release.service.ts#offeredTo`, fails closed). Never drop the second
+  `lgr-server/<version>` 0.1.16 or later (`server-release.service.ts#offeredTo`, fails closed; a pre-release is read
+  by its base version). Never drop the second
   because the minimum is raised: a master below the minimum stays connected for updates and still asks for the offer.
 - ⚠ The gate reads the fifth line from the newest version on disk above the one that runs and not failed, and keeps
   it for its offer (`state/update-desktop-need.json`); a till with no reported `appVersion` counts as below it.
