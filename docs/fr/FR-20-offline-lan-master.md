@@ -2047,16 +2047,22 @@ person, with a sale under way at a till then of unknown outcome, and the way bac
 way back is written in the update state before it is made: the version left, the version gone back to, who asked,
 why, and the ask from the shop's page or the cloud it answers. The version left goes on the failed list and stays
 the known good one meanwhile: it stays on disk, the helper that runs is its own, no update is looked for, and no
-other version is switched to. The helper watches the version gone back to by the watch's numbers; when it passes,
-it is the known good version, settled, and the mark ends. When it fails, the helper returns, once, to the version
-left, takes it off the failed list and says loudly that the way back failed; at the first start after that return
-the steps the version left had applied are applied again, once, so what the version before wrote is read in the
-version left's meaning. A run of the helper ended inside that watch is followed by one that takes it up: the
-supervisor wakes the helper, a minute apart at most, while a way back is marked, while an attempt of the version it
-runs is marked, and after the helper's own way back is marked and before it is made. The update state counts its
+other version is switched to. The helper watches the version gone back to by the update's full numbers, five clean
+minutes and three crashes within ten, and never confirms it before those ten minutes have passed; when it passes, it
+is the known good version, settled, and the mark ends, and only then is the version left removed from disk. When it
+fails, the helper returns, once, to the version left, takes it off the failed list and says loudly that the way back
+failed; at the first start after that return the steps the version left had applied are applied again, once, so what
+the version before wrote is read in the version left's meaning. Once that start's API serves, the supervisor records
+it, and no later start applies them again, whether or not the helper's watch of that start ended. A run of the helper
+ended inside that watch is followed by one that takes it up: the supervisor, from its own start and whatever the
+settings of the automatic updates, wakes the helper, a minute apart at most, while a way back is marked, while an
+attempt of the version it runs is marked, and while the update state names another version than the one that runs
+(the helper's own way back, or a return, marked and not made). The update state counts its
 ways back and keeps the names of the last 20 asks it took, and an ask it took already, or one that names a version
 that does not run, is acknowledged and not acted on. After a way back the status lists the steps of the version gone
-back from, as the migration records name them, that the version that runs may read in its own older meaning.
+back from, as the migration records name them, that the version that runs may read in its own older meaning; the
+steps of the version that runs, applied again after a return, are not among them. A `HOME.json` whose lines cannot be
+read refuses the way back, `update apply` and the status's answer for `update back`, naming the file.
 
 A release's signed `HOME.json` carries five lines: whether its API knows standby, the oldest supervisor its API runs
 under, the oldest API its supervisor starts, the oldest version that reads what it writes while it is not settled,
@@ -2067,11 +2073,17 @@ install say before they switch to such a version that it cannot be gone back fro
 reads the fifth line of the version on disk that it is about to install, and holds while a till registered to the
 server and not revoked runs a desktop app below it, or one whose version is not known, or while the API cannot say:
 each such window counts toward the alarm after seven, and the reason names the till. `lgr-server update apply`
-judges the same line and refuses, naming the till; with no API to ask it says so and switches.
+judges the same line and refuses, naming the till; with no API to ask it says so and switches. A release whose
+fifth line is set is offered by global only once every master runs a version that reads it, the first release with
+this requirement or later: global's offer knows neither the line nor the version of the master that asks, so this is
+a gate the person who promotes a release keeps.
 
 The backup taken before an update is no step of any way back and stays for a database that will not open. A Replace
-from it counts, in each of its sections, the org's documents created or changed after it, and is refused when that
-is more than nothing, saying how many and where; a Merge, and a backup that was not taken before an update, are
+from it counts, in each of its sections, the org's documents created or changed since the backup began (`startedAt`
+in its manifest, taken before its first section is read, since a document written while it ran may be in no section),
+and is refused when that is more than nothing, saying how many and where; the restore's own audit entries are not
+counted. The backup is known as one taken before an update by its manifest (`reason`), not by its file name; one from
+before its manifest said when it began is refused. A Merge, and a backup that was not taken before an update, are
 not refused for it. Known limits, as built: a person's way back inside the watch is refused, as the watch goes back
 by itself; a supervisor from before this does not wake the helper for a mark, which is then taken up at the
 service's next start; and the way back is by a restart, the handover in reverse being the block "The supervisor
