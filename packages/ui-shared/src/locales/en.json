@@ -489,7 +489,7 @@
     "compactHint": "One row per document, summary columns only.",
     "detailedHint": "Includes line items (one row per line).",
     "zip": "Original / ZIP",
-    "zipHint": "Every document as its Print makes it, one file each, in one ZIP.",
+    "zipHint": "Every document as its Print makes it, the ORIGINAL page only, one file each, in one ZIP.",
     "zipProgress": "{done} of {total} documents",
     "columns": "Columns",
     "success": "Export generated",

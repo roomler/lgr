@@ -325,6 +325,10 @@ document (the PDF and the Excel sheet), on the order sheets, and on every mail t
   `GET /export/:id` each, 3 at a time, as the row's „Печат" (last print settings, the type's line grid), stored by
   `ui-shared/composables/zip.ts`. ⚠ Never one server request for the whole ZIP: Elysia cuts it at 30 s. ⚠ The e2e
   helper `openExportDialog` unticks the ZIP; a test of the list's own file must too.
+  Since #1438 the ticked ZIP IS the Print dialog (its modes, document fields, line grid; `listView` false), starts from
+  and writes the last print (`print-settings.ts`), and asks `copy=original`: the ОРИГИНАЛ page alone, never the copy
+  (PDF `copyMark`, the sheet's 7th argument). A list's own columns are remembered per user, list and mode
+  (`list-export-memory.ts`, `lgr:list-export:<list>:…`); Reset goes to the defaults.
 - Tests: `unit/print-line-columns`, `unit/print-line-table`, `unit/print-line-layout` (Chrome),
   `unit/order-sheet-codes`, `integration/print-line-columns.flow`.
 

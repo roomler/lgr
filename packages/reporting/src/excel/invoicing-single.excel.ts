@@ -80,6 +80,8 @@ export async function generateInvoicingSingleXLSX(
   columns?: string[],
   locale?: ExportLocale | string,
   lineColumns?: PrintLineSpec,
+  /** #1438: `original` prints the ОРИГИНАЛ page alone, without the unmarked copy after it. */
+  copyMark?: 'original',
 ): Promise<Buffer<ArrayBuffer>> {
   const { workbook, tmpFile } = await createWorkbook()
   const i18n = exportI18n(locale)
@@ -291,7 +293,9 @@ export async function generateInvoicingSingleXLSX(
 
   // #1251: an outgoing invoice, credit note or debit note is handed out as the ОРИГИНАЛ and an unmarked copy, each
   // on a page of its own, as its PDF is (`printsOriginalAndCopy`). A draft and every other document: one copy, no mark.
-  const marks: (string | null)[] = row.status !== 'draft' && printsOriginalAndCopy(row) ? [invoiceDocI18n(locale).copyMark.original, ''] : [null]
+  // #1438: asked for the original alone, the copy is left out.
+  const original = invoiceDocI18n(locale).copyMark.original
+  const marks: (string | null)[] = row.status !== 'draft' && printsOriginalAndCopy(row) ? (copyMark === 'original' ? [original] : [original, '']) : [null]
   marks.forEach((mark, i) => {
     writeCopy(mark)
     if (i === marks.length - 1) return

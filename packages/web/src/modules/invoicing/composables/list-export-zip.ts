@@ -3,7 +3,7 @@ import { useInvoicingExport, lineColumnsParam, triggerBlobDownload, type DocType
 import { buildZip, uniqueNames, zipSafeName } from 'ui-shared/composables/zip'
 import { useAppStore } from '../store/app.store'
 import { exportDocuments, type ExportDocumentsBody } from '../api/export-documents'
-import { readPrintSettings } from './print-settings'
+import type { ExportMode } from 'ui-shared/composables/useExportColumns'
 import { documentLineColumns, lineColumnsContext, type PrintedDoc } from './print-line-columns'
 
 /** A document of the export, as `POST /invoicing/export/documents` answers it. */
@@ -17,9 +17,10 @@ const PARALLEL = 3
 
 /**
  * #1431, a list Export's „Original / ZIP" (the owner, 2026-12-20): every document the export holds, printed as its
- * Print makes it, one file each, in one ZIP. Each is the row's „Печат" (`useRowPrint#printRow`): the user's last print
- * settings (mode and columns, FR-22.20), the line grid's columns of the document's own type, the page's language;
- * the format is the one the Export dialog chose. One request per document, so no request nears the server's 30 s.
+ * Print makes it, one file each, in one ZIP. Each is printed as the Print dialog prints it: the format, the mode and the
+ * document's columns the Export dialog chose (#1438: it offers them as the Print dialog does), the line grid's columns
+ * of the document's own type, the page's language, and the ОРИГИНАЛ page alone (`copy=original`, #1438: never the
+ * unmarked copy an invoice prints after it). One request per document, so no request nears the server's 30 s.
  *
  * Any print refused stops the ZIP and says which document: a ZIP with a document missing would read as complete.
  */
@@ -33,7 +34,7 @@ export function useListZipExport() {
     docType: DocType,
     format: ExportFormat,
     filters: Record<string, any>,
-    opts: { sortBy?: string; sortOrder?: 'asc' | 'desc'; locale?: string } = {},
+    opts: { sortBy?: string; sortOrder?: 'asc' | 'desc'; locale?: string; mode: ExportMode; columns: string[] },
   ): Promise<void> {
     progress.value = { done: 0, total: 0 }
     try {
@@ -44,7 +45,6 @@ export function useListZipExport() {
       const docs: ZipDocument[] = (await exportDocuments(body as unknown as ExportDocumentsBody)).documents ?? []
       progress.value = { done: 0, total: docs.length }
 
-      const settings = readPrintSettings()
       const context = lineColumnsContext(appStore.currentOrg)
       const files: { name: string; data: Uint8Array }[] = new Array(docs.length)
       let next = 0
@@ -56,8 +56,8 @@ export function useListZipExport() {
           const doc = docs[index]
           const number = doc.invoiceNumber || doc._id
           try {
-            const lines = lineColumnsParam(documentLineColumns(doc, context))
-            const { blob, filename } = await printedFile(doc._id, number, format, settings.mode, settings.columns, opts.locale, lines)
+            const extra = { copy: 'original', ...lineColumnsParam(documentLineColumns(doc, context)) }
+            const { blob, filename } = await printedFile(doc._id, number, format, opts.mode, opts.columns, opts.locale, extra)
             files[index] = { name: zipSafeName(filename), data: new Uint8Array(await blob.arrayBuffer()) }
             if (progress.value) progress.value = { done: progress.value.done + 1, total: docs.length }
           } catch (e: any) {

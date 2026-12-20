@@ -559,3 +559,22 @@ bills, proformas, offers and cash sales. Unticked, the export is the list's one 
 - Tests: `unit/list-export-zip` (the archive read back), `unit/export-columns`, `integration/list-export-zip.flow`,
   `integration/invoice-export-columns`, `e2e/invoicing-export.spec` (the ZIP of three real prints, the list tests
   untick it).
+
+## „Original / ZIP" chooses its columns as the Print dialog does, prints the ORIGINAL alone; every Export remembers its columns (2026-12-21, #1438)
+
+Owner, after #1431: the ZIP should offer the document's and the line items' columns as the Print dialog does, download
+the ORIGINAL page only (not the unmarked copy), and the column choice should be remembered per user.
+
+- **The dialog**: ticked, „Original / ZIP" makes the Export the Print dialog (`ExportDialog`'s `listView` false): its
+  modes, the document's fields, the line grid's columns, no contact group. It opens on the user's last print
+  (`zipInitial`, `print-settings.ts`) and a ZIP is remembered as a print, so the Print dialog and a row's „Печат" take
+  the same choice. Each document prints with that mode and those columns, and its own type's line grid.
+- **The original alone**: `GET /invoicing/export/:id?copy=original` (any other value 400) prints the ОРИГИНАЛ page and
+  no copy after it: the PDF through `renderInvoicePdf`'s `copyMark`, the sheet through `generateInvoicingSingleXLSX`'s
+  `copyMark`. A document printed in one copy (a proforma, an offer, a cash sale, a draft) is unchanged.
+- **Remembered**: a list's own export opens on the user's last mode and its columns per mode
+  (`composables/list-export-memory.ts`, `lgr:list-export:<list>:<user>:<org>`, the pivot's as `aggregated`); Reset
+  goes back to the defaults.
+- Tests: `integration/list-export-zip.flow` (`copy=original`: PDF pages 2 → 1, the sheet's copy, a proforma, the 400),
+  `e2e/invoicing-export.spec` (the ZIP's columns and `copy=original` in every print, both remembered).
+
