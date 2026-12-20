@@ -16,6 +16,7 @@ import {
   discardIdentity,
   emailInUse,
   normalizeEmail,
+  peopleSharedElsewhere,
 } from 'services/biz/identity/identity.service'
 import { endSessionsOf, forgetMembership } from 'services/biz/identity/session.service'
 import { addExistingMember } from 'services/biz/identity/account.service'
@@ -60,11 +61,9 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
     // Multi-org (rule 2): who also works in another org. Their password, email and name are theirs
     // alone, and the admin screen disables those fields for them (never which other org it is);
     // on the admin's own row, only the email.
+    // B40 (mend 5): a join of another organisation recorded for them counts too (`peopleSharedElsewhere`).
     const people = result.items.map((u: any) => u.identityId).filter(Boolean)
-    const elsewhere = people.length
-      ? await User.distinct('identityId', { identityId: { $in: people }, orgId: { $ne: orgId }, isActive: true }).exec()
-      : []
-    const shared = new Set(elsewhere.map(String))
+    const shared = await peopleSharedElsewhere(people, orgId)
     const users = result.items.map((u: any) => ({ ...u, multiOrg: !!u.identityId && shared.has(String(u.identityId)) }))
     // FR-20.42 (B29): on a linked server a newcomer is invited and accepts on lgrai.app; the page offers that instead
     // of the user form. Absent on the cloud and on a server that is not linked.

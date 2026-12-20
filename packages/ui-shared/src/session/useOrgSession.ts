@@ -87,10 +87,34 @@ export function isPendingJoin(data: unknown): data is PendingJoin {
  * Join an org by invitation, as the signed-in person, and enter it. A server's invitation answers a pending join
  * instead, and the tab keeps exactly the session it had.
  */
-export async function acceptInvite(code: string): Promise<OrgSessionAnswer | PendingJoin> {
+export async function acceptInvite(code: string): Promise<OrgSessionAnswer | PendingJoin | ConfirmationMailed> {
   const { data } = await httpClient.post(`/invite/${encodeURIComponent(code)}/accept`)
-  if (isPendingJoin(data)) return data
+  if (isPendingJoin(data) || isConfirmationMailed(data)) return data
   return enter(data)
+}
+
+/**
+ * FR-20 B40 (mend 4): the answer to accepting an invitation that names a membership its organisation's server holds
+ * (202): nothing is recorded yet, and a one-time code went to the invited address. The code is in no answer.
+ */
+export interface ConfirmationMailed {
+  joined: 'confirm'
+  org: { name: string; slug: string }
+  expiresAt?: string
+}
+
+export function isConfirmationMailed(data: unknown): data is ConfirmationMailed {
+  return !!data && typeof data === 'object' && (data as { joined?: unknown }).joined === 'confirm'
+}
+
+/**
+ * FR-20 B40 (mend 4): give back the code mailed at the acceptance. The join is recorded then, and waits (202 pending).
+ * Mend 6: with the new password the person chose, which becomes the account's only credential. Every session of theirs
+ * ends, this tab's too: the answer carries this tab's fresh token (`token`), which the caller takes.
+ */
+export async function confirmInvite(code: string, confirmation: string, newPassword: string): Promise<PendingJoin & { token?: string }> {
+  const { data } = await httpClient.post(`/invite/${encodeURIComponent(code)}/confirm`, { confirmation, newPassword })
+  return data as PendingJoin & { token?: string }
 }
 
 /** Found an org, with the person as its admin, and enter it. */

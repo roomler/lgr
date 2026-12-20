@@ -173,6 +173,9 @@ export async function register(
 
     const validation = inviteDao.validate(invite)
     if (!validation.valid) throw new Error(validation.reason || 'Invite is not valid')
+    // FR-20 B40 (mend 6, review 5 E): an invitation that names a membership an org's server holds makes no membership
+    // here, as `account.service#joinOrgByInvite` refuses it (its org moved back to lgrai.app, or it never was a server's).
+    if (invite.existingMember === true) throw new IdentityError('invite_invalid')
 
     if (invite.targetEmail && normalizeEmail(invite.targetEmail) !== normalizeEmail(input.email)) {
       throw new Error('This invite is for a different email address')
@@ -273,7 +276,7 @@ export async function register(
   if (active) return { org, user, activationToken: '', active }
 
   // Generate activation code
-  const { token: activationToken } = await codeDao.createActivationCode(String(user._id), String(org._id), config.email.activationTokenTtlMinutes)
+  const { token: activationToken } = await codeDao.createActivationCode(String(user._id), String(org._id), config.email.activationTokenTtlMinutes, input.email)
 
   // Send activation email (non-fatal)
   await sendActivationEmail({
@@ -370,6 +373,8 @@ async function issuePersonActivation(identity: IIdentity, org: IOrg | null): Pro
     purpose: 'identity_activation',
     identityId: identity._id,
     tokenHash: hashCode(code),
+    // B40 (mend 4): the address it goes to. The link proves the address only while the person still has it.
+    email: identity.email,
     expiresAt: new Date(now.getTime() + config.email.activationTokenTtlMinutes * 60_000),
   })
   await sendPersonActivationEmail(identity, org, personActivationUrl(String(identity._id), code))
@@ -381,7 +386,8 @@ async function issuePersonActivation(identity: IIdentity, org: IOrg | null): Pro
  * and nothing else: no membership is touched (they join by accepting the invitation). The code is
  * single use. False answers a code that is wrong, expired, used or another person's, which the route
  * answers as a membership's bad link. A person whose address was proven before is never brought back
- * by a link: their state is someone else's to change.
+ * by a link: their state is someone else's to change. B40 (mend 4): the link proves only the address it was mailed to
+ * (`email` on the token), so a person whose address changed since is not activated by it (the change also ended it).
  */
 export async function activatePerson(identityId: string, code: string): Promise<boolean> {
   if (!/^[0-9a-f]{24}$/i.test(identityId)) return false
@@ -393,7 +399,7 @@ export async function activatePerson(identityId: string, code: string): Promise<
   ).exec()
   if (!row) return false
   const done = await Identity.updateOne(
-    { _id: row.identityId, emailVerified: { $ne: true } },
+    { _id: row.identityId, emailVerified: { $ne: true }, email: row.email ?? null },
     { $set: { isActive: true, emailVerified: true, emailVerifiedAt: now } },
   ).exec()
   return done.matchedCount === 1
@@ -580,6 +586,7 @@ export async function resendActivation(email: string): Promise<void> {
       String(user._id),
       String(user.orgId),
       config.email.activationTokenTtlMinutes,
+      user.email,
     )
     await sendActivationEmail({
       to: user.email,

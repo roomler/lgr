@@ -10,6 +10,11 @@ export interface ICode extends Document {
   token: string
   type: CodeType
   validTo: Date
+  /**
+   * The address the activation link was mailed to, normalised, recorded when it is made (B40, mend 4). Opening the
+   * link proves the person's address only while it is still this one.
+   */
+  email?: string
   createdAt: Date
   updatedAt: Date
 }
@@ -21,6 +26,7 @@ const codeSchema = new Schema<ICode>(
     token: { type: String, required: true },
     type: { type: String, enum: ['user_activation'], required: true },
     validTo: { type: Date, required: true },
+    email: { type: String },
   },
   { timestamps: true },
 )

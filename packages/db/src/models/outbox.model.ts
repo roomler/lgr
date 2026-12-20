@@ -46,6 +46,11 @@ export interface OutboxJoin {
   at: Date
   reason?: string
   withoutRole?: true
+  /**
+   * B40 (mend 4), a `refused` join: when the cloud took the acknowledgement of that refusal. Until then the cloud still
+   * lists the join, and the item is not freed for a new invitation of the member (`invite-proposal.service.ts#spentItem`).
+   */
+  ackedAt?: Date
 }
 
 export interface IOutbox extends Omit<Document, '_id'> {

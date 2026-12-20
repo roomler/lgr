@@ -29,7 +29,8 @@ function reasonOf(lastError: unknown): string | undefined {
 /**
  * One item as the list shows it:
  * - `waiting`: not answered yet, with its last reason when it has one;
- * - `active`: recorded by the cloud, with the expiry, whether the mail went, and the link;
+ * - `active`: recorded by the cloud, with the expiry, whether the mail went, and the link (B40: never the link of a
+ *   member's invitation, `existingMember`: whoever opens it takes that membership, so it goes only by mail);
  * - `expired`: recorded and past its expiry (the link is gone with it);
  * - `refused`: the cloud's refusal, by its code;
  * - `not_sent`: no answer in {@link GIVE_UP_DAYS} days, never sent again, with its last reason;
@@ -63,7 +64,7 @@ export function listedInvite(item: any, now: Date, name?: string, roleless?: boo
       return { ...row, state: 'withdrawn', ...(item.withdrawnAt ? { withdrawnAt: item.withdrawnAt } : {}), ...(item.revoke?.state ? { revoke: item.revoke.state } : {}) }
     case 'sent': {
       const ended = new Date(a.expiresAt).getTime() <= now.getTime()
-      return { ...row, state: ended ? 'expired' : 'active', expiresAt: a.expiresAt, mail: a.mail, ...(ended ? {} : { link: a.link }) }
+      return { ...row, state: ended ? 'expired' : 'active', expiresAt: a.expiresAt, mail: a.mail, ...(ended || p.existingMember === true ? {} : { link: a.link }) }
     }
     case 'failed':
       return typeof a.code === 'string'

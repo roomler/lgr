@@ -255,9 +255,14 @@ function decide(st: Record<string, any> | null, page: Page): 'genesis' | 'apply'
  * joined by THIS person, or ended here (`not_taken`, `home_changed`: `JOIN_ENDINGS`), because a page
  * from the org's home is the server's word that the membership exists, which outranks global's
  * conclusion that nobody took the join, as a late `joined` acknowledgement does. A `refused` join
- * sanctions nothing. Nothing else: not the same person under another id or in another org.
+ * sanctions nothing, and a member's join (`existingMember`) without `join.addressProvenAt` neither (B40 mend 6).
+ * Nothing else: not the same person under another id or in another org.
+ *
+ * `person`: the person fields a copy takes when a join links it to its person here for the first time (B40: a
+ * membership its server made before B29, whose copy held no person and the inert fields). The address only when
+ * no other membership of the org has it, as the copy's own unique index asks.
  */
-async function membership(db: Db, session: ClientSession, orgId: ObjectId, doc: Record<string, any>): Promise<{ doc: Record<string, any>; fallbacks: Record<string, unknown>; alarm?: string }> {
+async function membership(db: Db, session: ClientSession, orgId: ObjectId, doc: Record<string, any>): Promise<{ doc: Record<string, any>; fallbacks: Record<string, unknown>; alarm?: string; person?: Record<string, unknown> }> {
   const current = await db.collection<any>('users').findOne({ _id: doc._id, orgId }, { session, projection: { identityId: 1 } })
   let out = doc
   let alarm: string | undefined
@@ -266,7 +271,12 @@ async function membership(db: Db, session: ClientSession, orgId: ObjectId, doc: 
     const join = await db.collection<any>('invites').findOne(
       {
         orgId, proposalId: doc._id, 'join.identityId': doc.identityId,
-        $or: [{ 'join.state': { $in: ['accepted', 'joined'] } }, { 'join.state': 'ended', 'join.reason': { $in: ['not_taken', 'home_changed'] } }],
+        $and: [
+          { $or: [{ 'join.state': { $in: ['accepted', 'joined'] } }, { 'join.state': 'ended', 'join.reason': { $in: ['not_taken', 'home_changed'] } }] },
+          // B40 (mend 6, review 5 D): a member's join sanctions the link only with the proof of the invited mailbox, as
+          // `linkHeld` asks at the acknowledgement.
+          { $or: [{ existingMember: { $ne: true } }, { 'join.addressProvenAt': { $type: 'date' } }] },
+        ],
       },
       { session, projection: { _id: 1 } },
     )
@@ -280,12 +290,17 @@ async function membership(db: Db, session: ClientSession, orgId: ObjectId, doc: 
   // The person fields are global's: a membership seen for the first time has none yet, but that of a
   // join, whose person global knows. Inert ones keep the mirror's own rules (required, unique per
   // org) without naming anybody.
+  const named = joiner && { email: joiner.email, firstName: joiner.firstName ?? '', lastName: joiner.lastName ?? '' }
   const fallbacks = current
     ? {}
-    : joiner
-      ? { email: joiner.email, firstName: joiner.firstName ?? '', lastName: joiner.lastName ?? '' }
-      : { email: `${String(doc._id)}@inert.invalid`, firstName: String(out.username ?? ''), lastName: '' }
-  return { doc: out, fallbacks, alarm }
+    : named ?? { email: `${String(doc._id)}@inert.invalid`, firstName: String(out.username ?? ''), lastName: '' }
+  let person: Record<string, unknown> | undefined
+  if (current && named) {
+    const { email, ...names } = named
+    const held = await db.collection<any>('users').findOne({ orgId, email, _id: { $ne: doc._id } }, { session, projection: { _id: 1 } })
+    person = held ? names : named
+  }
+  return { doc: out, fallbacks, alarm, person }
 }
 
 const locks = new Map<string, Promise<unknown>>()
@@ -301,6 +316,41 @@ async function serially<T>(key: string, fn: () => Promise<T>): Promise<T> {
   } finally {
     if (locks.get(key) === tail) locks.delete(key)
   }
+}
+
+/**
+ * B40: the copy of a membership its server held before B29, linked to the join's person when an invitation
+ * that named it (`existingMember`) was accepted by that person, with the invited mailbox proven (`addressProvenAt`).
+ * Null when the id holds no such row: the plain join's upsert decides then. `written` when this call linked it, `present` when it was linked to this person
+ * already, `collision` when the row is there but no such invitation names it.
+ */
+async function linkHeld(db: Db, join: BornJoin, person: Record<string, any>, now: Date): Promise<'written' | 'present' | 'collision' | null> {
+  const users = db.collection<any>('users')
+  const held = await users.findOne({ _id: join.userId, orgId: join.orgId, identityId: null }, { projection: { _id: 1 } })
+  if (!held) return null
+  // Mend 5: only a join whose person proved the invited mailbox at the acceptance (`addressProvenAt`), the one join the
+  // server may adopt, links the copy.
+  const named = await db.collection<any>('invites').findOne(
+    {
+      orgId: join.orgId, proposalId: join.userId, existingMember: true, 'join.identityId': join.identityId, 'join.state': { $ne: 'refused' },
+      'join.addressProvenAt': { $type: 'date' },
+    },
+    { projection: { _id: 1 } },
+  )
+  if (!named) return 'collision'
+  try {
+    const r = await db.collection<any>('users').updateOne(
+      { _id: join.userId, orgId: join.orgId, identityId: null },
+      { $set: { identityId: join.identityId, email: person.email, firstName: person.firstName ?? '', lastName: person.lastName ?? '', updatedAt: now } },
+    )
+    if (r.modifiedCount) return 'written'
+  } catch (e: any) {
+    // The person's membership there, or the address, is another row's.
+    if (e?.code !== 11000) throw e
+    return 'collision'
+  }
+  // Linked meanwhile (a page that the join sanctions): present when to this person.
+  return (await users.findOne({ _id: join.userId, orgId: join.orgId, identityId: join.identityId }, { projection: { _id: 1 } })) ? 'present' : 'collision'
 }
 
 /** A join's membership as global's own rows name it: the invitation's `proposalId` and org, the join's person. */
@@ -322,6 +372,11 @@ export interface BornJoin {
  * `written` or `present` (the row there has this id, org and person) let the join move; `collision`
  * (anything else holds the id, or the person's membership there, or the address) and `no_person`
  * leave it waiting. A code another member of the org holds is left out, with a warn line.
+ *
+ * B40: a membership its server made before B29 is here already, from its pages, naming no person (the
+ * mirror never applied the link it had). The join of an invitation that named it (`existingMember`, under
+ * its id, in its org, by this person) links that row, once: the row is the membership, and no second one
+ * is written. A row that names a person, or of another org, stays a collision.
  */
 export async function bornMembership(db: Db, join: BornJoin, { operatorCode, now = new Date() }: { operatorCode?: string; now?: Date } = {}): Promise<'written' | 'present' | 'collision' | 'no_person'> {
   return serially(String(join.orgId), async () => {
@@ -329,21 +384,26 @@ export async function bornMembership(db: Db, join: BornJoin, { operatorCode, now
     if (!person) return 'no_person'
     const key = { _id: join.userId, orgId: join.orgId, identityId: join.identityId }
     let outcome: 'written' | 'present'
-    try {
-      const r = await db.collection<any>('users').updateOne(key, {
-        $setOnInsert: {
-          email: person.email, firstName: person.firstName ?? '', lastName: person.lastName ?? '',
-          // The unique `{username, orgId}` index allows one row without a name: `~` is the mirror's own parking mark.
-          username: `~join~${String(join.userId)}`, isActive: true, createdAt: now, updatedAt: now,
-        },
-      }, { upsert: true })
-      outcome = r.upsertedCount ? 'written' : 'present'
-    } catch (e: any) {
-      if (e?.code !== 11000) throw e
-      // Two at once lose to each other here; the row that won is this one only with this id, org and person.
-      const there = await db.collection<any>('users').findOne({ _id: join.userId }, { projection: { orgId: 1, identityId: 1 } })
-      if (!(there && String(there.orgId) === String(join.orgId) && String(there.identityId) === String(join.identityId))) return 'collision'
-      outcome = 'present'
+    const linked = await linkHeld(db, join, person, now)
+    if (linked === 'collision') return 'collision'
+    if (linked) outcome = linked
+    else {
+      try {
+        const r = await db.collection<any>('users').updateOne(key, {
+          $setOnInsert: {
+            email: person.email, firstName: person.firstName ?? '', lastName: person.lastName ?? '',
+            // The unique `{username, orgId}` index allows one row without a name: `~` is the mirror's own parking mark.
+            username: `~join~${String(join.userId)}`, isActive: true, createdAt: now, updatedAt: now,
+          },
+        }, { upsert: true })
+        outcome = r.upsertedCount ? 'written' : 'present'
+      } catch (e: any) {
+        if (e?.code !== 11000) throw e
+        // Two at once lose to each other here; the row that won is this one only with this id, org and person.
+        const there = await db.collection<any>('users').findOne({ _id: join.userId }, { projection: { orgId: 1, identityId: 1 } })
+        if (!(there && String(there.orgId) === String(join.orgId) && String(there.identityId) === String(join.identityId))) return 'collision'
+        outcome = 'present'
+      }
     }
     if (operatorCode) {
       try {
@@ -508,6 +568,8 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
       let applied = 0
       let deleted = 0
       let alarms: string[] = []
+      // B40 (mend 4): the memberships whose page named a person global never linked (the link dropped, `membership`).
+      let unlinked: string[] = []
       let kept: Array<{ coll: string; id: string; number: string }> = []
       let keptNamed: Array<{ coll: string; id: string; number: string }> = []
       let freshAside: SetAside[] = []
@@ -521,6 +583,7 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
             applied = 0
             deleted = 0
             alarms = []
+            unlinked = []
             kept = []
             keptNamed = []
             freshAside = []
@@ -577,13 +640,21 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
                 } else {
                   let doc = p.doc
                   let fallbacks: Record<string, unknown> = {}
+                  let person: Record<string, unknown> | undefined
                   if (p.row.coll === 'users') {
                     const m = await membership(db, session, page.orgId, p.doc)
                     doc = m.doc
                     fallbacks = m.fallbacks
-                    if (m.alarm) alarms.push(m.alarm)
+                    if (m.alarm) {
+                      alarms.push(m.alarm)
+                      unlinked.push(String(doc._id))
+                    }
+                    person = m.person
                   }
                   await coll.updateOne({ _id: doc._id, orgId: page.orgId }, mirrorPipeline(doc, p.entry, fallbacks), { upsert: true, session })
+                  // B40: the person's address and names on a copy a page newly links (`membership`), global's own fields.
+                  // Through `db.collection` by name, so that the raw write sites' count sees it (`home-write-guard.flow`).
+                  if (person) await db.collection<any>('users').updateOne({ _id: doc._id, orgId: page.orgId }, { $set: person }, { session })
                   applied++
                 }
               } catch (e: any) {
@@ -615,6 +686,9 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
               ...freshAside.map(a => ({ kind: 'dead_letter', at: now, detail: `${a.coll} ${String(a.id)} (${a.reason}): ${a.detail}`.slice(0, 500) })),
             ]
             if (raised.length) update.$push = { alarms: { $each: raised, $slice: -ALARMS_KEPT } }
+            // B40 (mend 4): kept for good, unlike the alarms (the newest 20): its server's membership names a person, so a
+            // member's invitation of it must name that person (`invite-relay.service.ts#memberIdRefusal`, `memberIid`).
+            if (unlinked.length) update.$addToSet = { unlinkedMembers: { $each: unlinked } }
             // FR-20.70 (P3-7f): the reconcile this page starts, or goes on with.
             const rec = st?.reconcile
             const keptRows = kept.map(k => ({ ...k, at: now }))

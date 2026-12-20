@@ -88,7 +88,7 @@
     "lgr/no-as-any": 4
   },
   "packages/api/src/controllers/invite.controller.ts": {
-    "lgr/no-as-any": 3
+    "lgr/no-as-any": 2
   },
   "packages/api/src/controllers/local-auth.controller.ts": {
     "lgr/no-as-any": 5

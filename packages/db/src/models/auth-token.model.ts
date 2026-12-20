@@ -3,16 +3,19 @@ import { replicate } from '../replication/declare.js'
 
 /**
  * A one-time link sent by email (multi-org sign-in, Phase 4): a password reset, and (B29) the
- * activation of a person who registered through a server's invitation and has no membership yet.
+ * activation of a person who registered through a server's invitation and has no membership yet. B40
+ * (mend 4): the one-time confirmation of a member's invitation, a short code mailed to the invited address at
+ * the moment the person accepts it (`identity/member-confirmation.service.ts`).
  *
  * Global like `Identity` (no `tenantPlugin`, no `orgId`): it belongs to a person, not an org.
  *
- * ⚠ Only the SHA-256 of the token is stored. The token itself exists in the email and nowhere
+ * ⚠ Only the SHA-256 of the token is stored (of a `member_confirmation` code, short as it is, its HMAC under a key
+ * derived from the server's secret). The token itself exists in the email and nowhere
  * else, so a database read (a backup, an ops script, a leak) yields nothing that resets anyone's
  * password. Redemption is a conditional `findOneAndUpdate` on `usedAt: null` (the `OAuthHandoff`
  * pattern), so two simultaneous redeems of one link cannot both succeed.
  */
-export type AuthTokenPurpose = 'password_reset' | 'identity_activation'
+export type AuthTokenPurpose = 'password_reset' | 'identity_activation' | 'member_confirmation'
 
 export interface IAuthToken extends Document {
   _id: Types.ObjectId
@@ -21,6 +24,18 @@ export interface IAuthToken extends Document {
   /** SHA-256 (hex) of the token in the link. */
   tokenHash: string
   expiresAt: Date
+  /**
+   * The address the link or code was mailed to, normalised, recorded when it is made. A reset or an activation proves
+   * the person's address only while it is still this one, and a change of the person's address ends their open tokens.
+   */
+  email?: string
+  /** B40, `member_confirmation` only: the invitation it confirms, and the membership that invitation named then. */
+  inviteId?: Types.ObjectId
+  proposalId?: Types.ObjectId
+  /** B40, `member_confirmation` only: how many codes were tried against it (at most five). */
+  attempts?: number
+  /** B40 (mend 5), `member_confirmation` only: its place among the invitation's codes; only the newest is tried. */
+  seq?: number
   /** Set when the link is used. Single use is enforced against this, not against deletion. */
   usedAt?: Date | null
   createdAt: Date
@@ -29,10 +44,15 @@ export interface IAuthToken extends Document {
 
 const authTokenSchema = new Schema<IAuthToken>(
   {
-    purpose: { type: String, enum: ['password_reset', 'identity_activation'], required: true },
+    purpose: { type: String, enum: ['password_reset', 'identity_activation', 'member_confirmation'], required: true },
     identityId: { type: Schema.Types.ObjectId, ref: 'Identity', required: true },
     tokenHash: { type: String, required: true, unique: true },
     expiresAt: { type: Date, required: true },
+    email: { type: String },
+    inviteId: { type: Schema.Types.ObjectId, ref: 'Invite' },
+    proposalId: { type: Schema.Types.ObjectId },
+    attempts: { type: Number },
+    seq: { type: Number },
     usedAt: { type: Date, default: null },
   },
   { timestamps: true, collection: 'auth_tokens' },

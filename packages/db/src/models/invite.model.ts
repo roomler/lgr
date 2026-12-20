@@ -36,6 +36,26 @@ export interface IInvite extends Document {
   /** Whether global's mail went. Absent: global stopped before it knew, and a repeat answers `not_sent`. */
   mailOutcome?: 'sent' | 'not_sent'
   /**
+   * B40: the invitation names a membership its server already holds, made there before B29 for a person global
+   * never sanctioned. `proposalId` is that membership's id. Accepting it gives that membership its person and
+   * makes none: the server points it at the person, and global's copy takes the link at the acknowledgement
+   * (`apply.ts#bornMembership`).
+   */
+  existingMember?: boolean
+  /**
+   * B40: the `proposalId` this row had until a newer invitation of the same membership replaced it, once this one was
+   * spent (revoked, expired unused, or its join refused or ended). One live invitation per membership: the newer
+   * one holds the id now (`relay/invite-relay.service.ts#SPENT_MEMBER_ROW`).
+   */
+  replacedProposalId?: Types.ObjectId
+  /**
+   * B40 (mend 5), a member's invitation only: when each confirmation code was mailed at its acceptance, the last three
+   * (`member-confirmation.service.ts`). The mail limit is one conditional update of this list.
+   */
+  confirmationsMailedAt?: Date[]
+  /** B40 (mend 5): the sequence of the newest confirmation code mailed; only the code of this `seq` is ever tried. */
+  confirmationSeq?: number
+  /**
    * B29: the person who accepted a server's invitation, when, and where the join stands. Written on global by
    * the one conditional update of the acceptance, which also claims the use. Global makes no membership then:
    * the org's server makes it when it takes the join.
@@ -54,6 +74,12 @@ export interface IInvite extends Document {
      * identity feed carries the person from then on (`identity-feed.service.ts`).
      */
     joinedAt?: Date
+    /**
+     * B40 (mend 4), a member's invitation (`existingMember`) only: when the person proved, AT the acceptance, that
+     * they read the invited mailbox (the one-time code mailed to `targetEmail`, `member-confirmation.service.ts`).
+     * Only such a join is listed to the server as `addressProven: true`.
+     */
+    addressProvenAt?: Date
   }
   createdAt: Date
   updatedAt: Date
@@ -80,6 +106,10 @@ const inviteSchema = new Schema<IInvite>(
     inviterIdentityId: { type: Schema.Types.ObjectId, ref: 'Identity' },
     roleLabel: { type: String, maxlength: 120 },
     mailOutcome: { type: String, enum: ['sent', 'not_sent'] },
+    existingMember: { type: Boolean },
+    replacedProposalId: { type: Schema.Types.ObjectId },
+    confirmationsMailedAt: { type: [Date], default: undefined },
+    confirmationSeq: { type: Number },
     // A single nested subdocument with no default: "no join" is the path's absence, which the acceptance's
     // update asks for (`join: {$exists: false}`).
     join: {
@@ -91,6 +121,7 @@ const inviteSchema = new Schema<IInvite>(
           reason: { type: String },
           alarmedAt: Date,
           joinedAt: Date,
+          addressProvenAt: Date,
         },
         { _id: false },
       ),
@@ -103,6 +134,8 @@ const inviteSchema = new Schema<IInvite>(
 inviteSchema.index({ orgId: 1, status: 1 })
 /** B29: one invitation per proposal, forever. Rows made on global have no `proposalId` and are not indexed. */
 inviteSchema.index({ proposalId: 1 }, { unique: true, partialFilterExpression: { proposalId: { $exists: true } } })
+/** B40 (mend 5): a person's joins, which count as memberships elsewhere (`identity.service.ts#activeMembershipsElsewhere`). */
+inviteSchema.index({ 'join.identityId': 1 }, { partialFilterExpression: { 'join.identityId': { $exists: true } } })
 
 replicate(inviteSchema, { class: 'G' })
 

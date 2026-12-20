@@ -1,6 +1,6 @@
 import { nanoid } from 'nanoid'
 import { config } from 'config'
-import { Identity, Invite, Org, RelayReceipt, User } from 'db/models'
+import { Identity, Invite, MirrorState, Org, RelayReceipt, User } from 'db/models'
 import { homeOf } from 'db/home/home'
 import { inviteUrl, isEmailAddress, mailInvite } from '../invite-email.service.js'
 import { normalizeEmail } from '../identity/email.js'
@@ -31,6 +31,13 @@ export interface ProposeInviteBody {
   assignRoleId?: string
   roleLabel?: string
   expiresInHours?: number
+  /** B40: `proposalId` is the id of a membership the server holds already, whose person global never sanctioned. */
+  existingMember?: boolean
+  /**
+   * B40, with `existingMember`: the person that membership names on the server, when it names one. Global refuses one it
+   * knows (`member_person_known`): that person has their account here, and their membership is linked by the pages.
+   */
+  memberIid?: string
 }
 
 export type InviteRelayAnswer =
@@ -75,12 +82,43 @@ export const DEFAULT_EXPIRY_HOURS = 168
 
 /**
  * The address is a member of the org in global's copy, whether that membership is active or ended:
- * by its person, or by the membership's own address (a member not yet linked to a person).
+ * by its person, or by the membership's own address (a member not yet linked to a person). `except`: the
+ * membership the invitation names (B40), which is the one the address is for.
  */
-async function isMemberAlready(orgId: string, address: string): Promise<boolean> {
+async function isMemberAlready(orgId: string, address: string, except?: string): Promise<boolean> {
   const person: any = await Identity.findOne({ email: address }, { _id: 1 }).lean().exec()
   if (person && await User.exists({ orgId, identityId: person._id }).exec()) return true
-  return !!(await User.exists({ orgId, email: address }).collation({ locale: 'en', strength: 2 }).exec())
+  return !!(await User.exists({ orgId, email: address, ...(except ? { _id: { $ne: except } } : {}) }).collation({ locale: 'en', strength: 2 }).exec())
+}
+
+/**
+ * The id a proposal names, against global's copy of the memberships. A new person's id is no membership, in
+ * any org. B40: a membership the server held before B29 (`existingMember`) may be one, of THIS org and naming
+ * no person; at the Control link level global has no copy of it at all. One that names a person has the
+ * person global sanctioned already: there is nothing to give it, and the answer is `already_member`.
+ *
+ * ⚠ Global's copy can name no person while the server's membership names one global knows (a membership made for a
+ * known person outside a join, whose link the mirror dropped). Accepting would give that person's membership to
+ * whoever holds the address invited, so a flagged proposal names the person (`memberIid`), and one global knows is
+ * refused, whatever the copy says or whether there is one: `member_person_known`.
+ */
+async function memberIdRefusal(body: ProposeInviteBody): Promise<InviteRelayAnswer | null> {
+  if (body.existingMember === true && body.memberIid !== undefined) {
+    if (!/^[0-9a-f]{24}$/.test(body.memberIid) || (await Identity.exists({ _id: body.memberIid }).exec())) {
+      return refuse(409, 'member_person_known', 'That member\'s person has an account on lgrai.app already: they sign in with it, and their membership is linked from there.')
+    }
+  }
+  // Mend 4: the check above runs only when the server names the person. A membership whose page named one (the mirror
+  // dropped the link, `MirrorState.unlinkedMembers`) must be proposed with it: a proposal that leaves it out is refused.
+  if (body.existingMember === true && body.memberIid === undefined && (await MirrorState.exists({ orgId: body.orgId, unlinkedMembers: body.proposalId }).exec())) {
+    return refuse(409, 'member_person_untold', 'The organization\'s server holds a person for that membership and did not name them: nothing was recorded.')
+  }
+  const held: any = await User.findOne({ _id: body.proposalId }, { orgId: 1, identityId: 1 }).lean().exec()
+  if (!held) return null
+  if (body.existingMember !== true || String(held.orgId) !== body.orgId) return refuse(409, 'member_id_taken', 'That id is a membership already.')
+  // Its person is a member here already: they sign in with their lgrai.app account.
+  if (held.identityId != null) return refuse(409, 'already_member', 'That member is a member of the organization on lgrai.app already.')
+  return null
 }
 
 /**
@@ -120,26 +158,53 @@ async function mailBudgetRefusal(nodeId: string, now: Date): Promise<InviteRelay
 /**
  * An invitation's receipt: what makes it count against the server's mail budget. Its id cannot be a
  * relayed mail's (`<node>:<outbox id>`, which never holds a `/`), so the relay's dedupe never meets it.
+ * `key`: the proposal's id, and for a member's invitation that replaced a spent one (B40) the row's id after it.
  */
-async function spendMailBudget(nodeId: string, orgId: string, proposalId: string, now: Date): Promise<void> {
-  await RelayReceipt.create({ _id: `${nodeId}:invite/${proposalId}`, nodeId, orgId, kind: 'mail', state: 'sent', at: now }).catch((e: any) => {
+async function spendMailBudget(nodeId: string, orgId: string, key: string, now: Date): Promise<void> {
+  await RelayReceipt.create({ _id: `${nodeId}:invite/${key}`, nodeId, orgId, kind: 'mail', state: 'sent', at: now }).catch((e: any) => {
     if (e?.code !== 11000) throw e
   })
 }
 
-/** What route 1 answers for a recorded invitation, the first time and every time after. */
+/**
+ * What route 1 answers for a recorded invitation, the first time and every time after. B40: never the link of one that
+ * names a membership (`existingMember`): whoever opens it can take that membership, so it goes only by mail, to the
+ * member's address, and never to the inviter, who could otherwise accept it with an account of their own at that address.
+ */
 function recorded(row: any, mail: 'sent' | 'not_sent'): InviteRelayAnswer {
-  return { status: 200, body: { state: 'recorded', inviteId: String(row._id), expiresAt: row.expiresAt, mail, link: inviteUrl(row.code) } }
+  return { status: 200, body: { state: 'recorded', inviteId: String(row._id), expiresAt: row.expiresAt, mail, ...(row.existingMember === true ? {} : { link: inviteUrl(row.code) }) } }
+}
+
+/**
+ * B40: a member's invitation that admits nobody any more and waits for no server: revoked, expired unused, or its join
+ * refused or ended. A newer invitation of the same membership replaces it; a live one (active and unexpired, or
+ * accepted with its join waiting or joined) is never replaced, so one membership has one live invitation at most.
+ */
+const SPENT_MEMBER_ROW = (now: Date) => ({
+  existingMember: true,
+  $or: [
+    { status: 'revoked' },
+    { useCount: 0, join: { $exists: false }, expiresAt: { $lte: now } },
+    { 'join.state': { $in: ['refused', 'ended'] } },
+  ],
+})
+
+/** B40: the spent member's invitation of the org under this id that a new proposal of that membership replaces, or null. */
+async function spentToReplace(body: ProposeInviteBody, now: Date): Promise<any> {
+  if (body.existingMember !== true) return null
+  return Invite.findOne({ proposalId: body.proposalId, orgId: body.orgId, ...SPENT_MEMBER_ROW(now) }, { _id: 1, proposalId: 1 }).lean().exec()
 }
 
 /**
  * A proposal global already recorded under this id: the first answer when it is the same server, org
  * and address, and never a second row or mail. Anything else under the same id is a conflict. The mail
  * is `sent` only when the row says it went: global may have stopped between the row and the mail.
+ * B40: a spent member's invitation of the org ({@link spentToReplace}) is no repeat: the new proposal replaces it.
  */
-async function repeatOf(node: any, body: ProposeInviteBody): Promise<InviteRelayAnswer | null> {
+async function repeatOf(node: any, body: ProposeInviteBody, now = new Date()): Promise<InviteRelayAnswer | null> {
   const row: any = await Invite.findOne({ proposalId: body.proposalId }).lean().exec()
   if (!row) return null
+  if (await spentToReplace(body, now)) return null
   const same = row.nodeId === String(node._id) && String(row.orgId) === body.orgId && row.targetEmail === normalizeEmail(body.targetEmail)
   if (!same) return refuse(409, 'proposal_conflict', 'Another invitation was recorded under this id.')
   return recorded(row, row.mailOutcome === 'sent' ? 'sent' : 'not_sent')
@@ -152,23 +217,23 @@ export async function proposeInvite(node: any, body: ProposeInviteBody, now = ne
   }
   const tenancy = await tenancyRefusal(node, body.orgId)
   if (tenancy) return tenancy
-  const repeat = await repeatOf(node, body)
+  const repeat = await repeatOf(node, body, now)
   if (repeat) return repeat
   const targetEmail = String(body.targetEmail ?? '').trim()
   if (!isEmailAddress(targetEmail) || targetEmail.length > 254) return refuse(422, 'invalid_email', 'An invitation names one valid address.')
   const inviter = await inviterOf(body.orgId, body.inviterIid)
   if (!inviter) return refuse(403, 'inviter_unknown', 'The cloud does not know the inviter as an active member of that organization.')
   const address = normalizeEmail(targetEmail)
-  if (await isMemberAlready(body.orgId, address)) return refuse(409, 'already_member', 'That address is a member of the organization already.')
+  if (await isMemberAlready(body.orgId, address, body.existingMember === true ? body.proposalId : undefined)) return refuse(409, 'already_member', 'That address is a member of the organization already.')
   const live = await liveInvitationOf(body.orgId, address, body.proposalId, now)
   if (live) {
     return refuse(409, 'already_invited', 'That address has an invitation of the organization already.', {
       inviteId: String(live._id), proposalId: String(live.proposalId), expiresAt: live.expiresAt,
     })
   }
-  // The id names the membership the join will make: never one that exists, in any org (B40 lifts this
-  // for a membership whose person the cloud never sanctioned, and names the org when it does).
-  if (await User.exists({ _id: body.proposalId }).exec()) return refuse(409, 'member_id_taken', 'That id is a membership already.')
+  // The id names the membership the join will make, or (B40) the one the server holds already.
+  const taken = await memberIdRefusal(body)
+  if (taken) return taken
   const overBudget = await mailBudgetRefusal(String(node._id), now)
   if (overBudget) return overBudget
 
@@ -188,6 +253,17 @@ export async function proposeInvite(node: any, body: ProposeInviteBody, now = ne
     proposalId: body.proposalId,
     inviterIdentityId: inviter.identityId,
     ...(body.roleLabel !== undefined ? { roleLabel: body.roleLabel } : {}),
+    ...(body.existingMember === true ? { existingMember: true } : {}),
+  }
+  // B40: a spent member's invitation under this id gives the id up to this one, and keeps its own record
+  // (`replacedProposalId`). Conditional on still being spent: one that changed meanwhile keeps the id, and the insert
+  // below then answers as a repeat.
+  const replaced = await spentToReplace(body, now)
+  if (replaced) {
+    await Invite.updateOne(
+      { _id: replaced._id, proposalId: replaced.proposalId, ...SPENT_MEMBER_ROW(now) },
+      { $unset: { proposalId: 1 }, $set: { replacedProposalId: replaced.proposalId } },
+    ).exec()
   }
   let row: any
   try {
@@ -195,13 +271,13 @@ export async function proposeInvite(node: any, body: ProposeInviteBody, now = ne
   } catch (e: any) {
     // The same proposal twice at once: the unique index let one in, and the other answers from its row.
     if (e?.code === 11000 && e?.keyPattern?.proposalId) {
-      const raced = await repeatOf(node, body)
+      const raced = await repeatOf(node, body, now)
       if (raced) return raced
     }
     throw e
   }
   // Spent before the mail: an invitation counts whether or not its mail went.
-  await spendMailBudget(String(node._id), body.orgId, body.proposalId, now)
+  await spendMailBudget(String(node._id), body.orgId, replaced ? `${body.proposalId}/${String(row._id)}` : body.proposalId, now)
 
   // Global's template: its org row's name and its person's name. The server's words never reach the mail.
   const org: any = await Org.findById(body.orgId, { name: 1, 'settings.locale': 1, 'settings.timezone': 1 }).lean().exec()

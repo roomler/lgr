@@ -20,6 +20,8 @@ const IDENTITY_ROUTES = new Set<string>([
   'POST /api/auth/password',
   'PUT /api/auth/profile',
   'POST /api/invite/:code/accept',
+  // FR-20 B40 (mend 4): the code mailed at that acceptance of a member's invitation, given back.
+  'POST /api/invite/:code/confirm',
   'POST /api/auth/orgs',
   // FR-20.39 (P2-4): "Sign in with LGR": the authorize page, for a person who has not entered an
   // org yet as well.

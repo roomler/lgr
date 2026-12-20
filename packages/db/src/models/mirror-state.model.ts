@@ -55,6 +55,12 @@ export interface IMirrorState {
   }
   /** What needs a person: a forged or foreign page, a broken chain, an unsanctioned membership. The newest 20. */
   alarms: IMirrorAlarm[]
+  /**
+   * FR-20 B40 (mend 4): the memberships (ids) whose page named a person global never linked, so the mirror dropped the
+   * link (`membership_unsanctioned`). Kept for good, unlike the alarms: a member's invitation of one of these must
+   * name the person (`memberIid`), or the cloud refuses it.
+   */
+  unlinkedMembers?: string[]
   updatedAt: Date
 }
 
@@ -88,6 +94,7 @@ const mirrorStateSchema = new Schema<IMirrorState>(
       default: undefined,
     },
     alarms: { type: [{ _id: false, kind: String, at: Date, detail: String }], default: [] },
+    unlinkedMembers: { type: [String], default: undefined },
   },
   { timestamps: { createdAt: false, updatedAt: true }, collection: 'mirror_state' },
 )

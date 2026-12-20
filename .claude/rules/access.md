@@ -60,6 +60,85 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
 - No seat limit (an accepted invitation applies none) and no rule 3 (the person does not act; the owner's staff hold
   passwords an administrator set). A linked server refuses it as its Add user (`invite_only`).
 
+## A member a linked server made before invitations (FR-20 B40, #1109)
+
+- `POST /org/:orgId/invite { memberId }` on a linked server proposes an invitation whose `proposalId` IS that
+  membership's id (`existingMember` on the item and on the cloud's row), at the address the server holds for the
+  member and no other (`member_address`), with no role (`member_keeps_role`), one item a member (`member_invited`),
+  and only for a role the inviter may give (`assertAssignable`). The cloud records it only when its copy of that id is
+  of that org and names no person, and the person the membership names (`memberIid`) is not one it knows
+  (`member_person_known`).
+- ⚠ **Whoever accepts it TAKES the membership, its role and operator code, so possession of the invited mailbox is
+  proven AT THE ACCEPTANCE** (mend 4): accepting mails a fresh one-time code to the invitation's `targetEmail`
+  (`identity/member-confirmation.service.ts`: 15 minutes, used once, 5 tries, at most 3 mailed per 15 minutes, bound to
+  the invitation, the person and the address, void when any changes), and the join is recorded only when it comes back
+  (`POST /invite/:code/confirm`), with `join.addressProvenAt`. Route 3's `addressProven` is that and nothing else; the
+  server adopts only on `=== true`. ⚠ Never trust a stored `emailVerified` or the secrecy of an invitation code for
+  this: "Add user" makes an ACTIVE account at any address, a reset link can outlive the address, and codes leak. Its
+  code and link are in no answer, list (cloud, server, the person's `/auth/orgs`) or backup bundle
+  (`backup-bundle.service.ts#withoutMemberCodes`): it goes only by mail.
+- A person's address change ends every token mailed to the old one (`identity/address-tokens.ts`, from the admin edit
+  and the feed's `afterPersonChange`), and a reset or an activation verifies only the address on its token (`email`).
+- The cloud refuses a member's proposal with no `memberIid` when the server's pages named a person for it
+  (`MirrorState.unlinkedMembers`, `member_person_untold`).
+- A spent invitation is renewable on both sides: the server frees an item whose join was refused AND whose refusal the
+  cloud took (`join.ackedAt`: until then the cloud lists the join, and the refusal stays sticky), that expired unjoined,
+  or whose withdrawal the cloud confirmed (`invite-proposal.service.ts#spentItem`), and only after the re-invitation
+  passed its checks (`memberRequestRefusal`); the cloud lets a new proposal take the
+  id of a spent row (`invite-relay.service.ts#SPENT_MEMBER_ROW`, the old row keeps `replacedProposalId`), never of a
+  live one: one live invitation per membership.
+- ⚠ **Accepting it never makes a second membership**: the join comes back under the membership's own id and is
+  ADOPTED (`member-join-verdict.ts`), never taken: a person holding another membership of the org is refused
+  `already_member`, and the cloud's copy is linked in place (`apply.ts#linkHeld`), its `{identityId, orgId}` index
+  holding one per person. An item whose membership is gone is refused `member_changed`, never taken.
+- ⚠ **The adoption moves one membership, and only as invited** (`adoptionRefusal`): its person is local (nothing here
+  says the cloud knows them: `member-join-take.service.ts#cloudKnowsPerson`), still at the address invited, which is
+  the join's (both normalised), else `member_changed`; a person who holds another membership here, in any org, is
+  `member_shared`, never moved with it. The local person and their local credentials go only with their last
+  membership. A duplicate key in its transaction is a refusal, never a failure every round repeats. A replayed join
+  (`present`) gives back no role the join gave or the adoption kept (`givenByJoin`): an administrator took it.
+- ⚠ A new join refusal code reaches the cloud first: one it does not know refuses the whole acknowledgement (`ackProblem`).
+- ⚠ **A join recorded for a person makes them shared** (mend 5): `activeMembershipsElsewhere` counts their node joins
+  in `JOIN_STATES_HELD` (`accepted`, `joined`, `ended`; not `refused`) beside their active memberships, so no org admin
+  sets their password, address or name (`identity_shared`) from the record on, and the users list marks them
+  (`peopleSharedElsewhere`). Else the admin of the one org the person works in here sets the password while the join
+  waits, and signs in as them after the adoption. The record (`acceptNodeInvite`) and an admin's edit each write the
+  person in a transaction (the record bumps `updatedAt` only while `tokenVersion` and `email` are as read), so one gives
+  way; the confirmation sets the account's password itself (mend 6, below). Any new path that changes another
+  person's password, address or providers asks `canOrgAdminManageCredentials` the same way.
+- A member's invitation dies with its server's home: refused at accept and confirm once the org lives on lgrai.app
+  (`invite_invalid`, never a plain join), and ended (`revoked`) by both flips (`endMemberInvitations`). Its mail and
+  the confirmation code's are never in `EmailLog` (`log: false`); the code is stored as an HMAC keyed off
+  `config.jwt.secret`; the three-mails limit and the newest code are one conditional update of the invitation
+  (`confirmationsMailedAt`, `confirmationSeq`; a token's `seq`). `apply.ts#linkHeld` links a copy only for a join with
+  `addressProvenAt`.
+- ⚠ **The confirmation is RESET-GRADE** (mend 6): proving the mailbox there TAKES THE ACCOUNT OVER. The confirm form
+  asks the code AND a new password (`POST /invite/:code/confirm { confirmation, newPassword }`, 12 to 256 characters,
+  else `confirmation_password`), and the record of the join, in its one transaction
+  (`member-join.service.ts#acceptNodeInvite`'s `reset`), sets that password (`passwordSetBy: self`), proves the
+  address, removes EVERY provider link (the person's and their home-here memberships': one is linked again at their
+  next provider sign-in), moves `tokenVersion`, and `identity.service.ts#endCredentialsOf` revokes every refresh
+  family, tombstones every `OnpremCredential`, sets the legacy password copies and ends every open reset, activation
+  and confirmation token. The confirming browser gets a fresh session in the answer (`token`). So the order in which
+  anyone set a credential before it never matters; never add a check that chases one credential instead. Everyone sets
+  a password there, a Google-only person too: the session token does not say which provider signed it in.
+- ⚠ **A provider's FIRST proof of an address ends what was set before it, for every account** (mend 6, pre-account
+  takeover): `identity.service.ts#provenByProvider`, run by `linkProviderToIdentity` and by `signInWithOAuth`, clears
+  the password (and its legacy copies), moves `tokenVersion`, revokes the refresh families, tombstones on-prem
+  credentials and drops unconfirmed links, then sets `emailVerified`; ONLY when `emailVerified` was false. A person
+  proven by mail keeps everything when they add a provider. An inactive person keeps `emailVerified` false
+  (`activatePerson` refuses a proven one) and loses the password. Any new place that sets `emailVerified` from a
+  provider goes through it, and the session it issues is read after it (the new `tokenVersion`).
+- A recorded join holds the person shared only while it can still give a membership (mend 6,
+  `identity.service.ts#joinsHeld`): `accepted` always; `joined` while the cloud's copy of the membership is active;
+  `ended` inside `JOIN_WAIT_MS` from the acceptance or while that copy names no person. The admin edit's re-check
+  inside its transaction is proven by a test that records the join between the two checks. A page links a member's
+  copy only for a join with `addressProvenAt` (`apply.ts#membership`), and `register()` and the OAuth invite path
+  refuse a member's invitation (`invite_invalid`).
+- ⚠ Known limits: the invited address is the one the server held for the member, never proven to be theirs, so
+  whoever reads that mailbox takes the membership (N3); a person-activation link mailed before mend 4's deploy carries
+  no address and answers "bad link" (N5).
+
 ## Each browser tab keeps its own org (the SPAs, Phase 3)
 
 - ⚠ **Never read `lgr_token` / `lgr_org` yourself.** Every SPA reads and writes its session

@@ -2112,3 +2112,86 @@ another version only when the pointer names the state's, counts a refused start 
 (said by `update status`, retried at doubled waits to 16 minutes, never an error that ends the run) and judges a
 service down only when it stays down. The restore's count of what is newer than a backup taken before an update
 counts notifications by when they were made and read, and refuses a section whose model says not when it wrote.
+
+## The people a linked server made before invitations get their person (2026-12-20, FR-20.42, A.6.8, B40)
+
+Before B29 a linked server made people itself ("Add user"). Such a person lived only on the server; the cloud's copy
+of their membership named no person (the mirror dropped the link, with a `membership_unsanctioned` alarm), and the
+ways to change a password answered `edit_on_lgrai` for someone the cloud had no account of.
+- The Users page of a linked server has a row action, "Invite to lgrai.app" (`UsersView.vue#inviteMember`), which sends
+  `POST /org/:orgId/invite { memberId }` (`invite.controller.ts`, `invite-proposal.service.ts#proposeForMember`): an
+  `invite` item under the membership's id, flagged `existingMember`, at the member's own address.
+- The cloud (`invite-relay.service.ts#memberIdRefusal`) lifts `member_id_taken` only for such a proposal and a copy of
+  that org that names no person; one that names a person is `already_member`. The proposal names the membership's
+  person (`memberIid`), and one the cloud knows is `member_person_known`, whatever the copy says: the copy can name no
+  person while the server's membership names a known one (made for a known person outside a join), and accepting would
+  have given that person's membership to whoever held the address invited.
+- The route holds the inviter to the member's role (`assertAssignable`), as a plain invitation: a membership with no
+  person keeps its own address, which `users.edit` changes whatever role the member holds.
+- The server's round adopts the join (`member-join-take.service.ts#adopt`) only as it was invited
+  (`member-join-verdict.ts#adoptionRefusal`): the membership's person is local (no credential the cloud delivered, no
+  join taken for them), at the address the item invited, which is the join's, and holds no other membership here.
+  Otherwise `member_changed`, or `member_shared` for a person with another membership, which no inviter of that
+  organisation saw. An item whose membership is gone is `member_changed`, never taken. The cloud's person is written
+  as a take writes one, the one membership points at it, and the local person and their local credentials go when it
+  was their last. A duplicate key in the transaction is a refusal (`already_member`, `address_held`), never a failure
+  every round repeats. The audit entry names the local person replaced and the cloud's person (`identityId`). The
+  acknowledgement links the cloud's copy in place (`apply.ts#linkHeld`), and a page that brings the link first gives
+  the copy the person's address and names (`apply.ts#membership`).
+- A verifier found the first version gave a known person's membership, and every membership of the local person in
+  other orgs, to whoever accepted; the mend round (same PR) added the checks above.
+- Mend round 3 (a second fresh review): an inviter could take a local member's membership with an account of their own
+  at the member's address ("Add user" in an org of theirs on lgrai.app makes an active account with no proven mailbox,
+  and the inviter saw the invitation's link). Now the cloud accepts such an invitation only from a person whose address
+  is proven (`emailVerified`, `address_unproven`), route 3 carries `addressProven`, the server adopts only on it (an
+  older cloud's silence adopts nothing), and the link is never shown to the inviter on either side. A refused, expired
+  or withdrawn member invitation can be sent again: the server frees its spent item, and the cloud lets the new
+  proposal take the id from its spent row (`replacedProposalId`), never from a live one. Also: a replayed join gives
+  back no role an administrator took (`present`), and the mirror's person write on a newly linked copy is counted among
+  the raw write sites (`apply.ts`, 6).
+- Mend round 4 (the coordinator's ruling, after a third review rebuilt the takeover a third way: the code in the cloud's
+  own invitation list, and a reset link that proved an address the person no longer had): a stored `emailVerified`
+  plus a secret code is the wrong anchor for an act that deletes a person. **Possession of the invited mailbox is
+  proven at the moment of acceptance**: accepting a member's invitation mails a fresh one-time code to the invitation's
+  address (`member-confirmation.service.ts`; 8 characters, 15 minutes, used once, 5 tries, at most 3 mailed in 15
+  minutes, bound to the invitation, the person and the address, void when any of them changes), the join is recorded
+  only when it comes back (`POST /invite/:code/confirm`, `account.service.ts#confirmJoinByInvite`), and only such a join
+  carries `addressProven: true` (`join.addressProvenAt`). The acceptance's `address_unproven` check is gone. Defence in
+  depth: no cloud list, person's list or backup bundle carries a member invitation's code; a person's address change
+  ends their open reset, activation and confirmation tokens and their memberships' activation links
+  (`address-tokens.ts`), and a reset or an activation verifies only the address it was mailed to (`email` on the
+  token); the server frees a refused item only once the cloud took the refusal (`join.ackedAt`), and a member's join
+  refused here stays refused; a re-invitation is checked before the spent item is freed; and the cloud refuses a
+  member's proposal without `memberIid` when the server's pages named a person (`MirrorState.unlinkedMembers`,
+  `member_person_untold`).
+- Mend round 5 (a fourth review): the admin of another organisation still held the account's credentials while a
+  member's join waited (Ana's "Add user" at Lena's address in her own org; Lena reset the password, confirmed the
+  code; until the adoption Ana's org was Lena's only membership, so Ana could set the password and later sign in as
+  Lena). Now a recorded join of any state but `refused` counts as a membership elsewhere
+  (`identity.service.ts#JOIN_STATES_HELD`), so the admin edit refuses `identity_shared` from the record on and the
+  users list marks the person; the record and the admin's edit each write the person in a transaction, so one of
+  two at once gives way; and a person whose password an admin set confirms only after setting their own. A member's
+  invitation is refused at accept and confirm once the org lives on lgrai.app, and both home flips end the open ones
+  (`member-join.service.ts#endMemberInvitations`). A raw duplicate key at a cloud acceptance is `already_member`. The
+  code is an HMAC under a key of the server's secret, neither mail is in the mail log, and the mail limit is one
+  conditional update of the invitation, which also names the one code that is tried (`confirmationSeq`). The copy
+  is linked only for a join with the proof (`apply.ts#linkHeld`). Left, by design: the invited address is the
+  server's, never proven to be the member's (whoever reads it takes the membership), and a person-activation link
+  mailed before mend 4 answers "bad link".
+- Mend round 6 (a fifth review: a credential set BEFORE the confirmation survived it: Ana's "Add user" at Lena's
+  address, Ana made its password her own, Lena signed in with Google, which linked the provider and kept Ana's password
+  and sessions, then accepted and confirmed). The coordinator's ruling: **the confirmation is reset-grade**. The form
+  asks the code and a new password, and the record of the join, in one transaction, makes that password the account's
+  only credential: provider links removed, `tokenVersion` moved, refresh families revoked, on-prem credentials
+  tombstoned, open reset, activation and confirmation tokens ended, legacy copies set; the confirming browser gets a
+  fresh session. **And, for every account on lgrai.app, a provider's first proof of an address ends what was set
+  before it** (`provenByProvider`, from `signInWithOAuth`, `linkProviderToIdentity` and so the OAuth invite and org
+  paths): the password goes, sessions and refresh families end, on-prem credentials and unconfirmed links go, then
+  `emailVerified`. How a normal sign-in changes: only an account whose address was never verified (an administrator's
+  "Add user", a registration not yet activated, a migrated person) loses a password set before its first provider
+  sign-in; a person who verified their address by mail keeps their password when they add Google. Also: a `joined`
+  join holds the person shared only while the cloud's copy of the membership is active, an `ended` one only inside the
+  join window or while that copy names no person; a test orders the race the admin edit's re-check decides; a page
+  links a member's copy only with the proof; `register()` and the OAuth invite path refuse a member's invitation.
+- Tests: `linked-invite.flow.test.ts`, the B40 describes, among them the journey across a cloud and a server in one
+  test (`twoSides`: each side's database waits in memory while the other acts).
