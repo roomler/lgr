@@ -2293,8 +2293,14 @@ client sent bytes after its body (a pipelined request, a stray CRLF, RFC 9112 §
   `packaging/linux/lgr-server.service`, which must say the same) sets `LimitNOFILE=65536`
   (`service::UNIT_OPEN_FILES`). Each held request keeps a duplicate of its client's socket on Linux, about 256 more at
   a full LAN hold, against the soft default of 1024. `service.rs#the_unit_leaves_room_for_a_full_hold_s_descriptors`
-  pins it. An update does not carry it: a unit reaches a master only with its package (B44's trap), so a master
-  updated by a bundle keeps 1024 until a package install or `service install` lays the unit again.
+  pins it. A unit reaches a master only with its package (B44's trap), so the drop-in the update helper writes at each
+  of its starts (`service::stop_limit_dropin`, `/etc/systemd/system/lgr-server.service.d/stop-limit.conf`, B44's
+  `TimeoutStopSec`) carries `LimitNOFILE` too, from the same constant, for a master updated by a bundle. Every
+  drop-in written before says otherwise, so the helper writes it again once and runs `daemon-reload`
+  (`service::keep_stop_limit`, which reloads after each write; at the service's start `stop_limit::run` wakes the
+  helper for it, as for B44 W6). systemd applies the limit when it next starts the service (an update's switch, a
+  restart, a reboot), never to the one that runs. `service.rs#the_drop_in_carries_the_units_limit_of_open_descriptors`
+  pins it: the drop-in says what the unit says, and one from before #1421 is written again and reloaded.
 - The flake of B49: `a_request_waits_for_an_api_that_is_away_and_reaches_it_once_it_is_back` and
   `a_request_held_to_the_end_of_its_budget_is_a_503_with_retry_after_and_never_sent` failed 2 runs in 25 of
   `cargo test ingress::` on Linux, and `a_hold_holds_every_request…` with them. Their API that is away was a port

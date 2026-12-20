@@ -207,7 +207,7 @@ everything at once let `mongod` go first, under the API's last writes.
     service reports, `service::SCM_STOP_LIMIT` 1800 s (STOP_PENDING with a new checkpoint every 5 s,
     its wait hint the time left, `service::report_stop`) < the helper's own wait for a stop it asked,
     `pointer::HELPER_STOP_WAIT` 1860 s < 3660 s. ⚠ A unit reaches a master only with its package:
-    the helper writes `TimeoutStopSec` at each of its starts in
+    the helper writes `TimeoutStopSec` (and `LimitNOFILE`, #1421) at each of its starts in
     `/etc/systemd/system/lgr-server.service.d/stop-limit.conf` and runs `daemon-reload` when the file
     says otherwise (`service::keep_stop_limit`, from `helper::begin`). It sorts after an operator's
     `override.conf` and so wins over it: a master has no operator, and the limit protects a fiscal
@@ -488,7 +488,8 @@ authentication, and PAC off Windows.
   bytes. Gone, `serve_connection` drops the connection: the request unsent, nothing behind it read. Never `peek` for
   it: a peek sees the data, not the FIN behind it. A client that half-closes (`shutdown(SHUT_WR)`) while held and
   still reads is taken for gone and gets nothing, as hyper's `half_close(false)` does; no LGR client half-closes. On
-  Linux each held request keeps a second descriptor: the unit's `LimitNOFILE=65536` is its room (#1421).
+  Linux each held request keeps a second descriptor: `LimitNOFILE=65536` (`service::UNIT_OPEN_FILES`) is its room,
+  in the unit and in the helper's `stop-limit.conf` (#1421); it holds from the service's next start.
 - ⚠ **The log line the node lane reads is `ingress::DROPPED_WORDS`, at info**: "a held request was dropped, never
   sent: its client went". `ingress.rs#the_log_says_at_info_that_a_held_request_was_dropped_never_sent` pins both;
   change neither without the lane. ⚠ It is logged for more than a client gone: for a chunked body that is malformed,

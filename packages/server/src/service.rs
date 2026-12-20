@@ -77,15 +77,25 @@ pub fn report_stop(report: &mut dyn FnMut(u32, Duration) -> bool, clock: &mut dy
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub const STOP_LIMIT_DROPIN: &str = "/etc/systemd/system/lgr-server.service.d/stop-limit.conf";
 
-/// B44 W5: the drop-in's text: [`UNIT_STOP_LIMIT`], as the unit says it.
+/// B44 W5: the drop-in's text: [`UNIT_STOP_LIMIT`] and, since #1421, [`UNIT_OPEN_FILES`], as the
+/// unit says them, for a master whose unit an older package laid.
+///
+/// ⚠ systemd reads it only once it is made to (`daemon-reload`, which [`keep_stop_limit`] runs after
+/// each write), and a descriptor limit reaches the service only when systemd next starts it: written
+/// by the helper at its start, beside a service that runs already, `LimitNOFILE` holds from the
+/// service's next start (an update's switch, a restart, a reboot). `TimeoutStopSec` holds from the
+/// next stop.
 #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 pub fn stop_limit_dropin() -> String {
     format!(
         "# Written by the LGR Server update helper at each of its starts (B44): the limit of a whole stop,\n\
-         # which waits for each fiscal operation in flight, for a unit an older package laid.\n\
+         # which waits for each fiscal operation in flight, for a unit an older package laid; and (#1421)\n\
+         # the limit of open descriptors, which a request the ingress holds takes one more of.\n\
          [Service]\n\
-         TimeoutStopSec={}\n",
-        UNIT_STOP_LIMIT.as_secs()
+         TimeoutStopSec={}\n\
+         LimitNOFILE={}\n",
+        UNIT_STOP_LIMIT.as_secs(),
+        UNIT_OPEN_FILES,
     )
 }
 
@@ -619,6 +629,34 @@ mod tests {
         assert!(service.contains("\nLimitNOFILE=65536\n"), "{unit}");
         assert_eq!(unit.matches("LimitNOFILE=").count(), 1, "{unit}");
         assert!(UNIT_OPEN_FILES as usize >= 4 * crate::ingress::HOLD_CAP, "{UNIT_OPEN_FILES}");
+    }
+
+    /// #1421: a master updated by a bundle keeps the unit its last package laid (an update runs no
+    /// package script), so the helper's drop-in carries the descriptor limit too, from the one
+    /// source the unit reads ([`UNIT_OPEN_FILES`]). A drop-in that said only the stop limit (every
+    /// master before #1421) says otherwise, so the helper writes it again and runs `daemon-reload`
+    /// ([`keep_stop_limit`]); the limit holds from the service's next start.
+    #[test]
+    fn the_drop_in_carries_the_units_limit_of_open_descriptors() {
+        let dropin = stop_limit_dropin();
+        let unit = systemd_unit(&PathBuf::from("/opt/lgr-server/current/lgr-server"), "lgr", &PathBuf::from("/var/lib/lgr"));
+        let limit_in = |text: &str| text.lines().find_map(|l| l.strip_prefix("LimitNOFILE=")).map(str::to_string);
+        assert_eq!(limit_in(&dropin).as_deref(), Some("65536"), "{dropin}");
+        assert_eq!(limit_in(&dropin), limit_in(&unit), "the drop-in says what the unit says");
+        assert!(dropin.contains("\n[Service]\nTimeoutStopSec=3600\nLimitNOFILE=65536\n"), "{dropin}");
+        // A master's drop-in from before #1421 is written again, and systemd made to read it.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("lgr-server.service.d").join("stop-limit.conf");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "# Written by the LGR Server update helper at each of its starts (B44): the limit of a whole stop,\n# which waits for each fiscal operation in flight, for a unit an older package laid.\n[Service]\nTimeoutStopSec=3600\n").unwrap();
+        assert!(!stop_limit_kept(&file));
+        let reloads = std::cell::Cell::new(0);
+        assert!(keep_stop_limit(&file, &mut || {
+            reloads.set(reloads.get() + 1);
+            Ok(())
+        })
+        .unwrap());
+        assert_eq!((std::fs::read_to_string(&file).unwrap(), reloads.get()), (dropin, 1));
     }
 
     /// B44 W5: the unit's stop limit reaches a master updated by a bundle: written beside the unit
