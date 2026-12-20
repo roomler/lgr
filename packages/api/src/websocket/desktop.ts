@@ -23,7 +23,11 @@ import { goneWhileAway } from './fiscal-bridge-device.js'
  *   Server → Desktop:
  *     { type: 'desktop:authenticated', desktopId, serverTime }
  *     { type: 'desktop:error', code, message }
- *     { type: 'desktop:update' }                   an admin asked it to update (FR-14.22)
+ *     { type: 'desktop:update', by }               check for an update now (FR-14.22). `by` (#1287, B56
+ *                                                  mend 2): `admin`, an admin's Update now / Update all,
+ *                                                  which installs even where automatic updates are off;
+ *                                                  `turn`, the turn is free: a till that waits for its
+ *                                                  turn asks again. A shell before it reads only `type`
  *     { type: 'desktop:revoked', message }         stop the bridge, delete the key
  *     { type: 'desktop:tick', serverTime }         every 15 s, so a shell blocked on its read
  *                                                  sends the heartbeat that is due
@@ -153,13 +157,16 @@ async function orgName(orgId: string | undefined): Promise<string> {
  * An admin's update request this socket has not had yet (#565): sent when it is recent, and
  * remembered either way, so a heartbeat never sends the same request twice.
  */
-function deliverPendingUpdate(ws: any, requestedAt: Date | string | undefined, now = Date.now()): void {
+function deliverPendingUpdate(ws: any, requestedAt: Date | string | undefined, by: UpdateAskedBy | undefined, now = Date.now()): void {
   const st = state.get(socketKey(ws))
   const at = requestedAt ? new Date(requestedAt).getTime() : 0
   if (!st || !at || at <= (st.updateSeen ?? 0)) return
   st.updateSeen = at
-  if (now - at <= UPDATE_REQUEST_TTL_MS) send(ws, { type: 'desktop:update' })
+  if (now - at <= UPDATE_REQUEST_TTL_MS) send(ws, { type: 'desktop:update', by: by ?? 'admin' })
 }
+
+/** #1287 (B56 mend 2): who asked a till to check for an update (`desktop:update`'s `by`). */
+export type UpdateAskedBy = 'admin' | 'turn'
 
 /**
  * A heartbeat's row, ACTIVE only, written in its organisation. #1222: while a master's organisation is freezing or
@@ -184,7 +191,7 @@ async function heartbeatRow(st: SocketState, clientTime: unknown): Promise<any> 
           'lastPresence.connId': st.connId,
         },
       },
-      { projection: { updateRequestedAt: 1, lastSeenAt: 1, 'lastPresence.heardAt': 1 } },
+      { projection: { updateRequestedAt: 1, updateRequestedBy: 1, lastSeenAt: 1, 'lastPresence.heardAt': 1 } },
     ).lean()
     // #1286, rows 5 and 76: a version that keeps none of the till's marks wrote it since this one last did. ⚠ After this
     // write, which hides it: what its page and window said before is cleared, and its page must speak again.
@@ -193,7 +200,7 @@ async function heartbeatRow(st: SocketState, clientTime: unknown): Promise<any> 
     return before
   } catch (e) {
     if (!(e instanceof HomeElsewhereError)) throw e
-    return Desktop.findOne(where, { updateRequestedAt: 1 }).lean()
+    return Desktop.findOne(where, { updateRequestedAt: 1, updateRequestedBy: 1 }).lean()
   }
 }
 
@@ -262,7 +269,7 @@ export async function handleDesktopMessage(ws: any, raw: any): Promise<void> {
         .catch((e: unknown) => { if (!(e instanceof HomeElsewhereError)) throw e })
       send(ws, { type: 'desktop:authenticated', desktopId: id, serverTime: new Date().toISOString() })
       // A request made while it was reconnecting, on whichever pod.
-      deliverPendingUpdate(ws, desktop.updateRequestedAt)
+      deliverPendingUpdate(ws, desktop.updateRequestedAt, desktop.updateRequestedBy)
       logger.info({ desktopId: id, orgId: String(desktop.orgId) }, 'Desktop socket authenticated')
     } catch (e: any) {
       // #1222: a row a move's import has not put back yet is no revocation (`goneWhileAway`): it tries again.
@@ -299,7 +306,7 @@ export async function handleDesktopMessage(ws: any, raw: any): Promise<void> {
     // #1286: the till's window as the shell says it ("The turn" makes it say), kept by its own moment (row 93).
     if (row && msg.window) await takeWindowWord(String(st.orgId), st.desktopId, msg.window)
     send(ws, { type: 'desktop:heartbeat:ack', serverTime: new Date().toISOString() })
-    deliverPendingUpdate(ws, row?.updateRequestedAt)
+    deliverPendingUpdate(ws, row?.updateRequestedAt, (row as { updateRequestedBy?: UpdateAskedBy } | null)?.updateRequestedBy)
     return
   }
 
@@ -381,13 +388,13 @@ export function isDesktopOnline(desktopId: string): boolean {
  * safety rule — signature, no downgrade, deferral while the fiscal bridge is busy. A server that
  * pushed a URL here would be a way to make a till install something.
  */
-export function requestDesktopUpdate(desktopId: string, requestedAt = new Date()): boolean {
+export function requestDesktopUpdate(desktopId: string, requestedAt = new Date(), by: UpdateAskedBy = 'admin'): boolean {
   const set = sockets.get(desktopId)
   if (!set?.size) return false
   for (const ws of set) {
     const st = state.get(socketKey(ws))
     if (st) st.updateSeen = Math.max(st.updateSeen ?? 0, requestedAt.getTime())
-    send(ws, { type: 'desktop:update' })
+    send(ws, { type: 'desktop:update', by })
   }
   return true
 }

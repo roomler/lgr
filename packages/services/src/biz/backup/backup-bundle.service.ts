@@ -63,7 +63,7 @@ const sha256 = (s: string | Buffer) => createHash('sha256').update(s).digest('he
  * bundle. A restorable audit trail is a rewritable audit trail, and a restorable
  * authorisation is one that can be reinstated after it was used.
  */
-const OPERATIONAL_COLLECTIONS = new Set(['BackupRun', 'DigestRun', 'RestoreRun'])
+const OPERATIONAL_COLLECTIONS = new Set(['BackupRun', 'DesktopRollout', 'DigestRun', 'RestoreRun'])
 
 /** FR-20.3 — node state about an org, never its data (`db/home/node-state.ts`, plan step P0b-10). */
 const NODE_STATE_COLLECTIONS = NODE_STATE_MODELS

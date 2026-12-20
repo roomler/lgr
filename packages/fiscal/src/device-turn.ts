@@ -41,6 +41,75 @@ export class DeviceBusyError extends Error {
   }
 }
 
+/**
+ * #1287, "The turn" (row 67): the till that carries the device is updating. From the hub's yes at its second question
+ * until it says `started`, or the turn comes back, nothing prints on its devices: refused at the device's turn, before
+ * anything reaches the device. A `DeviceBusyError` by kind, so every path that marks a document whose device never
+ * came free (failed, with the reason) marks this one so too; `reason` tells the two apart.
+ */
+export class DeviceUpdatingError extends DeviceBusyError {
+  readonly reason = 'till_updating'
+  constructor(deviceId: string) {
+    super(deviceId)
+    this.message = 'The till that carries this fiscal device is updating. Nothing was printed; try again in a minute.'
+  }
+}
+
+/**
+ * #1287: the yes the hub keeps in the rollout's record, which every process reads: the name of the turn or the yes that
+ * refuses the device now, or null. Installed by the API (`api/lib/till-turn.ts`); with none, nothing is refused by it.
+ */
+export type TurnRefusal = (deviceId: string) => Promise<string | null>
+let refusal: TurnRefusal | null = null
+export function setTurnRefusal(fn: TurnRefusal | null): void {
+  refusal = fn
+}
+
+/**
+ * How long the part of a yes this process gave holds by itself, before the record that keeps the yes is written.
+ * The record is written within a request's milliseconds; this bounds a yes whose asker died before it wrote it.
+ * ⚠ The asker's whole confirm runs inside a budget well inside this (`till-turn.service.ts#YES_BUDGET_MS`, B56 mend 3,
+ * F1): a yes whose record was kept after a part ran out is no yes.
+ */
+export const YES_PART_MS = 15_000
+/**
+ * The parts of a yes this process gave, by device: each confirm's own part, by its own name, and when (B56 mend 3, F1).
+ * ⚠ Several per device: two confirms of one turn give two parts, and the one that gives its part back never takes the
+ * other's with it, so a part is never given back by one confirm and then read as alive by another.
+ */
+const yesParts = new Map<string, Map<string, number>>()
+
+/**
+ * #1287: this process's part of a yes for the device, given in the same step in which the device's turn shows no
+ * receipt open (`open` says whether one is, by what this process's driver saw: `receipt-left.ts`). Synchronous on
+ * purpose: no turn can be taken between the look and the yes, and from the yes every turn asked here is refused.
+ * `name`: the confirm's own name for its part, never shared with another confirm.
+ */
+export function giveYesPart(deviceId: string, name: string, open: boolean, now = Date.now()): boolean {
+  if (open || tails.has(deviceId)) return false
+  const parts = yesParts.get(deviceId) ?? new Map<string, number>()
+  parts.set(name, now)
+  yesParts.set(deviceId, parts)
+  return true
+}
+
+/** The part given back: the yes was not kept, or its record is written and refuses from now on. Only this one. */
+export function takeYesPartBack(deviceId: string, name: string): void {
+  const parts = yesParts.get(deviceId)
+  if (!parts) return
+  parts.delete(name)
+  if (!parts.size) yesParts.delete(deviceId)
+}
+
+/** Whether a part of a yes given here refuses the device now (tests, and the turn itself): any part still alive. */
+export function yesPartHolds(deviceId: string, now = Date.now()): boolean {
+  const parts = yesParts.get(deviceId)
+  if (!parts) return false
+  for (const [name, at] of parts) if (now - at >= YES_PART_MS) parts.delete(name)
+  if (!parts.size) yesParts.delete(deviceId)
+  return parts.size > 0
+}
+
 /** The driver methods that print a document, each a turn of its own when not already in one. */
 export const PRINTING_COMMANDS: ReadonlySet<string> = new Set([
   'moveServiceCash',
@@ -86,6 +155,8 @@ export function deviceTurnTaken(deviceId: string): boolean {
 /** Run `run` in the device's turn: when every turn asked for before it has ended, and nothing else meanwhile. */
 export async function deviceTurn<T>(deviceId: string, run: (opened?: unknown) => Promise<T>, opts: { waitMs?: number; noOpener?: boolean } = {}): Promise<T> {
   if (inDeviceTurn(deviceId)) return run()
+  // #1287: a part of a yes given here refuses before the turn is even queued, so a yes and a turn never cross.
+  if (yesPartHolds(deviceId)) throw new DeviceUpdatingError(deviceId)
 
   const ahead = tails.get(deviceId) ?? Promise.resolve()
   let finish!: () => void
@@ -101,6 +172,9 @@ export async function deviceTurn<T>(deviceId: string, run: (opened?: unknown) =>
     ])
     if (!came) throw new DeviceBusyError(deviceId)
     return await holding.run(new Set([...(holding.getStore() ?? []), deviceId]), async () => {
+      // #1287: the yes the rollout's record keeps, read in the turn and before its opener: nothing reaches the device.
+      // ⚠ In the turn: a yes asked meanwhile sees the turn taken and is not given, so the record cannot change under it.
+      if (refusal && await refusal(deviceId)) throw new DeviceUpdatingError(deviceId)
       // `noOpener`: the turn IS the opener's work, run by its own caller (`owed-z.ts#printOwedZ`).
       const opened = opener && !opts.noOpener ? await opener(deviceId) : undefined
       return run(opened)

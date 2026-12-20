@@ -2238,6 +2238,95 @@ ways to change a password answered `edit_on_lgrai` for someone the cloud had no 
 - Tests: `linked-invite.flow.test.ts`, the B40 describes, among them the journey across a cloud and a server in one
   test (`twoSides`: each side's database waits in memory while the other acts).
 
+## The turn (2026-12-20, B56, #1287), the hub's side
+
+The tills of a shop install one at a time, and never on a till that sells. The hub keeps a rollout's record for each
+org and version (`DesktopRollout`, class N, written only on the org's home, left out of bundles): who holds the turn
+and since when, its step, the yes that refuses the holder's printing, and which tills passed, failed, were gone on
+without and wait. A shell asks for the turn (`POST /api/desktop/v1/turn`, `ask`) once its version is fetched and its
+till is free, and asks again after the notice (`confirm`); its words in the turn (`installing`, `started`, the
+verdict, the turn given back) go on its report (`PUT /api/desktop/v1/self`, `turn`). The protocol, for the shell's
+builder, is in the pull request's section "The turn's protocol (for the shell)".
+
+- The yes at the first question needs: no other till holds the turn, the rollout is not stopped, the order lets the
+  till go (the admin's first till; a till below the manifest's minimum before the others, and still alone), the first
+  till has its way back kept, a till with a device waits for a printer that answered under the version once a till
+  with a device took it, the server is not on its own trial (`server-status.ts#serverOnTrial`, the supervisor's
+  `apiWatch.underWatch`, B44; unknown is on trial), and the till does not sell (`tillSells`, B55).
+- The yes at the second question asks each device's process for its part, given in the same step in which that
+  device's turn shows no receipt open (`fiscal-hop/turn-yes`), then the record keeps it and the refusal begins.
+- ⚠ From that yes until `started`, or until the turn comes back, nothing prints on the till's devices: at the device's
+  turn, and sooner at the doors of a sale, a storno, a counter receipt and a counter refund, before anything is written,
+  by the device and by the till's token (`till_updating`, 409).
+- ⚠ A turn is taken back after 2 minutes without a word, only while `installing` is not acknowledged; `installing` is
+  acknowledged only to the holder. A word of an earlier turn or of a version the turn has left is acknowledged and acted
+  on in nothing; a verdict of one is kept under its version (row 90).
+- A shell from before the turn is ordered by the manifest route: given the turn by its request, 204 while another till
+  holds it, held 20 minutes at most from its last request answered with the version, passed 5 minutes after it reports
+  it (row 71). On the cloud a till gets its turn only when its shell asks at its start; a shell that cannot install
+  then is answered `no_turn`, and installs as built (row 40).
+- The gate of the server's own update reads the API's `tillTurn` (`unified.ts`): it waits while a till holds the turn,
+  15 minutes at most from that till's install, and stays shut when the API cannot say (`updates.rs`, row 84). A yes
+  with no turn (B59's, B62's, kept in `yeses`) counts as a till that holds the turn.
+- The Desktops page shows the rollout of the version offered (`GET /org/:orgId/desktops/rollout`): the holder and its
+  step, the first till, who passed, failed and waits; *Go on without it*, *Stop*, *Release again*, and "Make it the
+  first till" in a row's menu. A till whose shell says a version has waited a day for a free moment is marked, and after
+  three days listed beside the crash loops with the advice to restart its shell at a quiet moment.
+
+Left for later blocks: the shell's side (B56 step 2, its own pull request), the check after an update and the verdict
+it sends (B57), an install at the shell's start (B58), a per-machine till's yes (B59), a page that holds a port (B62).
+
+Mend 2 (review 1's findings, the coordinator's ruling: one turn per org, held where every process reads it, and every
+action guarded on the server):
+
+- **One turn per org, whatever its version.** The record stays per org and version, but at most one record of an org
+  keeps a turn: the unique `one_turn_per_org` (partial on `turn.name`), and every way to take a turn refuses while
+  another record keeps one not free, and clears a free one first. Before, a version that changed mid-rollout opened a
+  second turn beside a till still installing. The Desktops page shows the record that keeps the turn whatever its
+  version, in a card of its own.
+- ***Go on without it* is refused (409) unless the holder is silent**: at `installing` or `going_back` 15 minutes from
+  its install, at `started` 15 minutes from it; or the first till waits. Its write is conditioned on the turn's name
+  and step. Only the turn passes on: a holder whose printing was refused stays refused (`silentRefused`) until it
+  speaks again (`started`, its turn given back, or a verdict naming that turn).
+- **A shell from before the turn**: its turn at `asked` has begun nothing, so the gate stays shut for its hold (20
+  minutes at most), and is timed from its report of the version. A version that counts its reports (`seq`) ends that
+  turn at its first report, as passed: a B56 shell never says the verdict with no turn, which is B57's.
+- `installing` is written only while the turn is not taken back, by a clock read for the write. The reads that find
+  the process holding a device for the yes have the hop's 3 s deadline (`maxTimeMS`).
+- The protocol's section of the pull request now says what the code did: `sells`, `server_on_trial` and
+  `receipt_open` at the second question end the turn, and the till asks again.
+- The shell builder's questions (#1418), as the coordinator ruled: a verdict `back` from `installing` (a crash loop's
+  way back that never reached `started`) or from `started` is kept, stops the rollout and ends the turn; `passed`
+  without `printerAnswered` ends the turn; `desktop:update` says who asked (`by: admin | turn`, kept on the row as
+  `updateRequestedBy`), so an admin's *Update now* installs where automatic updates are off; a refused bridge command
+  answers `fiscal:response:error` with the text `till_updating`, which the hub takes as the command's error (it reads
+  no code there); `updateWait` on every report, and a kept word given up by the shell after a day, are accepted.
+
+Mend 3 (review 2's findings, the coordinator's rulings: fix the class, not the instance):
+
+- **The yes is kept while every part of it is alive, or it is no yes.** A device's part lives 15 s by itself, and the
+  confirm gathered the parts device by device (3 s reads and a 3 s hop each, with no bound on the whole) and then wrote
+  the record with no deadline, so a part could run out before the record kept the yes and a sale enter between. Now
+  the confirm notes the time before the first part, runs inside one budget of 7 s (`YES_BUDGET_MS`, inside the shell's 10 s wait for its answer), bounds each read,
+  hop and the write by what is left of it, and ends a yes whose write came back late on its own confirm's name
+  (`busy`, the till asks again from the first question). The yes is said only once a second write has sealed it, so a
+  confirm repeated or racing answers yes only for a sealed turn. Each confirm's part is its own, by name, several per
+  device: one confirm never gives back another's.
+- ***Go on without it* waits while the holder is heard from**: a holder seen within 90 seconds (its report, heartbeat
+  or socket) on the version it installs from is not silent, whatever the time since its install. A till heard under
+  the new version without saying `started` (row 88) stays silent, and may be gone on without.
+- **A till gone on without prints again once it works**: any word of a later turn of that till acted on frees it too
+  (its `installing` acknowledged, its `started`), as do revoking it and moving a device off it (that device), and the
+  Desktops page has "release its devices" for a till that will not speak again (an admin's, audited, refused when no
+  rollout keeps one). The page shows every rollout that keeps a till refused, whatever its version.
+- **A way back counts as an install**: at `going_back` the gate's 15 minutes and the silence run from the verdict that
+  failed, not from the install.
+- **A device held until just now by another process** (its row stale by less than twice the presence's window, 40 s)
+  gets no part in the asking process: the yes is `busy`. A read or hop past its deadline is `busy` too; `receipt_open`
+  only when the process that holds the device said no.
+- Known limit: the record is class N, so after an org moves home its stopped rollouts and the tills kept refused stay
+  on the home it left.
+
 ## The ingress watches a held request's client (2026-12-20, FR-20.124, #1404)
 
 B49's known limit is closed: a held request whose client went is dropped during the hold, never sent, even when the

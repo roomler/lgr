@@ -9,6 +9,8 @@
 //!   machine's own clock and zone).
 //! - **Never under a till:** no POS session open, no fiscal command in flight, by the API's own
 //!   account. An API that cannot say is a till that may be busy.
+//! - **Never under a till in its turn** (B56, row 84): while a till holds its turn (the API's
+//!   `tillTurn`), for at most 15 minutes from its install; shut when the API cannot say.
 //! - **Not right after the network changed** (10 minutes): a DHCP renewal or a VPN coming up is a
 //!   poor moment to download a few hundred megabytes.
 //! - **Seven windows blocked by open sessions raise an alarm** (status and the health frame), and
@@ -187,6 +189,27 @@ pub struct GateFacts {
     /// B47: the desktop app the version to install needs, and the tills below it; B47 mend 3 (F-E):
     /// `Err` naming the file when that version's `HOME.json` cannot be read.
     pub desktop: Option<std::result::Result<DesktopNeed, String>>,
+    /// B56 (#1287, row 84): whether a till holds its turn, as the API says it (`tillTurn`); None when
+    /// it cannot say.
+    pub till_turn: Option<TillTurn>,
+}
+
+/// B56 (#1287, row 84): a till that holds its turn, and how long ago its install began (None: not
+/// yet begun, or a yes with no install named). The gate waits for it, 15 minutes at most from that
+/// install: the time the till's own check is kept to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TillTurn {
+    pub held: bool,
+    pub install_secs_ago: Option<u64>,
+}
+
+/// B56: how long the gate waits for a till in its turn, from that till's install.
+pub const TILL_TURN_WAIT: Duration = Duration::from_secs(15 * 60);
+
+/// B56: the API's `tillTurn`, or None when it does not say (an API that cannot read it, or none).
+pub fn till_turn_from(api: &serde_json::Value) -> Option<TillTurn> {
+    let t = &api["tillTurn"];
+    Some(TillTurn { held: t["held"].as_bool()?, install_secs_ago: t["installSecsAgo"].as_u64() })
 }
 
 /// B47 (FR-20.126, row 30): the fifth line of the version to install, and the tills that run below it.
@@ -219,6 +242,15 @@ pub fn gate(f: &GateFacts) -> Gate {
     match f.fiscal_in_flight {
         None => return Gate::Closed { reason: "the API cannot say whether a fiscal command is in flight".into(), busy: true },
         Some(n) if n > 0 => return Gate::Closed { reason: "a fiscal command is in flight".into(), busy: true },
+        _ => {}
+    }
+    // B56 (row 84): a till in its turn holds the gate, 15 minutes at most from its install; shut, as
+    // for a busy till, when the API cannot say.
+    match f.till_turn {
+        None => return Gate::Closed { reason: "the API cannot say whether a till holds its turn".into(), busy: true },
+        Some(TillTurn { held: true, install_secs_ago }) if install_secs_ago.is_none_or(|s| s < TILL_TURN_WAIT.as_secs()) => {
+            return Gate::Closed { reason: "a till is updating in its turn".into(), busy: true };
+        }
         _ => {}
     }
     // B47: a till below the desktop app the version needs holds it, and counts toward the alarm.
@@ -932,6 +964,7 @@ impl Updates {
             pos_open: api["posOpen"].as_u64(),
             fiscal_in_flight: api["fiscalInFlight"].as_u64(),
             desktop: self.desktop_need(&api, candidate),
+            till_turn: till_turn_from(&api),
         };
         (gate(&facts), local.and_then(|(d, m)| window_day(d, m, self.settings.window)))
     }
@@ -1142,7 +1175,28 @@ mod tests {
     }
 
     fn facts() -> GateFacts {
-        GateFacts { auto: true, in_window: true, network_changed_secs_ago: None, pos_open: Some(0), fiscal_in_flight: Some(0), desktop: None }
+        GateFacts { auto: true, in_window: true, network_changed_secs_ago: None, pos_open: Some(0), fiscal_in_flight: Some(0), desktop: None, till_turn: Some(TillTurn { held: false, install_secs_ago: None }) }
+    }
+
+    #[test]
+    fn the_gate_waits_for_a_till_in_its_turn_fifteen_minutes_from_its_install() {
+        // B56 (#1287, row 84), on doubles of the API's answer.
+        let turn = |held, ago| GateFacts { till_turn: Some(TillTurn { held, install_secs_ago: ago }), ..facts() };
+        let busy = |g: Gate| matches!(g, Gate::Closed { busy: true, .. });
+        assert!(busy(gate(&turn(true, None))), "held, its install not begun: shut");
+        assert!(busy(gate(&turn(true, Some(0)))), "held, installing now: shut");
+        assert!(busy(gate(&turn(true, Some(15 * 60 - 1)))), "held, inside the 15 minutes: shut");
+        assert_eq!(gate(&turn(true, Some(15 * 60))), Gate::Open, "15 minutes from that install: open");
+        assert_eq!(gate(&turn(false, None)), Gate::Open, "no till holds the turn: open");
+        assert!(busy(gate(&GateFacts { till_turn: None, ..facts() })), "the API cannot say: shut, as busy");
+        // What the API says, read: no `tillTurn` (an API that cannot read it) is cannot say.
+        assert_eq!(till_turn_from(&serde_json::json!({ "tillTurn": null })), None);
+        assert_eq!(till_turn_from(&serde_json::json!({})), None);
+        assert_eq!(
+            till_turn_from(&serde_json::json!({ "tillTurn": { "held": true, "installSince": "2026-12-20T10:00:00.000Z", "installSecsAgo": 61 } })),
+            Some(TillTurn { held: true, install_secs_ago: Some(61) })
+        );
+        assert_eq!(till_turn_from(&serde_json::json!({ "tillTurn": { "held": true, "installSince": null, "installSecsAgo": null } })), Some(TillTurn { held: true, install_secs_ago: None }));
     }
 
     #[test]

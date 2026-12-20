@@ -65,6 +65,20 @@ function reachOf(sup: any, orgId: string): TunnelReach {
   return { linkLevel: sup?.registration?.linkLevel ?? null, address: typeof org?.address === 'string' ? org.address : null }
 }
 
+/**
+ * #1287, "The turn": whether the version this server runs is still on its own trial, by the word the supervisor's status
+ * says (`apiWatch.underWatch`, B44): its API has not yet served its five clean minutes. Null when it cannot say (no
+ * status, a stale one, or a supervisor from before B44): the turn reads that as on trial, never as clean. Never on
+ * trial where no supervisor runs (lgrai.app).
+ */
+export async function serverOnTrial(now = Date.now()): Promise<boolean | null> {
+  if (nodeRole() !== 'master') return false
+  const sup = await readSupervisor()
+  if (!sup?.writtenAt || now - new Date(sup.writtenAt).getTime() > STALE_MS) return null
+  const word = sup.apiWatch?.underWatch
+  return typeof word === 'boolean' ? word : null
+}
+
 /** FR-20.47 (P3-8e): what the server offers for the tunnel now: its link, and the org's address. */
 export async function tunnelReach(orgId: string): Promise<TunnelReach> {
   return reachOf(await readSupervisor(), orgId)
