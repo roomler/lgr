@@ -2049,7 +2049,20 @@ why, and the ask from the shop's page or the cloud it answers. Once the service 
 stopped: a pointer that will not move is tried a second time and the service is then started on the version it still
 names, which the helper points again; a start refused after the stop is said plainly (the service is stopped, the
 helper starts it again, and how to start it by hand), the helper is started all the same, and its run starts the
-service before it watches anything, a minute apart while that is refused, for as long as its run lasts (below). The version left goes on the failed list and stays
+service before it watches anything, a minute apart while that is refused, for as long as its run lasts (below).
+After any stop or restart of its own (a switch, its way back, a way back asked for, a return, a run that finds a
+switch half made), the helper makes the version the update state names serve, by one step and in one way: it reads
+what the state says must run, what the service is pointed at and what runs, where a service seen down is judged only
+once it stays down for about fifteen seconds; with nothing running it starts the version the pointer names; with
+another version running it restarts the service only when the pointer names the state's version, and never on a
+pointer that did not move: a pointing that failed is counted, said by the status (`POINTING FAILED n times`, and
+which version the server keeps running), and tried again with no stop, a minute later and then at doubled waits,
+sixteen minutes at most, so a pointer that keeps failing restarts nothing and wakes nothing every minute. A refused
+start is never an error that ends the step: it is counted on the state with until when the run retries, said as it
+is, and retried at the same waits, and it never judges a version. What the status and `update back` say is what
+runs: on Linux a refused restart stops nothing, so the version before still runs and the service is not said to be
+stopped; on Windows a firewall rule that fails after the service was pointed at the version gone back to leaves the
+service on it, which is said, and the rule is set again by a later run. The version left goes on the failed list and stays
 the known good one meanwhile: it stays on disk, the helper that runs is its own, no update is looked for, and no
 other version is switched to. The helper watches the version gone back to by the update's full numbers, five clean
 minutes and three crashes within ten, and never confirms it before those ten minutes have passed; when it passes, it
@@ -2111,7 +2124,9 @@ from it counts, in each of its sections, the org's documents created or changed 
 in its manifest, taken before its first section is read, since a document written while it ran may be in no section),
 and since a transaction's lifetime (60 s) before that, since a document is stamped when it is built, before its
 transaction commits; it is refused when that is more than nothing, saying how many and where; the restore's own audit entries are not
-counted. The backup is known as one taken before an update by its manifest (`reason`), not by its file name; one from
+counted. Every section a Replace deletes and writes again is counted by when its records say they were written (a
+notification by when it was made and when it was read, the audit trail by its time); one whose records say not is
+refused, fail-closed, naming it. The backup is known as one taken before an update by its manifest (`reason`), not by its file name; one from
 before its manifest said when it began is refused. A Merge, and a backup that was not taken before an update, are
 not refused for it. Known limits, as built: a person's way back inside the watch is refused, as the watch goes back
 by itself; a supervisor from before this does not wake the helper for a mark, which is then taken up at the
