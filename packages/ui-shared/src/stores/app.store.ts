@@ -196,9 +196,18 @@ export const useAppStore = defineStore('app', () => {
     return data.message as string
   }
 
-  /** S-06 — redeem the code from an activation link. */
-  async function activate(userId: string, code: string): Promise<void> {
-    await httpClient.post('/auth/activate', { userId, token: code })
+  /**
+   * S-06 — redeem an activation link (`body`: its person or membership and its code), with the password its reader
+   * chooses (#1411): it becomes the account's only credential, and every earlier session ends. The answer signs this
+   * browser in (the login's answer) when there is somewhere to land; without a `token` the person signs in themselves.
+   */
+  async function activate(
+    body: { userId: string; token: string } | { identityId: string; token: string },
+    newPassword: string,
+  ): Promise<Partial<SignInAnswer> & { message: string }> {
+    const { data } = await httpClient.post('/auth/activate', { ...body, newPassword })
+    if (data?.token) applySession(data)
+    return data
   }
 
   /**

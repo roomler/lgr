@@ -52,7 +52,7 @@ import { BUNDLE_FORMAT, type BackupBundleManifest } from './backup-bundle.types.
 import { orgDocsDir, restoreFilesSidecar } from './backup-files.service.js'
 import { normalizeStored, resolveStored } from '../files/stored-path.js'
 import { copyCashRegisterOrg } from '../cash-register/copy-org.js'
-import { assertBounded, boundedPeople, boundsWarnings, isOrgSection, keptSection, keptWarning } from './restore-bounds.js'
+import { assertBounded, boundedPeople, boundsWarnings, isOrgSection, keptSection, keptWarning, peopleTrusted, withoutCredentials } from './restore-bounds.js'
 
 /** Documents per `insertMany`. Large enough to be worth batching, small enough to stay bounded. */
 const INSERT_BATCH = 500
@@ -392,13 +392,13 @@ export async function inspectBundle(
       warnings.push('this bundle carries no DocFile rows')
     }
 
+    const bundleSha = verified.bundleShaOk && resolved.expectedSha ? resolved.expectedSha : await shaOfFile(resolved.absolutePath)
+    if (!opts.bounded && byCollection.get(PEOPLE_MODEL)?.length) await peopleTrusted(bundleSha, warnings)   // #1411, as the apply says it
     await RestoreRun.updateOne({ _id: row._id }, {
       $set: {
         status: 'completed',
         manifestOrgId: String(manifest.orgId),
-        bundleSha256: verified.bundleShaOk && resolved.expectedSha
-          ? resolved.expectedSha
-          : await shaOfFile(resolved.absolutePath),
+        bundleSha256: bundleSha,
         bundleDate: manifest.date,
         bundleKind: manifest.kind,
         bundleAppImageTag: manifest.appImageTag,
@@ -691,7 +691,7 @@ async function reconcileSequences(
  *
  * Returns the ids it inserted, so a rollback removes exactly those and nobody else.
  */
-async function restorePeople(bundleDocs: any[]): Promise<{
+async function restorePeople(bundleDocs: any[], opts: { trusted: boolean }): Promise<{
   inBundle: number
   present: number
   inserted: number
@@ -703,7 +703,7 @@ async function restorePeople(bundleDocs: any[]): Promise<{
   // token issued before they were lost would validate again the moment they reappear.
   const absent = bundleDocs
     .filter(d => !live.has(String(d?._id)))
-    .map(d => ({ ...d, tokenVersion: (Number(d?.tokenVersion) || 0) + 1 }))
+    .map(d => ({ ...(opts.trusted ? d : withoutCredentials(d)), tokenVersion: (Number(d?.tokenVersion) || 0) + 1 }))
   const { inserted, conflicts } = await insertDocs(PEOPLE_MODEL, absent)
   // Which of the absent ones exist NOW. One refused by the unique email index (the person exists
   // under another record) did not land, and must not be rolled back either.
@@ -918,7 +918,7 @@ export async function applyRestore(
     const peopleDocs = byCollection.get(PEOPLE_MODEL) || []
     if (opts.bounded) await boundedPeople(byCollection, warnings, results)   // FR-13.26 P2: no person, and what it keeps
     else if (peopleDocs.length) {
-      const people = await restorePeople(peopleDocs)
+      const people = await restorePeople(peopleDocs, { trusted: await peopleTrusted(actualSha, warnings) })   // #1411
       insertedPeople.push(...people.insertedIds)
       documentsInserted += people.inserted
       if (people.conflicts) {

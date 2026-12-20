@@ -8,7 +8,8 @@ import { inviteDao } from '../../dao/invite.dao.js'
 import { sendEmail } from '../email.service.js'
 import { allocateOperatorCode } from '../sequence.service.js'
 import { defaultOrgSettings, provisionNewOrg } from '../auth.service.js'
-import { IdentityError } from './identity.service.js'
+import { IdentityError, provenByMail } from './identity.service.js'
+import { inTransaction } from '../transaction.js'
 import { acceptNodeInvite, assertNotMember, isOwnWaitingJoin, settleJoin, type NodeJoinAnswer } from './member-join.service.js'
 import { mailMemberConfirmation, redeemMemberConfirmation, type ConfirmationMailed } from './member-confirmation.service.js'
 import { normalizeEmail } from './email.js'
@@ -209,7 +210,26 @@ export async function resetPassword(token: string, next: string): Promise<void> 
   ).exec()
   if (!row) throw new IdentityError('reset_invalid')
 
-  await setOwnPassword(row.identityId, await Bun.password.hash(next))
+  const hash = await Bun.password.hash(next)
+  // #1411: the FIRST proof of the address (`emailVerified` false) ends everything set on the account before it, as an
+  // activation link's does (`provenByMail`): the password is the reader's, and an administrator's or a registrant's
+  // on-prem credentials, unconfirmed provider links and open links end with theirs. The memberships waiting with the
+  // person go live in the same transaction. A person proven before resets as they always did, below.
+  const first = await inTransaction(async session => {
+    if (!(await provenByMail(row.identityId, row.email, hash, session, { now, unproven: true }))) return false
+    await User.updateMany(
+      { identityId: row.identityId, isActive: false, deactivatedAt: null, ...(await homeScope()) },
+      { $set: { isActive: true } },
+      { session },
+    ).exec()
+    return true
+  })
+  if (first) {
+    forgetIdentity(row.identityId)
+    return
+  }
+
+  await setOwnPassword(row.identityId, hash)
   const proven = row.email
     ? (await Identity.updateOne({ _id: row.identityId, email: row.email }, { $set: { isActive: true, emailVerified: true, emailVerifiedAt: now } }).exec()).matchedCount === 1
     : false

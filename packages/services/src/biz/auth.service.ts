@@ -11,10 +11,13 @@ import { inviteDao } from '../dao/invite.dao.js'
 import { codeDao } from '../dao/code.dao.js'
 import { sendEmail } from './email.service.js'
 import { allocateOperatorCode } from './sequence.service.js'
-import { IdentityError, createIdentity, discardIdentity, emailInUse, normalizeEmail } from './identity/identity.service.js'
+import { IdentityError, createIdentity, discardIdentity, emailInUse, normalizeEmail, provenByMail } from './identity/identity.service.js'
+import { inTransaction } from './transaction.js'
 import {
   chooseLanding,
   findLoginCandidates,
+  forgetIdentity,
+  forgetMembership,
   keptOnServer,
   membershipsOf,
   verifyPassword,
@@ -388,21 +391,79 @@ async function issuePersonActivation(identity: IIdentity, org: IOrg | null): Pro
  * answers as a membership's bad link. A person whose address was proven before is never brought back
  * by a link: their state is someone else's to change. B40 (mend 4): the link proves only the address it was mailed to
  * (`email` on the token), so a person whose address changed since is not activated by it (the change also ended it).
+ *
+ * #1411: the reader of the mailbox chooses the password here (`newPassword`), and the proof ends everything set before
+ * it (`identity.service.ts#provenByMail`), in one transaction with the use of the code. Answers the person as they are
+ * now (the new `tokenVersion`), for the session the route gives the activating browser, or null.
  */
-export async function activatePerson(identityId: string, code: string): Promise<boolean> {
-  if (!/^[0-9a-f]{24}$/i.test(identityId)) return false
+export async function activatePerson(identityId: string, code: string, newPassword: string): Promise<IIdentity | null> {
+  if (!/^[0-9a-f]{24}$/i.test(identityId)) return null
+  const hash = await Bun.password.hash(newPassword)
   const now = new Date()
-  const row = await AuthToken.findOneAndUpdate(
-    { tokenHash: hashCode(code), identityId, purpose: 'identity_activation', usedAt: null, expiresAt: { $gt: now } },
-    { $set: { usedAt: now } },
-    { new: true },
-  ).exec()
-  if (!row) return false
-  const done = await Identity.updateOne(
-    { _id: row.identityId, emailVerified: { $ne: true }, email: row.email ?? null },
-    { $set: { isActive: true, emailVerified: true, emailVerifiedAt: now } },
-  ).exec()
-  return done.matchedCount === 1
+  const done = await inTransaction(async session => {
+    const row = await AuthToken.findOneAndUpdate(
+      { tokenHash: hashCode(code), identityId, purpose: 'identity_activation', usedAt: null, expiresAt: { $gt: now } },
+      { $set: { usedAt: now } },
+      { new: true, session },
+    ).exec()
+    // A link that proves nothing is spent all the same, as a bad link always was.
+    return !!row && (await provenByMail(row.identityId, row.email, hash, session, { now, unproven: true }))
+  })
+  if (!done) return null
+  forgetIdentity(identityId)
+  return Identity.findById(identityId).exec()
+}
+
+/** The membership's activation link was refused: the code is spent and nothing else is written. */
+class ActivationRefused extends Error {}
+
+/**
+ * Open a membership's activation link (`activationUrl`): the membership and its person go live, with the password its
+ * reader chose (`newPassword`). #1411: the link proves the address it was mailed to (`email` on the code, B40 mend 4),
+ * so, in one transaction with the use of the code and the membership's activation, everything set on the account before
+ * it ends (`identity.service.ts#provenByMail`): a registration at someone else's address leaves its registrant nothing.
+ * A link whose address is not the person's (it names none, or another) proves nothing and activates nothing. A
+ * membership an administrator switched off (`deactivatedAt`) is never brought back by its link. Null for every refusal,
+ * which the route answers as one bad link.
+ */
+export async function activateMembership(
+  userId: string,
+  code: string,
+  newPassword: string,
+): Promise<{ member: IUser; identity: IIdentity | null } | null> {
+  if (!/^[0-9a-f]{24}$/i.test(userId)) return null
+  const row = await codeDao.findActivationCode(userId, code)
+  if (!row) return null
+  const member = await User.findById(userId).exec()
+  if (!member || member.deactivatedAt) return null
+  const hash = await Bun.password.hash(newPassword)
+  const now = new Date()
+  try {
+    await inTransaction(async session => {
+      // The code is used once: of two concurrent openings, one deletes it, and the other is refused.
+      const used = await Code.deleteOne({ _id: row._id, type: 'user_activation' }, { session }).exec()
+      if (used.deletedCount !== 1) throw new ActivationRefused()
+      if (member.identityId) {
+        if (!(await provenByMail(member.identityId, row.email, hash, session, { now }))) throw new ActivationRefused()
+      } else {
+        // Before the identity migration: the membership is the account, and its own password and links are its credentials.
+        if (!row.email || normalizeEmail(row.email) !== normalizeEmail(member.email)) throw new ActivationRefused()
+        await User.updateOne({ _id: member._id }, { $set: { password: hash, oauthProviders: [] } }, { session }).exec()
+      }
+      const live = await User.updateOne({ _id: member._id, deactivatedAt: null }, { $set: { isActive: true } }, { session }).exec()
+      if (!live.matchedCount) throw new ActivationRefused()
+    })
+  } catch (err) {
+    if (!(err instanceof ActivationRefused)) throw err
+    // Refused inside: nothing was written, so the spent code goes now (a bad link is spent, as before).
+    await Code.deleteOne({ _id: row._id }).exec()
+    return null
+  }
+  if (member.identityId) forgetIdentity(member.identityId)
+  forgetMembership(userId)
+  const fresh = await User.findById(userId).exec()
+  const identity = member.identityId ? await Identity.findById(member.identityId).exec() : null
+  return fresh ? { member: fresh, identity } : null
 }
 
 type MailLocale = 'en' | 'bg' | 'de' | 'mk'

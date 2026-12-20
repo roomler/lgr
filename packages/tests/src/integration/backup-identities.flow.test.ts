@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { zstdCompressSync, zstdDecompressSync } from 'node:zlib'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Types } from 'mongoose'
@@ -11,6 +13,7 @@ import { runBackupForOrg } from 'services/biz/backup/backup-runner.service'
 import { inspectBundle, applyRestore } from 'services/biz/backup/backup-restore.service'
 import { bundleDir, iterateBundleLines, readBundlePlain } from 'services/biz/backup/backup-bundle.service'
 import { login } from 'services/biz/auth.service'
+import { mongoose } from 'db/connection'
 
 /**
  * Multi-org sign-in: the PEOPLE are in the backups.
@@ -261,5 +264,91 @@ describe('a restore puts back missing people, and never touches present ones', (
     // Back to how it was before the restore: Ana still absent, Boris (another org) untouched.
     expect(await Identity.countDocuments({ _id: ana.identity._id })).toBe(0)
     expect(await Identity.countDocuments({ _id: boris.identity._id })).toBe(1)
+  })
+})
+
+/**
+ * A bundle as `mutate` leaves its sections, re-sealed so that it verifies (its manifest's counts and checksums agree with
+ * it), placed in the org's uploads as `POST /upload` would: anyone can write one. Returns the path a restore names.
+ */
+function forged(fromPath: string, orgId: string, name: string, mutate: (sections: Map<string, any[]>) => void): string {
+  const lines = zstdDecompressSync(readFileSync(fromPath)).toString('utf8').split('\n').filter(Boolean)
+  const header = JSON.parse(lines[0]!)
+  const sections = new Map<string, any[]>()
+  let current: any[] | null = null
+  for (const line of lines.slice(1)) {
+    if (line.startsWith('{"$collection":')) { current = []; sections.set(JSON.parse(line).$collection, current); continue }
+    current!.push(JSON.parse(line))
+  }
+  mutate(sections)
+  const out = [JSON.stringify(header)]
+  const collections: any[] = []
+  for (const [section, docs] of sections) {
+    const body = docs.map(d => `${JSON.stringify(d)}\n`).join('')
+    const known = header.manifest.collections.find((c: any) => c.name === section)
+    collections.push({ name: section, collection: known?.collection ?? section.toLowerCase(), count: docs.length, bytes: Buffer.byteLength(body), sha256: createHash('sha256').update(body).digest('hex') })
+    out.push(JSON.stringify({ $collection: section, collection: known?.collection ?? section.toLowerCase(), count: docs.length }))
+    for (const d of docs) out.push(JSON.stringify(d))
+  }
+  header.manifest.collections = collections
+  header.manifest.documentCount = collections.reduce((n, c) => n + c.count, 0)
+  out[0] = JSON.stringify(header)
+  const dir = join(bundleDir(orgId), 'uploads')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, name), zstdCompressSync(Buffer.from(out.join('\n') + '\n', 'utf8')))
+  return join('uploads', name)
+}
+
+/**
+ * #1411: an operator's restore inserts a missing person with their password, provider links and proven address only from
+ * a bundle THIS server made (its SHA-256 is one this install recorded). An uploaded bundle verifies against its own
+ * manifest whoever wrote it, so a forged one would put in a person at someone's address, proven, with a password its
+ * author knows: a pre-account takeover. From such a bundle the person comes in with no credential and the address
+ * unproven, and proves it (a reset, a provider) before anyone signs in as them.
+ */
+describe('#1411: a person comes back with credentials only from a bundle this server made', () => {
+  it('a forged upload puts its person in with no password, no provider link and the address unproven', async () => {
+    const a = await org('forged-a')
+    await person('ana.forged@people.test', [a.orgId])
+    const { absolutePath } = await bundleOf(a.orgId)
+    const planted = new mongoose.Types.ObjectId()
+    const path = forged(absolutePath, a.orgId, 'forged.ndjson.zst', sections => {
+      const people = sections.get('Identity')!
+      sections.set('Identity', [...people, {
+        ...people[0], _id: String(planted), email: 'lena.forged@people.test', emailVerified: true, emailVerifiedAt: new Date().toISOString(),
+        passwordSetBy: 'self', oauthProviders: [{ provider: 'google', providerId: 'g-mallory', verified: true, linkedAt: new Date().toISOString() }],
+      }])
+    })
+
+    const inspection: any = await inspectBundle(a.orgId, { type: 'path', path }, a.actor)
+    expect(inspection.warnings.join(' ')).toContain('this server did not make this bundle')
+    const applied: any = await applyRestore(a.orgId, { type: 'path', path }, { mode: 'merge', inspectionId: String(inspection._id), actor: a.actor })
+    expect(applied.status).toBe('completed')
+    expect(applied.warnings.join(' ')).toContain('this server did not make this bundle')
+
+    const lena: any = await Identity.findById(planted).select('+password').lean().exec()
+    expect([lena.email, lena.password, lena.passwordSetBy, lena.emailVerified, lena.emailVerifiedAt, lena.oauthProviders])
+      .toEqual(['lena.forged@people.test', undefined, undefined, false, undefined, []])
+    let refused = ''
+    try { await login({ username: 'lena.forged@people.test', password: PASSWORD }) } catch (e: any) { refused = String(e?.code) }
+    expect(refused).toBe('invalid_credentials')
+  })
+
+  it('this server\'s own bundle, uploaded again, brings a lost person back with their password', async () => {
+    const a = await org('own-upload-a')
+    const ana = await person('ana.own@people.test', [a.orgId])
+    const { absolutePath } = await bundleOf(a.orgId)
+    const dir = join(bundleDir(a.orgId), 'uploads')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'own.ndjson.zst'), readFileSync(absolutePath))
+    await Identity.deleteOne({ _id: ana.identity._id }).exec()
+
+    const path = join('uploads', 'own.ndjson.zst')
+    const inspection: any = await inspectBundle(a.orgId, { type: 'path', path }, a.actor)
+    expect(inspection.warnings.join(' ')).not.toContain('this server did not make this bundle')
+    const applied: any = await applyRestore(a.orgId, { type: 'path', path }, { mode: 'merge', inspectionId: String(inspection._id), actor: a.actor })
+    expect(applied.status).toBe('completed')
+    expect(await Bun.password.verify(PASSWORD, String(await passwordOf(ana.identity._id)))).toBe(true)
+    expect(((await Identity.findById(ana.identity._id).lean().exec()) as any).emailVerified).toBe(true)
   })
 })

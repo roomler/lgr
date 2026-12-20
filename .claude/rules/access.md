@@ -130,14 +130,43 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   (`activatePerson` refuses a proven one) and loses the password. Any new place that sets `emailVerified` from a
   provider goes through it, and the session it issues is read after it (the new `tokenVersion`).
 - A recorded join holds the person shared only while it can still give a membership (mend 6,
-  `identity.service.ts#joinsHeld`): `accepted` always; `joined` while the cloud's copy of the membership is active;
-  `ended` inside `JOIN_WAIT_MS` from the acceptance or while that copy names no person. The admin edit's re-check
+  `identity.service.ts#joinsHeld`): `accepted` always; `joined` while the cloud's copy of the membership is there,
+  active or not (#1411, finding 4: its server may switch it on again, so switching it off there hands the person's
+  credentials back to no admin here); `ended` inside `JOIN_WAIT_MS` from the acceptance or while that copy names no
+  person. An ordinary membership elsewhere (an org whose home is here) counts only while active. The admin edit's re-check
   inside its transaction is proven by a test that records the join between the two checks. A page links a member's
   copy only for a join with `addressProvenAt` (`apply.ts#membership`), and `register()` and the OAuth invite path
   refuse a member's invitation (`invite_invalid`).
 - ⚠ Known limits: the invited address is the one the server held for the member, never proven to be theirs, so
   whoever reads that mailbox takes the membership (N3); a person-activation link mailed before mend 4's deploy carries
   no address and answers "bad link" (N5).
+
+## A mailed link that proves the address ends every credential set before it (#1411)
+
+- ⚠ **A proof of the address by ANY channel ends every credential set before it** (pre-account takeover): a provider's
+  (`provenByProvider`, above), and a link mailed to the address (`identity.service.ts#provenByMail`). An activation link,
+  of a membership (`auth.service.ts#activateMembership`) or of a person (`activatePerson`), always; a reset link
+  (`account.service.ts#resetPassword`) when it is the FIRST proof (`emailVerified` false; a person proven before resets
+  as they always did). In one transaction with the activation and the use of the code: the password becomes the one
+  the reader chose (`passwordSetBy: self`, the legacy copies too, and the memberships' own provider links go), the
+  address is proven and the person live, `tokenVersion` moves, `endCredentialsOf` revokes every refresh family,
+  tombstones every `OnpremCredential` and ends every open reset, activation and confirmation token, and a provider link
+  nobody confirmed goes. Any new place that sets `emailVerified` from a mailed link goes through it.
+- ⚠ **The activation asks for the password** (`POST /auth/activate { userId | identityId, token, newPassword }`, 12 to
+  256 characters, else 422 before anything is read), and the account ends with exactly one credential, chosen by
+  whoever reads the mailbox. Whoever registered sets it again there: the registration's password never survives the
+  activation, because nothing reliably tells the registering browser from another (a cookie is cleared, a link is
+  opened on a phone), and keeping it would keep the registrant's. The activating browser gets a fresh session in the
+  answer, the login's own (`auth.controller.ts#sessionAfterActivation`: the membership the link activated, else where
+  the person lands, else the person alone to choose), read after the activation (the new `tokenVersion`).
+- A link that proves nothing (it names no address, or not the person's current one) activates nothing and sets no
+  password: one answer for every refusal, `Invalid or expired activation token`. A refused code is spent.
+- ⚠ **A restore inserts a person with their credentials only from a bundle this server made**
+  (`backup/restore-bounds.ts#peopleTrusted`: the file's SHA-256 is one this install recorded, a `BackupRun`'s or a restore's
+  safety bundle's; neither collection is ever restored from a bundle). `verifyBundle` proves only that a bundle agrees
+  with itself, and anyone can re-seal one. From any other bundle a missing person comes in with no password, no provider
+  link and `emailVerified: false` (`withoutCredentials`), and the inspection and the report say so: they prove the
+  address (a reset, a provider) before anyone signs in as them. A role-holder's bounded restore inserts no person at all.
 
 ## Each browser tab keeps its own org (the SPAs, Phase 3)
 

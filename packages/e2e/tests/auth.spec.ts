@@ -105,9 +105,14 @@ test.describe('Account activation (S-06)', () => {
   test('a bad link says so, offers a new one, and leaves no code in the address bar', async ({ page }) => {
     await page.goto('/auth/activate#userId=000000000000000000000000&code=zzzzzzz')
 
-    await expect(page.getByText(/invalid or has expired/i)).toBeVisible({ timeout: 10000 })
-    // The code rides in the fragment and the page clears it before posting it.
+    // #1411: the link's reader chooses the password first; the code rides in the fragment, cleared at once.
+    await expect(page.getByRole('button', { name: /activate and sign in/i })).toBeVisible({ timeout: 10000 })
     expect(new URL(page.url()).hash).toBe('')
+    await page.getByLabel(/^new password$/i).fill('a password of the e2e')
+    await page.getByLabel(/repeat the new password/i).fill('a password of the e2e')
+    await page.getByRole('button', { name: /activate and sign in/i }).click()
+
+    await expect(page.getByText(/invalid or has expired/i)).toBeVisible({ timeout: 10000 })
     await expect(page.getByRole('button', { name: /send a new link/i })).toBeVisible()
   })
 

@@ -4,6 +4,7 @@ import {
   register,
   registerForServerInvite,
   activatePerson,
+  activateMembership,
   login,
   sessionFor,
   tokenize,
@@ -12,7 +13,7 @@ import {
   INVALID_CREDENTIALS,
   type SessionUser,
 } from 'services/biz/auth.service'
-import { identityClaims, keptOnServer, membershipsOf, orgWarehouseOf, roleDisplayOfMember, type Membership } from 'services/biz/identity/session.service'
+import { chooseLanding, identityClaims, keptOnServer, membershipsOf, orgWarehouseOf, roleDisplayOfMember, type Membership } from 'services/biz/identity/session.service'
 import { accessAnswerFor, accessAnswerOf } from 'services/biz/access/live'
 import {
   BEARER_REQUIRED,
@@ -48,7 +49,7 @@ import {
 import { clientIp } from '../auth/client-ip.js'
 import { frontSource } from '../front/front-guard.js'
 import { isLinkedMaster, linkedServer } from 'services/biz/node/link'
-import { IdentityError, completeActivation } from 'services/biz/identity/identity.service'
+import { IdentityError } from 'services/biz/identity/identity.service'
 import {
   redeemLoginHandoff,
   redeemDesktopHandoff,
@@ -65,12 +66,47 @@ import {
 } from '../auth/session-cookie.js'
 import { orgDao } from 'services/dao/org.dao'
 import { userDao } from 'services/dao/user.dao'
-import { Identity, Invite, Org, Role, User, settingsForClient, type IIdentity } from 'db/models'
+import { Identity, Invite, Org, Role, User, settingsForClient, type IIdentity, type IUser } from 'db/models'
 import { roleDisplay } from 'config/access'
-import { codeDao } from 'services/dao/code.dao'
 import { sendEmail } from 'services/biz/email.service'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { config, nodeRole } from 'config'
+
+const ACTIVATED = 'Account activated successfully. You can now sign in.'
+const ACTIVATION_INVALID = 'Invalid or expired activation token'
+
+/**
+ * #1411: the browser that opened an activation link and chose the password is signed in, as a sign-in with that
+ * password would be: into the membership the link activated when it has a role and is not kept on its server, else
+ * where the person lands (`chooseLanding`), else as the person alone, to choose (`needsOrgChoice`). The person is read
+ * after the activation, so the session carries the `tokenVersion` it moved to.
+ */
+async function sessionAfterActivation(
+  ctx: { jwt: { sign(payload: Record<string, unknown>): Promise<string> }; cookie: Record<string, any>; headers: Record<string, string | undefined> },
+  identity: IIdentity,
+  member?: IUser,
+) {
+  // The activation is done whatever happens here: a session that cannot be given leaves the person to sign in.
+  return signInAfterActivation(ctx, identity, member).catch(err => {
+    logger.warn({ err, identityId: identity._id }, 'Activated, but no session could be given: the person signs in')
+    return {}
+  })
+}
+
+async function signInAfterActivation(
+  ctx: { jwt: { sign(payload: Record<string, unknown>): Promise<string> }; cookie: Record<string, any>; headers: Record<string, string | undefined> },
+  identity: IIdentity,
+  member?: IUser,
+) {
+  const memberships = await membershipsOf(identity._id)
+  const landable = (m?: IUser | null) => !!m?.roleId && m.isActive !== false
+  const chosen = member && landable(member) && !(await keptOnServer(member)) ? member : chooseLanding(identity, memberships)?.user
+  if (chosen && landable(chosen)) return enterOrg(ctx, chosen, identity, undefined, 'password')
+  const person = identityClaims(identity)
+  const token: string = await ctx.jwt.sign({ ...person, exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS })
+  await grantRefreshToken(ctx.cookie, person, ctx.headers)
+  return { token, needsOrgChoice: true, orgs: orgList(memberships), identity: personSummary(identity) }
+}
 
 /** Open invitations pinned to this address, with their org: what the person may join. */
 async function invitationsFor(email: string) {
@@ -483,68 +519,54 @@ export const authController = new Elysia({ prefix: '/auth' })
       }),
     },
   )
+  /**
+   * Open an activation link (S-06), with the password its reader chooses (#1411). The link proves the mailbox, so the
+   * password chosen here becomes the account's only credential: whatever was set before it (a registration at someone
+   * else's address, an administrator's password, sessions, refresh families, on-prem credentials, unconfirmed provider
+   * links) ends, in one transaction with the activation (`identity.service.ts#provenByMail`). Every session of the
+   * person ended with it, so the activating browser is given a fresh one where it can land (`sessionAfterActivation`):
+   * the login's answer, with `message`. Every refusal is one answer, so a link says nothing about the account.
+   */
   .post(
     '/activate',
-    async ({ body, set }) => {
-      try {
-        // B29: the link of a person who registered through a server's invitation and has no membership yet.
-        if (!('userId' in body)) {
-          if (await activatePerson(body.identityId, body.token)) return { message: 'Account activated successfully. You can now sign in.' }
-          set.status = 400
-          return { message: 'Invalid or expired activation token' }
-        }
-        const { userId, token } = body
-        const code = await codeDao.findActivationCode(userId, token)
-        if (!code) {
-          set.status = 400
-          return { message: 'Invalid or expired activation token' }
-        }
+    async ({ body, jwt, cookie, headers, status }) => {
+      // B29: the link of a person who registered through a server's invitation and has no membership yet.
+      if (!('userId' in body)) {
+        const identity = await activatePerson(body.identityId, body.token, body.newPassword)
+        if (!identity) return status(400, { message: ACTIVATION_INVALID })
+        return { message: ACTIVATED, ...(await sessionAfterActivation({ jwt, cookie, headers }, identity)) }
+      }
+      const done = await activateMembership(body.userId, body.token, body.newPassword)
+      if (!done) return status(400, { message: ACTIVATION_INVALID })
+      const { member, identity } = done
 
-        const user = await User.findById(userId)
-        if (!user) {
-          set.status = 404
-          return { message: 'User not found' }
-        }
-        // An admin deactivated this account after the mail went out. Its code must not undo that,
-        // and the answer is the same as for a bad code, so the link says nothing about the account.
-        if (user.deactivatedAt) {
-          set.status = 400
-          return { message: 'Invalid or expired activation token' }
-        }
-
-        user.isActive = true
-        await user.save()
-        // The link proved the address it was mailed to: the person behind this membership is live, and verified while
-        // that is still their address (B40, mend 4).
-        await completeActivation(user, code.email)
-        await codeDao.deleteForUser(userId)
-
-        // Send success email (non-fatal)
-        await sendEmail({
-          to: user.email,
-          subject: 'Your LGR account is active',
-          html: `<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
-<h2>Account activated, ${user.firstName}!</h2>
+      // Send success email (non-fatal)
+      await sendEmail({
+        to: member.email,
+        subject: 'Your LGR account is active',
+        html: `<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
+<h2>Account activated, ${member.firstName}!</h2>
 <p>Your LGR account is now active. <a href="${config.email.appUrl}/auth/login">Sign in here</a>.</p>
 </div>`,
-        }).catch(err => console.warn('Failed to send activation success email:', err))
+      }).catch(err => console.warn('Failed to send activation success email:', err))
 
-        return { message: 'Account activated successfully. You can now sign in.' }
-      } catch (err: any) {
-        set.status = 400
-        return { message: err.message }
-      }
+      // A membership no person is linked to (before the identity migration) signs in as it always did.
+      if (!identity) return { message: ACTIVATED }
+      return { message: ACTIVATED, ...(await sessionAfterActivation({ jwt, cookie, headers }, identity, member)) }
     },
     {
+      // S-09: the password chosen here has at least 12 characters (`password-minimum.flow.test.ts`).
       body: t.Union([
         t.Object({
           userId: t.String(),
           token: t.String({ minLength: 7, maxLength: 7 }),
+          newPassword: t.String({ minLength: 12, maxLength: 256 }),
         }),
         // B29: a person's link (`personActivationUrl`) names the person, not a membership.
         t.Object({
           identityId: t.String(),
           token: t.String({ minLength: 43, maxLength: 43 }),
+          newPassword: t.String({ minLength: 12, maxLength: 256 }),
         }),
       ]),
     },

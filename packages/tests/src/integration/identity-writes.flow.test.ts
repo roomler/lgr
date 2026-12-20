@@ -311,7 +311,7 @@ describe('registering', () => {
       new Request('http://localhost/api/auth/activate', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ userId: String(user._id), token: code }),
+        body: JSON.stringify({ userId: String(user._id), token: code, newPassword: 'chosen at the activation' }),
       }),
     )
     expect(res.status).toBe(200)

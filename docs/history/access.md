@@ -416,3 +416,47 @@ naming what a ticked report also needs. Nobody's access changed: the templates h
 frozen legacy compiler maps `reports.read` to them, so 0015 and 0016 still match a person with their built-in role
 (its pin moved once, with the reason). The HR Manager lost only its Reports tile: it reads the data of no report, and
 its hub was empty.
+
+## A mailed link that proves the address ends every credential set before it (2026-12-20, #1411)
+
+Found by the sixth fresh review of #1407 (FR-20 B40), finding 1, and present on lgrai.app until then: Mallory registered
+at lena@x with a password P; the activation mail went to Lena, and her click proved the address and kept P. Mallory
+signed in with it and saw every org Lena joined, and a later Google sign-in by Lena changed nothing (the address was
+proven already, so `provenByProvider` had nothing to end). #1407 had closed the same path for a provider's proof only.
+
+- **One rule for every proof of the address**: `identity.service.ts#provenByMail`, in the caller's transaction, does for
+  a mailed link what `provenByProvider` does for a provider: the password becomes the one the mailbox's reader chose
+  (`passwordSetBy: self`, the legacy copies too, the memberships' own provider links cleared), the address is proven and
+  the person live, `tokenVersion` moves, every refresh family is revoked, every on-prem credential tombstoned, every open
+  reset, activation and confirmation token ended, and a provider link nobody confirmed dropped. A link proves only the
+  address it was mailed to while it is still the person's (B40 mend 4); one that proves nothing now activates nothing.
+- **The activation asks for the password.** `POST /auth/activate` takes `newPassword` (12 to 256 characters) on both its
+  link kinds: `activateMembership` (the membership link, its code used once by a conditional delete, the membership
+  switched on, all in one transaction with the proof) and `activatePerson` (B29's person link, which still refuses a
+  person proven before). The answer is the login's, with `message`: the activating browser is signed in to the
+  membership it activated, else where the person lands, else as the person to choose. The page
+  (`ActivateView.vue`) keeps the link in memory, clears the fragment at once, and asks for the password and its repeat
+  ("Choose your password", in en, bg, de and mk); `app.store#activate(body, newPassword)` applies the session.
+- **Self-registration sets the password again at the activation**, the safe one of the two choices the brief gave:
+  keeping a registration's password only when the activating browser is the one that registered needs a way to tell
+  them apart, and none is reliable (a cleared cookie, a link opened on a phone, a shared computer); a mistake there keeps
+  the registrant's password, which is the whole attack. Typing it once more is the price.
+- **A reset that is the first proof** (`account.service.ts#resetPassword`, `emailVerified` false) goes through
+  `provenByMail` too, and switches on the memberships that waited, in the same transaction: an administrator's "Add
+  user" left their password, sessions, on-prem credentials and links on an account whose address nobody had proven. A
+  person proven before resets as they always did.
+- **Finding 4**: a `joined` join holds the person shared while the cloud's copy of the membership is there, switched on
+  or off (`joinsHeld`); it used to need the copy active, so a server switching the membership off handed the person's
+  password back to the admin of the one org they work in here, a password the server honours once it switches the
+  membership on again. An ordinary membership elsewhere counts only while active, as before.
+- **The restore**: an operator's restore (the sys-admin allow-list, unbounded) inserted a missing person from the
+  bundle's people section with its password hash, provider links and `emailVerified`, and `verifyBundle` checks only that
+  a bundle agrees with its own manifest, which anyone can re-seal: an uploaded bundle could put a proven person with a
+  known password at anyone's address. A person now comes with credentials only from a bundle whose SHA-256 this install
+  recorded (`restore-bounds.ts#peopleTrusted`: a `BackupRun`, or a restore's safety bundle); from any other they come
+  with none and the address unproven (`withoutCredentials`), and the inspection and the report say so. A role-holder's
+  bounded restore inserted no person before and inserts none now.
+- Tests: `activation-ends-credentials.flow.test.ts` (the issue's sequence, sessions ended, a self-registration, invited
+  staff, the 12-character rule, a bad link, the reset at the first proof and after it); `linked-invite.flow.test.ts`
+  (finding 4, and links that prove nothing); `backup-identities.flow.test.ts` (a forged upload, this server's own bundle
+  uploaded again); the activations of `registration-activation`, `identity-writes` and `linked-join` choose a password.

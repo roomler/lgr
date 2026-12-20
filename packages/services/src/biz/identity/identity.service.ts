@@ -274,8 +274,10 @@ export const JOIN_WAIT_MS = 30 * 86_400_000
  * B40 mend 6 (review 5, C): the joins of these people, of an organisation other than `orgId`, that still give them a
  * membership, as a `User` row counts only while it is active:
  * - `accepted`: always (the server may take it);
- * - `joined`: only while the cloud's copy of that membership (its `proposalId`, in its org) is there and active. Route 4
- *   writes the copy before it says `joined`, so a copy switched off or gone is a membership that ended;
+ * - `joined`: only while the cloud's copy of that membership (its `proposalId`, in its org) is there, active or not.
+ *   Route 4 writes the copy before it says `joined`, so a copy gone is a membership that ended. #1411 (finding 4): a
+ *   copy switched off still counts, since its server may switch it on again: else switching it off there handed the
+ *   person's credentials back to the admin of the one org they work in here, who set a password the server then honours;
  * - `ended`: only while a late `joined` can still arrive: inside the window in which a server may still take it
  *   ({@link JOIN_WAIT_MS} from its acceptance), or while the cloud's copy of the membership is there and names no
  *   person, which a server's page or acknowledgement may still link to them.
@@ -297,7 +299,8 @@ async function joinsHeld(filter: Record<string, unknown>, orgId: unknown, sessio
   return rows.filter(r => {
     if (r.join?.state === 'accepted') return true
     const copy = copyOf(r)
-    if (r.join?.state === 'joined') return copy?.isActive === true
+    // #1411 (finding 4): switched off or on, the copy is the server's membership; its server may switch it on again.
+    if (r.join?.state === 'joined') return !!copy
     const waiting = now.getTime() - new Date(r.join?.acceptedAt ?? 0).getTime() < JOIN_WAIT_MS
     return waiting || (!!copy && copy.identityId == null)
   }).map(r => r.join.identityId)
@@ -635,18 +638,42 @@ export async function applyAdminIdentityEdit(
 }
 
 /**
- * The activation link was opened: the person is live. It proved the address it was mailed to (`mailedTo`, the code's
- * `email`) and no other (B40, mend 4): their email is verified only while it is still that one, in one conditional
- * update. A link made before addresses were recorded proves nothing.
+ * #1411 (pre-account takeover by a mailed link): a link mailed to the person's address came back, with the password its
+ * reader chose. Whoever made the account before it (a registration at someone else's address, an administrator's "Add
+ * user") set its password and may hold its sessions; the mailbox's reader is the address's owner. So, in the caller's
+ * transaction, as `provenByProvider` does for a provider's first proof: the password becomes the one chosen here
+ * (`passwordSetBy: self`, the legacy copies too), the address is proven and the person live, `tokenVersion` moves (every
+ * session ends), every refresh family is revoked, every on-prem credential is tombstoned, a provider link nobody
+ * confirmed goes (and every membership's own links), and every open reset, activation and confirmation token ends
+ * ({@link endCredentialsOf}). The account is left with exactly one credential, chosen by whoever reads the mailbox.
+ *
+ * Only while the person's address is still the one the link went to (`mailedTo`, the token's `email`, B40 mend 4): a
+ * link that names no address, or another, proves nothing and writes nothing. `unproven` also requires the address not
+ * proven before (a person's activation link refuses a proven person; a reset ends everything only at the first proof).
+ * Answers whether it wrote. The caller forgets the person's cached sessions after its commit (`forgetIdentity`).
  */
-export async function completeActivation(member: IUser, mailedTo?: string | null): Promise<void> {
-  if (!member.identityId) return
-  await Identity.updateOne({ _id: member.identityId }, { $set: { isActive: true } }).exec()
-  if (!mailedTo) return
-  await Identity.updateOne(
-    { _id: member.identityId, email: normalizeEmail(mailedTo) },
-    { $set: { emailVerified: true, emailVerifiedAt: new Date() } },
+export async function provenByMail(
+  identityId: unknown,
+  mailedTo: string | null | undefined,
+  passwordHash: string,
+  session: ClientSession,
+  opts: { now: Date; unproven?: boolean },
+): Promise<boolean> {
+  if (!mailedTo) return false
+  const { now } = opts
+  const r = await Identity.updateOne(
+    { _id: identityId, email: normalizeEmail(mailedTo), ...(opts.unproven ? { emailVerified: { $ne: true } } : {}) },
+    {
+      $set: { password: passwordHash, passwordSetBy: 'self', passwordChangedAt: now, emailVerified: true, emailVerifiedAt: now, isActive: true },
+      $unset: { passwordSetByOrgId: 1 },
+      $inc: { tokenVersion: 1 },
+      $pull: { oauthProviders: { verified: { $ne: true } } },
+    },
+    { session },
   ).exec()
+  if (!r.matchedCount) return false
+  await endCredentialsOf(identityId, now, session, { password: passwordHash, tokens: true })
+  return true
 }
 
 /**

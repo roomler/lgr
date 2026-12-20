@@ -342,7 +342,9 @@ describe('the cloud: a new person registers through a server\'s invitation', () 
 describe('the cloud: the activation link that names a person', () => {
   const INVALID = 'Invalid or expired activation token'
   const ACTIVATED = 'Account activated successfully. You can now sign in.'
-  const activate = (s: LinkedServer, body: Record<string, string>) => call(s, 'POST', '/api/auth/activate', undefined, body)
+  /** #1411: the password the reader of the mail chooses at the activation, which replaces the one registered. */
+  const CHOSEN = 'chosen at the activation'
+  const activate = (s: LinkedServer, body: Record<string, string>) => call(s, 'POST', '/api/auth/activate', undefined, { newPassword: CHOSEN, ...body })
   const isActive = async (id: string) => ((await Identity.findById(id).lean().exec()) as any).isActive
 
   /** `email` registers through a server's invitation; the link the cloud mailed, as the page posts it. */
@@ -378,7 +380,10 @@ describe('the cloud: the activation link that names a person', () => {
     // Nothing else: no membership, and the invitation still waits for the person to accept it.
     await untouched(row._id, users)
 
-    const login = await call(s, 'POST', '/api/auth/login', undefined, { username: email, password: PW })
+    // #1411: the activating browser is signed in as the person (no org yet), and the password chosen there signs in.
+    expect([res.body.needsOrgChoice, typeof res.body.token]).toEqual([true, 'string'])
+    expect((await call(s, 'POST', '/api/auth/login', undefined, { username: email, password: PW })).status).toBe(401)
+    const login = await call(s, 'POST', '/api/auth/login', undefined, { username: email, password: CHOSEN })
     expect([login.status, login.body.needsOrgChoice, login.body.orgs]).toEqual([200, true, []])
     expect((await accept(s, row.code, login.body.token)).status).toBe(202)
     const after: any = await Invite.findById(row._id).lean().exec()

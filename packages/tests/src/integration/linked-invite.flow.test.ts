@@ -1498,15 +1498,16 @@ describe('B40 mend 4: a mail proves the address it went to, and a new address en
     const a1 = await someone()
     const a1Code = await activation(a1, a1.email)
     await Identity.updateOne({ _id: a1._id }, { $set: { email: `elsewhere-${randomBytes(3).toString('hex')}@mail.test` } })
-    expect(await activatePerson(String(a1._id), a1Code)).toBe(false)
+    expect(await activatePerson(String(a1._id), a1Code, 'a-new-password-1')).toBeNull()
     expect(await now(a1)).toMatchObject({ emailVerified: false, isActive: false })
     const a2 = await someone()
-    expect(await activatePerson(String(a2._id), await activation(a2))).toBe(false)
+    expect(await activatePerson(String(a2._id), await activation(a2), 'a-new-password-1')).toBeNull()
     const a3 = await someone()
-    expect(await activatePerson(String(a3._id), await activation(a3, a3.email))).toBe(true)
+    expect(await activatePerson(String(a3._id), await activation(a3, a3.email), 'a-new-password-1')).not.toBeNull()
     expect(await now(a3)).toMatchObject({ emailVerified: true, isActive: true })
 
-    // A membership's activation link (`completeActivation`): live either way, verified only at the address it went to.
+    // A membership's activation link (`activateMembership`): #1411, it proves the address it went to or nothing, and a
+    // link that proves nothing activates nothing (it would set a password the mailbox's owner never chose).
     const org = await createTestOrg()
     const app = new Elysia().use(createApiApp())
     for (const [why, moves, verified] of [['moved', true, false], ['stayed', false, true]] as const) {
@@ -1514,9 +1515,9 @@ describe('B40 mend 4: a mail proves the address it went to, and a new address en
       const m: any = await createTestUser(org._id, { identityId: p._id, email: p.email, isActive: false } as any)
       const { token } = await codeDao.createActivationCode(String(m._id), String(org._id), 30, p.email)
       if (moves) await Identity.updateOne({ _id: p._id }, { $set: { email: `elsewhere-${randomBytes(3).toString('hex')}@mail.test` } })
-      const res = await call(app, 'POST', '/api/auth/activate', undefined, { userId: String(m._id), token })
-      expect({ why, status: res.status }).toEqual({ why, status: 200 })
-      expect({ why, person: await now(p).then(x => [x.isActive, x.emailVerified]) }).toEqual({ why, person: [true, verified] })
+      const res = await call(app, 'POST', '/api/auth/activate', undefined, { userId: String(m._id), token, newPassword: 'a-new-password-1' })
+      expect({ why, status: res.status }).toEqual({ why, status: verified ? 200 : 400 })
+      expect({ why, person: await now(p).then(x => [x.isActive, x.emailVerified]) }).toEqual({ why, person: [verified, verified] })
     }
   })
 })
@@ -2300,13 +2301,44 @@ describe('B40 mend 6: the confirmation takes the account over (reset-grade), wha
       ['ended past the window, its copy gone', () => User.collection.deleteOne({ _id: asId(held._id) }), false],
       ['joined, no copy', () => setJoin({ 'join.state': 'joined' }), false],
       ['joined, its copy active', () => User.collection.insertOne({ ...held, email: lena.email, firstName: 'Lena', lastName: 'L', identityId: lena._id, isActive: true } as any), true],
-      ['joined, its copy switched off', () => setCopy({ isActive: false }), false],
+      // #1411 (finding 4): switched off, the copy is still the server's membership, which it may switch on again.
+      ['joined, its copy switched off', () => setCopy({ isActive: false }), true],
       ['refused', () => setJoin({ 'join.state': 'refused', 'join.reason': 'member_changed' }), false],
     ]
     for (const [name, apply, expected] of cases) {
       await apply()
       expect({ name, shared: await shared() }).toEqual({ name, shared: expected })
     }
+  })
+
+  it('#1411, finding 4: a server switching the membership off hands no credential to the admin of the one org here', async () => {
+    const s = await aLinkedServer()
+    const own = await createTestOrg({ name: 'Own' } as any)
+    const lena = await aCloudPerson(`lena-${randomBytes(3).toString('hex')}@shop.test`, 'Lena')
+    const lenaHere: any = await createTestUser(own._id, { identityId: lena._id, email: lena.email } as any)
+    const held = heldMembership(s, await builtinRoleIdOf(s.oid, 'member'))
+    await sendPage(s, [held])
+    const row = await heldAndAccepted(s, held._id, lena)
+    await Invite.updateOne({ _id: row._id }, { $set: { 'join.state': 'joined' } })
+    // The server's copy, linked to her, and switched off by its server.
+    await User.collection.updateOne({ _id: asId(held._id) }, { $set: { identityId: lena._id, isActive: false } })
+    expect(await User.countDocuments({ _id: held._id, identityId: lena._id, isActive: false })).toBe(1)
+
+    // The admin of Own may not set her password while the server's copy is switched off, nor see her as Own's alone.
+    const refusal = await captureRejection(applyAdminIdentityEdit(lenaHere, String(own._id), { password: `admin-chose-${crypto.randomUUID()}` }))
+    expect((refusal as any)?.code).toBe('identity_shared')
+    expect((await peopleSharedElsewhere([lena._id], own._id)).has(String(lena._id))).toBe(true)
+
+    // An ordinary person, whose other membership here (an org whose home is here) is switched off, is Own's to manage.
+    const other = await createTestOrg({ name: 'Other' } as any)
+    const ana = await aCloudPerson(`ana-${randomBytes(3).toString('hex')}@shop.test`, 'Ana')
+    const anaHere: any = await createTestUser(own._id, { identityId: ana._id, email: ana.email } as any)
+    await createTestUser(other._id, { identityId: ana._id, email: ana.email, isActive: false } as any)
+    expect(await canOrgAdminManageCredentials(ana._id, own._id)).toBe(true)
+    const pw = `admin-chose-${crypto.randomUUID()}`
+    await applyAdminIdentityEdit(anaHere, String(own._id), { password: pw })
+    const after: any = await Identity.findById(ana._id).select('+password').lean().exec()
+    expect([after.passwordSetBy, await Bun.password.verify(pw, after.password)]).toEqual(['admin', true])
   })
 
   it('review 5, D: a page brings no link for a member\'s join without the proof of the mailbox', async () => {

@@ -14,7 +14,7 @@
  */
 
 import { mongoose } from 'db/connection'
-import { Identity } from 'db/models'
+import { BackupRun, Identity, RestoreRun } from 'db/models'
 import { PEOPLE_MODEL, bundleExclusion, tenantCollections } from './backup-bundle.service.js'
 import type { BackupBundleManifest } from './backup-bundle.types.js'
 
@@ -149,4 +149,38 @@ export async function keptSection(name: string, docs: any[], orgId: string, resu
   const inLive = await model.countDocuments({ orgId }).exec()
   results.push({ name, inBundle: docs.length, inLive, missing: 0, differing: 0, inserted: 0, deleted: 0, skipped: docs.length })
   return true
+}
+
+/**
+ * #1411: whether this server made the bundle with these bytes: its SHA-256 is one this install recorded when it wrote a
+ * bundle (a backup run's, or a restore's safety bundle). That record is the bundle's signature: an uploaded file, or one
+ * put in the backup directory by other means, that this server did not write is NOT trusted, whatever its own manifest
+ * says (`verifyBundle` proves only that the file agrees with itself, and anyone can write one that does).
+ */
+async function madeHere(sha256: string): Promise<boolean> {
+  if (!sha256) return false
+  if (await BackupRun.exists({ sha256 }).exec()) return true
+  return !!(await RestoreRun.exists({ safetySha256: sha256 }).exec())
+}
+
+const UNTRUSTED_PEOPLE =
+  `${PEOPLE_MODEL}: this server did not make this bundle, so the people it adds are restored without a password, provider ` +
+  `links or a proven address: each signs in again by a reset link or a provider that proves their address`
+
+/**
+ * #1411: a person from a bundle this server did not make, as a restore inserts them: no password, no provider link, and
+ * the address unproven. Else whoever wrote the bundle would put a person in at someone's address, proven, with a
+ * password they know: a pre-account takeover (the owner of the address finds an account that is already "theirs").
+ * The person proves the address before they sign in (a reset, a provider), which ends anything set before it.
+ */
+export function withoutCredentials(doc: any): any {
+  const { password: _p, passwordSetBy: _s, passwordSetByOrgId: _o, passwordChangedAt: _c, emailVerifiedAt: _v, ...rest } = doc ?? {}
+  return { ...rest, emailVerified: false, oauthProviders: [] }
+}
+
+/** #1411: whether a restore may insert the people of the bundle with these bytes as they are ({@link madeHere}); when not, `warnings` says so. */
+export async function peopleTrusted(sha256: string, warnings: string[]): Promise<boolean> {
+  if (await madeHere(sha256)) return true
+  warnings.push(UNTRUSTED_PEOPLE)
+  return false
 }
