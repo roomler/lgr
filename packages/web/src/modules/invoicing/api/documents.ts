@@ -165,7 +165,7 @@ export async function listDocuments(params: DocumentListParams, signal?: AbortSi
 }
 
 /** The number a new document would take, the counter untouched (`status: 'draft'`: its draft number). */
-export async function peekNextDocumentNumber(params: { type?: string; direction?: string; status?: string }): Promise<{ next: string; counter: number; prefix: string }> {
+export async function peekNextDocumentNumber(params: { type?: string; direction?: string; status?: string; issueDate?: string }): Promise<{ next: string; counter: number; prefix: string }> {
   const { data } = await httpClient.get(orgPath(`${BASE}/peek-next`), { params })
   return data
 }

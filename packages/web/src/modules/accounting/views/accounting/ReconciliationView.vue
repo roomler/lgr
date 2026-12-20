@@ -225,6 +225,7 @@ import { formatDate, intlLocale } from 'ui-shared/format'
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../../store/app.store'
+import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 import { useAccountingStore } from '../../store/accounting.store'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { formatCurrency } from 'ui-shared/composables/useCurrency'
@@ -252,7 +253,7 @@ const localeCode = computed(() => {
 })
 
 const selectedBankAccount = ref('')
-const statementDate = ref(new Date().toISOString().split('T')[0])
+const statementDate = ref(useOrgDay().today()) // the org's day, never the UTC one (#1402)
 const statementBalance = ref(0)
 const loading = ref(false)
 const loaded = ref(false)

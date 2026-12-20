@@ -227,7 +227,7 @@ export async function buildConversionInvoice(
   let invoice: any
   let lastErr: any
   for (let attempt = 0; attempt < 3; attempt++) {
-    const invoiceNumber = await getNextDraftInvoiceNumber(orgId, 'outgoing', 'invoice')
+    const invoiceNumber = await getNextDraftInvoiceNumber(orgId, 'outgoing', 'invoice', issueDate)
     try {
       invoice = await r.invoices.create({
         orgId,

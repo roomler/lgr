@@ -1,4 +1,5 @@
 import { getNextNumber } from './sequence.service.js'
+import { numberYear } from './org-day.js'
 import { sequenceDefFor, resolveSequencePrefix } from './sequence-registry.js'
 
 /**
@@ -10,16 +11,17 @@ import { sequenceDefFor, resolveSequencePrefix } from './sequence-registry.js'
  * Moved here from the two order controllers so the order made from the Products list (FR-28.17, .18) allocates
  * numbers exactly as they do; the controllers re-export them under their old names.
  */
-async function nextOrderDocumentNumber(orgId: string, kind: 'order' | 'internal_order', draft: boolean): Promise<string> {
+async function nextOrderDocumentNumber(orgId: string, kind: 'order' | 'internal_order', draft: boolean, day?: unknown): Promise<string> {
   const variant = draft ? 'draft' : 'issued'
   const key = sequenceDefFor(kind, variant)!.prefix
-  const year = new Date().getFullYear()
+  // The year of the order's issue date in the org's zone; of the org's day when it has none yet (#1402).
+  const year = await numberYear(orgId, day)
   const numberFromService = await getNextNumber(orgId, key, 5, year)
   const seqPart = numberFromService.split('-').pop()!
   const display = await resolveSequencePrefix(orgId, kind, variant)
   return `${display}-${year}-${seqPart}`
 }
 
-export const getNextOrderNumber = (orgId: string, draft: boolean): Promise<string> => nextOrderDocumentNumber(orgId, 'order', draft)
+export const getNextOrderNumber = (orgId: string, draft: boolean, day?: unknown): Promise<string> => nextOrderDocumentNumber(orgId, 'order', draft, day)
 
-export const getNextInternalOrderNumber = (orgId: string, draft: boolean): Promise<string> => nextOrderDocumentNumber(orgId, 'internal_order', draft)
+export const getNextInternalOrderNumber = (orgId: string, draft: boolean, day?: unknown): Promise<string> => nextOrderDocumentNumber(orgId, 'internal_order', draft, day)

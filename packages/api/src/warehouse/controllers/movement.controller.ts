@@ -414,7 +414,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       try {
         const { movementId, movementNumber, updatedProductIds } = body.movementNumber
           ? await write(body.movementNumber)
-          : await withMovementNumber(orgId, write)
+          : await withMovementNumber(orgId, write, { day: body.date })
         // Audit log: one entry per product update, all tied to the movement via correlationId.
         for (const pid of updatedProductIds) {
           createAuditEntry({
@@ -752,12 +752,14 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
           }
         })
       if (lines.length) {
-        const countNumber = await nextCountNumber(orgId)
+        // One moment dates the count and gives its number its year (#1402).
+        const at = new Date()
+        const countNumber = await nextCountNumber(orgId, at)
         const count = await r.inventoryCounts.create({
           orgId,
           countNumber,
           warehouseId: countWarehouseId,
-          date: new Date(),
+          date: at,
           type: 'partial',
           status: 'completed',
           lines,

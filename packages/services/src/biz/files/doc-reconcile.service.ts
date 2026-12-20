@@ -153,7 +153,7 @@ export async function reconcileDocFile(orgId: string, userId: string, docFileId:
     if (!set.length) continue
     const lines: any[] = []
     for (const d of set) { const { avgCost } = await stockQty(orgId, d.productId, wh._id); lines.push({ productId: d.productId, quantity: Math.abs(d.delta), unitCost: avgCost, totalCost: round2(Math.abs(d.delta) * avgCost) }) }
-    const mv: any = await withMovementNumber(orgId, movementNumber => StockMovement.create({ orgId, movementNumber, type, status: 'draft', date: bookDate, [whField]: wh._id, totalAmount: round2(lines.reduce((s, l) => s + l.totalCost, 0)), notes: reconcileNote(doc.originalName, doc.version, marker), lines, createdBy: userId }))
+    const mv: any = await withMovementNumber(orgId, movementNumber => StockMovement.create({ orgId, movementNumber, type, status: 'draft', date: bookDate, [whField]: wh._id, totalAmount: round2(lines.reduce((s, l) => s + l.totalCost, 0)), notes: reconcileNote(doc.originalName, doc.version, marker), lines, createdBy: userId }), { day: bookDate })
     await confirmMovement(String(mv._id))
     bookedNow.push(mv.movementNumber)
   }

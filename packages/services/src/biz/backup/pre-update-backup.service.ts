@@ -3,6 +3,7 @@ import { Org } from 'db/models'
 import { homeScope } from 'db/home/home'
 import { runBackupForOrg } from './backup-runner.service.js'
 import { orgLocalParts } from '../digest/digest-time.js'
+import { zoneOrBulgarian } from '../local-day.js'
 
 /**
  * FR-20.20 (plan step P1-8d): the backup a master takes before it switches to a new version.
@@ -49,7 +50,7 @@ export async function backupBeforeUpdate(now = new Date()): Promise<PreUpdateBac
   for (const org of orgs as any[]) {
     const orgId = String(org._id)
     try {
-      const { date } = orgLocalParts(now, org.settings?.timezone || 'UTC')
+      const { date } = orgLocalParts(now, zoneOrBulgarian(org.settings?.timezone)) // #1402: never UTC
       const outcome: any = await runBackupForOrg(orgId, date, {
         kind: 'full',
         variant: 'data',

@@ -1,6 +1,7 @@
 import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { CONTINUOUS_PAD, listSequencesForOrg, setContinuousSeries, setDisplayPrefix } from 'services/biz/sequence.service'
+import { orgYear } from 'services/biz/org-day'
 import { skuSeries } from 'services/biz/product-sku.service'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 
@@ -31,7 +32,7 @@ export const sequenceConfigController = new Elysia({ prefix: '/org/:orgId/invoic
     }
 
     const all = await listSequencesForOrg(orgId)
-    const currentYear = new Date().getFullYear()
+    const currentYear = await orgYear(orgId)
     // The product SKUs, numbered without a year: their prefix, width and count are the org's own, and before the first
     // SKU is drawn they are what the counter will be seeded with (`product-sku.service`). Read, never written.
     const sku = await skuSeries(orgId)

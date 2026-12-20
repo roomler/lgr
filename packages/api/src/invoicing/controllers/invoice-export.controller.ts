@@ -310,7 +310,7 @@ async function ensureCompanionNumber(orgId: string, invoice: any, kind: Companio
   // FR-20.6: a number is allocated only at the org's home — printing on a mirror must never make
   // it a second allocator. Fresh, not cached: a move freezes the org first.
   await assertHomeIsHere(orgId, { fresh: true })
-  const allocated = await getNextCompanionNumber(orgId, kind)
+  const allocated = await getNextCompanionNumber(orgId, kind, invoice.issueDate)
   const claimed = await Invoice.findOneAndUpdate(
     { _id: invoice._id, orgId, $or: [{ [field]: { $exists: false } }, { [field]: null }, { [field]: '' }] },
     { $set: { [field]: allocated } },

@@ -770,7 +770,8 @@ export const authController = new Elysia({ prefix: '/auth' })
             activityCode: (org as any).activityCode || undefined,
             addresses: (org as any).addresses || [],
             bankDetails: (org as any).bankDetails || [],
-            settings: settingsForClient((org as any).settings) || undefined,
+            // #1402: the zone as `orgBrief` says it (one this runtime knows, or Bulgarian time), never the raw stored value.
+            settings: { ...(settingsForClient((org as any).settings) || {}), timezone: orgBrief(org, warehouse).settings.timezone },
           }
         : null,
     }

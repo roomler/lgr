@@ -110,6 +110,15 @@ export function knownTimeZone(zone: unknown): string | null {
 }
 
 /**
+ * The zone an org's day is counted in, from what it stores (`settings.timezone`): that zone when this runtime knows it,
+ * Bulgarian time otherwise, never UTC (#1402). `org-day.ts#orgTimeZone` reads the org for it; a caller holding the org
+ * passes its zone here, so the digest, the backups and the browser all count the same day as the numbers do.
+ */
+export function zoneOrBulgarian(zone: unknown): string {
+  return knownTimeZone(zone) ?? BULGARIAN_TIME_ZONE
+}
+
+/**
  * A from/to filter of calendar dates as the instants it covers in `timeZone`: from 00:00 of `from`
  * to the last millisecond of `to`, either end optional. A value that is not a calendar date bounds
  * nothing; null when neither end does.

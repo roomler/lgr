@@ -61,12 +61,20 @@ export interface Mounted {
  * guards it registers bind to its route record. `root` is the component that holds the `<router-view>`, for a test of
  * how a shell keys it (`ui-shared/nav/record-view-key`); by default an unkeyed one.
  */
-export async function mountRoutes(routes: import('vue-router').RouteRecordRaw[], path: string, root?: import('vue').Component): Promise<Mounted> {
+export async function mountRoutes(
+  routes: import('vue-router').RouteRecordRaw[], path: string, root?: import('vue').Component,
+  /** More plugins the page needs (an i18n for a composable that asks `useI18n`), installed after Pinia and the router. */
+  plugins: import('vue').Plugin[] = [],
+  /** Called with the Pinia before anything is mounted: a store set up as the page would find it. */
+  beforeMount?: (pinia: import('pinia').Pinia) => void,
+): Promise<Mounted> {
   const router = VueRouter.createRouter({ history: VueRouter.createMemoryHistory(), routes })
   const pinia = Pinia.createPinia()
   const app = renderer.createApp(root ?? { render: () => Vue.h(VueRouter.RouterView) })
   app.use(pinia)
   app.use(router)
+  for (const plugin of plugins) app.use(plugin)
+  beforeMount?.(pinia)
   await router.push(path)
   await router.isReady()
   app.mount({})
@@ -75,10 +83,12 @@ export async function mountRoutes(routes: import('vue-router').RouteRecordRaw[],
 }
 
 /** Run `setup` inside a mounted component and return what it returns, for a composable that needs an instance. */
-export async function withSetup<T>(setup: () => T, path = '/'): Promise<{ result: T } & Mounted> {
+export async function withSetup<T>(
+  setup: () => T, path = '/', plugins: import('vue').Plugin[] = [], beforeMount?: (pinia: import('pinia').Pinia) => void,
+): Promise<{ result: T } & Mounted> {
   let result!: T
   const Page = Vue.defineComponent({ setup() { result = setup(); return () => null } })
-  const mounted = await mountRoutes([{ path, component: Page }], path)
+  const mounted = await mountRoutes([{ path, component: Page }], path, undefined, plugins, beforeMount)
   return { result, ...mounted }
 }
 

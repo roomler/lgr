@@ -568,9 +568,11 @@ export async function importProducts(
     })))
     // Priced as the count page's save prices a count, at the stock level's average cost.
     const priced = await priceCountLines(orgId, w.warehouseId, lines)
-    const countNumber = await nextCountNumber(orgId)
+    // One moment dates the count and gives its number its year (#1402).
+    const at = new Date()
+    const countNumber = await nextCountNumber(orgId, at)
     const count = await r.inventoryCounts.create({
-      orgId, warehouseId: w.warehouseId, date: new Date(), type: 'partial', status: 'in_progress', lines: priced, createdBy: user.id, countNumber,
+      orgId, warehouseId: w.warehouseId, date: at, type: 'partial', status: 'in_progress', lines: priced, createdBy: user.id, countNumber,
       notes: `Products import${upload.fileName ? `: ${upload.fileName}` : ''}`,
     })
     createAuditEntry({ orgId, userId: user.id, action: 'create', module: 'warehouse', entityType: 'inventory_count', entityId: String(count.id), entityName: countNumber, correlationId })

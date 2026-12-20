@@ -33,6 +33,7 @@ import { movementPriceSnapshot } from './migrations/0029-movement-price-snapshot
 import { stockLevelCrumbs } from './migrations/0030-stock-level-crumbs.js'
 import { reportCapabilities } from './migrations/0031-report-capabilities.js'
 import { issueDateIsADay } from './migrations/0032-issue-date-is-a-day.js'
+import { bulgarianOrgsKeepSofiaTime } from './migrations/0033-bulgarian-orgs-keep-sofia-time.js'
 import FINGERPRINTS from './fingerprints.json' with { type: 'json' }
 
 /**
@@ -84,6 +85,7 @@ export const RELEASED: Migration[] = [
   stockLevelCrumbs,
   reportCapabilities,
   issueDateIsADay,
+  bulgarianOrgsKeepSofiaTime,
 ]
 
 /**

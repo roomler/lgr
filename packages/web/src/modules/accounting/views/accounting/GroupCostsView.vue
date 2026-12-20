@@ -135,6 +135,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../../store/app.store'
+import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { askConfirm } from 'ui-shared/composables/confirm'
@@ -219,7 +220,7 @@ const problems = computed(() => formProblems(form))
 
 async function openCreate() {
   if (!groups.value.length) await loadGroups()
-  Object.assign(form, { analyticId: null, from: new Date().toISOString().slice(0, 10), unitCost: null, reason: '' })
+  Object.assign(form, { analyticId: null, from: useOrgDay().today(), unitCost: null, reason: '' })
   dialog.editing = null
   dialog.open = true
 }

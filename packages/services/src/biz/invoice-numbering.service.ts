@@ -14,6 +14,7 @@ import {
   CONTINUOUS_PAD, getNextNumber, getNextContinuousNumber, getCurrentNumber, highestCounter, isContinuousSeries,
   ensureSequenceAtLeast, getDisplayPrefix, isLegalSeries, seriesFrozenSince, SeriesFrozenError, type SequenceOptions,
 } from './sequence.service.js'
+import { numberYear } from './org-day.js'
 import {
   INVOICING_SEQUENCE_KEYS,
   LEGACY_DISPLAY_ALIASES,
@@ -255,10 +256,19 @@ export async function resolveDisplayPrefix(orgId: string, typePrefix: string, co
   return typePrefix
 }
 
-export async function getNextInvoiceNumber(orgId: string, direction: string, type?: string, opts?: SequenceOptions): Promise<string> {
+/**
+ * How a number is drawn: inside a transaction (`session`, FR-29.11), and for the document's issue date (`day`): the
+ * number's year is that day's in the org's zone, never the clock's (`org-day.ts#numberYear`, #1402). With no `day`
+ * it is the year of now in the org's zone.
+ */
+export interface NumberOptions extends SequenceOptions {
+  day?: unknown
+}
+
+export async function getNextInvoiceNumber(orgId: string, direction: string, type?: string, opts?: NumberOptions): Promise<string> {
   const t = type || 'invoice'
   const key = sequenceKeyFor(t, direction)
-  const year = new Date().getFullYear()
+  const year = await numberYear(orgId, opts?.day)
 
   // A continuous series: no year, ten digits, on above every number of the series in any form
   // (the yearly ones issued before the switch, and the ones an import brought with it).
@@ -287,10 +297,10 @@ export async function getNextInvoiceNumber(orgId: string, direction: string, typ
  * The number the next issued document of a series would get, without drawing it: what a form shows
  * before the document is issued. The same reading as `getNextInvoiceNumber`, so the two agree.
  */
-export async function peekNextInvoiceNumber(orgId: string, direction: string, type?: string): Promise<{ next: string; counter: number; prefix: string }> {
+export async function peekNextInvoiceNumber(orgId: string, direction: string, type?: string, day?: unknown): Promise<{ next: string; counter: number; prefix: string }> {
   const t = type || 'invoice'
   const key = sequenceKeyFor(t, direction)
-  const year = new Date().getFullYear()
+  const year = await numberYear(orgId, day)
   const display = await resolveDisplayPrefix(orgId, prefixFor(t, direction), key)
   if (await isContinuousSeries(orgId, key)) {
     const counter = await highestCounter(orgId, key)
@@ -308,13 +318,13 @@ export async function peekNextInvoiceNumber(orgId: string, direction: string, ty
  * (no SALES_DOC sharing on the draft side). Cash sales never use this — they're
  * issued immediately, which the registry records by marking DRAFT_CS `unused`.
  */
-export async function getNextDraftInvoiceNumber(orgId: string, direction: string, type?: string): Promise<string | null> {
+export async function getNextDraftInvoiceNumber(orgId: string, direction: string, type?: string, day?: unknown): Promise<string | null> {
   const t = type || 'invoice'
   const draftKey = draftSequenceKeyFor(t, direction)
   if (!draftKey) return null
   const display = await resolveDocPrefix(orgId, t, direction, 'draft')
   if (!display) return null
-  const year = new Date().getFullYear()
+  const year = await numberYear(orgId, day)
   const numberFromService = await getNextNumber(orgId, draftKey, 5, year)
   const seqPart = numberFromService.split('-').pop()!
   return `${display}-${year}-${seqPart}`

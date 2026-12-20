@@ -13,6 +13,7 @@
  * `resolveSequencePrefix()` implements it; nothing should hardcode a prefix literal.
  */
 import { getDisplayPrefix, getNextNumber } from './sequence.service.js'
+import { orgYear } from './org-day.js'
 
 export type SequenceGroup =
   | 'invoice'
@@ -174,7 +175,7 @@ export async function resolveSequencePrefix(
 export async function nextRegistryNumber(orgId: string, group: SequenceGroup, variant: SequenceVariant = 'issued'): Promise<string> {
   const def = sequenceDefFor(group, variant)
   if (!def) throw new Error(`No ${variant} series is registered for ${group}`)
-  const year = new Date().getFullYear()
+  const year = await orgYear(orgId)
   const raw = await getNextNumber(orgId, def.prefix, def.padLength ?? 5, year)
   return `${await resolveDefPrefix(orgId, def)}-${year}-${raw.split('-').pop()}`
 }

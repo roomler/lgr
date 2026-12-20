@@ -94,7 +94,8 @@ export function defaultOrgSettings(opts: { baseCurrency?: string; locale?: strin
     baseCurrency: opts.baseCurrency || 'EUR',
     fiscalYearStart: 1,
     dateFormat: 'DD.MM.YYYY',
-    timezone: 'Europe/Berlin',
+    // #1402: Bulgarian time, as the model's default (`org.model.ts`); Europe/Berlin was an hour behind.
+    timezone: 'Europe/Sofia',
     locale: opts.locale || 'en',
     taxConfig: {
       vatEnabled: true,

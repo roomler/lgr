@@ -6,6 +6,7 @@ import { AuthService } from '../auth/auth.service.js'
 import { orgDao } from 'services/dao/org.dao'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { orgSettingsUpdate } from 'services/biz/org-settings-update'
+import { knownTimeZone } from 'services/biz/local-day'
 import { orgForClient, type IOrg } from 'db/models'
 import {
   ACTIVITY_CODE_PATTERN, MAX_ACTIVITY_CODE_LENGTH, MAX_PLACE_OF_ISSUE_LENGTH, MAX_REPRESENTATIVE_LENGTH,
@@ -52,6 +53,10 @@ export const orgController = new Elysia({ prefix: '/org/:orgId' })
       const { settings, ...given } = body as any
       // FR-25 §3.11 (#1387): the engine that seals payroll is never chosen on a store's server.
       if (settings?.payroll?.engine !== undefined && nodeRole() === 'master') return status(409, PERSONAL_DATA_ON_LGRAI_ONLY)
+      // #1402: a zone this runtime does not know is refused, never stored: every day and number of the org is counted in it.
+      if (settings?.timezone !== undefined && !knownTimeZone(settings.timezone)) {
+        return status(422, { code: 'unknown_time_zone', message: `"${String(settings.timezone).slice(0, 64)}" is not a time zone this server knows. Choose one such as Europe/Sofia.` })
+      }
       const written = orgSettingsUpdate(settings)
       // FR-25a: the company's three fields are stored trimmed, and one sent empty is cleared, so the company reads
       // exactly like one that never set it (its documents print as before). One not sent keeps what is stored.

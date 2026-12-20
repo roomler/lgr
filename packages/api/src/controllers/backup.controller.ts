@@ -11,6 +11,7 @@ import { createAuditEntry } from 'services/biz/audit-log.service'
 import { isSysAdmin } from 'services/biz/sys-admin'
 import { can, grantOf } from 'services/biz/access/evaluate'
 import { orgLocalParts } from 'services/biz/digest/daily-digest.service'
+import { zoneOrBulgarian } from 'services/biz/local-day'
 
 /**
  * FR-13.15 (#24) — the per-org backup's operator surface.
@@ -191,7 +192,7 @@ function sourceFromBody(b: any): { type: 'run' | 'path' | 'upload'; runId?: stri
 /** The org-local day a run started today is claimed under. */
 async function claimDateFor(orgId: string): Promise<string> {
   const org: any = await Org.findById(orgId, { settings: 1 }).lean().exec()
-  const { date } = orgLocalParts(new Date(), org?.settings?.timezone || 'UTC')
+  const { date } = orgLocalParts(new Date(), zoneOrBulgarian(org?.settings?.timezone)) // #1402: as the runner claims it
   return date
 }
 

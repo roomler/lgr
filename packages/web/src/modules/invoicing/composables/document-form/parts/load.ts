@@ -6,7 +6,7 @@
  * ⚠ `mountForm` registers the form's `onMounted`, and `useDocumentForm` calls it LAST, where the hook always was:
  * after `usePendingChanges`'s own (`state.ts`), so the clean state is taken when the load resolves (FR-31 A1).
  */
-import { onMounted } from 'vue'
+import { onMounted, watch } from 'vue'
 import { getDocument, peekNextDocumentNumber } from '../../../api/documents'
 import { takeHandedDocument } from '../document-preread'
 import { recordStateOf } from '../contact-change'
@@ -84,13 +84,18 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
     showSuccess(t('docImport.applied'))
   }
 
+  /** The next number for the issue date the form holds: its year's series, as the issue will draw it (#1402). */
   async function fetchPeekedNumber() {
     try {
-      peekedNumber.value = (await peekNextDocumentNumber(config.peekParams)).next
+      peekedNumber.value = (await peekNextDocumentNumber({ ...config.peekParams, ...(form.issueDate ? { issueDate: form.issueDate } : {}) })).next
     } catch {
       /* keep empty */
     }
   }
+  // A new document dated into another year shows that year's next number.
+  watch(() => (isEdit.value ? '' : String(form.issueDate || '').slice(0, 4)), (year, before) => {
+    if (year && before && year !== before) void fetchPeekedNumber()
+  })
 
   function mapLoadedLine(l: any): Line {
     return {

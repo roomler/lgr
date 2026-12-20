@@ -121,7 +121,7 @@ export const inventoryCountController = new Elysia({ prefix: '/org/:orgId/wareho
     // FR-27.11.C.4: priced here, from the stock level's average cost; the body's figure is ignored.
     const lines = await priceCountLines(params.orgId, data.warehouseId, data.lines)
     // Last, so a body that is refused above takes no number.
-    const countNumber = await nextCountNumber(params.orgId)
+    const countNumber = await nextCountNumber(params.orgId, data.date)
     const item = await r.inventoryCounts.create({ ...data, lines, orgId: params.orgId, createdBy: user.id, countNumber } as any)
 
     createAuditEntry({ orgId: params.orgId, userId: user.id, action: 'create', module: 'warehouse', entityType: 'inventory_count', entityId: item.id, entityName: countNumber })
