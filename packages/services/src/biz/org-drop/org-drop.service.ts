@@ -4,7 +4,7 @@ import { basename } from 'node:path'
 import type { Types } from 'mongoose'
 import { mongoose } from 'db/connection'
 import { assertHomeIsHere, HomeElsewhereError } from 'db/home/home'
-import { bundleExclusion, iterateBundleLines, readBundlePlain, verifyBundle } from '../backup/backup-bundle.service'
+import { bundleExclusion, bundledRow, iterateBundleLines, readBundlePlain, verifyBundle } from '../backup/backup-bundle.service'
 import { namedIds } from '../org-clone/leaks'
 
 /**
@@ -255,7 +255,8 @@ export async function planOrgDrop(request: OrgDropRequest): Promise<OrgDropPlan>
     for await (const doc of db().collection(name).find({ orgId: oid })) {
       const was = bundled.get(JSON.stringify(doc._id))
       if (was === undefined) added++
-      else if (was !== digest(JSON.stringify(doc))) changed++
+      // #1411 (mend 3): as a bundle holds it: an invitation without its code, a mail log row without its one-time links.
+      else if (was !== digest(JSON.stringify(bundledRow(tenants.get(name), doc)))) changed++
       else proven.push(doc._id)
     }
     if (added || changed) throw new OrgDropError('bundle_stale', `${name}: ${added} row(s) not in the bundle, ${changed} changed since it was written: take a new bundle`)

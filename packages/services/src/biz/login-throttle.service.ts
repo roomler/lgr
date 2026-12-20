@@ -105,6 +105,111 @@ export async function recordPasswordResetRequest(email: string, ip?: string): Pr
   await bump(resetKeys(email, ip), { backoff: false })
 }
 
+/**
+ * #1411 (mend 5): an administrator's "Send a reset link" (`POST /org/:orgId/user/:id/reset-link`), limited per address
+ * in a key of its own: no inbox is flooded, and the person's own "Forgot password" keeps its whole allowance.
+ */
+const adminResetKey = (email: string) => `reset-admin:${email.trim().toLowerCase()}`
+
+export async function adminResetRetryAfterSeconds(email: string): Promise<number> {
+  if (!loginThrottleEnabled()) return 0
+  return lockedFor([adminResetKey(email)])
+}
+
+export async function recordAdminReset(email: string): Promise<void> {
+  if (!loginThrottleEnabled()) return
+  await bump([{ key: adminResetKey(email), max: RESETS_PER_ADDRESS }], { backoff: false })
+}
+
+// ── Activation links (#1411, mend 2) ─────────────────────────────────────────────────────────
+//
+// `POST /auth/activate` takes a code from a mailed link. A code is 256 bits, so this is not what stops a guess (the size
+// does): it stops one address hammering the route (each refused try still reads the database). Its keys are its own, so a
+// burst of bad links never locks anyone out of signing in. Only refusals count, as a sign-in counts only failures.
+//
+// ⚠ #1411 (mend 3): every key names the ADDRESS that tries: `activate-ip:<ip>`, and `activate-pair:<ip>|<link>` as the
+// sign-in's `pair:`. Never a key of the link alone (mend 2's `activate-acct:`, and a miss counter that spent the link):
+// anyone who knows a person's membership id could then lock that person out of their own correct link, from addresses of
+// their own, and keep them out by asking for each new link's lock again. ⚠ #1411 (mend 4): the route reads the lock only
+// AFTER a code was refused, never before one: a correct code always passes, even from an address that is locked (an
+// office's NAT where someone else mistyped). With no client address (no proxy, local dev) nothing is counted.
+
+function activationKeys(id: string, ip?: string): Keyed[] {
+  if (!ip) return []
+  return [
+    { key: `activate-pair:${ip}|${id.trim().toLowerCase()}`, max: config.loginThrottle.perAccountAndIp },
+    { key: `activate-ip:${ip}`, max: config.loginThrottle.perIp },
+  ]
+}
+
+/** The keys a refused activation of this link (`id`) from `ip` counts under: each names the address (mend 3). */
+export function activationKeysOf(id: string, ip?: string): string[] {
+  return activationKeys(id, ip).map(k => k.key)
+}
+
+/** Seconds until an activation for this membership or person (`id`) may be tried again from `ip`, or `0`. */
+export async function activationRetryAfterSeconds(id: string, ip?: string): Promise<number> {
+  const keys = activationKeys(id, ip)
+  if (!loginThrottleEnabled() || !keys.length) return 0
+  return lockedFor(keys.map(k => k.key))
+}
+
+/** Count one refused activation (a link that is wrong, expired, used or proves nothing). */
+export async function recordActivationFailure(id: string, ip?: string): Promise<void> {
+  const keys = activationKeys(id, ip)
+  if (!loginThrottleEnabled() || !keys.length) return
+  await bump(keys, { backoff: false })
+}
+
+// ── Activation resends and invitation mails (#1411, mend 4) ─────────────────────────────────
+//
+// `POST /auth/activate/resend` mails a link, as a reset request does, and is limited the same way: per address (no inbox
+// flooded) and per IP (no one sprays every address), in keys of its own. `POST /auth/invitations/:id/mail` mails an
+// invitation pinned to the signed-in person's address again: per invitation and per IP.
+
+function resendKeys(email: string, ip?: string): Keyed[] {
+  const keys: Keyed[] = [{ key: `resend-acct:${email.trim().toLowerCase()}`, max: RESETS_PER_ADDRESS }]
+  if (ip) keys.push({ key: `resend-ip:${ip}`, max: config.loginThrottle.perIp })
+  return keys
+}
+
+export async function activationResendRetryAfterSeconds(email: string, ip?: string): Promise<number> {
+  if (!loginThrottleEnabled()) return 0
+  return lockedFor(resendKeys(email, ip).map(k => k.key))
+}
+
+/** Count a resend request, whether or not the address waits for a link (the answer is the same). */
+export async function recordActivationResend(email: string, ip?: string): Promise<void> {
+  if (!loginThrottleEnabled()) return
+  await bump(resendKeys(email, ip), { backoff: false })
+}
+
+/**
+ * #1411 (mend 5, N1): keyed by the invitation AND the person asking (`invite-mail:<invite>|<person>`), and counted only for
+ * a mail that went out (`auth.controller.ts`): a stranger's posts for an invitation that is not theirs mail nothing,
+ * count nothing, and so never throttle its owner.
+ */
+function inviteMailKeys(inviteId: string, identityId: string, ip?: string): Keyed[] {
+  const keys: Keyed[] = [{ key: `invite-mail:${inviteId.trim().toLowerCase()}|${identityId.trim().toLowerCase()}`, max: RESETS_PER_ADDRESS }]
+  if (ip) keys.push({ key: `invite-mail-ip:${ip}`, max: config.loginThrottle.perIp })
+  return keys
+}
+
+/** The keys a mailed invitation counts under ({@link inviteMailKeys}), for the tests. */
+export function inviteMailKeysOf(inviteId: string, identityId: string, ip?: string): string[] {
+  return inviteMailKeys(inviteId, identityId, ip).map(k => k.key)
+}
+
+export async function inviteMailRetryAfterSeconds(inviteId: string, identityId: string, ip?: string): Promise<number> {
+  if (!loginThrottleEnabled()) return 0
+  return lockedFor(inviteMailKeys(inviteId, identityId, ip).map(k => k.key))
+}
+
+export async function recordInviteMail(inviteId: string, identityId: string, ip?: string): Promise<void> {
+  if (!loginThrottleEnabled()) return
+  await bump(inviteMailKeys(inviteId, identityId, ip), { backoff: false })
+}
+
 // ── The counters ────────────────────────────────────────────────────────────────────────────
 
 /** Seconds until every one of `keys` is unlocked; `0` when none is locked. */

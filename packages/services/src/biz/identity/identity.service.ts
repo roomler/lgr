@@ -1,10 +1,10 @@
-import { AuthToken, Code, Identity, Invite, OnpremCredential, RefreshToken, User, type IIdentity, type IUser, type PasswordSetBy } from 'db/models'
+import { AuthToken, Code, Identity, IdpCode, Invite, OAuthHandoff, OnpremCredential, RefreshToken, User, type IIdentity, type IUser, type PasswordSetBy } from 'db/models'
 import { homeScope } from 'db/home/home'
 import type { ClientSession, Types } from 'mongoose'
 import { logger } from '../../logger/logger.js'
 import { normalizeEmail } from './email.js'
 import { forgetIdentity } from './session.service.js'
-import { endAddressTokens, endMemberActivations } from './address-tokens.js'
+import { endMemberActivations } from './address-tokens.js'
 import { isLinkedMaster } from '../node/link.js'
 import { inTransaction } from '../transaction.js'
 
@@ -77,6 +77,8 @@ export type IdentityRefusal =
   | 'confirmation_not_sent'
   // FR-20 B40 (mend 6): the confirmation takes the account over, so it sets a new password in the same step
   | 'confirmation_password'
+  // #1411 (mend 5, finding G): a proven address's credentials belong to its person; an org admin sends a reset link
+  | 'credentials_are_theirs'
 
 const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   identity_exists: {
@@ -158,6 +160,10 @@ const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   confirmation_password: {
     status: 422,
     message: 'Choose a new password of at least 12 characters. Confirming makes this account yours alone: every other password, linked sign-in and session of it ends.',
+  },
+  credentials_are_theirs: {
+    status: 409,
+    message: 'This person has confirmed their email; they set their own password. Send them a reset link instead.',
   },
 }
 
@@ -274,8 +280,10 @@ export const JOIN_WAIT_MS = 30 * 86_400_000
  * B40 mend 6 (review 5, C): the joins of these people, of an organisation other than `orgId`, that still give them a
  * membership, as a `User` row counts only while it is active:
  * - `accepted`: always (the server may take it);
- * - `joined`: only while the cloud's copy of that membership (its `proposalId`, in its org) is there and active. Route 4
- *   writes the copy before it says `joined`, so a copy switched off or gone is a membership that ended;
+ * - `joined`: only while the cloud's copy of that membership (its `proposalId`, in its org) is there, active or not.
+ *   Route 4 writes the copy before it says `joined`, so a copy gone is a membership that ended. #1411 (finding 4): a
+ *   copy switched off still counts, since its server may switch it on again: else switching it off there handed the
+ *   person's credentials back to the admin of the one org they work in here, who set a password the server then honours;
  * - `ended`: only while a late `joined` can still arrive: inside the window in which a server may still take it
  *   ({@link JOIN_WAIT_MS} from its acceptance), or while the cloud's copy of the membership is there and names no
  *   person, which a server's page or acknowledgement may still link to them.
@@ -297,7 +305,8 @@ async function joinsHeld(filter: Record<string, unknown>, orgId: unknown, sessio
   return rows.filter(r => {
     if (r.join?.state === 'accepted') return true
     const copy = copyOf(r)
-    if (r.join?.state === 'joined') return copy?.isActive === true
+    // #1411 (finding 4): switched off or on, the copy is the server's membership; its server may switch it on again.
+    if (r.join?.state === 'joined') return !!copy
     const waiting = now.getTime() - new Date(r.join?.acceptedAt ?? 0).getTime() < JOIN_WAIT_MS
     return waiting || (!!copy && copy.identityId == null)
   }).map(r => r.join.identityId)
@@ -319,6 +328,30 @@ export async function canOrgAdminManageCredentials(identityId: unknown, orgId: u
 }
 
 /**
+ * #1411 (mend 5, finding G): **a proven address's credentials belong to its person.** The ONE check every admin path that
+ * writes someone else's password, address, provider links or on-prem credentials asks (today `applyAdminIdentityEdit`,
+ * behind `PUT /org/:orgId/user/:id`; no other admin path writes one: "Add user" makes a new person only, the scripts
+ * leave an existing person's password as it is, and on-prem credentials and provider links are the person's own to set):
+ * - `identity_shared`: they work or join elsewhere (B40), so no admin of one org holds what opens the others;
+ * - `credentials_are_theirs`: their address is proven (`emailVerified`). Once a person has proven their mailbox, nobody
+ *   else chooses the password that signs in as them: the admin of an org planted BEFORE the proof (Mallory's E, the
+ *   person's only org) would otherwise set it the moment the proof ended hers, and sign in as them. The admin sends the
+ *   mailed reset instead (`POST /org/:orgId/user/:id/reset-link`), which only the mailbox's reader can use.
+ * A person whose address nothing proved (production's 81 store staff, all with an admin's or a migrated password) is the
+ * admin's to manage, as before. Read in `session` when one is given: the edit asks again inside its write, and a proof
+ * writes the person in its own transaction, so one of the two gives way.
+ */
+export async function adminCredentialsRefusal(
+  identityId: unknown,
+  orgId: unknown,
+  session?: ClientSession,
+): Promise<'identity_shared' | 'credentials_are_theirs' | null> {
+  if (!(await canOrgAdminManageCredentials(identityId, orgId, session))) return 'identity_shared'
+  const proven = await Identity.exists({ _id: identityId, emailVerified: true }).session(session ?? null).exec()
+  return proven ? 'credentials_are_theirs' : null
+}
+
+/**
  * Of these people, those who work in another organisation than `orgId`, or join one ({@link activeMembershipsElsewhere}
  * for many at once): the users list marks them, and its form leaves their password, email and name alone.
  */
@@ -331,24 +364,121 @@ export async function peopleSharedElsewhere(identityIds: readonly unknown[], org
   return new Set([...members, ...joins].map(String))
 }
 
+/**
+ * #1411 (mend 5): of these people, those whose address is proven: the users list marks them (`addressProven`), and its
+ * form offers "Send a reset link" in place of their address and password ({@link adminCredentialsRefusal}).
+ */
+export async function peopleWithProvenAddress(identityIds: readonly unknown[]): Promise<Set<string>> {
+  if (!identityIds.length) return new Set()
+  const ids = await Identity.distinct('_id', { _id: { $in: identityIds }, emailVerified: true }).exec()
+  return new Set(ids.map(String))
+}
+
 /** What a provider says of the address it signed in: compared with the person's own. */
 export interface ProviderAddress {
   email?: string
   emailVerified?: boolean
+  /** The provider account signing in: the one link a provider's proof keeps (#1411 mend 4). */
+  provider?: string
+  providerId?: string
+}
+
+/** A provider account, as a person's link names it. */
+export interface ProviderLink {
+  provider: string
+  providerId: string
 }
 
 /**
- * B40 mend 6 (pre-account takeover, every account on lgrai.app): a provider has just verified that the person holds
- * their own address, and nothing had proven it before (`emailVerified` false). Whoever made the account before that
- * proof, an administrator's "Add user", a registration at someone else's address, set its password and may hold its
- * sessions; the provider's owner is the address's owner. So, in one transaction: the password goes (and its legacy
- * copies on the memberships of orgs whose home is here), `tokenVersion` moves (every session ends), every refresh
- * family is revoked, every on-prem credential the cloud keeps for them is removed, and a provider link nobody confirmed
- * (a migration's copy) goes; then `emailVerified`. An inactive person (whose activation link waits) keeps it false: their
- * link proves it, and refuses a person already proven (`auth.service.ts#activatePerson`). Their password still goes.
+ * #1411 (mend 4), the coordinator's ruling: **a proof of a person's address, or a change of it, ends what came before
+ * it.** Every path that proves an address or changes one goes through this ONE function, in the caller's transaction:
  *
- * A person whose address was proven before (a mail link, a provider) keeps everything: a user who registered and
- * activated by mail, then adds Google, keeps their password. Answers whether it ended anything.
+ * - `mail`: a link or code mailed to `mailedTo` came back with the password its reader chose (an activation, a reset
+ *   that is the first proof, an invitation's address code, B40's member confirmation). The password becomes that one
+ *   (`passwordSetBy: self`, the legacy copies too), the address is proven and the person live.
+ * - `provider`: a provider verified the person's own address, and nothing proved it before. The password goes, and the
+ *   address is proven (an inactive person keeps it unproven: their activation link proves it).
+ * - `registrant`: no proof. An administrator switched on a person whose registrant's password nothing proved
+ *   (`auth.service.ts#adminActivated`): the password goes, the address stays unproven.
+ * - `change`: the address became `address` (an administrator's edit, or on a server the identity feed and the join). It
+ *   is unproven; the password stays (the staff an administrator manages sign in with it).
+ *
+ * In every case EVERY provider link goes, the person's and the memberships' own (homes here), verified or not, except
+ * the provider account making a `provider` proof: a link names a mailbox of the provider's, and whoever linked it before
+ * the proof, or at the old address, is not the address's owner (review 3's probes E and E2: Mallory's verified Google
+ * link on an account she made survived its change to lena@x and Lena's proof, and signed her in to Lena's account).
+ * Every session ends (`tokenVersion`, every refresh family; the feed's `change` takes the version lgrai.app sends,
+ * `sessions: 'carried'`). A proof or a switch-on also tombstones every on-prem credential; a proof by mail and a change
+ * end every open reset, activation and confirmation token and the memberships' activation links.
+ *
+ * Writes only while the person is as `turn` reads them (the address the link went to, unproven, ...): answers whether
+ * it wrote. The caller forgets the person's cached sessions after its commit (`forgetIdentity`).
+ */
+export type AddressTurn =
+  | { kind: 'mail'; mailedTo: string | null | undefined; passwordHash: string; unproven?: boolean; asRead?: Record<string, unknown> }
+  | { kind: 'provider'; address: string; link: ProviderLink | null; active: boolean }
+  | { kind: 'registrant'; passwordSetBy: PasswordSetBy | undefined }
+  | { kind: 'change'; address: string; sessions: 'end' | 'carried' }
+
+export async function addressTurns(identityId: unknown, turn: AddressTurn, session: ClientSession, now = new Date()): Promise<boolean> {
+  const filter: Record<string, unknown> = { _id: identityId }
+  const set: Record<string, unknown> = {}
+  const unset: Record<string, 1> = {}
+  /** The links that go: all of them, or (a provider's proof) every one but the provider account making it. */
+  let pull: Record<string, unknown> | null = null
+  let ends: EndCredentials
+  const noPassword = { password: 1, passwordSetBy: 1, passwordSetByOrgId: 1 } as const
+  switch (turn.kind) {
+    case 'mail':
+      if (!turn.mailedTo) return false
+      Object.assign(filter, turn.asRead ?? {}, { email: normalizeEmail(turn.mailedTo) }, turn.unproven ? { emailVerified: { $ne: true } } : {})
+      Object.assign(set, { password: turn.passwordHash, passwordSetBy: 'self', passwordChangedAt: now, emailVerified: true, emailVerifiedAt: now, isActive: true })
+      unset.passwordSetByOrgId = 1
+      ends = { password: turn.passwordHash, tokens: true }
+      break
+    case 'provider':
+      Object.assign(filter, { email: normalizeEmail(turn.address), emailVerified: { $ne: true }, isActive: turn.active })
+      Object.assign(unset, noPassword)
+      if (turn.active) Object.assign(set, { emailVerified: true, emailVerifiedAt: now })
+      if (turn.link) pull = { $or: [{ provider: { $ne: turn.link.provider } }, { providerId: { $ne: turn.link.providerId } }] }
+      ends = { password: null }
+      break
+    case 'registrant':
+      if (!turn.passwordSetBy) return false
+      Object.assign(filter, { isActive: false, emailVerified: { $ne: true }, passwordSetBy: turn.passwordSetBy })
+      set.isActive = true
+      Object.assign(unset, noPassword)
+      ends = { password: null }
+      break
+    case 'change':
+      filter.email = normalizeEmail(turn.address)
+      set.emailVerified = false
+      unset.emailVerifiedAt = 1
+      ends = { password: 'keep', tokens: true, onprem: false, sessions: turn.sessions === 'end' }
+      break
+  }
+  if (!pull) set.oauthProviders = []
+  const update: Record<string, unknown> = { $set: set }
+  if (Object.keys(unset).length) update.$unset = unset
+  if (pull) update.$pull = { oauthProviders: pull }
+  if (ends.sessions !== false) update.$inc = { tokenVersion: 1 }
+  const r = await Identity.updateOne(filter, update, { session }).exec()
+  if (!r.matchedCount) return false
+  await endCredentialsOf(identityId, now, session, ends)
+  return true
+}
+
+/**
+ * B40 mend 6: a provider has just verified that the person holds their own address, and nothing had proven it before
+ * (`emailVerified` false). Whoever made the account before that proof, an administrator's "Add user", a registration at
+ * someone else's address, set its password, may hold its sessions, and may have linked a provider account of their own
+ * (#1411 mend 4). So it ends, by {@link addressTurns} (`provider`), keeping only the provider account making the proof
+ * (`info.provider` / `info.providerId`). An inactive person (whose activation link waits) keeps the address unproven:
+ * their link proves it, and refuses a person already proven (`auth.service.ts#activatePerson`). Their password still
+ * goes.
+ *
+ * A person whose address was proven before keeps everything: a user who registered and activated by mail, then adds
+ * Google, keeps their password. Answers whether it ended anything.
  */
 export async function provenByProvider(identityId: unknown, info: ProviderAddress): Promise<boolean> {
   if (!info.emailVerified || !info.email) return false
@@ -356,22 +486,8 @@ export async function provenByProvider(identityId: unknown, info: ProviderAddres
   const person = await Identity.findOne({ _id: identityId, email: address, emailVerified: { $ne: true } }, { isActive: 1, password: 1 }).lean().exec()
   // An inactive person holds no session, and keeps their address unproven: with no password there is nothing to end.
   if (!person || (!person.isActive && !person.password)) return false
-  const now = new Date()
-  const ended = await inTransaction(async session => {
-    const r = await Identity.updateOne(
-      { _id: identityId, email: address, emailVerified: { $ne: true }, isActive: person.isActive },
-      {
-        $unset: { password: 1, passwordSetBy: 1, passwordSetByOrgId: 1 },
-        $inc: { tokenVersion: 1 },
-        $pull: { oauthProviders: { verified: { $ne: true } } },
-        ...(person.isActive ? { $set: { emailVerified: true, emailVerifiedAt: now } } : {}),
-      },
-      { session },
-    ).exec()
-    if (!r.modifiedCount) return false
-    await endCredentialsOf(identityId, now, session, { password: null })
-    return true
-  })
+  const link = info.provider && info.providerId ? { provider: info.provider, providerId: info.providerId } : null
+  const ended = await inTransaction(session => addressTurns(identityId, { kind: 'provider', address, link, active: !!person.isActive }, session))
   if (ended) {
     forgetIdentity(identityId)
     logger.info({ identityId }, 'A provider proved the address first: the credentials set before it ended')
@@ -379,31 +495,60 @@ export async function provenByProvider(identityId: unknown, info: ProviderAddres
   return ended
 }
 
+/** What {@link endCredentialsOf} ends beside the person's own row. */
+export interface EndCredentials {
+  /** The memberships' legacy password copies: set to this hash, cleared (`null`), or left as they are (`keep`). */
+  password: string | null | 'keep'
+  /** Every open reset, activation and confirmation token, and the memberships' activation links. */
+  tokens?: boolean
+  /** Every on-prem credential (default: yes). An address change leaves them, as it leaves the password. */
+  onprem?: boolean
+  /** Every refresh family (default: yes). The feed's change leaves it to the version lgrai.app sends. */
+  sessions?: boolean
+}
+
 /**
- * B40 mend 6: in the caller's transaction, what a proof of the mailbox ends beside the person's own row: every refresh
- * family, every on-prem credential the cloud keeps for them (`OnpremCredential`, tombstoned so a server drops its copy),
- * the legacy password copies on their memberships of orgs whose home is here (`password: null` clears them; a hash
- * sets it there and clears those memberships' own provider links too, as the person's are cleared), and with `tokens`,
- * every open reset, activation and confirmation token and the activation links of their memberships.
+ * B40 mend 6: in the caller's transaction, what a proof of the mailbox (or a change of it, #1411 mend 4) ends beside the
+ * person's own row: every refresh family, every on-prem credential the cloud keeps for them (`OnpremCredential`,
+ * tombstoned so a server drops its copy), the legacy password copies on their memberships of orgs whose home is here
+ * (`password: null` clears them; a hash sets it there) and those memberships' own provider links, always
+ * (`oauth.service.ts#getOrCreateUser` signs in by one only while the person holds it), and with `tokens`, every open
+ * reset, activation and confirmation token and the activation links of their memberships.
  */
-export async function endCredentialsOf(
-  identityId: unknown,
-  now: Date,
-  session: ClientSession,
-  opts: { password: string | null; tokens?: boolean },
-): Promise<void> {
-  await RefreshToken.updateMany({ identityId, revokedAt: null }, { $set: { revokedAt: now, revokeReason: 'password' } }, { session }).exec()
-  await OnpremCredential.updateMany(
-    { identityId, removedAt: { $exists: false } },
-    { $set: { removedAt: now }, $unset: { verifier: 1 } },
+export async function endCredentialsOf(identityId: unknown, now: Date, session: ClientSession, opts: EndCredentials): Promise<void> {
+  if (opts.sessions !== false) {
+    await RefreshToken.updateMany({ identityId, revokedAt: null }, { $set: { revokedAt: now, revokeReason: 'password' } }, { session }).exec()
+  }
+  if (opts.onprem !== false) {
+    await OnpremCredential.updateMany(
+      { identityId, removedAt: { $exists: false } },
+      { $set: { removedAt: now }, $unset: { verifier: 1 } },
+      { session },
+    ).exec()
+  }
+  const scope = { identityId, ...(await homeScope()) }
+  const members =
+    opts.password === 'keep'
+      ? { $set: { oauthProviders: [] } }
+      : opts.password
+        ? { $set: { password: opts.password, oauthProviders: [] } }
+        : { $set: { oauthProviders: [] }, $unset: { password: 1 } }
+  await User.updateMany(scope, members, { session }).exec()
+  // #1411 (mend 5, N5): every short-lived sign-in hand-off still open for the person ends with the turn, whatever its
+  // kind: an IdP code a master has yet to redeem (`idp.service.ts#redeem` reads the person's CURRENT `tokenVersion`,
+  // so a code issued before the turn would sign in after it), and an OAuth hand-off, a browser's or a desktop's, by the
+  // person or by one of their memberships. A pending OAuth registration names no person (it founds one, refused at an
+  // address that has one), and an activation or reset link is ended by `tokens` below.
+  await IdpCode.updateMany({ identityId, usedAt: { $exists: false } }, { $set: { usedAt: now } }, { session }).exec()
+  const memberIds = (await User.find({ identityId }, { _id: 1 }).session(session).lean().exec()).map(m => m._id)
+  await OAuthHandoff.updateMany(
+    { usedAt: null, $or: [{ identityId }, ...(memberIds.length ? [{ userId: { $in: memberIds } }] : [])] },
+    { $set: { usedAt: now } },
     { session },
   ).exec()
-  const scope = { identityId, ...(await homeScope()) }
-  await User.updateMany(scope, opts.password ? { $set: { password: opts.password, oauthProviders: [] } } : { $unset: { password: 1 } }, { session }).exec()
   if (!opts.tokens) return
   await AuthToken.updateMany({ identityId, usedAt: null }, { $set: { usedAt: now } }, { session }).exec()
-  const members = await User.find({ identityId }, { _id: 1 }).session(session).lean().exec()
-  if (members.length) await Code.deleteMany({ userId: { $in: members.map(m => m._id) }, type: 'user_activation' }, { session }).exec()
+  if (memberIds.length) await Code.deleteMany({ userId: { $in: memberIds }, type: 'user_activation' }, { session }).exec()
 }
 
 /**
@@ -576,16 +721,26 @@ export async function applyAdminIdentityEdit(
   if (emailChange && (await emailInUse(edit.email!, { userId: member._id, identityId: member.identityId }))) {
     throw new IdentityError('email_taken')
   }
-  // What a shared person refuses: their password and email, and their name unless it is the admin's own.
-  const sharedRefusal = async (session?: ClientSession): Promise<boolean> =>
-    !!member.identityId && (!!edit.password || emailChange || !editsSelf(member, caller))
-    && !(await canOrgAdminManageCredentials(member.identityId, orgId, session))
-  if (await sharedRefusal()) throw new IdentityError('identity_shared')
+  // What a shared person refuses: their password and email, and their name unless it is the admin's own. #1411 (mend 5,
+  // finding G): a person whose address is proven refuses their password and email to every admin, their own org's too
+  // (`adminCredentialsRefusal`); their name stays the admin's to correct.
+  const credentials = !!edit.password || emailChange
+  const sharedRefusal = async (session?: ClientSession): Promise<IdentityRefusal | null> => {
+    if (!member.identityId || (!credentials && editsSelf(member, caller))) return null
+    const refusal = await adminCredentialsRefusal(member.identityId, orgId, session)
+    return refusal === 'credentials_are_theirs' && !credentials ? null : refusal
+  }
+  const refusedFirst = await sharedRefusal()
+  if (refusedFirst) throw new IdentityError(refusedFirst)
 
   const passwordHash = edit.password ? await Bun.password.hash(edit.password) : undefined
   if (!member.identityId) {
-    // B40 (mend 4): the links mailed to the membership's old address end with it.
-    if (emailChange) await endMemberActivations([member._id])
+    // B40 (mend 4): the links mailed to the membership's old address end with it. #1411 (mend 4): and so do its own
+    // provider links, as a person's do ({@link addressTurns}, `change`).
+    if (emailChange) {
+      await endMemberActivations([member._id])
+      await User.updateOne({ _id: member._id, orgId }, { $set: { oauthProviders: [] } }).exec()
+    }
     return { passwordHash, email: emailChange ? edit.email : undefined }
   }
 
@@ -600,9 +755,9 @@ export async function applyAdminIdentityEdit(
   }
   const email = emailChange ? normalizeEmail(edit.email!) : undefined
   if (email) {
-    // An admin-typed address is a claim, not a proof: it is unverified until the person confirms it.
-    Object.assign(set, { email, emailVerified: false })
-    update.$unset = { emailVerifiedAt: 1 }
+    // An admin-typed address is a claim, not a proof: it is unverified until the person confirms it, and what the old
+    // address held ends with it ({@link addressTurns}, `change`, below in the same transaction).
+    set.email = email
     mirror.email = email
   }
   for (const field of ['firstName', 'middleName', 'lastName'] as const) {
@@ -616,17 +771,19 @@ export async function applyAdminIdentityEdit(
     // person in its transaction too (`member-join.service.ts#acceptNodeInvite`), so one of the two gives way: this
     // edit then reads the join and is refused, or the join reads the changed credential and is not recorded.
     await inTransaction(async session => {
-      if (await sharedRefusal(session)) throw new IdentityError('identity_shared')
+      const refused = await sharedRefusal(session)
+      if (refused) throw new IdentityError(refused)
       await Identity.updateOne({ _id: member.identityId }, update, { session }).exec()
+      // #1411 (mend 4): a change of the address ends every provider link and every session, and leaves it unproven. B40
+      // (mend 4): every link or code still open for the person was mailed to the old address, and ends with it.
+      if (email) await addressTurns(member.identityId, { kind: 'change', address: email, sessions: 'end' }, session, now)
     }, { attempts: 1 })
   } catch (err: any) {
     if (err?.code === 11000) throw new IdentityError('email_taken')
     throw err
   }
-  // B40 (mend 4): every link or code still open for the person was mailed to the old address, and ends with it.
-  if (email) await endAddressTokens(member.identityId, now)
-  // A new password ended the person's other sessions: this process stops honouring them now.
-  if (passwordHash) forgetIdentity(member.identityId)
+  // A new password or address ended the person's other sessions: this process stops honouring them now.
+  if (passwordHash || email) forgetIdentity(member.identityId)
   // The person's other memberships (deactivated ones, or none): the copies stay in step.
   // FR-20.5: only into memberships of orgs whose home is here; a master takes its copies from the
   // identity feed. Unscoped, the write guard would refuse it after the identity was already changed.
@@ -635,27 +792,27 @@ export async function applyAdminIdentityEdit(
 }
 
 /**
- * The activation link was opened: the person is live. It proved the address it was mailed to (`mailedTo`, the code's
- * `email`) and no other (B40, mend 4): their email is verified only while it is still that one, in one conditional
- * update. A link made before addresses were recorded proves nothing.
+ * #1411 (pre-account takeover by a mailed link): a link mailed to the person's address came back, with the password its
+ * reader chose. Whoever made the account before it (a registration at someone else's address, an administrator's "Add
+ * user") set its password and may hold its sessions; the mailbox's reader is the address's owner. So, in the caller's
+ * transaction, as `provenByProvider` does for a provider's first proof: the password becomes the one chosen here
+ * (`passwordSetBy: self`, the legacy copies too), the address is proven and the person live, `tokenVersion` moves (every
+ * session ends), every refresh family is revoked, every on-prem credential is tombstoned, EVERY provider link goes,
+ * verified or not (and every membership's own links: #1411 mend 4), and every open reset, activation and confirmation
+ * token ends ({@link addressTurns}, `mail`). The account is left with exactly one credential, chosen by whoever reads
+ * the mailbox.
+ *
+ * Only while the person's address is still the one the link went to (`mailedTo`, the token's `email`, B40 mend 4): a
+ * link that names no address, or another, proves nothing and writes nothing. `unproven` also requires the address not
+ * proven before (a person's activation link refuses a proven person; a reset ends everything only at the first proof).
+ * Answers whether it wrote. The caller forgets the person's cached sessions after its commit (`forgetIdentity`).
  */
-export async function completeActivation(member: IUser, mailedTo?: string | null): Promise<void> {
-  if (!member.identityId) return
-  await Identity.updateOne({ _id: member.identityId }, { $set: { isActive: true } }).exec()
-  if (!mailedTo) return
-  await Identity.updateOne(
-    { _id: member.identityId, email: normalizeEmail(mailedTo) },
-    { $set: { emailVerified: true, emailVerifiedAt: new Date() } },
-  ).exec()
-}
-
-/**
- * An org admin switched on a membership whose person never activated. Today that is how an
- * admin vouches for an invited member, so the person goes live too, but only while this org is
- * all they have: activating someone else's pending account elsewhere is not this admin's call.
- */
-export async function adminActivated(member: IUser, orgId: string): Promise<void> {
-  if (!member.identityId) return
-  if (!(await canOrgAdminManageCredentials(member.identityId, orgId))) return
-  await Identity.updateOne({ _id: member.identityId, isActive: false }, { $set: { isActive: true } }).exec()
+export async function provenByMail(
+  identityId: unknown,
+  mailedTo: string | null | undefined,
+  passwordHash: string,
+  session: ClientSession,
+  opts: { now: Date; unproven?: boolean },
+): Promise<boolean> {
+  return addressTurns(identityId, { kind: 'mail', mailedTo, passwordHash, unproven: opts.unproven }, session, opts.now)
 }

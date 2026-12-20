@@ -74,6 +74,8 @@ describe('the add in the invitation dialog', () => {
   it('says added, or switched on again', () => {
     expect(addedKey({ reactivated: true })).toBe('settings.addPerson.reactivated')
     for (const answer of [{ reactivated: false }, {}, null, undefined]) expect(addedKey(answer)).toBe('settings.addPerson.added')
+    // #1411 mend 5 (N2): an unproven address was mailed an invitation, not added.
+    expect(addedKey({ invited: true })).toBe('settings.addPerson.invitedToConfirm')
   })
 
   it('the Users page posts the add from the invitation dialog, and refreshes its list', () => {

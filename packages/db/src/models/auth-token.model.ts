@@ -32,7 +32,10 @@ export interface IAuthToken extends Document {
   /** B40, `member_confirmation` only: the invitation it confirms, and the membership that invitation named then. */
   inviteId?: Types.ObjectId
   proposalId?: Types.ObjectId
-  /** B40, `member_confirmation` only: how many codes were tried against it (at most five). */
+  /**
+   * How many wrong codes were tried against it (at most five): B40, a `member_confirmation`; #1411 (mend 2), an
+   * `identity_activation`, which is spent at the fifth (`auth.service.ts#activatePerson`).
+   */
   attempts?: number
   /** B40 (mend 5), `member_confirmation` only: its place among the invitation's codes; only the newest is tried. */
   seq?: number

@@ -27,7 +27,7 @@
           </v-card-title>
           <v-card-text class="text-center text-h6">{{ $t('invite.confirm.title') }}</v-card-text>
           <v-card-text>
-            <div class="text-body-2 mb-2">{{ $t('invite.confirm.why', { org: inviteInfo.orgName, email: signedInAs }) }}</div>
+            <div class="text-body-2 mb-2" :data-confirms="confirms">{{ $t(confirms === 'address' ? 'invite.confirm.whyAddress' : 'invite.confirm.why', { org: inviteInfo.orgName, email: signedInAs }) }}</div>
             <div class="text-body-2 mb-4">{{ $t('invite.confirm.expires') }}</div>
             <v-text-field
               v-model="confirmation"
@@ -216,6 +216,8 @@ const joinCode = ref('')
 const acceptedNow = ref(false)
 /** FR-20 B40 (mend 4): a member's invitation was accepted, and its one-time code went to the invited address. */
 const confirming = ref(false)
+/** #1411 (mend 3): what the mailed code proves: a member's membership (B40), or that the invited address is the person's. */
+const confirms = ref<'member' | 'address'>('member')
 const confirmation = ref('')
 const confirmingBusy = ref(false)
 /** Mend 6: the account's new password, set with the code (S-09: at least 12 characters). */
@@ -248,6 +250,7 @@ async function join() {
     const answer = await acceptInvite(code.value)
     if (isConfirmationMailed(answer)) {
       // Nothing is recorded until the code mailed to the invited address comes back (`confirm`).
+      confirms.value = answer.confirms === 'address' ? 'address' : 'member'
       confirming.value = true
       confirmation.value = ''
       joining.value = false
@@ -285,9 +288,14 @@ async function confirm() {
   joinCode.value = ''
   try {
     const answer = await confirmInvite(code.value, confirmation.value.trim(), newPassword.value)
+    newPassword.value = newPasswordAgain.value = ''
+    // #1411 (mend 3): an invitation of an org whose home is here was accepted with the code: the tab is in that org now.
+    if (!isPendingJoin(answer)) {
+      enterApps()
+      return
+    }
     // Every session of the account ended with the confirmation, this tab's too: it goes on with the fresh one.
     if (answer.token) appStore.replaceToken(answer.token)
-    newPassword.value = newPasswordAgain.value = ''
     sessionStorage.removeItem('lgr_invite_code')
     confirming.value = false
     acceptedNow.value = true

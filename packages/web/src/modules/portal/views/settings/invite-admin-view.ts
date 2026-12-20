@@ -34,10 +34,15 @@ export function usersPageButtons(viaCloud: boolean): UsersPageButtons {
 
 /**
  * A page loaded before its server was linked still posts the user form, and a linked server refuses it with 409
- * `invite_only`: its words, never the server's message. Null for every other refusal, which the page shows as before.
+ * `invite_only`: its words, never the server's message; so does `credentials_are_theirs` (#1411 mend 5). Null for every
+ * other refusal, which the page shows as before.
  */
 export function userFormRefusalKey(e: unknown): string | null {
-  return codeOf(e) === 'invite_only' ? 'settings.inviteErrors.invite_only' : null
+  const code = codeOf(e)
+  if (code === 'invite_only') return 'settings.inviteErrors.invite_only'
+  // #1411 (mend 5): a page loaded before the person confirmed their email still offers their address.
+  if (code === 'credentials_are_theirs') return 'settings.addressProvenHint'
+  return null
 }
 
 /** What the Invitations page's create button opens: the linked dialog on a linked server, else the page's own. */

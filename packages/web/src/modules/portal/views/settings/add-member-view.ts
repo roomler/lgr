@@ -45,7 +45,11 @@ export function addBody(email: string, roleId?: string | null): { email: string;
   return { email: email.trim(), ...(roleId ? { roleId } : {}) }
 }
 
-/** The snackbar's words after an add: added, or switched on again (the membership was switched off). */
-export function addedKey(answer: { reactivated?: unknown } | null | undefined): string {
+/**
+ * The snackbar's words after an add: added, switched on again (the membership was switched off), or, #1411 (mend 5, N2),
+ * mailed an invitation that confirms their email (their address is not proven, so they join by accepting it).
+ */
+export function addedKey(answer: { reactivated?: unknown; invited?: unknown } | null | undefined): string {
+  if (answer?.invited === true) return 'settings.addPerson.invitedToConfirm'
   return answer?.reactivated === true ? 'settings.addPerson.reactivated' : 'settings.addPerson.added'
 }

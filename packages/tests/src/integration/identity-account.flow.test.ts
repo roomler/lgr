@@ -479,6 +479,9 @@ describe('accepting an invitation while signed in', () => {
   async function invited(email: string, opts: Parameters<typeof person>[2] = {}) {
     const [home, target] = [await org('home'), await org('target')]
     const { identity } = await person(email, [home], opts)
+    // #1411 (mend 3): an address nothing proved is asked a code mailed to it before it takes a pinned invitation
+    // (`address-confirmation.flow.test.ts`); these are about what the acceptance asks of a proven one.
+    await Identity.updateOne({ _id: identity._id }, { $set: { emailVerified: true } }).exec()
     const inviter = await createTestUser(target._id, {} as any)
     const invite = await inviteDao.createInvite({ orgId: target.id, inviterId: String(inviter._id), targetEmail: email.toUpperCase(), assignRoleId: await builtinRoleIdOf(target._id, 'accountant') })
     return { identity, target, invite }

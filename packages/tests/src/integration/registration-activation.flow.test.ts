@@ -5,6 +5,7 @@ import { createApiApp } from '../../../api/src/api.js'
 import * as authService from 'services/biz/auth.service'
 import { inviteDao } from 'services/dao/invite.dao'
 import { Code, Identity, Org, User } from 'db/models'
+import { openMailbox, type Mailbox } from '../helpers/mailbox'
 
 /**
  * S-06 — `POST /auth/register` handed the activation token back in its response.
@@ -31,6 +32,8 @@ let app: Elysia
 const SLUG = 's06-fieldless'
 const EMAIL = 'owner@s06.test'
 const PASSWORD = 'correct horse battery'
+/** #1411: the password the reader of the activation mail chooses, which replaces the one registered. */
+const CHOSEN = 'chosen at the activation'
 
 async function post(path: string, body: unknown) {
   const res = await app.handle(
@@ -43,12 +46,18 @@ async function post(path: string, body: unknown) {
   return { status: res.status, body: (await res.json().catch(() => null)) as any }
 }
 
-function login() {
-  return post('/api/auth/login', { orgSlug: SLUG, username: 'owner', password: PASSWORD })
+function login(password = PASSWORD) {
+  return post('/api/auth/login', { orgSlug: SLUG, username: 'owner', password })
 }
 
+let mailbox: Mailbox
+/**
+ * The membership's open activation row, with the code its newest mail carried (`token`). #1411 (mend 3): the row holds
+ * only the code's hash, so the code is read where its owner reads it, in the mail.
+ */
 async function codeFor(userId: string) {
-  return Code.findOne({ userId, type: 'user_activation' }).lean().exec()
+  const row = await Code.findOne({ userId, type: 'user_activation' }).lean().exec()
+  return row ? { ...row, token: mailbox.activationCode(userId)! } : null
 }
 
 let userId = ''
@@ -56,9 +65,11 @@ let userId = ''
 beforeAll(async () => {
   await setupTestDB()
   app = new Elysia().use(createApiApp())
+  mailbox = openMailbox()
 }, 120_000)
 
 afterAll(async () => {
+  mailbox?.close()
   await teardownTestDB()
 }, 60_000)
 
@@ -105,7 +116,8 @@ describe('S-06: registration does not hand back the activation token', () => {
   })
 
   it('a wrong code does not activate', async () => {
-    const res = await post('/api/auth/activate', { userId, token: 'zzzzzzz' })
+    // #1411 (mend 2): a code is 43 characters; a wrong one of that length reaches the check.
+    const res = await post('/api/auth/activate', { userId, token: 'z'.repeat(43), newPassword: CHOSEN })
     expect(res.status).toBe(400)
     expect((await User.findById(userId).lean().exec())!.isActive).toBe(false)
   })
@@ -114,7 +126,7 @@ describe('S-06: registration does not hand back the activation token', () => {
     const code = await codeFor(userId)
     await Code.updateOne({ _id: code!._id }, { $set: { validTo: new Date(Date.now() - 1000) } }).exec()
 
-    const res = await post('/api/auth/activate', { userId, token: code!.token })
+    const res = await post('/api/auth/activate', { userId, token: code!.token, newPassword: CHOSEN })
     expect(res.status).toBe(400)
     expect((await User.findById(userId).lean().exec())!.isActive).toBe(false)
   })
@@ -136,15 +148,16 @@ describe('S-06: an expired link is recoverable', () => {
     expect(code).not.toBeNull()
     expect(code!.validTo.getTime()).toBeGreaterThan(Date.now())
 
-    const first = await post('/api/auth/activate', { userId, token: code!.token })
+    const first = await post('/api/auth/activate', { userId, token: code!.token, newPassword: CHOSEN })
     expect(first.status).toBe(200)
     expect((await User.findById(userId).lean().exec())!.isActive).toBe(true)
 
-    const again = await post('/api/auth/activate', { userId, token: code!.token })
+    const again = await post('/api/auth/activate', { userId, token: code!.token, newPassword: CHOSEN })
     expect(again.status).toBe(400)
 
-    const after = await login()
-    expect(after.status).toBe(200)
+    // #1411: the password chosen at the activation signs in, and the one registered no longer does.
+    expect((await login(CHOSEN)).status).toBe(200)
+    expect((await login()).status).toBe(401)
   })
 
   it('resend never mails an active account a code, and answers the same', async () => {
@@ -175,15 +188,16 @@ describe('S-06: an expired link is recoverable', () => {
     // An admin deactivates the account while its activation mail is still in the inbox.
     await User.updateOne({ _id: reg.body.userId }, { $set: { deactivatedAt: new Date() } }).exec()
 
-    const act = await post('/api/auth/activate', { userId: reg.body.userId, token: original!.token })
+    const act = await post('/api/auth/activate', { userId: reg.body.userId, token: original!.token, newPassword: CHOSEN })
     expect(act.status).toBe(400)
     expect((await User.findById(reg.body.userId).lean().exec())!.isActive).toBe(false)
+    // #1411 (mend 2, finding 6): the refused code is spent, as every refused code is.
+    expect(await codeFor(reg.body.userId)).toBeNull()
 
-    // Expire the code, so the resend cooldown cannot be what stops the resend below.
-    await Code.updateOne({ _id: original!._id }, { $set: { validTo: new Date(Date.now() - 1000) } }).exec()
+    // No code is left, so no resend cooldown can be what stops the resend below.
     const res = await post('/api/auth/activate/resend', { email: 'gone@s06.test' })
     expect(res.status).toBe(200)
-    expect((await codeFor(reg.body.userId))!.token).toBe(original!.token)
+    expect(await codeFor(reg.body.userId)).toBeNull()
   })
 })
 

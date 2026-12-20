@@ -301,7 +301,8 @@ describe('registering', () => {
 
     const pending = await Identity.findOne({ email: 'founder@example.com' }).lean().exec()
     expect(pending!.isActive).toBe(false)
-    expect(pending!.passwordSetBy).toBe('self')
+    // #1411 (mend 2): the registrant's, which the activation link's reader replaces with their own.
+    expect(pending!.passwordSetBy).toBe('registration')
     expect(pending!.emailVerified).toBe(false)
     expect(String(user.identityId)).toBe(String(pending!._id))
 
@@ -311,7 +312,7 @@ describe('registering', () => {
       new Request('http://localhost/api/auth/activate', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ userId: String(user._id), token: code }),
+        body: JSON.stringify({ userId: String(user._id), token: code, newPassword: 'chosen at the activation' }),
       }),
     )
     expect(res.status).toBe(200)

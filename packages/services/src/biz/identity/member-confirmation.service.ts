@@ -32,6 +32,13 @@ import { assertNotMember, homeServerTakesJoins, type MemberProof } from './membe
  * At most three are mailed for one invitation in 15 minutes (`confirmation_limit`), so that the member's mailbox is not
  * flooded and the tries do not multiply. Mend 5: counted by ONE conditional update of the invitation
  * (`confirmationsMailedAt`), which concurrent acceptances cannot all pass.
+ *
+ * #1411 (mend 3): the same code proves the address for ANY invitation pinned to it (`targetEmail`) that a person whose
+ * address nothing proved yet accepts (`mailAddressConfirmation`, `account.service.ts#joinOrgByInvite`): an account at an
+ * address is not proof that its holder reads that mailbox ("Add user" makes one at any address, and an admin or the
+ * person can then set its password and change its address). Such a code is bound to the invitation and the address as a
+ * member's is, with no membership (`proposalId` absent), and its confirmation proves the address
+ * (`identity.service.ts#provenByMail`) before the invitation is accepted.
  */
 
 export const CONFIRMATION_TTL_MS = 15 * 60_000
@@ -41,11 +48,16 @@ export const CONFIRMATIONS_PER_WINDOW = 3
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const CODE_LENGTH = 8
 
-/** What the acceptance of a member's invitation answers: a code went to the invited address, nothing is recorded yet. */
+/**
+ * What the acceptance of a member's invitation answers: a code went to the invited address, nothing is recorded yet.
+ * #1411 (mend 3): `confirms` says what the code proves: the person takes a `member`ship the org's server holds, or the
+ * `address` an invitation is pinned to is theirs (the page says which).
+ */
 export interface ConfirmationMailed {
   joined: 'confirm'
   org: IOrg
   expiresAt: Date
+  confirms: 'member' | 'address'
 }
 
 function newCode(): string {
@@ -84,11 +96,37 @@ export async function mailMemberConfirmation(
   now = new Date(),
 ): Promise<ConfirmationMailed> {
   if (!(await homeServerTakesJoins(org._id))) throw new IdentityError('home_unavailable')
+  if (!invite.proposalId) throw new IdentityError('invite_invalid')
+  return mailConfirmation(identity, invite, org, now, 'member')
+}
+
+/**
+ * #1411 (mend 3): the acceptance of an invitation pinned to an address (`targetEmail`) by a person whose address nothing
+ * proved yet, once `joinOrgByInvite` checked the invitation and that it names the person's address: a fresh code goes to
+ * that address, and nothing of the invitation is used. The person gives it back with the password they choose
+ * (`account.service.ts#confirmJoinByInvite`), which proves the address and only then accepts the invitation.
+ */
+export async function mailAddressConfirmation(
+  identity: Pick<IIdentity, '_id' | 'email'>,
+  invite: Pick<IInvite, '_id' | 'targetEmail' | 'proposalId' | 'origin'>,
+  org: IOrg,
+  now = new Date(),
+): Promise<ConfirmationMailed> {
+  if (invite.origin === 'node' && !(await homeServerTakesJoins(org._id))) throw new IdentityError('home_unavailable')
+  return mailConfirmation(identity, invite, org, now, 'address')
+}
+
+async function mailConfirmation(
+  identity: Pick<IIdentity, '_id' | 'email'>,
+  invite: Pick<IInvite, '_id' | 'targetEmail' | 'proposalId'>,
+  org: IOrg,
+  now: Date,
+  confirms: ConfirmationMailed['confirms'],
+): Promise<ConfirmationMailed> {
   await assertNotMember(identity, org._id)
   const address = normalizeEmail(invite.targetEmail ?? '')
-  // The code goes to the address the server invited, and that is the person's (checked before): never another.
+  // The code goes to the address the invitation names, and that is the person's (checked before): never another.
   if (!address || address !== normalizeEmail(identity.email)) throw new IdentityError('invite_for_other_email')
-  if (!invite.proposalId) throw new IdentityError('invite_invalid')
 
   // Mend 5: the mail limit and the newest code, in ONE conditional update of the invitation: it passes only while fewer
   // than three went in the last 15 minutes, records this one and moves the sequence, so that concurrent acceptances
@@ -109,7 +147,11 @@ export async function mailMemberConfirmation(
   const _id = new mongoose.Types.ObjectId()
   const code = newCode()
   const expiresAt = new Date(now.getTime() + CONFIRMATION_TTL_MS)
-  await AuthToken.create({ _id, ...mine, tokenHash: hashOf(_id, code), expiresAt, email: address, proposalId: invite.proposalId, attempts: 0, seq })
+  await AuthToken.create({
+    _id, ...mine, tokenHash: hashOf(_id, code), expiresAt, email: address, attempts: 0, seq,
+    // A member's code is bound to the membership its invitation names; an address's (#1411 mend 3) to none.
+    ...(confirms === 'member' ? { proposalId: invite.proposalId } : {}),
+  })
   // Only the newest code works (the redemption tries only the invitation's `confirmationSeq`): the earlier ones of this
   // invitation end, whoever asked for them, and this one too when a newer one was counted meanwhile.
   await AuthToken.updateMany({ purpose: 'member_confirmation', inviteId: invite._id, usedAt: null, seq: { $not: { $gte: seq } } }, { $set: { usedAt: now } }).exec()
@@ -117,10 +159,10 @@ export async function mailMemberConfirmation(
   if (newest?.confirmationSeq !== seq) {
     // A newer acceptance (the person's second click) counted after this one: its code is the one that goes.
     await AuthToken.updateOne({ _id, usedAt: null }, { $set: { usedAt: now } }).exec()
-    return { joined: 'confirm', org, expiresAt }
+    return { joined: 'confirm', org, expiresAt, confirms }
   }
 
-  const text = CONFIRMATION_EMAIL[localeOfOrg(org)]
+  const text = { ...CONFIRMATION_EMAIL[localeOfOrg(org)], ...(confirms === 'address' ? ADDRESS_EMAIL[localeOfOrg(org)] : {}) }
   const shown = `${code.slice(0, 4)}-${code.slice(4)}`
   const sent = await sendEmail({
     to: address,
@@ -142,13 +184,14 @@ export async function mailMemberConfirmation(
     await AuthToken.updateOne({ _id, usedAt: null }, { $set: { usedAt: now } }).exec()
     throw new IdentityError('confirmation_not_sent')
   }
-  return { joined: 'confirm', org, expiresAt }
+  return { joined: 'confirm', org, expiresAt, confirms }
 }
 
 /**
  * The code came back. One try is counted first (never past five), then the code is compared, then its bounds are read
  * again: the address it went to is still the person's and the invitation's, the invitation still names the membership
- * it named and still waits (`inviteDao.validate`). Then it is used, by the one update that passes on `usedAt: null`.
+ * it named (a member's invitation; an address's code, #1411 mend 3, names none, and redeems no member's invitation) and
+ * still waits (`inviteDao.validate`). Then it is used, by the one update that passes on `usedAt: null`.
  * Answers the proof the acceptance records (`acceptNodeInvite`), whose own conditional update checks the invitation's
  * state once more.
  */
@@ -173,11 +216,13 @@ export async function redeemMemberConfirmation(
     throw new IdentityError((token.attempts ?? 0) >= CONFIRMATION_TRIES ? 'confirmation_attempts' : 'confirmation_wrong')
   }
   const address = normalizeEmail(invite.targetEmail ?? '')
+  const named = invite.existingMember === true
+    ? !!invite.proposalId && String(invite.proposalId) === String(token.proposalId)
+    : !token.proposalId
   const bound = !!token.email
     && token.email === address
     && token.email === normalizeEmail(identity.email)
-    && invite.existingMember === true
-    && !!invite.proposalId && String(invite.proposalId) === String(token.proposalId)
+    && named
     && inviteDao.validate(invite).valid
   if (!bound) {
     await AuthToken.updateOne({ _id: token._id, usedAt: null }, { $set: { usedAt: now } }).exec()
@@ -222,6 +267,30 @@ const CONFIRMATION_EMAIL: Record<Locale, { subject: string; intro: string; expir
     intro: 'Некој што е најавен во LGR како {email} ја прифаќа поканата за {org}, која му го дава членството што го имате таму. За да потврдите дека сте вие, внесете го овој код на страницата на поканата:',
     expires: 'Кодот работи еднаш, 15 минути.',
     ignore: 'Ако ова не сте вие, не го споделувајте кодот: без него никој не го презема вашето членство. Известете го администраторот на организацијата.',
+  },
+}
+
+/** #1411 (mend 3): what an address's code says instead (the rest is a member's: the code, how long it works). */
+const ADDRESS_EMAIL: Record<Locale, { subject: string; intro: string; ignore: string }> = {
+  en: {
+    subject: 'Your code to join {org} on LGR',
+    intro: 'Someone signed in to LGR as {email} is accepting the invitation to {org} that was sent to this address. To confirm that the address is yours, enter this code on the invitation page:',
+    ignore: 'If this was not you, do not share the code: without it nobody accepts an invitation sent to your address. Tell the administrator of the organization.',
+  },
+  bg: {
+    subject: 'Вашият код за присъединяване към {org} в LGR',
+    intro: 'Някой, влязъл в LGR като {email}, приема поканата за {org}, изпратена на този адрес. За да потвърдите, че адресът е ваш, въведете този код на страницата на поканата:',
+    ignore: 'Ако това не сте вие, не споделяйте кода: без него никой не може да приеме покана, изпратена на вашия адрес. Уведомете администратора на организацията.',
+  },
+  de: {
+    subject: 'Ihr Code für den Beitritt zu {org} in LGR',
+    intro: 'Jemand, der in LGR als {email} angemeldet ist, nimmt die Einladung zu {org} an, die an diese Adresse gesendet wurde. Um zu bestätigen, dass die Adresse Ihnen gehört, geben Sie diesen Code auf der Einladungsseite ein:',
+    ignore: 'Wenn Sie das nicht waren, geben Sie den Code nicht weiter: Ohne ihn nimmt niemand eine an Ihre Adresse gesendete Einladung an. Informieren Sie den Administrator der Organisation.',
+  },
+  mk: {
+    subject: 'Вашиот код за приклучување кон {org} во LGR',
+    intro: 'Некој што е најавен во LGR како {email} ја прифаќа поканата за {org} испратена на оваа адреса. За да потврдите дека адресата е ваша, внесете го овој код на страницата на поканата:',
+    ignore: 'Ако ова не сте вие, не го споделувајте кодот: без него никој не прифаќа покана испратена на вашата адреса. Известете го администраторот на организацијата.',
   },
 }
 

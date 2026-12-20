@@ -169,6 +169,16 @@
             v-for="(w, i) in store.inspection.warnings"
             :key="i" type="warning" variant="tonal" density="compact" class="mt-3"
           >{{ w }}</v-alert>
+          <!-- #1411 (mend 4): the people a bundle this server did not make adds; their addresses reach the operator only. -->
+          <v-alert
+            v-if="store.inspection.admits?.addresses?.length"
+            type="warning" variant="tonal" density="compact" class="mt-3" data-testid="restore-admits"
+          >{{ $t('backup.admitsPeople', { n: store.inspection.admits.addresses.length }) }}: {{ store.inspection.admits.addresses.join(', ') }}</v-alert>
+          <!-- #1411 (mend 5, N6): the live roles a bundle this server did not make holds otherwise: a replace rewrites them. -->
+          <v-alert
+            v-if="store.inspection.admits?.changedRoles?.length"
+            type="warning" variant="tonal" density="compact" class="mt-3" data-testid="restore-changed-roles"
+          >{{ $t('backup.admitsChangedRoles', { n: store.inspection.admits.changedRoles.length }) }}: {{ store.inspection.admits.changedRoles.map((r: any) => r.name || r.id).join(', ') }}</v-alert>
 
           <v-table density="compact" class="mt-3">
             <thead>

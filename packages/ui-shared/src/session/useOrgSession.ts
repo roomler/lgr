@@ -32,12 +32,35 @@ export interface OrgChoice {
 }
 
 export interface Invitation {
-  code: string
-  orgId: string
-  name: string
-  slug: string
-  role: string
+  /** The invitation's code. #1411 (mend 4): absent when `confirmAddress`: that code goes only by mail to the address. */
+  code?: string
+  /** #1411 (mend 4): an invitation listed without its code (`confirmAddress`): mailed again by {@link mailInvitation}. */
+  inviteId?: string
+  /**
+   * #1411 (mend 5, N3): the org and the role are absent too when `confirmAddress`: to a holder whose address nothing
+   * proved, the list says only that an invitation waits; the mail to the address names its org and role.
+   */
+  orgId?: string
+  name?: string
+  slug?: string
+  role?: string
   expiresAt?: string | null
+  /**
+   * #1411 (mend 3): the person's address is not proven yet, so accepting this invitation mails a code to it first, and
+   * the invitation page asks for that code (and a new password). #1411 (mend 4): it comes without its code, so the
+   * person opens it from the mail to their address; the picker offers to mail it again ({@link mailInvitation}).
+   */
+  confirmAddress?: boolean
+}
+
+/** An invitation's key in a list: its code, or (one listed without it, #1411 mend 4) its id. */
+export function invitationKey(i: Pick<Invitation, 'code' | 'inviteId'>): string {
+  return i.code ?? i.inviteId ?? ''
+}
+
+/** #1411 (mend 4): mail an invitation pinned to the person's address to that address again. The same answer always. */
+export async function mailInvitation(inviteId: string): Promise<void> {
+  await httpClient.post(`/auth/invitations/${encodeURIComponent(inviteId)}/mail`)
 }
 
 /** What switch, join and new org answer: an ordinary org session in the org entered. */
@@ -101,6 +124,8 @@ export interface ConfirmationMailed {
   joined: 'confirm'
   org: { name: string; slug: string }
   expiresAt?: string
+  /** #1411 (mend 3): what the code proves: a membership its server holds (B40), or that the invited address is theirs. */
+  confirms?: 'member' | 'address'
 }
 
 export function isConfirmationMailed(data: unknown): data is ConfirmationMailed {
@@ -112,9 +137,11 @@ export function isConfirmationMailed(data: unknown): data is ConfirmationMailed 
  * Mend 6: with the new password the person chose, which becomes the account's only credential. Every session of theirs
  * ends, this tab's too: the answer carries this tab's fresh token (`token`), which the caller takes.
  */
-export async function confirmInvite(code: string, confirmation: string, newPassword: string): Promise<PendingJoin & { token?: string }> {
+export async function confirmInvite(code: string, confirmation: string, newPassword: string): Promise<(PendingJoin & { token?: string }) | OrgSessionAnswer> {
   const { data } = await httpClient.post(`/invite/${encodeURIComponent(code)}/confirm`, { confirmation, newPassword })
-  return data as PendingJoin & { token?: string }
+  // #1411 (mend 3): an invitation of an org whose home is here was accepted with the code: the answer is the session in it.
+  if (isPendingJoin(data)) return data as PendingJoin & { token?: string }
+  return enter(data)
 }
 
 /** Found an org, with the person as its admin, and enter it. */

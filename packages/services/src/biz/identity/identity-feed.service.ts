@@ -5,7 +5,8 @@ import { fetchWithTimeout } from '../outbound-fetch.js'
 import { readNodeToken } from '../relay/outbox-worker.js'
 import { credentialFeedPass, dropDeadCredentials, forgetCredentialCursor } from './onprem-credentials.service.js'
 import { forgetIdentity } from './session.service.js'
-import { endAddressTokens } from './address-tokens.js'
+import { addressTurns } from './identity.service.js'
+import { inTransaction } from '../transaction.js'
 
 /**
  * FR-20.43, FR-20.44 (plan step P2-5) — the identity feed: what changes about a master's people on
@@ -165,8 +166,13 @@ export async function afterPersonChange(it: IdentityChange, set: Record<string, 
   // FR-20.40: a password change or a sign-out everywhere on lgrai.app, or a deactivation, ends the
   // person's local credentials here too.
   if (set.tokenVersion !== undefined || set.isActive === false) await dropDeadCredentials(it.iid, it.tv, it.active)
-  // B40 (mend 4): a new address ends every link or code still open for the person, all mailed to the old one.
-  if (set.email !== undefined) await endAddressTokens(it.iid)
+  // B40 (mend 4): a new address ends every link or code still open for the person, all mailed to the old one. #1411
+  // (mend 4): and every provider link, and it is unproven here too: a change of address carries no proof across it
+  // (`identity.service.ts#addressTurns`, `change`). The sessions end by the version lgrai.app sends with it (above).
+  if (set.email !== undefined) {
+    const address = String(set.email)
+    await inTransaction(session => addressTurns(it.iid, { kind: 'change', address, sessions: 'carried' }, session))
+  }
 }
 
 /** The master: apply changes to the people it holds. Returns how many changed. */

@@ -107,6 +107,17 @@ function sysAdminHere(user: any, orgId: string): boolean {
 }
 
 /**
+ * #1411 (mend 4): a restore's row as this caller sees it. The addresses of the people an untrusted bundle adds
+ * (`admits.addresses`, `restore-bounds.ts#untrustedAdmits`) are shown to the operator only (a system administrator):
+ * a role-holder who reads the org's restore history sees their count.
+ */
+function forViewer<T extends { admits?: { addresses?: string[] } | null } | null | undefined>(run: T, user: any, orgId: string): T {
+  if (!run?.admits || sysAdminHere(user, orgId)) return run
+  const { addresses: _hidden, ...rest } = run.admits
+  return { ...run, admits: rest }
+}
+
+/**
  * FR-13.26 P2 (owner, 2026-12-13) — who may reach §5.7: the sys-admin allow-list as before (`requireSysAdmin`), OR a
  * member of THIS org whose role holds `backup.restore`, read live from the role (`can`, the grant the auth plugin
  * attached from the role, never from the token). The capability is owner-granted: the Administrator does not hold it
@@ -586,7 +597,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
       const { inspectBundle } = await import('services/biz/backup/backup-restore.service')
       try {
         const run = await inspectBundle(orgId, sourceFromBody(b), { userId: user!.id, email: user!.email }, { bounded: !sysAdminHere(user, orgId) })
-        return run
+        return forViewer(run, user, orgId)
       } catch (e: any) {
         return status(422, { message: 'The bundle could not be inspected', detail: e?.message })
       }
@@ -630,7 +641,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
           // FR-13.26 P2: a role-holder's restore stays inside this org (`boundsRefusal`); an operator's is unbounded.
           bounded: !sysAdminHere(user, orgId),
         })
-        return run
+        return forViewer(run, user, orgId)
       } catch (e: any) {
         // A restore that failed AND rolled back is still a 422 — the request was refused and
         // live data is where it started — but the rollback state has to travel with it, since
@@ -667,7 +678,7 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
     if (denied) return denied
     const size = Math.min(Number(query.size) || 20, 100)
     const runs = await RestoreRun.find({ orgId }).sort({ startedAt: -1 }).limit(size).lean().exec()
-    return { runs, total: runs.length }
+    return { runs: runs.map(r => forViewer(r, user, orgId)), total: runs.length }
   }, { isSignIn: true })
 
   /** One restore's full report: counts, clamps, dangling files, rollback state. */
@@ -677,5 +688,5 @@ export const backupController = new Elysia({ prefix: '/org/:orgId/backup' })
     if (badId(id)) return status(404, { message: 'No such restore' })
     const run = await RestoreRun.findOne({ _id: id, orgId }).lean().exec()
     if (!run) return status(404, { message: 'No such restore' })
-    return run
+    return forViewer(run, user, orgId)
   }, { isSignIn: true })

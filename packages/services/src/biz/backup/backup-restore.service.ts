@@ -52,7 +52,7 @@ import { BUNDLE_FORMAT, type BackupBundleManifest } from './backup-bundle.types.
 import { orgDocsDir, restoreFilesSidecar } from './backup-files.service.js'
 import { normalizeStored, resolveStored } from '../files/stored-path.js'
 import { copyCashRegisterOrg } from '../cash-register/copy-org.js'
-import { assertBounded, boundedPeople, boundsWarnings, isOrgSection, keptSection, keptWarning } from './restore-bounds.js'
+import { assertBounded, boundedPeople, boundsWarnings, isOrgSection, keptWarning, sectionToWrite, untrustedPlan, withoutCredentials } from './restore-bounds.js'
 
 /** Documents per `insertMany`. Large enough to be worth batching, small enough to stay bounded. */
 const INSERT_BATCH = 500
@@ -392,19 +392,21 @@ export async function inspectBundle(
       warnings.push('this bundle carries no DocFile rows')
     }
 
+    const bundleSha = verified.bundleShaOk && resolved.expectedSha ? resolved.expectedSha : await shaOfFile(resolved.absolutePath)
+    // #1411, as the apply says it; mend 4: with the people and roles it adds (`admits`).
+    const untrusted = opts.bounded ? null : await untrustedPlan(bundleSha, manifest, byCollection, warnings, { orgId, inserted: [], refuse: false })
     await RestoreRun.updateOne({ _id: row._id }, {
       $set: {
         status: 'completed',
         manifestOrgId: String(manifest.orgId),
-        bundleSha256: verified.bundleShaOk && resolved.expectedSha
-          ? resolved.expectedSha
-          : await shaOfFile(resolved.absolutePath),
+        bundleSha256: bundleSha,
         bundleDate: manifest.date,
         bundleKind: manifest.kind,
         bundleAppImageTag: manifest.appImageTag,
         runningAppImageTag: runningTag,
         collections,
         warnings,
+        ...(untrusted ? { admits: untrusted.admits } : {}),
         completedAt: new Date(),
         durationMs: Date.now() - started,
       },
@@ -691,7 +693,7 @@ async function reconcileSequences(
  *
  * Returns the ids it inserted, so a rollback removes exactly those and nobody else.
  */
-async function restorePeople(bundleDocs: any[]): Promise<{
+async function restorePeople(bundleDocs: any[], opts: { trusted: boolean }): Promise<{
   inBundle: number
   present: number
   inserted: number
@@ -703,7 +705,7 @@ async function restorePeople(bundleDocs: any[]): Promise<{
   // token issued before they were lost would validate again the moment they reappear.
   const absent = bundleDocs
     .filter(d => !live.has(String(d?._id)))
-    .map(d => ({ ...d, tokenVersion: (Number(d?.tokenVersion) || 0) + 1 }))
+    .map(d => ({ ...(opts.trusted ? d : withoutCredentials(d)), tokenVersion: (Number(d?.tokenVersion) || 0) + 1 }))
   const { inserted, conflicts } = await insertDocs(PEOPLE_MODEL, absent)
   // Which of the absent ones exist NOW. One refused by the unique email index (the person exists
   // under another record) did not land, and must not be rolled back either.
@@ -859,6 +861,7 @@ export async function applyRestore(
     }
 
     if (opts.bounded) assertBounded(orgId, manifest, byCollection)   // FR-13.26 P2: a role-holder's stays inside this org
+    const untrusted = opts.bounded ? null : await untrustedPlan(actualSha, manifest, byCollection, warnings, { orgId, inserted: insertedPeople, refuse: true })   // #1411 (mend 2)
     // ── FR-13.32: the cross-tenant refusal ─────────────────────────────────────
     const crossOrg = String(manifest.orgId) !== String(orgId)
     if (crossOrg && !opts.remap) {
@@ -918,7 +921,7 @@ export async function applyRestore(
     const peopleDocs = byCollection.get(PEOPLE_MODEL) || []
     if (opts.bounded) await boundedPeople(byCollection, warnings, results)   // FR-13.26 P2: no person, and what it keeps
     else if (peopleDocs.length) {
-      const people = await restorePeople(peopleDocs)
+      const people = await restorePeople(peopleDocs, { trusted: !untrusted })   // #1411
       insertedPeople.push(...people.insertedIds)
       documentsInserted += people.inserted
       if (people.conflicts) {
@@ -928,19 +931,15 @@ export async function applyRestore(
         )
       }
       results.push({
-        name: PEOPLE_MODEL,
-        inBundle: people.inBundle,
-        inLive: people.present,
-        missing: people.inBundle - people.present,
-        differing: 0,
-        inserted: people.inserted,
-        deleted: 0,
-        skipped: people.inBundle - people.inserted,
+        name: PEOPLE_MODEL, inBundle: people.inBundle, inLive: people.present, missing: people.inBundle - people.present,
+        differing: 0, inserted: people.inserted, deleted: 0, skipped: people.inBundle - people.inserted,
       })
     }
 
-    for (const [name, rawDocs] of byCollection) {
-      if (name === PEOPLE_MODEL || (opts.bounded && await keptSection(name, rawDocs, String(orgId), results))) continue   // FR-13.26 P2
+    for (const [name, bundled] of byCollection) {
+      // FR-13.26 P2 (a bounded restore's kept sections) and #1411 mend 2 (an untrusted bundle's credentials): not written.
+      const rawDocs = name === PEOPLE_MODEL ? null : await sectionToWrite(name, bundled, { bounded: !!opts.bounded, untrusted }, String(orgId), results, warnings)
+      if (!rawDocs) continue
       // ⚠ A section this deployment no longer bundles, from a bundle made before it stopped: node
       // state (FR-20.3) or the scheduler's bookkeeping. Restoring it would rewrite who the org's
       // home is, or revive a job owned by a process that is not here. Reported, never written.
@@ -987,7 +986,7 @@ export async function applyRestore(
       const docs = await personalData.prepare(name, rawDocs, rawDocs.map(d => remapDoc(d, remapTo, String(manifest.orgId), idMap)))
       touched.push(name)
 
-      if (opts.mode === 'replace') {
+      if (opts.mode === 'replace' && !(untrusted && name === 'User')) {   // #1411 mend 5 (N6): `liveMembershipsKept`
         const del: any = await model.collection.deleteMany({
           orgId: new mongoose.Types.ObjectId(String(orgId)),
         })
@@ -1098,6 +1097,7 @@ export async function applyRestore(
         danglingFiles: dangling.sample,
         danglingFileCount: dangling.count,
         warnings,
+        ...(untrusted ? { admits: untrusted.admits } : {}),   // #1411 (mend 4)
         completedAt: new Date(),
         durationMs: Date.now() - started,
       },

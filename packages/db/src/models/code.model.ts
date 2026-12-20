@@ -3,11 +3,18 @@ import { replicate } from '../replication/declare.js'
 
 export type CodeType = 'user_activation'
 
+/**
+ * A membership's activation link (S-06). #1411 (mend 3): a one-time code is a credential, so only its SHA-256 is stored
+ * (`tokenHash`, as `AuthToken`), and the collection is in no backup bundle (`backup-bundle.service.ts`,
+ * `OPERATIONAL_COLLECTIONS`): an org's administrator who downloads the org's backup reads no code that activates a
+ * member, and a restore brings none back. The code itself exists in the mail alone.
+ */
 export interface ICode extends Document {
   _id: Types.ObjectId
   userId: Types.ObjectId
   orgId: Types.ObjectId
-  token: string
+  /** #1411 (mend 3): the SHA-256 (hex) of the code in the mailed link, never the code (`code.dao.ts#hashActivationCode`). */
+  tokenHash: string
   type: CodeType
   validTo: Date
   /**
@@ -23,7 +30,7 @@ const codeSchema = new Schema<ICode>(
   {
     userId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     orgId: { type: Schema.Types.ObjectId, ref: 'Org', required: true },
-    token: { type: String, required: true },
+    tokenHash: { type: String, required: true },
     type: { type: String, enum: ['user_activation'], required: true },
     validTo: { type: Date, required: true },
     email: { type: String },

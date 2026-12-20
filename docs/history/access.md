@@ -416,3 +416,222 @@ naming what a ticked report also needs. Nobody's access changed: the templates h
 frozen legacy compiler maps `reports.read` to them, so 0015 and 0016 still match a person with their built-in role
 (its pin moved once, with the reason). The HR Manager lost only its Reports tile: it reads the data of no report, and
 its hub was empty.
+
+## A mailed link that proves the address ends every credential set before it (2026-12-20, #1411)
+
+Found by the sixth fresh review of #1407 (FR-20 B40), finding 1, and present on lgrai.app until then: Mallory registered
+at lena@x with a password P; the activation mail went to Lena, and her click proved the address and kept P. Mallory
+signed in with it and saw every org Lena joined, and a later Google sign-in by Lena changed nothing (the address was
+proven already, so `provenByProvider` had nothing to end). #1407 had closed the same path for a provider's proof only.
+
+- **One rule for every proof of the address**: `identity.service.ts#provenByMail`, in the caller's transaction, does for
+  a mailed link what `provenByProvider` does for a provider: the password becomes the one the mailbox's reader chose
+  (`passwordSetBy: self`, the legacy copies too, the memberships' own provider links cleared), the address is proven and
+  the person live, `tokenVersion` moves, every refresh family is revoked, every on-prem credential tombstoned, every open
+  reset, activation and confirmation token ended, and a provider link nobody confirmed dropped. A link proves only the
+  address it was mailed to while it is still the person's (B40 mend 4); one that proves nothing now activates nothing.
+- **The activation asks for the password.** `POST /auth/activate` takes `newPassword` (12 to 256 characters) on both its
+  link kinds: `activateMembership` (the membership link, its code used once by a conditional delete, the membership
+  switched on, all in one transaction with the proof) and `activatePerson` (B29's person link, which still refuses a
+  person proven before). The answer is the login's, with `message`: the activating browser is signed in to the
+  membership it activated, else where the person lands, else as the person to choose. The page
+  (`ActivateView.vue`) keeps the link in memory, clears the fragment at once, and asks for the password and its repeat
+  ("Choose your password", in en, bg, de and mk); `app.store#activate(body, newPassword)` applies the session.
+- **Self-registration sets the password again at the activation**, the safe one of the two choices the brief gave:
+  keeping a registration's password only when the activating browser is the one that registered needs a way to tell
+  them apart, and none is reliable (a cleared cookie, a link opened on a phone, a shared computer); a mistake there keeps
+  the registrant's password, which is the whole attack. Typing it once more is the price.
+- **A reset that is the first proof** (`account.service.ts#resetPassword`, `emailVerified` false) goes through
+  `provenByMail` too, and switches on the memberships that waited, in the same transaction: an administrator's "Add
+  user" left their password, sessions, on-prem credentials and links on an account whose address nobody had proven. A
+  person proven before resets as they always did.
+- **Finding 4**: a `joined` join holds the person shared while the cloud's copy of the membership is there, switched on
+  or off (`joinsHeld`); it used to need the copy active, so a server switching the membership off handed the person's
+  password back to the admin of the one org they work in here, a password the server honours once it switches the
+  membership on again. An ordinary membership elsewhere counts only while active, as before.
+- **The restore**: an operator's restore (the sys-admin allow-list, unbounded) inserted a missing person from the
+  bundle's people section with its password hash, provider links and `emailVerified`, and `verifyBundle` checks only that
+  a bundle agrees with its own manifest, which anyone can re-seal: an uploaded bundle could put a proven person with a
+  known password at anyone's address. A person now comes with credentials only from a bundle whose SHA-256 this install
+  recorded (`restore-bounds.ts#peopleTrusted`: a `BackupRun`, or a restore's safety bundle); from any other they come
+  with none and the address unproven (`withoutCredentials`), and the inspection and the report say so. A role-holder's
+  bounded restore inserted no person before and inserts none now.
+- Tests: `activation-ends-credentials.flow.test.ts` (the issue's sequence, sessions ended, a self-registration, invited
+  staff, the 12-character rule, a bad link, the reset at the first proof and after it); `linked-invite.flow.test.ts`
+  (finding 4, and links that prove nothing); `backup-identities.flow.test.ts` (a forged upload, this server's own bundle
+  uploaded again); the activations of `registration-activation`, `identity-writes` and `linked-join` choose a password.
+
+### Mend 2: no credential the address's owner did not choose makes an account live (2026-12-20, #1411)
+
+The fresh review of the first round found the same class through other doors, and the coordinator's ruling was to close
+the class: no credential that was not chosen by whoever proved the address may make an account live, or survive the
+proof, by any channel.
+
+- **An administrator's switch-on** (finding 1, which blocked): Mallory, an admin of org E, invited lena@x, registered at
+  it with her own password P, and switched the membership on; `adminActivated` made the person live, unproven, with P,
+  and Mallory saw and accepted Lena's later invitations. Of the brief's two choices this round first kept the person
+  waiting and refused every password sign-in at an unproven address; the coordinator ruled that out on production's
+  numbers (81 of the 94 active people sign in with an `admin` or `legacy` password at an unproven address, 6 of them in
+  the last 30 days, most of them store staff). So the switch-on still makes the person live, and ends a REGISTRANT's
+  password first (`registration`, the new mark of `register()`, or `self` on a person who never activated, as older
+  registrations marked it): the password and its legacy copies, `tokenVersion`, refresh families, on-prem credentials
+  and unconfirmed links, in one transaction, then the activation link is mailed and the person chooses their password
+  through it. An administrator's or a migrated password is left as it is. No sign-in is refused for an unproven address.
+- **Defence in depth**: `joinOrgByInvite` refuses, and `/auth/orgs` hides, an invitation pinned to the address of an
+  account whose password is its registrant's (`pinnedRefused`). Scoped by the ruling: staff an admin made change the
+  admin's password to their own (rule 3) and then accept an invitation to their address, unproven, which is a live flow.
+  Production held no active person with a `self` password at an unproven address on 2026-12-20 (the coordinator's
+  count), so no registrant's password made live before this mend is known to be in use.
+- **An untrusted restore's memberships** (finding 2): the first round kept a forged bundle's people from bringing
+  credentials, but its `User` rows came as they stood: one naming a live person, with its writer's provider link, signed
+  the writer in as that person by the org-slug OAuth path, and `/auth/switch` took the session into her orgs. From a
+  bundle this server did not make, a membership now comes with no password or provider link, linked only to a person the
+  restore added (or the one this org's live membership of that id names); activation codes, sign-in handoffs and desktop
+  keys are not written; and a row of another org refuses the restore. That is the stronger of the brief's two options
+  that still lets a disaster recovery restore the org and its memberships: every person then proves their address (a
+  reset) to sign in. Skipping the memberships outright would have left a recovered org with nobody in it.
+  `identity/person-admits.ts#personAdmits` makes the org-slug path ask what the person path asks (a link the person holds, or
+  the provider vouching for the person's own address).
+- **The activation link**: a membership's code is 256 bits (was `nanoid(7)`, typed by nobody), spent after five wrong
+  codes, and `/auth/activate` is throttled by the sign-in throttle's mechanism; a person's link is found before the
+  password is hashed and is spent after five wrong codes too; every refused code is spent; a membership link refuses a
+  person proven before (it rotated their credentials); a provider's first proof clears the memberships' own links; the
+  page keeps the link on a refused password, a throttle or a network error, and caps the password at 256 characters.
+  The link lasts 60 minutes by default (it was 5): production's `lgr-config` pins 5 and is raised with the deploy.
+- Tests: `unproven-address.flow.test.ts` (findings 1, 3, 5 to 8, the OAuth half of 2), `backup-identities.flow.test.ts`
+  (a forged membership, a row of another org); `registration-activation`, `activation-ends-credentials` and the e2e
+  specs `auth` and `node-invite` take the new code and the chosen password. `scripts/seed-fieldtest.ts` activates its
+  synthetic admin by its own link: flipping `isActive` left the registrant's password, which the node stack's
+  local-password step refuses (`own_password_required`).
+
+### Mend 3: a one-time code is a credential, and an account at an address proves nothing of it (2026-12-20, #1411)
+
+The second review found the class again, through the backup and through an account an administrator made. The
+coordinator's ruling: a one-time code is a credential, and so is an invitation's code; no such code is stored readable
+or leaves the install in a backup, and proving an address always needs something only that mailbox received.
+
+- **The activation code in the org's own backup** (F1, which blocked; the review's probe A): `Code.token` was stored
+  plain, and `Code` has an `orgId`, so every org bundle (which its Administrator creates and downloads) carried a
+  waiting member's code: Mallory invited lena@x, registered there, read the code from E's bundle and proved lena@x with a
+  password of her own. The code is now stored as its SHA-256 (`tokenHash`), and `Code` and `OAuthHandoff` are operational,
+  in no bundle. The audit of the other one-time secrets: reset, person-activation and member-confirmation tokens, IdP
+  codes, pending OAuth registrations and node enrolment codes are global (no `orgId`, never bundled) and hashed; desktop
+  enrolment codes and keys are hashed (and an untrusted restore skips them); refresh tokens and on-prem verifiers are
+  global and hashed. Two more were readable in a bundle: every invitation's code (now withheld from every bundle, as
+  B40 withheld a member's), and the mail log, whose bodies held the activation, reset and invitation links (a mail now
+  logs its body without its link, `logBody`, and a bundle strips the links of rows logged before). The invitation's
+  code stays readable in the database: the administrator's list shows and copies it by design, and the relay of
+  FR-20 carries it; hashing it is a change of those features, not of this class.
+- **Codes in flight** were plain. They are expired, with no migration: the lookup is by hash and the route refuses any
+  code that is not 43 characters, so none of them is taken (production's were 7 characters), and the TTL index deletes
+  every row within an hour of its `validTo` (production's links lasted 5 minutes). Their owners ask for a new link,
+  which the page now offers at once. A versioned migration would have added a hand-run step to production's deploy
+  for rows that are gone within the hour anyway.
+- **A third party locked a person out** (F2; probe C): five wrong codes against a membership id spent its link, and
+  the throttle's `activate-acct:` key then answered the person's own right code 429. No wrong code spends a link now (a
+  code is 256 bits), and the throttle counts by the address that tries (`activate-pair:<ip>|<link>`, `activate-ip:`),
+  never by the link alone.
+- **An old link** (F3; probe D): a 7-character code answered 422, which the page read as a bad password. It is a bad
+  link now (400), and the page says so at once and offers a new one.
+- **An admin-made account takes the invitations to its address** (F4; probe B and its two variants): Mallory makes an
+  account at lena@x ("Add user"), signs in and changes its password (`self`), or sets it as an admin
+  (`PUT /user/:id { password }`), or makes it at her own address and changes the address to lena@x; mend 2's refusal
+  looked only at a registrant's password. Accepting an invitation pinned to an address nothing proved now mails B40's
+  code to the address, whatever `passwordSetBy` says, and only that code with the password the reader chooses accepts
+  it: reset-grade (`provenByMail`), so whoever held the account is left nothing. Nobody is refused a sign-in: the 81
+  people with an unproven address and an admin's or a migrated password sign in as before, and only accepting a pinned
+  invitation asks them for the code (and a new password). `/auth/orgs` lists such an invitation marked.
+- **An untrusted bundle's invitations** (F5): not restored, and their `join.*` records with them; roles come as they
+  are (a role reaches only its org, and the memberships are linked only as mend 2 allows).
+- **The disaster-recovery limit** (F6): after a total loss of the database no bundle is trusted, since the records of
+  what this server made (`BackupRun`, `RestoreRun`) went with it. The operator restores the newest bundle: the org, its
+  data, roles and memberships come back; every person proves their address (a reset) to sign in, and the org invites
+  people again.
+- Tests: `address-confirmation.flow.test.ts` (probe B and its variants), `backup-identities.flow.test.ts` (probe A over
+  a built bundle; an untrusted bundle's invitations), `unproven-address.flow.test.ts` (probes C and D, the hashed code,
+  the throttle's keys). Tests read a code from the mail (`helpers/mailbox.ts`): the database holds only its hash.
+
+### Mend 4: a proof or a change of address ends what came before it (2026-12-20, #1411)
+
+The third review found a provider link that crossed a change of address and a proof. The coordinator's ruling: at a
+person's first proof of an address, by mail or by provider, every credential ends except the one making the proof; a
+change of the address is the same in reverse (every provider link and session ends, the new address is unproven); one
+function does both, and every proof and every change goes through it.
+
+- **Probes E and E2** (finding 1, which blocked): Mallory, an administrator of E, adds an account at her second address
+  m2 and signs in there with her Google, a verified link. She changes the account's address to lena@x. Lena proves
+  lena@x (a reset, or her own Google) and joins her employer X. The change kept every link, and each proof dropped only
+  UNverified ones, so Mallory's Google signed her in to Lena's account, X included. Now `identity.service.ts#addressTurns`
+  takes a `mail` proof, a `provider` proof (keeping only the provider account making it), an administrator's switch-on
+  of a registrant (`registrant`, no proof) and a `change`; each drops every provider link, the person's and the
+  memberships', and ends every session. Its callers: `provenByMail` (activations, the first-proof reset, the invitation's
+  address code), `provenByProvider`, B40's member confirmation, `adminActivated`, the admin's address edit and the
+  feed's (`afterPersonChange`, whose sessions end by the version lgrai.app sends). A change keeps the password and the
+  on-prem credentials: the staff an administrator manages sign in with them, and the first proof of the new address ends
+  them. A move carries `emailVerified` with the `email` of the same row, and keeps a person it holds as they are, so no
+  proof crosses a change there; it needed no change.
+- **A trusted restore brought back an invitation whose code was the bundle's stand-in** (finding 2, probe F). The stand-in
+  is in every copy of the bundle, so whoever held the file joined by it. Every restore now gives each restored
+  invitation a fresh random code (a live row keeps its own), `findByCode` refuses a `withheld-` code and the list never
+  shows one. A fresh code, not a revoked row: the row keeps its record, its role and a server's join under it, which are
+  read by `_id` and `proposalId`, and the administrator, the one person who sees the new code, can still send it.
+- **An untrusted restore says what it lets in** (finding 3): its inspection and its report name the people it adds (a
+  count in the warnings, the addresses in `admits.addresses`, shown only to a system administrator) and the roles it
+  adds, by name.
+- **`/auth/activate/resend`** (finding 4) is limited per address and per IP, as a reset request is.
+- **Same-IP lock-out** (finding 5): the activation route reads the lock only after a code was refused, so a correct code
+  always passes, even from an address that an office's other user locked by mistyping.
+- **An unproven account added at once** (finding 6): "Add a person you work with" makes no new membership for an address
+  nothing proved (`invite_instead`, and the dialog offers the invitation, whose acceptance mails the code). Refused
+  rather than confirmed by a mailed code: the person is not there at the add to type it, and the invitation already
+  does exactly that. A switched-off membership of theirs is switched on as the Users page would. `/auth/orgs` lists an
+  invitation that asks the address confirmed first by its id, without its code; the picker mails it to the address
+  again (`POST /auth/invitations/:inviteId/mail`).
+- Tests: `address-turns.flow.test.ts` (probes E and E2, each proof alone, the switch-on, the feed's change, a
+  membership with no person, the resend limit, the list without the code), `restore-invite-codes.flow.test.ts` (probe
+  F, a replace, a row that holds a stand-in), `backup-identities.flow.test.ts` (what an untrusted bundle admits),
+  `unproven-address.flow.test.ts` (a correct code from a locked address), `add-existing-member.flow.test.ts`.
+
+### Mend 5: a proven address's credentials belong to its person (2026-12-20, #1411)
+
+The fourth review blocked on one finding. The coordinator's ruling: once a person has proven their address, nobody
+else chooses what signs in as them.
+
+- **G, the admin of the org planted before the proof** (blocked): Mallory makes lena@x a member of her org E, by a
+  registration through E's invitation or by "Add user", and E is that account's only org. Lena proves her address (the
+  activation link, or a reset), which ends Mallory's password. E still passed `canOrgAdminManageCredentials` (Lena
+  worked nowhere else), so Mallory set Lena's password (`PUT /org/E/user/:id`), signed in, made it her own and accepted
+  X's invitation as Lena. Now `identity.service.ts#adminCredentialsRefusal` is the one check an admin's write of someone
+  else's password or address asks: `identity_shared` as before, then `credentials_are_theirs` (409) for a proven address.
+  The admin may still correct the name, and mails a reset link instead (`POST /org/:orgId/user/:id/reset-link`,
+  `users.edit`, limited per address in a key of its own, so the person's own "Forgot password" keeps its allowance). The
+  users list marks a proven person (`addressProven`), and the edit dialog replaces the address by "Send a reset link".
+  Production's 81 people with an unproven address stay their admins' to manage. The admin paths that write another
+  person's credentials were searched: only `applyAdminIdentityEdit` does ("Add user" makes a new person only; the
+  `seed-user` and `import-regal-pz` scripts keep an existing person's password; on-prem credentials and provider links
+  are the person's own to set; `adminActivated` only ends a registrant's password).
+- **N1, the invitation mail's counter**: `POST /auth/invitations/:id/mail` counted every post under the invitation
+  alone before it asked whose it was, so a stranger spent its owner's allowance. Ownership is asked first
+  (`account.service.ts#ownInvitation`), the counter is keyed by the invitation and the person, and only a mail that went
+  out is counted.
+- **N2**: "Add now" for a person whose address nothing proved still attaches no membership, but the same click makes
+  (or reuses) an invitation pinned to the address with the chosen role and mails it: "We sent them an invitation to
+  confirm their email." Open question for goran: a staffer whose address is not a real mailbox can never prove it, so
+  can never join a second org.
+- **N3**: `/auth/orgs` named an invitation's org, slug and role to whoever held an account at an address nothing proved.
+  It now lists only that an invitation waits (`inviteId`, `confirmAddress`), and the mail names the org and, newly, the
+  role.
+- **N4** (accepted): an admin's set of a registrant's password before the switch-on keeps it, as "Add user" would, and
+  the first proof ends it.
+- **N5**: `addressTurns` also spends the person's open IdP codes (a master's redemption reads the person's current
+  `tokenVersion`, so a code issued before a proof signed in after it) and every OAuth hand-off, the person's or a
+  membership's. A pending OAuth registration names no person, and the links and codes were already ended.
+- **N6**: an untrusted restore never changes a live membership row. Such a bundle's rows with a live membership's id are
+  left out (`restore-bounds.ts#liveMembershipsKept`), its `User` section is written as a merge in either mode, and the
+  inspection names the live roles it holds otherwise (`admits.changedRoles`), which a replace rewrites. A trusted
+  restore of this install's own bundle restores whole, as before.
+- **The client address**: `X-Real-IP` is set by the nginx container on mars from `$remote_addr`, which replaces what a
+  client sent; DNS points at mars with no CDN in front, and the cluster's nodes have only private addresses, so the
+  NodePort is reached through that proxy alone. `client-ip.ts` needed no change.
+- Tests: `credentials-are-theirs.flow.test.ts` (G both ways, the list's mark, the reset link's limits, N1, N2, N3, N5),
+  `backup-identities.flow.test.ts` (N6, and the trusted replace), `add-existing-member.flow.test.ts` (N2).

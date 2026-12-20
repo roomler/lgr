@@ -629,6 +629,16 @@ const mailedTo = (m: any): string => m?.personalizations?.[0]?.to?.[0]?.email ??
 const codeIn = (m: any): string => (JSON.stringify(m ?? {}).match(/\b([A-HJ-NP-Z2-9]{4})-([A-HJ-NP-Z2-9]{4})\b/) ?? []).slice(1).join('')
 /** The confirmation mails sent to an address, newest last. */
 const codesTo = (sent: any[], address: string) => sent.filter(m => mailedTo(m) === address && codeIn(m)).map(codeIn)
+/**
+ * #1411 mend 5: the person makes the account's password their own (`passwordSetBy: self`) WITHOUT proving the address:
+ * a password change, never a reset. A proven address's password is no administrator's to set any more
+ * (`credentials_are_theirs`), so the tests of an administrator's edit while a code is on its way start from this.
+ */
+async function ownPasswordUnproven(s: Server, email: string, given: string): Promise<void> {
+  const first: any = await (await call(s.app, 'POST', '/api/auth/login', undefined, { username: email, password: given })).json()
+  expect((await call(s.app, 'POST', '/api/auth/password', first.token, { currentPassword: given, newPassword: PW })).status).toBe(200)
+  expect(await Identity.findOne({ email }).lean().exec()).toMatchObject({ passwordSetBy: 'self', emailVerified: false })
+}
 const signIn = async (s: Server, email: string, password = PW) =>
   ((await (await call(s.app, 'POST', '/api/auth/login', undefined, { username: email, password })).json()) as any).token as string
 /** Accept an invitation by its code, as the session's person: the status, the refusal's code, and the body. */
@@ -884,6 +894,8 @@ describe('B40, the cloud: an invitation that names a membership its server holds
     // The route writes the edited membership's own address (`user.controller`).
     await User.updateOne({ _id: lenaThere._id }, { $set: { email: 'lena-elsewhere@mail.test' } })
     await applyAdminIdentityEdit((await User.findById(lenaThere._id).exec())!, String(own._id), { email: lena.email })
+    // #1411 (mend 4): a change of the address ends every session too; she signs in again.
+    token = await signIn(s, lena.email)
     expect(await confirm(code)).toEqual([409, 'confirmation_spent'])
     await unrecorded()
     // Used once: once it went through, the same code takes nothing again.
@@ -931,8 +943,9 @@ describe('B40, the cloud: an invitation that names a membership its server holds
     const invitationsOf = async (email: string) => ((await (await call(s.app, 'GET', '/api/auth/orgs', await signIn(s, email))).json()) as any).invitations as any[]
     expect(await invitationsOf(lena.email)).toEqual([])
     await aCloudPerson(plain.targetEmail)
-    expect((await invitationsOf(plain.targetEmail)).map(i => i.code)).toEqual([other.code])
-    // A backup of the organisation: the member's invitation keeps no code that admits anyone.
+    // #1411 (mend 4): to a person whose address nothing proved, by its id: its code goes only by mail to the address.
+    expect((await invitationsOf(plain.targetEmail)).map(i => [i.inviteId, i.code])).toEqual([[String(other._id), undefined]])
+    // A backup of the organisation: the member's invitation keeps no code that admits anyone, nor (#1411 mend 3) any other.
     const dir = mkdtempSync(join(tmpdir(), 'lgr-b40-bundle-'))
     const savedDir = config.upload.dir
     try {
@@ -940,7 +953,7 @@ describe('B40, the cloud: an invitation that names a membership its server holds
       const built = await buildBundle(s.orgId, { date: '2026-12-20' })
       const plainText = (await readBundlePlain(built.absolutePath)).toString('utf8')
       expect(plainText).not.toContain(member.code)
-      expect(plainText).toContain(other.code)
+      expect(plainText).not.toContain(other.code)
       expect(plainText).toMatch(/"code":"withheld-[0-9a-f]{32}"/)
     } finally {
       config.upload.dir = savedDir
@@ -1498,15 +1511,16 @@ describe('B40 mend 4: a mail proves the address it went to, and a new address en
     const a1 = await someone()
     const a1Code = await activation(a1, a1.email)
     await Identity.updateOne({ _id: a1._id }, { $set: { email: `elsewhere-${randomBytes(3).toString('hex')}@mail.test` } })
-    expect(await activatePerson(String(a1._id), a1Code)).toBe(false)
+    expect(await activatePerson(String(a1._id), a1Code, 'a-new-password-1')).toBeNull()
     expect(await now(a1)).toMatchObject({ emailVerified: false, isActive: false })
     const a2 = await someone()
-    expect(await activatePerson(String(a2._id), await activation(a2))).toBe(false)
+    expect(await activatePerson(String(a2._id), await activation(a2), 'a-new-password-1')).toBeNull()
     const a3 = await someone()
-    expect(await activatePerson(String(a3._id), await activation(a3, a3.email))).toBe(true)
+    expect(await activatePerson(String(a3._id), await activation(a3, a3.email), 'a-new-password-1')).not.toBeNull()
     expect(await now(a3)).toMatchObject({ emailVerified: true, isActive: true })
 
-    // A membership's activation link (`completeActivation`): live either way, verified only at the address it went to.
+    // A membership's activation link (`activateMembership`): #1411, it proves the address it went to or nothing, and a
+    // link that proves nothing activates nothing (it would set a password the mailbox's owner never chose).
     const org = await createTestOrg()
     const app = new Elysia().use(createApiApp())
     for (const [why, moves, verified] of [['moved', true, false], ['stayed', false, true]] as const) {
@@ -1514,9 +1528,9 @@ describe('B40 mend 4: a mail proves the address it went to, and a new address en
       const m: any = await createTestUser(org._id, { identityId: p._id, email: p.email, isActive: false } as any)
       const { token } = await codeDao.createActivationCode(String(m._id), String(org._id), 30, p.email)
       if (moves) await Identity.updateOne({ _id: p._id }, { $set: { email: `elsewhere-${randomBytes(3).toString('hex')}@mail.test` } })
-      const res = await call(app, 'POST', '/api/auth/activate', undefined, { userId: String(m._id), token })
-      expect({ why, status: res.status }).toEqual({ why, status: 200 })
-      expect({ why, person: await now(p).then(x => [x.isActive, x.emailVerified]) }).toEqual({ why, person: [true, verified] })
+      const res = await call(app, 'POST', '/api/auth/activate', undefined, { userId: String(m._id), token, newPassword: 'a-new-password-1' })
+      expect({ why, status: res.status }).toEqual({ why, status: verified ? 200 : 400 })
+      expect({ why, person: await now(p).then(x => [x.isActive, x.emailVerified]) }).toEqual({ why, person: [verified, verified] })
     }
   })
 })
@@ -1871,8 +1885,7 @@ describe('B40 mend 5: a person whose member join is recorded is shared, and thei
 
   it('mend 6: a password an administrator set while the code was on its way dies at the confirmation, which sets the account\'s own', async () => {
     const c = await cast()
-    await requestPasswordReset(c.lenaEmail)
-    await resetPassword(resetTokenIn(c.sent.at(-1)), PW)
+    await ownPasswordUnproven(c.s, c.lenaEmail, c.given)
     const accepted = await acceptAs(c.s, c.row.code, await signIn(c.s, c.lenaEmail))
     expect(accepted.status).toBe(202)
     const code = codesTo(c.sent, c.lenaEmail).at(-1)!
@@ -1902,8 +1915,7 @@ describe('B40 mend 5: a person whose member join is recorded is shared, and thei
 
   it('a credential that changed between the confirmation\'s read and its record records nothing (an administrator\'s edit at that moment)', async () => {
     const c = await cast()
-    await requestPasswordReset(c.lenaEmail)
-    await resetPassword(resetTokenIn(c.sent.at(-1)), PW)
+    await ownPasswordUnproven(c.s, c.lenaEmail, c.given)
     const read: any = await Identity.findById(c.lena._id).exec()
     const invite: any = await Invite.findById(c.row._id).exec()
     const org: any = await Org.findById(c.s.oid).exec()
@@ -2239,17 +2251,16 @@ describe('B40 mend 6: the confirmation takes the account over (reset-grade), wha
     const t = await stage()
     const given = `given-${crypto.randomUUID()}`
     expect((await call(t.s.app, 'POST', `/api/org/${t.own._id}/user`, t.anaToken, { email: t.lenaEmail, username: 'lena-own', password: given, firstName: 'Lena', lastName: 'Own' })).status).toBe(200)
-    await requestPasswordReset(t.lenaEmail)
-    await resetPassword(resetTokenIn(t.sent.at(-1)), PW)
+    await ownPasswordUnproven(t.s, t.lenaEmail, given)
     const lenaToken = await signIn(t.s, t.lenaEmail)
     expect((await acceptAs(t.s, t.row.code, lenaToken)).status).toBe(202)
     const code = codesTo(t.sent, t.lenaEmail).at(-1)!
     const lenaThere = (await User.findOne({ orgId: t.own._id, email: t.lenaEmail }).exec())!
-    // The edit's first check reads the joins (none yet); Lena's confirmation records hers right after that read, before
-    // the edit's transaction.
-    const realFind = Invite.find
+    // The edit's first check reads the joins (none yet) and the address (unproven yet: #1411 mend 5 asks it last); Lena's
+    // confirmation records her join, and proves her address, right after that read, before the edit's transaction.
+    const realFind = Identity.exists
     let fired = false
-    ;(Invite as any).find = function (this: unknown, ...args: unknown[]) {
+    ;(Identity as any).exists = function (this: unknown, ...args: unknown[]) {
       const q: any = (realFind as any).apply(this, args)
       if (!fired) {
         fired = true
@@ -2266,7 +2277,7 @@ describe('B40 mend 6: the confirmation takes the account over (reset-grade), wha
     try {
       refusal = await captureRejection(applyAdminIdentityEdit(lenaThere, String(t.own._id), { password: `ana-chose-${crypto.randomUUID()}` }))
     } finally {
-      ;(Invite as any).find = realFind
+      ;(Identity as any).exists = realFind
     }
     expect(fired).toBe(true)
     expect(refusal?.code).toBe('identity_shared')
@@ -2300,13 +2311,44 @@ describe('B40 mend 6: the confirmation takes the account over (reset-grade), wha
       ['ended past the window, its copy gone', () => User.collection.deleteOne({ _id: asId(held._id) }), false],
       ['joined, no copy', () => setJoin({ 'join.state': 'joined' }), false],
       ['joined, its copy active', () => User.collection.insertOne({ ...held, email: lena.email, firstName: 'Lena', lastName: 'L', identityId: lena._id, isActive: true } as any), true],
-      ['joined, its copy switched off', () => setCopy({ isActive: false }), false],
+      // #1411 (finding 4): switched off, the copy is still the server's membership, which it may switch on again.
+      ['joined, its copy switched off', () => setCopy({ isActive: false }), true],
       ['refused', () => setJoin({ 'join.state': 'refused', 'join.reason': 'member_changed' }), false],
     ]
     for (const [name, apply, expected] of cases) {
       await apply()
       expect({ name, shared: await shared() }).toEqual({ name, shared: expected })
     }
+  })
+
+  it('#1411, finding 4: a server switching the membership off hands no credential to the admin of the one org here', async () => {
+    const s = await aLinkedServer()
+    const own = await createTestOrg({ name: 'Own' } as any)
+    const lena = await aCloudPerson(`lena-${randomBytes(3).toString('hex')}@shop.test`, 'Lena')
+    const lenaHere: any = await createTestUser(own._id, { identityId: lena._id, email: lena.email } as any)
+    const held = heldMembership(s, await builtinRoleIdOf(s.oid, 'member'))
+    await sendPage(s, [held])
+    const row = await heldAndAccepted(s, held._id, lena)
+    await Invite.updateOne({ _id: row._id }, { $set: { 'join.state': 'joined' } })
+    // The server's copy, linked to her, and switched off by its server.
+    await User.collection.updateOne({ _id: asId(held._id) }, { $set: { identityId: lena._id, isActive: false } })
+    expect(await User.countDocuments({ _id: held._id, identityId: lena._id, isActive: false })).toBe(1)
+
+    // The admin of Own may not set her password while the server's copy is switched off, nor see her as Own's alone.
+    const refusal = await captureRejection(applyAdminIdentityEdit(lenaHere, String(own._id), { password: `admin-chose-${crypto.randomUUID()}` }))
+    expect((refusal as any)?.code).toBe('identity_shared')
+    expect((await peopleSharedElsewhere([lena._id], own._id)).has(String(lena._id))).toBe(true)
+
+    // An ordinary person, whose other membership here (an org whose home is here) is switched off, is Own's to manage.
+    const other = await createTestOrg({ name: 'Other' } as any)
+    const ana = await aCloudPerson(`ana-${randomBytes(3).toString('hex')}@shop.test`, 'Ana')
+    const anaHere: any = await createTestUser(own._id, { identityId: ana._id, email: ana.email } as any)
+    await createTestUser(other._id, { identityId: ana._id, email: ana.email, isActive: false } as any)
+    expect(await canOrgAdminManageCredentials(ana._id, own._id)).toBe(true)
+    const pw = `admin-chose-${crypto.randomUUID()}`
+    await applyAdminIdentityEdit(anaHere, String(own._id), { password: pw })
+    const after: any = await Identity.findById(ana._id).select('+password').lean().exec()
+    expect([after.passwordSetBy, await Bun.password.verify(pw, after.password)]).toEqual(['admin', true])
   })
 
   it('review 5, D: a page brings no link for a member\'s join without the proof of the mailbox', async () => {

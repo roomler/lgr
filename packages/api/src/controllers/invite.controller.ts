@@ -4,7 +4,7 @@ import { Role, type IInvite } from 'db/models'
 import { roleDisplay } from 'config/access'
 import { can } from 'services/biz/access/evaluate'
 import { AuthService } from '../auth/auth.service.js'
-import { inviteDao } from 'services/dao/invite.dao'
+import { inviteDao, isWithheldInviteCode } from 'services/dao/invite.dao'
 import { orgDao } from 'services/dao/org.dao'
 import { userDao } from 'services/dao/user.dao'
 import { Identity, Invite } from 'db/models'
@@ -34,9 +34,12 @@ async function inviteRoleDisplay(invite: Pick<IInvite, 'orgId' | 'assignRoleId'>
 /** B40: an invitation for a member who has one already, waiting, recorded or accepted. */
 const MEMBER_INVITED = { code: 'member_invited', message: 'This member has an invitation to lgrai.app already: see Invitations.' }
 
-/** B40 (mend 4): a listed invitation row, without the code (and so the link) of a member's invitation. */
+/**
+ * B40 (mend 4): a listed invitation row, without the code (and so the link) of a member's invitation. #1411 (mend 4): nor
+ * a backup bundle's stand-in (`withheld-…`), which a restore before mend 4 wrote as a row's code: it opens nothing.
+ */
 function listedRow<T extends { existingMember?: boolean; code?: string }>(row: T): T | Omit<T, 'code'> {
-  if (row.existingMember !== true) return row
+  if (row.existingMember !== true && !isWithheldInviteCode(row.code)) return row
   const { code: _code, ...rest } = row
   return rest
 }
@@ -103,8 +106,9 @@ export const inviteController = new Elysia()
     try {
       const joined = await joinOrgByInvite(caller.iid, code)
       // FR-20 B40 (mend 4): a member's invitation waits for the code mailed to the invited address. The code is in no answer.
+      // #1411 (mend 3): so does an invitation pinned to an address the person has not proven (`confirms: 'address'`).
       if ('joined' in joined && joined.joined === 'confirm') {
-        return status(202, { joined: 'confirm', org: { name: joined.org.name, slug: joined.org.slug }, expiresAt: joined.expiresAt })
+        return status(202, { joined: 'confirm', confirms: joined.confirms, org: { name: joined.org.name, slug: joined.org.slug }, expiresAt: joined.expiresAt })
       }
       // FR-20.42 (B29): the org's server makes the membership when it takes the join; there is none to enter yet.
       if ('joined' in joined) return status(202, { joined: joined.joined, org: { name: joined.org.name, slug: joined.org.slug } })
@@ -123,6 +127,10 @@ export const inviteController = new Elysia()
    * Mend 6: with the new password the person chose here, which the record makes the account's only credential: every
    * session of the person ends, this one too, so this browser is given a fresh one where it is (`token`, the cookie and
    * a refresh token), as a password change gives one.
+   *
+   * #1411 (mend 3): the code of an invitation pinned to an address the person had not proven comes back here too. It
+   * proves the address (the same reset-grade step), and the invitation is accepted then: an org whose home is here
+   * answers the session in the org it joined, as an acceptance does; a server's invitation answers its pending join.
    */
   .post(
     '/invite/:code/confirm',
@@ -136,6 +144,8 @@ export const inviteController = new Elysia()
       if (!caller?.iid) return status(403, NOT_A_PERSON)
       try {
         const joined = await confirmJoinByInvite(caller.iid, code, body.confirmation, body.newPassword, user?.id)
+        // #1411 (mend 3): a membership here, made once the address was proven: the session in it (the person's new one).
+        if (joined.joined === 'here') return await enterOrg({ jwt, cookie, headers }, joined.member, joined.identity, undefined, 'join')
         const answer = { joined: joined.joined, org: { name: joined.org.name, slug: joined.org.slug } }
         if (!joined.identity) return status(202, answer)
         const exp = caller.exp ?? Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS

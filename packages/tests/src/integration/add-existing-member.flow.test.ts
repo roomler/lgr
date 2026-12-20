@@ -9,7 +9,7 @@ import { builtinRoleIdOf, createTestOrg, createTestUser } from '../helpers/facto
 import { captureRejection } from '../helpers/capture-rejection'
 import { createApiApp } from '../../../api/src/api.js'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
-import { AuditLog, AuthToken, Identity, Org, OrgHome, Role, User } from 'db/models'
+import { AuditLog, AuthToken, Identity, Invite, Org, OrgHome, Role, User } from 'db/models'
 import { forgetAllHomes, homeNewOrg, isHomeHere } from 'db/home/home'
 import { forgetMember, forgetRole } from 'services/biz/access/live'
 import { inviteDao } from 'services/dao/invite.dao'
@@ -67,7 +67,8 @@ async function org(prefix: string, overrides: Record<string, unknown> = {}): Pro
 async function person(
   name: string,
   memberships: Array<{ org: TestOrg; role?: string; active?: boolean }>,
-  opts: { password?: boolean; google?: boolean } = {},
+  /** `proven`: the address is proven (default): mend 4 adds no new membership for an unproven one. */
+  opts: { password?: boolean; google?: boolean; proven?: boolean } = {},
 ) {
   const email = `${name}-${++seq}@add.test`
   const hash = opts.password === false ? undefined : await Bun.password.hash(PW)
@@ -78,6 +79,7 @@ async function person(
     password: hash,
     passwordSetBy: hash ? 'admin' : undefined,
     isActive: true,
+    emailVerified: opts.proven ?? true,
     oauthProviders: opts.google ? [{ provider: 'google', providerId: `g-${email}`, verified: true, linkedAt: new Date() }] : [],
   })
   const members: Record<string, any> = {}
@@ -111,6 +113,35 @@ async function shops() {
   const staff = await person('staff', [{ org: A, role: 'member' }])
   return { A, B, actor, staff, actorB: await sessionIn(actor.email, B) }
 }
+
+describe('#1411 mend 4 (finding 6): an account whose address nothing proved', () => {
+  it('gets no new membership by an add: the same click mails the invitation, which proves the address (mend 5, N2)', async () => {
+    const A = await org('shop-a')
+    const B = await org('shop-b')
+    const actor = await person('owner', [{ org: A }, { org: B }])
+    const staff = await person('staff', [{ org: A, role: 'member' }], { proven: false })
+    const actorB = await sessionIn(actor.email, B)
+    const res = await add(actorB, B, { email: staff.email })
+    // No membership: an invitation pinned to the address, whose acceptance mails a code to it. One step, not two.
+    expect([res.status, res.body?.invited, res.body?.message]).toEqual([200, true, 'We sent them an invitation to confirm their email.'])
+    expect(await User.exists({ orgId: B._id, identityId: staff.identity._id })).toBeNull()
+    expect(await Invite.countDocuments({ orgId: B._id, targetEmail: staff.email, status: 'active' })).toBe(1)
+    // Proven, the same person is added at once.
+    await Identity.updateOne({ _id: staff.identity._id }, { $set: { emailVerified: true } }).exec()
+    expect((await add(actorB, B, { email: staff.email })).status).toBe(200)
+    expect(await User.exists({ orgId: B._id, identityId: staff.identity._id, isActive: true })).toBeTruthy()
+  })
+
+  it('a switched-off membership of theirs here is switched on as the Users page would: nothing new is attached', async () => {
+    const A = await org('shop-a')
+    const B = await org('shop-b')
+    const actor = await person('owner', [{ org: A }, { org: B }])
+    const staff = await person('staff', [{ org: A, role: 'member' }, { org: B, role: 'member', active: false }], { proven: false })
+    const actorB = await sessionIn(actor.email, B)
+    const res = await add(actorB, B, { email: staff.email })
+    expect([res.status, res.body?.reactivated]).toEqual([200, true])
+  })
+})
 
 describe('adding someone the actor already works with', () => {
   it('makes the membership with the chosen role, its history entry, an operator code and the audit row; the person can enter the org at once', async () => {
@@ -309,7 +340,8 @@ describe('the seat limit, as an accepted invitation applies it', () => {
     const staff = await person('staff', [{ org: A, role: 'member' }])
     // The invitation path first: a person with their own password accepts into the full org.
     const invitee = await person('invitee', [{ org: A, role: 'member' }])
-    await Identity.updateOne({ _id: invitee.identity._id }, { $set: { passwordSetBy: 'self' } }).exec()
+    // #1411 (mend 3): a proven address, else the acceptance first mails a code to it (`address-confirmation.flow.test.ts`).
+    await Identity.updateOne({ _id: invitee.identity._id }, { $set: { passwordSetBy: 'self', emailVerified: true } }).exec()
     const invite = await inviteDao.createInvite({ orgId: B.id, inviterId: String(actor.members[B.id]._id), targetEmail: invitee.email, assignRoleId: await builtinRoleIdOf(B._id, 'member') })
     const accepted = await call('POST', `/invite/${invite.code}/accept`, { token: await sessionIn(invitee.email, A) })
     expect(accepted.status).toBe(200)
