@@ -2101,3 +2101,14 @@ minute, and a crash loop ended the alarm in a window it served. The verdict now 
 process and start), and only a later start, watched by the full numbers, ends the record. The run that waits with
 nothing running ends with the helper's unit on Linux; the status now says until when, and that the service's next
 start takes it up after. A person's stop during a watch is still judged a failure: stated, not built.
+
+The fifth fresh review (mend 6) found "after the stop" handled path by path, each a little differently: a pointing
+that kept failing restarted the service every minute on the same version, `back_watch`'s lost restart refused on
+Windows ended the run with nothing running, a failed update's way back or a switch whose restart was refused left
+nothing running or the failed version serving, `update back` said THE SERVICE IS STOPPED on Linux where a refused
+restart stops nothing, and a day was counted while a return said a person must act. One step now follows every stop
+or restart of the helper's own, `ensure_serving`: it starts what the pointer names when nothing runs, restarts
+another version only when the pointer names the state's, counts a refused start and a failed pointing on the state
+(said by `update status`, retried at doubled waits to 16 minutes, never an error that ends the run) and judges a
+service down only when it stays down. The restore's count of what is newer than a backup taken before an update
+counts notifications by when they were made and read, and refuses a section whose model says not when it wrote.

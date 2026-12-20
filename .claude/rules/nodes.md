@@ -78,12 +78,21 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   (`ReturnEnd::NothingRuns`, `BackEnd::ReturnWaits`, `wait_to_retry`). Only the version's own start failing its watch
   judges it failed: the status says both failed and a person must act (`Returned::said`, `update status`'s
   `WAY BACK AND RETURN FAILED`), and the helper is woken no more for it until a start after that verdict.
-- ⚠ **After a stop, no error ends the run before the restart** (mend 5, F2/F5: `reconcile`, `back_watch`'s return,
-  `back_with`): the pointer is tried twice (`point_twice`), the restart then starts whatever it names, and a refused
-  restart or an unmoved pointer goes into `Reconciled.fault`, never `?`. `turn` lets `Back` and `Return` go on to
-  their watch with it, which starts the service when it `stays_down` (`BackEnd::StartRefused`,
-  `ReturnEnd::NothingRuns`) and waits to try again; a run that ended there would leave nothing running and no
-  supervisor to wake another. `data_dir()` is read BEFORE the stop.
+- ⚠ **After ANY stop or restart of the helper's own, ONE step makes the state's version serve:
+  `helper.rs#ensure_serving`** (mend 6), under the update lock. Never handle "after the stop" in a path of its own;
+  call it (`reconcile`, `turn`, `switch_to_offered`, `go_back`, `restart_lost`, `back_watch` at its start, its lost
+  restart and its return, `return_watch`, `back_with`). It reads what the state names, what the pointer names and
+  what runs (`stays_down`, 15 s; `!running()` only right after a stop the caller waited for); nothing runs: it starts
+  what the pointer names; another version runs: it restarts ONLY when the pointer names the state's version
+  (`restart_other`), never on an unmoved pointer. A refused start and a failed pointing are counted on the state
+  (`UpdateState.serving`, `install::ServingFault`: `POINTING FAILED n time(s)`, `THE SERVICE DOES NOT RUN`,
+  `RESTART REFUSED` in `update status`), never returned as an error, and retried at `return_restart_wait` (a minute,
+  doubled, 16 min at most): the run waits with nothing running (`Turn::Waits`, `BackEnd::StartRefused`,
+  `ReturnEnd::NothingRuns`, each with `note_retry_end`), and a pointing waits with no stop and no wake
+  (`updates.rs#mark_wake_due_at`). Words say what runs: on Linux a refused `systemctl restart` stops nothing; on
+  Windows a firewall rule failed after `install_at` leaves the service on the new version (`back_said`). The pointer
+  is still tried twice (`point_twice`), and `data_dir()` is read BEFORE the stop. `count_today` counts no day while
+  a return says a person must act.
 - ⚠ **`wait_to_retry` ends with the helper's unit on Linux** (`TimeoutStartSec`, 10 h, 45 min on older packages;
   no timer, the path unit is touched only by a supervisor): the status says until when (`Returned.retried_until`,
   `pointer::helper_run_limit`) and that after it only the service's next start takes it up. Never claim "no end".
@@ -137,7 +146,10 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   before its transaction commits. It knows the backup by
   the manifest's `reason: 'pre-update'`, not its file name; a bundle with neither field (older) named `pre-update-`
   is refused, since it says not when it began. A model of a bundle section that says when a document was written
-  under another name is in `WRITTEN_AT` (`AuditLog.timestamp`); node state (`NODE_STATE_MODELS`) is no section.
+  under another name is in `WRITTEN_AT` (`AuditLog.timestamp`, `Notification`'s `createdAt` and `readAt`: it has no
+  `updatedAt`); node state (`NODE_STATE_MODELS`) is no section. ⚠ A section whose model cannot say when it wrote
+  refuses the Replace, fail-closed (`uncountedSections`, mend 6): a new model with no `timestamps` needs its line
+  in `WRITTEN_AT`, or such a backup can no longer be restored over the data.
 
 ## The two-node harness (FR-20 plan Part F.2, step T-1)
 
