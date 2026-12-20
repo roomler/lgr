@@ -2092,5 +2092,20 @@ ways to change a password answered `edit_on_lgrai` for someone the cloud had no 
   is linked only for a join with the proof (`apply.ts#linkHeld`). Left, by design: the invited address is the
   server's, never proven to be the member's (whoever reads it takes the membership), and a person-activation link
   mailed before mend 4 answers "bad link".
+- Mend round 6 (a fifth review: a credential set BEFORE the confirmation survived it: Ana's "Add user" at Lena's
+  address, Ana made its password her own, Lena signed in with Google, which linked the provider and kept Ana's password
+  and sessions, then accepted and confirmed). The coordinator's ruling: **the confirmation is reset-grade**. The form
+  asks the code and a new password, and the record of the join, in one transaction, makes that password the account's
+  only credential: provider links removed, `tokenVersion` moved, refresh families revoked, on-prem credentials
+  tombstoned, open reset, activation and confirmation tokens ended, legacy copies set; the confirming browser gets a
+  fresh session. **And, for every account on lgrai.app, a provider's first proof of an address ends what was set
+  before it** (`provenByProvider`, from `signInWithOAuth`, `linkProviderToIdentity` and so the OAuth invite and org
+  paths): the password goes, sessions and refresh families end, on-prem credentials and unconfirmed links go, then
+  `emailVerified`. How a normal sign-in changes: only an account whose address was never verified (an administrator's
+  "Add user", a registration not yet activated, a migrated person) loses a password set before its first provider
+  sign-in; a person who verified their address by mail keeps their password when they add Google. Also: a `joined`
+  join holds the person shared only while the cloud's copy of the membership is active, an `ended` one only inside the
+  join window or while that copy names no person; a test orders the race the admin edit's re-check decides; a page
+  links a member's copy only with the proof; `register()` and the OAuth invite path refuse a member's invitation.
 - Tests: `linked-invite.flow.test.ts`, the B40 describes, among them the journey across a cloud and a server in one
   test (`twoSides`: each side's database waits in memory while the other acts).

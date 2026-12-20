@@ -104,7 +104,7 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   (`peopleSharedElsewhere`). Else the admin of the one org the person works in here sets the password while the join
   waits, and signs in as them after the adoption. The record (`acceptNodeInvite`) and an admin's edit each write the
   person in a transaction (the record bumps `updatedAt` only while `tokenVersion` and `email` are as read), so one gives
-  way; a confirmation asks a password the person set (`hasOwnCredential`). Any new path that changes another
+  way; the confirmation sets the account's password itself (mend 6, below). Any new path that changes another
   person's password, address or providers asks `canOrgAdminManageCredentials` the same way.
 - A member's invitation dies with its server's home: refused at accept and confirm once the org lives on lgrai.app
   (`invite_invalid`, never a plain join), and ended (`revoked`) by both flips (`endMemberInvitations`). Its mail and
@@ -112,6 +112,29 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   `config.jwt.secret`; the three-mails limit and the newest code are one conditional update of the invitation
   (`confirmationsMailedAt`, `confirmationSeq`; a token's `seq`). `apply.ts#linkHeld` links a copy only for a join with
   `addressProvenAt`.
+- ⚠ **The confirmation is RESET-GRADE** (mend 6): proving the mailbox there TAKES THE ACCOUNT OVER. The confirm form
+  asks the code AND a new password (`POST /invite/:code/confirm { confirmation, newPassword }`, 12 to 256 characters,
+  else `confirmation_password`), and the record of the join, in its one transaction
+  (`member-join.service.ts#acceptNodeInvite`'s `reset`), sets that password (`passwordSetBy: self`), proves the
+  address, removes EVERY provider link (the person's and their home-here memberships': one is linked again at their
+  next provider sign-in), moves `tokenVersion`, and `identity.service.ts#endCredentialsOf` revokes every refresh
+  family, tombstones every `OnpremCredential`, sets the legacy password copies and ends every open reset, activation
+  and confirmation token. The confirming browser gets a fresh session in the answer (`token`). So the order in which
+  anyone set a credential before it never matters; never add a check that chases one credential instead. Everyone sets
+  a password there, a Google-only person too: the session token does not say which provider signed it in.
+- ⚠ **A provider's FIRST proof of an address ends what was set before it, for every account** (mend 6, pre-account
+  takeover): `identity.service.ts#provenByProvider`, run by `linkProviderToIdentity` and by `signInWithOAuth`, clears
+  the password (and its legacy copies), moves `tokenVersion`, revokes the refresh families, tombstones on-prem
+  credentials and drops unconfirmed links, then sets `emailVerified`; ONLY when `emailVerified` was false. A person
+  proven by mail keeps everything when they add a provider. An inactive person keeps `emailVerified` false
+  (`activatePerson` refuses a proven one) and loses the password. Any new place that sets `emailVerified` from a
+  provider goes through it, and the session it issues is read after it (the new `tokenVersion`).
+- A recorded join holds the person shared only while it can still give a membership (mend 6,
+  `identity.service.ts#joinsHeld`): `accepted` always; `joined` while the cloud's copy of the membership is active;
+  `ended` inside `JOIN_WAIT_MS` from the acceptance or while that copy names no person. The admin edit's re-check
+  inside its transaction is proven by a test that records the join between the two checks. A page links a member's
+  copy only for a join with `addressProvenAt` (`apply.ts#membership`), and `register()` and the OAuth invite path
+  refuse a member's invitation (`invite_invalid`).
 - ⚠ Known limits: the invited address is the one the server held for the member, never proven to be theirs, so
   whoever reads that mailbox takes the membership (N3); a person-activation link mailed before mend 4's deploy carries
   no address and answers "bad link" (N5).
