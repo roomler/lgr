@@ -66,6 +66,22 @@ export interface IRolloutTurn {
    * yes was alive when the record kept it: the yes is said, and only now. A confirm repeated answers yes only then.
    */
   sealed?: boolean
+  /**
+   * #1425 (item 3): the parts of a yes being asked for, one per confirm, written BEFORE any process is asked for its
+   * part, and read at every process's door and device turn (`deviceRefusedBy`, `tillRefusedBy`). A device that no
+   * process holds when the confirm looks is refused so wherever its bridge comes back in the confirm's seconds. Each
+   * ends by itself at `until` (a part's life), with the turn, or when the write that keeps the yes takes it out.
+   */
+  parts?: IRolloutPart[]
+}
+
+/** #1425: one confirm's part of a yes, kept in the record while it asks the processes for theirs. */
+export interface IRolloutPart {
+  /** The confirm's own name for its parts (`turn.confirmId` once kept). */
+  name: string
+  deviceIds: string[]
+  /** It refuses nothing after this, by the hub's clock: a part's life (`fiscal/device-turn.ts#YES_PART_MS`). */
+  until: Date
 }
 
 /** A yes that names no turn (a per-machine till, B59; a page that holds a port, B62): it refuses and holds the gate. */
@@ -154,6 +170,10 @@ const turnSchema = new Schema<IRolloutTurn>(
     from: String,
     confirmId: String,
     sealed: Boolean,
+    parts: {
+      type: [new Schema<IRolloutPart>({ name: { type: String, required: true }, deviceIds: { type: [String], default: [] }, until: { type: Date, required: true } }, { _id: false })],
+      default: undefined,
+    },
   },
   { _id: false },
 )
@@ -222,6 +242,7 @@ desktopRolloutSchema.index({ orgId: -1 }, { name: 'one_turn_per_org', unique: tr
 desktopRolloutSchema.index({ 'turn.deviceIds': 1 })
 desktopRolloutSchema.index({ 'yeses.deviceIds': 1 })
 desktopRolloutSchema.index({ 'silentRefused.deviceIds': 1 })
+desktopRolloutSchema.index({ 'turn.parts.deviceIds': 1 })
 
 replicate(desktopRolloutSchema, { class: 'N' })
 

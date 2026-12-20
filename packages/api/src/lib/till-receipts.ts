@@ -30,8 +30,11 @@ export function receiptOpenHere(deviceId: string): boolean {
 const ASK_MS = 3_000
 export const RECEIPT_OPEN_PATH = '/api/fiscal-hop/receipt-open'
 
-/** Whether a receipt is open on the device, by the count of the process that holds it; null when it was not answered. */
-export async function receiptOpenOn(orgId: string, deviceId: string): Promise<boolean | null> {
+/**
+ * Whether a receipt is open on the device, by the count of the process that holds it; null when it was not answered.
+ * `signal`: a deadline of the caller's besides the hop's own (#1425: the turn's second question).
+ */
+export async function receiptOpenOn(orgId: string, deviceId: string, signal?: AbortSignal): Promise<boolean | null> {
   if (isDeviceConnected(deviceId)) return receiptOpenHere(deviceId)
   const device: any = await FiscalDevice.findOne({ _id: deviceId, orgId }, { deviceNumber: 1 }).lean()
   if (!device) return receiptOpenHere(deviceId)
@@ -42,7 +45,8 @@ export async function receiptOpenOn(orgId: string, deviceId: string): Promise<bo
   // also sees a document waiting here for a bridge that has just dropped.
   if (!row || row.podId === POD_ID || (!!self && row.podAddr === self)) return receiptOpenHere(deviceId)
   if (!forwarding || !row.podAddr) return null
-  const question = new Request(`${row.podAddr}${RECEIPT_OPEN_PATH}/${encodeURIComponent(deviceId)}`, { signal: AbortSignal.timeout(ASK_MS) })
+  const deadline = signal ? AbortSignal.any([AbortSignal.timeout(ASK_MS), signal]) : AbortSignal.timeout(ASK_MS)
+  const question = new Request(`${row.podAddr}${RECEIPT_OPEN_PATH}/${encodeURIComponent(deviceId)}`, { signal: deadline })
   const answer = await forwarding.forward(row.podAddr, question, null).catch(() => /* the holder did not answer: unknown, so the till sells */ null)
   if (!answer?.ok) return null
   const body: any = await answer.json().catch(() => /* not the holder's answer: unknown, as above */ null)
@@ -53,8 +57,11 @@ export async function receiptOpenOn(orgId: string, deviceId: string): Promise<bo
 }
 
 /** The hub's answer for one till: the contract the turn reads (`TillSells`). Null when it is not an active till of the org. */
-export function tillSellsHere(orgId: string, desktopId: string, opts: { servedBuild?: string | null; now?: number; cloud?: boolean } = {}): Promise<TillSells | null> {
-  return tillSells(orgId, desktopId, { ...opts, receiptOpen: receiptOpenOn })
+export function tillSellsHere(
+  orgId: string, desktopId: string, opts: { servedBuild?: string | null; now?: number; cloud?: boolean; signal?: AbortSignal } = {},
+): Promise<TillSells | null> {
+  const { signal, ...rest } = opts
+  return tillSells(orgId, desktopId, { ...rest, receiptOpen: (o, d) => receiptOpenOn(o, d, signal) })
 }
 
 /** The answer for every active till of the org: what the Desktops page shows beside each row. */

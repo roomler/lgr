@@ -73,7 +73,9 @@ export function setTurnRefusal(fn: TurnRefusal | null): void {
  */
 export const YES_PART_MS = 15_000
 /**
- * The parts of a yes this process gave, by device: each confirm's own part, by its own name, and when (B56 mend 3, F1).
+ * The parts of a yes this process gave, by device: each confirm's own part, by its own name, and when (B56 mend 3, F1),
+ * by the process's monotonic clock (`performance.now()`, #1425 item 7): a step of the wall clock neither ends a part
+ * early nor keeps one alive.
  * ⚠ Several per device: two confirms of one turn give two parts, and the one that gives its part back never takes the
  * other's with it, so a part is never given back by one confirm and then read as alive by another.
  */
@@ -85,7 +87,7 @@ const yesParts = new Map<string, Map<string, number>>()
  * purpose: no turn can be taken between the look and the yes, and from the yes every turn asked here is refused.
  * `name`: the confirm's own name for its part, never shared with another confirm.
  */
-export function giveYesPart(deviceId: string, name: string, open: boolean, now = Date.now()): boolean {
+export function giveYesPart(deviceId: string, name: string, open: boolean, now = performance.now()): boolean {
   if (open || tails.has(deviceId)) return false
   const parts = yesParts.get(deviceId) ?? new Map<string, number>()
   parts.set(name, now)
@@ -102,7 +104,7 @@ export function takeYesPartBack(deviceId: string, name: string): void {
 }
 
 /** Whether a part of a yes given here refuses the device now (tests, and the turn itself): any part still alive. */
-export function yesPartHolds(deviceId: string, now = Date.now()): boolean {
+export function yesPartHolds(deviceId: string, now = performance.now()): boolean {
   const parts = yesParts.get(deviceId)
   if (!parts) return false
   for (const [name, at] of parts) if (now - at >= YES_PART_MS) parts.delete(name)

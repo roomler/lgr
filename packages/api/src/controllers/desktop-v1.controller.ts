@@ -14,9 +14,10 @@ import { cachedRelease } from 'services/biz/desktop/release-cache'
 import { currentLan } from 'services/biz/desktop/desktop.service'
 import { takeWindowWord } from 'services/biz/desktop/till-sells.service'
 import {
-  askTurn, confirmTurn, legacyManifestTurn, markUpdateRequested, noteReportedVersion, takeTurnWord,
+  askTurn, legacyManifestTurn, markUpdateRequested, noteReportedVersion, takeTurnWord,
   type TurnCtx, type TurnOffer, type WordTaken,
 } from 'services/biz/desktop/till-turn.service'
+import { CONFIRM_ANSWER_MS, TurnDeadlineError, confirmTurn, within } from 'services/biz/desktop/till-turn-confirm.service'
 import { serverOnTrial } from 'services/biz/node/server-status'
 import { HomeElsewhereError } from 'db/home/home'
 import { tillSellsHere } from '../lib/till-receipts.js'
@@ -170,7 +171,7 @@ function turnCtx(desktop: any): TurnCtx {
     offer: offerNow(),
     cloud: nodeRole() === 'global',
     serverOnTrial: () => serverOnTrial().catch(() => /* cannot say: on trial */ null),
-    sells: () => tillSellsHere(String(desktop.orgId), String(desktop._id)),
+    sells: signal => tillSellsHere(String(desktop.orgId), String(desktop._id), { signal }),
   }
 }
 
@@ -561,12 +562,21 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
   .post(
     '/turn',
     async ({ body, desktop }: any) => {
+      // #1425 (item 1): the second question's one deadline runs from here, the window's word included.
+      const arrived = performance.now()
       const orgId = String(desktop.orgId)
-      if (body.window) await takeWindowWord(orgId, String(desktop._id), body.window)
+      if (body.window) {
+        const word = takeWindowWord(orgId, String(desktop._id), body.window)
+        if (body.step === 'confirm') await within(word, () => CONFIRM_ANSWER_MS - (performance.now() - arrived)).catch((e: unknown) => {
+          // Past the deadline: the confirm below answers `busy` at once.
+          if (!(e instanceof TurnDeadlineError)) throw e
+        })
+        else await word
+      }
       const ctx = turnCtx(desktop)
       try {
         const answer = body.step === 'confirm'
-          ? await confirmTurn(orgId, desktop, { turn: body.turn ?? '', version: body.version }, { ...ctx, parts: yesParts })
+          ? await confirmTurn(orgId, desktop, { turn: body.turn ?? '', version: body.version }, { ...ctx, parts: yesParts, arrived })
           : await askTurn(orgId, desktop, { version: body.version, wayBack: body.wayBack, atStart: body.atStart, startInstall: body.startInstall }, ctx)
         return { ...answer, serverTime: new Date().toISOString() }
       } catch (e) {
