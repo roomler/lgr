@@ -43,6 +43,18 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 | [`nodes/homes-moves.md`](nodes/homes-moves.md) | moving an org to its master and back, home holds (higher_epoch, home_claimed), node alarms, SUPTO version, org addresses and the tunnel, a master's status page and Прил. 32 declaration, re-pointing desktops, read-only where the org is not written | `packages/services/src/biz/move/**`, `packages/services/src/biz/home/**`, `packages/services/src/biz/home-gate.ts`, … (23 in all) |
 | [`nodes/recovery.md`](nodes/recovery.md) | promoting lgrai.app's copy of a lost server, legal series frozen and locked, a master whose database went back (journal and legal marks, clone on the LAN), re-seeding from lgrai.app's copy, a fenced server's export, the audited import and number clashes | `packages/services/src/biz/home/**`, `packages/services/src/biz/move/**`, `packages/services/src/biz/sequence.service.ts`, … (15 in all) |
 
+## A unique index a migration builds (B46, FR-20.123)
+
+- ⚠ **A migration that builds a unique index** (`createIndex` or `createIndexes` naming `unique`, in
+  `packages/migrations/src/migrations/`) builds it at the start that runs it, while a master's way back
+  is still open: make it a contract step (`registry.ts#CONTRACT`, held until settled) or declare it with
+  its class in `db/indexes/unique-indexes.ts#MIGRATION_UNIQUE_INDEXES`;
+  `unit/migration-unique-indexes.test.ts` fails one that is neither. 0010 and 0025 are the settled
+  baseline, which never grows, and a released migration is never edited. Spell the options where you
+  call: a `unique` passed through a variable is not seen. `uniqueIndexId` keys on
+  `partialFilterExpression`, `collation` and `sparse` too, so a baseline index whose options change
+  counts as new.
+
 ## The two-node harness (FR-20 plan Part F.2, step T-1)
 
 - ⚠ WebSocket close codes 1005/1006/1015 are only ever REPORTED: passing one to `close()` throws, and

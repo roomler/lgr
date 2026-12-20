@@ -399,38 +399,20 @@ authentication, and PAC off Windows.
     it, the next version's too; so does a state that cannot be read, and an install nothing watches
     (an image, a home that is not versioned) is never raised by itself.
   - ⚠ **Confirmed is not settled** (B46, FR-20.123): the raise, the release of the contract steps
-    (`migration_hold.rs#settled`) and a unique index that waits (`db/indexes/unique-indexes.ts`) all wait
-    for `UpdateState::way_back` to say `Settled`: seven dates the version ran on (`confirmation.days`,
-    counted by the helper's `count_today` when the supervisor wakes it, `updates.rs#day_to_count`), or
-    `lgr-server update settle`, refused before the confirmation. `install::plan` refuses a newer version
-    while the way back is open, for all three apply paths. ⚠ A state with no `confirmation` (written by a
-    helper from before B46) reads as settled: B46 protects a switch once a B46 version is the known good
-    one. ⚠ A record of another version is open, never settled. ⚠ `LGR_MIGRATIONS_CONTRACT=hold` is also the
-    API's word that its version is not settled (`verify.ts#toldSettled`); a waiting index is built at a
-    start told `try`, not at the release (B51 adds that), and no code may rely on one.
-  - ⚠ **Every edge fails closed while the way back is open** (B46-W2): `migration_hold::decide` holds EVERY
-    start while `way_back_open()`, whatever version starts (one pointed to by hand included), as FR-20.123's
-    "at every start" says; `install::plan` refuses any version other than current, whatever
-    `current_is_whole` says (a damaged home is repaired by the same version's package, `Same`); and
-    `apply(First)` writes settled only when the state names no known good version (otherwise it keeps the
-    record of the same version, or opens a new one). ⚠ A missing `state.json` on a root with a version on
-    disk is `install::StateMissing`, never a state with nothing installed: it holds as an unreadable one
-    does, the status says so (`update.wayBack.stateMissing`), and `lgr-server update settle` ends it by
-    writing a settled record for the version whose API serves (refused while none serves, or the service
-    is pointed at another version). Only a package's first install reads it empty
-    (`UpdateState::load_for_install`, the version it just unpacked alone on disk).
-  - ⚠ **A migration that builds a unique index** (`createIndex` or `createIndexes` naming `unique`, in
-    `packages/migrations/src/migrations/`) builds it at the start that runs it, while the way back is
-    open: make it a contract step (`registry.ts#CONTRACT`, held until settled) or declare it with its
-    class in `unique-indexes.ts#MIGRATION_UNIQUE_INDEXES`; `unit/migration-unique-indexes.test.ts` fails
-    one that is neither. 0010 and 0025 are the settled baseline, which never grows; a released migration
-    is never edited. Spell the options where you call: a `unique` passed through a variable is not seen.
-    `uniqueIndexId` keys on `partialFilterExpression`, `collation` and `sparse` too, so a baseline index
-    whose options change counts as new.
-  - The days are dates of ONE machine's local clock: the helper counts by `updates::local_now`, the
-    supervisor wakes it by the same. A difference between the zones the two processes read costs only
-    hourly wakes for a date the helper does not count yet, never a wrong count (a date is counted once,
-    by the helper alone).
+    (`migration_hold.rs#settled`) and a unique index that waits (`db/indexes/unique-indexes.ts`) wait for
+    `UpdateState::way_back` = `Settled`: seven dates it ran on (the helper's `count_today`, woken by
+    `updates.rs#day_to_count`), or `update settle`, refused before the confirmation. ⚠ A state with no
+    `confirmation` (a helper from before B46) reads as settled. ⚠ A record of another version is open,
+    never settled. ⚠ `LGR_MIGRATIONS_CONTRACT=hold` is also the API's word that its version is not settled
+    (`verify.ts#toldSettled`); a waiting index is built at a start told `try`, not at the release (B51),
+    and no code may rely on one.
+  - ⚠ **Fail closed while the way back is open** (B46-W2): `decide` holds EVERY start, whatever version;
+    `plan` refuses any version but current, even over a damaged home; `apply(First)` settles only where no
+    version is known good. ⚠ A missing `state.json` beside a version on disk is `StateMissing`: held as
+    unreadable, the status says `stateMissing`, and `update settle` writes a settled record for the version
+    that serves; a package's first install reads it empty (`load_for_install`). Migrations: `nodes.md`.
+  - The days are one machine's local dates: a zone difference between helper and supervisor costs hourly
+    wakes, never a wrong count.
   - ⚠ Nothing is remembered between passes: that is what makes a raise safe to repeat and heals a
     crash between `last_known_good` and the raise. `state/compatibility.json` is for the status
     page's "since when", and no decision may read it.
