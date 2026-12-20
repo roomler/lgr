@@ -205,6 +205,13 @@ pub struct BridgeState {
     /// is idle, and Quit must wait for both.
     inflight: AtomicUsize,
     devices: Mutex<Vec<DeviceInner>>,
+    /// B56 (#1287, row 67): the till is updating. From the built wait's true answer every new
+    /// command is refused (`TILL_UPDATING`), until the install ends or is called off.
+    held: AtomicBool,
+    /// ⚠ The look and the hold are one step under this lock, and so are the hold's check and a
+    /// command's start (`begin_command`): no command begins between the wait's true answer and the
+    /// installer.
+    gate: Mutex<()>,
 }
 
 impl BridgeState {
@@ -218,6 +225,47 @@ impl BridgeState {
     /// ⚠ Bounded. "Wait for the bridge" must never become "never quit": a stuck bridge would
     /// otherwise leave a window nobody can close. What a caller does past the bound is its own
     /// rule: a quit goes anyway and says so, an update does not install (lgr#1000).
+    /// B56 (row 67): the built wait as a look that holds. True when nothing was in flight within
+    /// `bound`, and from that answer on every new command is refused until `release_hold`. False
+    /// holds nothing.
+    pub fn hold_when_idle(&self, bound: Duration) -> bool {
+        let until = Instant::now() + bound;
+        loop {
+            {
+                let _gate = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+                if self.inflight.load(Ordering::SeqCst) == 0 {
+                    self.held.store(true, Ordering::SeqCst);
+                    return true;
+                }
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// The install ended or was called off: the till carries commands again.
+    pub fn release_hold(&self) {
+        self.held.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether new commands are refused because the till is updating.
+    #[cfg(test)]
+    pub fn held(&self) -> bool {
+        self.held.load(Ordering::SeqCst)
+    }
+
+    /// A command begins: counted in flight, or refused while the till is updating.
+    fn begin_command(&self) -> bool {
+        let _gate = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+        if self.held.load(Ordering::SeqCst) {
+            return false;
+        }
+        self.inflight.fetch_add(1, Ordering::SeqCst);
+        true
+    }
+
     pub fn wait_until_idle(&self, bound: Duration) -> bool {
         let until = Instant::now() + bound;
         while self.is_busy() {
@@ -823,7 +871,10 @@ fn relay(
         return answer_error(socket, command_id, "the hub sent an empty frame");
     }
 
-    state.inflight.fetch_add(1, Ordering::SeqCst);
+    // B56 (row 67): the till is updating. Answered at once, and nothing reaches the port.
+    if !state.begin_command() {
+        return answer_error(socket, command_id, crate::update::TILL_UPDATING);
+    }
     state.set_link(&device.id, DeviceLink::Printing, None);
 
     let result = exchange(serial, &frame, isl, timeout_ms);
@@ -1374,6 +1425,44 @@ mod tests {
         assert!(s.wait_until_idle(EXIT_WAIT));
         assert!(!s.is_busy());
         done.join().unwrap();
+    }
+
+    /// B56 (row 67): the built wait is a look that holds. From its true answer no new command begins,
+    /// until the install ends or is called off.
+    #[test]
+    fn from_the_waits_true_answer_every_new_command_is_refused_until_released() {
+        let s = BridgeState::default();
+        assert!(s.begin_command(), "a till that is not updating carries commands");
+        s.inflight.fetch_sub(1, Ordering::SeqCst);
+        assert!(s.hold_when_idle(EXIT_WAIT));
+        assert!(s.held());
+        assert!(!s.begin_command(), "refused from the true answer");
+        assert!(!s.is_busy(), "and nothing counted in flight");
+        s.release_hold();
+        assert!(s.begin_command(), "the install called off: commands again");
+    }
+
+    #[test]
+    fn a_wait_that_finds_a_command_in_flight_holds_nothing() {
+        let s = BridgeState::default();
+        assert!(s.begin_command());
+        assert!(!s.hold_when_idle(Duration::from_millis(300)));
+        assert!(!s.held());
+        assert!(s.begin_command(), "the till still carries commands");
+    }
+
+    #[test]
+    fn the_hold_waits_for_the_command_in_flight_and_then_holds() {
+        let s = Arc::new(BridgeState::default());
+        assert!(s.begin_command());
+        let s2 = s.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            s2.inflight.fetch_sub(1, Ordering::SeqCst);
+        });
+        assert!(s.hold_when_idle(EXIT_WAIT));
+        t.join().unwrap();
+        assert!(!s.begin_command());
     }
 
     #[test]

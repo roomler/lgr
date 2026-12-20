@@ -139,6 +139,10 @@ pub struct InstallRequest {
     /// successful one never returns, so only the next start can tell whether it took.
     #[serde(default)]
     pub handed_over: bool,
+    /// B56 (#1287): the hub said "not now" to the turn, and when to ask again (Unix seconds).
+    /// ⚠ Neither a deferral nor a failure: it counts toward neither (`Pending::waits`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_after: Option<i64>,
 }
 
 impl InstallRequest {
@@ -151,6 +155,7 @@ impl InstallRequest {
             last_error: None,
             failures: 0,
             handed_over: false,
+            ask_after: None,
         }
     }
 
@@ -159,6 +164,7 @@ impl InstallRequest {
         self.last_attempt_at = now;
         self.last_error = None;
         self.failures = 0;
+        self.ask_after = None;
     }
 
     /// An attempt failed with `err`. Returns whether the promise still stands.
@@ -234,6 +240,7 @@ pub fn request_step(
     till: TillState,
     in_flight: bool,
     auto_enabled: bool,
+    word_kept: bool,
 ) -> RequestStep {
     // ⚠ A request dated in the future is withdrawn, not waited for: a clock moved back by days would
     // otherwise keep it alive for days. Pressing Install again is cheap; a surprise install is not.
@@ -249,6 +256,11 @@ pub fn request_step(
     }
     // The start has the machine first, as for the loop's own first check.
     if secs_since_start < START_COOLDOWN_SECS || in_flight {
+        return RequestStep::Wait;
+    }
+    // B56 (#1287): a word of the turn not yet acknowledged, and the hub's own "ask again after".
+    // ⚠ The turn is asked again only once the word is acknowledged (row 78).
+    if word_kept || req.ask_after.is_some_and(|at| now < at) {
         return RequestStep::Wait;
     }
     let since = now - req.last_attempt_at;
@@ -376,6 +388,46 @@ impl Pending {
     fn note_withdrawn(&self, version: &str, reason: &str, now: i64) {
         *self.withdrawn.lock().unwrap_or_else(|p| p.into_inner()) =
             Some(Withdrawn { version: version.to_string(), reason: reason.to_string(), at: now });
+    }
+
+    /// B56 (#1287): the hub gave no turn now. The install waits for it, asked again after
+    /// `retry_after_secs`, or at once on the hub's `desktop:update` (`ask_now`). ⚠ Neither a
+    /// deferral nor a failure: the counts are left as they are.
+    pub fn waits(&self, version: &str, origin: Origin, now: i64, retry_after_secs: u64) {
+        let at = now + retry_after_secs as i64;
+        self.update(|r| match r {
+            Some(req) if req.version == version => {
+                if origin == Origin::Button {
+                    req.origin = Origin::Button;
+                }
+                req.last_attempt_at = now;
+                req.handed_over = false;
+                req.ask_after = Some(at);
+            }
+            _ => {
+                let mut req = InstallRequest::new(version, origin, now);
+                req.ask_after = Some(at);
+                *r = Some(req);
+            }
+        });
+    }
+
+    /// B56: the hub says the turn is free (`desktop:update`): a waiting promise asks at once.
+    pub fn ask_now(&self) {
+        self.update(|r| {
+            if let Some(req) = r.as_mut() {
+                req.ask_after = None;
+            }
+        });
+    }
+
+    /// B56: nothing was handed to the installer after all (the turn said no, or was given back).
+    fn not_handed_over(&self, version: &str) {
+        self.update(|r| {
+            if let Some(req) = r.as_mut().filter(|req| req.version == version) {
+                req.handed_over = false;
+            }
+        });
     }
 
     /// Mark the promise for `version` handed over, BEFORE the handover.
@@ -552,6 +604,8 @@ pub enum TillState {
 pub enum UpdateAction {
     Install,
     Defer,
+    /// B56 (#1287): waits for its turn. ⚠ Neither a deferral nor a failure; `decide` never says it.
+    Wait,
 }
 
 /// ⚠ The force-through counts deferrals, but `MidReceipt` is absolute. A till that has deferred
@@ -1084,7 +1138,7 @@ pub fn change_state<R>(app: &tauri::AppHandle, change: impl FnOnce(&mut UpdateSt
 ///
 /// ⚠ While `updater.pub` is empty this is still `updater_not_configured` — the honest answer
 /// until the one-time key generation has happened.
-fn hand_to_installer(app: &tauri::AppHandle, version: &str, origin: Origin) -> Result<(), String> {
+fn hand_to_installer(app: &tauri::AppHandle, version: &str, origin: Origin) -> Result<TurnOutcome, String> {
     let server = crate::settings::load(app).server_url;
     crate::install::install(app, &server, version, origin)
 }
@@ -1108,6 +1162,8 @@ pub fn try_install(
     let now = now_unix();
     match &outcome {
         Ok(UpdateAction::Defer) => pending.promise(candidate, origin, now),
+        // B56: the promise was told when to ask again (`Pending::waits`) in `attempt`.
+        Ok(UpdateAction::Wait) => {}
         Ok(UpdateAction::Install) => {}
         Err(e) if e == INSTALL_IN_PROGRESS => {}
         Err(e) => {
@@ -1146,8 +1202,9 @@ fn attempt(
     }
 
     match decide(till, in_flight, pending.deferrals.count()) {
-        UpdateAction::Defer => {
+        UpdateAction::Defer | UpdateAction::Wait => {
             pending.deferrals.record();
+            change_turn(app, |t| t.waiting(candidate, &now_iso()));
             Ok(UpdateAction::Defer)
         }
         UpdateAction::Install => {
@@ -1159,10 +1216,610 @@ fn attempt(
             pending.handing_over(candidate);
 
             let handed = hand_to_installer(app, candidate, origin);
-            // Reached on a failure: a successful install exits (Windows) or restarts (macOS) inside it.
+            // Reached on a failure, or with no turn: a successful install exits (Windows) or
+            // restarts (macOS) inside it.
             pending.installing.store(false, Ordering::SeqCst);
-            handed.map(|()| UpdateAction::Install)
+            match handed {
+                Ok(TurnOutcome::Installed) | Ok(TurnOutcome::NoTurn) => Ok(UpdateAction::Install),
+                // *Not now* puts the install off as a busy till does.
+                Ok(TurnOutcome::NotNow) => {
+                    pending.not_handed_over(candidate);
+                    pending.deferrals.record();
+                    change_turn(app, |t| t.waiting(candidate, &now_iso()));
+                    Ok(UpdateAction::Defer)
+                }
+                // "Waits for its turn": neither a deferral nor a failure.
+                Ok(TurnOutcome::Waits { reason, retry_after_secs }) => {
+                    pending.not_handed_over(candidate);
+                    pending.waits(candidate, origin, now_unix(), retry_after_secs);
+                    change_turn(app, |t| t.waiting(candidate, &now_iso()));
+                    log_info(app, &format!("{}: {candidate} waits for its turn ({reason}); asked again in {retry_after_secs} s", origin.log_prefix()));
+                    Ok(UpdateAction::Wait)
+                }
+                Err(e) => {
+                    pending.not_handed_over(candidate);
+                    Err(e)
+                }
+            }
         }
+    }
+}
+
+fn log_info(app: &tauri::AppHandle, msg: &str) {
+    use tauri::Manager;
+    app.state::<crate::AppState>().logger.info(msg);
+}
+
+// ── The turn (FR-20 B56, #1287) ─────────────────────────────────────────────────────────────────
+//
+// The tills of a shop install one at a time, and never on a till that sells
+// (`docs/architecture/updates-without-a-gap.md`, "When a till installs" and "One till at a time"). The
+// hub holds the turn (`POST /api/desktop/v1/turn`); the shell asks for it, shows the notice, asks again,
+// says `installing` and starts its installer only on the hub's acknowledgement of that word, and keeps
+// every other word of the turn until the hub has acknowledged it.
+
+/// The notice's seconds before the second question ("LGR Desktop updates in 10 seconds").
+pub const NOTICE_SECS: u64 = 10;
+/// Row 89: `installing` acknowledged within this, or nothing is installed and the turn is given back.
+pub const INSTALLING_ACK_SECS: u64 = 50;
+/// A kept word (`started`, the verdict, the turn given back) is said again this often until acknowledged.
+pub const SAY_AGAIN_SECS: u64 = 15;
+/// What a "no" that names no `retryAfterSec`, or a question nobody answered, waits before asking again.
+pub const ASK_AGAIN_SECS: u64 = 60;
+/// A kept word is dropped after this: a hub that never acknowledges (one put back to a build from before
+/// the turn) must not stop this till from ever asking again. Logged when it happens.
+pub const KEPT_WORD_TTL_SECS: i64 = 24 * 60 * 60;
+/// What a refused command is answered with while the till is updating (row 67).
+pub const TILL_UPDATING: &str = "till_updating";
+
+/// A step of the holder's words (`PUT /api/desktop/v1/self`, field `turn`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WordStep {
+    Installing,
+    Started,
+    Verdict,
+    GiveBack,
+}
+
+/// One word of the holder of a turn. ⚠ Every word names its turn, and every word but `give_back` the
+/// version it is of (row 90): a copy that arrives late, in the till's next turn, acts on nothing.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnWord {
+    pub step: WordStep,
+    pub turn: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub printer_answered: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_to: Option<String>,
+}
+
+impl TurnWord {
+    fn of(step: WordStep, turn: &str, version: Option<&str>) -> Self {
+        Self {
+            step,
+            turn: turn.to_string(),
+            version: version.map(str::to_string),
+            verdict: None,
+            reason: None,
+            printer_answered: None,
+            back_to: None,
+        }
+    }
+
+    pub fn installing(turn: &str, version: &str) -> Self {
+        Self::of(WordStep::Installing, turn, Some(version))
+    }
+
+    /// Said by the version that runs, at its start.
+    pub fn started(turn: &str, version: &str) -> Self {
+        Self::of(WordStep::Started, turn, Some(version))
+    }
+
+    /// The version reached its UI here. ⚠ `printerAnswered` is not said: the check after an update
+    /// (B57) says it, and until then the hub holds the next till with a device (`printer_unproven`).
+    pub fn passed(turn: &str, version: &str) -> Self {
+        Self { verdict: Some("passed".into()), ..Self::of(WordStep::Verdict, turn, Some(version)) }
+    }
+
+    /// The version did not reach its UI here, and the till runs `back_to` (lgr#999's rollback).
+    pub fn went_back(turn: &str, version: &str, back_to: &str, reason: &str) -> Self {
+        Self {
+            verdict: Some("back".into()),
+            reason: Some(reason.chars().take(64).collect()),
+            back_to: Some(back_to.to_string()),
+            ..Self::of(WordStep::Verdict, turn, Some(version))
+        }
+    }
+
+    /// The till will not install now: the hub's refusal of its printing ends with this word (row 78).
+    pub fn give_back(turn: &str) -> Self {
+        Self::of(WordStep::GiveBack, turn, None)
+    }
+
+    /// Whether `ack` acknowledges THIS word: its step and its turn, and `ack: true`.
+    pub fn acknowledged_by(&self, ack: &WordAck) -> bool {
+        ack.ack && ack.step == self.step && ack.turn == self.turn
+    }
+}
+
+/// The hub's answer to a word, on the report's answer (`turn`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct WordAck {
+    pub step: WordStep,
+    pub turn: String,
+    #[serde(default)]
+    pub ack: bool,
+    #[serde(default)]
+    pub acted: bool,
+}
+
+/// Whether the till's window (`lgr-web`) is open, and since when by the till's clock (row 40).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WindowWord {
+    pub open: bool,
+    pub since: String,
+}
+
+/// Since when a fetched version waits for a free moment (`updateWait` on the report).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct UpdateWait {
+    pub version: String,
+    pub since: String,
+}
+
+/// What every report carries for the turn: its number, the window, the word to say, and the wait.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReportExtras {
+    /// Row 93: the shell's report counter, kept across its starts.
+    pub seq: u64,
+    pub window: Option<WindowWord>,
+    pub turn: Option<TurnWord>,
+    /// `None` says that nothing waits (sent as `null`).
+    pub update_wait: Option<UpdateWait>,
+}
+
+impl ReportExtras {
+    /// Put these on a report's body.
+    pub fn apply(&self, body: &mut serde_json::Value) {
+        body["seq"] = serde_json::json!(self.seq);
+        if let Some(w) = &self.window {
+            body["window"] = serde_json::json!(w);
+        }
+        if let Some(t) = &self.turn {
+            body["turn"] = serde_json::json!(t);
+        }
+        body["updateWait"] = serde_json::json!(self.update_wait);
+    }
+}
+
+/// The hub's answer to a question of the turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnAnswer {
+    Yes { turn: String },
+    No { reason: String, retry_after_secs: u64 },
+    /// No turn here (the cloud asked not at its start, or a hub from before the turn): install as built.
+    NoTurn,
+}
+
+/// Read an answer of `POST /turn`. `None` is an answer this build cannot read: no answer, so nothing
+/// is installed on it.
+pub fn parse_turn_answer(v: &serde_json::Value) -> Option<TurnAnswer> {
+    match v.get("answer")?.as_str()? {
+        "yes" => {
+            let turn = v.get("turn")?.as_str()?;
+            (!turn.is_empty() && turn.len() <= 64).then(|| TurnAnswer::Yes { turn: turn.to_string() })
+        }
+        "no" => Some(TurnAnswer::No {
+            reason: v.get("reason").and_then(|r| r.as_str()).unwrap_or("busy").chars().take(64).collect(),
+            // Bounded both ways: a hub that says 0 must not make the till ask in a loop, nor one
+            // that says a week park it.
+            retry_after_secs: v.get("retryAfterSec").and_then(|r| r.as_u64()).unwrap_or(ASK_AGAIN_SECS).clamp(5, 3600),
+        }),
+        "no_turn" => Some(TurnAnswer::NoTurn),
+        _ => None,
+    }
+}
+
+/// A question of the turn, as `POST /api/desktop/v1/turn` reads it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Question {
+    pub step: &'static str,
+    pub version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub way_back: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_start: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_install: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowWord>,
+}
+
+impl Question {
+    /// The first question. ⚠ Never at the start here (`atStart: false`, `startInstall: false`): the
+    /// install at the shell's start is a block of its own.
+    pub fn ask(version: &str, way_back: bool, window: Option<WindowWord>) -> Self {
+        Self {
+            step: "ask",
+            version: version.to_string(),
+            turn: None,
+            way_back: Some(way_back),
+            at_start: Some(false),
+            start_install: Some(false),
+            window,
+        }
+    }
+
+    /// The second question, after the notice.
+    pub fn confirm(version: &str, turn: &str, window: Option<WindowWord>) -> Self {
+        Self {
+            step: "confirm",
+            version: version.to_string(),
+            turn: Some(turn.to_string()),
+            way_back: None,
+            at_start: None,
+            start_install: None,
+            window,
+        }
+    }
+}
+
+/// The hub, as the turn asks it. A trait so the turn is tested on doubles of the hub.
+pub trait TurnHub {
+    /// `Err`: no answer (unreachable, timed out, unreadable).
+    fn ask(&self, q: &Question) -> Result<TurnAnswer, String>;
+    fn confirm(&self, q: &Question) -> Result<TurnAnswer, String>;
+    /// Say `word` on a report within `within`; the hub's answer to it, if it gave one.
+    fn say(&self, word: &TurnWord, within: std::time::Duration) -> Result<Option<WordAck>, String>;
+}
+
+/// The till, as the turn uses it.
+pub trait TurnTill {
+    /// Whether a word of the turn waits to be acknowledged: the turn is asked again only after.
+    fn word_kept(&self) -> bool;
+    fn window(&self) -> Option<WindowWord>;
+    /// The version before is kept on disk to go back to.
+    fn way_back(&self) -> bool;
+    /// The notice, `NOTICE_SECS` long, with *Not now*. `false` when *Not now* was pressed.
+    fn notice(&self, version: &str) -> bool;
+    /// The built wait for a command in flight, as a look that holds: from its true answer every new
+    /// command for the till's devices is refused, and answered `till_updating` (row 67).
+    fn hold_when_idle(&self) -> bool;
+    /// The till carries commands again.
+    fn release(&self);
+    /// Keep `word` and say it on every report until the hub acknowledges it.
+    fn keep(&self, word: TurnWord);
+    /// Before the installer: the next start says `started` of this turn and version.
+    fn handing_over(&self, turn: &str, version: &str);
+    /// The installer did not take: forget `handing_over`.
+    fn handover_failed(&self);
+    /// Run the installer. On Windows a success never returns.
+    fn install(&self) -> Result<(), String>;
+}
+
+/// What came of the turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnOutcome {
+    /// Handed to the installer.
+    Installed,
+    /// No turn on this hub: the caller installs as built.
+    NoTurn,
+    /// *Not now*: put off as a busy till's install is.
+    NotNow,
+    /// Waits for its turn: neither a deferral nor a failure.
+    Waits { reason: String, retry_after_secs: u64 },
+}
+
+fn waits(reason: &str, retry_after_secs: u64) -> TurnOutcome {
+    TurnOutcome::Waits { reason: reason.to_string(), retry_after_secs }
+}
+
+/// The turn, from the first question to the installer (task 2 of B56).
+///
+/// ⚠ The installer starts ONLY on the hub's acknowledgement of `installing`, within
+/// `INSTALLING_ACK_SECS` (row 89). After a yes, whatever stops the install gives the turn back at once,
+/// as a kept word, and the till carries commands again (row 78): *Not now*, a second question with no
+/// yes or no answer, the built wait that finds a command in flight, `installing` not acknowledged, an
+/// installer that failed.
+pub fn take_turn(hub: &dyn TurnHub, till: &dyn TurnTill, version: &str) -> Result<TurnOutcome, String> {
+    if till.word_kept() {
+        // Row 78: asked again only once the word is acknowledged.
+        return Ok(waits("word_kept", SAY_AGAIN_SECS));
+    }
+    let turn = match hub.ask(&Question::ask(version, till.way_back(), till.window())) {
+        Ok(TurnAnswer::Yes { turn }) => turn,
+        Ok(TurnAnswer::No { reason, retry_after_secs }) => return Ok(waits(&reason, retry_after_secs)),
+        Ok(TurnAnswer::NoTurn) => return Ok(TurnOutcome::NoTurn),
+        // A yes that came late reaches no shell: it refuses nothing, and the hub takes it back.
+        Err(_) => return Ok(waits("no_answer", ASK_AGAIN_SECS)),
+    };
+    let give_back = |why: &str| {
+        till.keep(TurnWord::give_back(&turn));
+        waits(why, ASK_AGAIN_SECS)
+    };
+
+    if !till.notice(version) {
+        till.keep(TurnWord::give_back(&turn));
+        return Ok(TurnOutcome::NotNow);
+    }
+    match hub.confirm(&Question::confirm(version, &turn, till.window())) {
+        Ok(TurnAnswer::Yes { turn: named }) if named == turn => {}
+        // Any no at the second question ends the turn on the hub (`sells`, `server_on_trial` and
+        // `receipt_open` too): nothing is held, nothing is given back, and the turn is never
+        // confirmed again. Asked again after `retryAfterSec` (#1416, review 1, F5).
+        Ok(TurnAnswer::No { reason, retry_after_secs }) => return Ok(waits(&reason, retry_after_secs)),
+        Ok(_) => return Ok(give_back("confirm_unexpected")),
+        Err(_) => return Ok(give_back("confirm_unanswered")),
+    }
+
+    if !till.hold_when_idle() {
+        till.keep(TurnWord::give_back(&turn));
+        return Err(FISCAL_COMMAND_IN_FLIGHT.into());
+    }
+    let word = TurnWord::installing(&turn, version);
+    let within = std::time::Duration::from_secs(INSTALLING_ACK_SECS);
+    let said_at = std::time::Instant::now();
+    let acked = matches!(hub.say(&word, within), Ok(Some(ack)) if word.acknowledged_by(&ack)) && said_at.elapsed() <= within;
+    if !acked {
+        till.release();
+        return Ok(give_back("installing_not_acknowledged"));
+    }
+    till.handing_over(&turn, version);
+    match till.install() {
+        Ok(()) => Ok(TurnOutcome::Installed),
+        Err(e) => {
+            till.handover_failed();
+            till.release();
+            till.keep(TurnWord::give_back(&turn));
+            Err(e)
+        }
+    }
+}
+
+/// A word kept until the hub acknowledges it, and since when (Unix seconds).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeptWord {
+    pub word: TurnWord,
+    pub since: i64,
+}
+
+/// A turn and the version it is of.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Held {
+    pub turn: String,
+    pub version: String,
+}
+
+/// The turn's state on this machine, in `turn-state.json` beside `update-state.json`: it outlives the
+/// process, as the report counter and the words of an install must.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnState {
+    /// Row 93: the last report number used. ⚠ Kept across starts: a report of this start is never
+    /// placed before one of the last.
+    #[serde(default)]
+    pub seq: u64,
+    /// Words to say, in order, until each is acknowledged.
+    #[serde(default)]
+    pub kept: Vec<KeptWord>,
+    /// Handed to the installer under this turn: the next start says `started`.
+    #[serde(default)]
+    pub installing: Option<Held>,
+    /// `started` said: the verdict is said once the version reaches its UI.
+    #[serde(default)]
+    pub verdict_due: Option<Held>,
+    /// Since when a fetched version waits for a free moment.
+    #[serde(default)]
+    pub wait: Option<UpdateWait>,
+}
+
+impl TurnState {
+    /// The next report's number.
+    pub fn next_seq(&mut self) -> u64 {
+        self.seq += 1;
+        self.seq
+    }
+
+    /// Keep `word` (once).
+    pub fn keep(&mut self, word: TurnWord, now: i64) {
+        if !self.kept.iter().any(|k| k.word == word) {
+            self.kept.push(KeptWord { word, since: now });
+        }
+    }
+
+    /// The word every report carries now: the first one kept.
+    pub fn word_to_say(&self) -> Option<&TurnWord> {
+        self.kept.first().map(|k| &k.word)
+    }
+
+    /// The hub's answer to the word said: forgotten only when it acknowledges that very word.
+    pub fn heard(&mut self, ack: &WordAck) -> bool {
+        match self.kept.iter().position(|k| k.word.acknowledged_by(ack)) {
+            Some(i) => {
+                self.kept.remove(i);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Words kept longer than `KEPT_WORD_TTL_SECS`, dropped: what was dropped.
+    pub fn drop_stale(&mut self, now: i64) -> Vec<TurnWord> {
+        let (stale, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.kept).into_iter().partition(|k| now - k.since > KEPT_WORD_TTL_SECS);
+        self.kept = kept;
+        stale.into_iter().map(|k| k.word).collect()
+    }
+
+    /// At the shell's start, running `running`: the words an install left to say.
+    pub fn at_start(&mut self, running: &str, now: i64) {
+        if let Some(h) = self.installing.take() {
+            if same_version(running, &h.version) {
+                self.keep(TurnWord::started(&h.turn, &h.version), now);
+                self.verdict_due = Some(h);
+            } else {
+                // The install did not take: the turn goes back, and the refusal ends with it.
+                self.keep(TurnWord::give_back(&h.turn), now);
+            }
+        }
+        if self.wait.as_ref().is_some_and(|w| !is_upgrade(running, &w.version)) {
+            self.wait = None;
+        }
+    }
+
+    /// The running version reached its UI: the verdict of the install that brought it.
+    pub fn at_ui(&mut self, running: &str, now: i64) {
+        let Some(h) = self.verdict_due.take() else { return };
+        if same_version(running, &h.version) {
+            self.keep(TurnWord::passed(&h.turn, &h.version), now);
+        } else {
+            // lgr#999 rolled it back: the verdict, then `started` of the version it went back to.
+            self.keep(TurnWord::went_back(&h.turn, &h.version, running, "rolled_back"), now);
+            self.keep(TurnWord::started(&h.turn, running), now);
+        }
+    }
+
+    /// `version` waits for a free moment; since when stays the first moment it did.
+    pub fn waiting(&mut self, version: &str, now_iso: &str) {
+        if !self.wait.as_ref().is_some_and(|w| w.version == version) {
+            self.wait = Some(UpdateWait { version: version.to_string(), since: now_iso.to_string() });
+        }
+    }
+
+    /// The wait to report: only while a promise of that version stands.
+    pub fn wait_now(&self, promised: Option<&str>) -> Option<UpdateWait> {
+        self.wait.clone().filter(|w| promised.is_some_and(|p| p == w.version))
+    }
+}
+
+/// Is a kept word due to be said again?
+pub fn say_due(secs_since_said: Option<u64>) -> bool {
+    secs_since_said.is_none_or(|s| s >= SAY_AGAIN_SECS)
+}
+
+pub fn now_iso() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+
+/// `turn-state.json` in `dir`.
+pub fn turn_path(dir: &Path) -> PathBuf {
+    dir.join("turn-state.json")
+}
+
+/// ⚠ An unreadable file is a fresh state, as `read_state`'s is.
+pub fn read_turn(path: &Path) -> TurnState {
+    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+static TURN_LOCK: Mutex<()> = Mutex::new(());
+
+/// Change the turn's state at `path` and save it whole, one change at a time in this process.
+pub fn change_turn_at<R>(path: &Path, change: impl FnOnce(&mut TurnState) -> R) -> R {
+    let _hold = TURN_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let before = read_turn(path);
+    let mut state = before.clone();
+    let out = change(&mut state);
+    if state != before {
+        if let Ok(text) = serde_json::to_string_pretty(&state) {
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+    }
+    out
+}
+
+/// `change_turn_at` on this app's file; without a local folder, on a fresh state kept nowhere.
+pub fn change_turn<R>(app: &tauri::AppHandle, change: impl FnOnce(&mut TurnState) -> R) -> R {
+    match crate::paths::local_dir(app) {
+        Ok(dir) => change_turn_at(&turn_path(&dir), change),
+        Err(_) => change(&mut TurnState::default()),
+    }
+}
+
+/// The next report number, kept in `dir` (the start guard's report, before there is an app).
+pub fn next_seq_at(dir: &Path) -> u64 {
+    change_turn_at(&turn_path(dir), TurnState::next_seq)
+}
+
+/// The hub said over its socket that the turn is free, or an admin asked for an update
+/// (`desktop:update`): the update loop checks now, and a waiting promise asks at once.
+static CHECK_NOW: AtomicBool = AtomicBool::new(false);
+
+pub fn check_now() {
+    CHECK_NOW.store(true, Ordering::SeqCst);
+}
+
+/// Whether a check was asked for since the last call.
+pub fn take_check_now() -> bool {
+    CHECK_NOW.swap(false, Ordering::SeqCst)
+}
+
+/// A word was kept just now: the turn's reporter says it at once, not at its next 15 seconds.
+static SAY_NOW: AtomicBool = AtomicBool::new(false);
+
+pub fn say_now() {
+    SAY_NOW.store(true, Ordering::SeqCst);
+}
+
+pub fn take_say_now() -> bool {
+    SAY_NOW.swap(false, Ordering::SeqCst)
+}
+
+/// The notice on the shell's own window, and its *Not now*.
+pub struct Notice {
+    shown: Mutex<Option<String>>,
+    not_now: AtomicBool,
+}
+
+pub static NOTICE: Notice = Notice { shown: Mutex::new(None), not_now: AtomicBool::new(false) };
+
+impl Notice {
+    pub fn show(&self, version: &str) {
+        self.not_now.store(false, Ordering::SeqCst);
+        *self.shown.lock().unwrap_or_else(|p| p.into_inner()) = Some(version.to_string());
+    }
+
+    /// The version the notice is up for, if it is.
+    pub fn shown(&self) -> Option<String> {
+        self.shown.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// *Not now* pressed: true when a notice was up for it.
+    pub fn press_not_now(&self) -> bool {
+        let up = self.shown().is_some();
+        if up {
+            self.not_now.store(true, Ordering::SeqCst);
+        }
+        up
+    }
+
+    /// Wait out the notice: `false` as soon as *Not now* is pressed.
+    pub fn wait(&self, secs: u64) -> bool {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        let go = loop {
+            if self.not_now.load(Ordering::SeqCst) {
+                break false;
+            }
+            if std::time::Instant::now() >= until {
+                break true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        *self.shown.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        go
     }
 }
 
@@ -1279,8 +1936,8 @@ mod tests {
     fn a_deferred_press_installs_once_the_till_is_free_with_automatic_updates_off() {
         // ⚠ The bug: "the update will install shortly", and with automatic updates off nothing did.
         let r = req(Origin::Button);
-        assert_eq!(request_step(&r, T0 + 60, RUNNING, TillState::Busy, false, false), RequestStep::Wait);
-        assert_eq!(request_step(&r, T0 + 60, RUNNING, TillState::Idle, false, false), RequestStep::Attempt);
+        assert_eq!(request_step(&r, T0 + 60, RUNNING, TillState::Busy, false, false, false), RequestStep::Wait);
+        assert_eq!(request_step(&r, T0 + 60, RUNNING, TillState::Idle, false, false, false), RequestStep::Attempt);
     }
 
     #[test]
@@ -1289,8 +1946,8 @@ mod tests {
         let r = req(Origin::Button);
         let retry = RETRY_AFTER_DEFER_SECS as i64;
         for auto in [false, true] {
-            assert_eq!(request_step(&r, T0 + retry - 1, RUNNING, TillState::Busy, false, auto), RequestStep::Wait);
-            assert_eq!(request_step(&r, T0 + retry, RUNNING, TillState::Busy, false, auto), RequestStep::Attempt);
+            assert_eq!(request_step(&r, T0 + retry - 1, RUNNING, TillState::Busy, false, auto, false), RequestStep::Wait);
+            assert_eq!(request_step(&r, T0 + retry, RUNNING, TillState::Busy, false, auto, false), RequestStep::Attempt);
         }
     }
 
@@ -1308,7 +1965,7 @@ mod tests {
         loop {
             now += 15; // the loop's tick
             assert!(now - T0 < REQUEST_TTL_SECS, "never forced through");
-            if request_step(&r, now, RUNNING, TillState::Busy, false, false) != RequestStep::Attempt {
+            if request_step(&r, now, RUNNING, TillState::Busy, false, false, false) != RequestStep::Attempt {
                 continue;
             }
             attempts += 1;
@@ -1318,6 +1975,7 @@ mod tests {
                     r.deferred(now);
                 }
                 UpdateAction::Install => break,
+                UpdateAction::Wait => unreachable!("decide never says Wait"),
             }
         }
         assert_eq!(attempts, MAX_DEFERRALS + 1);
@@ -1332,26 +1990,26 @@ mod tests {
         // while a fiscal command does — whatever the count, the till state or the clock say.
         let mut r = req(Origin::Button);
         for till in [TillState::Idle, TillState::Busy] {
-            assert_eq!(request_step(&r, T0 + 3600, RUNNING, till, true, true), RequestStep::Wait, "{till:?}");
+            assert_eq!(request_step(&r, T0 + 3600, RUNNING, till, true, true, false), RequestStep::Wait, "{till:?}");
         }
         assert!(r.failed(T0, "download_failed: x"));
-        assert_eq!(request_step(&r, T0 + 3600, RUNNING, TillState::Busy, true, true), RequestStep::Wait);
+        assert_eq!(request_step(&r, T0 + 3600, RUNNING, TillState::Busy, true, true, false), RequestStep::Wait);
         // The command over, the very next tick tries.
-        assert_eq!(request_step(&r, T0 + 3600, RUNNING, TillState::Busy, false, true), RequestStep::Attempt);
+        assert_eq!(request_step(&r, T0 + 3600, RUNNING, TillState::Busy, false, true, false), RequestStep::Attempt);
     }
 
     #[test]
     fn mid_receipt_waits_even_when_the_retry_is_due() {
         let r = req(Origin::Button);
-        assert_eq!(request_step(&r, T0 + 3600, RUNNING, TillState::MidReceipt, false, true), RequestStep::Wait);
+        assert_eq!(request_step(&r, T0 + 3600, RUNNING, TillState::MidReceipt, false, true, false), RequestStep::Wait);
     }
 
     #[test]
     fn a_promise_waits_out_the_start_cooldown() {
         // A promise kept over a restart does not install while the start still has the machine.
         let r = req(Origin::Button);
-        assert_eq!(request_step(&r, T0 + 3600, START_COOLDOWN_SECS - 1, TillState::Idle, false, true), RequestStep::Wait);
-        assert_eq!(request_step(&r, T0 + 3600, START_COOLDOWN_SECS, TillState::Idle, false, true), RequestStep::Attempt);
+        assert_eq!(request_step(&r, T0 + 3600, START_COOLDOWN_SECS - 1, TillState::Idle, false, true, false), RequestStep::Wait);
+        assert_eq!(request_step(&r, T0 + 3600, START_COOLDOWN_SECS, TillState::Idle, false, true, false), RequestStep::Attempt);
     }
 
     #[test]
@@ -1359,9 +2017,9 @@ mod tests {
         let mut r = req(Origin::Button);
         assert!(r.failed(T0, "download_failed: timed out"));
         // Idle does not hammer an unreachable hub every tick.
-        assert_eq!(request_step(&r, T0 + 60, RUNNING, TillState::Idle, false, true), RequestStep::Wait);
+        assert_eq!(request_step(&r, T0 + 60, RUNNING, TillState::Idle, false, true, false), RequestStep::Wait);
         assert_eq!(
-            request_step(&r, T0 + RETRY_AFTER_FAILURE_SECS, RUNNING, TillState::Idle, false, true),
+            request_step(&r, T0 + RETRY_AFTER_FAILURE_SECS, RUNNING, TillState::Idle, false, true, false),
             RequestStep::Attempt
         );
     }
@@ -1370,21 +2028,21 @@ mod tests {
     fn a_promise_expires_after_a_day_and_one_from_the_future_is_withdrawn() {
         let r = req(Origin::Button);
         assert_eq!(
-            request_step(&r, T0 + REQUEST_TTL_SECS, RUNNING, TillState::Idle, false, true),
+            request_step(&r, T0 + REQUEST_TTL_SECS, RUNNING, TillState::Idle, false, true, false),
             RequestStep::Withdraw("expired")
         );
         // ⚠ A clock moved back by days must not keep a stale consent alive for days.
-        assert_eq!(request_step(&r, T0 - 1, RUNNING, TillState::Idle, false, true), RequestStep::Withdraw("expired"));
+        assert_eq!(request_step(&r, T0 - 1, RUNNING, TillState::Idle, false, true, false), RequestStep::Withdraw("expired"));
     }
 
     #[test]
     fn switching_automatic_updates_off_withdraws_only_the_loops_own_promise() {
         assert_eq!(
-            request_step(&req(Origin::Auto), T0 + 60, RUNNING, TillState::Idle, false, false),
+            request_step(&req(Origin::Auto), T0 + 60, RUNNING, TillState::Idle, false, false, false),
             RequestStep::Withdraw("automatic_updates_off")
         );
         // A person's press stands: it is the consent "updates install only when you press Install" asks for.
-        assert_eq!(request_step(&req(Origin::Button), T0 + 60, RUNNING, TillState::Idle, false, false), RequestStep::Attempt);
+        assert_eq!(request_step(&req(Origin::Button), T0 + 60, RUNNING, TillState::Idle, false, false, false), RequestStep::Attempt);
     }
 
     #[test]
@@ -1397,7 +2055,7 @@ mod tests {
         assert!(r.failed(T0 + 3, "install_failed: x"));
         assert!(!r.failed(T0 + 4, "download_failed: x"), "the third failure in a row withdraws it");
         assert_eq!(
-            request_step(&r, T0 + 5, RUNNING, TillState::Idle, false, true),
+            request_step(&r, T0 + 5, RUNNING, TillState::Idle, false, true, false),
             RequestStep::Withdraw("failed")
         );
     }
@@ -1572,8 +2230,8 @@ mod tests {
         d.record();
         r.deferred(T0);
         let retry = T0 + RETRY_AFTER_DEFER_SECS as i64;
-        assert_eq!(request_step(&r, retry, RUNNING, TillState::Busy, true, true), RequestStep::Wait);
-        assert_eq!(request_step(&r, retry, RUNNING, TillState::Busy, false, true), RequestStep::Attempt);
+        assert_eq!(request_step(&r, retry, RUNNING, TillState::Busy, true, true, false), RequestStep::Wait);
+        assert_eq!(request_step(&r, retry, RUNNING, TillState::Busy, false, true, false), RequestStep::Attempt);
         assert_eq!(decide(TillState::Busy, false, d.count()), UpdateAction::Install);
     }
 
@@ -1971,5 +2629,382 @@ mod tests {
         assert_eq!(detect_install_kind("/usr/bin/lgr-desktop"), InstallKind::PerMachine);
         assert_eq!(detect_install_kind("/Applications/LGR.app/Contents/MacOS/lgr"), InstallKind::PerMachine);
         assert_eq!(detect_install_kind("/home/ana/.local/bin/lgr-desktop"), InstallKind::PerUser);
+    }
+}
+
+/// B56 (#1287): the turn, on doubles of the hub and the till.
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::time::Duration;
+
+    /// A hub that answers as scripted, and records every question and word.
+    struct Hub {
+        ask: Result<TurnAnswer, String>,
+        confirm: Result<TurnAnswer, String>,
+        /// The answer to `installing`: `None` none at all, `Some(ack)` that acknowledgement.
+        installing: Option<bool>,
+        questions: RefCell<Vec<Question>>,
+        words: RefCell<Vec<TurnWord>>,
+    }
+
+    fn hub(ask: Result<TurnAnswer, String>, confirm: Result<TurnAnswer, String>, installing: Option<bool>) -> Hub {
+        Hub { ask, confirm, installing, questions: RefCell::default(), words: RefCell::default() }
+    }
+
+    fn yes() -> Result<TurnAnswer, String> {
+        Ok(TurnAnswer::Yes { turn: "T1".into() })
+    }
+
+    impl TurnHub for Hub {
+        fn ask(&self, q: &Question) -> Result<TurnAnswer, String> {
+            self.questions.borrow_mut().push(q.clone());
+            self.ask.clone()
+        }
+        fn confirm(&self, q: &Question) -> Result<TurnAnswer, String> {
+            self.questions.borrow_mut().push(q.clone());
+            self.confirm.clone()
+        }
+        fn say(&self, word: &TurnWord, _within: Duration) -> Result<Option<WordAck>, String> {
+            self.words.borrow_mut().push(word.clone());
+            match self.installing {
+                None => Err("server_timeout".into()),
+                Some(ack) => Ok(Some(WordAck { step: word.step, turn: word.turn.clone(), ack, acted: ack })),
+            }
+        }
+    }
+
+    /// A till that records what the turn did with it.
+    struct Till {
+        go: bool,
+        idle: bool,
+        installs: Result<(), String>,
+        kept_before: bool,
+        events: RefCell<Vec<String>>,
+        kept: RefCell<Vec<TurnWord>>,
+    }
+
+    fn till() -> Till {
+        Till { go: true, idle: true, installs: Ok(()), kept_before: false, events: RefCell::default(), kept: RefCell::default() }
+    }
+
+    impl Till {
+        fn did(&self, e: &str) -> bool {
+            self.events.borrow().iter().any(|x| x == e)
+        }
+        fn gave_back(&self) -> bool {
+            self.kept.borrow().iter().any(|w| w.step == WordStep::GiveBack && w.turn == "T1")
+        }
+    }
+
+    impl TurnTill for Till {
+        fn word_kept(&self) -> bool {
+            self.kept_before
+        }
+        fn window(&self) -> Option<WindowWord> {
+            Some(WindowWord { open: true, since: "2026-12-20T10:00:00Z".into() })
+        }
+        fn way_back(&self) -> bool {
+            true
+        }
+        fn notice(&self, _: &str) -> bool {
+            self.events.borrow_mut().push("notice".into());
+            self.go
+        }
+        fn hold_when_idle(&self) -> bool {
+            if self.idle {
+                self.events.borrow_mut().push("held".into());
+            }
+            self.idle
+        }
+        fn release(&self) {
+            self.events.borrow_mut().push("released".into());
+        }
+        fn keep(&self, word: TurnWord) {
+            self.kept.borrow_mut().push(word);
+        }
+        fn handing_over(&self, turn: &str, version: &str) {
+            self.events.borrow_mut().push(format!("handing_over {turn} {version}"));
+        }
+        fn handover_failed(&self) {
+            self.events.borrow_mut().push("handover_failed".into());
+        }
+        fn install(&self) -> Result<(), String> {
+            self.events.borrow_mut().push("installer".into());
+            self.installs.clone()
+        }
+    }
+
+    #[test]
+    fn the_installer_starts_only_on_the_acknowledgement_of_installing() {
+        let (h, t) = (hub(yes(), yes(), Some(true)), till());
+        assert_eq!(take_turn(&h, &t, "1.2.3"), Ok(TurnOutcome::Installed));
+        assert!(t.did("installer") && t.did("held") && t.did("handing_over T1 1.2.3"));
+        assert_eq!(h.words.borrow().as_slice(), [TurnWord::installing("T1", "1.2.3")]);
+        assert!(t.kept.borrow().is_empty(), "nothing to give back");
+
+        for answer in [Some(false), None] {
+            let (h, t) = (hub(yes(), yes(), answer), till());
+            let out = take_turn(&h, &t, "1.2.3").unwrap();
+            assert!(matches!(out, TurnOutcome::Waits { ref reason, .. } if reason == "installing_not_acknowledged"), "{answer:?}: {out:?}");
+            assert!(!t.did("installer"), "{answer:?}: no installer without the acknowledgement");
+            assert!(t.did("released"), "{answer:?}: the till carries commands again");
+            assert!(t.gave_back(), "{answer:?}: the turn given back at once (row 78)");
+        }
+    }
+
+    #[test]
+    fn an_acknowledgement_of_another_word_or_turn_starts_nothing() {
+        struct Other(Hub);
+        impl TurnHub for Other {
+            fn ask(&self, q: &Question) -> Result<TurnAnswer, String> {
+                self.0.ask(q)
+            }
+            fn confirm(&self, q: &Question) -> Result<TurnAnswer, String> {
+                self.0.confirm(q)
+            }
+            fn say(&self, _: &TurnWord, _: Duration) -> Result<Option<WordAck>, String> {
+                Ok(Some(WordAck { step: WordStep::Installing, turn: "T0".into(), ack: true, acted: true }))
+            }
+        }
+        let (h, t) = (Other(hub(yes(), yes(), Some(true))), till());
+        take_turn(&h, &t, "1.2.3").unwrap();
+        assert!(!t.did("installer") && t.gave_back());
+    }
+
+    #[test]
+    fn a_second_question_with_no_yes_installs_nothing_and_never_confirms_again() {
+        // Unanswered: the shell cannot know whether the yes was given, so it gives the turn back.
+        let (h, t) = (hub(yes(), Err("server_timeout".into()), Some(true)), till());
+        assert!(matches!(take_turn(&h, &t, "1.2.3"), Ok(TurnOutcome::Waits { .. })));
+        assert!(!t.did("held") && !t.did("installer") && t.gave_back());
+        // Any no ends the turn on the hub (F5): asked again after its retryAfterSec, nothing held.
+        for reason in ["sells", "server_on_trial", "receipt_open", "stale", "taken_back", "stopped"] {
+            let no = Ok(TurnAnswer::No { reason: reason.into(), retry_after_secs: 30 });
+            let (h, t) = (hub(yes(), no, Some(true)), till());
+            assert_eq!(take_turn(&h, &t, "1.2.3"), Ok(TurnOutcome::Waits { reason: reason.into(), retry_after_secs: 30 }));
+            assert!(!t.did("held") && !t.did("installer"));
+            assert_eq!(h.questions.borrow().iter().filter(|q| q.step == "confirm").count(), 1, "{reason}: never confirmed again");
+        }
+    }
+
+    #[test]
+    fn not_now_gives_the_turn_back_and_asks_no_second_question() {
+        let (h, mut t) = (hub(yes(), yes(), Some(true)), till());
+        t.go = false;
+        assert_eq!(take_turn(&h, &t, "1.2.3"), Ok(TurnOutcome::NotNow));
+        assert!(t.gave_back() && !t.did("installer"));
+        assert!(h.questions.borrow().iter().all(|q| q.step == "ask"));
+    }
+
+    #[test]
+    fn a_command_in_flight_at_the_built_wait_gives_the_turn_back() {
+        let (h, mut t) = (hub(yes(), yes(), Some(true)), till());
+        t.idle = false;
+        assert_eq!(take_turn(&h, &t, "1.2.3"), Err(FISCAL_COMMAND_IN_FLIGHT.into()));
+        assert!(t.gave_back() && !t.did("installer"));
+        assert!(h.words.borrow().is_empty(), "installing is never said");
+    }
+
+    #[test]
+    fn an_installer_that_fails_gives_the_turn_back_and_carries_commands_again() {
+        let (h, mut t) = (hub(yes(), yes(), Some(true)), till());
+        t.installs = Err("install_failed: x".into());
+        assert_eq!(take_turn(&h, &t, "1.2.3"), Err("install_failed: x".into()));
+        assert!(t.did("handover_failed") && t.did("released") && t.gave_back());
+    }
+
+    #[test]
+    fn waits_for_its_turn_is_neither_a_deferral_nor_a_failure() {
+        let no = Ok(TurnAnswer::No { reason: "turn_held".into(), retry_after_secs: 60 });
+        let (h, t) = (hub(no, yes(), Some(true)), till());
+        assert_eq!(take_turn(&h, &t, "1.2.3"), Ok(TurnOutcome::Waits { reason: "turn_held".into(), retry_after_secs: 60 }));
+        assert!(t.events.borrow().is_empty() && t.kept.borrow().is_empty(), "no notice, nothing held, nothing kept");
+
+        // A promise told to wait counts no deferral and no failure, and asks again after the time.
+        let p = Pending::default();
+        p.waits("1.2.3", Origin::Auto, T0, 60);
+        let r = p.request().unwrap();
+        assert_eq!((r.failures, r.last_error.as_deref(), p.deferrals.count()), (0, None, 0));
+        let step = |now, kept| request_step(&r, now, RUNNING, TillState::Idle, false, true, kept);
+        assert_eq!(step(T0 + 59, false), RequestStep::Wait);
+        assert_eq!(step(T0 + 60, false), RequestStep::Attempt);
+        // The hub's `desktop:update`: at once.
+        p.ask_now();
+        assert_eq!(request_step(&p.request().unwrap(), T0 + 1, RUNNING, TillState::Idle, false, true, false), RequestStep::Attempt);
+    }
+
+    const T0: i64 = 1_800_000_000;
+    const RUNNING: u64 = START_COOLDOWN_SECS + 1;
+
+    #[test]
+    fn the_turn_is_asked_again_only_once_its_word_is_acknowledged() {
+        let (h, mut t) = (hub(yes(), yes(), Some(true)), till());
+        t.kept_before = true;
+        assert!(matches!(take_turn(&h, &t, "1.2.3"), Ok(TurnOutcome::Waits { ref reason, .. }) if reason == "word_kept"));
+        assert!(h.questions.borrow().is_empty());
+        let r = InstallRequest::new("1.2.3", Origin::Auto, T0);
+        assert_eq!(request_step(&r, T0 + 1, RUNNING, TillState::Idle, false, true, true), RequestStep::Wait);
+    }
+
+    #[test]
+    fn no_turn_and_no_answer() {
+        let (h, t) = (hub(Ok(TurnAnswer::NoTurn), yes(), Some(true)), till());
+        assert_eq!(take_turn(&h, &t, "1.2.3"), Ok(TurnOutcome::NoTurn));
+        let (h, t) = (hub(Err("server_unreachable".into()), yes(), Some(true)), till());
+        assert_eq!(take_turn(&h, &t, "1.2.3"), Ok(TurnOutcome::Waits { reason: "no_answer".into(), retry_after_secs: ASK_AGAIN_SECS }));
+        assert!(t.kept.borrow().is_empty() && t.events.borrow().is_empty());
+    }
+
+    #[test]
+    fn every_word_names_its_turn_and_the_words_of_an_install_their_version() {
+        let (h, t) = (hub(yes(), yes(), Some(false)), till());
+        take_turn(&h, &t, "1.2.3").unwrap();
+        let qs = h.questions.borrow();
+        assert_eq!((qs[0].step, qs[0].turn.as_deref(), qs[0].version.as_str()), ("ask", None, "1.2.3"));
+        assert_eq!((qs[1].step, qs[1].turn.as_deref(), qs[1].version.as_str()), ("confirm", Some("T1"), "1.2.3"));
+        assert!(qs.iter().all(|q| q.window.as_ref().is_some_and(|w| w.open)), "both questions say the window");
+        let mut words: Vec<TurnWord> = h.words.borrow().clone();
+        words.extend(t.kept.borrow().iter().cloned());
+        let mut s = TurnState { installing: Some(Held { turn: "T1".into(), version: "1.2.3".into() }), ..Default::default() };
+        s.at_start("1.2.3", T0);
+        s.at_ui("1.2.3", T0);
+        s.verdict_due = Some(Held { turn: "T1".into(), version: "1.2.3".into() });
+        s.at_ui("1.2.2", T0);
+        words.extend(s.kept.iter().map(|k| k.word.clone()));
+        assert!(words.len() >= 6, "{words:?}");
+        for w in &words {
+            assert_eq!(w.turn, "T1", "{w:?}");
+            let v = serde_json::json!(w);
+            assert_eq!(v["turn"], "T1");
+            if w.step == WordStep::GiveBack {
+                assert!(v.get("version").is_none());
+            } else {
+                assert!(v["version"].is_string(), "{w:?}");
+            }
+        }
+        let first = serde_json::json!(Question::ask("1.2.3", true, None));
+        assert_eq!((first["wayBack"].as_bool(), first["atStart"].as_bool(), first["startInstall"].as_bool()), (Some(true), Some(false), Some(false)));
+    }
+
+    #[test]
+    fn started_the_verdict_and_a_turn_given_back_are_kept_until_acknowledged() {
+        let mut s = TurnState { installing: Some(Held { turn: "T1".into(), version: "1.2.3".into() }), ..Default::default() };
+        s.at_start("1.2.3", T0);
+        assert_eq!(s.word_to_say(), Some(&TurnWord::started("T1", "1.2.3")));
+        // Not acknowledged, of another turn, of another step: kept.
+        for ack in [
+            WordAck { step: WordStep::Started, turn: "T1".into(), ack: false, acted: false },
+            WordAck { step: WordStep::Started, turn: "T0".into(), ack: true, acted: true },
+            WordAck { step: WordStep::GiveBack, turn: "T1".into(), ack: true, acted: true },
+        ] {
+            assert!(!s.heard(&ack));
+            assert_eq!(s.word_to_say(), Some(&TurnWord::started("T1", "1.2.3")));
+        }
+        // An acknowledgement with `acted: false` (a word the hub had no use for) still ends it.
+        assert!(s.heard(&WordAck { step: WordStep::Started, turn: "T1".into(), ack: true, acted: false }));
+        assert_eq!(s.word_to_say(), None);
+        s.at_ui("1.2.3", T0);
+        assert_eq!(s.word_to_say(), Some(&TurnWord::passed("T1", "1.2.3")));
+        // Said again every 15 seconds.
+        assert!(say_due(None) && !say_due(Some(14)) && say_due(Some(15)));
+        // An install that did not take gives the turn back; a rollback says so, then `started`.
+        let mut s = TurnState { installing: Some(Held { turn: "T2".into(), version: "1.2.3".into() }), ..Default::default() };
+        s.at_start("1.2.2", T0);
+        assert_eq!(s.word_to_say(), Some(&TurnWord::give_back("T2")));
+        assert!(s.verdict_due.is_none());
+        let mut s = TurnState { verdict_due: Some(Held { turn: "T3".into(), version: "1.2.3".into() }), ..Default::default() };
+        s.at_ui("1.2.2", T0);
+        let kept: Vec<_> = s.kept.iter().map(|k| k.word.clone()).collect();
+        assert_eq!(kept, [TurnWord::went_back("T3", "1.2.3", "1.2.2", "rolled_back"), TurnWord::started("T3", "1.2.2")]);
+        // A word never acknowledged in a day is dropped, so the till asks again one day.
+        assert!(s.drop_stale(T0 + KEPT_WORD_TTL_SECS).is_empty());
+        assert_eq!(s.drop_stale(T0 + KEPT_WORD_TTL_SECS + 1).len(), 2);
+    }
+
+    #[test]
+    fn the_report_counter_is_kept_across_starts() {
+        let dir = std::env::temp_dir().join(format!("lgr-b56-seq-{}-{}", std::process::id(), now_unix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(next_seq_at(&dir), 1);
+        assert_eq!(next_seq_at(&dir), 2);
+        // A start reads it again from the disk.
+        assert_eq!(read_turn(&turn_path(&dir)).seq, 2);
+        let kept_word = change_turn_at(&turn_path(&dir), |t| {
+            t.keep(TurnWord::give_back("T1"), T0);
+            t.next_seq()
+        });
+        assert_eq!(kept_word, 3);
+        let again = read_turn(&turn_path(&dir));
+        assert_eq!((again.seq, again.word_to_say()), (3, Some(&TurnWord::give_back("T1"))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_report_carries_its_number_the_window_the_word_and_the_wait() {
+        let mut body = serde_json::json!({ "appVersion": "1.2.2" });
+        ReportExtras { seq: 7, window: None, turn: None, update_wait: None }.apply(&mut body);
+        assert_eq!((body["seq"].as_u64(), body["updateWait"].is_null()), (Some(7), true));
+        assert!(body.get("turn").is_none() && body.get("window").is_none());
+        let extras = ReportExtras {
+            seq: 8,
+            window: Some(WindowWord { open: false, since: "2026-12-20T10:00:00Z".into() }),
+            turn: Some(TurnWord::give_back("T1")),
+            update_wait: Some(UpdateWait { version: "1.2.3".into(), since: "2026-12-19T10:00:00Z".into() }),
+        };
+        extras.apply(&mut body);
+        assert_eq!(body["window"], serde_json::json!({ "open": false, "since": "2026-12-20T10:00:00Z" }));
+        assert_eq!(body["turn"], serde_json::json!({ "step": "give_back", "turn": "T1" }));
+        assert_eq!(body["updateWait"]["since"], "2026-12-19T10:00:00Z");
+    }
+
+    #[test]
+    fn a_fetched_version_says_since_when_it_waits() {
+        let mut s = TurnState::default();
+        s.waiting("1.2.3", "A");
+        s.waiting("1.2.3", "B");
+        assert_eq!(s.wait_now(Some("1.2.3")), Some(UpdateWait { version: "1.2.3".into(), since: "A".into() }));
+        assert_eq!(s.wait_now(None), None, "no promise: nothing waits");
+        s.waiting("1.2.4", "C");
+        assert_eq!(s.wait.as_ref().map(|w| w.since.as_str()), Some("C"), "another version waits from now");
+        s.at_start("1.2.4", T0);
+        assert_eq!(s.wait, None, "installed: no longer waits");
+    }
+
+    #[test]
+    fn the_hubs_answers_are_read_as_the_protocol_says() {
+        let p = |s: &str| parse_turn_answer(&serde_json::from_str(s).unwrap());
+        assert_eq!(p(r#"{"answer":"yes","turn":"u-1","version":"1.2.3"}"#), Some(TurnAnswer::Yes { turn: "u-1".into() }));
+        assert_eq!(p(r#"{"answer":"no","reason":"first_till","retryAfterSec":60}"#), Some(TurnAnswer::No { reason: "first_till".into(), retry_after_secs: 60 }));
+        assert_eq!(p(r#"{"answer":"no","reason":"sells","retryAfterSec":0}"#), Some(TurnAnswer::No { reason: "sells".into(), retry_after_secs: 5 }));
+        assert_eq!(p(r#"{"answer":"no"}"#), Some(TurnAnswer::No { reason: "busy".into(), retry_after_secs: ASK_AGAIN_SECS }));
+        assert_eq!(p(r#"{"answer":"no_turn"}"#), Some(TurnAnswer::NoTurn));
+        assert_eq!(p(r#"{"answer":"yes"}"#), None, "a yes that names no turn is no answer");
+        assert_eq!(p(r#"{"answer":"maybe"}"#), None);
+        let ack: WordAck = serde_json::from_str(r#"{"step":"installing","turn":"u-1","ack":true,"acted":true}"#).unwrap();
+        assert!(TurnWord::installing("u-1", "1.2.3").acknowledged_by(&ack));
+        assert!(!TurnWord::installing("u-2", "1.2.3").acknowledged_by(&ack));
+    }
+
+    #[test]
+    fn the_hubs_update_message_starts_the_check_now() {
+        let _ = take_check_now();
+        crate::presence::update_requested();
+        assert!(take_check_now());
+        assert!(!take_check_now(), "once");
+    }
+
+    #[test]
+    fn not_now_ends_the_notice_at_once() {
+        let n = Notice { shown: Mutex::new(None), not_now: AtomicBool::new(false) };
+        assert!(!n.press_not_now(), "no notice up");
+        n.show("1.2.3");
+        assert_eq!(n.shown().as_deref(), Some("1.2.3"));
+        assert!(n.press_not_now());
+        assert!(!n.wait(NOTICE_SECS));
+        assert_eq!(n.shown(), None);
+        n.show("1.2.3");
+        assert!(n.wait(0), "ran out: the install goes on");
     }
 }

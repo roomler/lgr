@@ -302,8 +302,17 @@ fn shell_ready(app: AppHandle, route: Option<String>) {
     // record a crash-looping version as the one to roll back TO.
     let running = app.package_info().version.to_string();
     update::change_state(&app, |s| s.mark_started(&running));
+    // B56: the version reached its UI: the verdict of the install under a turn that brought it.
+    update::change_turn(&app, |t| t.at_ui(&running, update::now_unix()));
+    update::say_now();
 
     // lgr#999 — and the installer it was installed from is the way back from now on.
+    // ⚠ B56: once a run. A version fetched and kept while this one runs is its candidate too, and a
+    // page of the shell loaded again must not throw it away (fetch once and keep).
+    static SETTLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if SETTLED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     let (Some(tail), Ok(dir)) = (install::rollback_tail(), paths::local_dir(&app)) else { return };
     let logger = &app.state::<AppState>().logger;
     match rollback::Kept::new(dir, tail).settle(&running) {
@@ -494,6 +503,84 @@ fn run_update_check(app: &AppHandle) -> Result<update::CheckResult, String> {
     })
 }
 
+/// B56 (#1287): *Not now* on the notice of an install in its turn. True when a notice was up.
+#[tauri::command]
+fn update_not_now(app: AppHandle) -> bool {
+    let up = update::NOTICE.press_not_now();
+    if up {
+        app.state::<AppState>().logger.info("update: Not now pressed on the notice");
+    }
+    up
+}
+
+/// B56: the version a notice is up for, for a page of the shell that loads while it is.
+#[tauri::command]
+fn update_notice() -> Option<String> {
+    update::NOTICE.shown()
+}
+
+/// B56 (#1287): what every report carries for the turn: its number (row 93, kept across starts), the
+/// till's window (row 40), the first word of the turn kept, and since when a fetched version waits.
+fn report_extras(app: &AppHandle) -> update::ReportExtras {
+    let promised = app.state::<AppState>().pending.request().map(|r| r.version);
+    let now = update::now_unix();
+    let logger = &app.state::<AppState>().logger;
+    update::change_turn(app, |t| {
+        for w in t.drop_stale(now) {
+            logger.warn(&format!("update: the hub never acknowledged {:?} of turn {}; it is no longer said", w.step, w.turn));
+        }
+        update::ReportExtras {
+            seq: t.next_seq(),
+            window: presence::window_word(),
+            turn: t.word_to_say().cloned(),
+            update_wait: t.wait_now(promised.as_deref()),
+        }
+    })
+}
+
+/// B56: the hub's answer to the word a report carried. A word is forgotten only when the hub
+/// acknowledges that very word; until then it is said again every 15 seconds.
+fn heard_word(app: &AppHandle, said: Option<&update::TurnWord>, answer: Option<&update::WordAck>) {
+    let (Some(word), Some(ack)) = (said, answer) else { return };
+    let logger = &app.state::<AppState>().logger;
+    if update::change_turn(app, |t| t.heard(ack)) {
+        logger.info(&format!("presence: the hub has {:?} of turn {} (acted: {})", word.step, word.turn, ack.acted));
+    } else {
+        logger.warn(&format!("presence: the hub did not acknowledge {:?} of turn {}; it is said again", word.step, word.turn));
+    }
+}
+
+/// B56 (#1287): the turn's reporter. It watches the till's window and reports again when it opens or
+/// closes (row 40), and says a kept word (`started`, the verdict, the turn given back) at once and
+/// then every 15 seconds until the hub acknowledges it.
+fn start_turn_reporter(app: &AppHandle) {
+    let handle = app.clone();
+    let stop = app.state::<AppState>().stop.clone();
+    std::thread::spawn(move || {
+        let mut said: Option<std::time::Instant> = None;
+        while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+            let window_moved = presence::set_window(handle.get_webview_window(web::WEB_LABEL).is_some());
+            let kept = update::change_turn(&handle, |t| t.word_to_say().is_some());
+            let now = update::take_say_now();
+            let due = kept && (now || update::say_due(said.map(|t| t.elapsed().as_secs())));
+            if stored_registered() && (window_moved || due) {
+                if kept {
+                    said = Some(std::time::Instant::now());
+                }
+                let url = settings::load(&handle).server_url;
+                let version = handle.package_info().version.to_string();
+                let extras = report_extras(&handle);
+                let word = extras.turn.clone();
+                match enroll::report_self_with(&url, &version, &bridge::visible_ports(), None, &extras) {
+                    Ok(reported) => heard_word(&handle, word.as_ref(), reported.turn.as_ref()),
+                    Err(e) => handle.state::<AppState>().logger.warn(&format!("presence: the turn's report failed: {e}; it is sent again")),
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    });
+}
+
 /// Install a version the hub offered, if now is a safe moment (FR-14.28).
 ///
 /// ⚠ `deferred` is a promise, and the shell keeps it (lgr#976): the press becomes an
@@ -514,6 +601,8 @@ fn install_update(app: AppHandle, version: String) -> Result<String, String> {
 
     match update::try_install(&app, &running, &version, till, in_flight, &state.pending, origin) {
         Ok(update::UpdateAction::Install) => Ok("installing".into()),
+        // B56: waits for its turn: neither a deferral nor a failure, and the shell keeps asking.
+        Ok(update::UpdateAction::Wait) => Ok("waits_for_turn".into()),
         Ok(update::UpdateAction::Defer) => {
             // ⚠ In the log as well as on the screen: whoever reads a till's log afterwards has to see
             // that Install was pressed and put off (lgr#976).
@@ -565,18 +654,35 @@ fn start_auto_update(app: &AppHandle) {
             }
             // ⚠ An unregistered desktop has no token to fetch the manifest with; asking anyway
             // would log a refusal every four hours on a machine that is simply not set up yet.
+            // B56: the hub's `desktop:update`: a waiting promise asks at once, and the check runs now.
+            let asked = update::take_check_now();
+            if asked {
+                handle.state::<AppState>().pending.ask_now();
+            }
             if stored_registered() {
                 keep_promise(&handle, enabled, started.elapsed().as_secs());
-                let due = update::auto_check_due(enabled, started.elapsed().as_secs(), last.map(|t| t.elapsed().as_secs()));
+                let due = asked || update::auto_check_due(enabled, started.elapsed().as_secs(), last.map(|t| t.elapsed().as_secs()));
                 // ⚠ Not while a promise is open: it owns the retries, and a check of the same offer would
                 // spend a second attempt of the same deferral limit.
                 if due && handle.state::<AppState>().pending.request().is_none() {
                     last = Some(std::time::Instant::now());
-                    auto_update_once(&handle);
+                    if enabled {
+                        auto_update_once(&handle);
+                    } else if let Err(e) = run_update_check(&handle) {
+                        // Automatic updates off: the hub's request checks, and installs nothing.
+                        handle.state::<AppState>().logger.warn(&format!("update check: {e}"));
+                    }
                 }
             }
-            // Short ticks so Quit is not held up and a changed setting is seen within seconds.
-            std::thread::sleep(std::time::Duration::from_secs(15));
+            // Short ticks so Quit is not held up and a changed setting is seen within seconds; and
+            // B56's `desktop:update` within one of them.
+            for _ in 0..15 {
+                if stop.load(std::sync::atomic::Ordering::SeqCst) || update::take_check_now() {
+                    update::check_now();
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
         }
     });
 }
@@ -623,7 +729,8 @@ fn keep_promise(app: &AppHandle, auto_enabled: bool, secs_since_start: u64) {
     let till = st.bridge.till_state();
     let in_flight = st.bridge.is_busy();
     let (p, v) = (req.origin.log_prefix(), req.version.as_str());
-    match update::request_step(&req, now, secs_since_start, till, in_flight, auto_enabled) {
+    let word_kept = update::change_turn(app, |t| t.word_to_say().is_some());
+    match update::request_step(&req, now, secs_since_start, till, in_flight, auto_enabled, word_kept) {
         update::RequestStep::Wait => {}
         update::RequestStep::Withdraw(reason) => {
             st.pending.withdraw(v, reason, now);
@@ -649,6 +756,8 @@ fn keep_promise(app: &AppHandle, auto_enabled: bool, secs_since_start: u64) {
                     update::MAX_DEFERRALS
                 )),
                 Ok(update::UpdateAction::Install) => st.logger.info(&format!("{p}: installing {v}")),
+                // B56: logged by `try_install`; the promise says when to ask again.
+                Ok(update::UpdateAction::Wait) => {}
                 // The other path is installing it right now; the promise is untouched.
                 Err(e) if e == update::INSTALL_IN_PROGRESS => {}
                 Err(e) => {
@@ -691,6 +800,8 @@ fn auto_update_once(app: &AppHandle) {
         Ok(update::UpdateAction::Install) => {
             st.logger.info(&format!("auto-update: installing {version}"));
         }
+        // B56: waits for its turn; logged by `try_install`.
+        Ok(update::UpdateAction::Wait) => {}
         Err(e) if e == update::INSTALL_IN_PROGRESS => {}
         Err(e) => {
             st.logger.warn(&format!("auto-update: {version} not installed: {e}"));
@@ -1182,8 +1293,12 @@ fn start_presence(app: &AppHandle) {
                     // without a way back) rides along until the hub says it has it.
                     let recovery = update::load_state(&reporter).report;
                     let logger = &reporter.state::<AppState>().logger;
-                    match enroll::report_self(&url, &version, &ports, recovery.as_ref()) {
+                    // B56: the report's number, the window, the word of the turn and the wait.
+                    let extras = report_extras(&reporter);
+                    let said = extras.turn.clone();
+                    match enroll::report_self_with(&url, &version, &ports, recovery.as_ref(), &extras) {
                         Ok(reported) => {
+                            heard_word(&reporter, said.as_ref(), reported.turn.as_ref());
                             match reported.start_path {
                                 None => logger.info("presence: self reported"),
                                 // #328: an admin's assignment since the last report. Open LGR lands
@@ -1245,8 +1360,9 @@ fn start_presence(app: &AppHandle) {
                 show_main(&handle, Some("overview"));
             }
             presence::Event::UpdateRequested => {
-                // C13 acts on this; recorded now so the path is not invented later.
-                handle.state::<AppState>().logger.info("presence: update requested by server");
+                // B56: the update loop checks now (`presence::update_requested`), and a till that
+                // waits for its turn asks again at once.
+                handle.state::<AppState>().logger.info("presence: update requested by server: checking now");
                 let _ = handle.emit_to("main", "shell:update-requested", ());
             }
             presence::Event::Disconnected(reason, why) => {
@@ -1881,6 +1997,8 @@ fn main() {
             open_lgr,
             print_lgr,
             check_for_updates,
+            update_not_now,
+            update_notice,
             install_update,
             rotate_desktop_key,
             discover_servers,
@@ -1964,8 +2082,14 @@ fn main() {
             // FR-14.28 / lgr#999 — the crash-loop count is the start guard's, at the top of `main()`
             // (`start_guard`), and cleared at `shell_ready`.
 
+            // B56 (#1287): the words an install under a turn left to say (`started`, or the turn given
+            // back when the install did not take).
+            let running = handle.package_info().version.to_string();
+            update::change_turn(&handle, |t| t.at_start(&running, update::now_unix()));
+
             start_registered_services(&handle);
             start_auto_update(&handle);
+            start_turn_reporter(&handle);
 
             handle.state::<AppState>().logger.info("setup complete");
             Ok(())
@@ -2303,9 +2427,11 @@ fn report_early(dir: &std::path::Path, state_path: &std::path::Path, running: &s
         pin_master(m);
     }
     let (server, version, path) = (s.server_url, running.to_string(), state_path.to_path_buf());
+    // B56 (row 93): every report carries its number, kept beside the state.
+    let seq = update::next_seq_at(state_path.parent().unwrap_or(dir));
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let sent = enroll::report_recovery(&server, &version, &report, EARLY_REPORT_TIMEOUT);
+        let sent = enroll::report_recovery(&server, &version, &report, seq, EARLY_REPORT_TIMEOUT);
         if matches!(sent, Ok(true)) {
             update::change_state_at(&path, |st| st.report_delivered(&report));
         }

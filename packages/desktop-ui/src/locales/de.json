@@ -80,7 +80,8 @@
         "managed": "Updates für diesen Computer installiert, wer ihn verwaltet"
       },
       "autoUpdateOn": "Automatische Updates sind aktiviert.",
-      "autoUpdateOff": "Automatische Updates sind deaktiviert. Updates werden nur installiert, wenn Sie auf Installieren klicken."
+      "autoUpdateOff": "Automatische Updates sind deaktiviert. Updates werden nur installiert, wenn Sie auf Installieren klicken.",
+      "updateWaitsForTurn": "Wartet, bis es an der Reihe ist: Eine andere Kasse des Geschäfts wird aktualisiert, oder diese Kasse wird benutzt. Das Update installiert sich von selbst, sobald es an der Reihe ist."
     },
     "registration": {
       "label": "Registrierung",
@@ -229,6 +230,11 @@
     "notInShell": {
       "title": "Im Browser geöffnet",
       "body": "Diese Seiten gehören zur App LGR Desktop. Im Browser werden sie angezeigt, aber nichts kann die Einstellungen dieser Maschine lesen, daher bleiben die Werte leer."
+    },
+    "notice": {
+      "title": "LGR Desktop wird gleich aktualisiert",
+      "body": "LGR Desktop wird in {seconds} Sekunden auf {version} aktualisiert. Die Kasse ist in etwa einer Minute wieder bereit.",
+      "notNow": "Nicht jetzt"
     }
   }
 }

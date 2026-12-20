@@ -495,12 +495,16 @@ fn keep_the_way_back(
 ///
 /// `origin` names who asked in the log: `update:` for a press of Install, `auto-update:` for the
 /// background loop (lgr#976).
+///
+/// B56 (#1287): the shell fetches once and keeps (a later attempt verifies the kept bytes again and
+/// does not download again), then takes its turn (`update::take_turn`): the installer starts only on
+/// the hub's acknowledgement of `installing`. A hub with no turn to give is answered as built.
 pub fn install(
     app: &tauri::AppHandle,
     server_url: &str,
     version: &str,
     origin: crate::update::Origin,
-) -> Result<(), String> {
+) -> Result<crate::update::TurnOutcome, String> {
     use tauri_plugin_updater::UpdaterExt;
 
     let log = origin.log_prefix();
@@ -516,8 +520,10 @@ pub fn install(
     }
 
     let token = crate::enroll::mint_token(server_url).map_err(|e| e.to_string())?;
+    // B56: `turn=1` says this shell asks for its turn before it installs. Without it the hub takes it
+    // for a shell from before the turn, and this very request would take the turn for it (row 71).
     let url = url::Url::parse(&format!(
-        "{}/api/desktop/v1/update?platform={target}&current={running}",
+        "{}/api/desktop/v1/update?platform={target}&current={running}&turn=1",
         server_url.trim_end_matches('/'),
     ))
     .map_err(|e| e.to_string())?;
@@ -575,12 +581,18 @@ pub fn install(
         return Err(format!("offer_changed: decided {version}, hub now offers {}", update.version));
     }
 
-    // The plugin verifies minisign here too; `verify_installer` repeats it with the version binding.
-    let bytes = tauri::async_runtime::block_on(update.download(|_, _| {}, || {}))
-        .map_err(|e| format!("download_failed: {e}"))?;
     let scratch = crate::paths::local_dir(app)?;
-    let proven = verify_installer(&bytes, &update.signature, version, &scratch)?;
     let logger = &app.state::<crate::AppState>().logger;
+    let bytes = match kept_fetch(&scratch, target, version) {
+        // B56: fetched once and kept; verified again, not downloaded again.
+        Some(bytes) => {
+            logger.info(&format!("{log}: {version} was fetched before; its kept bytes are verified again"));
+            bytes
+        }
+        // The plugin verifies minisign here too; `verify_installer` repeats it with the version binding.
+        None => tauri::async_runtime::block_on(update.download(|_, _| {}, || {})).map_err(|e| format!("download_failed: {e}"))?,
+    };
+    let proven = verify_installer(&bytes, &update.signature, version, &scratch)?;
     logger.info(&format!("{log}: {version} verified (minisign + {proven})"));
 
     // lgr#999 — the way back, kept before the way forward. `begin_attempt` has run, so the last
@@ -601,7 +613,26 @@ pub fn install(
         }
         None => None,
     };
+    // B56: kept where no rollback keeps it (macOS), so a later attempt does not download again.
+    if rollback_tail().is_none() {
+        if let Some(tail) = artifact_tail(target) {
+            let _ = crate::rollback::Kept::new(scratch.clone(), tail).store(crate::rollback::Role::Candidate, version, &bytes, &update.signature);
+        }
+    }
 
+    let till = TillHere {
+        app,
+        version,
+        way_back: rollback_tail().is_some() && unkept.is_none(),
+        handover: std::cell::RefCell::new(Some((update, bytes, unkept))),
+        log,
+    };
+    let outcome = crate::update::take_turn(&HubHere { server_url, version: &running, dir: scratch.clone() }, &till, version)?;
+    if outcome != crate::update::TurnOutcome::NoTurn {
+        return Ok(outcome);
+    }
+    // No turn on this hub (one from before the turn, or the cloud asked not at its start): as built.
+    logger.info(&format!("{log}: the hub gives no turn; {version} installs as built"));
     // ⚠ lgr#1000 — the bridge's bounded wait, as a quit's (`prepare_exit`), right before the
     // installer replaces the app. The decision refused a command in flight, but the download took
     // time, and a sale may have started since. Unlike a quit, an update past the bound does NOT go
@@ -609,7 +640,149 @@ pub fn install(
     if !app.state::<crate::AppState>().bridge.wait_until_idle(crate::bridge::EXIT_WAIT) {
         return Err(crate::update::FISCAL_COMMAND_IN_FLIGHT.into());
     }
+    let (update, bytes, unkept) = till.handover.take().ok_or("install_in_progress")?;
+    hand_over(app, update, bytes, unkept, version, log).map(|()| crate::update::TurnOutcome::Installed)
+}
 
+/// B56: the bytes of `version` fetched before and kept (`candidate_<version>…`), if they are there.
+/// ⚠ Read only: the caller verifies them again exactly as fresh bytes.
+fn kept_fetch(dir: &std::path::Path, target: &str, version: &str) -> Option<Vec<u8>> {
+    let kept = crate::rollback::Kept::new(dir.to_path_buf(), artifact_tail(target)?).find(crate::rollback::Role::Candidate)?;
+    if !crate::update::same_version(&kept.version, version) {
+        return None;
+    }
+    std::fs::read(&kept.installer).ok()
+}
+
+/// The hub, as the turn asks it: `POST /turn`, and a word on `PUT /self`.
+struct HubHere<'a> {
+    server_url: &'a str,
+    version: &'a str,
+    /// Where the report counter is kept.
+    dir: std::path::PathBuf,
+}
+
+/// The questions' own deadline: the notice waits on them, and a till waits on the notice.
+const QUESTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+impl crate::update::TurnHub for HubHere<'_> {
+    fn ask(&self, q: &crate::update::Question) -> Result<crate::update::TurnAnswer, String> {
+        crate::enroll::turn_question(self.server_url, q, QUESTION_TIMEOUT)
+            .map(|a| a.unwrap_or(crate::update::TurnAnswer::NoTurn))
+            .map_err(|e| e.to_string())
+    }
+
+    fn confirm(&self, q: &crate::update::Question) -> Result<crate::update::TurnAnswer, String> {
+        // ⚠ A route that is gone between the two questions is no answer, never a "no turn".
+        match crate::enroll::turn_question(self.server_url, q, QUESTION_TIMEOUT) {
+            Ok(Some(a)) => Ok(a),
+            Ok(None) => Err("turn_route_gone".into()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn say(&self, word: &crate::update::TurnWord, within: std::time::Duration) -> Result<Option<crate::update::WordAck>, String> {
+        let extras = crate::update::ReportExtras {
+            seq: crate::update::next_seq_at(&self.dir),
+            window: crate::presence::window_word(),
+            turn: Some(word.clone()),
+            update_wait: None,
+        };
+        // The word's own 10 seconds after a credential minted as built (20 s, twice at most): 50 in all.
+        let put = within.saturating_sub(std::time::Duration::from_secs(40)).max(std::time::Duration::from_secs(1));
+        crate::enroll::report_self_within(self.server_url, self.version, &crate::bridge::visible_ports(), None, &extras, put)
+            .map(|r| r.turn)
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// What the installer is handed: the plugin's update, its verified bytes, and what it owes the hub.
+type Handover = (tauri_plugin_updater::Update, Vec<u8>, Option<crate::update::RecoveryReport>);
+
+/// The till, as the turn uses it.
+struct TillHere<'a> {
+    app: &'a tauri::AppHandle,
+    version: &'a str,
+    way_back: bool,
+    handover: std::cell::RefCell<Option<Handover>>,
+    log: &'static str,
+}
+
+impl crate::update::TurnTill for TillHere<'_> {
+    fn word_kept(&self) -> bool {
+        crate::update::change_turn(self.app, |t| t.word_to_say().is_some())
+    }
+
+    fn window(&self) -> Option<crate::update::WindowWord> {
+        crate::presence::window_word()
+    }
+
+    fn way_back(&self) -> bool {
+        self.way_back
+    }
+
+    fn notice(&self, version: &str) -> bool {
+        use tauri::Emitter;
+        crate::update::NOTICE.show(version);
+        let _ = self.app.emit_to("main", "shell:update-notice", serde_json::json!({ "version": version, "seconds": crate::update::NOTICE_SECS }));
+        // Over the till's window: the shell's own, brought to the front.
+        if let Some(w) = self.app.get_webview_window("main") {
+            let _ = w.show();
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+        }
+        let go = crate::update::NOTICE.wait(crate::update::NOTICE_SECS);
+        let _ = self.app.emit_to("main", "shell:update-notice-end", go);
+        let st = self.app.state::<crate::AppState>();
+        st.logger.info(&format!("{}: the notice for {version} {}", self.log, if go { "ran out: asking again" } else { "was put off: Not now" }));
+        go
+    }
+
+    fn hold_when_idle(&self) -> bool {
+        let held = self.app.state::<crate::AppState>().bridge.hold_when_idle(crate::bridge::EXIT_WAIT);
+        if held {
+            self.app.state::<crate::AppState>().logger.info(&format!("{}: the till is updating: new fiscal commands are refused", self.log));
+        }
+        held
+    }
+
+    fn release(&self) {
+        self.app.state::<crate::AppState>().bridge.release_hold();
+        self.app.state::<crate::AppState>().logger.info(&format!("{}: the till carries fiscal commands again", self.log));
+    }
+
+    fn keep(&self, word: crate::update::TurnWord) {
+        self.app.state::<crate::AppState>().logger.info(&format!("{}: kept until the hub has it: {:?} of turn {}", self.log, word.step, word.turn));
+        let now = crate::update::now_unix();
+        crate::update::change_turn(self.app, |t| t.keep(word, now));
+        // Said at once, then every 15 seconds until acknowledged (`main.rs`, the turn's reporter).
+        crate::update::say_now();
+    }
+
+    fn handing_over(&self, turn: &str, version: &str) {
+        let held = crate::update::Held { turn: turn.to_string(), version: version.to_string() };
+        crate::update::change_turn(self.app, |t| t.installing = Some(held));
+    }
+
+    fn handover_failed(&self) {
+        crate::update::change_turn(self.app, |t| t.installing = None);
+    }
+
+    fn install(&self) -> Result<(), String> {
+        let (update, bytes, unkept) = self.handover.borrow_mut().take().ok_or("install_in_progress")?;
+        hand_over(self.app, update, bytes, unkept, self.version, self.log)
+    }
+}
+
+/// The installer, with what an install owes the hub written first. On Windows a success never returns.
+fn hand_over(
+    app: &tauri::AppHandle,
+    update: tauri_plugin_updater::Update,
+    bytes: Vec<u8>,
+    unkept: Option<crate::update::RecoveryReport>,
+    version: &str,
+    log: &str,
+) -> Result<(), String> {
     // lgr#999 — an update installed without the way back says so, once: written BEFORE the
     // install, because on Windows the plugin exits this process from inside it. The newest report
     // is the one the hub needs; if the install fails, nothing was installed without a net, and
