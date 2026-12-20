@@ -2145,6 +2145,17 @@ ending in 3. The supervisor wakes the helper for `update apply`'s switch while t
 before, never once the switch is made. `update install-bundle --start` no longer stops the service itself: while it
 runs the switch is handed to the helper, and with nothing running it is started through `ensure_serving`.
 
+A fresh review of that change (#1414's follow-up) found two gaps, mended before the cut. The three checks of whether a
+start was taken up (`update back`, `update apply`, `install-bundle --start`) never ran under a test, because the
+tests' machine ignored them; it now runs a scripted helper run and answers by each command's own check, and a test per
+command proves the check reads what the run did. On Windows a person's `Stop-Service` of the helper, followed by an
+error later in its run (a lock wait that ran out, a save that failed), ended the service with an error, and the failure
+actions the helper had set restarted it a minute later; the service now reports success whenever a stop was asked.
+`update apply` also lets its update lock go before it starts the helper, as `update back` does, so the helper's run
+takes the switch up at once instead of waiting for the command. Two limits are written down rather than fixed: a run
+that fails at once is restarted a minute apart while the mark stands, and a reinstall of the same version with
+`--start` restarts nothing, on purpose.
+
 ## The people a linked server made before invitations get their person (2026-12-20, FR-20.42, A.6.8, B40)
 
 Before B29 a linked server made people itself ("Add user"). Such a person lived only on the server; the cloud's copy

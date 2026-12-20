@@ -81,7 +81,9 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 - ⚠ **A person's command NEVER stops the service (mend 7, F1)**: `update back` (`helper.rs#back_with`) and `update
   apply` while the service runs (`switch_by_hand`) ask, make the person's waits (60 s in flight, called off; the
   silent API's second yes) BEFORE the mark, write the mark under the lock, let it go, start the helper (a service of
-  its own) and then only follow it, read only (`helper.rs#follow`). The helper makes it by its resume path
+  its own) and then only follow it, read only (`helper.rs#follow`). ⚠ Never hand over under the update lock: the
+  helper's run takes it at its first turn, and could take nothing up meanwhile (`update apply` let `apply`'s lock
+  go only since #1414's W2: `switch_by_hand`'s `lock`). The helper makes it by its resume path
   (`reconcile`, then `back_watch` or the attempt's watch). Never add a stop to a CLI path: on Windows the stop waits up
   to `HELPER_STOP_WAIT`, and a console that dies in it left nothing running and nothing to start it. A way back's
   mark is woken for by the version left's supervisor; since #1414 `update apply`'s attempt is too
@@ -150,10 +152,19 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   restarts a minute apart, the non-crash flag on), on while a switch, a way back, a return not judged or a start
   owed with nothing running is marked, off otherwise; never a timer or a task, which would need a unit of its own
   kept in step with the version the helper's pointer names. A person's stop (`systemctl stop`, `Stop-Service`,
-  the MSI's) is never restarted, on either platform, and `back_word` says so when the version gone back to
-  predates the wake (`MARK_WAKE_SINCE`, 0.1.17). ⚠ Never write `Restart=` for the oneshot below systemd 244
-  (`pointer::SYSTEMD_ONESHOT_RESTART`): an older one refuses to load the unit, and the helper never runs again.
-  The drop-in goes with `service uninstall` and the postrm on a removal.
+  the MSI's, a shutdown) is never restarted, on either platform, and `back_word` says so when the version gone
+  back to predates the wake (`MARK_WAKE_SINCE`, 0.1.17). Each holds it its own way: systemd never restarts a unit
+  after a stop it was asked, whatever its exit; the SCM restarts on ANY `STOPPED` with an error (the non-crash
+  flag), so ⚠ the Windows service reports 0 whenever a stop was asked, whatever its run then returned
+  (`helper.rs#service_exit`, #1414 W2): never report the run's error after `STOP` as `ServiceSpecific`. ⚠ Never
+  write `Restart=` for the oneshot below systemd 244 (`pointer::SYSTEMD_ONESHOT_RESTART`): an older one refuses to
+  load the unit, and the helper never runs again. The drop-in goes with `service uninstall` and the postrm on a
+  removal.
+- Known limit (#1414 W2): **a run that fails at once restarts a minute apart, with no back-off, while the mark
+  stands** (an unreadable `state.json`; an attempt marked while `point_helper` keeps failing), a failure line in the
+  journal or `helper.log` each time. Not backed off: systemd 249 (Ubuntu 22.04) has no `RestartSteps`, and a
+  `StartLimitBurst` would refuse the supervisor's wake too until a `reset-failed`. The mark's cause is a person's to
+  fix; `update status` says it.
 - ⚠ **A start of the helper is checked** (#1414 F2, `World::hand_over`, `helper.rs#handed_over`): a start asked
   while a run ends merges into it (systemd's oneshot) or finds it running (the SCM), and nothing takes the mark up.
   A run seen holding its mark for `HAND_OVER_HOLD` (10 s), or the mark taken up, counts; a run seen and gone, or
@@ -161,7 +172,14 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   nothing was stopped, and what wakes the helper (the supervisor that runs, when it wakes for marks; else a
   person or the service's next start, never "the supervisor" while the service does not run, F3), and the command
   ends in `NOT_TAKEN_UP` (3) without following. A run that looked for an update while a way back was marked takes
-  it up before it ends (`marked_meanwhile`, `Turn::Done`).
+  it up before it ends (`marked_meanwhile`, `Turn::Done`). Each caller's `taken` (`back_with`, `switch_by_hand`,
+  `install_package`'s `Step::HandOver`) is under test: the tests' `Recorded.helper_run` scripts what the run did,
+  and the hand-over then answers by `taken` alone (#1414 W2); a test that sets only `not_taken` never reads it.
+- **The same version again with `--start` restarts nothing** (#1414 F5, intended): `package_steps` hands over
+  (`Save, PointHelper, HandOver`), `taken` holds at once (no attempt), and the helper's `reconcile` points the
+  service again only where its pointer is apart from the state. Nothing new is on disk to restart into; a person
+  who wants a restart asks it (`systemctl restart lgr-server`, `Restart-Service LGRServer`). On Windows the MSI
+  stops the service before and starts it after anyway.
 - ⚠ **An unreadable `HOME.json` refuses** the way back, `update apply` and `update status`'s answer for `update back`,
   naming the file (`ReleaseLines::read(...)?`), and closes the gate as busy (`updates.rs#desktop_line` returns
   `Err`): never `unwrap_or_default()` or a fallback to the kept line, which read it as a release that says nothing.
