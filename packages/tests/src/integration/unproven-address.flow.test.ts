@@ -28,7 +28,7 @@ import { getOrCreateUser } from 'services/biz/oauth.service'
  *   refresh families and on-prem credentials with it) and mails the activation link, through which the address's reader
  *   chooses theirs. An administrator's or a migrated password is left as it is (the coordinator's ruling: 81 of
  *   production's 94 active people sign in with one at an unproven address). Defence in depth: an invitation pinned to an
- *   address is neither listed to nor accepted by an account at it whose password is its registrant's (`address_unproven`).
+ *   address is neither listed to nor accepted by an account at it whose password is its registrant's (`invite_address_unproven`).
  * - Finding 3: a membership's activation code is 256 bits, spent after five wrong codes, and the route is throttled.
  * - Findings 5 to 8: a person's link is checked before the password is hashed; a refused code is spent; a membership's
  *   link never rotates a proven person's credentials; a provider's first proof clears the memberships' own links.
@@ -177,7 +177,7 @@ describe('#1411 finding 1, defence in depth: an invitation pinned to an address,
     expect(orgs.status).toBe(200)
     expect(orgs.body.invitations).toEqual([])
     const refused: any = await captureRejection(joinOrgByInvite(person._id, inviteX.code))
-    expect(refused?.code).toBe('address_unproven')
+    expect(refused?.code).toBe('invite_address_unproven')
     expect(await User.exists({ orgId: X.orgId, identityId: person._id })).toBeNull()
   })
 

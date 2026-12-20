@@ -210,6 +210,8 @@ describe('the refusals of this journey have texts, and no action that cannot wor
     expect(refusalAction('not_a_person', here)).toBe('signOut')
     // A join that no longer waits: the invitation is read again, and its card says where it stands.
     expect(refusalAction('invite_invalid', server)).toBe('reload')
+    // #1411 (mend 2): an invitation pinned to an address its registrant's password holds; a mailed reset proves it.
+    expect(refusalAction('invite_address_unproven', here)).toBe('forgotPassword')
     // FR-20 B40 (mend 4): the code's refusals need nothing beyond the card's own "Email a new code".
     const confirmations = ['confirmation_wrong', 'confirmation_spent', 'confirmation_attempts', 'confirmation_limit', 'confirmation_not_sent', 'address_unproven']
     for (const code of ['home_unavailable', 'org_home_elsewhere', 'membership_deactivated', 'bearer_required', 'kept_on_server', 'something_new', '', ...confirmations]) {

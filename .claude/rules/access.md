@@ -174,7 +174,7 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   people sign in with an `admin` or `legacy` password at one (store staff). Never add such a refusal; an admin's or
   migrated password is left alone everywhere, the switch-on too.
 - **An invitation pinned to an address is kept from an account at it holding its registrant's password**
-  (`account.service.ts#pinnedRefused`: unproven and `registration`): `joinOrgByInvite` refuses it (`address_unproven`,
+  (`account.service.ts#pinnedRefused`: unproven and `registration`): `joinOrgByInvite` refuses it (`invite_address_unproven`,
   403, the page offers "Forgot password") and `/auth/orgs` lists none. Scoped so: staff an admin made accept the
   invitations to their address once they changed the password (`self`), unproven as it is.
 - **A membership's activation code is 256 bits** (`code.dao.ts`, 43 characters of base64url; it was `nanoid(7)`; only

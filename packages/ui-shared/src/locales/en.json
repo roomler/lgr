@@ -6398,7 +6398,7 @@
       "membership_deactivated": "Your membership in this organization was switched off. Ask its administrator.",
       "invite_invalid": "This invitation is no longer valid.",
       "invite_for_other_email": "This invitation is for a different email address.",
-      "address_unproven": "Confirm your email address first: use “Forgot password” on the sign-in page with this address. The link it mails proves the address is yours.",
+      "invite_address_unproven": "Confirm your email address first: use “Forgot password” on the sign-in page with this address. The link it mails proves the address is yours.",
       "wrong_password": "The current password is not right.",
       "no_password": "This account has no password yet. Use “Forgot password” to set one.",
       "slug_taken": "This organization address is taken. Choose another.",

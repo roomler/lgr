@@ -230,10 +230,14 @@ describe('a role-holder restores this org\'s own data, and nothing else (FR-13.2
     expect(await Sequence.countDocuments({ orgId: b.orgId })).toBe(0)
     expect({ a: await Contact.countDocuments({ orgId: a.orgId }), b: await Contact.countDocuments({ orgId: b.orgId }) }).toEqual(before)
 
-    // The same bundle is an operator's to restore (the allow-list): its unbounded path is unchanged.
+    // #1411 (mend 2): an operator's restore (the allow-list) refuses it too, as this server did not make it: a row of
+    // another org in a crafted bundle lands in an org the operator never chose. A bundle made here is restored as before.
     config.backup.sysAdmins = ['admin@role-foreign.test']
     const operator = await restoreAs(a.adminToken, a.orgId, path)
-    expect(operator.applied.status).toBe(200)
+    expect(operator.applied.status).toBe(422)
+    expect(operator.applied.json.detail).toContain('this server did not make this bundle')
+    expect(await Contact.countDocuments({ _id: planted })).toBe(0)
+    expect(await Sequence.countDocuments({ orgId: b.orgId })).toBe(0)
   })
 
   it('refuses a bundle with a section that is not an org\'s data', async () => {
@@ -357,7 +361,7 @@ describe('inside the org, a role-holder\'s restore writes business data only (FR
     })
   }
 
-  it('an operator\'s restore of the same bundle still writes all of it', async () => {
+  it('an operator\'s restore of the same bundle writes the org\'s rows, but no credential and no person it names', async () => {
     const t = await takeover('role-keep-operator')
     config.backup.sysAdmins = ['admin@role-keep-operator.test']
     const { applied } = await restoreAs(t.a.adminToken, t.a.orgId, t.path, { mode: 'replace', confirmSlug: t.slug })
@@ -365,9 +369,14 @@ describe('inside the org, a role-holder\'s restore writes business data only (FR
     expect(applied.json.warnings.join(' ')).not.toContain('were kept as they are')
     expect(await Role.countDocuments({ _id: t.ids.role, all: true })).toBe(1)
     expect(await User.countDocuments({ _id: t.ids.user })).toBe(1)
-    expect(await DesktopEnrollmentKey.countDocuments({ _id: t.ids.key })).toBe(1)
     expect(await Invite.countDocuments({ _id: t.ids.invite })).toBe(1)
-    expect(String((await User.findById(t.ownerRow._id).lean().exec() as any).identityId)).toBe(t.person)
+    // #1411 (mend 2): this server did not make the bundle (it was crafted and uploaded), so its desktop key is not
+    // written, and a membership comes linked only to the person this org's live row names: the owner's row, pointed at
+    // the restorer's person, and the planted one, at a person nobody has, come with none.
+    expect(applied.json.warnings.join(' ')).toContain('this server did not make this bundle')
+    expect(await DesktopEnrollmentKey.countDocuments({ _id: t.ids.key })).toBe(0)
+    expect((await User.findById(t.ownerRow._id).lean().exec() as any).identityId ?? null).toBeNull()
+    expect((await User.findById(t.ids.user).lean().exec() as any).identityId ?? null).toBeNull()
     expect(await Contact.countDocuments({ _id: t.lost._id, orgId: t.a.orgId })).toBe(1)
   })
 })

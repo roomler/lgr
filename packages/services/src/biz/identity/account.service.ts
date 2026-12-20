@@ -276,7 +276,7 @@ export async function joinOrgByInvite(identityId: unknown, code: string): Promis
   // the address first (the activation link, a reset, a provider); `/auth/orgs` lists it no invitation either
   // (`pinnedRefused`). Scoped to the registrant's password (coordinator's ruling): staff an administrator made, with the
   // administrator's or a migrated password changed to their own, accept the invitations to their address as before.
-  if (invite.targetEmail && pinnedRefused(identity)) throw new IdentityError('address_unproven')
+  if (invite.targetEmail && pinnedRefused(identity)) throw new IdentityError('invite_address_unproven')
   if (!hasOwnCredential(identity)) throw new IdentityError('own_password_required')
 
   const org = await Org.findById(invite.orgId).exec()
