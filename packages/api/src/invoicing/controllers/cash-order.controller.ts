@@ -6,6 +6,7 @@ import { clientCreate, clientUpdate } from 'services/biz/server-owned'
 import { buildSearchFilter } from 'services/biz/search.utils'
 import { listContactId } from 'services/biz/list-contact-filter'
 import { numberYear } from 'services/biz/org-day'
+import { dateLeavesNumberYear } from 'services/biz/number-year-lock'
 
 /** The year is the order's date's in the org's zone; with no date, the org's day's (#1402). */
 async function getNextOrderNumber(orgId: string, day: unknown): Promise<string> {
@@ -114,6 +115,9 @@ export const cashOrderController = new Elysia({ prefix: '/org/:orgId/invoicing/c
     const r = getRepos()
     const existing = await r.cashOrders.findByIdInOrg(params.id, params.orgId)
     if (!existing) return status(404, { message: 'Not found' })
+    // #1402: its date stays in its number's year (`number-year-lock.ts`).
+    const leaves = await dateLeavesNumberYear(params.orgId, existing.orderNumber, (existing as { date?: unknown }).date, (body as { date?: unknown }).date)
+    if (leaves) return status(422, leaves)
     const item = await r.cashOrders.updateInOrg(params.id, params.orgId, clientUpdate('CashOrder', body, existing) as any, {}, { validate: true })
     if (!item) return status(404, { message: 'Not found' })
 

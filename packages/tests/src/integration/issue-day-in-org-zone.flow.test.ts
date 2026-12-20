@@ -23,8 +23,9 @@ import { numberYear, orgTimeZone, orgYear } from 'services/biz/org-day'
 import { convertDraftInvoice } from 'services/biz/doc-import/persist'
 import { legalSeriesOf } from 'services/biz/move/promote.service'
 import { continueSeries } from 'services/biz/move/fenced-import.service'
-import { numberPending, printSaleStep } from 'services/biz/cash-register/register.service'
+import { numberPending, numberUnprinted, printSaleStep } from 'services/biz/cash-register/register.service'
 import { numberedAt } from 'services/biz/cash-register/dated-as-it-prints'
+import { DATE_LEAVES_NUMBER_YEAR } from 'services/biz/number-year-lock'
 import { PENDING_NUMBER } from 'services/biz/cash-register/pending-number'
 import { getRepos } from 'services/context'
 import { Invoice, JournalEntry, Org, Sequence } from 'db/models'
@@ -50,9 +51,10 @@ const { Types } = mongoose
  * dated the day before.
  *
  * Now a number's year is the year of its document's issue date in the org's zone (`org-day.ts#numberYear`), and the
- * clock's only where no date exists when it is drawn, read in the org's zone (`orgYear`). Number and date never
- * disagree about the year: a form opened at 23:50 on 31 December and issued at 00:10 with its date left at the 31st
- * takes a 2026 number, and a back-dated document takes its own date's year.
+ * clock's only where no date exists when it is drawn, read in the org's zone (`orgYear`). A form opened at 23:50 on
+ * 31 December and issued at 00:10 with its date left at the 31st takes a 2026 number, and a back-dated document takes
+ * its own date's year. Afterwards the two stay in one year: a till receipt is dated in its number's year, and an edit
+ * that moves a numbered document's date (a cash or payment order's too) into another year is refused.
  *
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
@@ -151,6 +153,14 @@ async function world(timezone = 'Europe/Sofia') {
     return Invoice.findById(id).lean().exec()
   }
 
+  /** The document's edit, as the form sends it, with `issueDate`. */
+  async function edit(id: string, issueDate: string) {
+    return call('PUT', `/${id}`, buildPayload({
+      contactId, issueDate, dueDate: issueDate, validUntil: issueDate,
+      paymentMethod: 'card', currency: 'EUR', exchangeRate: 1, notes: '', terms: '', tags: [], lines,
+    }, DOCUMENT_CONFIGS.invoice))
+  }
+
   /** A document of `type` made on the form at the clock's moment, with the form's own default dates, and issued. */
   async function issuedOnTheForm(type: 'invoice' | 'proforma', issueDate?: string): Promise<any> {
     return issue(await draftOnTheForm(type, issueDate))
@@ -171,7 +181,7 @@ async function world(timezone = 'Europe/Sofia') {
     return { draftNumber, doc: await Invoice.findById(conv.json.invoice.id).lean().exec() }
   }
 
-  return { org, orgId, userId, contactId, route, call, draftOnTheForm, issue, issuedOnTheForm, convertedAndIssued }
+  return { org, orgId, userId, contactId, route, call, draftOnTheForm, issue, issuedOnTheForm, convertedAndIssued, edit }
 }
 
 const day = (d: Date) => new Date(d).toISOString()
@@ -457,6 +467,98 @@ describe('the till: one moment gives the number its year and the document its da
     expect(printed.register.fiscal.printedAt.toISOString()).toBe('2026-12-31T22:00:03.000Z')
     expect([day(printed.issueDate), day(printed.paidAt), day(printed.payments[0].date)]).toEqual([day(drawnAt), day(drawnAt), day(drawnAt)])
     expect(yearOf(printed.invoiceNumber)).toBe(await numberYear(w.orgId, printed.issueDate))
+  })
+
+  /** A text printer that prints whatever it is given. */
+  const textPrinter = () => ({
+    printsText: true, deviceNumber: 'DT000001',
+    printText: async () => {}, reached: async () => {}, abandonText: async () => {}, failed: async () => {},
+  })
+
+  /** A payment's receipt written at `written`, numbered at `drawnAt`, and printed (retried with its key) at `printedAt`. */
+  async function receiptPrinted(written: Date, drawnAt: Date, printedAt: Date) {
+    const w = await world()
+    const doc = await pending(w.orgId, w.userId, 'payment_receipt', written)
+    at(drawnAt)
+    const numbered = await numberPending(w.orgId, doc, drawnAt)
+    at(printedAt)
+    await printSaleStep({ orgId: w.orgId, user: { id: w.userId }, printer: textPrinter() as any }, numbered)
+    const printed: any = await Invoice.findById(doc._id).lean().exec()
+    expect(printed.register.fiscal.state).toBe('printed')
+    return { w, printed }
+  }
+
+  it('a receipt keyed last night and retried this morning, in the same year, is dated this morning: the print\'s moment', async () => {
+    const drawnAt = new Date('2026-12-10T21:30:00.000Z') // 23:30 on 10 December in Sofia
+    const morning = new Date('2026-12-11T07:00:00.000Z') // 09:00 on the 11th
+    const { printed } = await receiptPrinted(new Date('2026-12-10T21:29:00.000Z'), drawnAt, morning)
+    expect(printed.invoiceNumber).toMatch(/-2026-\d+$/)
+    expect([day(printed.issueDate), day(printed.paidAt), day(printed.payments[0].date)]).toEqual([day(morning), day(morning), day(morning)])
+  })
+
+  it('a receipt numbered on 31 December and retried on 1 January keeps 31 December, as its 2026 number does', async () => {
+    const drawnAt = new Date('2026-12-31T20:00:00.000Z') // 22:00 on 31 December in Sofia
+    const { w, printed } = await receiptPrinted(new Date('2026-12-31T19:59:00.000Z'), drawnAt, new Date('2027-01-01T07:00:00.000Z'))
+    expect(printed.invoiceNumber).toMatch(/-2026-\d+$/)
+    expect([day(printed.issueDate), day(printed.paidAt), day(printed.payments[0].date)]).toEqual([day(drawnAt), day(drawnAt), day(drawnAt)])
+    expect(yearOf(printed.invoiceNumber)).toBe(await numberYear(w.orgId, printed.issueDate))
+  })
+
+  it('a receipt whose turn never came is numbered for the moment it was written, which it keeps: 31 December, 2026', async () => {
+    const w = await world()
+    const written = new Date('2026-12-31T21:40:00.000Z') // 23:40 on 31 December in Sofia
+    const doc = await pending(w.orgId, w.userId, 'payment_receipt', written)
+    at(JAN_1_0030_SOFIA)
+    const numbered = await numberUnprinted(w.orgId, doc)
+    expect(numbered.invoiceNumber).toMatch(/-2026-\d+$/)
+    expect(day(numbered.issueDate)).toBe(day(written))
+    // Both places a turn that never came is numbered call it, never the clock's year (`numberPending`'s for one to print).
+    const { readFileSync } = await import('node:fs')
+    const { join } = await import('node:path')
+    const dir = join(import.meta.dir, '..', '..', '..', 'services', 'src', 'biz', 'cash-register')
+    const receipt = readFileSync(join(dir, 'payment-receipt.service.ts'), 'utf8')
+    const storno = readFileSync(join(dir, 'register.service.ts'), 'utf8')
+    expect(receipt).toMatch(/A turn that never came[^\n]*\n\s*if \(isPendingNumber\(doc\.invoiceNumber\)\) doc = \(await numberUnprinted\(c\.orgId, doc\)\) \?\? doc/)
+    expect(storno).toMatch(/doc = \(await numberUnprinted\(c\.orgId, doc\)\) \?\? doc \/\/ a turn that never came/)
+  })
+})
+
+describe("an edit keeps a numbered document's date in its number's year (#1402)", () => {
+  it('an issued invoice of 31 December: 2 January is refused with a sentence and a code; 15 December is taken', async () => {
+    const w = await world()
+    at(JAN_1_0030_SOFIA)
+    const issued = await w.issuedOnTheForm('invoice', '2026-12-31')
+    expect(issued.invoiceNumber).toMatch(/-2026-\d+$/)
+    const refused = await w.edit(String(issued._id), '2027-01-02')
+    expect([refused.status, refused.json?.code]).toEqual([422, DATE_LEAVES_NUMBER_YEAR])
+    expect(refused.json.message).toBe("This document's number belongs to 2026: its date must stay in 2026. Issue a new document for 2027.")
+    expect(day((await Invoice.findById(issued._id).lean().exec() as any).issueDate)).toBe('2026-12-31T00:00:00.000Z')
+    const within = await w.edit(String(issued._id), '2026-12-15')
+    expect([within.status, within.json?.code]).toEqual([200, undefined])
+    expect(day((await Invoice.findById(issued._id).lean().exec() as any).issueDate)).toBe('2026-12-15T00:00:00.000Z')
+  })
+
+  it('a draft, which holds no number of its series yet, moves to any year', async () => {
+    const w = await world()
+    at(JAN_1_0030_SOFIA)
+    const id = await w.draftOnTheForm('invoice', '2026-12-31')
+    const moved = await w.edit(id, '2027-01-02')
+    expect([moved.status, moved.json?.code]).toEqual([200, undefined])
+  })
+
+  it('a cash order and a payment order: another year refused, the same year taken', async () => {
+    const w = await world()
+    at(JAN_1_0030_SOFIA)
+    const co = (await w.route('POST', '/invoicing/cash-order', { type: 'receipt', amount: 1, currency: 'EUR', description: 'x', date: '2026-12-31' })).json.cashOrder
+    const po = (await w.route('POST', '/invoicing/payment-order', { type: 'payment', amount: 1, currency: 'EUR', contactId: w.contactId, date: '2026-12-31' })).json.paymentOrder
+    expect([co.orderNumber, po.orderNumber].map(yearOf)).toEqual([2026, 2026])
+    for (const path of [`/invoicing/cash-order/${co._id ?? co.id}`, `/invoicing/payment-order/${po._id ?? po.id}`]) {
+      const refused = await w.route('PUT', path, { date: '2027-01-02' })
+      expect([path, refused.status, refused.json?.code]).toEqual([path, 422, DATE_LEAVES_NUMBER_YEAR])
+      expect(refused.json.message).toContain('must stay in 2026')
+      const within = await w.route('PUT', path, { date: '2026-12-20' })
+      expect([path, within.status, within.json?.code]).toEqual([path, 200, undefined])
+    }
   })
 })
 

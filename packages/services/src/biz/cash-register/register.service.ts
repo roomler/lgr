@@ -276,9 +276,9 @@ export async function decideInterrupted(c: RegisterContext, doc: any, receiptErr
  * Give a keyed document its real number: it was inserted under `PENDING_NUMBER`. A number the
  * counter handed out twice is retried, as an unkeyed insert does. Null after three. Its year: `numberDayOf` (#1402).
  */
-export async function numberPending(orgId: string, doc: any, at: Date = new Date()): Promise<any | null> {
+export async function numberPending(orgId: string, doc: any, at: Date = new Date(), day: Date = numberDayOf(doc, at)): Promise<any | null> {
   for (let attempt = 0; attempt < 3; attempt++) {
-    const number = await getNextInvoiceNumber(orgId, 'outgoing', doc.type, { day: numberDayOf(doc, at) })
+    const number = await getNextInvoiceNumber(orgId, 'outgoing', doc.type, { day })
     try {
       // No match: already numbered (a resumed request got there first). Either way it is done.
       const numbered = await Invoice.findOneAndUpdate(
@@ -294,6 +294,12 @@ export async function numberPending(orgId: string, doc: any, at: Date = new Date
   }
   return null
 }
+
+/**
+ * #1402: one numbered though it never printed (a turn that never came) is dated as it was written, since no print dates
+ * it (`datedAsItPrints`): its number takes that date's year, never the clock's, and the two agree.
+ */
+export const numberUnprinted = (orgId: string, doc: any) => numberPending(orgId, doc, new Date(), doc.issueDate ?? new Date())
 
 /**
  * A fiscal document, printed at most once. `print` talks to the device and returns the receipt
@@ -1480,7 +1486,7 @@ export async function runStornoSteps(c: RegisterContext, id: string): Promise<an
 
   if (doc.register?.fiscal?.state === 'unknown') return holdInDoubt(doc)
   if (doc.register?.fiscal?.state === 'failed') {
-    if (isPendingNumber(doc.invoiceNumber)) doc = (await numberPending(c.orgId, doc)) ?? doc // a turn that never came
+    if (isPendingNumber(doc.invoiceNumber)) doc = (await numberUnprinted(c.orgId, doc)) ?? doc // a turn that never came
     await releaseStornoClaim(original, doc._id)
     const now = new Date()
     const voided: any = await Invoice.findOneAndUpdate(

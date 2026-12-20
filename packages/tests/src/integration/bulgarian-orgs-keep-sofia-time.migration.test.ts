@@ -7,8 +7,9 @@ import { bulgarianOrgsKeepSofiaTime, isBulgarianEik, isBulgarianOrg } from 'migr
 /**
  * 0033 — a Bulgarian org on the old default zone keeps Bulgarian time (#1402). An org whose zone is Europe/Berlin (the
  * model's default until this release) and which is Bulgarian by what it stores moves to Europe/Sofia, with an audit row
- * that says how to undo it. An org that is not Bulgarian, one whose zone a person set (a save of its settings), one in
- * another zone and one outside the node's `orgFilter` are left alone, and a second run is a no-op.
+ * that says how to undo it. An org that is not Bulgarian, one whose zone a person set (an audit row whose changes name
+ * `timezone` or `settings.timezone`), one in another zone and one outside the node's `orgFilter` are left alone, and a
+ * second run is a no-op. A save of the settings page names no field and never sends the zone: it moves all the same.
  *
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
@@ -41,6 +42,8 @@ async function seed() {
     german: await org('Europe/Berlin', { addresses: [{ street: 'Hauptstr. 1', city: 'Berlin', postalCode: '10115', country: 'DE' }], vatNumber: 'BG123456789' }),
     plain: await org('Europe/Berlin'),
     setByPerson: await org('Europe/Berlin', { vatNumber: 'BG123456789' }),
+    setByPersonAsTimezone: await org('Europe/Berlin', { vatNumber: 'BG123456789' }),
+    savedSettings: await org('Europe/Berlin', { vatNumber: 'BG123456789' }),
     newYork: await org('America/New_York', { vatNumber: 'BG123456789' }),
   }
 }
@@ -60,24 +63,32 @@ describe('0033-bulgarian-orgs-keep-sofia-time', () => {
 
   it('moves the Bulgarian Berlin orgs to Sofia, records each move, and leaves every other org alone', async () => {
     const s = await seed()
-    // A person saved the settings page of this one: the zone it shows is theirs.
-    await db().collection('auditlogs').insertOne({
-      orgId: s.setByPerson, userId: s.setByPerson, action: 'update', module: 'admin', entityType: 'organization', entityId: s.setByPerson, timestamp: new Date(),
+    // A person set the zone of these two: a row whose changes name it, as `settings.timezone` or `timezone`.
+    const row = (orgId: unknown, changes?: unknown[]) => ({
+      orgId, userId: orgId, action: 'update', module: 'admin', entityType: 'organization', entityId: orgId, timestamp: new Date(), ...(changes ? { changes } : {}),
     })
+    await db().collection('auditlogs').insertMany([
+      row(s.setByPerson, [{ field: 'settings.timezone', oldValue: 'Europe/Sofia', newValue: 'Europe/Berlin' }]),
+      row(s.setByPersonAsTimezone, [{ field: 'name', oldValue: 'a', newValue: 'b' }, { field: 'timezone', oldValue: 'Europe/Sofia', newValue: 'Europe/Berlin' }]),
+      // A save of the settings page: its row names no field, and the page never sends a zone. It says nothing of the zone.
+      row(s.savedSettings),
+      // Another field changed by a person: nothing of the zone either.
+      row(s.savedSettings, [{ field: 'name', oldValue: 'a', newValue: 'b' }]),
+    ])
 
     const preview = await bulgarianOrgsKeepSofiaTime.preview!(ctx())
-    expect(preview).toHaveLength(5)
+    expect(preview).toHaveLength(6)
     const logged: string[] = []
     await bulgarianOrgsKeepSofiaTime.up(ctx({}, m => logged.push(m)))
 
-    for (const id of [s.byCountry, s.byCode, s.byEik, s.byVat, s.byAddress]) expect(await zoneOf(id)).toBe('Europe/Sofia')
-    for (const id of [s.german, s.plain, s.setByPerson]) expect(await zoneOf(id)).toBe('Europe/Berlin')
+    for (const id of [s.byCountry, s.byCode, s.byEik, s.byVat, s.byAddress, s.savedSettings]) expect(await zoneOf(id)).toBe('Europe/Sofia')
+    for (const id of [s.german, s.plain, s.setByPerson, s.setByPersonAsTimezone]) expect(await zoneOf(id)).toBe('Europe/Berlin')
     expect(await zoneOf(s.newYork)).toBe('America/New_York')
-    expect(logged.at(-1)).toBe('orgs moved from Europe/Berlin to Europe/Sofia: 5 of 5')
+    expect(logged.at(-1)).toBe('orgs moved from Europe/Berlin to Europe/Sofia: 6 of 6')
 
     // Each move is in the audit log, by the system, with what it was: enough to undo it.
     const rows = await db().collection('auditlogs').find({ 'actor.kind': 'system' }).toArray()
-    expect(rows.map(r => String(r.orgId)).sort()).toEqual([s.byCountry, s.byCode, s.byEik, s.byVat, s.byAddress].map(String).sort())
+    expect(rows.map(r => String(r.orgId)).sort()).toEqual([s.byCountry, s.byCode, s.byEik, s.byVat, s.byAddress, s.savedSettings].map(String).sort())
     expect(rows[0].changes).toEqual([{ field: 'settings.timezone', oldValue: 'Europe/Berlin', newValue: 'Europe/Sofia' }])
 
     // A second run finds nothing.

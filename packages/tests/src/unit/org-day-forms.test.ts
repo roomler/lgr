@@ -166,6 +166,45 @@ describe('a tab whose stored org names no zone asks /auth/me before the page sta
   })
 })
 
+describe("a new document's number preview asks for the form's issue date (#1402)", () => {
+  const realGet = httpClient.get
+  afterEach(() => { httpClient.get = realGet })
+
+  it('the three preview calls send `issueDate`, and none when the form holds none', async () => {
+    const asked: Array<[string, unknown]> = []
+    httpClient.get = (async (url: string, opts?: { params?: unknown }) => {
+      asked.push([url.replace(/^.*\/invoicing\//, ''), opts?.params])
+      return { data: { next: 'X', counter: 0, prefix: 'X' } }
+    }) as any
+    const { peekNextDocumentNumber } = await import('../../../web/src/modules/invoicing/api/documents')
+    const { peekNextOrderNumber } = await import('../../../web/src/modules/invoicing/api/orders')
+    const { peekNextInternalOrderNumber } = await import('../../../web/src/modules/invoicing/api/internal-orders')
+    await peekNextDocumentNumber({ ...DOCUMENT_CONFIGS.invoice.peekParams, issueDate: '2026-12-31' })
+    await peekNextOrderNumber('2026-12-31')
+    await peekNextInternalOrderNumber('2026-12-31')
+    await peekNextOrderNumber()
+    expect(asked.map(([url, params]) => [url.split('/').pop(), params])).toEqual([
+      ['peek-next', { type: 'invoice', direction: 'outgoing', status: 'draft', issueDate: '2026-12-31' }],
+      ['peek-next', { issueDate: '2026-12-31' }],
+      ['peek-next', { issueDate: '2026-12-31' }],
+      ['peek-next', {}],
+    ])
+  })
+
+  it("the forms hand it the date they hold, and ask again when it moves to another year", () => {
+    const load = readFileSync(web('invoicing', 'composables', 'document-form', 'parts', 'load.ts'), 'utf8')
+    expect(load).toMatch(/peekNextDocumentNumber\(\{ \.\.\.config\.peekParams, \.\.\.\(form\.issueDate \? \{ issueDate: form\.issueDate \} : \{\}\) \}\)/)
+    expect(load).toMatch(/watch\(\(\) => \(isEdit\.value \? '' : String\(form\.issueDate \|\| ''\)\.slice\(0, 4\)\)/)
+    const base = readFileSync(web('invoicing', 'composables', 'order-form', 'useOrderFormBase.ts'), 'utf8')
+    expect(base).toMatch(/async function fetchPeekedNumber\(issueDate\?: string\) \{\s*try \{\s*peekedNumber\.value = \(await spec\.routes\.peekNext\(issueDate\)\)\.next/)
+    for (const view of ['OrderFormView.vue', 'InternalOrderFormView.vue']) {
+      const src = readFileSync(web('invoicing', 'views', view), 'utf8')
+      expect([view, /\} else fetchPeekedNumber\(form\.issueDate\)/.test(src)]).toEqual([view, true])
+      expect([view, /watch\(\(\) => form\.issueDate\?\.slice\(0, 4\), \(year, before\) => \{ if \(!isEdit\.value && year && before && year !== before\) void fetchPeekedNumber\(form\.issueDate\) \}\)/.test(src)]).toEqual([view, true])
+    }
+  })
+})
+
 describe('no form makes its default date from the UTC day or the browser\'s (#1402)', () => {
   // Each takes today from `useOrgDay`: the documents, orders and payments, and the accounting and inventory forms.
   const FORMS = [

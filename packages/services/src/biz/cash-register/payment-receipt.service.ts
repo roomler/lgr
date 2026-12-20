@@ -73,7 +73,7 @@ import { INVOICE_MONEY_FIELDS, invoiceMoney, whyNoReceipt, type InvoiceMoney, ty
 import { isImportedDocument } from './imported-document.js'
 import { broughtReceipt, citationMoved, foreignFreeze } from './foreign-receipt.js'
 import {
-  RegisterRefusal, applySessionTotals, asFiscal, bookedOnItsSession, couldNotPrint, decideInterrupted, holdInDoubt, inTurn, isPendingNumber, numberPending, printSaleStep, rollBack,
+  RegisterRefusal, applySessionTotals, asFiscal, bookedOnItsSession, couldNotPrint, decideInterrupted, holdInDoubt, inTurn, isPendingNumber, numberPending, numberUnprinted, printSaleStep, rollBack,
   saleInDoubtRefusal, setRegister, type RegisterContext, type RegisterSession, type RegisterUser,
 } from './register.service.js'
 import { givesWayToOwedZ, numberInTurn } from './owed-z-sale.js'
@@ -596,8 +596,8 @@ async function printReceiptStep(c: RegisterContext, doc: any): Promise<any> {
     })
   } catch (e: any) {
     if (e?.code !== 'device_busy' || await givesWayToOwedZ(doc, e, giveBack)) throw e
-    // A turn that never came: numbered, as it was before its turn, and given up.
-    if (isPendingNumber(doc.invoiceNumber)) doc = (await numberPending(c.orgId, doc)) ?? doc
+    // A turn that never came: numbered, as it was before its turn, for the moment it was written (#1402), and given up.
+    if (isPendingNumber(doc.invoiceNumber)) doc = (await numberUnprinted(c.orgId, doc)) ?? doc
     return couldNotPrint(doc, e.message)
   }
 }

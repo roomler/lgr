@@ -881,6 +881,8 @@ onMounted(async () => {
     await loadOrder()
     await nextTick()
     await applyDeepLink()
-  } else fetchPeekedNumber()
+  } else fetchPeekedNumber(form.issueDate)
 })
+// #1402: a new order dated into another year shows that year's next number, as the save will draw it.
+watch(() => form.issueDate?.slice(0, 4), (year, before) => { if (!isEdit.value && year && before && year !== before) void fetchPeekedNumber(form.issueDate) })
 </script>

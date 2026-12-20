@@ -36,6 +36,7 @@ import {
 import { lastSelfAnswer } from '../home/series-lock.service.js'
 import { ALARM_AT } from '../node/node-alarms.js'
 import { queryAuditLogs } from '../audit-log.service.js'
+import { zoneOrBulgarian } from '../local-day.js'
 import {
   readArchiveTriggers, readBackupStatus, readOrgBackupRun, readOrgRestores,
 } from '../backup/backup-status.service.js'
@@ -882,7 +883,7 @@ export async function buildDailyDigest(
     orgName: org?.name || '',
     date: localDate,
     locale: opts.locale || cfg.locale || settings.locale || 'en',
-    timezone: settings.timezone || 'UTC',
+    timezone: zoneOrBulgarian(settings.timezone), // #1402: never UTC
     generatedAt: new Date().toISOString(),
     allClear: false,
   }

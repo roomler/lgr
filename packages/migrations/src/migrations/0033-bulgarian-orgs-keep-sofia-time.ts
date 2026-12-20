@@ -16,7 +16,9 @@ type Db = MigrationContext['db']
  * - it is Bulgarian: an address's country names Bulgaria; or no address names a country, and its ЕИК (`taxNumber`, or
  *   the digits of its VAT number) passes the ЕИК's check digit, or its VAT number is `BG…`, or an address is written as
  *   a Bulgarian one (Cyrillic city or street with a four-digit postal code);
- * - no person ever set its zone: no audit entry of it changes a `timezone` field, other than the system's.
+ * - no person ever set its zone: no audit entry of it, other than the system's, names a `timezone` or
+ *   `settings.timezone` field among its changes. A save of the settings page is no such entry: the page never sends the
+ *   zone (`org-save-payload.ts`), and its audit row names no field, so it says nothing of the zone.
  * Any other org is left as it is, a German one above all.
  *
  * Each move writes, for the undo, an audit entry on the org (the system's, `migration 0033-…`, field
@@ -79,16 +81,13 @@ async function orgsToMove(db: Db, orgFilter: Record<string, unknown>): Promise<A
   ).toArray()
   const bulgarian = berlin.filter((o: any) => isBulgarianOrg(o))
   if (!bulgarian.length) return []
-  // A zone a person set is theirs. The settings page saves the zone with the rest and its audit row names no field
-  // (`org.controller.ts`), so a person's save of the org counts as setting it: they saw Berlin there and kept it. And
-  // any row a person wrote that names a `timezone` field.
+  // A zone a person set is theirs: a row a person wrote whose changes name the zone. ⚠ Not any save of the org: the
+  // settings page never sends a zone (`org-save-payload.ts`), so its row (`org.controller.ts`, which names no field)
+  // says nothing of it, and counting it skipped the very orgs this is for.
   const setByPerson = new Set((await db.collection('auditlogs').distinct('orgId', {
     orgId: { $in: bulgarian.map((o: any) => o._id) },
     'actor.kind': { $ne: 'system' },
-    $or: [
-      { entityType: 'organization', action: 'update' },
-      { changes: { $elemMatch: { field: { $regex: 'timezone', $options: 'i' } } } },
-    ],
+    'changes.field': { $in: ['timezone', 'settings.timezone'] },
   })).map(String))
   return bulgarian.filter((o: any) => !setByPerson.has(String(o._id))).map((o: any) => ({ _id: o._id, slug: o.slug }))
 }

@@ -8,6 +8,7 @@ import { listContactId } from 'services/biz/list-contact-filter'
 import { findDraftsFirstPage } from 'services/biz/drafts-first'
 import { putsDraftsFirst } from 'config/list-sorts'
 import { numberYear } from 'services/biz/org-day'
+import { dateLeavesNumberYear } from 'services/biz/number-year-lock'
 
 function mapPaymentOrderBody(body: any) {
   const mapped = { ...body }
@@ -132,6 +133,9 @@ export const paymentOrderController = new Elysia({ prefix: '/org/:orgId/invoicin
     const r = getRepos()
     const existing = await r.paymentOrders.findByIdInOrg(params.id, params.orgId)
     if (!existing) return status(404, { message: 'Not found' })
+    // #1402: its date stays in its number's year (`number-year-lock.ts`).
+    const leaves = await dateLeavesNumberYear(params.orgId, existing.orderNumber, (existing as { date?: unknown }).date, (body as { date?: unknown }).date)
+    if (leaves) return status(422, leaves)
     const mapped = mapPaymentOrderBody(clientUpdate('PaymentOrder', body, existing))
     const item = await r.paymentOrders.updateInOrg(params.id, params.orgId, mapped as any, {}, { validate: true })
     if (!item) return status(404, { message: 'Not found' })

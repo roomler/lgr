@@ -17,6 +17,7 @@ import { logger } from '../../logger/logger.js'
 import { sendEmail, MAX_ATTACHMENT_BYTES } from '../email.service.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { orgLocalParts, digestHourReached } from '../digest/digest-time.js'
+import { zoneOrBulgarian } from '../local-day.js'
 import { join } from 'node:path'
 import { buildBundle, bundleDir, pruneBundles, readBundleManifest, verifyBundle } from './backup-bundle.service.js'
 import { BUNDLE_FORMAT, type BackupBundleManifest } from './backup-bundle.types.js'
@@ -622,7 +623,7 @@ export async function backupTick(now = new Date()): Promise<{ checked: number; r
 
   for (const org of orgs) {
     try {
-      const tz = org.settings?.timezone || 'UTC'
+      const tz = zoneOrBulgarian(org.settings?.timezone) // #1402: as the route claims it, never UTC
       const { date: today, hour } = orgLocalParts(now, tz)
       const wantedHour = org.settings?.backup?.hour ?? config.backup.hour
       if (!digestHourReached(hour, wantedHour)) continue

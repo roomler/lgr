@@ -402,7 +402,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { knownTimeZone } from 'ui-shared/format'
+import { orgZone } from 'ui-shared/format/org-day'
 import { useSettingsStore } from '../../store/settings.store'
 import { useAppStore } from '../../store/app.store'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
@@ -576,7 +576,7 @@ const lastRun = ref<any>(null)
 /** The hour is meaningless without saying which clock it is on (edge case 9). */
 const orgTimezone = ref('')
 // FR-9.11: the zone the automatic close counts its time in, as the server reads it (`session-auto-close.ts`): the org's,
-// else Bulgarian time. Not the digest's fallback (UTC).
+// else Bulgarian time, as the digest's hour is too since #1402.
 const autoCloseZone = ref('Europe/Sofia')
 
 const lastRunColor = computed(() => ({
@@ -688,8 +688,9 @@ onMounted(async () => {
     form.digestLocale = dg.locale || ''
     form.digestRecipients = (dg.recipients || []).map((r: any) => String(r.userId)).filter(Boolean)
     for (const s of digestSections) form.digestSections[s] = dg.sections?.[s] ?? true
-    orgTimezone.value = org.settings?.timezone || 'UTC'
-    autoCloseZone.value = knownTimeZone(org.settings?.timezone) ?? 'Europe/Sofia'
+    // #1402: the zone the server counts the digest's hour in (`zoneOrBulgarian`): the org's, else Bulgarian time.
+    orgTimezone.value = orgZone(org.settings?.timezone)
+    autoCloseZone.value = orgZone(org.settings?.timezone)
   }
 
   await Promise.all([loadDigestUsers(), loadLastRun()])

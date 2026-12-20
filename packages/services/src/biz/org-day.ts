@@ -1,6 +1,6 @@
 import { Org } from 'db/models'
 import { mongoose } from 'db/connection'
-import { BULGARIAN_TIME_ZONE, calendarDate, isDateOnly, knownTimeZone, localDayOf } from './local-day.js'
+import { BULGARIAN_TIME_ZONE, calendarDate, isDateOnly, localDayOf, zoneOrBulgarian } from './local-day.js'
 
 /**
  * The org's time zone (`Org.settings.timezone`), when it names one this runtime knows; Bulgarian time otherwise.
@@ -9,7 +9,7 @@ import { BULGARIAN_TIME_ZONE, calendarDate, isDateOnly, knownTimeZone, localDayO
 export async function orgTimeZone(orgId: unknown): Promise<string> {
   if (!mongoose.isValidObjectId(orgId)) return BULGARIAN_TIME_ZONE
   const org: { settings?: { timezone?: unknown } } | null = await Org.findById(orgId, { 'settings.timezone': 1 }).lean().exec()
-  return knownTimeZone(org?.settings?.timezone) ?? BULGARIAN_TIME_ZONE
+  return zoneOrBulgarian(org?.settings?.timezone)
 }
 
 /**
@@ -57,10 +57,14 @@ function isCalendarDay(day: unknown): boolean {
 
 /**
  * The year a number of a yearly series carries (#1402): the year of the document's issue date in the org's zone
- * (`yearOfDay`), so a number and its date never disagree about the year. A form opened at 23:50 on 31 December and
+ * (`yearOfDay`), so a number and its date agree on the year when it is drawn. A form opened at 23:50 on 31 December and
  * issued at 00:10 with its date left at the 31st takes the old year's next number; a back-dated document takes its
  * own date's year. Only where no date exists when the number is drawn (a reservation, a till session, a companion
  * document's first print, a series' preview with no date) is it the year of now in the org's zone (`orgYear`).
+ *
+ * Afterwards: a till receipt is dated in its number's year (`datedAsItPrints`), and an edit that moves a numbered
+ * document's, cash order's or payment order's date into another year is refused (`number-year-lock.ts`). ⚠ An order's,
+ * an internal order's, a journal entry's, a movement's or a count's date edit is not guarded.
  *
  * A calendar date needs no zone, so no Org is read for it.
  */

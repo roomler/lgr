@@ -4,7 +4,7 @@ import { membershipsOf, orgWarehouseOf, type Membership } from 'services/biz/ide
 import type { OrgWarehouse } from 'config/warehouse-colors'
 import { accessAnswerFor } from 'services/biz/access/live'
 import { recordAuditEntry } from 'services/biz/audit-log.service'
-import { BULGARIAN_TIME_ZONE, knownTimeZone } from 'services/biz/local-day'
+import { zoneOrBulgarian } from 'services/biz/local-day'
 import { issueRefreshToken } from 'services/biz/identity/refresh-token.service'
 import type { RefreshScope } from 'services/biz/identity/refresh-scope'
 import { setRefreshCookie, setSessionCookie, SESSION_TTL_SECONDS } from './session-cookie.js'
@@ -53,7 +53,7 @@ export function orgBrief(
     slug: org.slug ?? '',
     ...(environment === 'prod' || environment === 'dev' ? { environment } : {}),
     ...(warehouse ? { warehouse } : {}),
-    settings: { timezone: knownTimeZone(org.settings?.timezone) ?? BULGARIAN_TIME_ZONE },
+    settings: { timezone: zoneOrBulgarian(org.settings?.timezone) },
   }
 }
 

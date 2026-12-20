@@ -3,7 +3,7 @@ paths:
   - "packages/services/src/biz/invoice-number*"
   - "packages/services/src/biz/yearless-numbers.ts"
   - "packages/services/src/biz/sequence*"
-  - "packages/services/src/biz/{org-day,journal-number}.ts"
+  - "packages/services/src/biz/{org-day,journal-number,number-year-lock}.ts"
   - "packages/ui-shared/src/{composables/useOrgDay,format/org-day}.ts"
   - "packages/services/src/biz/number-clash*"
   - "packages/db/src/plugins/invoice-number-parts*"
@@ -87,19 +87,34 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   the companion documents (the invoice's date), orders, internal orders and their previews, cash and payment orders
   (their `date`), stock movements (`movement-number.ts`, the movement's `date`), counts (`count-number.ts`), journal
   entries (`journal-number.ts`, the entry's `date`), a move's `continueSeries`. A continuous series is one series
-  across the years: only its mirror row takes the issue date's year.
-- ⚠ **The till: one moment gives the number its year and the row its date.** A sale is numbered for its own
-  `issueDate` (the moment it was rung). A payment's receipt, dated as it prints, is numbered for the moment its
-  number is drawn (`numberPending`, written as the number's `allocatedAt`), and `datedAsItPrints` stamps that same
-  moment (`numberedAt`), never a second `new Date()`: a receipt numbered at 23:59:59 and printed at 00:00:03 is
-  2026 in both. The device's own time (`fiscal.printedAt`) is untouched.
+  across the years: only its mirror row takes the issue date's year. A new form's number preview asks with the date it
+  holds (`peekNextDocumentNumber`, `peekNextOrderNumber`, `peekNextInternalOrderNumber` send `issueDate`), and asks
+  again when that date moves to another year.
+- ⚠ **A numbered document's date stays in its number's year** (`number-year-lock.ts#dateLeavesNumberYear`). An edit
+  that moves an issued document's issue date (`update-document.service.ts`), or a cash or payment order's date (their
+  PUT), into another year is refused: 422 `date_leaves_number_year`, "This document's number belongs to 2026: its date
+  must stay in 2026. Issue a new document for 2027." A change within the year is taken, and a draft (no number of its
+  series yet) moves to any year. The number's year is the one it names (`<prefix>-<YYYY>-<n>`), or, for a continuous
+  number, the year of the date it holds. ⚠ Not guarded: a date edit of an order, an internal order, a journal entry, a
+  movement or a count; there an edit can still part number and date.
+- ⚠ **The till: a receipt is dated as it prints, in its number's year.** A sale is numbered for its own `issueDate`
+  (the moment it was rung). A payment's receipt or storno that is to print is numbered for the moment its number is
+  drawn (`numberPending`, kept as the number's `allocatedAt`), and `datedAsItPrints` stamps the print's moment, unless
+  that moment's year in the org's zone is not the number's: then the number's moment (`printDateOf`). A receipt keyed
+  last night and retried this morning is dated this morning; one numbered at 23:59:59 on 31 December and printed at
+  00:00:03, or retried on 1 January, keeps 31 December, as its 2026 number does. One whose turn never came (it never
+  prints) is numbered for the moment it was written, which it keeps (`numberUnprinted`). The device's own time
+  (`fiscal.printedAt`) is untouched.
 - ⚠ **A journal entry's number comes from the `JE` counter, by hand too** (`nextJournalEntryNumber`): the journal
   controller's own `max + 1` scan of the year's entries is gone. The two collided (RV1 F5): a posting drew the
   counter and a hand entry the scan, and the unique index refused one. The first draw of a year raises the counter
   above the highest entry already there (`ensureSequenceAtLeast`).
 - ⚠ **The browser knows the org's zone.** The sign-in answer's org (`session-answer.ts#orgBrief`) carries
-  `settings.timezone` (no secret; the server owns it), `/auth/me` too, and `ui-shared/composables/useOrgDay.ts`
-  reads it, falling back to Bulgarian time as the server does (`orgTimeZone`). A form's default date is
+  `settings.timezone` (no secret; the server owns it), `/auth/me` the same value (`local-day.ts#zoneOrBulgarian`: a
+  zone this runtime knows, else Bulgarian time, never the raw stored one), and `ui-shared/composables/useOrgDay.ts`
+  reads it, falling back to Bulgarian time as the server does (`orgTimeZone`). The settings route refuses a zone this
+  runtime does not know (422 `unknown_time_zone`). The digest and the backups (their routes and runners) and the
+  settings page fall back to Bulgarian time too, never UTC (`zoneOrBulgarian`, `ui-shared` `orgZone`). A form's default date is
   `useOrgDay().today()`, never `new Date().toISOString()` (the UTC day): the document form (issue date, due date,
   validity), the order forms, the payment and cash sale dialogs, and the accounting and inventory forms (journal
   entries, exchange rates, statements, reconciliation, group costs, counts, movements). A stored org with no zone
@@ -107,12 +122,15 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **An org with no zone of its own keeps Bulgarian time.** The model's default and a new org's settings are
   `Europe/Sofia` (they were `Europe/Berlin`). Migration `0033-bulgarian-orgs-keep-sofia-time` moves a Berlin org that is
   Bulgarian (country BG, or none and a Bulgarian EIK, a `BG` VAT number or a Bulgarian address) to Sofia, unless a
-  person set its zone (a person's save of its settings, whose audit row names no field), and records each move in the
-  audit log so it can be undone. On production it moves none (no Berlin org names a country, a VAT or an EIK).
+  person set its zone (an audit row of a person whose changes name `timezone` or `settings.timezone`; a save of the
+  settings page is none: the page never sends the zone, `org-save-payload.ts`, and its row names no field), and records
+  each move in the audit log so it can be undone. On production it moves none (no Berlin org names a country, a VAT or an EIK).
 - An id that is not an ObjectId reads Bulgarian time (`orgTimeZone`), never a CastError (RV1 F7). The Org read per
   number is one indexed `_id` read with a projection, and none for a calendar issue date: no cache.
 - Tests: `integration/issue-day-in-org-zone.flow.test.ts` (a fake clock around midnight in Sofia, the server in UTC:
   the forms' days, 23:50 to 00:10, a back-dated document, a continuous series, every series for a Sofia and a Berlin
-  org, the journal counter, the till's one moment, the default zone), `unit/org-day-forms.test.ts` (the sign-in
-  answer's zone, the real `useOrgDay` and form defaults at 00:30 on 1 January, a stale stored org),
+  org, the journal counter, the till's receipt dates and a turn that never came, the edit refused across a year, the
+  default zone), `unit/org-day-forms.test.ts` (the sign-in answer's zone, the real `useOrgDay` and form defaults at
+  00:30 on 1 January, a stale stored org, the previews' `issueDate`), `integration/org-zone-answers.flow.test.ts`
+  (`/auth/me`'s zone, the settings route's 422, no UTC fallback),
   `integration/proforma-convert-numbering.flow.test.ts`, `integration/bulgarian-orgs-keep-sofia-time.migration.test.ts`.

@@ -97,7 +97,8 @@ export interface OrderFormBase extends FormFeedback {
   fetchWarehouses: () => Promise<void>
   warehouseName: (id: string) => string
   createAttempt: IdempotentAction
-  fetchPeekedNumber: () => Promise<void>
+  /** The next number for the form's issue date (`YYYY-MM-DD`), as the save will draw it (#1402). */
+  fetchPeekedNumber: (issueDate?: string) => Promise<void>
   deleteOrder: () => Promise<void>
   backToList: () => Promise<void>
   doAction: (path: string, successKey: string, opts?: { onError?: (message: string) => void }) => Promise<boolean>
@@ -230,9 +231,9 @@ export function useOrderFormBase(spec: OrderFormSpec): OrderFormBase {
    */
   const createAttempt = createIdempotentAction()
 
-  async function fetchPeekedNumber() {
+  async function fetchPeekedNumber(issueDate?: string) {
     try {
-      peekedNumber.value = (await spec.routes.peekNext()).next
+      peekedNumber.value = (await spec.routes.peekNext(issueDate)).next
     } catch { /* A preview only: the number is drawn on save. */ }
   }
 
