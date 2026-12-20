@@ -128,7 +128,25 @@ export interface RunOptions {
    * record says `dev` and names no version, so it is never applied again.
    */
   failedVersions?: string[]
+  /**
+   * B51: the run of an API that stands by beside the version that serves (`start.ts`, the design's step 4), and the
+   * same run once more as it begins to serve (its step 10). Only the steps marked `beside` (`registry.ts#BESIDE`) run:
+   * one not applied, over the whole collection; one applied, again, over only what was written since its last run
+   * began (`MigrationContext.since`), which its record keeps (`ranFrom`). A contract step is held, whatever `contract`
+   * says. Any other step that is pending is NOT run and is said (`waiting`), with every step after it: the update is a
+   * restart then (row 7). With nothing marked to run, it writes nothing at all, not even the lock. A checksum is never
+   * re-recorded or accepted here: the version that serves reads those records too.
+   */
+  standby?: boolean
 }
+
+/**
+ * B51: how far before its last run's beginning a marked step's run again reaches back. A document is stamped
+ * (`updatedAt`) when the version before builds it, before its write and its transaction commit, so one stamped just
+ * before a run began can land after that run read: the transaction's lifetime covers it (60 s, as `TRANSACTION_LIMIT_MS`
+ * in `services/biz/backup/restore-newer.ts`). Both versions run on one machine, under one clock.
+ */
+export const WRITE_LAG_MS = 60_000
 
 export interface RunResult {
   applied: string[]
@@ -139,6 +157,13 @@ export interface RunResult {
   reapplied: string[]
   /** #980: the contract steps that failed under `try`, each with its error. */
   deferred: Array<{ id: string; error: string }>
+  /**
+   * B51, a standby's run only: the steps it did not run that a restart would, the first one not marked and every
+   * step after it. Not empty: this version is switched to by a restart at the quiet gate, never handed over to.
+   */
+  waiting?: string[]
+  /** B51, a standby's run only: of `alreadyApplied`, the marked steps run again over what was written since their last run. */
+  caughtUp?: string[]
 }
 
 /** This run, as its lock names it: the machine, the process and the run (`host:pid:uuid`). */
@@ -247,6 +272,7 @@ export async function previewMigrations(opts: Pick<RunOptions, 'db' | 'migration
 }
 
 export async function runMigrations(opts: RunOptions): Promise<RunResult> {
+  if (opts.standby) return runBeside(opts)
   const {
     db,
     migrations = MIGRATIONS,
@@ -343,6 +369,125 @@ export async function runMigrations(opts: RunOptions): Promise<RunResult> {
     await releaseLock(db, owner)
   }
   return result
+}
+
+/** What a standby's run does with each step: see `RunOptions.standby`. */
+type BesidePlan = Array<{ m: Migration; rec?: MigrationRecord; again: boolean; does: 'run' | 'again' | 'held' | 'waits' | 'applied' }>
+
+/**
+ * B51: a standby's plan, from the records it read. ⚠ A step after one that waits is never run, marked or not: it may
+ * rely on what that one would have done (the registry's order), and the update is a restart anyway.
+ */
+function planBeside(migrations: Migration[], records: Map<string, MigrationRecord>, failed: Set<string>): BesidePlan {
+  let blocked = false
+  return migrations.map(m => {
+    const rec = records.get(m.id)
+    const again = rec !== undefined && failed.has(rec.appVersion)
+    const pending = !rec || again
+    if (blocked && (pending || m.beside)) return { m, rec, again, does: 'waits' as const }
+    if (!pending) return { m, rec, again, does: m.beside ? 'again' as const : 'applied' as const }
+    if (m.beside) return { m, rec, again, does: 'run' as const }
+    if (m.contract) return { m, rec, again, does: 'held' as const }
+    blocked = true
+    return { m, rec, again, does: 'waits' as const }
+  })
+}
+
+/** B51: every record's checksum against this build, read only: never re-recorded, never accepted (`RunOptions.standby`). */
+function checkSums(migrations: Migration[], records: Map<string, MigrationRecord>): void {
+  for (const m of migrations) {
+    const rec = records.get(m.id)
+    if (rec && !recordMatches(rec, m)) throw new MigrationChecksumError(m.id)
+  }
+}
+
+/**
+ * B51: what a standby's run would do now, read only (a standby's check of itself, `start.ts#besideNow`): the marked
+ * steps it would run, the contract steps it holds, and the steps that wait for a restart. Throws a changed checksum.
+ */
+export async function besidePlan(opts: Pick<RunOptions, 'db' | 'migrations' | 'failedVersions'>): Promise<{ run: string[]; held: string[]; waiting: string[] }> {
+  const { db, migrations = MIGRATIONS, failedVersions = [] } = opts
+  const records = new Map((await db.collection<MigrationRecord>(COLLECTION).find({ _id: { $ne: LOCK_ID } }).toArray()).map(r => [r._id, r]))
+  checkSums(migrations, records)
+  const plan = planBeside(migrations, records, new Set(failedVersions.filter(v => v && v !== 'dev')))
+  const ids = (does: BesidePlan[number]['does'][]) => plan.filter(p => does.includes(p.does)).map(p => p.m.id)
+  return { run: ids(['run', 'again']), held: ids(['held']), waiting: ids(['waits']) }
+}
+
+/** B51: the run of `RunOptions.standby`. */
+async function runBeside(opts: RunOptions): Promise<RunResult> {
+  const {
+    db,
+    migrations = MIGRATIONS,
+    appVersion = process.env.APP_VERSION || 'dev',
+    orgFilter = {},
+    log = () => {},
+    lockTtlMs = 10 * 60_000,
+    lockWaitMs = 15 * 60_000,
+    failedVersions = [],
+  } = opts
+  assertRegistryOrder(migrations)
+  const failed = new Set(failedVersions.filter(v => v && v !== 'dev'))
+  const coll = db.collection<MigrationRecord>(COLLECTION)
+  const read = async () => new Map((await coll.find({ _id: { $ne: LOCK_ID } }).toArray()).map(r => [r._id, r]))
+  const result: RunResult = { applied: [], alreadyApplied: [], held: [], reapplied: [], deferred: [], waiting: [], caughtUp: [] }
+  const said = (plan: BesidePlan) => {
+    for (const p of plan) {
+      if (p.does === 'applied' || p.does === 'again') result.alreadyApplied.push(p.m.id)
+      else if (p.does === 'held') result.held.push(p.m.id)
+      else if (p.does === 'waits') result.waiting!.push(p.m.id)
+    }
+    return result
+  }
+
+  let records = await read()
+  checkSums(migrations, records)
+  // Nothing marked to run: no lock, no record, nothing written.
+  if (!planBeside(migrations, records, failed).some(p => p.does === 'run' || p.does === 'again')) return said(planBeside(migrations, records, failed))
+
+  const owner = lockOwner()
+  await acquireLock(db, owner, lockTtlMs, lockWaitMs, log)
+  try {
+    // Read again under the lock: another run may have applied a step meanwhile.
+    records = await read()
+    checkSums(migrations, records)
+    const plan = planBeside(migrations, records, failed)
+    const ctx: MigrationContext = { db, log, orgFilter }
+    for (const p of plan) {
+      if (p.does !== 'run' && p.does !== 'again') continue
+      const { m, rec } = p
+      const startedAt = new Date()
+      const since = p.does === 'again'
+        ? new Date((rec!.ranFrom ? new Date(rec!.ranFrom).getTime() : new Date(rec!.appliedAt).getTime() - (rec!.durationMs ?? 0)) - WRITE_LAG_MS)
+        : undefined
+      log(since
+        ? `Applying ${m.id} again beside the version that serves, to what was written since ${since.toISOString()}`
+        : `Applying ${m.id} beside the version that serves: ${m.description}`)
+      await m.up(since ? { ...ctx, since } : ctx)
+      const durationMs = Date.now() - startedAt.getTime()
+      if (p.does === 'again') {
+        await coll.updateOne({ _id: m.id }, { $set: { ranFrom: startedAt } })
+        result.caughtUp!.push(m.id)
+      } else if (p.again) {
+        await coll.updateOne({ _id: m.id }, {
+          $set: { appliedAt: new Date(), durationMs, appVersion, checksum: checksumOf(m), ranFrom: startedAt },
+          $push: { earlier: { appVersion: rec!.appVersion, appliedAt: rec!.appliedAt } },
+        })
+        result.applied.push(m.id)
+        result.reapplied.push(m.id)
+      } else {
+        await coll.insertOne({
+          _id: m.id, description: m.description, appliedAt: new Date(), durationMs, appVersion, checksum: checksumOf(m), ranFrom: startedAt,
+        })
+        result.applied.push(m.id)
+      }
+      log(`Applied ${m.id} in ${durationMs} ms`)
+      await renewLock(db, owner, lockTtlMs)
+    }
+    return said(plan)
+  } finally {
+    await releaseLock(db, owner)
+  }
 }
 
 export interface MigrationState {

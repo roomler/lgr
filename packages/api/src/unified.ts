@@ -31,12 +31,21 @@ import { setupUplinkWS } from './websocket/uplink.js'
 // The master's front, control socket and stop (FR-20.16, FR-20.23)
 import { frontRefusal } from './front/front-guard.js'
 import { tunnelRouter } from './tunnel/router.js'
-import { startControlSocket } from './front/control-socket.js'
+import { startControlSocket, type ControlHandlers } from './front/control-socket.js'
 import { fiscalAnswer, gracefulStop, isStopping } from './front/graceful-stop.js'
+import { standbyRefusal, standbyStatus, startAs } from './front/standby.js'
+
+// B51: an API the supervisor starts beside the one that serves, on the same database, stands by until it is told to
+// serve, and writes nothing the version before cannot live with (`front/standby.ts`). Every `standby` below is a part
+// of the start it leaves out. With no word (every start but that one) the start is as it always was.
+const started = startAs(process.env)
+const standby = started.mode === 'standby'
+if (started.unknown) logger.error({ said: started.unknown }, 'LGR_API_MODE says what this version does not know: it stands by, and serves nothing until it is told to')
 
 // --- Connect to MongoDB once ---
-await connectDB()
-logger.info('Connected to MongoDB')
+// B51: a standby builds no index and no collection: the version that serves reads them (a unique index binds it too).
+await connectDB({ readOnly: standby })
+logger.info(standby ? 'Connected to MongoDB as a standby: no index or collection is built' : 'Connected to MongoDB')
 
 // --- Versioned migrations (FR-20.19), before anything reads the data ---
 // A failure stops the start: serving a half-migrated database is worse than not serving. On a master
@@ -55,6 +64,8 @@ if (config.migrations.auto) {
     // A master's supervisor says whether to hold, and which versions failed (`config.rs#update_env`);
     // nothing anywhere else.
     env: process.env,
+    // B51: only the steps marked as safe beside the version that serves; what waits for a restart is said.
+    standby,
   })
 }
 
@@ -66,7 +77,8 @@ import { registerEventHandlers } from 'services/events/handlers'
 registerEventHandlers()
 
 // FR-20.51 (P3-7): a master whose database went back in time locks its legal series BEFORE it serves.
-if (config.node.role === 'master') {
+// B51: not a standby. Each check may lock a series, a write, and the version that serves makes them each minute.
+if (config.node.role === 'master' && !standby) {
   const { journalHwmTick, lanCloneTick } = await import('services/biz/home/series-lock.service')
   await journalHwmTick().catch(e => logger.error({ err: e?.message ?? String(e) }, 'Series lock: the journal\'s high-water mark could not be checked'))
   // The legal counters against their own mark, beside the database and on the backup drive (#549):
@@ -104,6 +116,9 @@ const app = new Elysia()
     const refusal = await frontRefusal(request)
     if (refusal) return refusal
   })
+  // B51: a standby answers the supervisor's proof only (the health page, the web app's first page), never a write,
+  // another read or a socket: no fiscal bridge reaches it. Nothing for an API that serves.
+  .onRequest(({ request }) => standbyRefusal(request))
   .use(isolationHeaders()) // FR-20.72: CORP same-origin + Origin-Agent-Cluster on every response
   .use(corsPlugin()) // S-07: an allow-list, not every origin a caller names
   // 422 / SPA shell / 404 / 500. The shell's status needs care: see spa-fallback.ts.
@@ -192,7 +207,42 @@ const stopNow = (reason: string) => { void gracefulStop(reason, stopDeps) }
 
 if (config.front.controlSocket && config.front.secret) {
   const startedAt = Date.now()
-  const control = startControlSocket(config.front.controlSocket, config.front.secret, {
+  // B51: what a standby's check of itself reads of the migrations: what its run would do now, read only.
+  const migrationsNow = async () => (await import('migrations/start')).besideNow({ db: mongoose.connection.db!, env: process.env })
+  /**
+   * The control socket's asks that write (a backup, the mirror's resends, the release of the held contract steps) or
+   * hand out what this API captured. B51: a standby gives none of them (404): it writes nothing, and captures nothing.
+   * The handlers are read at each ask, so the serve (B51 step 3) adds them with `Object.assign(handlers, serving)`.
+   */
+  const serving: Pick<ControlHandlers, 'replication' | 'migrations' | 'backup'> = {
+    // FR-20.64: the mirror's pages, for the supervisor to send on the bulk socket (P3-2b).
+    replication: {
+      status: async () => (await import('services/biz/replication/control')).replicationStatus(),
+      page: async body => {
+        const c = await import('services/biz/replication/control')
+        return c.pageFor(c.readPageAsk(body))
+      },
+      resend: async text => {
+        const c = await import('services/biz/replication/control')
+        return c.resendFor(c.readResendAsk(text))
+      },
+      // FR-20.69 (P3-3): a chunk of a file global's mirror asked for.
+      blob: async body => {
+        const b = await import('services/biz/replication/blob-source')
+        return b.blobFor(b.readBlobAsk(body))
+      },
+    },
+    // #980: what a watched update held of the migrations, released by the supervisor once it is confirmed.
+    migrations: { release: async () => ({ ...(await import('migrations/start')).releaseHeld() }) },
+    // FR-20.20: what the update helper asks for before it switches versions.
+    backup: async () => {
+      const { backupBeforeUpdate } = await import('services/biz/backup/pre-update-backup.service')
+      const result = await backupBeforeUpdate()
+      logger.info({ ok: result.ok, runs: result.runs.map(r => `${r.slug ?? r.orgId}:${r.status}`) }, 'Backup before an update')
+      return { ...result }
+    },
+  }
+  const handlers: ControlHandlers = {
     status: async () => {
       const { schedulerHealth } = await import('services/scheduler/registry')
       const { fiscalInFlight } = await import('fiscal/in-flight')
@@ -245,40 +295,19 @@ if (config.front.controlSocket && config.front.secret) {
         })(),
         // FR-20.98–20.101 (P3-8): the last backup, the orgs fenced here, what waits for the internet.
         ...((await (await import('services/biz/node/master-health')).masterHealth().catch(() => null)) ?? {}),
+        // B51: a standby's word, since when, its version and its check of itself, which the supervisor reads before it
+        // tells it to serve. Only on a standby: an API that serves says what it said before.
+        ...(standby ? { standby: await standbyStatus({ migrations: migrationsNow }) } : {}),
       }
     },
     // B44: the supervisor's ask each second while the API stops: the count in memory, nothing else.
     fiscal: fiscalAnswer,
     stop: stopNow,
-    // FR-20.64: the mirror's pages, for the supervisor to send on the bulk socket (P3-2b).
-    replication: {
-      status: async () => (await import('services/biz/replication/control')).replicationStatus(),
-      page: async body => {
-        const c = await import('services/biz/replication/control')
-        return c.pageFor(c.readPageAsk(body))
-      },
-      resend: async text => {
-        const c = await import('services/biz/replication/control')
-        return c.resendFor(c.readResendAsk(text))
-      },
-      // FR-20.69 (P3-3): a chunk of a file global's mirror asked for.
-      blob: async body => {
-        const b = await import('services/biz/replication/blob-source')
-        return b.blobFor(b.readBlobAsk(body))
-      },
-    },
-    // #980: what a watched update held of the migrations, released by the supervisor once it is confirmed.
-    migrations: { release: async () => ({ ...(await import('migrations/start')).releaseHeld() }) },
     // FR-20.18 (#350): the setup console's view of this server: the orgs homed here, the desktops paired.
     setup: async () => (await import('services/biz/node/setup-facts')).setupFacts(),
-    // FR-20.20: what the update helper asks for before it switches versions.
-    backup: async () => {
-      const { backupBeforeUpdate } = await import('services/biz/backup/pre-update-backup.service')
-      const result = await backupBeforeUpdate()
-      logger.info({ ok: result.ok, runs: result.runs.map(r => `${r.slug ?? r.orgId}:${r.status}`) }, 'Backup before an update')
-      return { ...result }
-    },
-  })
+    ...(standby ? {} : serving),
+  }
+  const control = startControlSocket(config.front.controlSocket, config.front.secret, handlers)
   stopDeps.closeControl = control.close
   logger.info({ socket: config.front.controlSocket }, 'Control socket listening')
 }
@@ -325,7 +354,7 @@ mongoose.connection.on('reconnected', () => {
 // Each runs on its own. They used to share one `try { … } catch { }`: a throw in the data priming,
 // the fiscal reset or the first NTP check silently left every scheduler after it unstarted — no
 // backups, no digest, no retention until the next restart, and nothing in the logs.
-setTimeout(async () => {
+async function startTasksAndSchedulers(): Promise<void> {
   // A stop asked for in the first 100 ms: nothing starts that the stop has already halted.
   if (isStopping()) return
   const once = async (name: string, run: () => Promise<unknown>) => {
@@ -553,7 +582,11 @@ setTimeout(async () => {
       ...lazy(() => import('services/biz/postings/posting.service'), m => m.drainPostings()),
     },
   ])
-}, 100)
+}
+// B51: a standby starts no start-up task and no scheduler: no lease taken, no fiscal device opened (the time sync is
+// one), no index built by the verification, nothing written. The serve (B51 step 3) starts them only after its word
+// that it serves, so an API ended before that word holds nothing.
+if (!standby) setTimeout(startTasksAndSchedulers, 100)
 
 // Graceful shutdown (FR-20.23): the same stop as the control socket's — the listener closes, an
 // in-flight receipt finishes, the fiscal devices disconnect. `front/graceful-stop.ts`.

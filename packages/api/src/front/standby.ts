@@ -1,0 +1,145 @@
+/**
+ * B51 (FR-20.20, `docs/architecture/updates-without-a-gap.md`, "An API that starts beside the one that runs"): an API
+ * that STANDS BY. A master's update with no gap starts the new version's API beside the one that serves, on the same
+ * database, with a port, a control socket and a front secret of its own (the supervisor's side is B52). It must prove
+ * itself there and write nothing the version before cannot live with, until it is told to serve (B51 step 3).
+ *
+ * **How it is told.** `LGR_API_MODE=standby` in its environment, which the supervisor that starts it as a second child
+ * sets, beside `LGR_MIGRATIONS_CONTRACT=hold` and its own `LGR_CONTROL_SOCKET`, `LGR_FRONT_SECRET` and `PORT`. No word,
+ * or an empty one, is the start as it always was. ⚠ A word this API does not know stands by too, and says so: a
+ * standby writes nothing, so a misread word costs a start that serves late, never two APIs that both write.
+ *
+ * **What a standby does not do** (`unified.ts`): it connects without building an index or a collection
+ * (`db/connection.ts#connectDB({ readOnly })`); runs only the migration steps marked as safe beside the version before
+ * (`migrations/src/registry.ts#BESIDE`); checks no legal series (each check may lock one, a write); starts no start-up
+ * task and no scheduler, so it takes no lease and opens no fiscal device; accepts no fiscal bridge and no other
+ * socket; answers on its port only what the supervisor's proof reads ({@link standbyRefusal}); and gives on its
+ * control socket only what reads (`status`, `fiscal`, `setup`) and `stop`.
+ *
+ * **What it says** ({@link standbyStatus}, under `standby` in the control socket's `/status`): that it stands by,
+ * since when, the version it is, and its check of itself ({@link checkSelf}), which the supervisor reads before it
+ * tells it to serve: the database answers, every model reads, and no migration step waits that is not marked.
+ */
+import { mongoose } from 'db/connection'
+import { normalizedPath } from './front-guard.js'
+
+/** The supervisor's word to a second API child (B52), read once at the start. */
+export const API_MODE_ENV = 'LGR_API_MODE'
+
+export type ApiMode = 'serve' | 'standby'
+
+/** What the supervisor said of this start. `unknown`: a word this API does not know, read as a standby. */
+export function apiModeFromEnv(env: Record<string, string | undefined>): { mode: ApiMode; unknown?: string } {
+  const said = env[API_MODE_ENV]?.trim()
+  if (!said) return { mode: 'serve' }
+  if (said === 'standby') return { mode: 'standby' }
+  return { mode: 'standby', unknown: said }
+}
+
+let state: { mode: ApiMode; since: Date; version: string | null } = { mode: 'serve', since: new Date(), version: null }
+/** The last check of itself, shared by the asks made while it runs. */
+let check: { at: number; result: Promise<StandbyCheck> } | null = null
+
+/** Reads the supervisor's word, once, at the start (`unified.ts`), and answers it. */
+export function startAs(env: Record<string, string | undefined> = process.env): { mode: ApiMode; unknown?: string } {
+  const said = apiModeFromEnv(env)
+  state = { mode: said.mode, since: new Date(), version: env.LGR_SERVER_VERSION?.trim() || null }
+  check = null
+  return said
+}
+
+/** Whether this API stands by: it writes nothing and serves nothing but its proof. */
+export function isStandby(): boolean {
+  return state.mode === 'standby'
+}
+
+/**
+ * What a standby answers on its port: the supervisor's proof, which asks the health page and the web app's first page
+ * on loopback (the design's step 5), and its files. GET and HEAD only, and never a socket's upgrade.
+ */
+const PROOF_PATHS = new Set(['/', '/index.html', '/api/health', '/api/ready'])
+
+/**
+ * A standby refuses every other request with 503, before routing: a write, any other read (a GET may write, FR-20.6),
+ * and every WebSocket, a fiscal bridge's included. `undefined`: not a standby, or a request of the proof.
+ */
+export function standbyRefusal(request: Request): Response | undefined {
+  if (!isStandby()) return undefined
+  let path = '/'
+  try {
+    path = normalizedPath(new URL(request.url).pathname)
+  } catch {
+    path = '\0'
+  }
+  const reads = (request.method === 'GET' || request.method === 'HEAD') && !request.headers.get('upgrade')
+  if (reads && (PROOF_PATHS.has(path) || path.startsWith('/ui/'))) return undefined
+  return new Response(JSON.stringify({ code: 'standby', message: 'This server is starting beside the one that serves, and answers nothing yet.' }), {
+    status: 503,
+    headers: { 'content-type': 'application/json', 'retry-after': '5' },
+  })
+}
+
+/** What the migrations' check reads: `migrations/start.ts#besideNow`. */
+export type MigrationsNow = () => Promise<{ run: string[]; held: string[]; waiting: string[] }>
+
+/** A standby's check of itself. `ok` only when every part passed; `problems` says each that did not, in words. */
+export interface StandbyCheck {
+  ok: boolean
+  at: string
+  problems: string[]
+  /** The database answers this API's connection. */
+  database: boolean
+  /** What a standby's run would do now: `waiting` must be empty (the design's row 7). Null when it could not be read. */
+  migrations: { run: string[]; held: string[]; waiting: string[] } | null
+  /** Every model of this version read through its schema: how many, how many found a document, which failed. */
+  models: { read: number; found: number; failed: Array<{ model: string; error: string }> }
+}
+
+/** How long a read of the check may take. A slow database is a failed check, never a hung status. */
+const READ_MS = 5_000
+
+/**
+ * The check of itself, read only: the database answers; each model of this version reads a document through its schema
+ * (the design's row 6: a collection it cannot read); and no migration step waits that is not marked (row 7).
+ */
+export async function checkSelf(o: { migrations: MigrationsNow; models?: string[] }): Promise<StandbyCheck> {
+  const problems: string[] = []
+  const database = mongoose.connection.readyState === 1
+  if (!database) problems.push('The database does not answer this API.')
+  let migrations: StandbyCheck['migrations'] = null
+  try {
+    migrations = await o.migrations()
+    if (migrations.waiting.length) {
+      problems.push(`${migrations.waiting.length} migration step(s) wait that are not marked as safe beside the version that serves (${migrations.waiting.join(', ')}): this version is switched to by a restart.`)
+    }
+  } catch (e) {
+    problems.push(`The migrations could not be read: ${e instanceof Error ? e.message : String(e)}`)
+  }
+  const names = o.models ?? mongoose.modelNames()
+  const failed: StandbyCheck['models']['failed'] = []
+  let found = 0
+  await Promise.all(names.map(async name => {
+    try {
+      if (await mongoose.model(name).findOne().maxTimeMS(READ_MS).exec()) found++
+    } catch (e) {
+      failed.push({ model: name, error: e instanceof Error ? e.message : String(e) })
+    }
+  }))
+  failed.sort((a, b) => a.model.localeCompare(b.model))
+  if (failed.length) problems.push(`${failed.length} model(s) could not be read: ${failed.map(f => f.model).join(', ')}.`)
+  return { ok: problems.length === 0, at: new Date().toISOString(), problems, database, migrations, models: { read: names.length, found, failed } }
+}
+
+/** How old a check the status may answer with before it checks again. */
+const CHECK_FRESH_MS = 10_000
+
+/**
+ * What the status says of a standby (`/status`'s `standby`): null when this API serves. Its check is made again when
+ * the last is older than ten seconds; asks meanwhile share one.
+ */
+export async function standbyStatus(o: { migrations: MigrationsNow; now?: number }): Promise<null | { mode: 'standby'; since: string; version: string | null; check: StandbyCheck }> {
+  if (!isStandby()) return null
+  const now = o.now ?? Date.now()
+  if (!check || now - check.at > CHECK_FRESH_MS) check = { at: now, result: checkSelf({ migrations: o.migrations }) }
+  return { mode: 'standby', since: state.since.toISOString(), version: state.version, check: await check.result }
+}

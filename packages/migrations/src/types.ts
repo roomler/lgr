@@ -43,6 +43,12 @@ export interface Migration {
    * file never changes). Held while an update is watched, applied once it is confirmed.
    */
   contract?: boolean
+  /**
+   * B51: marked as safe beside the version before (the registry's `BESIDE`, attached like `contract`). It adds and
+   * never changes what the version before reads, so an API that stands by beside that version runs it, and runs it
+   * once more as it begins to serve, over what was written since: `MigrationContext.since`.
+   */
+  beside?: boolean
 }
 
 export interface MigrationContext {
@@ -62,6 +68,13 @@ export interface MigrationContext {
    * narrows it to the orgs whose home is this node, so a master never rewrites mirrored data.
    */
   orgFilter: Record<string, unknown>
+  /**
+   * B51: set only for a step marked `beside` that has run before: the time from which the documents it treats were
+   * written, its last run's beginning less the runner's margin (`runner.ts#WRITE_LAG_MS`). The step finds them by an
+   * index that holds a time field, from this time on, and never by a scan of the collection: the second run, in the
+   * handover's hold, takes seconds however long the first took. Unset: the whole collection, as at a first run.
+   */
+  since?: Date
 }
 
 /** A row of `_migrations`. `_id` is the migration id. */
@@ -77,4 +90,9 @@ export interface MigrationRecord {
    * which then failed its confirmation, and when it did.
    */
   earlier?: Array<{ appVersion: string; appliedAt: Date }>
+  /**
+   * B51: when the last run of a step marked `beside` began, which the next one is bounded by (`MigrationContext.since`).
+   * Written by a standby's run (`RunOptions.standby`) only.
+   */
+  ranFrom?: Date
 }

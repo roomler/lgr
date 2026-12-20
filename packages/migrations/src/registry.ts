@@ -120,9 +120,71 @@ export const CONTRACT: ReadonlySet<string> = new Set([
   '0025-leave-balance-year-key',
 ])
 
-/** {@link RELEASED}, each carrying its file's fingerprint, which the runner checksums, and its {@link CONTRACT} mark. */
+/**
+ * B51 (FR-20.20, `docs/architecture/updates-without-a-gap.md`, "The database across the handover"): the steps MARKED AS
+ * SAFE BESIDE THE VERSION BEFORE. For a while two versions of the API are connected to one database, the one that
+ * serves and the next one standing by. A step on this list runs in the standby (`runner.ts#RunOptions.standby`), and
+ * once more as the new API begins to serve, over what the version before wrote in the old shape meanwhile.
+ *
+ * ⚠ What belongs here: a step that adds and never changes what the version before reads: a field, a collection, a
+ * plain index, a fill that can be applied again. Its run again is bounded by what was written since its last run
+ * (`MigrationContext.since`): it finds those documents by an index that holds the time field, never by a scan of the
+ * collection, so it takes seconds of the handover's hold however long its first run took. A step whose documents have
+ * no such index cannot be marked: it goes on {@link AT_A_RESTART}. A unique index is marked only as the design says
+ * (a guard on a field only the new version writes); one the version before could break waits for settled, a contract
+ * step. Every step built before B51 is unmarked.
+ */
+export const BESIDE: ReadonlySet<string> = new Set<string>([])
+
+/**
+ * B51: every other step, the third kind. NEVER run in a handover: one such step that waits makes the update a restart
+ * at the quiet gate (the design's row 7), where it runs as before B51, with the version before stopped, right after
+ * the backup. A standby says it waits (`RunResult.waiting`) and runs it not. Two reasons: such a step may change what
+ * the data means (0007's line totals: the version before would misread them while it still served), and a shop sells
+ * between the backup and the handover, so nothing may run in one that a failure would need the backup to undo.
+ *
+ * ⚠ A new step goes on ONE of the three lists ({@link CONTRACT}, {@link BESIDE}, this one) when it is written:
+ * `unit/migration-kinds.test.ts` fails a step that is on none, or on two. When in doubt, here: it costs a restart.
+ */
+export const AT_A_RESTART: ReadonlySet<string> = new Set([
+  '0000-baseline',
+  '0001-unp-per-device',
+  '0002-file-sha256',
+  '0003-relative-file-paths',
+  '0004-file-rows-follow-their-bytes',
+  '0005-granular-permissions',
+  '0006-pos-out-record-only',
+  '0007-cash-sale-line-totals-gross',
+  '0008-cash-register-copy',
+  '0009-cash-register-freeze',
+  '0010-invoice-number-clash',
+  '0011-cash-sale-line-totals-gross-late',
+  '0012-printer-gate-off',
+  '0013-accounting-file-permission',
+  '0014-seller-permission-sets',
+  '0015-roles-from-sets',
+  '0016-roles-before-the-archive',
+  '0018-product-search-field',
+  '0021-relay-receipts-kept-60-days',
+  '0023-imported-line-totals-gross',
+  '0024-invoice-number-parts',
+  '0026-movement-party-follows-document',
+  '0027-receipt-party-follows-document',
+  '0028-product-search-without-category',
+  '0029-movement-price-snapshot',
+  '0030-stock-level-crumbs',
+  '0031-report-capabilities',
+  '0032-issue-date-is-a-day',
+  '0033-bulgarian-orgs-keep-sofia-time',
+])
+
+/**
+ * {@link RELEASED}, each carrying its file's fingerprint, which the runner checksums, and its {@link CONTRACT} and
+ * {@link BESIDE} marks.
+ */
 export const MIGRATIONS: Migration[] = RELEASED.map(m => ({
   ...m,
   fingerprint: (FINGERPRINTS as Record<string, string | undefined>)[m.id],
   ...(CONTRACT.has(m.id) ? { contract: true } : {}),
+  ...(BESIDE.has(m.id) ? { beside: true } : {}),
 }))

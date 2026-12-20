@@ -2405,3 +2405,60 @@ client sent bytes after its body (a pipelined request, a stray CRLF, RFC 9112 §
   within the 100 ms they wait. `listener_off_the_ephemeral_ports()` listens below the ports the OS hands out (Linux
   32768-60999, Windows and macOS 49152-65535), so no port 0 and no connect gets it once it is closed.
 - With all of it: `cargo test ingress::` (37) passed 50 runs in 50 on Linux (WSL Ubuntu 24.04).
+
+## An API that stands by (2026-12-20, FR-20.125, B51 steps 1 and 2, #1282)
+
+A master's update with no gap starts the next version's API beside the one that serves, on the same database, and hands
+over to it only once it has proven itself (`docs/architecture/updates-without-a-gap.md`, the handover's steps 3 to 5).
+B51 builds the API's half; the supervisor's side is B52. Steps 1 and 2, built here:
+
+**The three kinds of migration step** (`packages/migrations/src/registry.ts`). Every step is on one list: `CONTRACT`
+(as built, #980: held until the version is settled), `BESIDE` (new: marked as safe beside the version before, run by a
+standby and once more as it begins to serve) or `AT_A_RESTART` (new: every other; never run in a handover: one that
+waits makes the update a restart at the quiet gate, row 7). Every step built before B51 is on `CONTRACT` or
+`AT_A_RESTART`; `BESIDE` is empty. The runner's standby run (`runner.ts#RunOptions.standby`) runs only the marked steps:
+one not applied over its whole collection, one applied again over only what was written since its last run began
+(`MigrationContext.since`, the record's `ranFrom` less `WRITE_LAG_MS`, 60 s), and says what waits
+(`RunResult.waiting`: the first step not marked, and every step after it). The second run, as the API begins to serve,
+is the same run once more (`migrations/start.ts#runMarkedAgain`; its call on the control socket's serve is step 3).
+Timed over 100 000 documents: the first run examined all of them in about 2 s, the second the 1 000 the version before
+wrote since, in about 50 ms (`integration/migrations-standby.flow.test.ts`, which counts the documents the database
+examined with its profiler: a second run that rescanned took 0.2 s there and examined 100 500).
+
+**The standby** (`packages/api/src/front/standby.ts`, `unified.ts`). The supervisor's word is `LGR_API_MODE=standby`;
+no word is the start as before, and a word this API does not know stands by too (said at error level). A standby
+connects with `connectDB({ readOnly: true })` (no index, no collection), runs only the marked steps, checks no legal
+series, starts no start-up task and no scheduler (so takes no lease and opens no fiscal device: the time sync is one of
+them), and answers on its port only the supervisor's proof (`GET`/`HEAD` of `/`, `/index.html`, `/api/health`,
+`/api/ready`, `/ui/*`), every other request and every socket's upgrade 503 `standby`, before routing. Its control socket
+gives `status`, `fiscal`, `setup` and `stop`, and not `backup`, `replication` or `migrations/release` (404). Its status
+carries `standby`: the word, since when, the version (`LGR_SERVER_VERSION`) and its check of itself, made again when
+older than 10 s: the database answers, every model reads a document through its schema (5 s each), and no migration
+step waits that is not marked. `integration/standby-start.flow.test.ts` starts a real master as a standby on a database
+the version before left, and watches that database's change stream from before the start to after the stop: no write,
+no collection, no index; no scheduler in the status; the proof answered and everything else refused.
+
+What a standby writes, and why the version before can live with each:
+- with no marked step to run (every release so far), nothing at all: its run reads `_migrations` and takes no lock;
+- with one: the migrations' lock (`_migrations.__lock__`), which the version that serves takes only to release the
+  contract steps it held, and then waits for, as any second runner does; and the record of each marked step, under an
+  id the version before does not know, which its runner never reads (`migrationStatus` lists it as unknown) and its
+  status lists only if this version later fails its confirmation (`misread-steps.ts`);
+- the marked steps' own writes, which add and never change what the version before reads (the rule of `BESIDE`).
+
+Its rules:
+- ⚠ **Every migration step is on ONE of the three lists of `registry.ts`**: `CONTRACT`, `BESIDE` or `AT_A_RESTART`,
+  put there when it is written. `unit/migration-kinds.test.ts` fails a step on none, on two, or a list naming a step
+  that is not released. When in doubt, `AT_A_RESTART`: it costs a restart at the quiet gate, never a misread.
+- ⚠ **A step marked `BESIDE` adds and never changes** what the version before reads, and its run again is bounded by
+  `ctx.since`: it finds its documents by an index that holds the time field, never by a scan of the collection, and its
+  own writes do not move that field (a raw driver write stamps no `updatedAt`). A step whose documents have no such
+  index is not marked. `unit/migration-kinds.test.ts` fails a marked step whose file never reads `since`.
+- ⚠ **A standby writes nothing at its start but what a marked step needs**: a new write at the start (a start-up
+  task, a check that may lock, a scheduler, an index build) goes behind `standby` in `unified.ts`, or the serve's word
+  (B51 step 3). `integration/standby-start.flow.test.ts` fails any write, collection or index a standby makes.
+- ⚠ **A standby's run never re-records or accepts a checksum** (`runner.ts#checkSums`): the version that serves reads
+  those records too. A changed one stops it as it stops any run.
+- ⚠ **A standby's control socket has no handler that writes**: `backup`, `replication` and `migrations` are given only
+  to an API that serves (`unified.ts#serving`). The handlers are read at each ask: the serve adds them to the same
+  object.

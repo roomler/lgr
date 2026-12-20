@@ -1,5 +1,5 @@
 import type { mongo } from 'mongoose'
-import { runMigrations, type ContractMode, type RunResult } from './runner.js'
+import { besidePlan, runMigrations, type ContractMode, type RunResult } from './runner.js'
 import type { Migration } from './types.js'
 
 type Db = mongo.Db
@@ -22,6 +22,11 @@ type Db = mongo.Db
  *     is applied again, because the version gone back to has written in the old shape since;
  *   - `LGR_SERVER_VERSION`: what every step applied here is recorded under.
  * Anywhere else (lgrai.app, a development server) none is named, and it is the runner as it was.
+ *
+ * B51: an API started as a standby beside the one that serves (`LGR_API_MODE=standby`, read by the API in
+ * `api/src/front/standby.ts`, which passes `StartOptions.standby`) runs only the steps marked as safe beside it
+ * (`registry.ts#BESIDE`), holds every contract step, and says what waits for a restart; `runMarkedAgain` is its second
+ * run, as it begins to serve.
  *
  * ⚠ The API never reads the helper's state itself. Bun opens every file without FILE_SHARE_DELETE on
  * Windows (`readFileSync`, `Bun.file().text()`, `fs.promises.readFile`, `openSync` alike, measured on
@@ -65,12 +70,20 @@ export interface StartMigrationsHealth {
   reapplied: string[]
   /** The versions that failed their confirmation, as the supervisor named them. */
   failedVersions: string[]
+  /**
+   * B51: set only on an API started as a standby (`StartOptions.standby`). Its run applied only the marked steps
+   * (`applied`, `caughtUp`); `waiting` are the steps it did not run that a restart would: not empty, this version is
+   * switched to by a restart, never handed over to (the design's row 7).
+   */
+  standby?: { applied: string[]; caughtUp: string[]; waiting: string[]; ranAt: string }
 }
 
 let health: StartMigrationsHealth | null = null
 /** How the steps held for the confirmation run, while they wait for the supervisor's release. */
 let waiting: { run: () => Promise<RunResult>; o: StartOptions } | null = null
 let releasing: Promise<void> | null = null
+/** B51: a standby's run once more, as it was made at the start (`runMarkedAgain`). */
+let besideAgain: (() => Promise<RunResult>) | null = null
 
 /** This process's start migrations, or `null` when it ran none (`MIGRATIONS_AUTO` off). */
 export function startMigrationsHealth(): StartMigrationsHealth | null {
@@ -87,6 +100,11 @@ export interface StartOptions {
   /** The supervisor's word: `process.env` (see the header). */
   env: Record<string, string | undefined>
   migrations?: Migration[]
+  /**
+   * B51: this API stands by beside the version that serves (`api/src/front/standby.ts`): only the steps marked as safe
+   * beside it run (`runner.ts#RunOptions.standby`), and what waits for a restart is said, never run.
+   */
+  standby?: boolean
 }
 
 function sayDeferred(o: StartOptions, result: RunResult): void {
@@ -98,9 +116,10 @@ function sayDeferred(o: StartOptions, result: RunResult): void {
 /** The run at the start: see the header. Throws what a failing step that is not a contract step throws. */
 export async function migrateAtStart(o: StartOptions): Promise<RunResult> {
   waiting = null
+  besideAgain = null
   const mode = startModeFromEnv(o.env)
   if (mode.unknown) o.warn(`Migrations: the supervisor said ${JSON.stringify(mode.unknown)} of the contract steps, which this version does not know: they are held`)
-  const run = async (contract: ContractMode) => runMigrations({
+  const run = async (contract: ContractMode, standby = false) => runMigrations({
     db: o.db,
     migrations: o.migrations,
     appVersion: mode.version,
@@ -108,10 +127,12 @@ export async function migrateAtStart(o: StartOptions): Promise<RunResult> {
     log: o.log,
     contract,
     failedVersions: mode.failedVersions,
+    ...(standby ? { standby } : {}),
   })
-  const result = await run(mode.contract)
+  const result = await run(mode.contract, o.standby)
   sayDeferred(o, result)
-  const held = mode.contract === 'hold' && result.held.length > 0
+  // B51: a standby holds every contract step, whatever the supervisor said: they wait for the release as in a watched start.
+  const held = (mode.contract === 'hold' || !!o.standby) && result.held.length > 0
   health = {
     contract: mode.contract,
     held: result.held,
@@ -120,8 +141,12 @@ export async function migrateAtStart(o: StartOptions): Promise<RunResult> {
     releasedAt: null,
     reapplied: result.reapplied,
     failedVersions: mode.failedVersions,
+    ...(o.standby ? { standby: { applied: result.applied, caughtUp: result.caughtUp ?? [], waiting: result.waiting ?? [], ranAt: new Date().toISOString() } } : {}),
   }
+  // The release runs as at any start (never a standby's run): by then this API serves.
   if (held) waiting = { run: () => run('try'), o }
+  if (o.standby) besideAgain = () => run(mode.contract, true)
+  if (result.waiting?.length) o.warn(`Migrations: ${result.waiting.length} step(s) wait that are not marked as safe beside the version that serves; this version is switched to by a restart`, { waiting: result.waiting })
   o.log(result.held.length
     ? `Migrations up to date, but for ${result.held.length} contract step(s) that wait (${health.heldBecause})`
     : 'Migrations up to date', { applied: result.applied, alreadyApplied: result.alreadyApplied.length, held: result.held, reapplied: result.reapplied })
@@ -171,6 +196,26 @@ export function releaseHeld(): ReleaseAnswer {
   return { released: false, releasing: true, held }
 }
 
+/**
+ * B51: the second run of a standby's marked steps, made as it begins to serve (the design's step 10; its call on the
+ * control socket's serve is B51's step 3): each marked step once more, over only what the version before wrote since
+ * its run in standby (`MigrationContext.since`). Throws when this process did not start as a standby.
+ */
+export async function runMarkedAgain(): Promise<RunResult> {
+  if (!besideAgain) throw new Error('Migrations: this API did not start as a standby, and has no marked steps to run again')
+  const result = await besideAgain()
+  if (health?.standby) health = { ...health, standby: { applied: [...health.standby.applied, ...result.applied], caughtUp: result.caughtUp ?? [], waiting: result.waiting ?? [], ranAt: new Date().toISOString() } }
+  return result
+}
+
+/**
+ * B51: what a standby's run would do now, read only: what its check of itself reads (`api/src/front/standby.ts`). A
+ * changed checksum throws, as the run would.
+ */
+export async function besideNow(o: { db: Db; env: Record<string, string | undefined>; migrations?: Migration[] }): Promise<{ run: string[]; held: string[]; waiting: string[] }> {
+  return besidePlan({ db: o.db, migrations: o.migrations, failedVersions: startModeFromEnv(o.env).failedVersions })
+}
+
 /** The release under way, if any: what a test awaits. */
 export function releaseSettled(): Promise<void> {
   return releasing ?? Promise.resolve()
@@ -180,4 +225,5 @@ export function releaseSettled(): Promise<void> {
 export function forgetStartMigrations(): void {
   health = null
   waiting = null
+  besideAgain = null
 }
