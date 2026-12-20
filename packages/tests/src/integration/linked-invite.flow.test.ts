@@ -19,6 +19,7 @@ import { BSON, chainHash } from 'services/biz/replication/pages'
 import { applyPage } from 'services/biz/replication/apply'
 import { acknowledgementOf, applyMemberJoins, forgetJoinRound, memberJoinsTick } from 'services/biz/identity/member-join-take.service'
 import { acceptNodeInvite, type MemberJoinItem } from 'services/biz/identity/member-join.service'
+import { mailMemberConfirmation } from 'services/biz/identity/member-confirmation.service'
 import { moveBackTick } from 'services/biz/move/move-back.service'
 import { issueRefreshToken } from 'services/biz/identity/refresh-token.service'
 import { identityStillValid } from 'services/biz/identity/session.service'
@@ -2026,6 +2027,35 @@ describe('B40 mend 5: the code and the invitation\'s link are in no log, and the
     }
     expect(results.at(-1)).toBe('202')
     expect(results.slice(0, -1).every(r => r === '403 confirmation_wrong')).toBe(true)
+
+    // The service itself, six at once on a fresh invitation of the same kind: three counted, never more.
+    const second = heldMembership(s, await builtinRoleIdOf(s.oid, 'member'), { username: 'kim', operatorCode: '0008' })
+    await sendPage(s, [second])
+    const kim = await aCloudPerson()
+    expect((await propose(s, proposal(s, { proposalId: String(second._id), targetEmail: kim.email, existingMember: true }))).status).toBe(200)
+    const kimRow: any = await Invite.findOne({ proposalId: String(second._id) }).exec()
+    const org: any = await Org.findById(s.oid).exec()
+    const outcomes = await Promise.all(Array.from({ length: 6 }, () => mailMemberConfirmation(kim, kimRow, org).then(() => 'mailed', (e: any) => e?.code)))
+    expect(outcomes.sort()).toEqual(['confirmation_limit', 'confirmation_limit', 'confirmation_limit', 'mailed', 'mailed', 'mailed'])
+    expect(((await Invite.findById(kimRow._id).lean().exec()) as any).confirmationsMailedAt).toHaveLength(3)
+  })
+
+  it('an older code is never the one tried, even left open (as two acceptances at once could leave it)', async () => {
+    const s = await aLinkedServer()
+    const held = heldMembership(s, await builtinRoleIdOf(s.oid, 'member'))
+    await sendPage(s, [held])
+    const lena = await aCloudPerson(`lena-${randomBytes(3).toString('hex')}@shop.test`, 'Lena')
+    expect((await propose(s, proposal(s, { proposalId: String(held._id), targetEmail: lena.email, existingMember: true }))).status).toBe(200)
+    const row: any = await Invite.findOne({ proposalId: String(held._id) }).lean().exec()
+    const sent = mailsBeside()
+    const token = await signIn(s, lena.email)
+    expect((await acceptAs(s, row.code, token)).status).toBe(202)
+    expect((await acceptAs(s, row.code, token)).status).toBe(202)
+    const [older, newer] = codesTo(sent, lena.email)
+    await AuthToken.updateMany({ purpose: 'member_confirmation' }, { $set: { usedAt: null } })
+    expect(await confirmAs(s, row.code, token, older)).toEqual([403, 'confirmation_wrong'])
+    expect((await Invite.findById(row._id).lean().exec() as any).join).toBeUndefined()
+    expect(await confirmAs(s, row.code, token, newer)).toEqual([202, undefined])
   })
 
   it('a member\'s join without the proof of the mailbox links no copy at the acknowledgement', async () => {
