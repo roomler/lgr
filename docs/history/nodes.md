@@ -2027,6 +2027,108 @@ The coordinator granted B46 these lines outside its paths, each for the reason n
 - Tests: `cargo test ingress:: tunnel::` (the hold's 17 in `ingress.rs`, 7 in `tunnel.rs`, each with its mutation in
   the pull request).
 
+## The way back at the server (2026-12-20, FR-20.126, B47)
+
+A person in trouble goes back to the version before with one command at the server, `lgr-server update back`, after
+the confirmation and while the way back is open, by a restart as built, and loses nothing written. It says before the
+yes from which version to which, since when it is confirmed, that nothing is restored and nothing written is lost,
+and that a till's open page meets the older API until it reloads (row 82). It waits up to 60 seconds for fiscal work
+and background tasks and is called off saying which; with no answer from the API in 5 seconds it says so, and goes on
+after a second yes. The way back is marked in the update state before it is made (the version left, the version gone
+back to, who and why, the ask it answers), the version left on the failed list and still the known good one, whose
+helper watches the version gone back to. When that version fails the watch's numbers the helper returns to the
+version left, once, takes it off the failed list and says loudly that the way back failed; the first start after the
+return applies the version left's steps again. A run ended inside that watch leaves the mark, and the supervisor wakes
+the helper while a mark stands, so the next run takes it up (row 21). The state counts its ways back and keeps the
+names of the asks it took (row 91), for the shop's page and the cloud (B48).
+
+A release's signed `HOME.json` carries five lines (its API knows standby, the oldest supervisor its API runs under,
+the oldest API its supervisor starts, the oldest version that reads what it writes, the oldest desktop app it needs),
+the last two from `packages/server/release.json`. A person's way back to a version older than the fourth is refused,
+confirmed or not, and the update says before it installs that it cannot be gone back from. The gate holds an update
+while a till registered to the server and not revoked runs below the fifth (the API's `desktopApps`), counting each
+window toward the alarm with the till named, and `update apply` refuses naming the till, or switches with no API to
+ask. A Replace from the backup taken before an update is refused while anything in it is newer.
+
+The mend round of #1410, after a fresh review: a person's way back is watched by the update's full numbers through the
+whole ten-minute crash window, not two clean minutes, so a version before that crashes at minute 6 is still returned
+from while the version left is on disk. A return whose own watch never ends (a restart of the machine inside it, the
+helper ended, a failure after its save) no longer applies its steps again at every start: the supervisor records the
+first start whose API served with them applied (`state/steps-again.json`). The supervisor wakes the helper whatever
+the update settings, and also for a return saved and not made. The restore counts from the time the backup began
+(`startedAt` in the manifest), knows a backup before an update by its manifest's `reason`, counts the audit trail but
+the restore's own entries (round 2 also counted an import's items by `at`, a model no bundle has, which round 3
+dropped). An unreadable `HOME.json` refuses rather than reading as a
+release that says nothing, and the API's `misread` leaves out the steps of the version that runs. Promoting a release
+whose `oldestDesktop` is set waits, by a written gate, until every master runs B47 or later.
+
+The second fresh review (mend 3): the return to the version left could be cut for good. Its restart, refused while
+systemd's bus was away (#1062) or lost, left the version that had failed running, with the pointer already moved, so
+every later run found nothing to do, and `steps_again` was cleared all the same. A return is now judged by its own
+watch: every run takes up a return not yet judged, restarts the service for it when another version answers or none
+runs (five times at most, a minute doubled between them, the count saved first) and judges it failed after that;
+only its confirmation ends `steps_again`. When the return fails too, `update status` and the API's status say both
+failed and that a person must act, and the supervisor no longer wakes the helper for it. The wake is spawned before
+the database's bootstrap, which a mongod that never comes up kept it behind. The restore counts a transaction's
+lifetime (60 s) before `startedAt`, since a document is stamped before its transaction commits. The gate's own read of
+the fifth line closes, as busy, on an unreadable `HOME.json`. The written gate became two checks: lgr-deploy's promote
+script reads the line from the signed bundles and refuses it while `NODE_MIN_MASTER_VERSION` is below 0.1.16
+(roomler/lgr-deploy#217), and global offers such a release only to a master whose `lgr-server/<version>` is 0.1.16 or
+later, since an outdated master stays connected for updates and still asks for the offer.
+
+The third fresh review (mend 4): a return could be judged failed without ever being started. `reconcile` moves the
+pointer and restarts only a service that runs, but the run passed "moved" on as "restarted": a return saved, cut
+before its pointer, and found with nothing running was pointed, never started, judged failed with no restart, and
+nothing woke the helper again. A run now passes on only a restart it made, and starts the version returned to at once
+when nothing runs. The cap of five restarts counted restarts refused or lost, and after about half an hour said "no
+version serves" while the version gone back to served: a refused or lost restart now never judges a return, it is
+tried again sixteen minutes apart at most with no end, the status saying what runs (`Returned.seen`), and with nothing
+running and the restart refused the run itself waits and tries again. Only the version left's own start failing its
+watch judges it failed. The return's record and its alarm never ended: now they end (`Returned.ended`, kept as
+history) when a later version is confirmed, or when after a failed verdict the version left serves again, a person
+having restarted it. `update settle` and `update back` are refused while a return is not judged. Global reads a
+master's `lgr-server/0.1.17-rc.1` by its base version; it had refused it.
+
+The fourth fresh review (mend 5): a return saved, its helper ended before the stop, and the version gone back to's
+supervisor still running made the next run's `reconcile` stop it, point the service and have its restart refused;
+the `?` then ended the run with nothing running and no supervisor to wake another (the review's probe). After a stop
+nothing ends a run now: the pointer is tried twice, the restart starts what it names, and a refused restart goes to
+the return's or the way back's watch, which starts the service and waits to try again; `update back` whose start is
+refused says that the service is stopped and how to start it, starts the helper all the same, and the helper starts
+the service before it watches. Mend 4's end of the alarm read "the version returned to serves" as a person's restart,
+while the supervisor judged runs on with its API restarted forever: an API that never served woke the helper every
+minute, and a crash loop ended the alarm in a window it served. The verdict now records that supervisor's run (its
+process and start), and only a later start, watched by the full numbers, ends the record. The run that waits with
+nothing running ends with the helper's unit on Linux; the status now says until when, and that the service's next
+start takes it up after. A person's stop during a watch is still judged a failure: stated, not built.
+
+The fifth fresh review (mend 6) found "after the stop" handled path by path, each a little differently: a pointing
+that kept failing restarted the service every minute on the same version, `back_watch`'s lost restart refused on
+Windows ended the run with nothing running, a failed update's way back or a switch whose restart was refused left
+nothing running or the failed version serving, `update back` said THE SERVICE IS STOPPED on Linux where a refused
+restart stops nothing, and a day was counted while a return said a person must act. One step now follows every stop
+or restart of the helper's own, `ensure_serving`: it starts what the pointer names when nothing runs, restarts
+another version only when the pointer names the state's, counts a refused start and a failed pointing on the state
+(said by `update status`, retried at doubled waits to 16 minutes, never an error that ends the run) and judges a
+service down only when it stays down. The restore's count of what is newer than a backup taken before an update
+counts notifications by when they were made and read, and refuses a section whose model says not when it wrote.
+
+The sixth fresh review (mend 7) found that every stop the helper made went through `ensure_serving`, and that the
+person's own command still stopped the service itself: on Windows `update back` waited up to half an hour for the
+stop, silently, and a console closed, a Ctrl-C or a dropped session in that wait left the service stopped with no
+helper and no supervisor to start it, until a reboot. The coordinator ruled that the command never stops the service:
+`update back` asks and waits as before, writes the mark, starts the helper and then only follows it, read only,
+saying each step and that the window may be closed; the helper makes the way back by the path that already took up a
+mark, and the version left's supervisor wakes it while the mark stands. `update apply` does the same while the
+service runs. A restart that `systemctl` accepted and then lost, after the helper's own way back, left the failed
+version serving while the wake started a helper every minute that did nothing: such a restart is now owed and made
+again at doubled waits, and the wake waits for it. A pointing fault outlived its cause after a package or `update
+apply` pointed the service, holding an attempt's watch for up to 16 minutes and making the status say the server ran
+another version: it now ends once the service names the state's version, and the firewall rule that failed after a
+pointing is said and retried as what it is. A state that cannot be read or saved never keeps a start from being made.
+The server's version went to 0.1.17 in this pull request, and the fifth line is trusted from 0.1.17 on (global's
+`offeredTo` and lgr-deploy's promote check): master had said 0.1.16 since #1073, before B47.
+
 ## The people a linked server made before invitations get their person (2026-12-20, FR-20.42, A.6.8, B40)
 
 Before B29 a linked server made people itself ("Add user"). Such a person lived only on the server; the cloud's copy

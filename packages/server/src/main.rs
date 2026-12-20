@@ -186,6 +186,16 @@ enum UpdateAction {
     /// B46: end the way back from the version that runs now, sooner than its seven days. Refused
     /// while it is not confirmed.
     Settle,
+    /// B47: go back to the version before, after its confirmation and while its way back is open, by
+    /// a restart. Says what it will do and asks for a yes; refused, with the reason, where it cannot be.
+    Back {
+        /// Answer yes to its questions (a script's run).
+        #[arg(long)]
+        yes: bool,
+        /// Why, in your words: kept in the update state and the log.
+        #[arg(long)]
+        reason: Option<String>,
+    },
     /// The version that runs, the last known good one, what is kept and what failed.
     Status {
         #[arg(long)]
@@ -513,6 +523,11 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
             if let Some(root) = stop_limit::wanted(pointer::has_systemd(), install::Root::here()) {
                 sup.add_service(tokio::spawn(stop_limit::run(root, updates::running_version(&paths), paths.data.clone())));
             }
+            // B47 mend (F6): the helper woken while the update state marks a watch, whatever the update
+            // settings; B47 mend 3 (F-B): before the database, which may never come up (row 65).
+            if let Some(wake) = updates::spawn_wake(install::Root::here(), updates::running_version(&paths), paths.data.clone()) {
+                sup.add_service(wake);
+            }
             // #356 (RFC 5227): another machine claiming this server's LAN address, on Linux. With the
             // LAN ingress open or not: a copy of this disk at this address is a second home either way.
             let conflicts = paths.data.join("state").join("address-conflict.json");
@@ -592,10 +607,15 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
             held.extend(api.log.clone());
             // #980: a start the update helper watches holds the contract migrations, until it is confirmed.
             let holds = migration_hold::held_by(&api.env);
+            // B47 mend (F1): a start that applies a return's steps again, recorded once its API serves.
+            let again = install::Root::here().and_then(|root| migration_hold::again_given(&api.env, &install::UpdateState::load(&root)));
             sup.add(api);
             sup.set_api_control(front.socket.clone(), front.secret.clone());
             if let (Some(version), Some(root)) = (holds, install::Root::here()) {
                 sup.add_service(tokio::spawn(migration_hold::run(sup.clone(), root, version)));
+            }
+            if let Some(done) = again {
+                sup.add_service(tokio::spawn(migration_hold::record_again(sup.clone(), migration_hold::again_file(&paths.data), done)));
             }
             sup.add_service(tokio::spawn(logs::run(held, mongod_plan, log_limits, logs::EVERY)));
 
@@ -1159,6 +1179,7 @@ fn real_main(cli: Cli) -> Result<i32> {
         Command::Update { action: UpdateAction::Undo } => helper::undo(),
         Command::Update { action: UpdateAction::Commit } => helper::commit(),
         Command::Update { action: UpdateAction::Settle } => helper::settle(),
+        Command::Update { action: UpdateAction::Back { yes, reason } } => helper::back(yes, reason),
         Command::Update { action: UpdateAction::Status { json } } => helper::status(json),
         Command::UpdateHelper => helper::entry(),
     }

@@ -881,10 +881,10 @@ export async function applyRestore(
         throw new Error('Replace requires the organisation’s slug to be typed to confirm it')
       }
       const blocked = await replaceBlockedReason(orgId, {
-        from: manifest.coversFrom ? new Date(manifest.coversFrom) : undefined,
-        to: manifest.coversTo ? new Date(manifest.coversTo) : undefined,
+        from: manifest.coversFrom ? new Date(manifest.coversFrom) : undefined, to: manifest.coversTo ? new Date(manifest.coversTo) : undefined,
       })
-      if (blocked) throw new Error(blocked)
+      const refused = blocked ?? await (await import('./restore-newer.js')).refusedForNewer(orgId, resolved.filename, byCollection.keys(), manifest)   // FR-20.126 (B47)
+      if (refused) throw new Error(refused)
     }
 
     // ── FR-13.34: the safety bundle, before a single write ─────────────────────

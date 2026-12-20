@@ -213,6 +213,8 @@ export async function runBackupForOrg(
      * otherwise land in the digest recipient's inbox every time. Defaults to mailing.
      */
     mail?: boolean
+    /** FR-20.126 (B47 mend): what the bundle's manifest says it was taken for (`pre-update`: before an update). */
+    reason?: 'pre-update'
     /**
      * `false`: the bundle stays on this server and goes to no destination. For a bundle an org
      * admin asked for: every off-site destination counts its generations in one folder, so each
@@ -279,7 +281,7 @@ export async function runBackupForOrg(
 
     progress(10, 'Exporting collections', 'exporting')
     const built = await buildBundle(orgId, {
-      kind, date, coversFrom, coversTo, filenameSuffix: opts.filenameSuffix,
+      kind, date, coversFrom, coversTo, filenameSuffix: opts.filenameSuffix, reason: opts.reason,
     })
 
     // FR-13.29 — the `docs/` bytes, as a sidecar beside the rows rather than inside them.

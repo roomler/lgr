@@ -56,6 +56,122 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   `partialFilterExpression`, `collation` and `sparse` too, so a baseline index whose options change
   counts as new.
 
+## The way back at the server (B47, FR-20.126)
+
+- ⚠ **A person's way back is marked in `UpdateState.going_back` BEFORE it is made** (`helper.rs#back_with`):
+  the version left goes on the failed list and STAYS `last_known_good`, so its helper runs and it stays on disk
+  (`UpdateState::keep`) until the mark ends. Every run takes the watch up (`Resumed::Back`, `helper.rs#back_watch`);
+  the mark ends when the version gone back to passes (`back_made`: it is known good and settled again) or with the
+  return (`returned_to_left`), which is saved before the pointers move, so it is made once.
+- ⚠ **A person's way back is watched by the update's FULL numbers** (`helper.rs#back_numbers`: five clean minutes,
+  three crashes in ten) and is never confirmed before the crash window has passed (`Watch::at_least`): a confirmation
+  settles it, drops `previous` and prunes the version left, and a version before that crashes at minute 6 would then
+  leave nothing to return to. Never cap it as `watch_after_a_way_back` does.
+- ⚠ **A return is judged by its own watch, and taken up until it is** (`Returned.verdict`,
+  `UpdateState::return_pending`, `helper.rs#return_watch`): its save is not its making. `reconcile` restarts only a
+  service that ran, so `Turn::Return` carries `Reconciled.restarted`, NEVER `moved`: a pointer moved while nothing
+  ran starts nothing (mend 4). A run that finds nothing running starts the version returned to at once, counted (no
+  supervisor runs to wake a later run); one that finds another version answering (`World::answering`) restarts it
+  `return_restart_wait` after the last (16 min at most), the count saved BEFORE the restart.
+- ⚠ **A refused or lost restart NEVER judges a return**: no cap, retried with no end, `Returned.seen` saying what
+  runs instead; with nothing running and the restart refused the run itself waits and tries again
+  (`ReturnEnd::NothingRuns`, `BackEnd::ReturnWaits`, `wait_to_retry`). Only the version's own start failing its watch
+  judges it failed: the status says both failed and a person must act (`Returned::said`, `update status`'s
+  `WAY BACK AND RETURN FAILED`), and the helper is woken no more for it until a start after that verdict.
+- ⚠ **A person's command NEVER stops the service (mend 7, F1)**: `update back` (`helper.rs#back_with`) and `update
+  apply` while the service runs (`switch_by_hand`) ask, make the person's waits (60 s in flight, called off; the
+  silent API's second yes) BEFORE the mark, write the mark under the lock, let it go, start the helper (a service of
+  its own) and then only follow it, read only (`helper.rs#follow`). The helper makes it by its resume path
+  (`reconcile`, then `back_watch` or the attempt's watch). Never add a stop to a CLI path: on Windows the stop waits up
+  to `HELPER_STOP_WAIT`, and a console that dies in it left nothing running and nothing to start it. A way back's
+  mark is woken for by the version left's supervisor; an attempt of another version is not (each run would take
+  `restart_lost`'s backup), so `update apply` killed before the helper's start leaves the version before running.
+- ⚠ **After ANY stop or restart of the helper's own, ONE step makes the state's version serve:
+  `helper.rs#ensure_serving`** (mend 6), under the update lock. Never handle "after the stop" in a path of its own;
+  call it (`reconcile`, `turn`, `switch_to_offered`, `go_back`, `restart_lost`, `back_watch` at its start, its lost
+  restart and its return, `return_watch`, `switch_by_hand` with nothing running). It reads what the state names, what the pointer names and
+  what runs (`stays_down`, 15 s; `!running()` only right after a stop the caller waited for); nothing runs: it starts
+  what the pointer names; another version runs: it restarts ONLY when the pointer names the state's version
+  (`restart_other`), never on an unmoved pointer. A refused start and a failed pointing are counted on the state
+  (`UpdateState.serving`, `install::ServingFault`: `POINTING FAILED n time(s)`, `THE SERVICE DOES NOT RUN`,
+  `RESTART REFUSED` in `update status`), never returned as an error, and retried at `return_restart_wait` (a minute,
+  doubled, 16 min at most): the run waits with nothing running (`Turn::Waits`, `BackEnd::StartRefused`,
+  `ReturnEnd::NothingRuns`, each with `note_retry_end`), and a pointing waits with no stop and no wake
+  (`updates.rs#mark_wake_due_at`). Words say what runs: on Linux a refused `systemctl restart` stops nothing; on
+  Windows a firewall rule failed after `install_at` leaves the service on the new version (`back_said`). The pointer
+  is still tried twice (`point_twice`), and `data_dir()` is read BEFORE the stop. `count_today` counts no day while
+  a return says a person must act. Nothing written before a start stops it (mend 7, N3): a state that cannot be read
+  or saved is said loudly, and the service is started all the same.
+- ⚠ **`ServingFault.pointing` means the pointer names ANOTHER version** (mend 7, F3): `reconcile` drops it once the
+  pointer names `current` (never a wait, never a turn's fault: an attempt is watched at once), and `update status`
+  reads the pointer (`said_at`). A pointing that moved the pointer and failed after it (Windows' firewall rule) is
+  `rest`, retried once due with no stop and no restart. A new decision keeps only `ServingFault::decided_again()` (a
+  refused start while nothing runs): the mark, `update apply`'s mark, a switch not made, a package's switch.
+- ⚠ **A restart accepted and then lost is OWED** (mend 7, F2, `helper.rs#owed_restart`, `ServingFault.restarted`):
+  a `Resumed::Nothing` turn that finds another version answering while the pointer names `current` restarts it
+  through `ensure_serving` (`After.lost`), the first at once, then a minute doubled to 16 minutes, and the wake waits
+  for it. Never when nothing answers (a person's stop), while a pointing fault stands, or after a return judged failed.
+- ⚠ **`wait_to_retry` ends with the helper's unit on Linux** (`TimeoutStartSec`, 10 h, 45 min on older packages;
+  no timer, the path unit is touched only by a supervisor): the status says until when (`Returned.retried_until`,
+  `pointer::helper_run_limit`) and that after it only the service's next start takes it up. Never claim "no end".
+- A person's stop during a watch is NOT told from a failure (mend 5, F4): systemd and the SCM tell a clean stop from a
+  crash, but the helper's own stop with a refused start looks the same, and the helper now starts the service then.
+- ⚠ The return's record ends (`Returned.ended`, kept as history) when a later version is confirmed
+  (`install::confirmed`, `back_made`), or when after a failed verdict a start AFTER it runs clean through the full
+  watch (`helper.rs#return_started_again`). ⚠ **Never "it serves now"** (mend 5, F1): the supervisor judged runs on,
+  its API restarted forever, and serves between crashes. `ReturnVerdict.judged` records that run
+  (`install::SupervisorRun`: pid and start, `now - uptimeSecs`); the wake (`mark_wake_due`, given its own run) and the
+  helper take only another run; a later start that fails too is recorded the same way. `update status`, the
+  API's `wayBack.returned`, `person_needed` and the wake read `UpdateState::return_live`, never `returned` itself.
+  `settle` and `back_to` refuse while a return is not judged.
+- ⚠ The first start after a return names the version left among the failed versions (`migration_hold.rs#decide_after`,
+  `Returned.steps_again`) until the helper's watch of that start CONFIRMS it (`return_judged`: never a watch that
+  failed, nor a start that never came), or until the supervisor
+  has recorded that start's API serving with the steps applied again (`<data>/state/steps-again.json`,
+  `migration_hold.rs#AgainDone`, keyed on the return's `at`). The record is what ends it: a return whose watch never
+  ends (a restart of the machine, the helper ended, a failure after its save) leaves `steps_again` in the state, and
+  no later run has a mark to clear it by. A respawn of the API within one supervisor run has the same environment
+  and applies them again (idempotent steps).
+- ⚠ The supervisor that runs during the mark is the version gone back to's: only a B47 supervisor wakes the
+  helper for a mark (`updates.rs#mark_wake_due`, every 15 s, a minute apart); an older one leaves it to the
+  service's next start. The wake is spawned at the supervisor's own start (`updates.rs#spawn_wake`, `main.rs`
+  BEFORE `mongod::bootstrap`, which loops while a mongod does not come up), never inside `Updates::run`, which
+  needs the HTTPS client, the boot nonce and valid update settings. It wakes too while, with no attempt, the state
+  names another version than the one that runs (a return saved and not made), and while a return is not judged;
+  never for a return judged failed, unless a supervisor started after that verdict runs the version returned to.
+- ⚠ **An unreadable `HOME.json` refuses** the way back, `update apply` and `update status`'s answer for `update back`,
+  naming the file (`ReleaseLines::read(...)?`), and closes the gate as busy (`updates.rs#desktop_line` returns
+  `Err`): never `unwrap_or_default()` or a fallback to the kept line, which read it as a release that says nothing.
+- ⚠ The five lines of a release are written by `scripts/assemble-server-home.ts` from `packages/server/release.json`
+  (`readsBack`, `oldestDesktop`, read whole or refused: a release is never cut without them) and read by the helper
+  as `install.rs#ReleaseLines`, never by `HomeManifest`, whose test literals other blocks hold. Bump `readsBack` with
+  the release: `unit/release-lines.test.ts` fails one that is not older than `Cargo.toml`'s version.
+- ⚠ **A release whose `oldestDesktop` is set is kept from masters before 0.1.17 (B47's first release) by two
+  checks**, since such a master never reads the line: lgr-deploy's `promote-server-release.sh` reads it from the
+  signed bundles and refuses while `NODE_MIN_MASTER_VERSION` is below 0.1.17, and writes it as
+  `SERVER_RELEASE_OLDEST_DESKTOP`; global's `/server-release` then offers it only to a master whose User-Agent says
+  `lgr-server/<version>` 0.1.17 or later (`server-release.service.ts#offeredTo`, fails closed; a pre-release is read
+  by its base version). Never drop the second
+  because the minimum is raised: a master below the minimum stays connected for updates and still asks for the offer.
+  ⚠ 0.1.17, not 0.1.16: master said 0.1.16 from #1073 on, before B47, so #1410 set `Cargo.toml` to 0.1.17 (mend 7,
+  N7). This repo bumps the server's version in its own commit ahead of a cut, never at it: name a threshold only
+  for a version whose every build carries the feature.
+- ⚠ The gate reads the fifth line from the newest version on disk above the one that runs and not failed, and keeps
+  it for its offer (`state/update-desktop-need.json`); a till with no reported `appVersion` counts as below it.
+  `update apply` asks the tills only when the release has the line, and with no API answer switches.
+- ⚠ The backup before an update is restored by a Replace only when nothing in its sections is newer than it
+  (`services/biz/backup/restore-newer.ts`, the restore's own audit entries not counted); a Merge and a night's backup
+  are never refused for it. It counts from the manifest's `startedAt`, taken before the first section is read, never
+  from `createdAt`, stamped after the last: a sale booked during the backup is in no section; and from a
+  transaction's lifetime before it (`TRANSACTION_LIMIT_MS`, 60 s), since Mongoose stamps a document when it is built,
+  before its transaction commits. It knows the backup by
+  the manifest's `reason: 'pre-update'`, not its file name; a bundle with neither field (older) named `pre-update-`
+  is refused, since it says not when it began. A model of a bundle section that says when a document was written
+  under another name is in `WRITTEN_AT` (`AuditLog.timestamp`, `Notification`'s `createdAt` and `readAt`: it has no
+  `updatedAt`); node state (`NODE_STATE_MODELS`) is no section. ⚠ A section whose model cannot say when it wrote
+  refuses the Replace, fail-closed (`uncountedSections`, mend 6): a new model with no `timestamps` needs its line
+  in `WRITTEN_AT`, or such a backup can no longer be restored over the data.
+
 ## The two-node harness (FR-20 plan Part F.2, step T-1)
 
 - ⚠ WebSocket close codes 1005/1006/1015 are only ever REPORTED: passing one to `close()` throws, and

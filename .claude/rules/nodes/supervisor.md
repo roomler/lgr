@@ -226,7 +226,7 @@ everything at once let `mongod` go first, under the API's last writes.
   - A run of the helper ended after it marked a way back and before it made it (its wait for what is
     in flight) is followed by a run whose `reconcile` makes it and which watches the version gone
     back to (`helper::resumed_watch`, B44 W5). One ended inside the watch AFTER a way back leaves
-    nothing marked, and that watch is not taken up again (row 21's mark, a later block).
+    nothing marked, and that watch is not taken up again; a person's way back is marked (B47, `nodes.md`).
 
 - ⚠ A switch back to a version from before FR-20.15 gives up the oplog's thirty days: that version
   starts mongod without `--oplogMinRetentionHours`, and its first writes cut the oplog back to its

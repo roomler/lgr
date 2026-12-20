@@ -212,6 +212,11 @@ if (config.front.controlSocket && config.front.secret) {
         uptimeSecs: Math.round((Date.now() - startedAt) / 1000),
         fiscalInFlight: fiscalInFlight(),
         posOpen,
+        // B47 (FR-20.126): the desktop app each till registered here runs, which the gate holds a release's
+        // fifth line against; null when it cannot be read, which the gate reads as a till that may be below it.
+        desktopApps: await (await import('services/biz/node/desktop-apps')).desktopAppsHere().catch(() => /* read as a till below the line */ null),
+        // B47: after a way back, the steps of the version gone back from that changed what data means.
+        misread: await (await import('services/biz/node/misread-steps')).stepsMisread().catch(() => /* nothing listed: the status is not withheld for it */ null),
         backgroundTasks: taskSecs.length,
         backgroundTaskSecs: taskSecs,
         pendingRequests: app.server?.pendingRequests ?? 0,

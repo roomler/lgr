@@ -66,6 +66,7 @@ const RAW_DRIVER_FILES: Record<string, string> = {
   'api/src/unified.ts': MIGRATIONS,
   'api/src/websocket/uplink.ts': UNNAMED,
   'migrations/src/cli.ts': MIGRATIONS,
+  'services/src/biz/node/misread-steps.ts': 'reads only (FR-20.126, B47): the migration records a version gone back from wrote, which no model has, as the migrations runner keeps them',
   'api/src/invoicing/controllers/invoice.controller.ts': PIPELINE,
 }
 

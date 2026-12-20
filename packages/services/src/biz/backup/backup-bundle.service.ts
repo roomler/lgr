@@ -198,6 +198,8 @@ export interface BuildBundleOptions {
    * an explicit manual re-run) need to distinguish themselves within a day.
    */
   filenameSuffix?: string
+  /** FR-20.126 (B47 mend): written into the manifest: `pre-update` for the backup before an update (`restore-newer.ts`). */
+  reason?: 'pre-update'
 }
 
 export interface BuiltBundle {
@@ -232,6 +234,9 @@ export async function* withoutMemberCodes(rows: AsyncIterable<any>): AsyncGenera
  * to build a query-delta.
  */
 export async function buildBundle(orgId: string, opts: BuildBundleOptions): Promise<BuiltBundle> {
+  // FR-20.126 (B47 mend): before anything is read. A document written while the sections are read may be missing from
+  // the bundle, so what is newer than a backup is counted from here, never from `createdAt`, stamped at the end.
+  const startedAt = new Date().toISOString()
   const kind = opts.kind || 'full'
   // Checked HERE, not only at the controller, because this is the function that turns the
   // value into a filesystem path. A future caller that forgets the route-level check must
@@ -320,7 +325,9 @@ export async function buildBundle(orgId: string, opts: BuildBundleOptions): Prom
     orgName: org.name || '',
     kind,
     date: opts.date,
+    startedAt,
     createdAt: new Date().toISOString(),
+    ...(opts.reason ? { reason: opts.reason } : {}),
     coversFrom: opts.coversFrom?.toISOString(),
     coversTo: opts.coversTo?.toISOString(),
     schemaVersion: BUNDLE_FORMAT,
