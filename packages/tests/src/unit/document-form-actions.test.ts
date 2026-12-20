@@ -346,9 +346,11 @@ describe('the Print dialog of a document keeps its columns folded', () => {
     const dialog = read('ui-shared/src/components/ExportDialog.vue')
     const template = templateOf(dialog)
     // Their own section, above the grid's list: the catalog's fields of the mode that are not the line table's. A list's
-    // export (#1348) shows its sections in both modes, the contact's fields as a section of their own.
-    expect(dialog).toContain('const sectioned = computed(() => gridColumns.value || (!!props.listExport && !aggregated.value))')
-    expect(dialog).toContain('availableColumns.value.filter(c => !c.line && !(props.listExport && c.contact))')
+    // export (#1348) shows its sections in both modes, the contact's fields as a section of their own; with „Original /
+    // ZIP" ticked it is the Print dialog again (#1438, `listView` false).
+    expect(dialog).toContain('const listView = computed(() => !!props.listExport && !zipped.value)')
+    expect(dialog).toContain('const sectioned = computed(() => gridColumns.value || (listView.value && !aggregated.value))')
+    expect(dialog).toContain('availableColumns.value.filter(c => !c.line && !(listView.value && c.contact))')
     const section = template.indexOf('v-for="col in headerColumns"')
     expect(section).toBeGreaterThan(-1)
     expect(section).toBeLessThan(template.indexOf('<LineColumnList'))
@@ -362,7 +364,8 @@ describe('the Print dialog of a document keeps its columns folded', () => {
     // Select all, Clear and Reset reach both sections.
     expect(dialog).toContain('if (gridColumns.value) props.lineChoice!.selectAll()')
     expect(dialog).toContain('if (gridColumns.value) props.lineChoice!.selectNone()')
-    expect(dialog).toMatch(/function resetColumns\(\) \{\n\s+props\.lineChoice!\.resetDefaults\(\)\n\s+resetSelection\(\)/)
+    // Reset is the defaults, never the remembered choice the dialog opened with (#1438).
+    expect(dialog).toMatch(/function resetColumns\(\) \{\n\s+props\.lineChoice!\.resetDefaults\(\)\n\s+selectedColumns\.value = defaultColumns\(\)/)
   })
 
   it('the document fields are the detailed mode\'s header keys, and a print without a saved choice ticks its defaults', () => {
