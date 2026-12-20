@@ -236,7 +236,10 @@
       "invalidLink": "This activation link is invalid or has expired.",
       "requestTitle": "Get a new activation link",
       "requestHint": "Enter the email you registered with and we will send a new link.",
-      "missingEmail": "Activation email didn't arrive?"
+      "missingEmail": "Activation email didn't arrive?",
+      "retry": "The account is not activated yet, and the link still works. Check your connection and try again.",
+      "tooMany": "Too many attempts. Wait a few minutes and try again: the link works until it expires.",
+      "passwordLength": "Choose a password of 12 to 256 characters."
     },
     "usernameOrEmail": "Username or email",
     "organizationHint": "Only needed when several people share your username.",
@@ -6395,6 +6398,7 @@
       "membership_deactivated": "Your membership in this organization was switched off. Ask its administrator.",
       "invite_invalid": "This invitation is no longer valid.",
       "invite_for_other_email": "This invitation is for a different email address.",
+      "address_unproven": "Confirm your email address first: use “Forgot password” on the sign-in page with this address. The link it mails proves the address is yours.",
       "wrong_password": "The current password is not right.",
       "no_password": "This account has no password yet. Use “Forgot password” to set one.",
       "slug_taken": "This organization address is taken. Choose another.",

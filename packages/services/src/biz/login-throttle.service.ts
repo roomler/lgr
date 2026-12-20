@@ -105,6 +105,31 @@ export async function recordPasswordResetRequest(email: string, ip?: string): Pr
   await bump(resetKeys(email, ip), { backoff: false })
 }
 
+// ── Activation links (#1411, mend 2) ─────────────────────────────────────────────────────────
+//
+// `POST /auth/activate` takes a code from a mailed link. A code is 256 bits and a link is spent after five wrong codes
+// (`code.dao.ts#ACTIVATION_MISSES_MAX`), so this is not what stops a guess: it stops one address hammering the route
+// (each refused try still reads the database). Its keys are its own (`activate-acct:`, `activate-ip:`), so a burst of
+// bad links never locks anyone out of signing in. Only refusals count, as a sign-in counts only failures.
+
+function activationKeys(id: string, ip?: string): Keyed[] {
+  const keys: Keyed[] = [{ key: `activate-acct:${id.trim().toLowerCase()}`, max: config.loginThrottle.perAccount }]
+  if (ip) keys.push({ key: `activate-ip:${ip}`, max: config.loginThrottle.perIp })
+  return keys
+}
+
+/** Seconds until an activation for this membership or person (`id`) may be tried again from `ip`, or `0`. */
+export async function activationRetryAfterSeconds(id: string, ip?: string): Promise<number> {
+  if (!loginThrottleEnabled()) return 0
+  return lockedFor(activationKeys(id, ip).map(k => k.key))
+}
+
+/** Count one refused activation (a link that is wrong, expired, used or proves nothing). */
+export async function recordActivationFailure(id: string, ip?: string): Promise<void> {
+  if (!loginThrottleEnabled()) return
+  await bump(activationKeys(id, ip), { backoff: false })
+}
+
 // ── The counters ────────────────────────────────────────────────────────────────────────────
 
 /** Seconds until every one of `keys` is unlocked; `0` when none is locked. */

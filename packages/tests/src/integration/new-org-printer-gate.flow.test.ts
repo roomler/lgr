@@ -9,7 +9,7 @@ import { draftOf, send, raw, receiptsOf } from '../helpers/receipt-world'
 import { FiscalDevice, Org, OrgHome } from 'db/models'
 import { mongoose } from 'db/connection'
 import { forgetAllHomes } from 'db/home/home'
-import { defaultOrgSettings, register } from 'services/biz/auth.service'
+import { activateMembership, defaultOrgSettings, register } from 'services/biz/auth.service'
 import { createOrgForPerson } from 'services/biz/identity/account.service'
 import { registerWithOAuth, type OAuthUserInfo } from 'services/biz/oauth.service'
 import { tillSettings } from 'api/src/invoicing/lib/cash-register-till'
@@ -54,7 +54,9 @@ describe('every path that creates an org writes the gate off', () => {
   })
 
   it('a person founding another org (POST /auth/orgs)', async () => {
-    const { user } = await register(founder('first'))
+    const { user, activationToken } = await register(founder('first'))
+    // #1411 (mend 2): the person activates first; a registration's password is not their own (rule 3) until they do.
+    await activateMembership(String(user._id), activationToken, 'chosen at the activation')
     await createOrgForPerson(user.identityId, { name: 'Second', slug: 'second-org' })
     expect(await gateOf('second-org')).toBe(false)
   })

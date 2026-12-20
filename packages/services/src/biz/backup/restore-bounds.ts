@@ -14,7 +14,7 @@
  */
 
 import { mongoose } from 'db/connection'
-import { BackupRun, Identity, RestoreRun } from 'db/models'
+import { BackupRun, Identity, RestoreRun, User } from 'db/models'
 import { PEOPLE_MODEL, bundleExclusion, tenantCollections } from './backup-bundle.service.js'
 import type { BackupBundleManifest } from './backup-bundle.types.js'
 
@@ -102,13 +102,21 @@ export function boundsRefusal(orgId: string, manifest: BackupBundleManifest, byC
   if (String(manifest.orgId) !== String(orgId)) {
     return `this bundle belongs to organisation ${manifest.orgId}, not this one; only a system administrator restores another organisation's backup here`
   }
+  return ownRowsRefusal(String(orgId), byCollection, 'only a system administrator restores')
+}
+
+/**
+ * Every section of the bundle is an org's data, and every row of it names `orgId`: else the reason, ending in `who`.
+ * The people are skipped (global, every bundle carries them), and so is a section this deployment does not restore.
+ */
+function ownRowsRefusal(orgId: string, byCollection: Map<string, any[]>, who: string): string | null {
   for (const [name, docs] of byCollection) {
     if (name === PEOPLE_MODEL || bundleExclusion(name) || !mongoose.models[name]) continue
     if (!isOrgSection(name)) {
-      return `this bundle has a section "${name}", which is not this organisation's data; only a system administrator restores it`
+      return `this bundle has a section "${name}", which is not this organisation's data; ${who} it`
     }
     const foreign = docs.filter(d => typeof d?.orgId !== 'string' || d.orgId !== String(orgId)).length
-    if (foreign) return `${foreign} ${name} rows in this bundle do not belong to this organisation; only a system administrator restores them`
+    if (foreign) return `${foreign} ${name} rows in this bundle do not belong to this organisation; ${who} them`
   }
   return null
 }
@@ -168,6 +176,76 @@ const UNTRUSTED_PEOPLE =
   `links or a proven address: each signs in again by a reset link or a provider that proves their address`
 
 /**
+ * #1411 (mend 2): the sections of a bundle this server did not make that an operator's (unbounded) restore leaves as they
+ * are live: each holds a credential, which the bundle's writer would know (an activation code: whoever holds it sets
+ * the person's password; a sign-in handoff; a desktop's key, an enrolment code or key). Reported, never written. The
+ * rest of `BOUNDED_RESTORE_KEEPS` (the memberships, roles, invitations, apps, the audit trail) is the org's own, and a
+ * disaster recovery needs it: the memberships come without their credentials ({@link untrustedMembership}).
+ */
+export const UNTRUSTED_RESTORE_SKIPS: ReadonlySet<string> = new Set([
+  'Code', 'OAuthHandoff', 'Desktop', 'DesktopEnrollmentCode', 'DesktopEnrollmentKey', 'DesktopEnrollmentKeyUse',
+])
+
+/**
+ * #1411 (mend 2): which person a membership (`User` row) of a bundle this server did not make may stay linked to: one
+ * THIS restore inserted (`inserted`: they came in with no credential at all, {@link withoutCredentials}), or the person
+ * this org's live membership of the same id names already (`live`, membership id to person id: the row changes nobody).
+ */
+export interface UntrustedLinks {
+  /** The ids of the people this restore inserted, filled as it inserts them (`applyRestore`'s own list). */
+  inserted: readonly unknown[]
+  live: ReadonlyMap<string, string>
+}
+
+const mayLink = (doc: any, links: UntrustedLinks) =>
+  doc?.identityId != null &&
+  (links.inserted.some(id => String(id) === String(doc.identityId)) || links.live.get(String(doc?._id)) === String(doc.identityId))
+
+/**
+ * #1411 (mend 2): a membership from a bundle this server did not make, as an operator's restore writes it: no password
+ * and no provider link of its own, and linked to its person only as {@link UntrustedLinks} allows. A row naming any other
+ * person, a live one, is written with no person: else whoever wrote the bundle plants a membership of their own on
+ * someone's person and signs in as them through it (the org-slug OAuth path, then `/auth/switch` into every org of
+ * theirs), or makes this org the person's only one and so its administrator the keeper of their password.
+ */
+export function untrustedMembership(doc: any, links: UntrustedLinks): any {
+  const { password: _p, oauthProviders: _o, identityId, ...rest } = doc ?? {}
+  return { ...rest, oauthProviders: [], ...(mayLink(doc, links) ? { identityId } : {}) }
+}
+
+/** #1411 (mend 2): how many of these membership rows {@link untrustedMembership} writes without the person they name. */
+export function unlinkedByUntrusted(docs: any[], links: UntrustedLinks): number {
+  return docs.filter(d => d?.identityId != null && !mayLink(d, links)).length
+}
+
+/**
+ * #1411 (mend 2): what an operator's restore refuses of a bundle this server did not make, before a single write: a
+ * section that is not an org's data, or a row of another org than the bundle's own (`manifest.orgId`; a remap then
+ * moves it onto this org). Written as it stands, such a row would land in an organisation the operator never chose.
+ */
+export function untrustedRefusal(manifest: BackupBundleManifest, byCollection: Map<string, any[]>): string | null {
+  return ownRowsRefusal(String(manifest.orgId), byCollection, 'this server did not make this bundle, so it restores none of')
+}
+
+const UNTRUSTED_ACCESS =
+  'this server did not make this bundle, so its memberships come without passwords or provider links, each linked only to a ' +
+  'person this restore adds (a membership naming a person already here comes with no person: invite them again), and its ' +
+  'activation codes, sign-in handoffs and desktop keys are not restored'
+
+/**
+ * #1411: whether this server made the bundle with these bytes ({@link madeHere}). When it did not, `warnings` says what
+ * an operator's restore of it does differently (people and memberships without credentials, credential sections not
+ * written), for the sections it carries. The inspection asks it too, and says the same before the apply.
+ */
+export async function bundleTrusted(sha256: string, byCollection: Map<string, any[]>, warnings: string[]): Promise<boolean> {
+  if (await madeHere(sha256)) return true
+  if (byCollection.get(PEOPLE_MODEL)?.length) warnings.push(UNTRUSTED_PEOPLE)
+  const access = ['User', ...UNTRUSTED_RESTORE_SKIPS].some(name => byCollection.get(name)?.length)
+  if (access) warnings.push(UNTRUSTED_ACCESS)
+  return false
+}
+
+/**
  * #1411: a person from a bundle this server did not make, as a restore inserts them: no password, no provider link, and
  * the address unproven. Else whoever wrote the bundle would put a person in at someone's address, proven, with a
  * password they know: a pre-account takeover (the owner of the address finds an account that is already "theirs").
@@ -178,9 +256,45 @@ export function withoutCredentials(doc: any): any {
   return { ...rest, emailVerified: false, oauthProviders: [] }
 }
 
-/** #1411: whether a restore may insert the people of the bundle with these bytes as they are ({@link madeHere}); when not, `warnings` says so. */
-export async function peopleTrusted(sha256: string, warnings: string[]): Promise<boolean> {
-  if (await madeHere(sha256)) return true
-  warnings.push(UNTRUSTED_PEOPLE)
-  return false
+/**
+ * #1411 (mend 2): an operator's (unbounded) restore of a bundle, read before a single write: null when this server made it
+ * ({@link bundleTrusted}), else what its memberships may stay linked to ({@link UntrustedLinks}: `inserted` is the
+ * restore's own list of the people it inserts, read as it fills). A section that is not an org's data, or a row of
+ * another org than the bundle's own, is refused here ({@link untrustedRefusal}); an inspection (`refuse: false`) says it.
+ */
+export async function untrustedPlan(
+  sha256: string,
+  manifest: BackupBundleManifest,
+  byCollection: Map<string, any[]>,
+  warnings: string[],
+  opts: { orgId: string; inserted: readonly unknown[]; refuse: boolean },
+): Promise<UntrustedLinks | null> {
+  if (await bundleTrusted(sha256, byCollection, warnings)) return null
+  const why = untrustedRefusal(manifest, byCollection)
+  if (why && opts.refuse) throw new Error(why)
+  if (why) warnings.push(why)
+  const members = await User.find({ orgId: opts.orgId }, { identityId: 1 }).lean().exec()
+  return { inserted: opts.inserted, live: new Map(members.map(u => [String(u._id), String(u.identityId ?? '')])) }
+}
+
+/**
+ * A section of the bundle as the restore writes it: null when it writes none of it (a bounded restore's kept section,
+ * FR-13.26 P2, and an untrusted bundle's credential, #1411 mend 2: `keptSection` reports either), else its rows, a
+ * membership of an untrusted bundle without its credentials ({@link untrustedMembership}).
+ */
+export async function sectionToWrite(
+  name: string,
+  docs: any[],
+  how: { bounded: boolean; untrusted: UntrustedLinks | null },
+  orgId: string,
+  results: any[],
+  warnings: string[],
+): Promise<any[] | null> {
+  if (how.bounded && (await keptSection(name, docs, orgId, results))) return null
+  if (!how.untrusted) return docs
+  if (UNTRUSTED_RESTORE_SKIPS.has(name) && (await keptSection(name, docs, orgId, results))) return null
+  if (name !== 'User') return docs
+  const unlinked = unlinkedByUntrusted(docs, how.untrusted)
+  if (unlinked) warnings.push(`User: ${unlinked} memberships of this bundle name a person who is already on this server, and were restored with no person: invite them again`)
+  return docs.map(d => untrustedMembership(d, how.untrusted!))
 }

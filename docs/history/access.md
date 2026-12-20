@@ -460,3 +460,46 @@ proven already, so `provenByProvider` had nothing to end). #1407 had closed the 
   staff, the 12-character rule, a bad link, the reset at the first proof and after it); `linked-invite.flow.test.ts`
   (finding 4, and links that prove nothing); `backup-identities.flow.test.ts` (a forged upload, this server's own bundle
   uploaded again); the activations of `registration-activation`, `identity-writes` and `linked-join` choose a password.
+
+### Mend 2: no credential the address's owner did not choose makes an account live (2026-12-20, #1411)
+
+The fresh review of the first round found the same class through other doors, and the coordinator's ruling was to close
+the class: no credential that was not chosen by whoever proved the address may make an account live, or survive the
+proof, by any channel.
+
+- **An administrator's switch-on** (finding 1, which blocked): Mallory, an admin of org E, invited lena@x, registered at
+  it with her own password P, and switched the membership on; `adminActivated` made the person live, unproven, with P,
+  and Mallory saw and accepted Lena's later invitations. Of the brief's two choices this round first kept the person
+  waiting and refused every password sign-in at an unproven address; the coordinator ruled that out on production's
+  numbers (81 of the 94 active people sign in with an `admin` or `legacy` password at an unproven address, 6 of them in
+  the last 30 days, most of them store staff). So the switch-on still makes the person live, and ends a REGISTRANT's
+  password first (`registration`, the new mark of `register()`, or `self` on a person who never activated, as older
+  registrations marked it): the password and its legacy copies, `tokenVersion`, refresh families, on-prem credentials
+  and unconfirmed links, in one transaction, then the activation link is mailed and the person chooses their password
+  through it. An administrator's or a migrated password is left as it is. No sign-in is refused for an unproven address.
+- **Defence in depth**: `joinOrgByInvite` refuses, and `/auth/orgs` hides, an invitation pinned to the address of an
+  account whose password is its registrant's (`pinnedRefused`). Scoped by the ruling: staff an admin made change the
+  admin's password to their own (rule 3) and then accept an invitation to their address, unproven, which is a live flow.
+  Production held no active person with a `self` password at an unproven address on 2026-12-20 (the coordinator's
+  count), so no registrant's password made live before this mend is known to be in use.
+- **An untrusted restore's memberships** (finding 2): the first round kept a forged bundle's people from bringing
+  credentials, but its `User` rows came as they stood: one naming a live person, with its writer's provider link, signed
+  the writer in as that person by the org-slug OAuth path, and `/auth/switch` took the session into her orgs. From a
+  bundle this server did not make, a membership now comes with no password or provider link, linked only to a person the
+  restore added (or the one this org's live membership of that id names); activation codes, sign-in handoffs and desktop
+  keys are not written; and a row of another org refuses the restore. That is the stronger of the brief's two options
+  that still lets a disaster recovery restore the org and its memberships: every person then proves their address (a
+  reset) to sign in. Skipping the memberships outright would have left a recovered org with nobody in it.
+  `identity/person-admits.ts#personAdmits` makes the org-slug path ask what the person path asks (a link the person holds, or
+  the provider vouching for the person's own address).
+- **The activation link**: a membership's code is 256 bits (was `nanoid(7)`, typed by nobody), spent after five wrong
+  codes, and `/auth/activate` is throttled by the sign-in throttle's mechanism; a person's link is found before the
+  password is hashed and is spent after five wrong codes too; every refused code is spent; a membership link refuses a
+  person proven before (it rotated their credentials); a provider's first proof clears the memberships' own links; the
+  page keeps the link on a refused password, a throttle or a network error, and caps the password at 256 characters.
+  The link lasts 60 minutes by default (it was 5): production's `lgr-config` pins 5 and is raised with the deploy.
+- Tests: `unproven-address.flow.test.ts` (findings 1, 3, 5 to 8, the OAuth half of 2), `backup-identities.flow.test.ts`
+  (a forged membership, a row of another org); `registration-activation`, `activation-ends-credentials` and the e2e
+  specs `auth` and `node-invite` take the new code and the chosen password. `scripts/seed-fieldtest.ts` activates its
+  synthetic admin by its own link: flipping `isActive` left the registrant's password, which the node stack's
+  local-password step refuses (`own_password_required`).

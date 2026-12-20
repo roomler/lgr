@@ -107,7 +107,8 @@ describe('S-06: registration does not hand back the activation token', () => {
   })
 
   it('a wrong code does not activate', async () => {
-    const res = await post('/api/auth/activate', { userId, token: 'zzzzzzz', newPassword: CHOSEN })
+    // #1411 (mend 2): a code is 43 characters; a wrong one of that length reaches the check.
+    const res = await post('/api/auth/activate', { userId, token: 'z'.repeat(43), newPassword: CHOSEN })
     expect(res.status).toBe(400)
     expect((await User.findById(userId).lean().exec())!.isActive).toBe(false)
   })
@@ -181,12 +182,13 @@ describe('S-06: an expired link is recoverable', () => {
     const act = await post('/api/auth/activate', { userId: reg.body.userId, token: original!.token, newPassword: CHOSEN })
     expect(act.status).toBe(400)
     expect((await User.findById(reg.body.userId).lean().exec())!.isActive).toBe(false)
+    // #1411 (mend 2, finding 6): the refused code is spent, as every refused code is.
+    expect(await codeFor(reg.body.userId)).toBeNull()
 
-    // Expire the code, so the resend cooldown cannot be what stops the resend below.
-    await Code.updateOne({ _id: original!._id }, { $set: { validTo: new Date(Date.now() - 1000) } }).exec()
+    // No code is left, so no resend cooldown can be what stops the resend below.
     const res = await post('/api/auth/activate/resend', { email: 'gone@s06.test' })
     expect(res.status).toBe(200)
-    expect((await codeFor(reg.body.userId))!.token).toBe(original!.token)
+    expect(await codeFor(reg.body.userId)).toBeNull()
   })
 })
 

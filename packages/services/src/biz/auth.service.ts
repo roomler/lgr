@@ -8,10 +8,19 @@ import { NO_ROLE_MESSAGE } from './access/evaluate'
 import { config, nodeRole } from 'config'
 import { logger } from '../logger/logger.js'
 import { inviteDao } from '../dao/invite.dao.js'
-import { codeDao } from '../dao/code.dao.js'
+import { ACTIVATION_MISSES_MAX, codeDao } from '../dao/code.dao.js'
 import { sendEmail } from './email.service.js'
 import { allocateOperatorCode } from './sequence.service.js'
-import { IdentityError, createIdentity, discardIdentity, emailInUse, normalizeEmail, provenByMail } from './identity/identity.service.js'
+import {
+  IdentityError,
+  canOrgAdminManageCredentials,
+  createIdentity,
+  discardIdentity,
+  emailInUse,
+  endCredentialsOf,
+  normalizeEmail,
+  provenByMail,
+} from './identity/identity.service.js'
 import { inTransaction } from './transaction.js'
 import {
   chooseLanding,
@@ -206,7 +215,10 @@ export async function register(
     {
       email: input.email,
       password: hashedPassword,
-      passwordSetBy: 'self',
+      // #1411: whoever registers has proven nothing about the address, so their password is the registration's: the
+      // activation link's reader chooses the account's own, and an administrator's switch-on ends it (`adminActivated`).
+      // Setup's first admin is the exception, proven by the setup token (`activeFromSetup`).
+      passwordSetBy: active ? 'self' : 'registration',
       firstName: input.firstName,
       middleName: input.middleName,
       lastName: input.lastName,
@@ -335,7 +347,7 @@ export async function registerForServerInvite(input: RegisterInput): Promise<Per
     {
       email: input.email,
       password: await Bun.password.hash(input.password),
-      passwordSetBy: 'self',
+      passwordSetBy: 'registration', // #1411: the activation link's reader chooses the account's own
       firstName: input.firstName,
       middleName: input.middleName,
       lastName: input.lastName,
@@ -395,23 +407,37 @@ async function issuePersonActivation(identity: IIdentity, org: IOrg | null): Pro
  * #1411: the reader of the mailbox chooses the password here (`newPassword`), and the proof ends everything set before
  * it (`identity.service.ts#provenByMail`), in one transaction with the use of the code. Answers the person as they are
  * now (the new `tokenVersion`), for the session the route gives the activating browser, or null.
+ *
+ * #1411 (mend 2): the link is checked before the password is hashed, so a wrong one costs no argon2 work, and a wrong
+ * code counts against the person's open link, which is spent at {@link ACTIVATION_MISSES_MAX} (`personLinkMissed`).
  */
 export async function activatePerson(identityId: string, code: string, newPassword: string): Promise<IIdentity | null> {
   if (!/^[0-9a-f]{24}$/i.test(identityId)) return null
-  const hash = await Bun.password.hash(newPassword)
   const now = new Date()
+  const open = { tokenHash: hashCode(code), identityId, purpose: 'identity_activation' as const, usedAt: null, expiresAt: { $gt: now } }
+  if (!(await AuthToken.exists(open).exec())) {
+    await personLinkMissed(identityId, now)
+    return null
+  }
+  const hash = await Bun.password.hash(newPassword)
   const done = await inTransaction(async session => {
-    const row = await AuthToken.findOneAndUpdate(
-      { tokenHash: hashCode(code), identityId, purpose: 'identity_activation', usedAt: null, expiresAt: { $gt: now } },
-      { $set: { usedAt: now } },
-      { new: true, session },
-    ).exec()
+    const row = await AuthToken.findOneAndUpdate(open, { $set: { usedAt: now } }, { new: true, session }).exec()
     // A link that proves nothing is spent all the same, as a bad link always was.
     return !!row && (await provenByMail(row.identityId, row.email, hash, session, { now, unproven: true }))
   })
   if (!done) return null
   forgetIdentity(identityId)
   return Identity.findById(identityId).exec()
+}
+
+/** #1411 (mend 2): a wrong code against a person's open activation link; at {@link ACTIVATION_MISSES_MAX} the link is spent. */
+async function personLinkMissed(identityId: string, now: Date): Promise<void> {
+  const row = await AuthToken.findOneAndUpdate(
+    { identityId, purpose: 'identity_activation', usedAt: null, expiresAt: { $gt: now } },
+    { $inc: { attempts: 1 } },
+    { new: true },
+  ).exec()
+  if (row && (row.attempts ?? 0) >= ACTIVATION_MISSES_MAX) await AuthToken.updateOne({ _id: row._id, usedAt: null }, { $set: { usedAt: now } }).exec()
 }
 
 /** The membership's activation link was refused: the code is spent and nothing else is written. */
@@ -425,6 +451,11 @@ class ActivationRefused extends Error {}
  * A link whose address is not the person's (it names none, or another) proves nothing and activates nothing. A
  * membership an administrator switched off (`deactivatedAt`) is never brought back by its link. Null for every refusal,
  * which the route answers as one bad link.
+ *
+ * #1411 (mend 2): a membership's link proves only an address that nothing proved before (`unproven`): a person proven
+ * already (by an earlier link, a reset, a provider) keeps every credential, and the link activates nothing. Every
+ * refused code is spent, a switched-off membership's too, and a wrong code counts against the membership's open link
+ * (`codeDao.recordMiss`, spent at {@link ACTIVATION_MISSES_MAX}).
  */
 export async function activateMembership(
   userId: string,
@@ -433,9 +464,15 @@ export async function activateMembership(
 ): Promise<{ member: IUser; identity: IIdentity | null } | null> {
   if (!/^[0-9a-f]{24}$/i.test(userId)) return null
   const row = await codeDao.findActivationCode(userId, code)
-  if (!row) return null
+  if (!row) {
+    await codeDao.recordMiss(userId)
+    return null
+  }
   const member = await User.findById(userId).exec()
-  if (!member || member.deactivatedAt) return null
+  if (!member || member.deactivatedAt) {
+    await Code.deleteOne({ _id: row._id }).exec()
+    return null
+  }
   const hash = await Bun.password.hash(newPassword)
   const now = new Date()
   try {
@@ -444,7 +481,7 @@ export async function activateMembership(
       const used = await Code.deleteOne({ _id: row._id, type: 'user_activation' }, { session }).exec()
       if (used.deletedCount !== 1) throw new ActivationRefused()
       if (member.identityId) {
-        if (!(await provenByMail(member.identityId, row.email, hash, session, { now }))) throw new ActivationRefused()
+        if (!(await provenByMail(member.identityId, row.email, hash, session, { now, unproven: true }))) throw new ActivationRefused()
       } else {
         // Before the identity migration: the membership is the account, and its own password and links are its credentials.
         if (!row.email || normalizeEmail(row.email) !== normalizeEmail(member.email)) throw new ActivationRefused()
@@ -608,7 +645,11 @@ const RESEND_COOLDOWN_MS = 60_000
 /**
  * Mail a new activation link to every account still waiting for activation under `email`.
  *
- * "Waiting" means `isActive: false` and never deactivated by an admin (`deactivatedAt` unset).
+ * "Waiting" means never deactivated by an admin (`deactivatedAt` unset), the person's address not
+ * proven, and either the membership or the person is `isActive: false`, or (#1411, mend 2) the person
+ * has no password: an administrator's switch-on ends a registrant's password (`adminActivated`), and
+ * the link is how the person chooses theirs. A person whose address is proven gets no membership link:
+ * it would prove nothing, and activate nothing.
  * An admin-deactivated account must not be revivable by its owner asking for a link.
  * B29: a person who registered through a server's invitation waits in no membership; they get a new
  * link of the person's kind (`resendPersonActivation`).
@@ -620,45 +661,107 @@ export async function resendActivation(email: string): Promise<void> {
   const typed = email.trim()
   if (!typed) return
 
-  const pending = await User.find({
+  const rows = await User.find({
     email: { $in: [...new Set([typed, typed.toLowerCase()])] },
-    isActive: false,
     deactivatedAt: null,
   })
-    .limit(5)
+    .limit(20)
     .exec()
+  const ids = rows.map(u => u.identityId).filter(Boolean)
+  const people = ids.length ? await Identity.find({ _id: { $in: ids } }).select('isActive emailVerified +password').lean().exec() : []
+  const personOf = new Map(people.map(p => [String(p._id), p]))
+  const pending = rows.filter(u => {
+    const person = u.identityId ? personOf.get(String(u.identityId)) : undefined
+    if (!person) return !u.isActive
+    return person.emailVerified !== true && (!u.isActive || !person.isActive || !person.password)
+  }).slice(0, 5)
 
-  for (const user of pending) {
-    const latest = await Code.findOne({ userId: user._id, type: 'user_activation' })
-      .sort({ createdAt: -1 })
-      .lean()
-      .exec()
-    // Cooldown only while the last link still works; an expired one may be replaced at once.
-    if (
-      latest &&
-      latest.validTo.getTime() > Date.now() &&
-      Date.now() - new Date(latest.createdAt).getTime() < RESEND_COOLDOWN_MS
-    ) {
-      continue
-    }
-
-    const org = await Org.findById(user.orgId, { name: 1 }).lean().exec()
-    const { token } = await codeDao.createActivationCode(
-      String(user._id),
-      String(user.orgId),
-      config.email.activationTokenTtlMinutes,
-      user.email,
-    )
-    await sendActivationEmail({
-      to: user.email,
-      firstName: user.firstName,
-      orgName: org?.name,
-      orgId: String(user.orgId),
-      userId: String(user._id),
-      code: token,
-    })
-  }
+  for (const user of pending) await mailMembershipLink(user)
   await resendPersonActivation(typed)
+}
+
+/**
+ * A new activation link for this membership, mailed to its address. A request while the last link still works is
+ * ignored in its first minute ({@link RESEND_COOLDOWN_MS}); an expired one is replaced at once.
+ */
+async function mailMembershipLink(user: IUser): Promise<void> {
+  const latest = await Code.findOne({ userId: user._id, type: 'user_activation' })
+    .sort({ createdAt: -1 })
+    .lean()
+    .exec()
+  if (
+    latest &&
+    latest.validTo.getTime() > Date.now() &&
+    Date.now() - new Date(latest.createdAt).getTime() < RESEND_COOLDOWN_MS
+  ) {
+    return
+  }
+
+  const org = await Org.findById(user.orgId, { name: 1 }).lean().exec()
+  const { token } = await codeDao.createActivationCode(
+    String(user._id),
+    String(user.orgId),
+    config.email.activationTokenTtlMinutes,
+    user.email,
+  )
+  await sendActivationEmail({
+    to: user.email,
+    firstName: user.firstName,
+    orgName: org?.name,
+    orgId: String(user.orgId),
+    userId: String(user._id),
+    code: token,
+  })
+}
+
+/**
+ * An org administrator switched on a membership whose person never activated. That is how an administrator vouches
+ * for an invited member, so the person goes live too, but only while this org is all they have: activating someone
+ * else's pending account elsewhere is not this administrator's call.
+ *
+ * #1411 (mend 2, finding 1): the person goes live WITHOUT the password whoever registered at the address chose. Mallory,
+ * an administrator of E, invited lena@x, registered at it with her own password P, and switched the membership on: the
+ * person went live, unproven, with P, and Mallory signed in as Lena and took the invitations meant for her. So when the
+ * address is unproven and the password is the registrant's (`registration`, or `self` on a person who never activated:
+ * how a registration marked it before mend 2), in one transaction: that password goes (and its legacy copies),
+ * `tokenVersion` moves, every refresh family is revoked, every on-prem credential tombstoned, and a provider link nobody
+ * confirmed dropped (`endCredentialsOf`). The person is then mailed the activation link, and chooses their password
+ * through it (`provenByMail`), or proves the address by a provider. A password an administrator set (`admin`) or the
+ * migration carried (`legacy`) is left as it is: that is how an organisation's staff sign in today. Never throws: the
+ * switch-on is done.
+ */
+export async function adminActivated(member: IUser, orgId: string): Promise<void> {
+  try {
+    if (!member.identityId) return
+    if (!(await canOrgAdminManageCredentials(member.identityId, orgId))) return
+    const person = await Identity.findOne({ _id: member.identityId, isActive: false }).select('+password').exec()
+    if (!person) return
+    const registrants = person.emailVerified !== true && !!person.password && (person.passwordSetBy === 'registration' || person.passwordSetBy === 'self')
+    const now = new Date()
+    const live = await inTransaction(async session => {
+      const r = await Identity.updateOne(
+        { _id: person._id, isActive: false, ...(registrants ? { emailVerified: { $ne: true }, passwordSetBy: person.passwordSetBy } : {}) },
+        registrants
+          ? {
+            $set: { isActive: true },
+            $unset: { password: 1, passwordSetBy: 1, passwordSetByOrgId: 1 },
+            $inc: { tokenVersion: 1 },
+            $pull: { oauthProviders: { verified: { $ne: true } } },
+          }
+          : { $set: { isActive: true } },
+        { session },
+      ).exec()
+      if (!r.modifiedCount) return false
+      if (registrants) await endCredentialsOf(person._id, now, session, { password: null })
+      return true
+    })
+    if (!live) return
+    forgetIdentity(person._id)
+    // The address is still unproven: the link it is mailed is how its reader chooses the password (`activateMembership`).
+    if (person.emailVerified !== true) await mailMembershipLink(member)
+  } catch (err) {
+    logger.warn({ err, userId: member._id }, 'Switched on, but the person could not be made live: they open their own activation link')
+  }
 }
 
 /**

@@ -304,7 +304,8 @@ describe('the cloud: a new person registers through a server\'s invitation', () 
       expect(res.cookie).toBeNull()
 
       const nia: any = await Identity.findOne({ email }).select('+password').lean().exec()
-      expect([nia.isActive, nia.passwordSetBy, await Bun.password.verify(PW, nia.password)]).toEqual([false, 'self', true])
+      // #1411 (mend 2): the registrant's password, which the link's reader replaces with their own.
+      expect([nia.isActive, nia.passwordSetBy, await Bun.password.verify(PW, nia.password)]).toEqual([false, 'registration', true])
       // No membership, and the invitation untouched: no use claimed, no join.
       await untouched(row._id, users)
       expect((await Invite.findById(row._id).lean().exec() as any).status).toBe('active')

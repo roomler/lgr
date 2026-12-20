@@ -13,7 +13,8 @@
             autocomplete="new-password"
             :hint="$t('account.passwordRule')"
             persistent-hint
-            :rules="[required, minLength]"
+            :rules="[required, minLength, maxLength]"
+            :maxlength="PASSWORD_MAX"
             prepend-inner-icon="mdi-lock"
             class="mb-2"
             @click:append-inner="show = !show"
@@ -24,9 +25,13 @@
             :type="show ? 'text' : 'password'"
             autocomplete="new-password"
             :rules="[required, matches]"
+            :maxlength="PASSWORD_MAX"
             prepend-inner-icon="mdi-lock-check"
             class="mb-2"
           />
+          <v-alert v-if="activateError" type="error" variant="tonal" density="compact" class="mb-4" data-testid="activate-error">
+            {{ activateError }}
+          </v-alert>
           <v-btn type="submit" color="primary" block size="large" :loading="busy">
             {{ $t('auth.activation.submit') }}
           </v-btn>
@@ -108,10 +113,14 @@ const formRef = ref()
 const password = ref('')
 const confirm = ref('')
 const show = ref(false)
+const activateError = ref('')
 let body: ReturnType<typeof activationBody> = null
 
+/** The server's cap (`POST /auth/activate`: 12 to 256 characters). */
+const PASSWORD_MAX = 256
 const required = (v: string) => !!v || t('validation.required')
 const minLength = (v: string) => (v ?? '').length >= 12 || t('account.passwordRule')
+const maxLength = (v: string) => (v ?? '').length <= PASSWORD_MAX || t('auth.activation.passwordLength')
 const matches = (v: string) => v === password.value || t('account.mismatch')
 
 const titleKey = computed(() => {
@@ -143,6 +152,7 @@ async function activate() {
   const { valid } = await formRef.value.validate()
   if (!valid || !body) return
   busy.value = true
+  activateError.value = ''
   try {
     const answer = await appStore.activate(body, password.value)
     body = null
@@ -155,11 +165,18 @@ async function activate() {
     if (invite) router.push({ name: 'invite', params: { code: invite } })
     else if (answer.needsOrgChoice) router.push({ name: 'orgs' })
     else router.push('/dashboard')
-  } catch {
-    // The server answers one message for every refusal (unknown, expired, used, deactivated),
-    // so there is nothing to tell apart here — offer a new link instead.
-    body = null
-    state.value = 'invalid'
+  } catch (err: any) {
+    // #1411 (mend 2): only the server's refusal of the LINK (400: one message for unknown, expired, used, deactivated)
+    // drops it, and offers a new one. A refused password (422), too many tries (429), a network or server error leave
+    // the link as good as it was: it stays in memory, and the person tries again.
+    const status = err?.response?.status
+    if (status === 400) {
+      body = null
+      state.value = 'invalid'
+      return
+    }
+    activateError.value =
+      status === 422 ? t('auth.activation.passwordLength') : status === 429 ? t('auth.activation.tooMany') : t('auth.activation.retry')
   } finally {
     busy.value = false
   }

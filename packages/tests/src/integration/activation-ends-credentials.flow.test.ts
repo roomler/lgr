@@ -186,7 +186,8 @@ describe('#1411: whoever activates chooses the password, and is signed in with i
   it('a bad link writes nothing: the registered password stays, and the account waits', async () => {
     const email = `${next('bad')}@x.test`
     const reg = await registers(email, P)
-    const res = await post('/api/auth/activate', { userId: reg.body.userId, token: 'zzzzzzz', newPassword: L })
+    // #1411 (mend 2): a code is 43 characters; a wrong one of that length reaches the check (a shorter one, the schema).
+    const res = await post('/api/auth/activate', { userId: reg.body.userId, token: 'z'.repeat(43), newPassword: L })
     expect([res.status, res.body.token]).toEqual([400, undefined])
     const after = await personOf(email)
     expect([after.isActive, after.emailVerified, await Bun.password.verify(P, after.password)]).toEqual([false, false, true])

@@ -29,6 +29,15 @@ import { recordAuditEntry } from '../audit-log.service.js'
  * who signs in with a provider only (no password, a confirmed link) owns their credential already.
  */
 
+/**
+ * #1411 (mend 2): whether an invitation pinned to this person's address is kept from them: their address is unproven
+ * and their password is the one a registration set (`registration`). Refused by `joinOrgByInvite`, hidden by
+ * `/auth/orgs`.
+ */
+export function pinnedRefused(identity: Pick<IIdentity, 'emailVerified' | 'passwordSetBy'>): boolean {
+  return identity.emailVerified !== true && identity.passwordSetBy === 'registration'
+}
+
 /** Rule 3: the person's password is their own choice, or they sign in by a confirmed provider only. */
 export function hasOwnCredential(identity: Pick<IIdentity, 'password' | 'passwordSetBy' | 'oauthProviders'>): boolean {
   if (identity.password) return identity.passwordSetBy === 'self'
@@ -262,6 +271,12 @@ export async function joinOrgByInvite(identityId: unknown, code: string): Promis
     throw new IdentityError('invite_invalid')
   }
   if (invite.targetEmail && normalizeEmail(invite.targetEmail) !== identity.email) throw new IdentityError('invite_for_other_email')
+  // #1411 (mend 2): an invitation pinned to an address is for whoever reads that mailbox. An account at an unproven
+  // address whose password is its REGISTRANT's may be someone else's (a registration at another's address), so it proves
+  // the address first (the activation link, a reset, a provider); `/auth/orgs` lists it no invitation either
+  // (`pinnedRefused`). Scoped to the registrant's password (coordinator's ruling): staff an administrator made, with the
+  // administrator's or a migrated password changed to their own, accept the invitations to their address as before.
+  if (invite.targetEmail && pinnedRefused(identity)) throw new IdentityError('address_unproven')
   if (!hasOwnCredential(identity)) throw new IdentityError('own_password_required')
 
   const org = await Org.findById(invite.orgId).exec()

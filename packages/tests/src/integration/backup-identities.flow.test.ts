@@ -8,7 +8,7 @@ import type { Types } from 'mongoose'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser, createTestContact } from '../helpers/factories'
 import { config } from 'config'
-import { BackupRun, Contact, Identity, User } from 'db/models'
+import { BackupRun, Code, Contact, Identity, User } from 'db/models'
 import { runBackupForOrg } from 'services/biz/backup/backup-runner.service'
 import { inspectBundle, applyRestore } from 'services/biz/backup/backup-restore.service'
 import { bundleDir, iterateBundleLines, readBundlePlain } from 'services/biz/backup/backup-bundle.service'
@@ -332,6 +332,69 @@ describe('#1411: a person comes back with credentials only from a bundle this se
     let refused = ''
     try { await login({ username: 'lena.forged@people.test', password: PASSWORD }) } catch (e: any) { refused = String(e?.code) }
     expect(refused).toBe('invalid_credentials')
+  })
+
+  /**
+   * #1411 (mend 2): the membership rows of such a bundle are credentials too. Written as they stood, a row of the bundle's
+   * org naming a LIVE person (Lena, of another org) with its writer's provider link signed the writer in as Lena through
+   * the org-slug OAuth path, and `/auth/switch` carried that session into every org of hers.
+   */
+  it('a forged membership naming a live person comes in with no person and no credential; its activation codes are not written', async () => {
+    const a = await org('forged-member-a')
+    await person('ana.member@people.test', [a.orgId])
+    const b = await org('forged-member-b')
+    const lena = await person('lena.member@people.test', [b.orgId])
+    const { absolutePath } = await bundleOf(a.orgId)
+    const onLena = new mongoose.Types.ObjectId()
+    const onNewcomer = new mongoose.Types.ObjectId()
+    const newcomer = new mongoose.Types.ObjectId()
+    const code = 'z'.repeat(43)
+    const path = forged(absolutePath, a.orgId, 'forged-member.ndjson.zst', sections => {
+      const users = sections.get('User')!
+      const people = sections.get('Identity')!
+      sections.set('Identity', [...people, { ...people[0], _id: String(newcomer), email: 'newcomer.member@people.test' }])
+      sections.set('User', [
+        ...users,
+        { ...users[0], _id: String(onLena), username: 'planted', email: 'planted@evil.test', identityId: String(lena.identity._id), password: 'a-hash-mallory-knows', oauthProviders: [{ provider: 'google', providerId: 'g-mallory' }] },
+        { ...users[0], _id: String(onNewcomer), username: 'newcomer', email: 'newcomer.member@people.test', identityId: String(newcomer), oauthProviders: [{ provider: 'google', providerId: 'g-newcomer' }] },
+      ])
+      sections.set('Code', [{ _id: String(new mongoose.Types.ObjectId()), userId: String(onLena), orgId: a.orgId, token: code, type: 'user_activation', validTo: new Date(Date.now() + 3_600_000).toISOString(), email: 'lena.member@people.test' }])
+    })
+
+    const inspection: any = await inspectBundle(a.orgId, { type: 'path', path }, a.actor)
+    expect(inspection.warnings.join(' ')).toContain('its memberships come without passwords or provider links')
+    const applied: any = await applyRestore(a.orgId, { type: 'path', path }, { mode: 'merge', inspectionId: String(inspection._id), actor: a.actor })
+    expect(applied.status).toBe('completed')
+    expect(applied.warnings.join(' ')).toContain('1 memberships of this bundle name a person who is already on this server')
+
+    const planted: any = await User.findById(onLena).select('+password').lean().exec()
+    expect([planted.identityId, planted.password, planted.oauthProviders]).toEqual([undefined, undefined, []])
+    // A person this restore adds (with no credential of their own) keeps the membership the bundle gives them.
+    const theirs: any = await User.findById(onNewcomer).lean().exec()
+    expect([String(theirs.identityId), theirs.oauthProviders]).toEqual([String(newcomer), []])
+    expect(await Code.countDocuments({ token: code })).toBe(0)
+    expect(applied.collections?.find?.((c: any) => c.name === 'Code')?.inserted ?? 0).toBe(0)
+  })
+
+  it('a forged bundle with a row of another organisation is refused before a single write', async () => {
+    const a = await org('forged-foreign-a')
+    await person('ana.foreign@people.test', [a.orgId])
+    const b = await org('forged-foreign-b')
+    const { absolutePath } = await bundleOf(a.orgId)
+    const path = forged(absolutePath, a.orgId, 'forged-foreign.ndjson.zst', sections => {
+      const users = sections.get('User')!
+      sections.set('User', [...users, { ...users[0], _id: String(new mongoose.Types.ObjectId()), username: 'intruder', email: 'intruder@evil.test', orgId: b.orgId }])
+    })
+    const inspection: any = await inspectBundle(a.orgId, { type: 'path', path }, a.actor)
+    expect(inspection.warnings.join(' ')).toContain('1 User rows in this bundle do not belong to this organisation')
+    let refused = ''
+    try {
+      await applyRestore(a.orgId, { type: 'path', path }, { mode: 'merge', inspectionId: String(inspection._id), actor: a.actor })
+    } catch (e: any) {
+      refused = String(e?.message)
+    }
+    expect(refused).toContain('this server did not make this bundle, so it restores none of them')
+    expect(await User.countDocuments({ email: 'intruder@evil.test' })).toBe(0)
   })
 
   it('this server\'s own bundle, uploaded again, brings a lost person back with their password', async () => {

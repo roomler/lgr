@@ -15,6 +15,11 @@ export interface ICode extends Document {
    * link proves the person's address only while it is still this one.
    */
   email?: string
+  /**
+   * #1411: how many wrong codes were tried against this membership's link (`codeDao.recordMiss`). At
+   * `ACTIVATION_MISSES_MAX` the code is spent, so a code is never guessed at leisure.
+   */
+  misses?: number
   createdAt: Date
   updatedAt: Date
 }
@@ -27,6 +32,7 @@ const codeSchema = new Schema<ICode>(
     type: { type: String, enum: ['user_activation'], required: true },
     validTo: { type: Date, required: true },
     email: { type: String },
+    misses: { type: Number },
   },
   { timestamps: true },
 )

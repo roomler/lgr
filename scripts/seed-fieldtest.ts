@@ -30,7 +30,7 @@ import { parseArgs } from 'node:util'
 import { connectDB, disconnectDB, mongoose } from '../packages/db/src/connection.js'
 import { requireUniqueIndexes } from './lib/require-indexes.js'
 import { Contact, Identity, Org, Product, ProductCategory, Sequence, Tag, User, Warehouse } from '../packages/db/src/models/index.js'
-import { register } from '../packages/services/src/biz/auth.service.js'
+import { activateMembership, register } from '../packages/services/src/biz/auth.service.js'
 import { IdentityError } from '../packages/services/src/biz/identity/identity.service.js'
 import { isLinkedMaster } from '../packages/services/src/biz/node/link.js'
 import { initServiceContext } from '../packages/services/src/context.js'
@@ -152,7 +152,7 @@ if (orphan) {
   }
   await Identity.deleteOne({ _id: (orphan as any)._id })
 }
-const { org, user } = await register({
+const { org, user, activationToken } = await register({
   orgName: `LGR Field Test (${slug})`,
   orgSlug: slug,
   email,
@@ -165,9 +165,9 @@ const { org, user } = await register({
 } as any)
 const orgId = org._id
 await assertScriptHome(orgId, slug)
-// No mail reaches `.invalid`: the synthetic admin is activated here instead of by its link.
-await User.updateOne({ _id: user._id }, { $set: { isActive: true } })
-if ((user as any).identityId) await Identity.updateOne({ _id: (user as any).identityId }, { $set: { isActive: true } })
+// No mail reaches `.invalid`: the synthetic admin is activated here by its own link, with the password it registered
+// with (#1411: flipping `isActive` would leave that password the registrant's, refused where an own one is needed).
+if (activationToken && !(await activateMembership(String(user._id), activationToken, password))) throw new Error('The admin was not activated.')
 await Org.updateOne({ _id: orgId }, { $set: { 'settings.timezone': 'Europe/Sofia' } })
 
 await Warehouse.create({ _id: warehouseId, orgId, name: 'Централен склад', code: 'CENTRAL', type: 'warehouse', isDefault: true, isActive: true } as any)

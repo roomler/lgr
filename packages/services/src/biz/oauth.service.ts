@@ -33,6 +33,7 @@ import {
 import { logger } from '../logger/logger.js'
 import { giveStartingRole, startingRoleOf } from './access/role.service.js'
 import { inviteDao } from '../dao/invite.dao.js'
+import { assertPersonAdmits } from './identity/person-admits.js'
 import { fetchWithTimeout } from './outbound-fetch.js'
 
 /** FR-20.53: an OAuth provider gets 15 s; a sign-in must not hang on one. */
@@ -432,6 +433,7 @@ export async function getOrCreateUser(
     )
     throw new Error(refuseSignIn)
   }
+  if (user) await assertPersonAdmits(user, info, refuseSignIn, 'link_not_the_persons') // #1411 (mend 2): as its person would
 
   // 2. Otherwise the member with this email — but ONLY if the provider verified the address, and the
   //    account is live. Emails are stored verbatim (the schema sets no `lowercase` and the
@@ -454,6 +456,7 @@ export async function getOrCreateUser(
         )
         throw new Error(refuseSignIn)
       }
+      await assertPersonAdmits(byEmail, info, refuseSignIn, 'address_not_the_persons') // #1411 (mend 2)
       user = byEmail
     }
   }
@@ -512,23 +515,20 @@ export async function getOrCreateUser(
   }
 
   if (user) {
-    // Link OAuth provider if not already linked
+    // The person's own link, once the provider vouched for the very address they hold (how a link the migration copied
+    // unverified becomes trusted). #1411 (mend 2): first, as a first proof ends the memberships' links set before it.
+    if (user.identityId && info.emailVerified) {
+      const person = await Identity.findById(user.identityId, { email: 1 }).lean().exec()
+      if (person && person.email === normalizeEmail(info.email)) await linkProviderToIdentity(user.identityId, info)
+    }
+    user = (await User.findById(user._id).exec()) ?? user // read after it; then this proof's own link, which stays
     const already = (user.oauthProviders || []).some(
       (p) => p.provider === info.provider && p.providerId === info.providerId,
     )
     if (!already) {
       user.oauthProviders = user.oauthProviders || []
-      user.oauthProviders.push({
-        provider: info.provider,
-        providerId: info.providerId,
-      })
+      user.oauthProviders.push({ provider: info.provider, providerId: info.providerId })
       await user.save()
-    }
-    // The person's own link too, once the provider vouched for the very address they hold. That is
-    // also how a link the migration copied unverified becomes trusted (Phase 2 signs in by it).
-    if (user.identityId && info.emailVerified) {
-      const person = await Identity.findById(user.identityId, { email: 1 }).lean().exec()
-      if (person && person.email === normalizeEmail(info.email)) await linkProviderToIdentity(user.identityId, info)
     }
   } else {
     // Create new user

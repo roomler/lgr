@@ -103,7 +103,8 @@ test.describe('Authentication', () => {
 // new one) is the only way to finish it. None of these change any data.
 test.describe('Account activation (S-06)', () => {
   test('a bad link says so, offers a new one, and leaves no code in the address bar', async ({ page }) => {
-    await page.goto('/auth/activate#userId=000000000000000000000000&code=zzzzzzz')
+    // #1411 (mend 2): a membership's code is 256 bits, 43 characters of base64url, as every link mails it.
+    await page.goto(`/auth/activate#userId=000000000000000000000000&code=${'z'.repeat(43)}`)
 
     // #1411: the link's reader chooses the password first; the code rides in the fragment, cleared at once.
     await expect(page.getByRole('button', { name: /activate and sign in/i })).toBeVisible({ timeout: 10000 })

@@ -36,6 +36,7 @@ import {
   changeOwnName,
   changePassword,
   createOrgForPerson,
+  pinnedRefused,
   requestPasswordReset,
   resetPassword,
 } from 'services/biz/identity/account.service'
@@ -45,6 +46,8 @@ import {
   clearLoginFailures,
   passwordResetRetryAfterSeconds,
   recordPasswordResetRequest,
+  activationRetryAfterSeconds,
+  recordActivationFailure,
 } from 'services/biz/login-throttle.service'
 import { clientIp } from '../auth/client-ip.js'
 import { frontSource } from '../front/front-guard.js'
@@ -108,12 +111,16 @@ async function signInAfterActivation(
   return { token, needsOrgChoice: true, orgs: orgList(memberships), identity: personSummary(identity) }
 }
 
-/** Open invitations pinned to this address, with their org: what the person may join. */
-async function invitationsFor(email: string) {
+/**
+ * Open invitations pinned to this address, with their org: what the person may join. #1411 (mend 2): none for an account
+ * at an unproven address whose password its registrant set (`account.service.ts#pinnedRefused`): it may be someone
+ * else's, and listing the codes there would hand the owner's invitations to it (`joinOrgByInvite` refuses them too).
+ */
+async function invitationsFor(identity: Pick<IIdentity, 'email' | 'emailVerified' | 'passwordSetBy'>) {
   // B29: on a linked server an invitation is accepted on the cloud, and a row of this server admits nobody.
-  if (isLinkedMaster()) return []
+  if (isLinkedMaster() || pinnedRefused(identity)) return []
   const invites = await Invite.find({
-    targetEmail: email,
+    targetEmail: identity.email,
     status: 'active',
     // FR-20 B40 (mend 4): a member's invitation is never listed with its code: whoever opens it takes the membership
     // its server holds, so it is opened only from the mail to the member's address.
@@ -320,10 +327,10 @@ export const authController = new Elysia({ prefix: '/auth' })
         invitations: [],
       }
     }
-    const identity = await Identity.findById(iid, { email: 1 }).lean().exec()
+    const identity = await Identity.findById(iid, { email: 1, emailVerified: 1, passwordSetBy: 1 }).lean().exec()
     return {
       orgs: orgList(await membershipsOf(iid), user?.orgId),
-      invitations: identity ? await invitationsFor(identity.email) : [],
+      invitations: identity ? await invitationsFor(identity) : [],
     }
   })
   /**
@@ -530,14 +537,29 @@ export const authController = new Elysia({ prefix: '/auth' })
   .post(
     '/activate',
     async ({ body, jwt, cookie, headers, status }) => {
+      // #1411 (mend 2): the sign-in throttle's mechanism, with keys of its own; only a refused link counts.
+      const ip = clientIp(headers)
+      const linkOf = 'userId' in body ? body.userId : body.identityId
+      // A throttle that cannot be read fails OPEN, as the sign-in's does.
+      const retryAfter = await activationRetryAfterSeconds(linkOf, ip).catch(e => {
+        console.warn('Activation throttle read failed:', e)
+        return 0
+      })
+      if (retryAfter > 0) {
+        return status(429, { message: 'Too many attempts. Try again later.', code: 'too_many_attempts', retryAfterSeconds: retryAfter })
+      }
+      const refused = async () => {
+        await recordActivationFailure(linkOf, ip).catch(e => console.warn('Activation throttle write failed:', e))
+        return status(400, { message: ACTIVATION_INVALID })
+      }
       // B29: the link of a person who registered through a server's invitation and has no membership yet.
       if (!('userId' in body)) {
         const identity = await activatePerson(body.identityId, body.token, body.newPassword)
-        if (!identity) return status(400, { message: ACTIVATION_INVALID })
+        if (!identity) return refused()
         return { message: ACTIVATED, ...(await sessionAfterActivation({ jwt, cookie, headers }, identity)) }
       }
       const done = await activateMembership(body.userId, body.token, body.newPassword)
-      if (!done) return status(400, { message: ACTIVATION_INVALID })
+      if (!done) return refused()
       const { member, identity } = done
 
       // Send success email (non-fatal)
@@ -557,14 +579,15 @@ export const authController = new Elysia({ prefix: '/auth' })
     {
       // S-09: the password chosen here has at least 12 characters (`password-minimum.flow.test.ts`).
       body: t.Union([
+        // #1411 (mend 2): a membership's code is 256 bits too (`code.dao.ts`), 43 characters of base64url; it was 7.
         t.Object({
-          userId: t.String(),
-          token: t.String({ minLength: 7, maxLength: 7 }),
+          userId: t.String({ maxLength: 24 }),
+          token: t.String({ minLength: 43, maxLength: 43 }),
           newPassword: t.String({ minLength: 12, maxLength: 256 }),
         }),
         // B29: a person's link (`personActivationUrl`) names the person, not a membership.
         t.Object({
-          identityId: t.String(),
+          identityId: t.String({ maxLength: 24 }),
           token: t.String({ minLength: 43, maxLength: 43 }),
           newPassword: t.String({ minLength: 12, maxLength: 256 }),
         }),

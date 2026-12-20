@@ -46,6 +46,8 @@ export type IdentityRefusal =
   | 'membership_deactivated'
   | 'invite_invalid'
   | 'invite_for_other_email'
+  // #1411 (mend 2): an invitation pinned to an address is accepted only by a person who proved that address
+  | 'address_unproven'
   | 'wrong_password'
   | 'no_password'
   | 'slug_taken'
@@ -109,6 +111,10 @@ const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   },
   invite_invalid: { status: 400, message: 'This invitation is no longer valid.' },
   invite_for_other_email: { status: 403, message: 'This invitation is for a different email address.' },
+  address_unproven: {
+    status: 403,
+    message: 'Confirm your email address first: use “Forgot password” on the sign-in page with this address. The link it mails proves the address is yours.',
+  },
   wrong_password: { status: 403, message: 'The current password is not right.' },
   no_password: { status: 409, message: 'This account has no password yet. Use “Forgot password” to set one.' },
   slug_taken: { status: 409, message: 'This organization address is taken. Choose another.' },
@@ -386,7 +392,8 @@ export async function provenByProvider(identityId: unknown, info: ProviderAddres
  * B40 mend 6: in the caller's transaction, what a proof of the mailbox ends beside the person's own row: every refresh
  * family, every on-prem credential the cloud keeps for them (`OnpremCredential`, tombstoned so a server drops its copy),
  * the legacy password copies on their memberships of orgs whose home is here (`password: null` clears them; a hash
- * sets it there and clears those memberships' own provider links too, as the person's are cleared), and with `tokens`,
+ * sets it there) and those memberships' own provider links (#1411 mend 2: a provider's first proof clears them too, as
+ * a mailed link's does; `oauth.service.ts#getOrCreateUser` signs in by one only while the person holds it), and with `tokens`,
  * every open reset, activation and confirmation token and the activation links of their memberships.
  */
 export async function endCredentialsOf(
@@ -402,7 +409,11 @@ export async function endCredentialsOf(
     { session },
   ).exec()
   const scope = { identityId, ...(await homeScope()) }
-  await User.updateMany(scope, opts.password ? { $set: { password: opts.password, oauthProviders: [] } } : { $unset: { password: 1 } }, { session }).exec()
+  await User.updateMany(
+    scope,
+    opts.password ? { $set: { password: opts.password, oauthProviders: [] } } : { $set: { oauthProviders: [] }, $unset: { password: 1 } },
+    { session },
+  ).exec()
   if (!opts.tokens) return
   await AuthToken.updateMany({ identityId, usedAt: null }, { $set: { usedAt: now } }, { session }).exec()
   const members = await User.find({ identityId }, { _id: 1 }).session(session).lean().exec()
@@ -674,15 +685,4 @@ export async function provenByMail(
   if (!r.matchedCount) return false
   await endCredentialsOf(identityId, now, session, { password: passwordHash, tokens: true })
   return true
-}
-
-/**
- * An org admin switched on a membership whose person never activated. Today that is how an
- * admin vouches for an invited member, so the person goes live too, but only while this org is
- * all they have: activating someone else's pending account elsewhere is not this admin's call.
- */
-export async function adminActivated(member: IUser, orgId: string): Promise<void> {
-  if (!member.identityId) return
-  if (!(await canOrgAdminManageCredentials(member.identityId, orgId))) return
-  await Identity.updateOne({ _id: member.identityId, isActive: false }, { $set: { isActive: true } }).exec()
 }

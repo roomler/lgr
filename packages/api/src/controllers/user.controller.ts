@@ -10,7 +10,6 @@ import { RoleRefusal, assertAssignable, assertNotLastAdministrator, assignRole, 
 import { allocateOperatorCode } from 'services/biz/sequence.service'
 import {
   IdentityError,
-  adminActivated,
   applyAdminIdentityEdit,
   createIdentity,
   discardIdentity,
@@ -20,6 +19,7 @@ import {
 } from 'services/biz/identity/identity.service'
 import { endSessionsOf, forgetMembership } from 'services/biz/identity/session.service'
 import { addExistingMember } from 'services/biz/identity/account.service'
+import { adminActivated } from 'services/biz/auth.service'
 import { isEmailAddress } from 'services/biz/invite-email.service'
 import { isLinkedMaster, linkedServer } from 'services/biz/node/link'
 
@@ -292,6 +292,7 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
 
       const updated = await userDao.updateInOrg(userId, orgId, updateData)
       if (!updated) return status(404, { message: 'User not found' })
+      // #1411 (mend 2): the person goes live without a password their registrant chose; they choose theirs by the link.
       if (body.isActive === true && existing.isActive === false) await adminActivated(existing, orgId)
       // They may do nothing here any more: the sessions they hold end. A change of role is live (FR-27.5).
       if (switchedOff) await endSessionsOf(existing.identityId)
