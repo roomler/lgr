@@ -6398,7 +6398,6 @@
       "membership_deactivated": "Ihre Mitgliedschaft in dieser Organisation wurde deaktiviert. Wenden Sie sich an deren Administration.",
       "invite_invalid": "Diese Einladung ist nicht mehr gültig.",
       "invite_for_other_email": "Diese Einladung gilt für eine andere E-Mail-Adresse.",
-      "invite_address_unproven": "Bestätigen Sie zuerst Ihre E-Mail-Adresse: Nutzen Sie „Passwort vergessen“ auf der Anmeldeseite mit dieser Adresse. Der zugesandte Link bestätigt, dass die Adresse Ihnen gehört.",
       "wrong_password": "Das aktuelle Passwort ist nicht richtig.",
       "no_password": "Dieses Konto hat noch kein Passwort. Nutzen Sie „Passwort vergessen“, um eines festzulegen.",
       "slug_taken": "Diese Organisationsadresse ist vergeben. Wählen Sie eine andere.",
@@ -6424,6 +6423,7 @@
     "label": "Organisation: {org}",
     "title": "Ihre Organisationen",
     "invitations": "Einladungen",
+    "confirmAddress": "Bestätigen Sie Ihre Adresse, um anzunehmen",
     "join": "Beitreten",
     "newOrg": "Neue Organisation",
     "allOrgs": "Alle Organisationen",
@@ -6571,6 +6571,7 @@
     "confirm": {
       "title": "Prüfen Sie Ihre E-Mail",
       "why": "Diese Einladung gibt Ihnen die Mitgliedschaft, die der Server von {org} bereits für Sie führt. Um sicherzugehen, dass es Ihre ist, haben wir einen Code an {email} gesendet.",
+      "whyAddress": "Diese Einladung ist für {email}, eine Adresse, die Ihr Konto noch nicht bestätigt hat. Um sicherzugehen, dass sie Ihnen gehört, haben wir einen Code an sie gesendet.",
       "expires": "Geben Sie ihn innerhalb von 15 Minuten unten ein.",
       "code": "Code",
       "submit": "Bestätigen und beitreten",

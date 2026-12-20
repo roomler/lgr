@@ -8,11 +8,17 @@ import type { Types } from 'mongoose'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser, createTestContact } from '../helpers/factories'
 import { config } from 'config'
-import { BackupRun, Code, Contact, Identity, User } from 'db/models'
+import { BackupRun, Code, Contact, EmailLog, Identity, Invite, OAuthHandoff, Role, User } from 'db/models'
+import { inviteDao } from 'services/dao/invite.dao'
+import { register, activateMembership } from 'services/biz/auth.service'
+import { requestPasswordReset } from 'services/biz/identity/account.service'
+import { mailInvite } from 'services/biz/invite-email.service'
+import { openMailbox } from '../helpers/mailbox'
 import { runBackupForOrg } from 'services/biz/backup/backup-runner.service'
 import { inspectBundle, applyRestore } from 'services/biz/backup/backup-restore.service'
 import { bundleDir, iterateBundleLines, readBundlePlain } from 'services/biz/backup/backup-bundle.service'
 import { login } from 'services/biz/auth.service'
+import { hashActivationCode } from 'services/dao/code.dao'
 import { mongoose } from 'db/connection'
 
 /**
@@ -372,8 +378,104 @@ describe('#1411: a person comes back with credentials only from a bundle this se
     // A person this restore adds (with no credential of their own) keeps the membership the bundle gives them.
     const theirs: any = await User.findById(onNewcomer).lean().exec()
     expect([String(theirs.identityId), theirs.oauthProviders]).toEqual([String(newcomer), []])
-    expect(await Code.countDocuments({ token: code })).toBe(0)
-    expect(applied.collections?.find?.((c: any) => c.name === 'Code')?.inserted ?? 0).toBe(0)
+    // An activation code is in no bundle since mend 3, and an older bundle's are operational records, never restored.
+    expect(await Code.countDocuments({ userId: onLena })).toBe(0)
+    expect(applied.warnings.join(' ')).toContain('Code: 1 documents in the bundle are operational records and were not restored')
+  })
+
+  /**
+   * #1411 (mend 3, F5): an invitation is a credential (it admits a person to the org, with a role), so one from a bundle
+   * this server did not make is the writer's word: none is written, and a `join` record (who accepted it and was adopted)
+   * goes with its row. The roles come in as they are: a role reaches only this org.
+   */
+  it('a forged bundle\'s invitations and their join records are not restored; its roles are, as they are', async () => {
+    const a = await org('forged-invite-a')
+    await person('ana.invite@people.test', [a.orgId])
+    const live: any = await inviteDao.createInvite({ orgId: a.orgId, inviterId: a.actor.userId, targetEmail: 'kept@people.test' } as any)
+    const { absolutePath } = await bundleOf(a.orgId)
+    const planted = String(new mongoose.Types.ObjectId())
+    const joined = String(new mongoose.Types.ObjectId())
+    const shadowRole = String(new mongoose.Types.ObjectId())
+    const path = forged(absolutePath, a.orgId, 'forged-invite.ndjson.zst', sections => {
+      const roles = sections.get('Role')!
+      sections.set('Role', [...roles, { ...roles[0], _id: shadowRole, name: 'Shadow', isBuiltin: false, templateKey: undefined, all: true }])
+      sections.set('Invite', [
+        ...(sections.get('Invite') ?? []),
+        { _id: planted, orgId: a.orgId, code: 'planted-code-of-the-writer', targetEmail: 'mallory@evil.test', assignRoleId: shadowRole, status: 'active', useCount: 0, maxUses: 1, inviterId: a.actor.userId, expiresAt: new Date(Date.now() + 86_400_000).toISOString() },
+        { _id: joined, orgId: a.orgId, code: 'joined-code', targetEmail: 'lena@people.test', status: 'exhausted', useCount: 1, origin: 'node', inviterId: a.actor.userId, join: { identityId: String(new mongoose.Types.ObjectId()), acceptedAt: new Date().toISOString(), state: 'joined', addressProvenAt: new Date().toISOString() } },
+      ])
+    })
+    await Invite.deleteOne({ _id: live._id }).exec()
+
+    const inspection: any = await inspectBundle(a.orgId, { type: 'path', path }, a.actor)
+    expect(inspection.warnings.join(' ')).toContain('its invitations, desktop keys and enrolment codes are not restored')
+    for (const mode of ['merge', 'replace'] as const) {
+      const fresh: any = mode === 'merge' ? inspection : await inspectBundle(a.orgId, { type: 'path', path }, a.actor)
+      const applied: any = await applyRestore(a.orgId, { type: 'path', path }, {
+        mode, inspectionId: String(fresh._id), actor: a.actor, ...(mode === 'replace' ? { confirmSlug: 'forged-invite-a' } : {}),
+      } as any)
+      expect([mode, applied.status]).toEqual([mode, 'completed'])
+      // Neither the planted invitation, nor the join record, nor the bundle's copy of the real one (whose code is withheld).
+      expect([mode, await Invite.countDocuments({ orgId: a.orgId })]).toEqual([mode, 0])
+      expect(await Invite.countDocuments({ code: 'planted-code-of-the-writer' })).toBe(0)
+      expect(await Invite.countDocuments({ 'join.state': 'joined' })).toBe(0)
+      expect(applied.collections.find((c: any) => c.name === 'Invite')).toMatchObject({ inserted: 0 })
+      // The role, as the bundle has it: it reaches only this org, and holds nobody the bundle could link.
+      expect(await Role.countDocuments({ _id: shadowRole, orgId: a.orgId })).toBe(1)
+    }
+  })
+
+  /**
+   * #1411 (mend 3, F1; the review's probe A): an org's administrator downloads the org's backup. It held a waiting member's
+   * activation code (`Code.token`, in plain text), which proved lena@x with a password the administrator chose, and every
+   * invitation's code. No bundle holds a one-time code or token any more: not the activation's (its row is hashed and is no
+   * org data), not a sign-in hand-off's, not an invitation's (withheld), not one in the mail log (logged without it).
+   */
+  it('probe A: an org\'s bundle holds no activation code, invitation code, hand-off or mailed link, and none activates anyone', async () => {
+    const mailbox = openMailbox()
+    try {
+      const e = await org('probe-a-e')
+      await person('mallory.admin@people.test', [e.orgId])
+      const lena = 'lena.probe@x.test'
+      const pinned: any = await inviteDao.createInvite({ orgId: e.orgId, inviterId: e.actor.userId, targetEmail: lena } as any)
+      const open: any = await inviteDao.createInvite({ orgId: e.orgId, inviterId: e.actor.userId, maxUses: 5 } as any)
+      await mailInvite(pinned, e.org as any, 'Mallory')
+      const reg: any = await register({ orgName: '', orgSlug: '', email: lena, username: 'lena-probe', password: 'mallory-chose-this-one', firstName: 'Lena', lastName: 'L', inviteCode: pinned.code } as any)
+      const code = mailbox.activationCode(reg.user._id)!
+      expect(code).toHaveLength(43)
+      await requestPasswordReset('mallory.admin@people.test')
+      const reset = (mailbox.html(mailbox.sent.at(-1)).match(/reset-password#token=([A-Za-z0-9_%-]+)/) ?? [])[1]
+      expect(reset).toBeTruthy()
+      const handoff = 'h'.repeat(43)
+      await OAuthHandoff.create({ codeHash: createHash('sha256').update(handoff).digest('hex'), userId: reg.user._id, orgId: e.orgId, payload: { token: 'a-session' }, expiresAt: new Date(Date.now() + 60_000) } as any)
+      // A mail logged before mend 3, its body with the invitation's link in it.
+      await EmailLog.create({ orgId: e.orgId, from: 'lgr@test', to: lena, subject: 'old', body: `<a href="https://lgrai.app/invite/${open.code}">Join</a>`, status: 'sent' } as any)
+
+      const { absolutePath } = await bundleOf(e.orgId)
+      const plain = (await readBundlePlain(absolutePath)).toString('utf8')
+      const sections = plain.split('\n').filter(l => l.startsWith('{"$collection":')).map(l => JSON.parse(l).$collection)
+      expect(sections).not.toContain('Code')
+      expect(sections).not.toContain('OAuthHandoff')
+      for (const secret of [code, hashActivationCode(code), pinned.code, open.code, decodeURIComponent(reset!), handoff]) {
+        expect(plain.includes(secret)).toBe(false)
+      }
+      expect((await section(absolutePath, 'Invite')).every((i: any) => /^withheld-[0-9a-f]{32}$/.test(i.code))).toBe(true)
+      const logged = await section(absolutePath, 'EmailLog')
+      expect(logged.length).toBeGreaterThanOrEqual(3)
+      expect(logged.every((m: any) => !/\/invite\/[A-Za-z0-9_-]|activate#userId=|reset-password#token=/.test(String(m.body)))).toBe(true)
+      expect(logged.some((m: any) => String(m.body).includes('[one-time link withheld]'))).toBe(true)
+      // The live mail log keeps the text of every mail sent since, never its link.
+      const live = await EmailLog.find({ to: { $in: [lena, 'mallory.admin@people.test'] } }).lean().exec()
+      expect(live.filter((m: any) => m.subject !== 'old').every((m: any) => !String(m.body).includes(code) && !String(m.body).includes(pinned.code))).toBe(true)
+
+      // Every string of 43 base64url characters in the bundle, tried as the activation code: none activates Lena.
+      const candidates = new Set(plain.match(/[A-Za-z0-9_-]{43}/g) ?? [])
+      for (const c of candidates) expect(await activateMembership(String(reg.user._id), c, 'mallory-new-password')).toBeNull()
+      // Her own link still does.
+      expect(await activateMembership(String(reg.user._id), code, 'lena-chose-her-own')).not.toBeNull()
+    } finally {
+      mailbox.close()
+    }
   })
 
   it('a forged bundle with a row of another organisation is refused before a single write', async () => {

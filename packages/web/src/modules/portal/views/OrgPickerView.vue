@@ -60,6 +60,10 @@
               </template>
               <v-list-item-title class="font-weight-medium">{{ i.name }}</v-list-item-title>
               <v-list-item-subtitle>{{ roleLabel(i.role) }}</v-list-item-subtitle>
+              <!-- #1411 (mend 3): the address is not proven yet; the invitation page mails a code to it before it accepts. -->
+              <v-list-item-subtitle v-if="i.confirmAddress" class="text-warning" data-testid="org-picker-confirm-address">
+                {{ $t('orgSwitcher.confirmAddress') }}
+              </v-list-item-subtitle>
               <template #append>
                 <v-btn color="primary" variant="tonal" size="small" :loading="busy === i.code" @click="join(i)">
                   {{ $t('orgSwitcher.join') }}
@@ -195,6 +199,11 @@ async function choose(o: OrgChoice) {
 }
 
 async function join(i: Invitation) {
+  // #1411 (mend 3): accepting it mails a code to the address, which the invitation page asks for: go there to accept.
+  if (i.confirmAddress) {
+    router.push({ name: 'invite', params: { code: i.code } })
+    return
+  }
   busy.value = i.code
   error.value = ''
   try {

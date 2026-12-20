@@ -38,6 +38,11 @@ export interface Invitation {
   slug: string
   role: string
   expiresAt?: string | null
+  /**
+   * #1411 (mend 3): the person's address is not proven yet, so accepting this invitation mails a code to it first, and
+   * the invitation page asks for that code (and a new password). The picker sends the person there.
+   */
+  confirmAddress?: boolean
 }
 
 /** What switch, join and new org answer: an ordinary org session in the org entered. */
@@ -101,6 +106,8 @@ export interface ConfirmationMailed {
   joined: 'confirm'
   org: { name: string; slug: string }
   expiresAt?: string
+  /** #1411 (mend 3): what the code proves: a membership its server holds (B40), or that the invited address is theirs. */
+  confirms?: 'member' | 'address'
 }
 
 export function isConfirmationMailed(data: unknown): data is ConfirmationMailed {
@@ -112,9 +119,11 @@ export function isConfirmationMailed(data: unknown): data is ConfirmationMailed 
  * Mend 6: with the new password the person chose, which becomes the account's only credential. Every session of theirs
  * ends, this tab's too: the answer carries this tab's fresh token (`token`), which the caller takes.
  */
-export async function confirmInvite(code: string, confirmation: string, newPassword: string): Promise<PendingJoin & { token?: string }> {
+export async function confirmInvite(code: string, confirmation: string, newPassword: string): Promise<(PendingJoin & { token?: string }) | OrgSessionAnswer> {
   const { data } = await httpClient.post(`/invite/${encodeURIComponent(code)}/confirm`, { confirmation, newPassword })
-  return data as PendingJoin & { token?: string }
+  // #1411 (mend 3): an invitation of an org whose home is here was accepted with the code: the answer is the session in it.
+  if (isPendingJoin(data)) return data as PendingJoin & { token?: string }
+  return enter(data)
 }
 
 /** Found an org, with the person as its admin, and enter it. */

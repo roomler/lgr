@@ -210,8 +210,6 @@ describe('the refusals of this journey have texts, and no action that cannot wor
     expect(refusalAction('not_a_person', here)).toBe('signOut')
     // A join that no longer waits: the invitation is read again, and its card says where it stands.
     expect(refusalAction('invite_invalid', server)).toBe('reload')
-    // #1411 (mend 2): an invitation pinned to an address its registrant's password holds; a mailed reset proves it.
-    expect(refusalAction('invite_address_unproven', here)).toBe('forgotPassword')
     // FR-20 B40 (mend 4): the code's refusals need nothing beyond the card's own "Email a new code".
     const confirmations = ['confirmation_wrong', 'confirmation_spent', 'confirmation_attempts', 'confirmation_limit', 'confirmation_not_sent', 'address_unproven']
     for (const code of ['home_unavailable', 'org_home_elsewhere', 'membership_deactivated', 'bearer_required', 'kept_on_server', 'something_new', '', ...confirmations]) {
@@ -232,9 +230,20 @@ describe('registration through a server invitation ends at a working activation 
   })
 
   it('reads the older link that names a membership exactly as before', () => {
-    const link = readActivationLink('#userId=u1&code=c1')
-    expect(link).toEqual({ kind: 'member', userId: 'u1', code: 'c1' })
-    expect(activationBody(link)).toEqual({ userId: 'u1', token: 'c1' })
+    const userId = 'fedcba9876543210fedcba98'
+    const link = readActivationLink(`#userId=${userId}&code=${code}`)
+    expect(link).toEqual({ kind: 'member', userId, code })
+    expect(activationBody(link)).toEqual({ userId, token: code })
+  })
+
+  it('#1411 (mend 3): a link whose code is not a mailed one (7 characters, before #1411) is invalid at once, as a bad id', () => {
+    const userId = 'fedcba9876543210fedcba98'
+    expect(readActivationLink(`#userId=${userId}&code=Ab3_x9Q`)).toEqual({ kind: 'invalid' })
+    expect(readActivationLink(`#identityId=${identityId}&code=Ab3_x9Q`)).toEqual({ kind: 'invalid' })
+    expect(readActivationLink(`#userId=${userId}&code=${code}A`)).toEqual({ kind: 'invalid' })
+    expect(readActivationLink(`#userId=${userId}&code=${'A'.repeat(42)}!`)).toEqual({ kind: 'invalid' })
+    expect(readActivationLink(`#userId=u1&code=${code}`)).toEqual({ kind: 'invalid' })
+    expect(readActivationLink(`#identityId=not-an-id&code=${code}`)).toEqual({ kind: 'invalid' })
   })
 
   it('opens the form for a new link without a fragment, and says a broken one is invalid', () => {

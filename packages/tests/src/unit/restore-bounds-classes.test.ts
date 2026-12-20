@@ -22,7 +22,7 @@ describe('what a role-holder\'s restore writes (FR-13.26 P2)', () => {
   })
 
   it('who may do what, every credential and the audit trail are kept', () => {
-    const kept = ['User', 'Role', 'Invite', 'OrgApp', 'Code', 'OAuthHandoff', 'Desktop', 'DesktopEnrollmentCode',
+    const kept = ['User', 'Role', 'Invite', 'OrgApp', 'Desktop', 'DesktopEnrollmentCode',
       'DesktopEnrollmentKey', 'DesktopEnrollmentKeyUse', 'AuditLog']
     expect(kept.filter(n => !keptByBoundedRestore(n))).toEqual([])
     expect(['Contact', 'Invoice', 'Product', 'Sequence', 'StockMovement'].filter(n => keptByBoundedRestore(n))).toEqual([])

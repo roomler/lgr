@@ -1,6 +1,6 @@
 import { config } from 'config'
 import { ROLES } from 'config/constants'
-import { sendEmail } from './email.service.js'
+import { sendEmail, withoutLink } from './email.service.js'
 import { logger } from '../logger/logger.js'
 
 /**
@@ -84,16 +84,19 @@ export async function mailInvite(
     .replace('{date}', () => date)
   const url = inviteUrl(invite.code)
 
-  const result = await sendEmail({
-    to: invite.targetEmail,
-    subject: fill(text.subject),
-    html: `<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
+  const html = `<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
 <p>${esc(fill(text.intro))}</p>
 <p style="margin: 32px 0;">
   <a href="${esc(url)}" style="background:#1976d2;color:#fff;padding:12px 24px;border-radius:6px;text-decoration:none;font-weight:bold;">${esc(text.button)}</a>
 </p>
 <p style="color:#666;font-size:13px;">${esc(fill(text.how))}${invite.expiresAt ? ` ${esc(fill(text.expires))}` : ''}</p>
-</div>`,
+</div>`
+  const result = await sendEmail({
+    to: invite.targetEmail,
+    subject: fill(text.subject),
+    html,
+    // #1411 (mend 3): an invitation's code is a credential: the org's mail log (in its backup bundle) keeps the text only.
+    logBody: withoutLink(html, url),
     orgId: org._id ? String(org._id) : undefined,
     entityType: 'invite',
     entityId: invite._id ? String(invite._id) : undefined,

@@ -46,8 +46,6 @@ export type IdentityRefusal =
   | 'membership_deactivated'
   | 'invite_invalid'
   | 'invite_for_other_email'
-  // #1411 (mend 2): an invitation pinned to an address is accepted only by a person who proved that address
-  | 'invite_address_unproven'
   | 'wrong_password'
   | 'no_password'
   | 'slug_taken'
@@ -111,10 +109,6 @@ const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   },
   invite_invalid: { status: 400, message: 'This invitation is no longer valid.' },
   invite_for_other_email: { status: 403, message: 'This invitation is for a different email address.' },
-  invite_address_unproven: {
-    status: 403,
-    message: 'Confirm your email address first: use “Forgot password” on the sign-in page with this address. The link it mails proves the address is yours.',
-  },
   wrong_password: { status: 403, message: 'The current password is not right.' },
   no_password: { status: 409, message: 'This account has no password yet. Use “Forgot password” to set one.' },
   slug_taken: { status: 409, message: 'This organization address is taken. Choose another.' },

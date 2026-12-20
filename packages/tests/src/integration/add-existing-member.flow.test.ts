@@ -309,7 +309,8 @@ describe('the seat limit, as an accepted invitation applies it', () => {
     const staff = await person('staff', [{ org: A, role: 'member' }])
     // The invitation path first: a person with their own password accepts into the full org.
     const invitee = await person('invitee', [{ org: A, role: 'member' }])
-    await Identity.updateOne({ _id: invitee.identity._id }, { $set: { passwordSetBy: 'self' } }).exec()
+    // #1411 (mend 3): a proven address, else the acceptance first mails a code to it (`address-confirmation.flow.test.ts`).
+    await Identity.updateOne({ _id: invitee.identity._id }, { $set: { passwordSetBy: 'self', emailVerified: true } }).exec()
     const invite = await inviteDao.createInvite({ orgId: B.id, inviterId: String(actor.members[B.id]._id), targetEmail: invitee.email, assignRoleId: await builtinRoleIdOf(B._id, 'member') })
     const accepted = await call('POST', `/invite/${invite.code}/accept`, { token: await sessionIn(invitee.email, A) })
     expect(accepted.status).toBe(200)

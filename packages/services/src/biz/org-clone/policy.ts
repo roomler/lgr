@@ -33,8 +33,8 @@ export const NEVER_CLONED: Readonly<Record<string, string>> = {
   DesktopEnrollmentKey: 'an enrolment credential',
   DesktopEnrollmentKeyUse: "an enrolment credential's use",
   Invite: 'access: carries a globally unique code that would admit someone to the test org',
-  OAuthHandoff: 'a one-time sign-in credential',
-  Code: 'a one-time activation credential',
+  // #1411 (mend 3): a one-time activation code (`Code`) and a sign-in handoff (`OAuthHandoff`) are no org's data at all
+  // (`backup-bundle.service.ts#OPERATIONAL_COLLECTIONS`), so no copy, bundle or reset reads them.
   EmailLog: 'a log of mail sent to real people',
   Notification: "a person's inbox",
   PersonalDataKey: 'sealed personal data (FR-25): its key row is never copied, and a source that holds one is refused unless it keeps books, whose payroll stays out of the copy',

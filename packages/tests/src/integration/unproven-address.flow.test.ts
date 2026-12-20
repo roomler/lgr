@@ -11,9 +11,11 @@ import { captureRejection } from '../helpers/capture-rejection'
 import { AuthToken, Code, Identity, RefreshToken, User } from 'db/models'
 import { issueRefreshToken } from 'services/biz/identity/refresh-token.service'
 import { inviteDao } from 'services/dao/invite.dao'
-import { ACTIVATION_MISSES_MAX, codeDao } from 'services/dao/code.dao'
+import { codeDao, hashActivationCode } from 'services/dao/code.dao'
+import { openMailbox, type Mailbox } from '../helpers/mailbox'
 import { activatePerson } from 'services/biz/auth.service'
 import { joinOrgByInvite } from 'services/biz/identity/account.service'
+import { activationKeysOf } from 'services/biz/login-throttle.service'
 import { provenByProvider } from 'services/biz/identity/identity.service'
 import { identityClaims } from 'services/biz/identity/session.service'
 import { getOrCreateUser } from 'services/biz/oauth.service'
@@ -27,9 +29,12 @@ import { getOrCreateUser } from 'services/biz/oauth.service'
  *   and saw and accepted Lena's later invitations. Now the switch-on ends a registrant's password (and the sessions,
  *   refresh families and on-prem credentials with it) and mails the activation link, through which the address's reader
  *   chooses theirs. An administrator's or a migrated password is left as it is (the coordinator's ruling: 81 of
- *   production's 94 active people sign in with one at an unproven address). Defence in depth: an invitation pinned to an
- *   address is neither listed to nor accepted by an account at it whose password is its registrant's (`invite_address_unproven`).
- * - Finding 3: a membership's activation code is 256 bits, spent after five wrong codes, and the route is throttled.
+ *   production's 94 active people sign in with one at an unproven address). Mend 3 replaced mend 2's defence in depth (a
+ *   registrant's account at an address was refused that address's invitations) with the mailed code every unproven
+ *   address gives back to accept one (`address-confirmation.flow.test.ts`).
+ * - Finding 3: a membership's activation code is 256 bits, stored only as its hash, and the route is throttled.
+ *   Mend 3 (F2): by the address that tries, never by the link alone, and no wrong code spends a link: a stranger cannot
+ *   lock a person out of their own link. (F3): a code of another length is a bad link (400), never a refused password.
  * - Findings 5 to 8: a person's link is checked before the password is hashed; a refused code is spent; a membership's
  *   link never rotates a proven person's credentials; a provider's first proof clears the memberships' own links.
  * - Finding 2 (the OAuth half): the org-slug OAuth path signs in through a membership's provider link, or its address,
@@ -54,7 +59,9 @@ async function call(method: string, path: string, body?: unknown, token?: string
 }
 const post = (path: string, body: unknown, token?: string) => call('POST', path, body, token)
 const login = (username: string, password: string) => post('/api/auth/login', { username, password })
-const codeOf = async (userId: unknown) => (await Code.findOne({ userId, type: 'user_activation' }).sort({ createdAt: -1 }).lean().exec())?.token
+let mailbox: Mailbox
+/** #1411 (mend 3): the newest activation code mailed for the membership: the database holds only its hash. */
+const codeOf = async (userId: unknown) => mailbox.activationCode(userId)
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex')
 const personOf = async (email: string): Promise<any> => Identity.findOne({ email }).select('+password').lean().exec()
 /** A session naming only the person, as a sign-in gives one who has not chosen an org (what `/auth/orgs` takes). */
@@ -77,9 +84,11 @@ async function orgWithAdmin(label: string) {
 beforeAll(async () => {
   await setupTestDB()
   app = new Elysia().use(createApiApp())
+  mailbox = openMailbox()
 }, 120_000)
 
 afterAll(async () => {
+  mailbox?.close()
   await teardownTestDB()
 }, 60_000)
 
@@ -164,38 +173,7 @@ describe('#1411 finding 1: an administrator\'s switch-on ends the password whoev
   })
 })
 
-describe('#1411 finding 1, defence in depth: an invitation pinned to an address, and an account at it holding its registrant\'s password', () => {
-  it('is neither listed nor accepted while the address is unproven; no sign-in is refused for it (the ruling)', async () => {
-    const lena = `${next('live')}@x.test`
-    // As any path that made a registration live without a proof would leave it.
-    const person: any = await Identity.create({
-      email: lena, password: await Bun.password.hash(P), passwordSetBy: 'registration', emailVerified: false, isActive: true, firstName: 'Lena', lastName: 'L',
-    })
-    const X = await orgWithAdmin('employer')
-    const inviteX: any = await inviteDao.createInvite({ orgId: X.orgId, inviterId: String(X.member._id), targetEmail: lena } as any)
-    const orgs = await call('GET', '/api/auth/orgs', undefined, await personToken(person))
-    expect(orgs.status).toBe(200)
-    expect(orgs.body.invitations).toEqual([])
-    const refused: any = await captureRejection(joinOrgByInvite(person._id, inviteX.code))
-    expect(refused?.code).toBe('invite_address_unproven')
-    expect(await User.exists({ orgId: X.orgId, identityId: person._id })).toBeNull()
-  })
-
-  it('staff an administrator made, with a password changed to their own, still see and accept the invitations to their address', async () => {
-    const email = `${next('changed')}@x.test`
-    const person: any = await Identity.create({
-      email, password: await Bun.password.hash(OWN), passwordSetBy: 'self', emailVerified: false, isActive: true, firstName: 'St', lastName: 'Aff',
-    })
-    const X = await orgWithAdmin('second-store')
-    const inviteX: any = await inviteDao.createInvite({ orgId: X.orgId, inviterId: String(X.member._id), targetEmail: email } as any)
-    const listed = await call('GET', '/api/auth/orgs', undefined, await personToken(person))
-    expect(listed.body.invitations.map((i: any) => i.orgId)).toContain(X.orgId)
-    const joined: any = await joinOrgByInvite(person._id, inviteX.code)
-    expect(String(joined.org._id)).toBe(X.orgId)
-  })
-})
-
-describe('#1411 finding 3: a membership\'s activation code is 256 bits, spent after five wrong codes, and the route is throttled', () => {
+describe('#1411 finding 3: a membership\'s activation code is 256 bits, stored as its hash, and the route throttles the address that tries', () => {
   async function waiting() {
     const email = `${next('code')}@x.test`
     const slug = next('org')
@@ -205,39 +183,82 @@ describe('#1411 finding 3: a membership\'s activation code is 256 bits, spent af
   }
   const wrong = () => randomBytes(32).toString('base64url')
 
-  it('a code is 43 characters of base64url, and a 7-character one is refused by the route\'s schema', async () => {
+  it('a code is 43 characters of base64url, and the database holds only its SHA-256 (mend 3, F1)', async () => {
     const { userId } = await waiting()
-    expect(await codeOf(userId)).toMatch(/^[A-Za-z0-9_-]{43}$/)
-    expect((await post('/api/auth/activate', { userId, token: 'zzzzzzz', newPassword: L })).status).toBe(422)
+    const code = (await codeOf(userId))!
+    expect(code).toMatch(/^[A-Za-z0-9_-]{43}$/)
+    const row: any = await Code.findOne({ userId }).lean().exec()
+    expect(row.tokenHash).toBe(hashActivationCode(code))
+    expect(JSON.stringify(row)).not.toContain(code)
+    expect(row.token).toBeUndefined()
   })
 
-  it(`${ACTIVATION_MISSES_MAX} wrong codes spend the link: the right one then activates nothing`, async () => {
+  it('probe D (mend 3, F3): a link mailed before #1411 (a 7-character code) is a bad link, 400, never a refused password (422)', async () => {
     const { email, userId } = await waiting()
-    const right = await codeOf(userId)
-    for (let i = 0; i < ACTIVATION_MISSES_MAX; i++) {
+    for (const token of ['Ab3_x9Q', 'zzzzzzz', '', 'x'.repeat(44), 'y'.repeat(256)]) {
+      const r = await post('/api/auth/activate', { userId, token, newPassword: 'a-good-password-123' })
+      expect([token.length, r.status, r.body?.message]).toEqual([token.length, 400, 'Invalid or expired activation token'])
+    }
+    // The same for a person's link, and for an id nobody has (the review's probe).
+    expect((await post('/api/auth/activate', { identityId: '6b27d6e6043a2ff1dfc7a9bb', token: 'Ab3_x9Q', newPassword: 'a-good-password-123' })).status).toBe(400)
+    expect((await post('/api/auth/activate', { userId: '6b27d6e6043a2ff1dfc7a9bb', token: 'Ab3_x9Q', newPassword: 'a-good-password-123' })).status).toBe(400)
+    // A short password is still the password's refusal, before anything is read.
+    expect((await post('/api/auth/activate', { userId, token: (await codeOf(userId))!, newPassword: 'short' })).status).toBe(422)
+    // None of it cost the link anything.
+    expect((await post('/api/auth/activate', { userId, token: (await codeOf(userId))!, newPassword: L })).status).toBe(200)
+    expect((await personOf(email)).isActive).toBe(true)
+  })
+
+  it('wrong codes never spend the link (mend 3, F2): after many, the right one still activates', async () => {
+    const { email, userId } = await waiting()
+    for (let i = 0; i < 12; i++) {
       expect((await post('/api/auth/activate', { userId, token: wrong(), newPassword: L })).status).toBe(400)
     }
-    expect(await Code.countDocuments({ userId })).toBe(0)
-    expect((await post('/api/auth/activate', { userId, token: right, newPassword: L })).status).toBe(400)
-    expect((await personOf(email)).isActive).toBe(false)
-  })
-
-  it('fewer wrong codes leave the link working', async () => {
-    const { email, userId } = await waiting()
-    for (let i = 0; i < ACTIVATION_MISSES_MAX - 1; i++) await post('/api/auth/activate', { userId, token: wrong(), newPassword: L })
+    expect(await Code.countDocuments({ userId })).toBe(1)
     expect((await post('/api/auth/activate', { userId, token: await codeOf(userId), newPassword: L })).status).toBe(200)
     expect((await personOf(email)).isActive).toBe(true)
   })
 
-  it('the route counts refusals with the sign-in throttle\'s mechanism, and answers 429 at its limit', async () => {
+  it('probe C (mend 3, F2): wrong codes from many addresses against a person\'s link lock those addresses, never the person: their right code from their own address activates', async () => {
     const saved = { ...config.loginThrottle }
-    Object.assign(config.loginThrottle, { enabled: true, perAccount: 3 })
+    Object.assign(config.loginThrottle, { enabled: true, perAccountAndIp: 3, perIp: 5, perAccount: 3 })
+    try {
+      const { email, userId } = await waiting()
+      const from = (ip: string, token: string) => app.handle(new Request('http://localhost/api/auth/activate', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-real-ip': ip },
+        body: JSON.stringify({ userId, token, newPassword: L }),
+      })).then(async r => ({ status: r.status, body: await r.json().catch(() => null) as any }))
+      // 31 wrong codes from 31 addresses (the review's probe), then three more from one of them.
+      for (let i = 0; i < 31; i++) expect((await from(`198.51.100.${i}`, wrong())).status).toBe(400)
+      for (let i = 0; i < 2; i++) expect((await from('198.51.100.1', wrong())).status).toBe(400)
+      // That address is locked for this link (the pair), as a sign-in's guesser is.
+      expect((await from('198.51.100.1', wrong())).status).toBe(429)
+      expect(await Code.countDocuments({ userId })).toBe(1)
+      const right = await from('192.0.2.77', (await codeOf(userId))!)
+      expect([right.status, right.body?.message]).toEqual([200, 'Account activated successfully. You can now sign in.'])
+      expect((await personOf(email)).isActive).toBe(true)
+    } finally {
+      Object.assign(config.loginThrottle, saved)
+    }
+  })
+
+  it('the route counts refusals by the address, alone and with the link, and answers that address 429 at its limit', async () => {
+    const saved = { ...config.loginThrottle }
+    Object.assign(config.loginThrottle, { enabled: true, perAccountAndIp: 3, perIp: 100 })
     try {
       const { userId } = await waiting()
       const right = await codeOf(userId)
-      for (let i = 0; i < 3; i++) expect((await post('/api/auth/activate', { userId, token: wrong(), newPassword: L })).status).toBe(400)
-      const locked = await post('/api/auth/activate', { userId, token: right, newPassword: L })
+      const from = (ip: string, token: string) => app.handle(new Request('http://localhost/api/auth/activate', {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-real-ip': ip }, body: JSON.stringify({ userId, token, newPassword: L }),
+      })).then(async r => ({ status: r.status, body: await r.json().catch(() => null) as any }))
+      for (let i = 0; i < 3; i++) expect((await from('203.0.113.50', wrong())).status).toBe(400)
+      const locked = await from('203.0.113.50', right!)
       expect([locked.status, locked.body?.code]).toEqual([429, 'too_many_attempts'])
+      // No key names the link alone: nothing the person's own address does is locked by another's misses.
+      expect(activationKeysOf(userId, '203.0.113.50').map(k => k.split(':')[0])).toEqual(['activate-pair', 'activate-ip'])
+      expect(activationKeysOf(userId, undefined)).toEqual([])
+      expect((await from('203.0.113.51', right!)).status).toBe(200)
     } finally {
       Object.assign(config.loginThrottle, saved)
     }
@@ -270,11 +291,11 @@ describe('#1411 findings 5 and 3: a person\'s activation link', () => {
     }
   })
 
-  it(`is spent after ${ACTIVATION_MISSES_MAX} wrong codes`, async () => {
+  it('is never spent by wrong codes (mend 3, F2): the right one still activates', async () => {
     const { email, identityId, code } = await personWaiting()
-    for (let i = 0; i < ACTIVATION_MISSES_MAX; i++) expect(await activatePerson(identityId, randomBytes(32).toString('base64url'), L)).toBeNull()
-    expect(await activatePerson(identityId, code, L)).toBeNull()
-    expect((await personOf(email)).isActive).toBe(false)
+    for (let i = 0; i < 12; i++) expect(await activatePerson(identityId, randomBytes(32).toString('base64url'), L)).toBeNull()
+    expect(await activatePerson(identityId, code, L)).not.toBeNull()
+    expect((await personOf(email)).isActive).toBe(true)
   })
 })
 

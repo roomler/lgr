@@ -107,27 +107,41 @@ export async function recordPasswordResetRequest(email: string, ip?: string): Pr
 
 // ── Activation links (#1411, mend 2) ─────────────────────────────────────────────────────────
 //
-// `POST /auth/activate` takes a code from a mailed link. A code is 256 bits and a link is spent after five wrong codes
-// (`code.dao.ts#ACTIVATION_MISSES_MAX`), so this is not what stops a guess: it stops one address hammering the route
-// (each refused try still reads the database). Its keys are its own (`activate-acct:`, `activate-ip:`), so a burst of
-// bad links never locks anyone out of signing in. Only refusals count, as a sign-in counts only failures.
+// `POST /auth/activate` takes a code from a mailed link. A code is 256 bits, so this is not what stops a guess (the size
+// does): it stops one address hammering the route (each refused try still reads the database). Its keys are its own, so a
+// burst of bad links never locks anyone out of signing in. Only refusals count, as a sign-in counts only failures.
+//
+// ⚠ #1411 (mend 3): every key names the ADDRESS that tries: `activate-ip:<ip>`, and `activate-pair:<ip>|<link>` as the
+// sign-in's `pair:`. Never a key of the link alone (mend 2's `activate-acct:`, and a miss counter that spent the link):
+// anyone who knows a person's membership id could then lock that person out of their own correct link, from addresses of
+// their own, and keep them out by asking for each new link's lock again. A correct code from the person's own address
+// always passes: that address has no refusal to count. With no client address (no proxy, local dev) nothing is counted.
 
 function activationKeys(id: string, ip?: string): Keyed[] {
-  const keys: Keyed[] = [{ key: `activate-acct:${id.trim().toLowerCase()}`, max: config.loginThrottle.perAccount }]
-  if (ip) keys.push({ key: `activate-ip:${ip}`, max: config.loginThrottle.perIp })
-  return keys
+  if (!ip) return []
+  return [
+    { key: `activate-pair:${ip}|${id.trim().toLowerCase()}`, max: config.loginThrottle.perAccountAndIp },
+    { key: `activate-ip:${ip}`, max: config.loginThrottle.perIp },
+  ]
+}
+
+/** The keys a refused activation of this link (`id`) from `ip` counts under: each names the address (mend 3). */
+export function activationKeysOf(id: string, ip?: string): string[] {
+  return activationKeys(id, ip).map(k => k.key)
 }
 
 /** Seconds until an activation for this membership or person (`id`) may be tried again from `ip`, or `0`. */
 export async function activationRetryAfterSeconds(id: string, ip?: string): Promise<number> {
-  if (!loginThrottleEnabled()) return 0
-  return lockedFor(activationKeys(id, ip).map(k => k.key))
+  const keys = activationKeys(id, ip)
+  if (!loginThrottleEnabled() || !keys.length) return 0
+  return lockedFor(keys.map(k => k.key))
 }
 
 /** Count one refused activation (a link that is wrong, expired, used or proves nothing). */
 export async function recordActivationFailure(id: string, ip?: string): Promise<void> {
-  if (!loginThrottleEnabled()) return
-  await bump(activationKeys(id, ip), { backoff: false })
+  const keys = activationKeys(id, ip)
+  if (!loginThrottleEnabled() || !keys.length) return
+  await bump(keys, { backoff: false })
 }
 
 // ── The counters ────────────────────────────────────────────────────────────────────────────

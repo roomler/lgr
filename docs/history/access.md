@@ -503,3 +503,50 @@ proof, by any channel.
   specs `auth` and `node-invite` take the new code and the chosen password. `scripts/seed-fieldtest.ts` activates its
   synthetic admin by its own link: flipping `isActive` left the registrant's password, which the node stack's
   local-password step refuses (`own_password_required`).
+
+### Mend 3: a one-time code is a credential, and an account at an address proves nothing of it (2026-12-20, #1411)
+
+The second review found the class again, through the backup and through an account an administrator made. The
+coordinator's ruling: a one-time code is a credential, and so is an invitation's code; no such code is stored readable
+or leaves the install in a backup, and proving an address always needs something only that mailbox received.
+
+- **The activation code in the org's own backup** (F1, which blocked; the review's probe A): `Code.token` was stored
+  plain, and `Code` has an `orgId`, so every org bundle (which its Administrator creates and downloads) carried a
+  waiting member's code: Mallory invited lena@x, registered there, read the code from E's bundle and proved lena@x with a
+  password of her own. The code is now stored as its SHA-256 (`tokenHash`), and `Code` and `OAuthHandoff` are operational,
+  in no bundle. The audit of the other one-time secrets: reset, person-activation and member-confirmation tokens, IdP
+  codes, pending OAuth registrations and node enrolment codes are global (no `orgId`, never bundled) and hashed; desktop
+  enrolment codes and keys are hashed (and an untrusted restore skips them); refresh tokens and on-prem verifiers are
+  global and hashed. Two more were readable in a bundle: every invitation's code (now withheld from every bundle, as
+  B40 withheld a member's), and the mail log, whose bodies held the activation, reset and invitation links (a mail now
+  logs its body without its link, `logBody`, and a bundle strips the links of rows logged before). The invitation's
+  code stays readable in the database: the administrator's list shows and copies it by design, and the relay of
+  FR-20 carries it; hashing it is a change of those features, not of this class.
+- **Codes in flight** were plain. They are expired, with no migration: the lookup is by hash and the route refuses any
+  code that is not 43 characters, so none of them is taken (production's were 7 characters), and the TTL index deletes
+  every row within an hour of its `validTo` (production's links lasted 5 minutes). Their owners ask for a new link,
+  which the page now offers at once. A versioned migration would have added a hand-run step to production's deploy
+  for rows that are gone within the hour anyway.
+- **A third party locked a person out** (F2; probe C): five wrong codes against a membership id spent its link, and
+  the throttle's `activate-acct:` key then answered the person's own right code 429. No wrong code spends a link now (a
+  code is 256 bits), and the throttle counts by the address that tries (`activate-pair:<ip>|<link>`, `activate-ip:`),
+  never by the link alone.
+- **An old link** (F3; probe D): a 7-character code answered 422, which the page read as a bad password. It is a bad
+  link now (400), and the page says so at once and offers a new one.
+- **An admin-made account takes the invitations to its address** (F4; probe B and its two variants): Mallory makes an
+  account at lena@x ("Add user"), signs in and changes its password (`self`), or sets it as an admin
+  (`PUT /user/:id { password }`), or makes it at her own address and changes the address to lena@x; mend 2's refusal
+  looked only at a registrant's password. Accepting an invitation pinned to an address nothing proved now mails B40's
+  code to the address, whatever `passwordSetBy` says, and only that code with the password the reader chooses accepts
+  it: reset-grade (`provenByMail`), so whoever held the account is left nothing. Nobody is refused a sign-in: the 81
+  people with an unproven address and an admin's or a migrated password sign in as before, and only accepting a pinned
+  invitation asks them for the code (and a new password). `/auth/orgs` lists such an invitation marked.
+- **An untrusted bundle's invitations** (F5): not restored, and their `join.*` records with them; roles come as they
+  are (a role reaches only its org, and the memberships are linked only as mend 2 allows).
+- **The disaster-recovery limit** (F6): after a total loss of the database no bundle is trusted, since the records of
+  what this server made (`BackupRun`, `RestoreRun`) went with it. The operator restores the newest bundle: the org, its
+  data, roles and memberships come back; every person proves their address (a reset) to sign in, and the org invites
+  people again.
+- Tests: `address-confirmation.flow.test.ts` (probe B and its variants), `backup-identities.flow.test.ts` (probe A over
+  a built bundle; an untrusted bundle's invitations), `unproven-address.flow.test.ts` (probes C and D, the hashed code,
+  the throttle's keys). Tests read a code from the mail (`helpers/mailbox.ts`): the database holds only its hash.

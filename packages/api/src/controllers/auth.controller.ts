@@ -36,7 +36,6 @@ import {
   changeOwnName,
   changePassword,
   createOrgForPerson,
-  pinnedRefused,
   requestPasswordReset,
   resetPassword,
 } from 'services/biz/identity/account.service'
@@ -112,13 +111,15 @@ async function signInAfterActivation(
 }
 
 /**
- * Open invitations pinned to this address, with their org: what the person may join. #1411 (mend 2): none for an account
- * at an unproven address whose password its registrant set (`account.service.ts#pinnedRefused`): it may be someone
- * else's, and listing the codes there would hand the owner's invitations to it (`joinOrgByInvite` refuses them too).
+ * Open invitations pinned to this address, with their org: what the person may join. #1411 (mend 3): to a person whose
+ * address nothing proved, each is marked `confirmAddress` ("Confirm your address to accept"): accepting it mails a code
+ * to the address, and only that code with the password they choose accepts it (`account.service.ts#confirmsAddressFirst`).
+ * The code of the invitation alone admits nobody there, so listing it hands the account's holder nothing.
  */
-async function invitationsFor(identity: Pick<IIdentity, 'email' | 'emailVerified' | 'passwordSetBy'>) {
+async function invitationsFor(identity: Pick<IIdentity, 'email' | 'emailVerified'>) {
   // B29: on a linked server an invitation is accepted on the cloud, and a row of this server admits nobody.
-  if (isLinkedMaster() || pinnedRefused(identity)) return []
+  if (isLinkedMaster()) return []
+  const confirmAddress = identity.emailVerified !== true
   const invites = await Invite.find({
     targetEmail: identity.email,
     status: 'active',
@@ -145,6 +146,7 @@ async function invitationsFor(identity: Pick<IIdentity, 'email' | 'emailVerified
       slug: byId.get(String(i.orgId))!.slug,
       role: (i.assignRoleId && roleOf.get(String(i.assignRoleId))) || '',
       expiresAt: i.expiresAt,
+      ...(confirmAddress ? { confirmAddress: true } : {}),
     }))
 }
 
@@ -580,15 +582,17 @@ export const authController = new Elysia({ prefix: '/auth' })
       // S-09: the password chosen here has at least 12 characters (`password-minimum.flow.test.ts`).
       body: t.Union([
         // #1411 (mend 2): a membership's code is 256 bits too (`code.dao.ts`), 43 characters of base64url; it was 7.
+        // #1411 (mend 3): the schema bounds the code only; a code of the wrong length (a link mailed before #1411) is a
+        // bad link, the service's refusal (400, "Send a new link"), never a 422 the page would read as a bad password.
         t.Object({
           userId: t.String({ maxLength: 24 }),
-          token: t.String({ minLength: 43, maxLength: 43 }),
+          token: t.String({ maxLength: 256 }),
           newPassword: t.String({ minLength: 12, maxLength: 256 }),
         }),
         // B29: a person's link (`personActivationUrl`) names the person, not a membership.
         t.Object({
           identityId: t.String({ maxLength: 24 }),
-          token: t.String({ minLength: 43, maxLength: 43 }),
+          token: t.String({ maxLength: 256 }),
           newPassword: t.String({ minLength: 12, maxLength: 256 }),
         }),
       ]),

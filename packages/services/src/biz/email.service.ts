@@ -56,6 +56,23 @@ export interface SendEmailOptions {
   outboxId?: string
   /** False: no EmailLog row. Global relaying a master's mail keeps a receipt instead. */
   log?: boolean
+  /**
+   * #1411 (mend 3): the body the EmailLog row keeps instead of `html`, for a mail that carries a one-time credential (an
+   * activation, reset or invitation link): its text with the link withheld (`withoutLink`). A one-time code is never
+   * stored readable, and an org's EmailLog rows are in its backup bundle, which its administrator downloads.
+   */
+  logBody?: string
+}
+
+/**
+ * #1411 (mend 3): `html` with every copy of `link` (as written, and HTML-escaped) replaced by a note that it was withheld:
+ * what a mail carrying a one-time credential leaves in the mail log (`SendEmailOptions.logBody`).
+ */
+export function withoutLink(html: string, link: string): string {
+  const escaped = link.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
+  let out = html
+  for (const form of new Set([link, escaped, link.replace(/&/g, '&amp;')])) if (form) out = out.split(form).join('[one-time link withheld]')
+  return out
 }
 
 /**
@@ -114,7 +131,7 @@ async function logEmail(
         from: config.email.fromEmail,
         to: opts.to,
         subject: opts.subject,
-        body: opts.html,
+        body: opts.logBody ?? opts.html,
         status,
         error,
         entityType: e.entityType,
@@ -130,8 +147,8 @@ async function logEmail(
       from: config.email.fromEmail,
       to: opts.to,
       subject: opts.subject,
-      // Attachment CONTENT is never logged — only its name.
-      body: opts.html,
+      // Attachment CONTENT is never logged — only its name. #1411 (mend 3): nor a one-time link (`logBody`).
+      body: opts.logBody ?? opts.html,
       status,
       error,
       entityType: opts.entityType,

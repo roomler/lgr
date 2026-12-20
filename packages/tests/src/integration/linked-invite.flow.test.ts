@@ -932,7 +932,7 @@ describe('B40, the cloud: an invitation that names a membership its server holds
     expect(await invitationsOf(lena.email)).toEqual([])
     await aCloudPerson(plain.targetEmail)
     expect((await invitationsOf(plain.targetEmail)).map(i => i.code)).toEqual([other.code])
-    // A backup of the organisation: the member's invitation keeps no code that admits anyone.
+    // A backup of the organisation: the member's invitation keeps no code that admits anyone, nor (#1411 mend 3) any other.
     const dir = mkdtempSync(join(tmpdir(), 'lgr-b40-bundle-'))
     const savedDir = config.upload.dir
     try {
@@ -940,7 +940,7 @@ describe('B40, the cloud: an invitation that names a membership its server holds
       const built = await buildBundle(s.orgId, { date: '2026-12-20' })
       const plainText = (await readBundlePlain(built.absolutePath)).toString('utf8')
       expect(plainText).not.toContain(member.code)
-      expect(plainText).toContain(other.code)
+      expect(plainText).not.toContain(other.code)
       expect(plainText).toMatch(/"code":"withheld-[0-9a-f]{32}"/)
     } finally {
       config.upload.dir = savedDir

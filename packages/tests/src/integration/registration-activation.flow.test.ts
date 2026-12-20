@@ -5,6 +5,7 @@ import { createApiApp } from '../../../api/src/api.js'
 import * as authService from 'services/biz/auth.service'
 import { inviteDao } from 'services/dao/invite.dao'
 import { Code, Identity, Org, User } from 'db/models'
+import { openMailbox, type Mailbox } from '../helpers/mailbox'
 
 /**
  * S-06 — `POST /auth/register` handed the activation token back in its response.
@@ -49,8 +50,14 @@ function login(password = PASSWORD) {
   return post('/api/auth/login', { orgSlug: SLUG, username: 'owner', password })
 }
 
+let mailbox: Mailbox
+/**
+ * The membership's open activation row, with the code its newest mail carried (`token`). #1411 (mend 3): the row holds
+ * only the code's hash, so the code is read where its owner reads it, in the mail.
+ */
 async function codeFor(userId: string) {
-  return Code.findOne({ userId, type: 'user_activation' }).lean().exec()
+  const row = await Code.findOne({ userId, type: 'user_activation' }).lean().exec()
+  return row ? { ...row, token: mailbox.activationCode(userId)! } : null
 }
 
 let userId = ''
@@ -58,9 +65,11 @@ let userId = ''
 beforeAll(async () => {
   await setupTestDB()
   app = new Elysia().use(createApiApp())
+  mailbox = openMailbox()
 }, 120_000)
 
 afterAll(async () => {
+  mailbox?.close()
   await teardownTestDB()
 }, 60_000)
 

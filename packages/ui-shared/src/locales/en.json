@@ -6398,7 +6398,6 @@
       "membership_deactivated": "Your membership in this organization was switched off. Ask its administrator.",
       "invite_invalid": "This invitation is no longer valid.",
       "invite_for_other_email": "This invitation is for a different email address.",
-      "invite_address_unproven": "Confirm your email address first: use “Forgot password” on the sign-in page with this address. The link it mails proves the address is yours.",
       "wrong_password": "The current password is not right.",
       "no_password": "This account has no password yet. Use “Forgot password” to set one.",
       "slug_taken": "This organization address is taken. Choose another.",
@@ -6424,6 +6423,7 @@
     "label": "Organization: {org}",
     "title": "Your organizations",
     "invitations": "Invitations",
+    "confirmAddress": "Confirm your address to accept",
     "join": "Join",
     "newOrg": "New organization",
     "allOrgs": "All organizations",
@@ -6571,6 +6571,7 @@
     "confirm": {
       "title": "Check your email",
       "why": "This invitation gives you the membership that {org}'s server already holds for you. To make sure it is yours, we emailed a code to {email}.",
+      "whyAddress": "This invitation is for {email}, an address your account has not confirmed yet. To make sure it is yours, we emailed a code to it.",
       "expires": "Enter it below within 15 minutes.",
       "code": "Code",
       "submit": "Confirm and join",

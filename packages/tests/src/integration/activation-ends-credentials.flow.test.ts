@@ -7,6 +7,7 @@ import { AuthToken, Code, Identity, Invite, OnpremCredential, Org, RefreshToken,
 import { inviteDao } from 'services/dao/invite.dao'
 import { codeDao } from 'services/dao/code.dao'
 import { createTestUser } from '../helpers/factories'
+import { openMailbox, type Mailbox } from '../helpers/mailbox'
 import { issueRefreshToken } from 'services/biz/identity/refresh-token.service'
 
 /**
@@ -38,7 +39,9 @@ async function post(path: string, body: unknown, token?: string) {
 const login = (username: string, password: string) => post('/api/auth/login', { username, password })
 const me = async (token: string) =>
   (await app.handle(new Request('http://localhost/api/auth/me', { headers: { authorization: `Bearer ${token}` } }))).status
-const codeOf = async (userId: unknown) => (await Code.findOne({ userId, type: 'user_activation' }).sort({ createdAt: -1 }).lean().exec())!.token
+let mailbox: Mailbox
+/** #1411 (mend 3): the newest activation code mailed for the membership; the database holds only its hash. */
+const codeOf = async (userId: unknown) => mailbox.activationCode(userId)!
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex')
 const personOf = async (email: string): Promise<any> => Identity.findOne({ email }).select('+password').lean().exec()
 
@@ -82,9 +85,11 @@ async function onlyCredentialIs(email: string, chosen: string, families: unknown
 beforeAll(async () => {
   await setupTestDB()
   app = new Elysia().use(createApiApp())
+  mailbox = openMailbox()
 }, 120_000)
 
 afterAll(async () => {
+  mailbox?.close()
   await teardownTestDB()
 }, 60_000)
 

@@ -37,8 +37,6 @@ export const BOUNDED_RESTORE_KEEPS: Readonly<Record<string, string>> = {
   Role: 'access: what each role may do, owner-granted capabilities included',
   Invite: 'access: admits a person to the org with a role, by a code of its own',
   OrgApp: 'access: which apps the org uses',
-  Code: 'a credential: a one-time activation code',
-  OAuthHandoff: 'a credential: a one-time sign-in handoff',
   Desktop: 'a credential: an enrolled desktop signs in with its key',
   DesktopEnrollmentCode: 'a credential: enrols a desktop into the org',
   DesktopEnrollmentKey: 'a credential: enrols desktops into the org',
@@ -177,13 +175,21 @@ const UNTRUSTED_PEOPLE =
 
 /**
  * #1411 (mend 2): the sections of a bundle this server did not make that an operator's (unbounded) restore leaves as they
- * are live: each holds a credential, which the bundle's writer would know (an activation code: whoever holds it sets
- * the person's password; a sign-in handoff; a desktop's key, an enrolment code or key). Reported, never written. The
- * rest of `BOUNDED_RESTORE_KEEPS` (the memberships, roles, invitations, apps, the audit trail) is the org's own, and a
- * disaster recovery needs it: the memberships come without their credentials ({@link untrustedMembership}).
+ * are live: each holds a credential, which the bundle's writer would know (a desktop's key, an enrolment code or key).
+ * Reported, never written. (A one-time activation code and a sign-in handoff are in no bundle at all since mend 3:
+ * `backup-bundle.service.ts#OPERATIONAL_COLLECTIONS`; an older bundle's are skipped as operational records.)
+ *
+ * #1411 (mend 3): and its INVITATIONS. An invitation admits a person to the org with a role, so it is a credential: one
+ * this server did not write (its code, its pinned address, its role, a `join` record saying who accepted it and was
+ * adopted) is the bundle writer's word, and comes in with none of it. The `join.*` records go with their rows. The org
+ * invites people again. Its ROLES come in as they are: a role reaches only this org, and a membership the bundle carries
+ * is linked only as {@link untrustedMembership} allows, so a role the writer planted holds nobody it did not already.
+ *
+ * The rest of `BOUNDED_RESTORE_KEEPS` (the memberships, roles, apps, the audit trail) is the org's own, and a disaster
+ * recovery needs it: the memberships come without their credentials ({@link untrustedMembership}).
  */
 export const UNTRUSTED_RESTORE_SKIPS: ReadonlySet<string> = new Set([
-  'Code', 'OAuthHandoff', 'Desktop', 'DesktopEnrollmentCode', 'DesktopEnrollmentKey', 'DesktopEnrollmentKeyUse',
+  'Desktop', 'DesktopEnrollmentCode', 'DesktopEnrollmentKey', 'DesktopEnrollmentKeyUse', 'Invite',
 ])
 
 /**
@@ -230,7 +236,7 @@ export function untrustedRefusal(manifest: BackupBundleManifest, byCollection: M
 const UNTRUSTED_ACCESS =
   'this server did not make this bundle, so its memberships come without passwords or provider links, each linked only to a ' +
   'person this restore adds (a membership naming a person already here comes with no person: invite them again), and its ' +
-  'activation codes, sign-in handoffs and desktop keys are not restored'
+  'invitations, desktop keys and enrolment codes are not restored: invite people again'
 
 /**
  * #1411: whether this server made the bundle with these bytes ({@link madeHere}). When it did not, `warnings` says what

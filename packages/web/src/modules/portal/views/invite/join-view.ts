@@ -66,8 +66,6 @@ export type RefusalAction = 'account' | 'forgotPassword' | 'openOrg' | 'signOut'
 export function refusalAction(code: string, ctx: { onServer: boolean; hasOrgSession: boolean }): RefusalAction {
   switch (code) {
     case 'own_password_required': return ctx.hasOrgSession ? 'account' : 'forgotPassword'
-    // #1411 (mend 2): a reset link mailed to the address is how the person proves it.
-    case 'invite_address_unproven': return 'forgotPassword'
     case 'already_member': return ctx.onServer ? 'account' : 'openOrg'
     case 'invite_for_other_email':
     case 'not_a_person': return 'signOut'
@@ -107,14 +105,23 @@ export type ActivationLink =
   | { kind: 'person'; identityId: string; code: string }
   | { kind: 'member'; userId: string; code: string }
 
+/**
+ * #1411 (mend 3): the code of every activation link is 256 bits, 43 characters of base64url (`code.dao.ts`). A link
+ * mailed before #1411 carried 7, and no server takes it: the page says so at once and offers a new link, before it asks
+ * for a password the server would refuse with the link.
+ */
+const ACTIVATION_CODE = /^[A-Za-z0-9_-]{43}$/
+const OBJECT_ID = /^[0-9a-fA-F]{24}$/
+
 export function readActivationLink(hash: string): ActivationLink {
   const params = new URLSearchParams(hash.replace(/^#/, ''))
   const identityId = params.get('identityId') || ''
   const userId = params.get('userId') || ''
   const code = params.get('code') || ''
   if (!identityId && !userId && !code) return { kind: 'none' }
-  if (identityId && code) return { kind: 'person', identityId, code }
-  if (userId && code) return { kind: 'member', userId, code }
+  if (!ACTIVATION_CODE.test(code)) return { kind: 'invalid' }
+  if (identityId) return OBJECT_ID.test(identityId) ? { kind: 'person', identityId, code } : { kind: 'invalid' }
+  if (userId) return OBJECT_ID.test(userId) ? { kind: 'member', userId, code } : { kind: 'invalid' }
   return { kind: 'invalid' }
 }
 

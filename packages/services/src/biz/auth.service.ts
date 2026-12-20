@@ -8,8 +8,8 @@ import { NO_ROLE_MESSAGE } from './access/evaluate'
 import { config, nodeRole } from 'config'
 import { logger } from '../logger/logger.js'
 import { inviteDao } from '../dao/invite.dao.js'
-import { ACTIVATION_MISSES_MAX, codeDao } from '../dao/code.dao.js'
-import { sendEmail } from './email.service.js'
+import { ACTIVATION_CODE_LENGTH, codeDao } from '../dao/code.dao.js'
+import { sendEmail, withoutLink } from './email.service.js'
 import { allocateOperatorCode } from './sequence.service.js'
 import {
   IdentityError,
@@ -408,17 +408,16 @@ async function issuePersonActivation(identity: IIdentity, org: IOrg | null): Pro
  * it (`identity.service.ts#provenByMail`), in one transaction with the use of the code. Answers the person as they are
  * now (the new `tokenVersion`), for the session the route gives the activating browser, or null.
  *
- * #1411 (mend 2): the link is checked before the password is hashed, so a wrong one costs no argon2 work, and a wrong
- * code counts against the person's open link, which is spent at {@link ACTIVATION_MISSES_MAX} (`personLinkMissed`).
+ * #1411 (mend 2): the link is checked before the password is hashed, so a wrong one costs no argon2 work. #1411 (mend 3):
+ * a wrong code costs the link nothing (a code is 256 bits): a stranger's misses never spend the person's link, and the
+ * route throttles the address that misses (`login-throttle.service.ts#activationKeys`). A code of another length than a
+ * mailed one is no link.
  */
 export async function activatePerson(identityId: string, code: string, newPassword: string): Promise<IIdentity | null> {
-  if (!/^[0-9a-f]{24}$/i.test(identityId)) return null
+  if (!/^[0-9a-f]{24}$/i.test(identityId) || typeof code !== 'string' || code.length !== ACTIVATION_CODE_LENGTH) return null
   const now = new Date()
   const open = { tokenHash: hashCode(code), identityId, purpose: 'identity_activation' as const, usedAt: null, expiresAt: { $gt: now } }
-  if (!(await AuthToken.exists(open).exec())) {
-    await personLinkMissed(identityId, now)
-    return null
-  }
+  if (!(await AuthToken.exists(open).exec())) return null
   const hash = await Bun.password.hash(newPassword)
   const done = await inTransaction(async session => {
     const row = await AuthToken.findOneAndUpdate(open, { $set: { usedAt: now } }, { new: true, session }).exec()
@@ -428,16 +427,6 @@ export async function activatePerson(identityId: string, code: string, newPasswo
   if (!done) return null
   forgetIdentity(identityId)
   return Identity.findById(identityId).exec()
-}
-
-/** #1411 (mend 2): a wrong code against a person's open activation link; at {@link ACTIVATION_MISSES_MAX} the link is spent. */
-async function personLinkMissed(identityId: string, now: Date): Promise<void> {
-  const row = await AuthToken.findOneAndUpdate(
-    { identityId, purpose: 'identity_activation', usedAt: null, expiresAt: { $gt: now } },
-    { $inc: { attempts: 1 } },
-    { new: true },
-  ).exec()
-  if (row && (row.attempts ?? 0) >= ACTIVATION_MISSES_MAX) await AuthToken.updateOne({ _id: row._id, usedAt: null }, { $set: { usedAt: now } }).exec()
 }
 
 /** The membership's activation link was refused: the code is spent and nothing else is written. */
@@ -454,8 +443,9 @@ class ActivationRefused extends Error {}
  *
  * #1411 (mend 2): a membership's link proves only an address that nothing proved before (`unproven`): a person proven
  * already (by an earlier link, a reset, a provider) keeps every credential, and the link activates nothing. Every
- * refused code is spent, a switched-off membership's too, and a wrong code counts against the membership's open link
- * (`codeDao.recordMiss`, spent at {@link ACTIVATION_MISSES_MAX}).
+ * refused code is spent, a switched-off membership's too. #1411 (mend 3): a WRONG code (one that finds no open link)
+ * spends nothing: the link is the person's until they use it or it expires, whoever tries codes against it, and the route
+ * throttles the address that tries (`login-throttle.service.ts#activationKeys`).
  */
 export async function activateMembership(
   userId: string,
@@ -464,10 +454,7 @@ export async function activateMembership(
 ): Promise<{ member: IUser; identity: IIdentity | null } | null> {
   if (!/^[0-9a-f]{24}$/i.test(userId)) return null
   const row = await codeDao.findActivationCode(userId, code)
-  if (!row) {
-    await codeDao.recordMiss(userId)
-    return null
-  }
+  if (!row) return null
   const member = await User.findById(userId).exec()
   if (!member || member.deactivatedAt) {
     await Code.deleteOne({ _id: row._id }).exec()
@@ -554,18 +541,16 @@ async function sendPersonActivationEmail(identity: IIdentity, org: IOrg | null, 
     .replace('{name}', () => identity.firstName)
     .replace('{org}', () => org?.name ?? '')
     .replace('{minutes}', () => String(config.email.activationTokenTtlMinutes))
-  try {
-    const result = await sendEmail({
-      to: identity.email,
-      subject: text.subject,
-      html: `<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
+  const html = `<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
 <p>${esc(fill(org ? text.intro : text.introAlone))}</p>
 <p style="margin: 32px 0;">
   <a href="${esc(url)}" style="background:#1976d2;color:#fff;padding:12px 24px;border-radius:6px;text-decoration:none;font-weight:bold;">${esc(text.button)}</a>
 </p>
 <p style="color:#666;font-size:13px;">${esc(fill(text.expires))} ${esc(text.ignore)}</p>
-</div>`,
-    })
+</div>`
+  try {
+    // #1411 (mend 3): the mail log keeps the text without the link: a one-time code is never stored readable.
+    const result = await sendEmail({ to: identity.email, subject: text.subject, html, logBody: withoutLink(html, url) })
     if (!result.ok && result.reason === 'not_configured' && process.env.NODE_ENV !== 'production') {
       logger.warn({ to: identity.email, activationUrl: url }, 'Email not configured: activation link for local use')
     }
@@ -610,10 +595,7 @@ async function sendActivationEmail(opts: {
   const url = activationUrl(opts.userId, opts.code)
   const minutes = config.email.activationTokenTtlMinutes
   try {
-    const result = await sendEmail({
-      to: opts.to,
-      subject: 'Activate your LGR account',
-      html: `<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
+    const html = `<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
 <h2>Welcome to LGR, ${esc(opts.firstName)}!</h2>
 <p>Your account has been created for organization <strong>${esc(opts.orgName)}</strong>.</p>
 <p>Please activate your account within <strong>${minutes} minutes</strong>:</p>
@@ -625,9 +607,10 @@ async function sendActivationEmail(opts: {
 <p>Or copy: <a href="${url}">${url}</a></p>
 <p>The link expired? Open ${esc(config.email.appUrl)}/auth/activate and ask for a new one.</p>
 <p style="color:#999;font-size:12px;">If you did not create an account, please ignore this email.</p>
-</div>`,
-      orgId: opts.orgId,
-    })
+</div>`
+    // #1411 (mend 3): the mail log keeps the text without the link. The row is the org's (`orgId`), so it is in the org's
+    // backup bundle, which its administrator downloads: a code in it activated a waiting member with a password of theirs.
+    const result = await sendEmail({ to: opts.to, subject: 'Activate your LGR account', html, logBody: withoutLink(html, url), orgId: opts.orgId })
     // With no SendGrid key (local dev) the link would otherwise exist nowhere a developer can
     // reach, now that the register response no longer carries the code. Never in production:
     // there a missing key is a misconfiguration, and a log is no place for a credential.

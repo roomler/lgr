@@ -369,7 +369,8 @@ describe('inside the org, a role-holder\'s restore writes business data only (FR
     expect(applied.json.warnings.join(' ')).not.toContain('were kept as they are')
     expect(await Role.countDocuments({ _id: t.ids.role, all: true })).toBe(1)
     expect(await User.countDocuments({ _id: t.ids.user })).toBe(1)
-    expect(await Invite.countDocuments({ _id: t.ids.invite })).toBe(1)
+    // #1411 (mend 3, F5): an invitation is a credential, and this server did not make the bundle: none is written.
+    expect(await Invite.countDocuments({ _id: t.ids.invite })).toBe(0)
     // #1411 (mend 2): this server did not make the bundle (it was crafted and uploaded), so its desktop key is not
     // written, and a membership comes linked only to the person this org's live row names: the owner's row, pointed at
     // the restorer's person, and the planted one, at a person nobody has, come with none.

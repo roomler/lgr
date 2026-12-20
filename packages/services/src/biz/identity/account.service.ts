@@ -1,17 +1,17 @@
 import { createHash, randomBytes } from 'crypto'
 import { RoleRefusal, assertAssignable, assignRole, defaultRoleOf, giveStartingRole, startingRoleOf } from '../access/role.service.js'
 import { config } from 'config'
-import { AuthToken, Identity, Org, Role, User, type IIdentity, type IOrg, type IUser } from 'db/models'
+import { AuthToken, Identity, Org, Role, User, type IIdentity, type IInvite, type IOrg, type IUser } from 'db/models'
 import { homeNewOrg, homeScope, isHomeHere, unhomeNewOrg } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { inviteDao } from '../../dao/invite.dao.js'
-import { sendEmail } from '../email.service.js'
+import { sendEmail, withoutLink } from '../email.service.js'
 import { allocateOperatorCode } from '../sequence.service.js'
 import { defaultOrgSettings, provisionNewOrg } from '../auth.service.js'
 import { IdentityError, provenByMail } from './identity.service.js'
 import { inTransaction } from '../transaction.js'
 import { acceptNodeInvite, assertNotMember, isOwnWaitingJoin, settleJoin, type NodeJoinAnswer } from './member-join.service.js'
-import { mailMemberConfirmation, redeemMemberConfirmation, type ConfirmationMailed } from './member-confirmation.service.js'
+import { mailAddressConfirmation, mailMemberConfirmation, redeemMemberConfirmation, type ConfirmationMailed } from './member-confirmation.service.js'
 import { normalizeEmail } from './email.js'
 import { forgetIdentity, forgetMembership, verifyPassword } from './session.service.js'
 import { revokeRefreshTokensOf } from './refresh-token.service.js'
@@ -30,12 +30,17 @@ import { recordAuditEntry } from '../audit-log.service.js'
  */
 
 /**
- * #1411 (mend 2): whether an invitation pinned to this person's address is kept from them: their address is unproven
- * and their password is the one a registration set (`registration`). Refused by `joinOrgByInvite`, hidden by
- * `/auth/orgs`.
+ * #1411 (mend 3): whether accepting an invitation pinned to an address (`targetEmail`) first asks this person for a code
+ * mailed to it: their address is one nothing proved (`emailVerified` is not true), whoever set their password and
+ * whatever `passwordSetBy` says. An account at an address proves nothing of its mailbox: "Add user" makes one at any
+ * address, its password can then be set by an admin (`PUT /user/:id`) or changed by whoever signed in with it, and an
+ * address can be changed to another's. A member's invitation (B40) asks its own code, always.
  */
-export function pinnedRefused(identity: Pick<IIdentity, 'emailVerified' | 'passwordSetBy'>): boolean {
-  return identity.emailVerified !== true && identity.passwordSetBy === 'registration'
+export function confirmsAddressFirst(
+  identity: Pick<IIdentity, 'emailVerified'>,
+  invite: Pick<IInvite, 'targetEmail' | 'existingMember'>,
+): boolean {
+  return !!invite.targetEmail && invite.existingMember !== true && identity.emailVerified !== true
 }
 
 /** Rule 3: the person's password is their own choice, or they sign in by a confirmed provider only. */
@@ -178,17 +183,15 @@ export async function requestPasswordReset(email: string): Promise<void> {
   const locale = await localeOf(identity)
   const text = RESET_EMAIL[locale] ?? RESET_EMAIL.en
   const url = resetUrl(token)
-  const result = await sendEmail({
-    to: identity.email,
-    subject: text.subject,
-    html: `<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
+  const html = `<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
 <p>${esc(text.intro.replace('{email}', identity.email))}</p>
 <p style="margin: 32px 0;">
   <a href="${url}" style="background:#1976d2;color:#fff;padding:12px 24px;border-radius:6px;text-decoration:none;font-weight:bold;">${esc(text.button)}</a>
 </p>
 <p style="color:#666;font-size:13px;">${esc(text.ignore)}</p>
-</div>`,
-  }).catch(err => {
+</div>`
+  // #1411 (mend 3): the mail log keeps the text without the link: a reset link is never stored readable.
+  const result = await sendEmail({ to: identity.email, subject: text.subject, html, logBody: withoutLink(html, url) }).catch(err => {
     logger.warn({ err, identityId: identity._id }, 'Failed to send a password reset email')
     return null
   })
@@ -271,13 +274,14 @@ export async function joinOrgByInvite(identityId: unknown, code: string): Promis
     throw new IdentityError('invite_invalid')
   }
   if (invite.targetEmail && normalizeEmail(invite.targetEmail) !== identity.email) throw new IdentityError('invite_for_other_email')
-  // #1411 (mend 2): an invitation pinned to an address is for whoever reads that mailbox. An account at an unproven
-  // address whose password is its REGISTRANT's may be someone else's (a registration at another's address), so it proves
-  // the address first (the activation link, a reset, a provider); `/auth/orgs` lists it no invitation either
-  // (`pinnedRefused`). Scoped to the registrant's password (coordinator's ruling): staff an administrator made, with the
-  // administrator's or a migrated password changed to their own, accept the invitations to their address as before.
-  if (invite.targetEmail && pinnedRefused(identity)) throw new IdentityError('invite_address_unproven')
-  if (!hasOwnCredential(identity)) throw new IdentityError('own_password_required')
+  // #1411 (mend 3): an invitation pinned to an address is for whoever reads that mailbox, and an account at an address
+  // nothing proved may be someone else's (`confirmsAddressFirst`). So its acceptance mails a code to the address, and the
+  // invitation is accepted only when the code comes back with the password the reader chooses
+  // (`confirmJoinByInvite`): their own credential, set there, so rule 3 is not asked of them here. Nobody is refused a
+  // sign-in for it (the coordinator's ruling: 81 of production's people have an unproven address and an admin's or a
+  // migrated password); only accepting such an invitation asks for the code.
+  const proveFirst = confirmsAddressFirst(identity, invite)
+  if (!proveFirst && !hasOwnCredential(identity)) throw new IdentityError('own_password_required')
 
   const org = await Org.findById(invite.orgId).exec()
   if (!org) throw new IdentityError('invite_invalid')
@@ -289,11 +293,13 @@ export async function joinOrgByInvite(identityId: unknown, code: string): Promis
   if (!(await isHomeHere(org._id))) {
     // FR-20.42 (B29): an invitation the org's server proposed is accepted here as a join, which that server takes.
     if (invite.origin === 'node') {
-      return invite.existingMember === true ? mailMemberConfirmation(identity, invite, org) : acceptNodeInvite(identity, invite, org)
+      if (invite.existingMember === true) return mailMemberConfirmation(identity, invite, org)
+      return proveFirst ? mailAddressConfirmation(identity, invite, org) : acceptNodeInvite(identity, invite, org)
     }
     throw new IdentityError('org_home_elsewhere')
   }
   await assertNotMember(identity, org._id)
+  if (proveFirst) return mailAddressConfirmation(identity, invite, org)
 
   const claimed = await inviteDao.incrementUseCount(String(invite._id))
   if (!claimed) throw new IdentityError('invite_invalid')
@@ -339,10 +345,13 @@ export async function confirmJoinByInvite(
   newPassword: unknown,
   /** The membership the confirming session is in, if any: its fresh session is for it, while it is still theirs. */
   sessionMemberId?: string,
-): Promise<NodeJoinAnswer & { identity?: IIdentity; member?: IUser | null }> {
+): Promise<(NodeJoinAnswer & { identity?: IIdentity; member?: IUser | null }) | JoinedHere> {
   const identity = await Identity.findById(identityId).select('+password').exec()
   const invite = await inviteDao.findByCode(code)
-  if (!identity || !invite || invite.origin !== 'node' || invite.existingMember !== true) throw new IdentityError('invite_invalid')
+  if (!identity || !invite) throw new IdentityError('invite_invalid')
+  // #1411 (mend 3): the code of an invitation pinned to an address the person had not proven (`confirmsAddressFirst`).
+  if (invite.existingMember !== true) return confirmAddressByInvite(identity, invite, code, given, newPassword, sessionMemberId)
+  if (invite.origin !== 'node') throw new IdentityError('invite_invalid')
   const org = await Org.findById(invite.orgId).exec()
   if (!org) throw new IdentityError('invite_invalid')
   if (isOwnWaitingJoin(invite, identity._id)) return { joined: 'pending', org }
@@ -357,6 +366,55 @@ export async function confirmJoinByInvite(
   const joined = await acceptNodeInvite(identity, invite, org, proof.at, proof, { passwordHash })
   const member = sessionMemberId ? await User.findOne({ _id: sessionMemberId, identityId: identity._id, isActive: true }).exec() : null
   return { ...joined, identity: (await Identity.findById(identity._id).exec()) ?? undefined, member }
+}
+
+/** #1411 (mend 3): an invitation of an org whose home is here, accepted once the code came back: the membership it made. */
+export interface JoinedHere {
+  joined: 'here'
+  org: IOrg
+  member: IUser
+  identity: IIdentity
+}
+
+/**
+ * #1411 (mend 3): the code mailed when a person whose address nothing proved accepted an invitation pinned to it
+ * (`confirmsAddressFirst`) comes back, with the password they choose. The code proves the mailbox, as an activation link
+ * or a reset does, so it is RESET-GRADE (`identity.service.ts#provenByMail`, in one transaction): the password becomes the
+ * one chosen here (`passwordSetBy: self`), the address is proven, and every credential set before it ends (sessions,
+ * refresh families, on-prem credentials, unconfirmed provider links, open links and codes). Whoever made the account at
+ * this address, or set its password, or changed its address to this one, is left nothing. Then, and only then, the
+ * invitation is accepted as the proven person's (`joinOrgByInvite`: a membership here, or a join the org's server takes).
+ *
+ * The password is checked before a try of the code is spent, and the code is redeemed as a member's is (one try counted,
+ * five at most, the newest only, bound to the invitation, the person and the address: `redeemMemberConfirmation`).
+ */
+async function confirmAddressByInvite(
+  identity: IIdentity,
+  invite: IInvite,
+  code: string,
+  given: unknown,
+  newPassword: unknown,
+  sessionMemberId?: string,
+): Promise<(NodeJoinAnswer & { identity?: IIdentity; member?: IUser | null }) | JoinedHere> {
+  if (!invite.targetEmail) throw new IdentityError('invite_invalid')
+  if (normalizeEmail(invite.targetEmail) !== identity.email) throw new IdentityError('invite_for_other_email')
+  if (typeof newPassword !== 'string' || newPassword.length < PASSWORD_MIN || newPassword.length > 256) {
+    throw new IdentityError('confirmation_password')
+  }
+  const passwordHash = await Bun.password.hash(newPassword)
+  const proof = await redeemMemberConfirmation(identity, invite, given)
+  const proven = await inTransaction(session => provenByMail(identity._id, proof.targetEmail, passwordHash, session, { now: proof.at }))
+  if (!proven) throw new IdentityError('confirmation_spent')
+  forgetIdentity(identity._id)
+  const joined = await joinOrgByInvite(identity._id, code)
+  const fresh = (await Identity.findById(identity._id).exec())!
+  if ('joined' in joined) {
+    // The address is proven now: no code is asked again. A server's invitation is a join, which its server takes.
+    if (joined.joined !== 'pending') throw new IdentityError('confirmation_spent')
+    const member = sessionMemberId ? await User.findOne({ _id: sessionMemberId, identityId: identity._id, isActive: true }).exec() : null
+    return { joined: 'pending', org: joined.org, identity: fresh, member }
+  }
+  return { joined: 'here', org: joined.org, member: joined.member, identity: fresh }
 }
 
 /** Who adds a person (`addExistingMember`): the session's membership (`id`), its person (`iid`) and its role's grant. */
