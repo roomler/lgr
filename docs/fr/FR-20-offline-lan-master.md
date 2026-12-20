@@ -2052,11 +2052,17 @@ minutes and three crashes within ten, and never confirms it before those ten min
 is the known good version, settled, and the mark ends, and only then is the version left removed from disk. When it
 fails, the helper returns, once, to the version left, takes it off the failed list and says loudly that the way back
 failed; the return is written in the update state before it is made, and its own start is watched and judged. A
-return whose restart is refused (the service manager away) or lost, so that the version gone back to still answers
-or nothing runs, is restarted again by the runs of the helper that follow, five times at most and a minute, doubled
-each time, after the last; then it is judged failed. When the version left does not run either, the status says that
-both failed, that no version serves and that a person must act at the machine, and the helper is no longer woken for
-it. At the first start after that return the steps the version left had applied are applied again, once, so what
+return is made only by a start: a run of the helper that finds the version left pointed at and nothing running
+starts it at once, since no supervisor runs then to wake a later run, and one that finds the version gone back to
+still answering restarts the service, a minute after the last restart, doubled each time, sixteen minutes at most. A
+restart refused (the service manager away) or lost says nothing of the version left and never judges the return: it
+is tried again, sixteen minutes apart at most, for as long as it takes, and the status says what runs meanwhile; with
+nothing running and the restart refused, the run itself waits and tries again. Only the version left's own start
+judges the return: when that start does not run, or does not serve, through its watch, the status says that both
+failed, that no version serves and that a person must act at the machine, and the helper is no longer woken for it.
+The return's record ends, kept as history and no longer said by the status or its alarm, when a later version is
+confirmed, or when, after it was judged failed, the version left is seen serving again (a person restarted it). While
+a return is not judged, `update settle` and `update back` are refused, as during any watch. At the first start after that return the steps the version left had applied are applied again, once, so what
 the version before wrote is read in the version left's meaning; they stay to be applied until the return's start is
 confirmed, or until a start that serves has applied them: once that start's API serves, the supervisor records it,
 and no later start applies them again, whether or not the helper's watch of that start ended. A run of the helper
@@ -2084,7 +2090,8 @@ lines cannot be read holds it the same way, naming the file. `lgr-server update 
 refuses, naming the till; with no API to ask it says so and switches. A release whose fifth line is set is not
 promoted while the oldest master global talks to is older than the first release with this requirement (the promote
 check reads the line from the signed bundles), and global offers it only to a master that says, in its requests, that
-it runs that release or a later one: a master older than global's minimum stays connected for its updates.
+it runs that release or a later one, a pre-release read by its version without the tag: a master older than
+global's minimum stays connected for its updates.
 
 The backup taken before an update is no step of any way back and stays for a database that will not open. A Replace
 from it counts, in each of its sections, the org's documents created or changed since the backup began (`startedAt`
