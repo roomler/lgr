@@ -874,9 +874,15 @@ describe('B40, the server: the join adopts the membership it named', () => {
     expect((await applyMemberJoins([joinOf(shop, { iid: String(shop.ana._id), email: shop.ana.email })]))[0]).toMatchObject({ verdict: 'refuse', reason: 'already_member' })
     expect(await User.countDocuments({ identityId: shop.ana._id })).toBe(1)
     expect((await User.findById(shop.member._id).lean().exec() as any).identityId).toEqual(shop.lena._id)
-    // A membership of another organisation (living here too) under the join's id is never adopted.
+    // A membership of another organisation (living here too) under the join's id is never adopted, even with a flagged
+    // item of the join's organisation under that id.
     const another = await createTestOrg()
     await homeNewOrg(String(another._id))
+    await Outbox.deleteMany({})
+    await Outbox.create({
+      _id: String(shop.member._id), orgId: another._id, kind: 'invite', state: 'sent', nextAt: new Date(), attempts: 1,
+      payload: { proposalId: String(shop.member._id), orgId: String(another._id), inviterIid: String(shop.ana._id), targetEmail: shop.lena.email, existingMember: true },
+    })
     expect((await applyMemberJoins([joinOf(shop, { iid: hex(), email: shop.lena.email }, { orgId: String(another._id) })]))[0]).toMatchObject({ verdict: 'refuse', reason: 'member_id_taken' })
     expect((await User.findById(shop.member._id).lean().exec() as any).identityId).toEqual(shop.lena._id)
   })
