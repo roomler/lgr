@@ -37,6 +37,12 @@ export const NEW_UNIQUE_INDEXES: readonly NewUniqueIndex[] = [
     release: 'same-rule',
     why: 'a collection the version before never writes (B56, the turn): nothing it writes can clash',
   },
+  {
+    model: 'DesktopRollout',
+    key: { orgId: -1 },
+    release: 'same-rule',
+    why: 'one turn per org over the records that keep one (B56 mend 2): a collection the version before never writes',
+  },
 ]
 
 /**

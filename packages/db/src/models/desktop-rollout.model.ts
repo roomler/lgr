@@ -9,6 +9,10 @@ import { replicate } from '../replication/declare.js'
  *
  * - **One record per org and version** (the unique `{orgId, version}`): the turn is a compare-and-set on `rev`, so of
  *   two tills that ask at the same instant one wins (row 47).
+ * - **One turn per org, whatever its version** (B56 mend 2, F1): a turn is kept on the record of the version it is of,
+ *   and at most one record of an org keeps one (the unique `one_turn_per_org` over the records whose `turn.name` is set). A
+ *   turn read free (taken back, a legacy hold run out) is cleared from its record before another record takes one, so
+ *   a version that changes mid-rollout never opens a second turn beside the first.
  * - **Only the org's home writes it**: `tenantPlugin`'s write guard refuses a write off the home. It is node state of
  *   the hub the tills talk to, as a till's presence is: class N, and left out of bundles (operational).
  * - **Every process reads it**: the refusal at the device's turn and at the doors, and the gate's answer, read the yes
@@ -41,8 +45,6 @@ export interface IRolloutTurn {
   legacy?: boolean
   /** A legacy turn ends here unless the till reports the version: its last manifest answered with it, plus 20 minutes. */
   legacyUntil?: Date
-  /** Under the version, a legacy shell's till reported it (`started`): it passes after 5 minutes connected. */
-  reportedSeq?: boolean
   /** The version the till goes back to, after a verdict that failed (it keeps the turn until `started` under it). */
   backTo?: string
 }
@@ -55,6 +57,18 @@ export interface IRolloutYes {
   at: Date
   /** It ends here by itself. */
   until: Date
+}
+
+/**
+ * A till gone on without (*Go on without it*) while its printing was refused (B56 mend 2, N3, row 41): its devices,
+ * and requests by its token, stay refused until that till speaks again, a `started`, its turn given back or a verdict
+ * naming this turn. Only the turn passes on.
+ */
+export interface IRolloutSilent {
+  name: string
+  desktopId: Types.ObjectId
+  deviceIds: string[]
+  at: Date
 }
 
 export interface IRolloutTill {
@@ -81,6 +95,8 @@ export interface IDesktopRollout extends Document {
   failed: IRolloutTill[]
   /** Tills an admin went on without (*Go on without it*): no longer waited for. */
   skipped: IRolloutTill[]
+  /** Of those, the ones whose printing was refused: refused still, until each speaks again (row 41). */
+  silentRefused: IRolloutSilent[]
   /** Tills that asked and were told to wait: the hub tells them at once when the turn is free. */
   waiting: Array<{ desktopId: Types.ObjectId; since: Date; reason: string }>
   /** Verdicts of earlier turns, kept under the version they name (row 90). */
@@ -114,7 +130,6 @@ const turnSchema = new Schema<IRolloutTurn>(
     atStart: Boolean,
     legacy: Boolean,
     legacyUntil: Date,
-    reportedSeq: Boolean,
     backTo: String,
   },
   { _id: false },
@@ -127,6 +142,16 @@ const yesSchema = new Schema<IRolloutYes>(
     deviceIds: { type: [String], default: [] },
     at: { type: Date, required: true },
     until: { type: Date, required: true },
+  },
+  { _id: false },
+)
+
+const silentSchema = new Schema<IRolloutSilent>(
+  {
+    name: { type: String, required: true },
+    desktopId: { type: Schema.Types.ObjectId, required: true },
+    deviceIds: { type: [String], default: [] },
+    at: { type: Date, required: true },
   },
   { _id: false },
 )
@@ -144,6 +169,7 @@ const desktopRolloutSchema = new Schema<IDesktopRollout>(
     passed: { type: [tillSchema], default: [] },
     failed: { type: [tillSchema], default: [] },
     skipped: { type: [tillSchema], default: [] },
+    silentRefused: { type: [silentSchema], default: [] },
     waiting: {
       type: [new Schema({ desktopId: { type: Schema.Types.ObjectId, required: true }, since: { type: Date, required: true }, reason: String }, { _id: false })],
       default: [],
@@ -162,9 +188,17 @@ const desktopRolloutSchema = new Schema<IDesktopRollout>(
 desktopRolloutSchema.plugin(tenantPlugin)
 /** One record per org and version: two tills asking at once create one (row 47). */
 desktopRolloutSchema.index({ orgId: 1, version: 1 }, { unique: true })
+/**
+ * B56 mend 2 (F1): one turn per org, whatever its version. Only a record that keeps a turn is held by it (a record
+ * whose turn is null has no `turn.name`), so of two tills that take a turn of two versions at once, one wins.
+ * ⚠ Keyed `orgId: -1`: `tenantPlugin` already declares the plain `orgId: 1`, and a second index on the same key
+ * clashes on its name and is reported a duplicate; the direction changes nothing for a unique key of one field.
+ */
+desktopRolloutSchema.index({ orgId: -1 }, { name: 'one_turn_per_org', unique: true, partialFilterExpression: { 'turn.name': { $exists: true } } })
 /** The refusal at the device's turn, by the device alone (`api/lib/till-turn.ts`). */
 desktopRolloutSchema.index({ 'turn.deviceIds': 1 })
 desktopRolloutSchema.index({ 'yeses.deviceIds': 1 })
+desktopRolloutSchema.index({ 'silentRefused.deviceIds': 1 })
 
 replicate(desktopRolloutSchema, { class: 'N' })
 

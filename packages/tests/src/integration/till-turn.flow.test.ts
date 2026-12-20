@@ -21,7 +21,8 @@ import { signDesktopToken } from 'services/biz/desktop/desktop.service'
 import { resetDesktopReleaseCache } from 'services/biz/desktop/release-download'
 import { setHubAnsweringSince } from 'services/biz/desktop/till-sells.service'
 import {
-  TAKE_BACK_MS, LEGACY_HOLD_MS, LEGACY_PASS_MS, askTurn, confirmTurn, legacyManifestTurn, takeTurnWord, tillTurnForGate, turnFree,
+  TAKE_BACK_MS, LEGACY_HOLD_MS, LEGACY_PASS_MS, SILENT_AFTER_INSTALL_MS, RolloutError, askTurn, confirmTurn, goOnFrom, goOnWithout,
+  legacyManifestTurn, noteReportedVersion, rolloutsOf, takeTurnWord, tillTurnForGate, turnFree,
   type TurnCtx,
 } from 'services/biz/desktop/till-turn.service'
 import { POD_ID } from 'services/biz/fiscal-presence.service'
@@ -490,10 +491,20 @@ describe('the Desktops page\'s routes', () => {
     expect((await rollout(w)).state).toBe('stopped')
     expect((await call('/1.2.3/release', w.adminToken)).status).toBe(200)
     expect((await rollout(w)).state).toBe('open')
-    // Go on without the till silent in its install: its refusal ends.
+    // Go on without it, while the holder was heard from within 15 minutes of its install: refused (mend 2, F2).
     expect((await w.sell()).status).toBe(409)
+    const early = await call('/1.2.3/go-on', w.adminToken)
+    expect(early.status).toBe(409)
+    expect((await early.json()).code).toBe('holder_not_silent')
+    expect((await rollout(w)).turn).toMatchObject({ name: t, step: 'installing' })
+    // Silent past the 15 minutes: the turn passes on, and the silent till's printing stays refused (N3).
+    await DesktopRollout.updateOne({ orgId: w.orgId, 'turn.name': t }, { $set: { 'turn.installingAt': new Date(Date.now() - SILENT_AFTER_INSTALL_MS - 1000) } })
     expect((await call('/1.2.3/go-on', w.adminToken)).status).toBe(200)
     expect((await rollout(w)).turn).toBeNull()
+    expect((await w.sell()).status).toBe(409)
+    expect((await (await call('', w.adminToken, 'GET')).json()).rollouts[0].silentRefused).toEqual([w.tillA.id])
+    // Until it speaks again: its `started`, of the turn that passed on, is acknowledged and acted on in nothing.
+    expect(await word(w, w.tillA, { step: 'started', turn: t, version: '1.2.3' })).toMatchObject({ ack: true, acted: false })
     expect((await w.sell()).status).toBe(200)
     expect((await call('/1.2.3/first', w.adminToken, 'POST', { desktopId: w.tillB.id })).status).toBe(200)
     expect(String((await rollout(w)).firstTillId)).toBe(w.tillB.id)
@@ -516,5 +527,158 @@ describe('the rollout\'s record and the gate\'s answer', () => {
     expect(gate.installSince).toBe(at.toISOString())
     // It refuses the device it names too.
     expect((await w.sell()).status).toBe(409)
+  })
+})
+
+/** Go on without it, as the route calls it: the refusal it throws, or null. */
+const goOn = async (w: World, version: string, now: number): Promise<RolloutError | null> => {
+  const e = await captureRejection(goOnWithout(w.orgId, version, now))
+  return e instanceof RolloutError ? e : (e ? Promise.reject(e) : null)
+}
+
+describe('mend 2: one turn per org, whatever its version (F1)', () => {
+  it('a version that changes mid-rollout opens no second turn: ask, the legacy manifest and the cloud at its start all wait', async () => {
+    const w = await world()
+    const t0 = Date.now()
+    const a = await yes(w, w.tillA, '1.2.3', t0)
+    expect(await word(w, w.tillA, { step: 'installing', turn: a, version: '1.2.3' }, t0)).toMatchObject({ ack: true })
+    // The hub now offers 1.2.4: till B asks for it while A installs 1.2.3.
+    const b = await w.row(w.tillB.id)
+    const offer = { version: '1.2.4', minVersion: null }
+    const asked: any = await askTurn(w.orgId, b, { version: '1.2.4', wayBack: true }, w.ctx(w.tillB.id, { offer, now: t0 + 1000 }))
+    expect(asked).toMatchObject({ answer: 'no', reason: 'turn_held', holder: w.tillA.id })
+    expect(await legacyManifestTurn(w.orgId, b, offer, '0.2.0', t0 + 1000)).toBe('withhold')
+    const cloud: any = await askTurn(w.orgId, b, { version: '1.2.4', wayBack: true, atStart: true }, w.ctx(w.tillB.id, { offer, cloud: true, now: t0 + 1000 }))
+    expect(cloud).toMatchObject({ answer: 'no', reason: 'turn_held' })
+    expect(await DesktopRollout.countDocuments({ orgId: w.orgId, 'turn.name': { $exists: true } })).toBe(1)
+    // The page shows the turn held although its version is no longer the one offered, nor among the newest three.
+    for (const v of ['1.2.5', '1.2.6']) await DesktopRollout.create({ orgId: w.org._id, version: v })
+    const views = await rolloutsOf(w.orgId, t0 + 1000)
+    expect(views.find(v => v.version === '1.2.3')?.turn).toMatchObject({ desktopId: w.tillA.id, step: 'installing' })
+    // A's verdict frees the turn, and B is told: it takes 1.2.4.
+    await word(w, w.tillA, { step: 'started', turn: a, version: '1.2.3' }, t0 + 2000)
+    expect(await word(w, w.tillA, { step: 'verdict', turn: a, version: '1.2.3', verdict: 'passed', printerAnswered: true }, t0 + 3000)).toMatchObject({ acted: true, notify: [w.tillB.id] })
+    expect(((await askTurn(w.orgId, b, { version: '1.2.4', wayBack: true }, w.ctx(w.tillB.id, { offer, now: t0 + 4000 }))) as any).answer).toBe('yes')
+  })
+
+  it('a turn of another version read free is cleared before the next is taken; two takes of two versions at once: one wins', async () => {
+    const w = await world()
+    const t0 = Date.now()
+    await yes(w, w.tillA, '1.2.3', t0)
+    const b = await w.row(w.tillB.id)
+    const offer = { version: '1.2.4', minVersion: null }
+    // A said nothing for 2 minutes: its turn of 1.2.3 is free, and B's ask for 1.2.4 clears it.
+    const later: any = await askTurn(w.orgId, b, { version: '1.2.4', wayBack: true }, w.ctx(w.tillB.id, { offer, now: t0 + TAKE_BACK_MS + 1000 }))
+    expect(later.answer).toBe('yes')
+    expect((await rollout(w, '1.2.3')).turn).toBeNull()
+    expect((await rollout(w, '1.2.4')).turn).toMatchObject({ name: later.turn })
+
+    const w2 = await world()
+    const free = { sells: async () => ({ sells: false, why: [] } as any) }
+    const [x, y]: any[] = await Promise.all([
+      askTurn(w2.orgId, await w2.row(w2.tillA.id), { version: '1.2.3', wayBack: true }, w2.ctx(w2.tillA.id, { ...free, offer: { version: '1.2.3', minVersion: null } })),
+      askTurn(w2.orgId, await w2.row(w2.tillB.id), { version: '1.2.4', wayBack: true }, w2.ctx(w2.tillB.id, { ...free, offer: { version: '1.2.4', minVersion: null } })),
+    ])
+    expect([x.answer, y.answer].sort()).toEqual(['no', 'yes'])
+    expect(await DesktopRollout.countDocuments({ orgId: w2.orgId, 'turn.name': { $exists: true } })).toBe(1)
+    // The database itself keeps one turn per org: a second record that keeps one is refused.
+    const now = new Date()
+    const second = await captureRejection(DesktopRollout.create({
+      orgId: w2.org._id, version: '1.2.9', turn: { name: 'another', desktopId: w2.tillB.id, since: now, step: 'asked', lastWordAt: now, refusing: false, deviceIds: [] },
+    }))
+    expect((second as { code?: number })?.code).toBe(11000)
+    // A record whose turn is null is no turn: any number of them.
+    await DesktopRollout.create({ orgId: w2.org._id, version: '1.2.8' })
+  })
+})
+
+describe('mend 2: Go on without it only for a silent holder (F2), and the silent till stays refused (N3)', () => {
+  it('refused while the holder is heard from; past 15 minutes from its install the turn passes on, and its devices stay refused until it speaks', async () => {
+    const w = await world()
+    const t0 = Date.now()
+    const a = await yes(w, w.tillA, '1.2.3', t0)
+    await word(w, w.tillA, { step: 'installing', turn: a, version: '1.2.3' }, t0)
+    // Right after `installing`, and just inside the 15 minutes: refused, and the turn stays A's.
+    expect((await goOn(w, '1.2.3', t0 + 1000))?.code).toBe('holder_not_silent')
+    expect((await goOn(w, '1.2.3', t0 + SILENT_AFTER_INSTALL_MS - 1000))?.statusCode).toBe(409)
+    expect(((await askTurn(w.orgId, await w.row(w.tillB.id), { version: '1.2.3', wayBack: true }, w.ctx(w.tillB.id, { now: t0 + 2000 }))) as any).reason).toBe('turn_held')
+    expect(SILENT_AFTER_INSTALL_MS).toBe(15 * 60_000)
+    // Silent: the turn passes on.
+    const at = t0 + SILENT_AFTER_INSTALL_MS + 1000
+    expect(await goOn(w, '1.2.3', at)).toBeNull()
+    const r = await rollout(w)
+    expect(r.turn).toBeNull()
+    expect(r.silentRefused.map((x: any) => [String(x.desktopId), x.name, x.deviceIds])).toEqual([[w.tillA.id, a, [w.deviceId]]])
+    expect(((await askTurn(w.orgId, await w.row(w.tillB.id), { version: '1.2.3', wayBack: true }, w.ctx(w.tillB.id, { now: at }))) as any).answer).toBe('yes')
+    // Its devices stay refused, at the door and at the device's turn.
+    expect((await w.sell()).status).toBe(409)
+    expect(await captureRejection(deviceTurn(w.deviceId, async () => 1))).toBeInstanceOf(DeviceUpdatingError)
+    // Its late `installing` is no speaking again: not acknowledged, and still refused.
+    expect(await word(w, w.tillA, { step: 'installing', turn: a, version: '1.2.3' })).toMatchObject({ ack: false })
+    expect((await w.sell()).status).toBe(409)
+    // Its turn given back is: acknowledged, nothing of the rollout changes, and it prints again.
+    expect(await word(w, w.tillA, { step: 'give_back', turn: a })).toMatchObject({ ack: true, acted: false })
+    expect((await w.sell()).status).toBe(200)
+    expect((await rollout(w)).silentRefused).toEqual([])
+  })
+
+  it('the write wins only on the turn read: a turn that moved on to another till is never ended by a stale page', async () => {
+    const w = await world()
+    const t0 = Date.now()
+    const a = await yes(w, w.tillA, '1.2.3', t0)
+    await word(w, w.tillA, { step: 'installing', turn: a, version: '1.2.3' }, t0)
+    await DesktopRollout.updateOne({ orgId: w.orgId, 'turn.name': a }, { $set: { 'turn.installingAt': new Date(t0 - SILENT_AFTER_INSTALL_MS - 1000) } })
+    // The page read A silent; meanwhile A gave its turn back and B took one, now installing.
+    const asRead = await rollout(w)
+    await word(w, w.tillA, { step: 'give_back', turn: a })
+    const b = await yes(w, w.tillB, '1.2.3', t0)
+    await word(w, w.tillB, { step: 'installing', turn: b, version: '1.2.3' }, t0)
+    await DesktopRollout.updateOne({ orgId: w.orgId, 'turn.name': b }, { $set: { 'turn.installingAt': new Date(t0 - SILENT_AFTER_INSTALL_MS - 1000) } })
+    const e = await captureRejection(goOnFrom(asRead, t0 + 1000))
+    expect(e).toBeInstanceOf(RolloutError)
+    expect((e as RolloutError).code).toBe('turn_changed')
+    expect((await rollout(w)).turn).toMatchObject({ name: b, step: 'installing' })
+  })
+
+  it('a holder stuck at `started` is silent 15 minutes after it (F4), and Go on without it reaches it', async () => {
+    const w = await world()
+    const t0 = Date.now()
+    const a = await yes(w, w.tillA, '1.2.3', t0)
+    await word(w, w.tillA, { step: 'installing', turn: a, version: '1.2.3' }, t0)
+    await word(w, w.tillA, { step: 'started', turn: a, version: '1.2.3' }, t0 + 60_000)
+    expect((await goOn(w, '1.2.3', t0 + 60_000 + SILENT_AFTER_INSTALL_MS - 1000))?.code).toBe('holder_not_silent')
+    expect((await rolloutsOf(w.orgId, t0 + 60_000 + SILENT_AFTER_INSTALL_MS + 1000))[0].turn?.silent).toBe(true)
+    expect(await goOn(w, '1.2.3', t0 + 60_000 + SILENT_AFTER_INSTALL_MS + 1000)).toBeNull()
+    // Its printing was no longer refused at `started`: nothing stays refused.
+    expect((await rollout(w)).silentRefused).toEqual([])
+    expect((await w.sell()).status).toBe(200)
+  })
+})
+
+describe('mend 2: a shell from before the turn (F3, F4)', () => {
+  it('the gate: its turn at `asked` has begun nothing, so the gate stays shut for the hold; once it reports, timed from that report', async () => {
+    const w = await world()
+    const t0 = Date.now()
+    expect(await legacyManifestTurn(w.orgId, await w.row(w.tillA.id), OFFER, '0.2.0', t0)).toBe('serve')
+    // 16 minutes on, inside the 20 of its hold: still held, its install not begun (the gate stays shut).
+    expect(await tillTurnForGate(t0 + 16 * 60_000)).toEqual({ held: true, installSince: null, installSecsAgo: null })
+    // Its hold run out: free.
+    expect((await tillTurnForGate(t0 + LEGACY_HOLD_MS + 1000)).held).toBe(false)
+    // Reported the version (no count): timed from that report.
+    const t1 = t0 + 10 * 60_000
+    expect(await noteReportedVersion(w.orgId, w.tillA.id, OFFER.version, false, t1)).toEqual([])
+    expect(await tillTurnForGate(t1 + 60_000)).toEqual({ held: true, installSince: new Date(t1).toISOString(), installSecsAgo: 60 })
+  })
+
+  it('its new version counts its reports: the turn ends at its first report of the version, passed, and the next till goes', async () => {
+    const w = await world()
+    const t0 = Date.now()
+    expect(await legacyManifestTurn(w.orgId, await w.row(w.tillA.id), OFFER, '0.2.0', t0)).toBe('serve')
+    expect(await legacyManifestTurn(w.orgId, await w.row(w.tillB.id), OFFER, '0.2.0', t0)).toBe('withhold')
+    expect(await noteReportedVersion(w.orgId, w.tillA.id, OFFER.version, true, t0 + 60_000)).toEqual([w.tillB.id])
+    const r = await rollout(w)
+    expect(r.turn).toBeNull()
+    expect(r.passed.map((p: any) => String(p.desktopId))).toEqual([w.tillA.id])
+    expect(await legacyManifestTurn(w.orgId, await w.row(w.tillB.id), OFFER, '0.2.0', t0 + 61_000)).toBe('serve')
   })
 })

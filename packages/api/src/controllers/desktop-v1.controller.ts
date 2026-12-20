@@ -480,11 +480,14 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
       // #1286: whether the till's window is open, and since when, kept by its own moment (row 93) whatever the
       // report's own order: a report says it as it stood when the report was made.
       if (window) await takeWindowWord(String(desktop.orgId), String(desktop._id), window)
-      // #1287: the version it names, installed by a shell from before the turn that holds it (row 71).
+      // #1287: the version it names, installed by a shell from before the turn that holds it (row 71); a version of the
+      // turn (its report counted) ends that turn here, and the tills that wait are told (mend 2, F4).
       if (!older && report.appVersion) {
-        await noteReportedVersion(String(desktop.orgId), String(desktop._id), report.appVersion, typeof report.seq === 'number').catch((e: unknown) => {
+        const told = await noteReportedVersion(String(desktop.orgId), String(desktop._id), report.appVersion, typeof report.seq === 'number').catch((e: unknown) => {
           if (!(e instanceof HomeElsewhereError)) throw e
+          return []
         })
+        await tellTills(String(desktop.orgId), told)
       }
       // #1287: the holder's word of its turn, whatever the report's own order: it names its turn (row 90).
       const turnTaken = word ? await takeWord(desktop, word) : null

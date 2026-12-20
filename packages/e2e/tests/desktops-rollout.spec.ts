@@ -31,7 +31,7 @@ const rollout = (over: Record<string, unknown> = {}) => ({
 })
 
 /** The page's reads answered here; every rollout action the page sends, kept. */
-async function stub(page: Page, state: { rollout: Record<string, unknown> }) {
+async function stub(page: Page, state: { rollout: Record<string, unknown>; offered?: string; more?: Record<string, unknown>[] }) {
   const sent: string[] = []
   await page.route(/\/api\/org\/[^/]+\/desktops(\?.*)?$/, route => route.fulfill({
     json: { desktops: [desktop(TILL_A, 'TILL-A', null), desktop(TILL_B, 'TILL-B', 1), desktop(TILL_C, 'TILL-C', 3)], total: 3, page: 0, size: 25 },
@@ -39,7 +39,7 @@ async function stub(page: Page, state: { rollout: Record<string, unknown> }) {
   await page.route(/\/desktops\/till-states$/, route => route.fulfill({ json: { tills: [] } }))
   await page.route(/\/desktops\/rollout(\/.*)?$/, async route => {
     const req: Request = route.request()
-    if (req.method() === 'GET') return route.fulfill({ json: { offered: '1.2.3', rollouts: [state.rollout] } })
+    if (req.method() === 'GET') return route.fulfill({ json: { offered: state.offered ?? '1.2.3', rollouts: [state.rollout, ...(state.more ?? [])] } })
     sent.push(`${req.method()} ${new URL(req.url()).pathname.replace(/^.*\/desktops\/rollout/, '')} ${req.postData() ?? ''}`)
     return route.fulfill({ json: { ok: true } })
   })
@@ -97,5 +97,25 @@ test.describe('the Desktops page: the rollout of a version', () => {
     await expect(three).toHaveClass(/text-error/)
     await three.hover()
     await expect(page.getByText(/restart LGR Desktop/i)).toBeVisible()
+  })
+
+  test('a turn held of a version no longer offered is shown in a card of its own, and its actions name that version (mend 2)', async ({ page }) => {
+    await loginAsAdmin(page)
+    // The hub offers 1.2.4 now; TILL-A still holds its turn of 1.2.3, silent past its install.
+    const offered = rollout({ version: '1.2.4', turn: null, firstTillId: null, waiting: [{ desktopId: TILL_C, since: new Date().toISOString(), reason: 'turn_held' }] })
+    const held = rollout({ firstTillId: null, waiting: [], silentRefused: [TILL_B] })
+    const sent = await stub(page, { rollout: offered, offered: '1.2.4', more: [held] })
+    await page.goto('/settings/desktops', { waitUntil: 'networkidle' })
+
+    const cards = page.getByTestId('desktops-rollout')
+    await expect(cards).toHaveCount(2)
+    // The card of the turn comes first, whatever its version.
+    await expect(cards.first()).toHaveAttribute('data-version', '1.2.3')
+    const old = page.locator('[data-testid="desktops-rollout"][data-version="1.2.3"]')
+    await expect(old.getByTestId('rollout-holder')).toContainText('TILL-A')
+    await expect(old.getByTestId('rollout-silent-refused')).toContainText('TILL-B')
+    await expect(page.locator('[data-testid="desktops-rollout"][data-version="1.2.4"]')).toContainText('TILL-C')
+    await old.getByTestId('rollout-go-on').click()
+    await expect.poll(() => sent.map(s => s.split(' ').slice(0, 2).join(' '))).toEqual(['POST /1.2.3/go-on'])
   })
 })

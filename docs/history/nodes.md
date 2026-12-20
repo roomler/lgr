@@ -2249,3 +2249,23 @@ builder, is in the pull request's section "The turn's protocol (for the shell)".
 
 Left for later blocks: the shell's side (B56 step 2, its own pull request), the check after an update and the verdict
 it sends (B57), an install at the shell's start (B58), a per-machine till's yes (B59), a page that holds a port (B62).
+
+Mend 2 (review 1's findings, the coordinator's ruling: one turn per org, held where every process reads it, and every
+action guarded on the server):
+
+- **One turn per org, whatever its version.** The record stays per org and version, but at most one record of an org
+  keeps a turn: the unique `one_turn_per_org` (partial on `turn.name`), and every way to take a turn refuses while
+  another record keeps one not free, and clears a free one first. Before, a version that changed mid-rollout opened a
+  second turn beside a till still installing. The Desktops page shows the record that keeps the turn whatever its
+  version, in a card of its own.
+- ***Go on without it* is refused (409) unless the holder is silent**: at `installing` or `going_back` 15 minutes from
+  its install, at `started` 15 minutes from it; or the first till waits. Its write is conditioned on the turn's name
+  and step. Only the turn passes on: a holder whose printing was refused stays refused (`silentRefused`) until it
+  speaks again (`started`, its turn given back, or a verdict naming that turn).
+- **A shell from before the turn**: its turn at `asked` has begun nothing, so the gate stays shut for its hold (20
+  minutes at most), and is timed from its report of the version. A version that counts its reports (`seq`) ends that
+  turn at its first report, as passed: a B56 shell never says the verdict with no turn, which is B57's.
+- `installing` is written only while the turn is not taken back, by a clock read for the write. The reads that find
+  the process holding a device for the yes have the hop's 3 s deadline (`maxTimeMS`).
+- The protocol's section of the pull request now says what the code did: `sells`, `server_on_trial` and
+  `receipt_open` at the second question end the turn, and the till asks again.

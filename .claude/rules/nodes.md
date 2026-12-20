@@ -178,6 +178,21 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   N, only the org's home writes it): ask and confirm are compare-and-sets on `rev`, so of two tills one wins (row 47).
   A turn taken back after 2 minutes, or a legacy hold run out, is read free by everyone (`turnFree`) and written so
   by the next write: never add a sweep that frees it, and never free one whose `installing` was acknowledged.
+- ⚠ **One turn per org, whatever its version** (mend 2): the turn lives on its version's record, and the unique
+  `one_turn_per_org` (`{orgId: -1}`, partial on `turn.name`) lets one record of an org keep one. Every way to take a
+  turn (`askTurn`, `legacyManifestTurn`, the cloud's at its start) refuses while another record keeps a turn not
+  free (`turnsElsewhere`), and clears a free one there first (`clearFree`): a free turn still holds the index. A clash
+  (11000) is a lost compare-and-set (`writeIf`). A new way to take a turn goes through the same two steps.
+- ⚠ **Go on without it is the server's to refuse** (`goOnFrom`): 409 `holder_not_silent` unless the holder is silent
+  (`holderSilent`: at `installing`/`going_back` 15 minutes from `installingAt`, at `started` 15 minutes from
+  `startedAt`) or the first till waits; the write is conditioned on the turn's name and step (`turn_changed`). Only the
+  turn passes on: a holder whose printing was refused is kept in `silentRefused`, refused at the device and the doors
+  until it speaks again (`started`, `give_back` or a verdict naming that turn; `installing` is not). Never clear it
+  any other way: a till switched off mid-install may still hold a receipt's port when it comes back.
+- ⚠ **A shell from before the turn has begun nothing at `asked`**: the gate's `installSince` is null for its whole
+  hold (20 minutes from its last manifest), and its report of the version times it. A report of the version that
+  carries `seq` ENDS its turn, as passed (`noteReportedVersion`): a B56 shell never says the verdict with no turn
+  (B57's), so waiting for it would hold the shop for ever. B57 may move that end to its verdict.
 - ⚠ **Every word of the holder is matched by the turn's name, and its version** (`takeTurnWord`): a word of an
   earlier turn, or of a version the turn has left, is acknowledged and acted on in nothing (row 90), but a verdict,
   which is kept under the version it names. `installing` is acknowledged (`ack: true`) only to the holder of the turn
@@ -186,8 +201,11 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   turn, and sooner at the doors of a sale, a storno, a counter receipt and a counter refund, before anything is written,
   by the device and by the till's token (`till_updating`, 409).
 - ⚠ A turn is taken back after 2 minutes without a word, only while `installing` is not acknowledged; `installing` is
-  acknowledged only to the holder. A word of an earlier turn or of a version the turn has left is acknowledged and acted
+  acknowledged only to the holder, and written only while `turn.lastWordAt` is within the 2 minutes by a clock read
+  for that write (mend 2, N1). A word of an earlier turn or of a version the turn has left is acknowledged and acted
   on in nothing; a verdict of one is kept under its version (row 90).
+- ⚠ `sells`, `server_on_trial` and `receipt_open` at the second question END the turn: the till asks again from the
+  first question. The confirm is never repeated after a no.
 - ⚠ **`GET /api/desktop/v1/update` writes** (it gives a shell from before the turn the turn, row 71): listed in
   `route-class.ts#GET_WRITERS`. A shell of the turn says `turn=1` there, and is served as always.
 - ⚠ **The gate's `tillTurn`**: absent or null is "cannot say", and the gate stays shut, as busy

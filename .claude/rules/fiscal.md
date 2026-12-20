@@ -57,6 +57,9 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   anything is written: a sale, a counter receipt and a counter refund in `assertPrinterConnected`, a storno in
   `stornoDoor` (`api/lib/till-turn.ts#assertTillNotUpdating`, by the device and by the till's token, `via: lan:`).
   A new door that prints goes through one of the two.
+- ⚠ **A till gone on without while refused stays refused** (B56 mend 2, row 41): *Go on without it* passes the turn
+  on and keeps that till in the record's `silentRefused`, which the device's turn and the doors read as they read a
+  turn, until the till speaks again. A new refusal query reads `turn`, `yeses` and `silentRefused` together.
 - ⚠ **The device's part of the yes is synchronous with its look** (`giveYesPart`): no receipt open and no turn taken
   in the process that holds it, and from that step its turns refuse (`YES_PART_MS`) until the record keeps the yes,
   which every process reads in the turn, before the opener. Never put an `await` between the look and the part.

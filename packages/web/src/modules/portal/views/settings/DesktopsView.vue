@@ -43,9 +43,17 @@
     <!--
       #1287, "The turn": the shop's rollout of the version offered. The tills take it one at a time, never on a till
       that sells. Who holds the turn and where it is, the first till, which passed, failed and wait; *Go on without
-      it* for a till silent since its install, *Stop*, and *Release again* after a stop or a failure.
+      it* for a till silent since its install, *Stop*, and *Release again* after a stop or a failure. The shop has one
+      turn whatever its version (mend 2, F1): a turn held of a version no longer offered is shown in a card of its own.
     -->
-    <v-card v-if="rollout" variant="outlined" class="mb-4" data-testid="desktops-rollout">
+    <v-card
+      v-for="rollout in shownRollouts"
+      :key="rollout.version"
+      variant="outlined"
+      class="mb-4"
+      data-testid="desktops-rollout"
+      :data-version="rollout.version"
+    >
       <v-card-title class="text-subtitle-1 d-flex align-center flex-wrap ga-2">
         {{ $t('desktops.rollout.title', { version: rollout.version }) }}
         <v-chip size="small" variant="tonal" :color="rollout.state === 'stopped' ? 'error' : 'info'" data-testid="rollout-state">
@@ -66,15 +74,18 @@
         <div>{{ $t('desktops.rollout.passed', { count: rollout.passed.length }) }}</div>
         <div v-if="rollout.failed.length">{{ $t('desktops.rollout.failed', { names: rollout.failed.map(f => tillName(f.desktopId)).join(', ') }) }}</div>
         <div v-if="rollout.waiting.length">{{ $t('desktops.rollout.waiting', { names: rollout.waiting.map(w => tillName(w.desktopId)).join(', ') }) }}</div>
+        <div v-if="rollout.silentRefused?.length" class="text-warning" data-testid="rollout-silent-refused">
+          {{ $t('desktops.rollout.silentRefused', { names: rollout.silentRefused.map(tillName).join(', ') }) }}
+        </div>
       </v-card-text>
       <v-card-actions>
-        <v-btn v-if="rollout.turn?.silent || waitsForFirst" v-cap="'desktops.manage'" variant="text" color="warning" data-testid="rollout-go-on" @click="rolloutAction('go-on')">
+        <v-btn v-if="rollout.turn?.silent || waitsForFirst(rollout)" v-cap="'desktops.manage'" variant="text" color="warning" data-testid="rollout-go-on" @click="rolloutAction(rollout, 'go-on')">
           {{ $t('desktops.rollout.goOn') }}
         </v-btn>
-        <v-btn v-if="rollout.state === 'open'" v-cap="'desktops.manage'" variant="text" color="error" data-testid="rollout-stop" @click="rolloutAction('stop')">
+        <v-btn v-if="rollout.state === 'open'" v-cap="'desktops.manage'" variant="text" color="error" data-testid="rollout-stop" @click="rolloutAction(rollout, 'stop')">
           {{ $t('desktops.rollout.stop') }}
         </v-btn>
-        <v-btn v-else v-cap="'desktops.manage'" variant="text" color="primary" data-testid="rollout-release" @click="rolloutAction('release')">
+        <v-btn v-else v-cap="'desktops.manage'" variant="text" color="primary" data-testid="rollout-release" @click="rolloutAction(rollout, 'release')">
           {{ $t('desktops.rollout.releaseAgain') }}
         </v-btn>
       </v-card-actions>
@@ -490,16 +501,24 @@ interface Rollout {
   version: string; state: 'open' | 'stopped'; stoppedBy: string | null; stopReason: string | null; firstTillId: string | null
   turn: null | { desktopId: string; step: string; since: string; installingAt: string | null; refusing: boolean; legacy: boolean; silent: boolean }
   passed: string[]; failed: Array<{ desktopId: string; reason: string | null }>; skipped: string[]; waiting: Array<{ desktopId: string; since: string; reason: string }>
+  /** Tills gone on without whose printing stays refused until each is heard from again. */
+  silentRefused?: string[]
 }
 const offered = ref<string | null>(null)
 const rollouts = ref<Rollout[]>([])
-/** The rollout of the version offered, else the newest. */
-const rollout = computed(() => rollouts.value.find(r => r.version === offered.value) ?? rollouts.value[0] ?? null)
-/** The first till named has neither passed nor been gone on without, and holds no turn: the others wait for it. */
-const waitsForFirst = computed(() => {
-  const r = rollout.value
-  return !!r?.firstTillId && !r.passed.includes(r.firstTillId) && !r.skipped.includes(r.firstTillId) && r.turn?.desktopId !== r.firstTillId
+/**
+ * The rollout of the version offered, else the newest; and before it the rollout whose turn is held, when that is of
+ * another version (mend 2, F1): the shop has one turn whatever its version, so a turn held is always shown.
+ */
+const shownRollouts = computed(() => {
+  const main = rollouts.value.find(r => r.version === offered.value) ?? rollouts.value[0] ?? null
+  const held = rollouts.value.find(r => r.turn) ?? null
+  return [held, main].filter((r, i, all): r is Rollout => !!r && all.indexOf(r) === i)
 })
+/** The first till named has neither passed nor been gone on without, and holds no turn: the others wait for it. */
+function waitsForFirst(r: Rollout): boolean {
+  return !!r.firstTillId && !r.passed.includes(r.firstTillId) && !r.skipped.includes(r.firstTillId) && r.turn?.desktopId !== r.firstTillId
+}
 async function loadRollout() {
   try {
     const { data } = await httpClient.get(`${appStore.orgUrl()}/desktops/rollout`)
@@ -510,11 +529,14 @@ async function loadRollout() {
 function tillName(id: string) {
   return (items.value as Desktop[]).find(d => d.id === id)?.name ?? id
 }
-async function rolloutAction(action: 'go-on' | 'stop' | 'release') {
-  const r = rollout.value
-  if (!r) return
-  await httpClient.post(`${appStore.orgUrl()}/desktops/rollout/${encodeURIComponent(r.version)}/${action}`, {})
-  showSnackbar(t('desktops.rollout.done'), 'success', 3000)
+async function rolloutAction(r: Rollout, action: 'go-on' | 'stop' | 'release') {
+  try {
+    await httpClient.post(`${appStore.orgUrl()}/desktops/rollout/${encodeURIComponent(r.version)}/${action}`, {})
+    showSnackbar(t('desktops.rollout.done'), 'success', 3000)
+  } catch (e: any) {
+    // A 4xx is the caller's to say: *Go on without it* refused for a holder heard from, or a turn that moved on.
+    if (e?.response?.status < 500) showSnackbar(e.response.data?.message ?? t('desktops.rollout.refused'), 'error', 6000)
+  }
   await loadRollout()
 }
 async function makeFirst(item: Desktop) {

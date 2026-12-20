@@ -6382,7 +6382,9 @@
         "started": "started on the new version, checking",
         "going_back": "going back to the version before"
       },
-      "silent": "Nothing heard from it for 15 minutes since its install. It finishes, or goes back, by itself at its next start.",
+      "silent": "Nothing heard from it for 15 minutes since its install, or since it started on the new version. It finishes, or goes back, by itself at its next start; its printing stays refused until it is heard from again.",
+      "silentRefused": "Printing stays refused on {names} until each is heard from again",
+      "refused": "Not done: look at the rollout again.",
       "first": "First till: {name}",
       "passed": "Passed: {count}",
       "failed": "Failed on: {names}",

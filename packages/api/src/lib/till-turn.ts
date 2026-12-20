@@ -51,12 +51,15 @@ const ASK_MS = 3_000
 export const TURN_YES_PATH = '/api/fiscal-hop/turn-yes'
 export const TURN_YES_BACK_PATH = '/api/fiscal-hop/turn-yes-back'
 
-/** The process that holds the device, when it is another: its address. Null when this process answers for it. */
+/**
+ * The process that holds the device, when it is another: its address. Null when this process answers for it. Each of
+ * its reads has the hop's own deadline (mend 2, N2): a read that runs past it fails, and the yes is not given.
+ */
 async function holderElsewhere(orgId: string, deviceId: string): Promise<{ addr: string } | null | 'unknown'> {
   if (isDeviceConnected(deviceId)) return null
-  const device = await FiscalDevice.findOne({ _id: deviceId, orgId }, { deviceNumber: 1 }).lean()
+  const device = await FiscalDevice.findOne({ _id: deviceId, orgId }, { deviceNumber: 1 }).maxTimeMS(ASK_MS).lean()
   if (!device) return null
-  const row = await livePresence({ orgId, deviceNumber: String(device.deviceNumber) })
+  const row = await livePresence({ orgId, deviceNumber: String(device.deviceNumber) }, { maxTimeMS: ASK_MS })
   const forwarding = fiscalForwarding()
   const self = forwarding?.self?.() ?? null
   if (!row || row.podId === POD_ID || (!!self && row.podAddr === self)) return null
@@ -88,7 +91,7 @@ export const yesParts: YesParts = {
   async give(orgId, deviceIds, name) {
     const given: string[] = []
     for (const deviceId of deviceIds) {
-      const holder = await holderElsewhere(orgId, deviceId)
+      const holder = await holderElsewhere(orgId, deviceId).catch(() => /* a read past its deadline cannot say who holds it: no yes */ 'unknown' as const)
       let yes = false
       if (holder === null) yes = partHere(deviceId, name)
       else if (holder !== 'unknown') {
