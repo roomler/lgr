@@ -77,8 +77,9 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   this: "Add user" makes an ACTIVE account at any address, a reset link can outlive the address, and codes leak. Its
   code and link are in no answer, list (cloud, server, the person's `/auth/orgs`) or backup bundle
   (`backup-bundle.service.ts#withoutInviteCodes`, every invitation's since #1411 mend 3): it goes only by mail.
-- A person's address change ends every token mailed to the old one (`identity/address-tokens.ts`, from the admin edit
-  and the feed's `afterPersonChange`), and a reset or an activation verifies only the address on its token (`email`).
+- A person's address change ends every token mailed to the old one (`identity.service.ts#addressTurns`, `change`, from
+  the admin edit and the feed's `afterPersonChange`; #1411 mend 4), and a reset or an activation verifies only the
+  address on its token (`email`).
 - The cloud refuses a member's proposal with no `memberIid` when the server's pages named a person for it
   (`MirrorState.unlinkedMembers`, `member_person_untold`).
 - A spent invitation is renewable on both sides: the server frees an item whose join was refused AND whose refusal the
@@ -124,8 +125,9 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   a password there, a Google-only person too: the session token does not say which provider signed it in.
 - ⚠ **A provider's FIRST proof of an address ends what was set before it, for every account** (mend 6, pre-account
   takeover): `identity.service.ts#provenByProvider`, run by `linkProviderToIdentity` and by `signInWithOAuth`, clears
-  the password (and its legacy copies, and the memberships' own provider links, #1411 mend 2), moves `tokenVersion`, revokes the refresh families, tombstones on-prem
-  credentials and drops unconfirmed links, then sets `emailVerified`; ONLY when `emailVerified` was false. A person
+  the password (and its legacy copies, and the memberships' own provider links, #1411 mend 2), moves `tokenVersion`,
+  revokes the refresh families, tombstones on-prem credentials and drops EVERY other provider link, verified or not
+  (#1411 mend 4: all but the one making the proof), then sets `emailVerified`; ONLY when `emailVerified` was false. A person
   proven by mail keeps everything when they add a provider. An inactive person keeps `emailVerified` false
   (`activatePerson` refuses a proven one) and loses the password. Any new place that sets `emailVerified` from a
   provider goes through it, and the session it issues is read after it (the new `tokenVersion`).
@@ -142,6 +144,14 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   no address and answers "bad link" (N5).
 
 ## A mailed link that proves the address ends every credential set before it (#1411)
+
+- ⚠ **A proof of an address, or a change of it, ends what came before it, through ONE function**
+  (`identity.service.ts#addressTurns`, mend 4): `provenByMail`, `provenByProvider`, B40's `acceptNodeInvite` `reset`,
+  `adminActivated` (`registrant`), `applyAdminIdentityEdit` and the feed's `afterPersonChange` (`change`). Each drops
+  EVERY provider link, the person's and the memberships', verified or not (but the one making a provider's proof), and
+  ends every session; a change leaves the password and makes the address unproven (probes E, E2: a verified link
+  crossed a change and a proof). A new path that proves or changes an address calls it; a link is never kept for being
+  `verified`.
 
 - ⚠ **A proof of the address by ANY channel ends every credential set before it** (pre-account takeover): a provider's
   (`provenByProvider`, above), and a link or code mailed to the address (`identity.service.ts#provenByMail`). An
@@ -174,7 +184,9 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   no `proposalId`) and joins nothing; `POST /invite/:code/confirm { confirmation, newPassword }` redeems it, proves the
   address by `provenByMail` (reset-grade) and only then joins (`confirmAddressByInvite`; a membership here answers the
   org session). `/auth/orgs` lists such an invitation marked `confirmAddress`; the org picker sends the person to the
-  invitation page. Mend 2's refusal of a registrant (`pinnedRefused`, `invite_address_unproven`) is gone.
+  invitation page. Mend 2's refusal of a registrant (`pinnedRefused`, `invite_address_unproven`) is gone. ⚠ Mend 4:
+  `/auth/orgs` lists it WITHOUT its code (`inviteId`; `POST /auth/invitations/:inviteId/mail` mails it), and
+  `addExistingMember` makes no new membership for an unproven address (`invite_instead`).
 - ⚠ **A one-time code is a credential, and so is an invitation's code: none is stored readable or leaves in a backup**
   (mend 3). A membership's activation code is 256 bits and stored as its SHA-256 (`Code.tokenHash`,
   `code.dao.ts#hashActivationCode`), as every `AuthToken`. `Code` and `OAuthHandoff` are operational, in no bundle
@@ -185,7 +197,8 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   built bundle to it.
 - ⚠ **No wrong code spends a link, and the throttle names the address** (mend 3): a stranger's misses never lock a
   person out of their own link. `/auth/activate` counts refusals under `activate-pair:<ip>|<link>` and `activate-ip:`
-  (`login-throttle.service.ts#activationKeys`), never a key of the link alone. `ACTIVATION_TOKEN_TTL_MINUTES` defaults
+  (`login-throttle.service.ts#activationKeys`), never a key of the link alone. ⚠ It reads the lock only AFTER a code was
+  refused (mend 4): a correct code always passes. `/activate/resend` is limited as `/password/forgot` is. `ACTIVATION_TOKEN_TTL_MINUTES` defaults
   to 60.
 - ⚠ **The org-slug OAuth path signs in through a membership only as its person would**
   (`identity/person-admits.ts#personAdmits`, mend 2).
@@ -197,7 +210,10 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   enrolment codes, and since mend 3 its INVITATIONS with their `join.*` records) not written; its roles as they are (they
   reach only this org); a row of another org refuses it (`untrustedRefusal`). ⚠ After a total loss of the database no
   bundle is trusted (the records of what this server made went with it): the org, its data, roles and memberships come
-  back, every person proves their address (a reset) to sign in, and the org invites people again.
+  back, every person proves their address (a reset) to sign in, and the org invites people again. Mend 4: its
+  inspection and report name the people (addresses to a system administrator only) and roles it adds (`untrustedAdmits`).
+- ⚠ **Every restore gives each restored invitation a fresh random code** (mend 4, probe F, `restoredInvites`): a
+  bundle's `withheld-…` stand-in opens nothing (`findByCode`), and no list shows one.
 
 ## Each browser tab keeps its own org (the SPAs, Phase 3)
 

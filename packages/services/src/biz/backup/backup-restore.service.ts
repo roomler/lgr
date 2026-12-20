@@ -393,7 +393,8 @@ export async function inspectBundle(
     }
 
     const bundleSha = verified.bundleShaOk && resolved.expectedSha ? resolved.expectedSha : await shaOfFile(resolved.absolutePath)
-    if (!opts.bounded) await untrustedPlan(bundleSha, manifest, byCollection, warnings, { orgId, inserted: [], refuse: false })   // #1411, as the apply says it
+    // #1411, as the apply says it; mend 4: with the people and roles it adds (`admits`).
+    const untrusted = opts.bounded ? null : await untrustedPlan(bundleSha, manifest, byCollection, warnings, { orgId, inserted: [], refuse: false })
     await RestoreRun.updateOne({ _id: row._id }, {
       $set: {
         status: 'completed',
@@ -405,6 +406,7 @@ export async function inspectBundle(
         runningAppImageTag: runningTag,
         collections,
         warnings,
+        ...(untrusted ? { admits: untrusted.admits } : {}),
         completedAt: new Date(),
         durationMs: Date.now() - started,
       },
@@ -1095,6 +1097,7 @@ export async function applyRestore(
         danglingFiles: dangling.sample,
         danglingFileCount: dangling.count,
         warnings,
+        ...(untrusted ? { admits: untrusted.admits } : {}),   // #1411 (mend 4)
         completedAt: new Date(),
         durationMs: Date.now() - started,
       },

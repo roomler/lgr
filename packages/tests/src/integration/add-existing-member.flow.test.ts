@@ -67,7 +67,8 @@ async function org(prefix: string, overrides: Record<string, unknown> = {}): Pro
 async function person(
   name: string,
   memberships: Array<{ org: TestOrg; role?: string; active?: boolean }>,
-  opts: { password?: boolean; google?: boolean } = {},
+  /** `proven`: the address is proven (default): mend 4 adds no new membership for an unproven one. */
+  opts: { password?: boolean; google?: boolean; proven?: boolean } = {},
 ) {
   const email = `${name}-${++seq}@add.test`
   const hash = opts.password === false ? undefined : await Bun.password.hash(PW)
@@ -78,6 +79,7 @@ async function person(
     password: hash,
     passwordSetBy: hash ? 'admin' : undefined,
     isActive: true,
+    emailVerified: opts.proven ?? true,
     oauthProviders: opts.google ? [{ provider: 'google', providerId: `g-${email}`, verified: true, linkedAt: new Date() }] : [],
   })
   const members: Record<string, any> = {}
@@ -111,6 +113,34 @@ async function shops() {
   const staff = await person('staff', [{ org: A, role: 'member' }])
   return { A, B, actor, staff, actorB: await sessionIn(actor.email, B) }
 }
+
+describe('#1411 mend 4 (finding 6): an account whose address nothing proved', () => {
+  it('gets no new membership by an add: the one answer, invite_instead, and the invitation proves the address', async () => {
+    const A = await org('shop-a')
+    const B = await org('shop-b')
+    const actor = await person('owner', [{ org: A }, { org: B }])
+    const staff = await person('staff', [{ org: A, role: 'member' }], { proven: false })
+    const actorB = await sessionIn(actor.email, B)
+    const res = await add(actorB, B, { email: staff.email })
+    // The same answer as no account: the dialog offers the invitation, whose acceptance mails a code to the address.
+    expect([res.status, res.body?.code]).toEqual([422, 'invite_instead'])
+    expect(await User.exists({ orgId: B._id, identityId: staff.identity._id })).toBeNull()
+    // Proven, the same person is added at once.
+    await Identity.updateOne({ _id: staff.identity._id }, { $set: { emailVerified: true } }).exec()
+    expect((await add(actorB, B, { email: staff.email })).status).toBe(200)
+    expect(await User.exists({ orgId: B._id, identityId: staff.identity._id, isActive: true })).toBeTruthy()
+  })
+
+  it('a switched-off membership of theirs here is switched on as the Users page would: nothing new is attached', async () => {
+    const A = await org('shop-a')
+    const B = await org('shop-b')
+    const actor = await person('owner', [{ org: A }, { org: B }])
+    const staff = await person('staff', [{ org: A, role: 'member' }, { org: B, role: 'member', active: false }], { proven: false })
+    const actorB = await sessionIn(actor.email, B)
+    const res = await add(actorB, B, { email: staff.email })
+    expect([res.status, res.body?.reactivated]).toEqual([200, true])
+  })
+})
 
 describe('adding someone the actor already works with', () => {
   it('makes the membership with the chosen role, its history entry, an operator code and the audit row; the person can enter the org at once', async () => {

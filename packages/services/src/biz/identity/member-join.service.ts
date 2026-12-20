@@ -4,7 +4,7 @@ import type { ClientSession } from 'mongoose'
 import { homeOf } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { bornMembership } from '../replication/apply.js'
-import { IdentityError, JOIN_WAIT_MS, endCredentialsOf } from './identity.service.js'
+import { IdentityError, JOIN_WAIT_MS, addressTurns } from './identity.service.js'
 import { forgetIdentity } from './session.service.js'
 import { inTransaction } from '../transaction.js'
 import { PERSON_FIELDS, identityChangeOf, type IdentityChange } from './identity-feed.service.js'
@@ -102,7 +102,7 @@ export interface MemberReset {
  *
  * B40 (mend 6): for a member's invitation the confirmation TAKES THE ACCOUNT OVER, in the same transaction (`reset`):
  * the person's password becomes the new one they chose at the confirmation (`passwordSetBy: self`), their address is
- * proven (`emailVerified`), every provider link goes, `tokenVersion` moves, and {@link endCredentialsOf} revokes every
+ * proven (`emailVerified`), every provider link goes, `tokenVersion` moves, and `endCredentialsOf` revokes every
  * refresh family, removes every on-prem credential and ends every open reset, activation and confirmation token. So
  * whoever set a credential on the account before (an administrator's "Add user", someone who changed its password, a
  * session) holds nothing once the join is recorded, whatever the order in which those credentials were set. The join is
@@ -136,23 +136,16 @@ export async function acceptNodeInvite(
       // `updatedAt` at the least, or the reset of a member's confirmation), so that it meets an admin's edit of the same
       // person.
       const asRead = { _id: identity._id, tokenVersion: identity.tokenVersion ? identity.tokenVersion : { $in: [0, null] }, email: identity.email }
+      // #1411 (mend 4): the reset is a proof by mail, through the one function every proof goes through
+      // (`identity.service.ts#addressTurns`), on the person as the acceptance read them.
       const held = reset
-        ? await Identity.updateOne(
-          asRead,
-          {
-            $set: { password: reset.passwordHash, passwordSetBy: 'self', passwordChangedAt: now, emailVerified: true, emailVerifiedAt: now, oauthProviders: [] },
-            $unset: { passwordSetByOrgId: 1 },
-            $inc: { tokenVersion: 1 },
-          },
-          { session },
-        ).exec()
-        : await Identity.updateOne(
+        ? await addressTurns(identity._id, { kind: 'mail', mailedTo: identity.email, passwordHash: reset.passwordHash, asRead: { tokenVersion: asRead.tokenVersion } }, session, now)
+        : (await Identity.updateOne(
           asRead,
           [{ $set: { updatedAt: { $add: [{ $max: ['$updatedAt', '$$NOW'] }, 1] } } }],
           { session, timestamps: false },
-        ).exec()
-      if (!held.matchedCount) throw changed
-      if (reset) await endCredentialsOf(identity._id, now, session, { password: reset.passwordHash, tokens: true })
+        ).exec()).matchedCount > 0
+      if (!held) throw changed
       return row
     }, { attempts: 1 })
   } catch (err) {

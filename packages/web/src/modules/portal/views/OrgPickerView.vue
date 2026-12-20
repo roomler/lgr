@@ -54,18 +54,31 @@
         <template v-if="invitations.length">
           <div class="text-overline mt-4">{{ $t('orgSwitcher.invitations') }}</div>
           <v-list lines="two" class="py-0">
-            <v-list-item v-for="i in invitations" :key="i.code" rounded="lg" :disabled="!!busy && busy !== i.code">
+            <v-list-item v-for="i in invitations" :key="invitationKey(i)" rounded="lg" :disabled="!!busy && busy !== invitationKey(i)">
               <template #prepend>
                 <span class="org-initials org-initials--invite mr-4">{{ initials(i.name) }}</span>
               </template>
               <v-list-item-title class="font-weight-medium">{{ i.name }}</v-list-item-title>
               <v-list-item-subtitle>{{ roleLabel(i.role) }}</v-list-item-subtitle>
-              <!-- #1411 (mend 3): the address is not proven yet; the invitation page mails a code to it before it accepts. -->
+              <!-- #1411 (mend 3): the address is not proven yet; the invitation page mails a code to it before it accepts.
+                   Mend 4: listed without its code, so it is opened from the mail to the address, mailed again on request. -->
               <v-list-item-subtitle v-if="i.confirmAddress" class="text-warning" data-testid="org-picker-confirm-address">
-                {{ $t('orgSwitcher.confirmAddress') }}
+                {{ $t(mailed.has(invitationKey(i)) ? 'orgSwitcher.inviteMailed' : 'orgSwitcher.confirmAddress') }}
               </v-list-item-subtitle>
               <template #append>
-                <v-btn color="primary" variant="tonal" size="small" :loading="busy === i.code" @click="join(i)">
+                <v-btn
+                  v-if="i.confirmAddress"
+                  color="primary"
+                  variant="tonal"
+                  size="small"
+                  :loading="busy === invitationKey(i)"
+                  :disabled="mailed.has(invitationKey(i))"
+                  data-testid="org-picker-mail-invite"
+                  @click="mailIt(i)"
+                >
+                  {{ $t('orgSwitcher.mailInvite') }}
+                </v-btn>
+                <v-btn v-else color="primary" variant="tonal" size="small" :loading="busy === invitationKey(i)" @click="join(i)">
                   {{ $t('orgSwitcher.join') }}
                 </v-btn>
               </template>
@@ -111,7 +124,9 @@ import EnvBadge from 'ui-shell/components/EnvBadge'
 import {
   acceptInvite,
   fetchMyOrgs,
+  invitationKey,
   isPendingJoin,
+  mailInvitation,
   refusalCode,
   switchOrg,
   type Invitation,
@@ -198,12 +213,26 @@ async function choose(o: OrgChoice) {
   }
 }
 
-async function join(i: Invitation) {
-  // #1411 (mend 3): accepting it mails a code to the address, which the invitation page asks for: go there to accept.
-  if (i.confirmAddress) {
-    router.push({ name: 'invite', params: { code: i.code } })
-    return
+/** #1411 (mend 4): the invitations mailed again from this page: each says so, and is not mailed twice from here. */
+const mailed = ref(new Set<string>())
+
+/** #1411 (mend 4): an invitation listed without its code: mail it to the address again, to be opened from there. */
+async function mailIt(i: Invitation) {
+  if (!i.inviteId) return
+  busy.value = invitationKey(i)
+  error.value = ''
+  try {
+    await mailInvitation(i.inviteId)
+    mailed.value = new Set([...mailed.value, invitationKey(i)])
+  } catch (err) {
+    fail(err)
+  } finally {
+    busy.value = ''
   }
+}
+
+async function join(i: Invitation) {
+  if (!i.code) return
   busy.value = i.code
   error.value = ''
   try {

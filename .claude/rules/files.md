@@ -212,7 +212,13 @@ nightly run. Requires the Drive API enabled on the client's project.
   each live row as the bundle holds it (`org-drop.service.ts#planOrgDrop`): a random stand-in reads as a changed row.
 - ⚠ **A bundle this server did not make restores no invitation** (#1411 mend 3, `restore-bounds.ts#UNTRUSTED_RESTORE_SKIPS`),
   nor its join records. After a total loss of the database every bundle is such a bundle (`BackupRun` and `RestoreRun`
-  went with it): people prove their address by a reset, and the org invites again (`access.md`, #1411).
+  went with it): people prove their address by a reset, and the org invites again (`access.md`, #1411). Its inspection
+  and report name the people it adds (count; addresses in `admits.addresses`, shown only to a system administrator)
+  and the roles it adds (#1411 mend 4, `restore-bounds.ts#untrustedAdmits`).
+- ⚠ **A restored invitation never takes the bundle's stand-in as its code** (#1411 mend 4, probe F): any restore,
+  trusted or not, writes each with a fresh random code (`restore-bounds.ts#restoredInvites`; a live row keeps its own),
+  `inviteDao.findByCode` refuses a `withheld-` code, and the administrator's list never shows one. A fresh code rather
+  than a revoked row: the row's history, role and a server's join under it stay, read by `_id` and `proposalId`.
 
 - **A role-holder restores too** (owner, 2026-12-13, FR-13.26 P2): `backup.restore`, owner-granted (`access.md`),
   admits to every §5.7 route beside the allow-list (`backup.controller#requireRestorer`), and `/runs` to pick a run.

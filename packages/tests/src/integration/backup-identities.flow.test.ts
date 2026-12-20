@@ -328,9 +328,14 @@ describe('#1411: a person comes back with credentials only from a bundle this se
 
     const inspection: any = await inspectBundle(a.orgId, { type: 'path', path }, a.actor)
     expect(inspection.warnings.join(' ')).toContain('this server did not make this bundle')
+    // #1411 (mend 4, finding 3): the operator sees whom it lets in: one person (Ana is live), by address, before the apply.
+    expect(inspection.admits).toEqual({ people: 1, addresses: ['lena.forged@people.test'], roles: [] })
+    expect(inspection.warnings.join(' ')).toContain('restoring it adds 1 people')
+    expect(inspection.warnings.join(' ')).not.toContain('lena.forged@people.test')
     const applied: any = await applyRestore(a.orgId, { type: 'path', path }, { mode: 'merge', inspectionId: String(inspection._id), actor: a.actor })
     expect(applied.status).toBe('completed')
     expect(applied.warnings.join(' ')).toContain('this server did not make this bundle')
+    expect(applied.admits).toEqual({ people: 1, addresses: ['lena.forged@people.test'], roles: [] })
 
     const lena: any = await Identity.findById(planted).select('+password').lean().exec()
     expect([lena.email, lena.password, lena.passwordSetBy, lena.emailVerified, lena.emailVerifiedAt, lena.oauthProviders])
@@ -409,6 +414,9 @@ describe('#1411: a person comes back with credentials only from a bundle this se
 
     const inspection: any = await inspectBundle(a.orgId, { type: 'path', path }, a.actor)
     expect(inspection.warnings.join(' ')).toContain('its invitations, desktop keys and enrolment codes are not restored')
+    // #1411 (mend 4, finding 3): the role it adds is named before the apply, so the operator sees what it admits.
+    expect(inspection.admits).toEqual({ people: 0, addresses: [], roles: [{ id: shadowRole, name: 'Shadow' }] })
+    expect(inspection.warnings.join(' ')).toContain('1 roles (Shadow)')
     for (const mode of ['merge', 'replace'] as const) {
       const fresh: any = mode === 'merge' ? inspection : await inspectBundle(a.orgId, { type: 'path', path }, a.actor)
       const applied: any = await applyRestore(a.orgId, { type: 'path', path }, {

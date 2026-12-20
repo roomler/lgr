@@ -32,7 +32,10 @@ export interface OrgChoice {
 }
 
 export interface Invitation {
-  code: string
+  /** The invitation's code. #1411 (mend 4): absent when `confirmAddress`: that code goes only by mail to the address. */
+  code?: string
+  /** #1411 (mend 4): an invitation listed without its code (`confirmAddress`): mailed again by {@link mailInvitation}. */
+  inviteId?: string
   orgId: string
   name: string
   slug: string
@@ -40,9 +43,20 @@ export interface Invitation {
   expiresAt?: string | null
   /**
    * #1411 (mend 3): the person's address is not proven yet, so accepting this invitation mails a code to it first, and
-   * the invitation page asks for that code (and a new password). The picker sends the person there.
+   * the invitation page asks for that code (and a new password). #1411 (mend 4): it comes without its code, so the
+   * person opens it from the mail to their address; the picker offers to mail it again ({@link mailInvitation}).
    */
   confirmAddress?: boolean
+}
+
+/** An invitation's key in a list: its code, or (one listed without it, #1411 mend 4) its id. */
+export function invitationKey(i: Pick<Invitation, 'code' | 'inviteId'>): string {
+  return i.code ?? i.inviteId ?? ''
+}
+
+/** #1411 (mend 4): mail an invitation pinned to the person's address to that address again. The same answer always. */
+export async function mailInvitation(inviteId: string): Promise<void> {
+  await httpClient.post(`/auth/invitations/${encodeURIComponent(inviteId)}/mail`)
 }
 
 /** What switch, join and new org answer: an ordinary org session in the org entered. */

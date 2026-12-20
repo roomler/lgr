@@ -14,7 +14,8 @@
  */
 
 import { mongoose } from 'db/connection'
-import { BackupRun, Identity, RestoreRun, User } from 'db/models'
+import { BackupRun, Identity, Invite, RestoreRun, Role, User } from 'db/models'
+import { isWithheldInviteCode, newInviteCode } from '../../dao/invite.dao.js'
 import { PEOPLE_MODEL, bundleExclusion, tenantCollections } from './backup-bundle.service.js'
 import type { BackupBundleManifest } from './backup-bundle.types.js'
 
@@ -201,6 +202,48 @@ export interface UntrustedLinks {
   /** The ids of the people this restore inserted, filled as it inserts them (`applyRestore`'s own list). */
   inserted: readonly unknown[]
   live: ReadonlyMap<string, string>
+  /** #1411 (mend 4): what the bundle lets in ({@link untrustedAdmits}), for the inspection's and the report's row. */
+  admits: UntrustedAdmits
+}
+
+/** #1411 (mend 4): the people and the roles an operator's restore of a bundle this server did not make adds. */
+export interface UntrustedAdmits {
+  people: number
+  /** The people's addresses: only a system administrator (the operator) is shown them. */
+  addresses: string[]
+  roles: Array<{ id: string; name: string }>
+}
+
+/**
+ * #1411 (mend 4, finding 3): whom and what a bundle this server did not make lets in, read before a single write, so that
+ * the operator sees what they admit: the people it adds (a person of the bundle this server does not hold, and whose
+ * address no person here has: `restorePeople` inserts exactly those) and the roles it adds to the org (a role of the
+ * bundle the org does not hold). Each person comes in with no credential (`withoutCredentials`), and each role reaches
+ * only this org; the operator still decides whether these people belong in it.
+ */
+export async function untrustedAdmits(byCollection: Map<string, any[]>, orgId: string): Promise<UntrustedAdmits> {
+  const valid = (docs: any[]) => docs.map(d => String(d?._id ?? '')).filter(id => mongoose.Types.ObjectId.isValid(id))
+  const people = byCollection.get(PEOPLE_MODEL) ?? []
+  const held = new Set((await Identity.find({ _id: { $in: valid(people) } }, { _id: 1 }).lean().exec()).map(p => String(p._id)))
+  const absent = people.filter(d => !held.has(String(d?._id ?? '')))
+  const emails = [...new Set(absent.map(d => String(d?.email ?? '').trim().toLowerCase()).filter(Boolean))]
+  const taken = new Set((emails.length ? await Identity.find({ email: { $in: emails } }, { email: 1 }).lean().exec() : []).map(p => p.email))
+  const addresses = emails.filter(e => !taken.has(e)).sort()
+  const roles = byCollection.get('Role') ?? []
+  const live = new Set((await Role.find({ orgId, _id: { $in: valid(roles) } }, { _id: 1 }).lean().exec()).map(r => String(r._id)))
+  return {
+    people: addresses.length,
+    addresses,
+    roles: roles.filter(r => !live.has(String(r?._id ?? ''))).map(r => ({ id: String(r?._id ?? ''), name: String(r?.name ?? '') })),
+  }
+}
+
+/** #1411 (mend 4): the warning that says what {@link untrustedAdmits} found, by count and role name (no address). */
+export function admitsWarning(a: UntrustedAdmits): string | null {
+  if (!a.people && !a.roles.length) return null
+  const roles = a.roles.length ? `${a.roles.length} roles (${a.roles.map(r => r.name || r.id).join(', ')})` : 'no role'
+  return `${PEOPLE_MODEL}: this server did not make this bundle, and restoring it adds ${a.people} people (their addresses ` +
+    `are listed in this report for a system administrator) and ${roles} to this organisation: restore it only if they belong here`
 }
 
 const mayLink = (doc: any, links: UntrustedLinks) =>
@@ -280,7 +323,10 @@ export async function untrustedPlan(
   if (why && opts.refuse) throw new Error(why)
   if (why) warnings.push(why)
   const members = await User.find({ orgId: opts.orgId }, { identityId: 1 }).lean().exec()
-  return { inserted: opts.inserted, live: new Map(members.map(u => [String(u._id), String(u.identityId ?? '')])) }
+  const admits = await untrustedAdmits(byCollection, opts.orgId)
+  const said = admitsWarning(admits)
+  if (said) warnings.push(said)
+  return { inserted: opts.inserted, live: new Map(members.map(u => [String(u._id), String(u.identityId ?? '')])), admits }
 }
 
 /**
@@ -297,10 +343,30 @@ export async function sectionToWrite(
   warnings: string[],
 ): Promise<any[] | null> {
   if (how.bounded && (await keptSection(name, docs, orgId, results))) return null
-  if (!how.untrusted) return docs
-  if (UNTRUSTED_RESTORE_SKIPS.has(name) && (await keptSection(name, docs, orgId, results))) return null
-  if (name !== 'User') return docs
+  if (how.untrusted && UNTRUSTED_RESTORE_SKIPS.has(name) && (await keptSection(name, docs, orgId, results))) return null
+  if (name === 'Invite') return restoredInvites(docs, orgId)   // #1411 (mend 4), any restore
+  if (!how.untrusted || name !== 'User') return docs
   const unlinked = unlinkedByUntrusted(docs, how.untrusted)
   if (unlinked) warnings.push(`User: ${unlinked} memberships of this bundle name a person who is already on this server, and were restored with no person: invite them again`)
   return docs.map(d => untrustedMembership(d, how.untrusted!))
+}
+
+/**
+ * #1411 (mend 4, review 3's probe F): the invitations a restore writes, trusted or not. A bundle holds no invitation's
+ * code, only a stand-in (`backup-bundle.service.ts#withheldInviteCode`), and the stand-in is in every copy of the bundle:
+ * restored as the row's code, whoever holds the file (a former administrator, a leaked copy) accepted the invitation by
+ * it. So each restored invitation gets a FRESH random code (`invite.dao.ts#newInviteCode`), unless the org still holds
+ * that very invitation, whose live code it keeps (a replace rewrites the row; a merge never writes a present one).
+ *
+ * A fresh code rather than a revoked row: the row keeps everything the org's record and its readers need (who was
+ * invited, by whom, with which role, its uses, a server's join under it, read by `_id` and `proposalId`, never by code),
+ * and a live invitation stays usable by the only person who can see its new code, the org's administrator (the list
+ * shows it, and sends it again). A revoked row would end every join a server still waits to take under it. The code
+ * mailed before is gone with the old row: its holder asks for the invitation again, as after any lost invitation.
+ */
+export async function restoredInvites(docs: any[], orgId: string): Promise<any[]> {
+  const ids = docs.map(d => String(d?._id ?? '')).filter(id => mongoose.Types.ObjectId.isValid(id))
+  const live = ids.length ? await Invite.find({ orgId, _id: { $in: ids } }, { code: 1 }).lean().exec() : []
+  const kept = new Map(live.filter(r => r.code && !isWithheldInviteCode(r.code)).map(r => [String(r._id), r.code]))
+  return docs.map(d => ({ ...d, code: kept.get(String(d?._id ?? '')) ?? newInviteCode() }))
 }

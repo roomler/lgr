@@ -550,3 +550,44 @@ or leaves the install in a backup, and proving an address always needs something
 - Tests: `address-confirmation.flow.test.ts` (probe B and its variants), `backup-identities.flow.test.ts` (probe A over
   a built bundle; an untrusted bundle's invitations), `unproven-address.flow.test.ts` (probes C and D, the hashed code,
   the throttle's keys). Tests read a code from the mail (`helpers/mailbox.ts`): the database holds only its hash.
+
+### Mend 4: a proof or a change of address ends what came before it (2026-12-20, #1411)
+
+The third review found a provider link that crossed a change of address and a proof. The coordinator's ruling: at a
+person's first proof of an address, by mail or by provider, every credential ends except the one making the proof; a
+change of the address is the same in reverse (every provider link and session ends, the new address is unproven); one
+function does both, and every proof and every change goes through it.
+
+- **Probes E and E2** (finding 1, which blocked): Mallory, an administrator of E, adds an account at her second address
+  m2 and signs in there with her Google, a verified link. She changes the account's address to lena@x. Lena proves
+  lena@x (a reset, or her own Google) and joins her employer X. The change kept every link, and each proof dropped only
+  UNverified ones, so Mallory's Google signed her in to Lena's account, X included. Now `identity.service.ts#addressTurns`
+  takes a `mail` proof, a `provider` proof (keeping only the provider account making it), an administrator's switch-on
+  of a registrant (`registrant`, no proof) and a `change`; each drops every provider link, the person's and the
+  memberships', and ends every session. Its callers: `provenByMail` (activations, the first-proof reset, the invitation's
+  address code), `provenByProvider`, B40's member confirmation, `adminActivated`, the admin's address edit and the
+  feed's (`afterPersonChange`, whose sessions end by the version lgrai.app sends). A change keeps the password and the
+  on-prem credentials: the staff an administrator manages sign in with them, and the first proof of the new address ends
+  them. A move carries `emailVerified` with the `email` of the same row, and keeps a person it holds as they are, so no
+  proof crosses a change there; it needed no change.
+- **A trusted restore brought back an invitation whose code was the bundle's stand-in** (finding 2, probe F). The stand-in
+  is in every copy of the bundle, so whoever held the file joined by it. Every restore now gives each restored
+  invitation a fresh random code (a live row keeps its own), `findByCode` refuses a `withheld-` code and the list never
+  shows one. A fresh code, not a revoked row: the row keeps its record, its role and a server's join under it, which are
+  read by `_id` and `proposalId`, and the administrator, the one person who sees the new code, can still send it.
+- **An untrusted restore says what it lets in** (finding 3): its inspection and its report name the people it adds (a
+  count in the warnings, the addresses in `admits.addresses`, shown only to a system administrator) and the roles it
+  adds, by name.
+- **`/auth/activate/resend`** (finding 4) is limited per address and per IP, as a reset request is.
+- **Same-IP lock-out** (finding 5): the activation route reads the lock only after a code was refused, so a correct code
+  always passes, even from an address that an office's other user locked by mistyping.
+- **An unproven account added at once** (finding 6): "Add a person you work with" makes no new membership for an address
+  nothing proved (`invite_instead`, and the dialog offers the invitation, whose acceptance mails the code). Refused
+  rather than confirmed by a mailed code: the person is not there at the add to type it, and the invitation already
+  does exactly that. A switched-off membership of theirs is switched on as the Users page would. `/auth/orgs` lists an
+  invitation that asks the address confirmed first by its id, without its code; the picker mails it to the address
+  again (`POST /auth/invitations/:inviteId/mail`).
+- Tests: `address-turns.flow.test.ts` (probes E and E2, each proof alone, the switch-on, the feed's change, a
+  membership with no person, the resend limit, the list without the code), `restore-invite-codes.flow.test.ts` (probe
+  F, a replace, a row that holds a stand-in), `backup-identities.flow.test.ts` (what an untrusted bundle admits),
+  `unproven-address.flow.test.ts` (a correct code from a locked address), `add-existing-member.flow.test.ts`.

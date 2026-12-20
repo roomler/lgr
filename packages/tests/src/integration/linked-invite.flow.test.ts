@@ -884,6 +884,8 @@ describe('B40, the cloud: an invitation that names a membership its server holds
     // The route writes the edited membership's own address (`user.controller`).
     await User.updateOne({ _id: lenaThere._id }, { $set: { email: 'lena-elsewhere@mail.test' } })
     await applyAdminIdentityEdit((await User.findById(lenaThere._id).exec())!, String(own._id), { email: lena.email })
+    // #1411 (mend 4): a change of the address ends every session too; she signs in again.
+    token = await signIn(s, lena.email)
     expect(await confirm(code)).toEqual([409, 'confirmation_spent'])
     await unrecorded()
     // Used once: once it went through, the same code takes nothing again.
@@ -931,7 +933,8 @@ describe('B40, the cloud: an invitation that names a membership its server holds
     const invitationsOf = async (email: string) => ((await (await call(s.app, 'GET', '/api/auth/orgs', await signIn(s, email))).json()) as any).invitations as any[]
     expect(await invitationsOf(lena.email)).toEqual([])
     await aCloudPerson(plain.targetEmail)
-    expect((await invitationsOf(plain.targetEmail)).map(i => i.code)).toEqual([other.code])
+    // #1411 (mend 4): to a person whose address nothing proved, by its id: its code goes only by mail to the address.
+    expect((await invitationsOf(plain.targetEmail)).map(i => [i.inviteId, i.code])).toEqual([[String(other._id), undefined]])
     // A backup of the organisation: the member's invitation keeps no code that admits anyone, nor (#1411 mend 3) any other.
     const dir = mkdtempSync(join(tmpdir(), 'lgr-b40-bundle-'))
     const savedDir = config.upload.dir

@@ -1,10 +1,11 @@
 import { createHash, randomBytes } from 'crypto'
 import { RoleRefusal, assertAssignable, assignRole, defaultRoleOf, giveStartingRole, startingRoleOf } from '../access/role.service.js'
 import { config } from 'config'
-import { AuthToken, Identity, Org, Role, User, type IIdentity, type IInvite, type IOrg, type IUser } from 'db/models'
+import { AuthToken, Identity, Invite, Org, Role, User, type IIdentity, type IInvite, type IOrg, type IUser } from 'db/models'
 import { homeNewOrg, homeScope, isHomeHere, unhomeNewOrg } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
-import { inviteDao } from '../../dao/invite.dao.js'
+import { inviteDao, isWithheldInviteCode } from '../../dao/invite.dao.js'
+import { mailInvite } from '../invite-email.service.js'
 import { sendEmail, withoutLink } from '../email.service.js'
 import { allocateOperatorCode } from '../sequence.service.js'
 import { defaultOrgSettings, provisionNewOrg } from '../auth.service.js'
@@ -417,6 +418,27 @@ async function confirmAddressByInvite(
   return { joined: 'here', org: joined.org, member: joined.member, identity: fresh }
 }
 
+/**
+ * #1411 (mend 4): mail an invitation pinned to the person's own address to that address again (the org picker lists one
+ * that asks the address confirmed first without its code: `auth.controller.ts#invitationsFor`). Only an open invitation
+ * pinned to their address, not a member's (B40's goes by its own mail) and not a bundle's stand-in; anything else mails
+ * nothing, and the route answers the same. Resolves to nothing.
+ */
+export async function mailOwnInvitation(identityId: unknown, inviteId: string): Promise<void> {
+  if (isLinkedMaster() || !/^[0-9a-f]{24}$/i.test(inviteId)) return
+  const identity = await Identity.findById(identityId, { email: 1 }).lean().exec()
+  if (!identity) return
+  const invite = await Invite.findOne({ _id: inviteId, targetEmail: identity.email, status: 'active', existingMember: { $ne: true } })
+    .collation({ locale: 'en', strength: 2 })
+    .exec()
+  if (!invite || !inviteDao.validate(invite).valid || isWithheldInviteCode(invite.code)) return
+  const org = await Org.findById(invite.orgId).exec()
+  if (!org) return
+  const inviter = invite.inviterId ? await User.findOne({ _id: invite.inviterId, orgId: invite.orgId }, { firstName: 1, lastName: 1 }).lean().exec() : null
+  const inviterName = `${inviter?.firstName ?? ''} ${inviter?.lastName ?? ''}`.trim() || org.name
+  await mailInvite(invite, { _id: org._id, name: org.name, settings: { locale: org.settings?.locale, timezone: org.settings?.timezone } }, inviterName)
+}
+
 /** Who adds a person (`addExistingMember`): the session's membership (`id`), its person (`iid`) and its role's grant. */
 export type AddingActor = Parameters<typeof assignRole>[0] & { iid?: string }
 
@@ -436,6 +458,13 @@ export type AddingActor = Parameters<typeof assignRole>[0] & { iid?: string }
  * No seat limit: an accepted invitation applies none (`subscription.maxUsers` is read by no path that adds a person).
  * Rule 3 (a credential the person owns) is not asked: the person does not act here, the actor does, and the staff an
  * owner adds were given their passwords by an administrator.
+ *
+ * #1411 (mend 4, finding 6): a person whose address nothing proved (`emailVerified` not true) gets no NEW membership
+ * here: the same answer, `invite_instead`, and the dialog offers the invitation with the same address and role. An
+ * account at an address proves nothing of its mailbox (`confirmsAddressFirst`): attached at once, the org's data would
+ * reach whoever holds the account, and nobody is there at the add to type a mailed code. The invitation asks that code
+ * at its acceptance, and proves the address. A membership of theirs here that was switched off is switched on as the
+ * Users page switches one on (`adminActivated`'s rules): nothing new is attached.
  */
 export async function addExistingMember(
   actor: AddingActor,
@@ -456,6 +485,7 @@ export async function addExistingMember(
     throw new IdentityError('already_member')
   }
   if (!identity || !(await worksWith(actor.iid, identity._id, org._id))) throw new IdentityError('invite_instead')
+  if (!here && identity.emailVerified !== true) throw new IdentityError('invite_instead')
 
   const start = await startingRoleOf(org._id, { roleId })
   let member: IUser

@@ -13,11 +13,11 @@ import { sendEmail, withoutLink } from './email.service.js'
 import { allocateOperatorCode } from './sequence.service.js'
 import {
   IdentityError,
+  addressTurns,
   canOrgAdminManageCredentials,
   createIdentity,
   discardIdentity,
   emailInUse,
-  endCredentialsOf,
   normalizeEmail,
   provenByMail,
 } from './identity/identity.service.js'
@@ -707,11 +707,11 @@ async function mailMembershipLink(user: IUser): Promise<void> {
  * person went live, unproven, with P, and Mallory signed in as Lena and took the invitations meant for her. So when the
  * address is unproven and the password is the registrant's (`registration`, or `self` on a person who never activated:
  * how a registration marked it before mend 2), in one transaction: that password goes (and its legacy copies),
- * `tokenVersion` moves, every refresh family is revoked, every on-prem credential tombstoned, and a provider link nobody
- * confirmed dropped (`endCredentialsOf`). The person is then mailed the activation link, and chooses their password
- * through it (`provenByMail`), or proves the address by a provider. A password an administrator set (`admin`) or the
- * migration carried (`legacy`) is left as it is: that is how an organisation's staff sign in today. Never throws: the
- * switch-on is done.
+ * `tokenVersion` moves, every refresh family is revoked, every on-prem credential tombstoned, and every provider link
+ * dropped, verified ones too (`identity.service.ts#addressTurns`, `registrant`, #1411 mend 4). The person is then
+ * mailed the activation link, and chooses their password through it (`provenByMail`), or proves the address by a
+ * provider. A password an administrator set (`admin`) or the migration carried (`legacy`) is left as it is: that is how
+ * an organisation's staff sign in today. Never throws: the switch-on is done.
  */
 export async function adminActivated(member: IUser, orgId: string): Promise<void> {
   try {
@@ -722,21 +722,10 @@ export async function adminActivated(member: IUser, orgId: string): Promise<void
     const registrants = person.emailVerified !== true && !!person.password && (person.passwordSetBy === 'registration' || person.passwordSetBy === 'self')
     const now = new Date()
     const live = await inTransaction(async session => {
-      const r = await Identity.updateOne(
-        { _id: person._id, isActive: false, ...(registrants ? { emailVerified: { $ne: true }, passwordSetBy: person.passwordSetBy } : {}) },
-        registrants
-          ? {
-            $set: { isActive: true },
-            $unset: { password: 1, passwordSetBy: 1, passwordSetByOrgId: 1 },
-            $inc: { tokenVersion: 1 },
-            $pull: { oauthProviders: { verified: { $ne: true } } },
-          }
-          : { $set: { isActive: true } },
-        { session },
-      ).exec()
-      if (!r.modifiedCount) return false
-      if (registrants) await endCredentialsOf(person._id, now, session, { password: null })
-      return true
+      // #1411 (mend 4): the registrant's password, and every provider link, through the one function a proof uses.
+      if (registrants) return addressTurns(person._id, { kind: 'registrant', passwordSetBy: person.passwordSetBy }, session, now)
+      const r = await Identity.updateOne({ _id: person._id, isActive: false }, { $set: { isActive: true } }, { session }).exec()
+      return r.modifiedCount > 0
     })
     if (!live) return
     forgetIdentity(person._id)

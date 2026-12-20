@@ -65,7 +65,8 @@
         <template v-if="switches && invitations.length">
           <v-divider class="my-1" />
           <v-list-subheader>{{ $t('orgSwitcher.invitations') }}</v-list-subheader>
-          <v-list-item v-for="i in invitations" :key="i.code" :disabled="!!busy && busy !== i.code">
+          <!-- #1411 (mend 4): an invitation that asks the address confirmed first comes without its code: the picker mails it. -->
+          <v-list-item v-for="i in invitations.filter(x => x.code)" :key="i.code" :disabled="!!busy && busy !== i.code">
             <template #prepend>
               <span class="org-initials org-initials--invite mr-3">{{ initials(i.name) }}</span>
             </template>
@@ -269,13 +270,15 @@ function choose(o: OrgChoice) {
 }
 
 function join(i: Invitation) {
+  if (!i.code) return
+  const code = i.code
   guarded(async () => {
-    busy.value = i.code
+    busy.value = code
     try {
-      const answer = await acceptInvite(i.code)
+      const answer = await acceptInvite(code)
       if (isPendingJoin(answer)) {
         // FR-20 B29: a server's invitation. The tab stays where it is; its server adds the person later.
-        invitations.value = invitations.value.filter(x => x.code !== i.code)
+        invitations.value = invitations.value.filter(x => x.code !== code)
         accepted.value = answer.org?.name || i.name
         busy.value = ''
         return

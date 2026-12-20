@@ -116,6 +116,12 @@ export interface IRestoreRun extends Document {
   rollbackDetail?: string
   /** Non-fatal observations: an older bundle, a `differing` count Merge left alone, and so on. */
   warnings: string[]
+  /**
+   * #1411 (mend 4): what an operator's restore of a bundle this server did not make lets in: the people it adds (their
+   * count, and their addresses, which only a system administrator is shown: `backup.controller.ts#forViewer`) and the
+   * roles it adds (`restore-bounds.ts#untrustedAdmits`). Absent for a bundle this server made.
+   */
+  admits?: { people: number; addresses: string[]; roles: Array<{ id: string; name: string }> }
   error?: string
   /** Who did it. A restore always has a human actor — the scheduler never restores. */
   actorUserId?: Types.ObjectId
@@ -187,6 +193,10 @@ const restoreRunSchema = new Schema<IRestoreRun>(
     rolledBack: Boolean,
     rollbackDetail: String,
     warnings: [String],
+    admits: {
+      type: new Schema({ people: Number, addresses: [String], roles: [{ _id: false, id: String, name: String }] }, { _id: false }),
+      default: undefined,
+    },
     error: String,
     actorUserId: { type: Schema.Types.ObjectId, ref: 'User' },
     actorEmail: String,

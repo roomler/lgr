@@ -36,6 +36,7 @@ import {
   changeOwnName,
   changePassword,
   createOrgForPerson,
+  mailOwnInvitation,
   requestPasswordReset,
   resetPassword,
 } from 'services/biz/identity/account.service'
@@ -47,7 +48,12 @@ import {
   recordPasswordResetRequest,
   activationRetryAfterSeconds,
   recordActivationFailure,
+  activationResendRetryAfterSeconds,
+  recordActivationResend,
+  inviteMailRetryAfterSeconds,
+  recordInviteMail,
 } from 'services/biz/login-throttle.service'
+import { isWithheldInviteCode } from 'services/dao/invite.dao'
 import { clientIp } from '../auth/client-ip.js'
 import { frontSource } from '../front/front-guard.js'
 import { isLinkedMaster, linkedServer } from 'services/biz/node/link'
@@ -114,7 +120,10 @@ async function signInAfterActivation(
  * Open invitations pinned to this address, with their org: what the person may join. #1411 (mend 3): to a person whose
  * address nothing proved, each is marked `confirmAddress` ("Confirm your address to accept"): accepting it mails a code
  * to the address, and only that code with the password they choose accepts it (`account.service.ts#confirmsAddressFirst`).
- * The code of the invitation alone admits nobody there, so listing it hands the account's holder nothing.
+ * #1411 (mend 4): such an invitation is listed WITHOUT its code: the account's holder may not be the mailbox's reader,
+ * and the code is the invitation's credential, which goes only by mail to its address. It names its `inviteId`, by which
+ * the person asks for the invitation to be mailed again (`POST /auth/invitations/:inviteId/mail`). A bundle's stand-in
+ * (`withheld-…`, a restore before mend 4) is no invitation, and is not listed.
  */
 async function invitationsFor(identity: Pick<IIdentity, 'email' | 'emailVerified'>) {
   // B29: on a linked server an invitation is accepted on the cloud, and a row of this server admits nobody.
@@ -138,9 +147,9 @@ async function invitationsFor(identity: Pick<IIdentity, 'email' | 'emailVerified
   const roles = roleIds.length ? await Role.find({ _id: { $in: roleIds } }, { name: 1, isBuiltin: 1, templateKey: 1 }).lean().exec() : []
   const roleOf = new Map(roles.map(r => [String(r._id), roleDisplay(r)]))
   return invites
-    .filter(i => byId.has(String(i.orgId)))
+    .filter(i => byId.has(String(i.orgId)) && !isWithheldInviteCode(i.code))
     .map(i => ({
-      code: i.code,
+      ...(confirmAddress ? { inviteId: String(i._id) } : { code: i.code }),
       orgId: String(i.orgId),
       name: byId.get(String(i.orgId))!.name,
       slug: byId.get(String(i.orgId))!.slug,
@@ -335,6 +344,28 @@ export const authController = new Elysia({ prefix: '/auth' })
       invitations: identity ? await invitationsFor(identity) : [],
     }
   })
+  /**
+   * #1411 (mend 4): mail an invitation pinned to the signed-in person's address to that address again: the org picker
+   * lists one that asks the address confirmed first without its code (`invitationsFor`), and the person opens it from
+   * the mail. The same answer whether or not anything was mailed (another's invitation, a spent one), so it tells nothing
+   * of invitations that are not the person's; limited per invitation and per IP (`inviteMailRetryAfterSeconds`).
+   */
+  .post('/invitations/:inviteId/mail', async ({ params: { inviteId }, user, person, headers, status }) => {
+    const iid = user?.iid ?? person?.iid
+    if (!iid) return status(401, { message: 'Unauthorized' })
+    const ip = clientIp(headers)
+    // A throttle that cannot be read fails OPEN, as the sign-in's does.
+    const retryAfter = await inviteMailRetryAfterSeconds(inviteId, ip).catch(e => {
+      console.warn('Invitation mail throttle read failed:', e)
+      return 0
+    })
+    if (retryAfter > 0) {
+      return status(429, { message: 'Too many requests. Try again later.', code: 'too_many_attempts', retryAfterSeconds: retryAfter })
+    }
+    await recordInviteMail(inviteId, ip).catch(e => console.warn('Invitation mail throttle write failed:', e))
+    await mailOwnInvitation(iid, inviteId).catch(e => console.warn('Invitation mail failed:', e))
+    return { message: 'If this invitation is yours, it is on its way to your address.' }
+  }, { params: t.Object({ inviteId: t.String({ maxLength: 24 }) }) })
   /**
    * Enter one of the person's orgs. The answer is an ordinary org session for that membership:
    * the tenant guard and every permission check work on it exactly as on a sign-in's.
@@ -540,18 +571,22 @@ export const authController = new Elysia({ prefix: '/auth' })
     '/activate',
     async ({ body, jwt, cookie, headers, status }) => {
       // #1411 (mend 2): the sign-in throttle's mechanism, with keys of its own; only a refused link counts.
+      // #1411 (mend 4, finding 5): the lock is read only AFTER a code was refused, never before: a correct code always
+      // passes, so nobody at the person's address (a shared NAT, an office) locks them out of their own link. The code is
+      // looked up before any password is hashed (`activatePerson`, `activateMembership`), so a locked guesser still costs
+      // one indexed read a try, and is answered 429.
       const ip = clientIp(headers)
       const linkOf = 'userId' in body ? body.userId : body.identityId
-      // A throttle that cannot be read fails OPEN, as the sign-in's does.
-      const retryAfter = await activationRetryAfterSeconds(linkOf, ip).catch(e => {
-        console.warn('Activation throttle read failed:', e)
-        return 0
-      })
-      if (retryAfter > 0) {
-        return status(429, { message: 'Too many attempts. Try again later.', code: 'too_many_attempts', retryAfterSeconds: retryAfter })
-      }
       const refused = async () => {
         await recordActivationFailure(linkOf, ip).catch(e => console.warn('Activation throttle write failed:', e))
+        // A throttle that cannot be read fails OPEN, as the sign-in's does.
+        const retryAfter = await activationRetryAfterSeconds(linkOf, ip).catch(e => {
+          console.warn('Activation throttle read failed:', e)
+          return 0
+        })
+        if (retryAfter > 0) {
+          return status(429, { message: 'Too many attempts. Try again later.', code: 'too_many_attempts', retryAfterSeconds: retryAfter })
+        }
         return status(400, { message: ACTIVATION_INVALID })
       }
       // B29: the link of a person who registered through a server's invitation and has no membership yet.
@@ -610,7 +645,18 @@ export const authController = new Elysia({ prefix: '/auth' })
    */
   .post(
     '/activate/resend',
-    async ({ body }) => {
+    async ({ body, headers, status }) => {
+      // #1411 (mend 4, finding 4): limited per address and per IP, as a reset request is (`/password/forgot`), in counters
+      // of its own: a burst of these never locks anyone out of signing in or of a reset.
+      const ip = clientIp(headers)
+      const retryAfter = await activationResendRetryAfterSeconds(body.email, ip).catch(e => {
+        console.warn('Activation resend throttle read failed:', e)
+        return 0
+      })
+      if (retryAfter > 0) {
+        return status(429, { message: 'Too many requests. Try again later.', code: 'too_many_attempts', retryAfterSeconds: retryAfter })
+      }
+      await recordActivationResend(body.email, ip).catch(e => console.warn('Activation resend throttle write failed:', e))
       await resendActivation(body.email).catch(err => console.warn('Activation resend failed:', err))
       return {
         message: 'If an account with this email is waiting for activation, a new activation link is on its way.',

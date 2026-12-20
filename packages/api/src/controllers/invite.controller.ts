@@ -4,7 +4,7 @@ import { Role, type IInvite } from 'db/models'
 import { roleDisplay } from 'config/access'
 import { can } from 'services/biz/access/evaluate'
 import { AuthService } from '../auth/auth.service.js'
-import { inviteDao } from 'services/dao/invite.dao'
+import { inviteDao, isWithheldInviteCode } from 'services/dao/invite.dao'
 import { orgDao } from 'services/dao/org.dao'
 import { userDao } from 'services/dao/user.dao'
 import { Identity, Invite } from 'db/models'
@@ -34,9 +34,12 @@ async function inviteRoleDisplay(invite: Pick<IInvite, 'orgId' | 'assignRoleId'>
 /** B40: an invitation for a member who has one already, waiting, recorded or accepted. */
 const MEMBER_INVITED = { code: 'member_invited', message: 'This member has an invitation to lgrai.app already: see Invitations.' }
 
-/** B40 (mend 4): a listed invitation row, without the code (and so the link) of a member's invitation. */
+/**
+ * B40 (mend 4): a listed invitation row, without the code (and so the link) of a member's invitation. #1411 (mend 4): nor
+ * a backup bundle's stand-in (`withheld-…`), which a restore before mend 4 wrote as a row's code: it opens nothing.
+ */
 function listedRow<T extends { existingMember?: boolean; code?: string }>(row: T): T | Omit<T, 'code'> {
-  if (row.existingMember !== true) return row
+  if (row.existingMember !== true && !isWithheldInviteCode(row.code)) return row
   const { code: _code, ...rest } = row
   return rest
 }

@@ -169,6 +169,11 @@
             v-for="(w, i) in store.inspection.warnings"
             :key="i" type="warning" variant="tonal" density="compact" class="mt-3"
           >{{ w }}</v-alert>
+          <!-- #1411 (mend 4): the people a bundle this server did not make adds; their addresses reach the operator only. -->
+          <v-alert
+            v-if="store.inspection.admits?.addresses?.length"
+            type="warning" variant="tonal" density="compact" class="mt-3" data-testid="restore-admits"
+          >{{ $t('backup.admitsPeople', { n: store.inspection.admits.addresses.length }) }}: {{ store.inspection.admits.addresses.join(', ') }}</v-alert>
 
           <v-table density="compact" class="mt-3">
             <thead>

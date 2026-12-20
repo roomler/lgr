@@ -214,7 +214,8 @@ async function resend() {
     await appStore.resendActivation(sentTo.value)
     resent.value = true
   } catch (err: any) {
-    resendError.value = err.response?.data?.message || err.message || 'Could not send a new link'
+    // #1411 (mend 4): the resend is limited per address and per IP, as a reset request is.
+    resendError.value = err.response?.status === 429 ? t('auth.errors.too_many_attempts') : err.response?.data?.message || err.message || 'Could not send a new link'
   } finally {
     resendBusy.value = false
   }

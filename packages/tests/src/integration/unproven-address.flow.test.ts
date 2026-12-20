@@ -231,8 +231,10 @@ describe('#1411 finding 3: a membership\'s activation code is 256 bits, stored a
       })).then(async r => ({ status: r.status, body: await r.json().catch(() => null) as any }))
       // 31 wrong codes from 31 addresses (the review's probe), then three more from one of them.
       for (let i = 0; i < 31; i++) expect((await from(`198.51.100.${i}`, wrong())).status).toBe(400)
-      for (let i = 0; i < 2; i++) expect((await from('198.51.100.1', wrong())).status).toBe(400)
-      // That address is locked for this link (the pair), as a sign-in's guesser is.
+      expect((await from('198.51.100.1', wrong())).status).toBe(400)
+      // That address is locked for this link (the pair), as a sign-in's guesser is: its refusal at the limit says so
+      // (mend 4: the lock is read after a refusal, never before a code).
+      expect((await from('198.51.100.1', wrong())).status).toBe(429)
       expect((await from('198.51.100.1', wrong())).status).toBe(429)
       expect(await Code.countDocuments({ userId })).toBe(1)
       const right = await from('192.0.2.77', (await codeOf(userId))!)
@@ -243,7 +245,7 @@ describe('#1411 finding 3: a membership\'s activation code is 256 bits, stored a
     }
   })
 
-  it('the route counts refusals by the address, alone and with the link, and answers that address 429 at its limit', async () => {
+  it('the route counts refusals by the address, alone and with the link, answers that address 429 at its limit, and still lets a correct code through from it (mend 4, finding 5)', async () => {
     const saved = { ...config.loginThrottle }
     Object.assign(config.loginThrottle, { enabled: true, perAccountAndIp: 3, perIp: 100 })
     try {
@@ -252,13 +254,16 @@ describe('#1411 finding 3: a membership\'s activation code is 256 bits, stored a
       const from = (ip: string, token: string) => app.handle(new Request('http://localhost/api/auth/activate', {
         method: 'POST', headers: { 'content-type': 'application/json', 'x-real-ip': ip }, body: JSON.stringify({ userId, token, newPassword: L }),
       })).then(async r => ({ status: r.status, body: await r.json().catch(() => null) as any }))
-      for (let i = 0; i < 3; i++) expect((await from('203.0.113.50', wrong())).status).toBe(400)
-      const locked = await from('203.0.113.50', right!)
+      for (let i = 0; i < 2; i++) expect((await from('203.0.113.50', wrong())).status).toBe(400)
+      const locked = await from('203.0.113.50', wrong())
       expect([locked.status, locked.body?.code]).toEqual([429, 'too_many_attempts'])
+      expect((await from('203.0.113.50', wrong())).status).toBe(429)
       // No key names the link alone: nothing the person's own address does is locked by another's misses.
       expect(activationKeysOf(userId, '203.0.113.50').map(k => k.split(':')[0])).toEqual(['activate-pair', 'activate-ip'])
       expect(activationKeysOf(userId, undefined)).toEqual([])
-      expect((await from('203.0.113.51', right!)).status).toBe(200)
+      // Mend 4 (finding 5): the lock is never read before a code that matches. The person behind the same address (an
+      // office's NAT, where a colleague mistyped) opens their own link.
+      expect((await from('203.0.113.50', right!)).status).toBe(200)
     } finally {
       Object.assign(config.loginThrottle, saved)
     }
