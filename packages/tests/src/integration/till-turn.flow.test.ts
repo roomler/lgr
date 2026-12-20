@@ -199,6 +199,8 @@ describe('the turn: one write that one till wins, taken back, stopped', () => {
     const t0 = Date.now()
     const first = await yes(w, w.tillA, OFFER.version, t0)
     const b = await w.row(w.tillB.id)
+    // The row says 2 minutes: the constant is held to it, so a changed constant cannot move this test with it.
+    expect(TAKE_BACK_MS).toBe(2 * 60_000)
     // Within the 2 minutes: held.
     expect(((await askTurn(w.orgId, b, { version: '1.2.3', wayBack: true }, w.ctx(w.tillB.id, { now: t0 + TAKE_BACK_MS - 1000 }))) as any).reason).toBe('turn_held')
     // Past them: the turn is B's, and A's late `installing` is not acknowledged: it installs nothing.
