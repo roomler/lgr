@@ -121,3 +121,6 @@ asks for the same; a column the user sorts by wins. Under the number, in either 
   is `0.16499999999999998`), which Intl alone shows 0.16 for 0.165. A new display formatter does the same. A plain-text
   amount in a print or a sheet goes through `config/price-precision#formatFixed` (`line-format#money`,
   `excel/base.excel#formatCurrency`), which does it too (#1420), never `toFixed(2)`.
+- ⚠ **A document stored before #1368 is never rewritten to full precision** (owner, 2026-12-20): its cent-rounded
+  `lineTotal` and `taxAmount` are what its client was given, and an audit compares the two. No migration, script or
+  sweep recomputes them; only a document saved from now on takes the full precision.
