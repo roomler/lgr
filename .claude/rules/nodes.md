@@ -77,10 +77,24 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   runs instead; with nothing running and the restart refused the run itself waits and tries again
   (`ReturnEnd::NothingRuns`, `BackEnd::ReturnWaits`, `wait_to_retry`). Only the version's own start failing its watch
   judges it failed: the status says both failed and a person must act (`Returned::said`, `update status`'s
-  `WAY BACK AND RETURN FAILED`), and the helper is woken no more for it until that version runs again.
+  `WAY BACK AND RETURN FAILED`), and the helper is woken no more for it until a start after that verdict.
+- ⚠ **After a stop, no error ends the run before the restart** (mend 5, F2/F5: `reconcile`, `back_watch`'s return,
+  `back_with`): the pointer is tried twice (`point_twice`), the restart then starts whatever it names, and a refused
+  restart or an unmoved pointer goes into `Reconciled.fault`, never `?`. `turn` lets `Back` and `Return` go on to
+  their watch with it, which starts the service when it `stays_down` (`BackEnd::StartRefused`,
+  `ReturnEnd::NothingRuns`) and waits to try again; a run that ended there would leave nothing running and no
+  supervisor to wake another. `data_dir()` is read BEFORE the stop.
+- ⚠ **`wait_to_retry` ends with the helper's unit on Linux** (`TimeoutStartSec`, 10 h, 45 min on older packages;
+  no timer, the path unit is touched only by a supervisor): the status says until when (`Returned.retried_until`,
+  `pointer::helper_run_limit`) and that after it only the service's next start takes it up. Never claim "no end".
+- A person's stop during a watch is NOT told from a failure (mend 5, F4): systemd and the SCM tell a clean stop from a
+  crash, but the helper's own stop with a refused start looks the same, and the helper now starts the service then.
 - ⚠ The return's record ends (`Returned.ended`, kept as history) when a later version is confirmed
-  (`install::confirmed`, `back_made`), or when after a failed verdict the version returned to serves again
-  (`helper.rs#return_seen_serving`; the supervisor wakes the helper while that version runs). `update status`, the
+  (`install::confirmed`, `back_made`), or when after a failed verdict a start AFTER it runs clean through the full
+  watch (`helper.rs#return_started_again`). ⚠ **Never "it serves now"** (mend 5, F1): the supervisor judged runs on,
+  its API restarted forever, and serves between crashes. `ReturnVerdict.judged` records that run
+  (`install::SupervisorRun`: pid and start, `now - uptimeSecs`); the wake (`mark_wake_due`, given its own run) and the
+  helper take only another run; a later start that fails too is recorded the same way. `update status`, the
   API's `wayBack.returned`, `person_needed` and the wake read `UpdateState::return_live`, never `returned` itself.
   `settle` and `back_to` refuse while a return is not judged.
 - ⚠ The first start after a return names the version left among the failed versions (`migration_hold.rs#decide_after`,
@@ -97,7 +111,7 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   BEFORE `mongod::bootstrap`, which loops while a mongod does not come up), never inside `Updates::run`, which
   needs the HTTPS client, the boot nonce and valid update settings. It wakes too while, with no attempt, the state
   names another version than the one that runs (a return saved and not made), and while a return is not judged;
-  never for a return judged failed, unless the version returned to runs again (a person restarted it).
+  never for a return judged failed, unless a supervisor started after that verdict runs the version returned to.
 - ⚠ **An unreadable `HOME.json` refuses** the way back, `update apply` and `update status`'s answer for `update back`,
   naming the file (`ReleaseLines::read(...)?`), and closes the gate as busy (`updates.rs#desktop_line` returns
   `Err`): never `unwrap_or_default()` or a fallback to the kept line, which read it as a release that says nothing.

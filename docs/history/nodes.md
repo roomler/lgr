@@ -2088,3 +2088,16 @@ watch judges it failed. The return's record and its alarm never ended: now they 
 history) when a later version is confirmed, or when after a failed verdict the version left serves again, a person
 having restarted it. `update settle` and `update back` are refused while a return is not judged. Global reads a
 master's `lgr-server/0.1.17-rc.1` by its base version; it had refused it.
+
+The fourth fresh review (mend 5): a return saved, its helper ended before the stop, and the version gone back to's
+supervisor still running made the next run's `reconcile` stop it, point the service and have its restart refused;
+the `?` then ended the run with nothing running and no supervisor to wake another (the review's probe). After a stop
+nothing ends a run now: the pointer is tried twice, the restart starts what it names, and a refused restart goes to
+the return's or the way back's watch, which starts the service and waits to try again; `update back` whose start is
+refused says that the service is stopped and how to start it, starts the helper all the same, and the helper starts
+the service before it watches. Mend 4's end of the alarm read "the version returned to serves" as a person's restart,
+while the supervisor judged runs on with its API restarted forever: an API that never served woke the helper every
+minute, and a crash loop ended the alarm in a window it served. The verdict now records that supervisor's run (its
+process and start), and only a later start, watched by the full numbers, ends the record. The run that waits with
+nothing running ends with the helper's unit on Linux; the status now says until when, and that the service's next
+start takes it up after. A person's stop during a watch is still judged a failure: stated, not built.
