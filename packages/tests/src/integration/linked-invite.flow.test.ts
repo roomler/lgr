@@ -26,7 +26,7 @@ import { identityClaims, identityStillValid } from 'services/biz/identity/sessio
 import { applyIdentityChanges } from 'services/biz/identity/identity-feed.service'
 import { applyAdminIdentityEdit, canOrgAdminManageCredentials, peopleSharedElsewhere } from 'services/biz/identity/identity.service'
 import { getOrCreateUser, signInWithOAuth } from 'services/biz/oauth.service'
-import { requestPasswordReset, resetPassword } from 'services/biz/identity/account.service'
+import { confirmJoinByInvite, requestPasswordReset, resetPassword } from 'services/biz/identity/account.service'
 import { activatePerson } from 'services/biz/auth.service'
 import { codeDao } from 'services/dao/code.dao'
 import { buildBundle, readBundlePlain } from 'services/biz/backup/backup-bundle.service'
@@ -1882,8 +1882,10 @@ describe('B40 mend 5: a person whose member join is recorded is shared, and thei
     expect((await Identity.findById(c.lena._id).lean().exec() as any).passwordSetBy).toBe('admin')
     const anaSession = await signIn(c.s, c.lenaEmail, ana)
     expect((await call(c.s.app, 'GET', '/api/auth/me', anaSession)).status).toBe(200)
-    // The code with a new password too short is refused, and costs no try.
-    expect(await confirmAs(c.s, c.row.code, anaSession, code, 'short')).toEqual([422, 'confirmation_password'])
+    // The code with a new password too short is refused (the route's body, and the service in the person's words), and
+    // costs no try.
+    expect((await confirmAs(c.s, c.row.code, anaSession, code, 'short'))[0]).toBe(422)
+    expect((await captureRejection(confirmJoinByInvite(c.lena._id, c.row.code, code, 'short')))?.code).toBe('confirmation_password')
     expect((await AuthToken.findOne({ purpose: 'member_confirmation', usedAt: null }).lean().exec() as any).attempts).toBe(0)
     // Mend 5 asked "a password of her own" first; now the confirmation sets one, and takes the account over.
     expect(await confirmAs(c.s, c.row.code, anaSession, code)).toEqual([202, undefined])

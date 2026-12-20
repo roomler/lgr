@@ -155,8 +155,8 @@ export const inviteController = new Elysia()
       }
     },
     {
-      // S-09: the new password has at least 12 characters (the service says so in the person's words).
-      body: t.Object({ confirmation: t.String({ minLength: 1, maxLength: 32 }), newPassword: t.String({ maxLength: 256 }) }),
+      // S-09: the new password has at least 12 characters (and the service says so in the person's words to a direct caller).
+      body: t.Object({ confirmation: t.String({ minLength: 1, maxLength: 32 }), newPassword: t.String({ minLength: 12, maxLength: 256 }) }),
     },
   )
   // Admin: list org invites
