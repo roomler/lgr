@@ -2313,6 +2313,8 @@
         "contact": "Kontakt",
         "credit_note": "Gutschrift",
         "debit_note": "Lastschrift",
+        "delivery": "Lieferung",
+        "delivery_certificate": "Konformitätserklärung",
         "desktop": "Desktop",
         "digest": "Tagesübersicht",
         "DocFile": "Dokumentdatei",
@@ -2907,7 +2909,10 @@
         "closeNotRecorded": "Abschluss nicht gespeichert",
         "autoCloseLeft": "Vom automatischen Abschluss offen gelassen",
         "zNotRun": "Z-Bericht nachweislich nicht gelaufen",
-        "zOwed": "Ausstehender Z-Bericht"
+        "zOwed": "Ausstehender Z-Bericht",
+        "deliveryStatus": "Lieferstatus",
+        "deliveryCount": "Lieferungen",
+        "certificateCount": "Erklärungen"
       }
     }
   },

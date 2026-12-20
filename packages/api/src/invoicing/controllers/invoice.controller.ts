@@ -1,3 +1,4 @@
+import { stornoDeliveriesOfDocument } from 'services/biz/deliveries/delivery.service'
 import { FiscalRoute, deviceFromAuthorSession, deviceFromCounter, deviceFromDeadReceipt } from 'fiscal/fiscal-route'
 import { can, grantOf } from 'services/biz/access/evaluate'
 import { DOC_KINDS, kindOfDocument, partitionFilter, readableDirection, readsKind, writesKind } from 'config/access'
@@ -892,6 +893,8 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
     await releaseReceiptLinks(orgId, invoice, user.id)
     // FR-22.61: so does a voided invoice made from stock notes. Its notes can be invoiced again.
     await releaseDispatchLinks(orgId, invoice, user.id)
+    // FR-35 (R5): its deliveries and certificates are storno'd with it. Their numbers stay used.
+    await stornoDeliveriesOfDocument(orgId, id, user.id)
 
     createAuditEntry({ orgId, userId: user.id, action: 'void', module: 'invoicing', entityType: 'invoice', entityId: id, entityName: (invoice as any)?.invoiceNumber })
 

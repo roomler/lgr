@@ -28,6 +28,8 @@ export interface CompanionDocI18n {
     credit_note: string
     debit_note: string
     cash_sale: string
+    /** FR-35: a certificate names the handover protocols of the deliveries it covers. */
+    ppprotocol: string
   }
   label: {
     number: string
@@ -84,6 +86,7 @@ const bg: CompanionDocI18n = {
     credit_note: 'Кредитно известие',
     debit_note: 'Дебитно известие',
     cash_sale: 'Касова продажба',
+    ppprotocol: 'Приемо-предавателен протокол',
   },
   label: {
     number: 'Номер',
@@ -135,6 +138,7 @@ const en: CompanionDocI18n = {
     credit_note: 'Credit Note',
     debit_note: 'Debit Note',
     cash_sale: 'Cash Sale',
+    ppprotocol: 'Handover Protocol',
   },
   label: {
     number: 'Number',
@@ -186,6 +190,7 @@ const de: CompanionDocI18n = {
     credit_note: 'Gutschrift',
     debit_note: 'Lastschrift',
     cash_sale: 'Barverkauf',
+    ppprotocol: 'Übergabeprotokoll',
   },
   label: {
     number: 'Nummer',
@@ -237,6 +242,7 @@ const mk: CompanionDocI18n = {
     credit_note: 'Кредитна белешка',
     debit_note: 'Дебитна белешка',
     cash_sale: 'Касова продажба',
+    ppprotocol: 'Приемно-предавателен записник',
   },
   label: {
     number: 'Број',

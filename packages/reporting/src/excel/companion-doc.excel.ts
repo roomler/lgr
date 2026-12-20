@@ -193,7 +193,7 @@ export async function generateCompanionDocXLSX(data: CompanionDocData): Promise<
     sig.getCell(SUPPLIER_COL + 1).border = { top: { style: 'thin', color: { argb: 'FF808080' } } }
     sig.commit()
   } else {
-    const r = addRow([`${L.receivedBy}:`, '', '', `${L.preparedBy}:`, data.preparedBy || ''])
+    const r = addRow([`${L.receivedBy}:`, data.receivedBy || '', '', `${L.preparedBy}:`, data.preparedBy || ''])
     r.getCell(1).font = { bold: true }
     r.getCell(SUPPLIER_COL).font = { bold: true }
     r.commit()

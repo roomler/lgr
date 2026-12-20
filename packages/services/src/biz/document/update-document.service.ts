@@ -1,3 +1,5 @@
+import { keepDeliveredLineIds } from 'config/deliveries'
+import { refreshDeliveryState } from '../deliveries/delivery.service.js'
 import { cashSaleLineAmounts } from 'config/line-amounts'
 import { Invoice } from 'db/models'
 import { getRepos } from '../../context.js'
@@ -102,6 +104,8 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
   // #573: a cash sale's line amounts are the server's, as when it was made. An imported day keeps its file's.
   // FR-27.11.C.4: a role shown a redacted trail does not overwrite the stored one on a line it did not reprice.
   if (Array.isArray(body.lines)) body.lines = keepStoredTrails(grantOf(user), body.lines, existing.lines)
+  // FR-35: a delivered document's lines keep their ids, which its deliveries name.
+  if (Array.isArray(body.lines) && Number(existing.deliveryCount) > 0) body.lines = keepDeliveredLineIds(body.lines, existing.lines)
   if (existing.type === 'cash_sale' && body.lines && originOf(existing) !== 'import') {
     body.lines = body.lines.map((l: any) => ({ ...l, ...cashSaleLineAmounts(l) }))
   }
@@ -296,6 +300,11 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
   if (linesEdited && updated) {
     await followDocumentStock(orgId, existing, updated, user.id)
       .catch(e => logger.error({ orgId, documentId: id, err: e?.message }, 'document-stock: the edited document\'s stock was not booked again'))
+  }
+  // FR-35: what its deliveries handed over is measured against its lines as they are now.
+  if (linesEdited && updated && existing.deliveryStatus) {
+    await refreshDeliveryState(orgId, id)
+      .catch(e => logger.warn({ orgId, documentId: id, err: e?.message }, 'deliveries: the edited document\'s delivery status was not taken again'))
   }
   // Quantity edits on ORD-linked documents shift the derived reservation/receipt state.
   await syncOrderForInvoice(orgId, updated || existing, user.id)

@@ -1638,6 +1638,8 @@
         "contact": "Contact",
         "credit_note": "Credit note",
         "debit_note": "Debit note",
+        "delivery": "Delivery",
+        "delivery_certificate": "Delivery certificate",
         "desktop": "Desktop",
         "digest": "Daily digest",
         "DocFile": "Document file",
@@ -2232,7 +2234,10 @@
         "closeNotRecorded": "Close not recorded",
         "autoCloseLeft": "Left open by the automatic close",
         "zNotRun": "Z-report clearly not run",
-        "zOwed": "Z-report owed"
+        "zOwed": "Z-report owed",
+        "deliveryStatus": "Delivery status",
+        "deliveryCount": "Deliveries",
+        "certificateCount": "Certificates"
       }
     }
   },
