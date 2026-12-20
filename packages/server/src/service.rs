@@ -138,6 +138,12 @@ pub const DISPLAY_NAME: &str = "LGR Server";
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const DESCRIPTION: &str = "LGR on-premises master: the API, its database, and the link to lgrai.app";
 
+/// The unit's limit of open descriptors (`LimitNOFILE=`, #1421), for the supervisor and its children
+/// alike: the soft default of 1024 is near what a full hold of the ingress takes (256 held requests,
+/// each its connection and a second descriptor of its socket, `ingress::ClientWatch`), beside the
+/// connections that are not held, the API's and the database's.
+pub const UNIT_OPEN_FILES: u32 = 65_536;
+
 /// The systemd unit for `exe`, run as `user`.
 #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 pub fn systemd_unit(exe: &Path, user: &str, data: &Path) -> String {
@@ -172,12 +178,16 @@ pub fn systemd_unit(exe: &Path, user: &str, data: &Path) -> String {
          # B44: a whole stop waits for each fiscal operation in flight, then stops the database: up to\n\
          # 3520 s. The update helper writes this limit in a drop-in too, for a unit an older package laid.\n\
          TimeoutStopSec={stop}\n\
+         # #1421: a request the ingress holds keeps a second descriptor of its client's socket (its\n\
+         # watch), so a full hold takes about 256 more than its connections: room above the 1024 default.\n\
+         LimitNOFILE={files}\n\
          \n\
          [Install]\n\
          WantedBy=multi-user.target\n",
         exe = exe.display(),
         data = data.display(),
         stop = UNIT_STOP_LIMIT.as_secs(),
+        files = UNIT_OPEN_FILES,
     )
 }
 
@@ -597,6 +607,18 @@ mod tests {
         // its whole stop (`helper.rs` tests the order).
         assert!(unit.contains("KillMode=mixed\n"));
         assert!(unit.contains("TimeoutStopSec=3600\n"));
+    }
+
+    /// #1421: each request the ingress holds keeps a second descriptor (its watch, Linux), so a full
+    /// hold of 256 takes about 256 more than its connections. The unit raises the soft default of 1024,
+    /// in its `[Service]` section, where systemd reads it.
+    #[test]
+    fn the_unit_leaves_room_for_a_full_hold_s_descriptors() {
+        let unit = systemd_unit(&PathBuf::from("/opt/lgr-server/current/lgr-server"), "lgr", &PathBuf::from("/var/lib/lgr"));
+        let service = &unit[unit.find("\n[Service]\n").expect("a [Service] section")..unit.find("\n[Install]\n").expect("an [Install] section")];
+        assert!(service.contains("\nLimitNOFILE=65536\n"), "{unit}");
+        assert_eq!(unit.matches("LimitNOFILE=").count(), 1, "{unit}");
+        assert!(UNIT_OPEN_FILES as usize >= 4 * crate::ingress::HOLD_CAP, "{UNIT_OPEN_FILES}");
     }
 
     /// B44 W5: the unit's stop limit reaches a master updated by a bundle: written beside the unit

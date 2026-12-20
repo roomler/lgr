@@ -486,7 +486,9 @@ authentication, and PAC off Windows.
   never read: Linux `poll` for `POLLRDHUP`, woken by a duplicate on the reactor (`AsyncFd`, edge-triggered); Windows
   `WSAPoll` for `POLLHUP` every 50 ms (AFD's readiness wakes for unread data without end). Both see a FIN behind unread
   bytes. Gone, `serve_connection` drops the connection: the request unsent, nothing behind it read. Never `peek` for
-  it: a peek sees the data, not the FIN behind it.
+  it: a peek sees the data, not the FIN behind it. A client that half-closes (`shutdown(SHUT_WR)`) while held and
+  still reads is taken for gone and gets nothing, as hyper's `half_close(false)` does; no LGR client half-closes. On
+  Linux each held request keeps a second descriptor: the unit's `LimitNOFILE=65536` is its room (#1421).
 - ⚠ **The log line the node lane reads is `ingress::DROPPED_WORDS`, at info**: "a held request was dropped, never
   sent: its client went". `ingress.rs#the_log_says_at_info_that_a_held_request_was_dropped_never_sent` pins both;
   change neither without the lane. ⚠ It is logged for more than a client gone: for a chunked body that is malformed,
