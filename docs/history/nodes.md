@@ -2026,3 +2026,26 @@ The coordinator granted B46 these lines outside its paths, each for the reason n
   WebSocket answered 503 reaches the browser as a close with code 1011: lgrai.app answered its upgrade 101 already.
 - Tests: `cargo test ingress:: tunnel::` (the hold's 17 in `ingress.rs`, 7 in `tunnel.rs`, each with its mutation in
   the pull request).
+
+## The way back at the server (2026-12-20, FR-20.126, B47)
+
+A person in trouble goes back to the version before with one command at the server, `lgr-server update back`, after
+the confirmation and while the way back is open, by a restart as built, and loses nothing written. It says before the
+yes from which version to which, since when it is confirmed, that nothing is restored and nothing written is lost,
+and that a till's open page meets the older API until it reloads (row 82). It waits up to 60 seconds for fiscal work
+and background tasks and is called off saying which; with no answer from the API in 5 seconds it says so, and goes on
+after a second yes. The way back is marked in the update state before it is made (the version left, the version gone
+back to, who and why, the ask it answers), the version left on the failed list and still the known good one, whose
+helper watches the version gone back to. When that version fails the watch's numbers the helper returns to the
+version left, once, takes it off the failed list and says loudly that the way back failed; the first start after the
+return applies the version left's steps again. A run ended inside that watch leaves the mark, and the supervisor wakes
+the helper while a mark stands, so the next run takes it up (row 21). The state counts its ways back and keeps the
+names of the asks it took (row 91), for the shop's page and the cloud (B48).
+
+A release's signed `HOME.json` carries five lines (its API knows standby, the oldest supervisor its API runs under,
+the oldest API its supervisor starts, the oldest version that reads what it writes, the oldest desktop app it needs),
+the last two from `packages/server/release.json`. A person's way back to a version older than the fourth is refused,
+confirmed or not, and the update says before it installs that it cannot be gone back from. The gate holds an update
+while a till registered to the server and not revoked runs below the fifth (the API's `desktopApps`), counting each
+window toward the alarm with the till named, and `update apply` refuses naming the till, or switches with no API to
+ask. A Replace from the backup taken before an update is refused while anything in it is newer.

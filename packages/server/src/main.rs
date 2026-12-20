@@ -186,6 +186,16 @@ enum UpdateAction {
     /// B46: end the way back from the version that runs now, sooner than its seven days. Refused
     /// while it is not confirmed.
     Settle,
+    /// B47: go back to the version before, after its confirmation and while its way back is open, by
+    /// a restart. Says what it will do and asks for a yes; refused, with the reason, where it cannot be.
+    Back {
+        /// Answer yes to its questions (a script's run).
+        #[arg(long)]
+        yes: bool,
+        /// Why, in your words: kept in the update state and the log.
+        #[arg(long)]
+        reason: Option<String>,
+    },
     /// The version that runs, the last known good one, what is kept and what failed.
     Status {
         #[arg(long)]
@@ -1159,6 +1169,7 @@ fn real_main(cli: Cli) -> Result<i32> {
         Command::Update { action: UpdateAction::Undo } => helper::undo(),
         Command::Update { action: UpdateAction::Commit } => helper::commit(),
         Command::Update { action: UpdateAction::Settle } => helper::settle(),
+        Command::Update { action: UpdateAction::Back { yes, reason } } => helper::back(yes, reason),
         Command::Update { action: UpdateAction::Status { json } } => helper::status(json),
         Command::UpdateHelper => helper::entry(),
     }

@@ -204,6 +204,46 @@ impl HomeManifest {
     }
 }
 
+/// B47 (FR-20.126): the five lines of a release, in its signed `HOME.json` beside what
+/// [`HomeManifest`] reads (`scripts/assemble-server-home.ts` writes them from
+/// `packages/server/release.json`). Each is `None` in a home from before B47, which said none of them.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReleaseLines {
+    /// Its API knows standby: it can start beside the API that runs (B51). False for every release
+    /// before that block.
+    pub api_knows_standby: Option<bool>,
+    /// The oldest supervisor its API runs under.
+    pub oldest_supervisor: Option<String>,
+    /// The oldest API its supervisor starts.
+    pub oldest_api: Option<String>,
+    /// The oldest version that reads what it writes while it is not settled: a person's way back to
+    /// an older one is refused (the design's rows 13, 14, 25), and the update says so before it installs.
+    pub reads_back: Option<String>,
+    /// The oldest desktop app it needs: the gate holds the update while a till registered to the
+    /// server and not revoked runs below it, and `update apply` refuses, naming the till (row 30).
+    /// `None` written as `null`: it needs none in particular.
+    pub oldest_desktop: Option<String>,
+}
+
+impl ReleaseLines {
+    pub fn read(home: &Path) -> Result<Self> {
+        let file = home.join(MANIFEST);
+        let text = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+        serde_json::from_str(&text).with_context(|| format!("{} is not a home manifest", file.display()))
+    }
+
+    /// Why a person's way back from this release to `to` is refused, by its fourth line: `to` is older
+    /// than the oldest version that reads what this release writes. None when it reads it, or when
+    /// the release says nothing (a home from before B47, whose way back is as built).
+    pub fn back_refused(&self, version: &str, to: &str) -> Option<String> {
+        let oldest = self.reads_back.as_deref()?;
+        version::is_upgrade(to, oldest).then(|| {
+            format!("{version} writes what versions older than {oldest} cannot read, and {to} is older: going back to it would leave it data it misreads, with no error (its release says so in its HOME.json)")
+        })
+    }
+}
+
 /// Count what `dir` holds the way the assembler counted it (`sizeOf`): every entry that is not a
 /// directory is a file, a link counted with what it points at, and every file's size but the
 /// manifest's. ⚠ A link that leaves the directory refuses the whole tree: a version is everything it
@@ -475,6 +515,69 @@ pub struct UpdateState {
     /// version was before B46: B46 protects a switch once a B46 version is the known good one, whose
     /// helper writes it ([`UpdateState::way_back`]).
     pub confirmation: Option<Confirmation>,
+    /// B47 (FR-20.126): a way back a person asked, by a restart, after the confirmation: written
+    /// BEFORE it is made, and standing until the watch of the version gone back to has passed or the
+    /// return to the version left is made (the design's rows 21 and 65). While it stands the version
+    /// left stays on disk ([`UpdateState::keep`]), the helper that runs is the version left's (it
+    /// stays `last_known_good`), no newer version is switched to ([`plan`]), and the supervisor wakes
+    /// the helper whenever none runs (`updates.rs#mark_wake_due`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub going_back: Option<GoingBack>,
+    /// B47: the last return to the version left, after the version a person went back to failed the
+    /// watch's numbers: the way back failed, and the status says so loudly.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub returned: Option<Returned>,
+    /// B47 (row 91): the names of the asks for a way back that the helper has taken, kept after the
+    /// mark has ended, the newest last ([`ASKS_KEPT`] of them): a copy is acknowledged, never acted on.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub asks_taken: Vec<String>,
+    /// B47 (row 91): how many ways back this state has recorded, the helper's own and a person's: a
+    /// settle asked before a way back names fewer, and is refused after it (B48).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub ways_back: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// B47: how many names of asks taken the state keeps.
+pub const ASKS_KEPT: usize = 20;
+
+/// B47 (FR-20.126): a way back a person asked ([`UpdateState::going_back`]).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GoingBack {
+    /// The version left: confirmed, kept on disk, and the one whose helper runs while the mark stands.
+    pub left: String,
+    /// The version gone back to.
+    pub to: String,
+    /// Unix seconds: when it was marked.
+    pub at: i64,
+    /// Who asked: `person:<OS user>` at the server.
+    pub by: String,
+    /// Why, in the person's words.
+    pub reason: String,
+    /// The ask from the shop's page or the cloud it answers, by its name (B48); none at the server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask: Option<String>,
+}
+
+/// B47 (FR-20.126): the return to the version left ([`UpdateState::returned`]).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Returned {
+    /// The version returned to: the one the person left.
+    pub version: String,
+    /// The version gone back to, which did not run.
+    pub from: String,
+    /// Unix seconds.
+    pub at: i64,
+    /// What the watch of the version gone back to saw.
+    pub reason: String,
+    /// The steps `version` had applied are applied again at the first start after the return
+    /// (`migration_hold::decide` names it), until the helper's watch of that start has ended.
+    pub steps_again: bool,
 }
 
 /// B46 (FR-20.123): the way back from a confirmed version stays open for [`SETTLE_DAYS`] days on
@@ -710,6 +813,10 @@ impl UpdateState {
         if let Some(a) = &self.attempting {
             return Err(format!("{} is not confirmed yet, and is not settled: the watch of the update confirms it after five clean minutes of running, and it may be settled after that", a.version));
         }
+        // B47: the person who went back still decides; nothing is settled while that way back is watched.
+        if let Some(m) = &self.going_back {
+            return Err(format!("a way back from {} to {} is watched: nothing is settled until it ends (`lgr-server update status` says how it stands)", m.left, m.to));
+        }
         match self.way_back(&version) {
             WayBack::NotConfirmed(why) => Err(format!("{version} is not settled: {why}")),
             WayBack::Settled => Ok(Settle::Already),
@@ -725,12 +832,120 @@ impl UpdateState {
         }
     }
 
+    /// B47 (FR-20.126): the version a person's way back goes to now, or why there is none: it is made
+    /// only after the confirmation and before the version is settled, to the version before, kept on
+    /// disk, and never while another way back is watched. The release's own line is judged apart
+    /// ([`ReleaseLines::back_refused`]), and the version's home on disk by the caller.
+    pub fn back_to(&self) -> std::result::Result<String, String> {
+        if let Some(m) = &self.going_back {
+            return Err(format!("a way back from {} to {} is under way, asked by {}: the update helper watches {} and returns to {} by itself if it does not run", m.left, m.to, m.by, m.to, m.left));
+        }
+        if let Some(a) = &self.attempting {
+            return Err(format!("{} is still watched: it goes back to {} by itself if it fails its watch, and a person's way back is asked once it is confirmed", a.version, a.from));
+        }
+        let v = self.current.clone();
+        if v.is_empty() {
+            return Err("no version is installed here: there is nothing to go back from".into());
+        }
+        match self.way_back(&v) {
+            WayBack::NotConfirmed(why) => Err(format!("no way back from {v}: {why}")),
+            WayBack::Settled => Err(format!("{v} is settled: its contract steps ran, the version before can no longer read the data, and there is no way back to it (the next release is the way forward)")),
+            WayBack::Open { .. } if self.previous.is_empty() || self.previous == v => Err(format!("no version before {v} is kept here: there is nothing to go back to")),
+            WayBack::Open { .. } => Ok(self.previous.clone()),
+        }
+    }
+
+    /// B47: the state with a person's way back marked, before it is made: the service is to start the
+    /// version gone back to, the version left is on the failed list (never installed again by itself,
+    /// `plan`), and stays the known good one, whose helper runs, until the mark ends. Counted, and the
+    /// ask it answers, if any, taken.
+    pub fn going_back_marked(&self, mark: GoingBack) -> UpdateState {
+        let mut s = self.clone();
+        s.current = mark.to.clone();
+        s.record_failure(&mark.left, &format!("gone back from by {}: {}", mark.by, mark.reason));
+        if let Some(ask) = &mark.ask {
+            s.take_ask(ask);
+        }
+        s.ways_back += 1;
+        s.going_back = Some(mark);
+        s
+    }
+
+    /// B47: the watch of the version gone back to passed: the mark ends, and that version is the known
+    /// good one again, settled as it was before the update it is back from (B46 lets no newer version
+    /// in before the one it replaces is settled). Nothing when `mark` is not the one that stands.
+    pub fn back_made(&self, mark: &GoingBack, now: i64) -> UpdateState {
+        let mut s = self.clone();
+        if s.going_back.as_ref() != Some(mark) {
+            return s;
+        }
+        s.going_back = None;
+        s.current = mark.to.clone();
+        s.last_known_good = mark.to.clone();
+        s.previous = String::new();
+        s.confirmation = Some(Confirmation { version: mark.to.clone(), at: now, days: vec![], settled_at: Some(now), settled_by: Some("way back".into()), unproven: false });
+        s
+    }
+
+    /// B47 (row 65): the version gone back to failed the watch's numbers: the return to the version
+    /// left, marked before it is made, once. The mark ends with it, the version left is taken off the
+    /// failed list, and its steps are applied again at the first start after it ([`Returned`]). Its
+    /// confirmation stands as it was: the way back stays open, and the person decides. Nothing when
+    /// `mark` is not the one that stands.
+    pub fn returned_to_left(&self, mark: &GoingBack, reason: &str, now: i64) -> UpdateState {
+        let mut s = self.clone();
+        if s.going_back.as_ref() != Some(mark) {
+            return s;
+        }
+        s.going_back = None;
+        s.current = mark.left.clone();
+        s.failed.retain(|f| f.version != mark.left);
+        s.returned = Some(Returned { version: mark.left.clone(), from: mark.to.clone(), at: now, reason: reason.to_string(), steps_again: true });
+        s
+    }
+
+    /// B47: the watch of the start after a return has ended: its steps were applied again at that
+    /// start, and are not at the next.
+    pub fn return_watched(&self, version: &str) -> UpdateState {
+        let mut s = self.clone();
+        if let Some(r) = s.returned.as_mut().filter(|r| r.version == version) {
+            r.steps_again = false;
+        }
+        s
+    }
+
+    /// B47 (row 91): whether an ask for a way back from `from` is acted on: `Err` with why when it is
+    /// a copy of one taken, or names a version that does not run, which the helper acknowledges and
+    /// does not act on. The asks come by the shop's page and the cloud (B48), which act on it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn ask_verdict(&self, ask: &str, from: &str) -> std::result::Result<(), String> {
+        if self.asks_taken.iter().any(|a| a == ask) {
+            return Err(format!("the ask {ask} was taken already: acknowledged, and not acted on again"));
+        }
+        if from != self.current {
+            return Err(format!("the ask {ask} goes back from {from}, and {} runs: acknowledged, and not acted on", self.current));
+        }
+        Ok(())
+    }
+
+    fn take_ask(&mut self, ask: &str) {
+        self.asks_taken.retain(|a| a != ask);
+        self.asks_taken.push(ask.to_string());
+        let excess = self.asks_taken.len().saturating_sub(ASKS_KEPT);
+        self.asks_taken.drain(..excess);
+    }
+
     /// The versions that must stay on disk: what runs, what it goes back to, and the one before.
+    /// B47: and both versions of a way back a person asked, while its mark stands.
     pub fn keep(&self) -> Vec<String> {
         let mut keep = vec![self.current.clone(), self.last_known_good.clone(), self.previous.clone()];
         if let Some(a) = &self.attempting {
             keep.push(a.version.clone());
             keep.push(a.from.clone());
+        }
+        if let Some(m) = &self.going_back {
+            keep.push(m.left.clone());
+            keep.push(m.to.clone());
         }
         keep.retain(|v| !v.is_empty());
         keep.sort();
@@ -820,6 +1035,11 @@ pub fn plan(state: &UpdateState, candidate: &str, current_exists: bool) -> Plan 
     if version::parse(candidate).is_none() {
         return Plan::Refused(format!("{candidate:?} is not a version"));
     }
+    // B47: while a way back a person asked is watched, nothing else is switched to: the version left
+    // must stay on disk and its helper run, so the return to it can be made.
+    if let Some(m) = state.going_back.as_ref().filter(|_| candidate != state.current) {
+        return Plan::Refused(format!("{candidate} is not switched to while the way back from {} to {} is watched", m.left, m.to));
+    }
     if state.current.is_empty() || !current_exists {
         // B46: a damaged current home is no first install while the way back is open: a newer version
         // put in its place would close it, unwatched. What repairs it is the same version's package
@@ -905,6 +1125,8 @@ pub fn rolled_back(state: &UpdateState, attempt: &Attempt, reason: &str) -> Upda
         s.current = attempt.from.clone();
         s.attempting = None;
         s.record_failure(&attempt.version, reason);
+        // B47 (row 91): every way back recorded is counted.
+        s.ways_back += 1;
     }
     s
 }
@@ -1385,6 +1607,54 @@ mod tests {
         home(t.path(), "0.1.0", &[(exe_name(), b"exe")]);
         std::os::unix::fs::symlink("/etc/passwd", t.path().join("passwd")).unwrap();
         assert!(verify_home(t.path()).unwrap_err().to_string().contains("outside"));
+    }
+
+    /// B47 (FR-20.126): the five lines are read from a home's HOME.json beside what the manifest says,
+    /// none in a home from before B47; the fourth refuses a person's way back to an older version.
+    #[test]
+    fn the_five_lines_are_read_and_the_fourth_refuses_a_way_back_to_an_older_version() {
+        let t = tempfile::tempdir().unwrap();
+        let text = r#"{"name":"lgr-server","version":"1.2.0","target":"x","files":1,"bytes":0,"apiKnowsStandby":false,"oldestSupervisor":"1.2.0","oldestApi":"1.2.0","readsBack":"1.1.0","oldestDesktop":null}"#;
+        std::fs::write(t.path().join(MANIFEST), text).unwrap();
+        let lines = ReleaseLines::read(t.path()).unwrap();
+        assert_eq!(lines, ReleaseLines { api_knows_standby: Some(false), oldest_supervisor: Some("1.2.0".into()), oldest_api: Some("1.2.0".into()), reads_back: Some("1.1.0".into()), oldest_desktop: None });
+        assert_eq!(lines.back_refused("1.2.0", "1.1.0"), None);
+        assert_eq!(lines.back_refused("1.2.0", "1.1.5"), None);
+        assert!(lines.back_refused("1.2.0", "1.0.9").unwrap().starts_with("1.2.0 writes what versions older than 1.1.0 cannot read, and 1.0.9 is older"));
+        // A home from before B47 says none: its way back is as built.
+        std::fs::write(t.path().join(MANIFEST), r#"{"name":"lgr-server","version":"1.2.0","target":"x","files":1,"bytes":0}"#).unwrap();
+        assert_eq!(ReleaseLines::read(t.path()).unwrap(), ReleaseLines::default());
+        assert_eq!(ReleaseLines::default().back_refused("1.2.0", "0.0.1"), None);
+    }
+
+    /// B47 (row 91): the state counts every way back it records, the helper's own and a person's, keeps
+    /// the names of the asks it took, and acknowledges a copy, or an ask that names a version that does
+    /// not run, without acting on it.
+    #[test]
+    fn ways_back_are_counted_and_a_copy_of_an_ask_is_not_acted_on() {
+        let s = apply(&state("1.0.0", "1.0.0"), "1.1.0", &Plan::Attempt { from: "1.0.0".into() }, "helper");
+        let back = rolled_back(&s, s.attempting.as_ref().unwrap(), "it did not run cleanly");
+        assert_eq!(back.ways_back, 1);
+        let open = confirmed(&s, s.attempting.as_ref().unwrap());
+        assert_eq!(open.ask_verdict("ask-1", "1.1.0"), Ok(()));
+        assert!(open.ask_verdict("ask-1", "1.0.0").unwrap_err().contains("goes back from 1.0.0, and 1.1.0 runs"));
+        let mark = GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 1, by: "page:admin".into(), reason: "r".into(), ask: Some("ask-1".into()) };
+        let marked = open.going_back_marked(mark.clone());
+        assert_eq!((marked.ways_back, marked.asks_taken.clone()), (1, vec!["ask-1".to_string()]));
+        // The return: the mark ends, the ask's name stays, and a copy of it is acknowledged.
+        let returned = marked.returned_to_left(&mark, "it did not run", 2);
+        assert_eq!(returned.current, "1.1.0");
+        assert!(returned.ask_verdict("ask-1", "1.1.0").unwrap_err().contains("taken already"));
+        let mut many = open.clone();
+        for n in 0..ASKS_KEPT + 3 {
+            many.take_ask(&format!("a{n}"));
+        }
+        assert_eq!((many.asks_taken.len(), many.asks_taken[0].as_str()), (ASKS_KEPT, "a3"));
+        // A state written before B47 reads with none of it, and one with none writes none of its keys.
+        let old: UpdateState = serde_json::from_str(r#"{"current":"1.0.0","lastKnownGood":"1.0.0"}"#).unwrap();
+        assert_eq!((old.ways_back, old.going_back.clone(), old.returned.clone(), old.asks_taken.len()), (0, None, None, 0));
+        let text = serde_json::to_string(&old).unwrap();
+        assert!(!text.contains("waysBack") && !text.contains("goingBack") && !text.contains("asksTaken"), "{text}");
     }
 
     #[test]

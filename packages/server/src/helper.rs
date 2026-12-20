@@ -214,8 +214,8 @@ pub struct Watch {
 /// this) and watches again. systemd then ends the helper. The next run (the service's next start, a
 /// boot) takes up what the update state marks (row 21): the attempt still watched, or, when the way
 /// back was marked and not yet made, the way back, which `reconcile` makes and the run then watches
-/// ([`resumed_watch`]). A run ended inside the watch AFTER a way back leaves nothing marked: that
-/// watch is not taken up again until the mark of a way back (row 21's block) is built.
+/// ([`resumed_watch`]). A run ended inside the watch AFTER the helper's own way back leaves nothing marked: that
+/// watch is not taken up again. A way back a person asked is marked (B47, [`back_watch`]).
 pub const LONGEST_STOP_SECS: u64 = 3660;
 
 /// B44: the longest whole stop of the service with these graces, as the supervisor makes it on
@@ -681,6 +681,9 @@ trait World {
     /// B44: before a way back by a restart of the service, the wait until the API has no fiscal work
     /// and no background task in flight, five minutes at most ([`quiet_before_a_restart`]).
     fn quiet(&self) -> Quiet;
+    /// B47: the tills registered to the server and not revoked, with the desktop app each runs, by the
+    /// API's own status (`updates::tills_from`); None when it gives no answer within 5 seconds.
+    fn tills(&self) -> Option<Vec<crate::updates::Till>>;
 }
 
 /// This machine: its service manager, and the supervisor that runs on it.
@@ -736,6 +739,16 @@ impl World for Live {
     fn quiet(&self) -> Quiet {
         quiet_before_a_restart()
     }
+    fn tills(&self) -> Option<Vec<crate::updates::Till>> {
+        crate::updates::tills_from(&api_status()?)
+    }
+}
+
+/// B47: the API's own status as the supervisor relays it, asked within 5 s, or `None` with no answer.
+fn api_status() -> Option<serde_json::Value> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+    let answer = rt.block_on(async { tokio::time::timeout(IN_FLIGHT_ASK, crate::ipc::request(&crate::ipc::default_endpoint(), &crate::ipc::Request::Status)).await }).ok()?.ok()?;
+    Some(answer.status?["api"].clone())
 }
 
 /// Make the pointers say what the state says: a crash between saving the state and moving one
@@ -780,16 +793,20 @@ enum Resumed {
     /// ended after it marked the way back and before it made it (in its wait for what is in flight,
     /// F4 of the review of #1367). Watched as after any way back (row 65: "takes the watch up again").
     WayBack(String),
+    /// B47 (FR-20.126, row 21): a way back a person asked, whose mark stands: the version gone back to
+    /// is watched, and the version left returned to once if it fails ([`back_watch`]).
+    Back(install::GoingBack),
     /// Nothing to watch: an update, if one is due.
     Nothing,
 }
 
 /// B44 W5: [`Resumed`] for a run that found `state` and whose [`reconcile`] `moved` the service.
 fn resumed_watch(state: &UpdateState, moved: bool) -> Resumed {
-    match &state.attempting {
-        Some(a) => Resumed::Attempt(a.clone()),
-        None if moved => Resumed::WayBack(state.current.clone()),
-        None => Resumed::Nothing,
+    match (&state.attempting, &state.going_back) {
+        (Some(a), _) => Resumed::Attempt(a.clone()),
+        (None, Some(m)) => Resumed::Back(m.clone()),
+        (None, None) if moved => Resumed::WayBack(state.current.clone()),
+        (None, None) => Resumed::Nothing,
     }
 }
 
@@ -1185,6 +1202,12 @@ fn switch_to_offered(root: &Root, version: &str, world: &dyn World) -> Result<Sw
         return Ok(Switch::NotNow);
     }
     let Decided { state, plan } = decided;
+    // B47: the fourth line, said before the switch.
+    if let Plan::Attempt { from } = &plan {
+        if let Some(word) = no_way_back_word(version, &install::ReleaseLines::read(&root.version_dir(version)).unwrap_or_default(), from) {
+            tracing::warn!(version, "{word}");
+        }
+    }
     let next = install::apply(&state, version, &plan, "helper");
     next.save(root)?;
     // #590: stopped first, so every till sees its connections close before the firewall rule moves.
@@ -1283,6 +1306,8 @@ enum Turn {
     Nothing,
     /// The attempt to watch.
     Attempt(Attempt),
+    /// B47: the way back a person asked, to watch ([`back_watch`]).
+    Back(install::GoingBack),
 }
 
 /// The start of each turn of [`run`], under the update lock: the state made true ([`reconcile`] on
@@ -1307,6 +1332,7 @@ fn turn(root: &Root, world: &dyn World, after_way_back: &mut dyn FnMut(&str)) ->
             Ok(Turn::Nothing)
         }
         Resumed::Attempt(a) => Ok(Turn::Attempt(a)),
+        Resumed::Back(m) => Ok(Turn::Back(m)),
     }
 }
 
@@ -1328,6 +1354,13 @@ pub fn run(root: &Root) -> Result<()> {
         let attempt: Attempt = {
             match turn(root, &Live, &mut |version| watch_after_a_way_back(&t, version))? {
                 Turn::Done => return Ok(()),
+                // B47: the watch of a way back a person asked, taken up; this run looks for no update.
+                Turn::Back(mark) => {
+                    let after = Tuning { clean_secs: t.clean_secs.min(120), ..t };
+                    let end = back_watch(root, &mark, &Live, &mut |version| watch(&after, version), &install::now_secs)?;
+                    tracing::info!(?end, left = %mark.left, to = %mark.to, "the watch of a way back a person asked ended");
+                    return Ok(());
+                }
                 Turn::Nothing => {
                     // B46: today, as a day the confirmed version ran on, before anything else.
                     if let Err(e) = count_today(root, serving_version().map(|s| s.version).as_deref(), crate::updates::local_now().map(|(d, _)| d), install::now_secs()) {
@@ -1502,6 +1535,201 @@ fn go_back(root: &Root, state: &UpdateState, attempt: &Attempt, reason: &str, wo
     world.point_helper(root, &next.last_known_good)?;
     world.restart()?;
     Ok(next)
+}
+
+/// B47: how a watch of a way back a person asked ended ([`back_watch`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BackEnd {
+    /// The version gone back to passed the watch: the mark ended, and it is the known good one.
+    Made,
+    /// It failed the watch's numbers: the return to the version left was made, once, and the return's
+    /// own watch came to this.
+    Returned(Verdict),
+    /// The run was stopped inside the watch, or the version gone back to never came to run: the mark
+    /// stands, and the next run takes the watch up again (row 21).
+    Stands,
+    /// The mark that stands is another one, or none: nothing done.
+    Replaced,
+}
+
+/// B47 (FR-20.126, rows 21, 65 and 73): the watch of the version a person went back to, by the watch's
+/// numbers (`watch`), under the mark written before the way back was made, taken up by any run that
+/// finds it.
+/// - Passed: the mark ends ([`UpdateState::back_made`]), and the helper is the version's own.
+/// - Failed: the return to the version left, once: the state first (the mark ends with it, the
+///   version left off the failed list, its steps applied again at the first start after it), then
+///   the wait for what is in flight, the stop, the pointers and the start, from disk. The return's own
+///   start is watched too, and the status then says loudly that the way back failed; when the version
+///   left does not run either, that both failed (row 73), and a person acts.
+/// - The version left still answering after the restart (a lost restart): restarted once, then left to
+///   the next run.
+fn back_watch(root: &Root, mark: &install::GoingBack, world: &dyn World, watch: &mut dyn FnMut(&str) -> Verdict, now: &dyn Fn() -> i64) -> Result<BackEnd> {
+    tracing::info!(left = %mark.left, to = %mark.to, by = %mark.by, "watching the version a person went back to");
+    let mut verdict = watch(&mark.to);
+    if matches!(&verdict, Verdict::AwaitsRestart { runs } if *runs == mark.left) {
+        tracing::warn!(left = %mark.left, to = %mark.to, "the version left still runs after the way back's restart: restarting the service once more");
+        world.restart()?;
+        verdict = watch(&mark.to);
+    }
+    let lock = Lock::take(root, Duration::from_secs(300))?;
+    let state = UpdateState::load(root)?;
+    if state.going_back.as_ref() != Some(mark) {
+        return Ok(BackEnd::Replaced);
+    }
+    match verdict {
+        Verdict::Wait | Verdict::AwaitsRestart { .. } => {
+            tracing::warn!(left = %mark.left, to = %mark.to, "the watch of the way back did not end here: its mark stands, and the next run of the helper takes it up");
+            Ok(BackEnd::Stands)
+        }
+        Verdict::Confirmed => {
+            let next = state.back_made(mark, now());
+            next.save(root)?;
+            world.point_helper(root, &next.last_known_good)?;
+            tracing::info!(version = %mark.to, left = %mark.left, "the way back a person asked is made: the version before runs, and is the known good one");
+            prune(root, &next);
+            Ok(BackEnd::Made)
+        }
+        Verdict::Failed(reason) => {
+            tracing::error!(left = %mark.left, to = %mark.to, %reason, "THE WAY BACK FAILED: the version gone back to does not run; returning to the version left");
+            // Marked before it is made, and made once: the mark ends in this save.
+            let next = state.returned_to_left(mark, &reason, now());
+            next.save(root)?;
+            world.quiet();
+            world.stop_for_switch()?;
+            world.point_service(root, &mark.left, &data_dir()?, false)?;
+            world.point_helper(root, &next.last_known_good)?;
+            world.restart()?;
+            drop(lock);
+            let after = watch(&mark.left);
+            let _lock = Lock::take(root, Duration::from_secs(300))?;
+            let state = UpdateState::load(root)?;
+            if !matches!(after, Verdict::Wait) {
+                state.return_watched(&mark.left).save(root)?;
+            }
+            match &after {
+                Verdict::Confirmed => tracing::error!(version = %mark.left, from = %mark.to, "THE WAY BACK FAILED: the server returned to the version left, which runs again with the fault it was left for; a person decides"),
+                Verdict::Failed(r) => tracing::error!(version = %mark.left, from = %mark.to, reason = %r, "THE WAY BACK AND THE RETURN BOTH FAILED: no version runs; a person must act at the machine"),
+                _ => tracing::error!(version = %mark.left, from = %mark.to, "THE WAY BACK FAILED: the server returned to the version left, whose watch did not end here"),
+            }
+            prune(root, &UpdateState::load(root)?);
+            Ok(BackEnd::Returned(after))
+        }
+    }
+}
+
+/// B47: how long a person's way back waits for fiscal work and background tasks before it is called
+/// off, saying which.
+pub const PERSON_WAITS: Duration = Duration::from_secs(60);
+
+/// B47: what a person's way back at the server reads, says and asks ([`back_with`]): who and why, the
+/// person's yes to each question, the wait for what is in flight ([`PERSON_WAITS`], `Quiet::GaveUp`
+/// calls it off), the clock, and how long it waits for another update or a helper's run to end.
+struct BackAsked<'a> {
+    by: &'a str,
+    reason: &'a str,
+    now: i64,
+    yes: &'a mut dyn FnMut(&str) -> bool,
+    wait: &'a mut dyn FnMut() -> Quiet,
+    patience: Duration,
+}
+
+/// B47 (FR-20.126): `lgr-server update back`: a person at the server goes back to the version before,
+/// after its confirmation and while its way back is open, by a restart, with the API, the LAN and the
+/// internet down too.
+pub fn back(yes: bool, reason: Option<String>) -> Result<i32> {
+    a_switch_can_be_watched()?;
+    let root = Root::here().context("this lgr-server is not part of an installed server")?;
+    let by = settled_by();
+    let reason = reason.unwrap_or_else(|| "asked at the server".into());
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let mut ask = || ask_in_flight(&rt);
+    let mut wait = || wait_for_quiet(&mut ask, &mut Wall(Instant::now()), PERSON_WAITS, &|| false);
+    let mut confirm = |text: &str| -> bool {
+        println!("{text}");
+        if yes {
+            return true;
+        }
+        print!("Go back? Type yes: ");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).is_ok() && line.trim().eq_ignore_ascii_case("yes")
+    };
+    let asked = BackAsked { by: &by, reason: &reason, now: install::now_secs(), yes: &mut confirm, wait: &mut wait, patience: SETTLE_PATIENCE };
+    match back_with(&root, &Live, asked)? {
+        Some(said) => {
+            println!("{said}");
+            Ok(0)
+        }
+        None => {
+            println!("Not gone back: nothing was changed.");
+            Ok(1)
+        }
+    }
+}
+
+/// What a person reads before the yes: from which version to which, since when it is confirmed, that
+/// nothing is restored and nothing written is lost, and what a till's open page meets (row 82).
+fn back_word(state: &UpdateState, to: &str, now: i64) -> String {
+    let v = &state.current;
+    let since = state.confirmation.as_ref().filter(|c| c.version == *v).map(|c| span(now.saturating_sub(c.at).max(0) as u64)).map_or_else(String::new, |s| format!(", confirmed {s} ago"));
+    format!(
+        "This goes back from {v}{since} to {to}, by a restart of the service: the server is away for that restart.\n\
+         Nothing is restored, and nothing written since is lost: {to} starts on the data as {v} left it, and every sale, receipt and document stays.\n\
+         {v} is not installed again by itself afterwards; the next newer release installs as any update.\n\
+         A till's page that is open now is {v}'s, and meets {to}'s API until it reloads: where this server skipped a release on its way to {v}, that page is two releases or more ahead of it. Pay or empty open carts first.\n\
+         If {to} does not run, the update helper returns to {v} by itself, and says that the way back failed."
+    )
+}
+
+/// What `update back` does, and what it says (`None`: the person said no, and nothing changed).
+/// Refused, with the reason, and nothing written, in every case [`UpdateState::back_to`] names, while
+/// the version before is not whole on disk, and while the release that runs says in its fourth line
+/// that the version before cannot read what it wrote (rows 13, 14, 25), whether it is confirmed or not.
+/// Then the person's yes, and the wait for what is in flight: called off after [`PERSON_WAITS`],
+/// saying that a receipt is printing or how many background tasks run; with no answer from the API,
+/// a second yes to going on, with no wait. Then, under the update lock and with no helper run in
+/// progress, on the state read before the yes: the mark, then the stop, the pointers (the helper stays
+/// the version left's), the start, and the helper, which watches the version gone back to.
+fn back_with(root: &Root, world: &dyn World, asked: BackAsked) -> Result<Option<String>> {
+    let state = UpdateState::load(root)?;
+    let to = state.back_to().map_err(|why| anyhow::anyhow!("not gone back: {why}"))?;
+    install::verify_home(&root.version_dir(&to)).with_context(|| format!("not gone back: {to}, the version before, is not whole on disk"))?;
+    let lines = install::ReleaseLines::read(&root.version_dir(&state.current)).unwrap_or_default();
+    if let Some(why) = lines.back_refused(&state.current, &to) {
+        anyhow::bail!("not gone back: {why}");
+    }
+    if !(asked.yes)(&back_word(&state, &to, asked.now)) {
+        return Ok(None);
+    }
+    match (asked.wait)() {
+        Quiet::Idle => {}
+        Quiet::NoAnswer => {
+            if !(asked.yes)("The server's API does not answer: nothing in flight can be waited for, and a sale under way at a till is of unknown outcome (check it at the till after the way back).") {
+                return Ok(None);
+            }
+        }
+        Quiet::GaveUp { fiscal, tasks } => {
+            let what = if fiscal > 0 { "a receipt is printing (a fiscal command is in flight)".to_string() } else { format!("{tasks} background task(s) run") };
+            anyhow::bail!("not gone back: {what} after {} seconds of waiting; nothing was changed, ask again once it has ended", PERSON_WAITS.as_secs());
+        }
+        Quiet::Stopped => return Ok(None),
+    }
+    let _lock = settle_lock(root, asked.patience).map_err(|e| anyhow::anyhow!("not gone back: {e:#}"))?;
+    if UpdateState::load(root)? != state {
+        anyhow::bail!("not gone back: the update state changed while you were asked; nothing was changed, ask again");
+    }
+    let left = state.current.clone();
+    let next = state.going_back_marked(install::GoingBack { left: left.clone(), to: to.clone(), at: asked.now, by: asked.by.to_string(), reason: asked.reason.to_string(), ask: None });
+    next.save(root)?;
+    tracing::warn!(%left, %to, by = %asked.by, reason = %asked.reason, "a person goes back to the version before");
+    world.stop_for_switch()?;
+    world.point_service(root, &to, &data_dir()?, false)?;
+    world.point_helper(root, &next.last_known_good)?;
+    world.restart()?;
+    world.start_helper()?;
+    Ok(Some(format!(
+        "Going back from {left} to {to}: the service restarts on {to}. The update helper watches it, and returns to {left} by itself if {to} does not run. `lgr-server update status` says how it stands."
+    )))
 }
 
 /// B46: the state once `attempt` is confirmed, with `today` counted as the first day it ran on.
@@ -1879,7 +2107,13 @@ fn install_package(root: &Root, bundle: &Path, data: &Path, start: bool, undoabl
         Plan::Refused(why) => println!("{v} is on disk{}, and the server stays on {}: {why}.", on_disk_until(&state, &v), state.current),
         Plan::First => println!("Installed {v}."),
         Plan::Same => println!("{v} is installed and current."),
-        Plan::Attempt { from } => println!("Installed {v}: the server runs it from its next start, and goes back to {from} if it fails."),
+        Plan::Attempt { from } => {
+            println!("Installed {v}: the server runs it from its next start, and goes back to {from} if it fails.");
+            // B47: the fourth line, said before the version runs.
+            if let Some(word) = no_way_back_word(&v, &install::ReleaseLines::read(&root.version_dir(&v)).unwrap_or_default(), from) {
+                println!("{word}");
+            }
+        }
     }
     // #1062: the helper that watches this switch is the last known good version's, and one from
     // before the fix confirms on the uptime of the process still running. A package restarts
@@ -2023,6 +2257,19 @@ fn switch_by_hand(root: &Root, version: &str, data: &Path, no_backup: bool, worl
         println!("{version} is installed already, and current.");
         return Ok(0);
     };
+    // B47 (FR-20.126, row 30): the fifth line, judged as the gate judges it, which `update apply` does
+    // not ask. Before the backup and the state: a refusal changes nothing.
+    let lines = install::ReleaseLines::read(&root.version_dir(version)).unwrap_or_default();
+    match desktop_judged(version, &lines, &|| world.tills()) {
+        Desktops::Refused(why) => anyhow::bail!("{version} is on disk{}, and not switched to: {why}", on_disk_until(&state, version)),
+        Desktops::Unasked(word) => println!("{word}"),
+        Desktops::Fine => {}
+    }
+    // B47: the fourth line: said before it installs, and never a refusal (a master that skipped a
+    // release would be stranded).
+    if let Some(word) = no_way_back_word(version, &lines, from) {
+        println!("{word}");
+    }
     // A backup first (FR-20.20), unless the operator says there is no server running to take it.
     if no_backup {
         println!("No backup is taken first (--no-backup).");
@@ -2038,6 +2285,51 @@ fn switch_by_hand(root: &Root, version: &str, data: &Path, no_backup: bool, worl
     world.start_helper()?;
     println!("Switched to {version}. The update helper watches it run, and goes back to {from} if it does not.");
     Ok(0)
+}
+
+/// B47: what `update apply` makes of the fifth line ([`desktop_judged`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Desktops {
+    /// No line, or no till below it.
+    Fine,
+    /// A till runs below it: refused, the till named.
+    Refused(String),
+    /// The API could not be asked: said, and switched all the same, since a shop with no server cannot
+    /// wait.
+    Unasked(String),
+}
+
+/// B47 (FR-20.126, row 30): `update apply`'s judgement of the release's fifth line, the oldest desktop
+/// app it needs, against the tills registered to the server and not revoked (`tills`, asked only when
+/// the release has the line; None: the API gave no answer).
+fn desktop_judged(version: &str, lines: &install::ReleaseLines, tills: &dyn Fn() -> Option<Vec<crate::updates::Till>>) -> Desktops {
+    let Some(need) = lines.oldest_desktop.as_deref() else { return Desktops::Fine };
+    match tills() {
+        None => Desktops::Unasked(format!(
+            "The server's API could not be asked which desktop app each till runs: {version} needs desktop app {need} or newer, and is switched to all the same. A till below it may not sell until its desktop app is updated."
+        )),
+        Some(tills) => {
+            let below = crate::updates::tills_below(&tills, need);
+            if below.is_empty() {
+                Desktops::Fine
+            } else {
+                Desktops::Refused(format!(
+                    "it needs desktop app {need} or newer, and {} run(s) older: update the desktop app there, or revoke a till that is gone, then apply it again",
+                    crate::updates::named(&below)
+                ))
+            }
+        }
+    }
+}
+
+/// B47 (FR-20.126): the update's line before it installs, from the release's fourth line: where the
+/// version it comes `from` is older than the oldest version that reads what it writes, it cannot be
+/// gone back from by a person once it serves. Never a refusal.
+fn no_way_back_word(version: &str, lines: &install::ReleaseLines, from: &str) -> Option<String> {
+    let oldest = lines.reads_back.as_deref()?;
+    crate::version::is_upgrade(from, oldest).then(|| {
+        format!("{version} cannot be gone back from once it serves: it writes what versions older than {oldest} cannot read, and this server comes from {from}. Only the watch's own way back, if {version} fails it, goes back to {from}.")
+    })
 }
 
 /// `update undo`: Windows Installer is rolling the package back. The state and the pointers go back
@@ -2109,9 +2401,39 @@ pub fn status(json: bool) -> Result<i32> {
     if let Some(line) = settled_line(&state) {
         println!("settled        {line}");
     }
+    // B47: a way back a person asked, the return, said loudly, and what `update back` would do now.
+    if let Some(m) = &state.going_back {
+        println!("going back     from {} to {}, asked by {} ({}): the helper watches {}, and returns to {} if it does not run", m.left, m.to, m.by, m.reason, m.to, m.left);
+    }
+    if let Some(r) = &state.returned {
+        println!("WAY BACK FAILED  {} did not run ({}): the server returned to {}, and runs it with the fault it was left for", r.from, r.reason, r.version);
+    }
+    if state.ways_back > 0 {
+        println!("ways back       {}", state.ways_back);
+    }
+    // B47: after a way back, what the version that runs may read in its own older meaning.
+    if !state.failed.is_empty() {
+        if let Some(api) = api_status() {
+            for line in crate::updates::misread_lines(&api) {
+                println!("may misread    {line}");
+            }
+        }
+    }
+    println!("update back    {}", back_line(&root, &state));
     println!("pointed at     {} (what the service starts; `lgr-server status` says what runs)", service.as_deref().unwrap_or("?"));
     println!("on disk        {}", root.installed().join(", "));
     Ok(0)
+}
+
+/// B47: what `update back` would do now: the version it goes to, or why there is none.
+fn back_line(root: &Root, state: &UpdateState) -> String {
+    match state.back_to() {
+        Err(why) => format!("no: {why}"),
+        Ok(to) => match install::ReleaseLines::read(&root.version_dir(&state.current)).unwrap_or_default().back_refused(&state.current, &to) {
+            Some(why) => format!("refused: {why}"),
+            None => format!("to {to}, by a restart (`lgr-server update back`)"),
+        },
+    }
 }
 
 /// B46: what `update status` says of the way back from the version known good: settled, by whom and
@@ -3300,6 +3622,8 @@ mod tests {
         during_backup: Box<dyn Fn()>,
         asked: std::cell::RefCell<Vec<(String, bool)>>,
         state: std::cell::RefCell<Option<Vec<u8>>>,
+        /// B47: the tills the API names, or None for an API that gives no answer.
+        tills: Option<Vec<crate::updates::Till>>,
     }
 
     impl Recorded {
@@ -3315,6 +3639,7 @@ mod tests {
                 during_backup: Box::new(|| {}),
                 asked: Default::default(),
                 state: std::cell::RefCell::new(std::fs::read(root.state_file()).ok()),
+                tills: Some(vec![]),
             }
         }
 
@@ -3427,6 +3752,10 @@ mod tests {
         fn quiet(&self) -> Quiet {
             self.note("quiet");
             Quiet::Idle
+        }
+        fn tills(&self) -> Option<Vec<crate::updates::Till>> {
+            self.note("tills");
+            self.tills.clone()
         }
     }
 
@@ -4307,5 +4636,253 @@ mod tests {
             }
             assert_eq!(got, want, "api ok: {api_ok}");
         }
+    }
+
+    /// B47: the release lines `extra` written into `version`'s HOME.json on disk (the manifest's own
+    /// bytes are not counted, so the home stays whole).
+    fn with_lines(root: &Root, version: &str, extra: serde_json::Value) {
+        let file = root.version_dir(version).join(install::MANIFEST);
+        let mut home: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        for (k, v) in extra.as_object().unwrap() {
+            home[k] = v.clone();
+        }
+        std::fs::write(&file, home.to_string()).unwrap();
+        install::verify_home(&root.version_dir(version)).unwrap();
+    }
+
+    /// B47: 1.1.0 confirmed over 1.0.0, its way back open, both whole on disk.
+    fn back_open() -> (tempfile::TempDir, Root, UpdateState) {
+        let applied = install::apply(&runs("1.0.0"), "1.1.0", &Plan::Attempt { from: "1.0.0".into() }, "helper");
+        let open = confirmed_today(&applied, applied.attempting.as_ref().unwrap(), Some(dec(1)), 5);
+        let (dir, root) = installed(&[HOMES[0], HOMES[2]], &open);
+        (dir, root, open)
+    }
+
+    /// B47: `update back` as [`back`] runs it, with the person's answers and the wait's end given.
+    fn back_as(root: &Root, world: &Recorded, answers: &[bool], quiet: Quiet) -> (Result<Option<String>>, Vec<String>) {
+        let mut asked = Vec::new();
+        let mut answers = answers.iter().copied();
+        let mut yes = |text: &str| {
+            asked.push(text.to_string());
+            answers.next().unwrap_or(false)
+        };
+        let mut wait = || quiet;
+        let result = back_with(root, world, BackAsked { by: BY, reason: "a wrong total on every receipt", now: 65, yes: &mut yes, wait: &mut wait, patience: Duration::ZERO });
+        (result, asked)
+    }
+
+    /// B47 (FR-20.126): `update back` after the confirmation, its way back open: what it says before
+    /// the yes, then the mark written BEFORE the way back is made (the version left on the failed list,
+    /// still the known good one, kept on disk), the stop, the service pointed at the version before,
+    /// the helper left the version left's, the start, and the helper started to watch it.
+    #[test]
+    fn update_back_marks_the_way_back_before_it_makes_it_and_keeps_the_version_left() {
+        let (_dir, root, open) = back_open();
+        let world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
+        let (said, words) = back_as(&root, &world, &[true], Quiet::Idle);
+        let said = said.unwrap().unwrap();
+        assert!(said.starts_with("Going back from 1.1.0 to 1.0.0"), "{said}");
+        assert!(words[0].starts_with("This goes back from 1.1.0, confirmed ") && words[0].contains(" ago to 1.0.0, by a restart of the service"), "{}", words[0]);
+        assert!(words[0].contains("nothing written since is lost") && words[0].contains("Pay or empty open carts first"), "{}", words[0]);
+        assert_eq!(world.asked(), ["state: 1.0.0 runs", "stop", "point-service 1.0.0", "point-helper 1.1.0", "restart", "start-helper"]);
+        assert!(world.all_under_the_lock());
+        let s = UpdateState::load(&root).unwrap();
+        let mark = s.going_back.clone().unwrap();
+        assert_eq!((mark.left.as_str(), mark.to.as_str(), mark.by.as_str(), mark.at), ("1.1.0", "1.0.0", BY, 65));
+        assert_eq!((s.current.as_str(), s.last_known_good.as_str(), s.ways_back), ("1.0.0", "1.1.0", 1));
+        assert!(s.has_failed("1.1.0"));
+        // The version left stays on disk while the mark stands; the contract steps stay held.
+        assert!(install::to_prune(&["1.0.0".into(), "1.1.0".into()], &s).is_empty());
+        assert!(crate::migration_hold::decide(&Ok(s.clone()), "1.0.0").hold);
+        // While it stands: no other way back, no settle, and no newer version.
+        assert!(s.back_to().unwrap_err().contains("a way back from 1.1.0 to 1.0.0 is under way"));
+        assert!(s.clone().settle(70, BY).unwrap_err().contains("is watched"));
+        assert!(matches!(install::plan(&s, "1.2.0", true), Plan::Refused(why) if why.contains("is watched")));
+        // Nothing marked before: the state on disk before the way back was the open one.
+        assert_ne!(s, open);
+    }
+
+    /// B47: `update back` refused, with the reason, and nothing written or asked of the machine: before
+    /// the confirmation, once settled, where the release's fourth line says the version before cannot
+    /// read what it wrote, when the person says no, and when a receipt prints or a task runs past the
+    /// 60 seconds of waiting. With no answer from the API it says so and goes on after a second yes.
+    #[test]
+    fn update_back_is_refused_where_it_cannot_be_made_and_called_off_while_work_is_in_flight() {
+        let refused = |state: &UpdateState, lines: Option<serde_json::Value>, answers: &[bool], quiet: Quiet| {
+            let (_dir, root) = installed(&[HOMES[0], HOMES[2]], state);
+            if let Some(l) = lines {
+                with_lines(&root, "1.1.0", l);
+            }
+            let before = std::fs::read(root.state_file()).unwrap();
+            let world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
+            let (result, words) = back_as(&root, &world, answers, quiet);
+            assert_eq!(world.asked(), Vec::<String>::new(), "nothing asked of the machine");
+            assert_eq!(std::fs::read(root.state_file()).unwrap(), before, "nothing written");
+            (result.map_err(|e| format!("{e:#}")), words)
+        };
+        let (_d, _r, open) = back_open();
+        // Watched still: the watch goes back by itself.
+        let watched = install::apply(&runs("1.0.0"), "1.1.0", &Plan::Attempt { from: "1.0.0".into() }, "helper");
+        let (r, words) = refused(&watched, None, &[true], Quiet::Idle);
+        assert!(r.unwrap_err().contains("1.1.0 is still watched"));
+        assert!(words.is_empty(), "refused before any question");
+        // Not confirmed: the state names another version as known good (no watch confirmed 1.1.0).
+        let unconfirmed = UpdateState { last_known_good: "1.0.0".into(), ..open.clone() };
+        assert!(refused(&unconfirmed, None, &[true], Quiet::Idle).0.unwrap_err().contains("no way back from 1.1.0: the update state does not name 1.1.0 as the version known good"));
+        // Settled.
+        let mut settled = open.clone();
+        settled.settle(9, BY).unwrap();
+        assert!(refused(&settled, None, &[true], Quiet::Idle).0.unwrap_err().contains("1.1.0 is settled"));
+        // The fourth line: 1.1.0 writes what versions older than 1.0.1 cannot read. Refused before the
+        // yes; with a line that names 1.0.0 or none, the question is asked.
+        let (r, words) = refused(&open, Some(serde_json::json!({ "readsBack": "1.0.1" })), &[true], Quiet::Idle);
+        assert!(r.unwrap_err().contains("1.1.0 writes what versions older than 1.0.1 cannot read, and 1.0.0 is older"));
+        assert!(words.is_empty());
+        // The person says no.
+        let (r, words) = refused(&open, Some(serde_json::json!({ "readsBack": "1.0.0" })), &[false], Quiet::Idle);
+        assert_eq!((r.unwrap(), words.len()), (None, 1));
+        // A receipt prints for the whole minute: called off, saying so; a task, saying so.
+        let (r, _) = refused(&open, None, &[true], Quiet::GaveUp { fiscal: 1, tasks: 2 });
+        assert!(r.unwrap_err().contains("a receipt is printing (a fiscal command is in flight) after 60 seconds of waiting"));
+        let (r, _) = refused(&open, None, &[true], Quiet::GaveUp { fiscal: 0, tasks: 2 });
+        assert!(r.unwrap_err().contains("2 background task(s) run after 60 seconds of waiting"));
+        // No answer from the API: said, and a second yes asked; no is no.
+        let (r, words) = refused(&open, None, &[true, false], Quiet::NoAnswer);
+        assert_eq!(r.unwrap(), None);
+        assert!(words[1].starts_with("The server's API does not answer") && words[1].contains("unknown outcome"), "{words:?}");
+        // ... and with that yes, it is made with no wait.
+        let (_dir, root) = installed(&[HOMES[0], HOMES[2]], &open);
+        let world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
+        let (r, words) = back_as(&root, &world, &[true, true], Quiet::NoAnswer);
+        assert!(r.unwrap().is_some() && words.len() == 2);
+        assert_eq!(world.asked(), ["state: 1.0.0 runs", "stop", "point-service 1.0.0", "point-helper 1.1.0", "restart", "start-helper"]);
+    }
+
+    /// B47 (rows 21, 65, 73): the watch of a way back a person asked is taken up by every run while
+    /// its mark stands; a run ended inside it leaves the mark, the next takes it up; when the version
+    /// gone back to fails the watch's numbers the helper returns to the version left, once: the state
+    /// first (the mark ended, the version left off the failed list, its steps to apply again), then the
+    /// wait, the stop, the pointers and the start, and the return's own start watched. A later run finds
+    /// nothing to take up, and never returns or goes back again by itself.
+    #[test]
+    fn a_way_back_whose_version_does_not_run_returns_to_the_version_left_once_and_a_later_run_takes_it_up() {
+        let (_dir, root, _) = back_open();
+        let world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
+        back_as(&root, &world, &[true], Quiet::Idle).0.unwrap().unwrap();
+        let mark = UpdateState::load(&root).unwrap().going_back.unwrap();
+
+        // A run that finds the mark watches it ...
+        let world = Recorded { service: Some("1.0.0".into()), ..Recorded::on(&root) };
+        assert_eq!(turn(&root, &world, &mut |_| panic!("not a way back made now")).unwrap(), Turn::Back(mark.clone()));
+        assert_eq!(world.asked(), ["point-helper 1.1.0"], "the helper stays the version left's");
+        // ... and is ended inside its watch: the mark stands.
+        let world = Recorded { service: Some("1.0.0".into()), ..Recorded::on(&root) };
+        assert_eq!(back_watch(&root, &mark, &world, &mut |_| Verdict::Wait, &|| 70).unwrap(), BackEnd::Stands);
+        assert_eq!(world.asked(), Vec::<String>::new());
+        assert_eq!(UpdateState::load(&root).unwrap().going_back.as_ref(), Some(&mark));
+
+        // The next run takes it up: 1.0.0 fails its watch, and the helper returns to 1.1.0.
+        let world = Recorded { service: Some("1.0.0".into()), ..Recorded::on(&root) };
+        assert_eq!(turn(&root, &world, &mut |_| panic!("not a way back made now")).unwrap(), Turn::Back(mark.clone()));
+        let mut watched = Vec::new();
+        let world = Recorded { service: Some("1.0.0".into()), ..Recorded::on(&root) };
+        let end = back_watch(
+            &root,
+            &mark,
+            &world,
+            &mut |v| {
+                watched.push(v.to_string());
+                if v == "1.0.0" {
+                    Verdict::Failed("its API exited 3 times within 10 minutes".into())
+                } else {
+                    // The return's own start: its steps are applied again at it.
+                    let s = UpdateState::load(&root).unwrap();
+                    assert_eq!(crate::migration_hold::decide(&Ok(s), "1.1.0").failed, ["1.1.0"]);
+                    Verdict::Confirmed
+                }
+            },
+            &|| 80,
+        )
+        .unwrap();
+        assert_eq!(end, BackEnd::Returned(Verdict::Confirmed));
+        assert_eq!(watched, ["1.0.0", "1.1.0"]);
+        // The state first (the return marked, the mark ended), then the machine; then the return's own start
+        // watched, after which its steps are not applied again.
+        assert_eq!(world.asked(), ["state: 1.1.0 runs", "quiet", "stop", "point-service 1.1.0", "point-helper 1.1.0", "restart", "state: 1.1.0 runs"]);
+        let s = UpdateState::load(&root).unwrap();
+        assert_eq!((s.current.as_str(), s.last_known_good.as_str(), s.going_back.as_ref()), ("1.1.0", "1.1.0", None));
+        assert!(!s.has_failed("1.1.0"), "the version left is off the failed list");
+        let r = s.returned.clone().unwrap();
+        assert_eq!((r.version.as_str(), r.from.as_str(), r.steps_again), ("1.1.0", "1.0.0", false));
+        // Its watch ended: the start after it applies nothing again.
+        assert!(crate::migration_hold::decide(&Ok(s.clone()), "1.1.0").failed.is_empty());
+        // The way back stays open, and the person decides.
+        assert!(matches!(s.way_back("1.1.0"), install::WayBack::Open { .. }));
+
+        // The return is made once: a later run finds no mark, and the old mark changes nothing.
+        let world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
+        assert_eq!(turn(&root, &world, &mut |_| panic!("nothing to make")).unwrap(), Turn::Nothing);
+        let world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
+        assert_eq!(back_watch(&root, &mark, &world, &mut |_| Verdict::Failed("again".into()), &|| 90).unwrap(), BackEnd::Replaced);
+        assert_eq!(world.asked(), Vec::<String>::new());
+    }
+
+    /// B47: a way back whose version before passes the watch: the mark ends, it is the known good
+    /// version again, settled as it was, and its helper runs; the version left, failed, is pruned.
+    #[test]
+    fn a_way_back_that_passes_its_watch_ends_its_mark() {
+        let (_dir, root, _) = back_open();
+        let world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
+        back_as(&root, &world, &[true], Quiet::Idle).0.unwrap().unwrap();
+        let mark = UpdateState::load(&root).unwrap().going_back.unwrap();
+        let world = Recorded { service: Some("1.0.0".into()), ..Recorded::on(&root) };
+        assert_eq!(back_watch(&root, &mark, &world, &mut |_| Verdict::Confirmed, &|| 70).unwrap(), BackEnd::Made);
+        assert_eq!(world.asked(), ["state: 1.0.0 runs", "point-helper 1.0.0"]);
+        let s = UpdateState::load(&root).unwrap();
+        assert_eq!((s.current.as_str(), s.last_known_good.as_str(), s.going_back.as_ref(), s.ways_back), ("1.0.0", "1.0.0", None, 1));
+        assert_eq!(s.way_back("1.0.0"), install::WayBack::Settled);
+        assert!(s.has_failed("1.1.0") && !root.version_dir("1.1.0").exists());
+        assert!(crate::migration_hold::decide(&Ok(s), "1.0.0").failed == ["1.1.0"]);
+    }
+
+    /// B47 (FR-20.126, row 30): `update apply` judges the release's fifth line, the oldest desktop app
+    /// it needs: a till registered to the server and not revoked below it (or whose version is not
+    /// known) refuses the switch, named, before the backup and the state; with no API to ask it says
+    /// so and switches. A release with no fifth line asks nothing.
+    #[test]
+    fn update_apply_refuses_a_version_a_till_runs_below_naming_the_till_and_switches_with_no_api_to_ask() {
+        use crate::updates::Till;
+        let data = Path::new("data");
+        let till = |name: &str, v: Option<&str>| Till { name: name.into(), version: v.map(str::to_string) };
+        let start = || {
+            let (dir, root) = installed(&HOMES, &runs("1.0.0"));
+            with_lines(&root, "1.1.0", serde_json::json!({ "oldestDesktop": "0.2.0", "readsBack": "1.0.0" }));
+            (dir, root)
+        };
+        let (_dir, root) = start();
+        let before = std::fs::read(root.state_file()).unwrap();
+        let world = Recorded { tills: Some(vec![till("Каса 1", Some("0.2.1")), till("Каса 2", Some("0.1.9"))]), ..Recorded::on(&root).saying(Data::said("7.0")) };
+        let why = format!("{:#}", switch_by_hand(&root, "1.1.0", data, false, &world).unwrap_err());
+        assert!(why.contains("it needs desktop app 0.2.0 or newer, and the till Каса 2 (desktop app 0.1.9) run(s) older"), "{why}");
+        assert_eq!(world.asked(), ["data-compatibility", "tills"]);
+        assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
+        // A till whose desktop app is not known counts.
+        let world = Recorded { tills: Some(vec![till("Каса 3", None)]), ..Recorded::on(&root).saying(Data::said("7.0")) };
+        assert!(format!("{:#}", switch_by_hand(&root, "1.1.0", data, false, &world).unwrap_err()).contains("Каса 3 (desktop app not known)"));
+        // No API to ask: switched.
+        let world = Recorded { tills: None, ..Recorded::on(&root).saying(Data::said("7.0")) };
+        assert_eq!(switch_by_hand(&root, "1.1.0", data, false, &world).unwrap(), 0);
+        assert_eq!(world.asked(), ["data-compatibility", "tills", "backup", "state: 1.1.0 watched, back to 1.0.0", "stop", "point-service 1.1.0", "point-helper 1.0.0", "restart", "start-helper"]);
+        // Every till at or above it: switched.
+        let (_dir, root) = start();
+        let world = Recorded { tills: Some(vec![till("Каса 1", Some("0.2.0"))]), ..Recorded::on(&root).saying(Data::said("7.0")) };
+        assert_eq!(switch_by_hand(&root, "1.1.0", data, false, &world).unwrap(), 0);
+        // The judgement alone, and the update's line from the fourth.
+        let lines = install::ReleaseLines { oldest_desktop: Some("0.2.0".into()), reads_back: Some("1.0.1".into()), ..Default::default() };
+        assert!(matches!(desktop_judged("1.1.0", &lines, &|| None), Desktops::Unasked(w) if w.contains("could not be asked") && w.contains("switched to all the same")));
+        assert_eq!(desktop_judged("1.1.0", &install::ReleaseLines::default(), &|| panic!("not asked with no line")), Desktops::Fine);
+        assert!(no_way_back_word("1.1.0", &lines, "1.0.0").unwrap().starts_with("1.1.0 cannot be gone back from once it serves"));
+        assert_eq!(no_way_back_word("1.1.0", &lines, "1.0.1"), None);
+        assert_eq!(no_way_back_word("1.1.0", &install::ReleaseLines::default(), "0.1.0"), None);
     }
 }

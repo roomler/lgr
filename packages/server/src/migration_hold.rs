@@ -65,7 +65,8 @@ impl Decision {
 /// B46: so does every start while the way back from the version known good is open, whatever version
 /// starts (FR-20.123, "at every start"): the version before may run on the data again until it is
 /// settled, and a contract step would leave it data it cannot read (the design's rows 14 and 15). A
-/// version pointed to by hand while another's way back is open (the way back itself, until B47) is
+/// version pointed to by hand while another's way back is open (the way back a person asked, B47, whose
+/// mark keeps the version left known good) is
 /// held too. And a state missing on a root with versions on disk cannot be read (`UpdateState::load`).
 ///
 /// ⚠ `version` is the supervisor's own (`config.rs#update_env`), which is the API's it starts until a
@@ -76,10 +77,24 @@ pub fn decide(state: &anyhow::Result<UpdateState>, version: &str) -> Decision {
         Ok(s) => Decision {
             hold: watched(s, version) || s.way_back_open().is_some(),
             // A version that runs is not one gone back from, whatever an old record says: its own steps
-            // would otherwise be applied again at every start.
-            failed: s.failed.iter().map(|f| f.version.clone()).filter(|v| !v.is_empty() && v != version).collect(),
+            // would otherwise be applied again at every start. B47 (FR-20.126, row 65): but for the
+            // first start after a return to the version a person left, whose version before may have
+            // served and written in the old shape meanwhile: named for that start alone.
+            failed: s
+                .failed
+                .iter()
+                .map(|f| f.version.clone())
+                .filter(|v| !v.is_empty() && v != version)
+                .chain(steps_again(s, version))
+                .collect(),
         },
     }
+}
+
+/// B47: `version`, when it is the one a return went to and the first start after the return has not
+/// yet been watched to its end (`install.rs#Returned`): its steps are applied again at that start.
+fn steps_again(s: &UpdateState, version: &str) -> Option<String> {
+    s.returned.as_ref().filter(|r| r.steps_again && r.version == version && !version.is_empty()).map(|r| r.version.clone())
 }
 
 /// The API's environment holds the contract steps: the version it runs, which [`run`] releases.
@@ -213,6 +228,7 @@ mod tests {
             failed: failed.iter().map(|v| Failure { version: (*v).into(), at: 1, reason: "it did not run cleanly".into() }).collect(),
             // A state from before B46: a confirmed version is settled.
             confirmation: None,
+            ..Default::default()
         }
     }
 
@@ -312,6 +328,29 @@ mod tests {
     fn the_versions_that_failed_are_named_but_never_the_one_that_runs() {
         let d = decide(&Ok(state("0.1.15", "0.1.15", None, &["0.1.13", "0.1.15", "", "0.1.14"])), "0.1.15");
         assert_eq!(d.failed, ["0.1.13", "0.1.14"]);
+    }
+
+    /// B47 (FR-20.126, row 65): after the return to the version a person left, the first start of it
+    /// names it among the versions whose steps are applied again: the version before may have served
+    /// and written in the old shape meanwhile. Once the helper's watch of that start has ended, the
+    /// start after it names it no more, and neither does the start of any other version.
+    #[test]
+    fn the_first_start_after_a_return_applies_the_steps_of_the_version_returned_to_again_once() {
+        let left = confirmed_on("0.1.15", 2, None);
+        let mark = crate::install::GoingBack { left: "0.1.15".into(), to: "0.1.12".into(), at: 3, by: "person:goran".into(), reason: "a wrong total".into(), ask: None };
+        let marked = left.going_back_marked(mark.clone());
+        // While the mark stands: the version gone back to starts, every start held, the version left named.
+        let d = decide(&Ok(marked.clone()), "0.1.12");
+        assert_eq!((d.hold, d.failed.clone()), (true, vec!["0.1.15".to_string()]));
+        // The return: the first start of the version left names it, and holds (its way back is open).
+        let back = marked.returned_to_left(&mark, "its API exited 3 times within 10 minutes", 4);
+        let first = decide(&Ok(back.clone()), "0.1.15");
+        assert_eq!((first.hold, first.failed), (true, vec!["0.1.15".to_string()]));
+        // A start of another version is not told to apply the version left's steps.
+        assert!(decide(&Ok(back.clone()), "0.1.12").failed.is_empty());
+        // The helper's watch of that start ended: the start after it names nothing.
+        let watched = back.return_watched("0.1.15");
+        assert!(decide(&Ok(watched), "0.1.15").failed.is_empty());
     }
 
     #[test]

@@ -56,6 +56,30 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   `partialFilterExpression`, `collation` and `sparse` too, so a baseline index whose options change
   counts as new.
 
+## The way back at the server (B47, FR-20.126)
+
+- ⚠ **A person's way back is marked in `UpdateState.going_back` BEFORE it is made** (`helper.rs#back_with`):
+  the version left goes on the failed list and STAYS `last_known_good`, so its helper runs and it stays on disk
+  (`UpdateState::keep`) until the mark ends. Every run takes the watch up (`Resumed::Back`, `helper.rs#back_watch`);
+  the mark ends when the version gone back to passes (`back_made`: it is known good and settled again) or with the
+  return (`returned_to_left`), which is saved before the pointers move, so it is made once.
+- ⚠ The first start after a return names the version left among the failed versions (`migration_hold.rs#decide`,
+  `Returned.steps_again`) until the helper's watch of that start ends (`return_watched`): its steps are applied
+  again then, and not at the start after it.
+- ⚠ The supervisor that runs during the mark is the version gone back to's: only a B47 supervisor wakes the
+  helper for a mark (`updates.rs#mark_wake_due`, every 15 s, a minute apart); an older one leaves it to the
+  service's next start.
+- ⚠ The five lines of a release are written by `scripts/assemble-server-home.ts` from `packages/server/release.json`
+  (`readsBack`, `oldestDesktop`, read whole or refused: a release is never cut without them) and read by the helper
+  as `install.rs#ReleaseLines`, never by `HomeManifest`, whose test literals other blocks hold. Bump `readsBack` with
+  the release: `unit/release-lines.test.ts` fails one that is not older than `Cargo.toml`'s version.
+- ⚠ The gate reads the fifth line from the newest version on disk above the one that runs and not failed, and keeps
+  it for its offer (`state/update-desktop-need.json`); a till with no reported `appVersion` counts as below it.
+  `update apply` asks the tills only when the release has the line, and with no API answer switches.
+- ⚠ The backup before an update is restored by a Replace only when nothing in its sections is newer than it
+  (`services/biz/backup/restore-newer.ts`, the restore's own `AuditLog` not counted); a Merge and a night's backup
+  are never refused for it.
+
 ## The two-node harness (FR-20 plan Part F.2, step T-1)
 
 - ⚠ WebSocket close codes 1005/1006/1015 are only ever REPORTED: passing one to `close()` throws, and

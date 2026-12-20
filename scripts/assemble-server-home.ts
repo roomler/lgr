@@ -10,7 +10,8 @@
  *   chrome/               chrome-headless-shell, pinned by packages/server/pdf-browser.lock.json
  *   package/              `bun run build:server`'s output (dist/lgr-server)
  *   licences/             mongod's SSPL and notices and where its source is; Chrome's are in chrome/
- *   HOME.json             what this home is: version, commit, target, SUPTO version, and what it carries
+ *   HOME.json             what this home is: version, commit, target, SUPTO version, what it carries, and the
+ *                         five lines of its release (FR-20.126, below)
  *
  *   bun scripts/assemble-server-home.ts --target windows-x64 --version 0.1.0 \
  *     --server-bin packages/server/target/release/lgr-server.exe --package dist/lgr-server \
@@ -29,6 +30,33 @@ const CRT = ['msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll']
 const CHROME: Record<Target, string | null> = { 'windows-x64': 'win64', 'linux-x64': 'linux', 'linux-arm64': null }
 
 /**
+ * FR-20 B47 (FR-20.126): the release file, `packages/server/release.json`, where a person writes the last two of a
+ * release's five lines: the oldest version that reads what it writes while it is not settled (`readsBack`; with no
+ * other word, the release before), and the oldest desktop app it needs (`oldestDesktop`, `null` for none in
+ * particular). Read whole or refused: a release is never cut without its five lines.
+ */
+export const RELEASE_FILE = join(ROOT, 'packages', 'server', 'release.json')
+
+export interface ReleaseFile {
+  readsBack: string
+  oldestDesktop: string | null
+}
+
+const VERSION = /^\d+\.\d+\.\d+$/
+
+/** The release file, checked: both keys, each a version (`oldestDesktop` may be null), and no other key. */
+export function readReleaseFile(text: string = readFileSync(RELEASE_FILE, 'utf8')): ReleaseFile {
+  const f = JSON.parse(text)
+  const keys = Object.keys(f).sort().join(',')
+  if (keys !== 'oldestDesktop,readsBack') throw new Error(`${RELEASE_FILE} must say readsBack and oldestDesktop, and nothing else (it says ${keys || 'nothing'})`)
+  if (typeof f.readsBack !== 'string' || !VERSION.test(f.readsBack)) throw new Error(`${RELEASE_FILE}: readsBack is not a version N.N.N`)
+  if (f.oldestDesktop !== null && (typeof f.oldestDesktop !== 'string' || !VERSION.test(f.oldestDesktop))) {
+    throw new Error(`${RELEASE_FILE}: oldestDesktop is neither null nor a version N.N.N`)
+  }
+  return { readsBack: f.readsBack, oldestDesktop: f.oldestDesktop }
+}
+
+/**
  * What a home says it is: the content of its `HOME.json`, which the supervisor and its update
  * helper read (`HomeManifest` in `packages/server/src/install.rs`). In a bundle it is inside the
  * signed bytes, so what it says is what counts.
@@ -45,6 +73,8 @@ export function homeManifest(of: {
   lock: ReturnType<typeof readRuntimeLock>
   /** The PDF browser's build, or null where a home carries none. */
   chrome: string | null
+  /** FR-20.126: the release file's two lines ({@link readReleaseFile}). */
+  release: ReleaseFile
   files: number
   bytes: number
 }) {
@@ -63,6 +93,14 @@ export function homeManifest(of: {
     // that runs refuses a bundle whose database would not open its data (`packages/server/src/fcv.rs`).
     mongodOpens: of.lock.mongod.opens,
     chrome: of.chrome,
+    // FR-20.126, the five lines of a release, which the update helper of the version that runs judges
+    // (`packages/server/src/install.rs#ReleaseLines`). The first three are this build's own: its API knows no
+    // standby yet (B51), and runs only under its own supervisor, which starts only its own API.
+    apiKnowsStandby: false,
+    oldestSupervisor: of.version,
+    oldestApi: of.version,
+    readsBack: of.release.readsBack,
+    oldestDesktop: of.release.oldestDesktop,
     files: of.files,
     bytes: of.bytes,
   }
@@ -144,6 +182,7 @@ if (import.meta.main) {
     supto: JSON.parse(readFileSync(join(ROOT, 'packages', 'config', 'src', 'supto.json'), 'utf8')).version,
     lock,
     chrome: chrome ? pdf.buildId : null,
+    release: readReleaseFile(),
     files: files + 1,
     bytes,
   }), null, 2) + '\n')
