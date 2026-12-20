@@ -172,6 +172,8 @@ function turnCtx(desktop: any): TurnCtx {
     cloud: nodeRole() === 'global',
     serverOnTrial: () => serverOnTrial().catch(() => /* cannot say: on trial */ null),
     sells: signal => tillSellsHere(String(desktop.orgId), String(desktop._id), { signal }),
+    // #1427 mend 1: the parts of the till's own yes, ended at its ask.
+    takeBack: (orgId, deviceIds, name) => yesParts.takeBack(orgId, deviceIds, name),
   }
 }
 
@@ -561,9 +563,10 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
    */
   .post(
     '/turn',
-    async ({ body, desktop }: any) => {
-      // #1425 (item 1): the second question's one deadline runs from here, the window's word included.
-      const arrived = performance.now()
+    async ({ body, desktop, desktopArrived }: any) => {
+      // #1425 (item 1): the second question's one deadline runs from the request's arrival, the window's word included;
+      // #1427 mend 1: noted by the desktop's guard before its token's check (`desktop-auth.service.ts`).
+      const arrived: number = desktopArrived ?? performance.now()
       const orgId = String(desktop.orgId)
       if (body.window) {
         const word = takeWindowWord(orgId, String(desktop._id), body.window)
@@ -577,7 +580,7 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
       try {
         const answer = body.step === 'confirm'
           ? await confirmTurn(orgId, desktop, { turn: body.turn ?? '', version: body.version }, { ...ctx, parts: yesParts, arrived })
-          : await askTurn(orgId, desktop, { version: body.version, wayBack: body.wayBack, atStart: body.atStart, startInstall: body.startInstall }, ctx)
+          : await askTurn(orgId, desktop, { version: body.version, wayBack: body.wayBack, atStart: body.atStart, startInstall: body.startInstall, runs: body.runs }, ctx)
         return { ...answer, serverTime: new Date().toISOString() }
       } catch (e) {
         // Only the org's home gives a turn: a server it has moved away from, or frozen for a move, gives none.
@@ -593,6 +596,8 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
         wayBack: t.Optional(t.Boolean()),
         atStart: t.Optional(t.Boolean()),
         startInstall: t.Optional(t.Boolean()),
+        // #1427 mend 1: the version the shell runs now; `runs_version` is answered only when it equals `version`.
+        runs: t.Optional(t.String({ maxLength: 40 })),
         window: t.Optional(windowBody),
       }),
     },

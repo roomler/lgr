@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { Desktop, DesktopRollout, type IDesktopRollout, type IRolloutTurn } from 'db/models'
 import { homeScope } from 'db/home/home'
 import { mongoose } from 'db/connection'
+import { logger } from '../../logger/logger.js'
 import { isUpgrade, meetsMinimum } from './version'
 import type { TillSells, TillSellsReason } from './till-sells.service'
 
@@ -87,7 +88,8 @@ export type TurnAnswer =
 
 export interface TurnOffer { version: string; minVersion: string | null }
 
-export interface AskInput { version: string; wayBack?: boolean; atStart?: boolean; startInstall?: boolean }
+/** `runs` (#1427 mend 1): the version the shell says it runs now; absent from an older shell. */
+export interface AskInput { version: string; wayBack?: boolean; atStart?: boolean; startInstall?: boolean; runs?: string }
 
 export interface TurnCtx {
   offer: TurnOffer | null
@@ -96,14 +98,20 @@ export interface TurnCtx {
   serverOnTrial: () => Promise<boolean | null>
   /** Does the till sell. `signal`: the confirm's deadline (#1425), which its hops to the devices' processes obey. */
   sells: (signal?: AbortSignal) => Promise<TillSells | null>
+  /** #1427 mend 1: the parts of a yes ended at an ask, given back by their name (`yesParts.takeBack`), not waited for. */
+  takeBack?: (orgId: string, deviceIds: string[], name: string) => Promise<void>
   now?: number
 }
 
 export type Till = { _id: unknown; orgId: unknown; fiscalDeviceIds?: unknown[]; appVersion?: string }
 
 const ms = (d: Date | string | number | null | undefined): number => (d == null ? 0 : new Date(d).getTime())
+/**
+ * A no, and when to ask again. `busy` (#1427 mend 1) is asked again at once (`retryAfterSec: 0`): it may leave the till's
+ * devices refused until its next ask, which ends its own turn (`askTurn`).
+ */
 export const no = (reason: TurnRefusalCode, more: { why?: TillSellsReason[]; holder?: string; turn?: string } = {}): TurnAnswer =>
-  ({ answer: 'no', reason, retryAfterSec: ASK_AGAIN_SEC, ...more })
+  ({ answer: 'no', reason, retryAfterSec: reason === 'busy' ? 0 : ASK_AGAIN_SEC, ...more })
 export const same = (a: unknown, b: unknown) => a != null && b != null && String(a) === String(b)
 
 // ── Reading the record ─────────────────────────────────────────────────────────────────────────
@@ -351,11 +359,11 @@ async function orderSays(r: IDesktopRollout, till: Till, offer: TurnOffer, now: 
 const passOfFreed = (t: IRolloutTurn | null | undefined, now: number): Record<string, unknown> =>
   t?.legacy && t.step === 'started' && turnFree(t, now) ? { $push: { passed: { desktopId: t.desktopId, turn: t.name, at: new Date(now) } } } : {}
 
-const turnOf = (till: Till, now: number, more: Partial<IRolloutTurn> = {}): Record<string, unknown> => ({
+const turnOf = (till: Till, now: number, runs: string | undefined, more: Partial<IRolloutTurn> = {}): Record<string, unknown> => ({
   name: randomUUID(),
   desktopId: till._id,
-  // Mend 3 (F2): the version it installs from, for its silence.
-  ...(till.appVersion ? { from: till.appVersion } : {}),
+  // Mend 3 (F2): the version it installs from, for its silence: the shell's own word when it says it (#1427 mend 1).
+  ...((runs ?? till.appVersion) ? { from: runs ?? till.appVersion } : {}),
   since: new Date(now),
   step: 'asked',
   lastWordAt: new Date(now),
@@ -366,39 +374,56 @@ const turnOf = (till: Till, now: number, more: Partial<IRolloutTurn> = {}): Reco
 
 // ── The first question ─────────────────────────────────────────────────────────────────────────
 
+/**
+ * #1427 mend 1: the till's own turn under which no installer runs, ended at its ask by its name: a yes (`confirmed`,
+ * sealed or not) its shell did not hear, since it asks again, or its turn of another version at `asked`. The parts of
+ * that yes are given back. The installer starts only on `installing`'s `ack: true`, which an ended turn never gets.
+ * True when it was the till's own (ended, or changed meanwhile: read again).
+ */
+async function endedOwn(orgId: string, r: IDesktopRollout, till: Till, version: string, ctx: TurnCtx): Promise<boolean> {
+  const t = r.turn
+  if (!t || t.legacy || !same(t.desktopId, till._id)) return false
+  if (t.step !== 'confirmed' && !(t.step === 'asked' && r.version !== version)) return false
+  if ((await endTurn(r, t.name, { 'turn.step': t.step })) && t.confirmId && t.deviceIds?.length && ctx.takeBack) {
+    ctx.takeBack(orgId, t.deviceIds.map(String), t.confirmId)
+      .catch(err => logger.warn({ err }, 'The turn: the parts of an ended yes were not given back; they end by themselves'))
+  }
+  return true
+}
+
 /** The first question: the turn, or why not. */
 export async function askTurn(orgId: string, till: Till, input: AskInput, ctx: TurnCtx): Promise<TurnAnswer> {
   const now = ctx.now ?? Date.now()
   // The cloud: only at the shell's start, before its window opens (row 40).
   if (ctx.cloud && !input.atStart) return input.startInstall ? no('cloud_at_start') : { answer: 'no_turn' }
   if (!ctx.offer || ctx.offer.version !== input.version) return no('not_offered')
-  // #1425 (item 4): the version it already runs is no update. Asked anyway (a shell that misread its own version), it
-  // would take a turn whose `from` is its version, and its holder could never be heard on the version it installs from.
-  if (till.appVersion && till.appVersion === input.version) return no('runs_version')
+  // #1425 (item 4): the version it already runs is no update. #1427 mend 1: by the shell's own word (`runs`), never the
+  // row, which lags it (a way back not reported yet) and would refuse that version for good. An older shell says none.
+  if (input.runs && input.runs === input.version) return no('runs_version')
   let r = await recordOf(orgId, input.version)
   for (let i = 0; i < TRIES; i++) {
     if (r.state === 'stopped') return no('stopped')
     if (listed(r.passed, till._id)) return no('passed')
     const t = r.turn
     if (t && !turnFree(t, now)) {
-      const own = same(t.desktopId, till._id) && !t.legacy
       // Its own first question again (its yes lost on the way): the same turn, as long as nothing came of it.
-      if (own && t.step === 'asked') return { answer: 'yes', turn: t.name, version: r.version }
-      // #1425 (item 1): its own turn, its yes sealed, and the shell asks from the first question again (it gave up
-      // waiting for the second's answer): the same yes, idempotently, so it continues, and never waits on itself.
-      if (own && t.step === 'confirmed' && t.sealed) return { answer: 'yes', turn: t.name, version: r.version }
-      // Its own yes kept and not sealed: a confirm still running, which the shell has given up. Ended here (that confirm
-      // answers no), and the till is asked about afresh.
-      if (own && t.step === 'confirmed') {
-        await endTurn(r, t.name, { 'turn.step': 'confirmed', 'turn.sealed': { $ne: true } })
+      if (same(t.desktopId, till._id) && !t.legacy && t.step === 'asked') return { answer: 'yes', turn: t.name, version: r.version }
+      // #1427 mend 1: its own yes, sealed or not, that its shell did not hear: ended, and the till asked about afresh
+      // through every check (a sale taken since is seen). Never `turn_held` with itself as the holder.
+      if (await endedOwn(orgId, r, till, input.version, ctx)) {
         r = await recordOf(orgId, input.version)
         continue
       }
       await keepWaiting(r, till._id, 'turn_held', now)
       return no('turn_held', { holder: String(t.desktopId) })
     }
-    // F1: a turn of another version, still held, holds this one too.
+    // F1: a turn of another version, still held, holds this one too; #1427 mend 1: its own at `asked` or `confirmed`
+    // is ended, as above (finding 3).
     const elsewhere = await turnsElsewhere(r, now)
+    if (elsewhere.held && (await endedOwn(orgId, elsewhere.held, till, input.version, ctx))) {
+      r = await recordOf(orgId, input.version)
+      continue
+    }
     if (elsewhere.held) {
       await keepWaiting(r, till._id, 'turn_held', now)
       return no('turn_held', { holder: String(elsewhere.held.turn?.desktopId) })
@@ -421,7 +446,7 @@ export async function askTurn(orgId: string, till: Till, input: AskInput, ctx: T
       await keepWaiting(r, till._id, 'sells', now)
       return no('sells', { why: sells?.why ?? [] })
     }
-    const turn = turnOf(till, now, input.atStart ? { atStart: true } : {})
+    const turn = turnOf(till, now, input.runs, input.atStart ? { atStart: true } : {})
     if ((await clearFree(elsewhere.free, now)) && (await writeIf(r, { turn }, { ...passOfFreed(t, now), $pull: { waiting: { desktopId: till._id } } }))) {
       await waitsNoMore(r.orgId, till._id)
       return { answer: 'yes', turn: String(turn.name), version: r.version }
@@ -652,7 +677,7 @@ export async function legacyManifestTurn(orgId: string, till: Till, offer: TurnO
       return 'withhold'
     }
     if (await orderSays(r, till, offer, now)) return 'withhold'
-    const turn = turnOf(till, now, { legacy: true, legacyUntil: new Date(now + LEGACY_HOLD_MS) })
+    const turn = turnOf(till, now, undefined, { legacy: true, legacyUntil: new Date(now + LEGACY_HOLD_MS) })
     if ((await clearFree(elsewhere.free, now)) && (await writeIf(r, { turn }, { ...passOfFreed(t, now), $pull: { waiting: { desktopId: till._id } } }))) {
       await waitsNoMore(r.orgId, till._id)
       return 'serve'

@@ -547,8 +547,14 @@ function peekAssertionSub(assertion: unknown): string | null {
  * A refresh family scoped to a desktop is held to the same row (2026-12, `identity/refresh-scope.ts`):
  * the desktop, org and key epoch it began under are asked here on every refresh.
  */
-export async function loadActiveDesktop(claims: Pick<DesktopTokenClaims, 'desktopId' | 'orgId' | 'keyEpoch'>): Promise<IDesktop> {
-  const desktop = await Desktop.findById(claims.desktopId)
+export async function loadActiveDesktop(
+  claims: Pick<DesktopTokenClaims, 'desktopId' | 'orgId' | 'keyEpoch'>,
+  opts: { maxTimeMS?: number } = {},
+): Promise<IDesktop> {
+  const read = Desktop.findById(claims.desktopId)
+  // #1427 mend 1: the turn's route bounds this read by its deadline (`desktop-auth.service.ts`).
+  if (opts.maxTimeMS) read.maxTimeMS(opts.maxTimeMS)
+  const desktop = await read
   if (!desktop || desktop.status !== 'active') {
     throw new DesktopError(401, 'desktop_revoked', 'This desktop has been removed from the organization.')
   }

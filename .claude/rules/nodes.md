@@ -241,9 +241,9 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   the parts, their reads and hops and the record's write inside `YES_BUDGET_MS` (7 s, well inside a part's 15 s and the shell's 10 s wait,
   `YES_PART_MS`), each bounded by what is left (`maxTimeMS`, the hop's signal). A write that comes back after it is
   ended on its own confirm's name (`turn.confirmId`), the parts given back, and the answer is `busy`; otherwise a
-  second write seals it (`turn.sealed`) and only then is yes said. A confirm that meets a `confirmed` turn answers yes
-  only when it is sealed, and ends an unsealed one. `installing` is acknowledged from `confirmed` only when sealed.
-  Never move the budget's start after the first part, and never answer yes before the seal.
+  second write seals it (`turn.sealed`) and only then is yes said. A confirm that meets a `confirmed` turn, sealed or
+  not, ends it and says `busy` (#1427 mend 1): a yes is said once. `installing` is acknowledged from `confirmed` only
+  when sealed. Never move the budget's start after the first part, and never answer yes before the seal.
 - ⚠ **A part of the yes is its confirm's own** (`device-turn.ts#giveYesPart`): named by the confirm, several per
   device, and given back only by name, so one confirm never gives back another's part while that one still counts on
   it.
@@ -257,11 +257,19 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   nor the yes's budget, which leaves `SEAL_MS` of the deadline to the seal. Past it the answer is `busy` at once, and
   the turn's end and the parts given back run on unawaited (`fire`; a part left behind dies at its 15 s). Once the
   record refuses, the parts are given back unawaited too. Never await a step there without `within`, and never note the
-  arrival inside the loop.
-- ⚠ **A till's own turn is answered to it on a re-ask** (#1425): `askTurn` answers the holder's own sealed `confirmed`
-  turn with the same yes (its shell gave up on the confirm's answer and asks from the first question; its confirm is
-  then answered yes again), and ends its own unsealed one (a confirm it gave up) before it gives a turn afresh. Never
-  answer a till `turn_held` with itself as the holder.
+  arrival inside the loop. The arrival is noted by the desktop's guard before the token's check, whose read on this
+  route is bounded by the deadline (`maxTimeMS` and `within`; past it 503 `busy`; #1427 mend 1).
+- ⚠ **Every `busy` is asked again at once** (`retryAfterSec: 0`, #1427 mend 1) and, once the confirm read the turn,
+  ends it: on its name at `asked` (the turn last read, a read after a compare-and-set that lost included), or this
+  confirm's own yes, SEALED OR NOT (`ours`): a seal that lands before that end is taken by it, one after it matches
+  nothing. Left to the till's next ask: a deadline before the record was read (the turn at `asked`, which the re-ask
+  answers with the same turn) and an end that does not land. Never end only an unsealed yes on `busy`.
+- ⚠ **A yes the shell did not hear is never trusted** (#1427 mend 1, replacing #1425's same yes): at its ask, the
+  till's own turn at `confirmed`, sealed or not, of ANY version, and its own turn of another version at `asked`, are
+  ended by name (`endedOwn`, the parts given back by `ctx.takeBack`) and a turn is given afresh through every check:
+  a sale taken since the lost yes is seen (row 39). Safe because the installer starts only on `installing`'s `ack:
+  true`, which an ended turn never gets. Never answer a re-ask with the old yes, and never `turn_held` with itself as
+  the holder (only at `installing` and after, where its installer may run, is its own turn kept).
 - ⚠ **`started` is acted on from `confirmed` only when sealed** (#1425), as `installing` is: an unsealed yes was never
   said, and a word that names it is acknowledged and acted on in nothing.
 - ⚠ **The part of a yes is in the record before any process is asked for its own** (#1425, item 3): `turn.parts`
@@ -270,8 +278,9 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   before it prints, and the confirm writes the part before it reads that row, so a bridge that comes back on another
   process in the confirm's seconds is either seen there (its process is asked) or refused by the record. Never swap
   either order.
-- ⚠ **No turn for the version the till runs** (#1425): `askTurn` answers `runs_version`. A turn whose `from` is its
-  own version can never be heard on the version it installs from.
+- ⚠ **No turn for the version the till runs** (#1425): `askTurn` answers `runs_version` only when the ask's own
+  `runs` (#1427 mend 1) equals the version, never from the row's `appVersion`, which lags the shell (a way back not
+  reported yet) and would refuse that version for good; an ask without `runs` never gets it. `from` is `runs` too.
 - ⚠ **No device is moved onto a till in its turn** (#1425, item 5): `updateDesktop` refuses (409 `till_updating`, our
   own words) before anything is written while the till holds a live turn that is not a legacy hold (`liveTurnOf`), and
   after its write looks again: a yes kept meanwhile, past `asked`, takes the device off again and refuses. The confirm

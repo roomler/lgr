@@ -796,7 +796,7 @@ describe('mend 3, F1: the yes is kept while every part of it is alive, or it is 
     expect((await w.sell()).status).toBe(200)
   })
 
-  it('the yes is said only once sealed: a confirm that meets one kept and not sealed ends it, and installing needs the seal', async () => {
+  it('the yes is said only once sealed: a confirm that meets a kept yes, sealed or not, ends it, and installing needs the seal', async () => {
     const w = await world()
     const desktop = await w.row(w.tillA.id)
     const asked: any = await askTurn(w.orgId, desktop, { version: OFFER.version, wayBack: true }, w.ctx(w.tillA.id))
@@ -806,20 +806,26 @@ describe('mend 3, F1: the yes is kept while every part of it is alive, or it is 
     const again: any = await confirmTurn(w.orgId, desktop, { turn: asked.turn, version: OFFER.version }, { ...w.ctx(w.tillA.id), parts: yesParts })
     expect(again).toMatchObject({ answer: 'no', reason: 'busy' })
     expect((await rollout(w)).turn).toBeNull()
-    // Sealed: a confirm repeated is answered yes again.
+    // Sealed: a confirm repeated is never answered yes again (#1427 mend 1): the yes is ended, and the till asks again.
     const t = await yes(w, w.tillA)
     expect((await rollout(w)).turn).toMatchObject({ name: t, step: 'confirmed', sealed: true })
-    expect(await confirmTurn(w.orgId, desktop, { turn: t, version: OFFER.version }, { ...w.ctx(w.tillA.id), parts: yesParts })).toMatchObject({ answer: 'yes', turn: t })
+    expect(await confirmTurn(w.orgId, desktop, { turn: t, version: OFFER.version }, { ...w.ctx(w.tillA.id), parts: yesParts }))
+      .toMatchObject({ answer: 'no', reason: 'busy', retryAfterSec: 0 })
+    expect((await rollout(w)).turn).toBeNull()
+    expect(await deviceRefusedBy(w.deviceId)).toBeNull()
   })
 
-  it('two confirms of one turn at once: a yes said is a yes sealed, and one confirm\'s part is never given back by the other', async () => {
+  it('two confirms of one turn at once: one yes at most, a turn left is sealed, and one confirm\'s part is never given back by the other', async () => {
     const w = await world()
     const desktop = await w.row(w.tillA.id)
     const asked: any = await askTurn(w.orgId, desktop, { version: OFFER.version, wayBack: true }, w.ctx(w.tillA.id))
     const both: any[] = await Promise.all([0, 1].map(() => confirmTurn(w.orgId, desktop, { turn: asked.turn, version: OFFER.version }, { ...w.ctx(w.tillA.id), parts: yesParts })))
     const r = await rollout(w)
-    if (both.some(a => a.answer === 'yes')) expect(r.turn).toMatchObject({ step: 'confirmed', sealed: true, refusing: true })
-    else expect(r.turn).toBeNull()
+    // #1427 mend 1: a yes already kept is never said again: one yes at most, and a turn left is sealed. A yes whose turn
+    // the other ended meanwhile is acted on in nothing: the installer starts only on `installing`'s ack.
+    expect(both.filter(a => a.answer === 'yes').length).toBeLessThanOrEqual(1)
+    if (r.turn) expect(r.turn).toMatchObject({ step: 'confirmed', sealed: true, refusing: true })
+    expect((await word(w, w.tillA, { step: 'installing', turn: asked.turn, version: OFFER.version })).ack).toBe(!!r.turn)
     // In the device's process: two parts of one device, each given back only by its own confirm.
     expect(giveYesPart(w.deviceId, 'confirm-a', false)).toBe(true)
     expect(giveYesPart(w.deviceId, 'confirm-b', false)).toBe(true)
@@ -991,7 +997,7 @@ async function hookingUpdate<T>(
 const keeping = (args: any[]) => args[1]?.$set?.['turn.step'] === 'confirmed'
 const sealing = (args: any[]) => args[1]?.$set?.['turn.sealed'] === true
 
-describe('#1425, item 1: the confirm answers inside the shell\'s wait, and a till\'s own turn is answered to it again', () => {
+describe('#1425, item 1: the confirm answers inside the shell\'s wait, and a till\'s own turn is ended at its re-ask', () => {
   it('one deadline from the request\'s arrival: a "does it sell" that never answers is `busy` at once, and the turn ends', async () => {
     const w = await world()
     const desktop = await w.row(w.tillA.id)
@@ -1030,7 +1036,7 @@ describe('#1425, item 1: the confirm answers inside the shell\'s wait, and a til
     expect(yesPartHolds(w.deviceId)).toBe(false)
   })
 
-  it('a seal that answers after the deadline: `busy` in time; the shell asks again from the first question, and its own sealed turn goes on', async () => {
+  it('a seal that answers after the deadline: `busy` in time, asked again at once; the turn is ended, and the re-ask gives a turn afresh', async () => {
     const w = await world()
     const desktop = await w.row(w.tillA.id)
     const asked: any = await askTurn(w.orgId, desktop, { version: OFFER.version, wayBack: true }, w.ctx(w.tillA.id))
@@ -1044,19 +1050,21 @@ describe('#1425, item 1: the confirm answers inside the shell\'s wait, and a til
       }),
     )
     expect(hooked).toBe(1)
-    expect(result).toMatchObject({ answer: 'no', reason: 'busy' })
+    // #1427 mend 1: a deadline `busy` is asked again at once.
+    expect(result).toMatchObject({ answer: 'no', reason: 'busy', retryAfterSec: 0 })
     // Answered at the deadline (1.6 s), never when the seal's answer came (3 s after it was sent).
     expect(performance.now() - t0).toBeLessThan(2_500)
-    // Sealed: the end on this confirm's own name, unsealed only, does not take it.
-    await new Promise(r => setTimeout(r, 2_000))
-    expect((await rollout(w)).turn).toMatchObject({ name: asked.turn, step: 'confirmed', sealed: true, refusing: true })
+    // Sealed after the end was sent, or before: the end on this confirm's own yes, sealed or not, takes it (#1427 mend 1).
+    expect(await eventually(async () => (await rollout(w)).turn === null, 4_000)).toBe(true)
     expect(yesPartHolds(w.deviceId)).toBe(false)
-    // The shell gave up waiting, and asks again from the first question: its own turn, never `turn_held` by itself.
+    expect(await deviceRefusedBy(w.deviceId)).toBeNull()
+    expect(await word(w, w.tillA, { step: 'installing', turn: asked.turn, version: OFFER.version })).toMatchObject({ ack: false })
+    // The shell asks again from the first question: a turn given afresh, never `turn_held` by itself.
     const again: any = await askTurn(w.orgId, await w.row(w.tillA.id), { version: OFFER.version, wayBack: true }, w.ctx(w.tillA.id))
-    expect(again).toEqual({ answer: 'yes', turn: asked.turn, version: OFFER.version })
-    expect(await confirmTurn(w.orgId, desktop, { turn: asked.turn, version: OFFER.version }, { ...w.ctx(w.tillA.id), parts: yesParts }))
-      .toEqual({ answer: 'yes', turn: asked.turn, version: OFFER.version })
-    expect(await word(w, w.tillA, { step: 'installing', turn: asked.turn, version: OFFER.version })).toMatchObject({ ack: true, acted: true })
+    expect(again.answer).toBe('yes')
+    expect(again.turn).not.toBe(asked.turn)
+    expect(await confirmTurn(w.orgId, desktop, { turn: again.turn, version: OFFER.version }, { ...w.ctx(w.tillA.id), parts: yesParts }))
+      .toEqual({ answer: 'yes', turn: again.turn, version: OFFER.version })
     // Another till still waits for it.
     expect(((await askTurn(w.orgId, await w.row(w.tillB.id), { version: OFFER.version, wayBack: true }, w.ctx(w.tillB.id))) as any).reason).toBe('turn_held')
   }, 15_000)
@@ -1074,6 +1082,117 @@ describe('#1425, item 1: the confirm answers inside the shell\'s wait, and a til
   })
 })
 
+describe('#1427, mend 1: a yes the shell did not hear is never trusted; `runs_version` only from the shell\'s own word', () => {
+  it('its own sealed turn, asked again while a sale is in hand: ended, and the ask passes every check (`sells`)', async () => {
+    const w = await world()
+    const t = await yes(w, w.tillA)
+    let sellsAsked = 0
+    const selling = w.ctx(w.tillA.id, { sells: async () => { sellsAsked++; return { sells: true, why: ['sale_in_hand'] } as any } })
+    const again: any = await askTurn(w.orgId, await w.row(w.tillA.id), { version: OFFER.version, wayBack: true }, selling)
+    expect(again).toMatchObject({ answer: 'no', reason: 'sells' })
+    expect(sellsAsked).toBe(1)
+    // Ended by its name: nothing refuses the sale in hand, and the yes it did not hear is acted on in nothing.
+    expect((await rollout(w)).turn).toBeNull()
+    expect(await deviceRefusedBy(w.deviceId)).toBeNull()
+    expect(await tillRefusedBy(w.orgId, { desktopId: w.tillA.id })).toBeNull()
+    expect(await word(w, w.tillA, { step: 'installing', turn: t, version: OFFER.version })).toMatchObject({ ack: false })
+    expect(await confirmTurn(w.orgId, await w.row(w.tillA.id), { turn: t, version: OFFER.version }, { ...w.ctx(w.tillA.id), parts: yesParts }))
+      .toMatchObject({ answer: 'no', reason: 'stale' })
+    expect((await w.sell()).status).toBe(200)
+    // Free again: a turn given afresh, never the old one.
+    const fresh: any = await askTurn(w.orgId, await w.row(w.tillA.id), { version: OFFER.version, wayBack: true }, w.ctx(w.tillA.id))
+    expect(fresh.answer).toBe('yes')
+    expect(fresh.turn).not.toBe(t)
+  })
+
+  it('its own turn of another version, sealed or asked: ended at its ask, never `turn_held` by itself', async () => {
+    const w = await world()
+    const at = (version: string) => w.ctx(w.tillA.id, { offer: { version, minVersion: null } })
+    const t = await yes(w, w.tillA, '1.2.3')
+    const b: any = await askTurn(w.orgId, await w.row(w.tillA.id), { version: '1.2.4', wayBack: true }, at('1.2.4'))
+    expect(b.answer).toBe('yes')
+    expect((await rollout(w, '1.2.3')).turn).toBeNull()
+    expect((await rollout(w, '1.2.4')).turn).toMatchObject({ name: b.turn, step: 'asked', refusing: false })
+    expect(await deviceRefusedBy(w.deviceId)).toBeNull()
+    expect(await word(w, w.tillA, { step: 'installing', turn: t, version: '1.2.3' })).toMatchObject({ ack: false })
+    // Its turn of 1.2.4 at `asked`, and it asks for 1.2.5: that one is ended too.
+    const c: any = await askTurn(w.orgId, await w.row(w.tillA.id), { version: '1.2.5', wayBack: true }, at('1.2.5'))
+    expect(c.answer).toBe('yes')
+    expect((await rollout(w, '1.2.4')).turn).toBeNull()
+    // Another till still waits for it.
+    const other: any = await askTurn(w.orgId, await w.row(w.tillB.id), { version: '1.2.5', wayBack: true }, w.ctx(w.tillB.id, { offer: { version: '1.2.5', minVersion: null } }))
+    expect(other).toMatchObject({ answer: 'no', reason: 'turn_held', holder: w.tillA.id })
+  })
+
+  it('`runs_version` only when the ask says it runs the version: a row that lags never refuses, and `from` is the shell\'s word', async () => {
+    const w = await world()
+    // The row still names the version the till went back from.
+    await Desktop.updateOne({ _id: w.tillA.id }, { $set: { appVersion: OFFER.version } })
+    const lagging: any = await askTurn(w.orgId, await w.row(w.tillA.id), { version: OFFER.version, wayBack: true, runs: '1.2.2' }, w.ctx(w.tillA.id))
+    expect(lagging.answer).toBe('yes')
+    expect((await rollout(w)).turn).toMatchObject({ name: lagging.turn, from: '1.2.2' })
+    await word(w, w.tillA, { step: 'give_back', turn: lagging.turn })
+    // An older shell says nothing of what it runs: never `runs_version`.
+    const older: any = await askTurn(w.orgId, await w.row(w.tillA.id), { version: OFFER.version, wayBack: true }, w.ctx(w.tillA.id))
+    expect(older.answer).toBe('yes')
+    await word(w, w.tillA, { step: 'give_back', turn: older.turn })
+    // On the route: `runs` equal to the version asked.
+    masterRelease()
+    await asMasterHome(w.org._id)
+    const said = await (await v1('/turn', w.tillB.token, { method: 'POST', body: JSON.stringify({ step: 'ask', version: '1.2.3', wayBack: true, runs: '1.2.3' }) })).json()
+    expect(said).toMatchObject({ answer: 'no', reason: 'runs_version' })
+  })
+
+  it('a compare-and-set that lost, then a read past the deadline: `busy`, asked again at once, and the turn is ended', async () => {
+    const w = await world()
+    const desktop = await w.row(w.tillA.id)
+    const asked: any = await askTurn(w.orgId, desktop, { version: OFFER.version, wayBack: true }, w.ctx(w.tillA.id))
+    let at = 0
+    const { result, hooked } = await hookingUpdate(
+      keeping,
+      // The keep loses to another write, and its answer comes back past the deadline: the next read is past it too.
+      async (exec, args) => { await (DesktopRollout as any).collection.updateOne({ _id: args[0]._id }, { $inc: { rev: 1 } }); const res = await exec(); at = CONFIRM_ANSWER_MS + 1; return res },
+      () => confirmTurn(w.orgId, desktop, { turn: asked.turn, version: OFFER.version }, { ...w.ctx(w.tillA.id), parts: yesParts, clock: () => at, arrived: 0 }),
+    )
+    expect(hooked).toBe(1)
+    expect(result).toMatchObject({ answer: 'no', reason: 'busy', retryAfterSec: 0 })
+    expect(await eventually(async () => (await rollout(w)).turn === null)).toBe(true)
+    expect(await deviceRefusedBy(w.deviceId)).toBeNull()
+    expect(yesPartHolds(w.deviceId)).toBe(false)
+  })
+
+  it('the token\'s check on the turn\'s route is inside the deadline: its read bounded, 503 `busy` past it', async () => {
+    const w = await world()
+    masterRelease()
+    await asMasterHome(w.org._id)
+    const original = Desktop.findById
+    const bounds: unknown[] = []
+    let hang = false
+    ;(Desktop as any).findById = function (...args: any[]) {
+      const q = (original as any).apply(Desktop, args)
+      const bound = q.maxTimeMS.bind(q)
+      q.maxTimeMS = (n: number) => { bounds.push(n); return bound(n) }
+      if (hang) { hang = false; q.exec = () => new Promise(() => { /* a read that never answers */ }) }
+      return q
+    }
+    try {
+      await v1('/self', w.tillA.token)
+      expect(bounds).toEqual([])
+      const asked = await (await v1('/turn', w.tillA.token, { method: 'POST', body: JSON.stringify({ step: 'ask', version: '1.2.3', wayBack: true }) })).json()
+      expect(asked.answer).toBe('yes')
+      expect(bounds[0]).toBe(CONFIRM_ANSWER_MS)
+      hang = true
+      const t0 = performance.now()
+      const res = await v1('/turn', w.tillA.token, { method: 'POST', body: JSON.stringify({ step: 'confirm', version: '1.2.3', turn: asked.turn }) })
+      expect(res.status).toBe(503)
+      expect(await res.json()).toMatchObject({ code: 'busy' })
+      expect(performance.now() - t0).toBeLessThan(CONFIRM_ANSWER_MS + 1_000)
+    } finally {
+      ;(Desktop as any).findById = original
+    }
+  }, 15_000)
+})
+
 describe('#1425, items 2 and 4: `started` only from a sealed yes; no turn for the version a till runs', () => {
   it('`started` that names a yes kept and not sealed is acknowledged and acted on in nothing; once sealed, it is', async () => {
     const w = await world()
@@ -1088,8 +1207,8 @@ describe('#1425, items 2 and 4: `started` only from a sealed yes; no turn for th
 
   it('an ask for the version the till already runs: `runs_version`, and no record is made', async () => {
     const w = await world()
-    await Desktop.updateOne({ _id: w.tillA.id }, { $set: { appVersion: OFFER.version } })
-    expect(await askTurn(w.orgId, await w.row(w.tillA.id), { version: OFFER.version, wayBack: true }, w.ctx(w.tillA.id)))
+    // #1427 mend 1: by the shell's own word, `runs`.
+    expect(await askTurn(w.orgId, await w.row(w.tillA.id), { version: OFFER.version, wayBack: true, runs: OFFER.version }, w.ctx(w.tillA.id)))
       .toMatchObject({ answer: 'no', reason: 'runs_version' })
     expect(await DesktopRollout.countDocuments({ orgId: w.orgId })).toBe(0)
   })

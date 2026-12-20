@@ -85,8 +85,12 @@ export interface ConfirmCtx extends TurnCtx {
  */
 export const RECORD_PART_MS = 15_000
 
-/** The turn's end on this confirm's own name: still at `asked`, or kept by this confirm and not sealed. */
-const ours = (part: string): Record<string, unknown> => ({ $or: [{ 'turn.step': 'asked' }, { 'turn.confirmId': part, 'turn.sealed': { $ne: true } }] })
+/**
+ * The turn's end on this confirm's own name: still at `asked`, or kept by this confirm, sealed or not (#1427 mend 1: a
+ * yes answered `busy` was never said; its seal lands before this end, which then takes it, or after, and matches nothing).
+ */
+const ours = (part?: string): Record<string, unknown> =>
+  part ? { $or: [{ 'turn.step': 'asked' }, { 'turn.step': 'confirmed', 'turn.confirmId': part }] } : { 'turn.step': 'asked' }
 
 /**
  * The second question: the yes that refuses the till's printing from now on, or no, and the turn ends.
@@ -95,8 +99,9 @@ const ours = (part: string): Record<string, unknown> => ({ $or: [{ 'turn.step': 
  * noted before the first part, and the parts, their reads and hops and the record's write all run inside one budget
  * (`YES_BUDGET_MS`), each bounded by what is left of it. The write keeps the yes under this confirm's name
  * (`turn.confirmId`); if the budget is spent when it comes back, the turn is ended on that name, the parts are given
- * back and the answer is `busy`. Otherwise a second write seals it (`turn.sealed`), and only then is yes said: a
- * confirm repeated, or racing this one, answers yes only for a sealed turn, and ends an unsealed one (both say no).
+ * back and the answer is `busy`. Otherwise a second write seals it (`turn.sealed`), and only then is yes said. A
+ * confirm that meets a yes already kept, sealed or not (repeated, or racing this one), ends it and says `busy` (#1427
+ * mend 1): a yes is said once, and a shell that did not hear it asks again from the first question.
  *
  * #1425 (item 1): the answer comes within ONE deadline from the request's arrival (`CONFIRM_ANSWER_MS`, inside the
  * shell's 10 s), and every step obeys it, the steps before the parts included: each read, hop and write is bounded by
@@ -104,6 +109,10 @@ const ours = (part: string): Record<string, unknown> => ({ $or: [{ 'turn.step': 
  * restarts neither the deadline nor the yes's budget. Past it the answer is `busy` at once; the turn's end and the
  * parts given back run on without the answer waiting (a part left behind dies at its 15 s by itself). Once the record
  * refuses, the parts are given back without being waited for, whatever the answer.
+ *
+ * #1427 mend 1: every `busy` once the turn was read ends it, on its name at `asked` or on this confirm's own yes, sealed
+ * or not; only a deadline before the record was read, or an end that does not land, leaves it to the till's next ask
+ * (`retryAfterSec: 0`), which ends the till's own turn (`askTurn`).
  *
  * #1425 (item 3): before any process is asked for its part, the record keeps this confirm's part (`turn.parts`), which
  * every process's door and device turn reads: a device held by no process when its holder is looked for is refused
@@ -133,11 +142,11 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
   const giveBack = (part: string) => { if (deviceIds.length) fire(ctx.parts.takeBack(orgId, deviceIds, part), 'giving the parts of a yes back') }
   // The yes's budget runs from the first part this confirm ever gave: a retry does not restart it.
   let began: number | null = null
-  // The turn this confirm works on, and its parts' name once it has one: what a deadline or a failure ends.
+  // The turn this confirm last read at `asked`, and its parts' name once it has one: what a deadline or a failure ends,
+  // a read after a compare-and-set that lost included (#1427 mend 1).
   let held: { r: IDesktopRollout; name: string; part?: string } | null = null
   try {
     for (let i = 0; i < TRIES; i++) {
-      held = null
       const r = await bounded(
         DesktopRollout.findOne({ orgId, version: input.version, 'turn.name': input.turn }).maxTimeMS(cut(answerLeft)).lean<IDesktopRollout>().exec(),
       )
@@ -145,9 +154,12 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
       if (!r || !t || !same(t.desktopId, till._id)) return no('stale', { turn: input.turn })
       if (turnFree(t, now)) return no('taken_back', { turn: input.turn })
       if (t.step === 'confirmed') {
-        if (t.sealed) return { answer: 'yes', turn: t.name, version: r.version }
-        // Another confirm of this turn kept its yes and has not sealed it: ended here (both answer no), or read sealed.
-        if (await bounded(endTurn(r, t.name, { 'turn.step': 'confirmed', 'turn.sealed': { $ne: true } }))) return busy()
+        // #1427 mend 1: a yes already kept, sealed or not (a confirm repeated, or racing this one), is never said again:
+        // ended by its name, its parts given back, and the till asks again from the first question.
+        if (await bounded(endTurn(r, t.name, { 'turn.step': 'confirmed' }))) {
+          if (t.confirmId && t.deviceIds?.length) fire(ctx.parts.takeBack(orgId, t.deviceIds.map(String), t.confirmId), 'giving the parts of a yes back')
+          return busy()
+        }
         continue
       }
       if (t.step !== 'asked' || t.legacy) return no('stale', { turn: input.turn })
@@ -234,12 +246,13 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
       giveBack(part)
       return sealed.matchedCount ? { answer: 'yes', turn: t.name, version: r.version } : busy()
     }
+    if (held) await ending(endTurn(held.r, held.name, ours(held.part)))
     return busy()
   } catch (e: unknown) {
     if (held) {
       if (held.part) giveBack(held.part)
-      // Every no ends the turn: on this confirm's own name, never one sealed meanwhile (a re-ask is answered it).
-      if (!(e instanceof HomeElsewhereError)) fire(endTurn(held.r, held.name, held.part ? ours(held.part) : undefined), 'ending the turn after its deadline')
+      // Every no ends the turn: on its name at `asked`, or this confirm's own yes, sealed or not (#1427 mend 1).
+      if (!(e instanceof HomeElsewhereError)) fire(endTurn(held.r, held.name, ours(held.part)), 'ending the turn after its deadline')
     }
     if (e instanceof TurnDeadlineError) {
       logger.warn({ turn: input.turn }, 'The turn: the second question ran past its deadline; answered busy')
