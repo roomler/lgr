@@ -2063,5 +2063,20 @@ ways to change a password answered `edit_on_lgrai` for someone the cloud had no 
   proposal take the id from its spent row (`replacedProposalId`), never from a live one. Also: a replayed join gives
   back no role an administrator took (`present`), and the mirror's person write on a newly linked copy is counted among
   the raw write sites (`apply.ts`, 6).
+- Mend round 4 (the coordinator's ruling, after a third review rebuilt the takeover a third way: the code in the cloud's
+  own invitation list, and a reset link that proved an address the person no longer had): a stored `emailVerified`
+  plus a secret code is the wrong anchor for an act that deletes a person. **Possession of the invited mailbox is
+  proven at the moment of acceptance**: accepting a member's invitation mails a fresh one-time code to the invitation's
+  address (`member-confirmation.service.ts`; 8 characters, 15 minutes, used once, 5 tries, at most 3 mailed in 15
+  minutes, bound to the invitation, the person and the address, void when any of them changes), the join is recorded
+  only when it comes back (`POST /invite/:code/confirm`, `account.service.ts#confirmJoinByInvite`), and only such a join
+  carries `addressProven: true` (`join.addressProvenAt`). The acceptance's `address_unproven` check is gone. Defence in
+  depth: no cloud list, person's list or backup bundle carries a member invitation's code; a person's address change
+  ends their open reset, activation and confirmation tokens and their memberships' activation links
+  (`address-tokens.ts`), and a reset or an activation verifies only the address it was mailed to (`email` on the
+  token); the server frees a refused item only once the cloud took the refusal (`join.ackedAt`), and a member's join
+  refused here stays refused; a re-invitation is checked before the spent item is freed; and the cloud refuses a
+  member's proposal without `memberIid` when the server's pages named a person (`MirrorState.unlinkedMembers`,
+  `member_person_untold`).
 - Tests: `linked-invite.flow.test.ts`, the B40 describes, among them the journey across a cloud and a server in one
   test (`twoSides`: each side's database waits in memory while the other acts).

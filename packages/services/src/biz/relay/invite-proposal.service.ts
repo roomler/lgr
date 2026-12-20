@@ -108,30 +108,44 @@ export async function heldMember(orgId: string, memberId: string): Promise<HeldM
 }
 
 /**
- * B40: the invitation that gives its person to a membership this server made before B29, a person the cloud
- * never sanctioned. The route found the member, pinned the address and checked that no other item of the member
- * stands ({@link memberItemFree}). Its `proposalId` is that membership's id, so the join comes back to it and
- * makes none (`member-join-verdict.ts`, adopt), and the cloud checks that its copy names no person and that it does not
- * know the person the membership names here (`memberIid`), which only the cloud can tell. The member
- * keeps their role, which the item names only for the cloud's page. A second at once fails on the item's id.
+ * B40: what the plain path refuses of a request before it writes anything (one use, a known inviter, an expiry of 1 to
+ * 720 hours, so never 0), or null. Mend 4 (F4): the route asks it BEFORE {@link memberItemFree} deletes a spent item,
+ * so that a refused re-invitation leaves the member's item as it was.
  */
-export async function proposeForMember(req: Omit<InvitationRequest, 'assignRoleId' | 'targetEmail'>, member: HeldMember): Promise<RouteAnswer> {
+export function memberRequestRefusal(req: Omit<InvitationRequest, 'assignRoleId' | 'targetEmail'>): RouteAnswer | null {
   if (req.maxUses !== undefined && req.maxUses !== 1) return refusal(422, 'one_address')
   if (!req.inviter.iid) return refusal(403, 'inviter_unknown')
   const hours = req.expiresInHours
   if (hours !== undefined && !(Number.isInteger(hours) && hours >= 1 && hours <= MAX_EXPIRY_HOURS)) return refusal(422, 'invalid_expiry')
+  return null
+}
+
+/**
+ * B40: the invitation that gives its person to a membership this server made before B29, a person the cloud
+ * never sanctioned. The route found the member, pinned the address, checked the request ({@link memberRequestRefusal})
+ * and that no other item of the member stands ({@link memberItemFree}). Its `proposalId` is that membership's id, so
+ * the join comes back to it and makes none (`member-join-verdict.ts`, adopt), and the cloud checks that its copy names
+ * no person and that it does not know the person the membership names here (`memberIid`), which only the cloud can
+ * tell. The member keeps their role, which the item names only for the cloud's page. A second at once fails on the
+ * item's id.
+ */
+export async function proposeForMember(req: Omit<InvitationRequest, 'assignRoleId' | 'targetEmail'>, member: HeldMember): Promise<RouteAnswer> {
+  const refused = memberRequestRefusal(req)
+  if (refused) return refused
   return queue(req, member.id, member.address, member.roleId, { existingMember: true, ...(member.iid ? { memberIid: member.iid } : {}) })
 }
 
 /**
  * B40: the filter that still matches a member's item when it is spent, or null when it stands. Spent: the cloud refused
- * it (it recorded nothing); its join was refused here (the cloud's invitation is spent with it); recorded, and past its
+ * it (it recorded nothing); its join was refused here and the cloud took that refusal (the cloud's invitation is spent with it); recorded, and past its
  * expiry with no join; or withdrawn while the cloud holds nothing live of it (never sent, or its revoke done). Standing:
  * waiting or being sent, recorded and live, accepted (its join waits or joined), unanswered for good (the cloud may
  * have recorded it), or withdrawn while its revoke is owed or was never answered.
  */
 function spentItem(item: any, now: Date): Record<string, unknown> | null {
-  if (item.join?.outcome === 'refused') return { 'join.outcome': 'refused' }
+  // Mend 4 (F3): a join refused here is spent only once the cloud took that refusal (`join.ackedAt`). Until then the
+  // cloud still lists the join as accepted, and an item made in its place would let the next round adopt it.
+  if (item.join?.outcome === 'refused') return item.join.ackedAt ? { 'join.outcome': 'refused', 'join.ackedAt': { $exists: true } } : null
   if (item.join) return null
   const noJoin = { join: { $exists: false } }
   if (item.state === 'failed' && typeof item.answer?.code === 'string') return { ...noJoin, state: 'failed', 'answer.code': item.answer.code }

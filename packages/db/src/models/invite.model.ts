@@ -67,6 +67,12 @@ export interface IInvite extends Document {
      * identity feed carries the person from then on (`identity-feed.service.ts`).
      */
     joinedAt?: Date
+    /**
+     * B40 (mend 4), a member's invitation (`existingMember`) only: when the person proved, AT the acceptance, that
+     * they read the invited mailbox (the one-time code mailed to `targetEmail`, `member-confirmation.service.ts`).
+     * Only such a join is listed to the server as `addressProven: true`.
+     */
+    addressProvenAt?: Date
   }
   createdAt: Date
   updatedAt: Date
@@ -106,6 +112,7 @@ const inviteSchema = new Schema<IInvite>(
           reason: { type: String },
           alarmedAt: Date,
           joinedAt: Date,
+          addressProvenAt: Date,
         },
         { _id: false },
       ),

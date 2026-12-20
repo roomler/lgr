@@ -66,8 +66,6 @@ export type RefusalAction = 'account' | 'forgotPassword' | 'openOrg' | 'signOut'
 export function refusalAction(code: string, ctx: { onServer: boolean; hasOrgSession: boolean }): RefusalAction {
   switch (code) {
     case 'own_password_required': return ctx.hasOrgSession ? 'account' : 'forgotPassword'
-    // FR-20 B40: a reset mails a link to the address, and opening it proves the address.
-    case 'address_unproven': return 'forgotPassword'
     case 'already_member': return ctx.onServer ? 'account' : 'openOrg'
     case 'invite_for_other_email':
     case 'not_a_person': return 'signOut'

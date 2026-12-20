@@ -4,6 +4,7 @@ import type { Types } from 'mongoose'
 import { logger } from '../../logger/logger.js'
 import { normalizeEmail } from './email.js'
 import { forgetIdentity } from './session.service.js'
+import { endAddressTokens, endMemberActivations } from './address-tokens.js'
 import { isLinkedMaster } from '../node/link.js'
 
 /**
@@ -66,8 +67,13 @@ export type IdentityRefusal =
   // Owner, 2026-12-13: adding a person by address finds no one the actor works with: the one answer for no account
   // and for a stranger alike (`account.service#addExistingMember`)
   | 'invite_instead'
-  // FR-20 B40: an invitation that names a membership a server holds is accepted only with a proven address
-  | 'address_unproven'
+  // FR-20 B40 (mend 4): an invitation that names a membership a server holds is accepted only with the one-time code
+  // mailed to the invited address at that moment (`member-confirmation.service.ts`)
+  | 'confirmation_wrong'
+  | 'confirmation_spent'
+  | 'confirmation_attempts'
+  | 'confirmation_limit'
+  | 'confirmation_not_sent'
 
 const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   identity_exists: {
@@ -138,10 +144,14 @@ const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
     status: 422,
     message: 'There is no one we can add by this address. Send an invitation instead.',
   },
-  address_unproven: {
-    status: 403,
-    message: 'This invitation is for a membership the organization’s server holds already, so your email address must be proven first: use “Forgot password” and open the link mailed to it, or sign in with Google at this address. Then accept again.',
+  confirmation_wrong: { status: 403, message: 'That code is not the one we mailed. Check the email and try again.' },
+  confirmation_spent: {
+    status: 409,
+    message: 'This code no longer works: it lasts 15 minutes and is used once, and a change of your address or of the invitation ends it. Accept again for a new one.',
   },
+  confirmation_attempts: { status: 429, message: 'Too many wrong codes. Accept again for a new one.' },
+  confirmation_limit: { status: 429, message: 'Several codes were mailed in the last 15 minutes. Use the latest one, or wait a few minutes and accept again.' },
+  confirmation_not_sent: { status: 503, message: 'The code could not be mailed just now. Try again in a moment.' },
 }
 
 /** A refusal the HTTP layer answers with `status` and `{ code, message }`. */
@@ -417,7 +427,11 @@ export async function applyAdminIdentityEdit(
   }
 
   const passwordHash = edit.password ? await Bun.password.hash(edit.password) : undefined
-  if (!member.identityId) return { passwordHash, email: emailChange ? edit.email : undefined }
+  if (!member.identityId) {
+    // B40 (mend 4): the links mailed to the membership's old address end with it.
+    if (emailChange) await endMemberActivations([member._id])
+    return { passwordHash, email: emailChange ? edit.email : undefined }
+  }
 
   const now = new Date()
   const set: Record<string, unknown> = {}
@@ -447,6 +461,8 @@ export async function applyAdminIdentityEdit(
     if (err?.code === 11000) throw new IdentityError('email_taken')
     throw err
   }
+  // B40 (mend 4): every link or code still open for the person was mailed to the old address, and ends with it.
+  if (email) await endAddressTokens(member.identityId, now)
   // A new password ended the person's other sessions: this process stops honouring them now.
   if (passwordHash) forgetIdentity(member.identityId)
   // The person's other memberships (deactivated ones, or none): the copies stay in step.
@@ -456,12 +472,18 @@ export async function applyAdminIdentityEdit(
   return { passwordHash, email }
 }
 
-/** The activation link proved the address: the person is live and their email verified. */
-export async function completeActivation(member: IUser): Promise<void> {
+/**
+ * The activation link was opened: the person is live. It proved the address it was mailed to (`mailedTo`, the code's
+ * `email`) and no other (B40, mend 4): their email is verified only while it is still that one, in one conditional
+ * update. A link made before addresses were recorded proves nothing.
+ */
+export async function completeActivation(member: IUser, mailedTo?: string | null): Promise<void> {
   if (!member.identityId) return
+  await Identity.updateOne({ _id: member.identityId }, { $set: { isActive: true } }).exec()
+  if (!mailedTo) return
   await Identity.updateOne(
-    { _id: member.identityId },
-    { $set: { isActive: true, emailVerified: true, emailVerifiedAt: new Date() } },
+    { _id: member.identityId, email: normalizeEmail(mailedTo) },
+    { $set: { emailVerified: true, emailVerifiedAt: new Date() } },
   ).exec()
 }
 

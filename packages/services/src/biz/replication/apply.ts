@@ -557,6 +557,8 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
       let applied = 0
       let deleted = 0
       let alarms: string[] = []
+      // B40 (mend 4): the memberships whose page named a person global never linked (the link dropped, `membership`).
+      let unlinked: string[] = []
       let kept: Array<{ coll: string; id: string; number: string }> = []
       let keptNamed: Array<{ coll: string; id: string; number: string }> = []
       let freshAside: SetAside[] = []
@@ -570,6 +572,7 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
             applied = 0
             deleted = 0
             alarms = []
+            unlinked = []
             kept = []
             keptNamed = []
             freshAside = []
@@ -631,7 +634,10 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
                     const m = await membership(db, session, page.orgId, p.doc)
                     doc = m.doc
                     fallbacks = m.fallbacks
-                    if (m.alarm) alarms.push(m.alarm)
+                    if (m.alarm) {
+                      alarms.push(m.alarm)
+                      unlinked.push(String(doc._id))
+                    }
                     person = m.person
                   }
                   await coll.updateOne({ _id: doc._id, orgId: page.orgId }, mirrorPipeline(doc, p.entry, fallbacks), { upsert: true, session })
@@ -669,6 +675,9 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
               ...freshAside.map(a => ({ kind: 'dead_letter', at: now, detail: `${a.coll} ${String(a.id)} (${a.reason}): ${a.detail}`.slice(0, 500) })),
             ]
             if (raised.length) update.$push = { alarms: { $each: raised, $slice: -ALARMS_KEPT } }
+            // B40 (mend 4): kept for good, unlike the alarms (the newest 20): its server's membership names a person, so a
+            // member's invitation of it must name that person (`invite-relay.service.ts#memberIdRefusal`, `memberIid`).
+            if (unlinked.length) update.$addToSet = { unlinkedMembers: { $each: unlinked } }
             // FR-20.70 (P3-7f): the reconcile this page starts, or goes on with.
             const rec = st?.reconcile
             const keptRows = kept.map(k => ({ ...k, at: now }))

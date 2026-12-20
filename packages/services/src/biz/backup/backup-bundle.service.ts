@@ -29,7 +29,7 @@
  * of 11 costs 2,734 s to save 8 % over zstd-19's 37.5 s on this data, and reads as a hung job.
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import zlib from 'node:zlib'
@@ -211,6 +211,16 @@ export interface BuiltBundle {
 }
 
 /**
+ * FR-20 B40 (mend 4): the invitations of a bundle, each member's invitation (`existingMember`) with its code replaced
+ * by a random one that nobody holds. Whoever opens such an invitation takes the membership its server holds, so its
+ * code goes only by mail to the member: never into a file that an administrator downloads, and never back by a restore
+ * (the restored row admits nobody). Every other invitation is written as it stands.
+ */
+export async function* withoutMemberCodes(rows: AsyncIterable<any>): AsyncGenerator<unknown> {
+  for await (const row of rows) yield row?.existingMember === true ? { ...row, code: `withheld-${randomBytes(16).toString('hex')}` } : row
+}
+
+/**
  * Build one org's bundle and write it under `<UPLOAD_DIR>/<orgId>/backups/`.
  *
  * ⚠ `kind: 'delta'` deliberately still writes a FULL document set. An `updatedAt`-based delta
@@ -289,7 +299,8 @@ export async function buildBundle(orgId: string, opts: BuildBundleOptions): Prom
   }
 
   for (const modelName of tenantCollections()) {
-    await appendSection(modelName, mongoose.models[modelName].find({ orgId }).lean().cursor())
+    const cursor = mongoose.models[modelName].find({ orgId }).lean().cursor()
+    await appendSection(modelName, modelName === 'Invite' ? withoutMemberCodes(cursor) : cursor)
   }
 
   // The people behind the memberships (see PEOPLE_MODEL). ⚠ `+password`: it is `select: false`

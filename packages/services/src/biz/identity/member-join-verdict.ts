@@ -71,9 +71,10 @@ export interface HeldMemberFacts {
 
 /**
  * B40: why the membership the invitation named cannot be adopted, or null. Whoever accepted takes the membership, its
- * role and its operator code, so their address must be PROVEN on lgrai.app (`addressProven`): an address alone proves
- * nothing, since anyone may be given an account at an address they do not read (an administrator's "Add user"), and
- * an inviter sees the member's address. Otherwise `address_unproven`. The proven address must still be the member's,
+ * role and its operator code, so they must have PROVEN, at the acceptance, that they read the invited mailbox
+ * (`addressProven`, mend 4: the one-time code lgrai.app mailed to the invitation's address came back). An address
+ * alone proves nothing, nor does a stored "verified" flag: anyone may be given an account at an address they do not
+ * read (an administrator's "Add user"), and a flag may be stale. Otherwise `address_unproven`. The proven address must still be the member's,
  * the one the invitation went to, and the member's person must be one the cloud never knew. Otherwise whoever holds
  * an old address would take a known person's membership (`member_changed`). A person here who holds memberships of
  * other organisations keeps them, and with them the address, which the cloud's person cannot then take

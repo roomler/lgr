@@ -1,6 +1,6 @@
 import { nanoid } from 'nanoid'
 import { config } from 'config'
-import { Identity, Invite, Org, RelayReceipt, User } from 'db/models'
+import { Identity, Invite, MirrorState, Org, RelayReceipt, User } from 'db/models'
 import { homeOf } from 'db/home/home'
 import { inviteUrl, isEmailAddress, mailInvite } from '../invite-email.service.js'
 import { normalizeEmail } from '../identity/email.js'
@@ -107,6 +107,11 @@ async function memberIdRefusal(body: ProposeInviteBody): Promise<InviteRelayAnsw
     if (!/^[0-9a-f]{24}$/.test(body.memberIid) || (await Identity.exists({ _id: body.memberIid }).exec())) {
       return refuse(409, 'member_person_known', 'That member\'s person has an account on lgrai.app already: they sign in with it, and their membership is linked from there.')
     }
+  }
+  // Mend 4: the check above runs only when the server names the person. A membership whose page named one (the mirror
+  // dropped the link, `MirrorState.unlinkedMembers`) must be proposed with it: a proposal that leaves it out is refused.
+  if (body.existingMember === true && body.memberIid === undefined && (await MirrorState.exists({ orgId: body.orgId, unlinkedMembers: body.proposalId }).exec())) {
+    return refuse(409, 'member_person_untold', 'The organization\'s server holds a person for that membership and did not name them: nothing was recorded.')
   }
   const held: any = await User.findOne({ _id: body.proposalId }, { orgId: 1, identityId: 1 }).lean().exec()
   if (!held) return null

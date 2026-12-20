@@ -14,7 +14,7 @@ import { inTransaction, isDuplicateKey } from '../transaction.js'
 import { freeUsername, preferredUsername } from './account.service.js'
 import { normalizeEmail } from './email.js'
 import { afterPersonChange, personChanges, type IdentityChange } from './identity-feed.service.js'
-import { JOINS_PER_CALL, ackProblem, type JoinAck, type JoinRefusal, type MemberJoinItem } from './member-join.service.js'
+import { JOINS_PER_CALL, JOIN_REFUSALS, ackProblem, type JoinAck, type JoinRefusal, type MemberJoinItem } from './member-join.service.js'
 import { RECORDED_WAITS, joinVerdict, type HeldMemberFacts, type JoinFacts, type JoinWait } from './member-join-verdict.js'
 import { revokeRefreshTokensOf } from './refresh-token.service.js'
 import { forgetIdentity } from './session.service.js'
@@ -315,6 +315,12 @@ async function adopt(j: MemberJoinItem, person: IdentityChange, item: any, row: 
  * One join, decided and acted on. A join that waits, or whose take failed, is said in the log the first time
  * this process sees it with that reason (`once`), never again in every round: each round decides it afresh.
  */
+/** Mend 4 (F3): the reason this server refused this very join of a member's item for, when it did. */
+function memberRefusalOf(j: MemberJoinItem, item: any): JoinRefusal | null {
+  if (item?.payload?.existingMember !== true || item.join?.outcome !== 'refused' || item.join.joinId !== j.joinId) return null
+  return (JOIN_REFUSALS as readonly string[]).includes(item.join.reason) ? (item.join.reason as JoinRefusal) : null
+}
+
 async function applyOne(raw: { joinId?: unknown } | null | undefined, now: Date): Promise<JoinApplied> {
   const joinId = String(raw?.joinId ?? '')
   const bad = malformed(raw)
@@ -326,6 +332,10 @@ async function applyOne(raw: { joinId?: unknown } | null | undefined, now: Date)
   try {
     const person = personOf(j.person)
     const { facts, item, row } = await readJoin(j, person)
+    // Mend 4 (F3): a member's join refused here stays refused, for the same reason, until the cloud takes that refusal:
+    // nothing that changed here since (an address put back, another membership ended) turns that join into an adoption.
+    const refusedBefore = memberRefusalOf(j, item)
+    if (refusedBefore) return { joinId, verdict: 'refuse', reason: refusedBefore }
     // The person as read (`personOf`): their address normalised, as the facts' addresses are.
     const v = joinVerdict({ orgId: j.orgId, person }, facts)
     if (v.verdict === 'wait') {
@@ -456,6 +466,21 @@ function readResults(body: any): void {
 }
 
 /**
+ * Mend 4 (F3): the cloud answered the acknowledgement, so each refusal in it is taken: the cloud lists that join no
+ * more (it is `refused`, kept in another final state, or unknown there). Only then is a refused member's item spent and
+ * freed for a new invitation (`invite-proposal.service.ts#spentItem`). A refusal the answer does not name, or names
+ * `collision`, stays untaken. Before this, a lost acknowledgement, a new invitation and the next round could adopt the old join.
+ */
+async function refusalsTaken(acks: readonly JoinAck[], body: any, now: Date): Promise<void> {
+  const results = Array.isArray(body?.results) ? new Map<string, unknown>(body.results.map((r: any) => [String(r?.joinId), r?.result])) : null
+  for (const a of acks) {
+    if (a.outcome !== 'refused') continue
+    if (results && (!results.has(a.joinId) || results.get(a.joinId) === 'collision')) continue
+    await Outbox.updateOne({ kind: 'invite', 'join.joinId': a.joinId, 'join.outcome': 'refused', 'join.ackedAt': { $exists: false } }, { $set: { 'join.ackedAt': now } }).exec()
+  }
+}
+
+/**
  * The linked server's round (every 30 seconds): ask for the joins (message 3), decide and apply each in the
  * order given, then acknowledge in one call (message 4). A server without a current node token calls
  * nothing. Unreachable, a timeout, a 5xx, 401 and 404 leave everything as it is and back off as the outbox
@@ -481,6 +506,7 @@ export async function memberJoinsTick(now = new Date(), fetchImpl: typeof fetch 
     const answer = await callCloud(token, '/api/node/v1/member-joins/ack', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items: acks }) }, fetchImpl)
     if (stopped(answer, now.getTime())) return 'unacknowledged'
     readResults(answer!.body)
+    await refusalsTaken(acks, answer!.body, now)
     logger.info({ acknowledged: acks.length, acked: answer!.body?.acked }, 'Joins: acknowledged to lgrai.app')
     return 'acknowledged'
   } catch (e: any) {

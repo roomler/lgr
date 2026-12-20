@@ -12,10 +12,10 @@ import { paginateQuery } from 'services/utils/pagination'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { IdentityError } from 'services/biz/identity/identity.service'
 import { isLinkedMaster, linkedServer } from 'services/biz/node/link'
-import { joinOrgByInvite } from 'services/biz/identity/account.service'
+import { confirmJoinByInvite, joinOrgByInvite } from 'services/biz/identity/account.service'
 import { personNameOf, settleJoin } from 'services/biz/identity/member-join.service'
 import { inviteUrl, isEmailAddress, mailInvite } from 'services/biz/invite-email.service'
-import { heldMember, memberItemFree, proposeForMember, proposeInvitation } from 'services/biz/relay/invite-proposal.service'
+import { heldMember, memberItemFree, memberRequestRefusal, proposeForMember, proposeInvitation } from 'services/biz/relay/invite-proposal.service'
 import { normalizeEmail } from 'services/biz/identity/email'
 import { listInvitations, withdrawInvitation } from 'services/biz/relay/invite-items.service'
 import { BEARER_REQUIRED, NOT_A_PERSON, bearerPresent, callerOf, enterOrg } from '../auth/session-answer.js'
@@ -30,6 +30,13 @@ async function inviteRoleDisplay(invite: Pick<IInvite, 'orgId' | 'assignRoleId'>
 
 /** B40: an invitation for a member who has one already, waiting, recorded or accepted. */
 const MEMBER_INVITED = { code: 'member_invited', message: 'This member has an invitation to lgrai.app already: see Invitations.' }
+
+/** B40 (mend 4): a listed invitation row, without the code (and so the link) of a member's invitation. */
+function listedRow<T extends { existingMember?: boolean; code?: string }>(row: T): T | Omit<T, 'code'> {
+  if (row.existingMember !== true) return row
+  const { code: _code, ...rest } = row
+  return rest
+}
 
 /** B29: where a join stands, and the code of why it was refused or ended (`joinReason`), never more. */
 function joinShown(join: NonNullable<IInvite['join']>): { joinState: string; joinReason?: string } {
@@ -92,6 +99,10 @@ export const inviteController = new Elysia()
     if (!caller?.iid) return status(403, NOT_A_PERSON)
     try {
       const joined = await joinOrgByInvite(caller.iid, code)
+      // FR-20 B40 (mend 4): a member's invitation waits for the code mailed to the invited address. The code is in no answer.
+      if ('joined' in joined && joined.joined === 'confirm') {
+        return status(202, { joined: 'confirm', org: { name: joined.org.name, slug: joined.org.slug }, expiresAt: joined.expiresAt })
+      }
       // FR-20.42 (B29): the org's server makes the membership when it takes the join; there is none to enter yet.
       if ('joined' in joined) return status(202, { joined: joined.joined, org: { name: joined.org.name, slug: joined.org.slug } })
       const identity = await Identity.findById(caller.iid, { tokenVersion: 1 }).exec()
@@ -101,6 +112,31 @@ export const inviteController = new Elysia()
       throw err
     }
   })
+  /**
+   * FR-20 B40 (mend 4): the code mailed to the invited address when the signed-in person accepted a member's
+   * invitation comes back. Only then is the join recorded (202 pending), proving that this person read the member's
+   * mailbox at this acceptance. ⚠ Bearer only, as the acceptance.
+   */
+  .post(
+    '/invite/:code/confirm',
+    async ({ params: { code }, body, user, person, headers, status }) => {
+      if (isLinkedMaster()) {
+        const refusal = new IdentityError('accept_on_cloud')
+        return status(refusal.status, { code: refusal.code, message: refusal.message, manageOn: linkedServer() })
+      }
+      if (!bearerPresent(headers.authorization)) return status(401, BEARER_REQUIRED)
+      const caller = callerOf(user, person)
+      if (!caller?.iid) return status(403, NOT_A_PERSON)
+      try {
+        const joined = await confirmJoinByInvite(caller.iid, code, body.confirmation)
+        return status(202, { joined: joined.joined, org: { name: joined.org.name, slug: joined.org.slug } })
+      } catch (err) {
+        if (err instanceof IdentityError) return status(err.status, { message: err.message, code: err.code })
+        throw err
+      }
+    },
+    { body: t.Object({ confirmation: t.String({ minLength: 1, maxLength: 32 }) }) },
+  )
   // Admin: list org invites
   .get(
     '/org/:orgId/invite',
@@ -115,7 +151,10 @@ export const inviteController = new Elysia()
       // FR-27 P3-7: an invite's `legacyArchive` (migration 0017) is never sent. No schema names it since P3-9, and
       // migration 0020 drops it; until it has run on this node, the projection still keeps it out.
       const result = await paginateQuery(Invite, filter, query, { select: '-legacyArchive' })
-      return { invites: result.items, ...result }
+      // FR-20 B40 (mend 4): a member's invitation gives whoever opens it the membership its server holds, so its code is
+      // never listed, to anyone: the code goes only by mail to the member's address (`listedRow`).
+      const items = (result.items as Array<{ existingMember?: boolean; code?: string }>).map(listedRow)
+      return { ...result, invites: items, items }
     },
     { isSignIn: true },
   )
@@ -162,9 +201,14 @@ export const inviteController = new Elysia()
         if (!member.address || (targetEmail !== undefined && normalizeEmail(targetEmail) !== member.address)) {
           return status(422, { code: 'member_address', message: 'A member is invited at the address this server holds for them.' })
         }
+        const request = { orgId, inviter: { id: user.id, iid: user.iid }, maxUses: body.maxUses, expiresInHours: body.expiresInHours }
+        // Mend 4 (F4): the request is checked BEFORE a spent item is freed, as the plain path checks it before it writes:
+        // a refused re-invitation leaves the member's item exactly as it was.
+        const refused = memberRequestRefusal(request)
+        if (refused) return status(refused.status, refused.body)
         if (!(await memberItemFree(orgId, member.id))) return status(409, MEMBER_INVITED)
         try {
-          const answer = await proposeForMember({ orgId, inviter: { id: user.id, iid: user.iid }, maxUses: body.maxUses, expiresInHours: body.expiresInHours }, member)
+          const answer = await proposeForMember(request, member)
           return status(answer.status, answer.body)
         } catch (e: any) {
           // Two at once: the other request's item stands.

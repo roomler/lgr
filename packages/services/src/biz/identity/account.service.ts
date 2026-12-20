@@ -10,6 +10,7 @@ import { allocateOperatorCode } from '../sequence.service.js'
 import { defaultOrgSettings, provisionNewOrg } from '../auth.service.js'
 import { IdentityError } from './identity.service.js'
 import { acceptNodeInvite, assertNotMember, isOwnWaitingJoin, settleJoin, type NodeJoinAnswer } from './member-join.service.js'
+import { mailMemberConfirmation, redeemMemberConfirmation, type ConfirmationMailed } from './member-confirmation.service.js'
 import { normalizeEmail } from './email.js'
 import { forgetIdentity, forgetMembership, verifyPassword } from './session.service.js'
 import { revokeRefreshTokensOf } from './refresh-token.service.js'
@@ -159,6 +160,8 @@ export async function requestPasswordReset(email: string): Promise<void> {
     purpose: 'password_reset',
     identityId: identity._id,
     tokenHash: hashToken(token),
+    // B40 (mend 4): the address it goes to. The link proves the address only while the person still has it.
+    email: identity.email,
     expiresAt: new Date(Date.now() + RESET_TTL_MS),
   })
 
@@ -190,6 +193,11 @@ export async function requestPasswordReset(email: string): Promise<void> {
  * Use a reset link: the password becomes the person's own, and the address is proven (they read
  * the mail), so a person still waiting for activation is live, with the memberships that waited
  * with them. Every other session and every other open link of theirs ends.
+ *
+ * B40 (mend 4): the mail proves only the address it went to (`email` on the token), so the address is proven, and the
+ * person and their memberships made live, only while the person's address is still that one, in one conditional
+ * update. A change of the address ends the open links too (`endAddressTokens`); a link made before addresses were
+ * recorded sets the password and proves nothing.
  */
 export async function resetPassword(token: string, next: string): Promise<void> {
   if (isLinkedMaster()) throw new IdentityError('edit_on_lgrai')
@@ -201,8 +209,11 @@ export async function resetPassword(token: string, next: string): Promise<void> 
   ).exec()
   if (!row) throw new IdentityError('reset_invalid')
 
-  await setOwnPassword(row.identityId, await Bun.password.hash(next), { isActive: true, emailVerified: true, emailVerifiedAt: now })
-  await User.updateMany({ identityId: row.identityId, isActive: false, deactivatedAt: null, ...(await homeScope()) }, { $set: { isActive: true } }).exec()
+  await setOwnPassword(row.identityId, await Bun.password.hash(next))
+  const proven = row.email
+    ? (await Identity.updateOne({ _id: row.identityId, email: row.email }, { $set: { isActive: true, emailVerified: true, emailVerifiedAt: now } }).exec()).matchedCount === 1
+    : false
+  if (proven) await User.updateMany({ identityId: row.identityId, isActive: false, deactivatedAt: null, ...(await homeScope()) }, { $set: { isActive: true } }).exec()
   await AuthToken.updateMany({ identityId: row.identityId, purpose: 'password_reset', usedAt: null }, { $set: { usedAt: now } }).exec()
 }
 
@@ -214,8 +225,11 @@ export async function resetPassword(token: string, next: string): Promise<void> 
  * the atomic check that the last use is ours, the S-17 pattern) and given back if creating fails.
  * An invitation that a linked server proposed for an org living there makes no membership here: it
  * records the join (`member-join.service#acceptNodeInvite`), and the server makes the membership.
+ * B40 (mend 4): a member's invitation (`existingMember`) records nothing here: a one-time code goes to the invited
+ * address (`member-confirmation.service#mailMemberConfirmation`), and the join is recorded when it comes back
+ * ({@link confirmJoinByInvite}).
  */
-export async function joinOrgByInvite(identityId: unknown, code: string): Promise<{ member: IUser; org: IOrg } | NodeJoinAnswer> {
+export async function joinOrgByInvite(identityId: unknown, code: string): Promise<{ member: IUser; org: IOrg } | NodeJoinAnswer | ConfirmationMailed> {
   const identity = await Identity.findById(identityId).select('+password').exec()
   const invite = await inviteDao.findByCode(code)
   if (!identity || !invite) throw new IdentityError('invite_invalid')
@@ -235,7 +249,9 @@ export async function joinOrgByInvite(identityId: unknown, code: string): Promis
   // FR-20.5: never a membership in an org whose home is elsewhere; joining it is carried to its master.
   if (!(await isHomeHere(org._id))) {
     // FR-20.42 (B29): an invitation the org's server proposed is accepted here as a join, which that server takes.
-    if (invite.origin === 'node') return acceptNodeInvite(identity, invite, org)
+    if (invite.origin === 'node') {
+      return invite.existingMember === true ? mailMemberConfirmation(identity, invite, org) : acceptNodeInvite(identity, invite, org)
+    }
     throw new IdentityError('org_home_elsewhere')
   }
   await assertNotMember(identity, org._id)
@@ -252,6 +268,26 @@ export async function joinOrgByInvite(identityId: unknown, code: string): Promis
     await inviteDao.releaseUse(String(invite._id)).catch(() => undefined)
     throw err
   }
+}
+
+/**
+ * B40 (mend 4): the code mailed to the invited address at the acceptance of a member's invitation comes back, from the
+ * signed-in person. The acceptance's checks hold again (the invitation names the person's address, their credential is
+ * their own), then the code is redeemed (`member-confirmation.service#redeemMemberConfirmation`: one try counted, the
+ * code, its bounds), and only then is the join recorded, with the proof (`acceptNodeInvite`). Asked again once it is
+ * recorded, it answers the same and writes nothing.
+ */
+export async function confirmJoinByInvite(identityId: unknown, code: string, given: unknown): Promise<NodeJoinAnswer> {
+  const identity = await Identity.findById(identityId).select('+password').exec()
+  const invite = await inviteDao.findByCode(code)
+  if (!identity || !invite || invite.origin !== 'node' || invite.existingMember !== true) throw new IdentityError('invite_invalid')
+  const org = await Org.findById(invite.orgId).exec()
+  if (!org) throw new IdentityError('invite_invalid')
+  if (isOwnWaitingJoin(invite, identity._id)) return { joined: 'pending', org }
+  if (!invite.targetEmail || normalizeEmail(invite.targetEmail) !== identity.email) throw new IdentityError('invite_for_other_email')
+  if (!hasOwnCredential(identity)) throw new IdentityError('own_password_required')
+  const proof = await redeemMemberConfirmation(identity, invite, given)
+  return acceptNodeInvite(identity, invite, org, proof.at, proof)
 }
 
 /** Who adds a person (`addExistingMember`): the session's membership (`id`), its person (`iid`) and its role's grant. */

@@ -5,6 +5,7 @@ import { fetchWithTimeout } from '../outbound-fetch.js'
 import { readNodeToken } from '../relay/outbox-worker.js'
 import { credentialFeedPass, dropDeadCredentials, forgetCredentialCursor } from './onprem-credentials.service.js'
 import { forgetIdentity } from './session.service.js'
+import { endAddressTokens } from './address-tokens.js'
 
 /**
  * FR-20.43, FR-20.44 (plan step P2-5) — the identity feed: what changes about a master's people on
@@ -164,6 +165,8 @@ export async function afterPersonChange(it: IdentityChange, set: Record<string, 
   // FR-20.40: a password change or a sign-out everywhere on lgrai.app, or a deactivation, ends the
   // person's local credentials here too.
   if (set.tokenVersion !== undefined || set.isActive === false) await dropDeadCredentials(it.iid, it.tv, it.active)
+  // B40 (mend 4): a new address ends every link or code still open for the person, all mailed to the old one.
+  if (set.email !== undefined) await endAddressTokens(it.iid)
 }
 
 /** The master: apply changes to the people it holds. Returns how many changed. */

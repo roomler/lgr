@@ -1,0 +1,201 @@
+import { createHash, randomInt, timingSafeEqual } from 'crypto'
+import { mongoose } from 'db/connection'
+import { AuthToken, type IIdentity, type IInvite, type IOrg } from 'db/models'
+import { logger } from '../../logger/logger.js'
+import { inviteDao } from '../../dao/invite.dao.js'
+import { sendEmail } from '../email.service.js'
+import { IdentityError } from './identity.service.js'
+import { normalizeEmail } from './email.js'
+import { assertNotMember, homeServerTakesJoins, type MemberProof } from './member-join.service.js'
+
+/**
+ * FR-20 B40, mend 4: whoever accepts a member's invitation (`existingMember`: its `proposalId` IS a membership the
+ * org's server holds) TAKES that membership, its role and its operator code, and the server deletes the local person
+ * it named. So possession of the invited mailbox is proven AT THE MOMENT OF ACCEPTANCE, never read from a stored flag:
+ * the acceptance mails a fresh one-time code to the invitation's address (`targetEmail`, the address the server sent),
+ * and the join is recorded only when that code comes back (`account.service.ts#confirmJoinByInvite`). A leaked
+ * invitation code, an account at the member's address that an inviter made, or an address once proven and no longer
+ * the person's: none of them reads the member's mailbox now.
+ *
+ * The code (an `AuthToken` of purpose `member_confirmation`, only a salted SHA-256 of it stored):
+ * - lasts 15 minutes and is used once (a conditional update on `usedAt: null`);
+ * - takes at most five tries, counted before the comparison, and a new code ends the earlier ones of the invitation;
+ * - is bound to the invitation (`inviteId`, and the membership it named then, `proposalId`), to the accepting person
+ *   (`identityId`) and to the address it was mailed to (`email`), which must still be the person's and the
+ *   invitation's when it comes back. The invitation must still wait unused, unexpired and unrevoked. Anything else
+ *   voids it (`confirmation_spent`), and a change of the person's address ends it outright (`address-tokens.ts`).
+ * - is in no answer and no log: it exists in the mail alone.
+ * At most three are mailed for one invitation and person in 15 minutes (`confirmation_limit`), so that the member's
+ * mailbox is not flooded and the tries do not multiply.
+ */
+
+export const CONFIRMATION_TTL_MS = 15 * 60_000
+export const CONFIRMATION_TRIES = 5
+export const CONFIRMATIONS_PER_WINDOW = 3
+/** 32 letters and digits that are never read as one another (no 0/O, 1/I): 8 of them, 40 bits. */
+const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+const CODE_LENGTH = 8
+
+/** What the acceptance of a member's invitation answers: a code went to the invited address, nothing is recorded yet. */
+export interface ConfirmationMailed {
+  joined: 'confirm'
+  org: IOrg
+  expiresAt: Date
+}
+
+function newCode(): string {
+  let code = ''
+  for (let n = 0; n < CODE_LENGTH; n++) code += ALPHABET[randomInt(ALPHABET.length)]
+  return code
+}
+
+/** What the person typed, as a code: upper case, without spaces or dashes (the mail shows it as `ABCD-EFGH`). */
+export function readCode(input: unknown): string {
+  return String(input ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '')
+}
+
+/** Salted by the token's own id, so that one hash says nothing about another row's code. */
+const hashOf = (id: unknown, code: string) => createHash('sha256').update(`${String(id)}:${code}`).digest('hex')
+
+function sameHash(a: string, b: string): boolean {
+  const x = Buffer.from(a, 'hex')
+  const y = Buffer.from(b, 'hex')
+  return x.length === y.length && timingSafeEqual(x, y)
+}
+
+/**
+ * The acceptance of a member's invitation, once `joinOrgByInvite` checked the invitation, that it names the person's
+ * address, and the person's own credential: the org's server can take a join (`home_unavailable`), the person is not a
+ * member already, and then a fresh code is mailed to the invitation's address. Nothing of the invitation is written.
+ */
+export async function mailMemberConfirmation(
+  identity: Pick<IIdentity, '_id' | 'email'>,
+  invite: Pick<IInvite, '_id' | 'targetEmail' | 'proposalId'>,
+  org: IOrg,
+  now = new Date(),
+): Promise<ConfirmationMailed> {
+  if (!(await homeServerTakesJoins(org._id))) throw new IdentityError('home_unavailable')
+  await assertNotMember(identity, org._id)
+  const address = normalizeEmail(invite.targetEmail ?? '')
+  // The code goes to the address the server invited, and that is the person's (checked before): never another.
+  if (!address || address !== normalizeEmail(identity.email)) throw new IdentityError('invite_for_other_email')
+  if (!invite.proposalId) throw new IdentityError('invite_invalid')
+
+  const mine = { purpose: 'member_confirmation' as const, identityId: identity._id, inviteId: invite._id }
+  const recent = await AuthToken.countDocuments({ ...mine, createdAt: { $gt: new Date(now.getTime() - CONFIRMATION_TTL_MS) } }).exec()
+  if (recent >= CONFIRMATIONS_PER_WINDOW) throw new IdentityError('confirmation_limit')
+  // Only the newest code works: the earlier ones of this invitation end, whoever asked for them.
+  await AuthToken.updateMany({ purpose: 'member_confirmation', inviteId: invite._id, usedAt: null }, { $set: { usedAt: now } }).exec()
+
+  const _id = new mongoose.Types.ObjectId()
+  const code = newCode()
+  const expiresAt = new Date(now.getTime() + CONFIRMATION_TTL_MS)
+  await AuthToken.create({ _id, ...mine, tokenHash: hashOf(_id, code), expiresAt, email: address, proposalId: invite.proposalId, attempts: 0 })
+
+  const text = CONFIRMATION_EMAIL[localeOfOrg(org)]
+  const shown = `${code.slice(0, 4)}-${code.slice(4)}`
+  const sent = await sendEmail({
+    to: address,
+    subject: text.subject.replace('{org}', String(org.name ?? '')),
+    html: `<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
+<p>${esc(text.intro.replace('{org}', String(org.name ?? '')).replace('{email}', address))}</p>
+<p style="margin: 24px 0; font-size: 28px; font-weight: bold; letter-spacing: 4px; font-family: monospace;">${shown}</p>
+<p>${esc(text.expires)}</p>
+<p style="color:#666;font-size:13px;">${esc(text.ignore)}</p>
+</div>`,
+  }).catch((err: unknown) => {
+    logger.warn({ err: String((err as Error)?.message ?? err), inviteId: String(invite._id) }, 'Failed to send a member invitation\'s confirmation code')
+    return null
+  })
+  if (!sent?.ok) {
+    // It can never come back: it ends now, and the person is told to try again.
+    await AuthToken.updateOne({ _id, usedAt: null }, { $set: { usedAt: now } }).exec()
+    throw new IdentityError('confirmation_not_sent')
+  }
+  return { joined: 'confirm', org, expiresAt }
+}
+
+/**
+ * The code came back. One try is counted first (never past five), then the code is compared, then its bounds are read
+ * again: the address it went to is still the person's and the invitation's, the invitation still names the membership
+ * it named and still waits (`inviteDao.validate`). Then it is used, by the one update that passes on `usedAt: null`.
+ * Answers the proof the acceptance records (`acceptNodeInvite`), whose own conditional update checks the invitation's
+ * state once more.
+ */
+export async function redeemMemberConfirmation(
+  identity: Pick<IIdentity, '_id' | 'email'>,
+  invite: IInvite,
+  given: unknown,
+  now = new Date(),
+): Promise<MemberProof> {
+  const mine = { purpose: 'member_confirmation' as const, identityId: identity._id, inviteId: invite._id, usedAt: null, expiresAt: { $gt: now } }
+  const token = await AuthToken.findOneAndUpdate({ ...mine, attempts: { $lt: CONFIRMATION_TRIES } }, { $inc: { attempts: 1 } }, { new: true }).exec()
+  if (!token) {
+    const triedOut = await AuthToken.exists({ ...mine, attempts: { $gte: CONFIRMATION_TRIES } }).exec()
+    throw new IdentityError(triedOut ? 'confirmation_attempts' : 'confirmation_spent')
+  }
+  const code = readCode(given)
+  if (code.length !== CODE_LENGTH || !sameHash(token.tokenHash, hashOf(token._id, code))) {
+    throw new IdentityError((token.attempts ?? 0) >= CONFIRMATION_TRIES ? 'confirmation_attempts' : 'confirmation_wrong')
+  }
+  const address = normalizeEmail(invite.targetEmail ?? '')
+  const bound = !!token.email
+    && token.email === address
+    && token.email === normalizeEmail(identity.email)
+    && invite.existingMember === true
+    && !!invite.proposalId && String(invite.proposalId) === String(token.proposalId)
+    && inviteDao.validate(invite).valid
+  if (!bound) {
+    await AuthToken.updateOne({ _id: token._id, usedAt: null }, { $set: { usedAt: now } }).exec()
+    throw new IdentityError('confirmation_spent')
+  }
+  const used = await AuthToken.findOneAndUpdate({ _id: token._id, usedAt: null }, { $set: { usedAt: now } }).exec()
+  if (!used) throw new IdentityError('confirmation_spent')
+  return { proposalId: invite.proposalId, targetEmail: invite.targetEmail!, at: now }
+}
+
+// ── The mail ────────────────────────────────────────────────────────────────────────────────
+
+type Locale = 'en' | 'bg' | 'de' | 'mk'
+
+/** The organisation's language, else English: the invitation is that organisation's. */
+function localeOfOrg(org: IOrg): Locale {
+  const locale = org.settings?.locale
+  return locale && locale in CONFIRMATION_EMAIL ? (locale as Locale) : 'en'
+}
+
+const CONFIRMATION_EMAIL: Record<Locale, { subject: string; intro: string; expires: string; ignore: string }> = {
+  en: {
+    subject: 'Your code to join {org} on LGR',
+    intro: 'Someone signed in to LGR as {email} is accepting the invitation to {org}, which gives them the membership you hold there. To confirm that it is you, enter this code on the invitation page:',
+    expires: 'The code works once, for 15 minutes.',
+    ignore: 'If this was not you, do not share the code: without it nobody takes your membership. Tell the administrator of the organization.',
+  },
+  bg: {
+    subject: 'Вашият код за присъединяване към {org} в LGR',
+    intro: 'Някой, влязъл в LGR като {email}, приема поканата за {org}, която му дава членството, което имате там. За да потвърдите, че сте вие, въведете този код на страницата на поканата:',
+    expires: 'Кодът работи веднъж, в рамките на 15 минути.',
+    ignore: 'Ако това не сте вие, не споделяйте кода: без него никой не може да вземе членството ви. Уведомете администратора на организацията.',
+  },
+  de: {
+    subject: 'Ihr Code für den Beitritt zu {org} in LGR',
+    intro: 'Jemand, der in LGR als {email} angemeldet ist, nimmt die Einladung zu {org} an, die ihm Ihre dortige Mitgliedschaft gibt. Um zu bestätigen, dass Sie es sind, geben Sie diesen Code auf der Einladungsseite ein:',
+    expires: 'Der Code funktioniert einmal, 15 Minuten lang.',
+    ignore: 'Wenn Sie das nicht waren, geben Sie den Code nicht weiter: Ohne ihn übernimmt niemand Ihre Mitgliedschaft. Informieren Sie den Administrator der Organisation.',
+  },
+  mk: {
+    subject: 'Вашиот код за приклучување кон {org} во LGR',
+    intro: 'Некој што е најавен во LGR како {email} ја прифаќа поканата за {org}, која му го дава членството што го имате таму. За да потврдите дека сте вие, внесете го овој код на страницата на поканата:',
+    expires: 'Кодот работи еднаш, 15 минути.',
+    ignore: 'Ако ова не сте вие, не го споделувајте кодот: без него никој не го презема вашето членство. Известете го администраторот на организацијата.',
+  },
+}
+
+function esc(s: unknown): string {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}

@@ -305,7 +305,8 @@ describe('registering', () => {
     expect(pending!.emailVerified).toBe(false)
     expect(String(user.identityId)).toBe(String(pending!._id))
 
-    const { token: code } = await codeDao.createActivationCode(String(user._id), String(user.orgId), 30)
+    // As registration makes it (B40, mend 4): with the address it is mailed to, which the link then proves.
+    const { token: code } = await codeDao.createActivationCode(String(user._id), String(user.orgId), 30, 'founder@example.com')
     const res = await app.handle(
       new Request('http://localhost/api/auth/activate', {
         method: 'POST',

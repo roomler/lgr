@@ -1474,7 +1474,8 @@
       "one_address": "On a server linked to lgrai.app an invitation names one address and is used once.",
       "inviter_unknown": "lgrai.app does not know you as an active member of this organization, so it cannot send an invitation in your name. Sign out and sign in again.",
       "invalid_expiry": "An invitation lasts from 1 to 720 hours.",
-      "invalid_email": "Enter the email address the invitation is for."
+      "invalid_email": "Enter the email address the invitation is for.",
+      "member_person_untold": "The server did not name this member's person, whom it holds, so lgrai.app recorded nothing. Update the server and try again."
     },
     "cashRegister": {
       "title": "Cash register",
@@ -6385,7 +6386,6 @@
       "unverified_email": "Your sign-in provider did not confirm this email address. Sign up with a password instead.",
       "link_unconfirmed": "This sign-in is linked to an account, but your provider does not confirm that account's email address. Sign in with your password instead.",
       "own_password_required": "Set a password of your own first: change it on your account page, or use “Forgot password”.",
-      "address_unproven": "This invitation is for a membership the organization's server holds already, so your email address must be proven first: use “Forgot password” and open the link mailed to it, or sign in with Google at this address. Then accept again.",
       "already_member": "You are already a member of this organization.",
       "membership_deactivated": "Your membership in this organization was switched off. Ask its administrator.",
       "invite_invalid": "This invitation is no longer valid.",
@@ -6398,7 +6398,12 @@
       "not_a_person": "Sign out and sign in again to manage your organizations.",
       "not_a_member": "You are not a member of that organization.",
       "bearer_required": "Reload the page and try again.",
-      "edit_on_lgrai": "This server is linked to lgrai.app: a person's name, email and password are changed there."
+      "edit_on_lgrai": "This server is linked to lgrai.app: a person's name, email and password are changed there.",
+      "confirmation_wrong": "That code is not the one we emailed. Check the email and try again.",
+      "confirmation_spent": "This code no longer works: it lasts 15 minutes and is used once, and a change of your address or of the invitation ends it. Accept again for a new one.",
+      "confirmation_attempts": "Too many wrong codes. Accept again for a new one.",
+      "confirmation_limit": "Several codes were emailed in the last 15 minutes. Use the latest one, or wait a few minutes and accept again.",
+      "confirmation_not_sent": "The code could not be emailed just now. Try again in a moment."
     }
   },
   "orgSwitcher": {
@@ -6552,7 +6557,15 @@
     "signOutAndLogin": "Sign out and sign in again",
     "joinAs": "Join {org} as {email}",
     "joinFailed": "Could not join the organization.",
-    "openOrg": "Open {org}"
+    "openOrg": "Open {org}",
+    "confirm": {
+      "title": "Check your email",
+      "why": "This invitation gives you the membership that {org}'s server already holds for you. To make sure it is yours, we emailed a code to {email}.",
+      "expires": "Enter it below within 15 minutes.",
+      "code": "Code",
+      "submit": "Confirm and join",
+      "resend": "Email a new code"
+    }
   },
   "mirror": {
     "file_not_mirrored": "This file has not reached lgrai.app from the organization's server yet. It opens there now, and here once it arrives.",

@@ -2149,7 +2149,8 @@
       "one_address": "Auf einem mit lgrai.app verbundenen Server gilt eine Einladung für eine Adresse und wird einmal verwendet.",
       "inviter_unknown": "lgrai.app kennt Sie nicht als aktives Mitglied dieser Organisation und kann daher keine Einladung in Ihrem Namen senden. Melden Sie sich ab und wieder an.",
       "invalid_expiry": "Eine Einladung gilt 1 bis 720 Stunden.",
-      "invalid_email": "Geben Sie die E-Mail-Adresse ein, für die die Einladung gilt."
+      "invalid_email": "Geben Sie die E-Mail-Adresse ein, für die die Einladung gilt.",
+      "member_person_untold": "Der Server hat die Person dieses Mitglieds, die er führt, nicht genannt, daher hat lgrai.app nichts gespeichert. Aktualisieren Sie den Server und versuchen Sie es erneut."
     },
     "cashRegister": {
       "title": "Kasse",
@@ -6385,7 +6386,6 @@
       "unverified_email": "Ihr Anmeldeanbieter hat diese E-Mail-Adresse nicht bestätigt. Registrieren Sie sich stattdessen mit einem Passwort.",
       "link_unconfirmed": "Diese Anmeldung ist mit einem Konto verknüpft, aber Ihr Anbieter bestätigt dessen E-Mail-Adresse nicht. Melden Sie sich mit Ihrem Passwort an.",
       "own_password_required": "Legen Sie zuerst ein eigenes Passwort fest: Ändern Sie es auf Ihrer Kontoseite oder nutzen Sie „Passwort vergessen“.",
-      "address_unproven": "Diese Einladung gilt für eine Mitgliedschaft, die der Server der Organisation bereits führt, daher muss Ihre E-Mail-Adresse zuerst nachgewiesen werden: Nutzen Sie „Passwort vergessen“ und öffnen Sie den Link, der an sie geschickt wird, oder melden Sie sich mit Google unter dieser Adresse an. Nehmen Sie die Einladung danach erneut an.",
       "already_member": "Sie sind bereits Mitglied dieser Organisation.",
       "membership_deactivated": "Ihre Mitgliedschaft in dieser Organisation wurde deaktiviert. Wenden Sie sich an deren Administration.",
       "invite_invalid": "Diese Einladung ist nicht mehr gültig.",
@@ -6398,7 +6398,12 @@
       "not_a_person": "Melden Sie sich ab und erneut an, um Ihre Organisationen zu verwalten.",
       "not_a_member": "Sie sind kein Mitglied dieser Organisation.",
       "bearer_required": "Laden Sie die Seite neu und versuchen Sie es erneut.",
-      "edit_on_lgrai": "Dieser Server ist mit lgrai.app verbunden: Name, E-Mail und Passwort einer Person werden dort geändert."
+      "edit_on_lgrai": "Dieser Server ist mit lgrai.app verbunden: Name, E-Mail und Passwort einer Person werden dort geändert.",
+      "confirmation_wrong": "Das ist nicht der Code, den wir gesendet haben. Prüfen Sie die E-Mail und versuchen Sie es erneut.",
+      "confirmation_spent": "Dieser Code gilt nicht mehr: Er gilt 15 Minuten und nur einmal, und eine Änderung Ihrer Adresse oder der Einladung beendet ihn. Nehmen Sie erneut an, um einen neuen zu erhalten.",
+      "confirmation_attempts": "Zu viele falsche Codes. Nehmen Sie erneut an, um einen neuen zu erhalten.",
+      "confirmation_limit": "In den letzten 15 Minuten wurden mehrere Codes gesendet. Verwenden Sie den neuesten, oder warten Sie einige Minuten und nehmen Sie erneut an.",
+      "confirmation_not_sent": "Der Code konnte gerade nicht gesendet werden. Versuchen Sie es gleich noch einmal."
     }
   },
   "orgSwitcher": {
@@ -6552,7 +6557,15 @@
     "signOutAndLogin": "Abmelden und erneut anmelden",
     "joinAs": "{org} als {email} beitreten",
     "joinFailed": "Der Organisation konnte nicht beigetreten werden.",
-    "openOrg": "{org} öffnen"
+    "openOrg": "{org} öffnen",
+    "confirm": {
+      "title": "Prüfen Sie Ihre E-Mail",
+      "why": "Diese Einladung gibt Ihnen die Mitgliedschaft, die der Server von {org} bereits für Sie führt. Um sicherzugehen, dass es Ihre ist, haben wir einen Code an {email} gesendet.",
+      "expires": "Geben Sie ihn innerhalb von 15 Minuten unten ein.",
+      "code": "Code",
+      "submit": "Bestätigen und beitreten",
+      "resend": "Neuen Code senden"
+    }
   },
   "mirror": {
     "file_not_mirrored": "Diese Datei ist vom Server der Organisation noch nicht auf lgrai.app angekommen. Sie öffnet sich jetzt dort und hier, sobald sie ankommt.",

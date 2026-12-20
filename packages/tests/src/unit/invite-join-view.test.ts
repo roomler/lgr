@@ -185,7 +185,12 @@ describe('the refusals of this journey have texts, and no action that cannot wor
     'membership_deactivated',
     'home_unavailable',
     'org_home_elsewhere',
-    'address_unproven',
+    // FR-20 B40 (mend 4): the code mailed at the acceptance of a member's invitation, and its refusals.
+    'confirmation_wrong',
+    'confirmation_spent',
+    'confirmation_attempts',
+    'confirmation_limit',
+    'confirmation_not_sent',
   ]
   const OTHER_REFUSALS = ['not_activated', 'kept_on_server', 'no_operator_code']
 
@@ -198,9 +203,6 @@ describe('the refusals of this journey have texts, and no action that cannot wor
     const server = { onServer: true, hasOrgSession: true }
     expect(refusalAction('own_password_required', here)).toBe('account')
     expect(refusalAction('own_password_required', { onServer: false, hasOrgSession: false })).toBe('forgotPassword')
-    // FR-20 B40: a reset's link proves the address, in a session or out of one.
-    expect(refusalAction('address_unproven', server)).toBe('forgotPassword')
-    expect(refusalAction('address_unproven', { onServer: true, hasOrgSession: false })).toBe('forgotPassword')
     expect(refusalAction('already_member', here)).toBe('openOrg')
     // Its server keeps that membership: a switch into it answers kept_on_server, so it is not offered.
     expect(refusalAction('already_member', server)).toBe('account')
@@ -208,7 +210,9 @@ describe('the refusals of this journey have texts, and no action that cannot wor
     expect(refusalAction('not_a_person', here)).toBe('signOut')
     // A join that no longer waits: the invitation is read again, and its card says where it stands.
     expect(refusalAction('invite_invalid', server)).toBe('reload')
-    for (const code of ['home_unavailable', 'org_home_elsewhere', 'membership_deactivated', 'bearer_required', 'kept_on_server', 'something_new', '']) {
+    // FR-20 B40 (mend 4): the code's refusals need nothing beyond the card's own "Email a new code".
+    const confirmations = ['confirmation_wrong', 'confirmation_spent', 'confirmation_attempts', 'confirmation_limit', 'confirmation_not_sent', 'address_unproven']
+    for (const code of ['home_unavailable', 'org_home_elsewhere', 'membership_deactivated', 'bearer_required', 'kept_on_server', 'something_new', '', ...confirmations]) {
       expect(refusalAction(code, server)).toBeNull()
       expect(refusalAction(code, here)).toBeNull()
     }

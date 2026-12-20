@@ -68,15 +68,23 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   and only for a role the inviter may give (`assertAssignable`). The cloud records it only when its copy of that id is
   of that org and names no person, and the person the membership names (`memberIid`) is not one it knows
   (`member_person_known`).
-- ⚠ **Whoever accepts it TAKES the membership, its role and operator code, so the address must be PROVEN** (mend 3): the
-  cloud accepts it only from a person with `emailVerified` (an activation link, a reset link, a provider that confirms
-  the address), else `address_unproven` (`member-join.service.ts#acceptNodeInvite`); route 3 says it again per join
-  (`addressProven`, read when listed), and the server adopts only on `addressProven === true`, so an older cloud that
-  says nothing adopts nothing. An address alone proves nothing: "Add user" makes an ACTIVE account at any address, with
-  no mail. ⚠ Its link is never shown to the inviter (route 1's answer on the cloud, the server's answer and list): it
-  goes only by mail to the member's address.
-- A spent invitation is renewable on both sides: the server frees an item whose join was refused, that expired unjoined,
-  or whose withdrawal the cloud confirmed (`invite-proposal.service.ts#spentItem`); the cloud lets a new proposal take the
+- ⚠ **Whoever accepts it TAKES the membership, its role and operator code, so possession of the invited mailbox is
+  proven AT THE ACCEPTANCE** (mend 4): accepting mails a fresh one-time code to the invitation's `targetEmail`
+  (`identity/member-confirmation.service.ts`: 15 minutes, used once, 5 tries, at most 3 mailed per 15 minutes, bound to
+  the invitation, the person and the address, void when any changes), and the join is recorded only when it comes back
+  (`POST /invite/:code/confirm`), with `join.addressProvenAt`. Route 3's `addressProven` is that and nothing else; the
+  server adopts only on `=== true`. ⚠ Never trust a stored `emailVerified` or the secrecy of an invitation code for
+  this: "Add user" makes an ACTIVE account at any address, a reset link can outlive the address, and codes leak. Its
+  code and link are in no answer, list (cloud, server, the person's `/auth/orgs`) or backup bundle
+  (`backup-bundle.service.ts#withoutMemberCodes`): it goes only by mail.
+- A person's address change ends every token mailed to the old one (`identity/address-tokens.ts`, from the admin edit
+  and the feed's `afterPersonChange`), and a reset or an activation verifies only the address on its token (`email`).
+- The cloud refuses a member's proposal with no `memberIid` when the server's pages named a person for it
+  (`MirrorState.unlinkedMembers`, `member_person_untold`).
+- A spent invitation is renewable on both sides: the server frees an item whose join was refused AND whose refusal the
+  cloud took (`join.ackedAt`: until then the cloud lists the join, and the refusal stays sticky), that expired unjoined,
+  or whose withdrawal the cloud confirmed (`invite-proposal.service.ts#spentItem`), and only after the re-invitation
+  passed its checks (`memberRequestRefusal`); the cloud lets a new proposal take the
   id of a spent row (`invite-relay.service.ts#SPENT_MEMBER_ROW`, the old row keeps `replacedProposalId`), never of a
   live one: one live invitation per membership.
 - ⚠ **Accepting it never makes a second membership**: the join comes back under the membership's own id and is

@@ -51,11 +51,22 @@ export function isOwnWaitingJoin(invite: Pick<IInvite, 'origin' | 'join'>, ident
  * The org's server can take a join now, all read fresh: the org lives on a server in the active state,
  * that server is registered, serves the org, and has no clone alarm.
  */
-async function homeServerTakesJoins(orgId: unknown): Promise<boolean> {
+export async function homeServerTakesJoins(orgId: unknown): Promise<boolean> {
   const home = await homeOf(orgId, { fresh: true })
   if (home.home === 'global' || home.state !== 'active') return false
   const node: any = await ServerNode.findOne({ _id: home.home, orgIds: orgId, status: 'active' }, { cloneAlarm: 1 }).lean().exec()
   return !!node && !node.cloneAlarm?.at
+}
+
+/**
+ * B40 (mend 4): the proof that the person read the invited mailbox at the acceptance of a member's invitation
+ * (`member-confirmation.service.ts#redeemMemberConfirmation`): the membership the invitation named and the address the
+ * code went to, as they were, and when it came back.
+ */
+export interface MemberProof {
+  proposalId: unknown
+  targetEmail: string
+  at: Date
 }
 
 /**
@@ -66,24 +77,29 @@ async function homeServerTakesJoins(orgId: unknown): Promise<boolean> {
  * the server's revoke answers `already_accepted` from then on, and writes the join. No membership is
  * written and no session enters the org. A request that loses that update to the same person's answers
  * the same.
+ *
+ * B40 (mend 4): a member's invitation (`existingMember`) gives whoever accepts it the membership the server holds,
+ * so it is recorded only with `proof`, the one-time code mailed to the invited address at this acceptance and given
+ * back (`account.service.ts#confirmJoinByInvite`). The claim then also asks that the invitation still names that
+ * membership and that address, and the join records when the mailbox was proven (`addressProvenAt`): the server
+ * adopts only such a join (route 3's `addressProven`). Without proof nothing is written.
  */
 export async function acceptNodeInvite(
-  identity: Pick<IIdentity, '_id' | 'email' | 'emailVerified'>,
+  identity: Pick<IIdentity, '_id' | 'email'>,
   invite: Pick<IInvite, '_id' | 'existingMember'>,
   org: IOrg,
   now = new Date(),
+  proof?: MemberProof,
 ): Promise<NodeJoinAnswer> {
-  // B40: whoever accepts an invitation that names a membership the server holds TAKES that membership, its role and
-  // its operator code. An address alone proves nothing (an administrator's "Add user" makes an active account at any
-  // address, and the inviter sees the member's), so the person's address must be proven here: a link of a mail to it
-  // (the activation of a registration, a password reset) or a provider that confirms it. Their join tells the server
-  // so again (`addressProven`), read when it is listed.
-  if (invite.existingMember === true && identity.emailVerified !== true) throw new IdentityError('address_unproven')
+  if (invite.existingMember === true && !proof) throw new IdentityError('confirmation_spent')
   if (!(await homeServerTakesJoins(org._id))) throw new IdentityError('home_unavailable')
   await assertNotMember(identity, org._id)
   const claimed = await Invite.findOneAndUpdate(
-    { _id: invite._id, origin: 'node', status: 'active', useCount: 0, join: { $exists: false }, expiresAt: { $gt: now } },
-    { $inc: { useCount: 1 }, $set: { status: 'exhausted', join: { identityId: identity._id, acceptedAt: now, state: 'accepted' } } },
+    {
+      _id: invite._id, origin: 'node', status: 'active', useCount: 0, join: { $exists: false }, expiresAt: { $gt: now },
+      ...(proof ? { existingMember: true, proposalId: proof.proposalId, targetEmail: proof.targetEmail } : {}),
+    },
+    { $inc: { useCount: 1 }, $set: { status: 'exhausted', join: { identityId: identity._id, acceptedAt: now, state: 'accepted', ...(proof ? { addressProvenAt: proof.at } : {}) } } },
   ).lean().exec()
   if (!claimed) {
     // Two at once: the other request's update won. When that was this person's, the answer is the same.
@@ -156,10 +172,13 @@ export interface MemberJoinItem {
   inviterUserId: string
   acceptedAt: Date
   /**
-   * B40, for an invitation that named a membership the server holds (`existingMember`) only: the person's address is
-   * proven on global now (`emailVerified`, read when listed). The server adopts the membership only when it is `true`.
+   * B40, for an invitation that named a membership the server holds (`existingMember`) only: the person proved, at
+   * the acceptance, that they read the invited mailbox (mend 4: the one-time code mailed to `targetEmail` came back,
+   * `join.addressProvenAt`). Never a stored flag of the person. The server adopts the membership only when it is `true`.
    */
   addressProven?: boolean
+  /** B40 (mend 4), with `addressProven: true`: when the code came back. */
+  addressProvenAt?: Date
 }
 
 export type MemberJoinsAnswer =
@@ -203,7 +222,7 @@ export async function memberJoinsFor(node: any, now = new Date()): Promise<Membe
     { orgId: 1, proposalId: 1, inviterId: 1, assignRoleId: 1, join: 1, existingMember: 1 },
   ).sort({ 'join.acceptedAt': 1, _id: 1 }).limit(JOINS_PER_CALL).lean().exec()
   const people: any[] = rows.length
-    ? await Identity.find({ _id: { $in: rows.map(r => r.join.identityId) } }).select(`${PERSON_FIELDS} emailVerified`).lean().exec()
+    ? await Identity.find({ _id: { $in: rows.map(r => r.join.identityId) } }).select(PERSON_FIELDS).lean().exec()
     : []
   const byId = new Map(people.map(p => [String(p._id), p]))
   const items: MemberJoinItem[] = []
@@ -219,7 +238,10 @@ export async function memberJoinsFor(node: any, now = new Date()): Promise<Membe
       ...(r.assignRoleId ? { assignRoleId: String(r.assignRoleId) } : {}),
       inviterUserId: String(r.inviterId),
       acceptedAt: r.join.acceptedAt,
-      ...(r.existingMember === true ? { addressProven: person.emailVerified === true } : {}),
+      // B40 (mend 4): proven only by the code mailed to the invited address at the acceptance, which recorded when.
+      ...(r.existingMember === true
+        ? { addressProven: r.join.addressProvenAt instanceof Date, ...(r.join.addressProvenAt instanceof Date ? { addressProvenAt: r.join.addressProvenAt } : {}) }
+        : {}),
     })
   }
   return { status: 200, body: { items } }

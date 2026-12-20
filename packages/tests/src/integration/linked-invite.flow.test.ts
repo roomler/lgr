@@ -1,14 +1,15 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
-import { randomBytes } from 'crypto'
+import { createHash, randomBytes } from 'crypto'
 import { mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { config } from 'config'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
+import { captureRejection } from '../helpers/capture-rejection'
 import { builtinRoleIdOf, createTestOrg, createTestUser } from '../helpers/factories'
 import { createApiApp } from '../../../api/src/api.js'
-import { AuditLog, Identity, Invite, LocalCredential, MirrorState, Org, OrgHome, Outbox, RefreshToken, RelayReceipt, Role, ServerNode, User } from 'db/models'
+import { AuditLog, AuthToken, Code, Identity, Invite, LocalCredential, MirrorState, Org, OrgHome, Outbox, RefreshToken, RelayReceipt, Role, ServerNode, User } from 'db/models'
 import { mongoose } from 'db/connection'
 import { inviteDao } from 'services/dao/invite.dao'
 import { forgetAllHomes, homeNewOrg } from 'db/home/home'
@@ -20,6 +21,12 @@ import { acknowledgementOf, applyMemberJoins, forgetJoinRound, memberJoinsTick }
 import type { MemberJoinItem } from 'services/biz/identity/member-join.service'
 import { issueRefreshToken } from 'services/biz/identity/refresh-token.service'
 import { identityStillValid } from 'services/biz/identity/session.service'
+import { applyIdentityChanges } from 'services/biz/identity/identity-feed.service'
+import { applyAdminIdentityEdit } from 'services/biz/identity/identity.service'
+import { requestPasswordReset, resetPassword } from 'services/biz/identity/account.service'
+import { activatePerson } from 'services/biz/auth.service'
+import { codeDao } from 'services/dao/code.dao'
+import { buildBundle, readBundlePlain } from 'services/biz/backup/backup-bundle.service'
 import { aLinkedServer, aSecondOrgOn } from './linked-server'
 
 /**
@@ -54,10 +61,17 @@ const call = (app: any, method: string, path: string, token?: string, body?: unk
 
 type Server = Awaited<ReturnType<typeof aLinkedServer>>
 
+/**
+ * The person each membership the server holds names there (`heldMembership`): a member's proposal names it, as the
+ * server's route does (`memberIid`), unless the test names one itself (`memberIid: undefined` names none).
+ */
+const personOfHeld = new Map<string, string>()
 /** Route 1: what the server sends when an administrator invites. */
 const proposal = (s: Server, extra: Record<string, unknown> = {}) => ({
   proposalId: oid(), orgId: s.orgId, inviterIid: String(s.ana._id), targetEmail: `newcomer-${randomBytes(3).toString('hex')}@mail.test`,
-  roleLabel: 'Cashier', expiresInHours: 72, ...extra,
+  roleLabel: 'Cashier', expiresInHours: 72,
+  ...(extra.existingMember === true && !('memberIid' in extra) && personOfHeld.has(String(extra.proposalId)) ? { memberIid: personOfHeld.get(String(extra.proposalId)) } : {}),
+  ...extra,
 })
 const propose = async (s: Server, body: Record<string, unknown>) => {
   const res = await call(s.app, 'POST', '/api/node/v1/relay/invites', s.nodeToken, body)
@@ -565,10 +579,14 @@ const unsanctioned = async (s: Server) => ((await MirrorState.findOne({ orgId: s
 const copyOf = (id: unknown) => User.collection.findOne({ _id: asId(id) }) as Promise<any>
 
 /** The membership the server made before B29, as its pages carry it: the home's fields, and its local person. */
-const heldMembership = (s: Server, roleId: string, extra: Record<string, unknown> = {}) => ({
-  _id: new mongoose.Types.ObjectId(), orgId: s.oid, identityId: new mongoose.Types.ObjectId(), username: 'lena', roleId: asId(roleId),
-  operatorCode: '0007', isActive: true, createdAt: new Date(), updatedAt: new Date(), ...extra,
-})
+const heldMembership = (s: Server, roleId: string, extra: Record<string, unknown> = {}) => {
+  const held: Record<string, any> = {
+    _id: new mongoose.Types.ObjectId(), orgId: s.oid, identityId: new mongoose.Types.ObjectId(), username: 'lena', roleId: asId(roleId),
+    operatorCode: '0007', isActive: true, createdAt: new Date(), updatedAt: new Date(), ...extra,
+  }
+  if (held.identityId) personOfHeld.set(String(held._id), String(held.identityId))
+  return held
+}
 
 /** A person the cloud knows, who signs in with `PW`. */
 const aCloudPerson = (email = `joe-${randomBytes(3).toString('hex')}@mail.test`, firstName = 'Joe') =>
@@ -586,6 +604,42 @@ const ack = async (s: Server, items: unknown[]) => {
   const res = await call(s.app, 'POST', '/api/node/v1/member-joins/ack', s.nodeToken, { items })
   return { status: res.status as number, body: await res.json().catch(() => null) as any }
 }
+
+// ── Mend 4: the code mailed at the acceptance ───────────────────────────────────────────────────
+
+/** SendGrid, faked beside another fetch (the cloud of `twoSides`, say): what it would have sent, answered `status`. */
+function mailsBeside(other: typeof fetch = realFetch, status = 202) {
+  ;(config.email as any).sendgridApiKey = 'SG.test'
+  const sent: any[] = []
+  globalThis.fetch = (async (url: any, init: any) => {
+    if (String(url).startsWith('https://api.sendgrid.com/')) {
+      sent.push(JSON.parse(init.body))
+      return new Response(status < 300 ? '' : 'provider down', { status })
+    }
+    return other(url, init)
+  }) as any
+  return sent
+}
+const mailedTo = (m: any): string => m?.personalizations?.[0]?.to?.[0]?.email ?? ''
+/** The one-time code a confirmation mail carries (`ABCD-EFGH`), without its dash; '' when it carries none. */
+const codeIn = (m: any): string => (JSON.stringify(m ?? {}).match(/\b([A-HJ-NP-Z2-9]{4})-([A-HJ-NP-Z2-9]{4})\b/) ?? []).slice(1).join('')
+/** The confirmation mails sent to an address, newest last. */
+const codesTo = (sent: any[], address: string) => sent.filter(m => mailedTo(m) === address && codeIn(m)).map(codeIn)
+const signIn = async (s: Server, email: string, password = PW) =>
+  ((await (await call(s.app, 'POST', '/api/auth/login', undefined, { username: email, password })).json()) as any).token as string
+/** Accept an invitation by its code, as the session's person: the status, the refusal's code, and the body. */
+async function acceptAs(s: Server, code: string, token: string) {
+  const res = await call(s.app, 'POST', `/api/invite/${code}/accept`, token)
+  const body: any = await res.json().catch(() => null)
+  return { status: res.status as number, code: body?.code as string | undefined, body }
+}
+/** Give back the code mailed at the acceptance: the status and the refusal's code. */
+async function confirmAs(s: Server, code: string, token: string, confirmation: string) {
+  const res = await call(s.app, 'POST', `/api/invite/${code}/confirm`, token, { confirmation })
+  const body: any = await res.json().catch(() => null)
+  return [res.status as number, body?.code as string | undefined] as const
+}
+const listedJoins = async (s: Server) => ((await (await call(s.app, 'GET', '/api/node/v1/member-joins', s.nodeToken)).json()) as any).items as any[]
 
 describe('B40, the cloud: an invitation that names a membership its server holds', () => {
   it('is recorded for a copy of that organisation naming no person, or for none at all, and says so on the row', async () => {
@@ -709,37 +763,190 @@ describe('B40, the cloud: an invitation that names a membership its server holds
     expect(await Invite.countDocuments({ orgId: s.oid })).toBe(7)
   })
 
-  it('accepts a member\'s invitation only from a person whose address is proven, and says so to the server when it lists the join', async () => {
+  it('records a member\'s join only with the code mailed to the invited address at the acceptance, and only that join is proven to the server', async () => {
     const s = await aLinkedServer()
     const held = heldMembership(s, await builtinRoleIdOf(s.oid, 'member'))
     await sendPage(s, [held])
     const lena = await aCloudPerson('lena-proof@shop.test', 'Lena')
-    expect(lena.emailVerified).toBe(false)
-    const r = await propose(s, proposal(s, { proposalId: String(held._id), targetEmail: lena.email, existingMember: true }))
-    expect(r.status).toBe(200)
-    const row: any = await Invite.findOne({ proposalId: String(held._id) }).lean().exec()
-    const accept = async () => {
-      const login: any = await (await call(s.app, 'POST', '/api/auth/login', undefined, { username: lena.email, password: PW })).json()
-      const res = await call(s.app, 'POST', `/api/invite/${row.code}/accept`, login.token)
-      return [res.status, (await res.json().catch(() => null))?.code]
-    }
-    expect(await accept()).toEqual([403, 'address_unproven'])
-    expect(await Invite.findById(row._id).lean().exec()).toMatchObject({ status: 'active', useCount: 0 })
-    expect((await Invite.findById(row._id).lean().exec() as any).join).toBeUndefined()
-    // Proven (a reset's link, an activation, a provider that confirms it): accepted.
+    // An address the cloud once proved proves nothing now: the code is asked all the same.
     await Identity.updateOne({ _id: lena._id }, { $set: { emailVerified: true, emailVerifiedAt: new Date() } })
-    expect((await accept())[0]).toBe(202)
-    const listed = async () => ((await (await call(s.app, 'GET', '/api/node/v1/member-joins', s.nodeToken)).json()) as any).items as any[]
-    expect((await listed()).map(i => [i.userId, i.addressProven])).toEqual([[String(held._id), true]])
-    // Read when listed: an address no longer proven (an administrator changed it, say) says so.
-    await Identity.updateOne({ _id: lena._id }, { $set: { emailVerified: false } })
-    expect((await listed()).map(i => i.addressProven)).toEqual([false])
+    expect((await propose(s, proposal(s, { proposalId: String(held._id), targetEmail: lena.email, existingMember: true }))).status).toBe(200)
+    const row: any = await Invite.findOne({ proposalId: String(held._id) }).lean().exec()
+    const sent = mailsBeside()
+    const token = await signIn(s, lena.email)
+    const accepted = await acceptAs(s, row.code, token)
+    expect([accepted.status, accepted.body?.joined, accepted.body?.org?.name]).toEqual([202, 'confirm', 'Shop Co'])
+    // One mail, to the invited address, with the code; the code is in no answer.
+    const [code] = codesTo(sent, lena.email)
+    expect(codesTo(sent, lena.email)).toHaveLength(1)
+    expect(JSON.stringify(accepted.body)).not.toContain(code)
+    expect((await AuthToken.findOne({ purpose: 'member_confirmation' }).lean().exec() as any)).toMatchObject({ email: lena.email, identityId: lena._id, inviteId: row._id, proposalId: held._id, attempts: 0, usedAt: null })
+    expect(JSON.stringify(await AuthToken.find().lean().exec())).not.toContain(code)
+    // Nothing is recorded yet, and the server is given nothing.
+    const unchanged = async () => {
+      const now: any = await Invite.findById(row._id).lean().exec()
+      expect([now.status, now.useCount, now.join]).toEqual(['active', 0, undefined])
+      expect(await listedJoins(s)).toEqual([])
+    }
+    await unchanged()
+    expect(await confirmAs(s, row.code, token, 'ABCD-EFGH')).toEqual([403, 'confirmation_wrong'])
+    await unchanged()
+    // The code, typed in lower case and with its dash: the join, with when the mailbox was proven.
+    expect(await confirmAs(s, row.code, token, `${code.slice(0, 4)}-${code.slice(4)}`.toLowerCase())).toEqual([202, undefined])
+    const joined: any = await Invite.findById(row._id).lean().exec()
+    expect(joined.join).toMatchObject({ identityId: lena._id, state: 'accepted' })
+    expect(joined.join.addressProvenAt).toBeInstanceOf(Date)
+    expect((await listedJoins(s)).map(i => [i.userId, i.addressProven, typeof i.addressProvenAt])).toEqual([[String(held._id), true, 'string']])
+    // Asked again: the same answer, and nothing written.
+    expect(await confirmAs(s, row.code, token, code)).toEqual([202, undefined])
+    // A member's join recorded without the code (as the last round's cloud did) is not proven, whatever the person's flag.
+    await Invite.updateOne({ _id: row._id }, { $unset: { 'join.addressProvenAt': 1 } })
+    expect((await listedJoins(s)).map(i => [i.addressProven, 'addressProvenAt' in i])).toEqual([[false, false]])
     // A plain invitation's join carries no such word.
     const plain = proposal(s)
     await propose(s, plain)
     const joe = await aCloudPerson()
     await Invite.updateOne({ proposalId: plain.proposalId }, { $set: { status: 'exhausted', useCount: 1, join: { identityId: joe._id, acceptedAt: new Date(), state: 'accepted' } } })
-    expect((await listed()).find(i => i.userId === plain.proposalId)).not.toHaveProperty('addressProven')
+    expect((await listedJoins(s)).find(i => i.userId === plain.proposalId)).not.toHaveProperty('addressProven')
+  })
+
+  it('the code lasts 15 minutes, is used once, takes five tries, only the newest works, and a change of the address or of the invitation voids it', async () => {
+    const s = await aLinkedServer()
+    const held = heldMembership(s, await builtinRoleIdOf(s.oid, 'member'))
+    await sendPage(s, [held])
+    const lena = await aCloudPerson(`lena-${randomBytes(3).toString('hex')}@shop.test`, 'Lena')
+    expect((await propose(s, proposal(s, { proposalId: String(held._id), targetEmail: lena.email, existingMember: true }))).status).toBe(200)
+    const row: any = await Invite.findOne({ proposalId: String(held._id) }).lean().exec()
+    const sent = mailsBeside()
+    const token = await signIn(s, lena.email)
+    const fresh = async () => {
+      const a = await acceptAs(s, row.code, token)
+      expect([a.status, a.body?.joined]).toEqual([202, 'confirm'])
+      return codesTo(sent, lena.email).at(-1)!
+    }
+    const confirm = (code: string) => confirmAs(s, row.code, token, code)
+    const unrecorded = async () => expect((await Invite.findById(row._id).lean().exec() as any).join).toBeUndefined()
+    const anew = () => AuthToken.deleteMany({})
+
+    // Expired.
+    let code = await fresh()
+    await AuthToken.updateMany({ purpose: 'member_confirmation' }, { $set: { expiresAt: new Date(Date.now() - 1000) } })
+    expect(await confirm(code)).toEqual([409, 'confirmation_spent'])
+    await unrecorded()
+    // Five tries: four wrong ones are wrong, the fifth ends it, and the right code after it is refused too.
+    code = await fresh()
+    for (let n = 0; n < 4; n++) expect(await confirm('ZZZZ-ZZZZ')).toEqual([403, 'confirmation_wrong'])
+    expect(await confirm('ZZZZ-ZZZZ')).toEqual([429, 'confirmation_attempts'])
+    expect(await confirm(code)).toEqual([429, 'confirmation_attempts'])
+    await unrecorded()
+    // Only the newest code works.
+    await anew()
+    const older = await fresh()
+    const newer = await fresh()
+    expect(older).not.toBe(newer)
+    // The older is measured against the newest, and is not it.
+    expect(await confirm(older)).toEqual([403, 'confirmation_wrong'])
+    expect(await AuthToken.countDocuments({ purpose: 'member_confirmation', usedAt: null })).toBe(1)
+    // The invitation changed: its server withdrew it, or a newer invitation of the membership took its id.
+    await anew()
+    code = await fresh()
+    await Invite.updateOne({ _id: row._id }, { $set: { status: 'revoked' } })
+    expect(await confirm(code)).toEqual([409, 'confirmation_spent'])
+    await Invite.updateOne({ _id: row._id }, { $set: { status: 'active' } })
+    code = await fresh()
+    await Invite.updateOne({ _id: row._id }, { $unset: { proposalId: 1 }, $set: { replacedProposalId: held._id } })
+    expect(await confirm(code)).toEqual([409, 'confirmation_spent'])
+    await Invite.updateOne({ _id: row._id }, { $set: { proposalId: held._id }, $unset: { replacedProposalId: 1 } })
+    await unrecorded()
+    // The person's address changed and came back (an administrator's edit): the code mailed before is void.
+    await anew()
+    code = await fresh()
+    const own = await createTestOrg()
+    const lenaThere: any = await createTestUser(own._id, { identityId: lena._id, email: lena.email } as any)
+    await applyAdminIdentityEdit(lenaThere, String(own._id), { email: 'lena-elsewhere@mail.test' })
+    // The route writes the edited membership's own address (`user.controller`).
+    await User.updateOne({ _id: lenaThere._id }, { $set: { email: 'lena-elsewhere@mail.test' } })
+    await applyAdminIdentityEdit((await User.findById(lenaThere._id).exec())!, String(own._id), { email: lena.email })
+    expect(await confirm(code)).toEqual([409, 'confirmation_spent'])
+    await unrecorded()
+    // Used once: once it went through, the same code takes nothing again.
+    await anew()
+    code = await fresh()
+    expect(await confirm(code)).toEqual([202, undefined])
+    await Invite.updateOne({ _id: row._id }, { $set: { status: 'active', useCount: 0 }, $unset: { join: 1 } })
+    expect(await confirm(code)).toEqual([409, 'confirmation_spent'])
+    await unrecorded()
+    // At most three mails in 15 minutes.
+    await anew()
+    for (let n = 0; n < 3; n++) await fresh()
+    const fourth = await acceptAs(s, row.code, token)
+    expect([fourth.status, fourth.code]).toEqual([429, 'confirmation_limit'])
+    // A mail that did not go: the person is told, and its code is ended.
+    await anew()
+    mailsBeside(realFetch, 500)
+    const lost = await acceptAs(s, row.code, token)
+    expect([lost.status, lost.code]).toEqual([503, 'confirmation_not_sent'])
+    expect(await AuthToken.countDocuments({ purpose: 'member_confirmation', usedAt: null })).toBe(0)
+    await unrecorded()
+  })
+
+  it('never lists a member\'s invitation with its code: not to an administrator on the cloud, not to the person at its address, not in a backup', async () => {
+    const s = await aLinkedServer()
+    const held = heldMembership(s, await builtinRoleIdOf(s.oid, 'member'))
+    await sendPage(s, [held])
+    const lena = await aCloudPerson(`lena-${randomBytes(3).toString('hex')}@shop.test`, 'Lena')
+    expect((await propose(s, proposal(s, { proposalId: String(held._id), targetEmail: lena.email, existingMember: true }))).status).toBe(200)
+    const plain = proposal(s, { targetEmail: lena.email.replace('lena-', 'joe-') })
+    expect((await propose(s, plain)).status).toBe(200)
+    const member: any = await Invite.findOne({ proposalId: String(held._id) }).lean().exec()
+    const other: any = await Invite.findOne({ proposalId: plain.proposalId }).lean().exec()
+    // Review 3, F1: an administrator of the organisation's copy on the cloud lists its invitations.
+    const res = await call(s.app, 'GET', `/api/org/${s.orgId}/invite`, await bearerOf(s.anaMember, s.ana))
+    expect(res.status).toBe(200)
+    const listed: any = await res.json()
+    for (const list of [listed.invites, listed.items]) {
+      expect(list.map((i: any) => [String(i._id), 'code' in i]).sort()).toEqual([[String(member._id), false], [String(other._id), true]].sort())
+    }
+    expect(JSON.stringify(listed)).not.toContain(member.code)
+    // The person at its address is offered a plain invitation only: a member's is opened from its mail.
+    const invitationsOf = async (email: string) => ((await (await call(s.app, 'GET', '/api/auth/orgs', await signIn(s, email))).json()) as any).invitations as any[]
+    expect(await invitationsOf(lena.email)).toEqual([])
+    await aCloudPerson(plain.targetEmail)
+    expect((await invitationsOf(plain.targetEmail)).map(i => i.code)).toEqual([other.code])
+    // A backup of the organisation: the member's invitation keeps no code that admits anyone.
+    const dir = mkdtempSync(join(tmpdir(), 'lgr-b40-bundle-'))
+    const savedDir = config.upload.dir
+    try {
+      config.upload.dir = dir
+      const built = await buildBundle(s.orgId, { date: '2026-12-20' })
+      const plainText = (await readBundlePlain(built.absolutePath)).toString('utf8')
+      expect(plainText).not.toContain(member.code)
+      expect(plainText).toContain(other.code)
+      expect(plainText).toMatch(/"code":"withheld-[0-9a-f]{32}"/)
+    } finally {
+      config.upload.dir = savedDir
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses (member_person_untold) a member\'s proposal without its person when the server\'s pages named one, and takes one that names none', async () => {
+    const s = await aLinkedServer()
+    const memberRole = await builtinRoleIdOf(s.oid, 'member')
+    const named = heldMembership(s, memberRole)
+    const unnamed = heldMembership(s, memberRole, { username: 'kim', operatorCode: '0009', identityId: undefined })
+    await sendPage(s, [named, unnamed])
+    expect((await MirrorState.findOne({ orgId: s.oid }).lean().exec() as any).unlinkedMembers).toEqual([String(named._id)])
+    // The page named Lena's local person: a proposal must name her too, or it is refused.
+    const untold = await propose(s, proposal(s, { proposalId: String(named._id), existingMember: true, memberIid: undefined }))
+    expect([untold.status, untold.body?.code]).toEqual([409, 'member_person_untold'])
+    expect(await Invite.countDocuments({ orgId: s.oid })).toBe(0)
+    // Named, and a person the cloud does not know: recorded. Kim's membership named nobody: recorded without one.
+    expect((await propose(s, proposal(s, { proposalId: String(named._id), existingMember: true, memberIid: String(named.identityId) }))).status).toBe(200)
+    expect((await propose(s, proposal(s, { proposalId: String(unnamed._id), existingMember: true }))).status).toBe(200)
+    // Kept for good: the alarms make way for newer ones, the record does not.
+    await MirrorState.updateOne({ orgId: s.oid }, { $set: { alarms: [] } })
+    await Invite.deleteMany({})
+    expect((await propose(s, proposal(s, { proposalId: String(named._id), existingMember: true, memberIid: undefined }))).body?.code).toBe('member_person_untold')
   })
 })
 
@@ -892,7 +1099,7 @@ describe('B40, the server: an administrator invites a member it made before B29'
     expect(await Outbox.findById(String(shop.member._id)).lean().exec()).toMatchObject({ state: 'queued' })
   })
 
-  it('a spent invitation is renewed (its join refused, its expiry passed, its withdrawal confirmed); a live, accepted or unconfirmed one stands', async () => {
+  it('a spent invitation is renewed (its join refused and the refusal taken, its expiry passed, its withdrawal confirmed); a live, accepted or unconfirmed one stands', async () => {
     const shop = await aShop()
     cloudTooOld()
     const id = String(shop.member._id)
@@ -906,7 +1113,9 @@ describe('B40, the server: an administrator invites a member it made before B29'
       ['recorded and live', recorded(24), {}, 'member_invited'],
       ['accepted, its join waiting here', { join: { outcome: 'waiting', at: new Date(), reason: 'address_untold', joinId: hex(), iid: hex() } }, {}, 'member_invited'],
       ['accepted and joined', { join: { outcome: 'joined', at: new Date(), joinId: hex(), iid: hex() } }, {}, 'member_invited'],
-      ['its join refused here', { join: { outcome: 'refused', at: new Date(), reason: 'address_unproven', joinId: hex(), iid: hex() } }, {}, 'proposed'],
+      // Mend 4 (F3): until the cloud took the refusal it still lists the join, so the item stands.
+      ['its join refused here, the refusal not yet taken', { join: { outcome: 'refused', at: new Date(), reason: 'address_unproven', joinId: hex(), iid: hex() } }, {}, 'member_invited'],
+      ['its join refused here, the refusal taken', { join: { outcome: 'refused', at: new Date(), reason: 'address_unproven', joinId: hex(), iid: hex(), ackedAt: new Date() } }, {}, 'proposed'],
       ['past its expiry, accepted before it', { ...recorded(-1), join: { outcome: 'waiting', at: new Date(), reason: 'address_untold', joinId: hex(), iid: hex() } }, {}, 'member_invited'],
       ['past its expiry, no join', recorded(-1), { join: 1 }, 'proposed'],
       ['withdrawn, its revoke owed', { state: 'withdrawn', attempts: 1, revoke: { state: 'owed', byIid: hex(), attempts: 0, nextAt: new Date() } }, {}, 'member_invited'],
@@ -1198,6 +1407,178 @@ describe('B40, the server: the join adopts the membership it named', () => {
   })
 })
 
+// ── Mend 4: what a mail proves, and the server's half of a refusal ──────────────────────────────
+
+/** The token of the reset link in a reset mail. */
+const resetTokenIn = (m: any): string => decodeURIComponent((JSON.stringify(m ?? {}).match(/reset-password#token=([A-Za-z0-9_%-]+)/) ?? [])[1] ?? '')
+const sha256 = (s: string) => createHash('sha256').update(s).digest('hex')
+
+describe('B40 mend 4: a mail proves the address it went to, and a new address ends what went to the old one', () => {
+  it('an administrator\'s change of a person\'s address ends their open reset, activation and confirmation, and their memberships\' activation links', async () => {
+    const org = await createTestOrg()
+    const kim: any = await Identity.create({ email: `kim-${randomBytes(3).toString('hex')}@mail.test`, firstName: 'Kim', lastName: 'Cloud', isActive: false })
+    const member: any = await createTestUser(org._id, { identityId: kim._id, email: kim.email } as any)
+    const sent = mailsBeside()
+    await requestPasswordReset(kim.email)
+    const reset = resetTokenIn(sent.at(-1))
+    expect(reset).not.toBe('')
+    const later = new Date(Date.now() + 3600_000)
+    await AuthToken.create({ purpose: 'identity_activation', identityId: kim._id, tokenHash: sha256(hex()), email: kim.email, expiresAt: later })
+    await AuthToken.create({ purpose: 'member_confirmation', identityId: kim._id, tokenHash: sha256(hex()), email: kim.email, expiresAt: later, attempts: 0 })
+    await codeDao.createActivationCode(String(member._id), String(org._id), 30, kim.email)
+    expect([await AuthToken.countDocuments({ identityId: kim._id, usedAt: null }), await Code.countDocuments({ userId: member._id })]).toEqual([3, 1])
+    expect((await Code.findOne({ userId: member._id }).lean().exec() as any).email).toBe(kim.email)
+    expect((await AuthToken.findOne({ identityId: kim._id, purpose: 'password_reset' }).lean().exec() as any).email).toBe(kim.email)
+
+    await applyAdminIdentityEdit(member, String(org._id), { email: `kim-new-${randomBytes(3).toString('hex')}@mail.test` })
+    expect([await AuthToken.countDocuments({ identityId: kim._id, usedAt: null }), await Code.countDocuments({ userId: member._id })]).toEqual([0, 0])
+    expect((await captureRejection(resetPassword(reset, 'a-new-password-1')))?.code).toBe('reset_invalid')
+    // A membership with no person: its own activation links end with its own address.
+    const bare: any = await createTestUser(org._id, { email: `bare-${randomBytes(3).toString('hex')}@mail.test` } as any)
+    await User.collection.updateOne({ _id: bare._id }, { $unset: { identityId: 1 } })
+    await codeDao.createActivationCode(String(bare._id), String(org._id), 30, bare.email)
+    await applyAdminIdentityEdit((await User.findById(bare._id).exec())!, String(org._id), { email: `bare-new-${randomBytes(3).toString('hex')}@mail.test` })
+    expect(await Code.countDocuments({ userId: bare._id })).toBe(0)
+    // On a server, a new address from the identity feed ends them as well (`afterPersonChange`).
+    const fed: any = await Identity.create({ email: `fed-${randomBytes(3).toString('hex')}@mail.test`, firstName: 'Fed', lastName: 'Cloud', isActive: true, tokenVersion: 0 })
+    await AuthToken.create({ purpose: 'password_reset', identityId: fed._id, tokenHash: sha256(hex()), email: fed.email, expiresAt: later })
+    await applyIdentityChanges([{ iid: String(fed._id), email: `fed-new-${randomBytes(3).toString('hex')}@mail.test`, firstName: 'Fed', lastName: 'Cloud', tv: 0, active: true }])
+    expect(await AuthToken.countDocuments({ identityId: fed._id, usedAt: null })).toBe(0)
+  })
+
+  it('a reset or an activation link proves the address only while it is still the person\'s (review 3, F2)', async () => {
+    const sent = mailsBeside()
+    const someone = async () => Identity.create({ email: `p-${randomBytes(3).toString('hex')}@mail.test`, firstName: 'P', lastName: 'Cloud', isActive: false, emailVerified: false }) as Promise<any>
+    const now = async (p: any) => Identity.findById(p._id).lean().exec() as Promise<any>
+
+    // A reset: the address moved after the link went out (a writer that did not end it): the password is set, nothing proven.
+    const moved = await someone()
+    await requestPasswordReset(moved.email)
+    const movedLink = resetTokenIn(sent.at(-1))
+    await Identity.updateOne({ _id: moved._id }, { $set: { email: `elsewhere-${randomBytes(3).toString('hex')}@mail.test` } })
+    await resetPassword(movedLink, 'a-new-password-1')
+    expect(await now(moved)).toMatchObject({ passwordSetBy: 'self', emailVerified: false, isActive: false })
+    // The address stayed: proven, and the person is live.
+    const stayed = await someone()
+    await requestPasswordReset(stayed.email)
+    await resetPassword(resetTokenIn(sent.at(-1)), 'a-new-password-1')
+    expect(await now(stayed)).toMatchObject({ passwordSetBy: 'self', emailVerified: true, isActive: true })
+    // A link made before addresses were recorded proves nothing.
+    const old = await someone()
+    const oldLink = hex()
+    await AuthToken.create({ purpose: 'password_reset', identityId: old._id, tokenHash: sha256(oldLink), expiresAt: new Date(Date.now() + 3600_000) })
+    await resetPassword(oldLink, 'a-new-password-1')
+    expect(await now(old)).toMatchObject({ passwordSetBy: 'self', emailVerified: false })
+
+    // A person's activation link (B29).
+    const activation = async (p: any, email?: string) => {
+      const code = randomBytes(32).toString('base64url')
+      await AuthToken.create({ purpose: 'identity_activation', identityId: p._id, tokenHash: sha256(code), ...(email ? { email } : {}), expiresAt: new Date(Date.now() + 3600_000) })
+      return code
+    }
+    const a1 = await someone()
+    const a1Code = await activation(a1, a1.email)
+    await Identity.updateOne({ _id: a1._id }, { $set: { email: `elsewhere-${randomBytes(3).toString('hex')}@mail.test` } })
+    expect(await activatePerson(String(a1._id), a1Code)).toBe(false)
+    expect(await now(a1)).toMatchObject({ emailVerified: false, isActive: false })
+    const a2 = await someone()
+    expect(await activatePerson(String(a2._id), await activation(a2))).toBe(false)
+    const a3 = await someone()
+    expect(await activatePerson(String(a3._id), await activation(a3, a3.email))).toBe(true)
+    expect(await now(a3)).toMatchObject({ emailVerified: true, isActive: true })
+
+    // A membership's activation link (`completeActivation`): live either way, verified only at the address it went to.
+    const org = await createTestOrg()
+    const app = new Elysia().use(createApiApp())
+    for (const [why, moves, verified] of [['moved', true, false], ['stayed', false, true]] as const) {
+      const p = await someone()
+      const m: any = await createTestUser(org._id, { identityId: p._id, email: p.email, isActive: false } as any)
+      const { token } = await codeDao.createActivationCode(String(m._id), String(org._id), 30, p.email)
+      if (moves) await Identity.updateOne({ _id: p._id }, { $set: { email: `elsewhere-${randomBytes(3).toString('hex')}@mail.test` } })
+      const res = await call(app, 'POST', '/api/auth/activate', undefined, { userId: String(m._id), token })
+      expect({ why, status: res.status }).toEqual({ why, status: 200 })
+      expect({ why, person: await now(p).then(x => [x.isActive, x.emailVerified]) }).toEqual({ why, person: [true, verified] })
+    }
+  })
+})
+
+describe('B40 mend 4, the server: a refusal and a re-invitation', () => {
+  /** A cloud that lists one join, and answers its acknowledgement `ackStatus`. */
+  function aCloudListing(join: MemberJoinItem) {
+    const state = { listed: true, ackStatus: 500, acks: [] as any[] }
+    const fetchImpl = (async (url: any, init: any = {}) => {
+      const u = new URL(String(url))
+      if (u.origin !== 'https://lgrai.test') return realFetch(url, init)
+      if (u.pathname === '/api/node/v1/member-joins') return new Response(JSON.stringify({ items: state.listed ? [join] : [] }), { status: 200, headers: { 'content-type': 'application/json' } })
+      if (u.pathname === '/api/node/v1/member-joins/ack') {
+        const body = JSON.parse(init.body)
+        state.acks.push(body)
+        if (state.ackStatus !== 200) return new Response('down', { status: state.ackStatus })
+        const results = body.items.map((i: any) => ({ joinId: i.joinId, result: 'moved', state: i.outcome, ...(i.reason ? { reason: i.reason } : {}) }))
+        return new Response(JSON.stringify({ acked: results.length, results }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response('not found', { status: 404 })
+    }) as typeof fetch
+    return { state, fetchImpl }
+  }
+
+  it('frees a refused member\'s item only once the cloud took the refusal: a lost acknowledgement, a re-invitation and the next round adopt nothing', async () => {
+    const shop = await aShop()
+    await heldItem(shop)
+    // Lena holds another membership here: the join is refused member_shared.
+    const other = await createTestOrg()
+    await homeNewOrg(String(other._id))
+    const second: any = await createTestUser(other._id, { identityId: shop.lena._id, email: shop.lena.email, username: 'lena2' } as any)
+    const join = joinOf(shop, { iid: hex(), email: shop.lena.email })
+    const cloud = aCloudListing(join)
+    expect(await memberJoinsTick(new Date(), cloud.fetchImpl)).toBe('unacknowledged')
+    const refused: any = (await Outbox.findById(String(shop.member._id)).lean().exec() as any).join
+    expect(refused).toMatchObject({ outcome: 'refused', reason: 'member_shared', joinId: join.joinId })
+    expect(refused.ackedAt).toBeUndefined()
+    // The administrator ends the other membership and invites Lena again: the item stands, as the cloud still holds the join.
+    await User.deleteOne({ _id: second._id })
+    const again = await inviteMember(shop, { memberId: String(shop.member._id) })
+    expect([again.status, again.body?.code]).toEqual([409, 'member_invited'])
+    expect((await Outbox.findById(String(shop.member._id)).lean().exec() as any).join).toEqual(refused)
+    // The next round: the cloud lists the same join, which nothing now would refuse. It is refused again, as it was.
+    forgetJoinRound()
+    const shared = await snapshot()
+    expect(await memberJoinsTick(new Date(), cloud.fetchImpl)).toBe('unacknowledged')
+    expect(await snapshot()).toBe(shared)
+    expect(cloud.state.acks.map(b => b.items)).toEqual([[{ joinId: join.joinId, outcome: 'refused', reason: 'member_shared' }], [{ joinId: join.joinId, outcome: 'refused', reason: 'member_shared' }]])
+    expect(await User.findById(shop.member._id).lean().exec()).toMatchObject({ identityId: shop.lena._id })
+    // The cloud takes it: the refusal is taken, and only now is the member invited again.
+    forgetJoinRound()
+    cloud.state.ackStatus = 200
+    expect(await memberJoinsTick(new Date(), cloud.fetchImpl)).toBe('acknowledged')
+    expect((await Outbox.findById(String(shop.member._id)).lean().exec() as any).join.ackedAt).toBeInstanceOf(Date)
+    cloudTooOld()
+    expect((await inviteMember(shop, { memberId: String(shop.member._id) })).status).toBe(202)
+    expect(await Outbox.findById(String(shop.member._id)).lean().exec()).toMatchObject({ state: 'queued' })
+    expect((await Outbox.findById(String(shop.member._id)).lean().exec() as any).join).toBeUndefined()
+    expect(await User.findById(shop.member._id).lean().exec()).toMatchObject({ identityId: shop.lena._id })
+    expect(await Identity.exists({ _id: shop.lena._id })).not.toBeNull()
+  })
+
+  it('checks a re-invitation before it frees the spent item: a refused one leaves the item as it was', async () => {
+    const shop = await aShop()
+    cloudTooOld()
+    const id = String(shop.member._id)
+    expect((await inviteMember(shop, { memberId: id })).status).toBe(202)
+    // Spent: recorded, and past its expiry with no join.
+    await Outbox.updateOne({ _id: id }, { $set: { state: 'sent', attempts: 1, answer: { status: 200, state: 'recorded', inviteId: hex(), expiresAt: new Date(Date.now() - 1000), mail: 'sent' } } })
+    const spent = JSON.stringify(await Outbox.findById(id).lean().exec())
+    for (const [body, code] of [[{ expiresInHours: 0 }, 'invalid_expiry'], [{ expiresInHours: 721 }, 'invalid_expiry'], [{ expiresInHours: 1.5 }, 'invalid_expiry'], [{ maxUses: 2 }, 'one_address']] as const) {
+      const r = await inviteMember(shop, { memberId: id, ...body })
+      expect({ body, answer: [r.status, r.body?.code] }).toEqual({ body, answer: [422, code] })
+      expect(JSON.stringify(await Outbox.findById(id).lean().exec())).toBe(spent)
+    }
+    // A good one renews it.
+    expect((await inviteMember(shop, { memberId: id, expiresInHours: 24 })).status).toBe(202)
+    expect(await Outbox.findById(id).lean().exec()).toMatchObject({ state: 'queued' })
+  })
+})
+
 // ── Across a cloud and a server ──────────────────────────────────────────────────────────────────
 
 type Side = 'cloud' | 'server'
@@ -1271,7 +1652,8 @@ describe('B40, across a cloud and a server', () => {
     await Identity.collection.insertOne({ _id: held.identityId, email: lenaEmail, emailVerified: false, firstName: 'Lena', lastName: 'Local', isActive: true, tokenVersion: 0 } as any)
     await User.collection.insertOne({ ...held, email: lenaEmail, firstName: 'Lena', lastName: 'Local' } as any)
     await LocalCredential.create({ identityId: held.identityId, kind: 'pin', verifier: '$argon2id$v=19$m=65536,t=2,p=1$c2FsdA$aGFzaA' })
-    globalThis.fetch = sides.cloud
+    // The cloud mails through a faked SendGrid: what it sends is read here, never by the inviter.
+    const sent = mailsBeside(sides.cloud)
     const anaHere: any = await User.findById(s.anaMember._id).exec()
     const invited = await call(s.app, 'POST', `/api/org/${s.orgId}/invite`, await bearerOf(anaHere, s.ana), { memberId: String(held._id) })
     const answer: any = await invited.json()
@@ -1279,14 +1661,16 @@ describe('B40, across a cloud and a server', () => {
     // The link goes only by mail, to Lena's address.
     expect(answer).not.toHaveProperty('link')
 
-    // The cloud: Lena registers with that address and proves it (her activation link), and accepts.
+    // The cloud: Lena registers with that address and accepts (from the link in her invitation's mail). Mend 4: a code
+    // goes to her address, and she gives it back; only then is her join recorded.
     await sides.enter('cloud')
     const lena = await aCloudPerson(lenaEmail, 'Lena')
-    await Identity.updateOne({ _id: lena._id }, { $set: { emailVerified: true, emailVerifiedAt: new Date() } })
-    const login: any = await (await call(s.app, 'POST', '/api/auth/login', undefined, { username: lenaEmail, password: PW })).json()
+    const token = await signIn(s, lenaEmail)
     const { code } = await Invite.findOne({ proposalId: String(held._id) }).lean().exec() as any
-    const accepted = await call(s.app, 'POST', `/api/invite/${code}/accept`, login.token)
-    expect(accepted.status).toBe(202)
+    const accepted = await acceptAs(s, code, token)
+    expect([accepted.status, accepted.body?.joined]).toEqual([202, 'confirm'])
+    const [mailed] = codesTo(sent, lenaEmail)
+    expect(await confirmAs(s, code, token, mailed)).toEqual([202, undefined])
 
     // The server's round takes the join and acknowledges it.
     await sides.enter('server')
@@ -1308,7 +1692,7 @@ describe('B40, across a cloud and a server', () => {
     expect(await User.countDocuments({ orgId: s.oid, identityId: lena._id })).toBe(1)
   })
 
-  it('an inviter who makes an account at the member\'s address and accepts with it is refused on both sides: the member keeps the membership', async () => {
+  it('the takeovers of reviews 2 and 3 (an account at the member\'s address, unproven or proven, the code leaked) are refused at the code mailed to the member: the member keeps the membership', async () => {
     const s = await aLinkedServer()
     const memberRole = await builtinRoleIdOf(s.oid, 'member')
     const lenaEmail = `lena-${randomBytes(3).toString('hex')}@shop.test`
@@ -1328,7 +1712,8 @@ describe('B40, across a cloud and a server', () => {
     await Identity.collection.insertOne({ _id: held.identityId, email: lenaEmail, emailVerified: false, firstName: 'Lena', lastName: 'Local', isActive: true, tokenVersion: 0 } as any)
     await User.collection.insertOne({ ...held, email: lenaEmail, firstName: 'Lena', lastName: 'Local' } as any)
     await LocalCredential.create({ identityId: held.identityId, kind: 'pin', verifier: '$argon2id$v=19$m=65536,t=2,p=1$c2FsdA$aGFzaA' })
-    globalThis.fetch = sides.cloud
+    // The cloud mails through a faked SendGrid: what it sends is read here, never by the inviter.
+    const sent = mailsBeside(sides.cloud)
 
     // 2. Ana, who may invite and give Lena's role, invites her by the membership. Neither the answer nor the list gives the link.
     const anaHere: any = await User.findById(s.anaMember._id).exec()
@@ -1352,16 +1737,38 @@ describe('B40, across a cloud and a server', () => {
     expect(changed.status).toBe(200)
     const fake: any = await Identity.findOne({ email: lenaEmail }).lean().exec()
     expect(fake).toMatchObject({ passwordSetBy: 'self', emailVerified: false })
-    // 5. She accepts the member's invitation with it: refused, as the address is not proven. Nothing is recorded.
-    const row: any = await Invite.findOne({ proposalId: String(held._id) }).lean().exec()
-    const accepted = await call(s.app, 'POST', `/api/invite/${row.code}/accept`, ((await changed.json()) as any).token)
-    expect([accepted.status, ((await accepted.json()) as any).code]).toEqual([403, 'address_unproven'])
-    expect(await Invite.findById(row._id).lean().exec()).toMatchObject({ status: 'active', useCount: 0 })
+    const fakeToken = ((await changed.json()) as any).token as string
 
-    // 6. Had a cloud let it through (an older one): the join reaches the server, which refuses to adopt.
-    await Invite.updateOne({ _id: row._id }, { $set: { status: 'exhausted', useCount: 1, join: { identityId: fake._id, acceptedAt: new Date(), state: 'accepted' } } })
+    // 5. Review 3, F1: the cloud's list of the organisation's invitations, which Ana may read there, has no code of it.
+    const row: any = await Invite.findOne({ proposalId: String(held._id) }).lean().exec()
+    const cloudList = await call(s.app, 'GET', `/api/org/${s.orgId}/invite`, await bearerOf(s.anaMember, s.ana))
+    expect(cloudList.status).toBe(200)
+    expect(await cloudList.text()).not.toContain(row.code)
+
+    // 6. She holds the code all the same (leaked), with an account at Lena's address that is unproven (review 2) and then
+    // proven by every stored measure (a reset link, review 3's F2; a provider). Each time she is refused at the code:
+    // it goes to Lena's mailbox, which she does not read, and her guesses are wrong. Nothing is recorded.
+    for (const verified of [false, true]) {
+      await Identity.updateOne({ _id: fake._id }, { $set: { emailVerified: verified, ...(verified ? { emailVerifiedAt: new Date() } : {}) } })
+      const accepted = await acceptAs(s, row.code, fakeToken)
+      expect({ verified, answer: [accepted.status, accepted.body?.joined] }).toEqual({ verified, answer: [202, 'confirm'] })
+      expect(JSON.stringify(accepted.body)).not.toContain(codesTo(sent, lenaEmail).at(-1)!)
+      expect(await confirmAs(s, row.code, fakeToken, 'AAAA-BBBB')).toEqual([403, 'confirmation_wrong'])
+    }
+    expect(codesTo(sent, lenaEmail)).toHaveLength(2)
+    expect(sent.every(m => mailedTo(m) === lenaEmail)).toBe(true)
+    expect(await Invite.findById(row._id).lean().exec()).toMatchObject({ status: 'active', useCount: 0 })
+    expect((await Invite.findById(row._id).lean().exec() as any).join).toBeUndefined()
+    // The server's round finds nothing to take, and Lena keeps her membership.
     await sides.enter('server')
     const start = await snapshot()
+    expect(await memberJoinsTick(new Date(), sides.cloud)).toBe('nothing')
+    expect(await snapshot()).toBe(start)
+
+    // 7. Had a cloud recorded her join without the code (the last round's cloud, or an older one): the server refuses to adopt.
+    await sides.enter('cloud')
+    await Invite.updateOne({ _id: row._id }, { $set: { status: 'exhausted', useCount: 1, join: { identityId: fake._id, acceptedAt: new Date(), state: 'accepted' } } })
+    await sides.enter('server')
     expect(await memberJoinsTick(new Date(), sides.cloud)).toBe('acknowledged')
     expect(await snapshot()).toBe(start)
     expect(await User.findById(held._id).lean().exec()).toMatchObject({ identityId: held.identityId, roleId: held.roleId, operatorCode: '0007', username: 'lena' })
