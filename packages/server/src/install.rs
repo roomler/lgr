@@ -586,11 +586,33 @@ pub struct Returned {
     pub verdict: Option<ReturnVerdict>,
     /// B47 mend 3 (F-A): the restarts later runs of the helper made for the return, the version
     /// returned to not running (its restart refused while systemd's bus was away, #1062, or lost),
-    /// [`RETURN_RESTARTS`] at most, each [`return_restart_wait`] after the last.
+    /// each [`return_restart_wait`] after the last. B47 mend 4 (finding 3): never a cap: a restart
+    /// refused or lost says nothing of the version returned to, and is tried again, 16 minutes apart
+    /// at most, for as long as it takes; only that version's own start failing its watch judges it.
     #[serde(skip_serializing_if = "is_zero")]
     pub restarts: u32,
     /// Unix seconds: when the return's last restart was asked, its own or a later run's.
     pub restarted_at: i64,
+    /// B47 mend 4 (finding 3): what the last look of a run saw while the return is not judged: what
+    /// runs instead of the version returned to, and whether the restart for it was refused. Empty
+    /// until a run has looked. Said by [`Returned::said`], so the status says truthfully what runs.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub seen: String,
+    /// B47 mend 4 (finding 2): when the record ended, and why: a later version confirmed, or, after
+    /// a failed verdict, the version returned to seen serving (a person restarted it). Kept as
+    /// history; the status, the alarm and the wake read only a record that has not ended
+    /// ([`UpdateState::return_live`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended: Option<ReturnEnded>,
+}
+
+/// B47 mend 4 (finding 2): how a return's record ended ([`Returned::ended`]).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReturnEnded {
+    /// Unix seconds.
+    pub at: i64,
+    pub why: String,
 }
 
 /// B47 mend 3 (F-F): how the start of the version returned to was judged ([`Returned::verdict`]).
@@ -606,31 +628,36 @@ pub struct ReturnVerdict {
     pub reason: String,
 }
 
-/// B47 mend 3 (F-A): how many times runs of the helper restart the service again for a return whose
-/// version does not run, before the return is judged failed and a person is needed.
-pub const RETURN_RESTARTS: u32 = 5;
-
 /// B47 mend 3 (F-A): how long after the return's last restart the next is made, `made` restarts in:
-/// a minute, doubled each time, 16 minutes at most (about half an hour for all of them).
+/// a minute, doubled each time, 16 minutes at most. B47 mend 4 (finding 3): and then every 16
+/// minutes, with no end, while the restart is refused or another version answers.
 pub fn return_restart_wait(made: u32) -> i64 {
     60 << made.min(4)
 }
 
 impl Returned {
-    /// B47 mend 3 (F-A): when the next restart for the return is due, or None when no more are made.
-    pub fn next_restart_at(&self) -> Option<i64> {
-        (self.restarts < RETURN_RESTARTS).then(|| self.restarted_at.saturating_add(return_restart_wait(self.restarts)))
+    /// B47 mend 3 (F-A): when the next restart for the return is due, while another version answers.
+    /// B47 mend 4 (finding 3): always one; a service that runs nothing is restarted at once
+    /// (`helper.rs#return_watch`).
+    pub fn next_restart_at(&self) -> i64 {
+        self.restarted_at.saturating_add(return_restart_wait(self.restarts))
     }
 
     /// B47 mend 3 (F-F, row 73): the return failed too: no version serves, and a person must act.
+    /// B47 mend 4 (finding 2): not once the record has ended.
     pub fn person_needed(&self) -> bool {
-        self.verdict.as_ref().is_some_and(|v| !v.ran)
+        self.ended.is_none() && self.verdict.as_ref().is_some_and(|v| !v.ran)
     }
 
     /// B47 mend 3 (F-F): the return in words, as `update status` and the API's status say it: being
-    /// made, made, or failed too.
+    /// made, made, or failed too. B47 mend 4 (finding 3): while it is being made, what a run saw
+    /// running instead, once one has looked.
     pub fn said(&self) -> String {
         match &self.verdict {
+            None if !self.seen.is_empty() => format!(
+                "{} did not run ({}): the server is returning to {} by itself, and does not run it yet: {}; the service is restarted for it again, every 16 minutes at most ({} restart(s) so far)",
+                self.from, self.reason, self.version, self.seen, self.restarts
+            ),
             None => format!("{} did not run ({}): the server is returning to {} by itself, and watches its start", self.from, self.reason, self.version),
             Some(v) if v.ran => format!("{} did not run ({}): the server returned to {}, and runs it with the fault it was left for", self.from, self.reason, self.version),
             Some(v) => format!(
@@ -638,6 +665,20 @@ impl Returned {
                 self.from, self.reason, self.version, v.reason
             ),
         }
+    }
+}
+
+/// B47 mend 4 (finding 4): why `update settle` and `update back` refuse while a return is not judged.
+struct ReturnPending<'a>(&'a Returned);
+
+impl std::fmt::Display for ReturnPending<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let r = self.0;
+        write!(
+            f,
+            "the way back to {} failed, and the server is returning to {} by itself: its start is not yet judged, and nothing is settled or gone back from until it is (`lgr-server update status` says how it stands)",
+            r.from, r.version
+        )
     }
 }
 
@@ -878,6 +919,11 @@ impl UpdateState {
         if let Some(m) = &self.going_back {
             return Err(format!("a way back from {} to {} is watched: nothing is settled until it ends (`lgr-server update status` says how it stands)", m.left, m.to));
         }
+        // B47 mend 4 (finding 4): nor while the return after a failed way back is not judged: as during
+        // any watch (B46), and the version may yet not run.
+        if let Some(r) = self.return_pending() {
+            return Err(ReturnPending(r).to_string());
+        }
         match self.way_back(&version) {
             WayBack::NotConfirmed(why) => Err(format!("{version} is not settled: {why}")),
             WayBack::Settled => Ok(Settle::Already),
@@ -903,6 +949,10 @@ impl UpdateState {
         }
         if let Some(a) = &self.attempting {
             return Err(format!("{} is still watched: it goes back to {} by itself if it fails its watch, and a person's way back is asked once it is confirmed", a.version, a.from));
+        }
+        // B47 mend 4 (finding 4): the return after a failed way back, not yet judged, is a watch too.
+        if let Some(r) = self.return_pending() {
+            return Err(ReturnPending(r).to_string());
         }
         let v = self.current.clone();
         if v.is_empty() {
@@ -941,6 +991,8 @@ impl UpdateState {
             return s;
         }
         s.going_back = None;
+        // B47 mend 4 (finding 2): a version confirmed: an earlier return's record ends.
+        s.end_return(now, &format!("{} was confirmed after a later way back", mark.to));
         s.current = mark.to.clone();
         s.last_known_good = mark.to.clone();
         s.previous = String::new();
@@ -961,7 +1013,7 @@ impl UpdateState {
         s.going_back = None;
         s.current = mark.left.clone();
         s.failed.retain(|f| f.version != mark.left);
-        s.returned = Some(Returned { version: mark.left.clone(), from: mark.to.clone(), at: now, reason: reason.to_string(), steps_again: true, verdict: None, restarts: 0, restarted_at: now });
+        s.returned = Some(Returned { version: mark.left.clone(), from: mark.to.clone(), at: now, reason: reason.to_string(), steps_again: true, restarted_at: now, ..Default::default() });
         s
     }
 
@@ -971,7 +1023,40 @@ impl UpdateState {
         if self.attempting.is_some() || self.going_back.is_some() {
             return None;
         }
-        self.returned.as_ref().filter(|r| r.verdict.is_none() && r.version == self.current && !r.version.is_empty())
+        self.return_live().filter(|r| r.verdict.is_none() && r.version == self.current && !r.version.is_empty())
+    }
+
+    /// B47 mend 4 (finding 2): the return's record, while it has not ended: what `update status`, the
+    /// API's `wayBack.returned` and the supervisor's wake read. An ended one is history.
+    pub fn return_live(&self) -> Option<&Returned> {
+        self.returned.as_ref().filter(|r| r.ended.is_none())
+    }
+
+    /// B47 mend 4 (finding 2): the return's record ended now, for `why`, if it has not.
+    fn end_return(&mut self, now: i64, why: &str) {
+        if let Some(r) = self.returned.as_mut().filter(|r| r.ended.is_none()) {
+            r.ended = Some(ReturnEnded { at: now, why: why.to_string() });
+        }
+    }
+
+    /// B47 mend 4 (finding 2): after a return judged failed, the version returned to seen serving
+    /// (`serving`, by the supervisor's own account): a person restarted it, and the alarm ends. None
+    /// when nothing changes.
+    pub fn return_served(&self, serving: &str, now: i64) -> Option<UpdateState> {
+        let r = self.return_live().filter(|r| r.person_needed() && r.version == serving)?;
+        let why = format!("{} was seen serving after the return was judged failed: a person restarted it", r.version);
+        let mut s = self.clone();
+        s.end_return(now, &why);
+        Some(s)
+    }
+
+    /// B47 mend 4 (finding 3): what a run saw running instead of the version returned to (`at`).
+    pub fn return_seen(&self, at: i64, seen: &str) -> UpdateState {
+        let mut s = self.clone();
+        if let Some(r) = s.returned.as_mut().filter(|r| r.at == at && r.verdict.is_none()) {
+            r.seen = seen.to_string();
+        }
+        s
     }
 
     /// B47 mend 3 (F-A, F-F): the start after the return (`at`) judged: ran (`Ok`), or not, and why.
@@ -990,12 +1075,14 @@ impl UpdateState {
         s
     }
 
-    /// B47 mend 3 (F-A): a restart for the return (`at`) asked now, counted toward [`RETURN_RESTARTS`].
-    pub fn return_restarted(&self, at: i64, now: i64) -> UpdateState {
+    /// B47 mend 3 (F-A): a restart for the return (`at`) asked now, counted for the wait before the
+    /// next ([`return_restart_wait`]); B47 mend 4: with what was seen running instead (`seen`).
+    pub fn return_restarted(&self, at: i64, now: i64, seen: &str) -> UpdateState {
         let mut s = self.clone();
         if let Some(r) = s.returned.as_mut().filter(|r| r.at == at && r.verdict.is_none()) {
             r.restarts += 1;
             r.restarted_at = now;
+            r.seen = seen.to_string();
         }
         s
     }
@@ -1199,7 +1286,10 @@ pub fn confirmed(state: &UpdateState, attempt: &Attempt) -> UpdateState {
         s.previous = attempt.from.clone();
         s.last_known_good = attempt.version.clone();
         s.attempting = None;
-        s.confirmation = Some(Confirmation { version: attempt.version.clone(), at: now_secs(), ..Default::default() });
+        let now = now_secs();
+        s.confirmation = Some(Confirmation { version: attempt.version.clone(), at: now, ..Default::default() });
+        // B47 mend 4 (finding 2): a later version confirmed: the return's record, and its alarm, end.
+        s.end_return(now, &format!("{} was confirmed after it", attempt.version));
     }
     s
 }
@@ -1711,6 +1801,47 @@ mod tests {
         std::fs::write(t.path().join(MANIFEST), r#"{"name":"lgr-server","version":"1.2.0","target":"x","files":1,"bytes":0}"#).unwrap();
         assert_eq!(ReleaseLines::read(t.path()).unwrap(), ReleaseLines::default());
         assert_eq!(ReleaseLines::default().back_refused("1.2.0", "0.0.1"), None);
+    }
+
+    /// B47 mend 4 (findings 4 and 2): while a return is not judged, `update settle` and `update back`
+    /// refuse, as B46 refuses a settle during a watch, and `update back`'s words stay true; judged,
+    /// both are open again. A later version confirmed, by an update or a later way back, ends the
+    /// return's record, kept as history, and its alarm.
+    #[test]
+    fn a_return_not_judged_refuses_settle_and_back_and_a_later_confirmation_ends_its_record() {
+        let open = UpdateState {
+            current: "1.1.0".into(),
+            last_known_good: "1.1.0".into(),
+            previous: "1.0.0".into(),
+            confirmation: Some(Confirmation { version: "1.1.0".into(), at: 5, ..Default::default() }),
+            ..Default::default()
+        };
+        assert_eq!(open.back_to(), Ok("1.0.0".to_string()));
+        let mark = GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 10, by: "person:x".into(), reason: "r".into(), ask: None };
+        let returned = open.going_back_marked(mark.clone()).returned_to_left(&mark, "its API exited 3 times within 10 minutes", 20);
+        assert!(returned.return_pending().is_some());
+        let back = returned.back_to().unwrap_err();
+        assert!(back.contains("returning to 1.1.0 by itself: its start is not yet judged"), "{back}");
+        let settle = returned.clone().settle(30, "person:x").unwrap_err();
+        assert!(settle.contains("its start is not yet judged"), "{settle}");
+        // Judged: both open again.
+        let judged = returned.return_judged(20, Ok(()), 40);
+        assert_eq!(judged.back_to(), Ok("1.0.0".to_string()));
+        assert_eq!(judged.clone().settle(50, "person:x"), Ok(Settle::Now));
+        // A later version confirmed: the record ends, kept as history, and its alarm.
+        let failed = returned.return_judged(20, Err("it has not been running for 180 seconds".into()), 40);
+        assert!(failed.return_live().is_some_and(Returned::person_needed));
+        let attempt = Attempt { version: "1.2.0".into(), from: "1.1.0".into(), at: 60, by: "package".into() };
+        let trying = UpdateState { current: "1.2.0".into(), attempting: Some(attempt.clone()), ..failed.clone() };
+        assert!(trying.return_live().is_some(), "not before the confirmation");
+        let after = confirmed(&trying, &attempt);
+        assert!(after.return_live().is_none());
+        let r = after.returned.clone().unwrap();
+        assert!(!r.person_needed() && r.ended.as_ref().is_some_and(|e| e.why.contains("1.2.0 was confirmed")), "{r:?}");
+        // A later way back made, the same.
+        let again = GoingBack { at: 70, ..mark };
+        let made = judged.going_back_marked(again.clone()).back_made(&again, 80);
+        assert!(made.return_live().is_none() && made.returned.is_some());
     }
 
     /// B47 (row 91): the state counts every way back it records, the helper's own and a person's, keeps

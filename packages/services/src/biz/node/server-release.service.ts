@@ -43,11 +43,12 @@ export const READS_DESKTOP_LINE = '0.1.16'
  * the version its `User-Agent` says (`lgr-server/<version>`, `packages/server/src/https.rs`). A release that needs a
  * desktop app (`SERVER_RELEASE_OLDEST_DESKTOP`) goes only to a master that reads that line: an outdated master stays
  * connected for updates (`websocket/uplink.ts`), so `NODE_MIN_MASTER_VERSION` alone does not keep it from the offer.
- * Fails closed on a version it cannot read.
+ * Fails closed on a version it cannot read. A semver pre-release or build (`0.1.17-rc.1`, `0.1.16+abc`) is read by its
+ * base version (B47 mend 4): a build of 0.1.17 reads the line whatever its tag says.
  */
 export function offeredTo(userAgent: string | null | undefined, oldestDesktop: string = config.serverRelease.oldestDesktop): boolean {
   if (!oldestDesktop) return true
-  const asked = /^lgr-server\/(\d+\.\d+\.\d+)(?:\s|$)/.exec(userAgent ?? '')?.[1]
+  const asked = /^lgr-server\/(\d+\.\d+\.\d+)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\s|$)/.exec(userAgent ?? '')?.[1]
   return meetsMinimum(asked, READS_DESKTOP_LINE)
 }
 

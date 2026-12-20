@@ -341,12 +341,17 @@ pub fn desktop_line(root: &Root, running: &str, failed: &[String], kept: Option<
 /// B47 mend 3 (F-A): and while a return is not yet judged (`return_pending`), the version returned to
 /// running or not, so a helper ended inside its watch is taken up; but never for a return judged
 /// failed, after which a person acts and a run of the helper has nothing to do.
+///
+/// B47 mend 4 (finding 2): except once the version returned to runs again after that verdict (a
+/// person restarted it): the run that is woken sees it serve and ends the record and its alarm.
 pub fn mark_wake_due(state: Option<&UpdateState>, running: &str, since_last: Option<Duration>) -> bool {
     let Some(s) = state else { return false };
-    let person_needed = s.returned.as_ref().is_some_and(|r| r.version == s.current && r.person_needed());
+    let person_needed = s.return_live().is_some_and(|r| r.version == s.current && r.person_needed());
+    let restarted_by_a_person = s.return_live().is_some_and(|r| r.person_needed() && r.version == running);
     let marked = s.going_back.is_some()
         || s.attempting.as_ref().is_some_and(|a| a.version == running)
         || s.return_pending().is_some()
+        || restarted_by_a_person
         || (s.attempting.is_none() && !s.current.is_empty() && s.current != running && !person_needed);
     marked && since_last.is_none_or(|d| d >= MARK_WAKE_EVERY)
 }
@@ -595,7 +600,8 @@ pub fn way_back_of(state: Option<&UpdateState>, running: &str, today: Option<tim
         v["goingBack"] = serde_json::json!({ "left": m.left, "to": m.to, "at": rfc3339(m.at), "by": m.by, "reason": m.reason, "ask": m.ask });
     }
     // B47 mend 3 (F-F, row 73): with the return's own verdict: being made, made, or failed too.
-    if let Some(r) = &s.returned {
+    // B47 mend 4 (findings 2, 3): only a record that has not ended, and what runs while it is made.
+    if let Some(r) = s.return_live() {
         v["returned"] = serde_json::json!({
             "version": r.version,
             "from": r.from,
@@ -604,6 +610,8 @@ pub fn way_back_of(state: Option<&UpdateState>, running: &str, today: Option<tim
             "ran": r.verdict.as_ref().map(|v| v.ran),
             "returnReason": r.verdict.as_ref().filter(|v| !v.ran).map(|v| v.reason.clone()),
             "personNeeded": r.person_needed(),
+            "restarts": r.restarts,
+            "seen": (!r.seen.is_empty() && r.verdict.is_none()).then(|| r.seen.clone()),
             "said": if r.person_needed() { format!("the way back and the return both failed: {}", r.said()) } else { format!("the way back failed: {}", r.said()) },
         });
     }
@@ -1572,7 +1580,12 @@ mod tests {
         let said = w["returned"]["said"].as_str().unwrap();
         assert!(said.starts_with("the way back and the return both failed: 0.1.16 did not run") && said.contains("and 0.1.17, returned to, did not run either") && said.ends_with("a person must act at the machine"), "{said}");
         assert_eq!((w["returned"]["ran"].as_bool(), w["returned"]["personNeeded"].as_bool()), (Some(false), Some(true)));
-        assert!(!mark_wake_due(Some(&both), "0.1.16", None) && !mark_wake_due(Some(&both), "0.1.17", None));
+        assert!(!mark_wake_due(Some(&both), "0.1.16", None));
+        // B47 mend 4 (finding 2): but woken once 0.1.17 runs again (a person restarted it), so the helper
+        // sees it serve and ends the record; never after that.
+        assert!(mark_wake_due(Some(&both), "0.1.17", None));
+        let ended = both.return_served("0.1.17", 4).expect("seen serving");
+        assert!(!mark_wake_due(Some(&ended), "0.1.17", None) && way_back_of(Some(&ended), "0.1.17", None)["returned"].is_null());
     }
 
     /// B47 mend (F6): the wake is spawned by the supervisor's own start, in the block that starts the
