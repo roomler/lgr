@@ -90,8 +90,9 @@ describe('App Hub Flow', () => {
       const orgId = String(org._id)
 
       expect((await getAvailableApps(orgId, capsOfPermissions('pos.read'))).map(a => a.id)).toEqual(['invoicing'])
-      expect((await getAvailableApps(orgId, capsOfPermissions('invoicing.read'))).map(a => a.id)).toEqual(['invoicing'])
-      expect((await getAvailableApps(orgId, capsOfPermissions('pos.read', 'invoicing.read'))).map(a => a.id)).toEqual(['invoicing'])
+      // FR-35 (#1437): `invoicing.read` reads the orders, which have an app of their own now.
+      expect((await getAvailableApps(orgId, capsOfPermissions('invoicing.read'))).map(a => a.id)).toEqual(['invoicing', 'orders'])
+      expect((await getAvailableApps(orgId, capsOfPermissions('pos.read', 'invoicing.read'))).map(a => a.id)).toEqual(['invoicing', 'orders'])
       expect(APP_IDS as readonly string[]).not.toContain('pos')
     })
 

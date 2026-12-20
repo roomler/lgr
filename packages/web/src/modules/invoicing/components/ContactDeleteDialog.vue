@@ -107,9 +107,9 @@ const LISTS: Partial<Record<Row['kind'], { page: string; query?: Record<string, 
   payment_receipt: { page: '/invoicing/cash-sales', query: { kind: 'payment' } },
   payment_storno: { page: '/invoicing/cash-sales', query: { kind: 'refund' } },
   stock_movement: { page: '/inventory/movements' },
-  internal_order: { page: '/invoicing/internal-orders' },
-  external_order: { page: '/invoicing/orders' },
-  reservation: { page: '/invoicing/reservations' },
+  internal_order: { page: '/orders/customer-orders' },
+  external_order: { page: '/orders/supplier-orders' },
+  reservation: { page: '/orders/reservations' },
   // A payment order and a cash order have no list since the owner took their pages away (#1223): they are
   // counted, with no link.
 }

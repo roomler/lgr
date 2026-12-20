@@ -9,7 +9,7 @@
     :refusal="refusal"
     @retry="loadOrder()"
     @dismiss-refusal="dismissRefusal"
-    back-to="/internal-orders"
+    back-to="/customer-orders"
     :back-label="$t('nav.internalOrders')"
     :entity-id="isEdit ? (route.params.id as string) : undefined"
   >
@@ -111,7 +111,7 @@
                   <div v-else-if="node.kind === 'reservation' && node.reservation" class="d-flex align-center flex-wrap text-body-2" style="min-width: 0; column-gap: 8px">
                     <EntityLink
                       :label="node.reservation.number || ''"
-                      :to="{ name: 'invoicing.reservations.detail', params: { id: String(node.reservation.resId) } }"
+                      :to="{ name: 'orders.reservations.detail', params: { id: String(node.reservation.resId) } }"
                       class="text-no-wrap"
                     />
                     <!-- FR-28.46: the supplier order opens on the line (and the warehouse) the reservation is on. -->
@@ -366,8 +366,8 @@ import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 import {
   convertInternalOrder, createInternalOrder, customerOrderRoutes, getInternalOrder, reserveAvailable as reserveAvailableOn,
   updateInternalOrder, type InternalOrderRead,
-} from '../api/internal-orders'
-import { repeatReservation } from '../api/reservations'
+} from '../../invoicing/api/internal-orders'
+import { repeatReservation } from '../../invoicing/api/reservations'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
 import { useAccess } from 'ui-shared/access/useAccess'
 import EntityFormShell, { type FormAction, type StatusDef } from 'ui-shared/components/EntityFormShell.vue'
@@ -383,36 +383,36 @@ import ContactPickerDialog from 'ui-shared/components/ContactPickerDialog'
 import ContactEditButton from 'ui-shared/components/ContactEditButton.vue'
 import EntityLink from 'ui-shared/components/EntityLink'
 import CollapsiblePanel from 'ui-shared/components/CollapsiblePanel.vue'
-import ProductLineDescription from '../components/ProductLineDescription.vue'
-import ReservationQuantityDialog from '../components/ReservationQuantityDialog.vue'
-import ReservationReleaseDialog from '../components/ReservationReleaseDialog.vue'
-import OrderCascadeDialog from '../components/OrderCascadeDialog.vue'
-import OrderInvoicesCard from '../components/OrderInvoicesCard.vue'
-import DocumentBanner from '../components/document-form/DocumentBanner.vue'
-import OrderTree from '../components/order-tree/OrderTree.vue'
-import ReserveMenu from '../components/order-tree/ReserveMenu.vue'
-import OrderFormFooter from '../components/order-form/OrderFormFooter.vue'
-import CustomerReservationsCard from '../components/order-form/CustomerReservationsCard.vue'
-import ShortageDialogs from '../components/order-form/ShortageDialogs.vue'
-import TreeColumnsButton from '../components/order-form/TreeColumnsButton.vue'
-import { useTreeCodeColumns } from '../composables/order-form/tree-codes'
-import { useCustomerOrderPrint } from '../composables/useCustomerOrderPrint'
-import { COLLAPSE } from '../composables/document-form/form-actions'
-import { reservationErrorMessage } from '../composables/reservation-errors'
+import ProductLineDescription from '../../invoicing/components/ProductLineDescription.vue'
+import ReservationQuantityDialog from '../../invoicing/components/ReservationQuantityDialog.vue'
+import ReservationReleaseDialog from '../../invoicing/components/ReservationReleaseDialog.vue'
+import OrderCascadeDialog from '../../invoicing/components/OrderCascadeDialog.vue'
+import OrderInvoicesCard from '../../invoicing/components/OrderInvoicesCard.vue'
+import DocumentBanner from '../../invoicing/components/document-form/DocumentBanner.vue'
+import OrderTree from '../../invoicing/components/order-tree/OrderTree.vue'
+import ReserveMenu from '../../invoicing/components/order-tree/ReserveMenu.vue'
+import OrderFormFooter from '../../invoicing/components/order-form/OrderFormFooter.vue'
+import CustomerReservationsCard from '../../invoicing/components/order-form/CustomerReservationsCard.vue'
+import ShortageDialogs from '../../invoicing/components/order-form/ShortageDialogs.vue'
+import TreeColumnsButton from '../../invoicing/components/order-form/TreeColumnsButton.vue'
+import { useTreeCodeColumns } from '../../invoicing/composables/order-form/tree-codes'
+import { useCustomerOrderPrint } from '../../invoicing/composables/useCustomerOrderPrint'
+import { COLLAPSE } from '../../invoicing/composables/document-form/form-actions'
+import { reservationErrorMessage } from '../../invoicing/composables/reservation-errors'
 import { orderCoverage } from 'config/order-coverage'
 import { pickLinePrice, releaseLinePrice, setLineArticle, typeLinePrice } from 'config/order-line-price'
-import { buildCustomerOrderTree, customerLineNodeId } from '../composables/order-tree/customer-order-tree'
-import { isLateReservation } from '../composables/order-tree/figures'
-import type { TreeActionType, TreeNode } from '../composables/order-tree/types'
-import { useOrderFormBase } from '../composables/order-form/useOrderFormBase'
-import { fillPickedLines, focusQuantityAfterPick, orderStatusDef } from '../composables/order-form/shared'
-import { useCustomerOrderParty } from '../composables/order-form/order-party'
+import { buildCustomerOrderTree, customerLineNodeId } from '../../invoicing/composables/order-tree/customer-order-tree'
+import { isLateReservation } from '../../invoicing/composables/order-tree/figures'
+import type { TreeActionType, TreeNode } from '../../invoicing/composables/order-tree/types'
+import { useOrderFormBase } from '../../invoicing/composables/order-form/useOrderFormBase'
+import { fillPickedLines, focusQuantityAfterPick, orderStatusDef } from '../../invoicing/composables/order-form/shared'
+import { useCustomerOrderParty } from '../../invoicing/composables/order-form/order-party'
 import {
   NO_FIGURES, coverageColor, customerLinesFrom, customerOrderBody, emptyLine, figuresByLine, rowOrderLink, type LineFigures, type LineRow,
-} from '../composables/order-form/customer-order'
+} from '../../invoicing/composables/order-form/customer-order'
 import {
   customerActionColor, customerActionIcon, customerActionTitle, customerStatusChips, customerTreeColumns, figureOf, invoicedAndDelivered as invoicedAndDeliveredOf,
-} from '../composables/order-form/customer-tree-view'
+} from '../../invoicing/composables/order-form/customer-tree-view'
 import { inactiveContactItemProps } from 'ui-shared/composables/inactive-contact'
 
 // The customer order (ORDI). What it shares with the supplier order's form is `useOrderFormBase` and
@@ -430,7 +430,7 @@ const {
   createAttempt, fetchPeekedNumber, deleteOrder, backToList, doAction, cascade, cascadeNow, cancelOrder, completeOrder, confirmCascade,
 } = useOrderFormBase({
   routes: customerOrderRoutes,
-  listRoute: 'invoicing.internalOrders',
+  listRoute: 'orders.customer',
   side: 'client',
   deleteConfirmKey: 'invoicing.deleteInternalOrderConfirm',
   readonlyStatuses: ['completed', 'cancelled', 'delivered'],
@@ -695,7 +695,7 @@ const formActions = computed<FormAction[]>(() => [
 
 // ── pending changes ──
 const { markSaved, markClean, tryRestore, isDirty, snapshot: snapshotPending } = usePendingChanges({
-  appId: 'invoicing',
+  appId: 'orders',
   entityType: 'internal_order',
   icon: 'mdi-account-clock-outline',
   getFormData: () => JSON.parse(JSON.stringify(form)),
@@ -742,7 +742,7 @@ async function save(quiet = false): Promise<boolean> {
       if (!quiet) showSuccess(t('common.savedSuccessfully'))
       markSaved()
       if (!quiet) return true
-      router.replace({ name: 'invoicing.internalOrders.edit', params: { id: internalOrder._id } })
+      router.replace({ name: 'orders.customer.edit', params: { id: internalOrder._id } })
       orderNumber.value = internalOrder.orderNumber
       orderStatus.value = internalOrder.status
       await loadOrder(internalOrder._id)

@@ -59,7 +59,7 @@
                 <tbody>
                   <tr v-for="row in supply.incoming" :key="row.orderId + row.warehouseId + row.ordered">
                     <td class="text-no-wrap">
-                      <a :href="appHref('invoicing', `/invoicing/orders/${row.orderId}/edit`)">{{ row.orderNumber }}</a>
+                      <a :href="appHref('orders', `/orders/supplier-orders/${row.orderId}/edit`)">{{ row.orderNumber }}</a>
                       <v-chip v-if="row.planned" size="x-small" variant="tonal" class="ml-1">{{ $t('warehouse.supply.planned') }}</v-chip>
                     </td>
                     <td>{{ row.supplierName }}</td>
@@ -96,18 +96,18 @@
                 <tbody>
                   <tr v-for="r in supply.reservations" :key="r.id">
                     <td class="text-no-wrap">
-                      <a :href="appHref('invoicing', `/invoicing/reservations/${r.id}`)">{{ r.number }}</a>
+                      <a :href="appHref('orders', `/orders/reservations/${r.id}`)">{{ r.number }}</a>
                     </td>
                     <td>{{ r.contactName }}</td>
                     <td>
                       <template v-if="r.source === 'order'">
-                        <a :href="appHref('invoicing', `/invoicing/orders/${r.orderId}/edit`)">{{ r.orderNumber || '…' }}</a>
+                        <a :href="appHref('orders', `/orders/supplier-orders/${r.orderId}/edit`)">{{ r.orderNumber || '…' }}</a>
                       </template>
                       <span v-else>{{ $t('warehouse.supply.fromStock') }}</span>
                       <div class="text-caption text-medium-emphasis">{{ r.warehouseName }}</div>
                     </td>
                     <td>
-                      <a v-if="r.internalOrderId" :href="appHref('invoicing', `/invoicing/internal-orders/${r.internalOrderId}/edit`)">{{ r.internalOrderNumber }}</a>
+                      <a v-if="r.internalOrderId" :href="appHref('orders', `/orders/customer-orders/${r.internalOrderId}/edit`)">{{ r.internalOrderNumber }}</a>
                       <span v-else class="text-medium-emphasis">—</span>
                     </td>
                     <td class="text-end">{{ r.quantity }}</td>

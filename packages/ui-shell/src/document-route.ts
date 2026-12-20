@@ -57,9 +57,9 @@ export function documentRoute(m: LookupMatch, readsDocuments: boolean): Document
       return readsDocuments && m.type === 'cash_sale' && m.origin !== 'pos'
         ? { name: 'invoicing.cash-sales.edit', params }
         : { name: 'invoicing.cash-sales.view', params }
-    case 'supplierOrder': return { name: 'invoicing.orders.edit', params }
-    case 'customerOrder': return { name: 'invoicing.internalOrders.edit', params }
-    case 'reservation': return { name: 'invoicing.reservations.detail', params }
+    case 'supplierOrder': return { name: 'orders.supplier.edit', params }
+    case 'customerOrder': return { name: 'orders.customer.edit', params }
+    case 'reservation': return { name: 'orders.reservations.detail', params }
     case 'movement': return { name: 'inventory.movements.view', params }
   }
 }
