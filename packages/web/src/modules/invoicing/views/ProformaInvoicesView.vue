@@ -111,7 +111,7 @@
     </template>
 
     <!-- Dialogs -->
-    <ExportDialog v-model="showExportDialog" :loading="exportLoading" doc-type="proforma" list-export :line-choice="exportLineChoice" @confirm="onExport" />
+    <ExportDialog v-model="showExportDialog" :loading="exportLoading || !!zipProgress" doc-type="proforma" list-export zip-option :progress="zipProgress" :line-choice="exportLineChoice" @confirm="onExport" />
 
     <v-dialog v-model="deleteDialog" max-width="400">
       <v-card>
@@ -181,6 +181,7 @@ import ContactFilterField from 'ui-shared/components/ContactFilterField.vue'
 import StatusMultiselect from 'ui-shared/components/StatusMultiselect.vue'
 import { useInvoicingExport } from 'ui-shared/composables/useInvoicingExport'
 import { useListExportLines } from '../composables/list-export-lines'
+import { useListZipExport } from '../composables/list-export-zip'
 import { useRowEmail } from '../composables/useRowEmail'
 import { useDocEmailAccess } from '../composables/doc-email-access'
 import { useDocumentIssue } from '../composables/useDocumentIssue'
@@ -376,17 +377,18 @@ const { loading: exportLoading, exportList } = useInvoicingExport(() => appStore
 // #1348: the Export chooses its line columns as a document's Print dialog does: the line grid's own choice.
 const { lineChoice: exportLineChoice, exportColumns } = useListExportLines('proforma')
 
-async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detailed'; columns?: string[] }) {
+// #1431: „Original / ZIP", each document as its Print makes it, in one ZIP.
+const { progress: zipProgress, exportZip } = useListZipExport()
+
+async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detailed'; columns?: string[]; zip?: boolean }) {
+  const filters = {
+    status: allStatusesSelected.value ? undefined : statusFilter.value.join(','),
+    tags: tagFilter.value.length ? tagFilter.value.join(',') : undefined,
+  }
+  const sort = { sortBy: pagination.value.sortBy, sortOrder: pagination.value.sortOrder, locale: appStore.locale }
   try {
-    await exportList('proforma', opts.format, opts.mode, {
-      status: allStatusesSelected.value ? undefined : statusFilter.value.join(','),
-      tags: tagFilter.value.length ? tagFilter.value.join(',') : undefined,
-    }, {
-      sortBy: pagination.value.sortBy,
-      sortOrder: pagination.value.sortOrder,
-      ...exportColumns(opts),
-      locale: appStore.locale,
-    })
+    if (opts.zip) await exportZip('proforma', opts.format, filters, sort)
+    else await exportList('proforma', opts.format, opts.mode, filters, { ...sort, ...exportColumns(opts) })
     showExportDialog.value = false
     showSuccess(t('export.success'))
   } catch (e: any) {

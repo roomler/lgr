@@ -50,11 +50,11 @@ const ALLOWED_COLUMN_KEYS = new Set([
  * does not declare is its default, the number, the highest first; under the number the drafts first (#1296). Owner,
  * 2026-12-12: the export follows the grid, and a grid sorted by the contact, the currency or the tax answered 400 here.
  */
-async function exportedInvoices(filter: Record<string, any>, sortBy: unknown, sortOrder: unknown): Promise<any[]> {
+async function exportedInvoices(filter: Record<string, any>, sortBy: unknown, sortOrder: unknown, max: number = MAX_ROWS): Promise<any[]> {
   const sort = chooseListSort('invoices', sortBy, sortOrder)
-  const ids = await orderedListIds(filter, sort, MAX_ROWS)
+  const ids = await orderedListIds(filter, sort, max)
   const read = (part: Record<string, any>, skip: number, limit: number) => Invoice.find(part).sort(sortOf(sort)).skip(skip).limit(limit).lean().exec()
-  if (!ids) return putsDraftsFirst('invoices', sort.field) ? firstDraftsFirst(filter, MAX_ROWS, read) : read(filter, 0, MAX_ROWS)
+  if (!ids) return putsDraftsFirst('invoices', sort.field) ? firstDraftsFirst(filter, max, read) : read(filter, 0, max)
   const found = new Map((await Invoice.find({ _id: { $in: ids } }).lean()).map((d: any) => [String(d._id), d]))
   return ids.map((id) => found.get(id)).filter(Boolean)
 }
@@ -522,6 +522,76 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
         locale: t.Optional(t.String()),
         // FR-03: pivot to one row per product (cash_sale docType only).
         aggregated: t.Optional(t.Boolean()),
+      }),
+    },
+  )
+
+  /**
+   * #1431, the list Export's „Original / ZIP": the documents the list export of the same body would hold, in its order,
+   * with what the page needs to print each as its Print does (`GET /export/:id`, one request each, the line grid's
+   * columns by its type) and to zip them. More than a list export holds (MAX_ROWS) is refused, never cut: a ZIP that
+   * leaves documents out silently would read as complete.
+   */
+  .post(
+    '/documents',
+    async ({ params: { orgId }, body, user, status }) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      if (!canExport(user)) return status(403, { message: 'Forbidden' })
+      let filter: Record<string, any>
+      try {
+        filter = buildFilter(orgId, body)
+      } catch (e: any) {
+        if (e instanceof ColumnValidationError) return status(400, { message: e.message })
+        throw e
+      }
+      // FR-27.6, as the list export: without bills, outgoing documents only.
+      if (!readsKind(grantOf(user), 'bills')) {
+        if (body.direction === 'incoming' || body.docType === 'bill') return status(403, PURCHASES_REFUSED)
+        filter.direction = 'outgoing'
+      }
+      // One past the cap, read to tell "too many" from "exactly the cap".
+      const invoices = await exportedInvoices(filter, body.sortBy, body.sortOrder, MAX_ROWS + 1)
+      if (invoices.length === 0) return status(404, { message: 'No documents match the filter' })
+      if (invoices.length > MAX_ROWS) {
+        return status(422, {
+          code: 'too_many_documents',
+          max: MAX_ROWS,
+          message: `More than ${MAX_ROWS} documents match the filter, and one ZIP holds at most ${MAX_ROWS}. Narrow the filter (a shorter period) and export again.`,
+        })
+      }
+      return {
+        documents: invoices.map((d: any) => ({
+          _id: String(d._id),
+          invoiceNumber: d.invoiceNumber ?? '',
+          type: d.type,
+          direction: d.direction,
+          currency: d.currency,
+          status: d.status,
+          stockSource: d.stockSource?.marker ? { marker: String(d.stockSource.marker) } : null,
+        })),
+      }
+    },
+    {
+      isSignIn: true,
+      body: t.Object({
+        docType: t.Union([
+          t.Literal('invoice'),
+          t.Literal('proforma'),
+          t.Literal('offer'),
+          t.Literal('credit_note'),
+          t.Literal('debit_note'),
+          t.Literal('cash_sale'),
+          t.Literal('bill'),
+        ]),
+        direction: t.Optional(t.Union([t.Literal('outgoing'), t.Literal('incoming')])),
+        types: t.Optional(t.String()),
+        status: t.Optional(t.String()),
+        contactId: t.Optional(t.String()),
+        tags: t.Optional(t.Union([t.String(), t.Array(t.String())])),
+        startDate: t.Optional(t.String()),
+        endDate: t.Optional(t.String()),
+        sortBy: t.Optional(t.String()),
+        sortOrder: t.Optional(t.Union([t.Literal('asc'), t.Literal('desc')])),
       }),
     },
   )

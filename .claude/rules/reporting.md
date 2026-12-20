@@ -317,6 +317,14 @@ document (the PDF and the Excel sheet), on the order sheets, and on every mail t
   catch-all of everything not cash, card or cash on delivery, an unpaid bank invoice included, and the method lines
   add up to the Total. Bills and cash sales keep the split of what was PAID. `POST /invoicing/export/kind/:kind` passes
   no option and stays byte-compatible (FR-06).
+- **A list's Export: every compact column in detailed mode, and „Original / ZIP"** (#1431). The document fields the
+  compact list offers are the detailed list's too (`listModes: ['detailed']`, unticked; the Print dialog unchanged).
+  „Original / ZIP" (`ExportDialog`'s `zipOption`, ticked on open, excludes the cash pivot) zips each document's PRINT,
+  made in the page (`web/.../list-export-zip.ts`): `POST /invoicing/export/documents` names the list export's
+  documents (same filter and sort; more than 1000 is 422 `too_many_documents`, never cut), then one
+  `GET /export/:id` each, 3 at a time, as the row's „Печат" (last print settings, the type's line grid), stored by
+  `ui-shared/composables/zip.ts`. ⚠ Never one server request for the whole ZIP: Elysia cuts it at 30 s. ⚠ The e2e
+  helper `openExportDialog` unticks the ZIP; a test of the list's own file must too.
 - Tests: `unit/print-line-columns`, `unit/print-line-table`, `unit/print-line-layout` (Chrome),
   `unit/order-sheet-codes`, `integration/print-line-columns.flow`.
 
