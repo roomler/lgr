@@ -2045,11 +2045,21 @@ background tasks in flight, as the helper's own way back does (FR-20.120), and i
 a receipt is printing or how many background tasks run; an API that gives no answer within 5 s is said to the
 person, with a sale under way at a till then of unknown outcome, and the way back goes on after a second yes. The
 way back is written in the update state before it is made: the version left, the version gone back to, who asked,
-why, and the ask from the shop's page or the cloud it answers. Once the service is stopped for it, nothing leaves it
-stopped: a pointer that will not move is tried a second time and the service is then started on the version it still
-names, which the helper points again; a start refused after the stop is said plainly (the service is stopped, the
-helper starts it again, and how to start it by hand), the helper is started all the same, and its run starts the
-service before it watches anything, a minute apart while that is refused, for as long as its run lasts (below).
+why, and the ask from the shop's page or the cloud it answers. The person's command never stops the service itself:
+once the mark is written it starts the update helper, a service of its own, and from then on only follows what the
+helper does, read only, saying each step as it comes (the service stopping, which can wait for a Z report; pointed;
+the version that runs) and what the helper retries by itself; ended at any moment after the mark (a console closed,
+Ctrl-C, a session dropped) it changes nothing, and before the mark nothing has happened. The helper makes the way
+back as it makes any mark it finds: it waits for fiscal work and background tasks begun since (five minutes at most,
+never calling the way back off), stops the service, points it and restarts it; the version left's supervisor wakes
+it, a minute apart, while the mark stands, so a helper that could not be started takes it up within a minute.
+`lgr-server update apply` hands its switch to the helper the same way while the service runs; with nothing running
+there is no stop to wait for, and it points and starts the service itself. Once the service is stopped for it,
+nothing leaves it stopped: a pointer that will not move is tried a second time and the service is then started on
+the version it still names, which the helper points again; a start refused after the stop is said plainly by the
+status and by the person's command (the service does not run, the helper starts it again, and how to start it by
+hand), and the helper's run starts the service before it watches anything, a minute apart while that is refused,
+for as long as its run lasts (below).
 After any stop or restart of its own (a switch, its way back, a way back asked for, a return, a run that finds a
 switch half made), the helper makes the version the update state names serve, by one step and in one way: it reads
 what the state says must run, what the service is pointed at and what runs, where a service seen down is judged only
@@ -2059,10 +2069,17 @@ pointer that did not move: a pointing that failed is counted, said by the status
 which version the server keeps running), and tried again with no stop, a minute later and then at doubled waits,
 sixteen minutes at most, so a pointer that keeps failing restarts nothing and wakes nothing every minute. A refused
 start is never an error that ends the step: it is counted on the state with until when the run retries, said as it
-is, and retried at the same waits, and it never judges a version. What the status and `update back` say is what
-runs: on Linux a refused restart stops nothing, so the version before still runs and the service is not said to be
-stopped; on Windows a firewall rule that fails after the service was pointed at the version gone back to leaves the
-service on it, which is said, and the rule is set again by a later run. The version left goes on the failed list and stays
+is, and retried at the same waits, and it never judges a version, and nothing the helper writes before a start (a
+state that cannot be read or saved) keeps the start from being made. A restart accepted and then lost, which leaves
+another version answering while the service is pointed at the state's version, is owed: a later run restarts it
+again at the same waits, counted and said (`RESTART LOST n times`), and the supervisor's wake waits for it too; a
+service where nothing answers is not restarted (a person may have stopped it). What the status and the person's
+command say is what runs: on Linux a refused restart stops nothing, so the version before still runs and the service
+is not said to be stopped; on Windows a firewall rule that fails after the service was pointed at the version gone
+back to leaves the service on it, which is said as the rest of a pointing (never as a version not pointed at), and
+the rule is set again by a later run with no stop and no restart. A pointing failure ends with its cause: once the
+service names the state's version (a package's install or `update apply` pointed it), it is dropped, is never said
+again and holds no watch. The version left goes on the failed list and stays
 the known good one meanwhile: it stays on disk, the helper that runs is its own, no update is looked for, and no
 other version is switched to. The helper watches the version gone back to by the update's full numbers, five clean
 minutes and three crashes within ten, and never confirms it before those ten minutes have passed; when it passes, it
@@ -2114,8 +2131,9 @@ server and not revoked runs a desktop app below it, or one whose version is not 
 each such window counts toward the alarm after seven, and the reason names the till; a `HOME.json` there whose
 lines cannot be read holds it the same way, naming the file. `lgr-server update apply` judges the same line and
 refuses, naming the till; with no API to ask it says so and switches. A release whose fifth line is set is not
-promoted while the oldest master global talks to is older than the first release with this requirement (the promote
-check reads the line from the signed bundles), and global offers it only to a master that says, in its requests, that
+promoted while the oldest master global talks to is older than the first release with this requirement, 0.1.17 (the
+version its build first carries: the source said 0.1.16 before it), the promote check reading the line from the
+signed bundles, and global offers it only to a master that says, in its requests, that
 it runs that release or a later one, a pre-release read by its version without the tag: a master older than
 global's minimum stays connected for its updates.
 
