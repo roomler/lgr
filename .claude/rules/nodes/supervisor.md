@@ -408,6 +408,29 @@ authentication, and PAC off Windows.
     one. ⚠ A record of another version is open, never settled. ⚠ `LGR_MIGRATIONS_CONTRACT=hold` is also the
     API's word that its version is not settled (`verify.ts#toldSettled`); a waiting index is built at a
     start told `try`, not at the release (B51 adds that), and no code may rely on one.
+  - ⚠ **Every edge fails closed while the way back is open** (B46-W2): `migration_hold::decide` holds EVERY
+    start while `way_back_open()`, whatever version starts (one pointed to by hand included), as FR-20.123's
+    "at every start" says; `install::plan` refuses any version other than current, whatever
+    `current_is_whole` says (a damaged home is repaired by the same version's package, `Same`); and
+    `apply(First)` writes settled only when the state names no known good version (otherwise it keeps the
+    record of the same version, or opens a new one). ⚠ A missing `state.json` on a root with a version on
+    disk is `install::StateMissing`, never a state with nothing installed: it holds as an unreadable one
+    does, the status says so (`update.wayBack.stateMissing`), and `lgr-server update settle` ends it by
+    writing a settled record for the version whose API serves (refused while none serves, or the service
+    is pointed at another version). Only a package's first install reads it empty
+    (`UpdateState::load_for_install`, the version it just unpacked alone on disk).
+  - ⚠ **A migration that builds a unique index** (`createIndex` or `createIndexes` naming `unique`, in
+    `packages/migrations/src/migrations/`) builds it at the start that runs it, while the way back is
+    open: make it a contract step (`registry.ts#CONTRACT`, held until settled) or declare it with its
+    class in `unique-indexes.ts#MIGRATION_UNIQUE_INDEXES`; `unit/migration-unique-indexes.test.ts` fails
+    one that is neither. 0010 and 0025 are the settled baseline, which never grows; a released migration
+    is never edited. Spell the options where you call: a `unique` passed through a variable is not seen.
+    `uniqueIndexId` keys on `partialFilterExpression`, `collation` and `sparse` too, so a baseline index
+    whose options change counts as new.
+  - The days are dates of ONE machine's local clock: the helper counts by `updates::local_now`, the
+    supervisor wakes it by the same. A difference between the zones the two processes read costs only
+    hourly wakes for a date the helper does not count yet, never a wrong count (a date is counted once,
+    by the helper alone).
   - ⚠ Nothing is remembered between passes: that is what makes a raise safe to repeat and heals a
     crash between `last_known_good` and the raise. `state/compatibility.json` is for the status
     page's "since when", and no decision may read it.

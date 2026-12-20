@@ -1931,5 +1931,27 @@ wakes it and the API of that version serves, and settles it on the seventh, or o
 the way back is open the contract steps stay held, the compatibility version is not raised, a unique index that
 waits is not built, and no newer version is switched to; the status's `update.wayBack` and its `reason` say until
 when, and ride in the health frame. Every new unique index is declared as one of three
-(`packages/db/src/indexes/unique-indexes.ts`), against the 106 the models declared before. The coordinator granted
-B46 one test line each in `config.rs` and `stop_limit.rs` and the `update settle` lines in `main.rs`.
+(`packages/db/src/indexes/unique-indexes.ts`), against the 106 the models declared before.
+
+The review closed every edge the same way, failing closed while the way back is open: every start of the API is
+held then, whatever version starts; `install::plan` lets no other version in over a damaged current home, and a
+first install is settled only where the state names no known good version; a `state.json` missing beside a version
+on disk holds as an unreadable one does, until `lgr-server update settle` writes a settled record for the version
+that serves; a migration that builds a unique index is a contract step or declared
+(`unit/migration-unique-indexes.test.ts`, with 0010 and 0025 as the settled baseline); and a unique index's id keys
+on the options that change what is unique (`partialFilterExpression`, `collation`, `sparse`).
+
+The coordinator granted B46 these lines outside its paths, each for the reason named:
+- `packages/server/src/config.rs` and `packages/server/src/stop_limit.rs`: one `..Default::default()` in each one's
+  `UpdateState` test literal, which lists every field;
+- `packages/server/src/main.rs`: the `UpdateAction::Settle` variant and its dispatch beside `Commit`
+  (`lgr-server update settle`);
+- `.github/workflows/server-release.yml`: `update settle` right after `confirmed $v2`, in the Windows MSI step
+  (`& $exe update settle`, with its `Fail` guard) and in the Linux .deb step
+  (`sudo $root/installer/lgr-server update settle || fail ...`), because the lane installs a newer version next,
+  which B46 refuses until the way back is settled;
+- `packages/tests/src/integration/reference-feed.flow.test.ts` (the census): `unique-indexes.ts` counted once in
+  the catalogue list, since its baseline names the DIN catalogue's model, a name and no row;
+- `plan/fr-20/owners.toml`: B46's own new files on its list (`unique-indexes.ts` and the three tests);
+- `packages/tests/src/unit/migration-unique-indexes.test.ts`: the ratchet over `packages/migrations/src/migrations`,
+  with its baseline list, no released migration touched.

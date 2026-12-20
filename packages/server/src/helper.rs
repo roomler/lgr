@@ -962,7 +962,7 @@ fn extra_cas(own: Option<crate::https::ExtraCa>, configured: Result<Option<crate
 /// there is one to try (#952: what the last attempt says it was about).
 fn try_update(root: &Root, tried: &mut Option<String>) -> Result<bool> {
     // B46: no newer version while the way back is open, and so nothing asked of global for one.
-    if let Some(why) = UpdateState::load(root)?.way_back_open() {
+    if let Some(why) = held_back(root)? {
         tracing::info!(reason = %why, "no update now");
         return Ok(false);
     }
@@ -1485,9 +1485,20 @@ fn confirmed_today(state: &UpdateState, attempt: &Attempt, today: Option<time::D
 /// API that answers ok). None when nothing answers, or the API does not serve. ⚠ Until a handover
 /// makes two (B52, the design's row 87) that is the supervisor's own version.
 fn serving_version() -> Option<String> {
+    serving_version_at(&crate::ipc::default_endpoint())
+}
+
+/// [`serving_version`], asked of the supervisor at `endpoint`.
+fn serving_version_at(endpoint: &str) -> Option<String> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
-    let h = health(&rt, &crate::ipc::default_endpoint())?;
+    let h = health(&rt, endpoint)?;
     h.api_serving_secs.and(h.version)
+}
+
+/// B46: why [`try_update`] asks global for nothing now: the way back from the version known good is
+/// open. An error when the state cannot be read, or is missing on a root with versions on disk.
+fn held_back(root: &Root) -> Result<Option<String>> {
+    Ok(UpdateState::load(root)?.way_back_open())
 }
 
 /// B46: count `today` as a day the confirmed version ran on, when its API is the one that serves
@@ -1533,8 +1544,19 @@ pub fn settle() -> Result<i32> {
 
 /// What `update settle` does under the update lock, and what it says.
 fn settle_at(root: &Root, now: i64) -> Result<String> {
+    settle_with(root, now, &serving_version, &|| pointer::service_version(root))
+}
+
+/// [`settle_at`], with what it reads of the machine passed in: the version whose API serves
+/// ([`serving_version`]) and the version the service is pointed at (`pointer::service_version`).
+/// Both are read only for a state that is missing.
+fn settle_with(root: &Root, now: i64, serving: &dyn Fn() -> Option<String>, pointed: &dyn Fn() -> Option<String>) -> Result<String> {
     let _lock = Lock::take(root, Duration::from_secs(600))?;
-    let mut state = UpdateState::load(root)?;
+    let mut state = match UpdateState::load(root) {
+        Ok(state) => state,
+        Err(e) if UpdateState::is_missing(&e) => return settle_missing(root, now, serving(), pointed()),
+        Err(e) => return Err(e),
+    };
     match state.settle(now) {
         Err(why) => anyhow::bail!("{why}"),
         Ok(install::Settle::Already) => Ok(format!("{} is settled already: the way back to the version before is closed.", state.current)),
@@ -1548,6 +1570,29 @@ fn settle_at(root: &Root, now: i64) -> Result<String> {
             ))
         }
     }
+}
+
+/// B46-W2 F2: `update settle` on a root whose state is missing: a person's word that the version that
+/// serves is known good and settled, written as a new state, and logged. Refused while anything says
+/// a switch may be in flight: no API serves, the version that serves is not whole on disk, or the
+/// service is pointed at another version than the one that serves.
+fn settle_missing(root: &Root, now: i64, serving: Option<String>, pointed: Option<String>) -> Result<String> {
+    let Some(v) = serving else {
+        anyhow::bail!("the update state is missing, and no API serves now: start the service, and settle the version that serves once its API answers");
+    };
+    install::verify_home(&root.version_dir(&v)).with_context(|| format!("the update state is missing, and {v}, the version that serves, is not whole on disk: not settled"))?;
+    if let Some(p) = pointed.filter(|p| *p != v) {
+        anyhow::bail!("the update state is missing, and the service is pointed at {p} while {v} serves: a switch may be in flight; restart the service, and settle the version that serves after that");
+    }
+    let state = UpdateState {
+        current: v.clone(),
+        last_known_good: v.clone(),
+        confirmation: Some(install::Confirmation { version: v.clone(), at: now, days: vec![], settled_at: Some(now), settled_by: Some("person".into()) }),
+        ..Default::default()
+    };
+    state.save(root)?;
+    tracing::warn!(version = %v, "the update state was missing: written on a person's word, the version that serves known good and settled");
+    Ok(format!("The update state was missing: written now, {v}, the version that serves, known good and settled. The server runs the contract steps it held within seconds, and a newer version installs at the next open gate."))
 }
 
 /// FR-20 P1-2: what the running server says its data is compatible with, over its control channel.
@@ -1669,7 +1714,10 @@ fn install_package(root: &Root, bundle: &Path, data: &Path, start: bool, undoabl
     let _lock = Lock::take(root, Duration::from_secs(600))?;
     let installed = install::install_bundle(root, bundle)?;
     let v = installed.version().to_string();
-    let state = UpdateState::load(root)?;
+    // B46: the version just unpacked, alone on disk, is a first install; a state missing beside any
+    // other is refused as one that cannot be read (`UpdateState::load`).
+    let unpacked = matches!(installed, install::Installed::New(_)).then_some(v.as_str());
+    let state = UpdateState::load_for_install(root, unpacked)?;
     if undoable {
         let undo = Undo { before: state.clone(), made: matches!(installed, install::Installed::New(_)).then(|| v.clone()) };
         std::fs::write(undo_file(root), serde_json::to_string_pretty(&undo)?)?;
@@ -3856,5 +3904,90 @@ mod tests {
         let c = UpdateState::load(&root).unwrap().confirmation.unwrap();
         assert_eq!((c.settled_at, c.settled_by.as_deref()), (Some(20), Some("person")));
         assert!(settle_at(&root, 30).unwrap().contains("settled already"));
+    }
+
+    /// B46-W2 F2: `update settle` on a root whose state is missing writes a settled record for the
+    /// version that serves, as a person's act; refused while no API serves, while the service is
+    /// pointed at another version (a switch in flight), or when the version that serves is not whole.
+    #[test]
+    fn update_settle_writes_a_missing_state_for_the_version_that_serves() {
+        let (_dir, root) = installed(&HOMES[..3], &runs("1.1.0"));
+        std::fs::remove_file(root.state_file()).unwrap();
+        assert!(UpdateState::is_missing(&UpdateState::load(&root).unwrap_err()));
+        let some = |v: &'static str| move || Some(v.to_string());
+        let refused = settle_with(&root, 10, &|| None, &some("1.1.0")).unwrap_err().to_string();
+        assert!(refused.contains("no API serves now"), "{refused}");
+        let refused = settle_with(&root, 10, &some("1.1.0"), &some("1.0.0")).unwrap_err().to_string();
+        assert!(refused.contains("pointed at 1.0.0 while 1.1.0 serves"), "{refused}");
+        let refused = format!("{:#}", settle_with(&root, 10, &some("1.2.0"), &some("1.2.0")).unwrap_err());
+        assert!(refused.contains("not whole on disk"), "{refused}");
+        // Nothing was written by a refusal.
+        assert!(!root.state_file().exists());
+        let said = settle_with(&root, 20, &some("1.1.0"), &some("1.1.0")).unwrap();
+        assert!(said.starts_with("The update state was missing: written now, 1.1.0"), "{said}");
+        let s = UpdateState::load(&root).unwrap();
+        assert_eq!((s.current.as_str(), s.last_known_good.as_str(), s.attempting.is_none()), ("1.1.0", "1.1.0", true));
+        assert_eq!(s.way_back("1.1.0"), install::WayBack::Settled);
+        let c = s.confirmation.unwrap();
+        assert_eq!((c.version.as_str(), c.settled_at, c.settled_by.as_deref()), ("1.1.0", Some(20), Some("person")));
+        // No pointer read (an unknown one) is no switch in flight.
+        std::fs::remove_file(root.state_file()).unwrap();
+        assert!(settle_with(&root, 30, &some("1.1.0"), &|| None).is_ok());
+    }
+
+    /// B46-W2 F5: `try_update` returns before any network call while the way back is open
+    /// ([`held_back`]); settled, it goes on; a state missing on a versioned root is an error, never
+    /// a go.
+    #[test]
+    fn the_automatic_update_asks_global_for_nothing_while_the_way_back_is_open() {
+        let t = tempfile::tempdir().unwrap();
+        let root = Root(t.path().to_path_buf());
+        confirmed_on_disk(&root, Some(dec(1)));
+        assert!(held_back(&root).unwrap().is_some_and(|why| why.contains("way back from 1.1.0 to 1.0.0 stays open")));
+        // `try_update` itself: false at once, and nothing tried.
+        let mut tried = None;
+        assert!(!try_update(&root, &mut tried).unwrap());
+        assert_eq!(tried, None);
+        settle_at(&root, 20).unwrap();
+        assert_eq!(held_back(&root).unwrap(), None);
+        std::fs::remove_file(root.state_file()).unwrap();
+        std::fs::create_dir_all(root.version_dir("1.1.0")).unwrap();
+        assert!(UpdateState::is_missing(&held_back(&root).unwrap_err()));
+    }
+
+    /// B46-W2 F5: the version whose API serves, by a real supervisor channel: its `homeVersion` beside
+    /// an API that answers ok; nothing while the API does not serve, or nothing answers.
+    #[test]
+    fn the_version_that_serves_is_the_supervisors_while_its_api_answers() {
+        let nowhere = if cfg!(windows) { r"\\.\pipe\lgr-server-nobody-serves".to_string() } else { std::env::temp_dir().join("lgr-server-nobody-serves.sock").display().to_string() };
+        assert_eq!(serving_version_at(&nowhere), None);
+        for (api_ok, want) in [(true, Some("1.1.0".to_string())), (false, None)] {
+            let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+            let endpoint = if cfg!(windows) {
+                format!(r"\\.\pipe\lgr-server-serving-test-{}-{api_ok}", std::process::id())
+            } else {
+                std::env::temp_dir().join(format!("lgr-server-serving-test-{}-{api_ok}.sock", std::process::id())).display().to_string()
+            };
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::ipc::Call>(4);
+            let serve_at = endpoint.clone();
+            rt.spawn(async move {
+                let _ = crate::ipc::serve(&serve_at, tx).await;
+            });
+            rt.spawn(async move {
+                while let Some((_, answer)) = rx.recv().await {
+                    let _ = answer.send(crate::ipc::Response::status(serde_json::json!({ "uptimeSecs": 400, "homeVersion": "1.1.0", "api": { "ok": api_ok, "uptimeSecs": 390 } })));
+                }
+            });
+            // Asked until the channel answers: an API that does not serve answers too, with nothing.
+            let mut got = None;
+            for _ in 0..50 {
+                if health(&rt, &endpoint).is_some() {
+                    got = serving_version_at(&endpoint);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert_eq!(got, want, "api ok: {api_ok}");
+        }
     }
 }

@@ -67,6 +67,24 @@ describe('B46: every new unique index says which of the three it is', () => {
     expect(uniqueIndexProblems([probe('Probe', { orgId: 1, saleKey: 1 }, waitsForSettled({ unique: true }))], [], old, [])[0]).toContain('nothing would build it')
   })
 
+  it('a baseline index whose filter, collation or sparseness changes counts as new: those options change what is unique', () => {
+    const key = { orgId: 1 as const, saleKey: 1 as const }
+    const was = { unique: true, partialFilterExpression: { saleKey: { $type: 'string' } } }
+    const old = new Set([uniqueIndexId('Probe', key, was)])
+    expect(uniqueIndexProblems([probe('Probe', key, was)], [], old, [])).toEqual([])
+    // A name or another option that changes nothing of what is unique: the same index.
+    expect(uniqueIndexProblems([probe('Probe', key, { ...was, name: 'renamed', background: true })], [], old, [])).toEqual([])
+    for (const changed of [
+      { unique: true },
+      { unique: true, partialFilterExpression: { saleKey: { $exists: true } } },
+      { ...was, collation: { locale: 'bg', strength: 2 } },
+      { ...was, sparse: true },
+    ]) {
+      expect(uniqueIndexProblems([probe('Probe', key, changed)], [], old, [])[0]).toContain('a new unique index that does not say which it is')
+    }
+    expect(uniqueIndexId('Probe', key, { unique: true, sparse: true, collation: { locale: 'bg' } })).toBe('Probe {"orgId":1,"saleKey":1} {"collation":{"locale":"bg"},"sparse":true}')
+  })
+
   it('the API is told settled by its supervisor: hold is not, try and no word are, and a word it does not know is not', () => {
     expect(toldSettled({ LGR_MIGRATIONS_CONTRACT: 'hold' })).toBe(false)
     expect(toldSettled({ LGR_MIGRATIONS_CONTRACT: 'later' })).toBe(false)

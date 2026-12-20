@@ -558,13 +558,64 @@ pub fn now_secs() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+/// B46 (FR-20.123): no `state.json` on a root that has versions on disk. Not read as a state with
+/// nothing installed: that would tell the API `try` (its contract steps would run while a way back
+/// may be open) and let a newer version in as a first install. It is held as a state that cannot be
+/// read is, until `lgr-server update settle` writes one for the version that serves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateMissing {
+    pub file: PathBuf,
+    /// The versions on disk, newest first.
+    pub on_disk: Vec<String>,
+}
+
+impl std::fmt::Display for StateMissing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} is missing while {} is on disk: held as a state that cannot be read (contract steps held, no update); `lgr-server update settle` writes it for the version that serves",
+            self.file.display(),
+            self.on_disk.join(", ")
+        )
+    }
+}
+
+impl std::error::Error for StateMissing {}
+
+/// B46: the status's short word for a missing state (what global keeps of a reason: 160 characters).
+pub const STATE_MISSING_REASON: &str = "the update state is missing: contract steps held, no update; `lgr-server update settle` writes it for the version that serves";
+
 impl UpdateState {
+    /// The state, or an error when it cannot be read. ⚠ B46: a missing file is a state with nothing
+    /// installed only where no version is on disk; on a root that has one it is [`StateMissing`].
     pub fn load(root: &Root) -> Result<Self> {
+        Self::load_beside(root, None)
+    }
+
+    /// [`UpdateState::load`] for a package's install, right after it unpacked `unpacked` new: that
+    /// version alone on disk is a first install, not a lost state.
+    pub fn load_for_install(root: &Root, unpacked: Option<&str>) -> Result<Self> {
+        Self::load_beside(root, unpacked)
+    }
+
+    fn load_beside(root: &Root, unpacked: Option<&str>) -> Result<Self> {
         match std::fs::read_to_string(root.state_file()) {
             Ok(t) => serde_json::from_str(&t).with_context(|| format!("{} is damaged", root.state_file().display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let on_disk: Vec<String> = root.installed().into_iter().filter(|v| Some(v.as_str()) != unpacked).collect();
+                if on_disk.is_empty() {
+                    Ok(Self::default())
+                } else {
+                    Err(anyhow::Error::new(StateMissing { file: root.state_file(), on_disk }))
+                }
+            }
             Err(e) => Err(e).with_context(|| format!("reading {}", root.state_file().display())),
         }
+    }
+
+    /// B46: whether `e` is a [`StateMissing`].
+    pub fn is_missing(e: &anyhow::Error) -> bool {
+        e.downcast_ref::<StateMissing>().is_some()
     }
 
     /// Written beside the file, flushed and renamed over it: a crash or a power cut leaves the old
@@ -763,6 +814,14 @@ pub fn plan(state: &UpdateState, candidate: &str, current_exists: bool) -> Plan 
         return Plan::Refused(format!("{candidate:?} is not a version"));
     }
     if state.current.is_empty() || !current_exists {
+        // B46: a damaged current home is no first install while the way back is open: a newer version
+        // put in its place would close it, unwatched. What repairs it is the same version's package
+        // (`install_bundle` replaces the home, and the plan is then `Same`).
+        if candidate != state.current {
+            if let Some(why) = state.way_back_open() {
+                return Plan::Refused(format!("{candidate} is not switched to while {why}; a damaged {} is repaired by its own package", state.current));
+            }
+        }
         return Plan::First;
     }
     if candidate == state.current {
@@ -793,12 +852,21 @@ pub fn apply(state: &UpdateState, candidate: &str, plan: &Plan, by: &str) -> Upd
     let mut s = state.clone();
     match plan {
         Plan::First => {
+            // B46: settled at once only where the state names no known good version: a real first
+            // install, with nothing to go back to. Over a known good version (a damaged home planned
+            // as first) its record is kept when it names the same version, and is otherwise a new one,
+            // open: never settled by an install.
+            let known = !s.last_known_good.is_empty();
+            let same = known && s.last_known_good == candidate;
             s.current = candidate.to_string();
             s.last_known_good = candidate.to_string();
             s.attempting = None;
-            // B46: nothing to go back to, so nothing to keep open.
             let now = now_secs();
-            s.confirmation = Some(Confirmation { version: candidate.to_string(), at: now, days: vec![], settled_at: Some(now), settled_by: Some("install".into()) });
+            if !known {
+                s.confirmation = Some(Confirmation { version: candidate.to_string(), at: now, days: vec![], settled_at: Some(now), settled_by: Some("install".into()) });
+            } else if !same {
+                s.confirmation = Some(Confirmation { version: candidate.to_string(), at: now, ..Default::default() });
+            }
         }
         Plan::Attempt { from } => {
             s.attempting = Some(Attempt { version: candidate.to_string(), from: from.clone(), at: now_secs(), by: by.to_string() });
@@ -1097,8 +1165,61 @@ mod tests {
         assert_eq!(plan(&s, "0.3.0", true), Plan::Attempt { from: "0.2.0".into() });
     }
 
+    /// B46-W2 F1: a damaged current home over an open way back is no first install. A newer version
+    /// is refused, whatever `current_exists` says; the same version's package repairs it and keeps
+    /// the record; and an install over a known good version never writes settled.
+    #[test]
+    fn a_damaged_home_lets_no_newer_version_in_while_the_way_back_is_open() {
+        let mut s = just_confirmed();
+        s.count_day("0.2.0", dec(1), 10);
+        for whole in [true, false] {
+            assert!(matches!(plan(&s, "0.3.0", whole), Plan::Refused(why) if why.contains("way back from 0.2.0 to 0.1.0 stays open")), "whole: {whole}");
+        }
+        // The same version: a first install of what runs, and its record, open, is kept.
+        assert_eq!(plan(&s, "0.2.0", false), Plan::First);
+        let repaired = apply(&s, "0.2.0", &Plan::First, "package");
+        assert_eq!(repaired.confirmation, s.confirmation);
+        assert!(matches!(repaired.way_back("0.2.0"), WayBack::Open { days } if days.len() == 1));
+        // Settled, a damaged home takes a newer version as a first install: its way back opens, and
+        // is never settled by the install.
+        let mut settled = s.clone();
+        settled.settle(20).unwrap();
+        assert_eq!(plan(&settled, "0.3.0", false), Plan::First);
+        let next = apply(&settled, "0.3.0", &Plan::First, "package");
+        assert_eq!(next.way_back("0.3.0"), WayBack::Open { days: vec![] });
+        assert!(next.way_back_open().is_some());
+        // A state from before B46 (no record) over a damaged home: the same.
+        assert_eq!(apply(&state("0.2.0", "0.2.0"), "0.3.0", &Plan::First, "package").way_back("0.3.0"), WayBack::Open { days: vec![] });
+    }
+
+    /// B46-W2 F2: no state on a root that has versions on disk is no state with nothing installed: it
+    /// is held as a state that cannot be read. A package's first install, whose version alone is on
+    /// disk, still reads an empty state.
+    #[test]
+    fn a_missing_state_on_a_versioned_root_is_not_read_as_nothing_installed() {
+        let t = tempfile::tempdir().unwrap();
+        let root = Root(t.path().to_path_buf());
+        // Nothing on disk: nothing installed.
+        assert_eq!(UpdateState::load(&root).unwrap(), UpdateState::default());
+        std::fs::create_dir_all(root.version_dir("0.1.0")).unwrap();
+        let e = UpdateState::load(&root).unwrap_err();
+        assert!(UpdateState::is_missing(&e), "{e:#}");
+        assert!(format!("{e:#}").contains("0.1.0 is on disk") && format!("{e:#}").contains("update settle"), "{e:#}");
+        // What a package just unpacked, alone on disk: a first install.
+        assert_eq!(UpdateState::load_for_install(&root, Some("0.1.0")).unwrap(), UpdateState::default());
+        // Beside another version: a lost state, never a first install.
+        assert!(UpdateState::is_missing(&UpdateState::load_for_install(&root, Some("0.2.0")).unwrap_err()));
+        assert!(UpdateState::is_missing(&UpdateState::load_for_install(&root, None).unwrap_err()));
+        // A damaged one is no missing one.
+        std::fs::create_dir_all(root.update()).unwrap();
+        std::fs::write(root.state_file(), "{").unwrap();
+        assert!(!UpdateState::is_missing(&UpdateState::load(&root).unwrap_err()));
+        assert!(STATE_MISSING_REASON.chars().count() <= 160);
+    }
+
     #[test]
     fn a_first_install_is_settled_at_once_and_a_state_from_before_b46_is_settled() {
+        assert_eq!(plan(&UpdateState::default(), "0.1.0", false), Plan::First);
         let s = apply(&UpdateState::default(), "0.1.0", &Plan::First, "package");
         assert_eq!(s.way_back("0.1.0"), WayBack::Settled);
         assert_eq!(s.confirmation.as_ref().and_then(|c| c.settled_by.clone()).as_deref(), Some("install"));

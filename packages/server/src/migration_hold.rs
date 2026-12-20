@@ -62,8 +62,11 @@ impl Decision {
 
 /// What a start of `version` does, by the helper's state. A state that cannot be read holds: a held
 /// contract step costs nothing the new code reads, and one applied under a watch is what this prevents.
-/// B46: so does a confirmed version that is not settled: the way back to the version before is open,
-/// and a contract step would leave it data it cannot read (the design's rows 14 and 15).
+/// B46: so does every start while the way back from the version known good is open, whatever version
+/// starts (FR-20.123, "at every start"): the version before may run on the data again until it is
+/// settled, and a contract step would leave it data it cannot read (the design's rows 14 and 15). A
+/// version pointed to by hand while another's way back is open (the way back itself, until B47) is
+/// held too. And a state missing on a root with versions on disk cannot be read (`UpdateState::load`).
 ///
 /// ⚠ `version` is the supervisor's own (`config.rs#update_env`), which is the API's it starts until a
 /// handover makes them two: B52 judges it by the API's (the design's row 87).
@@ -71,7 +74,7 @@ pub fn decide(state: &anyhow::Result<UpdateState>, version: &str) -> Decision {
     match state {
         Err(_) => Decision { hold: true, failed: vec![] },
         Ok(s) => Decision {
-            hold: watched(s, version) || open(s, version),
+            hold: watched(s, version) || s.way_back_open().is_some(),
             // A version that runs is not one gone back from, whatever an old record says: its own steps
             // would otherwise be applied again at every start.
             failed: s.failed.iter().map(|f| f.version.clone()).filter(|v| !v.is_empty() && v != version).collect(),
@@ -92,11 +95,6 @@ fn watched(s: &UpdateState, version: &str) -> bool {
 /// This version ran cleanly through its confirmation.
 pub(crate) fn confirmed(s: &UpdateState, version: &str) -> bool {
     !watched(s, version) && s.last_known_good == version
-}
-
-/// B46: this version is confirmed and the way back from it is still open.
-fn open(s: &UpdateState, version: &str) -> bool {
-    matches!(s.way_back(version), crate::install::WayBack::Open { .. })
 }
 
 /// B46: confirmed AND settled: what the release of the contract steps waits for.
@@ -253,6 +251,31 @@ mod tests {
             s.count_day("0.1.14", time::Date::from_calendar_date(2026, time::Month::December, day).unwrap(), 10);
         }
         assert!(!decide(&Ok(s), "0.1.14").hold);
+    }
+
+    /// B46-W2 F4: while the way back from the version known good is open, every start is held, whatever
+    /// version starts: the version before pointed to by hand (the way back itself), or any other.
+    #[test]
+    fn every_start_is_held_while_the_way_back_is_open_whatever_the_version() {
+        let open = confirmed_on("0.1.14", 3, None);
+        for version in ["0.1.14", "0.1.12", "0.1.13", "0.1.15"] {
+            assert!(decide(&Ok(open.clone()), version).hold, "{version}");
+        }
+        // Settled: a version pointed to by hand runs its contract steps, as before B46.
+        let settled = confirmed_on("0.1.14", 7, Some("days"));
+        assert!(!decide(&Ok(settled), "0.1.12").hold);
+    }
+
+    /// B46-W2 F2: no state on a root with versions on disk holds, as a state that cannot be read does;
+    /// a root with none (nothing installed yet) does not.
+    #[test]
+    fn a_missing_state_on_a_versioned_root_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().to_path_buf());
+        assert!(!decide(&UpdateState::load(&root), "0.1.14").hold);
+        std::fs::create_dir_all(root.version_dir("0.1.14")).unwrap();
+        let d = decide(&UpdateState::load(&root), "0.1.14");
+        assert_eq!((d.hold, d.contract()), (true, "hold"));
     }
 
     #[tokio::test]

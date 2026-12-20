@@ -323,6 +323,51 @@ pub fn day_to_count(state: Option<&UpdateState>, running: &str, today: Option<ti
     }
 }
 
+/// B46: the date to wake the helper for now ([`day_to_count`]), at most once an hour for the same
+/// date: `last` is the date it was last woken for, and how long ago. A new date wakes it at once.
+pub fn day_wake_due(state: Option<&UpdateState>, running: &str, today: Option<time::Date>, last: Option<(time::Date, Duration)>) -> Option<time::Date> {
+    let date = day_to_count(state, running, today)?;
+    last.is_none_or(|(d, ago)| d != date || ago >= WAKE_EVERY).then_some(date)
+}
+
+/// What the loop does with the version on offer, at one look ([`offer_step`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OfferStep<'a> {
+    Nothing,
+    /// Wake the helper for it.
+    Wake(&'a str),
+    /// A window a till kept it out of: counted against the tills.
+    Count(&'a str),
+}
+
+/// What the loop does with `candidate`: `held` (a version a package installed waits for its start, or
+/// B46's way back is open) does nothing with any offer, nor counts a window against the tills; a
+/// SUPTO version that waits neither; an open gate wakes the helper, at most once an hour for one
+/// version (`last_wake`: the version last woken for, and how long ago); a till that keeps the gate
+/// closed counts the window.
+pub fn offer_step<'a>(candidate: Option<&'a Candidate>, gate: &Gate, held: bool, last_wake: Option<(&str, Duration)>) -> OfferStep<'a> {
+    match (candidate, gate) {
+        _ if held => OfferStep::Nothing,
+        // FR-20.50: not before its declaration, whatever the gate says; nothing is counted.
+        (None, _) | (Some(Candidate { supto_waiting: Some(_), .. }), _) => OfferStep::Nothing,
+        (Some(Candidate { version: v, .. }), Gate::Open) => {
+            if last_wake.is_none_or(|(w, ago)| w != v || ago >= WAKE_EVERY) {
+                OfferStep::Wake(v)
+            } else {
+                OfferStep::Nothing
+            }
+        }
+        (Some(Candidate { version: v, .. }), Gate::Closed { busy: true, .. }) => OfferStep::Count(v),
+        (Some(_), Gate::Closed { .. }) => OfferStep::Nothing,
+    }
+}
+
+/// B46-W2 F2: what the status says while the update state is missing on a root with versions on disk
+/// (`install::StateMissing`): held, why, and how it ends.
+pub fn missing_way_back(running: &str) -> serde_json::Value {
+    serde_json::json!({ "version": running, "confirmed": false, "settled": false, "stateMissing": true, "reason": install::STATE_MISSING_REASON })
+}
+
 /// B46: the day the way back closes at the earliest, if the version runs every day from `today` on.
 pub fn open_until(days: &[String], today: time::Date) -> time::Date {
     let left = install::SETTLE_DAYS.saturating_sub(days.len()).max(1);
@@ -361,6 +406,9 @@ pub fn way_back_of(state: Option<&UpdateState>, running: &str, today: Option<tim
 /// B46: the reason the status gives while the way back is open: short enough for what global keeps
 /// of it (160 characters).
 fn open_reason(way_back: &serde_json::Value) -> Option<String> {
+    if way_back["stateMissing"] == true {
+        return Some(install::STATE_MISSING_REASON.to_string());
+    }
     if way_back["confirmed"] != true || way_back["settled"] != false {
         return None;
     }
@@ -670,39 +718,35 @@ impl Updates {
                 continue;
             }
             let (gate, day) = self.gate_now(sup.api_control()).await;
-            let state = self.root.as_ref().and_then(|r| UpdateState::load(r).ok());
+            let loaded = self.root.as_ref().map(UpdateState::load);
+            let missing = matches!(&loaded, Some(Err(e)) if UpdateState::is_missing(e));
+            let state = loaded.and_then(Result::ok);
             // #1062: a version a package installed, waiting for the service's next start. The helper
             // is not woken for it, nor for anything newer, and no window is counted against the tills.
             let waiting = installed_by_package_waiting(state.as_ref(), &self.running);
             // B46: the way back from the version that runs. While it is open the helper is woken once
             // for each date not yet counted, and never for a newer version.
             let today = local_now().map(|(d, _)| d);
-            let way_back = way_back_of(state.as_ref(), &self.running, today);
+            // B46-W2 F2: a state missing on a versioned root is held, and the status says so.
+            let way_back = if missing { missing_way_back(&self.running) } else { way_back_of(state.as_ref(), &self.running, today) };
             let open = open_reason(&way_back).is_some();
-            if let Some(date) = day_to_count(state.as_ref(), &self.running, today) {
-                if last_day_wake.as_ref().is_none_or(|(d, at)| *d != date || at.elapsed() >= WAKE_EVERY) {
-                    tracing::info!(version = %self.running, %date, "a day the confirmed version runs on, not yet counted: waking the update helper");
+            if let Some(date) = day_wake_due(state.as_ref(), &self.running, today, last_day_wake.map(|(d, at)| (d, at.elapsed()))) {
+                tracing::info!(version = %self.running, %date, "a day the confirmed version runs on, not yet counted: waking the update helper");
+                match crate::pointer::wake_helper(&self.registrar.data) {
+                    Ok(()) => last_day_wake = Some((date, Instant::now())),
+                    Err(e) => tracing::error!(error = %format!("{e:#}"), "the update helper could not be woken"),
+                }
+            }
+            match offer_step(candidate.as_ref(), &gate, waiting.is_some() || open, last_wake.as_ref().map(|(w, at, _)| (w.as_str(), at.elapsed()))) {
+                OfferStep::Nothing => {}
+                OfferStep::Wake(v) => {
+                    tracing::info!(version = %v, "an update is available and nothing is in its way: waking the update helper");
                     match crate::pointer::wake_helper(&self.registrar.data) {
-                        Ok(()) => last_day_wake = Some((date, Instant::now())),
+                        Ok(()) => last_wake = Some((v.to_string(), Instant::now(), install::now_secs())),
                         Err(e) => tracing::error!(error = %format!("{e:#}"), "the update helper could not be woken"),
                     }
                 }
-            }
-            match (&candidate, &gate) {
-                _ if waiting.is_some() || open => {}
-                // FR-20.50: not before its declaration, whatever the gate says; nothing is counted.
-                (None, _) | (Some(Candidate { supto_waiting: Some(_), .. }), _) => {}
-                (Some(Candidate { version: v, .. }), Gate::Open) => {
-                    let due = last_wake.as_ref().is_none_or(|(w, at, _)| w != v || at.elapsed() >= WAKE_EVERY);
-                    if due {
-                        tracing::info!(version = %v, "an update is available and nothing is in its way: waking the update helper");
-                        match crate::pointer::wake_helper(&self.registrar.data) {
-                            Ok(()) => last_wake = Some((v.clone(), Instant::now(), install::now_secs())),
-                            Err(e) => tracing::error!(error = %format!("{e:#}"), "the update helper could not be woken"),
-                        }
-                    }
-                }
-                (Some(Candidate { version: v, .. }), Gate::Closed { busy: true, .. }) => {
+                OfferStep::Count(v) => {
                     if let Some(day) = day {
                         let blocked = deferrals.record(v, day);
                         if let Some(dir) = self.deferrals_file.parent() {
@@ -714,7 +758,6 @@ impl Updates {
                         }
                     }
                 }
-                (Some(_), Gate::Closed { .. }) => {}
             }
             // #952: what the helper made of its last attempt, for this candidate.
             let last = self.root.as_ref().and_then(LastAttempt::load);
@@ -959,6 +1002,59 @@ mod tests {
             s.count_day("0.1.913", date(2026, 12, *d), 10);
         }
         s
+    }
+
+    /// B46-W2 F5: the loop's wake for a day: at once for a date not woken for, again for the same date
+    /// only after an hour (a helper run that did not count it), never for a date counted.
+    #[test]
+    fn the_loop_wakes_the_helper_for_a_day_at_most_hourly() {
+        let s = confirmed_with(&[1, 2]);
+        let today = Some(date(2026, 12, 3));
+        assert_eq!(day_wake_due(Some(&s), "0.1.913", today, None), Some(date(2026, 12, 3)));
+        // Woken for it a minute ago: not again; an hour ago: again.
+        assert_eq!(day_wake_due(Some(&s), "0.1.913", today, Some((date(2026, 12, 3), Duration::from_secs(60)))), None);
+        assert_eq!(day_wake_due(Some(&s), "0.1.913", today, Some((date(2026, 12, 3), WAKE_EVERY))), Some(date(2026, 12, 3)));
+        // Woken a minute ago for yesterday: today wakes it at once.
+        assert_eq!(day_wake_due(Some(&s), "0.1.913", today, Some((date(2026, 12, 2), Duration::from_secs(60)))), Some(date(2026, 12, 3)));
+        // A date counted: never.
+        assert_eq!(day_wake_due(Some(&s), "0.1.913", Some(date(2026, 12, 2)), None), None);
+    }
+
+    /// B46-W2 F5: while the way back is open (or a package's version waits) a newer offer is skipped:
+    /// the helper is not woken for it, at an open gate, and no window is counted against the tills.
+    #[test]
+    fn a_newer_offer_is_skipped_while_the_way_back_is_open() {
+        let c = candidate("0.1.914");
+        let busy = Gate::Closed { reason: "a till is open".into(), busy: true };
+        assert_eq!(offer_step(Some(&c), &Gate::Open, true, None), OfferStep::Nothing);
+        assert_eq!(offer_step(Some(&c), &busy, true, None), OfferStep::Nothing);
+        // Not held: woken at an open gate, at most hourly for one version; a till's window is counted.
+        assert_eq!(offer_step(Some(&c), &Gate::Open, false, None), OfferStep::Wake("0.1.914"));
+        assert_eq!(offer_step(Some(&c), &Gate::Open, false, Some(("0.1.914", Duration::from_secs(60)))), OfferStep::Nothing);
+        assert_eq!(offer_step(Some(&c), &Gate::Open, false, Some(("0.1.914", WAKE_EVERY))), OfferStep::Wake("0.1.914"));
+        assert_eq!(offer_step(Some(&c), &Gate::Open, false, Some(("0.1.913", Duration::from_secs(60)))), OfferStep::Wake("0.1.914"));
+        assert_eq!(offer_step(Some(&c), &busy, false, None), OfferStep::Count("0.1.914"));
+        assert_eq!(offer_step(Some(&c), &Gate::closed("the clock"), false, None), OfferStep::Nothing);
+        assert_eq!(offer_step(None, &Gate::Open, false, None), OfferStep::Nothing);
+        // What the loop passes as held: the way back's reason, from the status it builds.
+        let open = way_back_of(Some(&confirmed_with(&[1])), "0.1.913", Some(date(2026, 12, 1)));
+        assert!(open_reason(&open).is_some());
+        let mut settled = confirmed_with(&[1]);
+        settled.settle(20).unwrap();
+        assert!(open_reason(&way_back_of(Some(&settled), "0.1.913", Some(date(2026, 12, 1)))).is_none());
+    }
+
+    /// B46-W2 F2: a state missing on a versioned root: the status says it is held, why, and how it ends,
+    /// within what global keeps of a reason, and a newer offer is deferred.
+    #[test]
+    fn the_status_says_a_missing_state_holds_and_how_it_ends() {
+        let w = missing_way_back("0.1.913");
+        let reason = open_reason(&w).unwrap();
+        assert!(reason.contains("missing") && reason.contains("update settle"), "{reason}");
+        assert!(reason.chars().count() <= 160);
+        let (c, d) = (candidate("0.1.914"), Deferrals::default());
+        let s = status_of(&Look { way_back: &w, running: "0.1.913", ..look(Some(&c), &Gate::Open, &d, None, None) });
+        assert_eq!((s["state"].as_str(), s["reason"].as_str(), s["wayBack"]["stateMissing"].as_bool()), (Some("deferred"), Some(reason.as_str()), Some(true)));
     }
 
     #[test]

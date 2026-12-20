@@ -545,6 +545,7 @@ paths = [
   "lgr:packages/db/src/indexes/unique-indexes.ts",
   "lgr:packages/tests/src/unit/unique-indexes.test.ts",
   "lgr:packages/tests/src/integration/waiting-index.flow.test.ts",
+  "lgr:packages/tests/src/unit/migration-unique-indexes.test.ts",
 ]
 
 [blocks.B47]
