@@ -480,13 +480,13 @@ authentication, and PAC off Windows.
   hold, so the client is seen as any other. A request that is not held (the API there, no hold on) streams its body
   as before.
   While it is collected a held body takes about twice its size in memory: about 2 × 256 KiB at most, per request.
-- ⚠ **A known limit: a client that sends anything after a held request's body is not watched: its close is seen only
-  when the request is sent.** hyper (1.12, `conn.rs` `mid_message_detect_eof`) looks for the close only while its read
-  buffer is empty, and a pipelined request or a stray CRLF stays in it, so the held request goes to the API at the
-  release. Left so in B49: no LGR client pipelines (browsers do not, the desktop's proxy is a hyper client), and the
-  sale's `Idempotency-Key` backs the rest. `ingress.rs#pipelined_client_close_is_not_seen_known_limit` pins it as it
-  is (the request behind it never reached the API, on Windows and Linux); a fix (a watcher of the raw socket's FIN)
-  flips that test.
+- ⚠ **A held request's client is watched below hyper (`ingress::ClientWatch`, #1404)**: hyper (1.12,
+  `mid_message_detect_eof`) looks for the close only while its read buffer is empty, and a pipelined request or a stray
+  CRLF stays in it. From the hold's start until the API's port took it (`forward`'s `Watching`), the socket is asked,
+  never read: Linux `poll` for `POLLRDHUP`, woken by a duplicate on the reactor (`AsyncFd`, edge-triggered); Windows
+  `WSAPoll` for `POLLHUP` every 50 ms (AFD's readiness wakes for unread data without end). Both see a FIN behind unread
+  bytes. Gone, `serve_connection` drops the connection: the request unsent, nothing behind it read. Never `peek` for
+  it: a peek sees the data, not the FIN behind it.
 - ⚠ **The log line the node lane reads is `ingress::DROPPED_WORDS`, at info**: "a held request was dropped, never
   sent: its client went". `ingress.rs#the_log_says_at_info_that_a_held_request_was_dropped_never_sent` pins both;
   change neither without the lane. ⚠ It is logged for more than a client gone: for a chunked body that is malformed,
