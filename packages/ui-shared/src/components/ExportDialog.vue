@@ -16,8 +16,8 @@
               <v-radio label="Excel (.xlsx)" value="xlsx" />
             </v-radio-group>
           </v-col>
-          <!-- Modes are meaningless for the per-product pivot — hidden while aggregating. -->
-          <v-col v-if="!aggregated" cols="12" md="6">
+          <!-- Modes are meaningless for the per-product pivot and for the documents' own prints — hidden for both. -->
+          <v-col v-if="!aggregated && !zipped" cols="12" md="6">
             <v-radio-group v-model="mode" :label="$t ? $t('common.mode') : 'Mode'" density="compact" inline hide-details>
               <v-radio :label="$t ? $t('export.compact') : 'Compact'" value="compact" />
               <v-radio :label="$t ? $t('export.detailed') : 'Detailed'" value="detailed" />
@@ -25,6 +25,16 @@
           </v-col>
         </v-row>
 
+        <!-- #1431: each document as its Print makes it, one file each, in one ZIP; unticked, the list's own file. -->
+        <v-checkbox
+          v-if="zipOption"
+          v-model="zip"
+          :label="$t ? $t('export.zip') : 'Original / ZIP'"
+          density="compact"
+          hide-details
+          class="mt-1"
+          data-testid="export-zip"
+        />
         <v-checkbox
           v-if="showAggregate"
           v-model="aggregated"
@@ -35,7 +45,8 @@
         />
 
         <div class="text-caption text-medium-emphasis mt-2 mb-2">
-          <span v-if="aggregated">{{ $t ? $t('export.aggregatedHint') : 'One row per product across the period; document headers are omitted.' }}</span>
+          <span v-if="zipped">{{ $t ? $t('export.zipHint') : 'Every document as its Print makes it, one file each, in one ZIP.' }}</span>
+          <span v-else-if="aggregated">{{ $t ? $t('export.aggregatedHint') : 'One row per product across the period; document headers are omitted.' }}</span>
           <span v-else-if="mode === 'compact'">{{ $t ? $t('export.compactHint') : 'One row per document, summary columns.' }}</span>
           <span v-else>{{ $t ? $t('export.detailedHint') : 'Includes line items (one row per line).' }}</span>
         </div>
@@ -43,7 +54,7 @@
         <!-- Companion documents: each ticked box downloads an extra file alongside the
              document itself, in the same format. Sits above the column picker because it
              decides *which documents* print, while the columns only shape one of them. -->
-        <template v-if="companionDocs?.length">
+        <template v-if="companionDocs?.length && !zipped">
           <v-divider class="my-2" />
           <div class="mb-1">
             <strong>{{ $t ? $t('export.companionDocs') : 'Additional documents' }}</strong>
@@ -78,6 +89,21 @@
           </v-row>
         </template>
 
+        <!-- How far a ZIP is: its documents are printed one by one. -->
+        <div v-if="progress" class="mb-2" data-testid="export-progress">
+          <v-progress-linear
+            :model-value="progress.total ? (progress.done / progress.total) * 100 : 0"
+            :indeterminate="!progress.total"
+            color="primary"
+            height="6"
+            rounded
+          />
+          <div v-if="progress.total" class="text-caption text-medium-emphasis mt-1">
+            {{ $t ? $t('export.zipProgress', { done: progress.done, total: progress.total }) : `${progress.done} / ${progress.total}` }}
+          </div>
+        </div>
+
+        <template v-if="!zipped">
         <v-divider class="my-2" />
 
         <!-- The columns shape one printed form and are rarely changed, so a document's print dialog
@@ -181,11 +207,12 @@
             </v-col>
           </v-row>
         </v-expand-transition>
+        </template>
       </v-card-text>
       <v-card-actions>
         <v-spacer />
         <v-btn data-testid="export-cancel" @click="show = false" :disabled="loading">{{ $t ? $t('common.cancel') : 'Cancel' }}</v-btn>
-        <v-btn color="primary" :loading="loading" :disabled="!gridColumns && !selectedColumns.length" data-testid="export-confirm" @click="onConfirm">
+        <v-btn color="primary" :loading="loading" :disabled="!zipped && !gridColumns && !selectedColumns.length" data-testid="export-confirm" @click="onConfirm">
           {{ confirmLabel || ($t ? $t('common.download') : 'Download') }}
         </v-btn>
       </v-card-actions>
@@ -267,11 +294,19 @@ const props = defineProps<{
    * the contact's, and in detailed mode the line grid's (`lineChoice`).
    */
   listExport?: boolean
+  /**
+   * Offer „Original / ZIP" (#1431), ticked on every open: the confirm then asks for each document's own print, one file
+   * each, in one ZIP (`zip: true`), and the mode and the columns, which shape the list's file, are hidden. It and the
+   * per-product pivot exclude each other.
+   */
+  zipOption?: boolean
+  /** How far a ZIP being made is (`useListZipExport`): a bar under the options while it is set. */
+  progress?: { done: number; total: number } | null
 }>()
 
 const emit = defineEmits<{
   'update:modelValue': [v: boolean]
-  confirm: [opts: { format: 'xlsx' | 'pdf'; mode: ExportMode; columns: string[]; companions: string[]; aggregated: boolean }]
+  confirm: [opts: { format: 'xlsx' | 'pdf'; mode: ExportMode; columns: string[]; companions: string[]; aggregated: boolean; zip: boolean }]
 }>()
 
 const { t, te } = useI18n()
@@ -290,6 +325,9 @@ const selectedCompanions = ref<string[]>([])
 const companionSet = computed(() => new Set(selectedCompanions.value))
 
 const aggregated = ref(false)
+/** „Original / ZIP" ticked (#1431); `zipped` while it is offered. */
+const zip = ref(false)
+const zipped = computed(() => !!props.zipOption && zip.value)
 
 /** The column picker shows; with `collapsibleColumns` it starts folded on every open. */
 const columnsOpen = ref(!props.collapsibleColumns)
@@ -328,7 +366,9 @@ watch(() => props.modelValue, (open) => {
   if (open) {
     format.value = props.defaultFormat || DEFAULT_FORMAT
     mode.value = props.defaultMode || 'compact'
-    aggregated.value = props.showAggregate ? (props.defaultAggregate ?? false) : false
+    // „Original / ZIP" opens ticked where it is offered, and then the pivot does not (they exclude each other).
+    zip.value = !!props.zipOption
+    aggregated.value = props.showAggregate && !zip.value ? (props.defaultAggregate ?? false) : false
     columnsOpen.value = !props.collapsibleColumns
     resetSelection()
     // Companion documents are opt-in on every print — never carried over from the last one.
@@ -345,7 +385,16 @@ watch(() => props.modelValue, (open) => {
 })
 watch(mode, resetSelection)
 watch(docType, resetSelection)
-watch(aggregated, resetSelection)
+watch(aggregated, (on) => {
+  if (on) zip.value = false
+  resetSelection()
+})
+watch(zip, (on) => {
+  if (on) aggregated.value = false
+  // Unticked, the dialog is the list's export as it opens without the ZIP: the pivot back where it starts (the cash
+  // sales'), unless the pivot's own tick just unticked the ZIP.
+  else if (!aggregated.value) aggregated.value = props.showAggregate ? (props.defaultAggregate ?? false) : false
+})
 
 function toggle(key: string, checked: boolean | null) {
   const next = new Set(selectedColumns.value)
@@ -394,6 +443,7 @@ function onConfirm() {
     columns: gridColumns.value ? documentColumns(selectedColumns.value) : [...selectedColumns.value],
     companions: [...selectedCompanions.value],
     aggregated: aggregated.value,
+    zip: zipped.value,
   })
 }
 </script>

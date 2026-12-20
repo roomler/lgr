@@ -132,7 +132,7 @@
     </template>
 
     <!-- Dialogs -->
-    <ExportDialog v-model="showExportDialog" :loading="exportLoading" doc-type="bill" list-export :line-choice="exportLineChoice" default-format="pdf" @confirm="onExport" />
+    <ExportDialog v-model="showExportDialog" :loading="exportLoading || !!zipProgress" doc-type="bill" list-export zip-option :progress="zipProgress" :line-choice="exportLineChoice" default-format="pdf" @confirm="onExport" />
 
     <DocImportDialog
       v-model="showImportDialog"
@@ -221,6 +221,7 @@ import type { StatCardDef } from 'ui-shared/components/StatCard.vue'
 import StatusMultiselect from 'ui-shared/components/StatusMultiselect.vue'
 import { useInvoicingExport } from 'ui-shared/composables/useInvoicingExport'
 import { listExportDocType, useListExportLines } from '../composables/list-export-lines'
+import { useListZipExport } from '../composables/list-export-zip'
 import RecordPaymentDialog from '../components/RecordPaymentDialog.vue'
 import ReceiptOverlapDialog from '../components/ReceiptOverlapDialog.vue'
 import MovementPrintDialog from 'ui-shared/components/MovementPrintDialog.vue'
@@ -615,20 +616,21 @@ const { lineChoice: exportLineChoice, exportColumns } = useListExportLines('purc
   pick: () => listExportDocType(allTypesSelected.value ? [] : typeFilter.value, 'purchase_invoice'),
 })
 
-async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detailed'; columns?: string[] }) {
+// #1431: „Original / ZIP", each document as its Print makes it, in one ZIP.
+const { progress: zipProgress, exportZip } = useListZipExport()
+
+async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detailed'; columns?: string[]; zip?: boolean }) {
+  const filters = {
+    types: activeTypes.value,
+    status: allStatusesSelected.value ? undefined : statusFilter.value.join(','),
+    startDate: dateFrom.value || undefined,
+    endDate: dateTo.value || undefined,
+    tags: tagFilter.value.length ? tagFilter.value.join(',') : undefined,
+  }
+  const sort = { sortBy: pagination.value.sortBy, sortOrder: pagination.value.sortOrder, locale: appStore.locale }
   try {
-    await exportList('bill', opts.format, opts.mode, {
-      types: activeTypes.value,
-      status: allStatusesSelected.value ? undefined : statusFilter.value.join(','),
-      startDate: dateFrom.value || undefined,
-      endDate: dateTo.value || undefined,
-      tags: tagFilter.value.length ? tagFilter.value.join(',') : undefined,
-    }, {
-      sortBy: pagination.value.sortBy,
-      sortOrder: pagination.value.sortOrder,
-      ...exportColumns(opts),
-      locale: appStore.locale,
-    })
+    if (opts.zip) await exportZip('bill', opts.format, filters, sort)
+    else await exportList('bill', opts.format, opts.mode, filters, { ...sort, ...exportColumns(opts) })
     showExportDialog.value = false
     showSuccess(t('export.success'))
   } catch (e: any) {

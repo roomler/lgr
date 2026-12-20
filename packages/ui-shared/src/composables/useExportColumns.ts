@@ -38,7 +38,7 @@ export const EXPORT_COLUMNS: ExportColumn[] = [
   // Off by default in detailed mode so the single-document Print dialog stays unchanged.
   { key: 'type',         i18n: 'invoicing.documentType',  label: 'Type',        modes: ['compact','detailed'], docs: ['invoice','bill'], defaultOn: true, defaultOnByMode: { detailed: false } },
   { key: 'issueDate',    i18n: 'invoicing.issueDate',     label: 'Issue Date',  modes: ['compact','detailed'], defaultOn: true },
-  { key: 'dueDate',      i18n: 'invoicing.dueDate',       label: 'Due Date',    modes: ['compact'], docs: ['invoice','proforma','offer','bill'], defaultOn: true },
+  { key: 'dueDate',      i18n: 'invoicing.dueDate',       label: 'Due Date',    modes: ['compact'], listModes: ['detailed'], docs: ['invoice','proforma','offer','bill'], defaultOn: true, defaultOnByMode: { detailed: false } },
   // The contact's fields (#1348): a list export groups them as „Contact fields", in both modes; the EIK and the VAT
   // number are a list export's only in detailed mode, and the VAT number is never a compact print's.
   { key: 'contactName',  i18n: 'invoicing.contact',       label: 'Contact',     modes: ['compact','detailed'], defaultOn: true, contact: true },
@@ -50,13 +50,15 @@ export const EXPORT_COLUMNS: ExportColumn[] = [
   { key: 'currency',     i18n: 'common.currency',         label: 'Currency',    modes: ['compact','detailed'], defaultOn: true, defaultOnByMode: { compact: false } },
   // Net / VAT / gross are the three figures the journal report is read for, so all three
   // are on by default — the totals line sums each of them.
-  { key: 'subtotal',     i18n: 'common.subtotal',         label: 'Subtotal',    modes: ['compact'], defaultOn: true, align: 'end' },
-  { key: 'taxTotal',     i18n: 'invoicing.tax',           label: 'Tax',         modes: ['compact'], defaultOn: true,  align: 'end' },
+  // #1431: every document field a list's compact export offers, its detailed export offers too (`listModes`), unticked
+  // there so the detailed export opens as it did; a document's Print dialog is unchanged.
+  { key: 'subtotal',     i18n: 'common.subtotal',         label: 'Subtotal',    modes: ['compact'], listModes: ['detailed'], defaultOn: true, defaultOnByMode: { detailed: false }, align: 'end' },
+  { key: 'taxTotal',     i18n: 'invoicing.tax',           label: 'Tax',         modes: ['compact'], listModes: ['detailed'], defaultOn: true, defaultOnByMode: { detailed: false }, align: 'end' },
   { key: 'total',        i18n: 'common.total',            label: 'Total',       modes: ['compact','detailed'], defaultOn: true, align: 'end' },
-  { key: 'amountPaid',   i18n: 'invoicing.amountPaid',    label: 'Amount Paid', modes: ['compact'], docs: ['invoice','bill','cash_sale'], defaultOn: false, align: 'end' },
-  { key: 'amountDue',    i18n: 'invoicing.amountDue',     label: 'Amount Due',  modes: ['compact'], docs: ['invoice','bill'], defaultOn: false, align: 'end' },
-  { key: 'reference',    i18n: 'invoicing.reference',     label: 'Reference',   modes: ['compact'], defaultOn: false },
-  { key: 'paymentMethod',i18n: 'invoicing.paymentMethod', label: 'Payment Method', modes: ['compact'], defaultOn: true },
+  { key: 'amountPaid',   i18n: 'invoicing.amountPaid',    label: 'Amount Paid', modes: ['compact'], listModes: ['detailed'], docs: ['invoice','bill','cash_sale'], defaultOn: false, align: 'end' },
+  { key: 'amountDue',    i18n: 'invoicing.amountDue',     label: 'Amount Due',  modes: ['compact'], listModes: ['detailed'], docs: ['invoice','bill'], defaultOn: false, align: 'end' },
+  { key: 'reference',    i18n: 'invoicing.reference',     label: 'Reference',   modes: ['compact'], listModes: ['detailed'], defaultOn: false },
+  { key: 'paymentMethod',i18n: 'invoicing.paymentMethod', label: 'Payment Method', modes: ['compact'], listModes: ['detailed'], defaultOn: true, defaultOnByMode: { detailed: false } },
   // line-level columns (detailed only): the list exports' line rows. A document's print takes the line grid's instead.
   { key: 'lineNo',       i18n: 'invoicing.lineNo',        label: 'Line #',      modes: ['detailed'], defaultOn: true, line: true },
   { key: 'description',  i18n: 'common.description',      label: 'Description', modes: ['detailed'], defaultOn: true, line: true },

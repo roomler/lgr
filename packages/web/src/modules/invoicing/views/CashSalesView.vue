@@ -69,12 +69,14 @@
   <template v-if="!tillOnly">
     <ExportDialog
       v-model="showExportDialog"
-      :loading="exportLoading"
+      :loading="exportLoading || !!zipProgress"
       doc-type="cash_sale"
       default-format="pdf"
       show-aggregate
       default-aggregate
       list-export
+      zip-option
+      :progress="zipProgress"
       :line-choice="exportLineChoice"
       @confirm="onExport"
     />
@@ -120,6 +122,7 @@ import CashSaleInvoiceDialog from '../components/CashSaleInvoiceDialog.vue'
 import type { InvoiceDocument } from '../api/documents'
 import { journalRoute } from '../pos/till-rules'
 import { useListExportLines } from '../composables/list-export-lines'
+import { useListZipExport } from '../composables/list-export-zip'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -187,13 +190,22 @@ function openExport(filters: Record<string, any>) {
   showExportDialog.value = true
 }
 
-async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detailed'; columns?: string[]; aggregated?: boolean }) {
+// #1431: „Original / ZIP", each document as its Print makes it, in one ZIP.
+const { progress: zipProgress, exportZip } = useListZipExport()
+
+async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detailed'; columns?: string[]; aggregated?: boolean; zip?: boolean }) {
   const f = exportFilters.value
   // The export reads documents: a voided one is `voided`, a completed or stornoed sale (and a
   // storno) is `paid`.
   const status = f.status === 'voided' ? 'voided' : f.status ? 'paid' : undefined
   try {
-    await exportList('cash_sale', opts.format, opts.mode, {
+    if (opts.zip) {
+      await exportZip('cash_sale', opts.format, { status, startDate: f.dateFrom || undefined, endDate: f.dateTo || undefined }, {
+        sortBy: 'issueDate',
+        sortOrder: 'desc',
+        locale: appStore.locale,
+      })
+    } else await exportList('cash_sale', opts.format, opts.mode, {
       status,
       startDate: f.dateFrom || undefined,
       endDate: f.dateTo || undefined,

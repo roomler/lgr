@@ -304,6 +304,8 @@ export const EXACT_WRITES: ReadonlyMap<string, AccessRule> = new Map([
   ['POST reports/:id/run', self("canAccessReport: the report's own permission and roles; 404 for a report the caller may not see")],
   ['POST reports/:id/export', self('canExportReport, on top of canAccessReport')],
   ['POST invoicing/export/list', self('canExport')],
+  // #1431: the documents of a list export, for its „Original / ZIP"; each is then printed by `GET invoicing/export/:id`.
+  ['POST invoicing/export/documents', self('canExport')],
   ['POST invoicing/export/kind/:kind', self('canExport')],
   ['POST invoicing/export/:id/email', self('canWrite, and outgoing issued documents only')],
   // Several documents at once (2026-11-16). The request is refused only when the session may mail none of the

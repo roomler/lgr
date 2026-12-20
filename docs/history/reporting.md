@@ -539,3 +539,23 @@ regal-sf's sales, though most of its invoices are paid by bank.
 - Tests: `integration/invoice-export-aggregates` (the split, a credit note against it, a voided one out, bills and cash
   sales paid-only, the route without the option), `unit/document-form-actions` (the five lists), and
   `e2e/invoicing-export.spec` (cash sales' groups, the credit note filter's grid, the Subtotal on four lists' cogs).
+
+## A list's detailed Export offers every compact column; „Original / ZIP" of each document's print (2026-12-20, #1431)
+
+Owner: the detailed Export missed columns the compact one has (Payment Method among them); and a new checkbox,
+„Original / ZIP" (the default), downloads every document as its Print makes it, in one ZIP, on the sales invoices,
+bills, proformas, offers and cash sales. Unticked, the export is the list's one file, as before.
+
+- **Columns**: Due Date, Subtotal, Tax, Amount Paid, Amount Due, Reference and Payment Method are the detailed list's
+  too (`listModes`), unticked there; the sheet takes them as columns (`invoicing-list.excel.ts` modes), the PDF in each
+  document's heading band (it already printed any compact field it was sent).
+- **ZIP**: `POST /invoicing/export/documents` (rule `self('canExport')`) answers the documents of the list export of
+  the same body, in its order, with what the page needs to print each (`type`, `direction`, `currency`,
+  `stockSource.marker`); then the page prints each through `GET /export/:id` (`useInvoicingExport#printedFile`), the
+  user's last print settings and the type's line grid, the Export dialog's format, three at a time, a bar showing the
+  count, and stores them in a ZIP of its own making (no library: a PDF and an .xlsx are compressed already). A refused
+  print stops the ZIP and names the document. Names: the print's file name, `/` and Windows' refused characters as
+  `_`, a second document of one number „(2)".
+- Tests: `unit/list-export-zip` (the archive read back), `unit/export-columns`, `integration/list-export-zip.flow`,
+  `integration/invoice-export-columns`, `e2e/invoicing-export.spec` (the ZIP of three real prints, the list tests
+  untick it).

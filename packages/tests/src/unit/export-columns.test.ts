@@ -87,3 +87,34 @@ describe('the list\'s columns (#1348)', () => {
     }
   })
 })
+
+// #1431 (owner, 2026-12-20): a list's detailed export offers every document field its compact export offers, Payment
+// Method among them; they start unticked there, and a document's Print dialog offers what it did.
+describe('a list\'s detailed export offers every compact column (#1431)', () => {
+  const keys = (cols: { key: string }[]) => cols.map(c => c.key)
+  const DOCS = ['invoice', 'proforma', 'offer', 'credit_note', 'debit_note', 'cash_sale', 'bill'] as const
+
+  it('every document field of the compact list is a column of the detailed list, for every document type', () => {
+    for (const doc of DOCS) {
+      const detailed = new Set(keys(filterColumns('detailed', doc, { list: true })))
+      const missing = filterColumns('compact', doc, { list: true }).filter(c => !c.line && !detailed.has(c.key)).map(c => c.key)
+      expect({ doc, missing }).toEqual({ doc, missing: [] })
+    }
+  })
+
+  it('payment method, due date, subtotal, tax, paid, due and reference are among them', () => {
+    expect(keys(filterColumns('detailed', 'invoice', { list: true }))).toEqual(expect.arrayContaining([
+      'paymentMethod', 'dueDate', 'subtotal', 'taxTotal', 'amountPaid', 'amountDue', 'reference',
+    ]))
+  })
+
+  it('they start unticked, so the detailed export opens as it did, and the Print dialog does not offer them', () => {
+    const added = ['paymentMethod', 'dueDate', 'subtotal', 'taxTotal', 'amountPaid', 'amountDue', 'reference']
+    for (const doc of DOCS) {
+      const defaults = defaultSelection('detailed', doc, { list: true })
+      for (const k of added) expect(defaults).not.toContain(k)
+      const print = keys(filterColumns('detailed', doc))
+      for (const k of added) expect(print).not.toContain(k)
+    }
+  })
+})

@@ -123,6 +123,7 @@
     "./components/LineCodeField": "./src/components/LineCodeField.vue",
     "./components/LineCodeField.vue": "./src/components/LineCodeField.vue",
     "./composables/useInvoicingExport": "./src/composables/useInvoicingExport.ts",
+    "./composables/zip": "./src/composables/zip.ts",
     "./composables/useSessionDownload": "./src/composables/useSessionDownload.ts",
     "./composables/useExportColumns": "./src/composables/useExportColumns.ts",
     "./composables/useProductUnits": "./src/composables/useProductUnits.ts",
