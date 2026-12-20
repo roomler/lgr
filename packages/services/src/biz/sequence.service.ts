@@ -1,5 +1,6 @@
 import type { ClientSession } from 'mongoose'
 import { OrgHome, Sequence, User } from 'db/models'
+import { orgYear } from './org-day.js'
 
 /**
  * A number drawn inside a transaction (FR-29.11): the counter's write is the transaction's, so an
@@ -85,7 +86,7 @@ export async function getNextNumber(
   year?: number,
   opts?: SequenceOptions,
 ): Promise<string> {
-  const yr = year ?? new Date().getFullYear()
+  const yr = year ?? await orgYear(orgId)
   if (isLegalSeries(prefix)) await assertSeriesOpen(orgId)
 
   const doc = await Sequence.findOneAndUpdate(
@@ -148,7 +149,7 @@ export async function highestCounter(orgId: string, prefix: string, opts?: Seque
  *     holds as it does for a yearly series, and a series switched back to yearly goes on above.
  */
 export async function getNextContinuousNumber(orgId: string, prefix: string, floor: number = 0, year?: number, opts?: SequenceOptions): Promise<number> {
-  const yr = year ?? new Date().getFullYear()
+  const yr = year ?? await orgYear(orgId)
   if (isLegalSeries(prefix)) await assertSeriesOpen(orgId)
 
   await ensureSequenceAtLeast(orgId, prefix, 0, Math.max(floor, await highestCounter(orgId, prefix, opts)), opts)
@@ -167,7 +168,7 @@ export async function getNextContinuousNumber(orgId: string, prefix: string, flo
  * Same format as `getNextNumber`, and as race-safe.
  */
 export async function reserveNumbers(orgId: string, prefix: string, count: number, padLength: number = 5, year?: number): Promise<string[]> {
-  const yr = year ?? new Date().getFullYear()
+  const yr = year ?? await orgYear(orgId)
   if (isLegalSeries(prefix)) await assertSeriesOpen(orgId)
 
   const doc = await Sequence.findOneAndUpdate(
@@ -284,7 +285,7 @@ export async function generateUNP(
  * Useful for display or debugging.
  */
 export async function getCurrentNumber(orgId: string, prefix: string, year?: number): Promise<number> {
-  const yr = year ?? new Date().getFullYear()
+  const yr = year ?? await orgYear(orgId)
   const doc = await Sequence.findOne({ orgId, prefix, year: yr }).exec()
   return doc?.lastNumber ?? 0
 }

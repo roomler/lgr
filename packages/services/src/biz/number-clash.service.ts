@@ -166,8 +166,8 @@ export async function prepareClashCorrection(orgId: string, invoiceId: string, b
     status: 'draft',
     createdBy: by.id,
   }
-  const cnNumber = await getNextDraftInvoiceNumber(orgId, 'outgoing', 'credit_note')
-  const reNumber = await getNextDraftInvoiceNumber(orgId, 'outgoing', 'invoice')
+  const cnNumber = await getNextDraftInvoiceNumber(orgId, 'outgoing', 'credit_note', copy.issueDate)
+  const reNumber = await getNextDraftInvoiceNumber(orgId, 'outgoing', 'invoice', copy.issueDate)
   if (!cnNumber || !reNumber) throw new NumberClashError(409, 'no_draft_series', 'The organization has no draft series for credit notes or invoices.')
   const creditNote: any = await r.invoices.create({
     ...copy,

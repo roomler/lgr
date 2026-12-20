@@ -3,6 +3,7 @@ import { can } from 'services/biz/access/evaluate'
 import { AuthService } from '../auth/auth.service.js'
 import { DigestRun, Org } from 'db/models'
 import { buildDailyDigest, orgLocalParts, previousLocalDate } from 'services/biz/digest/daily-digest.service'
+import { zoneOrBulgarian } from 'services/biz/local-day'
 import { digestSubject, renderDigestHtml } from 'services/biz/digest/daily-digest.render'
 import { sendDigestTo } from 'services/biz/digest/digest-runner.service'
 
@@ -21,7 +22,8 @@ import { sendDigestTo } from 'services/biz/digest/digest-runner.service'
 /** The day a digest sent today reports on, in the org's own zone. */
 async function reportDateFor(orgId: string): Promise<{ date: string; timezone: string }> {
   const org: any = await Org.findById(orgId).lean().exec()
-  const timezone = org?.settings?.timezone || 'UTC'
+  // #1402: the org's zone, or Bulgarian time as the numbers count it, never UTC.
+  const timezone = zoneOrBulgarian(org?.settings?.timezone)
   const { date: today } = orgLocalParts(new Date(), timezone)
   return { date: previousLocalDate(today), timezone }
 }

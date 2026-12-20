@@ -7,6 +7,7 @@ import { logger } from '../logger/logger.js'
 import { createAuditEntry } from './audit-log.service.js'
 import { invoiceTotalsOf, withLineAmounts } from './document-amounts.js'
 import { getNextDraftInvoiceNumber, getNextInvoiceNumber } from './invoice-numbering.service.js'
+import { orgToday } from './org-day.js'
 import { unclaimedDraft } from './invoice-payment.js'
 import { resolvePrice } from './pricing.service.js'
 import { RECEIPT_OVERLAP_WINDOW_DAYS, invoicesOf, orgDefaults, productsOf, releaseClaims, type ProductInfo } from './receipt-bill.service.js'
@@ -94,9 +95,6 @@ function round2(v: number): number {
 }
 function idOf(v: any): string {
   return v === undefined || v === null ? '' : String(v._id ?? v)
-}
-function isoDay(d: Date): string {
-  return d.toISOString().slice(0, 10)
 }
 /** A well-formed id: anything else would throw a CastError (a 500) instead of a 404. */
 function isId(v: unknown): boolean {
@@ -527,15 +525,16 @@ export async function createInvoiceFromDispatches(orgId: string, actor: Actor, i
   const lines = await invoiceLinesFrom(orgId, movements, products, customerId, defaults.vat)
   if (!lines.length) throw new DispatchInvoiceError(422, 'nothing_to_invoice', 'The stock notes carry no quantities to invoice')
   const totals = invoiceTotalsOf(lines)
-  const issueDate = input.issueDate ? new Date(input.issueDate) : new Date(isoDay(new Date()))
+  // None given: the org's day, never the UTC one (#1402).
+  const issueDate = input.issueDate ? new Date(input.issueDate) : await orgToday(orgId)
   const numbers = movements.map(m => m.movementNumber).join(', ')
   // No `preparedBy` (owner, 2026-12-07): the invoice is prepared by its `createdBy`, the actor, and prints and shows
   // them by the name they carry then (`config/document-signers`). Text written here would freeze today's.
 
   let invoice: any = null
   for (let attempt = 0; attempt < 3 && !invoice; attempt++) {
-    const invoiceNumber = (await getNextDraftInvoiceNumber(orgId, 'outgoing', 'invoice'))
-      || (await getNextInvoiceNumber(orgId, 'outgoing', 'invoice'))
+    const invoiceNumber = (await getNextDraftInvoiceNumber(orgId, 'outgoing', 'invoice', issueDate))
+      || (await getNextInvoiceNumber(orgId, 'outgoing', 'invoice', { day: issueDate }))
     try {
       invoice = (await Invoice.create({
         orgId,

@@ -1,6 +1,7 @@
 import type { DalSession, RepositoryRegistry } from 'dal'
 import { StockMovement } from 'db/models'
 import { logger } from '../logger/logger.js'
+import { numberYear } from './org-day.js'
 
 /**
  * A stock movement's number: `SM-<year>-NNNNN`, the org's latest of the year + 1.
@@ -39,9 +40,12 @@ async function latestOfWidth(orgId: string, prefix: string, digits: number, sess
   return row ? parseInt(String(row.movementNumber).slice(prefix.length), 10) : null
 }
 
-/** The org's next number. Read, not reserved: write under it through `withMovementNumber`. */
-export async function nextMovementNumber(orgId: string, session?: DalSession): Promise<string> {
-  const prefix = `SM-${new Date().getFullYear()}-`
+/**
+ * The org's next number. Read, not reserved: write under it through `withMovementNumber`. Its year is the movement's
+ * date's in the org's zone (`day`), the org's day's when it has none, never the server clock's (#1402).
+ */
+export async function nextMovementNumber(orgId: string, session?: DalSession, day?: unknown): Promise<string> {
+  const prefix = `SM-${await numberYear(orgId, day)}-`
   // ⚠ The numbers are text in the index, so `…-99999` sorts after `…-100000`. Read as one list, the latest
   // stopped at 99999, and from the 100 001st movement of a year on every creator was offered a taken number
   // (#714). A number of more digits is later than any of fewer, so the latest of each width is asked for, and a
@@ -79,9 +83,9 @@ export function isMovementNumberTaken(e: unknown): boolean {
  * ⚠ `write` runs more than once, so everything it does must fail with the refused insert: the insert alone, or
  * one transaction around it. What follows the insert (a confirm, an audit entry) belongs after this returns.
  */
-export async function withMovementNumber<T>(orgId: string, write: (movementNumber: string) => Promise<T>): Promise<T> {
+export async function withMovementNumber<T>(orgId: string, write: (movementNumber: string) => Promise<T>, opts: { day?: unknown } = {}): Promise<T> {
   for (let attempt = 1; ; attempt++) {
-    const movementNumber = await nextMovementNumber(orgId)
+    const movementNumber = await nextMovementNumber(orgId, undefined, opts.day)
     try {
       return await write(movementNumber)
     } catch (e) {
@@ -105,7 +109,7 @@ export function createNumberedMovement(repos: RepositoryRegistry, orgId: string,
   if (opts?.session) {
     // ⚠ Read through the session: a document booked into two warehouses writes two movements in one
     // transaction, and read outside it the second would be given the first one's number.
-    return nextMovementNumber(orgId, opts.session).then(movementNumber => repos.stockMovements.create({ ...data, orgId, movementNumber } as any, { session: opts.session }))
+    return nextMovementNumber(orgId, opts.session, data.date).then(movementNumber => repos.stockMovements.create({ ...data, orgId, movementNumber } as any, { session: opts.session }))
   }
-  return withMovementNumber(orgId, movementNumber => repos.stockMovements.create({ ...data, orgId, movementNumber } as any))
+  return withMovementNumber(orgId, movementNumber => repos.stockMovements.create({ ...data, orgId, movementNumber } as any), { day: data.date })
 }

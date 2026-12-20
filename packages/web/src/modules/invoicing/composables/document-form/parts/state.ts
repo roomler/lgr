@@ -12,6 +12,7 @@ import { ref, reactive, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '../../../store/app.store'
+import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 import { useFormFeedback } from 'ui-shared/composables/useFormFeedback'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useCurrency } from 'ui-shared/composables/useCurrency'
@@ -51,17 +52,6 @@ export interface DocFormReactive {
   lines: Line[]
 }
 
-function todayStr(): string {
-  return new Date().toISOString().split('T')[0]
-}
-function plusDays(n: number): string {
-  return new Date(Date.now() + n * 86_400_000).toISOString().split('T')[0]
-}
-function plusMonths(n: number): string {
-  const d = new Date()
-  d.setMonth(d.getMonth() + n)
-  return d.toISOString().split('T')[0]
-}
 export function emptyBillingAddress() {
   return { street: '', city: '', state: '', postalCode: '', country: '' }
 }
@@ -225,6 +215,8 @@ export function useFormState(config: DocumentTypeConfig) {
     }
   }
 
+  // The org's day, never the UTC one: from 00:00 to 02:00 Sofia time that was the day before (#1402).
+  const { today: todayStr, plusDays, plusMonths } = useOrgDay()
   const form = reactive<DocFormReactive>({
     contactId: '',
     supplierInvoiceNumber: '',

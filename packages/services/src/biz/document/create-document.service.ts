@@ -262,9 +262,10 @@ export async function createDocument(req: CreateRequest, till: CashSaleTill): Pr
   let lastErr: any
   let updatedProductIds: string[] = []
   for (let attempt = 0; attempt < 3; attempt++) {
-    const draftNum = await getNextDraftInvoiceNumber(orgId, body.direction, body.type)
+    // The number's year is the issue date's (#1402).
+    const draftNum = await getNextDraftInvoiceNumber(orgId, body.direction, body.type, body.issueDate)
     // Every type but a cash sale (above) is created a draft, under a draft number.
-    invoiceNumber = draftNum || (await getNextInvoiceNumber(orgId, body.direction, body.type))
+    invoiceNumber = draftNum || (await getNextInvoiceNumber(orgId, body.direction, body.type, { day: body.issueDate }))
     try {
       const docFields: any = {
         ...body,

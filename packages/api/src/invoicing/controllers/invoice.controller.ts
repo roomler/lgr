@@ -16,6 +16,8 @@ import { eventBus } from 'services/events/event-bus'
 import { inTransaction } from 'services/biz/transaction'
 import { enqueuePosting } from 'services/biz/postings/posting.service'
 import { getNextNumber, getCurrentNumber } from 'services/biz/sequence.service'
+import { numberYear } from 'services/biz/org-day'
+import { isDateOnly } from 'services/biz/local-day'
 import { getInvoiceSummary } from 'services/biz/invoice-summary.service'
 import { sequenceDefFor, resolveSequencePrefix, type SequenceGroup } from 'services/biz/sequence-registry'
 import { Invoice } from 'db/models'
@@ -125,12 +127,13 @@ export function companionNumberField(kind: CompanionDocKind): string {
 /**
  * Allocate the next Декларация за съответствие / Приемо-предавателен протокол number.
  * These counters are independent of the invoice series — the companion document carries its
- * own running number, as it does in the legacy system.
+ * own running number, as it does in the legacy system. It is dated as its invoice (`date: invoice.issueDate`), so
+ * its number is of that date's year (#1402): `day`; the org's day's when none is given.
  */
-export async function getNextCompanionNumber(orgId: string, kind: CompanionDocKind): Promise<string> {
+export async function getNextCompanionNumber(orgId: string, kind: CompanionDocKind, day?: unknown): Promise<string> {
   const { group } = COMPANION_SEQUENCE[kind]
   const key = sequenceDefFor(group, 'issued')!.prefix
-  const year = new Date().getFullYear()
+  const year = await numberYear(orgId, day)
   const numberFromService = await getNextNumber(orgId, key, 5, year)
   const seqPart = numberFromService.split('-').pop()!
   const display = await resolveSequencePrefix(orgId, group, 'issued')
@@ -288,10 +291,13 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
     const t = (query.type as string) || 'invoice'
     const direction = (query.direction as string) || 'outgoing'
     const wantDraft = (query.status as string) === 'draft' && t !== 'cash_sale'
+    // #1402: the year of the issue date the form holds (`issueDate=YYYY-MM-DD`), as the allocation will take it; of the
+    // org's day without one.
+    const day = isDateOnly(query.issueDate) ? query.issueDate : undefined
     // An issued number: the same reading as the allocation, a continuous series included.
-    if (!wantDraft) return peekNextInvoiceNumber(orgId, direction, t)
+    if (!wantDraft) return peekNextInvoiceNumber(orgId, direction, t, day)
 
-    const year = new Date().getFullYear()
+    const year = await numberYear(orgId, day)
     const key = draftSequenceKeyFor(t, direction) || sequenceKeyFor(t, direction)
     const prefix = draftPrefixFor(t, direction) || prefixFor(t, direction)
     const counter = await getCurrentNumber(orgId, key, year)

@@ -119,8 +119,9 @@ export async function changeInternalOrderContact(id: string, contactId: string):
   return data
 }
 
-export async function peekNextInternalOrderNumber(): Promise<{ next: string; counter: number; prefix: string }> {
-  const { data } = await httpClient.get(orgPath(`${BASE}/peek-next`))
+/** The number a new internal order dated `issueDate` (`YYYY-MM-DD`) would take, from its year's series (#1402). */
+export async function peekNextInternalOrderNumber(issueDate?: string): Promise<{ next: string; counter: number; prefix: string }> {
+  const { data } = await httpClient.get(orgPath(`${BASE}/peek-next`), { params: issueDate ? { issueDate } : {} })
   return data
 }
 

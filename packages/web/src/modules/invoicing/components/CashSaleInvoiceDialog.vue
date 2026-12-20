@@ -163,6 +163,7 @@ import ContactPickerDialog from 'ui-shared/components/ContactPickerDialog'
 import ContactAutocompleteWithCreate from 'ui-shared/components/ContactAutocompleteWithCreate.vue'
 import { inactiveContactRefusalText } from 'ui-shared/composables/inactive-contact'
 import { useAppStore } from '../store/app.store'
+import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 
 /**
  * „Издай фактура" on a cash sale (#171): the customer, the date and — for a sale without a
@@ -190,15 +191,12 @@ const state = ref<CashSaleInvoicing | null>(null)
 const loadingState = ref(false)
 const rows = ref<Row[]>([])
 const contactId = ref('')
+/** The org's day, as the server counts it, not the browser's (#1402). */
+const { today } = useOrgDay()
 const issueDate = ref(today())
 const saving = ref<'' | 'issue' | 'draft'>('')
 // One key per opening of the dialog: a double click or a retried request issues one invoice.
 let attempt = createIdempotentAction()
-
-function today(): string {
-  const d = new Date()
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-}
 
 const localeCode = computed(() => intlLocale(appStore.locale))
 /** A unit price: four decimals, where an amount (`fmt`) has two (FR-31 D-5). */

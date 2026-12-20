@@ -7,6 +7,8 @@ import { buildSearchFilter } from 'services/biz/search.utils'
 import { listContactId } from 'services/biz/list-contact-filter'
 import { findDraftsFirstPage } from 'services/biz/drafts-first'
 import { putsDraftsFirst } from 'config/list-sorts'
+import { numberYear } from 'services/biz/org-day'
+import { dateLeavesNumberYear } from 'services/biz/number-year-lock'
 
 function mapPaymentOrderBody(body: any) {
   const mapped = { ...body }
@@ -23,9 +25,10 @@ function mapPaymentOrderBody(body: any) {
   return mapped
 }
 
-async function getNextOrderNumber(orgId: string): Promise<string> {
+/** The year is the order's date's in the org's zone; with no date, the org's day's (#1402). */
+async function getNextOrderNumber(orgId: string, day: unknown): Promise<string> {
   const r = getRepos()
-  const year = new Date().getFullYear()
+  const year = await numberYear(orgId, day)
   const prefix = `PO-${year}-`
   const orders = await r.paymentOrders.findMany(
     { orgId, orderNumber: { $regex: `^${prefix}` } } as any,
@@ -118,7 +121,7 @@ export const paymentOrderController = new Elysia({ prefix: '/org/:orgId/invoicin
     if (!user) return status(401, { message: 'Unauthorized' })
     const r = getRepos()
     const mapped = mapPaymentOrderBody(clientCreate('PaymentOrder', body, { orgId: params.orgId, createdBy: user.id, status: 'draft' }))
-    const orderNumber = await getNextOrderNumber(params.orgId)
+    const orderNumber = await getNextOrderNumber(params.orgId, (mapped as { date?: unknown }).date)
     const item = await r.paymentOrders.create({ ...mapped, orgId: params.orgId, createdBy: user.id, orderNumber } as any)
 
     createAuditEntry({ orgId: params.orgId, userId: user.id, action: 'create', module: 'invoicing', entityType: 'payment_order', entityId: item.id, entityName: orderNumber })
@@ -130,6 +133,9 @@ export const paymentOrderController = new Elysia({ prefix: '/org/:orgId/invoicin
     const r = getRepos()
     const existing = await r.paymentOrders.findByIdInOrg(params.id, params.orgId)
     if (!existing) return status(404, { message: 'Not found' })
+    // #1402: its date stays in its number's year (`number-year-lock.ts`).
+    const leaves = await dateLeavesNumberYear(params.orgId, existing.orderNumber, (existing as { date?: unknown }).date, (body as { date?: unknown }).date)
+    if (leaves) return status(422, leaves)
     const mapped = mapPaymentOrderBody(clientUpdate('PaymentOrder', body, existing))
     const item = await r.paymentOrders.updateInOrg(params.id, params.orgId, mapped as any, {}, { validate: true })
     if (!item) return status(404, { message: 'Not found' })

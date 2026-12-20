@@ -9,6 +9,9 @@ import { productIdsForList } from 'services/biz/product-list-filter'
 import { listContactId } from 'services/biz/list-contact-filter'
 import { upsertTags } from 'services/biz/tag.service'
 import { getNextNumber, getCurrentNumber } from 'services/biz/sequence.service'
+import { numberYear } from 'services/biz/org-day'
+import { dateLeavesNumberYear } from 'services/biz/number-year-lock'
+import { isDateOnly } from 'services/biz/local-day'
 import { syncInternalOrderDerivedState } from 'services/biz/reservation.service'
 import {
   ReservationOpsError,
@@ -260,7 +263,8 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
     const wantDraft = (query.status as string | undefined) !== 'issued'
     const variant = wantDraft ? 'draft' : 'issued'
     const key = sequenceDefFor('internal_order', variant)!.prefix
-    const year = new Date().getFullYear()
+    // #1402: the year of the issue date the form holds (`issueDate=YYYY-MM-DD`); of the org's day without one.
+    const year = await numberYear(orgId, isDateOnly(query.issueDate) ? query.issueDate : undefined)
     const counter = await getCurrentNumber(orgId, key, year)
     const display = await resolveSequencePrefix(orgId, 'internal_order', variant)
     return { next: `${display}-${year}-${String(counter + 1).padStart(5, '0')}`, counter, prefix: display }
@@ -295,7 +299,7 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
       let ordi: any
       let lastErr: any
       for (let attempt = 0; attempt < 3; attempt++) {
-        const orderNumber = await getNextInternalOrderNumber(orgId, true)
+        const orderNumber = await getNextInternalOrderNumber(orgId, true, body.issueDate)
         try {
           ordi = await InternalOrder.create({
             orgId,
@@ -378,6 +382,12 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
       if (!existing) return status(404, { message: 'Incoming order not found' })
       if (!['draft', 'confirmed'].includes(existing.status)) {
         return status(400, { message: `Cannot edit a ${existing.status} incoming order` })
+      }
+      // #1406: a confirmed order's issue date stays in its number's year (`number-year-lock.ts`). A draft holds no
+      // number of its series yet: its `ORDI` number is drawn for the date it holds when it is confirmed.
+      if (existing.status !== 'draft') {
+        const leaves = await dateLeavesNumberYear(orgId, existing.orderNumber, existing.issueDate, body.issueDate)
+        if (leaves) return status(422, leaves)
       }
       // FR-28.20: what this save introduces is one of THIS organization's, and active when new. The client, warehouse and
       // articles the order already held are left alone: one deactivated since must not lock the order out of its own dates.
@@ -472,7 +482,7 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
     if (ordi.status !== 'draft') return status(400, { message: 'Incoming order is not in draft status' })
 
     const draftNumber = ordi.orderNumber
-    const issuedNumber = await getNextInternalOrderNumber(orgId, false)
+    const issuedNumber = await getNextInternalOrderNumber(orgId, false, ordi.issueDate)
     ordi.draftNumber = draftNumber
     ordi.orderNumber = issuedNumber
     ordi.numberHistory = [...(ordi.numberHistory || []), { number: issuedNumber, allocatedAt: new Date(), status: 'confirmed' }]

@@ -59,8 +59,11 @@ export async function convertQuote(orgId: string, id: string, user: any, request
 
   // FR-22.3: a DRAFT, so a number of the draft series, as a draft made by hand takes (POST /). It took one
   // from the ISSUED series, and issuing it took another: the first was left on no document.
-  const number = (await getNextDraftInvoiceNumber(orgId, quote.direction, target))
-    || (await getNextInvoiceNumber(orgId, quote.direction, target))
+  // The day, as every document keeps it: the moment fell out of a list filtered to that day (#1355). The number is
+  // of its year (#1402).
+  const issueDate = await orgToday(orgId)
+  const number = (await getNextDraftInvoiceNumber(orgId, quote.direction, target, issueDate))
+    || (await getNextInvoiceNumber(orgId, quote.direction, target, { day: issueDate }))
   // The offer behind it: this one, or the one the proforma was made from.
   const offerId = quote.type === 'offer' ? quote.id : quote.offerId
 
@@ -71,8 +74,7 @@ export async function convertQuote(orgId: string, id: string, user: any, request
     contactId: quote.contactId,
     invoiceNumber: number,
     numberHistory: [{ number, allocatedAt: new Date(), status: 'draft' }],
-    // The day, as every document keeps it: the moment fell out of a list filtered to that day (#1355).
-    issueDate: await orgToday(orgId),
+    issueDate,
     // A quote keeps its validity as its dueDate (B-11): the invoice's due date, the proforma's validity.
     dueDate: quote.dueDate,
     currency: quote.currency,

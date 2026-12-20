@@ -317,7 +317,9 @@ const orgSchema = new Schema<IOrg>(
       baseCurrency: { type: String, default: 'EUR' },
       fiscalYearStart: { type: Number, default: 1 },
       dateFormat: { type: String, default: 'DD.MM.YYYY' },
-      timezone: { type: String, default: 'Europe/Berlin' },
+      // #1402: Bulgarian time, the zone LGR's orgs keep and the one every reader falls back to (`orgTimeZone`). It was
+      // Europe/Berlin, an hour behind: from 00:00 to 01:00 Sofia time such an org's day was still the day before.
+      timezone: { type: String, default: 'Europe/Sofia' },
       locale: { type: String, default: 'en' },
       // No default: unset is "no badge", so no org needs a backfill.
       environment: { type: String, enum: ['prod', 'dev'] },

@@ -11,6 +11,7 @@ import { logger } from '../../logger/logger.js'
 import { createInvoiceStockMovement, unbookableStockLines, unbookableStockMessage } from '../invoicing.service.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { ensureSequenceAtLeast } from '../sequence.service.js'
+import { numberYear } from '../org-day.js'
 import { syncOrderForInvoice } from '../reservation.service.js'
 import { syncCashSettlement } from '../cash-settlement.service.js'
 import { RegisterRefusal, insertRegisterDocument, runSaleSteps } from '../cash-register/register.service.js'
@@ -105,8 +106,9 @@ export async function persistInvoiceDraft(
   const r = getRepos()
   await matchLinesCreatedSinceAnalysis(orgId, mapped)
   const relatedInvoiceId = await resolveRelatedInvoice(orgId, mapped)
-  const draftNumber = await getNextDraftInvoiceNumber(orgId, mapped.direction, mapped.type)
   const issueDate = mapped.issueDate ? new Date(mapped.issueDate) : new Date()
+  // The draft number's year is its issue date's (#1402).
+  const draftNumber = await getNextDraftInvoiceNumber(orgId, mapped.direction, mapped.type, issueDate)
   const dueDate = mapped.dueDate ? new Date(mapped.dueDate) : new Date(issueDate.getTime() + 30 * 86_400_000)
 
   return r.invoices.create({
@@ -314,7 +316,9 @@ export async function convertDraftInvoice(
   const direction = invoice.direction as string
   const type = invoice.type as string
   const draftNumber = invoice.invoiceNumber
-  const year = new Date().getFullYear()
+  // The year of its issue date in the org's zone, never the clock's: a document of 31 December imported on 1 January
+  // takes, and writes its own number to, the old year's series (#1402).
+  const year = await numberYear(orgId, invoice.issueDate)
 
   const orig = clean(invoice.reference)
   let issuedNumber: string
@@ -328,7 +332,7 @@ export async function convertDraftInvoice(
   } else if (history) {
     return { ok: false, error: `a document of the past keeps its own number, and "${orig}" is none` }
   } else {
-    issuedNumber = await getNextInvoiceNumber(orgId, direction, type)
+    issuedNumber = await getNextInvoiceNumber(orgId, direction, type, { day: invoice.issueDate })
   }
 
   const newStatus = direction === 'outgoing' ? 'sent' : 'received'

@@ -456,6 +456,7 @@ import { ref, reactive, computed, nextTick, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../store/app.store'
+import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 import { createOrder, exportOrderGroup, getOrder, supplierOrderRoutes, updateOrder } from '../api/orders'
 import { usePendingChanges } from 'ui-shared/composables/usePendingChanges'
 import { triggerBlobDownload } from 'ui-shared/composables/useInvoicingExport'
@@ -535,7 +536,7 @@ const {
 const currencyOptions = computed(() => [...new Set([baseCurrency.value, 'EUR', 'BGN', 'USD', 'GBP'])])
 
 const form = reactive({
-  issueDate: new Date().toISOString().split('T')[0],
+  issueDate: useOrgDay().today(), // the org's day, never the UTC one (#1402)
   expectedDate: '',
   currency: baseCurrency.value,
   exchangeRate: 1,
@@ -866,6 +867,8 @@ onMounted(async () => {
     await loadOrder()
     await nextTick()
     await applyDeepLink()
-  } else fetchPeekedNumber()
+  } else fetchPeekedNumber(form.issueDate)
 })
+// #1402: a new order dated into another year shows that year's next number, as the save will draw it.
+watch(() => form.issueDate?.slice(0, 4), (year, before) => { if (!isEdit.value && year && before && year !== before) void fetchPeekedNumber(form.issueDate) })
 </script>

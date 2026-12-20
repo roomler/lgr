@@ -29,6 +29,7 @@ import { recordAuditEntry } from '../audit-log.service.js'
 import { presenceOfNodes } from '../node/node.service.js'
 import { mirrorFilesStatus, type MirrorFilesStatus } from '../replication/mirror-blobs.js'
 import { LEGAL_SERIES, ensureSequenceAtLeast, isLegalSeries, legalCounters } from '../sequence.service.js'
+import { orgYear } from '../org-day.js'
 import { MoveError, type PreflightCheck } from './move.service.js'
 import { resetJournalHwm } from '../home/series-lock.service.js'
 import { legalMarkFloor } from '../home/legal-mark.service.js'
@@ -128,14 +129,19 @@ export interface LegalSeries {
   last: number
 }
 
-/** The org's legal series: what a person must give the last site number of. This year's always. */
+/**
+ * The org's legal series: what a person must give the last site number of. This year's always: the year of the org's
+ * day, as a number is drawn (#1402), never the server clock's, which from 00:00 to 02:00 Sofia time on 1 January
+ * still names the year before and would leave the new year's series out.
+ */
 export async function legalSeriesOf(orgId: string, now = new Date()): Promise<LegalSeries[]> {
   const out = new Map<string, LegalSeries>()
   // A display override on a yearly series' year-0 row, or a legacy per-operator УНП counter, is no series.
   for (const r of await legalCounters([orgId])) out.set(`${r.prefix}|${r.year}`, { prefix: r.prefix, year: r.year, last: r.last })
+  const year = await orgYear(orgId, now)
   for (const prefix of LEGAL_SERIES) {
-    const key = `${prefix}|${now.getFullYear()}`
-    if (!out.has(key)) out.set(key, { prefix, year: now.getFullYear(), last: 0 })
+    const key = `${prefix}|${year}`
+    if (!out.has(key)) out.set(key, { prefix, year, last: 0 })
   }
   return [...out.values()].sort((a, b) => a.prefix.localeCompare(b.prefix) || a.year - b.year)
 }

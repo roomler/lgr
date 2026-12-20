@@ -18,6 +18,7 @@ import { MovementRevertError, revertMovement } from 'services/biz/movement-rever
 import { editBookedMovement, MovementEditError, type BookedMovementEdit } from 'services/biz/movement-edit.service'
 import { changeMovementParty, MovementPartyError } from 'services/biz/movement-party-change'
 import { nextCountNumber } from 'services/biz/count-number'
+import { dateLeavesNumberYear } from 'services/biz/number-year-lock'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { isRequestIdTaken, readCreateRequestId } from 'services/biz/create-request-id'
 import { IdempotencyError } from 'services/biz/hot-path-key'
@@ -414,7 +415,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       try {
         const { movementId, movementNumber, updatedProductIds } = body.movementNumber
           ? await write(body.movementNumber)
-          : await withMovementNumber(orgId, write)
+          : await withMovementNumber(orgId, write, { day: body.date })
         // Audit log: one entry per product update, all tied to the movement via correlationId.
         for (const pid of updatedProductIds) {
           createAuditEntry({
@@ -579,6 +580,10 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       if (!booked && !DRAFT_WORK.some(c => can(user, c))) {
         return status(403, { code: 'permission_required', permissions: [...DRAFT_WORK], message: 'Editing a draft movement needs the movements work' })
       }
+      // #1406: its date stays in its number's year (`number-year-lock.ts`), booked or draft: a movement holds its `SM`
+      // number from the moment it is made and keeps it when booked.
+      const leaves = await dateLeavesNumberYear(orgId, existing.movementNumber, existing.date, body.date)
+      if (leaves) return status(422, leaves)
 
       // The movement as it would stand after this edit. A warehouse the body does not mention
       // stays; `null` clears it, which is how a draft saved with the wrong side gets repaired.
@@ -752,12 +757,14 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
           }
         })
       if (lines.length) {
-        const countNumber = await nextCountNumber(orgId)
+        // One moment dates the count and gives its number its year (#1402).
+        const at = new Date()
+        const countNumber = await nextCountNumber(orgId, at)
         const count = await r.inventoryCounts.create({
           orgId,
           countNumber,
           warehouseId: countWarehouseId,
-          date: new Date(),
+          date: at,
           type: 'partial',
           status: 'completed',
           lines,

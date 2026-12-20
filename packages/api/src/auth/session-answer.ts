@@ -4,6 +4,7 @@ import { membershipsOf, orgWarehouseOf, type Membership } from 'services/biz/ide
 import type { OrgWarehouse } from 'config/warehouse-colors'
 import { accessAnswerFor } from 'services/biz/access/live'
 import { recordAuditEntry } from 'services/biz/audit-log.service'
+import { zoneOrBulgarian } from 'services/biz/local-day'
 import { issueRefreshToken } from 'services/biz/identity/refresh-token.service'
 import type { RefreshScope } from 'services/biz/identity/refresh-scope'
 import { setRefreshCookie, setSessionCookie, SESSION_TTL_SECONDS } from './session-cookie.js'
@@ -35,9 +36,14 @@ export function orgList(memberships: Membership[], currentOrgId?: string) {
  * The org as a sign-in answers it: what the top bar needs (name, slug, the PROD / DEV badge, and the org's own
  * warehouse, `orgWarehouses`) until `/auth/me` brings the whole record. One place, so every way into an org says it
  * alike. The caller reads the warehouse: from the membership list it answers anyway, or `orgWarehouseOf`.
+ *
+ * #1402: and the zone the server counts the org's day in (`settings.timezone`, Bulgarian time when it names none this
+ * runtime knows: `org-day.ts#orgTimeZone`), where `/auth/me` puts it. A form's default date is that day
+ * (`useOrgDay`), and a page entered by a sign-in changes route without asking `/auth/me`: without it the form counted
+ * in Bulgarian time while the server counted in the org's. A zone is no secret, and nothing here is written back.
  */
 export function orgBrief(
-  org: { _id?: unknown; id?: unknown; name?: string | null; slug?: string | null; settings?: { environment?: string | null } | null },
+  org: { _id?: unknown; id?: unknown; name?: string | null; slug?: string | null; settings?: { environment?: string | null; timezone?: string | null } | null },
   warehouse?: OrgWarehouse,
 ) {
   const environment = org.settings?.environment
@@ -47,6 +53,7 @@ export function orgBrief(
     slug: org.slug ?? '',
     ...(environment === 'prod' || environment === 'dev' ? { environment } : {}),
     ...(warehouse ? { warehouse } : {}),
+    settings: { timezone: zoneOrBulgarian(org.settings?.timezone) },
   }
 }
 
@@ -146,7 +153,7 @@ export async function enterOrg(
   exp: number | undefined,
   method: SignInMethod,
 ) {
-  const org = await Org.findById(member.orgId, { name: 1, slug: 1, 'settings.environment': 1 }).lean().exec()
+  const org = await Org.findById(member.orgId, { name: 1, slug: 1, 'settings.environment': 1, 'settings.timezone': 1 }).lean().exec()
   const claims = await sessionFor(member, identity)
   const now = Math.floor(Date.now() / 1000)
   const until = exp ?? now + SESSION_TTL_SECONDS

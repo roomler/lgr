@@ -15,6 +15,7 @@ import { logger } from '../../logger/logger.js'
 import { sendEmail } from '../email.service.js'
 import { buildDailyDigest } from './daily-digest.service.js'
 import { orgLocalParts, previousLocalDate, digestHourReached } from './digest-time.js'
+import { zoneOrBulgarian } from '../local-day.js'
 import { digestSubject, renderDigestHtml } from './daily-digest.render.js'
 import type { IDigestRunRecipient } from 'db/models'
 
@@ -202,7 +203,7 @@ export async function digestTick(now = new Date()): Promise<{ checked: number; r
   for (const org of orgs) {
     try {
       const cfg = org.settings?.dailyDigest || {}
-      const tz = org.settings?.timezone || 'UTC'
+      const tz = zoneOrBulgarian(org.settings?.timezone) // #1402: as the test send's route, never UTC
       const { date: today, hour } = orgLocalParts(now, tz)
       if (!digestHourReached(hour, cfg.hour)) continue
 

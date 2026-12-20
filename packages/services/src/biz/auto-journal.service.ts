@@ -8,7 +8,7 @@
  */
 import { getRepos } from '../context.js'
 import { ensureFiscalPeriod } from './accounting.service.js'
-import { getNextNumber } from './sequence.service.js'
+import { nextJournalEntryNumber } from './journal-number.js'
 import { keptByMethod, posRowSign, type MethodTotals } from './cash-register/counting.js'
 import { logger } from '../logger/logger.js'
 import { returnLeavesWarehouse } from 'config/movement-warehouses'
@@ -190,14 +190,16 @@ export async function createInvoiceJournalEntry(
   const { lines: balanced, totalDebit, totalCredit } = balanceLines(lines)
 
   try {
-    const fiscalPeriodId = await ensureFiscalPeriod(orgId, invoice.issueDate || new Date(), repos)
-    const entryNumber = await getNextNumber(orgId, 'JE', 5)
+    const entryDate = invoice.issueDate || new Date()
+    const fiscalPeriodId = await ensureFiscalPeriod(orgId, entryDate, repos)
+    // An entry's number is of its date's year in the org's zone (#1402).
+    const entryNumber = await nextJournalEntryNumber(orgId, entryDate)
 
     const je = await createPostingEntry(repos, orgId, {
       orgId,
       journalId: journal.journalId,
       entryNumber,
-      date: invoice.issueDate || new Date(),
+      date: entryDate,
       fiscalPeriodId,
       description: `${isOutgoing ? 'Sales' : 'Purchase'} ${isCreditNote ? 'credit note' : 'invoice'}: ${invoice.invoiceNumber}`,
       type: 'standard',
@@ -268,7 +270,7 @@ export async function createPaymentJournalEntry(
 
   try {
     const fiscalPeriodId = await ensureFiscalPeriod(orgId, payDate, repos)
-    const entryNumber = await getNextNumber(orgId, 'JE', 5)
+    const entryNumber = await nextJournalEntryNumber(orgId, payDate)
 
     const je = await createPostingEntry(repos, orgId, {
       orgId,
@@ -407,7 +409,7 @@ export async function createMovementValuationEntry(
 
   try {
     const fiscalPeriodId = await ensureFiscalPeriod(orgId, date, repos)
-    const entryNumber = await getNextNumber(orgId, 'JE', 5)
+    const entryNumber = await nextJournalEntryNumber(orgId, date)
 
     const je = await createPostingEntry(repos, orgId, {
       orgId,
@@ -469,7 +471,7 @@ export async function createMovementReversalEntry(
     const je: IJournalEntry = await createPostingEntry(repos, orgId, {
       orgId,
       ...(entry.journalId ? { journalId: entry.journalId } : {}),
-      entryNumber: await getNextNumber(orgId, 'JE', 5),
+      entryNumber: await nextJournalEntryNumber(orgId, date),
       date,
       fiscalPeriodId: await ensureFiscalPeriod(orgId, date, repos),
       description: `Reversal of ${entry.entryNumber}: ${reversal.movementNumber}`,
@@ -592,14 +594,16 @@ export async function createPOSSessionJournalEntry(
   const { lines: balanced, totalDebit, totalCredit } = balanceLines(jeLines)
 
   try {
-    const fiscalPeriodId = await ensureFiscalPeriod(orgId, new Date(), repos)
-    const entryNumber = await getNextNumber(orgId, 'JE', 5)
+    // One moment dates the entry and gives its number its year (#1402).
+    const at = new Date()
+    const fiscalPeriodId = await ensureFiscalPeriod(orgId, at, repos)
+    const entryNumber = await nextJournalEntryNumber(orgId, at)
 
     const je = await createPostingEntry(repos, orgId, {
       orgId,
       journalId: journal.journalId,
       entryNumber,
-      date: new Date(),
+      date: at,
       fiscalPeriodId,
       description: `POS session ${session.sessionNumber} closing`,
       type: 'standard',
