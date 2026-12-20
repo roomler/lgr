@@ -523,6 +523,11 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
             if let Some(root) = stop_limit::wanted(pointer::has_systemd(), install::Root::here()) {
                 sup.add_service(tokio::spawn(stop_limit::run(root, updates::running_version(&paths), paths.data.clone())));
             }
+            // B47 mend (F6): the helper woken while the update state marks a watch, whatever the update
+            // settings; B47 mend 3 (F-B): before the database, which may never come up (row 65).
+            if let Some(wake) = updates::spawn_wake(install::Root::here(), updates::running_version(&paths), paths.data.clone()) {
+                sup.add_service(wake);
+            }
             // #356 (RFC 5227): another machine claiming this server's LAN address, on Linux. With the
             // LAN ingress open or not: a copy of this disk at this address is a second home either way.
             let conflicts = paths.data.join("state").join("address-conflict.json");
@@ -611,10 +616,6 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
             }
             if let Some(done) = again {
                 sup.add_service(tokio::spawn(migration_hold::record_again(sup.clone(), migration_hold::again_file(&paths.data), done)));
-            }
-            // B47 mend (F6): the helper woken while the update state marks a watch, whatever the update settings.
-            if let Some(wake) = updates::spawn_wake(install::Root::here(), updates::running_version(&paths), paths.data.clone()) {
-                sup.add_service(wake);
             }
             sup.add_service(tokio::spawn(logs::run(held, mongod_plan, log_limits, logs::EVERY)));
 

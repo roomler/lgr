@@ -2,6 +2,7 @@ import { config } from 'config'
 import { suptoOffer, type SuptoOffer } from 'config/supto'
 import { declaredSuptoVersions } from './supto-declared.js'
 import { GithubReleaseError, openReleaseAsset, releaseByTag, type GithubSource, type ReleaseAsset } from '../github-release.js'
+import { meetsMinimum } from '../desktop/version.js'
 
 /**
  * FR-20.20 (plan step P1-8) — what lgrai.app offers its masters to update to, and the bytes. Global
@@ -29,6 +30,26 @@ import { GithubReleaseError, openReleaseAsset, releaseByTag, type GithubSource, 
  */
 
 export const SERVER_RELEASE_VERSION_RE = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/
+
+/**
+ * FR-20.126 (B47): the first release whose supervisor and update helper read a release's fifth line, `oldestDesktop`
+ * (`packages/server/src/updates.rs#gate`, `helper.rs#desktop_judged`). An older master installs a release that needs
+ * a newer desktop app under tills that run an older one.
+ */
+export const READS_DESKTOP_LINE = '0.1.16'
+
+/**
+ * B47 mend 3 (the second layer of the promote check): whether the release on offer goes to the master that asks, by
+ * the version its `User-Agent` says (`lgr-server/<version>`, `packages/server/src/https.rs`). A release that needs a
+ * desktop app (`SERVER_RELEASE_OLDEST_DESKTOP`) goes only to a master that reads that line: an outdated master stays
+ * connected for updates (`websocket/uplink.ts`), so `NODE_MIN_MASTER_VERSION` alone does not keep it from the offer.
+ * Fails closed on a version it cannot read.
+ */
+export function offeredTo(userAgent: string | null | undefined, oldestDesktop: string = config.serverRelease.oldestDesktop): boolean {
+  if (!oldestDesktop) return true
+  const asked = /^lgr-server\/(\d+\.\d+\.\d+)(?:\s|$)/.exec(userAgent ?? '')?.[1]
+  return meetsMinimum(asked, READS_DESKTOP_LINE)
+}
 
 /** A target the release builds an update bundle for: the name's tail after `lgr-server-<version>-`. */
 export const SERVER_BUNDLE_TARGETS = {

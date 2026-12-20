@@ -9,6 +9,11 @@
  * B47 mend: counted from the time the backup BEGAN (`manifest.startedAt`), before its first section was read, never
  * from `createdAt`, stamped after the last: a sale booked while the backup ran may be in no section, and a Replace
  * would delete it. A bundle is known as one taken before an update by its manifest (`reason`), not by its name.
+ *
+ * B47 mend 3 (F-C): and from a transaction's lifetime before that ({@link TRANSACTION_LIMIT_MS}). Mongoose stamps
+ * `createdAt` when the document is built, before the commit: a sale whose transaction began before `startedAt` and
+ * committed after its section was read carries a stamp older than the backup, and is in no section. Counting from
+ * earlier only refuses more.
  */
 import { mongoose } from 'db/connection'
 import type { BackupBundleManifest } from './backup-bundle.types.js'
@@ -28,14 +33,24 @@ export function isPreUpdateBundle(manifest: Pick<BackupBundleManifest, 'startedA
   return filename.includes(PRE_UPDATE)
 }
 
-/** Where a model says when a document was written under other names than `createdAt` and `updatedAt`. */
-const WRITTEN_AT: Record<string, string[]> = { AuditLog: ['timestamp'], FencedImportItem: ['at'] }
+/**
+ * B47 mend 3 (F-C): MongoDB's `transactionLifetimeLimitSeconds` as no mongod of ours changes it (60 s, its default):
+ * no transaction commits later than this after it began, so no stamp older than `startedAt` by more is uncommitted.
+ */
+export const TRANSACTION_LIMIT_MS = 60_000
+
+/**
+ * Where a model says when a document was written under other names than `createdAt` and `updatedAt`. Only models a
+ * bundle has sections of (B47 mend 3: `FencedImportItem` is node state, never a section, and is not here).
+ */
+const WRITTEN_AT: Record<string, string[]> = { AuditLog: ['timestamp'] }
 /** The restore's own trail: its Inspect writes an audit entry after any backup, which is no document a Replace loses. */
 const NOT_COUNTED: Record<string, Record<string, unknown>> = { AuditLog: { entityType: { $ne: 'restore' } } }
 
 /**
  * Per section of the bundle, how many of the org's documents were written at or after `since`. Only the nonzero.
- * At, too: a document of the backup's first millisecond may be in no section.
+ * At, too: a document of the backup's first millisecond may be in no section. The caller moves `since` back by the
+ * transaction limit ({@link refusedForNewer}).
  */
 export async function newerThanTheBackup(orgId: string, sections: Iterable<string>, since: Date): Promise<Array<{ name: string; count: number }>> {
   const out: Array<{ name: string; count: number }> = []
@@ -60,10 +75,10 @@ export async function refusedForNewer(
     return 'this backup was taken before an update and says not when it began, so what was written during and after it cannot be counted: ' +
       'it is not restored over the data (a Merge, which only adds what is missing, is)'
   }
-  const newer = await newerThanTheBackup(orgId, sections, since)
+  const newer = await newerThanTheBackup(orgId, sections, new Date(since.getTime() - TRANSACTION_LIMIT_MS))
   if (!newer.length) return null
   const total = newer.reduce((n, s) => n + s.count, 0)
   const listed = newer.slice(0, 5).map(s => `${s.name} ${s.count}`).join(', ')
-  return `this backup was taken before an update, begun at ${since.toISOString()}, and ${total} document(s) were written after it (${listed}${newer.length > 5 ? ', …' : ''}): a Replace would lose them. ` +
+  return `this backup was taken before an update, begun at ${since.toISOString()}, and ${total} document(s) were written after it or in the minute before it (${listed}${newer.length > 5 ? ', …' : ''}): a Replace would lose them. ` +
     'It is restored only when nothing was written after it; the way back to the version before needs no restore'
 }

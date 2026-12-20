@@ -576,9 +576,69 @@ pub struct Returned {
     /// What the watch of the version gone back to saw.
     pub reason: String,
     /// The steps `version` had applied are applied again at the first start after the return
-    /// (`migration_hold::decide` names it), until the helper's watch of that start has ended, or the
-    /// supervisor has recorded that start's API serving with them applied (`migration_hold::AgainDone`).
+    /// (`migration_hold::decide` names it), until the helper's watch of that start has CONFIRMED it
+    /// (B47 mend 3, F-A: never a watch that failed, or a start that never came), or the supervisor has
+    /// recorded that start's API serving with them applied (`migration_hold::AgainDone`).
     pub steps_again: bool,
+    /// B47 mend 3 (F-F, row 73): the return's own start, as its watch judged it. None while it is not
+    /// judged: the return is still being made ([`UpdateState::return_pending`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<ReturnVerdict>,
+    /// B47 mend 3 (F-A): the restarts later runs of the helper made for the return, the version
+    /// returned to not running (its restart refused while systemd's bus was away, #1062, or lost),
+    /// [`RETURN_RESTARTS`] at most, each [`return_restart_wait`] after the last.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub restarts: u32,
+    /// Unix seconds: when the return's last restart was asked, its own or a later run's.
+    pub restarted_at: i64,
+}
+
+/// B47 mend 3 (F-F): how the start of the version returned to was judged ([`Returned::verdict`]).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReturnVerdict {
+    /// It ran through its watch: it runs again, with the fault it was left for.
+    pub ran: bool,
+    /// Unix seconds.
+    pub at: i64,
+    /// Why not, when it did not run.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+}
+
+/// B47 mend 3 (F-A): how many times runs of the helper restart the service again for a return whose
+/// version does not run, before the return is judged failed and a person is needed.
+pub const RETURN_RESTARTS: u32 = 5;
+
+/// B47 mend 3 (F-A): how long after the return's last restart the next is made, `made` restarts in:
+/// a minute, doubled each time, 16 minutes at most (about half an hour for all of them).
+pub fn return_restart_wait(made: u32) -> i64 {
+    60 << made.min(4)
+}
+
+impl Returned {
+    /// B47 mend 3 (F-A): when the next restart for the return is due, or None when no more are made.
+    pub fn next_restart_at(&self) -> Option<i64> {
+        (self.restarts < RETURN_RESTARTS).then(|| self.restarted_at.saturating_add(return_restart_wait(self.restarts)))
+    }
+
+    /// B47 mend 3 (F-F, row 73): the return failed too: no version serves, and a person must act.
+    pub fn person_needed(&self) -> bool {
+        self.verdict.as_ref().is_some_and(|v| !v.ran)
+    }
+
+    /// B47 mend 3 (F-F): the return in words, as `update status` and the API's status say it: being
+    /// made, made, or failed too.
+    pub fn said(&self) -> String {
+        match &self.verdict {
+            None => format!("{} did not run ({}): the server is returning to {} by itself, and watches its start", self.from, self.reason, self.version),
+            Some(v) if v.ran => format!("{} did not run ({}): the server returned to {}, and runs it with the fault it was left for", self.from, self.reason, self.version),
+            Some(v) => format!(
+                "{} did not run ({}), and {}, returned to, did not run either ({}): no version serves, and a person must act at the machine",
+                self.from, self.reason, self.version, v.reason
+            ),
+        }
+    }
 }
 
 /// B46 (FR-20.123): the way back from a confirmed version stays open for [`SETTLE_DAYS`] days on
@@ -901,16 +961,41 @@ impl UpdateState {
         s.going_back = None;
         s.current = mark.left.clone();
         s.failed.retain(|f| f.version != mark.left);
-        s.returned = Some(Returned { version: mark.left.clone(), from: mark.to.clone(), at: now, reason: reason.to_string(), steps_again: true });
+        s.returned = Some(Returned { version: mark.left.clone(), from: mark.to.clone(), at: now, reason: reason.to_string(), steps_again: true, verdict: None, restarts: 0, restarted_at: now });
         s
     }
 
-    /// B47: the watch of the start after a return has ended: its steps were applied again at that
-    /// start, and are not at the next.
-    pub fn return_watched(&self, version: &str) -> UpdateState {
+    /// B47 mend 3 (F-A): the return not yet judged, while the state still names its version and marks
+    /// nothing else: every run of the helper takes it up until its start is judged (`helper.rs#return_watch`).
+    pub fn return_pending(&self) -> Option<&Returned> {
+        if self.attempting.is_some() || self.going_back.is_some() {
+            return None;
+        }
+        self.returned.as_ref().filter(|r| r.verdict.is_none() && r.version == self.current && !r.version.is_empty())
+    }
+
+    /// B47 mend 3 (F-A, F-F): the start after the return (`at`) judged: ran (`Ok`), or not, and why.
+    /// Only a start that ran ends `steps_again`: its steps were applied again at it and its API served.
+    /// A start that failed, or never came, leaves them to the first start that serves, and the
+    /// supervisor's record (`migration_hold::AgainDone`, keyed on `at`) keeps that to one start.
+    /// Nothing when the return that stands is another one, or judged already.
+    pub fn return_judged(&self, at: i64, ran: std::result::Result<(), String>, now: i64) -> UpdateState {
         let mut s = self.clone();
-        if let Some(r) = s.returned.as_mut().filter(|r| r.version == version) {
-            r.steps_again = false;
+        if let Some(r) = s.returned.as_mut().filter(|r| r.at == at && r.verdict.is_none()) {
+            if ran.is_ok() {
+                r.steps_again = false;
+            }
+            r.verdict = Some(ReturnVerdict { ran: ran.is_ok(), at: now, reason: ran.err().unwrap_or_default() });
+        }
+        s
+    }
+
+    /// B47 mend 3 (F-A): a restart for the return (`at`) asked now, counted toward [`RETURN_RESTARTS`].
+    pub fn return_restarted(&self, at: i64, now: i64) -> UpdateState {
+        let mut s = self.clone();
+        if let Some(r) = s.returned.as_mut().filter(|r| r.at == at && r.verdict.is_none()) {
+            r.restarts += 1;
+            r.restarted_at = now;
         }
         s
     }

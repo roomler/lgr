@@ -7,13 +7,14 @@ import { createTestContact, createTestOrg, createTestUser } from '../helpers/fac
 import { captureRejection } from '../helpers/capture-rejection'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { AuditLog, BackupRun, Contact, FencedImportItem } from 'db/models'
+import { AuditLog, BackupRun, Contact } from 'db/models'
+import { NODE_STATE_MODELS } from 'db/home/node-state'
 import { forgetAllHomes } from 'db/home/home'
 import { runBackupForOrg } from 'services/biz/backup/backup-runner.service'
 import { preUpdateStamp } from 'services/biz/backup/pre-update-backup.service'
 import { applyRestore, inspectBundle } from 'services/biz/backup/backup-restore.service'
 import { readBundleManifest } from 'services/biz/backup/backup-bundle.service'
-import { newerThanTheBackup, refusedForNewer } from 'services/biz/backup/restore-newer'
+import { TRANSACTION_LIMIT_MS, newerThanTheBackup, refusedForNewer } from 'services/biz/backup/restore-newer'
 
 /**
  * FR-20 B47 (FR-20.126): the backup a master takes before every switch is restored only when nothing was written
@@ -48,7 +49,21 @@ async function seeded() {
   await createTestContact(org._id as never)
   config.backup.sysAdmins = [String((user as { email?: string }).email)]
   const actor = { userId: String(user._id), email: String((user as { email?: string }).email) }
+  await aged(orgId)
   return { org, orgId, actor }
+}
+
+/**
+ * B47 mend 3 (F-C): what was seeded, stamped two minutes back. The count reaches a transaction's lifetime before the
+ * backup began, so a document seeded the moment before it would count.
+ */
+async function aged(orgId: string) {
+  const old = new Date(Date.now() - 2 * TRANSACTION_LIMIT_MS)
+  for (const model of Object.values(mongoose.models)) {
+    if (!model.schema.path('orgId')) continue
+    const set = Object.fromEntries(['createdAt', 'updatedAt', 'timestamp'].filter(f => model.schema.path(f)).map(f => [f, old]))
+    if (Object.keys(set).length) await model.collection.updateMany({ orgId: new mongoose.Types.ObjectId(orgId) }, { $set: set })
+  }
 }
 
 /** A backup as the update helper asks for one before a switch (`backupBeforeUpdate`), or a night's. */
@@ -76,7 +91,7 @@ describe('a backup taken before an update is restored only when nothing was writ
     const inspection = await inspectBundle(orgId, source, actor) as { _id: unknown }
     const err = await captureRejection(applyRestore(orgId, source, { mode: 'replace', inspectionId: String(inspection._id), actor, confirmSlug: (org as { slug?: string }).slug }))
     expect(String(err?.message)).toContain('this backup was taken before an update')
-    expect(String(err?.message)).toContain('1 document(s) were written after it (Contact 1)')
+    expect(String(err?.message)).toContain('1 document(s) were written after it or in the minute before it (Contact 1)')
     // Nothing was written: both contacts are there.
     expect(await Contact.countDocuments({ orgId })).toBe(2)
   })
@@ -126,11 +141,26 @@ describe('a backup taken before an update is restored only when nothing was writ
     expect(during.getTime()).toBeLessThanOrEqual(Date.parse(source.manifest.createdAt))
     const inspection = await inspectBundle(orgId, source, actor) as { _id: unknown }
     const err = await captureRejection(applyRestore(orgId, source, { mode: 'replace', inspectionId: String(inspection._id), actor, confirmSlug: (org as { slug?: string }).slug }))
-    expect(String(err?.message)).toContain('1 document(s) were written after it (Contact 1)')
+    expect(String(err?.message)).toContain('1 document(s) were written after it or in the minute before it (Contact 1)')
     expect(await Contact.countDocuments({ orgId })).toBe(2)
   })
 
-  it('knows a backup taken before an update by its manifest, not its name, and counts the audit trail but the restore\'s own, and an import\'s items by when', async () => {
+  it('counts from a transaction\'s lifetime before the backup began: a sale stamped before it and committed after it refuses', async () => {
+    const { org, orgId } = await seeded()
+    const startedAt = new Date()
+    const manifest = { startedAt: startedAt.toISOString(), reason: 'pre-update' as const }
+    // Stamped by Mongoose when its document was built, 30 s before the backup began, and committed after its section was read.
+    const contact = await createTestContact(org._id as never)
+    const built = new Date(startedAt.getTime() - TRANSACTION_LIMIT_MS / 2)
+    await Contact.collection.updateOne({ _id: contact._id }, { $set: { createdAt: built, updatedAt: built } })
+    expect(await refusedForNewer(orgId, 'x.ndjson.zst', ['Contact'], manifest)).toContain('1 document(s) were written after it or in the minute before it (Contact 1)')
+    // Older than any transaction that could still have been open: in the backup, not counted.
+    const older = new Date(startedAt.getTime() - TRANSACTION_LIMIT_MS - 30_000)
+    await Contact.collection.updateOne({ _id: contact._id }, { $set: { createdAt: older, updatedAt: older } })
+    expect(await refusedForNewer(orgId, 'x.ndjson.zst', ['Contact'], manifest)).toBeNull()
+  })
+
+  it('knows a backup taken before an update by its manifest, not its name, and counts the audit trail but the restore\'s own', async () => {
     const { org, orgId } = await seeded()
     const since = new Date()
     await new Promise(r => setTimeout(r, 20))
@@ -144,11 +174,8 @@ describe('a backup taken before an update is restored only when nothing was writ
     expect(await newerThanTheBackup(orgId, ['AuditLog'], since)).toEqual([])
     await AuditLog.create({ orgId: org._id, userId, action: 'create', module: 'invoicing', entityType: 'invoice', entityId: 'i1', timestamp: new Date() })
     expect(await newerThanTheBackup(orgId, ['AuditLog'], since)).toEqual([{ name: 'AuditLog', count: 1 }])
-    // A fenced import's item, by its `at`.
-    const item = { exportId: new mongoose.Types.ObjectId(), orgId: org._id, coll: 'invoices', outcome: 'imported' as const }
-    await FencedImportItem.create({ ...item, docKey: 'before', at: new Date(since.getTime() - 60_000) })
-    expect(await newerThanTheBackup(orgId, ['FencedImportItem'], since)).toEqual([])
-    await FencedImportItem.create({ ...item, docKey: 'after', at: new Date() })
-    expect(await newerThanTheBackup(orgId, ['FencedImportItem'], since)).toEqual([{ name: 'FencedImportItem', count: 1 }])
+    // B47 mend 3: a fenced import's items are node state, in no bundle's sections, so never counted.
+    const source = await bundle(orgId, true)
+    expect(source.manifest.collections.map(c => c.name).filter(n => NODE_STATE_MODELS.has(n))).toEqual([])
   })
 })

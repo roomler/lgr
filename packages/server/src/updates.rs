@@ -184,8 +184,9 @@ pub struct GateFacts {
     pub network_changed_secs_ago: Option<u64>,
     pub pos_open: Option<u64>,
     pub fiscal_in_flight: Option<u64>,
-    /// B47: the desktop app the version to install needs, and the tills below it.
-    pub desktop: Option<DesktopNeed>,
+    /// B47: the desktop app the version to install needs, and the tills below it; B47 mend 3 (F-E):
+    /// `Err` naming the file when that version's `HOME.json` cannot be read.
+    pub desktop: Option<std::result::Result<DesktopNeed, String>>,
 }
 
 /// B47 (FR-20.126, row 30): the fifth line of the version to install, and the tills that run below it.
@@ -222,11 +223,14 @@ pub fn gate(f: &GateFacts) -> Gate {
     }
     // B47: a till below the desktop app the version needs holds it, and counts toward the alarm.
     match &f.desktop {
-        Some(DesktopNeed { release, need, below: None }) => Gate::Closed {
+        // B47 mend 3 (F-E): a line that cannot be read holds the gate, as busy, naming the file (as N2
+        // refuses the helper's reads): never read as a release that needs nothing.
+        Some(Err(why)) => Gate::Closed { reason: format!("the desktop app the version to install needs is not known: {why}"), busy: true },
+        Some(Ok(DesktopNeed { release, need, below: None })) => Gate::Closed {
             reason: format!("{release} needs desktop app {need} or newer, and the API cannot say which desktop app each till runs"),
             busy: true,
         },
-        Some(DesktopNeed { release, need, below: Some(below) }) if !below.is_empty() => Gate::Closed {
+        Some(Ok(DesktopNeed { release, need, below: Some(below) })) if !below.is_empty() => Gate::Closed {
             reason: format!("{release} needs desktop app {need} or newer, and {} run(s) older: update the desktop app there, or revoke a till that is gone", named(below)),
             busy: true,
         },
@@ -315,17 +319,16 @@ pub struct KeptLine {
 /// runs and not on the failed list, as its signed `HOME.json` says it (the helper installs the
 /// version before it asks the gate the last time), or else what an earlier look `kept` for the
 /// offer's `candidate`. None: no version to install is known, or it says nothing (a home from
-/// before B47).
-pub fn desktop_line(root: &Root, running: &str, failed: &[String], kept: Option<&KeptLine>, candidate: Option<&str>) -> Option<KeptLine> {
+/// before B47). B47 mend 3 (F-E): `Err` naming the file when that version's `HOME.json` cannot be
+/// read: never the line kept for the offer, nor none, which would open the gate.
+pub fn desktop_line(root: &Root, running: &str, failed: &[String], kept: Option<&KeptLine>, candidate: Option<&str>) -> Option<std::result::Result<KeptLine, String>> {
     let on_disk = version::newest_first(root.installed().iter().map(String::as_str))
         .into_iter()
         .find(|v| version::is_upgrade(running, v) && !failed.contains(v));
     if let Some(v) = on_disk {
-        if let Ok(lines) = install::ReleaseLines::read(&root.version_dir(&v)) {
-            return Some(KeptLine { version: v, need: lines.oldest_desktop });
-        }
+        return Some(install::ReleaseLines::read(&root.version_dir(&v)).map(|lines| KeptLine { version: v, need: lines.oldest_desktop }).map_err(|e| format!("{e:#}")));
     }
-    kept.filter(|k| candidate == Some(k.version.as_str()) && version::is_upgrade(running, &k.version)).cloned()
+    kept.filter(|k| candidate == Some(k.version.as_str()) && version::is_upgrade(running, &k.version)).cloned().map(Ok)
 }
 
 /// B47 (row 21): whether the supervisor wakes the helper now for the update state's mark: an attempt
@@ -334,11 +337,17 @@ pub fn desktop_line(root: &Root, running: &str, failed: &[String], kept: Option<
 /// and not made (B47 mend, F4: with no attempt, the state names another version than the one that
 /// runs, whether that one is on the failed list or not); and not within [`MARK_WAKE_EVERY`] of the
 /// last wake (`since_last`).
+///
+/// B47 mend 3 (F-A): and while a return is not yet judged (`return_pending`), the version returned to
+/// running or not, so a helper ended inside its watch is taken up; but never for a return judged
+/// failed, after which a person acts and a run of the helper has nothing to do.
 pub fn mark_wake_due(state: Option<&UpdateState>, running: &str, since_last: Option<Duration>) -> bool {
     let Some(s) = state else { return false };
+    let person_needed = s.returned.as_ref().is_some_and(|r| r.version == s.current && r.person_needed());
     let marked = s.going_back.is_some()
         || s.attempting.as_ref().is_some_and(|a| a.version == running)
-        || (s.attempting.is_none() && !s.current.is_empty() && s.current != running);
+        || s.return_pending().is_some()
+        || (s.attempting.is_none() && !s.current.is_empty() && s.current != running && !person_needed);
     marked && since_last.is_none_or(|d| d >= MARK_WAKE_EVERY)
 }
 
@@ -585,13 +594,17 @@ pub fn way_back_of(state: Option<&UpdateState>, running: &str, today: Option<tim
     if let Some(m) = &s.going_back {
         v["goingBack"] = serde_json::json!({ "left": m.left, "to": m.to, "at": rfc3339(m.at), "by": m.by, "reason": m.reason, "ask": m.ask });
     }
+    // B47 mend 3 (F-F, row 73): with the return's own verdict: being made, made, or failed too.
     if let Some(r) = &s.returned {
         v["returned"] = serde_json::json!({
             "version": r.version,
             "from": r.from,
             "at": rfc3339(r.at),
             "reason": r.reason,
-            "said": format!("the way back to {} failed ({}): the server returned to {} by itself, and runs it with the fault it was left for", r.from, r.reason, r.version),
+            "ran": r.verdict.as_ref().map(|v| v.ran),
+            "returnReason": r.verdict.as_ref().filter(|v| !v.ran).map(|v| v.reason.clone()),
+            "personNeeded": r.person_needed(),
+            "said": if r.person_needed() { format!("the way back and the return both failed: {}", r.said()) } else { format!("the way back failed: {}", r.said()) },
         });
     }
     if s.ways_back > 0 {
@@ -829,11 +842,14 @@ impl Updates {
 
     /// B47: the desktop app the version to install needs ([`desktop_line`]), kept for the offer, and the
     /// tills that run below it by the API's status.
-    fn desktop_need(&self, api: &serde_json::Value, candidate: Option<&str>) -> Option<DesktopNeed> {
+    fn desktop_need(&self, api: &serde_json::Value, candidate: Option<&str>) -> Option<std::result::Result<DesktopNeed, String>> {
         let root = self.root.as_ref()?;
         let failed: Vec<String> = UpdateState::load(root).map(|s| s.failed.into_iter().map(|f| f.version).collect()).unwrap_or_default();
         let kept: Option<KeptLine> = std::fs::read_to_string(&self.desktop_file).ok().and_then(|t| serde_json::from_str(&t).ok());
-        let line = desktop_line(root, &self.running, &failed, kept.as_ref(), candidate)?;
+        let line = match desktop_line(root, &self.running, &failed, kept.as_ref(), candidate)? {
+            Ok(line) => line,
+            Err(why) => return Some(Err(why)),
+        };
         if kept.as_ref() != Some(&line) {
             if let Some(dir) = self.desktop_file.parent() {
                 let _ = std::fs::create_dir_all(dir);
@@ -842,7 +858,7 @@ impl Updates {
         }
         let need = line.need?;
         let below = tills_from(api).map(|t| tills_below(&t, &need));
-        Some(DesktopNeed { release: line.version, need, below })
+        Some(Ok(DesktopNeed { release: line.version, need, below }))
     }
 
     /// The gate as it is now: the clock, the settings, the network, and the API's tills; B47: and the
@@ -1438,7 +1454,7 @@ mod tests {
         assert!(tills_below(&tills[2..], "0.2.0").is_empty());
         // An API from before B47 names none: it cannot say.
         assert_eq!(tills_from(&serde_json::json!({ "posOpen": 0 })), None);
-        let need = |below: Option<Vec<String>>| GateFacts { desktop: Some(DesktopNeed { release: "0.1.17".into(), need: "0.2.0".into(), below }), ..facts() };
+        let need = |below: Option<Vec<String>>| GateFacts { desktop: Some(Ok(DesktopNeed { release: "0.1.17".into(), need: "0.2.0".into(), below })), ..facts() };
         let closed = gate(&need(Some(tills_below(&tills, "0.2.0"))));
         assert_eq!(
             closed,
@@ -1488,14 +1504,21 @@ mod tests {
         assert_eq!(desktop_line(&root, "0.1.16", &[], None, None), None);
         home("0.1.17", r#","oldestDesktop":"0.2.0""#);
         let line = KeptLine { version: "0.1.17".into(), need: Some("0.2.0".into()) };
-        assert_eq!(desktop_line(&root, "0.1.16", &[], None, None), Some(line.clone()));
+        assert_eq!(desktop_line(&root, "0.1.16", &[], None, None), Some(Ok(line.clone())));
         // A failed version on disk (one a person went back from) is no version to install.
         assert_eq!(desktop_line(&root, "0.1.16", &["0.1.17".into()], None, None), None);
         home("0.1.18", "");
-        assert_eq!(desktop_line(&root, "0.1.16", &[], None, None), Some(KeptLine { version: "0.1.18".into(), need: None }));
+        assert_eq!(desktop_line(&root, "0.1.16", &[], None, None), Some(Ok(KeptLine { version: "0.1.18".into(), need: None })));
+        // B47 mend 3 (F-E): a HOME.json whose lines cannot be read closes the gate as busy, naming the
+        // file: not the line kept for the offer, and not none.
+        home("0.1.18", r#","oldestDesktop":5"#);
+        let why = desktop_line(&root, "0.1.16", &[], Some(&line), Some("0.1.18")).unwrap().unwrap_err();
+        assert!(why.contains("HOME.json") && why.contains("0.1.18"), "{why}");
+        let shut = gate(&GateFacts { desktop: Some(Err(why)), ..facts() });
+        assert!(matches!(&shut, Gate::Closed { busy: true, reason } if reason.contains("is not known") && reason.contains("HOME.json")), "{shut:?}");
         // Removed from disk: the kept line holds for its own offer only.
         std::fs::remove_dir_all(root.versions()).unwrap();
-        assert_eq!(desktop_line(&root, "0.1.16", &[], Some(&line), Some("0.1.17")), Some(line.clone()));
+        assert_eq!(desktop_line(&root, "0.1.16", &[], Some(&line), Some("0.1.17")), Some(Ok(line.clone())));
         assert_eq!(desktop_line(&root, "0.1.16", &[], Some(&line), Some("0.1.18")), None);
         assert_eq!(desktop_line(&root, "0.1.17", &[], Some(&line), Some("0.1.17")), None);
     }
@@ -1525,14 +1548,31 @@ mod tests {
         let w = way_back_of(Some(&back), "0.1.16", None);
         assert_eq!((w["goingBack"]["left"].as_str(), w["goingBack"]["to"].as_str(), w["waysBack"].as_u64()), (Some("0.1.17"), Some("0.1.16"), Some(1)));
         let returned = back.returned_to_left(&mark, "its API exited 3 times within 10 minutes", 2);
-        assert!(!mark_wake_due(Some(&returned), "0.1.17", None), "the return ends the mark");
+        // B47 mend 3 (F-A): until its start is judged, the return is taken up by every run: woken while
+        // the version returned to runs too (a helper ended inside the return's watch).
+        assert!(mark_wake_due(Some(&returned), "0.1.17", None), "the return not yet judged");
         // B47 mend (F4): the return saved and not made (the helper ended in its wait or its stop): the
         // version gone back to still runs, on no failed list, and the helper is woken to make it.
         assert!(!returned.failed.iter().any(|f| f.version == "0.1.16"));
         assert!(mark_wake_due(Some(&returned), "0.1.16", None), "the return saved and not made");
         let w = way_back_of(Some(&returned), "0.1.17", None);
         assert!(w["goingBack"].is_null());
-        assert!(w["returned"]["said"].as_str().unwrap().starts_with("the way back to 0.1.16 failed (its API exited 3 times within 10 minutes): the server returned to 0.1.17"), "{w}");
+        assert!(w["returned"]["said"].as_str().unwrap().starts_with("the way back failed: 0.1.16 did not run (its API exited 3 times within 10 minutes): the server is returning to 0.1.17"), "{w}");
+        assert!(w["returned"]["ran"].is_null() && w["returned"]["personNeeded"] == false);
+        // Its start confirmed: nothing more to wake for while it runs; said as made.
+        let ran = returned.return_judged(2, Ok(()), 3);
+        assert!(!mark_wake_due(Some(&ran), "0.1.17", None), "the return judged ends it");
+        let w = way_back_of(Some(&ran), "0.1.17", None);
+        assert!(w["returned"]["said"].as_str().unwrap().ends_with("the server returned to 0.1.17, and runs it with the fault it was left for"), "{w}");
+        assert_eq!(w["returned"]["ran"], true);
+        // B47 mend 3 (F-F, row 73): the return failed too: both said to have failed, a person needed,
+        // and no wake while the version gone back to still runs, since a run has nothing to do.
+        let both = returned.return_judged(2, Err("its API exited 3 times within 10 minutes".into()), 3);
+        let w = way_back_of(Some(&both), "0.1.16", None);
+        let said = w["returned"]["said"].as_str().unwrap();
+        assert!(said.starts_with("the way back and the return both failed: 0.1.16 did not run") && said.contains("and 0.1.17, returned to, did not run either") && said.ends_with("a person must act at the machine"), "{said}");
+        assert_eq!((w["returned"]["ran"].as_bool(), w["returned"]["personNeeded"].as_bool()), (Some(false), Some(true)));
+        assert!(!mark_wake_due(Some(&both), "0.1.16", None) && !mark_wake_due(Some(&both), "0.1.17", None));
     }
 
     /// B47 mend (F6): the wake is spawned by the supervisor's own start, in the block that starts the
@@ -1546,8 +1586,10 @@ mod tests {
             line.len() - line.trim_start().len()
         };
         let main = include_str!("main.rs");
-        assert_eq!(indent(main, "updates::spawn_wake("), indent(main, "sup.add(api);"), "beside the API's start, in no branch of the update settings");
-        assert!(main.find("updates::spawn_wake(").unwrap() > main.find("sup.add(api);").unwrap());
+        assert_eq!(indent(main, "updates::spawn_wake("), indent(main, "sup.add(api);"), "in the block that starts the API, in no branch of the update settings");
+        // B47 mend 3 (F-B): before the database's bootstrap, which loops while mongod does not come up.
+        let wake = main.find("updates::spawn_wake(").unwrap();
+        assert!(wake < main.find("mongod::bootstrap(").unwrap() && wake < main.find("sup.add(api);").unwrap(), "spawned before the database");
         let src = include_str!("updates.rs");
         let run = &src[src.find("pub async fn run(self: Arc<Self>").unwrap()..src.find("mod tests {").unwrap()];
         assert!(!run.contains("wake_while_marked("), "Updates::run does not start the wake");

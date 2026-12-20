@@ -455,8 +455,11 @@ mod tests {
         assert_eq!((first.hold, first.failed), (true, vec!["0.1.15".to_string()]));
         // A start of another version is not told to apply the version left's steps.
         assert!(decide(&Ok(back.clone()), "0.1.12").failed.is_empty());
-        // The helper's watch of that start ended: the start after it names nothing.
-        let watched = back.return_watched("0.1.15");
+        // B47 mend 3 (F-A): the helper's watch of that start FAILED it, or it never came: still named,
+        // so the first start that serves applies them (the supervisor's record keeps that to one).
+        assert_eq!(decide(&Ok(back.return_judged(4, Err("it did not run".into()), 5)), "0.1.15").failed, ["0.1.15"]);
+        // The helper's watch of that start confirmed it: the start after it names nothing.
+        let watched = back.return_judged(4, Ok(()), 5);
         assert!(decide(&Ok(watched), "0.1.15").failed.is_empty());
     }
 

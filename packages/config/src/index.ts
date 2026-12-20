@@ -694,6 +694,12 @@ export const config = {
   serverRelease: {
     /** The version masters are offered (N.N.N). Empty: nothing is offered. A human promotes it. */
     version: (process.env.SERVER_RELEASE_VERSION || '').trim(),
+    /**
+     * FR-20.126 (B47): the release's fifth line, `oldestDesktop` of its HOME.json, written beside the version by
+     * lgr-deploy's promote script, which reads it from the signed bundles. Set: offered only to a master that reads
+     * the line (`offeredTo`). Empty: the release needs no desktop app in particular.
+     */
+    oldestDesktop: (process.env.SERVER_RELEASE_OLDEST_DESKTOP || '').trim(),
     repo: (process.env.SERVER_RELEASE_REPO || process.env.DESKTOP_RELEASE_REPO || 'roomler/lgr').trim(),
     /** Optional and read-only, shared with the desktop's: GitHub's higher API limit. */
     githubToken: (process.env.DESKTOP_RELEASE_GITHUB_TOKEN || '').trim(),
