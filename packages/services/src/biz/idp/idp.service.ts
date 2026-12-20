@@ -120,8 +120,9 @@ export async function idpClient(input: { clientId: string; redirectUri: string; 
 /** The person agreed: a 60-second code for this server, this redirect and this browser. */
 export async function authorize(input: {
   identityId: string
-  /** The agreeing session's `tv` (#1426): the code signs in only while the person's `tokenVersion` is still it. */
-  tv: number
+  /** The agreeing session's `tv` (#1426): the code signs in only while the person's `tokenVersion` is still it. None (a
+   * session without one, #1430 F7): the code is stored without it, and refused at the redemption. */
+  tv: number | undefined
   amr: readonly string[]
   clientId: string
   orgId: string

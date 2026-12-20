@@ -13,6 +13,7 @@ import { captureRejection } from '../helpers/capture-rejection'
 import { AuthToken, Identity, LoginThrottle, OnpremCredential, RefreshToken, User } from 'db/models'
 import { confirmAddressChange, requestAddressChange } from 'services/biz/identity/address-change.service'
 import { emailChangeKeysOf } from 'services/biz/login-throttle.service'
+import { requestPasswordReset, resetPassword } from 'services/biz/identity/account.service'
 
 /**
  * #1426, item 1: **a person changes their own address by a code mailed to the NEW address.** #1411 (mend 5) made a
@@ -118,7 +119,9 @@ describe('a person changes their own address by a code mailed to the new one', (
     expect(asked.body).toMatchObject({ sentTo: NEW, message: 'We sent a code to the new address.' })
     expect(JSON.stringify(asked.body)).not.toMatch(/\b[A-HJ-NP-Z2-9]{4}-?[A-HJ-NP-Z2-9]{4}\b/)
     expect(mailsTo(NEW, sentBefore).length).toBe(1)
-    expect(mailsTo(A.email, sentBefore).length).toBe(0)
+    // The current address is proven: a code of its own goes to it, naming the new address (#1430 F4).
+    expect(mailsTo(A.email, sentBefore).length).toBe(1)
+    const oldCode = mailbox.confirmationCode(A.email)
     const code = mailbox.confirmationCode(NEW)
     expect(code).toBeDefined()
     // Stored only as its HMAC, bound to the old address and the new one.
@@ -134,7 +137,7 @@ describe('a person changes their own address by a code mailed to the new one', (
     const short = await post('/api/auth/email/confirm', { code: code!, newPassword: 'short' }, A.token)
     expect(short.status).toBe(422)
 
-    const done = await post('/api/auth/email/confirm', { code: `${code!.slice(0, 4)}-${code!.slice(4)}`, newPassword: NEWPW }, A.token)
+    const done = await post('/api/auth/email/confirm', { code: `${code!.slice(0, 4)}-${code!.slice(4)}`, oldCode, newPassword: NEWPW }, A.token)
     expect(done.status).toBe(200)
     expect(typeof done.body.token).toBe('string')
     expect(done.body.person?.email).toBe(NEW)
@@ -157,7 +160,7 @@ describe('a person changes their own address by a code mailed to the new one', (
     expect((await login(NEW, OWN)).status).toBe(401)
     expect((await login(A.email, OWN)).status).toBe(401)
     // The old address is told, and names the new one.
-    const notice = mailsTo(A.email, sentBefore)
+    const notice = mailsTo(A.email, sentBefore).filter(m => mailbox.html(m).includes('was changed from'))
     expect(notice.length).toBe(1)
     expect(mailbox.html(notice[0])).toContain(NEW)
     // The code is used once.
@@ -217,7 +220,7 @@ describe('a person changes their own address by a code mailed to the new one', (
     const LATE = `${next('late')}@new.test`
     expect((await post('/api/auth/email', { email: LATE, currentPassword: OWN }, A.token)).status).toBe(200)
     await Identity.create({ email: LATE, firstName: 'L', lastName: 'Ate', isActive: true })
-    const r = await post('/api/auth/email/confirm', { code: mailbox.confirmationCode(LATE), newPassword: `x-${randomUUID()}` }, A.token)
+    const r = await post('/api/auth/email/confirm', { code: mailbox.confirmationCode(LATE), oldCode: mailbox.confirmationCode(A.email), newPassword: `x-${randomUUID()}` }, A.token)
     expect([r.status, r.body?.code]).toEqual([409, 'email_taken'])
     expect((await personOf(A.identityId)).email).toBe(A.email)
   })
@@ -229,14 +232,14 @@ describe('a person changes their own address by a code mailed to the new one', (
       const A = await provenAdmin('limited')
       const B = await provenAdmin('limited-other')
       const SHARED = `${next('shared')}@new.test`
-      // Per address: three codes to one new address, whoever asks.
+      // Per new address and person: three codes from one person to one address; another person is not held (#1430 F5).
       const toShared: number[] = []
-      for (const who of [A, A, B, B]) toShared.push((await post('/api/auth/email', { email: SHARED, currentPassword: OWN }, who.token)).status)
-      expect(toShared).toEqual([200, 200, 200, 429])
+      for (const who of [A, A, A, A, B]) toShared.push((await post('/api/auth/email', { email: SHARED, currentPassword: OWN }, who.token)).status)
+      expect(toShared).toEqual([200, 200, 200, 429, 200])
       // Per person: five requests in all.
       const mine: number[] = []
-      for (let i = 0; i < 4; i++) mine.push((await post('/api/auth/email', { email: `${next('spray')}@new.test`, currentPassword: OWN }, A.token)).status)
-      expect(mine).toEqual([200, 200, 200, 429])
+      for (let i = 0; i < 3; i++) mine.push((await post('/api/auth/email', { email: `${next('spray')}@new.test`, currentPassword: OWN }, A.token)).status)
+      expect(mine).toEqual([200, 200, 429])
       const [person] = emailChangeKeysOf(A.identityId, SHARED)
       expect(await LoginThrottle.exists({ key: person, lockedUntil: { $gt: new Date() } })).not.toBeNull()
     } finally {
@@ -249,7 +252,7 @@ describe('a person changes their own address by a code mailed to the new one', (
     const org: any = await createTestOrg({ name: `G ${next('o')}` } as any)
     const email = `${next('google')}@new.test`
     const identity: any = await Identity.create({ email, emailVerified: true, isActive: true, firstName: 'G', lastName: 'O' })
-    const refused = await captureRejection(requestAddressChange(identity._id, `${next('to')}@new.test`, ''))
+    const refused = await captureRejection(requestAddressChange(identity._id, `${next('to')}@new.test`, '', { tv: 0 }))
     expect((refused as any)?.code).toBe('no_password')
     void org
   })
@@ -263,12 +266,168 @@ describe('a person changes their own address by a code mailed to the new one', (
     try {
       ;(config.node as any).role = 'master'
       ;(config.outbox as any).tokenFile = file
-      expect(((await captureRejection(requestAddressChange(A.identityId, `${next('m')}@new.test`, OWN))) as any)?.code).toBe('edit_on_lgrai')
-      expect(((await captureRejection(confirmAddressChange(A.identityId, 'AAAAAAAA', `x-${randomUUID()}`))) as any)?.code).toBe('edit_on_lgrai')
+      expect(((await captureRejection(requestAddressChange(A.identityId, `${next('m')}@new.test`, OWN, { tv: 0 }))) as any)?.code).toBe('edit_on_lgrai')
+      expect(((await captureRejection(confirmAddressChange(A.identityId, 'AAAAAAAA', `x-${randomUUID()}`, { tv: 0 }))) as any)?.code).toBe('edit_on_lgrai')
     } finally {
       ;(config.node as any).role = saved.role
       ;(config.outbox as any).tokenFile = saved.tokenFile
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+/** An administrator of their one org whose address nothing proved (production's store staff), signed in. */
+async function unprovenAdmin(label: string) {
+  const org: any = await createTestOrg({ name: `${label} ${next('o')}` } as any)
+  const email = `${next(label)}@staff.test`
+  const identity: any = await Identity.create({ email, password: await Bun.password.hash(OWN), passwordSetBy: 'admin', isActive: true, firstName: 'St', lastName: 'Aff' })
+  const member: any = await createTestUser(org._id, { email, identityId: identity._id } as any)
+  const signedIn = await login(email, OWN)
+  expect(signedIn.status).toBe(200)
+  return { org, orgId: String(org._id), identity, identityId: String(identity._id), member, email, token: signedIn.body.token as string }
+}
+
+const openChanges = (identityId: string) => AuthToken.countDocuments({ purpose: 'email_change', identityId, usedAt: null }).exec()
+
+describe('mend 1 of #1430: what the first review found', () => {
+  it('P6 (F1): the users form never sets the admin\'s own password, proven or not; a stolen session takes nothing', async () => {
+    const U = await unprovenAdmin('p6')
+    const M = `mallory-${randomUUID()}`
+    const pw = await put(`/api/org/${U.orgId}/user/${U.member._id}`, { password: M }, U.token)
+    expect([pw.status, pw.body?.code]).toEqual([409, 'change_on_account'])
+    expect((await login(U.email, M)).status).toBe(401)
+    expect((await login(U.email, OWN)).status).toBe(200)
+  })
+
+  it('P1 (F2): after a request for a taken address, a wrong code is answered and counted exactly as after a free one', async () => {
+    const A = await unprovenAdmin('enum')
+    const B = await provenAdmin('holder')
+    const FREE = `${next('free')}@new.test`
+    const wrongAfter = async (address: string) => {
+      expect((await post('/api/auth/email', { email: address, currentPassword: OWN }, A.token)).status).toBe(200)
+      const r = await post('/api/auth/email/confirm', { code: 'ZZZZ-ZZZZ', newPassword: `attacker-${'x'.repeat(12)}` }, A.token)
+      const token: any = await AuthToken.findOne({ purpose: 'email_change', identityId: A.identityId, email: address }).sort({ createdAt: -1 }).lean().exec()
+      return { status: r.status, body: r.body, attempts: token?.attempts, open: token?.usedAt === null }
+    }
+    const taken = await wrongAfter(B.email)
+    const free = await wrongAfter(FREE)
+    expect(taken).toEqual(free)
+    expect([taken.status, taken.body?.code, taken.attempts, taken.open]).toEqual([403, 'confirmation_wrong', 1, true])
+    expect([(await personOf(A.identityId)).email, (await personOf(B.identityId)).email]).toEqual([A.email, B.email])
+  })
+
+  it('P2 (F3): the person\'s own password change, and a reset, end a pending change', async () => {
+    const A = await provenAdmin('survive')
+    const NEW = `${next('mallory')}@evil.test`
+    expect((await post('/api/auth/email', { email: NEW, currentPassword: OWN }, A.token)).status).toBe(200)
+    // Lena changes her password: the change Mallory asked for ends with it.
+    const NEWOWN = `lena-new-${randomUUID()}`
+    const changed = await post('/api/auth/password', { currentPassword: OWN, newPassword: NEWOWN }, A.token)
+    expect(changed.status).toBe(200)
+    expect(await openChanges(A.identityId)).toBe(0)
+
+    // Mallory, who knows the new password too, asks again; Lena resets by her (proven) mailbox.
+    const again = await login(A.email, NEWOWN)
+    const tv = (await personOf(A.identityId)).tokenVersion
+    expect((await post('/api/auth/email', { email: NEW, currentPassword: NEWOWN }, again.body.token)).status).toBe(200)
+    const [newCode, oldCode] = [mailbox.confirmationCode(NEW)!, mailbox.confirmationCode(A.email)!]
+    const sentBefore = mailbox.sent.length
+    await requestPasswordReset(A.email)
+    const link = mailsTo(A.email, sentBefore).map(m => mailbox.html(m).match(/reset-password#token=([^"&<\s]+)/)?.[1]).find(Boolean)
+    expect(link).toBeDefined()
+    const LENA = `lena-reset-${randomUUID()}`
+    await resetPassword(decodeURIComponent(link!), LENA)
+    expect(await openChanges(A.identityId)).toBe(0)
+    // A session the reset ended, still honoured by another pod's cache, confirms with both codes: refused.
+    const late = await captureRejection(confirmAddressChange(A.identityId, newCode, `mallory-${randomUUID()}`, { tv, oldCode }))
+    expect((late as any)?.code).toBe('confirmation_spent')
+    expect((await personOf(A.identityId)).email).toBe(A.email)
+    expect((await login(A.email, LENA)).status).toBe(200)
+  })
+
+  it('P3 (F3): a session another pod ended (this pod\'s cache still warm) cannot confirm; nor can one newer than the request', async () => {
+    const A = await unprovenAdmin('pod')
+    const NEW = `${next('mallory')}@evil.test`
+    expect((await post('/api/auth/email', { email: NEW, currentPassword: OWN }, A.token)).status).toBe(200)
+    expect((await me(A.token)).status).toBe(200)
+    // Another pod ends the person's sessions (a change of role): its forget clears ITS cache, not this one's.
+    await Identity.updateOne({ _id: A.identityId }, { $inc: { tokenVersion: 1 } }).exec()
+    const ended = await post('/api/auth/email/confirm', { code: mailbox.confirmationCode(NEW), newPassword: `mallory-${randomUUID()}` }, A.token)
+    expect([ended.status, ended.body?.code]).toEqual([409, 'confirmation_spent'])
+    expect((await personOf(A.identityId)).email).toBe(A.email)
+    // A session signed in after the move of the version holds the person's version, but the code was asked before it.
+    const newer = await login(A.email, OWN)
+    const r = await post('/api/auth/email/confirm', { code: mailbox.confirmationCode(NEW), newPassword: `mallory-${randomUUID()}` }, newer.body.token)
+    expect(r.status).not.toBe(200)
+    expect((await personOf(A.identityId)).email).toBe(A.email)
+  })
+
+  it('F4: a proven address moves only with a code from it too; its mail names the new address and says to reset', async () => {
+    const A = await provenAdmin('both')
+    const NEW = `${next('moved')}@new.test`
+    const sentBefore = mailbox.sent.length
+    const asked = await post('/api/auth/email', { email: NEW, currentPassword: OWN }, A.token)
+    expect([asked.status, asked.body?.alsoSentTo]).toEqual([200, A.email])
+    const toOld = mailsTo(A.email, sentBefore)
+    expect(toOld.length).toBe(1)
+    expect(mailbox.html(toOld[0])).toContain(NEW)
+    expect(mailbox.html(toOld[0])).toContain('reset your password')
+    const [newCode, oldCode] = [mailbox.confirmationCode(NEW)!, mailbox.confirmationCode(A.email)!]
+    expect(newCode).not.toBe(oldCode)
+    const pw = `new-own-${randomUUID()}`
+    // The new mailbox alone (a stolen password, a mailbox of the thief's): refused, and nothing changes.
+    const alone = await post('/api/auth/email/confirm', { code: newCode, newPassword: pw }, A.token)
+    expect([alone.status, alone.body?.code]).toEqual([403, 'confirmation_wrong'])
+    const swapped = await post('/api/auth/email/confirm', { code: oldCode, oldCode: newCode, newPassword: pw }, A.token)
+    expect([swapped.status, swapped.body?.code]).toEqual([403, 'confirmation_wrong'])
+    expect((await personOf(A.identityId)).email).toBe(A.email)
+    const done = await post('/api/auth/email/confirm', { code: newCode, oldCode, newPassword: pw }, A.token)
+    expect(done.status).toBe(200)
+    expect([(await personOf(A.identityId)).email, (await personOf(A.identityId)).emailVerified]).toEqual([NEW, true])
+  })
+
+  it('F4: an unproven address moves with the new code alone, and no code goes to it', async () => {
+    const A = await unprovenAdmin('single')
+    const NEW = `${next('moved')}@new.test`
+    const sentBefore = mailbox.sent.length
+    const asked = await post('/api/auth/email', { email: NEW, currentPassword: OWN }, A.token)
+    expect(asked.status).toBe(200)
+    expect(asked.body?.alsoSentTo).toBeUndefined()
+    expect(mailsTo(A.email, sentBefore).length).toBe(0)
+    const done = await post('/api/auth/email/confirm', { code: mailbox.confirmationCode(NEW), newPassword: `n-${randomUUID()}` }, A.token)
+    expect(done.status).toBe(200)
+    expect((await personOf(A.identityId)).email).toBe(NEW)
+  })
+
+  it('F5: a stranger asking for an address never blocks its owner from moving to it', async () => {
+    const saved = { ...config.loginThrottle }
+    Object.assign(config.loginThrottle, { enabled: true })
+    try {
+      const A = await unprovenAdmin('owner')
+      const S = await unprovenAdmin('stranger')
+      const TARGET = `${next('target')}@new.test`
+      const byStranger: number[] = []
+      for (let i = 0; i < 4; i++) byStranger.push((await post('/api/auth/email', { email: TARGET, currentPassword: OWN }, S.token)).status)
+      expect(byStranger).toEqual([200, 200, 200, 429])
+      expect((await post('/api/auth/email', { email: TARGET, currentPassword: OWN }, A.token)).status).toBe(200)
+      expect(emailChangeKeysOf(A.identityId, TARGET, '203.0.113.9')).toEqual([
+        `email-change:${A.identityId}`, `email-change-addr:${TARGET}|${A.identityId}`, 'email-change-ip:203.0.113.9',
+      ])
+    } finally {
+      Object.assign(config.loginThrottle, saved)
+      await LoginThrottle.deleteMany({}).exec()
+    }
+  })
+
+  it('F8: a membership switched off on another pod is answered before anything changes', async () => {
+    const A = await unprovenAdmin('switched')
+    const NEW = `${next('moved')}@new.test`
+    expect((await post('/api/auth/email', { email: NEW, currentPassword: OWN }, A.token)).status).toBe(200)
+    expect((await me(A.token)).status).toBe(200)
+    await User.updateOne({ _id: A.member._id }, { $set: { isActive: false } }).exec()
+    const r = await post('/api/auth/email/confirm', { code: mailbox.confirmationCode(NEW), newPassword: `n-${randomUUID()}` }, A.token)
+    expect(r.status).toBe(401)
+    expect((await personOf(A.identityId)).email).toBe(A.email)
+    expect(await openChanges(A.identityId)).toBe(1)
   })
 })

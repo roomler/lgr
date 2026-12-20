@@ -6537,6 +6537,9 @@
       "sendCode": "Code senden",
       "codeSent": "Wir haben einen Code an {email} gesendet. Geben Sie ihn hier mit einem neuen Passwort ein. Er funktioniert einmal, 15 Minuten lang.",
       "code": "Code aus der E-Mail",
+      "oldCode": "Code aus der E-Mail an {email}",
+      "oldCodeSent": "Ihre aktuelle Adresse ist bestätigt, daher haben wir auch einen Code an {email} gesendet. Geben Sie beide ein: Ohne den Code von {email} ändert sich die Adresse nicht.",
+      "oldMailboxLost": "Sie können {email} nicht mehr lesen? Dann können Sie das Konto nicht selbst umziehen: Wenden Sie sich an den LGR-Support.",
       "confirm": "Neue E-Mail bestätigen",
       "changed": "Ihre E-Mail-Adresse ist jetzt {email}. Überall sonst wurden Sie abgemeldet.",
       "needsPassword": "Um Ihre E-Mail-Adresse zu ändern, legen Sie zuerst über den Link unten ein Passwort fest.",
@@ -6544,7 +6547,8 @@
       "errors": {
         "confirmation_spent": "Dieser Code funktioniert nicht mehr: Er gilt 15 Minuten und einmal. Fordern Sie einen neuen an.",
         "confirmation_attempts": "Zu viele falsche Codes. Fordern Sie einen neuen an.",
-        "confirmation_wrong": "Das ist nicht der Code, den wir gesendet haben. Prüfen Sie die E-Mail und versuchen Sie es erneut."
+        "confirmation_wrong": "Das ist nicht der Code, den wir gesendet haben. Prüfen Sie die E-Mail und versuchen Sie es erneut.",
+        "session_ended": "Diese Sitzung ist beendet. Melden Sie sich erneut an und fordern Sie einen neuen Code an."
       }
     },
     "pin": {

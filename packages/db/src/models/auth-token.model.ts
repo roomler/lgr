@@ -35,6 +35,13 @@ export interface IAuthToken extends Document {
    * the new address only while the person still holds this one, and the notice of the change goes to it.
    */
   fromEmail?: string
+  /**
+   * #1430 (mend 1), `email_change` only. `tv`: the `tokenVersion` of the session that asked; the confirmation needs its
+   * own session, this and the person's version to be one (F3). `oldCodeHash`: the HMAC of the code mailed to the
+   * current address when it was proven, which the confirmation needs as well (F4).
+   */
+  tv?: number
+  oldCodeHash?: string
   /** B40, `member_confirmation` only: the invitation it confirms, and the membership that invitation named then. */
   inviteId?: Types.ObjectId
   proposalId?: Types.ObjectId
@@ -59,6 +66,8 @@ const authTokenSchema = new Schema<IAuthToken>(
     expiresAt: { type: Date, required: true },
     email: { type: String },
     fromEmail: { type: String },
+    tv: { type: Number },
+    oldCodeHash: { type: String },
     inviteId: { type: Schema.Types.ObjectId, ref: 'Invite' },
     proposalId: { type: Schema.Types.ObjectId },
     attempts: { type: Number },

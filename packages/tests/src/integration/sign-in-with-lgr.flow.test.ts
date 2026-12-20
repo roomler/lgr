@@ -186,6 +186,23 @@ describe('#1426: the code is tied to the agreeing session\'s version of the pers
     const code2 = new URL((await r.json()).redirect).searchParams.get('code')!
     expect((await redeem(code2, two.verifier)).status).toBe(200)
   })
+
+  it('#1430 mend 1, F7: a code without `tv` is refused; a session without one is never read as version 0', async () => {
+    const p = await aPersonAndTheirServer()
+    expect(p.identity.tokenVersion ?? 0).toBe(0)
+    const redeem = (code: string, verifier: string) => call(p.app, 'POST', '/api/node/v1/idp/redeem', p.nodeToken, { code, codeVerifier: verifier, redirectUri: REDIRECT })
+    // A session that carries no `tv` (a membership's from before it was linked) agrees: its code signs nobody in.
+    const { tv: _tv, ...claims } = (await sessionFor(p.member, p.identity)) as Record<string, unknown>
+    const noTv = await (await jwt()).sign({ ...claims, exp: Math.floor(Date.now() / 1000) + 3600 })
+    const one = pkce()
+    const r = await call(p.app, 'POST', '/api/idp/authorize', noTv, { clientId: p.nodeId, orgId: p.orgId, redirectUri: REDIRECT, state: 'state-0123456789abcdef', codeChallenge: one.challenge, codeChallengeMethod: 'S256' })
+    expect(r.status).toBe(200)
+    const code = new URL((await r.json()).redirect).searchParams.get('code')!
+    const row: any = await IdpCode.findOne({ identityId: p.identity._id }).sort({ createdAt: -1 }).lean().exec()
+    expect(row.tv).toBeUndefined()
+    const refused = await redeem(code, one.verifier)
+    expect([refused.status, (await refused.json()).code]).toEqual([400, 'invalid_grant'])
+  })
 })
 
 describe('a master signs the person in', () => {

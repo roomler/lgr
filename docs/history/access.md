@@ -680,3 +680,46 @@ The fifth review of #1411 found nothing blocking, and five follow-ups. The first
 - Tests: `own-address-change.flow.test.ts` (new: the users form's refusal, the whole change, an attacker with a session,
   a taken address, an address taken meanwhile, the limits, a provider-only person, a linked master),
   `credentials-are-theirs.flow.test.ts` (T1, T4, T5), `sign-in-with-lgr.flow.test.ts` (the code's `tv`).
+
+### Mend 1: a stolen password does not move a proven address (2026-12-20, #1430)
+
+The first review of #1430 blocked on two findings; the coordinator ruled on each.
+
+- **F1, the users form changed the admin's own password** (blocked): an unproven admin's stolen session set their own
+  password through `PUT /org/:orgId/user/:id` with the session alone, then signed in with it and moved the address
+  (review 1's P6). The form now refuses the admin's own password as well as their own address, proven or not (409
+  `change_on_account`, `identity.service.ts#applyAdminIdentityEdit`): one's own password changes only on the account
+  page, which asks for the current one. The other writes of one's own credentials were searched: the account page's
+  password and the till PIN (`PUT /auth/local/pin`) ask the password; an on-prem credential (`PUT /auth/onprem/…`) asks
+  it whenever the person has one, and a provider-only person's signs in only at that org's server, never recovers the
+  account, and ends with every turn of the address; removing a PIN or an on-prem credential grants nothing; no route
+  links or unlinks a provider (a provider links only by its own sign-in at a verified address).
+- **F2, the confirmation told a taken address from a free one** (blocked): a taken address's token was written spent,
+  so a wrong code answered `confirmation_spent` after it and `confirmation_wrong` after a free one (P1). Its token is now
+  written open under the hash of a code drawn and dropped, never mailed: a wrong code is counted and answered exactly as
+  for a free address, and `email_taken` stays only for an address taken after a code was mailed.
+- **F3, a pending code outlived the session that asked for it**: it survived the person's own password change and a
+  reset, and a session either had ended (another pod's minute of cache still honours it) confirmed it (P2, P3). The
+  token now carries the asking session's `tv`, and the confirmation needs its own session's `tv`, the token's and the
+  person's `tokenVersion` to be one, the last read again inside the transaction. `setOwnPassword` (a change, a reset of
+  a proven person) and every `addressTurns`, of any kind, end open `email_change` tokens. A session without `tv` asks
+  and confirms nothing (`session_ended`, 401).
+- **F4, a stolen password moved a proven address**: the new mailbox's code alone sufficed, so whoever knew the password
+  moved the account to a mailbox of their own, and with it every reset. While the current address is proven, the
+  request now also mails a code to it ("someone asked to move your account to …; if this was not you, reset your
+  password"; the reset ends the request by F3), and the confirmation needs both (`oldCode`). While it is unproven (81 of
+  production's 94 people), the new address's code alone still moves it. The notice after the change has no undo link.
+  Known limit: a proven person who lost their old mailbox cannot move their address themselves; an LGR operator does.
+- **Question 3, kept**: the confirmation still asks a new password; an admin who set an unproven person's password still
+  knows it.
+- **F5**: `email-change-addr` was keyed by the address alone, so a stranger's three requests held its owner's move to
+  it. It is now `email-change-addr:<address>|<person>`, with a per-client ceiling `email-change-ip:<ip>`.
+- **F6**: "Add now"'s per-address ceiling of ten was reachable by one org's administrators alone. It is now
+  `add-now-org:<org>|<address>` (five) under `add-now-addr:<address>` (twenty), beside `add-now:<invite>|<actor>`.
+- **F7**: `idp.controller.ts` read a session without `tv` as version 0, so its code passed for a person at 0. It now
+  stores none, and the redemption refuses the code.
+- **F8**: the confirmation route answered 401 after the change had committed when the membership was switched off on
+  another pod. It reads the membership before the change, and after the commit answers only success: a session it
+  cannot give this browser says `signInAgain`, and the page signs in again.
+- Tests: `own-address-change.flow.test.ts` (P6, P1, P2, P3, F4 both ways, F5, F8), `credentials-are-theirs.flow.test.ts`
+  (F6), `sign-in-with-lgr.flow.test.ts` (F7).

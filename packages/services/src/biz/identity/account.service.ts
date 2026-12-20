@@ -80,6 +80,9 @@ async function setOwnPassword(identityId: unknown, hash: string, extra: Record<s
   // the identity feed. Without the scope the write guard would refuse the whole fan-out, AFTER the
   // identity above was already changed.
   await User.updateMany({ identityId, ...(await homeScope()) }, { $set: { password: hash } }).exec()
+  // #1430 (mend 1, F3): a change of the person's own address asked before ends with the password (review 1's P2: it
+  // survived a change and a reset, and a session they ended confirmed it).
+  await AuthToken.updateMany({ identityId, purpose: 'email_change', usedAt: null }, { $set: { usedAt: new Date() } }).exec()
   forgetIdentity(identityId)
 }
 
@@ -589,8 +592,9 @@ export interface InvitedToConfirm {
  * question: a staffer whose address is not a real mailbox can never prove it, so never joins a second org this way.
  *
  * #1426: every click mailed. Limited as the invitation's own mail is (`login-throttle.service.ts#addNowKeys`): per
- * invitation and actor, under a per-address ceiling, read BEFORE anything is made, and counted only for a mail that went
- * out. Past it the click makes nothing and mails nothing: 429 `invite_mail_limit`.
+ * invitation and actor, and per org and address (#1430 F6: so one org never spends every other org's mails), under a
+ * higher per-address ceiling, read BEFORE anything is made, and counted only for a mail that went out. Past it the click
+ * makes nothing and mails nothing: 429 `invite_mail_limit`.
  */
 async function inviteToConfirm(actor: AddingActor, org: IOrg, address: string, roleId: string): Promise<InvitedToConfirm> {
   const open = await Invite.findOne({ orgId: org._id, targetEmail: address, assignRoleId: roleId, status: 'active', existingMember: { $ne: true } })
@@ -599,7 +603,7 @@ async function inviteToConfirm(actor: AddingActor, org: IOrg, address: string, r
   const reuse = open && inviteDao.validate(open).valid && !isWithheldInviteCode(open.code) ? open : null
   const who = String(actor.iid ?? actor.id)
   // A throttle that cannot be read fails OPEN, as the sign-in's does.
-  const retryAfter = await addNowRetryAfterSeconds(reuse ? String(reuse._id) : null, who, address).catch(err => {
+  const retryAfter = await addNowRetryAfterSeconds(String(org._id), reuse ? String(reuse._id) : null, who, address).catch(err => {
     logger.warn({ err }, 'Add now throttle read failed')
     return 0
   })
@@ -613,7 +617,7 @@ async function inviteToConfirm(actor: AddingActor, org: IOrg, address: string, r
   const inviter = await User.findOne({ _id: actor.id, orgId: org._id }, { firstName: 1, lastName: 1, email: 1 }).lean().exec()
   const inviterName = `${inviter?.firstName ?? ''} ${inviter?.lastName ?? ''}`.trim() || inviter?.email || 'LGR'
   const email = await mailInvite(invite, { _id: org._id, name: org.name, settings: { locale: org.settings?.locale, timezone: org.settings?.timezone } }, inviterName)
-  if (email?.sent) await recordAddNowMail(String(invite._id), who, address).catch(err => logger.warn({ err }, 'Add now throttle write failed'))
+  if (email?.sent) await recordAddNowMail(String(org._id), String(invite._id), who, address).catch(err => logger.warn({ err }, 'Add now throttle write failed'))
   return { invited: true, invite, email }
 }
 

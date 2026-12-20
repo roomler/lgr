@@ -435,7 +435,7 @@ describe('#1426 T5: "Add now" for an unproven coworker is limited as the invitat
       expect(mailbox.sent.slice(sentBefore).filter(m => mailbox.to(m).toLowerCase() === co).length).toBe(3)
       const invites: any[] = await Invite.find({ orgId: A.orgId, targetEmail: co }).lean().exec()
       expect(invites.length).toBe(1)
-      const [pair, perAddress] = addNowKeysOf(String(invites[0]._id), String(A.identity._id), co)
+      const [pair, , perAddress] = addNowKeysOf(A.orgId, String(invites[0]._id), String(A.identity._id), co)
       expect(await LoginThrottle.exists({ key: pair, lockedUntil: { $gt: new Date() } })).not.toBeNull()
       expect((await LoginThrottle.findOne({ key: perAddress }).lean().exec() as any)?.failures).toBe(3)
       // Nobody was added on the way.
@@ -450,6 +450,48 @@ describe('#1426 T5: "Add now" for an unproven coworker is limited as the invitat
       expect(asOther.status).toBe(200)
       const byOther = await post(`/api/org/${A.orgId}/user/add-existing`, { email: co }, asOther.body.token)
       expect([byOther.status, byOther.body?.inviteId]).toEqual([200, String(invites[0]._id)])
+    } finally {
+      Object.assign(config.loginThrottle, saved)
+      await LoginThrottle.deleteMany({}).exec()
+    }
+  })
+})
+
+describe('#1430 mend 1, F6: one org\'s "Add now" never spends every other org\'s mails to a coworker', () => {
+  it('five per org and address, under a ceiling per address that one org alone never reaches', async () => {
+    const saved = { ...config.loginThrottle }
+    Object.assign(config.loginThrottle, { enabled: true })
+    try {
+      // The coworker works in B, unproven; four administrators of A, and one of C, work in B too.
+      const B: any = await createTestOrg({ name: `B ${next('o')}` } as any)
+      const co = `${next('co')}@x.test`
+      const coId: any = await Identity.create({ email: co, password: await Bun.password.hash(OWN), passwordSetBy: 'admin', emailVerified: false, isActive: true, firstName: 'Co', lastName: 'W' })
+      await createTestUser(B._id, { email: co, identityId: coId._id } as any)
+      const adminOf = async (org: any) => {
+        const email = `${next('adm')}@admin.test`
+        const person: any = await Identity.create({ email, password: await Bun.password.hash(OWN), passwordSetBy: 'self', emailVerified: true, isActive: true, firstName: 'A', lastName: 'D' })
+        await createTestUser(org._id, { email, identityId: person._id } as any)
+        await createTestUser(B._id, { email, identityId: person._id } as any)
+        const s = await post('/api/auth/switch', { orgId: String(org._id) }, (await login(email, OWN)).body.token)
+        expect(s.status).toBe(200)
+        return s.body.token as string
+      }
+      const A: any = await createTestOrg({ name: `A ${next('o')}` } as any)
+      const C: any = await createTestOrg({ name: `C ${next('o')}` } as any)
+      const fromA: number[] = []
+      for (let i = 0; i < 4; i++) {
+        const token = await adminOf(A)
+        for (let j = 0; j < 3; j++) fromA.push((await post(`/api/org/${A._id}/user/add-existing`, { email: co }, token)).status)
+      }
+      expect(fromA.filter(s => s === 200).length).toBe(5)
+      expect(fromA.filter(s => s !== 200 && s !== 429)).toEqual([])
+      // C's administrator still reaches the coworker (review 1's F6: 429, A had spent the address's ten).
+      const byC = await post(`/api/org/${C._id}/user/add-existing`, { email: co }, await adminOf(C))
+      expect([byC.status, byC.body?.invited]).toEqual([200, true])
+      const invite: any = await Invite.findOne({ orgId: A._id, targetEmail: co }).lean().exec()
+      const [, perOrg, perAddress] = addNowKeysOf(String(A._id), String(invite._id), 'x', co)
+      expect((await LoginThrottle.findOne({ key: perOrg }).lean().exec() as any)?.failures).toBe(5)
+      expect((await LoginThrottle.findOne({ key: perAddress }).lean().exec() as any)?.failures).toBe(6)
     } finally {
       Object.assign(config.loginThrottle, saved)
       await LoginThrottle.deleteMany({}).exec()

@@ -231,59 +231,75 @@ export async function recordInviteMail(inviteId: string, identityId: string, ip?
 /**
  * #1426: "Add now" for a coworker whose address nothing proved mails them an invitation (`account.service.ts#
  * inviteToConfirm`), and every click mailed. Limited as the invitation's own mail is: per invitation and actor
- * (`add-now:<invite>|<actor>`, three in the window), under a per-address ceiling (`add-now-addr:<address>`,
- * {@link ADMIN_RESETS_PER_ADDRESS}) that no single org reaches alone. Counted only for a mail that went out. Before the
- * invitation exists (the first click for an address and role) only the ceiling is read.
+ * (`add-now:<invite>|<actor>`, three in the window), and #1430 (mend 1, F6) per org and address
+ * (`add-now-org:<org>|<address>`, {@link ADD_NOW_PER_ORG}), under a higher per-address ceiling (`add-now-addr:<address>`,
+ * {@link ADD_NOW_PER_ADDRESS}). Keyed by the address alone under the org's (review 1's F6: ten), one org's administrators
+ * spent it and every other org's "Add now" for the coworker answered 429; now one org reaches only its own five, and only
+ * four orgs together reach the ceiling. Counted only for a mail that went out. Before the invitation exists (the first
+ * click for an address and role) its key is not read.
  */
-function addNowKeys(inviteId: string | null, actor: string, email: string): Keyed[] {
-  const keys: Keyed[] = [{ key: `add-now-addr:${email.trim().toLowerCase()}`, max: ADMIN_RESETS_PER_ADDRESS }]
+export const ADD_NOW_PER_ORG = 5
+export const ADD_NOW_PER_ADDRESS = 20
+
+function addNowKeys(orgId: string, inviteId: string | null, actor: string, email: string): Keyed[] {
+  const address = email.trim().toLowerCase()
+  const keys: Keyed[] = [
+    { key: `add-now-org:${orgId.trim().toLowerCase()}|${address}`, max: ADD_NOW_PER_ORG },
+    { key: `add-now-addr:${address}`, max: ADD_NOW_PER_ADDRESS },
+  ]
   if (inviteId) keys.unshift({ key: `add-now:${inviteId.trim().toLowerCase()}|${actor.trim().toLowerCase()}`, max: RESETS_PER_ADDRESS })
   return keys
 }
 
 /** The keys an "Add now" mail counts under ({@link addNowKeys}), for the tests. */
-export function addNowKeysOf(inviteId: string | null, actor: string, email: string): string[] {
-  return addNowKeys(inviteId, actor, email).map(k => k.key)
+export function addNowKeysOf(orgId: string, inviteId: string | null, actor: string, email: string): string[] {
+  return addNowKeys(orgId, inviteId, actor, email).map(k => k.key)
 }
 
-export async function addNowRetryAfterSeconds(inviteId: string | null, actor: string, email: string): Promise<number> {
+export async function addNowRetryAfterSeconds(orgId: string, inviteId: string | null, actor: string, email: string): Promise<number> {
   if (!loginThrottleEnabled()) return 0
-  return lockedFor(addNowKeys(inviteId, actor, email).map(k => k.key))
+  return lockedFor(addNowKeys(orgId, inviteId, actor, email).map(k => k.key))
 }
 
-export async function recordAddNowMail(inviteId: string, actor: string, email: string): Promise<void> {
+export async function recordAddNowMail(orgId: string, inviteId: string, actor: string, email: string): Promise<void> {
   if (!loginThrottleEnabled()) return
-  await bump(addNowKeys(inviteId, actor, email), { backoff: false })
+  await bump(addNowKeys(orgId, inviteId, actor, email), { backoff: false })
 }
 
 // ── A person's change of their own address (#1426) ──────────────────────────────────────────
 //
-// `POST /auth/email` mails a code to the NEW address. Limited per person (`email-change:<person>`, every request counted,
-// so a session cannot spray addresses) and per new address (`email-change-addr:<address>`, so no inbox is flooded),
-// whether or not the address is taken: the answer, and what is counted, are the same either way.
+// `POST /auth/email` mails a code to the NEW address. Limited per person (`email-change:<person>`, every request that
+// proved the password counted, so a session cannot spray addresses) and per new address AND person
+// (`email-change-addr:<address>|<person>`), whether or not the address is taken: the answer, and what is counted, are the
+// same either way. #1430 (mend 1, F5): never by the address alone (review 1: a stranger's three requests for an address
+// held its owner's move to it for the window); what all of a client's people mail is capped per IP
+// (`email-change-ip:<ip>`) instead.
 
 export const EMAIL_CHANGES_PER_PERSON = 5
 
-function emailChangeKeys(identityId: string, email: string): Keyed[] {
-  return [
-    { key: `email-change:${identityId.trim().toLowerCase()}`, max: EMAIL_CHANGES_PER_PERSON },
-    { key: `email-change-addr:${email.trim().toLowerCase()}`, max: RESETS_PER_ADDRESS },
+function emailChangeKeys(identityId: string, email: string, ip?: string): Keyed[] {
+  const person = identityId.trim().toLowerCase()
+  const keys: Keyed[] = [
+    { key: `email-change:${person}`, max: EMAIL_CHANGES_PER_PERSON },
+    { key: `email-change-addr:${email.trim().toLowerCase()}|${person}`, max: RESETS_PER_ADDRESS },
   ]
+  if (ip) keys.push({ key: `email-change-ip:${ip}`, max: config.loginThrottle.perIp })
+  return keys
 }
 
 /** The keys a change of address counts under ({@link emailChangeKeys}), for the tests. */
-export function emailChangeKeysOf(identityId: string, email: string): string[] {
-  return emailChangeKeys(identityId, email).map(k => k.key)
+export function emailChangeKeysOf(identityId: string, email: string, ip?: string): string[] {
+  return emailChangeKeys(identityId, email, ip).map(k => k.key)
 }
 
-export async function emailChangeRetryAfterSeconds(identityId: string, email: string): Promise<number> {
+export async function emailChangeRetryAfterSeconds(identityId: string, email: string, ip?: string): Promise<number> {
   if (!loginThrottleEnabled()) return 0
-  return lockedFor(emailChangeKeys(identityId, email).map(k => k.key))
+  return lockedFor(emailChangeKeys(identityId, email, ip).map(k => k.key))
 }
 
-export async function recordEmailChange(identityId: string, email: string): Promise<void> {
+export async function recordEmailChange(identityId: string, email: string, ip?: string): Promise<void> {
   if (!loginThrottleEnabled()) return
-  await bump(emailChangeKeys(identityId, email), { backoff: false })
+  await bump(emailChangeKeys(identityId, email, ip), { backoff: false })
 }
 
 // ── The counters ────────────────────────────────────────────────────────────────────────────

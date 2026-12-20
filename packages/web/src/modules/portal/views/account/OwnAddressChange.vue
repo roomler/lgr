@@ -43,10 +43,15 @@
         <v-btn variant="text" @click="close">{{ $t('common.cancel') }}</v-btn>
       </v-form>
 
-      <!-- Step 2: the code from the new mailbox, with the password the person chooses. -->
+      <!-- Step 2: the code from the new mailbox (and, the current address proven, the one from it), with the password the
+           person chooses. -->
       <v-form v-else ref="confirmRef" @submit.prevent="confirm">
         <v-alert type="info" density="compact" variant="tonal" class="mb-3" data-testid="account-email-sent">
           {{ $t('account.email.codeSent', { email: sentTo }) }}
+          <template v-if="alsoSentTo">
+            <div class="mt-2">{{ $t('account.email.oldCodeSent', { email: alsoSentTo }) }}</div>
+            <div class="mt-2 text-medium-emphasis">{{ $t('account.email.oldMailboxLost', { email: alsoSentTo }) }}</div>
+          </template>
         </v-alert>
         <v-text-field
           v-model="code"
@@ -56,6 +61,16 @@
           :rules="[required]"
           class="mb-2"
           data-testid="account-email-code"
+        />
+        <v-text-field
+          v-if="alsoSentTo"
+          v-model="oldCode"
+          :label="$t('account.email.oldCode', { email: alsoSentTo })"
+          autocomplete="off"
+          maxlength="32"
+          :rules="[required]"
+          class="mb-2"
+          data-testid="account-email-old-code"
         />
         <v-text-field
           v-model="newPassword"
@@ -91,6 +106,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { refusalCode } from 'ui-shared/session/useOrgSession'
 import { useAppStore } from '../../store/app.store'
@@ -99,13 +115,15 @@ import { useAppStore } from '../../store/app.store'
  * #1426: the person changes their own address. Step 1 (`POST /auth/email`) proves their password and mails a code to the
  * new address; the answer is the same whether the address is free or someone else's (that mail says so). Step 2
  * (`POST /auth/email/confirm`) gives the code back with a new password: the address changes and is proven, every other
- * session, linked sign-in and server password ends, and this tab gets a fresh session.
+ * session, linked sign-in and server password ends, and this tab gets a fresh session. #1430 (mend 1, F4): while the
+ * current address is proven, a second code goes to it, and the confirmation needs both (`alsoSentTo`).
  */
 
 defineProps<{ hasPassword: boolean }>()
 const emit = defineEmits<{ changed: [] }>()
 
 const appStore = useAppStore()
+const router = useRouter()
 const { t, te } = useI18n()
 
 const step = ref<'closed' | 'ask' | 'confirm'>('closed')
@@ -114,6 +132,9 @@ const confirmRef = ref()
 const newEmail = ref('')
 const currentPassword = ref('')
 const sentTo = ref('')
+/** #1430 F4: the current address, proven, got a code too; the confirmation needs both. */
+const alsoSentTo = ref('')
+const oldCode = ref('')
 const code = ref('')
 const newPassword = ref('')
 const repeat = ref('')
@@ -144,7 +165,7 @@ function open() {
 
 function close() {
   step.value = 'closed'
-  newEmail.value = currentPassword.value = code.value = newPassword.value = repeat.value = ''
+  newEmail.value = currentPassword.value = code.value = oldCode.value = newPassword.value = repeat.value = alsoSentTo.value = ''
   error.value = ''
 }
 
@@ -156,6 +177,8 @@ async function ask() {
   try {
     const { data } = await httpClient.post('/auth/email', { email: newEmail.value.trim(), currentPassword: currentPassword.value })
     sentTo.value = data.sentTo
+    alsoSentTo.value = data.alsoSentTo ?? ''
+    oldCode.value = ''
     currentPassword.value = ''
     step.value = 'confirm'
   } catch (err) {
@@ -171,7 +194,14 @@ async function confirm() {
   busy.value = true
   error.value = ''
   try {
-    const { data } = await httpClient.post('/auth/email/confirm', { code: code.value.trim(), newPassword: newPassword.value })
+    const body = { code: code.value.trim(), newPassword: newPassword.value, ...(alsoSentTo.value ? { oldCode: oldCode.value.trim() } : {}) }
+    const { data } = await httpClient.post('/auth/email/confirm', body)
+    // #1430 F8: the address changed, but this tab could not be given a session: it signs in again with the new address.
+    if (data.signInAgain || !data.token) {
+      await appStore.logout()
+      await router.push('/auth/login')
+      return
+    }
     appStore.replaceToken(data.token)
     const moved = sentTo.value
     close()

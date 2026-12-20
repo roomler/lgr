@@ -21,23 +21,26 @@ import { PASSWORD_MIN, localeOf, type Locale } from './account.service.js'
  *
  * 1. `POST /auth/email { email, currentPassword }` ({@link requestAddressChange}): the session's person proves their
  *    password (a session alone never changes what recovers the account; wrong ones count against the sign-in
- *    throttle, as a password change's do), and a code goes to the new address. Limited per person and per new address
- *    (`login-throttle.service.ts#emailChangeKeys`). ⚠ An address that is someone else's is answered EXACTLY as a free
- *    one (the same answer, the same work: a token written, a mail sent), so the route tells nobody who has an account;
- *    the mail to that address says it is taken, and holds no code.
- * 2. `POST /auth/email/confirm { code, newPassword }` ({@link confirmAddressChange}): the code is tried as B40's is
- *    (15 minutes, used once, five tries, only the newest, bound to the person, the address it went to and the address
- *    the person held when they asked), then in ONE transaction the address changes and its proof follows, by the two
- *    turns every change and every proof go through (`identity.service.ts#addressTurns`): `change` (the address is the
- *    new one and unproven; every provider link, every session and every open link or code of the old address ends),
- *    then `mail` (the reader of the new mailbox proved it with the password they chose here: it becomes the account's
- *    only password, the address is proven, and every on-prem credential ends). So no provider link that did not prove
- *    the new address survives, and nothing set before the proof does.
- * 3. Every session ends but the one that confirms: the route gives this browser a fresh session and refresh token, as
- *    a password change does. The OLD address is told (`NOTICE_EMAIL`).
+ *    throttle, as a password change's do), and a code goes to the new address. Limited per person, per new address and
+ *    person, and per client (`login-throttle.service.ts#emailChangeKeys`). ⚠ An address that is someone else's is
+ *    answered EXACTLY as a free one, at the request and at every wrong code after it (#1430 F2: its token is written
+ *    open, under the hash of a code nobody is ever mailed); its mail says it is taken, and holds no code.
+ * 2. `POST /auth/email/confirm { code, oldCode?, newPassword }` ({@link confirmAddressChange}): the code is tried as
+ *    B40's is (15 minutes, used once, five tries, only the newest, bound to the person, the address it went to, the
+ *    address the person held when they asked, and #1430 F3 the version of the session that asked: `tv`), then in ONE
+ *    transaction the address changes and its proof follows, by the two turns every change and every proof go through
+ *    (`identity.service.ts#addressTurns`): `change`, then `mail` (the password chosen here becomes the account's only
+ *    one, the address is proven, and every provider link, session, on-prem credential and open link ends).
+ * 3. ⚠ #1430 (mend 1, F4): **while the current address is proven, a stolen password does not move it.** A second code
+ *    goes to the OLD address with the request ("someone asked to move your account to …; if this was not you, reset
+ *    your password", and a reset then ends the request), and the confirmation needs both. While it is unproven (81 of
+ *    production's 94 people), the new address's code alone moves it. ⚠ The known limit: a proven person who lost their
+ *    old mailbox cannot move their address themselves; an LGR operator does.
+ * 4. Every session ends but the one that confirms: the route gives this browser a fresh session and refresh token, as
+ *    a password change does. The OLD address is told (`NOTICE_EMAIL`, no undo link).
  *
- * On a linked master both steps are refused (`edit_on_lgrai`): the person is lgrai.app's. The code is an operational
- * one-time credential: only its HMAC is stored (`AuthToken`, global: in no bundle), and it is in no answer and no log.
+ * On a linked master both steps are refused (`edit_on_lgrai`): the person is lgrai.app's. The codes are operational
+ * one-time credentials: only their HMACs are stored (`AuthToken`, global: in no bundle), in no answer and no log.
  */
 
 export const ADDRESS_CHANGE_TTL_MS = 15 * 60_000
@@ -47,12 +50,23 @@ export const ADDRESS_CHANGE_TRIES = 5
 export interface AddressChangeMailed {
   sentTo: string
   expiresAt: Date
+  /** F4: the current address, proven, got a code of its own, which the confirmation needs too. */
+  alsoSentTo?: string
+}
+
+/** The session that asks or confirms (#1430 F3), and where it asks from (F5). */
+export interface AddressChangeSession {
+  /** The session's `tv`. A session without one asks and confirms nothing: it is never read as version 0. */
+  tv: unknown
+  ip?: string
 }
 
 /** The key of the codes' HMAC, derived from the server's own secret under a label of its own. */
 let codeKey: Buffer | undefined
 const keyOfCodes = () => (codeKey ??= createHmac('sha256', config.jwt.secret).update('lgr-email-change/1').digest())
 const hashOf = (id: unknown, code: string) => createHmac('sha256', keyOfCodes()).update(`${String(id)}:${code}`).digest('hex')
+/** The old address's code, hashed apart: neither code passes for the other. */
+const oldHashOf = (id: unknown, code: string) => hashOf(`${String(id)}:old`, code)
 
 function sameHash(a: string, b: string): boolean {
   const x = Buffer.from(a, 'hex')
@@ -62,74 +76,101 @@ function sameHash(a: string, b: string): boolean {
 
 const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
+/** Whether the session is the person's current one: its `tv` a number, and theirs. */
+const currentSession = (tv: unknown, tokenVersion: number | undefined) => typeof tv === 'number' && tv === (tokenVersion ?? 0)
+
 /**
  * The signed-in person asks to move their account to `newEmail`. Refused: on a linked master (`edit_on_lgrai`), without
  * a password (`no_password`: a person who signs in only with a provider sets one first, by the mailed link), with a
- * wrong one (`wrong_password`, which the route counts), for their own address (`email_same`) and past the limit
- * (`email_change_limit`). Otherwise the newest code goes to the new address, and every earlier one of theirs ends.
+ * wrong one (`wrong_password`, which the route counts), from a session that is not the person's current one
+ * (`session_ended`), for their own address (`email_same`) and past the limit (`email_change_limit`). Otherwise the newest
+ * code goes to the new address (and, the current address proven, another to it), and every earlier one of theirs ends.
  */
-export async function requestAddressChange(identityId: unknown, newEmail: string, currentPassword: string, now = new Date()): Promise<AddressChangeMailed> {
+export async function requestAddressChange(
+  identityId: unknown,
+  newEmail: string,
+  currentPassword: string,
+  asking: AddressChangeSession,
+  now = new Date(),
+): Promise<AddressChangeMailed> {
   if (isLinkedMaster()) throw new IdentityError('edit_on_lgrai')
   const person = await Identity.findById(identityId).select('+password').exec()
   if (!person || !person.isActive) throw new IdentityError('wrong_password')
   if (!person.password) throw new IdentityError('no_password')
   if (!(await verifyPassword(currentPassword, person.password))) throw new IdentityError('wrong_password')
+  if (!currentSession(asking.tv, person.tokenVersion)) throw new IdentityError('session_ended')
   const address = normalizeEmail(newEmail)
   if (!EMAIL_SHAPE.test(address)) throw new IdentityError('email_invalid')
   if (address === person.email) throw new IdentityError('email_same')
 
   const id = String(person._id)
   // A throttle that cannot be read fails OPEN, as the sign-in's does.
-  const retryAfter = await emailChangeRetryAfterSeconds(id, address).catch(err => {
+  const retryAfter = await emailChangeRetryAfterSeconds(id, address, asking.ip).catch(err => {
     logger.warn({ err }, 'Address change throttle read failed')
     return 0
   })
   if (retryAfter > 0) throw new IdentityError('email_change_limit')
-  await recordEmailChange(id, address).catch(err => logger.warn({ err }, 'Address change throttle write failed'))
+  await recordEmailChange(id, address, asking.ip).catch(err => logger.warn({ err }, 'Address change throttle write failed'))
 
-  // ⚠ No enumeration: a taken address costs the same work as a free one, and is answered the same. Its token is written
-  // spent, so no code exists for it; its mail says the address is taken.
+  // ⚠ No enumeration (#1430 F2): a taken address costs the same work as a free one, and every answer after it is the
+  // same too. Its token is written OPEN, as a free one's, under the hash of a code that is never mailed (drawn here and
+  // dropped), so a wrong code is counted and refused exactly as for a free address; its mail says the address is taken.
   const taken = await emailInUse(address, { identityId: person._id })
   const _id = new mongoose.Types.ObjectId()
   const code = newCode()
+  const hashed = taken ? newCode() : code
+  // F4: a proven address gets a code of its own; the confirmation needs it too.
+  const oldCode = person.emailVerified === true ? newCode() : null
   const expiresAt = new Date(now.getTime() + ADDRESS_CHANGE_TTL_MS)
   await AuthToken.updateMany({ purpose: 'email_change', identityId: person._id, usedAt: null }, { $set: { usedAt: now } }).exec()
   await AuthToken.create({
-    _id, purpose: 'email_change', identityId: person._id, tokenHash: hashOf(_id, code), expiresAt,
-    email: address, fromEmail: person.email, attempts: 0, usedAt: taken ? now : null,
+    _id, purpose: 'email_change', identityId: person._id, tokenHash: hashOf(_id, hashed), expiresAt,
+    email: address, fromEmail: person.email, tv: asking.tv, attempts: 0, usedAt: null,
+    ...(oldCode ? { oldCodeHash: oldHashOf(_id, oldCode) } : {}),
   })
 
   const locale = await localeOf(person)
-  const html = taken ? takenMail(locale, person.email, address) : codeMail(locale, person.email, address, code)
-  const sent = await sendEmail({
+  const mails = [{
     to: address,
     subject: (taken ? TAKEN_EMAIL : CODE_EMAIL)[locale].subject,
-    html,
-    // The code is in no log, the mail log included; a taken address's mail is kept out the same way.
-    log: false,
-  }).catch((err: unknown) => {
-    logger.warn({ err: String((err as Error)?.message ?? err), identityId: id }, 'Failed to send an address change code')
-    return null
-  })
-  if (!sent?.ok) {
-    await AuthToken.updateOne({ _id, usedAt: null }, { $set: { usedAt: now } }).exec()
-    throw new IdentityError('confirmation_not_sent')
+    html: taken ? takenMail(locale, person.email, address) : codeMail(locale, person.email, address, code),
+  }]
+  if (oldCode) mails.push({ to: person.email, subject: OLD_EMAIL[locale].subject, html: oldMail(locale, person.email, address, oldCode) })
+  for (const mail of mails) {
+    // The codes are in no log, the mail log included; a taken address's mail is kept out the same way.
+    const sent = await sendEmail({ ...mail, log: false }).catch((err: unknown) => {
+      logger.warn({ err: String((err as Error)?.message ?? err), identityId: id }, 'Failed to send an address change code')
+      return null
+    })
+    if (!sent?.ok) {
+      await AuthToken.updateOne({ _id, usedAt: null }, { $set: { usedAt: now } }).exec()
+      throw new IdentityError('confirmation_not_sent')
+    }
   }
-  return { sentTo: address, expiresAt }
+  return { sentTo: address, expiresAt, ...(oldCode ? { alsoSentTo: person.email } : {}) }
+}
+
+/** What a confirmation brings beside the new address's code. */
+export interface AddressChangeProof extends AddressChangeSession {
+  /** F4: the code mailed to the current address, when it was proven at the request. */
+  oldCode?: unknown
 }
 
 /**
  * The code came back, with the password the new mailbox's reader chooses. One try is counted first (never past five),
- * then the code is compared, then its bounds: the person still holds the address they asked from. Then, in one
- * transaction, the code is used and the address turns (`change`, then `mail`; see the module's note). Answers the person
- * as the turn left them (the route signs this browser in again on it), and mails the old address the notice.
+ * then the codes are compared (the old address's too when one was mailed), then the bounds: the person still holds the
+ * address they asked from, and the confirming session, the asking one and the person are at one version (`tv`). Then,
+ * in one transaction (where the address and the version are read again), the code is used and the address turns
+ * (`change`, then `mail`; see the module's note). Answers the person as the turn left them, and mails the old address
+ * the notice.
  */
-export async function confirmAddressChange(identityId: unknown, given: unknown, newPassword: unknown, now = new Date()) {
+export async function confirmAddressChange(identityId: unknown, given: unknown, newPassword: unknown, proof: AddressChangeProof, now = new Date()) {
   if (isLinkedMaster()) throw new IdentityError('edit_on_lgrai')
   // Checked before a try of the code is spent.
   if (typeof newPassword !== 'string' || newPassword.length < PASSWORD_MIN || newPassword.length > 256) {
     throw new IdentityError('confirmation_password')
   }
+  if (typeof proof.tv !== 'number') throw new IdentityError('session_ended')
   const mine = { purpose: 'email_change' as const, identityId, usedAt: null, expiresAt: { $gt: now } }
   const token = await AuthToken.findOneAndUpdate({ ...mine, attempts: { $lt: ADDRESS_CHANGE_TRIES } }, { $inc: { attempts: 1 } }, { new: true }).exec()
   if (!token) {
@@ -137,14 +178,20 @@ export async function confirmAddressChange(identityId: unknown, given: unknown, 
     throw new IdentityError(triedOut ? 'confirmation_attempts' : 'confirmation_spent')
   }
   const code = readCode(given)
-  if (code.length !== CODE_LENGTH || !sameHash(token.tokenHash, hashOf(token._id, code))) {
+  const old = readCode(proof.oldCode)
+  const newMatches = code.length === CODE_LENGTH && sameHash(token.tokenHash, hashOf(token._id, code))
+  const oldMatches = !token.oldCodeHash || (old.length === CODE_LENGTH && sameHash(token.oldCodeHash, oldHashOf(token._id, old)))
+  if (!newMatches || !oldMatches) {
     throw new IdentityError((token.attempts ?? 0) >= ADDRESS_CHANGE_TRIES ? 'confirmation_attempts' : 'confirmation_wrong')
   }
   const spend = () => AuthToken.updateOne({ _id: token._id, usedAt: null }, { $set: { usedAt: now } }).exec()
-  const person: any = await Identity.findById(identityId, { email: 1 }).lean().exec()
+  const person: any = await Identity.findById(identityId, { email: 1, tokenVersion: 1 }).lean().exec()
   const to = token.email
   const from = token.fromEmail
-  if (!person || !to || !from || person.email !== from) {
+  // F3: the session that asked, the one that confirms and the person are at one version: a session a password change,
+  // a reset or a turn of the address ended (another pod's minute of cache still honours it) confirms nothing.
+  const tv = token.tv
+  if (!person || !to || !from || person.email !== from || typeof tv !== 'number' || proof.tv !== tv || !currentSession(tv, person.tokenVersion)) {
     await spend()
     throw new IdentityError('confirmation_spent')
   }
@@ -158,7 +205,9 @@ export async function confirmAddressChange(identityId: unknown, given: unknown, 
     await inTransaction(async session => {
       const used = await AuthToken.findOneAndUpdate({ _id: token._id, usedAt: null }, { $set: { usedAt: now } }, { session }).exec()
       if (!used) throw new IdentityError('confirmation_spent')
-      const moved = await Identity.updateOne({ _id: identityId, email: from }, { $set: { email: to } }, { session }).exec()
+      // The address and the version, read again in the write: a reset or a turn that landed since gives way to nothing.
+      const version = tv === 0 ? { $in: [0, null] } : tv
+      const moved = await Identity.updateOne({ _id: identityId, email: from, tokenVersion: version }, { $set: { email: to } }, { session }).exec()
       if (!moved.matchedCount) throw new IdentityError('confirmation_spent')
       // The change: the address is the new one and unproven; every provider link, session and open link or code ends.
       await addressTurns(identityId, { kind: 'change', address: to, sessions: 'end' }, session, now)
@@ -209,6 +258,44 @@ function takenMail(locale: Locale, from: string, to: string): string {
 function noticeMail(locale: Locale, from: string, to: string): string {
   const text = NOTICE_EMAIL[locale]
   return frame(`<p>${esc(text.intro.replace('{from}', from).replace('{to}', to))}</p>`, `<p>${esc(text.warning)}</p>`)
+}
+
+/** #1430 F4: the code to the proven current address, which names the new one and says what to do if it was not them. */
+function oldMail(locale: Locale, from: string, to: string, code: string): string {
+  const text = OLD_EMAIL[locale]
+  return frame(
+    `<p>${esc(text.intro.replaceAll('{from}', from).replaceAll('{to}', to))}</p>`,
+    `<p style="margin: 24px 0; font-size: 28px; font-weight: bold; letter-spacing: 4px; font-family: monospace;">${code.slice(0, 4)}-${code.slice(4)}</p>`,
+    `<p>${esc(text.expires)}</p>`,
+    `<p><strong>${esc(text.warning)}</strong></p>`,
+  )
+}
+
+const OLD_EMAIL: Record<Locale, { subject: string; intro: string; expires: string; warning: string }> = {
+  en: {
+    subject: 'Someone asked to move your LGR account to another email address',
+    intro: 'Someone signed in to your LGR account as {from} asked to move it to {to}. If it was you, enter this code on the account page, together with the code mailed to {to}:',
+    expires: 'The code works once, for 15 minutes.',
+    warning: 'If this was not you, someone knows your password: reset your password now with “Forgot password” on the sign-in page. The reset ends this request, and without this code the account does not move.',
+  },
+  bg: {
+    subject: 'Някой поиска акаунтът ви в LGR да бъде преместен на друг имейл',
+    intro: 'Някой, влязъл в акаунта ви в LGR като {from}, поиска той да бъде преместен на {to}. Ако сте били вие, въведете този код на страницата на акаунта заедно с кода, изпратен на {to}:',
+    expires: 'Кодът работи веднъж, в рамките на 15 минути.',
+    warning: 'Ако това не сте вие, някой знае паролата ви: сменете я веднага чрез „Забравена парола“ на страницата за вход. Смяната прекратява тази заявка, а без този код акаунтът не се премества.',
+  },
+  de: {
+    subject: 'Jemand möchte Ihr LGR-Konto auf eine andere E-Mail-Adresse umziehen',
+    intro: 'Jemand, der in Ihrem LGR-Konto als {from} angemeldet ist, möchte es auf {to} umziehen. Wenn Sie das waren, geben Sie diesen Code zusammen mit dem an {to} gesendeten Code auf der Kontoseite ein:',
+    expires: 'Der Code funktioniert einmal, 15 Minuten lang.',
+    warning: 'Wenn Sie das nicht waren, kennt jemand Ihr Passwort: Setzen Sie es sofort über „Passwort vergessen“ auf der Anmeldeseite zurück. Das Zurücksetzen beendet diese Anfrage, und ohne diesen Code zieht das Konto nicht um.',
+  },
+  mk: {
+    subject: 'Некој побара вашата сметка во LGR да се премести на друга е-пошта',
+    intro: 'Некој што е најавен во вашата сметка во LGR како {from} побара таа да се премести на {to}. Ако сте биле вие, внесете го овој код на страницата на сметката, заедно со кодот испратен на {to}:',
+    expires: 'Кодот работи еднаш, 15 минути.',
+    warning: 'Ако ова не сте вие, некој ја знае вашата лозинка: веднаш ресетирајте ја преку „Заборавена лозинка“ на страницата за најава. Ресетирањето го прекинува ова барање, а без овој код сметката не се преместува.',
+  },
 }
 
 const CODE_EMAIL: Record<Locale, { subject: string; intro: string; expires: string; ignore: string }> = {

@@ -100,31 +100,47 @@ The #1411 section stands here as it stood in [`access.md`](../access.md) until #
   person (N1); `/auth/orgs` gives an unproven holder only `{ inviteId, confirmAddress }` (N3); "Add now" for an unproven
   coworker mails a pinned invitation (N2); a proof spends IdP codes and OAuth hand-offs (N5).
 
-## A person changes their own address by a code mailed to the new one (#1426)
+## A person changes their own address by a code mailed to the new one (#1426, #1430)
 
 - ⚠ **A person's own address changes only by a code mailed to the NEW address** (`identity/address-change.service.ts`):
-  `POST /auth/email { email, currentPassword }` mails it, `POST /auth/email/confirm { code, newPassword }` changes the
-  address and proves it in ONE transaction by `addressTurns` `change` then `mail` (reset-grade: the password chosen
-  there becomes the account's only one, and every provider link, session, on-prem credential and open link ends; the
-  route signs the confirming browser in again, and the old address is told). The users form never changes the admin's
-  OWN address, proven or not, nor a proven admin's own password (409 `change_on_account`): a session alone never
-  changes what recovers the account, so the request asks the current password, and a wrong one counts under the
-  password change's own sign-in key (`#password`). On a linked master both steps answer `edit_on_lgrai`.
-- ⚠ **A new address that is someone else's is answered exactly as a free one** (the same status, body and work: a
-  token written, spent at once, and a mail sent): its mail says the address is taken and holds no code. Never answer
-  `email_taken` at the request; the confirmation may, since only the mailbox's reader holds a code.
-- The code is B40's kind: 8 characters, its HMAC under a label of its own (`lgr-email-change/1`), 15 minutes, five tries,
-  only the newest open, bound to the person, the new address (`email`) and the address held when it was asked
-  (`fromEmail`). A global `AuthToken`, so in no bundle; in no answer and no log (`log: false`). Limited per person
-  (`email-change:<person>`, five, counting only requests that proved the password) and per new address
-  (`email-change-addr:<address>`, three).
+  `POST /auth/email { email, currentPassword }` mails it, `POST /auth/email/confirm { code, oldCode?, newPassword }`
+  changes the address and proves it in ONE transaction by `addressTurns` `change` then `mail` (reset-grade: the password
+  chosen there becomes the account's only one, and every provider link, session, on-prem credential and open link ends;
+  the route signs the confirming browser in again, and the old address is told, with no undo link). On a linked master
+  both steps answer `edit_on_lgrai`.
+- ⚠ **A session alone never changes what recovers the account** (#1430 F1): the users form never changes the admin's
+  OWN address or password, proven or not (409 `change_on_account`); the account page asks the current password, and a
+  wrong one counts under the password change's own sign-in key (`#password`). A new route that writes one's own
+  password, address or a credential that recovers the account asks the current password (the till PIN does; an on-prem
+  credential does whenever the person has a password).
+- ⚠ **While the current address is proven, a stolen password does not move it** (#1430 F4): the request also mails a
+  code to the CURRENT address (it names the new one and says to reset the password if it was not them), and the
+  confirmation needs both (`oldCodeHash`). While it is unproven (most store staff), the new address's code alone moves
+  it. Known limit: a proven person who lost their old mailbox cannot move it themselves; an LGR operator does.
+- ⚠ **A new address that is someone else's is answered exactly as a free one, at the request and at every code after
+  it** (#1430 F2): its token is written OPEN under the hash of a code drawn and dropped, never mailed, so a wrong code is
+  counted and refused as for a free one; its mail says the address is taken and holds no code. Never write it spent,
+  never answer `email_taken` at the request; the confirmation answers it only for an address taken after a code went.
+- ⚠ **A pending change is bound to the session's version** (#1430 F3): the token keeps the asking session's `tv`; the
+  confirmation needs its own session's `tv`, the token's and the person's `tokenVersion` to be one, the last read again
+  in the transaction (another pod's minute of `identityStillValid` cache honours an ended session). A session without
+  `tv` asks nothing (`session_ended`); a missing `tv` is never read as 0. `setOwnPassword` and every `addressTurns` (in
+  `endCredentialsOf`, any kind) end open `email_change` tokens: a reset ends a request a thief made.
+- ⚠ **The confirmation route never answers a failure after the change committed** (#1430 F8): the membership is read
+  before it, and after the commit a session it cannot give this browser answers 200 `signInAgain`.
+- The codes are B40's kind: 8 characters, HMACs under a label of their own (`lgr-email-change/1`; the old address's
+  apart), 15 minutes, five tries for the pair, only the newest open, bound to the person, the new address (`email`) and
+  the address held when asked (`fromEmail`). A global `AuthToken`, so in no bundle; in no answer and no log
+  (`log: false`). Limited per person (`email-change:<person>`, five, counting only requests that proved the password),
+  per new address AND person (`email-change-addr:<address>|<person>`, three), and per client (`email-change-ip:<ip>`).
+  ⚠ Never a key of the address alone: a stranger then blocked its owner's move to it (#1430 F5).
 - ⚠ **An administrator's reset links are limited per org and address, under a per-address ceiling**
   (`login-throttle.service.ts#adminResetKeys`: `reset-admin:<org>|<address>`, three; `reset-admin-addr:<address>`,
   `ADMIN_RESETS_PER_ADDRESS`), never by a key of the address alone: one org's administrator then spent every other org's
-  links for a person they share. "Add now"'s mail (`account.service.ts#inviteToConfirm`) is limited the same way
-  (`add-now:<invite>|<actor>`, three, under `add-now-addr:<address>`), read before anything is made and counted only for
-  a mail that went out (429 `invite_mail_limit`).
+  links for a person they share. "Add now"'s mail (`account.service.ts#inviteToConfirm`) likewise: `add-now:<invite>|<actor>`
+  (three) and `add-now-org:<org>|<address>` (five) under `add-now-addr:<address>` (twenty: one org alone never reaches
+  it, #1430 F6), read before anything is made and counted only for a mail that went out (429 `invite_mail_limit`).
 - ⚠ **An IdP code carries the agreeing session's `tv`, and the redemption refuses it once the person's `tokenVersion`
-  moved** (`idp.service.ts#redeem`; a code without one is refused): a session that a password change, a turn of the
-  address or a change of role ended is still honoured for up to a minute (`identityStillValid`'s cache), and a code it
-  issued must not outlive that.
+  moved** (`idp.service.ts#redeem`; a code without one is refused, and a session without one stores none, #1430 F7): a
+  session that a password change, a turn of the address or a change of role ended is still honoured for up to a minute
+  (`identityStillValid`'s cache), and a code it issued must not outlive that.

@@ -88,6 +88,8 @@ export type IdentityRefusal =
   | 'email_same'
   | 'email_invalid'
   | 'email_change_limit'
+  // #1430 (mend 1, F3): the session asking or confirming a change of address is not the person's current one
+  | 'session_ended'
 
 const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   identity_exists: {
@@ -182,6 +184,7 @@ const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   email_same: { status: 422, message: 'That is already your email address.' },
   email_invalid: { status: 422, message: 'Enter the new email address.' },
   email_change_limit: { status: 429, message: 'Several codes were mailed recently. Use the latest one, or try again later.' },
+  session_ended: { status: 401, message: 'Sign in again: this session has ended.' },
 }
 
 /** A refusal the HTTP layer answers with `status` and `{ code, message }`. */
@@ -563,6 +566,8 @@ export async function endCredentialsOf(identityId: unknown, now: Date, session: 
     { $set: { usedAt: now } },
     { session },
   ).exec()
+  // #1430 (mend 1, F3): a pending change of the person's own address ends with every turn, whatever its kind.
+  await AuthToken.updateMany({ identityId, purpose: 'email_change', usedAt: null }, { $set: { usedAt: now } }, { session }).exec()
   if (!opts.tokens) return
   await AuthToken.updateMany({ identityId, usedAt: null }, { $set: { usedAt: now } }, { session }).exec()
   if (memberIds.length) await Code.deleteMany({ userId: { $in: memberIds }, type: 'user_activation' }, { session }).exec()
@@ -717,8 +722,8 @@ const editsSelf = (member: IUser, caller?: AdminEditCaller) =>
  * as before: the caller writes the returned values onto the user alone.
  *
  * The one exception to `identity_shared`: an admin's own NAME, which is theirs to change wherever
- * they work (as on their account page). Their own email stays refused here (`change_on_account`, #1426), and so does a
- * proven admin's own password: a session alone must not change what recovers the account. The account page changes
+ * they work (as on their account page). Their own email and password stay refused here, proven or not
+ * (`change_on_account`, #1426, #1430 F1): a session alone must not change what recovers the account. The account page changes
  * them (`account.service.ts#changePassword`, `address-change.service.ts`). Without `caller`, nobody is "themselves".
  */
 export async function applyAdminIdentityEdit(
@@ -748,10 +753,11 @@ export async function applyAdminIdentityEdit(
     if (!member.identityId || (!credentials && self)) return null
     const refusal = await adminCredentialsRefusal(member.identityId, orgId, session)
     if (refusal === 'credentials_are_theirs' && !credentials) return null
-    // #1426: the users form never changes the admin's OWN address, proven or not (a session alone must not change what
-    // recovers the account), nor a proven admin's own password: both are changed on the account page, the address by a
-    // code mailed to the new one (`address-change.service.ts`). Shared, they are refused as before (`identity_shared`).
-    if (self && refusal !== 'identity_shared' && (emailChange || refusal === 'credentials_are_theirs')) return 'change_on_account'
+    // #1426, #1430 (mend 1, F1): the users form never changes the admin's OWN address or password, proven or not: a
+    // session alone must not change what recovers the account (review 1's P6: a stolen session of an unproven admin set
+    // its password here, then moved the address with it). The account page changes both and asks the current password,
+    // the address by a code mailed to the new one (`address-change.service.ts`). Shared, refused as before.
+    if (self && refusal !== 'identity_shared') return 'change_on_account'
     return refusal
   }
   const refusedFirst = await sharedRefusal()
