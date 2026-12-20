@@ -240,7 +240,22 @@ aligns to, whole: [`docs/architecture/the-turn-protocol.md`](../../docs/architec
   each is answered `till_updating`. `wait_until_idle` stays the quit's wait and the as-built path's.
 - ⚠ **A kept word (`started`, the verdict, `give_back`) is forgotten only on its own acknowledgement**
   (`TurnState::heard`), said again every 15 seconds, and the turn is asked again only once none is kept
-  (`request_step`'s `word_kept`). A word never acknowledged in a day is dropped, logged.
+  (`request_step`'s `word_kept`). A word never acknowledged in a day is dropped, logged. ⚠ **`acted` is never read:**
+  after *Go on without it* every word of the turn passed on is answered `ack: true, acted: false`, and that answer is
+  what frees the till's devices (#1416 mend 2); waiting for `acted: true` would keep the word and block every later
+  turn.
+- ⚠ **`handing_over` is written BEFORE `installing` is said** (`take_turn`): from its acknowledgement the hub refuses
+  the till's printing until `started`, `give_back` or a verdict of that turn, and *Go on without it* does not lift it.
+  A shell that dies before its installer must find the handover at its start (`TurnState::at_start`: `give_back`).
+  On every way out, the word is kept first, then the handover forgotten, then the bridge released.
+- ⚠ **A crash loop's way back says `back`, then `started` of the version gone back to** (`at_start` with the start
+  guard's `refused`, or with `verdict_due` of another version; `started_back` carries `backTo`), never `give_back`:
+  `back` is acted on from `installing` too, stops the rollout in the shop and ends the turn; `give_back` would leave
+  the rollout going, and the next till would install the version that crash-looped here.
+- ⚠ **`desktop:update` carries `by`** (`UpdateBy::of_message`; none, or a word this build does not know, is `admin`).
+  `admin` checks now and installs what it finds with automatic updates off too, as a press of Install
+  (`on_check` → `Origin::Button`; `Pending::ask_now` makes a waiting promise the person's). `turn` only wakes a
+  promise that waits (`checks_now` is false for it). `check_now` keeps the stronger of two requests not yet taken.
 - ⚠ **The report counter `seq` lives in `turn-state.json`** beside `update-state.json`, taken before every report, the
   start guard's too: never reset it (row 93).
 - ⚠ **The manifest is asked with `turn=1`** (`install.rs`): without it the hub takes the shell for one from before
@@ -248,6 +263,8 @@ aligns to, whole: [`docs/architecture/the-turn-protocol.md`](../../docs/architec
 - ⚠ **"Waits for its turn" is `UpdateAction::Wait`** (`Pending::waits`): neither a deferral nor a failure, it counts
   neither. A hub with no turn (`POST /turn` 404, or `no_turn`) is answered by the install as built.
 - ⚠ `shell_ready` settles the kept installers once a run, so a reload of the shell's page keeps a fetched candidate.
+  The next START discards it (`rollback.rs#Kept::settle`, a candidate not of the running version): fetch once holds
+  within a run only, until a block that owns `rollback.rs` (B57, B59, B60, B61) keeps an upgrade's candidate.
 
 ## The synthetic field-test org (FR-20.112/113, plan step T-2)
 

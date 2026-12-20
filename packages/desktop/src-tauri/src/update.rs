@@ -15,7 +15,7 @@
 //! updates at all.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::Mutex;
 
 /// How many times an update may be deferred for a busy till before it is forced through.
@@ -412,11 +412,16 @@ impl Pending {
         });
     }
 
-    /// B56: the hub says the turn is free (`desktop:update`): a waiting promise asks at once.
-    pub fn ask_now(&self) {
+    /// B56: the hub's `desktop:update`: a waiting promise asks at once. ⚠ An admin's request (`by:
+    /// admin`) is a press of Install made from the Desktops page: the promise becomes the person's, so
+    /// automatic updates switched off do not withdraw it (#1416, ruling 6).
+    pub fn ask_now(&self, by: UpdateBy) {
         self.update(|r| {
             if let Some(req) = r.as_mut() {
                 req.ask_after = None;
+                if by == UpdateBy::Admin {
+                    req.origin = Origin::Button;
+                }
             }
         });
     }
@@ -1323,6 +1328,13 @@ impl TurnWord {
         Self::of(WordStep::Started, turn, Some(version))
     }
 
+    /// `started` of the version a till went back to: `version` and `backTo` both name the one it runs.
+    /// Said after `verdict: back`, which has already ended the turn: the hub acknowledges it with
+    /// `acted: false` (#1416 mend 2, ruling 2).
+    pub fn started_back(turn: &str, running: &str) -> Self {
+        Self { back_to: Some(running.to_string()), ..Self::of(WordStep::Started, turn, Some(running)) }
+    }
+
     /// The version reached its UI here. ⚠ `printerAnswered` is not said: the check after an update
     /// (B57) says it, and until then the hub holds the next till with a device (`printer_unproven`).
     pub fn passed(turn: &str, version: &str) -> Self {
@@ -1567,21 +1579,29 @@ pub fn take_turn(hub: &dyn TurnHub, till: &dyn TurnTill, version: &str) -> Resul
         till.keep(TurnWord::give_back(&turn));
         return Err(FISCAL_COMMAND_IN_FLIGHT.into());
     }
+    // ⚠ Written BEFORE `installing` is said (#1416 mend 2, after *Go on without it*): from its
+    // acknowledgement the hub refuses this till's printing until it says `started`, `give_back` or a
+    // verdict of this turn, and an admin's *Go on without it* does not lift that. A shell that dies
+    // between the acknowledgement and the installer must still find, at its next start, the word that
+    // frees its devices (`TurnState::at_start`).
+    till.handing_over(&turn, version);
     let word = TurnWord::installing(&turn, version);
     let within = std::time::Duration::from_secs(INSTALLING_ACK_SECS);
     let said_at = std::time::Instant::now();
     let acked = matches!(hub.say(&word, within), Ok(Some(ack)) if word.acknowledged_by(&ack)) && said_at.elapsed() <= within;
     if !acked {
+        // The word kept first, then the handover forgotten: a death between the two still says it.
+        let out = give_back("installing_not_acknowledged");
+        till.handover_failed();
         till.release();
-        return Ok(give_back("installing_not_acknowledged"));
+        return Ok(out);
     }
-    till.handing_over(&turn, version);
     match till.install() {
         Ok(()) => Ok(TurnOutcome::Installed),
         Err(e) => {
+            till.keep(TurnWord::give_back(&turn));
             till.handover_failed();
             till.release();
-            till.keep(TurnWord::give_back(&turn));
             Err(e)
         }
     }
@@ -1645,6 +1665,10 @@ impl TurnState {
     }
 
     /// The hub's answer to the word said: forgotten only when it acknowledges that very word.
+    ///
+    /// ⚠ `acted` is not read: after *Go on without it* (#1416 mend 2) every word of the turn passed on
+    /// is acknowledged `acted: false`, and it is that acknowledgement which frees the till's devices.
+    /// Waiting for `acted: true` would keep the word, and block every later turn, for ever.
     pub fn heard(&mut self, ack: &WordAck) -> bool {
         match self.kept.iter().position(|k| k.word.acknowledged_by(ack)) {
             Some(i) => {
@@ -1662,16 +1686,31 @@ impl TurnState {
         stale.into_iter().map(|k| k.word).collect()
     }
 
-    /// At the shell's start, running `running`: the words an install left to say.
-    pub fn at_start(&mut self, running: &str, now: i64) {
+    /// At the shell's start, running `running`: the words an install left to say. `refused`: the
+    /// version a crash loop rolled back from (`UpdateState::refused`, empty when none).
+    pub fn at_start(&mut self, running: &str, refused: &str, now: i64) {
         if let Some(h) = self.installing.take() {
             if same_version(running, &h.version) {
                 self.keep(TurnWord::started(&h.turn, &h.version), now);
                 self.verdict_due = Some(h);
+            } else if same_version(refused, &h.version) {
+                // lgr#999's way back, from a version that crash-looped before it could say `started`:
+                // `back` first, which the hub acts on from `installing` too (#1416 mend 2, ruling 2:
+                // the rollout of that version stops in this shop, and the turn ends), then `started`
+                // of the version gone back to. ⚠ Never `give_back`: it would end the turn and leave the
+                // rollout going, so the next till would install the version that crash-looped here.
+                self.keep(TurnWord::went_back(&h.turn, &h.version, running, "rolled_back"), now);
+                self.keep(TurnWord::started_back(&h.turn, running), now);
             } else {
                 // The install did not take: the turn goes back, and the refusal ends with it.
                 self.keep(TurnWord::give_back(&h.turn), now);
             }
+        }
+        if self.verdict_due.as_ref().is_some_and(|h| !same_version(running, &h.version)) {
+            // The new version said `started` and then crash-looped, and lgr#999 put this one back:
+            // `back` at once, not at this version's UI, so the turn ends and the rollout stops here
+            // as soon as the hub hears it (ruling 2).
+            self.at_ui(running, now);
         }
         if self.wait.as_ref().is_some_and(|w| !is_upgrade(running, &w.version)) {
             self.wait = None;
@@ -1684,9 +1723,11 @@ impl TurnState {
         if same_version(running, &h.version) {
             self.keep(TurnWord::passed(&h.turn, &h.version), now);
         } else {
-            // lgr#999 rolled it back: the verdict, then `started` of the version it went back to.
+            // lgr#999 rolled it back: the verdict, then `started` of the version it went back to. ⚠ In this
+        // order: `back` ends the turn (acted on from `installing`, `started` and `going_back`), and
+        // the `started` after it is a word of an earlier turn (`ack: true, acted: false`).
             self.keep(TurnWord::went_back(&h.turn, &h.version, running, "rolled_back"), now);
-            self.keep(TurnWord::started(&h.turn, running), now);
+            self.keep(TurnWord::started_back(&h.turn, running), now);
         }
     }
 
@@ -1754,17 +1795,63 @@ pub fn next_seq_at(dir: &Path) -> u64 {
     change_turn_at(&turn_path(dir), TurnState::next_seq)
 }
 
-/// The hub said over its socket that the turn is free, or an admin asked for an update
-/// (`desktop:update`): the update loop checks now, and a waiting promise asks at once.
-static CHECK_NOW: AtomicBool = AtomicBool::new(false);
-
-pub fn check_now() {
-    CHECK_NOW.store(true, Ordering::SeqCst);
+/// Who sent the hub's `desktop:update` (#1416 mend 2, ruling 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum UpdateBy {
+    /// The turn is free: a till that waits for its turn asks again at once.
+    Turn = 1,
+    /// An admin's *Update now* or *Update all*: check now, and install even with automatic updates
+    /// off, still asking for the turn and waiting for it.
+    Admin = 2,
 }
 
-/// Whether a check was asked for since the last call.
-pub fn take_check_now() -> bool {
-    CHECK_NOW.swap(false, Ordering::SeqCst)
+impl UpdateBy {
+    /// The message's `by`. ⚠ A message without it comes from a hub from before mend 2, whose only
+    /// `desktop:update` was an admin's (FR-14.22): read as `admin`, and so is a word this build does not
+    /// know, the way that installs as built rather than one that silently does nothing.
+    pub fn of_message(v: &serde_json::Value) -> Self {
+        match v.get("by").and_then(|b| b.as_str()) {
+            Some("turn") => UpdateBy::Turn,
+            _ => UpdateBy::Admin,
+        }
+    }
+}
+
+/// Whether the hub's `desktop:update` makes the loop check now. ⚠ Only an admin's: the turn's notice
+/// wakes a till that waits for its turn, which always holds a promise (`Pending::waits`, `ask_now`),
+/// and otherwise does nothing (#1416 mend 2), so a turn come free does not make every till check.
+pub fn checks_now(asked: Option<UpdateBy>) -> bool {
+    asked == Some(UpdateBy::Admin)
+}
+
+/// What the update loop does once the hub's `desktop:update` (or its own period) has made it check,
+/// with no promise open: install what it finds as `Some(origin)`, or only check (`None`).
+///
+/// ⚠ `admin` installs even with automatic updates off, as a press of Install (`Origin::Button`, whose
+/// promise the switch does not withdraw). `turn` follows the switch, as the loop's own check does.
+pub fn on_check(asked: Option<UpdateBy>, auto_enabled: bool) -> Option<Origin> {
+    match asked {
+        Some(UpdateBy::Admin) => Some(Origin::Button),
+        _ if auto_enabled => Some(Origin::Auto),
+        _ => None,
+    }
+}
+
+/// The hub's `desktop:update` not yet taken by the update loop: 0 none, else an `UpdateBy`.
+static CHECK_NOW: AtomicU8 = AtomicU8::new(0);
+
+/// ⚠ The stronger request stays: a turn's notice never replaces an admin's request not yet taken.
+pub fn check_now(by: UpdateBy) {
+    CHECK_NOW.fetch_max(by as u8, Ordering::SeqCst);
+}
+
+/// The request made since the last call, if one was.
+pub fn take_check_now() -> Option<UpdateBy> {
+    match CHECK_NOW.swap(0, Ordering::SeqCst) {
+        1 => Some(UpdateBy::Turn),
+        0 => None,
+        _ => Some(UpdateBy::Admin),
+    }
 }
 
 /// A word was kept just now: the turn's reporter says it at once, not at its next 15 seconds.
@@ -2722,6 +2809,7 @@ mod turn_tests {
             self.events.borrow_mut().push("released".into());
         }
         fn keep(&self, word: TurnWord) {
+            self.events.borrow_mut().push(format!("kept {} {}", serde_json::json!(word.step).as_str().unwrap_or_default(), word.turn));
             self.kept.borrow_mut().push(word);
         }
         fn handing_over(&self, turn: &str, version: &str) {
@@ -2780,7 +2868,8 @@ mod turn_tests {
         assert!(matches!(take_turn(&h, &t, "1.2.3"), Ok(TurnOutcome::Waits { .. })));
         assert!(!t.did("held") && !t.did("installer") && t.gave_back());
         // Any no ends the turn on the hub (F5): asked again after its retryAfterSec, nothing held.
-        for reason in ["sells", "server_on_trial", "receipt_open", "stale", "taken_back", "stopped"] {
+        // `busy`: #1416 mend 3's confirm past the hub's own budget, or a device's presence of another process.
+        for reason in ["sells", "server_on_trial", "receipt_open", "stale", "taken_back", "stopped", "busy"] {
             let no = Ok(TurnAnswer::No { reason: reason.into(), retry_after_secs: 30 });
             let (h, t) = (hub(yes(), no, Some(true)), till());
             assert_eq!(take_turn(&h, &t, "1.2.3"), Ok(TurnOutcome::Waits { reason: reason.into(), retry_after_secs: 30 }));
@@ -2831,7 +2920,7 @@ mod turn_tests {
         assert_eq!(step(T0 + 59, false), RequestStep::Wait);
         assert_eq!(step(T0 + 60, false), RequestStep::Attempt);
         // The hub's `desktop:update`: at once.
-        p.ask_now();
+        p.ask_now(UpdateBy::Turn);
         assert_eq!(request_step(&p.request().unwrap(), T0 + 1, RUNNING, TillState::Idle, false, true, false), RequestStep::Attempt);
     }
 
@@ -2868,7 +2957,7 @@ mod turn_tests {
         let mut words: Vec<TurnWord> = h.words.borrow().clone();
         words.extend(t.kept.borrow().iter().cloned());
         let mut s = TurnState { installing: Some(Held { turn: "T1".into(), version: "1.2.3".into() }), ..Default::default() };
-        s.at_start("1.2.3", T0);
+        s.at_start("1.2.3", "", T0);
         s.at_ui("1.2.3", T0);
         s.verdict_due = Some(Held { turn: "T1".into(), version: "1.2.3".into() });
         s.at_ui("1.2.2", T0);
@@ -2891,7 +2980,7 @@ mod turn_tests {
     #[test]
     fn started_the_verdict_and_a_turn_given_back_are_kept_until_acknowledged() {
         let mut s = TurnState { installing: Some(Held { turn: "T1".into(), version: "1.2.3".into() }), ..Default::default() };
-        s.at_start("1.2.3", T0);
+        s.at_start("1.2.3", "", T0);
         assert_eq!(s.word_to_say(), Some(&TurnWord::started("T1", "1.2.3")));
         // Not acknowledged, of another turn, of another step: kept.
         for ack in [
@@ -2911,13 +3000,13 @@ mod turn_tests {
         assert!(say_due(None) && !say_due(Some(14)) && say_due(Some(15)));
         // An install that did not take gives the turn back; a rollback says so, then `started`.
         let mut s = TurnState { installing: Some(Held { turn: "T2".into(), version: "1.2.3".into() }), ..Default::default() };
-        s.at_start("1.2.2", T0);
+        s.at_start("1.2.2", "", T0);
         assert_eq!(s.word_to_say(), Some(&TurnWord::give_back("T2")));
         assert!(s.verdict_due.is_none());
         let mut s = TurnState { verdict_due: Some(Held { turn: "T3".into(), version: "1.2.3".into() }), ..Default::default() };
         s.at_ui("1.2.2", T0);
         let kept: Vec<_> = s.kept.iter().map(|k| k.word.clone()).collect();
-        assert_eq!(kept, [TurnWord::went_back("T3", "1.2.3", "1.2.2", "rolled_back"), TurnWord::started("T3", "1.2.2")]);
+        assert_eq!(kept, [TurnWord::went_back("T3", "1.2.3", "1.2.2", "rolled_back"), TurnWord::started_back("T3", "1.2.2")]);
         // A word never acknowledged in a day is dropped, so the till asks again one day.
         assert!(s.drop_stale(T0 + KEPT_WORD_TTL_SECS).is_empty());
         assert_eq!(s.drop_stale(T0 + KEPT_WORD_TTL_SECS + 1).len(), 2);
@@ -2968,7 +3057,7 @@ mod turn_tests {
         assert_eq!(s.wait_now(None), None, "no promise: nothing waits");
         s.waiting("1.2.4", "C");
         assert_eq!(s.wait.as_ref().map(|w| w.since.as_str()), Some("C"), "another version waits from now");
-        s.at_start("1.2.4", T0);
+        s.at_start("1.2.4", "", T0);
         assert_eq!(s.wait, None, "installed: no longer waits");
     }
 
@@ -2989,10 +3078,137 @@ mod turn_tests {
 
     #[test]
     fn the_hubs_update_message_starts_the_check_now() {
+        // ⚠ The only test that touches `CHECK_NOW`: tests run in parallel.
         let _ = take_check_now();
-        crate::presence::update_requested();
-        assert!(take_check_now());
-        assert!(!take_check_now(), "once");
+        crate::presence::update_requested(UpdateBy::Admin);
+        assert_eq!(take_check_now(), Some(UpdateBy::Admin));
+        assert_eq!(take_check_now(), None, "once");
+        // A turn's notice never replaces an admin's request not yet taken; an admin's does replace it.
+        check_now(UpdateBy::Admin);
+        check_now(UpdateBy::Turn);
+        assert_eq!(take_check_now(), Some(UpdateBy::Admin));
+        check_now(UpdateBy::Turn);
+        assert_eq!(take_check_now(), Some(UpdateBy::Turn));
+        check_now(UpdateBy::Turn);
+        check_now(UpdateBy::Admin);
+        assert_eq!(take_check_now(), Some(UpdateBy::Admin));
+    }
+
+    #[test]
+    fn desktop_update_by_admin_installs_with_automatic_updates_off_and_by_turn_follows_them() {
+        let by = |s: &str| UpdateBy::of_message(&serde_json::from_str(s).unwrap());
+        assert_eq!(by(r#"{"type":"desktop:update","by":"turn"}"#), UpdateBy::Turn);
+        assert_eq!(by(r#"{"type":"desktop:update","by":"admin"}"#), UpdateBy::Admin);
+        assert_eq!(by(r#"{"type":"desktop:update"}"#), UpdateBy::Admin, "a hub from before mend 2: as built (FR-14.22)");
+
+        // No promise open: an admin's request checks now and installs, as a press of Install, on or off.
+        assert!(checks_now(Some(UpdateBy::Admin)));
+        assert_eq!(on_check(Some(UpdateBy::Admin), false), Some(Origin::Button));
+        assert_eq!(on_check(Some(UpdateBy::Admin), true), Some(Origin::Button));
+        // The turn's notice makes no check of its own; the loop's own check follows the switch.
+        assert!(!checks_now(Some(UpdateBy::Turn)) && !checks_now(None));
+        assert_eq!(on_check(Some(UpdateBy::Turn), true), Some(Origin::Auto));
+        assert_eq!(on_check(Some(UpdateBy::Turn), false), None);
+        assert_eq!(on_check(None, true), Some(Origin::Auto));
+        assert_eq!(on_check(None, false), None, "off: the check only");
+
+        // A promise of the loop's own, waiting for its turn, with automatic updates now off.
+        let auto_off = |p: &Pending| request_step(&p.request().unwrap(), T0 + 1, RUNNING, TillState::Idle, false, false, false);
+        let p = Pending::default();
+        p.waits("1.2.3", Origin::Auto, T0, 60);
+        p.ask_now(UpdateBy::Turn);
+        assert_eq!(auto_off(&p), RequestStep::Withdraw("automatic_updates_off"), "the turn's notice follows the switch");
+        let p = Pending::default();
+        p.waits("1.2.3", Origin::Auto, T0, 60);
+        p.ask_now(UpdateBy::Admin);
+        assert_eq!(p.request().unwrap().origin, Origin::Button, "an admin's request makes the promise the person's");
+        assert_eq!(auto_off(&p), RequestStep::Attempt, "asked at once, and installed with automatic updates off");
+    }
+
+    #[test]
+    fn a_crash_loop_says_back_then_started_of_the_version_gone_back_to() {
+        let words = |s: &TurnState| s.kept.iter().map(|k| k.word.clone()).collect::<Vec<_>>();
+        let back = [TurnWord::went_back("T1", "1.2.3", "1.2.2", "rolled_back"), TurnWord::started_back("T1", "1.2.2")];
+        // The new version crash-looped before it could say `started` (the hub's turn is at
+        // `installing`), and the start guard rolled it back: `back`, never `give_back` (ruling 2).
+        let mut s = TurnState { installing: Some(Held { turn: "T1".into(), version: "1.2.3".into() }), ..Default::default() };
+        s.at_start("1.2.2", "1.2.3", T0);
+        assert_eq!(words(&s), back);
+        // It said `started` first: `back` at the next start, not at this version's UI.
+        let mut s = TurnState { installing: Some(Held { turn: "T1".into(), version: "1.2.3".into() }), ..Default::default() };
+        s.at_start("1.2.3", "", T0);
+        assert!(s.heard(&WordAck { step: WordStep::Started, turn: "T1".into(), ack: true, acted: true }));
+        s.at_start("1.2.2", "1.2.3", T0 + 30);
+        assert_eq!(words(&s), back);
+        assert!(s.verdict_due.is_none());
+        s.at_ui("1.2.2", T0 + 40);
+        assert_eq!(words(&s), back, "said once");
+        // The names the hub reads: the verdict of the version left, then `started` of the one that runs.
+        let v = serde_json::json!(back[0]);
+        assert_eq!((v["step"].as_str(), v["verdict"].as_str(), v["version"].as_str(), v["backTo"].as_str()), (Some("verdict"), Some("back"), Some("1.2.3"), Some("1.2.2")));
+        let v = serde_json::json!(back[1]);
+        assert_eq!((v["step"].as_str(), v["version"].as_str(), v["backTo"].as_str()), (Some("started"), Some("1.2.2"), Some("1.2.2")));
+        // The same version starting again in its crash loop says nothing more.
+        let mut s = TurnState { verdict_due: Some(Held { turn: "T1".into(), version: "1.2.3".into() }), ..Default::default() };
+        s.at_start("1.2.3", "", T0);
+        assert!(s.kept.is_empty() && s.verdict_due.is_some());
+    }
+
+    #[test]
+    fn after_go_on_without_it_a_kept_word_is_forgotten_on_its_acknowledgement_and_the_till_asks_again() {
+        // The turn has passed on: every word of it is acknowledged `acted: false`. Each is forgotten,
+        // so the till's devices are freed and it never waits for an `acted: true` that never comes.
+        let mut s = TurnState::default();
+        for w in [TurnWord::started("T1", "1.2.3"), TurnWord::passed("T1", "1.2.3"), TurnWord::give_back("T1"), TurnWord::went_back("T1", "1.2.3", "1.2.2", "rolled_back")] {
+            s.keep(w.clone(), T0);
+            assert_eq!(s.word_to_say(), Some(&w));
+            assert!(s.heard(&WordAck { step: w.step, turn: "T1".into(), ack: true, acted: false }), "{w:?}");
+            assert_eq!(s.word_to_say(), None, "{w:?}");
+        }
+        let r = InstallRequest::new("1.2.4", Origin::Auto, T0);
+        assert_eq!(request_step(&r, T0 + 1, RUNNING, TillState::Idle, false, true, s.word_to_say().is_some()), RequestStep::Attempt);
+        // `installing` of a turn passed on is `ack: false`: nothing installed, the turn given back.
+        let (h, t) = (hub(yes(), yes(), Some(false)), till());
+        assert!(matches!(take_turn(&h, &t, "1.2.3"), Ok(TurnOutcome::Waits { .. })));
+        assert!(!t.did("installer") && t.gave_back());
+    }
+
+    #[test]
+    fn the_word_that_frees_the_devices_is_written_before_installing_is_said() {
+        // A hub that records, in the till's own log, the moment `installing` is said.
+        struct Ordered<'a>(&'a Till);
+        impl TurnHub for Ordered<'_> {
+            fn ask(&self, _: &Question) -> Result<TurnAnswer, String> {
+                yes()
+            }
+            fn confirm(&self, _: &Question) -> Result<TurnAnswer, String> {
+                yes()
+            }
+            fn say(&self, word: &TurnWord, _: Duration) -> Result<Option<WordAck>, String> {
+                self.0.events.borrow_mut().push("said installing".into());
+                Ok(Some(WordAck { step: word.step, turn: word.turn.clone(), ack: true, acted: true }))
+            }
+        }
+        let at = |t: &Till, e: &str| t.events.borrow().iter().position(|x| x == e).unwrap_or_else(|| panic!("{e}: {:?}", t.events.borrow()));
+        // From `installing`'s acknowledgement the hub refuses the till's printing, even after *Go on
+        // without it*: a shell that dies before its installer must find the handover at its start.
+        let t = till();
+        assert_eq!(take_turn(&Ordered(&t), &t, "1.2.3"), Ok(TurnOutcome::Installed));
+        assert!(at(&t, "handing_over T1 1.2.3") < at(&t, "said installing"));
+        // A start that finds it, with the old version running, gives the turn back.
+        let mut s = TurnState { installing: Some(Held { turn: "T1".into(), version: "1.2.3".into() }), ..Default::default() };
+        s.at_start("1.2.2", "", T0);
+        assert_eq!(s.word_to_say(), Some(&TurnWord::give_back("T1")));
+        // Not acknowledged, or an installer that fails: `give_back` kept BEFORE the handover is forgotten.
+        let t = till();
+        let _ = take_turn(&hub(yes(), yes(), Some(false)), &t, "1.2.3");
+        let mut failing = till();
+        failing.installs = Err("install_failed: x".into());
+        let _ = take_turn(&Ordered(&failing), &failing, "1.2.3");
+        for t in [&t, &failing] {
+            assert!(at(t, "kept give_back T1") < at(t, "handover_failed"), "{:?}", t.events.borrow());
+            assert!(at(t, "handover_failed") < at(t, "released"), "{:?}", t.events.borrow());
+        }
     }
 
     #[test]

@@ -2916,3 +2916,23 @@ never on a till that sells.
   it opens or closes; `desktop:update` starts the check now.
 - Tests: `update::turn_tests` on doubles of the hub and the till, the bridge's hold, the heartbeat's window, the report's
   body; eight mutations, each caught.
+
+**Align with #1416's mend 2** (the hub's protocol changed; the coordinator's rulings on the shell's questions):
+- A no at confirm ends the turn, and `turn_held` (any version) waits as `UpdateAction::Wait`: already so, unchanged.
+  A shell of the turn asks the manifest with `turn=1`, so the 204 of a turn held is never its answer.
+- After *Go on without it*: `handing_over` is written before `installing` is said, so a shell that dies after its
+  acknowledgement says `give_back` at its next start and its devices are freed; a kept word is forgotten on its
+  acknowledgement, `acted: false` too (no deadlock).
+- A crash loop's way back says `verdict: back` and then `started` with `backTo` (ruling 2), also when the new version
+  crash-looped before it said `started` (`at_start` reads the start guard's `refused`), and at the start, not at the
+  UI, when it had said it.
+- `desktop:update`'s `by` (ruling 6): `admin` (or none) installs with automatic updates off too, as a press of
+  Install; `turn` only wakes a promise that waits.
+- `passed` without `printerAnswered`, a legacy turn ended at its first counted report, and `till_updating` as text: no
+  change in the shell.
+- Tests: four more `turn_tests` and the socket's `by`; mutations for the go-on (`acted` read, the handover after the
+  word), the way back (`give_back` instead of `back`, the order swapped, no `backTo`, at the UI only) and `by` (admin
+  follows the switch, no `by` read as `turn`, the promise not made the person's, a turn's notice over an admin's
+  request, a turn's notice that checks), each caught.
+- Left: `rollback.rs#Kept::settle` still discards, at the next start, a version fetched in a run (`rollback.rs` is
+  B57's, B59's, B60's and B61's).

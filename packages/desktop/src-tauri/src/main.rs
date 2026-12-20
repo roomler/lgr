@@ -657,31 +657,41 @@ fn start_auto_update(app: &AppHandle) {
             }
             // ⚠ An unregistered desktop has no token to fetch the manifest with; asking anyway
             // would log a refusal every four hours on a machine that is simply not set up yet.
-            // B56: the hub's `desktop:update`: a waiting promise asks at once, and the check runs now.
+            // B56: the hub's `desktop:update` (#1416 mend 2, `by`): a waiting promise asks at once,
+            // and an admin's request also checks now and installs what it finds, automatic updates on
+            // or off (ruling 6). ⚠ Before `keep_promise`: an admin's request makes a promise the
+            // person's, which automatic updates switched off do not withdraw.
             let asked = update::take_check_now();
-            if asked {
-                handle.state::<AppState>().pending.ask_now();
+            if let Some(by) = asked {
+                handle.state::<AppState>().pending.ask_now(by);
             }
             if stored_registered() {
                 keep_promise(&handle, enabled, started.elapsed().as_secs());
-                let due = asked || update::auto_check_due(enabled, started.elapsed().as_secs(), last.map(|t| t.elapsed().as_secs()));
+                let due = update::checks_now(asked)
+                    || update::auto_check_due(enabled, started.elapsed().as_secs(), last.map(|t| t.elapsed().as_secs()));
                 // ⚠ Not while a promise is open: it owns the retries, and a check of the same offer would
                 // spend a second attempt of the same deferral limit.
                 if due && handle.state::<AppState>().pending.request().is_none() {
                     last = Some(std::time::Instant::now());
-                    if enabled {
-                        auto_update_once(&handle);
-                    } else if let Err(e) = run_update_check(&handle) {
-                        // Automatic updates off: the hub's request checks, and installs nothing.
-                        handle.state::<AppState>().logger.warn(&format!("update check: {e}"));
+                    match update::on_check(asked, enabled) {
+                        Some(origin) => auto_update_once(&handle, origin),
+                        // Automatic updates off and no admin's request: the check only, nothing installed.
+                        None => {
+                            if let Err(e) = run_update_check(&handle) {
+                                handle.state::<AppState>().logger.warn(&format!("update check: {e}"));
+                            }
+                        }
                     }
                 }
             }
             // Short ticks so Quit is not held up and a changed setting is seen within seconds; and
-            // B56's `desktop:update` within one of them.
+            // B56's `desktop:update` within one of them (put back for the loop's top to take).
             for _ in 0..15 {
-                if stop.load(std::sync::atomic::Ordering::SeqCst) || update::take_check_now() {
-                    update::check_now();
+                if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+                if let Some(by) = update::take_check_now() {
+                    update::check_now(by);
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_secs(1));
@@ -773,14 +783,17 @@ fn keep_promise(app: &AppHandle, auto_enabled: bool, secs_since_start: u64) {
 }
 
 /// One automatic check, and the install attempt if it found something. A deferral leaves a
-/// promise, which `keep_promise` carries out from the next tick.
-fn auto_update_once(app: &AppHandle) {
+/// promise, which `keep_promise` carries out from the next tick. `origin`: `Auto` for the loop's own
+/// check, `Button` for an admin's `desktop:update` (B56, ruling 6: a press of Install, made from the
+/// Desktops page).
+fn auto_update_once(app: &AppHandle, origin: update::Origin) {
+    let p = origin.log_prefix();
     let st = app.state::<AppState>();
     let check = match run_update_check(app) {
         Ok(c) => c,
         Err(e) => {
             // ⚠ A failed check is not a failed app — a till offline for the afternoon still sells.
-            st.logger.warn(&format!("auto-update: check failed: {e}"));
+            st.logger.warn(&format!("{p}: check failed: {e}"));
             return;
         }
     };
@@ -792,22 +805,22 @@ fn auto_update_once(app: &AppHandle) {
 
     let running = app.package_info().version.to_string();
     let (till, in_flight) = (st.bridge.till_state(), st.bridge.is_busy());
-    match update::try_install(app, &running, &version, till, in_flight, &st.pending, update::Origin::Auto) {
+    match update::try_install(app, &running, &version, till, in_flight, &st.pending, origin) {
         Ok(update::UpdateAction::Defer) => {
             st.logger.info(&format!(
-                "auto-update: {version} deferred, the till is in use ({}/{}); it installs once the till is free",
+                "{p}: {version} deferred, the till is in use ({}/{}); it installs once the till is free",
                 st.pending.deferrals.count(),
                 update::MAX_DEFERRALS
             ));
         }
         Ok(update::UpdateAction::Install) => {
-            st.logger.info(&format!("auto-update: installing {version}"));
+            st.logger.info(&format!("{p}: installing {version}"));
         }
         // B56: waits for its turn; logged by `try_install`.
         Ok(update::UpdateAction::Wait) => {}
         Err(e) if e == update::INSTALL_IN_PROGRESS => {}
         Err(e) => {
-            st.logger.warn(&format!("auto-update: {version} not installed: {e}"));
+            st.logger.warn(&format!("{p}: {version} not installed: {e}"));
         }
     }
 }
@@ -1362,10 +1375,14 @@ fn start_presence(app: &AppHandle) {
                 }
                 show_main(&handle, Some("overview"));
             }
-            presence::Event::UpdateRequested => {
-                // B56: the update loop checks now (`presence::update_requested`), and a till that
-                // waits for its turn asks again at once.
-                handle.state::<AppState>().logger.info("presence: update requested by server: checking now");
+            presence::Event::UpdateRequested(by) => {
+                // B56: a till that waits for its turn asks again at once, and an admin's request also
+                // checks now and installs what it finds (`presence::update_requested`).
+                let what = match by {
+                    update::UpdateBy::Admin => "update requested by an admin: checking now",
+                    update::UpdateBy::Turn => "the turn is free: a till that waits for it asks again",
+                };
+                handle.state::<AppState>().logger.info(&format!("presence: {what}"));
                 let _ = handle.emit_to("main", "shell:update-requested", ());
             }
             presence::Event::Disconnected(reason, why) => {
@@ -2085,10 +2102,12 @@ fn main() {
             // FR-14.28 / lgr#999 — the crash-loop count is the start guard's, at the top of `main()`
             // (`start_guard`), and cleared at `shell_ready`.
 
-            // B56 (#1287): the words an install under a turn left to say (`started`, or the turn given
-            // back when the install did not take).
+            // B56 (#1287): the words an install under a turn left to say: `started`, the turn given
+            // back when the install did not take, or `back` and then `started` of this version when a
+            // crash loop rolled the new one back (`refused`, set by the start guard above).
             let running = handle.package_info().version.to_string();
-            update::change_turn(&handle, |t| t.at_start(&running, update::now_unix()));
+            let refused = update::load_state(&handle).refused;
+            update::change_turn(&handle, |t| t.at_start(&running, &refused, update::now_unix()));
 
             start_registered_services(&handle);
             start_auto_update(&handle);

@@ -55,10 +55,11 @@ pub fn window_word() -> Option<crate::update::WindowWord> {
     WINDOW.lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
-/// B56 (#1287): the hub's `desktop:update` (an admin's *Update now*, or the turn come free) starts the
-/// update check now, where the shell used only to write it to its log.
-pub fn update_requested() {
-    crate::update::check_now();
+/// B56 (#1287): the hub's `desktop:update` (an admin's *Update now*, or the turn come free) reaches the
+/// update loop within a second (`update::check_now`), where the shell used only to write it to its
+/// log. What it does there depends on `by` (`update::checks_now`, `update::on_check`).
+pub fn update_requested(by: crate::update::UpdateBy) {
+    crate::update::check_now(by);
 }
 
 /// The heartbeat: this machine's wall clock (FR-14.21), and the till's window (B56, row 40).
@@ -201,8 +202,8 @@ pub enum Event {
     Authenticated,
     /// FR-14.22 — stop the bridge, delete the key, say so.
     Revoked(String),
-    /// FR-14.28 — an admin asked this desktop to update. C13 acts on it.
-    UpdateRequested,
+    /// FR-14.28 — an admin asked this desktop to update, or (B56) the turn came free: who, `by`.
+    UpdateRequested(crate::update::UpdateBy),
     /// FR-20.82 — the org moved to its own server: the signed instruction, and the server's name.
     /// Only `repoint::verify` decides whether it is believed.
     Repoint { instruction: String, name: String },
@@ -480,9 +481,9 @@ fn connect_once(
                         socket.close();
                         return (Outcome::Refused, "revoked".into());
                     }
-                    Some(Incoming::Update) => {
-                        update_requested();
-                        on_event(Event::UpdateRequested)
+                    Some(Incoming::Update(by)) => {
+                        update_requested(by);
+                        on_event(Event::UpdateRequested(by))
                     }
                     // FR-20.82: the refusal (`org_moved`) and the close follow; the loop ends there.
                     Some(Incoming::Repoint { instruction, name }) => on_event(Event::Repoint { instruction, name }),
@@ -510,7 +511,8 @@ pub enum Incoming {
     Authenticated,
     HeartbeatAck,
     Revoked(String),
-    Update,
+    /// `desktop:update`, and who sent it (#1416 mend 2): no `by` reads as `admin`.
+    Update(crate::update::UpdateBy),
     /// The server turned the credential down, with the code it gave (for the log).
     Refused(String),
     Repoint { instruction: String, name: String },
@@ -525,7 +527,7 @@ pub fn classify(text: &str) -> Option<Incoming> {
         "desktop:revoked" => Some(Incoming::Revoked(
             v.get("message").and_then(|m| m.as_str()).unwrap_or_default().to_string(),
         )),
-        "desktop:update" => Some(Incoming::Update),
+        "desktop:update" => Some(Incoming::Update(crate::update::UpdateBy::of_message(&v))),
         "desktop:repoint" => Some(Incoming::Repoint {
             instruction: v.get("instruction")?.as_str()?.to_string(),
             name: v.get("name").and_then(|m| m.as_str()).unwrap_or_default().to_string(),
@@ -781,7 +783,11 @@ mod tests {
             classify(r#"{"type":"desktop:revoked","message":"removed"}"#),
             Some(Incoming::Revoked("removed".into()))
         );
-        assert_eq!(classify(r#"{"type":"desktop:update"}"#), Some(Incoming::Update));
+        // #1416 mend 2: `by`; a hub from before it says none, which is an admin's request (FR-14.22).
+        use crate::update::UpdateBy;
+        assert_eq!(classify(r#"{"type":"desktop:update"}"#), Some(Incoming::Update(UpdateBy::Admin)));
+        assert_eq!(classify(r#"{"type":"desktop:update","by":"admin"}"#), Some(Incoming::Update(UpdateBy::Admin)));
+        assert_eq!(classify(r#"{"type":"desktop:update","by":"turn"}"#), Some(Incoming::Update(UpdateBy::Turn)));
         assert_eq!(
             classify(r#"{"type":"desktop:repoint","instruction":"a.b.c","node":"master-x","name":"Kasa"}"#),
             Some(Incoming::Repoint { instruction: "a.b.c".into(), name: "Kasa".into() })
