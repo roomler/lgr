@@ -497,7 +497,9 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
         set = { 'turn.step': 'started', 'turn.startedAt': new Date(now), 'turn.refusing': false, 'turn.lastWordAt': new Date(now) }
         break
       case 'verdict':
-        if (!ofVersion || !word.verdict || t.step !== 'started') {
+        // `back` (mend 2, the coordinator's ruling 2): the shell went back by itself, a crash loop's way back that
+        // never reached `started`, or one after it. Acted on from `installing`, `started` and `going_back`.
+        if (!ofVersion || !word.verdict || (t.step !== 'started' && !(word.verdict === 'back' && (t.step === 'installing' || t.step === 'going_back')))) {
           if (word.version && word.verdict) await keepVerdict(orgId, till, word, now)
           return answer(true, false)
         }
@@ -506,8 +508,14 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
           set = { turn: null, ...(word.printerAnswered ? { printerAnswered: true } : {}) }
           more = { ...more, $push: { ...(more.$push as object), passed: { desktopId: till._id, turn: t.name, at: new Date(now) } }, $pull: { waiting: { desktopId: till._id } } }
           notify = await waitersOf(r.orgId, till._id)
+        } else if (word.verdict === 'back') {
+          // Already back on the version before: the rollout stops in this shop, and the turn ends here, its
+          // printing refused no more (the till runs the version it went back to).
+          set = { state: 'stopped', stoppedAt: new Date(now), stoppedBy: 'failure', stopReason: word.reason ?? word.verdict, turn: null }
+          more = { ...more, $push: { ...(more.$push as object), failed: { desktopId: till._id, turn: t.name, at: new Date(now), reason: word.reason ?? word.verdict } } }
+          notify = await waitersOf(r.orgId, till._id)
         } else {
-          // Failed, or went back: the rollout stops in this shop, and the till keeps the turn through its way back.
+          // Failed: the rollout stops in this shop, and the till keeps the turn through its way back.
           set = {
             state: 'stopped', stoppedAt: new Date(now), stoppedBy: 'failure', stopReason: word.reason ?? word.verdict,
             'turn.step': 'going_back', 'turn.lastWordAt': new Date(now), ...(word.backTo ? { 'turn.backTo': word.backTo } : {}),
@@ -735,8 +743,21 @@ export async function nameFirstTill(orgId: string, version: string, desktopId: s
   await DesktopRollout.updateOne({ orgId, version }, { $set: { firstTillId: till._id }, $pull: { skipped: { desktopId: till._id } }, $inc: { rev: 1 } })
 }
 
-/** The tills told that the turn is free: the shell's `desktop:update` listener asks at once. */
+/** How long an admin's request to update is delivered (`UPDATE_REQUEST_TTL_MS`, `api/websocket/desktop.ts`). */
+const ADMIN_ASK_DELIVERED_MS = 120_000
+
+/**
+ * The tills told that the turn is free (`desktop:update` with `by: 'turn'`): the shell's listener asks at once. A row
+ * whose admin's request is still being delivered keeps it (mend 2): a turn's notice never turns *Update now* into a
+ * plain notice.
+ */
 export async function markUpdateRequested(orgId: string, desktopIds: string[], at = new Date()): Promise<void> {
   if (!desktopIds.length) return
-  await Desktop.updateMany({ orgId, _id: { $in: desktopIds }, status: 'active' }, { $set: { updateRequestedAt: at } })
+  await Desktop.updateMany(
+    {
+      orgId, _id: { $in: desktopIds }, status: 'active',
+      $or: [{ updateRequestedBy: { $ne: 'admin' } }, { updateRequestedAt: { $lt: new Date(at.getTime() - ADMIN_ASK_DELIVERED_MS) } }],
+    },
+    { $set: { updateRequestedAt: at, updateRequestedBy: 'turn' } },
+  )
 }

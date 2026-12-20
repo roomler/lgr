@@ -206,6 +206,12 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   on in nothing; a verdict of one is kept under its version (row 90).
 - ⚠ `sells`, `server_on_trial` and `receipt_open` at the second question END the turn: the till asks again from the
   first question. The confirm is never repeated after a no.
+- ⚠ A verdict `back` (the shell already went back, a crash loop's way back included) is acted on from `installing`,
+  `started` and `going_back`: kept, the rollout stopped, the turn ENDED. `failed` (only from `started`) keeps the turn
+  at `going_back` until `started` under the version gone back to.
+- ⚠ **`desktop:update` says who asked** (`by`, the row's `updateRequestedBy`): `admin` (*Update now*/*Update all*,
+  installs even where automatic updates are off) or `turn` (the turn is free). A turn's notice never overwrites an
+  admin's request still being delivered (`markUpdateRequested`); a new sender says `by`, and absent reads `admin`.
 - ⚠ **`GET /api/desktop/v1/update` writes** (it gives a shell from before the turn the turn, row 71): listed in
   `route-class.ts#GET_WRITERS`. A shell of the turn says `turn=1` there, and is served as always.
 - ⚠ **The gate's `tillTurn`**: absent or null is "cannot say", and the gate stays shut, as busy

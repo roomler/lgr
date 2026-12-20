@@ -184,6 +184,12 @@ export interface IDesktop extends Document {
    * delivers the request at the next heartbeat, so it reaches a desktop connected anywhere (#565).
    */
   updateRequestedAt?: Date
+  /**
+   * #1287 (B56 mend 2): who asked, said on `desktop:update` as `by`. `admin`: *Update now* / *Update all*, an explicit
+   * request that installs even where automatic updates are off (still under the turn). `turn`: the turn is free, so a
+   * till waiting for it asks again. Absent on a row from before: read as `admin`, as built.
+   */
+  updateRequestedBy?: 'admin' | 'turn'
 
   // ── What an update owes the admin (lgr#999) ───────────────────────────────────────────────
   /**
@@ -249,6 +255,7 @@ const desktopSchema = new Schema<IDesktop>(
     fiscalDeviceIds: { type: [{ type: Schema.Types.ObjectId, ref: 'FiscalDevice' }], default: [] },
     startPath: String,
     updateRequestedAt: Date,
+    updateRequestedBy: { type: String, enum: ['admin', 'turn'] },
 
     updateRecovery: {
       type: new Schema(
@@ -296,7 +303,9 @@ replicate(desktopSchema, {
   // The registry moves with the org, so a till keeps its id; its presence is the node's it talks to.
   home: ['name', 'nameAdminSet', 'machineId', 'installationId', 'os', 'hostname', 'publicKey', 'keyEpoch', 'keyRotatedAt', 'status', 'ephemeral', 'ephemeralTtlSec', 'enrollKeyId', 'enrolledBy', 'enrolledAt', 'revokedAt', 'revokedBy', 'revokeReason', 'appVersion', 'capabilities', 'fiscalDeviceIds', 'startPath', 'updateRequestedAt', 'updateRecovery', 'createdAt', 'updatedAt'],
   global: [],
-  node: ['lastSeenAt', 'lastPresence'],
+  // #1287 (B56 mend 2): who asked is the delivering node's own word, beside its socket; a node that has none reads
+  // `admin`, as built. Kept off the home parts, so the move's digests of the home parts do not change with it.
+  node: ['lastSeenAt', 'lastPresence', 'updateRequestedBy'],
 })
 
 export const Desktop = model<IDesktop>('Desktop', desktopSchema)

@@ -2269,3 +2269,9 @@ action guarded on the server):
   the process holding a device for the yes have the hop's 3 s deadline (`maxTimeMS`).
 - The protocol's section of the pull request now says what the code did: `sells`, `server_on_trial` and
   `receipt_open` at the second question end the turn, and the till asks again.
+- The shell builder's questions (#1418), as the coordinator ruled: a verdict `back` from `installing` (a crash loop's
+  way back that never reached `started`) or from `started` is kept, stops the rollout and ends the turn; `passed`
+  without `printerAnswered` ends the turn; `desktop:update` says who asked (`by: admin | turn`, kept on the row as
+  `updateRequestedBy`), so an admin's *Update now* installs where automatic updates are off; a refused bridge command
+  answers `fiscal:response:error` with the text `till_updating`, which the hub takes as the command's error (it reads
+  no code there); `updateWait` on every report, and a kept word given up by the shell after a day, are accepted.

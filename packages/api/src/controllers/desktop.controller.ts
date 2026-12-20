@@ -233,7 +233,7 @@ export const desktopController = new Elysia({ prefix: '/org/:orgId/desktops' })
       // #565: on the row first, so a socket on another pod has it at its next heartbeat. It is
       // delivered there too when the row says a socket is held and heartbeating.
       const requestedAt = new Date()
-      await Desktop.updateOne({ _id: (d as any)._id }, { $set: { updateRequestedAt: requestedAt } })
+      await Desktop.updateOne({ _id: (d as any)._id }, { $set: { updateRequestedAt: requestedAt, updateRequestedBy: 'admin' } })
       const delivered = requestDesktopUpdate(String((d as any)._id), requestedAt) || presenceOf(d as any, false) === 'online'
       createAuditEntry({
         orgId, userId: user.id, operatorCode: user.operatorCode,
@@ -255,7 +255,7 @@ export const desktopController = new Elysia({ prefix: '/org/:orgId/desktops' })
       if (!canAdmin(user)) return status(403, { message: 'Forbidden' })
       const rows = await Desktop.find({ orgId, status: 'active' }).select('_id name lastSeenAt lastPresence').lean()
       const requestedAt = new Date()
-      await Desktop.updateMany({ _id: { $in: rows.map((r: any) => r._id) } }, { $set: { updateRequestedAt: requestedAt } })
+      await Desktop.updateMany({ _id: { $in: rows.map((r: any) => r._id) } }, { $set: { updateRequestedAt: requestedAt, updateRequestedBy: 'admin' } })
       let delivered = 0
       for (const r of rows as any[]) {
         if (requestDesktopUpdate(String(r._id), requestedAt) || presenceOf(r, false) === 'online') delivered++

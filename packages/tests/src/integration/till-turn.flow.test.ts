@@ -22,7 +22,7 @@ import { resetDesktopReleaseCache } from 'services/biz/desktop/release-download'
 import { setHubAnsweringSince } from 'services/biz/desktop/till-sells.service'
 import {
   TAKE_BACK_MS, LEGACY_HOLD_MS, LEGACY_PASS_MS, SILENT_AFTER_INSTALL_MS, RolloutError, askTurn, confirmTurn, goOnFrom, goOnWithout,
-  legacyManifestTurn, noteReportedVersion, rolloutsOf, takeTurnWord, tillTurnForGate, turnFree,
+  legacyManifestTurn, markUpdateRequested, noteReportedVersion, rolloutsOf, takeTurnWord, tillTurnForGate, turnFree,
   type TurnCtx,
 } from 'services/biz/desktop/till-turn.service'
 import { POD_ID } from 'services/biz/fiscal-presence.service'
@@ -680,5 +680,49 @@ describe('mend 2: a shell from before the turn (F3, F4)', () => {
     expect(r.turn).toBeNull()
     expect(r.passed.map((p: any) => String(p.desktopId))).toEqual([w.tillA.id])
     expect(await legacyManifestTurn(w.orgId, await w.row(w.tillB.id), OFFER, '0.2.0', t0 + 61_000)).toBe('serve')
+  })
+})
+
+describe('mend 2: the shell builder\'s questions, as ruled', () => {
+  it('`back` from `installing` (a crash loop\'s way back that never reached `started`) or from `started`: recorded, the turn ends, the rollout stops', async () => {
+    for (const startedFirst of [false, true]) {
+      const w = await world()
+      const t0 = Date.now()
+      const a = await yes(w, w.tillA, '1.2.3', t0)
+      await word(w, w.tillA, { step: 'installing', turn: a, version: '1.2.3' }, t0)
+      if (startedFirst) await word(w, w.tillA, { step: 'started', turn: a, version: '1.2.3' }, t0 + 1000)
+      expect((await w.sell()).status).toBe(startedFirst ? 200 : 409)
+      expect(await word(w, w.tillA, { step: 'verdict', turn: a, version: '1.2.3', verdict: 'back', reason: 'crash_loop' }, t0 + 2000)).toMatchObject({ ack: true, acted: true })
+      const r = await rollout(w)
+      expect(r.turn).toBeNull()
+      expect(r).toMatchObject({ state: 'stopped', stoppedBy: 'failure', stopReason: 'crash_loop' })
+      expect(r.failed.map((f: any) => [String(f.desktopId), f.turn])).toEqual([[w.tillA.id, a]])
+      expect(r.verdicts.map((v: any) => [v.turn, v.verdict])).toEqual([[a, 'back']])
+      // Its printing is refused no more, and no other till takes the version.
+      expect((await w.sell()).status).toBe(200)
+      expect(((await askTurn(w.orgId, await w.row(w.tillB.id), { version: '1.2.3', wayBack: true }, w.ctx(w.tillB.id, { now: t0 + 3000 }))) as any).reason).toBe('stopped')
+    }
+  })
+
+  it('`passed` without `printerAnswered` ends the turn; no printer is counted as answered', async () => {
+    const w = await world()
+    const a = await yes(w, w.tillA)
+    await word(w, w.tillA, { step: 'installing', turn: a, version: '1.2.3' })
+    await word(w, w.tillA, { step: 'started', turn: a, version: '1.2.3' })
+    expect(await word(w, w.tillA, { step: 'verdict', turn: a, version: '1.2.3', verdict: 'passed' })).toMatchObject({ acted: true })
+    expect(await rollout(w)).toMatchObject({ turn: null, printerAnswered: false, deviceTillTook: true })
+  })
+
+  it('the turn\'s notice says `by: turn`, and never overwrites an admin\'s request still being delivered', async () => {
+    const w = await world()
+    const at = new Date()
+    await Desktop.updateOne({ _id: w.tillA.id }, { $set: { updateRequestedAt: new Date(at.getTime() - 10_000), updateRequestedBy: 'admin' } })
+    await markUpdateRequested(w.orgId, [w.tillA.id, w.tillB.id], at)
+    expect((await w.row(w.tillA.id)).updateRequestedBy).toBe('admin')
+    expect(await w.row(w.tillB.id)).toMatchObject({ updateRequestedAt: at, updateRequestedBy: 'turn' })
+    // An admin's request past its delivery is no longer kept over a notice.
+    await Desktop.updateOne({ _id: w.tillA.id }, { $set: { updateRequestedAt: new Date(at.getTime() - 5 * 60_000) } })
+    await markUpdateRequested(w.orgId, [w.tillA.id], at)
+    expect((await w.row(w.tillA.id)).updateRequestedBy).toBe('turn')
   })
 })

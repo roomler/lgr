@@ -187,7 +187,7 @@ describe('order-insensitive digests of the home parts (FR-20.80)', () => {
         os: { platform: 'windows', version: '11', arch: 'x64' }, publicKey: 'a public key, in words', keyRotatedAt: at(2), ephemeral: false,
         ephemeralTtlSec: new B.Int32(3600), enrollKeyId: id('e8'), enrolledBy: id('d4'), enrolledAt: at(1), revokedAt: at(3), revokedBy: id('d4'),
         revokeReason: 'replaced by till 3', appVersion: '0.1.16', capabilities: { fiscalBridge: true, serialPorts: ['COM3'] }, startPath: '/pos/',
-        updateRequestedAt: at(2), updateRecovery: { kind: 'rolled_back', version: '0.1.16', fallback: '0.1.15', failedStarts: new B.Int32(2), reason: 'did not start', occurredAt: at(2), reportedAt: at(2) },
+        updateRequestedAt: at(2), updateRequestedBy: 'admin', updateRecovery: { kind: 'rolled_back', version: '0.1.16', fallback: '0.1.15', failedStarts: new B.Int32(2), reason: 'did not start', occurredAt: at(2), reportedAt: at(2) },
         lastSeenAt: at(3), createdAt: at(1), updatedAt: at(3),
       }],
       ['fiscaldevices', {

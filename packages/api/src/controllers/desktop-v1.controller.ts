@@ -179,7 +179,8 @@ export async function tellTills(orgId: string, desktopIds: string[] | undefined)
   if (!desktopIds?.length) return
   const at = new Date()
   await markUpdateRequested(orgId, desktopIds, at)
-  for (const id of desktopIds) requestDesktopUpdate(id, at)
+  // `by: 'turn'` (mend 2): the turn is free, never an admin's request; an admin's that waits is kept (`markUpdateRequested`).
+  for (const id of desktopIds) requestDesktopUpdate(id, at, 'turn')
 }
 
 /** A holder's word, taken; an org whose home is elsewhere takes none, and the shell says it again. */
