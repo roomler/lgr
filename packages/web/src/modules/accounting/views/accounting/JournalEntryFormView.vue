@@ -170,6 +170,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { isAsBooked } from 'config/journal-header'
 import { useAppStore } from '../../store/app.store'
+import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 import { useAccountingStore, type JournalEntryDetail } from '../../store/accounting.store'
 import { formatCurrency } from 'ui-shared/composables/useCurrency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
@@ -256,7 +257,7 @@ const smartButtons = computed<SmartButtonDef[]>(() => {
 })
 
 const form = reactive({
-  date: new Date().toISOString().split('T')[0],
+  date: useOrgDay().today(), // the org's day, never the UTC one (#1402)
   reference: '',
   description: '',
   lines: [] as Array<{ accountId: string; description: string; debit: number; credit: number }>,

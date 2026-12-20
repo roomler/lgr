@@ -47,6 +47,7 @@ import { withMovementNumber } from '../movement-number.js'
 import { continuousSuffixOf, draftSequenceKeyFor, getNextDraftInvoiceNumber, sequenceKeyFor } from '../invoice-numbering.service.js'
 import { syncOrderForInvoice } from '../reservation.service.js'
 import { ensureSequenceAtLeast, isContinuousSeries } from '../sequence.service.js'
+import { numberYear } from '../org-day.js'
 import { confirmMovement } from '../warehouse.service.js'
 import { normalizeStored, resolveStored } from '../files/stored-path.js'
 import { idKey } from '../replication/pages.js'
@@ -182,13 +183,13 @@ function seriesPart(number: unknown): { year: number; n: number } | null {
 export async function continueSeries(orgId: string, doc: Doc): Promise<void> {
   let part = seriesPart(doc.invoiceNumber)
   const key = doc.status === 'draft' ? draftSequenceKeyFor(doc.type, doc.direction) : sequenceKeyFor(doc.type, doc.direction)
-  // A continuous series' number carries no year (`INV-3000004106`). It is recorded on this year's
-  // row: any row keeps the series above it (`getNextContinuousNumber`). Read by the series' own
-  // prefixes, and only where the org numbers so: a trailing run of digits alone is no number of a
-  // series (a till day's `CSR-<date>` would send the cash sales to the millions).
+  // A continuous series' number carries no year (`INV-3000004106`). It is recorded on its issue date's year's
+  // row, in the org's zone, as the allocation writes its mirror (#1402): any row keeps the series above it
+  // (`getNextContinuousNumber`). Read by the series' own prefixes, and only where the org numbers so: a trailing run
+  // of digits alone is no number of a series (a till day's `CSR-<date>` would send the cash sales to the millions).
   if (!part && key && doc.status !== 'draft' && await isContinuousSeries(orgId, key)) {
     const n = await continuousSuffixOf(orgId, key, doc.invoiceNumber)
-    if (n !== null) part = { year: new Date().getFullYear(), n }
+    if (n !== null) part = { year: await numberYear(orgId, doc.issueDate), n }
   }
   if (part && key) await ensureSequenceAtLeast(orgId, key, part.year, part.n)
   // The УНП: `<device>-<operator>-<number>`, counted per device.
@@ -329,7 +330,7 @@ export async function importSale(ctx: Ctx, doc: Doc): Promise<Outcome> {
         kept = { ...kept, numberClash: { withId: clash._id, withNumber: number, source: ctx.source.kind, at: ctx.at } }
         clashed = String(clash._id)
       } else {
-        const next = await getNextDraftInvoiceNumber(ctx.orgId, doc.direction, doc.type)
+        const next = await getNextDraftInvoiceNumber(ctx.orgId, doc.direction, doc.type, doc.issueDate)
         if (!next) return skipped('number_taken', `no draft series for ${doc.type}`, number)
         kept = { ...asKept(doc, ctx, number), invoiceNumber: next }
       }
@@ -408,7 +409,7 @@ export async function importMovement(ctx: Ctx, doc: Doc, listed: ReadonlySet<str
       await withMovementNumber(ctx.orgId, (movementNumber) => {
         kept.movementNumber = movementNumber
         return insert()
-      })
+      }, { day: kept.date })
     } else {
       await insert()
     }

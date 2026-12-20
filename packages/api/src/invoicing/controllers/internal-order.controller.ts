@@ -9,7 +9,8 @@ import { productIdsForList } from 'services/biz/product-list-filter'
 import { listContactId } from 'services/biz/list-contact-filter'
 import { upsertTags } from 'services/biz/tag.service'
 import { getNextNumber, getCurrentNumber } from 'services/biz/sequence.service'
-import { orgYear } from 'services/biz/org-day'
+import { numberYear } from 'services/biz/org-day'
+import { isDateOnly } from 'services/biz/local-day'
 import { syncInternalOrderDerivedState } from 'services/biz/reservation.service'
 import {
   ReservationOpsError,
@@ -261,7 +262,8 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
     const wantDraft = (query.status as string | undefined) !== 'issued'
     const variant = wantDraft ? 'draft' : 'issued'
     const key = sequenceDefFor('internal_order', variant)!.prefix
-    const year = await orgYear(orgId)
+    // #1402: the year of the issue date the form holds (`issueDate=YYYY-MM-DD`); of the org's day without one.
+    const year = await numberYear(orgId, isDateOnly(query.issueDate) ? query.issueDate : undefined)
     const counter = await getCurrentNumber(orgId, key, year)
     const display = await resolveSequencePrefix(orgId, 'internal_order', variant)
     return { next: `${display}-${year}-${String(counter + 1).padStart(5, '0')}`, counter, prefix: display }
@@ -296,7 +298,7 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
       let ordi: any
       let lastErr: any
       for (let attempt = 0; attempt < 3; attempt++) {
-        const orderNumber = await getNextInternalOrderNumber(orgId, true)
+        const orderNumber = await getNextInternalOrderNumber(orgId, true, body.issueDate)
         try {
           ordi = await InternalOrder.create({
             orgId,
@@ -473,7 +475,7 @@ export const internalOrderController = new Elysia({ prefix: '/org/:orgId/invoici
     if (ordi.status !== 'draft') return status(400, { message: 'Incoming order is not in draft status' })
 
     const draftNumber = ordi.orderNumber
-    const issuedNumber = await getNextInternalOrderNumber(orgId, false)
+    const issuedNumber = await getNextInternalOrderNumber(orgId, false, ordi.issueDate)
     ordi.draftNumber = draftNumber
     ordi.orderNumber = issuedNumber
     ordi.numberHistory = [...(ordi.numberHistory || []), { number: issuedNumber, allocatedAt: new Date(), status: 'confirmed' }]

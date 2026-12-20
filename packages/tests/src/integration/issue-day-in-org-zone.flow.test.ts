@@ -2,14 +2,32 @@ import { describe, it, expect, beforeAll, afterAll, afterEach, setSystemTime } f
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { allowSalesWithoutPrinter, createTestOrg, createTestUser, createTestContact } from '../helpers/factories'
-import { invoiceController } from 'api/src/invoicing/controllers/invoice.controller'
+import { allowSalesWithoutPrinter, createTestOrg, createTestUser, createTestContact, createTestJournalEntry, createTestAccount } from '../helpers/factories'
+import { invoiceController, getNextCompanionNumber } from 'api/src/invoicing/controllers/invoice.controller'
+import { orderController } from 'api/src/invoicing/controllers/order.controller'
+import { internalOrderController } from 'api/src/invoicing/controllers/internal-order.controller'
+import { cashOrderController } from 'api/src/invoicing/controllers/cash-order.controller'
+import { paymentOrderController } from 'api/src/invoicing/controllers/payment-order.controller'
+import { sequenceConfigController } from 'api/src/invoicing/controllers/sequence-config.controller'
+import { journalController } from 'api/src/accounting/controllers/journal.controller'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { getNextDraftInvoiceNumber, getNextInvoiceNumber, peekNextInvoiceNumber } from 'services/biz/invoice-numbering.service'
-import { getNextNumber } from 'services/biz/sequence.service'
-import { getNextOrderNumber } from 'services/biz/order-numbering'
+import { getCurrentNumber, getNextNumber, setContinuousSeries } from 'services/biz/sequence.service'
+import { getNextOrderNumber, getNextInternalOrderNumber } from 'services/biz/order-numbering'
 import { getNextReservationNumber } from 'services/biz/reservation-ops.service'
-import { Invoice, Org } from 'db/models'
+import { nextRegistryNumber } from 'services/biz/sequence-registry'
+import { nextMovementNumber, createNumberedMovement } from 'services/biz/movement-number'
+import { nextCountNumber } from 'services/biz/count-number'
+import { nextJournalEntryNumber } from 'services/biz/journal-number'
+import { numberYear, orgTimeZone, orgYear } from 'services/biz/org-day'
+import { convertDraftInvoice } from 'services/biz/doc-import/persist'
+import { legalSeriesOf } from 'services/biz/move/promote.service'
+import { continueSeries } from 'services/biz/move/fenced-import.service'
+import { numberPending, printSaleStep } from 'services/biz/cash-register/register.service'
+import { numberedAt } from 'services/biz/cash-register/dated-as-it-prints'
+import { PENDING_NUMBER } from 'services/biz/cash-register/pending-number'
+import { getRepos } from 'services/context'
+import { Invoice, JournalEntry, Org, Sequence } from 'db/models'
 import { mongoose } from 'db/connection'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
@@ -17,17 +35,24 @@ import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
 // workspace package).
 import { buildPayload } from '../../../web/src/modules/invoicing/composables/document-form/document-payload'
 import { DOCUMENT_CONFIGS } from '../../../web/src/modules/invoicing/composables/document-form/configs'
-import { orgDay, orgDayPlusMonths } from '../../../web/src/modules/invoicing/composables/org-day'
+import { orgDay, orgDayPlusMonths } from 'ui-shared/format/org-day'
+
+const { Types } = mongoose
 
 /**
- * #1402: a document issued just after midnight in Sofia, on a fake clock (`setSystemTime`) and in the server's own
- * zone (UTC, as the container runs).
+ * #1402: a document issued around midnight in Sofia, on a fake clock (`setSystemTime`) and in the server's own zone
+ * (UTC, as the container runs).
  *
  * From 00:00 to 02:00 (03:00 in summer) Sofia time the UTC day and year are still the day before. The issue date of a
  * document the server makes was already the org's day (`orgToday`, #1355). The year of a yearly number series was
  * not: it was `new Date().getFullYear()`, so at 00:30 on 1 January a document dated the 1st took the next number of
  * LAST year's series. And the forms' default date was the UTC day (`toISOString()`), so a document issued then was
- * dated the day before. Both now take the org's day (`services/biz/org-day.ts`, `web/…/composables/org-day.ts`).
+ * dated the day before.
+ *
+ * Now a number's year is the year of its document's issue date in the org's zone (`org-day.ts#numberYear`), and the
+ * clock's only where no date exists when it is drawn, read in the org's zone (`orgYear`). Number and date never
+ * disagree about the year: a form opened at 23:50 on 31 December and issued at 00:10 with its date left at the 31st
+ * takes a 2026 number, and a back-dated document takes its own date's year.
  *
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
@@ -35,8 +60,12 @@ import { orgDay, orgDayPlusMonths } from '../../../web/src/modules/invoicing/com
 /** 00:30 in Sofia (UTC+2 in winter) on 1 February 2027 and on 1 January 2027. */
 const FEB_1_0030_SOFIA = new Date('2027-01-31T22:30:00.000Z')
 const JAN_1_0030_SOFIA = new Date('2026-12-31T22:30:00.000Z')
-/** 23:30 in Sofia on 31 December 2026: the last hour of the old year. */
+/** 23:30 and 23:50 in Sofia on 31 December 2026; 00:10 on 1 January 2027. */
 const DEC_31_2330_SOFIA = new Date('2026-12-31T21:30:00.000Z')
+const DEC_31_2350_SOFIA = new Date('2026-12-31T21:50:00.000Z')
+const JAN_1_0010_SOFIA = new Date('2026-12-31T22:10:00.000Z')
+/** Noon in Sofia on 5 January 2027. */
+const JAN_5_NOON_SOFIA = new Date('2027-01-05T10:00:00.000Z')
 
 let app: Elysia
 let tzBefore: string | undefined
@@ -56,7 +85,9 @@ beforeAll(async () => {
   tzBefore = process.env.TZ
   process.env.TZ = 'UTC'
   await setupTestDB()
-  app = new Elysia().onError(spaErrorHandler({}) as any).use(invoiceController)
+  app = new Elysia().onError(spaErrorHandler({}) as any)
+    .use(invoiceController).use(orderController).use(internalOrderController)
+    .use(cashOrderController).use(paymentOrderController).use(sequenceConfigController).use(journalController) as any
 }, 60_000)
 
 afterAll(async () => {
@@ -86,31 +117,43 @@ async function world(timezone = 'Europe/Sofia') {
   await allowSalesWithoutPrinter(org._id)
   const orgId = String(org._id)
   const user = await createTestUser(org._id)
+  const userId = String(user._id)
   const contactId = String((await createTestContact(org._id))._id)
-  const token = await tokenFor({ id: String(user._id), orgId })
+  const token = await tokenFor({ id: userId, orgId })
 
-  async function call(method: string, path: string, body?: any) {
-    const res = await app.handle(new Request(`http://localhost/org/${orgId}/invoices${path}`, {
+  /** A route of the org, `/org/:orgId` + `path`. */
+  async function route(method: string, path: string, body?: any) {
+    const res = await app.handle(new Request(`http://localhost/org/${orgId}${path}`, {
       method,
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body: body === undefined ? undefined : JSON.stringify(body),
     }))
     return { status: res.status, json: await res.json().catch(() => null) as any }
   }
+  const call = (method: string, path: string, body?: any) => route(method, `/invoices${path}`, body)
 
   const lines = [{ description: 'Монтаж', quantity: 2, unit: 'pcs', unitPrice: 50, discount: 0, taxRate: 20 }]
 
-  /** A document of `type` made on the form at the clock's moment, with the form's own default dates, and issued. */
-  async function issuedOnTheForm(type: 'invoice' | 'proforma'): Promise<any> {
-    const cfg = DOCUMENT_CONFIGS[type]
+  /** A document of `type` saved on the form as a draft, dated `issueDate` (by default the form's own: the org's day). */
+  async function draftOnTheForm(type: 'invoice' | 'proforma', issueDate = orgDay(timezone)): Promise<string> {
     const created = await call('POST', '', buildPayload({
-      contactId, issueDate: orgDay(timezone), dueDate: orgDayPlusMonths(timezone, 1), validUntil: orgDay(timezone, 30),
+      contactId, issueDate, dueDate: orgDayPlusMonths(timezone, 1), validUntil: orgDay(timezone, 30),
       paymentMethod: 'card', currency: 'EUR', exchangeRate: 1, notes: '', terms: '', tags: [], lines,
-    }, cfg))
+    }, DOCUMENT_CONFIGS[type]))
     expect([created.status, created.json?.code, created.json?.message]).toEqual([200, undefined, undefined])
-    const sent = await call('POST', `/${created.json.invoice.id}/send`, {})
-    expect(sent.status).toBe(200)
-    return Invoice.findById(created.json.invoice.id).lean().exec()
+    return created.json.invoice.id
+  }
+
+  /** Issue a saved draft at the clock's moment. */
+  async function issue(id: string): Promise<any> {
+    const sent = await call('POST', `/${id}/send`, {})
+    expect([sent.status, sent.json?.message]).toEqual([200, undefined])
+    return Invoice.findById(id).lean().exec()
+  }
+
+  /** A document of `type` made on the form at the clock's moment, with the form's own default dates, and issued. */
+  async function issuedOnTheForm(type: 'invoice' | 'proforma', issueDate?: string): Promise<any> {
+    return issue(await draftOnTheForm(type, issueDate))
   }
 
   /** A proforma converted to an invoice (a draft), then issued: the convert stamps its issue date. */
@@ -128,10 +171,11 @@ async function world(timezone = 'Europe/Sofia') {
     return { draftNumber, doc: await Invoice.findById(conv.json.invoice.id).lean().exec() }
   }
 
-  return { orgId, issuedOnTheForm, convertedAndIssued }
+  return { org, orgId, userId, contactId, route, call, draftOnTheForm, issue, issuedOnTheForm, convertedAndIssued }
 }
 
 const day = (d: Date) => new Date(d).toISOString()
+const yearOf = (number: string) => Number(/-(\d{4})-\d+$/.exec(number)?.[1])
 
 describe('at 00:30 Sofia time on the 1st of a month, a document is dated the 1st (#1402)', () => {
   it('a proforma converted and issued then is dated the 1st, not the last day of the month before', async () => {
@@ -162,7 +206,7 @@ describe('at 00:30 Sofia time on the 1st of a month, a document is dated the 1st
   })
 })
 
-describe('at 00:30 Sofia time on 1 January, a document takes the new year of its series (#1402)', () => {
+describe("a number's year is its document's issue date's, in the org's zone (#1402)", () => {
   it('the invoice issued at 23:30 on 31 December closes 2026; the ones of 00:30 on the 1st open 2027', async () => {
     const w = await world()
     at(DEC_31_2330_SOFIA)
@@ -181,24 +225,249 @@ describe('at 00:30 Sofia time on 1 January, a document takes the new year of its
     expect(doc.invoiceNumber).toMatch(/-2027-00002$/)
   })
 
-  it('every invoicing series draws from 2027: each document type, its draft and its preview, orders, reservations, entries', async () => {
+  it('a form opened at 23:50 on 31 December and issued at 00:10 with its date left at the 31st takes a 2026 number', async () => {
     const w = await world()
-    at(JAN_1_0030_SOFIA)
-    for (const type of ['invoice', 'credit_note', 'debit_note', 'cash_sale', 'proforma', 'offer']) {
-      expect(await getNextInvoiceNumber(w.orgId, 'outgoing', type)).toMatch(/-2027-\d+$/)
-    }
-    expect(await getNextInvoiceNumber(w.orgId, 'incoming', 'invoice')).toMatch(/-2027-\d+$/)
-    expect(await getNextDraftInvoiceNumber(w.orgId, 'outgoing', 'credit_note')).toMatch(/-2027-\d+$/)
-    expect((await peekNextInvoiceNumber(w.orgId, 'outgoing', 'invoice')).next).toMatch(/-2027-\d+$/)
-    expect(await getNextOrderNumber(w.orgId, false)).toMatch(/-2027-\d+$/)
-    expect(await getNextReservationNumber(w.orgId)).toMatch(/-2027-\d+$/)
-    // A series drawn with no year named (the journal's entries) takes the org's year too.
-    expect(await getNextNumber(w.orgId, 'JE', 5)).toBe('JE-2027-00001')
+    at(DEC_31_2330_SOFIA)
+    expect((await w.issuedOnTheForm('invoice')).invoiceNumber).toMatch(/-2026-00001$/)
+
+    at(DEC_31_2350_SOFIA)
+    const opened = await w.draftOnTheForm('invoice')
+    expect((await Invoice.findById(opened).lean().exec() as any).invoiceNumber).toMatch(/-2026-\d+$/)
+    at(JAN_1_0010_SOFIA)
+    const issued = await w.issue(opened)
+    expect(day(issued.issueDate)).toBe('2026-12-31T00:00:00.000Z')
+    expect(issued.invoiceNumber).toMatch(/-2026-00002$/)
+
+    // A document dated the 1st, at the same moment, opens 2027's series.
+    const next = await w.issuedOnTheForm('invoice')
+    expect(day(next.issueDate)).toBe('2027-01-01T00:00:00.000Z')
+    expect(next.invoiceNumber).toMatch(/-2027-00001$/)
   })
 
-  it("the year is the org's own: an org on Berlin time is still in 2026 at 23:30 there", async () => {
-    const w = await world('Europe/Berlin')
+  it("a back-dated document takes its own date's year's series", async () => {
+    const w = await world()
+    at(DEC_31_2330_SOFIA)
+    await w.issuedOnTheForm('invoice')
+    at(JAN_5_NOON_SOFIA)
+    const today = await w.issuedOnTheForm('invoice')
+    expect(today.invoiceNumber).toMatch(/-2027-00001$/)
+    const backDated = await w.issuedOnTheForm('invoice', '2026-12-30')
+    expect(day(backDated.issueDate)).toBe('2026-12-30T00:00:00.000Z')
+    expect(backDated.invoiceNumber).toMatch(/-2026-00002$/)
+  })
+
+  it('a continuous series is unaffected: one series across the years; its mirror row is the issue date\'s year', async () => {
+    const w = await world()
+    await setContinuousSeries(w.orgId, 'SALES_DOC', true)
+    at(DEC_31_2350_SOFIA)
+    const opened = await w.draftOnTheForm('invoice')
+    at(JAN_1_0010_SOFIA)
+    const old = await w.issue(opened)
+    const fresh = await w.issuedOnTheForm('invoice')
+    // No year in either number, and the second follows the first.
+    expect(old.invoiceNumber).toMatch(/^INV-\d{10}$/)
+    const n = Number(old.invoiceNumber.slice(4))
+    expect(fresh.invoiceNumber).toBe(`INV-${String(n + 1).padStart(10, '0')}`)
+    // Each number is written to its issue date's year's row too (the mirror the legal mark reads).
+    expect(await getCurrentNumber(w.orgId, 'SALES_DOC', 2026)).toBe(n)
+    expect(await getCurrentNumber(w.orgId, 'SALES_DOC', 2027)).toBe(n + 1)
+    expect(await getCurrentNumber(w.orgId, 'SALES_DOC', 0)).toBe(n + 1)
+  })
+
+  it('an imported draft of 31 December issued on 1 January takes 2026, and its own number goes to 2026\'s row', async () => {
+    const w = await world()
+    at(DEC_31_2350_SOFIA)
+    const plain = await w.draftOnTheForm('invoice')
+    const numbered = await w.draftOnTheForm('invoice')
+    await Invoice.updateOne({ _id: numbered }, { $set: { reference: '4242' } }).exec()
+    at(JAN_1_0010_SOFIA)
+    const a = await convertDraftInvoice(w.orgId, plain, w.userId, { adjustStock: false })
+    expect([a.ok, a.error]).toEqual([true, undefined])
+    expect(a.invoiceNumber).toMatch(/-2026-\d+$/)
+    const b = await convertDraftInvoice(w.orgId, numbered, w.userId, { adjustStock: false })
+    expect(b.invoiceNumber).toBe('INV-4242')
+    expect(await getCurrentNumber(w.orgId, 'SALES_DOC', 2026)).toBeGreaterThanOrEqual(4242)
+    expect(await getCurrentNumber(w.orgId, 'SALES_DOC', 2027)).toBe(0)
+  })
+
+  it("a move's continuous number of 31 December goes to 2026's row (`continueSeries`)", async () => {
+    const w = await world()
+    await setContinuousSeries(w.orgId, 'SALES_DOC', true)
+    at(JAN_5_NOON_SOFIA)
+    await continueSeries(w.orgId, { invoiceNumber: 'INV-3000000042', type: 'invoice', direction: 'outgoing', status: 'sent', issueDate: new Date('2026-12-31T00:00:00.000Z') } as any)
+    expect(await getCurrentNumber(w.orgId, 'SALES_DOC', 2026)).toBe(3000000042)
+    expect(await getCurrentNumber(w.orgId, 'SALES_DOC', 2027)).toBe(0)
+  })
+
+  it('a calendar date is its own year in every zone; a moment is its day\'s in the org\'s zone; none: now in the org\'s', async () => {
+    const ny = await world('America/New_York')
     at(JAN_1_0030_SOFIA)
-    expect(await getNextInvoiceNumber(w.orgId, 'outgoing', 'invoice')).toMatch(/-2026-\d+$/)
+    // 00:00 UTC of 1 January is still 31 December in New York: a date-only day is read as the day it names.
+    expect(await numberYear(ny.orgId, new Date('2027-01-01T00:00:00.000Z'))).toBe(2027)
+    expect(await numberYear(ny.orgId, '2027-01-01')).toBe(2027)
+    // 22:30 UTC on 31 December is 17:30 there, 00:30 in Sofia.
+    expect(await numberYear(ny.orgId, JAN_1_0030_SOFIA)).toBe(2026)
+    expect(await numberYear(ny.orgId)).toBe(2026)
+    const sofia = await world()
+    expect(await numberYear(sofia.orgId, JAN_1_0030_SOFIA)).toBe(2027)
+    expect(await numberYear(sofia.orgId)).toBe(2027)
+  })
+
+  it('an id that names no org reads Bulgarian time, never a CastError', async () => {
+    at(JAN_1_0030_SOFIA)
+    expect(await orgTimeZone('not-an-id')).toBe('Europe/Sofia')
+    expect(await orgYear('not-an-id')).toBe(2027)
+    expect(await numberYear('not-an-id', JAN_1_0030_SOFIA)).toBe(2027)
+  })
+})
+
+describe("every numbering path takes the org's year (#1402)", () => {
+  it('at 00:30 Sofia time on 1 January a Sofia org draws 2027 and a Berlin org 2026, in every series', async () => {
+    at(JAN_1_0030_SOFIA)
+    for (const [zone, year] of [['Europe/Sofia', 2027], ['Europe/Berlin', 2026]] as const) {
+      const w = await world(zone)
+      // The legal series a person records the last numbers of after a promotion: this year's always, before any is drawn.
+      expect([zone, (await legalSeriesOf(w.orgId)).filter(s => s.prefix === 'SALES_DOC').map(s => s.year)]).toEqual([zone, [year]])
+      const drawn: Record<string, string> = {}
+      for (const type of ['invoice', 'credit_note', 'debit_note', 'cash_sale', 'proforma', 'offer']) {
+        drawn[`issued ${type}`] = await getNextInvoiceNumber(w.orgId, 'outgoing', type)
+      }
+      drawn.bill = await getNextInvoiceNumber(w.orgId, 'incoming', 'invoice')
+      drawn['draft credit note'] = (await getNextDraftInvoiceNumber(w.orgId, 'outgoing', 'credit_note'))!
+      drawn.preview = (await peekNextInvoiceNumber(w.orgId, 'outgoing', 'invoice')).next
+      drawn.order = await getNextOrderNumber(w.orgId, false)
+      drawn['internal order'] = await getNextInternalOrderNumber(w.orgId, true)
+      drawn.reservation = await getNextReservationNumber(w.orgId)
+      drawn['till session (registry)'] = await nextRegistryNumber(w.orgId, 'pos_session')
+      drawn.companion = await getNextCompanionNumber(w.orgId, 'certificate')
+      drawn['stock movement'] = await nextMovementNumber(w.orgId)
+      drawn.count = await nextCountNumber(w.orgId)
+      drawn['journal entry'] = await nextJournalEntryNumber(w.orgId)
+      drawn['no year named'] = await getNextNumber(w.orgId, 'TEST', 5)
+      drawn['invoice preview route'] = (await w.call('GET', '/peek-next?type=invoice&direction=outgoing')).json.next
+      drawn['draft preview route'] = (await w.call('GET', '/peek-next?type=invoice&direction=outgoing&status=draft')).json.next
+      drawn['order preview route'] = (await w.route('GET', '/invoicing/orders/peek-next')).json.next
+      drawn['internal order preview route'] = (await w.route('GET', '/invoicing/internal-orders/peek-next')).json.next
+      drawn['cash order'] = (await w.route('POST', '/invoicing/cash-order', { type: 'receipt', amount: 1, currency: 'EUR', description: 'x' })).json.cashOrder.orderNumber
+      drawn['payment order'] = (await w.route('POST', '/invoicing/payment-order', { type: 'payment', amount: 1, currency: 'EUR', contactId: w.contactId })).json.paymentOrder.orderNumber
+      const wrong = Object.entries(drawn).filter(([, n]) => yearOf(n) !== year)
+      expect([zone, wrong]).toEqual([zone, []])
+
+      // The sequences page shows that year's counters.
+      expect((await w.route('GET', '/invoicing/sequences')).json.year).toBe(year)
+    }
+  })
+
+  it("a dated document's number in each series is its date's year: 31 December is 2026 at 00:30 on 1 January", async () => {
+    const w = await world()
+    at(JAN_1_0030_SOFIA)
+    const dec31 = '2026-12-31'
+    const drawn: Record<string, string> = {
+      'issued invoice': await getNextInvoiceNumber(w.orgId, 'outgoing', 'invoice', { day: dec31 }),
+      'draft invoice': (await getNextDraftInvoiceNumber(w.orgId, 'outgoing', 'invoice', dec31))!,
+      preview: (await peekNextInvoiceNumber(w.orgId, 'outgoing', 'invoice', dec31)).next,
+      order: await getNextOrderNumber(w.orgId, true, dec31),
+      'internal order': await getNextInternalOrderNumber(w.orgId, false, dec31),
+      companion: await getNextCompanionNumber(w.orgId, 'ppprotocol', new Date(`${dec31}T00:00:00.000Z`)),
+      'stock movement': await nextMovementNumber(w.orgId, undefined, dec31),
+      count: await nextCountNumber(w.orgId, dec31),
+      'journal entry': await nextJournalEntryNumber(w.orgId, dec31),
+      'invoice preview route': (await w.call('GET', `/peek-next?type=invoice&direction=outgoing&issueDate=${dec31}`)).json.next,
+      'order preview route': (await w.route('GET', `/invoicing/orders/peek-next?issueDate=${dec31}`)).json.next,
+      'internal order preview route': (await w.route('GET', `/invoicing/internal-orders/peek-next?issueDate=${dec31}`)).json.next,
+      'cash order': (await w.route('POST', '/invoicing/cash-order', { type: 'receipt', amount: 1, currency: 'EUR', description: 'x', date: dec31 })).json.cashOrder.orderNumber,
+      'payment order': (await w.route('POST', '/invoicing/payment-order', { type: 'payment', amount: 1, currency: 'EUR', contactId: w.contactId, date: dec31 })).json.paymentOrder.orderNumber,
+    }
+    const movement = await createNumberedMovement(getRepos(), w.orgId, {
+      type: 'receipt', status: 'draft', date: new Date(`${dec31}T00:00:00.000Z`), lines: [], createdBy: w.userId,
+    })
+    drawn['numbered movement'] = movement.movementNumber
+    expect(Object.entries(drawn).filter(([, n]) => yearOf(n) !== 2026)).toEqual([])
+  })
+
+  it("a journal entry made by hand is numbered from the counter the postings draw from, and the two never collide", async () => {
+    const w = await world()
+    const account = String((await createTestAccount(w.org._id))._id)
+    const other = String((await createTestAccount(w.org._id))._id)
+    const period = new Types.ObjectId()
+    const user = new Types.ObjectId(w.userId)
+    at(JAN_1_0030_SOFIA)
+    // Two entries numbered by hand before this release: the latest of the year + 1, which no counter saw.
+    for (const n of ['JE-2027-00001', 'JE-2027-00002']) await createTestJournalEntry(w.org._id, period, user, { entryNumber: n })
+    const byHand = async (date: string) => {
+      const res = await w.route('POST', '/accounting/journal', {
+        date, description: 'by hand', lines: [{ accountId: account, debit: 5, credit: 0 }, { accountId: other, debit: 0, credit: 5 }],
+      })
+      expect([res.status, res.json?.message]).toEqual([200, undefined])
+      return res.json.journalEntry.entryNumber as string
+    }
+    const posting = async () => {
+      const entryNumber = await nextJournalEntryNumber(w.orgId, new Date('2027-01-01T00:00:00.000Z'))
+      await createTestJournalEntry(w.org._id, period, user, { entryNumber })
+      return entryNumber
+    }
+    // A posting, by hand, a posting: each the next, none refused by the unique index.
+    expect([await posting(), await byHand('2027-01-01'), await posting()]).toEqual(['JE-2027-00003', 'JE-2027-00004', 'JE-2027-00005'])
+    // By hand, dated the 31st: the old year's series.
+    expect(await byHand('2026-12-31')).toBe('JE-2026-00001')
+    expect(await JournalEntry.countDocuments({ orgId: w.org._id })).toBe(6)
+  })
+})
+
+describe('the till: one moment gives the number its year and the document its date (#1402)', () => {
+  /** A cash-register document waiting for its number (`PENDING_NUMBER`), as `insertRegisterDocument` writes it. */
+  async function pending(orgId: string, createdBy: string, type: 'cash_sale' | 'payment_receipt', issueDate: Date) {
+    return (await Invoice.create({
+      orgId, createdBy, billingAddress: { street: 'ул. Витоша 1', city: 'София', postalCode: '1000', country: 'BG' }, type, direction: 'outgoing', status: 'paid', invoiceNumber: `${PENDING_NUMBER}${new Types.ObjectId()}`,
+      issueDate, dueDate: issueDate, currency: 'EUR', exchangeRate: 1, lines: [], subtotal: 10, taxTotal: 0, total: 10,
+      payments: [{ date: issueDate, amount: 10, method: 'cash' }],
+      register: { fiscal: { state: 'pending', mode: 'text' } },
+    })).toObject()
+  }
+
+  it('a sale rung at 23:59:58 on 31 December and numbered after its stock at 00:00:02 takes 2026', async () => {
+    const w = await world()
+    const rung = new Date('2026-12-31T21:59:58.000Z')
+    const doc = await pending(w.orgId, w.userId, 'cash_sale', rung)
+    at(new Date('2026-12-31T22:00:02.000Z'))
+    const numbered = await numberPending(w.orgId, doc)
+    expect(numbered.invoiceNumber).toMatch(/-2026-\d+$/)
+    expect(day(numbered.issueDate)).toBe(day(rung))
+  })
+
+  it("a payment's receipt numbered at 23:59:59 and printed at 00:00:03 is dated the moment of its number: both 2026", async () => {
+    const w = await world()
+    const written = new Date('2026-12-31T21:40:00.000Z')
+    const doc = await pending(w.orgId, w.userId, 'payment_receipt', written)
+    const drawnAt = new Date('2026-12-31T21:59:59.000Z')
+    at(drawnAt)
+    const numbered = await numberPending(w.orgId, doc, drawnAt)
+    expect(numbered.invoiceNumber).toMatch(/-2026-\d+$/)
+    expect((await numberedAt(numbered)).toISOString()).toBe(drawnAt.toISOString())
+
+    // The device prints it a few seconds later, past midnight: its own time is the device's, untouched.
+    at(new Date('2026-12-31T22:00:03.000Z'))
+    const printer = {
+      printsText: true, deviceNumber: 'DT000001',
+      printText: async () => {}, reached: async () => {}, abandonText: async () => {}, failed: async () => {},
+    }
+    await printSaleStep({ orgId: w.orgId, user: { id: w.userId }, printer: printer as any }, numbered)
+    const printed: any = await Invoice.findById(doc._id).lean().exec()
+    expect(printed.register.fiscal.state).toBe('printed')
+    expect(printed.register.fiscal.printedAt.toISOString()).toBe('2026-12-31T22:00:03.000Z')
+    expect([day(printed.issueDate), day(printed.paidAt), day(printed.payments[0].date)]).toEqual([day(drawnAt), day(drawnAt), day(drawnAt)])
+    expect(yearOf(printed.invoiceNumber)).toBe(await numberYear(w.orgId, printed.issueDate))
+  })
+})
+
+describe('the default zone of an org is Bulgarian time (#1402)', () => {
+  it('a new org stores Europe/Sofia, and one that stores none reads it', async () => {
+    const { defaultOrgSettings } = await import('services/biz/auth.service')
+    expect(defaultOrgSettings().timezone).toBe('Europe/Sofia')
+    const org = await Org.create({ name: 'Plain', slug: `plain-${Date.now()}` })
+    expect(org.settings.timezone).toBe('Europe/Sofia')
+    await Org.updateOne({ _id: org._id }, { $unset: { 'settings.timezone': 1 } }).exec()
+    expect(await orgTimeZone(org._id)).toBe('Europe/Sofia')
+    void Sequence
   })
 })

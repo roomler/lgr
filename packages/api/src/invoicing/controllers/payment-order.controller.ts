@@ -7,7 +7,7 @@ import { buildSearchFilter } from 'services/biz/search.utils'
 import { listContactId } from 'services/biz/list-contact-filter'
 import { findDraftsFirstPage } from 'services/biz/drafts-first'
 import { putsDraftsFirst } from 'config/list-sorts'
-import { orgYear } from 'services/biz/org-day'
+import { numberYear } from 'services/biz/org-day'
 
 function mapPaymentOrderBody(body: any) {
   const mapped = { ...body }
@@ -24,9 +24,10 @@ function mapPaymentOrderBody(body: any) {
   return mapped
 }
 
-async function getNextOrderNumber(orgId: string): Promise<string> {
+/** The year is the order's date's in the org's zone; with no date, the org's day's (#1402). */
+async function getNextOrderNumber(orgId: string, day: unknown): Promise<string> {
   const r = getRepos()
-  const year = await orgYear(orgId)
+  const year = await numberYear(orgId, day)
   const prefix = `PO-${year}-`
   const orders = await r.paymentOrders.findMany(
     { orgId, orderNumber: { $regex: `^${prefix}` } } as any,
@@ -119,7 +120,7 @@ export const paymentOrderController = new Elysia({ prefix: '/org/:orgId/invoicin
     if (!user) return status(401, { message: 'Unauthorized' })
     const r = getRepos()
     const mapped = mapPaymentOrderBody(clientCreate('PaymentOrder', body, { orgId: params.orgId, createdBy: user.id, status: 'draft' }))
-    const orderNumber = await getNextOrderNumber(params.orgId)
+    const orderNumber = await getNextOrderNumber(params.orgId, (mapped as { date?: unknown }).date)
     const item = await r.paymentOrders.create({ ...mapped, orgId: params.orgId, createdBy: user.id, orderNumber } as any)
 
     createAuditEntry({ orgId: params.orgId, userId: user.id, action: 'create', module: 'invoicing', entityType: 'payment_order', entityId: item.id, entityName: orderNumber })

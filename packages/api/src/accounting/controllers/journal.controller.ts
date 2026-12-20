@@ -2,6 +2,7 @@ import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { getRepos } from 'services/context'
 import { ensureFiscalPeriod, JournalEntryRefusedError, postJournalEntry, voidJournalEntry } from 'services/biz/accounting.service'
+import { nextJournalEntryNumber } from 'services/biz/journal-number'
 import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
 import { listJournalEntries, withHeaderReferences } from 'services/biz/journal-header.service'
 import { openPostings, retryPosting } from 'services/biz/postings/posting.service'
@@ -184,22 +185,9 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
         fiscalPeriodId = await ensureFiscalPeriod(orgId, entryDate)
       }
 
-      // Auto-generate entry number if not provided
-      let entryNumber = body.entryNumber
-      if (!entryNumber) {
-        const year = new Date().getFullYear()
-        const prefix = `JE-${year}-`
-        const existing = await r.journalEntries.findMany(
-          { orgId, entryNumber: { $regex: `^${prefix}` } } as any,
-          { entryNumber: -1 },
-        )
-        if (existing.length === 0) {
-          entryNumber = `${prefix}00001`
-        } else {
-          const currentNum = parseInt(existing[0].entryNumber.replace(prefix, ''), 10)
-          entryNumber = `${prefix}${String(currentNum + 1).padStart(5, '0')}`
-        }
-      }
+      // None given: the org's next from the `JE` counter the postings draw from too, of the entry date's year in
+      // the org's zone (#1402). The latest of the clock's year + 1 it took before collided with them.
+      const entryNumber = body.entryNumber || await nextJournalEntryNumber(orgId, body.date)
 
       const entry = await r.journalEntries.create({
         ...body,

@@ -5,11 +5,12 @@ import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
 import { clientCreate, clientUpdate } from 'services/biz/server-owned'
 import { buildSearchFilter } from 'services/biz/search.utils'
 import { listContactId } from 'services/biz/list-contact-filter'
-import { orgYear } from 'services/biz/org-day'
+import { numberYear } from 'services/biz/org-day'
 
-async function getNextOrderNumber(orgId: string): Promise<string> {
+/** The year is the order's date's in the org's zone; with no date, the org's day's (#1402). */
+async function getNextOrderNumber(orgId: string, day: unknown): Promise<string> {
   const r = getRepos()
-  const year = await orgYear(orgId)
+  const year = await numberYear(orgId, day)
   const prefix = `CO-${year}-`
   const orders = await r.cashOrders.findMany(
     { orgId, orderNumber: { $regex: `^${prefix}` } } as any,
@@ -101,7 +102,7 @@ export const cashOrderController = new Elysia({ prefix: '/org/:orgId/invoicing/c
     if (!user) return status(401, { message: 'Unauthorized' })
     const r = getRepos()
     const data = clientCreate('CashOrder', body, { orgId: params.orgId, createdBy: user.id })
-    const orderNumber = await getNextOrderNumber(params.orgId)
+    const orderNumber = await getNextOrderNumber(params.orgId, (data as { date?: unknown }).date)
     const item = await r.cashOrders.create({ ...data, orgId: params.orgId, createdBy: user.id, orderNumber } as any)
 
     createAuditEntry({ orgId: params.orgId, userId: user.id, action: 'create', module: 'invoicing', entityType: 'cash_order', entityId: item.id, entityName: orderNumber })

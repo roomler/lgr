@@ -227,11 +227,13 @@ async function reverseMovement(orgId: string, userId: string, mvId: string, docN
     mv.toWarehouseId && mv.fromWarehouseId ? { type: 'transfer', fromWarehouseId: mv.toWarehouseId, toWarehouseId: mv.fromWarehouseId }
     : mv.toWarehouseId ? { type: 'adjustment', fromWarehouseId: mv.toWarehouseId }
     : { type: 'receipt', toWarehouseId: mv.fromWarehouseId }
+  // One moment dates the mirror and gives its number its year (#1402).
+  const at = new Date()
   const rev: any = await withMovementNumber(orgId, movementNumber => StockMovement.create({
-    orgId, movementNumber, status: 'draft', date: new Date(), ...mirror,
+    orgId, movementNumber, status: 'draft', date: at, ...mirror,
     totalAmount: mv.totalAmount, lines, createdBy: userId,
     notes: removalReversalNote(mv.movementNumber, docNumber),
-  }))
+  }), { day: at })
   await confirmMovement(String(rev._id))
   // After the mirror is booked: a mirror that could not be booked leaves the original as it was.
   await StockMovement.updateOne({ orgId, _id: mv._id } as any, { $set: { reversedBy: rev._id, reversedAt: new Date() } })

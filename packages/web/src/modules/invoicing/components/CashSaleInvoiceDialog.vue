@@ -163,7 +163,7 @@ import ContactPickerDialog from 'ui-shared/components/ContactPickerDialog'
 import ContactAutocompleteWithCreate from 'ui-shared/components/ContactAutocompleteWithCreate.vue'
 import { inactiveContactRefusalText } from 'ui-shared/composables/inactive-contact'
 import { useAppStore } from '../store/app.store'
-import { useOrgDay } from '../composables/useOrgDay'
+import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 
 /**
  * „Издай фактура" on a cash sale (#171): the customer, the date and — for a sale without a

@@ -10,6 +10,8 @@
     "./composables/report-error": "./src/composables/report-error.ts",
     "./composables/useCurrency": "./src/composables/useCurrency.ts",
     "./format": "./src/format/format.ts",
+    "./format/org-day": "./src/format/org-day.ts",
+    "./composables/useOrgDay": "./src/composables/useOrgDay.ts",
     "./audit/audit-labels": "./src/audit/audit-labels.ts",
     "./audit/audit-values": "./src/audit/audit-values.ts",
     "./composables/usePaginatedTable": "./src/composables/usePaginatedTable.ts",

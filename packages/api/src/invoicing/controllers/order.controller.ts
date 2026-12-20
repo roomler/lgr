@@ -10,7 +10,8 @@ import { productIdsForList } from 'services/biz/product-list-filter'
 import { listContactId } from 'services/biz/list-contact-filter'
 import { upsertTags } from 'services/biz/tag.service'
 import { getNextNumber, getCurrentNumber } from 'services/biz/sequence.service'
-import { orgYear } from 'services/biz/org-day'
+import { numberYear } from 'services/biz/org-day'
+import { isDateOnly } from 'services/biz/local-day'
 import {
   syncOrderDerivedState,
   syncReservedQuantities,
@@ -354,7 +355,8 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
     const wantDraft = (query.status as string | undefined) !== 'issued'
     const variant = wantDraft ? 'draft' : 'issued'
     const key = sequenceDefFor('order', variant)!.prefix
-    const year = await orgYear(orgId)
+    // #1402: the year of the issue date the form holds (`issueDate=YYYY-MM-DD`); of the org's day without one.
+    const year = await numberYear(orgId, isDateOnly(query.issueDate) ? query.issueDate : undefined)
     const counter = await getCurrentNumber(orgId, key, year)
     const display = await resolveSequencePrefix(orgId, 'order', variant)
     return { next: `${display}-${year}-${String(counter + 1).padStart(5, '0')}`, counter, prefix: display }
@@ -388,7 +390,7 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
       if (hasReservationChanges(body.reservationChanges as ReservationChanges)) {
         const names = await warehouseNames(orgId)
         for (let attempt = 0; attempt < 3; attempt++) {
-          const orderNumber = await getNextOrderNumber(orgId, true)
+          const orderNumber = await getNextOrderNumber(orgId, true, body.issueDate)
           try {
             const saved = await saveOrderWithReservations({
               orgId, userId: user.id, orderNumber,
@@ -422,7 +424,7 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
       let order: any
       let lastErr: any
       for (let attempt = 0; attempt < 3; attempt++) {
-        const orderNumber = await getNextOrderNumber(orgId, true)
+        const orderNumber = await getNextOrderNumber(orgId, true, body.issueDate)
         try {
           order = await Order.create({
             orgId,
@@ -653,7 +655,7 @@ export const orderController = new Elysia({ prefix: '/org/:orgId/invoicing/order
     if (order.status !== 'draft') return status(400, { message: 'Order is not in draft status' })
 
     const draftNumber = order.orderNumber
-    const issuedNumber = await getNextOrderNumber(orgId, false)
+    const issuedNumber = await getNextOrderNumber(orgId, false, order.issueDate)
     order.draftNumber = draftNumber
     order.orderNumber = issuedNumber
     order.numberHistory = [...(order.numberHistory || []), { number: issuedNumber, allocatedAt: new Date(), status: 'sent' }]

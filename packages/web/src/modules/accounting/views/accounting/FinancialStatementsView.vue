@@ -279,6 +279,7 @@ import { intlLocale } from 'ui-shared/format'
 import { ref, computed, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../../store/app.store'
+import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 import { useAccountingStore } from '../../store/accounting.store'
 import { formatCurrency } from 'ui-shared/composables/useCurrency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
@@ -311,7 +312,7 @@ const localeCode = computed(() => {
 const activeTab = ref('trial-balance')
 const dateFrom = ref('')
 const dateTo = ref('')
-const asOfDate = ref(new Date().toISOString().split('T')[0])
+const asOfDate = ref(useOrgDay().today()) // the org's day, never the UTC one (#1402)
 const selectedFiscalYear = ref<string | null>(null)
 const selectedFiscalPeriod = ref<string | null>(null)
 const loading = ref(false)

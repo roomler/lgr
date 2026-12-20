@@ -28,7 +28,7 @@
     "lgr/no-as-any": 8
   },
   "packages/api/src/accounting/controllers/journal.controller.ts": {
-    "lgr/no-as-any": 22
+    "lgr/no-as-any": 21
   },
   "packages/api/src/accounting/controllers/payment-term.controller.ts": {
     "lgr/no-as-any": 8

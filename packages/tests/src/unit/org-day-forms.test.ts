@@ -1,0 +1,202 @@
+import { describe, it, expect, beforeAll, afterAll, afterEach, setSystemTime } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { Vue, memoryStorage, withSetup } from '../helpers/vue-harness'
+import { FALLBACK_ZONE } from 'ui-shared/format/org-day'
+import { BULGARIAN_TIME_ZONE } from 'services/biz/local-day'
+import { orgBrief } from 'api/src/auth/session-answer'
+
+// The browser's storage before anything of the UI loads: its plugins read it as they are imported.
+const storage = memoryStorage()
+// The page's language, as a person chose it: the store asks `navigator` otherwise, which Bun has no language on.
+localStorage.setItem('lgr_locale', 'en')
+const { useAppStore } = await import('ui-shared/stores/app.store')
+const { useOrgDay, orgZoneKnown } = await import('ui-shared/composables/useOrgDay')
+const { httpClient } = await import('ui-shared/composables/useHttpClient')
+// The document form's state, reached by path (`web/src/modules/invoicing` is not a workspace package).
+const { useFormState } = await import('../../../web/src/modules/invoicing/composables/document-form/parts/state')
+const { DOCUMENT_CONFIGS } = await import('../../../web/src/modules/invoicing/composables/document-form/configs')
+
+/**
+ * #1402: a form's default dates are the org's day, in the zone the server counts it in, run for real at 00:30 Sofia
+ * time on 1 January 2027 (22:30 UTC on 31 December): the document form's state (`useFormState`), `useOrgDay` on the
+ * org a sign-in answers (`orgBrief`), and a tab whose stored org names no zone (`orgZoneKnown`).
+ *
+ * At that moment Sofia's day is 1 January 2027, Berlin's still 31 December 2026, and the UTC day 31 December too.
+ */
+
+const JAN_1_0030_SOFIA = new Date('2026-12-31T22:30:00.000Z')
+const web = (...p: string[]) => join(import.meta.dir, '..', '..', '..', 'web', 'src', 'modules', ...p)
+
+let tzBefore: string | undefined
+beforeAll(() => {
+  // The browser in UTC: a person's own clock in Sofia would hide which zone a default counts in.
+  tzBefore = process.env.TZ
+  process.env.TZ = 'UTC'
+})
+afterAll(() => {
+  storage.restore()
+  if (tzBefore === undefined) delete process.env.TZ
+  else process.env.TZ = tzBefore
+})
+afterEach(() => setSystemTime())
+
+/** The org as a sign-in answers it (the server's own `orgBrief`), stored on Pinia as the page would find it. */
+const brief = (timezone: string | undefined) => orgBrief({ _id: 'o1', name: 'Org', slug: 'org', settings: { timezone } })
+
+/** An i18n the document form's `useI18n` can find, with no messages: a default date has no words. */
+async function i18n(): Promise<import('vue').Plugin> {
+  const vueI18n: typeof import('vue-i18n') = await import(Bun.resolveSync('vue-i18n', Bun.resolveSync('ui-shared/package.json', import.meta.dir)))
+  return vueI18n.createI18n({ legacy: false, locale: 'en', messages: { en: {} } }) as any
+}
+
+/** Run `setup` in a page whose store holds `org` as the tab's org. */
+async function inOrg<T>(org: Record<string, unknown> | null, setup: () => T, plugins: import('vue').Plugin[] = []) {
+  return withSetup(setup, '/', plugins, (pinia) => {
+    const store = useAppStore(pinia)
+    store.currentOrg = org as any
+    store.token = 't'
+  })
+}
+
+describe("the sign-in's org names the zone the server counts in (#1402)", () => {
+  it('a stored zone, as it is; none, or one the runtime does not know: Bulgarian time, as `orgTimeZone` falls back', () => {
+    expect(brief('Europe/Berlin').settings).toEqual({ timezone: 'Europe/Berlin' })
+    expect(brief(undefined).settings).toEqual({ timezone: 'Europe/Sofia' })
+    expect(brief('Not/AZone').settings).toEqual({ timezone: 'Europe/Sofia' })
+    // The browser falls back to the same zone as the server, never another.
+    expect(FALLBACK_ZONE).toBe(BULGARIAN_TIME_ZONE)
+  })
+})
+
+describe('at 00:30 Sofia time on 1 January, a form defaults to its org\'s day (#1402)', () => {
+  it('useOrgDay on the sign-in\'s org: a Sofia org is on 1 January 2027, a Berlin org still on 31 December 2026', async () => {
+    setSystemTime(JAN_1_0030_SOFIA)
+    const sofia = await inOrg(brief('Europe/Sofia'), () => useOrgDay())
+    expect([sofia.result.today(), sofia.result.plusMonths(1), sofia.result.plusDays(30)]).toEqual(['2027-01-01', '2027-02-01', '2027-01-31'])
+    sofia.unmount()
+    const berlin = await inOrg(brief('Europe/Berlin'), () => useOrgDay())
+    expect([berlin.result.today(), berlin.result.plusMonths(1), berlin.result.plusDays(30)]).toEqual(['2026-12-31', '2027-01-31', '2027-01-30'])
+    berlin.unmount()
+  })
+
+  it("the document form's own defaults (useFormState): issue date, due date and a proforma's validity", async () => {
+    setSystemTime(JAN_1_0030_SOFIA)
+    const plugins = [await i18n()]
+    const cases: Array<[string, string, string, string]> = [
+      // zone, the invoice's issue date, its due date, the proforma's validity
+      ['Europe/Sofia', '2027-01-01', '2027-02-01', '2027-01-31'],
+      ['Europe/Berlin', '2026-12-31', '2027-01-31', '2027-01-30'],
+    ]
+    for (const [zone, issueDate, dueDate, validUntil] of cases) {
+      const invoice = await inOrg(brief(zone), () => useFormState(DOCUMENT_CONFIGS.invoice), plugins)
+      expect([zone, invoice.result.form.issueDate, invoice.result.form.dueDate]).toEqual([zone, issueDate, dueDate])
+      invoice.unmount()
+      const proforma = await inOrg(brief(zone), () => useFormState(DOCUMENT_CONFIGS.proforma), plugins)
+      expect([zone, proforma.result.form.issueDate, proforma.result.form.validUntil]).toEqual([zone, issueDate, validUntil])
+      proforma.unmount()
+    }
+  })
+
+  it('an org that names no zone counts in Bulgarian time, as the server does', async () => {
+    setSystemTime(JAN_1_0030_SOFIA)
+    const none = await inOrg({ id: 'o1', name: 'Org', slug: 'org' }, () => useOrgDay())
+    expect(none.result.today()).toBe('2027-01-01')
+    none.unmount()
+  })
+})
+
+describe('a tab whose stored org names no zone asks /auth/me before the page starts (#1402)', () => {
+  const realGet = httpClient.get
+  const g = globalThis as any
+  const real = { window: g.window, document: g.document }
+  // A document form's page in a domain app: where the store asks `/auth/me` from (`onPortal`).
+  beforeAll(() => {
+    const listens = { addEventListener() {}, removeEventListener() {} }
+    g.window = { ...listens, location: { pathname: '/invoicing/invoices/new' }, sessionStorage: g.sessionStorage, localStorage: g.localStorage }
+    g.document = { ...listens, visibilityState: 'visible' }
+  })
+  afterAll(() => {
+    g.window = real.window
+    g.document = real.document
+  })
+  afterEach(() => { httpClient.get = realGet })
+
+  it("then a Berlin org's form counts in Berlin; an org that names its zone, or no session, asks nothing", async () => {
+    setSystemTime(JAN_1_0030_SOFIA)
+    const asked: string[] = []
+    httpClient.get = (async (url: string) => {
+      asked.push(url)
+      return { data: { user: { id: 'u1' }, org: { id: 'o1', name: 'Org', slug: 'org', settings: { timezone: 'Europe/Berlin' } }, access: null } }
+    }) as any
+
+    // Stored by an older version: no zone. Before `orgZoneKnown`, Bulgarian time.
+    const stale = await inOrg({ id: 'o1', name: 'Org', slug: 'org' }, () => ({ day: useOrgDay(), store: useAppStore() }))
+    expect(stale.result.day.today()).toBe('2027-01-01')
+    await orgZoneKnown()
+    expect(asked).toEqual(['/auth/me'])
+    expect(stale.result.store.currentOrg?.settings?.timezone).toBe('Europe/Berlin')
+    expect(stale.result.day.today()).toBe('2026-12-31')
+    stale.unmount()
+
+    // A sign-in or a switch of this release stores the zone: nothing is asked.
+    const named = await inOrg(brief('Europe/Berlin'), () => useAppStore())
+    await orgZoneKnown()
+    named.unmount()
+    const signedOut = await withSetup(() => useAppStore(), '/', [], (pinia) => { useAppStore(pinia).currentOrg = null })
+    await orgZoneKnown()
+    signedOut.unmount()
+    expect(asked).toEqual(['/auth/me'])
+  })
+
+  it('waits for an /auth/me that does not answer only so long', async () => {
+    let answered = false
+    httpClient.get = (() => new Promise(() => {})) as any
+    const stale = await inOrg({ id: 'o1', name: 'Org', slug: 'org' }, () => useAppStore())
+    const started = Date.now()
+    await orgZoneKnown(50).then(() => { answered = true })
+    expect(answered).toBe(true)
+    expect(Date.now() - started).toBeLessThan(2000)
+    stale.unmount()
+  })
+
+  it('the one SPA starts only once its stored org names its zone, or the wait is over', () => {
+    const main = readFileSync(join(import.meta.dir, '..', '..', '..', 'web', 'src', 'main.ts'), 'utf8')
+    expect(main).toMatch(/Promise\.all\(\[whenI18nReady\(\), orgZoneKnown\(\)\]\)\.then\(\(\) => \{\s*app\.mount\('#app'\)/)
+  })
+})
+
+describe('no form makes its default date from the UTC day or the browser\'s (#1402)', () => {
+  // Each takes today from `useOrgDay`: the documents, orders and payments, and the accounting and inventory forms.
+  const FORMS = [
+    ['invoicing', 'composables', 'document-form', 'parts', 'state.ts'],
+    ['invoicing', 'components', 'CashSaleInvoiceDialog.vue'],
+    ['invoicing', 'components', 'RecordPaymentDialog.vue'],
+    ['invoicing', 'views', 'OrderFormView.vue'],
+    ['invoicing', 'views', 'InternalOrderFormView.vue'],
+    ['accounting', 'views', 'accounting', 'ExchangeRateFormView.vue'],
+    ['accounting', 'views', 'accounting', 'FinancialStatementsView.vue'],
+    ['accounting', 'views', 'accounting', 'GroupCostsView.vue'],
+    ['accounting', 'views', 'accounting', 'JournalEntriesView.vue'],
+    ['accounting', 'views', 'accounting', 'JournalEntryFormView.vue'],
+    ['accounting', 'views', 'accounting', 'ReconciliationView.vue'],
+    ['inventory', 'views', 'InventoryCountFormView.vue'],
+    ['inventory', 'views', 'MovementFormView.vue'],
+  ]
+  for (const path of FORMS) {
+    it(path.at(-1)!, () => {
+      const src = readFileSync(web(...path), 'utf8')
+      expect(src).toContain("from 'ui-shared/composables/useOrgDay'")
+      expect(src).toMatch(/useOrgDay\(\)/)
+      // The UTC day, and the browser's own day built by hand.
+      expect(src).not.toMatch(/new Date\(\)\.toISOString\(\)\.(split\('T'\)\[0\]|slice\(0, ?10\))/)
+      expect(src).not.toMatch(/getFullYear\(\)\}-\$\{String\(d\.getMonth\(\) \+ 1\)/)
+    })
+  }
+
+  it('the zone is read when a default is made, not once: a page that learns it from /auth/me counts in it', () => {
+    void Vue
+    const src = readFileSync(join(import.meta.dir, '..', '..', '..', 'ui-shared', 'src', 'composables', 'useOrgDay.ts'), 'utf8')
+    expect(src).toMatch(/const zone = \(\) => appStore\.currentOrg\?\.settings\?\.timezone/)
+  })
+})

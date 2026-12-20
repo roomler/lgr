@@ -7,6 +7,7 @@ import { getRepos } from '../context.js'
 import { logger } from '../logger/logger.js'
 import { createAuditEntry } from './audit-log.service.js'
 import { getNextDraftInvoiceNumber, getNextInvoiceNumber } from './invoice-numbering.service.js'
+import { orgToday } from './org-day.js'
 import { unclaimedDraft } from './invoice-payment.js'
 import { fullPrecision } from 'config/pos-totals'
 
@@ -101,9 +102,6 @@ function round2(v: number): number {
 }
 function idOf(v: any): string {
   return v === undefined || v === null ? '' : String(v._id ?? v)
-}
-function isoDay(d: Date): string {
-  return d.toISOString().slice(0, 10)
 }
 /** A well-formed id — anything else would throw a CastError (a 500) instead of a 404. */
 function isId(v: unknown): boolean {
@@ -526,13 +524,14 @@ export async function createBillFromReceipts(orgId: string, actor: Actor, input:
   const lines = billLinesFrom(movements, products, defaults.vat)
   if (!lines.length) throw new ReceiptBillError(422, 'nothing_to_bill', 'The receipts carry no quantities to bill')
   const totals = billTotalsOf(lines)
-  const issueDate = input.issueDate ? new Date(input.issueDate) : new Date(isoDay(new Date()))
+  // None given: the org's day, never the UTC one (#1402).
+  const issueDate = input.issueDate ? new Date(input.issueDate) : await orgToday(orgId)
   const numbers = movements.map(m => m.movementNumber).join(', ')
 
   let bill: any = null
   for (let attempt = 0; attempt < 3 && !bill; attempt++) {
-    const invoiceNumber = (await getNextDraftInvoiceNumber(orgId, 'incoming', 'invoice'))
-      || (await getNextInvoiceNumber(orgId, 'incoming', 'invoice'))
+    const invoiceNumber = (await getNextDraftInvoiceNumber(orgId, 'incoming', 'invoice', issueDate))
+      || (await getNextInvoiceNumber(orgId, 'incoming', 'invoice', { day: issueDate }))
     try {
       bill = (await Invoice.create({
         orgId,

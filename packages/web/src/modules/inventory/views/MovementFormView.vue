@@ -284,6 +284,7 @@ import { ref, computed, watch, onMounted, defineAsyncComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../store/app.store'
+import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 import { createIdempotentAction } from 'ui-shared/composables/idempotency'
 import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
@@ -327,8 +328,7 @@ import { listWarehouses } from '../api/warehouses'
 import { grColumnLabel } from 'ui-shared/composables/useGRColumns'
 // What a line stages for its product, and what reaches it — shared with the supplier bill's form.
 import {
-  buildProductUpdates, cascadePurchasePrice, needsSeed, productsForSeed, seedFromProduct, setProductField, setTierPrice,
-  type GRBase, type GRTier,
+  buildProductUpdates, cascadePurchasePrice, needsSeed, productsForSeed, seedFromProduct, setProductField, setTierPrice, type GRBase, type GRTier,
 } from 'ui-shared/composables/gr-product-update'
 
 interface Warehouse { _id: string; name: string; isDefault?: boolean; isExternal?: boolean }
@@ -384,7 +384,7 @@ const emptyLine = () => ({
 })
 const form = ref({
   type: transferOnly ? 'transfer' : 'receipt', fromWarehouseId: null as string | null, toWarehouseId: null as string | null, contactId: '' as string | undefined,
-  date: new Date().toISOString().split('T')[0], notes: '',
+  date: useOrgDay().today(), notes: '', // the org's day, never the UTC one (#1402)
   lines: [emptyLine()] as any[],
   // The To warehouse is the form's guess for a receipt, not the person's choice (`applyNewReceiptDefaults`).
   toGuessed: false,

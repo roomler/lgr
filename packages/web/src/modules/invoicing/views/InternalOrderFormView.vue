@@ -362,7 +362,7 @@
 import { ref, reactive, computed, onMounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { useOrgDay } from '../composables/useOrgDay'
+import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 import {
   convertInternalOrder, createInternalOrder, customerOrderRoutes, getInternalOrder, reserveAvailable as reserveAvailableOn,
   updateInternalOrder, type InternalOrderRead,

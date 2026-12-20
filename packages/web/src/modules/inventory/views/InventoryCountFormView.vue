@@ -163,6 +163,7 @@ import { ref, computed, onMounted, nextTick, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '../store/app.store'
+import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 import { completeInventoryCount, createInventoryCount, getInventoryCount, updateInventoryCount, type InventoryCount } from '../api/inventory-counts'
 import { listStockLevels } from '../api/stock-levels'
 import { listWarehouses } from '../api/warehouses'
@@ -215,7 +216,7 @@ const countTypes = computed(() => [
 ])
 
 const form = ref({
-  warehouseId: '', date: new Date().toISOString().split('T')[0], type: 'full', notes: '',
+  warehouseId: '', date: useOrgDay().today(), type: 'full', notes: '', // the org's day, never the UTC one (#1402)
   lines: [] as CountLine[],
 })
 

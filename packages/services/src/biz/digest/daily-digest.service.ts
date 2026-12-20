@@ -201,13 +201,16 @@ async function buildSequenceLine(
   orgId: string,
   counterKey: string,
   numbers: string[],
+  date: string,
   opts: { closed?: boolean } = {},
 ): Promise<DigestSequenceLine> {
   const def = INVOICING_SEQUENCE_KEYS.find(k => k.prefix === counterKey)!
   // Never hardcode a prefix — the org may have overridden the display (year-0 sentinel).
   const prefix = await resolveDefPrefix(orgId, def)
 
-  const year = new Date().getFullYear()
+  // The counter of the reported day's year (`YYYY-MM-DD`), never the clock's: on 1 January the digest of 31 December
+  // reads the old year's series (#1402).
+  const year = Number(date.slice(0, 4))
   const counter: any = await Sequence.findOne({ orgId, prefix: counterKey, year }).lean().exec()
 
   const line: DigestSequenceLine = {
@@ -323,9 +326,9 @@ async function buildDocuments(orgId: string, date: string): Promise<DigestDocume
     if (def) closed.set(def.prefix, [...(closed.get(def.prefix) || []), r.number])
   }
   const [salesSeq, cashSeq, ...closedSeqs] = await Promise.all([
-    buildSequenceLine(orgId, 'SALES_DOC', sales.map(r => r.number)),
-    buildSequenceLine(orgId, 'CASH_SALE', [...cash, ...receipts].filter(r => !closedSeriesOf(r.number)).map(r => r.number)),
-    ...[...closed].map(([key, numbers]) => buildSequenceLine(orgId, key, numbers, { closed: true })),
+    buildSequenceLine(orgId, 'SALES_DOC', sales.map(r => r.number), date),
+    buildSequenceLine(orgId, 'CASH_SALE', [...cash, ...receipts].filter(r => !closedSeriesOf(r.number)).map(r => r.number), date),
+    ...[...closed].map(([key, numbers]) => buildSequenceLine(orgId, key, numbers, date, { closed: true })),
   ])
 
   return {

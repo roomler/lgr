@@ -4,12 +4,21 @@
  * A form took its default date from `new Date().toISOString()`, the UTC day: from 00:00 to 02:00 (03:00 in summer)
  * Sofia time that is the day before, and a document issued then kept it as its issue date (#1402). These count the
  * day in the org's own zone (`settings.timezone`), as the server does for a document it makes (`orgToday`). Pure, so
- * a test reaches it by path; `useOrgDay` reads the zone from the store.
+ * a test reaches it by path; `composables/useOrgDay` reads the zone from the store.
  */
-import { dayInZone, knownTimeZone } from 'ui-shared/format'
+import { dayInZone, knownTimeZone } from './format'
 
-/** The zone the server counts an org's day in when the org names none it knows: Bulgarian time (`orgTimeZone`). */
-const FALLBACK_ZONE = 'Europe/Sofia'
+/**
+ * The zone the server counts an org's day in when the org names none it knows: Bulgarian time
+ * (`services/biz/local-day#BULGARIAN_TIME_ZONE`, read by `orgTimeZone`). Never another: a form that fell back to a
+ * different zone would default to a day the server does not count.
+ */
+export const FALLBACK_ZONE = 'Europe/Sofia'
+
+/** The zone an org (as the store holds it) names, if it names one: a sign-in's brief and `/auth/me` put it in `settings`. */
+export function zoneNamedBy(org: { settings?: { timezone?: unknown } | null } | null | undefined): string | null {
+  return knownTimeZone(org?.settings?.timezone)
+}
 
 /** The org's zone when the browser knows it, Bulgarian time otherwise. */
 export function orgZone(zone: unknown): string {
