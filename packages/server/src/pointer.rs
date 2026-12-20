@@ -147,6 +147,34 @@ pub fn rule_change(server_running: bool) -> RuleChange {
     }
 }
 
+/// B47 mend 5 (F3): a span as `systemctl show` writes it (`10h`, `45min`, `1h 30min`, `90s`,
+/// `500ms`), in whole seconds; None for `infinity`, nothing, or what it cannot read.
+#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+pub fn timespan_secs(text: &str) -> Option<u64> {
+    let mut total = 0f64;
+    let mut any = false;
+    for word in text.split_whitespace() {
+        let split = word.find(|c: char| !(c.is_ascii_digit() || c == '.'))?;
+        let (n, unit) = word.split_at(split);
+        let n: f64 = n.parse().ok()?;
+        let secs = match unit {
+            "us" | "usec" => 1e-6,
+            "ms" | "msec" => 1e-3,
+            "s" | "sec" => 1.0,
+            "m" | "min" => 60.0,
+            "h" | "hr" => 3600.0,
+            "d" => 86_400.0,
+            "w" => 604_800.0,
+            "M" => 2_629_800.0,
+            "y" => 31_557_600.0,
+            _ => return None,
+        };
+        total += n * secs;
+        any = true;
+    }
+    any.then_some(total as u64)
+}
+
 #[cfg(windows)]
 pub use self::windows::*;
 #[cfg(unix)]
@@ -358,6 +386,12 @@ mod windows {
         Ok(())
     }
 
+    /// B47 mend 5 (F3): the SCM sets no limit on a service that runs: a run of the helper ends with the
+    /// machine, or when it is stopped.
+    pub fn helper_run_limit() -> Option<Duration> {
+        None
+    }
+
     /// Wake the helper, as the service account may (its DACL): it asks the supervisor itself what to do.
     pub fn wake_helper(_data: &Path) -> Result<()> {
         start_helper()
@@ -448,6 +482,15 @@ mod unix {
         Ok(())
     }
 
+    /// B47 mend 5 (F3): how long systemd lets a run of the helper last (its unit's `TimeoutStartSec`,
+    /// 10 hours, 45 minutes on a master whose last package is older), after which it ends it; None
+    /// when it sets none or cannot be asked.
+    pub fn helper_run_limit() -> Option<std::time::Duration> {
+        let text = systemctl(&["show", HELPER_UNIT, "--property=TimeoutStartUSec"]).ok()?;
+        let value = text.lines().find_map(|l| l.strip_prefix("TimeoutStartUSec="))?;
+        super::timespan_secs(value.trim()).filter(|&s| s > 0).map(std::time::Duration::from_secs)
+    }
+
     pub fn start_helper() -> Result<()> {
         systemctl(&["--no-block", "start", HELPER_UNIT]).map(|_| ())
     }
@@ -479,6 +522,19 @@ mod unix {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// B47 mend 5 (F3): the helper's unit's limit, as `systemctl show` writes it, read in seconds.
+    #[test]
+    fn a_span_systemctl_writes_is_read_in_seconds() {
+        assert_eq!(timespan_secs("10h"), Some(36_000));
+        assert_eq!(timespan_secs("45min"), Some(2_700));
+        assert_eq!(timespan_secs("1h 30min"), Some(5_400));
+        assert_eq!(timespan_secs("1min 30s"), Some(90));
+        assert_eq!(timespan_secs("1.500s"), Some(1));
+        assert_eq!(timespan_secs("infinity"), None);
+        assert_eq!(timespan_secs(""), None);
+        assert_eq!(timespan_secs("10 parsecs"), None);
+    }
 
     /// B44 W6: the helper's wait for a stop it asked is [`HELPER_STOP_WAIT`]: a stop of 1800 s (the
     /// limit the service reports) is waited for; one that never ends is given up on at 1860 s, not

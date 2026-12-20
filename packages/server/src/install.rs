@@ -604,6 +604,35 @@ pub struct Returned {
     /// ([`UpdateState::return_live`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ended: Option<ReturnEnded>,
+    /// B47 mend 5 (F3): while nothing runs and the run that waits to restart it has an end (the
+    /// helper's unit on Linux, `TimeoutStartSec`), that end in unix seconds: no supervisor wakes a
+    /// later run, so after it the restart comes only at the next start of the service. None while
+    /// another version runs (its supervisor wakes the helper), or where the run has no end (Windows).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retried_until: Option<i64>,
+}
+
+/// B47 mend 5 (F1): one run of the supervisor, as the helper tells it from another: its process,
+/// and its start in unix seconds by its own account (`uptimeSecs` taken from the time it answered),
+/// None when it gave no answer and only the service manager named its process.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SupervisorRun {
+    pub pid: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started: Option<i64>,
+}
+
+/// B47 mend 5 (F1): how far apart two accounts of one supervisor's start may be (whole seconds, and
+/// the moment between its start and its wake's first look). Its process is what tells two runs apart;
+/// the start keeps a process id used again (another boot, a wrap) from passing for the one judged.
+pub const SAME_RUN_SECS: i64 = 120;
+
+impl SupervisorRun {
+    /// Whether `other` is this same run of the supervisor.
+    pub fn is(&self, other: &SupervisorRun) -> bool {
+        self.pid == other.pid && self.started.zip(other.started).is_none_or(|(a, b)| (a - b).abs() <= SAME_RUN_SECS)
+    }
 }
 
 /// B47 mend 4 (finding 2): how a return's record ended ([`Returned::ended`]).
@@ -626,6 +655,12 @@ pub struct ReturnVerdict {
     /// Why not, when it did not run.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub reason: String,
+    /// B47 mend 5 (F1): the run of the supervisor that ran the version when it was judged not to run
+    /// (its API exited, or did not serve, under it); None when none ran. That supervisor runs on (its
+    /// API restarted with no end, `Restart=always`), and only a start AFTER it is woken for and watched
+    /// ([`Returned::started_after_verdict`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub judged: Option<SupervisorRun>,
 }
 
 /// B47 mend 3 (F-A): how long after the return's last restart the next is made, `made` restarts in:
@@ -649,11 +684,27 @@ impl Returned {
         self.ended.is_none() && self.verdict.as_ref().is_some_and(|v| !v.ran)
     }
 
+    /// B47 mend 5 (F1): whether `run`, a supervisor that runs the version now, was started after the
+    /// failed verdict: never the run judged ([`ReturnVerdict::judged`]); any run when none ran then.
+    pub fn started_after_verdict(&self, run: &SupervisorRun) -> bool {
+        self.person_needed() && !self.verdict.as_ref().and_then(|v| v.judged.as_ref()).is_some_and(|j| j.is(run))
+    }
+
     /// B47 mend 3 (F-F): the return in words, as `update status` and the API's status say it: being
     /// made, made, or failed too. B47 mend 4 (finding 3): while it is being made, what a run saw
-    /// running instead, once one has looked.
+    /// running instead, once one has looked. B47 mend 5 (F3): while nothing runs and the run that
+    /// restarts it has an end, until when, and what comes after.
     pub fn said(&self) -> String {
         match &self.verdict {
+            None if !self.seen.is_empty() && self.retried_until.is_some() => format!(
+                "{} did not run ({}): the server is returning to {} by itself, and does not run it yet: {}; the update helper restarts the service for it, every 16 minutes at most, until {} (the end of its run), and after that only at the next start of the service: a restart of the machine, or a person's `sudo systemctl start lgr-server` ({} restart(s) so far)",
+                self.from,
+                self.reason,
+                self.version,
+                self.seen,
+                self.retried_until.and_then(|t| time::OffsetDateTime::from_unix_timestamp(t).ok()).and_then(|t| t.format(&time::format_description::well_known::Rfc3339).ok()).unwrap_or_default(),
+                self.restarts
+            ),
             None if !self.seen.is_empty() => format!(
                 "{} did not run ({}): the server is returning to {} by itself, and does not run it yet: {}; the service is restarted for it again, every 16 minutes at most ({} restart(s) so far)",
                 self.from, self.reason, self.version, self.seen, self.restarts
@@ -1039,15 +1090,39 @@ impl UpdateState {
         }
     }
 
-    /// B47 mend 4 (finding 2): after a return judged failed, the version returned to seen serving
-    /// (`serving`, by the supervisor's own account): a person restarted it, and the alarm ends. None
-    /// when nothing changes.
+    /// B47 mend 4 (finding 2): after a return judged failed, the version returned to (`serving`) ran
+    /// clean again, and the alarm ends. None when nothing changes. B47 mend 5 (F1): ONLY once a start
+    /// after the verdict ([`Returned::started_after_verdict`]) has passed the watch's full numbers
+    /// (`helper.rs#return_started_again`): never because it serves now, which the supervisor that was
+    /// judged does between its API's crashes.
     pub fn return_served(&self, serving: &str, now: i64) -> Option<UpdateState> {
         let r = self.return_live().filter(|r| r.person_needed() && r.version == serving)?;
-        let why = format!("{} was seen serving after the return was judged failed: a person restarted it", r.version);
+        let why = format!("{} was started again after the return was judged failed, and ran clean through its watch", r.version);
         let mut s = self.clone();
         s.end_return(now, &why);
         Some(s)
+    }
+
+    /// B47 mend 5 (F1): the supervisor run (`judged`) that ran the version returned to when its return
+    /// (`at`) was judged failed, so that run is never taken for a start after the verdict.
+    pub fn return_judged_by(&self, at: i64, judged: Option<SupervisorRun>) -> UpdateState {
+        let mut s = self.clone();
+        if let Some(v) = s.returned.as_mut().filter(|r| r.at == at && r.ended.is_none()).and_then(|r| r.verdict.as_mut()).filter(|v| !v.ran) {
+            v.judged = judged;
+        }
+        s
+    }
+
+    /// B47 mend 5 (F1): a start after the failed verdict of the return (`at`) failed the watch too:
+    /// the verdict now names it (`why`, `now`, its supervisor run `judged`), so it is woken for no more.
+    pub fn return_failed_again(&self, at: i64, why: &str, now: i64, judged: Option<SupervisorRun>) -> UpdateState {
+        let mut s = self.clone();
+        if let Some(v) = s.returned.as_mut().filter(|r| r.at == at && r.ended.is_none()).and_then(|r| r.verdict.as_mut()).filter(|v| !v.ran) {
+            v.at = now;
+            v.reason = why.to_string();
+            v.judged = judged;
+        }
+        s
     }
 
     /// B47 mend 4 (finding 3): what a run saw running instead of the version returned to (`at`).
@@ -1055,6 +1130,17 @@ impl UpdateState {
         let mut s = self.clone();
         if let Some(r) = s.returned.as_mut().filter(|r| r.at == at && r.verdict.is_none()) {
             r.seen = seen.to_string();
+            r.retried_until = None;
+        }
+        s
+    }
+
+    /// B47 mend 5 (F3): nothing runs for the return (`at`), and the run that waits to restart it ends
+    /// at `until` (None: it has no end).
+    pub fn return_waits(&self, at: i64, until: Option<i64>) -> UpdateState {
+        let mut s = self.clone();
+        if let Some(r) = s.returned.as_mut().filter(|r| r.at == at && r.verdict.is_none()) {
+            r.retried_until = until;
         }
         s
     }
@@ -1070,7 +1156,7 @@ impl UpdateState {
             if ran.is_ok() {
                 r.steps_again = false;
             }
-            r.verdict = Some(ReturnVerdict { ran: ran.is_ok(), at: now, reason: ran.err().unwrap_or_default() });
+            r.verdict = Some(ReturnVerdict { ran: ran.is_ok(), at: now, reason: ran.err().unwrap_or_default(), judged: None });
         }
         s
     }
@@ -1083,6 +1169,7 @@ impl UpdateState {
             r.restarts += 1;
             r.restarted_at = now;
             r.seen = seen.to_string();
+            r.retried_until = None;
         }
         s
     }
@@ -1842,6 +1929,28 @@ mod tests {
         let again = GoingBack { at: 70, ..mark };
         let made = judged.going_back_marked(again.clone()).back_made(&again, 80);
         assert!(made.return_live().is_none() && made.returned.is_some());
+    }
+
+    /// B47 mend 5 (F3): while nothing runs and the run that restarts the return has an end (the helper's
+    /// unit on Linux), the status says until when, and that after it only the service's next start
+    /// restarts it; a new restart, or another version seen running, drops it (that version's supervisor
+    /// wakes a later run, with no end); with no end it says so as before.
+    #[test]
+    fn a_return_retried_while_nothing_runs_says_until_when_and_what_comes_after() {
+        let open = UpdateState { current: "1.1.0".into(), last_known_good: "1.1.0".into(), previous: "1.0.0".into(), ..Default::default() };
+        let mark = GoingBack { left: "1.1.0".into(), to: "1.0.0".into(), at: 10, by: "person:x".into(), reason: "r".into(), ask: None };
+        let returned = open.going_back_marked(mark.clone()).returned_to_left(&mark, "its API exited 3 times within 10 minutes", 20);
+        let refused = returned.return_restarted(20, 30, "no version runs, and the restart for it was refused (bus)");
+        let waits = refused.return_waits(20, Some(1_766_224_800));
+        let said = waits.return_live().unwrap().said();
+        assert!(said.contains("does not run it yet: no version runs, and the restart for it was refused (bus); the update helper restarts the service for it, every 16 minutes at most, until 2025-12-20T10:00:00Z (the end of its run)"), "{said}");
+        assert!(said.contains("only at the next start of the service: a restart of the machine, or a person's `sudo systemctl start lgr-server`"), "{said}");
+        // A run with no end (Windows): as before.
+        let said = refused.return_waits(20, None).return_live().unwrap().said();
+        assert!(said.contains("the service is restarted for it again, every 16 minutes at most (1 restart(s) so far)") && !said.contains("until"), "{said}");
+        // The next restart, or another version seen running, drops it.
+        assert_eq!(waits.return_restarted(20, 90, "no version runs").returned.unwrap().retried_until, None);
+        assert_eq!(waits.return_seen(20, "1.0.0 runs instead").returned.unwrap().retried_until, None);
     }
 
     /// B47 (row 91): the state counts every way back it records, the helper's own and a person's, keeps

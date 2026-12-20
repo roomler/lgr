@@ -343,15 +343,21 @@ pub fn desktop_line(root: &Root, running: &str, failed: &[String], kept: Option<
 /// failed, after which a person acts and a run of the helper has nothing to do.
 ///
 /// B47 mend 4 (finding 2): except once the version returned to runs again after that verdict (a
-/// person restarted it): the run that is woken sees it serve and ends the record and its alarm.
-pub fn mark_wake_due(state: Option<&UpdateState>, running: &str, since_last: Option<Duration>) -> bool {
+/// person restarted it): the run that is woken watches it, and ends the record and its alarm.
+///
+/// B47 mend 5 (F1): "runs again" is a supervisor started AFTER the verdict, told by its run (`own`:
+/// this process and its start) from the one judged ([`install::Returned::started_after_verdict`]).
+/// Never the supervisor that was judged, which runs on with its API restarted forever (`backoff.rs`,
+/// `Restart=always`): woken for it, a helper would be asked every minute with no end, or end the
+/// alarm at a moment its crash loop served.
+pub fn mark_wake_due(state: Option<&UpdateState>, running: &str, own: &install::SupervisorRun, since_last: Option<Duration>) -> bool {
     let Some(s) = state else { return false };
     let person_needed = s.return_live().is_some_and(|r| r.version == s.current && r.person_needed());
-    let restarted_by_a_person = s.return_live().is_some_and(|r| r.person_needed() && r.version == running);
+    let started_again = s.return_live().is_some_and(|r| r.version == running && r.started_after_verdict(own));
     let marked = s.going_back.is_some()
         || s.attempting.as_ref().is_some_and(|a| a.version == running)
         || s.return_pending().is_some()
-        || restarted_by_a_person
+        || started_again
         || (s.attempting.is_none() && !s.current.is_empty() && s.current != running && !person_needed);
     marked && since_last.is_none_or(|d| d >= MARK_WAKE_EVERY)
 }
@@ -361,15 +367,17 @@ pub fn mark_wake_due(state: Option<&UpdateState>, running: &str, since_last: Opt
 /// or the boot nonce: a way back is made and watched with none of them.
 pub fn spawn_wake(root: Option<Root>, running: String, data: PathBuf) -> Option<tokio::task::JoinHandle<()>> {
     let root = root.filter(|_| Elsewhere::here().is_none())?;
-    Some(tokio::spawn(wake_while_marked(root, running, data)))
+    // B47 mend 5 (F1): this run of the supervisor, as the helper records the one it judged.
+    let own = install::SupervisorRun { pid: std::process::id(), started: Some(install::now_secs()) };
+    Some(tokio::spawn(wake_while_marked(root, running, data, own)))
 }
 
 /// B47: the loop of [`mark_wake_due`], for as long as the supervisor runs.
-async fn wake_while_marked(root: Root, running: String, data: PathBuf) {
+async fn wake_while_marked(root: Root, running: String, data: PathBuf, own: install::SupervisorRun) {
     let mut last: Option<Instant> = None;
     loop {
         let state = UpdateState::load(&root).ok();
-        if mark_wake_due(state.as_ref(), &running, last.map(|t| t.elapsed())) {
+        if mark_wake_due(state.as_ref(), &running, &own, last.map(|t| t.elapsed())) {
             tracing::info!(version = %running, "the update state marks a switch or a way back: waking the update helper, which takes its watch up");
             match crate::pointer::wake_helper(&data) {
                 Ok(()) => last = Some(Instant::now()),
@@ -1537,55 +1545,76 @@ mod tests {
     /// marked that waits for the service's next start, and not with nothing marked.
     #[test]
     fn the_helper_is_woken_while_a_mark_stands() {
+        // B47 mend 5 (F1): the run of the supervisor that asks.
+        let me = install::SupervisorRun { pid: 4100, started: Some(1_000) };
         let good = UpdateState { current: "0.1.16".into(), last_known_good: "0.1.16".into(), ..Default::default() };
-        assert!(!mark_wake_due(Some(&good), "0.1.16", None));
-        assert!(!mark_wake_due(None, "0.1.16", None));
+        assert!(!mark_wake_due(Some(&good), "0.1.16", &me, None));
+        assert!(!mark_wake_due(None, "0.1.16", &me, None));
         let attempt = install::apply(&good, "0.1.17", &install::Plan::Attempt { from: "0.1.16".into() }, "helper");
-        assert!(mark_wake_due(Some(&attempt), "0.1.17", None));
-        assert!(!mark_wake_due(Some(&attempt), "0.1.16", None), "a package's attempt waits for the next start");
-        assert!(!mark_wake_due(Some(&attempt), "0.1.17", Some(Duration::from_secs(30))));
-        assert!(mark_wake_due(Some(&attempt), "0.1.17", Some(MARK_WAKE_EVERY)));
+        assert!(mark_wake_due(Some(&attempt), "0.1.17", &me, None));
+        assert!(!mark_wake_due(Some(&attempt), "0.1.16", &me, None), "a package's attempt waits for the next start");
+        assert!(!mark_wake_due(Some(&attempt), "0.1.17", &me, Some(Duration::from_secs(30))));
+        assert!(mark_wake_due(Some(&attempt), "0.1.17", &me, Some(MARK_WAKE_EVERY)));
         let marked = install::rolled_back(&attempt, attempt.attempting.as_ref().unwrap(), "it did not run");
-        assert!(mark_wake_due(Some(&marked), "0.1.17", None), "a way back marked and not made");
-        assert!(!mark_wake_due(Some(&marked), "0.1.16", None), "a way back made");
+        assert!(mark_wake_due(Some(&marked), "0.1.17", &me, None), "a way back marked and not made");
+        assert!(!mark_wake_due(Some(&marked), "0.1.16", &me, None), "a way back made");
         let open = install::confirmed(&attempt, attempt.attempting.as_ref().unwrap());
         let mark = install::GoingBack { left: "0.1.17".into(), to: "0.1.16".into(), at: 1, by: "person:goran".into(), reason: "r".into(), ask: None };
         let back = open.going_back_marked(mark.clone());
-        assert!(mark_wake_due(Some(&back), "0.1.16", None) && mark_wake_due(Some(&back), "0.1.17", None));
+        assert!(mark_wake_due(Some(&back), "0.1.16", &me, None) && mark_wake_due(Some(&back), "0.1.17", &me, None));
         // The status says the way back watched, then the return, loudly, and the count.
         let w = way_back_of(Some(&back), "0.1.16", None);
         assert_eq!((w["goingBack"]["left"].as_str(), w["goingBack"]["to"].as_str(), w["waysBack"].as_u64()), (Some("0.1.17"), Some("0.1.16"), Some(1)));
         let returned = back.returned_to_left(&mark, "its API exited 3 times within 10 minutes", 2);
         // B47 mend 3 (F-A): until its start is judged, the return is taken up by every run: woken while
         // the version returned to runs too (a helper ended inside the return's watch).
-        assert!(mark_wake_due(Some(&returned), "0.1.17", None), "the return not yet judged");
+        assert!(mark_wake_due(Some(&returned), "0.1.17", &me, None), "the return not yet judged");
         // B47 mend (F4): the return saved and not made (the helper ended in its wait or its stop): the
         // version gone back to still runs, on no failed list, and the helper is woken to make it.
         assert!(!returned.failed.iter().any(|f| f.version == "0.1.16"));
-        assert!(mark_wake_due(Some(&returned), "0.1.16", None), "the return saved and not made");
+        assert!(mark_wake_due(Some(&returned), "0.1.16", &me, None), "the return saved and not made");
         let w = way_back_of(Some(&returned), "0.1.17", None);
         assert!(w["goingBack"].is_null());
         assert!(w["returned"]["said"].as_str().unwrap().starts_with("the way back failed: 0.1.16 did not run (its API exited 3 times within 10 minutes): the server is returning to 0.1.17"), "{w}");
         assert!(w["returned"]["ran"].is_null() && w["returned"]["personNeeded"] == false);
         // Its start confirmed: nothing more to wake for while it runs; said as made.
         let ran = returned.return_judged(2, Ok(()), 3);
-        assert!(!mark_wake_due(Some(&ran), "0.1.17", None), "the return judged ends it");
+        assert!(!mark_wake_due(Some(&ran), "0.1.17", &me, None), "the return judged ends it");
         let w = way_back_of(Some(&ran), "0.1.17", None);
         assert!(w["returned"]["said"].as_str().unwrap().ends_with("the server returned to 0.1.17, and runs it with the fault it was left for"), "{w}");
         assert_eq!(w["returned"]["ran"], true);
         // B47 mend 3 (F-F, row 73): the return failed too: both said to have failed, a person needed,
         // and no wake while the version gone back to still runs, since a run has nothing to do.
-        let both = returned.return_judged(2, Err("its API exited 3 times within 10 minutes".into()), 3);
+        // B47 mend 5 (F1): judged under the supervisor that ran 0.1.17 then (`judged`), which runs on.
+        let judged = install::SupervisorRun { pid: 4200, started: Some(900) };
+        let both = returned.return_judged(2, Err("its API exited 3 times within 10 minutes".into()), 3).return_judged_by(2, Some(judged.clone()));
         let w = way_back_of(Some(&both), "0.1.16", None);
         let said = w["returned"]["said"].as_str().unwrap();
         assert!(said.starts_with("the way back and the return both failed: 0.1.16 did not run") && said.contains("and 0.1.17, returned to, did not run either") && said.ends_with("a person must act at the machine"), "{said}");
         assert_eq!((w["returned"]["ran"].as_bool(), w["returned"]["personNeeded"].as_bool()), (Some(false), Some(true)));
-        assert!(!mark_wake_due(Some(&both), "0.1.16", None));
-        // B47 mend 4 (finding 2): but woken once 0.1.17 runs again (a person restarted it), so the helper
-        // sees it serve and ends the record; never after that.
-        assert!(mark_wake_due(Some(&both), "0.1.17", None));
-        let ended = both.return_served("0.1.17", 4).expect("seen serving");
-        assert!(!mark_wake_due(Some(&ended), "0.1.17", None) && way_back_of(Some(&ended), "0.1.17", None)["returned"].is_null());
+        assert!(!mark_wake_due(Some(&both), "0.1.16", &me, None));
+        // B47 mend 5 (F1): never by the supervisor that was judged, which runs on with its API
+        // restarted forever (a crash loop that serves between its crashes, or never serves): not now,
+        // not a minute or a day later. The same run told by its start within a minute counts as it.
+        for since in [None, Some(MARK_WAKE_EVERY), Some(Duration::from_secs(86_400))] {
+            assert!(!mark_wake_due(Some(&both), "0.1.17", &judged, since), "the supervisor judged wakes nobody");
+        }
+        assert!(!mark_wake_due(Some(&both), "0.1.17", &install::SupervisorRun { pid: 4200, started: Some(960) }, None));
+        assert!(!mark_wake_due(Some(&both), "0.1.17", &install::SupervisorRun { pid: 4200, started: None }, None), "named by the service manager alone");
+        // A start after the verdict (another process; the same process id on another boot): woken, so
+        // the helper watches it by the full numbers and ends the record only if it runs clean.
+        assert!(mark_wake_due(Some(&both), "0.1.17", &me, None));
+        assert!(mark_wake_due(Some(&both), "0.1.17", &install::SupervisorRun { pid: 4200, started: Some(5_000) }, None));
+        // A verdict with no supervisor running (nothing ran): any start is after it.
+        let none_ran = returned.return_judged(2, Err("it has not been running for 180 seconds".into()), 3);
+        assert!(mark_wake_due(Some(&none_ran), "0.1.17", &judged, None));
+        // That start failed the watch too: the verdict names it, and it wakes nobody more.
+        let again = both.return_failed_again(2, "its API exited 3 times within 10 minutes", 700, Some(me.clone()));
+        assert!(again.return_live().is_some_and(install::Returned::person_needed));
+        assert!(!mark_wake_due(Some(&again), "0.1.17", &me, None));
+        // A start that ran clean ends the record: nothing is woken for after that.
+        let ended = both.return_served("0.1.17", 4).expect("ran clean");
+        assert!(!mark_wake_due(Some(&ended), "0.1.17", &me, None) && way_back_of(Some(&ended), "0.1.17", None)["returned"].is_null());
     }
 
     /// B47 mend (F6): the wake is spawned by the supervisor's own start, in the block that starts the
