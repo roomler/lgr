@@ -67,8 +67,16 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   three crashes in ten) and is never confirmed before the crash window has passed (`Watch::at_least`): a confirmation
   settles it, drops `previous` and prunes the version left, and a version before that crashes at minute 6 would then
   leave nothing to return to. Never cap it as `watch_after_a_way_back` does.
+- ⚠ **A return is judged by its own watch, and taken up until it is** (`Returned.verdict`,
+  `UpdateState::return_pending`, `helper.rs#return_watch`): its save is not its making. A restart refused while
+  systemd's bus is away (#1062), or lost, leaves the version that failed running with the pointer already moved, so
+  `reconcile` moves nothing. Every run restarts the service for a return whose version does not run or answers
+  another (`World::answering`), `install::RETURN_RESTARTS` (5) at most, `return_restart_wait` apart, the count saved BEFORE
+  the restart; past them it is judged failed, the status says both failed and a person must act
+  (`Returned::said`, `update status`'s `WAY BACK AND RETURN FAILED`), and the helper is woken no more for it.
 - ⚠ The first start after a return names the version left among the failed versions (`migration_hold.rs#decide_after`,
-  `Returned.steps_again`) until the helper's watch of that start ends (`return_watched`), or until the supervisor
+  `Returned.steps_again`) until the helper's watch of that start CONFIRMS it (`return_judged`: never a watch that
+  failed, nor a start that never came), or until the supervisor
   has recorded that start's API serving with the steps applied again (`<data>/state/steps-again.json`,
   `migration_hold.rs#AgainDone`, keyed on the return's `at`). The record is what ends it: a return whose watch never
   ends (a restart of the machine, the helper ended, a failure after its save) leaves `steps_again` in the state, and
@@ -77,30 +85,35 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 - ⚠ The supervisor that runs during the mark is the version gone back to's: only a B47 supervisor wakes the
   helper for a mark (`updates.rs#mark_wake_due`, every 15 s, a minute apart); an older one leaves it to the
   service's next start. The wake is spawned at the supervisor's own start (`updates.rs#spawn_wake`, `main.rs`
-  beside the API's start), never inside `Updates::run`, which needs the HTTPS client, the boot nonce and valid
-  update settings. It wakes too while, with no attempt, the state names another version than the one that runs
-  (a return saved and not made).
+  BEFORE `mongod::bootstrap`, which loops while a mongod does not come up), never inside `Updates::run`, which
+  needs the HTTPS client, the boot nonce and valid update settings. It wakes too while, with no attempt, the state
+  names another version than the one that runs (a return saved and not made), and while a return is not judged;
+  never for a return judged failed.
 - ⚠ **An unreadable `HOME.json` refuses** the way back, `update apply` and `update status`'s answer for `update back`,
-  naming the file (`ReleaseLines::read(...)?`): never `unwrap_or_default()`, which reads it as a release that says
-  nothing.
+  naming the file (`ReleaseLines::read(...)?`), and closes the gate as busy (`updates.rs#desktop_line` returns
+  `Err`): never `unwrap_or_default()` or a fallback to the kept line, which read it as a release that says nothing.
 - ⚠ The five lines of a release are written by `scripts/assemble-server-home.ts` from `packages/server/release.json`
   (`readsBack`, `oldestDesktop`, read whole or refused: a release is never cut without them) and read by the helper
   as `install.rs#ReleaseLines`, never by `HomeManifest`, whose test literals other blocks hold. Bump `readsBack` with
   the release: `unit/release-lines.test.ts` fails one that is not older than `Cargo.toml`'s version.
-- ⚠ **A written gate: a release whose `oldestDesktop` is set is promoted on global only once every master runs 0.1.16
-  (B47's first release) or later.** Global's offer (`server-release.service.ts`) knows neither the line, inside the
-  signed bundle, nor the asking master's version, and a master before B47 never reads the line. Check the masters'
-  `homeVersion` on global first.
+- ⚠ **A release whose `oldestDesktop` is set is kept from masters before 0.1.16 (B47's first release) by two
+  checks**, since such a master never reads the line: lgr-deploy's `promote-server-release.sh` reads it from the
+  signed bundles and refuses while `NODE_MIN_MASTER_VERSION` is below 0.1.16, and writes it as
+  `SERVER_RELEASE_OLDEST_DESKTOP`; global's `/server-release` then offers it only to a master whose User-Agent says
+  `lgr-server/<version>` 0.1.16 or later (`server-release.service.ts#offeredTo`, fails closed). Never drop the second
+  because the minimum is raised: a master below the minimum stays connected for updates and still asks for the offer.
 - ⚠ The gate reads the fifth line from the newest version on disk above the one that runs and not failed, and keeps
   it for its offer (`state/update-desktop-need.json`); a till with no reported `appVersion` counts as below it.
   `update apply` asks the tills only when the release has the line, and with no API answer switches.
 - ⚠ The backup before an update is restored by a Replace only when nothing in its sections is newer than it
   (`services/biz/backup/restore-newer.ts`, the restore's own audit entries not counted); a Merge and a night's backup
   are never refused for it. It counts from the manifest's `startedAt`, taken before the first section is read, never
-  from `createdAt`, stamped after the last: a sale booked during the backup is in no section. It knows the backup by
+  from `createdAt`, stamped after the last: a sale booked during the backup is in no section; and from a
+  transaction's lifetime before it (`TRANSACTION_LIMIT_MS`, 60 s), since Mongoose stamps a document when it is built,
+  before its transaction commits. It knows the backup by
   the manifest's `reason: 'pre-update'`, not its file name; a bundle with neither field (older) named `pre-update-`
-  is refused, since it says not when it began. A model that says when a document was written under another name is
-  in `WRITTEN_AT` (`AuditLog.timestamp`, `FencedImportItem.at`).
+  is refused, since it says not when it began. A model of a bundle section that says when a document was written
+  under another name is in `WRITTEN_AT` (`AuditLog.timestamp`); node state (`NODE_STATE_MODELS`) is no section.
 
 ## The two-node harness (FR-20 plan Part F.2, step T-1)
 

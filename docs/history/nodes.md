@@ -2057,6 +2057,21 @@ helper ended, a failure after its save) no longer applies its steps again at eve
 first start whose API served with them applied (`state/steps-again.json`). The supervisor wakes the helper whatever
 the update settings, and also for a return saved and not made. The restore counts from the time the backup began
 (`startedAt` in the manifest), knows a backup before an update by its manifest's `reason`, counts the audit trail but
-the restore's own entries, and an import's items by `at`. An unreadable `HOME.json` refuses rather than reading as a
+the restore's own entries (round 2 also counted an import's items by `at`, a model no bundle has, which round 3
+dropped). An unreadable `HOME.json` refuses rather than reading as a
 release that says nothing, and the API's `misread` leaves out the steps of the version that runs. Promoting a release
 whose `oldestDesktop` is set waits, by a written gate, until every master runs B47 or later.
+
+The second fresh review (mend 3): the return to the version left could be cut for good. Its restart, refused while
+systemd's bus was away (#1062) or lost, left the version that had failed running, with the pointer already moved, so
+every later run found nothing to do, and `steps_again` was cleared all the same. A return is now judged by its own
+watch: every run takes up a return not yet judged, restarts the service for it when another version answers or none
+runs (five times at most, a minute doubled between them, the count saved first) and judges it failed after that;
+only its confirmation ends `steps_again`. When the return fails too, `update status` and the API's status say both
+failed and that a person must act, and the supervisor no longer wakes the helper for it. The wake is spawned before
+the database's bootstrap, which a mongod that never comes up kept it behind. The restore counts a transaction's
+lifetime (60 s) before `startedAt`, since a document is stamped before its transaction commits. The gate's own read of
+the fifth line closes, as busy, on an unreadable `HOME.json`. The written gate became two checks: lgr-deploy's promote
+script reads the line from the signed bundles and refuses it while `NODE_MIN_MASTER_VERSION` is below 0.1.16
+(roomler/lgr-deploy#217), and global offers such a release only to a master whose `lgr-server/<version>` is 0.1.16 or
+later, since an outdated master stays connected for updates and still asks for the offer.

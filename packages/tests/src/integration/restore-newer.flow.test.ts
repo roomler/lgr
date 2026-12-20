@@ -73,7 +73,8 @@ async function bundle(orgId: string, preUpdate: boolean) {
     ? { kind: 'full', variant: 'data', source: 'manual', force: true, claimKey: stamp, filenameSuffix: stamp, mail: false, reason: 'pre-update' }
     : { kind: 'full' })
   expect(outcome?.status).toBe('completed')
-  const run = await BackupRun.findOne({ orgId }).sort({ _id: -1 }).lean().exec() as { _id: unknown; filename: string; path: string } | null
+  // By its kind of name, not by the newest `_id` alone: two runs of one second sorted the other way once (mend 3).
+  const run = await BackupRun.findOne({ orgId, filename: preUpdate ? /pre-update-/ : { $not: /pre-update-/ } }).sort({ _id: -1 }).lean().exec() as { _id: unknown; filename: string; path: string } | null
   expect(run!.filename.includes('pre-update-')).toBe(preUpdate)
   // B47 mend: the manifest says when the backup began and, before an update, what it was taken for.
   const manifest = await readBundleManifest(join(TMP, run!.path))
