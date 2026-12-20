@@ -2032,6 +2032,31 @@ never answered keeps the 502 of before: its outcome is unknown. The supervisor t
 around a handover (the block "The supervisor hands over"); until then a restart of the API alone is held by the
 refusal of its port. (B49)
 
+**FR-20.125 — An API that stands by beside the one that serves.** A master's API can be started as a standby,
+beside the API that serves and on the same database, and writes nothing then that the version before cannot live
+with. Every migration step is of one of three kinds, named when it is written: a contract step, which removes what
+the version before reads and is held until the version is settled (FR-20.123); a step marked as safe beside the
+version before, which adds and never changes what that version reads (a field, a collection, a plain index, a fill
+that can be applied again) and whose documents an index holding their time field finds; or any other step, which
+is never run in a handover: one that waits makes the update a restart at the quiet gate. A step of no kind, or of
+two, fails the tests of the build. A standby connects to the database without building an index or a collection;
+runs only the marked steps and holds every contract step; and runs no other step: one that waits and is not marked
+is said, with every step after it, and is not run. It checks no legal series, starts no start-up task and no
+scheduler, takes no lease, opens no fiscal device, and accepts no fiscal bridge and no other socket. On its port it
+answers only its health page, its readiness, the web app's first page and the web app's files, and refuses every
+other request with 503 before anything is read or written; on its control socket it gives only its status, its
+count of fiscal work, the setup's facts and its stop. Its status says that it stands by, since when, its version,
+and its check of itself: the database answers, every model of its version reads a document, and no step waits that
+is not marked; the check is made again when it is older than ten seconds. With no marked step to run it writes
+nothing at all. With one, it writes only that step's own additions, the migrations' lock, and the step's record,
+which the version before never reads; a checksum is never written again by a standby. A marked step runs once more
+as the API begins to serve, over only what was written since its last run began, less a minute for a write still in
+flight, found by that index and never by a scan of the collection, so that run takes seconds however long the first
+took. The supervisor tells an API to stand by with `LGR_API_MODE=standby` in its environment; a start with no such
+word is as before, and a word the API does not know is read as a standby, and said. The word to serve, with the
+leases, the bridges and the schedulers after it, and the fiscal devices the server holds over TCP are the rest of
+this block; starting a standby and handing over to it are the supervisor's ("The supervisor hands over"). (B51)
+
 **FR-20.126 — The way back at the server, the five lines of a release, and the restore refused.** After its
 confirmation and while its way back is open (FR-20.123), a person goes back to the version before at the server
 with `lgr-server update back`, by a restart of the service, from disk, and nothing written is lost: the version
