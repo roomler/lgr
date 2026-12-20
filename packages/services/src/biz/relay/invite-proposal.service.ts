@@ -1,5 +1,5 @@
 import { mongoose } from 'db/connection'
-import { Outbox, Role } from 'db/models'
+import { Identity, Outbox, Role, User } from 'db/models'
 import { normalizeEmail } from '../identity/email.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { ROLE_LABEL } from './invite-relay.service.js'
@@ -78,20 +78,67 @@ export async function proposeInvitation(req: InvitationRequest): Promise<RouteAn
   if (!req.inviter.iid) return refusal(403, 'inviter_unknown')
   const hours = req.expiresInHours
   if (hours !== undefined && !(Number.isInteger(hours) && hours >= 1 && hours <= MAX_EXPIRY_HOURS)) return refusal(422, 'invalid_expiry')
+  return queue(req, new mongoose.Types.ObjectId().toHexString(), normalizeEmail(req.targetEmail), req.assignRoleId)
+}
 
-  const role = await Role.findOne({ _id: req.assignRoleId, orgId: req.orgId }, { name: 1 }).lean<{ name?: string }>().exec()
+/** B40: a membership of the org that this server made before B29, as the route found it. */
+export interface HeldMember {
+  id: string
+  /** The address this server holds for the member: the only one the invitation goes to. */
+  address: string
+  roleId?: string
+}
+
+/** B40: a member of the org, with the address this server holds for them (their person's, else the membership's). */
+export async function heldMember(orgId: string, memberId: string): Promise<HeldMember | null> {
+  const member = await User.findOne({ _id: memberId, orgId }, { identityId: 1, email: 1, roleId: 1 }).lean<{ _id: unknown; identityId?: unknown; email?: string; roleId?: unknown }>().exec()
+  if (!member) return null
+  const person = member.identityId ? await Identity.findById(member.identityId, { email: 1 }).lean<{ email?: string }>().exec() : null
+  return { id: String(member._id), address: normalizeEmail(person?.email ?? member.email ?? ''), ...(member.roleId ? { roleId: String(member.roleId) } : {}) }
+}
+
+/**
+ * B40: the invitation that gives its person to a membership this server made before B29, a person the cloud
+ * never sanctioned. The route found the member, pinned the address and checked that no other item of the member
+ * stands ({@link memberItemFree}). Its `proposalId` is that membership's id, so the join comes back to it and
+ * makes none (`member-join-verdict.ts`, adopt), and the cloud checks that its copy names no person. The member
+ * keeps their role, which the item names only for the cloud's page. A second at once fails on the item's id.
+ */
+export async function proposeForMember(req: Omit<InvitationRequest, 'assignRoleId' | 'targetEmail'>, member: HeldMember): Promise<RouteAnswer> {
+  if (req.maxUses !== undefined && req.maxUses !== 1) return refusal(422, 'one_address')
+  if (!req.inviter.iid) return refusal(403, 'inviter_unknown')
+  const hours = req.expiresInHours
+  if (hours !== undefined && !(Number.isInteger(hours) && hours >= 1 && hours <= MAX_EXPIRY_HOURS)) return refusal(422, 'invalid_expiry')
+  return queue(req, member.id, member.address, member.roleId, { existingMember: true })
+}
+
+/**
+ * B40: one item per member. Free when there is none, or when the cloud refused the one there, which then recorded
+ * nothing: that one goes, so that the member can be invited again. Any other stands.
+ */
+export async function memberItemFree(orgId: string, memberId: string): Promise<boolean> {
+  const before = await Outbox.findOne({ _id: memberId, kind: 'invite', orgId }, { state: 1, answer: 1 }).lean<{ state: string; answer?: { code?: unknown } }>().exec()
+  if (!before) return true
+  if (!(before.state === 'failed' && typeof before.answer?.code === 'string')) return false
+  return (await Outbox.deleteOne({ _id: memberId, kind: 'invite', orgId, state: 'failed', 'answer.code': before.answer.code }).exec()).deletedCount === 1
+}
+
+/** One `invite` item, sent at once: message 1 as the cloud takes it, and what the administrator is told. */
+async function queue(req: Pick<InvitationRequest, 'orgId' | 'inviter' | 'expiresInHours'>, proposalId: string, targetEmail: string, assignRoleId: string | undefined, extra: { existingMember?: true } = {}): Promise<RouteAnswer> {
+  const hours = req.expiresInHours
+  const role = assignRoleId ? await Role.findOne({ _id: assignRoleId, orgId: req.orgId }, { name: 1 }).lean<{ name?: string }>().exec() : null
   const roleLabel = fitRoleLabel(role?.name)
-  const proposalId = new mongoose.Types.ObjectId().toHexString()
-  const targetEmail = normalizeEmail(req.targetEmail)
   await Outbox.create({
     _id: proposalId,
     orgId: req.orgId,
     kind: 'invite',
     // Message 1 as the cloud takes it: the worker posts it as it stands.
     payload: {
-      proposalId, orgId: req.orgId, inviterIid: req.inviter.iid, targetEmail, assignRoleId: req.assignRoleId,
+      proposalId, orgId: req.orgId, inviterIid: req.inviter.iid, targetEmail,
+      ...(assignRoleId ? { assignRoleId } : {}),
       ...(roleLabel ? { roleLabel } : {}),
       ...(hours !== undefined ? { expiresInHours: hours } : {}),
+      ...extra,
     },
     state: 'queued',
     // The route's own attempt goes first; the worker takes the item after a minute should that never happen.

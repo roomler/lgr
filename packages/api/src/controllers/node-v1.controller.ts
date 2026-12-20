@@ -296,6 +296,8 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
         assignRoleId: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
         roleLabel: t.Optional(t.String({ maxLength: 120 })),
         expiresInHours: t.Optional(t.Integer({ minimum: 1, maximum: 720 })),
+        // B40: the id is a membership the server holds already, made there before B29 (`invite-relay.service.ts`).
+        existingMember: t.Optional(t.Boolean()),
       }),
     },
   )

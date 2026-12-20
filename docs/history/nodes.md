@@ -2026,3 +2026,20 @@ The coordinator granted B46 these lines outside its paths, each for the reason n
   WebSocket answered 503 reaches the browser as a close with code 1011: lgrai.app answered its upgrade 101 already.
 - Tests: `cargo test ingress:: tunnel::` (the hold's 17 in `ingress.rs`, 7 in `tunnel.rs`, each with its mutation in
   the pull request).
+
+## The people a linked server made before invitations get their person (2026-12-20, FR-20.42, A.6.8, B40)
+
+Before B29 a linked server made people itself ("Add user"). Such a person lived only on the server; the cloud's copy
+of their membership named no person (the mirror dropped the link, with a `membership_unsanctioned` alarm), and the
+ways to change a password answered `edit_on_lgrai` for someone the cloud had no account of.
+- The Users page of a linked server has a row action, "Invite to lgrai.app" (`UsersView.vue#inviteMember`), which sends
+  `POST /org/:orgId/invite { memberId }` (`invite.controller.ts`, `invite-proposal.service.ts#proposeForMember`): an
+  `invite` item under the membership's id, flagged `existingMember`, at the member's own address.
+- The cloud (`invite-relay.service.ts#memberIdRefusal`) lifts `member_id_taken` only for such a proposal and a copy of
+  that org that names no person; one that names a person is `already_member`.
+- The server's round adopts the join (`member-join-take.service.ts#adopt`): the local person and their local
+  credentials go, the cloud's person is written as a take writes one, and their memberships here point at it. The
+  acknowledgement links the cloud's copy in place (`apply.ts#linkHeld`), and a page that brings the link first gives
+  the copy the person's address and names (`apply.ts#membership`).
+- Tests: `linked-invite.flow.test.ts`, the B40 describes, among them the journey across a cloud and a server in one
+  test (`twoSides`: each side's database waits in memory while the other acts).

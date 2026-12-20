@@ -50,6 +50,21 @@
       </template>
       <template #item.actions="{ item }">
         <v-btn icon="mdi-pencil" size="small" variant="text" @click="openDialog(item)" />
+        <!-- FR-20 B40: on a linked server, a member it made before invitations gets their lgrai.app account by one. -->
+        <v-tooltip v-if="viaCloud" :text="$t('settings.memberInvite.action')" location="top">
+          <template #activator="{ props: tip }">
+            <v-btn
+              v-cap="'invites.manage'"
+              v-bind="tip"
+              icon="mdi-account-arrow-up"
+              size="small"
+              variant="text"
+              :loading="memberInviting === String(item._id)"
+              data-testid="member-invite"
+              @click="inviteMember(item)"
+            />
+          </template>
+        </v-tooltip>
       </template>
     </v-data-table-server>
 
@@ -180,7 +195,7 @@ import { can, grantOfRole, summarize } from 'config/access'
 import InviteResultDialog, { type InviteResult } from './InviteResultDialog.vue'
 import LinkedInviteDialog from './LinkedInviteDialog.vue'
 import { inviteErrorText } from './invite-errors'
-import { userFormRefusalKey, usersPageButtons, viaCloudOf, type InviteOutcome } from './invite-admin-view'
+import { codeOf, outcomeOfAnswer, userFormRefusalKey, usersPageButtons, viaCloudOf, type InviteOutcome } from './invite-admin-view'
 import { addBody, addRefusalOf, addedKey, type AddRefusal } from './add-member-view'
 
 const { t, te } = useI18n()
@@ -206,6 +221,25 @@ function openInvite() {
   else {
     addRefusal.value = null
     inviteDialog.value = true
+  }
+}
+/** FR-20 B40: the refusals of a member's invitation that the route makes itself, each with words of this page. */
+const MEMBER_INVITE_CODES = ['member_not_found', 'member_address', 'member_invited', 'member_invite_linked_only', 'member_keeps_role']
+const memberInviting = ref<string | null>(null)
+/**
+ * FR-20 B40: invite a member this linked server made before invitations, at the address it holds for them, so that
+ * they get their lgrai.app account and keep this membership. lgrai.app refuses one it knows already.
+ */
+async function inviteMember(item: { _id: unknown }) {
+  memberInviting.value = String(item._id)
+  try {
+    const { data } = await httpClient.post(`${appStore.orgUrl()}/invite`, { memberId: String(item._id) })
+    inviteOutcome.value = outcomeOfAnswer(data)
+  } catch (e) {
+    const code = codeOf(e)
+    showError(code && MEMBER_INVITE_CODES.includes(code) ? t(`settings.memberInvite.errors.${code}`) : inviteErrorText(e, t))
+  } finally {
+    memberInviting.value = null
   }
 }
 function openAdd() {

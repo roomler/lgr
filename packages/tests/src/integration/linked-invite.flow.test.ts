@@ -1,15 +1,23 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import { randomBytes } from 'crypto'
+import { mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
 import { config } from 'config'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestOrg, createTestUser } from '../helpers/factories'
+import { builtinRoleIdOf, createTestOrg, createTestUser } from '../helpers/factories'
 import { createApiApp } from '../../../api/src/api.js'
-import { Identity, Invite, Org, OrgHome, RelayReceipt, ServerNode } from 'db/models'
+import { Identity, Invite, LocalCredential, MirrorState, Org, OrgHome, Outbox, RelayReceipt, Role, ServerNode, User } from 'db/models'
 import { mongoose } from 'db/connection'
 import { inviteDao } from 'services/dao/invite.dao'
-import { forgetAllHomes } from 'db/home/home'
+import { forgetAllHomes, homeNewOrg } from 'db/home/home'
 import { revokeNodeForOrg } from 'services/biz/node/node.service'
+import { sessionFor } from 'services/biz/auth.service'
+import { BSON, chainHash } from 'services/biz/replication/pages'
+import { applyPage } from 'services/biz/replication/apply'
+import { acknowledgementOf, applyMemberJoins, forgetJoinRound, memberJoinsTick } from 'services/biz/identity/member-join-take.service'
+import type { MemberJoinItem } from 'services/biz/identity/member-join.service'
 import { aLinkedServer, aSecondOrgOn } from './linked-server'
 
 /**
@@ -504,5 +512,409 @@ describe('the cloud: an address whose join waits for the server', () => {
 
     await Invite.updateOne({ proposalId: first.proposalId }, { $set: { 'join.state': 'ended' } })
     expect((await propose(s, proposal(s, { targetEmail: 'joined@mail.test' }))).status).toBe(200)
+  })
+})
+
+// ── B40: a person made at the shop before B29 ───────────────────────────────────────────────────
+
+/**
+ * B40: a person a linked server made itself, before B29 turned "Add user" there into an invitation. The server
+ * holds them and their membership; the cloud's copy of that membership names no person (its pages brought the
+ * link, which the mirror never applied), and the cloud has no account for them. An invitation that names the
+ * membership gives it the cloud's person, and no second membership is made, on either side.
+ */
+const SAVED = { role: config.node.role, id: config.node.id, tokenFile: config.outbox.tokenFile }
+const PW = crypto.randomUUID()
+let tmp = ''
+afterEach(() => {
+  Object.assign(config.node, { role: SAVED.role, id: SAVED.id })
+  Object.assign(config.outbox, { tokenFile: SAVED.tokenFile })
+  forgetJoinRound()
+  if (tmp) rmSync(tmp, { recursive: true, force: true })
+  tmp = ''
+})
+
+const hex = () => new mongoose.Types.ObjectId().toHexString()
+const asId = (id: unknown) => new mongoose.Types.ObjectId(String(id))
+
+/** The supervisor's node token, current, naming the cloud the test answers for. */
+function tokenFile(token = 'node-token'): string {
+  if (!tmp) tmp = mkdtempSync(join(tmpdir(), 'lgr-b40-'))
+  const file = join(tmp, 'node-token.json')
+  writeFileSync(file, JSON.stringify({ server: 'https://lgrai.test', token, expiresAt: Math.floor(Date.now() / 1000) + 60 * 86_400 }))
+  return file
+}
+const jwt = async () => ((new Elysia().use((await import('@elysiajs/jwt')).default({ name: 'jwt', secret: config.jwt.secret })) as any).decorator.jwt)
+const bearerOf = async (member: any, person: any) => (await jwt()).sign({ ...(await sessionFor(member, person)), exp: Math.floor(Date.now() / 1000) + 3600 }) as Promise<string>
+
+/** A page from the org's server carrying these memberships, continuing the mirror's chain. */
+async function sendPage(s: Server, docs: Record<string, unknown>[]) {
+  const st: any = await MirrorState.findOne({ orgId: s.oid }).lean().exec()
+  const fromSeq = st?.chainHash ? st.watermark : 0
+  const page: any = {
+    v: 1, orgId: s.oid, nodeId: s.nodeId, epoch: 1, instanceEpoch: 'instance-one', journalEpoch: 1,
+    fromSeq, toSeq: fromSeq + docs.length, prevHash: st?.chainHash ?? '', builtAt: new Date(),
+    rows: docs.map((doc, n) => ({ seq: fromSeq + n + 1, coll: 'users', id: doc._id, op: 'u', doc: new BSON.Binary(BSON.serialize(doc)) })),
+  }
+  page.chainHash = chainHash(page, page.rows)
+  return applyPage(mongoose.connection.getClient() as any, mongoose.connection.db as any, page, { nodeId: s.nodeId }) as Promise<any>
+}
+const unsanctioned = async (s: Server) => ((await MirrorState.findOne({ orgId: s.oid }).lean().exec()) as any)?.alarms?.filter((a: any) => a.kind === 'membership_unsanctioned').length ?? 0
+const copyOf = (id: unknown) => User.collection.findOne({ _id: asId(id) }) as Promise<any>
+
+/** The membership the server made before B29, as its pages carry it: the home's fields, and its local person. */
+const heldMembership = (s: Server, roleId: string, extra: Record<string, unknown> = {}) => ({
+  _id: new mongoose.Types.ObjectId(), orgId: s.oid, identityId: new mongoose.Types.ObjectId(), username: 'lena', roleId: asId(roleId),
+  operatorCode: '0007', isActive: true, createdAt: new Date(), updatedAt: new Date(), ...extra,
+})
+
+/** A person the cloud knows, who signs in with `PW`. */
+const aCloudPerson = (email = `joe-${randomBytes(3).toString('hex')}@mail.test`, firstName = 'Joe') =>
+  Identity.create({ email, firstName, lastName: 'Cloud', password: Bun.password.hashSync(PW), passwordSetBy: 'self', isActive: true }) as Promise<any>
+
+/** Route 1 for a membership the server holds, and the person who accepted it (the join, as linked-join.flow makes one). */
+async function heldAndAccepted(s: Server, memberId: unknown, who: any, extra: Record<string, unknown> = {}) {
+  const r = await propose(s, proposal(s, { proposalId: String(memberId), targetEmail: who.email, existingMember: true, ...extra }))
+  expect(r.status).toBe(200)
+  const join = { identityId: who._id, acceptedAt: new Date(), state: 'accepted' }
+  await Invite.updateOne({ proposalId: String(memberId) }, { $set: { status: 'exhausted', useCount: 1, join } })
+  return await Invite.findOne({ proposalId: String(memberId) }).lean().exec() as any
+}
+const ack = async (s: Server, items: unknown[]) => {
+  const res = await call(s.app, 'POST', '/api/node/v1/member-joins/ack', s.nodeToken, { items })
+  return { status: res.status as number, body: await res.json().catch(() => null) as any }
+}
+
+describe('B40, the cloud: an invitation that names a membership its server holds', () => {
+  it('is recorded for a copy of that organisation naming no person, or for none at all, and says so on the row', async () => {
+    const s = await aLinkedServer()
+    const held = heldMembership(s, await builtinRoleIdOf(s.oid, 'member'))
+    await sendPage(s, [held])
+    expect((await copyOf(held._id)).identityId).toBeUndefined()
+    const r = await propose(s, proposal(s, { proposalId: String(held._id), targetEmail: 'lena@shop.test', existingMember: true }))
+    expect([r.status, r.body?.state]).toEqual([200, 'recorded'])
+    expect(await Invite.findOne({ proposalId: String(held._id) }).lean().exec()).toMatchObject({ existingMember: true, targetEmail: 'lena@shop.test' })
+    // At the Control link level the cloud has no copy of it.
+    const none = await propose(s, proposal(s, { proposalId: oid(), existingMember: true }))
+    expect(none.status).toBe(200)
+    // A plain proposal is no such invitation.
+    expect((await propose(s, proposal(s))).status).toBe(200)
+    expect([await Invite.countDocuments({ orgId: s.oid }), await Invite.countDocuments({ orgId: s.oid, existingMember: true })]).toEqual([3, 2])
+  })
+
+  it('refuses a copy that names a person (already_member), another organisation\'s (member_id_taken), and any copy unnamed by the flag (member_id_taken)', async () => {
+    const s = await aLinkedServer()
+    const held = heldMembership(s, await builtinRoleIdOf(s.oid, 'member'))
+    await sendPage(s, [held])
+    const other: any = await createTestUser((await createTestOrg())._id, { identityId: undefined } as any)
+    await User.collection.updateOne({ _id: other._id }, { $unset: { identityId: 1 } })
+    const cases: Array<[Record<string, unknown>, number, string]> = [
+      [{ proposalId: String(s.anaMember._id), existingMember: true }, 409, 'already_member'],
+      [{ proposalId: String(other._id), existingMember: true }, 409, 'member_id_taken'],
+      [{ proposalId: String(held._id) }, 409, 'member_id_taken'],
+      [{ proposalId: String(held._id), existingMember: false }, 409, 'member_id_taken'],
+    ]
+    for (const [extra, status, code] of cases) {
+      const r = await propose(s, proposal(s, extra))
+      expect({ extra, answer: [r.status, r.body?.code] }).toEqual({ extra, answer: [status, code] })
+    }
+    expect(await invitesOf(s.orgId)).toHaveLength(0)
+  })
+})
+
+describe('B40, the cloud: its copy takes the person, and stays the one membership', () => {
+  it('the acknowledgement links the copy that named no person, with the person\'s address and names, and writes no second row', async () => {
+    const s = await aLinkedServer()
+    const held = heldMembership(s, await builtinRoleIdOf(s.oid, 'member'))
+    await sendPage(s, [held])
+    const joe = await aCloudPerson()
+    const row = await heldAndAccepted(s, held._id, joe)
+    const r = await ack(s, [{ joinId: String(row._id), outcome: 'joined', operatorCode: '0007' }])
+    expect(r.body).toMatchObject({ acked: 1, results: [{ result: 'moved', state: 'joined' }] })
+    expect(await copyOf(held._id)).toMatchObject({ identityId: joe._id, email: joe.email, firstName: 'Joe', lastName: 'Cloud', username: 'lena', operatorCode: '0007' })
+    expect(await User.countDocuments({ identityId: joe._id })).toBe(1)
+    // Ana, Cleo, Dora and this one.
+    expect(await User.countDocuments({ orgId: s.oid })).toBe(4)
+    // Again: the same row, present.
+    expect((await ack(s, [{ joinId: String(row._id), outcome: 'joined' }])).body).toMatchObject({ acked: 0, results: [{ result: 'already' }] })
+    expect(await User.countDocuments({ identityId: joe._id })).toBe(1)
+  })
+
+  it('links nothing for an invitation that did not name the membership, nor a copy that names another person: the join waits', async () => {
+    const s = await aLinkedServer()
+    const memberRole = await builtinRoleIdOf(s.oid, 'member')
+    // A copy naming no person, whose invitation came without the flag (written as an older cloud would have).
+    const held = heldMembership(s, memberRole)
+    await sendPage(s, [held])
+    const joe = await aCloudPerson()
+    const row = await heldAndAccepted(s, held._id, joe)
+    await Invite.updateOne({ _id: row._id }, { $unset: { existingMember: 1 } })
+    expect((await ack(s, [{ joinId: String(row._id), outcome: 'joined' }])).body.results[0].result).toBe('collision')
+    expect((await copyOf(held._id)).identityId).toBeUndefined()
+    expect((await Invite.findById(row._id).lean().exec() as any).join.state).toBe('accepted')
+    // The person of another join on a copy that names someone already.
+    const kim = await aCloudPerson()
+    const second = heldMembership(s, memberRole, { username: 'kim' })
+    await sendPage(s, [second])
+    const kimRow = await heldAndAccepted(s, second._id, kim)
+    await User.collection.updateOne({ _id: second._id }, { $set: { identityId: s.stranger._id } })
+    expect((await ack(s, [{ joinId: String(kimRow._id), outcome: 'joined' }])).body.results[0].result).toBe('collision')
+    expect((await copyOf(second._id)).identityId).toEqual(s.stranger._id)
+    expect(await User.countDocuments({ identityId: { $in: [joe._id, kim._id] } })).toBe(0)
+  })
+
+  it('a page that brings the link before the acknowledgement gives the copy the person\'s address and names, and the acknowledgement finds it present', async () => {
+    const s = await aLinkedServer()
+    const held = heldMembership(s, await builtinRoleIdOf(s.oid, 'member'))
+    await sendPage(s, [held])
+    const before = await unsanctioned(s)
+    expect(before).toBe(1)
+    const joe = await aCloudPerson()
+    const row = await heldAndAccepted(s, held._id, joe)
+    await sendPage(s, [{ ...held, identityId: joe._id, updatedAt: new Date() }])
+    expect(await copyOf(held._id)).toMatchObject({ identityId: joe._id, email: joe.email, firstName: 'Joe', lastName: 'Cloud' })
+    expect(await unsanctioned(s)).toBe(before)
+    expect((await ack(s, [{ joinId: String(row._id), outcome: 'joined' }])).body).toMatchObject({ acked: 1 })
+    expect(await User.countDocuments({ identityId: joe._id })).toBe(1)
+  })
+})
+
+// ── The server's half ────────────────────────────────────────────────────────────────────────────
+
+/** A linked server holding an org, its administrator Ana (a person the cloud knows), and Lena, made there before B29. */
+async function aShop() {
+  const org = await createTestOrg({ slug: `shop-${randomBytes(3).toString('hex')}` } as any)
+  const ana: any = await Identity.create({ email: `ana-${randomBytes(3).toString('hex')}@shop.test`, firstName: 'Ana', lastName: 'Shop', isActive: true })
+  const admin: any = await createTestUser(org._id, { role: 'admin', identityId: ana._id, email: ana.email } as any)
+  Object.assign(config.node, { role: 'master', id: 'master-abcdefghijklmnop' })
+  await homeNewOrg(String(org._id))
+  Object.assign(config.outbox, { tokenFile: tokenFile() })
+  const memberRole = await builtinRoleIdOf(org._id, 'member')
+  const lena: any = await Identity.create({ email: `lena-${randomBytes(3).toString('hex')}@shop.test`, firstName: 'Lena', lastName: 'Local', isActive: true })
+  const member: any = await createTestUser(org._id, { identityId: lena._id, email: lena.email, username: 'lena', roleId: memberRole, operatorCode: '0007' } as any)
+  await LocalCredential.create({ identityId: lena._id, kind: 'pin', verifier: '$argon2id$v=19$m=65536,t=2,p=1$c2FsdA$aGFzaA' })
+  return { org, orgId: String(org._id), ana, admin, lena, member, memberRole, app: new Elysia().use(createApiApp()) }
+}
+type Shop = Awaited<ReturnType<typeof aShop>>
+
+/** The cloud, out of reach: an older one, which has no route for invitations (404). */
+function cloudTooOld() {
+  globalThis.fetch = (async (url: any, init: any) => (String(url).startsWith('https://lgrai.test') ? new Response('not found', { status: 404 }) : realFetch(url, init))) as any
+}
+const inviteMember = async (shop: Shop, body: Record<string, unknown>) => {
+  const res = await call(shop.app, 'POST', `/api/org/${shop.orgId}/invite`, await bearerOf(shop.admin, shop.ana), body)
+  return { status: res.status as number, body: await res.json().catch(() => null) as any }
+}
+
+describe('B40, the server: an administrator invites a member it made before B29', () => {
+  it('makes one item under the membership\'s id, at the address this server holds for the member, with its role and the flag', async () => {
+    const shop = await aShop()
+    cloudTooOld()
+    const r = await inviteMember(shop, { memberId: String(shop.member._id) })
+    expect([r.status, r.body?.state]).toEqual([202, 'waiting'])
+    const item: any = await Outbox.findById(String(shop.member._id)).lean().exec()
+    expect(item.payload).toMatchObject({
+      proposalId: String(shop.member._id), orgId: shop.orgId, inviterIid: String(shop.ana._id), targetEmail: shop.lena.email,
+      assignRoleId: shop.memberRole, existingMember: true,
+    })
+    // The same address, written otherwise, is the member's.
+    await Outbox.deleteMany({})
+    expect((await inviteMember(shop, { memberId: String(shop.member._id), targetEmail: shop.lena.email.toUpperCase() })).status).toBe(202)
+  })
+
+  it('refuses another address, a role, another organisation\'s member, and a server that is not linked', async () => {
+    const shop = await aShop()
+    cloudTooOld()
+    const other = await createTestOrg()
+    await homeNewOrg(String(other._id))
+    const elsewhere: any = await createTestUser(other._id, {} as any)
+    const cases: Array<[Record<string, unknown>, number, string]> = [
+      [{ memberId: String(shop.member._id), targetEmail: 'mine@inviter.test' }, 422, 'member_address'],
+      [{ memberId: String(shop.member._id), assignRoleId: shop.memberRole }, 422, 'member_keeps_role'],
+      [{ memberId: String(elsewhere._id) }, 404, 'member_not_found'],
+    ]
+    for (const [body, status, code] of cases) {
+      const r = await inviteMember(shop, body)
+      expect({ body, answer: [r.status, r.body?.code] }).toEqual({ body, answer: [status, code] })
+    }
+    Object.assign(config.outbox, { tokenFile: '' })
+    expect((await inviteMember(shop, { memberId: String(shop.member._id) })).body?.code).toBe('member_invite_linked_only')
+    expect(await Outbox.countDocuments({})).toBe(0)
+  })
+
+  it('one item a member: a second is member_invited while the first stands, and goes once the cloud refused the first', async () => {
+    const shop = await aShop()
+    cloudTooOld()
+    expect((await inviteMember(shop, { memberId: String(shop.member._id) })).status).toBe(202)
+    expect((await inviteMember(shop, { memberId: String(shop.member._id) })).body?.code).toBe('member_invited')
+    await Outbox.updateOne({ _id: String(shop.member._id) }, { $set: { state: 'failed', answer: { status: 403, code: 'inviter_unknown' } } })
+    expect((await inviteMember(shop, { memberId: String(shop.member._id) })).status).toBe(202)
+    expect(await Outbox.findById(String(shop.member._id)).lean().exec()).toMatchObject({ state: 'queued' })
+  })
+})
+
+/** The join the cloud lists for the member's invitation, accepted by `person` (the cloud's id, the member's address). */
+const joinOf = (shop: Shop, person: { iid: string; email: string }, over: Partial<MemberJoinItem> = {}): MemberJoinItem => ({
+  joinId: hex(), orgId: shop.orgId, userId: String(shop.member._id),
+  person: { ...person, firstName: 'Lena', lastName: 'Cloud', tv: 3, active: true },
+  assignRoleId: shop.memberRole, inviterUserId: String(shop.admin._id), acceptedAt: new Date(), ...over,
+})
+/** This server's item of the member's invitation, as the route made it and the cloud recorded it. */
+const heldItem = (shop: Shop, existingMember = true) => Outbox.create({
+  _id: String(shop.member._id), orgId: shop.org._id, kind: 'invite', state: 'sent', nextAt: new Date(), attempts: 1,
+  payload: { proposalId: String(shop.member._id), orgId: shop.orgId, inviterIid: String(shop.ana._id), targetEmail: shop.lena.email, ...(existingMember ? { existingMember: true } : {}) },
+})
+
+describe('B40, the server: the join adopts the membership it named', () => {
+  it('the membership takes the cloud\'s person, its local person goes with the credentials set here, and nothing else of it changes', async () => {
+    const shop = await aShop()
+    const second = await createTestOrg({ slug: `two-${randomBytes(3).toString('hex')}` } as any)
+    await homeNewOrg(String(second._id))
+    const elsewhere: any = await createTestUser(second._id, { identityId: shop.lena._id, email: shop.lena.email, username: 'lena' } as any)
+    await heldItem(shop)
+    const iid = hex()
+    const [applied] = await applyMemberJoins([joinOf(shop, { iid, email: shop.lena.email })])
+    expect(applied).toMatchObject({ verdict: 'adopt', operatorCode: '0007' })
+    expect(acknowledgementOf([applied])).toEqual([{ joinId: applied.joinId, outcome: 'joined', operatorCode: '0007' }])
+    const m: any = await User.findById(shop.member._id).lean().exec()
+    expect(m).toMatchObject({ identityId: asId(iid), email: shop.lena.email, firstName: 'Lena', lastName: 'Cloud', username: 'lena', operatorCode: '0007', roleId: asId(shop.memberRole), isActive: true })
+    expect(await Identity.findById(iid).lean().exec()).toMatchObject({ email: shop.lena.email, tokenVersion: 3, isActive: true })
+    expect(await Identity.exists({ _id: shop.lena._id })).toBeNull()
+    expect(await LocalCredential.countDocuments({ identityId: shop.lena._id })).toBe(0)
+    // Her membership of the other organisation here follows her person: none is left naming one who is gone.
+    expect((await User.findById(elsewhere._id).lean().exec() as any).identityId).toEqual(asId(iid))
+    expect(await User.countDocuments({ identityId: shop.lena._id })).toBe(0)
+    expect(await User.countDocuments({ orgId: shop.org._id, identityId: asId(iid) })).toBe(1)
+    expect((await Outbox.findById(String(shop.member._id)).lean().exec() as any).join).toMatchObject({ outcome: 'joined', iid })
+    // The acknowledgement lost: the next round finds it present.
+    expect((await applyMemberJoins([joinOf(shop, { iid, email: shop.lena.email }, { joinId: applied.joinId })]))[0]).toMatchObject({ verdict: 'present', operatorCode: '0007' })
+    expect(await User.countDocuments({ orgId: shop.org._id })).toBe(2)
+  })
+
+  it('is no adoption without an item that named the membership, nor for a person who holds another membership of the organisation: nothing changes', async () => {
+    const shop = await aShop()
+    const before = async () => JSON.stringify({ users: await User.find().sort({ _id: 1 }).lean().exec(), people: await Identity.find().sort({ _id: 1 }).lean().exec(), pins: await LocalCredential.countDocuments() })
+    const start = await before()
+    // An item of a plain invitation (or none) under that id: the id is a membership already.
+    await heldItem(shop, false)
+    expect((await applyMemberJoins([joinOf(shop, { iid: hex(), email: shop.lena.email })]))[0]).toMatchObject({ verdict: 'refuse', reason: 'member_id_taken' })
+    await Outbox.deleteMany({})
+    expect((await applyMemberJoins([joinOf(shop, { iid: hex(), email: shop.lena.email })]))[0]).toMatchObject({ verdict: 'refuse', reason: 'member_id_taken' })
+    expect(await before()).toBe(start)
+    // The cloud's person is Ana, who holds the organisation's other membership: a second one is never made.
+    await heldItem(shop)
+    expect((await applyMemberJoins([joinOf(shop, { iid: String(shop.ana._id), email: shop.ana.email })]))[0]).toMatchObject({ verdict: 'refuse', reason: 'already_member' })
+    expect(await User.countDocuments({ identityId: shop.ana._id })).toBe(1)
+    expect((await User.findById(shop.member._id).lean().exec() as any).identityId).toEqual(shop.lena._id)
+    // A membership of another organisation under the join's id is never adopted.
+    expect((await applyMemberJoins([joinOf(shop, { iid: hex(), email: shop.lena.email }, { orgId: String((await createTestOrg())._id) })]))[0].verdict).not.toBe('adopt')
+  })
+})
+
+// ── Across a cloud and a server ──────────────────────────────────────────────────────────────────
+
+type Side = 'cloud' | 'server'
+
+/**
+ * The cloud's database and the server's, one at a time in the test's: what the other side holds waits in memory
+ * while one acts. The server reaches the cloud through `cloud`, its fetch: its own app, in its own database.
+ */
+function twoSides(s: Server, serverToken: string) {
+  const held: Record<Side, Map<string, any[]>> = { cloud: new Map(), server: new Map() }
+  let here: Side = 'cloud'
+  async function enter(side: Side) {
+    if (side === here) return
+    const db = mongoose.connection.db!
+    const out = new Map<string, any[]>()
+    for (const c of await db.collections()) {
+      const docs = await c.find({}).toArray()
+      if (!docs.length) continue
+      out.set(c.collectionName, docs)
+      await c.deleteMany({})
+    }
+    held[here] = out
+    for (const [name, docs] of held[side]) await db.collection(name).insertMany(docs)
+    if (side === 'server') {
+      Object.assign(config.node, { role: 'master', id: s.nodeId })
+      Object.assign(config.outbox, { tokenFile: serverToken })
+    } else {
+      Object.assign(config.node, { role: SAVED.role, id: SAVED.id })
+      Object.assign(config.outbox, { tokenFile: SAVED.tokenFile })
+    }
+    forgetAllHomes()
+    here = side
+  }
+  const cloud = (async (url: any, init: any = {}) => {
+    const u = new URL(String(url))
+    if (u.origin !== 'https://lgrai.test') return realFetch(url, init)
+    const back = here
+    await enter('cloud')
+    try {
+      const res = await s.app.handle(new Request(`http://localhost${u.pathname}${u.search}`, { method: init.method ?? 'GET', headers: init.headers, body: init.body }))
+      return new Response(await res.text(), { status: res.status, headers: { 'content-type': 'application/json' } })
+    } finally {
+      await enter(back)
+    }
+  }) as typeof fetch
+  return { enter, cloud }
+}
+
+describe('B40, across a cloud and a server', () => {
+  it('a person made at the shop before B29: invited by the membership they hold, accepted on the cloud, the one membership kept on both sides', async () => {
+    const s = await aLinkedServer()
+    const memberRole = await builtinRoleIdOf(s.oid, 'member')
+    const lenaEmail = `lena-${randomBytes(3).toString('hex')}@shop.test`
+    // The cloud: the server's pages brought Lena's membership, naming a person it never linked. It holds no account of hers.
+    const held = heldMembership(s, memberRole)
+    await sendPage(s, [held])
+    expect(await unsanctioned(s)).toBe(1)
+    expect(await copyOf(held._id)).toMatchObject({ email: `${String(held._id)}@inert.invalid` })
+    const moved = {
+      orgs: await Org.collection.find({ _id: s.oid }).toArray(),
+      roles: await Role.collection.find({ orgId: s.oid }).toArray(),
+      identities: await Identity.collection.find({ _id: s.ana._id }).toArray(),
+      users: await User.collection.find({ _id: s.anaMember._id }).toArray(),
+    }
+
+    // The server: what the move brought (the org, its roles, Ana), and Lena with her local person and PIN.
+    const sides = twoSides(s, tokenFile(s.nodeToken))
+    await sides.enter('server')
+    for (const [name, docs] of Object.entries(moved)) await mongoose.connection.db!.collection(name).insertMany(docs as any[])
+    await homeNewOrg(s.orgId)
+    await Identity.collection.insertOne({ _id: held.identityId, email: lenaEmail, emailVerified: false, firstName: 'Lena', lastName: 'Local', isActive: true, tokenVersion: 0 } as any)
+    await User.collection.insertOne({ ...held, email: lenaEmail, firstName: 'Lena', lastName: 'Local' } as any)
+    await LocalCredential.create({ identityId: held.identityId, kind: 'pin', verifier: '$argon2id$v=19$m=65536,t=2,p=1$c2FsdA$aGFzaA' })
+    globalThis.fetch = sides.cloud
+    const anaHere: any = await User.findById(s.anaMember._id).exec()
+    const invited = await call(s.app, 'POST', `/api/org/${s.orgId}/invite`, await bearerOf(anaHere, s.ana), { memberId: String(held._id) })
+    const answer: any = await invited.json()
+    expect([invited.status, answer.state, answer.targetEmail]).toEqual([200, 'recorded', lenaEmail])
+
+    // The cloud: Lena registers with that address, and accepts.
+    await sides.enter('cloud')
+    const lena = await aCloudPerson(lenaEmail, 'Lena')
+    const login: any = await (await call(s.app, 'POST', '/api/auth/login', undefined, { username: lenaEmail, password: PW })).json()
+    const code = new URL(answer.link).pathname.split('/').pop()
+    const accepted = await call(s.app, 'POST', `/api/invite/${code}/accept`, login.token)
+    expect(accepted.status).toBe(202)
+
+    // The server's round takes the join and acknowledges it.
+    await sides.enter('server')
+    expect(await memberJoinsTick(new Date(), sides.cloud)).toBe('acknowledged')
+    expect(await User.findById(held._id).lean().exec()).toMatchObject({ identityId: lena._id, email: lenaEmail, firstName: 'Lena', lastName: 'Cloud', username: 'lena', operatorCode: '0007', roleId: held.roleId })
+    expect((await User.find({ orgId: s.oid }, { _id: 1 }).lean().exec()).map(u => String(u._id)).sort()).toEqual([String(s.anaMember._id), String(held._id)].sort())
+    expect(await Identity.exists({ _id: held.identityId })).toBeNull()
+    expect(await LocalCredential.countDocuments({})).toBe(0)
+
+    // The cloud: its copy is that membership, now with her person, and she holds no other.
+    await sides.enter('cloud')
+    expect(await copyOf(held._id)).toMatchObject({ identityId: lena._id, email: lenaEmail, firstName: 'Lena', username: 'lena', operatorCode: '0007' })
+    expect(await User.countDocuments({ identityId: lena._id })).toBe(1)
+    expect((await Invite.findOne({ proposalId: String(held._id) }).lean().exec() as any).join.state).toBe('joined')
+    // The server's next page names her: the mirror keeps the link, and raises no alarm.
+    await sendPage(s, [{ ...held, identityId: lena._id, updatedAt: new Date() }])
+    expect((await copyOf(held._id)).identityId).toEqual(lena._id)
+    expect(await unsanctioned(s)).toBe(1)
+    expect(await User.countDocuments({ orgId: s.oid, identityId: lena._id })).toBe(1)
   })
 })

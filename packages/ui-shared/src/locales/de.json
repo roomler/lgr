@@ -1998,6 +1998,16 @@
     "roleAdminOnly": "Nur ein Administrator kann eine Rolle ändern.",
     "roleSelfBlocked": "Sie können Ihre eigene Rolle nicht ändern — bitten Sie einen anderen Administrator.",
     "inviteUser": "Benutzer einladen",
+    "memberInvite": {
+      "action": "Zu lgrai.app einladen: Ein Mitglied, das dieser Server vor den Einladungen angelegt hat, erhält sein lgrai.app-Konto und behält diese Mitgliedschaft",
+      "errors": {
+        "member_not_found": "Diese Organisation hat kein solches Mitglied.",
+        "member_address": "Ein Mitglied wird an die Adresse eingeladen, die dieser Server für es führt.",
+        "member_invited": "Dieses Mitglied hat bereits eine Einladung zu lgrai.app. Siehe Einladungen.",
+        "member_invite_linked_only": "Nur ein mit lgrai.app verbundener Server lädt ein Mitglied ein, das er führt.",
+        "member_keeps_role": "Ein Mitglied behält seine Rolle: Die Einladung nennt keine."
+      }
+    },
     "sendInvite": "Einladung senden",
     "user": "Benutzer",
     "dailyDigest": {

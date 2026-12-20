@@ -36,6 +36,13 @@ export interface IInvite extends Document {
   /** Whether global's mail went. Absent: global stopped before it knew, and a repeat answers `not_sent`. */
   mailOutcome?: 'sent' | 'not_sent'
   /**
+   * B40: the invitation names a membership its server already holds, made there before B29 for a person global
+   * never sanctioned. `proposalId` is that membership's id. Accepting it gives that membership its person and
+   * makes none: the server points it at the person, and global's copy takes the link at the acknowledgement
+   * (`apply.ts#bornMembership`).
+   */
+  existingMember?: boolean
+  /**
    * B29: the person who accepted a server's invitation, when, and where the join stands. Written on global by
    * the one conditional update of the acceptance, which also claims the use. Global makes no membership then:
    * the org's server makes it when it takes the join.
@@ -80,6 +87,7 @@ const inviteSchema = new Schema<IInvite>(
     inviterIdentityId: { type: Schema.Types.ObjectId, ref: 'Identity' },
     roleLabel: { type: String, maxlength: 120 },
     mailOutcome: { type: String, enum: ['sent', 'not_sent'] },
+    existingMember: { type: Boolean },
     // A single nested subdocument with no default: "no join" is the path's absence, which the acceptance's
     // update asks for (`join: {$exists: false}`).
     join: {

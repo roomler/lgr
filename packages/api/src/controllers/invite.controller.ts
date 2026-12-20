@@ -15,7 +15,8 @@ import { isLinkedMaster, linkedServer } from 'services/biz/node/link'
 import { joinOrgByInvite } from 'services/biz/identity/account.service'
 import { personNameOf, settleJoin } from 'services/biz/identity/member-join.service'
 import { inviteUrl, isEmailAddress, mailInvite } from 'services/biz/invite-email.service'
-import { proposeInvitation } from 'services/biz/relay/invite-proposal.service'
+import { heldMember, memberItemFree, proposeForMember, proposeInvitation } from 'services/biz/relay/invite-proposal.service'
+import { normalizeEmail } from 'services/biz/identity/email'
 import { listInvitations, withdrawInvitation } from 'services/biz/relay/invite-items.service'
 import { BEARER_REQUIRED, NOT_A_PERSON, bearerPresent, callerOf, enterOrg } from '../auth/session-answer.js'
 
@@ -26,6 +27,9 @@ async function inviteRoleDisplay(invite: Pick<IInvite, 'orgId' | 'assignRoleId'>
     : null
   return role ? roleDisplay(role) : ''
 }
+
+/** B40: an invitation for a member who has one already, waiting, recorded or accepted. */
+const MEMBER_INVITED = { code: 'member_invited', message: 'This member has an invitation to lgrai.app already: see Invitations.' }
 
 /** B29: where a join stands, and the code of why it was refused or ended (`joinReason`), never more. */
 function joinShown(join: NonNullable<IInvite['join']>): { joinState: string; joinReason?: string } {
@@ -133,6 +137,28 @@ export const inviteController = new Elysia()
       if (body.assignRole !== undefined) {
         return status(422, { code: 'legacy_role_field', message: 'Name the role by its id (assignRoleId): a legacy role (assignRole) is no longer accepted.' })
       }
+      // B40: on a linked server, an invitation that gives its person to a member this server made before B29. The
+      // member keeps the role they hold, so the body names none; anywhere else a person is made by the invitation.
+      if (body.memberId !== undefined) {
+        if (!isLinkedMaster()) return status(422, { code: 'member_invite_linked_only', message: 'Only a server linked to lgrai.app invites a member it holds.' })
+        if (body.assignRoleId !== undefined) return status(422, { code: 'member_keeps_role', message: 'A member keeps the role they hold: the invitation names none.' })
+        const member = await heldMember(orgId, body.memberId)
+        if (!member) return status(404, { code: 'member_not_found', message: 'This organization has no such member.' })
+        // Whoever accepts becomes the person of that membership, with its role: the invitation goes to the address
+        // this server holds for the member, so that an inviter never chooses who that is.
+        if (!member.address || (targetEmail !== undefined && normalizeEmail(targetEmail) !== member.address)) {
+          return status(422, { code: 'member_address', message: 'A member is invited at the address this server holds for them.' })
+        }
+        if (!(await memberItemFree(orgId, member.id))) return status(409, MEMBER_INVITED)
+        try {
+          const answer = await proposeForMember({ orgId, inviter: { id: user.id, iid: user.iid }, maxUses: body.maxUses, expiresInHours: body.expiresInHours }, member)
+          return status(answer.status, answer.body)
+        } catch (e: any) {
+          // Two at once: the other request's item stands.
+          if (e?.code === 11000) return status(409, MEMBER_INVITED)
+          throw e
+        }
+      }
       // Naming none is the org's default role (FR-27.3) when this admin may give it, else the built-in Member.
       let assignRoleId = body.assignRoleId
       if (!assignRoleId) {
@@ -185,6 +211,8 @@ export const inviteController = new Elysia()
         assignRole: t.Optional(t.Unknown()),
         assignRoleId: t.Optional(t.String()),
         expiresInHours: t.Optional(t.Number()),
+        // B40: a member of the org that a linked server made before B29.
+        memberId: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
       }),
     },
   )

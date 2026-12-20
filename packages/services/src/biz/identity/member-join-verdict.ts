@@ -8,6 +8,9 @@ import type { JoinRefusal } from './member-join.service.js'
  * - **take**: the person, then the membership, in one transaction; acknowledged `joined`.
  * - **present**: the membership under the join's id is already this person's, in this org (an
  *   acknowledgement was lost); acknowledged `joined` again.
+ * - **adopt** (B40): the membership under the join's id is one this server made before B29, and the
+ *   invitation named it (`held`): it takes the join's person in place of its local one, and no membership
+ *   is made; acknowledged `joined`.
  * - **refuse**: one of the cloud's reasons (`JOIN_REFUSALS`); acknowledged `refused`. Nothing is tried
  *   again by itself.
  * - **wait**: nothing is written and nothing acknowledged; a later round decides.
@@ -25,6 +28,8 @@ export interface JoinFacts {
   item: { state: string } | null
   /** The membership under the join's `userId`, in any org, if there is one. */
   memberRow: { orgId: string; identityId: string | null } | null
+  /** B40: this server's invite item of the join named that membership as one it held (`existingMember`). */
+  held: boolean
   /** The join's person holds another membership in the join's org. */
   otherMembership: boolean
   /**
@@ -51,6 +56,7 @@ export const RECORDED_WAITS: readonly JoinWait[] = ['address_untold', 'address_m
 export type JoinVerdict =
   | { verdict: 'take' }
   | { verdict: 'present' }
+  | { verdict: 'adopt' }
   | { verdict: 'refuse'; reason: JoinRefusal }
   | { verdict: 'wait'; why: JoinWait }
 
@@ -61,13 +67,16 @@ export function joinVerdict(join: { orgId: string; person: { iid: string } }, fa
   const row = facts.memberRow
   if (row) {
     const theirs = row.orgId === join.orgId && row.identityId !== null && row.identityId === join.person.iid
-    return theirs ? { verdict: 'present' } : { verdict: 'refuse', reason: 'member_id_taken' }
+    if (theirs) return { verdict: 'present' }
+    // B40: a membership of the join's org that the invitation named goes on to the checks below, and is adopted.
+    if (!(facts.held && row.orgId === join.orgId)) return { verdict: 'refuse', reason: 'member_id_taken' }
   }
   // Only a withdrawal refuses: after a move the new server holds no item of what the old one proposed, and an
   // item given up after 45 days was never withdrawn by anybody.
   if (facts.item?.state === 'withdrawn') return { verdict: 'refuse', reason: 'withdrawn' }
   if (facts.otherMembership) return { verdict: 'refuse', reason: 'already_member' }
-  const holder = facts.addressHeldBy
+  // The membership's own local person, whom the adoption replaces, holds the address by right.
+  const holder = facts.addressHeldBy && !(row && facts.addressHeldBy.iid === row.identityId) ? facts.addressHeldBy : null
   if (holder) {
     // A person the cloud knows has another address there now (an address is one person's on the cloud): the
     // identity feed changes it here, and a later round takes the join. Only one it does not know refuses.
@@ -78,5 +87,5 @@ export function joinVerdict(join: { orgId: string; person: { iid: string } }, fa
   // Another membership of the org has the address: the join goes on once that address is changed there, or
   // the invitation is withdrawn.
   if (facts.addressInOrg) return { verdict: 'wait', why: 'address_member' }
-  return { verdict: 'take' }
+  return row ? { verdict: 'adopt' } : { verdict: 'take' }
 }

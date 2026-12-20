@@ -31,6 +31,8 @@ export interface ProposeInviteBody {
   assignRoleId?: string
   roleLabel?: string
   expiresInHours?: number
+  /** B40: `proposalId` is the id of a membership the server holds already, whose person global never sanctioned. */
+  existingMember?: boolean
 }
 
 export type InviteRelayAnswer =
@@ -75,12 +77,28 @@ export const DEFAULT_EXPIRY_HOURS = 168
 
 /**
  * The address is a member of the org in global's copy, whether that membership is active or ended:
- * by its person, or by the membership's own address (a member not yet linked to a person).
+ * by its person, or by the membership's own address (a member not yet linked to a person). `except`: the
+ * membership the invitation names (B40), which is the one the address is for.
  */
-async function isMemberAlready(orgId: string, address: string): Promise<boolean> {
+async function isMemberAlready(orgId: string, address: string, except?: string): Promise<boolean> {
   const person: any = await Identity.findOne({ email: address }, { _id: 1 }).lean().exec()
   if (person && await User.exists({ orgId, identityId: person._id }).exec()) return true
-  return !!(await User.exists({ orgId, email: address }).collation({ locale: 'en', strength: 2 }).exec())
+  return !!(await User.exists({ orgId, email: address, ...(except ? { _id: { $ne: except } } : {}) }).collation({ locale: 'en', strength: 2 }).exec())
+}
+
+/**
+ * The id a proposal names, against global's copy of the memberships. A new person's id is no membership, in
+ * any org. B40: a membership the server held before B29 (`existingMember`) may be one, of THIS org and naming
+ * no person; at the Control link level global has no copy of it at all. One that names a person has the
+ * person global sanctioned already: there is nothing to give it, and the answer is `already_member`.
+ */
+async function memberIdRefusal(body: ProposeInviteBody): Promise<InviteRelayAnswer | null> {
+  const held: any = await User.findOne({ _id: body.proposalId }, { orgId: 1, identityId: 1 }).lean().exec()
+  if (!held) return null
+  if (body.existingMember !== true || String(held.orgId) !== body.orgId) return refuse(409, 'member_id_taken', 'That id is a membership already.')
+  // Its person is a member here already: they sign in with their lgrai.app account.
+  if (held.identityId != null) return refuse(409, 'already_member', 'That member is a member of the organization on lgrai.app already.')
+  return null
 }
 
 /**
@@ -159,16 +177,16 @@ export async function proposeInvite(node: any, body: ProposeInviteBody, now = ne
   const inviter = await inviterOf(body.orgId, body.inviterIid)
   if (!inviter) return refuse(403, 'inviter_unknown', 'The cloud does not know the inviter as an active member of that organization.')
   const address = normalizeEmail(targetEmail)
-  if (await isMemberAlready(body.orgId, address)) return refuse(409, 'already_member', 'That address is a member of the organization already.')
+  if (await isMemberAlready(body.orgId, address, body.existingMember === true ? body.proposalId : undefined)) return refuse(409, 'already_member', 'That address is a member of the organization already.')
   const live = await liveInvitationOf(body.orgId, address, body.proposalId, now)
   if (live) {
     return refuse(409, 'already_invited', 'That address has an invitation of the organization already.', {
       inviteId: String(live._id), proposalId: String(live.proposalId), expiresAt: live.expiresAt,
     })
   }
-  // The id names the membership the join will make: never one that exists, in any org (B40 lifts this
-  // for a membership whose person the cloud never sanctioned, and names the org when it does).
-  if (await User.exists({ _id: body.proposalId }).exec()) return refuse(409, 'member_id_taken', 'That id is a membership already.')
+  // The id names the membership the join will make, or (B40) the one the server holds already.
+  const taken = await memberIdRefusal(body)
+  if (taken) return taken
   const overBudget = await mailBudgetRefusal(String(node._id), now)
   if (overBudget) return overBudget
 
@@ -188,6 +206,7 @@ export async function proposeInvite(node: any, body: ProposeInviteBody, now = ne
     proposalId: body.proposalId,
     inviterIdentityId: inviter.identityId,
     ...(body.roleLabel !== undefined ? { roleLabel: body.roleLabel } : {}),
+    ...(body.existingMember === true ? { existingMember: true } : {}),
   }
   let row: any
   try {

@@ -109,7 +109,8 @@ const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   },
   edit_on_lgrai: {
     status: 409,
-    message: 'This server is linked to lgrai.app: a person’s name, email and password are changed on lgrai.app, and reach this server from there.',
+    // B40: a person this server made before invitations has no account on lgrai.app until an administrator invites them.
+    message: 'This server is linked to lgrai.app: a person’s name, email and password are changed on lgrai.app, and reach this server from there. Without an account there yet, ask an administrator here to invite you to it from the Users page.',
   },
   create_on_lgrai: {
     status: 409,

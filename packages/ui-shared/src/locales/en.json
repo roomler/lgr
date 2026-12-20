@@ -1323,6 +1323,16 @@
     "roleAdminOnly": "Only an administrator can change a role.",
     "roleSelfBlocked": "You cannot change your own role — ask another administrator.",
     "inviteUser": "Invite User",
+    "memberInvite": {
+      "action": "Invite to lgrai.app: a member this server made before invitations gets their lgrai.app account and keeps this membership",
+      "errors": {
+        "member_not_found": "This organization has no such member.",
+        "member_address": "A member is invited at the address this server holds for them.",
+        "member_invited": "This member has an invitation to lgrai.app already. See Invitations.",
+        "member_invite_linked_only": "Only a server linked to lgrai.app invites a member it holds.",
+        "member_keeps_role": "A member keeps the role they hold: the invitation names none."
+      }
+    },
     "sendInvite": "Send Invite",
     "user": "User",
     "dailyDigest": {

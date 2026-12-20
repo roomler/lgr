@@ -60,6 +60,18 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
 - No seat limit (an accepted invitation applies none) and no rule 3 (the person does not act; the owner's staff hold
   passwords an administrator set). A linked server refuses it as its Add user (`invite_only`).
 
+## A member a linked server made before invitations (FR-20 B40, #1109)
+
+- `POST /org/:orgId/invite { memberId }` on a linked server proposes an invitation whose `proposalId` IS that
+  membership's id (`existingMember` on the item and on the cloud's row), at the address the server holds for the
+  member and no other (`member_address`), with no role (`member_keeps_role`), one item a member (`member_invited`, a
+  refused one is replaced). The cloud records it only when its copy of that id is of that org and names no person.
+- ⚠ **Accepting it never makes a second membership**: the join comes back under the membership's own id and is
+  ADOPTED (`member-join-verdict.ts`), never taken: a person holding another membership of the org is refused
+  `already_member`, and the cloud's copy is linked in place (`apply.ts#linkHeld`), its `{identityId, orgId}` index
+  holding one per person. The adoption deletes the local person and their local credentials, and points every
+  membership of theirs on that server at the cloud's person; one in an org not homed there fails it.
+
 ## Each browser tab keeps its own org (the SPAs, Phase 3)
 
 - ⚠ **Never read `lgr_token` / `lgr_org` yourself.** Every SPA reads and writes its session
