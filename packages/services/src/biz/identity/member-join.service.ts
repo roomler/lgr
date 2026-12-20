@@ -145,7 +145,7 @@ export async function acceptNodeInvite(
  * B40 (mend 5): the org's home changed (a move to a server, a move back to lgrai.app: `move.service.ts#flip`,
  * `move-back.service.ts#flipBack`, in their transaction). A member's invitation that waits to be accepted names a
  * membership of the server that held the org, which no longer takes its join, so it ends (`revoked`), and with it every
- * code mailed for it (the redemption reads the invitation). A join recorded already is settled as any other
+ * code mailed for it (the redemption reads the invitation). A join recorded already is settled like every other
  * (`settleJoin`: `home_changed`). Answers how many ended.
  */
 export async function endMemberInvitations(orgId: unknown, session: ClientSession): Promise<number> {

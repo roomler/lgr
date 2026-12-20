@@ -98,6 +98,23 @@ Why each one exists, and what was built around it: [`docs/history/access.md`](..
   membership. A duplicate key in its transaction is a refusal, never a failure every round repeats. A replayed join
   (`present`) gives back no role the join gave or the adoption kept (`givenByJoin`): an administrator took it.
 - ⚠ A new join refusal code reaches the cloud first: one it does not know refuses the whole acknowledgement (`ackProblem`).
+- ⚠ **A join recorded for a person makes them shared** (mend 5): `activeMembershipsElsewhere` counts their node joins
+  in `JOIN_STATES_HELD` (`accepted`, `joined`, `ended`; not `refused`) beside their active memberships, so no org admin
+  sets their password, address or name (`identity_shared`) from the record on, and the users list marks them
+  (`peopleSharedElsewhere`). Else the admin of the one org the person works in here sets the password while the join
+  waits, and signs in as them after the adoption. The record (`acceptNodeInvite`) and an admin's edit each write the
+  person in a transaction (the record bumps `updatedAt` only while `tokenVersion` and `email` are as read), so one gives
+  way; a confirmation asks a password the person set (`hasOwnCredential`). Any new path that changes another
+  person's password, address or providers asks `canOrgAdminManageCredentials` the same way.
+- A member's invitation dies with its server's home: refused at accept and confirm once the org lives on lgrai.app
+  (`invite_invalid`, never a plain join), and ended (`revoked`) by both flips (`endMemberInvitations`). Its mail and
+  the confirmation code's are never in `EmailLog` (`log: false`); the code is stored as an HMAC keyed off
+  `config.jwt.secret`; the three-mails limit and the newest code are one conditional update of the invitation
+  (`confirmationsMailedAt`, `confirmationSeq`; a token's `seq`). `apply.ts#linkHeld` links a copy only for a join with
+  `addressProvenAt`.
+- ⚠ Known limits: the invited address is the one the server held for the member, never proven to be theirs, so
+  whoever reads that mailbox takes the membership (N3); a person-activation link mailed before mend 4's deploy carries
+  no address and answers "bad link" (N5).
 
 ## Each browser tab keeps its own org (the SPAs, Phase 3)
 

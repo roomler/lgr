@@ -1887,6 +1887,8 @@
         "experienceAtStart": "Трудов стаж при постъпване",
         "existingMember": "Член, когото сървърът вече има",
         "replacedProposalId": "Заменена покана на члена",
+        "confirmationsMailedAt": "Изпратени кодове за потвърждение",
+        "confirmationSeq": "Последен код за потвърждение",
         "expiresAt": "Изтича на",
         "expiryDate": "Срок на годност",
         "externalFromWarehouseId": "От външен склад",

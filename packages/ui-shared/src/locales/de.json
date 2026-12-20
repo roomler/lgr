@@ -2562,6 +2562,8 @@
         "experienceAtStart": "Berufserfahrung bei Eintritt",
         "existingMember": "Mitglied, das der Server bereits führt",
         "replacedProposalId": "Ersetzte Einladung des Mitglieds",
+        "confirmationsMailedAt": "Bestätigungscodes gesendet am",
+        "confirmationSeq": "Neuester Bestätigungscode",
         "expiresAt": "Läuft ab am",
         "expiryDate": "Ablaufdatum",
         "externalFromWarehouseId": "Von externem Lager",

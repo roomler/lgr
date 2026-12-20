@@ -2078,5 +2078,19 @@ ways to change a password answered `edit_on_lgrai` for someone the cloud had no 
   refused here stays refused; a re-invitation is checked before the spent item is freed; and the cloud refuses a
   member's proposal without `memberIid` when the server's pages named a person (`MirrorState.unlinkedMembers`,
   `member_person_untold`).
+- Mend round 5 (a fourth review): the admin of another organisation still held the account's credentials while a
+  member's join waited (Ana's "Add user" at Lena's address in her own org; Lena reset the password, confirmed the
+  code; until the adoption Ana's org was Lena's only membership, so Ana could set the password and later sign in as
+  Lena). Now a recorded join of any state but `refused` counts as a membership elsewhere
+  (`identity.service.ts#JOIN_STATES_HELD`), so the admin edit refuses `identity_shared` from the record on and the
+  users list marks the person; the record and the admin's edit each write the person in a transaction, so one of
+  two at once gives way; and a person whose password an admin set confirms only after setting their own. A member's
+  invitation is refused at accept and confirm once the org lives on lgrai.app, and both home flips end the open ones
+  (`member-join.service.ts#endMemberInvitations`). A raw duplicate key at a cloud acceptance is `already_member`. The
+  code is an HMAC under a key of the server's secret, neither mail is in the mail log, and the mail limit is one
+  conditional update of the invitation, which also names the one code that is tried (`confirmationSeq`). The copy
+  is linked only for a join with the proof (`apply.ts#linkHeld`). Left, by design: the invited address is the
+  server's, never proven to be the member's (whoever reads it takes the membership), and a person-activation link
+  mailed before mend 4 answers "bad link".
 - Tests: `linked-invite.flow.test.ts`, the B40 describes, among them the journey across a cloud and a server in one
   test (`twoSides`: each side's database waits in memory while the other acts).

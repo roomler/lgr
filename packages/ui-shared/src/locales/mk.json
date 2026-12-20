@@ -2562,6 +2562,8 @@
         "experienceAtStart": "Работен стаж при вработување",
         "existingMember": "Член што серверот веќе го има",
         "replacedProposalId": "Заменета покана на членот",
+        "confirmationsMailedAt": "Испратени кодови за потврда",
+        "confirmationSeq": "Последен код за потврда",
         "expiresAt": "Истекува на",
         "expiryDate": "Рок на траење",
         "externalFromWarehouseId": "Од надворешен магацин",
