@@ -2041,21 +2041,41 @@ that can be applied again) and whose documents an index holding their time field
 is never run in a handover: one that waits makes the update a restart at the quiet gate. A step of no kind, or of
 two, fails the tests of the build. A standby connects to the database without building an index or a collection;
 runs only the marked steps and holds every contract step; and runs no other step: one that waits and is not marked
-is said, with every step after it, and is not run. It checks no legal series, starts no start-up task and no
-scheduler, takes no lease, opens no fiscal device, and accepts no fiscal bridge and no other socket. On its port it
-answers only its health page, its readiness, the web app's first page and the web app's files, and refuses every
-other request with 503 before anything is read or written; on its control socket it gives only its status, its
-count of fiscal work, the setup's facts and its stop. Its status says that it stands by, since when, its version,
-and its check of itself: the database answers, every model of its version reads a document, and no step waits that
-is not marked; the check is made again when it is older than ten seconds. With no marked step to run it writes
-nothing at all. With one, it writes only that step's own additions, the migrations' lock, and the step's record,
-which the version before never reads; a checksum is never written again by a standby. A marked step runs once more
-as the API begins to serve, over only what was written since its last run began, less a minute for a write still in
-flight, found by that index and never by a scan of the collection, so that run takes seconds however long the first
-took. The supervisor tells an API to stand by with `LGR_API_MODE=standby` in its environment; a start with no such
-word is as before, and a word the API does not know is read as a standby, and said. The word to serve, with the
-leases, the bridges and the schedulers after it, and the fiscal devices the server holds over TCP are the rest of
-this block; starting a standby and handing over to it are the supervisor's ("The supervisor hands over"). (B51)
+is said, with every step after it, and then the standby runs no step at all, not the marked steps before it either.
+It checks no legal series, starts no start-up task and no scheduler, takes no lease, opens no fiscal device, and
+accepts no fiscal bridge and no other socket. On its port it answers only its health page, its readiness, the web
+app's first page and the web app's files, and refuses every other request with 503 before it is routed, so that no
+handler of it runs; on its control socket it gives only its status, its count of fiscal work, the setup's facts, its
+stop and the word to serve. Its status says that it stands by, since when, its version, and its check of itself: the
+database answers, every model of its version reads a document, and no step waits that is not marked; the check is
+made again when it is older than ten seconds. The check proves what the version reads, not what it would write. With
+no marked step to run it writes nothing at all. With one, it writes only that step's own additions, a lock of the
+marked steps' own (never the migrations' lock, which the version that serves takes at every start of its API), and
+the step's record, under an id the version before does not know: that version's runner never runs it, and its status
+lists it only as a step it does not know; a checksum is never written again by a standby. A marked step runs once
+more as the API begins to serve, over only what was written since its last run began, less a minute for a write
+still in flight, found by that index and never by a scan of the collection, so that run takes seconds however long
+the first took. A marked step is finished only once an API carrying it has said that it serves, or a start that is
+not a standby has applied it, and a finished step is never run again; one a standby ran and left unfinished is taken
+again, over what was written since, by any later run, a standby's or a start's, so that a version switched to by a
+restart after its handover was called off fills what the version before wrote meanwhile. The supervisor tells an API
+to stand by with `LGR_API_MODE=standby` in its environment; a start with no such word, or with `serve`, is as before,
+and a word the API does not know is read as a standby, and said.
+
+Told to serve on its control socket, the standby marks as lost each fiscal device the server held itself over TCP,
+runs its marked steps once more, makes the checks of the legal series that a start makes before it serves, builds the
+indexes it built none of, and says that it serves; a step that waits and is not marked refuses the word, and the API
+stays a standby. Only after its word does it finish its marked steps, start its start-up tasks and its schedulers,
+which take the leases, and open again the devices the server held, so that an API ended before its word holds no
+device and runs no scheduled job. A fiscal device's document keeps, in a field of the node that a move of the
+organisation never carries, that the server holds it over TCP: written by a person's Connect that opens it, and
+removed by a Disconnect, a Connect that fails, another holder taking it, its deactivation by its route or by an edit,
+and an edit that makes it no longer TCP or closes it for another manufacturer. On a master the API opens such a
+device again after its word to serve, and at a start that is not a standby once no live presence row of another
+process holds it, twenty seconds at most, with the Connect route's own checks and only for the organisations whose
+home is here; one that another holder has is left to it and its mark removed, and one that does not open keeps its
+mark and is not marked as failed. Starting a standby and handing over to it are the supervisor's ("The supervisor
+hands over"). (B51)
 
 **FR-20.126 — The way back at the server, the five lines of a release, and the restore refused.** After its
 confirmation and while its way back is open (FR-20.123), a person goes back to the version before at the server
