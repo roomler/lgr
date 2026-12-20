@@ -1973,7 +1973,10 @@ known good is confirmed, the dates it ran on and whether it is settled. A day is
 the machine's clock and zone, for the version whose API serves then; the day of the confirmation is the first,
 a day the machine does not run is not counted, and a clock that jumps, forwards or backwards, adds one day at
 most. The supervisor wakes the update helper for each date not yet counted, and the helper settles the version
-on the last day counted. Settle is refused, with the reason, while the version is not confirmed. A first
+on the last day counted. Settle is a person's act, logged and recorded with the operating system's user who asked
+it. It is refused, with the reason and with nothing written, while the version is not confirmed, while the
+version whose API serves is not the one the update state names as current, and while another update or a run
+of the update helper (its watch included) is in progress, after waiting briefly for either to end. A first
 install, an install over an update state that names no known good version, is settled at once, having nothing
 to go back to; an install over a known good version is never settled by the install. While the way back is
 open: the contract steps stay held at every start of the API, whatever version starts (one pointed to by hand
@@ -1982,8 +1985,13 @@ is not built; the version before stays on disk; and no version other than the cu
 whether the helper, `update apply` or a package brings it, even over a current version whose files are
 damaged, which its own package repairs. An update state that is missing where a version is installed holds as
 one that cannot be read: the contract steps are held, nothing is updated, and the status says so and how it
-ends; `lgr-server update settle` then writes a settled state for the version whose API serves, as a person's
-act, refused while no API serves or the service is pointed at another version. The supervisor's status says whether the version
+ends. There `lgr-server update settle` is a person's accepted act: it writes a settled state for the version
+whose API serves, and is refused while no API serves, while the version the service is pointed at cannot be
+read or is another, while the version that serves is not whole on disk, and until that version has run clean by
+the watch's own test (its supervisor and its API, each as long as a confirmation asks). A version settled so
+carries no proven confirmation, since no watch confirmed it: its record and the status say so. A first install
+cut after its version was put in place and before its state was saved is installed again by the same package;
+a machine that did update keeps the version before on disk, and its missing state still holds. The supervisor's status says whether the version
 that runs is confirmed and settled, the days counted and until when the way back stays open at the earliest,
 and the frame to the cloud carries the same, with the reason. A newer offer never ends it by itself. Every
 new unique index says which of three it is: the version before keeps the same rule; a guard index on a field
