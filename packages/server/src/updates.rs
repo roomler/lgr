@@ -330,14 +330,24 @@ pub fn desktop_line(root: &Root, running: &str, failed: &[String], kept: Option<
 
 /// B47 (row 21): whether the supervisor wakes the helper now for the update state's mark: an attempt
 /// whose version this supervisor runs (a switch being watched), a way back a person asked, or a way
-/// back the helper marked and has not made (the state names another version while this one, on the
-/// failed list, runs); and not within [`MARK_WAKE_EVERY`] of the last wake (`since_last`).
+/// back the helper marked and has not made, or a return to the version a person left that is saved
+/// and not made (B47 mend, F4: with no attempt, the state names another version than the one that
+/// runs, whether that one is on the failed list or not); and not within [`MARK_WAKE_EVERY`] of the
+/// last wake (`since_last`).
 pub fn mark_wake_due(state: Option<&UpdateState>, running: &str, since_last: Option<Duration>) -> bool {
     let Some(s) = state else { return false };
     let marked = s.going_back.is_some()
         || s.attempting.as_ref().is_some_and(|a| a.version == running)
-        || (s.attempting.is_none() && !s.current.is_empty() && s.current != running && s.failed.iter().any(|f| f.version == running));
+        || (s.attempting.is_none() && !s.current.is_empty() && s.current != running);
     marked && since_last.is_none_or(|d| d >= MARK_WAKE_EVERY)
+}
+
+/// B47 mend (F6): the wake, spawned at the supervisor's own start (`main.rs`) on a versioned home
+/// whose helper a service manager runs, whatever the automatic updates' settings, the HTTPS client
+/// or the boot nonce: a way back is made and watched with none of them.
+pub fn spawn_wake(root: Option<Root>, running: String, data: PathBuf) -> Option<tokio::task::JoinHandle<()>> {
+    let root = root.filter(|_| Elsewhere::here().is_none())?;
+    Some(tokio::spawn(wake_while_marked(root, running, data)))
 }
 
 /// B47: the loop of [`mark_wake_due`], for as long as the supervisor runs.
@@ -925,12 +935,8 @@ impl Updates {
             return;
         }
         let elsewhere = Elsewhere::here();
-        // B47 (row 21): the helper woken whenever the update state marks a watch and none runs.
-        if elsewhere.is_none() {
-            if let Some(root) = self.root.clone() {
-                tokio::spawn(wake_while_marked(root, self.running.clone(), self.registrar.data.clone()));
-            }
-        }
+        // B47 (row 21): the helper is woken whenever the update state marks a watch and none runs:
+        // by the supervisor's own start (`spawn_wake`, B47 mend F6), not here.
         let mut deferrals: Deferrals = std::fs::read_to_string(&self.deferrals_file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         let (mut last_offer, mut candidate): (Option<Instant>, Option<Candidate>) = (None, None);
         // The version, when (to space the wakes), and when by the wall clock (to compare with the
@@ -1520,8 +1526,30 @@ mod tests {
         assert_eq!((w["goingBack"]["left"].as_str(), w["goingBack"]["to"].as_str(), w["waysBack"].as_u64()), (Some("0.1.17"), Some("0.1.16"), Some(1)));
         let returned = back.returned_to_left(&mark, "its API exited 3 times within 10 minutes", 2);
         assert!(!mark_wake_due(Some(&returned), "0.1.17", None), "the return ends the mark");
+        // B47 mend (F4): the return saved and not made (the helper ended in its wait or its stop): the
+        // version gone back to still runs, on no failed list, and the helper is woken to make it.
+        assert!(!returned.failed.iter().any(|f| f.version == "0.1.16"));
+        assert!(mark_wake_due(Some(&returned), "0.1.16", None), "the return saved and not made");
         let w = way_back_of(Some(&returned), "0.1.17", None);
         assert!(w["goingBack"].is_null());
         assert!(w["returned"]["said"].as_str().unwrap().starts_with("the way back to 0.1.16 failed (its API exited 3 times within 10 minutes): the server returned to 0.1.17"), "{w}");
+    }
+
+    /// B47 mend (F6): the wake is spawned by the supervisor's own start, in the block that starts the
+    /// API, and not by the automatic updates (`Updates::run`), which start only with the HTTPS client,
+    /// the boot nonce and valid update settings: a way back is made and watched with none of them.
+    #[test]
+    fn the_wake_starts_with_the_supervisor_whatever_the_update_settings() {
+        let indent = |src: &str, needle: &str| {
+            let at = src.find(needle).unwrap_or_else(|| panic!("{needle} is not in main.rs"));
+            let line = &src[src[..at].rfind('\n').map_or(0, |i| i + 1)..at];
+            line.len() - line.trim_start().len()
+        };
+        let main = include_str!("main.rs");
+        assert_eq!(indent(main, "updates::spawn_wake("), indent(main, "sup.add(api);"), "beside the API's start, in no branch of the update settings");
+        assert!(main.find("updates::spawn_wake(").unwrap() > main.find("sup.add(api);").unwrap());
+        let src = include_str!("updates.rs");
+        let run = &src[src.find("pub async fn run(self: Arc<Self>").unwrap()..src.find("mod tests {").unwrap()];
+        assert!(!run.contains("wake_while_marked("), "Updates::run does not start the wake");
     }
 }

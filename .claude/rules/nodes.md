@@ -63,22 +63,44 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   (`UpdateState::keep`) until the mark ends. Every run takes the watch up (`Resumed::Back`, `helper.rs#back_watch`);
   the mark ends when the version gone back to passes (`back_made`: it is known good and settled again) or with the
   return (`returned_to_left`), which is saved before the pointers move, so it is made once.
-- ⚠ The first start after a return names the version left among the failed versions (`migration_hold.rs#decide`,
-  `Returned.steps_again`) until the helper's watch of that start ends (`return_watched`): its steps are applied
-  again then, and not at the start after it.
+- ⚠ **A person's way back is watched by the update's FULL numbers** (`helper.rs#back_numbers`: five clean minutes,
+  three crashes in ten) and is never confirmed before the crash window has passed (`Watch::at_least`): a confirmation
+  settles it, drops `previous` and prunes the version left, and a version before that crashes at minute 6 would then
+  leave nothing to return to. Never cap it as `watch_after_a_way_back` does.
+- ⚠ The first start after a return names the version left among the failed versions (`migration_hold.rs#decide_after`,
+  `Returned.steps_again`) until the helper's watch of that start ends (`return_watched`), or until the supervisor
+  has recorded that start's API serving with the steps applied again (`<data>/state/steps-again.json`,
+  `migration_hold.rs#AgainDone`, keyed on the return's `at`). The record is what ends it: a return whose watch never
+  ends (a restart of the machine, the helper ended, a failure after its save) leaves `steps_again` in the state, and
+  no later run has a mark to clear it by. A respawn of the API within one supervisor run has the same environment
+  and applies them again (idempotent steps).
 - ⚠ The supervisor that runs during the mark is the version gone back to's: only a B47 supervisor wakes the
   helper for a mark (`updates.rs#mark_wake_due`, every 15 s, a minute apart); an older one leaves it to the
-  service's next start.
+  service's next start. The wake is spawned at the supervisor's own start (`updates.rs#spawn_wake`, `main.rs`
+  beside the API's start), never inside `Updates::run`, which needs the HTTPS client, the boot nonce and valid
+  update settings. It wakes too while, with no attempt, the state names another version than the one that runs
+  (a return saved and not made).
+- ⚠ **An unreadable `HOME.json` refuses** the way back, `update apply` and `update status`'s answer for `update back`,
+  naming the file (`ReleaseLines::read(...)?`): never `unwrap_or_default()`, which reads it as a release that says
+  nothing.
 - ⚠ The five lines of a release are written by `scripts/assemble-server-home.ts` from `packages/server/release.json`
   (`readsBack`, `oldestDesktop`, read whole or refused: a release is never cut without them) and read by the helper
   as `install.rs#ReleaseLines`, never by `HomeManifest`, whose test literals other blocks hold. Bump `readsBack` with
   the release: `unit/release-lines.test.ts` fails one that is not older than `Cargo.toml`'s version.
+- ⚠ **A written gate: a release whose `oldestDesktop` is set is promoted on global only once every master runs 0.1.16
+  (B47's first release) or later.** Global's offer (`server-release.service.ts`) knows neither the line, inside the
+  signed bundle, nor the asking master's version, and a master before B47 never reads the line. Check the masters'
+  `homeVersion` on global first.
 - ⚠ The gate reads the fifth line from the newest version on disk above the one that runs and not failed, and keeps
   it for its offer (`state/update-desktop-need.json`); a till with no reported `appVersion` counts as below it.
   `update apply` asks the tills only when the release has the line, and with no API answer switches.
 - ⚠ The backup before an update is restored by a Replace only when nothing in its sections is newer than it
-  (`services/biz/backup/restore-newer.ts`, the restore's own `AuditLog` not counted); a Merge and a night's backup
-  are never refused for it.
+  (`services/biz/backup/restore-newer.ts`, the restore's own audit entries not counted); a Merge and a night's backup
+  are never refused for it. It counts from the manifest's `startedAt`, taken before the first section is read, never
+  from `createdAt`, stamped after the last: a sale booked during the backup is in no section. It knows the backup by
+  the manifest's `reason: 'pre-update'`, not its file name; a bundle with neither field (older) named `pre-update-`
+  is refused, since it says not when it began. A model that says when a document was written under another name is
+  in `WRITTEN_AT` (`AuditLog.timestamp`, `FencedImportItem.at`).
 
 ## The two-node harness (FR-20 plan Part F.2, step T-1)
 

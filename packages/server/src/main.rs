@@ -602,10 +602,19 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
             held.extend(api.log.clone());
             // #980: a start the update helper watches holds the contract migrations, until it is confirmed.
             let holds = migration_hold::held_by(&api.env);
+            // B47 mend (F1): a start that applies a return's steps again, recorded once its API serves.
+            let again = install::Root::here().and_then(|root| migration_hold::again_given(&api.env, &install::UpdateState::load(&root)));
             sup.add(api);
             sup.set_api_control(front.socket.clone(), front.secret.clone());
             if let (Some(version), Some(root)) = (holds, install::Root::here()) {
                 sup.add_service(tokio::spawn(migration_hold::run(sup.clone(), root, version)));
+            }
+            if let Some(done) = again {
+                sup.add_service(tokio::spawn(migration_hold::record_again(sup.clone(), migration_hold::again_file(&paths.data), done)));
+            }
+            // B47 mend (F6): the helper woken while the update state marks a watch, whatever the update settings.
+            if let Some(wake) = updates::spawn_wake(install::Root::here(), updates::running_version(&paths), paths.data.clone()) {
+                sup.add_service(wake);
             }
             sup.add_service(tokio::spawn(logs::run(held, mongod_plan, log_limits, logs::EVERY)));
 

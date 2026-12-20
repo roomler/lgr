@@ -23,9 +23,14 @@ export interface MisreadStep {
   appVersion: string
 }
 
-/** The versions gone back from, as the supervisor names them to the API. */
+/**
+ * The versions gone back from, as the supervisor names them to the API, but the version that runs
+ * (`LGR_SERVER_VERSION`). B47 mend: the first start after a return names the version returned to among them, so its
+ * own steps are applied again; it reads them in its own meaning, and they are no step it misreads.
+ */
 export function versionsGoneBackFrom(env: Record<string, string | undefined> = process.env): string[] {
-  return (env.LGR_MIGRATIONS_FAILED_VERSIONS ?? '').split(',').map(v => v.trim()).filter(Boolean)
+  const runs = (env.LGR_SERVER_VERSION ?? '').trim()
+  return (env.LGR_MIGRATIONS_FAILED_VERSIONS ?? '').split(',').map(v => v.trim()).filter(v => v && v !== runs)
 }
 
 /** The steps the versions gone back from applied, in the order they were applied. None when no version is gone back from. */

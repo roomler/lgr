@@ -576,7 +576,8 @@ pub struct Returned {
     /// What the watch of the version gone back to saw.
     pub reason: String,
     /// The steps `version` had applied are applied again at the first start after the return
-    /// (`migration_hold::decide` names it), until the helper's watch of that start has ended.
+    /// (`migration_hold::decide` names it), until the helper's watch of that start has ended, or the
+    /// supervisor has recorded that start's API serving with them applied (`migration_hold::AgainDone`).
     pub steps_again: bool,
 }
 

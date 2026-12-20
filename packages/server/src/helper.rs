@@ -181,6 +181,9 @@ pub struct Watch {
     /// until when (on the caller's clock) its wait hint holds the watch still: from the time that
     /// checkpoint of that process was first seen.
     stop_hint: Option<((Option<u32>, u32), u64)>,
+    /// B47 mend (F2): no confirmation before this many seconds of the watch's clock, however clean the
+    /// run: a person's way back is watched through the whole crash window ([`back_numbers`]). 0: none.
+    at_least: u64,
 }
 
 /// B44: the longest stop of the service the watch counts nothing for, the ceiling of every pause for
@@ -267,7 +270,14 @@ impl Watch {
             stopped_secs: 0,
             stopping_since: None,
             stop_hint: None,
+            at_least: 0,
         }
+    }
+
+    /// B47 mend (F2): confirmed no sooner than `secs` into the watch ([`back_numbers`]).
+    pub fn at_least(mut self, secs: u64) -> Self {
+        self.at_least = secs;
+        self
     }
 
     /// B44 W5 (F7 of the review of #1367): whether the service's stop is still within the wait hint
@@ -409,7 +419,7 @@ impl Watch {
                         return failed;
                     }
                 }
-                if ran_clean(t, h.uptime_secs, h.api_serving_secs) {
+                if ran_clean(t, h.uptime_secs, h.api_serving_secs) && now >= self.at_least {
                     return Verdict::Confirmed;
                 }
             }
@@ -502,12 +512,26 @@ fn health_from(s: &serde_json::Value) -> Option<Health> {
 }
 
 fn watch(t: &Tuning, expected: &str) -> Verdict {
+    watch_at_least(t, expected, 0)
+}
+
+/// B47 mend (F2): the numbers of the watch of a way back a person asked, and how long it lasts at
+/// least: the update's own (five clean minutes, three crashes in ten), never confirmed before the
+/// crash window has passed, and with a deadline never shorter than that window. A version before
+/// that serves its five minutes and then crashes three times within ten (the design's row 65) is
+/// returned from, while the version left is still on disk.
+fn back_numbers(t: &Tuning) -> (Tuning, u64) {
+    (Tuning { deadline_secs: t.deadline_secs.max(t.crash_window_secs + 30), ..*t }, t.crash_window_secs)
+}
+
+/// [`watch`], confirmed no sooner than `at_least` seconds into it ([`Watch::at_least`]).
+fn watch_at_least(t: &Tuning, expected: &str, at_least: u64) -> Verdict {
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => return Verdict::Failed(format!("no runtime to watch with: {e}")),
     };
     let started = Instant::now();
-    let mut w = Watch::new(expected);
+    let mut w = Watch::new(expected).at_least(at_least);
     loop {
         if STOP.load(Ordering::SeqCst) {
             return Verdict::Wait;
@@ -1356,8 +1380,9 @@ pub fn run(root: &Root) -> Result<()> {
                 Turn::Done => return Ok(()),
                 // B47: the watch of a way back a person asked, taken up; this run looks for no update.
                 Turn::Back(mark) => {
-                    let after = Tuning { clean_secs: t.clean_secs.min(120), ..t };
-                    let end = back_watch(root, &mark, &Live, &mut |version| watch(&after, version), &install::now_secs)?;
+                    // B47 mend (F2): by the update's full numbers, through the whole crash window.
+                    let (after, at_least) = back_numbers(&t);
+                    let end = back_watch(root, &mark, &Live, &mut |version| watch_at_least(&after, version, at_least), &install::now_secs)?;
                     tracing::info!(?end, left = %mark.left, to = %mark.to, "the watch of a way back a person asked ended");
                     return Ok(());
                 }
@@ -1694,7 +1719,8 @@ fn back_with(root: &Root, world: &dyn World, asked: BackAsked) -> Result<Option<
     let state = UpdateState::load(root)?;
     let to = state.back_to().map_err(|why| anyhow::anyhow!("not gone back: {why}"))?;
     install::verify_home(&root.version_dir(&to)).with_context(|| format!("not gone back: {to}, the version before, is not whole on disk"))?;
-    let lines = install::ReleaseLines::read(&root.version_dir(&state.current)).unwrap_or_default();
+    // B47 mend (N2): a HOME.json that cannot be read refuses, naming the file: its fourth line is unknown.
+    let lines = install::ReleaseLines::read(&root.version_dir(&state.current)).map_err(|e| anyhow::anyhow!("not gone back: {e:#}, so whether {to} reads what {} wrote is not known", state.current))?;
     if let Some(why) = lines.back_refused(&state.current, &to) {
         anyhow::bail!("not gone back: {why}");
     }
@@ -2259,7 +2285,8 @@ fn switch_by_hand(root: &Root, version: &str, data: &Path, no_backup: bool, worl
     };
     // B47 (FR-20.126, row 30): the fifth line, judged as the gate judges it, which `update apply` does
     // not ask. Before the backup and the state: a refusal changes nothing.
-    let lines = install::ReleaseLines::read(&root.version_dir(version)).unwrap_or_default();
+    // B47 mend (N2): a HOME.json that cannot be read refuses, naming the file: its lines are unknown.
+    let lines = install::ReleaseLines::read(&root.version_dir(version)).map_err(|e| anyhow::anyhow!("{version} is on disk{}, and not switched to: {e:#}, so the desktop app it needs is not known", on_disk_until(&state, version)))?;
     match desktop_judged(version, &lines, &|| world.tills()) {
         Desktops::Refused(why) => anyhow::bail!("{version} is on disk{}, and not switched to: {why}", on_disk_until(&state, version)),
         Desktops::Unasked(word) => println!("{word}"),
@@ -2429,9 +2456,11 @@ pub fn status(json: bool) -> Result<i32> {
 fn back_line(root: &Root, state: &UpdateState) -> String {
     match state.back_to() {
         Err(why) => format!("no: {why}"),
-        Ok(to) => match install::ReleaseLines::read(&root.version_dir(&state.current)).unwrap_or_default().back_refused(&state.current, &to) {
-            Some(why) => format!("refused: {why}"),
-            None => format!("to {to}, by a restart (`lgr-server update back`)"),
+        // B47 mend (N2): a HOME.json that cannot be read refuses, naming the file.
+        Ok(to) => match install::ReleaseLines::read(&root.version_dir(&state.current)).map(|l| l.back_refused(&state.current, &to)) {
+            Err(e) => format!("refused: {e:#}"),
+            Ok(Some(why)) => format!("refused: {why}"),
+            Ok(None) => format!("to {to}, by a restart (`lgr-server update back`)"),
         },
     }
 }
@@ -2604,6 +2633,32 @@ mod tests {
         assert_eq!(w.step(8, up_linux(11, 0), healthy(2), &T), Verdict::Wait);
         assert_eq!(w.step(200, up_linux(11, 0), healthy(194), &T), Verdict::Wait);
         assert_eq!(w.step(310, up_linux(11, 0), healthy(304), &T), Verdict::Confirmed);
+    }
+
+    /// B47 mend (F2): a person's way back is watched by the update's full numbers and through the whole
+    /// crash window: a version before that serves its five clean minutes and then crashes three times
+    /// within ten is not confirmed and fails (the return, the version left still on disk); one that
+    /// runs clean is confirmed at ten minutes, not at five.
+    #[test]
+    fn a_way_back_a_person_asked_is_watched_through_the_crash_window_by_the_full_numbers() {
+        let (bt, at_least) = back_numbers(&T);
+        assert_eq!((bt.clean_secs, bt.crash_limit, bt.crash_window_secs, at_least), (300, 3, 600, 600));
+        // Crashes at 2 to 10 minutes: at 130 s, then five clean minutes (to 431 s), then at 500 s and 590 s.
+        let mut w = Watch::new(V).at_least(at_least);
+        assert_eq!(w.step(5, up(10), healthy(5), &bt), Verdict::Wait);
+        assert_eq!(w.step(130, up(11), healthy(0), &bt), Verdict::Wait);
+        assert_eq!(w.step(431, up(11), healthy(301), &bt), Verdict::Wait, "five clean minutes are not enough inside the window");
+        assert_eq!(w.step(500, up(12), healthy(0), &bt), Verdict::Wait);
+        assert!(matches!(w.step(590, up(13), healthy(0), &bt), Verdict::Failed(r) if r.contains("restarted 3 times")));
+        // Clean all the way: confirmed at ten minutes, not before.
+        let mut w = Watch::new(V).at_least(at_least);
+        assert_eq!(w.step(310, up(10), healthy(310), &bt), Verdict::Wait);
+        assert_eq!(w.step(599, up(10), healthy(599), &bt), Verdict::Wait);
+        assert_eq!(w.step(600, up(10), healthy(600), &bt), Verdict::Confirmed);
+        // A tuning whose deadline is shorter than its window still lets a clean run through.
+        let (short, at) = back_numbers(&Tuning { deadline_secs: 400, crash_window_secs: 900, ..T });
+        let mut w = Watch::new(V).at_least(at);
+        assert_eq!(w.step(901, up(10), healthy(901), &short), Verdict::Confirmed);
     }
 
     /// #1062: the time another version answers is one process's. An operator who restarts the
@@ -3624,6 +3679,8 @@ mod tests {
         state: std::cell::RefCell<Option<Vec<u8>>>,
         /// B47: the tills the API names, or None for an API that gives no answer.
         tills: Option<Vec<crate::updates::Till>>,
+        /// B47 mend (F1): the stop for a switch fails, as a service that does not stop does.
+        fail_stop: bool,
     }
 
     impl Recorded {
@@ -3640,6 +3697,7 @@ mod tests {
                 asked: Default::default(),
                 state: std::cell::RefCell::new(std::fs::read(root.state_file()).ok()),
                 tills: Some(vec![]),
+                fail_stop: false,
             }
         }
 
@@ -3713,6 +3771,9 @@ mod tests {
         }
         fn stop_for_switch(&self) -> Result<()> {
             self.note("stop");
+            if self.fail_stop {
+                anyhow::bail!("the service did not stop");
+            }
             Ok(())
         }
         fn point_service(&self, _root: &Root, version: &str, _data: &Path, first: bool) -> Result<()> {
@@ -4827,6 +4888,70 @@ mod tests {
         assert_eq!(world.asked(), Vec::<String>::new());
     }
 
+    /// B47 mend (F1): the start after a return, as the supervisor decides it, with its record
+    /// (`migration_hold::AgainDone`) in `data`. Named: whether the steps of `version` are applied again.
+    fn named_again(root: &Root, data: &Path, version: &str) -> bool {
+        let done = crate::migration_hold::AgainDone::load(&crate::migration_hold::again_file(data));
+        crate::migration_hold::decide_after(&UpdateState::load(root), version, done.as_ref()).failed.iter().any(|v| v == version)
+    }
+
+    /// B47 mend (F1): what the supervisor does at that start: the record it owes, written once its API
+    /// answers that it applied the steps again and serves.
+    fn served(root: &Root, data: &Path, version: &str) {
+        let env: std::collections::BTreeMap<String, String> = [("LGR_SERVER_VERSION", version), (crate::migration_hold::FAILED_ENV, version)].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let done = crate::migration_hold::again_given(&env, &UpdateState::load(root)).expect("a start after a return owes its record");
+        let body = format!(r#"{{"ok":true,"migrations":{{"failedVersions":["{version}"]}}}}"#);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(crate::migration_hold::record_when_served(&crate::migration_hold::again_file(data), &done, Duration::from_millis(1), || {
+            let body = body.clone();
+            async move { Ok((200, body)) }
+        }));
+    }
+
+    /// B47 mend (F1): a return whose watch never ends leaves `steps_again` in the state, and no later run
+    /// of the helper finds a mark to clear it by: the return's start stopped inside its watch (a restart
+    /// of the machine, an OS stop, the helper ended), or the return saved and then cut by a failure of
+    /// its stop. The first start of the version returned to applies its steps again; once its API has
+    /// served, the supervisor's record stands, and no start after it applies them again.
+    #[test]
+    fn a_return_whose_watch_never_ends_applies_the_steps_again_at_one_start_only() {
+        // A stop inside the return's watch.
+        let (_dir, root, _) = back_open();
+        let data = tempfile::tempdir().unwrap();
+        let world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
+        back_as(&root, &world, &[true], Quiet::Idle).0.unwrap().unwrap();
+        let mark = UpdateState::load(&root).unwrap().going_back.unwrap();
+        let world = Recorded { service: Some("1.0.0".into()), ..Recorded::on(&root) };
+        let end = back_watch(&root, &mark, &world, &mut |v| if v == "1.0.0" { Verdict::Failed("its API exited 3 times within 10 minutes".into()) } else { Verdict::Wait }, &|| 80).unwrap();
+        assert_eq!(end, BackEnd::Returned(Verdict::Wait));
+        assert!(UpdateState::load(&root).unwrap().returned.unwrap().steps_again, "no watch ended: the state still names it");
+        let world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
+        assert_eq!(turn(&root, &world, &mut |_| panic!("nothing to make")).unwrap(), Turn::Nothing, "no mark for a later run to take up");
+        assert!(named_again(&root, data.path(), "1.1.0"), "the first start applies them again");
+        served(&root, data.path(), "1.1.0");
+        for start in 2..5 {
+            assert!(!named_again(&root, data.path(), "1.1.0"), "start {start} applies nothing again");
+        }
+
+        // A failure after the return was saved: its stop.
+        let (_dir, root, _) = back_open();
+        let data = tempfile::tempdir().unwrap();
+        let world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
+        back_as(&root, &world, &[true], Quiet::Idle).0.unwrap().unwrap();
+        let mark = UpdateState::load(&root).unwrap().going_back.unwrap();
+        let world = Recorded { service: Some("1.0.0".into()), fail_stop: true, ..Recorded::on(&root) };
+        assert!(back_watch(&root, &mark, &world, &mut |_| Verdict::Failed("its API exited 3 times within 10 minutes".into()), &|| 80).is_err());
+        let s = UpdateState::load(&root).unwrap();
+        assert!(s.going_back.is_none() && s.returned.as_ref().unwrap().steps_again, "saved, and not made");
+        // The next run makes the return from the state, watches it as a way back made now, and is ended there.
+        let world = Recorded { service: Some("1.0.0".into()), ..Recorded::on(&root) };
+        assert_eq!(turn(&root, &world, &mut |_| {}).unwrap(), Turn::Done);
+        assert!(UpdateState::load(&root).unwrap().returned.unwrap().steps_again);
+        assert!(named_again(&root, data.path(), "1.1.0"));
+        served(&root, data.path(), "1.1.0");
+        assert!(!named_again(&root, data.path(), "1.1.0"), "the start after it applies nothing again");
+    }
+
     /// B47: a way back whose version before passes the watch: the mark ends, it is the known good
     /// version again, settled as it was, and its helper runs; the version left, failed, is pruned.
     #[test]
@@ -4884,5 +5009,39 @@ mod tests {
         assert!(no_way_back_word("1.1.0", &lines, "1.0.0").unwrap().starts_with("1.1.0 cannot be gone back from once it serves"));
         assert_eq!(no_way_back_word("1.1.0", &lines, "1.0.1"), None);
         assert_eq!(no_way_back_word("1.1.0", &install::ReleaseLines::default(), "0.1.0"), None);
+    }
+
+    /// B47 mend (N2): a HOME.json whose lines cannot be read is never read as a release that says
+    /// nothing: the way back, `update apply` and `update status`'s answer for `update back` refuse,
+    /// naming the file, and nothing is written.
+    #[test]
+    fn an_unreadable_home_refuses_the_way_back_the_apply_and_the_judgement_naming_the_file() {
+        let damage = |root: &Root, version: &str| {
+            let file = root.version_dir(version).join(install::MANIFEST);
+            let mut home: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            home["readsBack"] = serde_json::json!(5);
+            std::fs::write(&file, home.to_string()).unwrap();
+        };
+        let (_dir, root, open) = back_open();
+        damage(&root, "1.1.0");
+        let before = std::fs::read(root.state_file()).unwrap();
+        let world = Recorded { service: Some("1.1.0".into()), ..Recorded::on(&root) };
+        let (r, words) = back_as(&root, &world, &[true], Quiet::Idle);
+        let why = format!("{:#}", r.unwrap_err());
+        assert!(why.starts_with("not gone back: ") && why.contains("HOME.json"), "{why}");
+        assert!(words.is_empty(), "refused before the question");
+        assert_eq!(world.asked(), Vec::<String>::new());
+        assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
+        let line = back_line(&root, &open);
+        assert!(line.starts_with("refused: ") && line.contains("HOME.json"), "{line}");
+
+        let (_dir, root) = installed(&HOMES, &runs("1.0.0"));
+        damage(&root, "1.1.0");
+        let before = std::fs::read(root.state_file()).unwrap();
+        let world = Recorded { tills: Some(vec![]), ..Recorded::on(&root).saying(Data::said("7.0")) };
+        let why = format!("{:#}", switch_by_hand(&root, "1.1.0", Path::new("data"), false, &world).unwrap_err());
+        assert!(why.contains("not switched to") && why.contains("HOME.json"), "{why}");
+        assert!(!world.asked().iter().any(|a| a == "backup" || a == "stop"), "nothing is done");
+        assert_eq!(std::fs::read(root.state_file()).unwrap(), before);
     }
 }

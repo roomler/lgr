@@ -2049,3 +2049,14 @@ confirmed or not, and the update says before it installs that it cannot be gone 
 while a till registered to the server and not revoked runs below the fifth (the API's `desktopApps`), counting each
 window toward the alarm with the till named, and `update apply` refuses naming the till, or switches with no API to
 ask. A Replace from the backup taken before an update is refused while anything in it is newer.
+
+The mend round of #1410, after a fresh review: a person's way back is watched by the update's full numbers through the
+whole ten-minute crash window, not two clean minutes, so a version before that crashes at minute 6 is still returned
+from while the version left is on disk. A return whose own watch never ends (a restart of the machine inside it, the
+helper ended, a failure after its save) no longer applies its steps again at every start: the supervisor records the
+first start whose API served with them applied (`state/steps-again.json`). The supervisor wakes the helper whatever
+the update settings, and also for a return saved and not made. The restore counts from the time the backup began
+(`startedAt` in the manifest), knows a backup before an update by its manifest's `reason`, counts the audit trail but
+the restore's own entries, and an import's items by `at`. An unreadable `HOME.json` refuses rather than reading as a
+release that says nothing, and the API's `misread` leaves out the steps of the version that runs. Promoting a release
+whose `oldestDesktop` is set waits, by a written gate, until every master runs B47 or later.

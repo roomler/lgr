@@ -34,6 +34,13 @@ const CHROME: Record<Target, string | null> = { 'windows-x64': 'win64', 'linux-x
  * release's five lines: the oldest version that reads what it writes while it is not settled (`readsBack`; with no
  * other word, the release before), and the oldest desktop app it needs (`oldestDesktop`, `null` for none in
  * particular). Read whole or refused: a release is never cut without its five lines.
+ *
+ * ⚠ A written gate (B47 mend, F5): a release whose `oldestDesktop` is set is promoted on global
+ * (`SERVER_RELEASE_VERSION`) only once every master runs 0.1.16, the first release built with B47, or later. Only a
+ * B47 helper and gate read the line; global's offer (`server-release.service.ts`) knows neither the line, which is
+ * inside the signed bundle, nor the version of the master that asks, so a master from before B47 would install it
+ * with a till below it. Check the masters' versions on global's node status (`homeVersion`) first; a master below
+ * 0.1.16 updates to a release without the line first.
  */
 export const RELEASE_FILE = join(ROOT, 'packages', 'server', 'release.json')
 

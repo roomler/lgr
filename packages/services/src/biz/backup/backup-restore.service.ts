@@ -883,7 +883,7 @@ export async function applyRestore(
       const blocked = await replaceBlockedReason(orgId, {
         from: manifest.coversFrom ? new Date(manifest.coversFrom) : undefined, to: manifest.coversTo ? new Date(manifest.coversTo) : undefined,
       })
-      const refused = blocked ?? await (await import('./restore-newer.js')).refusedForNewer(orgId, resolved.filename, byCollection.keys(), manifest.createdAt)   // FR-20.126 (B47)
+      const refused = blocked ?? await (await import('./restore-newer.js')).refusedForNewer(orgId, resolved.filename, byCollection.keys(), manifest)   // FR-20.126 (B47)
       if (refused) throw new Error(refused)
     }
 

@@ -71,7 +71,14 @@ impl Decision {
 ///
 /// ⚠ `version` is the supervisor's own (`config.rs#update_env`), which is the API's it starts until a
 /// handover makes them two: B52 judges it by the API's (the design's row 87).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn decide(state: &anyhow::Result<UpdateState>, version: &str) -> Decision {
+    decide_after(state, version, None)
+}
+
+/// [`decide`], with the supervisor's record of a start that applied a return's steps again and served
+/// ([`AgainDone`], `config.rs#update_env`): that return's version is not named again.
+pub fn decide_after(state: &anyhow::Result<UpdateState>, version: &str, done: Option<&AgainDone>) -> Decision {
     match state {
         Err(_) => Decision { hold: true, failed: vec![] },
         Ok(s) => Decision {
@@ -85,7 +92,7 @@ pub fn decide(state: &anyhow::Result<UpdateState>, version: &str) -> Decision {
                 .iter()
                 .map(|f| f.version.clone())
                 .filter(|v| !v.is_empty() && v != version)
-                .chain(steps_again(s, version))
+                .chain(steps_again(s, version, done))
                 .collect(),
         },
     }
@@ -93,8 +100,108 @@ pub fn decide(state: &anyhow::Result<UpdateState>, version: &str) -> Decision {
 
 /// B47: `version`, when it is the one a return went to and the first start after the return has not
 /// yet been watched to its end (`install.rs#Returned`): its steps are applied again at that start.
-fn steps_again(s: &UpdateState, version: &str) -> Option<String> {
-    s.returned.as_ref().filter(|r| r.steps_again && r.version == version && !version.is_empty()).map(|r| r.version.clone())
+/// B47 mend (F1): nor recorded by the supervisor as applied again and served ([`AgainDone`]): the
+/// helper's watch of that start may never end (a restart of the machine inside it, the helper ended,
+/// a failure after the return was saved), and the flag would then stand for every later start.
+fn steps_again(s: &UpdateState, version: &str, done: Option<&AgainDone>) -> Option<String> {
+    s.returned
+        .as_ref()
+        .filter(|r| r.steps_again && r.version == version && !version.is_empty() && !done.is_some_and(|d| d.answers(r)))
+        .map(|r| r.version.clone())
+}
+
+/// B47 mend (F1): the supervisor's record that a start of the version a return went to applied its
+/// steps again and its API then served (`<data>/state/steps-again.json`), keyed on the return it
+/// answers. The API runs its migrations before it serves, and its status names the versions whose
+/// steps it applied again, so once it answers with this one they are applied: no later start names
+/// it again for that return ([`steps_again`]), whatever became of the helper's watch. The supervisor
+/// writes it, since the update state is the helper's to write; a later return is another record.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgainDone {
+    /// The version returned to.
+    pub version: String,
+    /// The return's own time (`Returned::at`).
+    pub at: i64,
+}
+
+impl AgainDone {
+    /// None when there is none, or it cannot be read: the steps are then applied again, which is the
+    /// side a migration (idempotent) can take.
+    pub fn load(file: &std::path::Path) -> Option<Self> {
+        serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()
+    }
+
+    fn save(&self, file: &std::path::Path) -> anyhow::Result<()> {
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
+        crate::config::write_durable(file, (serde_json::to_string_pretty(self)? + "\n").as_bytes(), 0o644)
+    }
+
+    fn answers(&self, r: &crate::install::Returned) -> bool {
+        self.version == r.version && self.at == r.at
+    }
+}
+
+/// B47 mend (F1): where the supervisor keeps [`AgainDone`].
+pub fn again_file(data: &std::path::Path) -> std::path::PathBuf {
+    data.join("state").join("steps-again.json")
+}
+
+/// B47 mend (F1): the record a start owes once its API serves: its environment names the version it
+/// runs among those whose steps are applied again, which only a return does ([`steps_again`]).
+pub fn again_given(env: &std::collections::BTreeMap<String, String>, state: &anyhow::Result<UpdateState>) -> Option<AgainDone> {
+    let version = env.get("LGR_SERVER_VERSION").filter(|v| !v.is_empty())?;
+    let named = env.get(FAILED_ENV)?.split(',').any(|v| v == version);
+    let r = state.as_ref().ok()?.returned.as_ref().filter(|r| r.version == *version)?;
+    named.then(|| AgainDone { version: version.clone(), at: r.at })
+}
+
+/// B47 mend (F1): whether the API's `/status` says it serves after applying `version`'s steps again.
+fn served_again(body: &str, version: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else { return false };
+    v["ok"] == true && v["migrations"]["failedVersions"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(version)))
+}
+
+/// B47 mend (F1): [`AgainDone`] written once the API this supervisor started serves, asked over its
+/// control socket. Kept for the round, as a service is.
+pub async fn record_again(sup: Arc<crate::supervisor::Supervisor>, file: std::path::PathBuf, done: AgainDone) {
+    record_when_served(&file, &done, EVERY, move || {
+        let api = sup.api_control();
+        async move {
+            let (socket, secret) = api.context("the API has no control socket")?;
+            crate::control::call(&socket, &secret, "GET", "/status", ASK).await
+        }
+    })
+    .await
+}
+
+/// [`record_again`], with the ask passed in.
+pub async fn record_when_served<A, F>(file: &std::path::Path, done: &AgainDone, every: Duration, ask: A)
+where
+    A: Fn() -> F,
+    F: Future<Output = anyhow::Result<(u16, String)>>,
+{
+    let mut said = false;
+    loop {
+        if let Ok((200, body)) = ask().await {
+            if served_again(&body, &done.version) {
+                match done.save(file) {
+                    Ok(()) => {
+                        tracing::info!(version = %done.version, "the steps of the version returned to were applied again, and its API serves: no later start applies them again");
+                        return;
+                    }
+                    Err(e) if !said => {
+                        tracing::warn!(error = %format!("{e:#}"), file = %file.display(), "the record that the steps were applied again cannot be written: the next start applies them again");
+                        said = true;
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+        tokio::time::sleep(every).await;
+    }
 }
 
 /// The API's environment holds the contract steps: the version it runs, which [`run`] releases.
@@ -351,6 +458,44 @@ mod tests {
         // The helper's watch of that start ended: the start after it names nothing.
         let watched = back.return_watched("0.1.15");
         assert!(decide(&Ok(watched), "0.1.15").failed.is_empty());
+    }
+
+    /// B47 mend (F1): the record of a start that applied a return's steps again: owed only by a start
+    /// whose environment names the version it runs, written only once its API answers that it serves
+    /// with them applied, and keyed on the return, so a later return's first start names it again.
+    #[tokio::test]
+    async fn the_record_of_steps_applied_again_is_written_once_the_api_serves_and_names_its_return() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = again_file(dir.path());
+        let left = confirmed_on("0.1.15", 2, None);
+        let mark = crate::install::GoingBack { left: "0.1.15".into(), to: "0.1.12".into(), at: 3, by: "person:goran".into(), reason: "r".into(), ask: None };
+        let back = left.going_back_marked(mark.clone()).returned_to_left(&mark, "it did not run", 4);
+        let env = |failed: &str| [("LGR_SERVER_VERSION", "0.1.15"), (FAILED_ENV, failed)].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<std::collections::BTreeMap<_, _>>();
+        let done = again_given(&env("0.1.12,0.1.15"), &Ok(back.clone())).unwrap();
+        assert_eq!(done, AgainDone { version: "0.1.15".into(), at: 4 });
+        assert_eq!(again_given(&env("0.1.12"), &Ok(back.clone())), None, "a start that does not name the version it runs owes nothing");
+        assert_eq!(again_given(&env("0.1.15"), &Ok(left.clone())), None, "nor one with no return");
+        // Asked until the API serves with the version's steps applied again: then written, and the ask ends.
+        let asked = AtomicU32::new(0);
+        record_when_served(&file, &done, Duration::from_millis(1), || {
+            let n = asked.fetch_add(1, Ordering::SeqCst);
+            async move {
+                match n {
+                    0 => Err(anyhow::anyhow!("the API is starting")),
+                    1 => Ok((200, r#"{"ok":true,"migrations":{"failedVersions":["0.1.12"]}}"#.to_string())),
+                    2 => Ok((200, r#"{"ok":false,"migrations":{"failedVersions":["0.1.15"]}}"#.to_string())),
+                    _ => Ok((200, r#"{"ok":true,"migrations":{"failedVersions":["0.1.15"]}}"#.to_string())),
+                }
+            }
+        })
+        .await;
+        assert_eq!(asked.load(Ordering::SeqCst), 4);
+        assert_eq!(AgainDone::load(&file), Some(done.clone()));
+        assert!(decide_after(&Ok(back.clone()), "0.1.15", AgainDone::load(&file).as_ref()).failed.is_empty());
+        // A later return to the same version is another: its first start names it again.
+        let mark2 = crate::install::GoingBack { at: 9, ..mark.clone() };
+        let again = back.going_back_marked(mark2.clone()).returned_to_left(&mark2, "it did not run", 10);
+        assert_eq!(decide_after(&Ok(again), "0.1.15", AgainDone::load(&file).as_ref()).failed, ["0.1.15"]);
     }
 
     #[test]
