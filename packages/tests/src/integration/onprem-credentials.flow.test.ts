@@ -555,7 +555,7 @@ describe('B39: a PIN set at a linked server goes up to lgrai.app (FR-20.40)', ()
     if (String(url).endsWith('/credentials')) throw new Error('connection reset')
     return res
   }) as any
-  const localPin = async (iid: string) => (await LocalCredential.findOne({ identityId: iid, kind: 'pin' }).lean()) as any
+  const localPin = async (iid: string) => (await LocalCredential.findOne({ identityId: iid, kind: 'pin', removedAt: { $exists: false } }).lean()) as any
 
   it('ruling 1b: a PIN item sent again after its removal is refused, and the PIN stays removed', async () => {
     const m = await aLinkedServerWithAPin()
@@ -845,6 +845,182 @@ describe('B39: a PIN set at a linked server goes up to lgrai.app (FR-20.40)', ()
     expect(armed).toBe(false)
     expect(await localPin(m.iid)).toBeNull()
     expect(await hasPin(m.iid)).toBe(false)
+  })
+
+  // ── Mend 3 ──────────────────────────────────────────────────────────────────────────────────
+
+  /** A PIN set on lgrai.app for the server's first org, ten minutes ago, delivered here: the only PIN of the person. */
+  const aDeliveredPin = async (m: Awaited<ReturnType<typeof aLinkedServerWithAPin>>) => {
+    await LocalCredential.deleteMany({ identityId: m.iid })
+    await asGlobal(async () => OnpremCredential.create({ identityId: m.identity._id, orgId: m.orgId, kind: 'pin', verifier: await Bun.password.hash(PIN, { algorithm: 'argon2id' }), tvAtSet: 0, setAt: new Date(Date.now() - 600_000) }))
+    expect(await m.down()).toBe(1)
+    expect((await localPin(m.iid)).source).toBe('lgrai')
+  }
+
+  it('mend 3, ruling 1: one register per person per server: removed on lgrai.app after a PIN set here, no org of the server takes that PIN', async () => {
+    const m = await aLinkedServerWithAPin()
+    const org2Id = await aSecondOrgOnTheServer(m)
+    await aDeliveredPin(m)
+    // A PIN set here, and before it went up, removed on lgrai.app for the first org: the removal is the newest act.
+    await setPin(m.iid, GLOBAL_PW, SERVER_PIN)
+    await new Promise(r => setTimeout(r, 20))
+    expect(await asGlobal(() => removeOnpremCredential(m.iid, m.orgId, 'pin'))).toBe(true)
+    m.sent.length = 0
+    expect(await m.up()).toBe('sent')
+    // Sent for both orgs: the second, with no row of its own, is refused by the person's register too.
+    expect(postedItems(m.sent[1]).map(i => i.org).sort()).toEqual([m.orgId, org2Id].sort())
+    expect(await OnpremCredential.countDocuments({ identityId: m.iid, kind: 'pin', removedAt: { $exists: false } })).toBe(0)
+    expect(await localPin(m.iid)).toBeNull()
+    expect(await pinCloudOf(m.iid)).toBe('removed_on_lgrai')
+    await fullPassNext()
+    await m.down()
+    expect(await tillRefuses(m.orgId, '0007', SERVER_PIN)).toBe('pin_not_set')
+    expect(await tillRefuses(org2Id, '0008', SERVER_PIN)).toBe('pin_not_set')
+    // A PIN set on lgrai.app after that, for the other org, is the newest act of the register: it comes for both tills.
+    await asGlobal(() => setOnpremCredential({ identityId: m.iid, orgId: org2Id, kind: 'pin', secret: '615273', currentPassword: GLOBAL_PW }))
+    expect(await m.down()).toBe(1)
+    expect((await pinSignIn({ orgId: m.orgId, operatorCode: '0007', pin: '615273' })).identity.email).toBe(m.identity.email)
+  })
+
+  it('mend 3: a server no longer active shares no register: a removal for one org leaves the row of an org only it held', async () => {
+    const m = await aLinkedServerWithAPin()
+    const org3Id = await aSecondOrgOnTheServer(m)
+    await asGlobal(async () => {
+      const verifier = await Bun.password.hash(PIN, { algorithm: 'argon2id' })
+      for (const orgId of [m.orgId, org3Id]) await OnpremCredential.create({ identityId: m.identity._id, orgId, kind: 'pin', verifier, tvAtSet: 0, setAt: new Date(Date.now() - 60_000) })
+    })
+    // The server that held both orgs is revoked: the two orgs share no server any more.
+    await ServerNode.updateOne({ _id: m.nodeId }, { $set: { status: 'revoked' } })
+    expect(await asGlobal(() => removeOnpremCredential(m.iid, m.orgId, 'pin'))).toBe(true)
+    expect(await OnpremCredential.countDocuments({ identityId: m.iid, orgId: org3Id, removedAt: { $exists: false } })).toBe(1)
+    // Active, it shares one: the removal takes both.
+    await ServerNode.updateOne({ _id: m.nodeId }, { $set: { status: 'active' } })
+    expect(await asGlobal(() => removeOnpremCredential(m.iid, org3Id, 'pin'))).toBe(true)
+    expect(await OnpremCredential.countDocuments({ identityId: m.iid, removedAt: { $exists: false } })).toBe(0)
+  })
+
+  /**
+   * Mend 3, ruling 2 (the third review's P9): a PIN set here 10 s ago went up on a request that took 10 s, so lgrai.app
+   * kept it at its own now; the answer was lost. The PIN was removed here 5 s after it was set, while that request was on
+   * the way. `step`: the server's clock was that far behind when the PIN was set, and set right before the removal.
+   */
+  const removedWhileOnTheWay = async (step: number) => {
+    const m = await aLinkedServerWithAPin()
+    const T = Date.now()
+    const setAt = new Date(T - 10_000 - step)
+    await LocalCredential.updateOne({ identityId: m.iid, kind: 'pin' }, { $set: { setAt } })
+    expect(await credentialUpPass(m.token, setAt, answerLost(m.app, m.sent))).toBe('unreachable')
+    const kept: any = await OnpremCredential.findOne({ identityId: m.iid, orgId: m.orgId, kind: 'pin' }).lean()
+    expect(kept.setAt.getTime()).toBeGreaterThanOrEqual(T - 1000)
+    await removePin(m.iid)
+    await NodeState.updateOne({ _id: 'credential-up' }, { $set: { 'value.removals.0.at': new Date(T - 5_000).toISOString() } })
+    const queued = ((await NodeState.findById('credential-up').lean()) as any).value.removals[0]
+    expect([queued.setAt, queued.clock]).toEqual([setAt.toISOString(), undefined])
+    m.sent.length = 0
+    expect(await m.up()).toBe('sent')
+    expect(postedItems(m.sent[1])).toEqual([expect.objectContaining({ sealed: null, setAt: new Date(T - 5_000).toISOString(), pinSetAt: setAt.toISOString(), pinClock: 'here' })])
+    // Removed on lgrai.app: the PIN it named, kept there 10 s (and the step) later than the removal's own time.
+    expect(await OnpremCredential.countDocuments({ identityId: m.iid, kind: 'pin', removedAt: { $exists: false } })).toBe(0)
+    expect(((await NodeState.findById('credential-up').lean()) as any).value.removals).toEqual([])
+    await fullPassNext()
+    await m.down()
+    // Neither a PIN nor its tombstone stays here, and the till refuses it.
+    expect(await LocalCredential.countDocuments({ identityId: m.iid })).toBe(0)
+    expect(await tillRefuses(m.orgId, '0007', SERVER_PIN)).toBe('pin_not_set')
+    // The PIN sent again (a replay of that slow request) is refused by name.
+    const node: any = await ServerNode.findById(m.nodeId).lean()
+    const verifier = await Bun.password.hash(SERVER_PIN, { algorithm: 'argon2id' })
+    const clear = { iid: m.iid, org: m.orgId, kind: 'pin' as const, tv: 0, setAt: setAt.toISOString() }
+    const replay = { ...clear, sealed: sealTo(cloudSealKey()!.publicKey, JSON.stringify({ verifier }), upAad(m.nodeId, clear)) }
+    expect((await asGlobal(() => receiveCredentials(node, [replay], new Date(Date.now() - 4 * 60_000).toISOString()))).results).toEqual([{ outcome: 'refused', code: 'removed' }])
+  }
+
+  it('mend 3, ruling 2: a removal names the PIN it removes: removed while its slow request was on the way', async () => {
+    await removedWhileOnTheWay(0)
+  })
+
+  it('mend 3, ruling 2: a removal names the PIN it removes: with the server\'s clock set right in between', async () => {
+    await removedWhileOnTheWay(120_000)
+  })
+
+  it('mend 3, ruling 3: a PIN held back while a removal here waits comes with the next pass once the removal is answered', async () => {
+    const m = await aLinkedServerWithAPin()
+    await aDeliveredPin(m)
+    await removePin(m.iid)
+    const refusing = cloudIn(m.app, m.sent, p => (p.endsWith('/credentials') ? Response.json({ code: 'busy' }, { status: 503 }) : null))
+    expect(await m.up(refusing)).toBe('refused')
+    // Thirty seconds after the removal here, the person sets a new PIN on lgrai.app.
+    await asGlobal(async () => {
+      await setOnpremCredential({ identityId: m.iid, orgId: m.orgId, kind: 'pin', secret: SERVER_PIN, currentPassword: GLOBAL_PW })
+      await OnpremCredential.updateOne({ identityId: m.iid, orgId: m.orgId, kind: 'pin' }, { $set: { setAt: new Date(Date.now() + 30_000) } })
+    })
+    // Held back while the removal waits (lgrai.app decides which act is newer), and the pass forgets its cursor.
+    await m.down()
+    expect(await localPin(m.iid)).toBeNull()
+    expect(((await NodeState.findById('credential-feed').lean()) as any).value.fullAt).toBeNull()
+    // The removal goes up; lgrai.app holds the newer PIN. The next pass brings it, no full pass asked for.
+    expect(await m.up()).toBe('sent')
+    expect(await m.down()).toBe(1)
+    expect((await pinSignIn({ orgId: m.orgId, operatorCode: '0007', pin: SERVER_PIN })).identity.email).toBe(m.identity.email)
+  })
+
+  it('mend 3: removePin is one transaction: a failure between the tombstone and its queue entry leaves both or neither', async () => {
+    const m = await aLinkedServerWithAPin()
+    const updateOne = NodeState.updateOne
+    ;(NodeState as any).updateOne = function () {
+      ;(NodeState as any).updateOne = updateOne
+      throw new Error('the queue write failed')
+    }
+    try {
+      expect(String(((await captureRejection(removePin(m.iid))) as any)?.message)).toBe('the queue write failed')
+    } finally {
+      ;(NodeState as any).updateOne = updateOne
+    }
+    // Neither: the PIN still signs in, no tombstone, nothing queued.
+    expect(await hasPin(m.iid)).toBe(true)
+    expect(await LocalCredential.countDocuments({ identityId: m.iid, removedAt: { $exists: true } })).toBe(0)
+    expect(((await NodeState.findById('credential-up').lean()) as any)?.value?.removals ?? []).toEqual([])
+    // Both, once it can.
+    await removePin(m.iid)
+    expect(await hasPin(m.iid)).toBe(false)
+    expect(await LocalCredential.countDocuments({ identityId: m.iid, removedAt: { $exists: true } })).toBe(1)
+    expect(((await NodeState.findById('credential-up').lean()) as any).value.removals).toHaveLength(1)
+  })
+
+  it('mend 3, ruling 6: a removal made between the feed\'s read of the PIN and its write is not undone: the write\'s filter is the row as read', async () => {
+    const m = await aLinkedServerWithAPin()
+    await aDeliveredPin(m)
+    await new Promise(r => setTimeout(r, 5))
+    await asGlobal(() => setOnpremCredential({ identityId: m.iid, orgId: m.orgId, kind: 'pin', secret: SERVER_PIN, currentPassword: GLOBAL_PW }))
+    // The removal lands after the pass read the person's PIN, before it writes the newer one.
+    const findOne = LocalCredential.findOne
+    let armed = true
+    ;(LocalCredential as any).findOne = function (this: unknown, filter: any, ...rest: unknown[]) {
+      const q: any = (findOne as any).call(this, filter, ...rest)
+      if (armed && String(filter?.identityId) === m.iid && !('removedAt' in (filter ?? {}))) {
+        armed = false
+        const lean = q.lean.bind(q)
+        q.lean = (...a: unknown[]) => lean(...a).then(async (held: unknown) => {
+          await removePin(m.iid)
+          return held
+        })
+      }
+      return q
+    }
+    try {
+      await m.down()
+    } finally {
+      ;(LocalCredential as any).findOne = findOne
+    }
+    expect(armed).toBe(false)
+    expect(await localPin(m.iid)).toBeNull()
+    expect(await tillRefuses(m.orgId, '0007', SERVER_PIN)).toBe('pin_not_set')
+    // The removal goes up and takes away lgrai.app's PIN set before it; the full pass brings nothing back.
+    expect(await m.up()).toBe('sent')
+    expect(await OnpremCredential.countDocuments({ identityId: m.iid, kind: 'pin', removedAt: { $exists: false } })).toBe(0)
+    await fullPassNext()
+    await m.down()
+    expect(await LocalCredential.countDocuments({ identityId: m.iid })).toBe(0)
   })
 })
 

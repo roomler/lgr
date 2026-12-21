@@ -408,7 +408,8 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
    * B39 (FR-20.40): PINs set at this server (and removed there), each sealed to lgrai.app's seal key, kept as the account
    * page keeps one; one result per item, in the order sent. ⚠ Only a PIN: a password is refused (`password_from_cloud`),
    * so `kind` is any word here, to reach that refusal. ⚠ Never 404 of its own, as above. Mend 2 (ruling 2): `now` is the
-   * server's clock as it sent them; more than five minutes off lgrai.app's, 409 `clock_skew` with `skew` (`ahead`/`behind`).
+   * server's clock as it sent them; more than five minutes off lgrai.app's, 409 `clock_skew` with `skew` (`ahead`/`behind`). Mend 3 (ruling 2): a removal
+   * names the PIN it removes (`pinSetAt`, `pinClock`).
    */
   .post(
     '/credentials',
@@ -430,6 +431,9 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
           tv: t.Integer({ minimum: 0 }),
           setAt: t.String({ maxLength: 40 }),
           sealed: t.Union([t.String({ maxLength: 4096 }), t.Null()]),
+          // Mend 3 (ruling 2): a removal names the PIN it removes.
+          pinSetAt: t.Optional(t.String({ maxLength: 40 })),
+          pinClock: t.Optional(t.Union([t.Literal('lgrai'), t.Literal('here')])),
         }), { maxItems: 500 }),
       }),
     },
