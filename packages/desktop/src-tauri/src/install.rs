@@ -807,8 +807,8 @@ impl crate::update::TurnTill for TillHere<'_> {
 
     fn keep_turn(&self, mut held: crate::update::HeldTurn) -> Result<(), String> {
         let (turn, version, step) = (held.turn.clone(), held.version.clone(), held.step);
-        // The boot it is stamped in: a later one proves no installer of it runs (section 6).
-        held.boot = procs::boot_time();
+        // The uptime it is stamped at: a lower one later proves a boot since (section 6, ruling 2).
+        held.uptime = procs::uptime();
         let dir = crate::paths::local_dir(self.app)?;
         let (_, saved) = crate::update::change_turn_at(&crate::update::turn_path(&dir), |t| t.held = Some(held));
         match &saved {
@@ -821,11 +821,11 @@ impl crate::update::TurnTill for TillHere<'_> {
     }
 
     fn acknowledged(&self, turn: &str) -> Result<(), String> {
-        let (now, boot) = (crate::update::now_unix(), procs::boot_time());
+        let (now, uptime) = (crate::update::now_unix(), procs::uptime());
         self.change_held(turn, |h| {
             h.step = crate::update::HeldStep::Installing;
             h.since = now;
-            h.boot = boot;
+            h.uptime = uptime;
         })?;
         self.info(&format!("installing is acknowledged for turn {turn}, and kept"));
         Ok(())
@@ -866,7 +866,8 @@ impl crate::update::TurnTill for TillHere<'_> {
                 // Once, not at every tick that asks the second question again (ruling 2).
                 if CANNOT_GO_BACK.first(&format!("{back_to} {e}")) {
                     self.warn(&format!(
-                        "the way back to {back_to} cannot be made ({e}); its second question is asked only to learn the turn's state, and a yes installs nothing"
+                        "the way back to {back_to} cannot be made ({e}); its second question is not asked: the first question learns the turn's state every {}s, so an admin's End reaches this till",
+                        crate::update::LEARN_SECS
                     ));
                 }
                 false
@@ -875,11 +876,11 @@ impl crate::update::TurnTill for TillHere<'_> {
     }
 
     fn going_back(&self, turn: &str) -> Result<(), String> {
-        let (now, boot) = (crate::update::now_unix(), procs::boot_time());
+        let (now, uptime) = (crate::update::now_unix(), procs::uptime());
         self.change_held(turn, |h| {
             h.step = crate::update::HeldStep::GoingBack;
             h.since = now;
-            h.boot = boot;
+            h.uptime = uptime;
             h.way_back_after = None;
         })?;
         self.info(&format!("the way back's yes for turn {turn}, kept"));
@@ -890,7 +891,7 @@ impl crate::update::TurnTill for TillHere<'_> {
         let (installer, _) = way_back_installer(self.app, back_to)?;
         crate::RESTARTING.store(true, std::sync::atomic::Ordering::SeqCst);
         let dir = crate::paths::local_dir(self.app)?;
-        match spawn_installer(&dir, Some(turn), &installer) {
+        match spawn_installer(&dir, Some(turn), &installer, &|m| self.warn(m)) {
             Ok(run) => {
                 self.info(&format!("the installer of {back_to} runs (pid {}) for turn {turn}: exiting for it", run.pid));
                 std::process::exit(0);
@@ -912,10 +913,41 @@ impl crate::update::TurnTill for TillHere<'_> {
         let at = crate::update::now_unix() + secs as i64;
         let _ = self.change_held(turn, |h| h.way_back_after = Some(at));
     }
+
+    fn way_back_stuck(&self, turn: &str) {
+        // In this process first: the disk may be what failed.
+        *WAY_BACK_STUCK.lock().unwrap_or_else(|e| e.into_inner()) = Some(turn.to_string());
+        let _ = self.change_held(turn, |h| h.way_back_stuck = true);
+    }
+
+    fn is_stuck(&self, h: &crate::update::HeldTurn) -> bool {
+        h.way_back_stuck || WAY_BACK_STUCK.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(h.turn.as_str())
+    }
+
+    fn learn_due(&self, turn: &str) -> bool {
+        let now = crate::update::now_unix();
+        let mut at = LEARN_AT.lock().unwrap_or_else(|e| e.into_inner());
+        // ⚠ The wall clock only paces a question here: a step makes it one ask sooner or later.
+        let due = match at.as_ref() {
+            Some((t, next)) if t == turn => now >= *next || *next - now > crate::update::LEARN_SECS as i64,
+            _ => true,
+        };
+        if due {
+            *at = Some((turn.to_string(), now + crate::update::LEARN_SECS as i64));
+        }
+        due
+    }
 }
 
 /// The way back that cannot be made, logged once per version and reason (ruling 2).
 static CANNOT_GO_BACK: crate::update::Once = crate::update::Once::new();
+
+/// The turn whose way back had its yes and could not run, in this process (#1418 mend 2, ruling 1):
+/// its second question is never asked again, even when the disk refused `way_back_stuck`.
+static WAY_BACK_STUCK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// When the first question is next asked to learn a stuck turn's state (`update::learn_turn`).
+static LEARN_AT: std::sync::Mutex<Option<(String, i64)>> = std::sync::Mutex::new(None);
 
 /// The kept installer of `back_to`, proven exactly as an update is, on the very file (row 44).
 fn way_back_installer(app: &tauri::AppHandle, back_to: &str) -> Result<(std::path::PathBuf, String), String> {
@@ -973,14 +1005,14 @@ pub fn nsis_escape(arg: &str) -> String {
 /// stamp the turn: from here a boot since proves it ended (`update::booted_since`). `Err` when it is
 /// not on disk, and then no installer is spawned (#1418 mend 1, ruling 1).
 pub fn keep_installer_path(path: &std::path::Path, turn: &str, file: &str) -> Result<(), String> {
-    let (now, boot) = (crate::update::now_unix(), procs::boot_time());
+    let (now, uptime) = (crate::update::now_unix(), procs::uptime());
     let (found, saved) = crate::update::change_turn_at(path, |t| match t.held.as_mut().filter(|h| h.turn == turn) {
         Some(h) => {
             if !h.installer_paths.iter().any(|p| p == file) {
                 h.installer_paths.push(file.to_string());
             }
             h.since = now;
-            h.boot = boot;
+            h.uptime = uptime;
             true
         }
         None => false,
@@ -996,7 +1028,7 @@ pub fn keep_installer_path(path: &std::path::Path, turn: &str, file: &str) -> Re
 ///
 /// ⚠ Never elevated (`CreateProcess`, as `rollback::run_installer` notes). ⚠ No spawn unless the
 /// file is on disk (ruling 1).
-pub fn spawn_installer(dir: &std::path::Path, turn: Option<&str>, installer: &std::path::Path) -> Result<crate::update::InstallerRun, String> {
+pub fn spawn_installer(dir: &std::path::Path, turn: Option<&str>, installer: &std::path::Path, warn: &dyn Fn(&str)) -> Result<crate::update::InstallerRun, String> {
     let path = turn_path_of(dir);
     if let Some(turn) = turn {
         keep_installer_path(&path, turn, &installer.display().to_string()).map_err(|e| format!("installer_not_started: {e}"))?;
@@ -1014,20 +1046,45 @@ pub fn spawn_installer(dir: &std::path::Path, turn: Option<&str>, installer: &st
     let child = command.spawn().map_err(|e| format!("installer_not_started: {e}"))?;
     let run = procs::identify(child.id());
     if let Some(turn) = turn {
-        keep_installer(&path, turn, run.clone());
+        // The installer runs already: its id not on disk is logged once, and the file kept before
+        // the spawn still finds it (the path rule, #1418 mend 2, ruling 4).
+        if let Err(e) = keep_installer(&path, turn, run.clone()) {
+            installer_not_kept(warn, turn, run.pid, &e);
+        }
     }
     drop(child);
     Ok(run)
 }
 
-/// Keep an installer's identity on the turn `turn` kept in the turn file at `path`.
-/// Not on disk: the file kept before the spawn still finds it (the window's look).
-pub fn keep_installer(path: &std::path::Path, turn: &str, run: crate::update::InstallerRun) {
-    let _ = crate::update::change_turn_at(path, |t| {
-        if let Some(h) = t.held.as_mut().filter(|h| h.turn == turn) {
+/// An installer that runs and whose id is not on disk: logged once per turn (#1418 mend 2, ruling
+/// 4). Nothing else: it runs already, and the file kept before its spawn finds it (the path rule).
+pub fn installer_not_kept(warn: &dyn Fn(&str), turn: &str, pid: u32, e: &str) {
+    if INSTALLER_NOT_KEPT.first(turn) {
+        warn(&format!("the installer of turn {turn} runs (pid {pid}) and its id is not kept ({e}); its file, kept before the spawn, finds it"));
+    }
+}
+
+/// An installer's id not kept after its spawn, logged once per turn.
+static INSTALLER_NOT_KEPT: crate::update::Once = crate::update::Once::new();
+
+/// Keep an installer's identity on the turn `turn` kept in the turn file at `path`, and stamp the
+/// turn (its moment and uptime: the same boot). `Err` when the turn is not kept or the change is not
+/// on disk (#1418 mend 2, ruling 4): on macOS, where the installer is this process, no install then.
+pub fn keep_installer(path: &std::path::Path, turn: &str, run: crate::update::InstallerRun) -> Result<(), String> {
+    let (now, uptime) = (crate::update::now_unix(), procs::uptime());
+    let (found, saved) = crate::update::change_turn_at(path, |t| match t.held.as_mut().filter(|h| h.turn == turn) {
+        Some(h) => {
             h.installers.push(run);
+            h.since = now;
+            h.uptime = uptime;
+            true
         }
+        None => false,
     });
+    if !found {
+        return Err(format!("{}: turn {turn} is not kept", crate::update::TURN_NOT_KEPT));
+    }
+    saved
 }
 
 fn turn_path_of(dir: &std::path::Path) -> std::path::PathBuf {
@@ -1102,7 +1159,8 @@ fn start_installer(
     let pinned = pin_installer(&file.installer)?;
     let signature = std::fs::read_to_string(&file.signature).map_err(|e| format!("installer_not_kept: {e}"))?;
     verify_installer_file(&file.installer, signature.trim(), version, &dir)?;
-    let run = spawn_installer(&dir, turn, &file.installer)?;
+    let logger = &app.state::<crate::AppState>().logger;
+    let run = spawn_installer(&dir, turn, &file.installer, &|m| logger.warn(&format!("{log}: {m}")))?;
     drop(pinned);
     app.state::<crate::AppState>()
         .logger
@@ -1132,9 +1190,12 @@ fn start_installer(
     _version: &str,
     _log: &str,
 ) -> Result<(), String> {
-    // The installer is this process: its identity kept before it starts (section 6, by platform).
-    if let (Some(turn), Ok(dir)) = (turn, crate::paths::local_dir(app)) {
-        keep_installer(&crate::update::turn_path(&dir), turn, procs::identify(std::process::id()));
+    // The installer is this process: its identity kept before it starts (section 6, by platform), the
+    // turn stamped with it (its uptime). ⚠ Fail closed (#1418 mend 2, ruling 4): not on disk, no
+    // install, as a step not kept starts none on Windows (`spawn_installer`).
+    if let Some(turn) = turn {
+        let dir = crate::paths::local_dir(app).map_err(|e| format!("installer_not_started: {e}"))?;
+        keep_installer(&crate::update::turn_path(&dir), turn, procs::identify(std::process::id())).map_err(|e| format!("installer_not_started: {e}"))?;
     }
     update.install(bytes).map_err(|e| format!("install_failed: {e}"))
 }
@@ -1160,8 +1221,8 @@ pub mod procs {
         fn children_run(&self, run: &InstallerRun) -> Result<bool, String> {
             children_run(run)
         }
-        fn boot_time(&self) -> Option<i64> {
-            boot_time()
+        fn uptime(&self) -> Option<i64> {
+            uptime()
         }
         fn runs_from(&self, paths: &[String], suffixes: &[String]) -> Result<bool, String> {
             runs_from(paths, suffixes)
@@ -1186,13 +1247,26 @@ pub mod procs {
         child >= installer && holder.is_none_or(|h| h == installer || child < h)
     }
 
-    /// Whether `path` is one of `paths`, or its file name ends with one of `suffixes` (case aside,
-    /// as Windows names files). Read on Windows only: elsewhere the paths are not read.
+    /// Whether `path` is one of `paths`, or its file name is named by one of `suffixes`
+    /// (`name_matches`; case aside, as Windows names files). Read on Windows only: elsewhere the
+    /// paths are not read.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn matches(path: &str, paths: &[String], suffixes: &[String]) -> bool {
         let p = path.to_lowercase();
         let name = p.rsplit(['\\', '/']).next().unwrap_or(&p).to_string();
-        paths.iter().any(|x| x.to_lowercase() == p) || suffixes.iter().any(|s| name.ends_with(&s.to_lowercase()))
+        paths.iter().any(|x| x.to_lowercase() == p) || suffixes.iter().any(|s| name_matches(&name, s))
+    }
+
+    /// Whether the file name `name` is named by `pattern` (`update::installer_suffixes`), case aside:
+    /// a pattern ends the name; one with a `*` begins it with what stands before the `*` and ends it
+    /// with what stands after (`last-good_*_x64-setup.exe`, #1418 mend 2, ruling 3).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn name_matches(name: &str, pattern: &str) -> bool {
+        let (name, pattern) = (name.to_lowercase(), pattern.to_lowercase());
+        match pattern.split_once('*') {
+            Some((head, tail)) => name.len() >= head.len() + tail.len() && name.starts_with(head) && name.ends_with(tail),
+            None => name.ends_with(&pattern),
+        }
     }
 
     #[cfg(windows)]
@@ -1310,7 +1384,7 @@ pub mod procs {
             let names: Vec<String> = paths.iter().filter_map(|p| p.rsplit(['\\', '/']).next()).map(str::to_lowercase).collect();
             for (pid, _, exe) in snapshot()? {
                 let exe = exe.to_lowercase();
-                let candidate = names.contains(&exe) || suffixes.iter().any(|s| exe.ends_with(&s.to_lowercase()));
+                let candidate = names.contains(&exe) || suffixes.iter().any(|s| super::name_matches(&exe, s));
                 if !candidate || pid == std::process::id() {
                     continue;
                 }
@@ -1323,14 +1397,16 @@ pub mod procs {
             Ok(false)
         }
 
-        pub fn boot_time() -> Option<i64> {
+        /// `GetTickCount64` (milliseconds since boot, sleep and hibernation included), in seconds:
+        /// monotonic, never the wall clock.
+        pub fn uptime() -> Option<i64> {
             // SAFETY: plain call.
             let up = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() } / 1000;
-            Some(crate::update::now_unix() - up as i64)
+            i64::try_from(up).ok()
         }
     }
 
-    /// Off Windows: `ps` and the system's boot time. macOS's installer is the shell's own process (the
+    /// Off Windows: `ps` and the uptime. macOS's installer is the shell's own process (the
     /// plugin replaces the app in place), so its id and start time are all there is to read; Linux
     /// is offered no manifest today.
     #[cfg_attr(windows, allow(dead_code))]
@@ -1344,13 +1420,26 @@ pub mod procs {
             Ok((!text.is_empty()).then_some(text))
         }
 
-        pub fn boot_time() -> Option<i64> {
-            if let Ok(stat) = std::fs::read_to_string("/proc/stat") {
-                return stat.lines().find_map(|l| l.strip_prefix("btime ")).and_then(|v| v.trim().parse().ok());
+        /// Linux: `/proc/uptime`'s first field, the kernel's `CLOCK_BOOTTIME` (suspend included). ⚠
+        /// Not `/proc/stat`'s `btime`, which is now − uptime and moves with a step of the wall clock.
+        #[cfg(not(target_os = "macos"))]
+        pub fn uptime() -> Option<i64> {
+            let text = std::fs::read_to_string("/proc/uptime").ok()?;
+            super::uptime_of_proc(&text)
+        }
+
+        /// macOS: `CLOCK_MONOTONIC` (`mach_continuous_time`: since boot, sleep included), read through
+        /// libSystem's `clock_gettime_nsec_np`. ⚠ Not `kern.boottime`, a wall-clock moment.
+        #[cfg(target_os = "macos")]
+        pub fn uptime() -> Option<i64> {
+            extern "C" {
+                fn clock_gettime_nsec_np(clock_id: u32) -> u64;
             }
-            let out = std::process::Command::new("sysctl").args(["-n", "kern.boottime"]).output().ok()?;
-            let text = String::from_utf8_lossy(&out.stdout).to_string();
-            text.split("sec =").nth(1)?.split(',').next()?.trim().parse().ok()
+            /// `<time.h>`'s `_CLOCK_MONOTONIC`.
+            const CLOCK_MONOTONIC: u32 = 6;
+            // SAFETY: a plain libSystem call with no pointers; 0 is its error.
+            let ns = unsafe { clock_gettime_nsec_np(CLOCK_MONOTONIC) };
+            (ns != 0).then(|| (ns / 1_000_000_000) as i64)
         }
     }
 
@@ -1375,15 +1464,23 @@ pub mod procs {
         Ok(false)
     }
 
-    /// The machine's boot time, in Unix seconds, kept at a turn's stamp (`update::booted_since`).
+    /// The machine's uptime in seconds, monotonic since its boot (never the wall clock), kept at a
+    /// turn's stamp: a lower one later is a boot since (`update::booted_since`, #1418 mend 2, ruling 2).
     #[cfg(windows)]
-    pub fn boot_time() -> Option<i64> {
-        win::boot_time()
+    pub fn uptime() -> Option<i64> {
+        win::uptime()
     }
 
     #[cfg(not(windows))]
-    pub fn boot_time() -> Option<i64> {
-        unix::boot_time()
+    pub fn uptime() -> Option<i64> {
+        unix::uptime()
+    }
+
+    /// `/proc/uptime`'s first field, in whole seconds.
+    #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+    pub fn uptime_of_proc(text: &str) -> Option<i64> {
+        let secs: f64 = text.split_whitespace().next()?.parse().ok()?;
+        (secs.is_finite() && secs >= 0.0).then_some(secs as i64)
     }
 
     #[cfg(windows)]
@@ -1417,6 +1514,66 @@ mod tests {
         assert!(!procs::matches("C:\\Temp\\candidate_1.2.3_x64-setup.exe", &paths, &[]), "the same name elsewhere is not its file");
         assert!(procs::matches("C:\\Temp\\LGR Desktop_1.2.3_x64-setup.exe", &[], &suffixes));
         assert!(!procs::matches("C:\\Temp\\LGR Desktop_1.2.30_x64-setup.exe", &[], &suffixes), "another version");
+    }
+
+    /// #1418 mend 2, ruling 3: a turn whose way back the shell cannot name (step `unknown`, or
+    /// `failed`/`going_back` told without `backTo`) looks for ANY kept installer: every name
+    /// `rollback::Kept` gives, of any version, matches; another file does not.
+    #[test]
+    fn a_turn_of_unknown_step_matches_any_kept_installer_by_name() {
+        let tail = "_x64-setup.exe";
+        let dir = std::env::temp_dir().join(format!("lgr-b56-names-{}-{}", std::process::id(), crate::update::now_unix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let kept = crate::rollback::Kept::new(dir.clone(), tail);
+        let names: Vec<String> = [(crate::rollback::Role::LastGood, "1.0.7"), (crate::rollback::Role::Candidate, "2.4.0-rc.1")]
+            .iter()
+            .map(|(role, v)| kept.store(*role, v, b"x", "sig").unwrap().installer.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        let unknown = crate::update::HeldTurn::ended_unknown("T1", "1.2.3", 0);
+        let sfx = crate::update::installer_suffixes(&unknown, Some(tail));
+        for name in &names {
+            assert!(sfx.iter().any(|s| procs::name_matches(name, s)), "{name} by {sfx:?}");
+            assert!(procs::matches(&format!("C:\\Users\\t\\AppData\\Local\\com.lgr.desktop\\{name}"), &[], &sfx));
+        }
+        assert!(!sfx.iter().any(|s| procs::name_matches("notepad.exe", s) || procs::name_matches("last-good_x.txt", s)));
+        assert!(!procs::name_matches("candidate_x64-setup.exe", "candidate_*candidate_x64-setup.exe"), "the two halves never overlap");
+        // Told at `failed` without `backTo`: the same; with it, that version's only.
+        let failed = crate::update::HeldTurn::own_turn("T1", "1.2.3", crate::update::HeldStep::Failed, false, None, 0);
+        assert!(names.iter().all(|n| crate::update::installer_suffixes(&failed, Some(tail)).iter().any(|s| procs::name_matches(n, s))));
+        let named = crate::update::HeldTurn::own_turn("T1", "1.2.3", crate::update::HeldStep::Failed, false, Some("1.2.2".into()), 0);
+        assert_eq!(crate::update::installer_suffixes(&named, Some(tail)), ["_1.2.3_x64-setup.exe", "_1.2.2_x64-setup.exe"]);
+    }
+
+    /// #1418 mend 2, ruling 2: Linux's uptime is `/proc/uptime`'s first field (CLOCK_BOOTTIME), never
+    /// `btime`; and every platform reads one here.
+    #[test]
+    fn the_uptime_is_read_as_seconds_since_boot() {
+        assert_eq!(procs::uptime_of_proc("35296.29 140228.13\n"), Some(35_296));
+        assert_eq!(procs::uptime_of_proc(""), None);
+        assert_eq!(procs::uptime_of_proc("-1 0"), None);
+        let up = procs::uptime().expect("an uptime on this machine");
+        assert!(up > 0 && procs::uptime().unwrap() >= up, "monotonic");
+    }
+
+    /// #1418 mend 2, ruling 4: an installer's identity is kept with the turn stamped (its moment and
+    /// uptime), and says when it is not on disk, so the macOS install (this process) fails closed.
+    #[test]
+    fn keeping_an_installer_stamps_the_turn_and_says_when_it_is_not_kept() {
+        let dir = std::env::temp_dir().join(format!("lgr-b56-keep-{}-{}", std::process::id(), crate::update::now_unix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = crate::update::turn_path(&dir);
+        let run = crate::update::InstallerRun { pid: 42, start: "100".into() };
+        assert!(keep_installer(&path, "T1", run.clone()).is_err(), "no turn kept");
+        let (_, saved) = crate::update::change_turn_at(&path, |t| t.held = Some(crate::update::HeldTurn::confirmed("T1", "1.2.3", 0)));
+        saved.unwrap();
+        keep_installer(&path, "T1", run.clone()).unwrap();
+        let h = crate::update::read_turn(&path).held.unwrap();
+        assert_eq!(h.installers, std::slice::from_ref(&run));
+        assert!(h.since > 0 && h.uptime.is_some(), "stamped: {h:?}");
+        assert!(keep_installer(&path, "T2", run.clone()).is_err(), "another turn");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(keep_installer(&dir.join("gone").join("turn-state.json"), "T1", run).is_err(), "not on disk");
     }
 
     /// #1418 mend 1, ruling 6: a process whose parent id is the installer's counts only when it was

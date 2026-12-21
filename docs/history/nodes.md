@@ -3026,3 +3026,26 @@ one text the shell is built to; align round 2):
 - Tests: `turn_tests` +7 (the disk, a kept installer under `confirmed`, the way back that cannot be made, the 404,
   the told boot, the kept boot, the way back's installer) and `install::tests` +3 (the child's window, the arguments,
   the pinned file on Windows); mutations for rulings 1 (three), 2 (two), 3, 4, 5 and 6, each caught.
+
+**Mend 2 after review** (2026-12-21, #1418, review 2 held it; the coordinator's five rulings):
+- A way back that cannot run never asks its second question (ruling 1). Mend 1's repeat sent a yes every tick, and
+  each yes moved the hub's `lastWordAt`, from which End counts its 15 minutes: End was refused (`turn_not_quiet`) for
+  good, so neither End nor Release could free the till. Now a kept installer that cannot be made skips the notice and
+  the second question at `failed` and `going_back`, and a yes that then did not start (`Failed`) or was not kept
+  (`NotKept`) marks the turn stuck (`way_back_stuck`, on disk and in the process). Such a turn asks the FIRST question
+  every 60 s (`learn_turn`) with the version it runs, which can never be a yes and moves nothing: `own_turn` = still
+  held, nothing said; `turn_ended`, `runs_version` or `not_offered` = ended here through `hub_ended`. The `Failed`
+  error is logged once. This replaces mend 1's ruling 2.
+- A boot is proven by the uptime (ruling 2): each stamp keeps `uptime` (`GetTickCount64`, `/proc/uptime`, macOS
+  `CLOCK_MONOTONIC`), and a boot since is an uptime now below it. Mend 1's boot time was `now − uptime`, which a
+  step of the wall clock moved; no wall-clock rule is kept beside it.
+- A turn of step `unknown` (or `failed`/`going_back` told without `backTo`) looks for any `last-good_*` and
+  `candidate_*` installer by name (ruling 3, `procs::name_matches`).
+- The macOS install fails closed: `keep_installer` returns a result and stamps the turn (its uptime), and the
+  in-process install does not start when it is not on disk; on Windows an installer's id not kept after its spawn is
+  logged once (ruling 4).
+- `NotKept` at `failed` sets `way_back_after` (ruling 5).
+- Tests: `turn_tests` +4, -2 (the way back that cannot run learns from the first question; a yes that cannot act is
+  never asked again; End reached against a double that keeps `lastWordAt` by the hub's rule; the clock step) and
+  `install::tests` +3 (any kept installer's name, the uptime's reading, `keep_installer`'s stamp and result);
+  mutations for rulings 1 (two), 2, 3 and 5, each caught.

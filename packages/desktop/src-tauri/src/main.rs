@@ -628,25 +628,35 @@ fn way_back_tick(app: &AppHandle) {
     let hub = install::HubHere { server_url: &server, version: &running, dir };
     let out = update::take_way_back(&hub, &till, &h, &back_to);
     match out {
-        update::WayBack::Failed(e) => st.logger.error(&format!(
-            "update: the way back of turn {} to {back_to} did not start ({e}); the till stays refused until a person acts",
-            h.turn
-        )),
-        // Asked again at every tick until a person acts: said once (ruling 2).
-        update::WayBack::Cannot => {
-            if WAY_BACK_CANNOT.first(&h.turn) {
-                st.logger.warn(&format!(
-                    "update: the way back of turn {} to {back_to} has its yes and cannot be made; the till stays refused until a person acts (End, then Release)",
-                    h.turn
+        // Once (#1418 mend 2, ruling 1): its second question is never asked again for this turn.
+        update::WayBack::Failed(e) => {
+            if WAY_BACK_FAILED.first(&h.turn) {
+                st.logger.error(&format!(
+                    "update: the way back of turn {} to {back_to} did not start ({e}); the till stays refused until a person acts (End); the first question learns the turn's state every {}s",
+                    h.turn,
+                    update::LEARN_SECS
                 ));
             }
         }
+        // The first question, every `LEARN_SECS`, while the hub still holds the turn: said once.
+        update::WayBack::StillHeld => {
+            if WAY_BACK_HELD.first(&h.turn) {
+                st.logger.warn(&format!(
+                    "update: the way back of turn {} to {back_to} cannot run, and the hub still holds the turn; the till stays as it is until a person acts (End), learned every {}s",
+                    h.turn,
+                    update::LEARN_SECS
+                ));
+            }
+        }
+        update::WayBack::NotYet | update::WayBack::NotKnown => {}
         other => st.logger.info(&format!("update: the way back of turn {} to {back_to}: {other:?}", h.turn)),
     }
 }
 
-/// The way back that has its yes and cannot be made, logged once per turn.
-static WAY_BACK_CANNOT: update::Once = update::Once::new();
+/// The way back that did not start, logged once per turn.
+static WAY_BACK_FAILED: update::Once = update::Once::new();
+/// The way back that cannot run while the hub still holds its turn, logged once per turn.
+static WAY_BACK_HELD: update::Once = update::Once::new();
 
 /// B56 (#1287): the turn's reporter. It watches the till's window and reports again when it opens or
 /// closes (row 40), and says a kept word (`started`, the verdict, the turn given back) at once and
@@ -2542,7 +2552,9 @@ fn start_guard_inner() {
             match started {
                 Ok(pid) => {
                     if let Some(turn) = &turn {
-                        install::keep_installer(&turn_file, turn, install::procs::identify(pid));
+                        if let Err(e) = install::keep_installer(&turn_file, turn, install::procs::identify(pid)) {
+                            install::installer_not_kept(&|m| logger.warn(&format!("update: {m}")), turn, pid, &e);
+                        }
                     }
                     logger.warn(&format!(
                         "update: the installer of {fallback} is running (pid {pid}, {}); exiting for it",
