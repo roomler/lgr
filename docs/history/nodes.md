@@ -3249,3 +3249,36 @@ rulings:
   `onprem-credentials.flow` (two of them, the account removal dated at now and `kept_newer` dropped, and a third, the
   first-kept time dropped, by tests added for them). Mend 4's own: each caught, the `delivered` restriction by the order
   test alone (9 two-server orders).
+
+### Mend 5 (2026-12-21): a removal takes every row of the person; clamped, never refused; `kept_newer` by the feed's predicate
+
+The fifth review blocked on three probes outside the order test's model. The coordinator's rulings:
+- **A removal takes EVERY live row of the person and kind** (P13b): `removeFromRegister` (no org filter) and `removeOne`
+  (`every`), an org no server holds today included. Mend 4 left such a row "outside"; the person removed their PIN, the
+  org came back to a server (a move, a server registered for it again), and its feed delivered the removed PIN to the
+  till. Judging a PIN sent up still reads the register's rows; a set on the account page is dated after the person's
+  newest act of any row.
+- **A removal dated ahead is clamped, never refused** (P14): its bound stops at lgrai.app's now plus 5 minutes and it
+  removes every live row up to there. Mend 4 refused it whole (`future_set_at`); the server then settled its tombstone,
+  and lgrai.app's older PIN, the one the removed PIN had replaced at that till, came back there. Nothing is dated past
+  the clamp (P12 holds). A SET dated ahead is unchanged: refused, `clock_ahead`, it works at its server only.
+- **`kept_newer` counts only a row the feed delivers LIVE** (P15): ONE predicate, `feedDeliversLive`
+  (`onprem-pin-register.ts`), which the feed seals by too: the sending server holds the org, the person is active with
+  an active membership of it, and `tvAtSet` is their `tokenVersion`. Counted for a row the feed delivers dead (a
+  membership ended), the server's PIN yielded to nothing and was lost.
+- **Tests of `kept_newer`'s scope, both ways** (ruling 4): a targeted test in `pin-register-orders.flow.test.ts`
+  (another org of the same server: `kept_newer`; another server's org, or an ended membership: taken), and in
+  `onprem-credentials.flow` a removal answered `kept_newer` whose round forgets the feed's cursor, and one answered
+  `removed` when the newer PIN is at an old version.
+- Tests: `onprem-credentials.flow.test.ts`, "mend 5": P13b, a removal from a server taking an org on no server, P14,
+  P15, a removal answered `kept_newer` (and its cursor forgotten), one answered `removed` against a newer PIN at an old
+  version; the mend 2 and mend 4 tests of an org on no server, and P12, now expect it removed and clamped. 47 pass.
+  `pin-register-orders`: the three worlds as before (480, 240 and 96 orders, none broke an invariant) and the scope
+  test. Review 5's mutations, each red: `delivered` always true (MA: two-server orders 9, the scope test, P15), the
+  PIN's org only (MB) and never (MC) (the scope test, the mend 4 flow test), a removal never `kept_newer` (MD: the
+  removal test). Mend 5's own, each red in `onprem-credentials.flow`: the account removal `$in` the register's orgs,
+  `removeOne` reading the register's rows only, the `future_set_at` refusal back, no clamp, the membership left out of
+  the predicate (also the scope test), the version left out.
+- Note: a removal clamped at lgrai.app's now plus 5 minutes dates the person's next act after it, so for up to those
+  5 minutes a PIN set at a server yields to a set on the account page made after the removal (the fourth review's P12
+  probe now answers `kept_newer` for its server PIN, where mend 4 answered `taken`).

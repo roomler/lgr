@@ -311,20 +311,25 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   per ORG row, a server ONE per person and kind, whichever org delivered it; a person may sit in orgs on several servers,
   and one org may be on two active servers during a replacement. So the register is EVERY server-relevant row of the
   person and kind: the row of every org a server node holds (`ServerNode.orgIds`, ANY status) or whose home is a server
-  node (`OrgHome.home` not `global`, any state), plus the org of the act (`onprem-pin-register.ts#personPinState`). A row
-  of an org with no server stays outside. A PIN from a server is taken only when its shifted time is newer than the
-  register's newest `removedAt`, and than its newest live `setAt` of an org the SENDING server holds (a tie goes to the
-  removal; a live tie to the one held); a
-  removal from a server is judged against it (`removeOne`); a removal on the account page removes EVERY live row of it
-  (`removeFromRegister`: removing more is never a security fault); a set on the account page writes its org's row, newer
-  than the register (`max(now, newest + 1 ms)`). ⚠ Never read the register as "the org and the orgs sharing a server
+  node (`OrgHome.home` not `global`, any state), plus the org of the act (`onprem-pin-register.ts#personPinState`). A PIN
+  from a server is taken only when its shifted time is newer than the register's newest `removedAt`, and than its newest
+  live `setAt` that the SENDING server's feed delivers live (a tie goes to the removal; a live tie to the one held).
+  ⚠ **A removal takes EVERY live row of the person and kind**, an org no server holds today included (mend 5, ruling 1,
+  P13b; `every`): from a server (`removeOne`, up to its bound plus the PIN it names) and on the account page
+  (`removeFromRegister`, no org filter). Such a row is still the person's PIN, and its org comes back to a server (a
+  move, a server registered again), whose feed delivered the removed PIN back to the till. Removing more is never a
+  security fault. A set on the account page writes its org's row, dated after the person's newest act of any row
+  (`max(now, newest + 1 ms)`). ⚠ Never read the register as "the org and the orgs sharing a server
   with it": mend 3 did, and the fourth review's P11 (S1 {A, B}, S2 {B, C}) removed for A left C's row, which S2's feed
   delivered back. Patching one order at a time is what four reviews blocked on: a test plays every order
   (`pin-register-orders.flow.test.ts`, below). A set is per org, a removal per person: a removal at one server's till
-  removes the person's PIN on every server. ⚠ `kept_newer` counts only a newer PIN of an org the sending server holds
-  (`delivered`), because it promises that the feed brings that PIN and the server's own yields to it: counted for a PIN
-  of another server's org (mend 4, found by the order test), the server's PIN stayed there with no row on lgrai.app,
-  so no removal could reach it, and it outlived the person's removal.
+  removes the person's PIN on every server. ⚠ `kept_newer` (for a PIN or a removal) counts only a newer row the
+  sending server's feed DELIVERS LIVE: ONE predicate, `feedDeliversLive`, which the feed (`credentialChangesFor`) seals
+  by too (the server holds the org, the person is active with an active membership of it, `tvAtSet` is their
+  `tokenVersion`). Change it there, never copy it. The answer promises that the feed brings that PIN and the server's
+  own yields to it: counted for another server's org (mend 4, found by the order test), the server's PIN stayed there
+  with no row on lgrai.app and outlived the person's removal; counted for a row the feed delivers DEAD (an ended
+  membership, a moved version: mend 5, ruling 3, P15), the server's PIN yielded to nothing and was lost.
 - ⚠ **The newest act wins, and a removal wins a tie.** A removal goes up with the time it was made at the server
   (`UpRemoval.at`; mend 2), and its `removedAt` is never before the `setAt` of the PIN it removed: a PIN item at or
   before a `removedAt` is refused (`removed`; the upsert's filter is `removedAt: { $lt: at }`), so the PIN sent again
@@ -352,9 +357,14 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   `setAt`, either way), so the feed delivers back the very PIN held (mend 1). A `kept_newer` answer (lgrai.app holds a
   newer PIN) says `cloud_newer` on the card (`pinCloudOf`); the feed then brings that one: mend 3, the PIN yields to
   any PIN or tombstone lgrai.app delivers, and the round forgets the feed's cursor.
-- ⚠ **A removal is dated no later than lgrai.app's now plus 5 minutes** (mend 4, ruling 3, the fourth review's P12):
-  `removeOne` clamps its `bound` there, and refuses a `pinSetAt` past it (by lgrai.app's clock), `future_set_at`, as
-  a PIN: a removal naming a PIN a year ahead set the register's newest act a year ahead, and every later set with it.
+- ⚠ **A removal is dated no later than lgrai.app's now plus 5 minutes, and is CLAMPED there, never refused** (mend 4,
+  ruling 3, P12; mend 5, ruling 2, P14): `removeOne` clamps its `bound`, and removes every live row up to it. A removal
+  naming a PIN a year ahead set the register's newest act a year ahead (P12); refused whole instead (`future_set_at`,
+  mend 4), the server settled its tombstone and the PIN lgrai.app held before (one the removed PIN had replaced at that
+  till) was delivered back and worked there again (P14). A SET dated ahead is unchanged: a PIN more than 5 minutes past
+  lgrai.app's now once shifted is refused `future_set_at`, works at its server only, and its card says `clock_ahead`.
+  The clamp dates the person's next act after it: for up to those 5 minutes a PIN set at a server yields to a set on
+  the account page made after the removal (known, accepted).
 - ⚠ **An up round's answer never touches a TOMBSTONE** (mend 4, ruling 2, P10): the `taken` / `held` write, the
   `removed` delete and the dead mark all ask `removedAt: { $exists: false }`. A PIN removed here while its request was on
   the way keeps its own `setAt`, the one its queued removal names and `settleRemovals` matches; rewritten to `at`, the
@@ -397,7 +407,9 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   settles, that the newest act wins at every till it reaches and on lgrai.app. Within the documented limit (a server's
   act less than the transit plus the deadline before lgrai.app's newest) either act may win, and the judge allows both.
   A change to which act wins runs it, and `LGR_PIN_ORDERS=all` once (the whole product of clocks and lost answers).
-- The register lives in `onprem-pin-register.ts` (`personPinState`, `removeFromRegister`, `removeOne`), split from
+  ⚠ The orders do not decide `kept_newer`'s scope (the newest act wins with it too wide or too narrow): a targeted test
+  in the same file does (mend 5, ruling 4), and `onprem-credentials.flow` holds a removal answered `kept_newer`.
+- The register lives in `onprem-pin-register.ts` (`personPinState`, `removeFromRegister`, `removeOne`, `feedDeliversLive`), split from
   `onprem-credentials.service.ts` (the 1 000-line ratchet).
 - No rate limit on `POST /node/v1/credentials`, as on the other node routes: a node token is the gate, and a page is
   at most 500 items (400 sent).

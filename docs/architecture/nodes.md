@@ -1196,8 +1196,11 @@ shops*), before the org moves too.
   five minutes off. The newest act wins: a removal on lgrai.app after the PIN was set removes it on the master too, and
   a removal there removes the person's PIN for every org on every master (a master keeps one PIN per person, and a
   person may sit in orgs on several). Every such decision on lgrai.app reads the person's one register: their rows of
-  every org a master holds or is home of, whatever the topology; a removal names the PIN it removes, and until
-  lgrai.app answers it the master keeps a tombstone that the feed, and the round's own answer, cannot write over.
+  every org a master holds or is home of, whatever the topology. A removal takes every live row of the person, an org
+  on no master today included (it may come back to one), is dated no later than lgrai.app's now plus five minutes
+  (clamped, never refused), and names the PIN it removes; until lgrai.app answers it the master keeps a tombstone that
+  the feed, and the round's own answer, cannot write over. A PIN sent up yields (`kept_newer`) only to a newer one the
+  sending master's feed delivers live, by the feed's own predicate.
 
 ## The mirror (FR-20.61–FR-20.66)
 
