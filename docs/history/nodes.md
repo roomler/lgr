@@ -3519,3 +3519,21 @@ five findings beside the Install button (#1470).
   switch; no rewrite after it; a deferred kept way back unnamed meanwhile; no cap; darwin kept; global without its
   budget; the budget not cutting the call in flight; the signature read bounded to the head; every updater target
   listed.
+- **A word logged as acknowledged and not (item 3; the shell).** Not a double state: a misleading line. Two reports
+  carry the turn's word, the reporter's own (`main.rs`, the turn's report) and the self report made when the presence
+  socket authenticates; both were answered `ack: true`, the first moved the turn on (`started` → kept at `started`,
+  its word cleared; a verdict → the turn dropped), and the second, matched against a word the turn no longer said,
+  came out `Heard::Not` and was logged "did not acknowledge … it is said again", though nothing was said again.
+  `TurnState::heard` now answers `Heard::Already` for an answer that acknowledges the word while the turn kept says
+  another word, is another turn, or is no longer kept; `Heard::Not` stays for an answer that does not acknowledge it.
+  `heard_word` logs `Already` at info ("already had") and returns: no warning, no release of the hold, no
+  `check_now`. Test: `started_then_the_verdict_are_said_until_acknowledged` (a second answer to `started` after
+  `Started`, `started` answered while the verdict is said, and the verdict answered after `Done`, each `Already`, the
+  state unchanged). Mutation: `Already` back to `Not` in `heard`, caught.
+- **Update all with automatic updates off (item 4).** 0.1.18 acts on it, as the run's own log shows (`auto-update:
+  off`, then `update requested by an admin: checking now` and the install): the hub's `desktop:update` carries `by:
+  "admin"`, `on_check` answers `Origin::Button` for it whatever the switch, and the promise it makes is the person's,
+  which the switch does not withdraw. Held by `desktop_update_by_admin_installs_with_automatic_updates_off_and_by_turn_follows_them`
+  and `the_hubs_update_message_starts_the_check_now`; the 0.1.17 behaviour was its own, older code. No change.
+- The shell's comments on a master's ways back (`rollback.rs`, `not_kept::NOT_SERVED`, `fallback_installer_url`) now
+  say what a master serves since item 2.

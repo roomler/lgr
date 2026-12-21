@@ -561,9 +561,17 @@ fn heard_word(app: &AppHandle, said: Option<&update::TurnWord>, answer: Option<&
     let (Some(word), Some(ack)) = (said, answer) else { return };
     let logger = &app.state::<AppState>().logger;
     let (heard, refuses) = update::change_turn(app, |t| (t.heard(word, ack), t.refuses()));
-    if heard == update::Heard::Not {
-        logger.warn(&format!("presence: the hub did not acknowledge {:?} of turn {}; it is said again", word.step, word.turn));
-        return;
+    match heard {
+        update::Heard::Not => {
+            logger.warn(&format!("presence: the hub did not acknowledge {:?} of turn {}; it is said again", word.step, word.turn));
+            return;
+        }
+        // #1471 item 3: both reports carried the word, and the first answer was had already.
+        update::Heard::Already => {
+            logger.info(&format!("presence: the hub has {:?} of turn {} again: already had, nothing more to do", word.step, word.turn));
+            return;
+        }
+        update::Heard::Started | update::Heard::Done => {}
     }
     logger.info(&format!("presence: the hub has {:?} of turn {} (acted: {})", word.step, word.turn, ack.acted));
     if !refuses {
