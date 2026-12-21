@@ -535,4 +535,8 @@ entries made before #1452 are not re-periodised: the trial balance of a period r
 - Tests: `integration/report-org-day.flow` (the four bounds, and the trial balance of a period and a year),
   `integration/books-opening-across-periods.flow` (4), `integration/period-closed-posting.flow` (5: by hand, a locked
   year, a draft whose date moved, an issued invoice through its posting job, a payment, a valuation, a reversal and a
-  till's close).
+  till's close). Eighteen mutations, each turning one of them red: the four bounds back to UTC, the period's trial
+  balance by `fiscalPeriodIds` or on UTC days, the post unchecked, the year ignored, only the period carried, the
+  automatic posting not held, the 409 dropped, `heldBack` kept, the banner empty, the reading from the period's first
+  day, the opening looked up at that day, the lines after an opening from its instant, the balance sheet without
+  `startsAt`, the main book's counters from the period's first day.
