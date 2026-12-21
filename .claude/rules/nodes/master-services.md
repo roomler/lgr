@@ -318,10 +318,13 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   P13b; `every`): from a server (`removeOne`, up to its bound plus the PIN it names) and on the account page
   (`removeFromRegister`, no org filter). Such a row is still the person's PIN, and its org comes back to a server (a
   move, a server registered again), whose feed delivered the removed PIN back to the till. ⚠ **So only a server the
-  person is TIED to removes** (mend 6, ruling 1, rv6): one holding an org of which they hold a membership in ANY state
-  (`receiveOne`: `User.exists` before `removeOne`, else `not_a_member`, the same answer). Without it any server removed
-  a stranger's PIN in every org by naming them; an ended membership counts, so the person still removes at the till as
-  it ends. "A removal wins" reads `removedAt` over `every` as well (`register.removed`, mend 6, ruling 3): a removal
+  person is TIED to removes** (mend 6, ruling 1, rv6): the person holds a membership, in ANY state, of the very org the
+  item NAMES (`receiveOne`: `User.exists({ identityId, orgId: it.org })` before `removeOne`, else `not_a_member`, the
+  same answer), an org already checked as on the server and homed there. Without it any server removed a stranger's PIN
+  in every org by naming them; an ended membership counts, so the person still removes at the till as it ends. ⚠ Never
+  "a member of any org the server LISTS" (mend 7, ruling 1, rv7 G1): an org still listed but no longer homed there
+  (moved back to lgrai.app, to another server, a move in flight) tied a person who was never a member of an org the
+  server is home of. "A removal wins" reads `removedAt` over `every` as well (`register.removed`, mend 6, ruling 3): a removal
   whose rows are all of orgs no server holds still beats an older PIN sent up. A set on the account page writes its org's row, dated after the person's newest act of any row
   (`max(now, newest + 1 ms)`). ⚠ Never read the register as "the org and the orgs sharing a server
   with it": mend 3 did, and the fourth review's P11 (S1 {A, B}, S2 {B, C}) removed for A left C's row, which S2's feed

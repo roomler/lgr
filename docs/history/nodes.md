@@ -3312,3 +3312,26 @@ PIN everywhere by naming them. The coordinator's rulings:
   duplicate key answering `kept_newer` (both ruling 4 tests), without `feedDeliversLive` (the dead row), without the
   removal (the landing removal). The probes P1-P15 and rv6 print the fixed outcomes; `pin-register-orders` 480, 240
   and 96 orders, none broke an invariant; with `LGR_PIN_ORDERS=all`, 2 880, 2 880 and 576 runs, none broke one (1 326 s).
+
+### Mend 7 (2026-12-21): the tie is the org the removal names; the `raced` path tested; the server's PIN card says where a removal goes
+
+The seventh review held, with three items to close before the merge. The coordinator's rulings:
+- **The tie is a membership of the org the removal NAMES** (ruling 1, the review's G1): mend 6 tied a person to a server
+  by a membership of any org in `node.orgIds`. An org still listed but no longer homed there (moved back to lgrai.app,
+  to another server, a move in flight) tied a person who was never a member of an org the server is home of, and that
+  server removed their PIN in every org. Now `receiveOne` asks `User.exists({ identityId, orgId: it.org })`, any state,
+  for the org already checked as on the server and homed there; an honest server names only such orgs (`orgsHereOf`).
+  An ex-member still removes at the till.
+- **The `raced` path is tested** (ruling 2): a write lands between the re-read of the org's row and its replace; the
+  answer is `raced`, the server leaves its PIN unmarked, and the next round takes it.
+- **The server's till PIN card** (ruling 3): its Remove says "Remove my PIN from every server", and after it "removed
+  here; removed from lgrai.app and every other server too, once this server reaches lgrai.app", in en, bg, de and mk.
+  The account card's "every server of every organization above" lost its "above": a removal takes rows of orgs not
+  listed there too.
+- Tests: `onprem-credentials.flow.test.ts`, "mend 7": G1 as a flow (Q a member of E on S2, C on no server, and Y, which
+  this server lists but is not home of: a removal naming the server's org is `not_a_member`, every row stays, no
+  tombstone in the server's org; one naming Y is `org_not_on_node`), and the `raced` path (a stub lands the write before
+  the replace). 54 pass. Each red under its mutation, restored from a byte copy: the tie back on `node.orgIds` (G1:
+  `removed`), the replace matching `_id` only (`taken`), the server not resending `raced` (the PIN marked
+  `upRefused: raced`). The probes rv6 F1 and rv7 G1, G1b and G2 print `not_a_member` with every row live;
+  `pin-register-orders` 480, 240 and 96 orders, none broke an invariant.
