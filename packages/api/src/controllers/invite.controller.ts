@@ -239,14 +239,16 @@ export const inviteController = new Elysia()
         // a refused re-invitation leaves the member's item exactly as it was.
         const refused = memberRequestRefusal(request)
         if (refused) return status(refused.status, refused.body)
-        if (!(await memberItemFree(orgId, member.id))) {
+        // #1464 mend 1 (F2): what was freed names the invitation the new one renews.
+        const freed = await memberItemFree(orgId, member.id)
+        if (!freed) {
           // #1412: one the cloud may still hold (withdrawn with its revoke owed or unanswered, or never answered) is
           // renewed: the revoke goes first, then the new invitation under the same id. Any other stands.
           const renewed = await renewMemberItem(request, member)
           return renewed ? status(renewed.status, renewed.body) : status(409, MEMBER_INVITED)
         }
         try {
-          const answer = await proposeForMember(request, member)
+          const answer = await proposeForMember(request, member, freed)
           return status(answer.status, answer.body)
         } catch (e: any) {
           // Two at once: the other request's item stands.

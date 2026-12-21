@@ -313,6 +313,8 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
         memberIid: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
         // #1464: the invitation's own id, minted by the server; absent from a server before #1464.
         offerId: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
+        // #1464 mend 1 (F2): a member's renewal names the invitation it renews (that one's `offerId`); absent, as before.
+        replacesOfferId: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
       }),
     },
   )

@@ -45,14 +45,17 @@ export interface IInvite extends Document {
   /**
    * B40: the `proposalId` this row had until a newer invitation of the same membership replaced it, once this one was
    * spent (revoked, expired unused, or its join refused or ended). One live invitation per membership: the newer
-   * one holds the id now (`relay/invite-relay.service.ts#SPENT_MEMBER_ROW`).
+   * one holds the id now (`relay/invite-relay.service.ts#SPENT_MEMBER_ROW`). #1464 mend 1 (F2): or when the newer one
+   * names this one as the invitation it renews (`replacesOfferId`) while it was live and untaken: it is revoked then.
    */
   replacedProposalId?: Types.ObjectId
   /**
    * #1464: the invitation's own id, which its server minted for its message 1, beside `proposalId` (for a member's
    * invitation the membership's id, shared by every invitation of it). A revoke that names one withdraws only that
-   * invitation (`relay/invite-relay.service.ts#revokeInvite`). Kept when the row is replaced. Absent: proposed by a
-   * server before #1464, and matched only by its messages, which name none.
+   * invitation (`relay/invite-relay.service.ts#revokeInvite`). Kept when the row is replaced. Absent: recorded by a
+   * cloud before #1464 (which drops it) or from a server before it: legacy, matched by `proposalId` alone even by a
+   * message that names one (#1464 mend 1, F1), and never filled in afterwards. No index of its own: every lookup of it
+   * names `orgId` too (the `{ orgId, status }` index) and runs only on a server's route 1 or 2.
    */
   offerId?: Types.ObjectId
   /**

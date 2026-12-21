@@ -2346,14 +2346,32 @@ ways to change a password answered `edit_on_lgrai` for someone the cloud had no 
   what a body schema declares), so the server half has no version gate. The mirror's sanctioning, route 3, route 4 and
   the membership checks are unchanged: `proposalId` stays the membership's id. The design, with every wire site:
   `docs/architecture/nodes.md`, "One invitation of a membership, named on the wire".
-- Release order: the cloud first (deploy on merge), the server half with the next server release. Either order is
-  safe: an older cloud ignores `offerId`, and the cloud of #1464 takes messages without it as before.
+- Release order: the cloud first (deploy on merge), the server half with the next server release. The other order
+  refuses nothing but costs the fix for what it records: an older cloud drops `offerId` and records rows without it,
+  which the cloud of #1464 then treats as legacy (mend 1, below), with the old limit, until they are spent.
+- Mend 1, after a fresh review. **F1: a row with no `offerId` is legacy on both sides.** A server of #1464 on a cloud
+  without it (the order broken, or a cloud image rolled back) left such a row, and the cloud of #1464 then refused a
+  revoke naming it `invite_not_current` until the 45-day give-up (a plain row for good: it is never a spent member's)
+  and a retry of its message 1 `proposal_conflict` or `already_invited`. Now `revokeInvite` and `repeatOf` match such a
+  row by `proposalId` alone, as before, whatever the message names; the row is never given the named `offerId` (it may
+  be a renewal the older cloud recorded, whose revoke would then be refused). **F2: a renewal names the invitation it
+  renews, and heals a stray.** After B29's race (the revoke of X1 answered `unknown_proposal`, then the late X1
+  recorded live as R1) the renewal X2 was refused `already_invited` and a revoke of X2 `invite_not_current`: R1 stayed
+  live and the server had nothing to withdraw (master answered X2 as a repeat of R1). Now a member's message 1 after
+  another carries `replacesOfferId` (`messageOf`; read in `renewMemberItem` from the item, in `memberItemFree` from the
+  spent item it deletes, and for a refused item from what it renewed), and route 1 revokes and replaces the
+  membership's current, untaken, live row holding that `offerId` (`strayToReplace`), never another's, an older one, an
+  accepted one or a row with none. **F3:** a test holds the older-row check to its `offerId`. The `invite_not_current`
+  words no longer say "of this member" (a plain invitation can be refused so too); no index (every new lookup names
+  `orgId` or `proposalId`). What stays: a renewal whose own message never reached the cloud, withdrawn while a stray
+  is live, is refused `invite_not_current` until that stray expires.
 - Tests: `linked-invite.flow.test.ts`, the describes "#1464, the cloud", "#1464, the server" and "#1464, across a cloud
-  and a server" (the lost revoke replayed after the re-invitation leaves it live); the item's message 1 in
-  `linked-master-invite-outbox.flow.test.ts`.
+  and a server" (the lost revoke replayed after the re-invitation leaves it live; mend 1: the lost proposal replayed
+  after its revoke, healed by the next invitation); the item's message 1 in `linked-master-invite-outbox.flow.test.ts`.
 - **For the release notes (owed; the coordinator posts them).** #1464: a server release from this build names each
   invitation it proposes, and a late withdrawal of an older invitation of a member can no longer cancel the member's
-  new one. Invitations queued before the update keep the old behaviour until they are spent.
+  new one; and when an invitation reached lgrai.app only after it was withdrawn, inviting the member again now
+  withdraws it there. Invitations queued before the update keep the old behaviour until they are spent.
 
 ## The turn (2026-12-20, B56, #1287), the hub's side
 

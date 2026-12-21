@@ -5,6 +5,7 @@ import { JOIN_WAIT_MS } from '../identity/identity.service.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { ROLE_LABEL } from './invite-relay.service.js'
 import { CLOUD_UNREACHABLE } from './outbox-invite.js'
+import { invitationOf } from './outbox-revoke.js'
 import { revokeOne, sendNow } from './outbox-worker.js'
 
 /**
@@ -130,12 +131,13 @@ export function memberRequestRefusal(req: Omit<InvitationRequest, 'assignRoleId'
  * the join comes back to it and makes none (`member-join-verdict.ts`, adopt), and the cloud checks that its copy names
  * no person and that it does not know the person the membership names here (`memberIid`), which only the cloud can
  * tell. The member keeps their role, which the item names only for the cloud's page. A second at once fails on the
- * item's id.
+ * item's id. #1464 mend 1 (F2): `freed` is what {@link memberItemFree} said of the spent item it freed: the invitation
+ * this one renews, named on the message ({@link messageOf}).
  */
-export async function proposeForMember(req: Omit<InvitationRequest, 'assignRoleId' | 'targetEmail'>, member: HeldMember): Promise<RouteAnswer> {
+export async function proposeForMember(req: Omit<InvitationRequest, 'assignRoleId' | 'targetEmail'>, member: HeldMember, freed: Freed = {}): Promise<RouteAnswer> {
   const refused = memberRequestRefusal(req)
   if (refused) return refused
-  return queue(req, member.id, member.address, member.roleId, { existingMember: true, ...(member.iid ? { memberIid: member.iid } : {}) })
+  return queue(req, member.id, member.address, member.roleId, { existingMember: true, ...(member.iid ? { memberIid: member.iid } : {}) }, freed.replaces)
 }
 
 /**
@@ -214,18 +216,39 @@ function spentItem(item: any, now: Date): Record<string, unknown> | null {
   return null
 }
 
+/** #1464 mend 1 (F2): what {@link memberItemFree} freed: the invitation the next one renews, when there was one. */
+export interface Freed {
+  replaces?: string
+}
+
 /**
  * B40: one item per member. Free when there is none, or when the one there is spent ({@link spentItem}): that one goes,
  * so that the member can be invited again after a refusal, an expiry or a withdrawal. Any other stands
- * (`member_invited`). The cloud keeps one invitation per membership as well: a new proposal replaces only its spent
- * one, and answers a live one as a repeat (`invite-relay.service.ts#SPENT_MEMBER_ROW`).
+ * (`member_invited`, null). The cloud keeps one invitation per membership as well: a new proposal replaces only its
+ * spent one, and answers a live one as a repeat (`invite-relay.service.ts#SPENT_MEMBER_ROW`).
+ *
+ * #1464 mend 1 (F2): free, it says which invitation the next one renews ({@link renewedOf}), as the item is gone then.
  */
-export async function memberItemFree(orgId: string, memberId: string, now = new Date()): Promise<boolean> {
-  const before = await Outbox.findOne({ _id: memberId, kind: 'invite', orgId }, { state: 1, answer: 1, join: 1, revoke: 1, attempts: 1 }).lean().exec()
-  if (!before) return true
+export async function memberItemFree(orgId: string, memberId: string, now = new Date()): Promise<Freed | null> {
+  const before = await Outbox.findOne({ _id: memberId, kind: 'invite', orgId }, { state: 1, answer: 1, join: 1, revoke: 1, attempts: 1, 'payload.offerId': 1, 'payload.replacesOfferId': 1 }).lean().exec()
+  if (!before) return {}
   const spent = spentItem(before, now)
-  if (!spent) return false
-  return (await Outbox.deleteOne({ _id: memberId, kind: 'invite', orgId, ...spent }).exec()).deletedCount === 1
+  if (!spent) return null
+  if ((await Outbox.deleteOne({ _id: memberId, kind: 'invite', orgId, ...spent }).exec()).deletedCount !== 1) return null
+  const replaces = renewedOf(before)
+  return replaces ? { replaces } : {}
+}
+
+/**
+ * #1464 mend 1 (F2): the invitation a member's next one renews, the one before it as the cloud may hold it: the item's
+ * own (`payload.offerId`), or, when the cloud refused the item (`failed` with a code: it recorded nothing of it), the one
+ * that item renewed in turn. Named on the message as `replacesOfferId`: should the cloud still hold that one live (B29's
+ * race: its revoke answered `unknown_proposal` before the proposal arrived), the new one replaces it there.
+ */
+function renewedOf(item: any): string | undefined {
+  const refused = item.state === 'failed' && typeof item.answer?.code === 'string'
+  const named = refused ? item.payload?.replacesOfferId : invitationOf(item).offerId
+  return typeof named === 'string' ? named : undefined
 }
 
 type Extra = { existingMember?: true; memberIid?: string }
@@ -234,8 +257,10 @@ type Extra = { existingMember?: true; memberIid?: string }
  * Message 1 as the cloud takes it: the worker posts it as it stands. #1464: each one names its invitation by an id of
  * its own (`offerId`), a renewal's too: `proposalId` is shared by every invitation of one membership (B40), and the
  * revoke names the invitation it withdraws by this (`outbox-revoke.ts#invitationOf`). A cloud before #1464 drops it.
+ * Mend 1 (F2): a member's renewal names the invitation it renews too (`replaces`, sent as `replacesOfferId`), so that the
+ * cloud replaces that one should it hold it live (`invite-relay.service.ts#strayToReplace`).
  */
-async function messageOf(req: Pick<InvitationRequest, 'orgId' | 'inviter' | 'expiresInHours'>, proposalId: string, targetEmail: string, assignRoleId: string | undefined, extra: Extra): Promise<Record<string, unknown>> {
+async function messageOf(req: Pick<InvitationRequest, 'orgId' | 'inviter' | 'expiresInHours'>, proposalId: string, targetEmail: string, assignRoleId: string | undefined, extra: Extra, replaces?: string): Promise<Record<string, unknown>> {
   const hours = req.expiresInHours
   const role = assignRoleId ? await Role.findOne({ _id: assignRoleId, orgId: req.orgId }, { name: 1 }).lean<{ name?: string }>().exec() : null
   const roleLabel = fitRoleLabel(role?.name)
@@ -246,16 +271,17 @@ async function messageOf(req: Pick<InvitationRequest, 'orgId' | 'inviter' | 'exp
     ...(hours !== undefined ? { expiresInHours: hours } : {}),
     ...extra,
     offerId: new mongoose.Types.ObjectId().toHexString(),
+    ...(replaces ? { replacesOfferId: replaces } : {}),
   }
 }
 
 /** One `invite` item, sent at once: message 1 as the cloud takes it, and what the administrator is told. */
-async function queue(req: Pick<InvitationRequest, 'orgId' | 'inviter' | 'expiresInHours'>, proposalId: string, targetEmail: string, assignRoleId: string | undefined, extra: Extra = {}): Promise<RouteAnswer> {
+async function queue(req: Pick<InvitationRequest, 'orgId' | 'inviter' | 'expiresInHours'>, proposalId: string, targetEmail: string, assignRoleId: string | undefined, extra: Extra = {}, replaces?: string): Promise<RouteAnswer> {
   await Outbox.create({
     _id: proposalId,
     orgId: req.orgId,
     kind: 'invite',
-    payload: await messageOf(req, proposalId, targetEmail, assignRoleId, extra),
+    payload: await messageOf(req, proposalId, targetEmail, assignRoleId, extra, replaces),
     state: 'queued',
     // The route's own attempt goes first; the worker takes the item after a minute should that never happen.
     nextAt: new Date(Date.now() + 60_000),
@@ -329,7 +355,8 @@ export async function renewMemberItem(req: Omit<InvitationRequest, 'assignRoleId
   const filter = renewableItem(item)
   if (!filter) return null
   const extra: Extra = { existingMember: true, ...(member.iid ? { memberIid: member.iid } : {}) }
-  const renewal = { payload: await messageOf(req, member.id, member.address, member.roleId, extra), by: req.inviter.id, at: now }
+  // #1464 mend 1 (F2): the renewal names the invitation it renews, the item's own.
+  const renewal = { payload: await messageOf(req, member.id, member.address, member.roleId, extra, invitationOf(item).offerId), by: req.inviter.id, at: now }
   const armed = { state: 'owed', byIid: req.inviter.iid, attempts: 0, nextAt: now, armedAt: now }
   const set = item.state === 'failed'
     ? { state: 'withdrawn', withdrawnAt: now, withdrawnBy: req.inviter.id, revoke: armed, renewal }

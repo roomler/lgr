@@ -2265,7 +2265,7 @@
       "invite_refused": "lgrai.app hat diese Einladung abgelehnt. Sie hat niemanden erreicht, und es gibt nichts zurückzuziehen. Die Liste zeigt den Grund.",
       "already_accepted": "Die Einladung wurde bereits angenommen und kann nicht zurückgezogen werden. Sobald die Person unter den Benutzern dieser Organisation erscheint, können Sie sie dort deaktivieren.",
       "unknown_proposal": "lgrai.app hat keine solche Einladung dieser Organisation, daher gibt es nichts zurückzuziehen.",
-      "invite_not_current": "lgrai.app hat eine andere gültige Einladung dieses Mitglieds, nicht die hier zurückgezogene, und hat daher nichts geändert. Versuchen Sie es später erneut.",
+      "invite_not_current": "lgrai.app hat an ihrer Stelle eine andere gültige Einladung, nicht die hier zurückgezogene, und hat daher nichts geändert. Versuchen Sie es später erneut.",
       "not_home": "lgrai.app sieht diese Organisation gerade nicht auf diesem Server, etwa während sie verschoben wird. Versuchen Sie es später erneut.",
       "clone_alarm": "lgrai.app sieht einen anderen Rechner, der als dieser Server verbunden ist, und nimmt von diesem Server nichts an, bis ein Administrator den echten erneut registriert.",
       "rate_limited": "Dieser Server hat sein Limit bei lgrai.app vorerst erreicht. Versuchen Sie es später erneut.",
