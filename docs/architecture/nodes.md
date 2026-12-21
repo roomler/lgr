@@ -1188,6 +1188,29 @@ renewed too, #1412), so the server mints the id itself.
   matched by `proposalId` alone on both routes, whatever the message names, and is never given the named `offerId`
   afterwards: it may be another invitation of the membership (a renewal the older cloud recorded), whose revoke would
   then be refused.
+- **A revoke names what the withdrawn invitation renews, too** (#1484): beside `offerId` X2, message 2 carries that
+  message 1's `replacesOfferId` X1 (`outbox-revoke.ts#invitationOf`, from the item's `payload`, never the waiting
+  renewal's; both or neither). It closes two cases in which the cloud holds X1 live as the membership's current row
+  while the server holds X2, so that a revoke naming X2 alone was refused `invite_not_current` until X1 expired (7 days
+  by default, at most 30) and X1 stayed acceptable meanwhile: B29's stray X1 while X2's own message 1 never reached the
+  cloud; and, after a cloud rollback, X2 answered by the older cloud as a repeat of the stray X1 (it reads
+  `proposalId` alone). The cloud, when it never held X2: if the membership's current row of the org is a member's,
+  holds `offerId` X1 and is untaken, it revokes it (`invite-relay.service.ts#strayNamed`, route 1's own guards, F2,
+  and one update conditional on its being still that row and untaken, `strayStill`), and answers `revoked`. It is safe
+  because a server names X1 so only once it withdrew X1 or X1 was spent there (`renewMemberItem`, `memberItemFree`);
+  ids are never reused. A row used, another membership's, another org's, a plain invitation's or an older one is not
+  that row: the revoke is answered as before. An update that misses found the row changed: X2's own message 1 may have
+  replaced X1 meanwhile (route 1's F2), and X2 is revoked then; else (taken, revoked) as before, with the rows as they
+  stand. The row stays under the id (revoked, so spent): the next invitation replaces it as a spent one. A revoke
+  without `offerId` reads no `replacesOfferId`.
+  - **One field, not two.** `replacesOfferId` is needed: in the first case X2 has no answer, so the server holds no
+    cloud row id for it. The recorded answer's `inviteId` (the cloud row's `_id`) would add nothing for the second:
+    the older cloud answers X2 from the membership's live row, and the server proposes X2 only once X1 is withdrawn and
+    its revoke done (or X1 spent), so the only row it can answer X2 with is X1's stray, which `replacesOfferId` names
+    already; an older cloud's row with no `offerId` is legacy (F1), revoked by the id alone. And a row id on route 2
+    would let a revoke name any row of the cloud by a value the server shows its administrator; X1 names only an
+    invitation that server minted and withdrew. Optional, 24 hex; a cloud before #1484 drops it (inert), a server before
+    #1484 sends none (as before).
 
 What the cloud answers, route 2 (`revokeInvite`), for a revoke that names `offerId` X:
 
@@ -1196,6 +1219,7 @@ What the cloud answers, route 2 (`revokeInvite`), for a revoke that names `offer
 | The current row is X | Revoked as before (one conditional update naming X); `revoked` again once done; `already_accepted` once used. |
 | An older row is X (`replacedProposalId`, kept `offerId`) | `revoked`, already done: a row is replaced only once spent, or revoked with it (F2); the current row is untouched. |
 | No row is X, the current row names no `offerId` (F1) | As a revoke that names none: the current row revoked, `revoked`, or `already_accepted`. |
+| No row is X, the current row is a member's, untaken, and holds the revoke's `replacesOfferId` (#1484) | That row revoked (one update, conditional on its being still that row and untaken), `revoked`. Taken or changed meanwhile: as the rows then stand (X itself, if its message 1 replaced the row meanwhile). |
 | No row is X, the current row names another and is live | 409 `invite_not_current`, nothing revoked. The worker asks again with its backoff; it ends once that row is spent. |
 | No row is X, and nothing of the membership is live | `unknown_proposal`, as before (nothing to cancel; the server's renewal goes). |
 
@@ -1224,11 +1248,12 @@ A message that names no `offerId` is answered exactly as before #1464, on both r
   legacy on both routes (F1), its named revoke and its named retry are answered as before, and it keeps the narrow
   limit until it is spent. What it costs is that limit, for those rows: not a refusal, and not the 45 days of a
   revoke refused until the give-up. The server half has no version gate: it sends `offerId` always, and reads every
-  answer as before (`invite_not_current` is a refusal its worker retries, like any code it does not know). Known limit
-  (mend 2, follow-up #1484): a stray (F2) the cloud of #1464 recorded with its `offerId`, then a cloud rollback: the
-  older cloud answers the renewal X2 as a repeat of the stray (it reads `proposalId` alone), so the server holds X2
-  recorded while the cloud holds R1 live. Once the cloud of #1464 is back, the server's revoke naming X2 is refused
-  `invite_not_current` until R1 expires; should R1 be accepted, its join is refused `withdrawn` on the server.
+  answer as before (`invite_not_current` is a refusal its worker retries, like any code it does not know). Mend 2's
+  known limit, closed by #1484: a stray (F2) the cloud of #1464 recorded with its `offerId`, then a cloud rollback: the
+  older cloud answers the renewal X2 as a repeat of the stray R1 (it reads `proposalId` alone), so the server holds X2
+  recorded while the cloud holds R1 live. Once the cloud of #1464 is back, the server's revoke naming X2 also names X1
+  (`replacesOfferId`), and the cloud revokes R1. With a server before #1484 it is refused `invite_not_current` until
+  R1 expires, as before; should R1 be accepted, its join is refused `withdrawn` on the server.
 - **Replication.** `Invite` is class `G` (the cloud's alone), so `offerId` is `G`; the server's `Outbox` is `N`, and the
   payload's `offerId` and `replacesOfferId` never leave the node.
 - **No index of their own.** Every new lookup names `orgId` (the `{ orgId, status }` index) or `proposalId` (its unique
@@ -1241,8 +1266,10 @@ A message that names no `offerId` is answered exactly as before #1464, on both r
 - **A limit that stays** (B29's, of every invitation, not this one's): a proposal that reaches the cloud after its own
   revoke was answered `unknown_proposal` is recorded live, and the server holds it withdrawn. The cloud cannot tell it
   from a new proposal: it never held the id. For a member's invitation the next invitation heals it (F2); a plain
-  one's stays live until it expires or is accepted. And a renewal whose own message 1 never reached the cloud, then
-  withdrawn, has its revoke refused `invite_not_current` while such a stray is live, until the stray expires.
+  one's stays live until it expires or is accepted. A renewal whose own message 1 never reached the cloud, then
+  withdrawn while such a stray is live, revokes the stray (#1484, above); the renewal's message 1, should it still
+  arrive after that, is B29's own case again (recorded live, the server holding it withdrawn, healed by the next
+  invitation of the membership, F2).
   Known limit (mend 2): a stray whose member's address changed on the server meanwhile is not replaced: the renewal goes
   to the new address, a row under the id at another address is not the same proposal, and route 1 refuses it
   `proposal_conflict` before it looks for a stray, until the stray expires (spent then, the next invitation of the

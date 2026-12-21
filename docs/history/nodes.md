@@ -2373,6 +2373,35 @@ ways to change a password answered `edit_on_lgrai` for someone the cloud had no 
   new one; and when an invitation reached lgrai.app only after it was withdrawn, inviting the member again now
   withdraws it there. Invitations queued before the update keep the old behaviour until they are spent.
 
+## A withdrawn renewal revokes the stray it renews (2026-12-21, FR-20.42, B40, #1484)
+
+- #1464 left two cases in which lgrai.app holds a member's invitation X1 live (B29's stray: its revoke answered
+  `unknown_proposal`, then the late proposal recorded) while the server holds the renewal X2 that replaced it: X2's own
+  message 1 never reached the cloud (mend 1's limit), or, after a cloud rollback, the older cloud answered X2 as a
+  repeat of X1 (mend 2's limit, #1483 review 2). Withdrawing X2, the server's revoke named X2 alone and was refused
+  `invite_not_current` until X1 expired, and X1 stayed acceptable meanwhile (a join by it refused `withdrawn` on the
+  server).
+- Now message 2 carries X2's `replacesOfferId` beside its `offerId` (`outbox-revoke.ts#invitationOf`, from the item's
+  payload; both or neither), from the worker's revoke and the route's alike. The cloud (`revokeInvite`), when it never
+  held X2, revokes the membership's current row if it is a member's, of the org, holds X1 and is untaken
+  (`strayNamed`, the guards of route 1's F2, now shared; one update conditional on `strayStill`), and answers
+  `revoked`. A miss is answered from the rows as they then stand, the named X2 first (its message 1 may have replaced
+  X1 meanwhile). A used row, another membership's, another org's, a plain invitation or an older one is answered as
+  before. No `inviteId` on route 2: the first case has no answer to take it from, and in the second the only row the
+  older cloud can answer X2 with is X1's, which `replacesOfferId` already names (design: `docs/architecture/nodes.md`,
+  "One invitation of a membership, named on the wire").
+- What stays: X2's message 1 arriving after that revoke is recorded live, B29's own case, healed by the next
+  invitation (F2). A server before #1484 names no `replacesOfferId` and keeps both limits; a cloud before #1484 drops
+  it (inert). No migration, no version gate.
+- Tests: `linked-invite.flow.test.ts`, five "#1484" tests in "#1464, the cloud" (the stray revoked; the rollback's
+  repeat; the names that change nothing; a race with an acceptance, one wins; X2's message 1 landing mid-revoke), one
+  in "#1464, the server" (the worker's revoke names both), and "#1484, across a cloud and a server" (both cases end to
+  end).
+- **For the release notes (owed; the coordinator posts them).** #1484: with a server release from this build,
+  withdrawing a member's renewed invitation also withdraws, on lgrai.app, an earlier one that reached it only after it
+  was withdrawn, so nobody can still accept that one; and after a rollback of lgrai.app such a withdrawal is no longer
+  refused. The cloud half deploys on merge.
+
 ## The turn (2026-12-20, B56, #1287), the hub's side
 
 The tills of a shop install one at a time, and never on a till that sells. The hub keeps a rollout's record for each

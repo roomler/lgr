@@ -30,7 +30,7 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 | Part | What is in it | Loads with |
 |---|---|---|
 | [`access/address-proof.md`](access/address-proof.md) | a proof or a change of a person's address (`addressTurns`), activation, reset and invitation codes, codes as credentials, restores of people, a proven address's credentials, a person's change of their own address, the reset-link, "Add now" and IdP code limits (#1411, #1426), the code an on-prem credential takes without a password (#1444) | `packages/services/src/biz/identity/**`, `packages/services/src/biz/auth.service.ts`, `packages/api/src/controllers/auth.controller.ts`, … (12 in all) |
-| [`access/linked-member-invitations.md`](access/linked-member-invitations.md) | a member a linked server made before invitations (B40): its invitation under the membership's id, its acceptance, confirmation and join, its renewal (#1412), and each invitation named on the wire (`offerId`, `replacesOfferId`, #1464) | `packages/services/src/biz/relay/invite-*`, `packages/services/src/biz/identity/member-*`, `packages/db/src/models/invite.model.ts`, … (12 in all) |
+| [`access/linked-member-invitations.md`](access/linked-member-invitations.md) | a member a linked server made before invitations (B40): its invitation under the membership's id, its acceptance, confirmation and join, its renewal (#1412), and each invitation named on the wire (`offerId`, `replacesOfferId`, #1464, #1484) | `packages/services/src/biz/relay/invite-*`, `packages/services/src/biz/identity/member-*`, `packages/db/src/models/invite.model.ts`, … (12 in all) |
 
 ## People and their orgs (multi-org sign-in, 2026-10)
 

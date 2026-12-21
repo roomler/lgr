@@ -16,7 +16,7 @@ paths:
 
 # Rules and traps: Access: people, orgs, sessions, roles: A member a linked server made before invitations
 
-Part of [`access.md`](../access.md), the rule of its area: a member a linked server made before invitations (B40): its invitation under the membership's id, its acceptance, confirmation and join, its renewal (#1412), and each invitation named on the wire (`offerId`, `replacesOfferId`, #1464)
+Part of [`access.md`](../access.md), the rule of its area: a member a linked server made before invitations (B40): its invitation under the membership's id, its acceptance, confirmation and join, its renewal (#1412), and each invitation named on the wire (`offerId`, `replacesOfferId`, #1464, #1484)
 The B40 section stands here as it stood in [`access.md`](../access.md) until #1464 mend 1 moved it whole, to keep that file under its size. Why each one exists: [`docs/history/access.md`](../../../docs/history/access.md).
 
 ## A member a linked server made before invitations (FR-20 B40, #1109)
@@ -81,6 +81,13 @@ The B40 section stands here as it stood in [`access.md`](../access.md) until #14
   read the result of that conditional update: a late revoke of the stray can land first, and the insert then meets the
   revoked row under the id. Route 1 runs its insert round once more (`placeInvite`), never a loop; a second miss is
   503 `proposal_busy` in our words (the server's worker retries a 5xx), never a raw 500.
+- ⚠ **A revoke names what the withdrawn invitation renews, too** (#1484): `outbox-revoke.ts#invitationOf` puts the item's
+  `payload.replacesOfferId` beside its `offerId` (both or neither; never the waiting renewal's). When the cloud never
+  held the named one, `revokeInvite` revokes the membership's current row only if `strayNamed` finds it (route 1's F2
+  guards: a member's, of this org, holding that `offerId`, untaken) and the update conditional on `strayStill` matches;
+  a miss is answered from the rows as they then stand (the named one first: its message 1 may have replaced the stray).
+  Never widen it to another row, a used one or a plain invitation; never match by the cloud row's `_id` (one field
+  suffices: design in `docs/architecture/nodes.md`, "One invitation of a membership, named on the wire").
 - ⚠ **Accepting it never makes a second membership**: the join comes back under the membership's own id and is
   ADOPTED (`member-join-verdict.ts`), never taken: a person holding another membership of the org is refused
   `already_member`, and the cloud's copy is linked in place (`apply.ts#linkHeld`), its `{identityId, orgId}` index
@@ -156,10 +163,11 @@ The B40 section stands here as it stood in [`access.md`](../access.md) until #14
   `offerId` above) except for an item a server queued before #1464: its revoke names only the `proposalId` every
   invitation of the membership shares, so one that timed out here but reaches the cloud after the renewal's proposal
   can still cancel the renewal (narrow: a renewal goes only after a revoke answered `revoked`). B29's own stays: a
-  proposal that reaches the cloud after its revoke was answered `unknown_proposal` is recorded live. #1464 mend 2: after
-  a cloud rollback, a stray the cloud of #1464 recorded is answered as the renewal's repeat by the older cloud, so once
-  #1464 is back the server's revoke naming the renewal is refused `invite_not_current` until the stray expires (a join
-  by it is refused `withdrawn` on the server; follow-up #1484); and a stray whose member's address changed on the server
-  is not replaced: the renewal is refused `proposal_conflict` until the stray expires (safe). Mend 2 (N4): the list's `waitsFor.inactive`
+  proposal that reaches the cloud after its revoke was answered `unknown_proposal` is recorded live (a renewal's too,
+  after its revoke revoked the stray it renews, #1484; the next invitation heals it). #1464 mend 2's rollback case (a
+  stray answered as the renewal's repeat by an older cloud) and mend 1's renewal whose message 1 never arrived are
+  closed by #1484 for a server of #1484 (a server before it keeps them: its revoke names no `replacesOfferId`); a
+  stray whose member's address changed on the server is not replaced: the renewal is refused `proposal_conflict` until
+  the stray expires (safe). Mend 2 (N4): the list's `waitsFor.inactive`
   flag and a changing `others` count tell an administrator, as one bit and never a name, that something changed for
   the person in an organisation the administrator is not in (a membership switched off or on, made or gone).

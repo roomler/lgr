@@ -332,6 +332,8 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
         byIid: t.String({ pattern: '^[0-9a-f]{24}$' }),
         // #1464: the invitation it withdraws (route 1's `offerId`); absent, it is revoked by `proposalId` as before.
         offerId: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
+        // #1484: the invitation the withdrawn one renews (route 1's `replacesOfferId`), a stray the cloud may hold live; absent, as before.
+        replacesOfferId: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
       }),
     },
   )
