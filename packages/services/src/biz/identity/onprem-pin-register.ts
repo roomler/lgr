@@ -12,22 +12,46 @@ import type { CredentialChange, UpResult } from './onprem-credentials.service.js
  * is not `global`, whatever its state). Mend 3 read only "the org and the orgs sharing an ACTIVE server with it", and the
  * fourth review's P11 (S1 {A, B}, S2 {B, C}) showed a removal for A that left C's row, which S2's feed delivered back.
  * Every decision about a credential a server holds is made against this register:
- * - a set on the account page writes its org's row, newer than the register (`max(now, newest + 1 ms)`);
- * - a removal on the account page removes every live row of the register (removing more is never a security fault);
- * - a PIN or a removal a server sends up (`receiveOne`, `removeOne`) is judged against it.
+ * - a set on the account page writes its org's row, newer than every act of the person (`max(now, newest + 1 ms)`);
+ * - a PIN a server sends up (`receiveOne`) is judged against it.
+ *
+ * ⚠ Mend 5 (ruling 1, the fifth review's P13b): **a removal takes EVERY live row of the person and kind**, the rows of an
+ * org no server holds today included (`every`): such a row is still the person's credential, and the org comes back to a
+ * server (a move to one, a server registered for it again), whose feed then delivered the removed PIN back to its till.
+ * Removing more is never a security fault. Only the judging of a PIN sent up reads the register's rows alone.
  */
 
 /** One row of a person's register, as `personPinState` reads it. */
 export interface RegisterRow { _id: unknown; orgId: unknown; setAt: Date; removedAt?: Date; srcSetAt?: Date; tvAtSet?: number }
 
 export interface PersonRegister {
+  /** The register's rows: of the orgs a server holds or is home of, and the org of the act. */
   rows: RegisterRow[]
-  /** The newest `setAt` of a live row, the newest `removedAt`, and the later of the two (`-Infinity` for none). */
+  /** Every row of the person and kind, whatever its org: what a removal takes (mend 5, ruling 1). */
+  every: RegisterRow[]
+  /** Of the register's rows, the newest `setAt` of a live row and the newest `removedAt` (`-Infinity` for none). */
   live: number
   removed: number
+  /** The person's newest act of any row (`every`): a set or a removal on the account page is dated after it. */
   newest: number
-  /** The orgs of the person's rows that are NOT in the register (no server holds them, and none is their home). */
-  outside: string[]
+}
+
+/**
+ * ⚠ ONE predicate (mend 5, ruling 3, the fifth review's P15): the credential feed delivers row `r` to server `node` LIVE,
+ * sealed, exactly when this holds (`credentialChangesFor`, which also needs the verifier it seals). `kept_newer` counts a
+ * newer row only when it holds, because that answer promises that the feed brings that row and the server's own PIN
+ * yields to it: counted for a row the feed delivers DEAD (a membership ended, a version moved), the server's PIN yielded
+ * to nothing and was lost. `isMember`: the person holds an active membership of that org.
+ */
+export function feedDeliversLive(
+  node: { orgIds?: readonly unknown[] },
+  r: { orgId: unknown; removedAt?: unknown; tvAtSet?: number },
+  person: { tokenVersion?: number; isActive?: boolean } | null | undefined,
+  isMember: (orgId: string) => boolean,
+): boolean {
+  const org = String(r.orgId)
+  return !r.removedAt && !!person && person.isActive !== false && (person.tokenVersion ?? 0) === (r.tvAtSet ?? 0)
+    && isMember(org) && (node.orgIds ?? []).some(o => String(o) === org)
 }
 
 const time = (d: unknown) => (d ? new Date(d as Date).getTime() : Number.NaN)
@@ -53,24 +77,29 @@ export async function personPinState(identityId: string, kind: OnpremCredentialK
   const inside = await serverOrgsOf(orgs)
   if (orgId) inside.add(orgId)
   const rows = all.filter(r => inside.has(String(r.orgId)))
-  let live = -Infinity
-  let removed = -Infinity
-  for (const r of rows) {
-    if (r.removedAt) removed = Math.max(removed, time(r.removedAt))
-    else live = Math.max(live, time(r.setAt))
+  const newestOf = (of: readonly RegisterRow[]) => {
+    let live = -Infinity
+    let removed = -Infinity
+    for (const r of of) {
+      if (r.removedAt) removed = Math.max(removed, time(r.removedAt))
+      else live = Math.max(live, time(r.setAt))
+    }
+    return { live, removed }
   }
-  return { rows, live, removed, newest: Math.max(live, removed), outside: orgs.filter(o => !inside.has(o)) }
+  const { live, removed } = newestOf(rows)
+  const any = newestOf(all)
+  return { rows, every: all, live, removed, newest: Math.max(any.live, any.removed) }
 }
 
 /**
- * Global: the account page removes the person's credential of `kind`: every live row of the register, at the register's
- * newest act. True when one was live.
+ * Global: the account page removes the person's credential of `kind`: EVERY live row of the person and kind, whatever its
+ * org (mend 5, ruling 1), at the person's newest act. True when one was live.
  */
-export async function removeFromRegister(identityId: string, orgId: string, kind: OnpremCredentialKind): Promise<boolean> {
-  const register = await personPinState(identityId, kind, orgId)
-  // `$nin` the orgs outside, not `$in` the ones read: a row of a server org written since the read goes too.
+export async function removeFromRegister(identityId: string, kind: OnpremCredentialKind): Promise<boolean> {
+  const register = await personPinState(identityId, kind)
+  // No org filter: a row written since the read goes too, and a row of an org no server holds today.
   const r = await OnpremCredential.updateMany(
-    { identityId, kind, orgId: { $nin: register.outside }, removedAt: { $exists: false } },
+    { identityId, kind, removedAt: { $exists: false } },
     { $set: { removedAt: new Date(Math.max(Date.now(), register.newest + 1)) }, $unset: { verifier: 1 } },
   ).exec()
   return r.modifiedCount > 0
@@ -85,9 +114,13 @@ export async function removeFromRegister(identityId: string, orgId: string, kind
  * the latest of those, and names the PIN, so that the PIN sent again, or arriving late, is refused. A newer PIN in the
  * register that the server's feed delivers stays: `kept_newer`, and the feed then brings it (a newer one elsewhere stays too).
  *
- * ⚠ Mend 4 (ruling 3): `bound` never passes lgrai.app's now plus `UP_CLOCK_SKEW_MS`, and a `pinSetAt` past that (by
- * lgrai.app's clock) is refused, `future_set_at`, as a PIN would be: a removal naming a PIN dated a year ahead set the
- * register's newest act a year ahead, and every later set on the account page with it.
+ * ⚠ Mend 4 (ruling 3): `bound` never passes lgrai.app's now plus `UP_CLOCK_SKEW_MS`: a removal naming a PIN dated a year
+ * ahead set the register's newest act a year ahead, and every later set on the account page with it.
+ * ⚠ Mend 5 (ruling 2, the fifth review's P14): such a removal is CLAMPED, never refused. Mend 4 refused it whole
+ * (`future_set_at`); the server then settled its tombstone, and the PIN lgrai.app held before the one removed (a PIN it
+ * had replaced at that till) was delivered back and worked there again. Clamped, it removes every live row up to the
+ * clamped bound, so that PIN goes too, and nothing is dated past the clamp.
+ * ⚠ Mend 5 (ruling 1): it takes every live row of the PERSON (`every`), an org no server holds today included.
  */
 export async function removeOne(
   it: CredentialChange,
@@ -96,17 +129,16 @@ export async function removeOne(
   at: number,
   offset: number,
   now: Date,
-  /** A row the sending server's feed delivers: only a newer one of those is `kept_newer` (`receiveOne`). */
+  /** A row the sending server's feed delivers LIVE (`feedDeliversLive`): only a newer one of those is `kept_newer`. */
   delivered: (r: RegisterRow) => boolean,
 ): Promise<UpResult> {
   // One queued before mend 3 names nothing beyond its own time.
   const pin = time(it.pinSetAt ?? it.setAt)
   const onLgrai = it.pinClock === 'lgrai'
-  const limit = now.getTime() + UP_CLOCK_SKEW_MS
-  if ((onLgrai ? pin : pin + offset) > limit) return { outcome: 'refused', code: 'future_set_at' }
-  const bound = Math.min(limit, Math.max(at, onLgrai ? pin : pin + offset + UP_DEADLINE_MS))
+  // Clamped, never refused (mend 5, ruling 2): a PIN dated past the limit is removed with everything up to the limit.
+  const bound = Math.min(now.getTime() + UP_CLOCK_SKEW_MS, Math.max(at, onLgrai ? pin : pin + offset + UP_DEADLINE_MS))
   const isThat = (r: RegisterRow) => (onLgrai ? time(r.setAt) === pin : time(r.srcSetAt) === pin)
-  const gone = register.rows.filter(r => !r.removedAt && (time(r.setAt) <= bound || isThat(r)))
+  const gone = register.every.filter(r => !r.removedAt && (time(r.setAt) <= bound || isThat(r)))
   const removedAt = new Date(Math.max(bound, ...gone.map(r => time(r.setAt))))
   for (const r of gone) {
     // Only the row as read: a PIN set on it since is a newer act, and stays.
@@ -127,6 +159,6 @@ export async function removeOne(
     // The org's row holds a live PIN, or a later removal: it says enough.
     if (e?.code !== 11000) throw e
   }
-  const kept = register.rows.some(r => !r.removedAt && !gone.includes(r) && delivered(r))
+  const kept = register.every.some(r => !r.removedAt && !gone.includes(r) && delivered(r))
   return { outcome: kept ? 'kept_newer' : 'removed' }
 }

@@ -4,11 +4,12 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { config } from 'config'
+import { mongoose } from 'db/connection'
 import { setupTestDB, teardownTestDB } from '../setup'
 import { createTestOrg, createTestUser } from '../helpers/factories'
 import { makeNodeStub, nodeEnrollBody } from '../helpers/node-stub'
 import { createApiApp } from '../../../api/src/api.js'
-import { Identity, LocalCredential, NodeState, OnpremCredential, ServerNode } from 'db/models'
+import { Identity, LocalCredential, NodeState, OnpremCredential, ServerNode, User } from 'db/models'
 import { forgetAllHomes, homeNewOrg } from 'db/home/home'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz/node/node.service'
 import { masterSealKey } from 'services/biz/node/node-seal-key'
@@ -493,4 +494,52 @@ describe('B39: one register per person, over every order', () => {
       return playRun(run, world, places, play, ['F', 'FULL'], read)
     })
   }, ALL ? 3_600_000 : 900_000)
+
+  /**
+   * Mend 5 (ruling 4): `kept_newer`'s scope, both ways, which the orders above do not decide (the newest act wins with it
+   * too wide or too narrow): a PIN sent up yields ONLY to a newer PIN the sending server's feed delivers LIVE
+   * (`feedDeliversLive`). Too narrow (the PIN's own org only, or never), lgrai.app keeps a row of a PIN older than one the
+   * server is about to receive; too wide (another server's org, an ended membership), the PIN yields to nothing.
+   */
+  it('kept_newer\'s scope, both ways: only a newer PIN the sending server\'s feed delivers live makes the PIN yield', async () => {
+    const world = aWorld()
+    const { orgs: [orgA, orgB, orgC], members: [memberA, , memberC], iid } = await aPerson(3)
+    const s1 = await world.aServer(orgA!, memberA!, [orgB!], [orgA!, orgB!], () => 0)
+    const s2 = await world.aServer(orgC!, memberC!, [], [orgC!], () => 0)
+    const secrets = [PIN_S, PIN_C]
+    const held = async () => ({
+      A: await world.onLgrai(iid, 'pin', [orgA!], secrets),
+      B: await world.onLgrai(iid, 'pin', [orgB!], secrets),
+      C: await world.onLgrai(iid, 'pin', [orgC!], secrets),
+    })
+    /** A PIN set at S1, then a newer one on lgrai.app for `orgId`, then S1's up round and feed passes. */
+    const play = async (orgId: string, before?: () => Promise<unknown>) => {
+      await world.reset()
+      world.w.t += STEP_MS
+      await world.enter(s1)
+      await setPin(iid, GLOBAL_PW, PIN_S)
+      world.w.t += STEP_MS
+      await world.asGlobal(() => setOnpremCredential({ identityId: iid, orgId, kind: 'pin', secret: PIN_C, currentPassword: GLOBAL_PW }))
+      if (before) await world.asGlobal(before)
+      world.w.t += STEP_MS
+      await world.up(s1, false)
+      const after = await held()
+      world.w.t += STEP_MS
+      await world.feed(s1)
+      await world.fullNext(s1)
+      await world.feed(s1)
+      return { held: after, s1: await world.atTill(s1, iid, 'pin', secrets) }
+    }
+    // Another org of the SAME server (B) holds the newer PIN: S1's feed brings it, so S1's PIN yields, for A too, and
+    // lgrai.app keeps no row of it. Too narrow (`delivered` the PIN's org only, or never): A keeps S1's older PIN.
+    expect(await play(orgB!)).toEqual({ held: { A: null, B: PIN_C, C: null }, s1: PIN_C })
+    // An org of ANOTHER server only (C): S1 never receives it, so S1's PIN is taken for A and B and stays at S1.
+    expect(await play(orgC!)).toEqual({ held: { A: PIN_S, B: PIN_S, C: PIN_C }, s1: PIN_S })
+    // The same server's org B, whose membership then ended: the feed delivers that row DEAD, so it brings nothing, and
+    // S1's PIN is taken for A (B's item is `not_a_member`) and stays at S1. Too wide, S1's PIN yielded to nothing.
+    const oid = (id: string) => new mongoose.Types.ObjectId(id)
+    const left = () => User.collection.updateOne({ identityId: oid(iid), orgId: oid(orgB!) } as any, { $set: { isActive: false } })
+    expect(await play(orgB!, left)).toEqual({ held: { A: PIN_S, B: PIN_C, C: null }, s1: PIN_S })
+    void s2
+  }, 120_000)
 })

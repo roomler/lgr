@@ -13,7 +13,7 @@ import { fetchWithTimeout } from '../outbound-fetch.js'
 import { hasOwnCredential } from './account.service.js'
 import { CREDENTIAL_UP_STATE, UP_CLOCK_SKEW_MS, UP_DEADLINE_MS, UP_HOLD_MS, pinRuleViolation, sayRemovedThere, type UpRemoval } from './local-credentials.service.js'
 import { redeemOnpremCode, type OnpremCodeRefusal } from './onprem-code.service.js'
-import { personPinState, removeFromRegister, removeOne, type RegisterRow } from './onprem-pin-register.js'
+import { feedDeliversLive, personPinState, removeFromRegister, removeOne, type RegisterRow } from './onprem-pin-register.js'
 import { endPinFamiliesOf } from './refresh-scope.js'
 import { verifyPassword } from './session.service.js'
 
@@ -201,12 +201,13 @@ export async function setOnpremCredential(input: {
  *
  * ⚠ Mend 4 (ruling 1): **the register is the person's** (`onprem-pin-register.ts`): a server keeps ONE credential of a
  * person per kind, so the person's row of EVERY org a server holds (or is home of) goes, whatever the topology: otherwise
- * a server's feed delivers the removed one back through another org's row (mend 2's P5, the fourth review's P11).
+ * a server's feed delivers the removed one back through another org's row (mend 2's P5, the fourth review's P11). Mend 5
+ * (ruling 1): every live row of the person and kind, an org no server holds today included.
  */
 export async function removeOnpremCredential(identityId: string, orgId: string, kind: OnpremCredentialKind): Promise<boolean> {
   requireGlobal()
   if (!OBJECT_ID.test(orgId)) return false
-  return removeFromRegister(identityId, orgId, kind)
+  return removeFromRegister(identityId, kind)
 }
 
 // ── The credential feed ─────────────────────────────────────────────────────────────────────
@@ -273,8 +274,8 @@ export async function credentialChangesFor(node: any, after: unknown, limit = CR
   const items = page.map((r): CredentialChange => {
     const clear = { iid: String(r.identityId), org: String(r.orgId), kind: r.kind as OnpremCredentialKind, tv: r.tvAtSet ?? 0, setAt: new Date(r.setAt).toISOString() }
     const p = person.get(clear.iid)
-    const live = !r.removedAt && typeof r.verifier === 'string' && !!p && p.isActive !== false
-      && (p.tokenVersion ?? 0) === clear.tv && member.has(`${clear.iid}|${clear.org}`)
+    // ⚠ The predicate `kept_newer` shares (mend 5, ruling 3): change it there, never here.
+    const live = typeof r.verifier === 'string' && feedDeliversLive(node, r, p, org => member.has(`${clear.iid}|${org}`))
     return { ...clear, sealed: live ? sealTo(node.sealKey, JSON.stringify({ verifier: r.verifier }), credentialAad(String(node._id), clear)) : null }
   })
   const last = page[page.length - 1]
@@ -645,17 +646,21 @@ async function receiveOne(node: any, key: { privateKey: string }, raw: unknown, 
   const filter = { identityId: it.iid, orgId: it.org, kind: it.kind }
   // ⚠ Mend 4 (ruling 1): the person's ONE register, every server's rows (`onprem-pin-register.ts`).
   const register = await personPinState(it.iid, 'pin', it.org)
-  // A row this server's feed delivers (an org it holds): only such a newer PIN makes it yield (`kept_newer`).
-  const delivered = (r: RegisterRow) => (node.orgIds ?? []).some((o: unknown) => String(o) === String(r.orgId))
+  const [person, memberOrgs]: [any, unknown[]] = await Promise.all([
+    Identity.findById(it.iid, { tokenVersion: 1, isActive: 1 }).lean(),
+    User.distinct('orgId', { identityId: it.iid, orgId: { $in: node.orgIds ?? [] }, isActive: true }).exec(),
+  ])
+  const memberOf = new Set(memberOrgs.map(String))
+  // ⚠ Mend 5 (ruling 3): a row this server's feed DELIVERS LIVE (the feed's own predicate): only such a newer PIN makes
+  // it yield (`kept_newer`). One of an org it holds that the feed delivers dead (the membership ended, the version moved)
+  // brings nothing, and the PIN that yielded to it was lost (the fifth review's P15).
+  const delivered = (r: RegisterRow) => feedDeliversLive(node, r, person, o => memberOf.has(o))
   const time = (d: unknown) => (d ? new Date(d as Date).getTime() : Number.NaN)
   if (it.sealed === null) return removeOne(it, register, filter, at, offset, now, delivered)
+  // A PIN (not a removal) dated past lgrai.app's now plus 5 min is refused: it stays at its server (`clock_ahead`).
   if (shifted > now.getTime() + UP_CLOCK_SKEW_MS) return refuse('future_set_at')
-  const [person, member]: [any, unknown] = await Promise.all([
-    Identity.findById(it.iid, { tokenVersion: 1, isActive: 1 }).lean(),
-    User.exists({ identityId: it.iid, orgId: it.org, isActive: true }),
-  ])
   // One answer for a person lgrai.app does not know and for one who is not a member: it says nothing of who exists.
-  if (!person || person.isActive === false || !member) return refuse('not_a_member')
+  if (!person || person.isActive === false || !memberOf.has(it.org)) return refuse('not_a_member')
   // Set before a password change or a sign-out everywhere the server had not heard of yet: dead, so not kept.
   if (it.tv !== (person.tokenVersion ?? 0)) return refuse('stale')
   let verifier: unknown
