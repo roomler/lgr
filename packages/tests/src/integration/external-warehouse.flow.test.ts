@@ -816,12 +816,15 @@ describe('the printed document', () => {
     expect((await w.call('GET', `/warehouse/movement/${id}/export`, undefined, payroll.token)).status).toBe(403)
     expect((await w.call('GET', `/warehouse/movement/${id}/export`, undefined, null)).status).toBe(401)
 
-    // No movement of this org by that id: 404, whether the id is nobody's, somebody else's or no id.
+    // No movement of this org by that id: 404, whether the id is nobody's or somebody else's; no id at all is the
+    // route table's own 404 (#1474, `services/biz/route-ids.ts`), before the handler.
     const elsewhere = await world()
     const foreign = await elsewhere.rawDraft('receipt', { toWarehouseId: elsewhere.ids.main })
-    for (const missing of [String(oid()), foreign, 'not-an-id']) {
+    for (const missing of [String(oid()), foreign]) {
       const none = await w.call('GET', `/warehouse/movement/${missing}/export`)
       expect([missing, none.status, none.json?.message]).toEqual([missing, 404, 'Stock movement not found'])
     }
+    const noId = await w.call('GET', '/warehouse/movement/not-an-id/export')
+    expect([noId.status, noId.json?.code]).toEqual([404, 'no_such_record'])
   }, 180_000)
 })

@@ -307,11 +307,12 @@ describe('„Print Stock Movement" of any movement', () => {
   it('a movement the org does not have: 404; a name that is no level: 422', async () => {
     const w = await world()
     const r = await w.receipt([[w.bolt, 1, 5.5]])
-    for (const id of ['0123456789abcdef01234567', 'junk']) {
-      for (const print of [w.exported, w.aliased]) {
-        const res = await print(id, q('priceLevel', 'booked'))
-        expect({ id, status: res.status, message: (await res.json()).message }).toEqual({ id, status: 404, message: 'Stock movement not found' })
-      }
+    for (const print of [w.exported, w.aliased]) {
+      const res = await print('0123456789abcdef01234567', q('priceLevel', 'booked'))
+      expect({ status: res.status, message: (await res.json()).message }).toEqual({ status: 404, message: 'Stock movement not found' })
+      // No id at all: the route table's own 404, before the handler (#1474).
+      const junk = await print('junk', q('priceLevel', 'booked'))
+      expect({ status: junk.status, code: (await junk.json()).code }).toEqual({ status: 404, code: 'no_such_record' })
     }
     const junk = await w.exported(r._id, q('priceLevel', 'Цена 11'))
     expect([junk.status, (await junk.json()).code]).toEqual([422, 'unknown_price_level'])
