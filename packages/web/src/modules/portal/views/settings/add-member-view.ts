@@ -20,6 +20,8 @@ export const ADD_REFUSAL_KEYS: Readonly<Record<string, string>> = {
   org_home_elsewhere: 'settings.addPerson.errors.org_home_elsewhere',
   // A page loaded before its server was linked to lgrai.app: people reach it by invitation.
   invite_only: 'settings.inviteErrors.invite_only',
+  // #1426: "Add now" mailed this person's invitation as often as it may in the window.
+  invite_mail_limit: 'settings.addPerson.errors.invite_mail_limit',
 }
 
 export interface AddRefusal {

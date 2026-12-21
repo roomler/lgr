@@ -1485,6 +1485,7 @@
     "addressProvenHint": "This person has confirmed their email; they set their own password, and their email is theirs to change. Send them a reset link instead.",
     "sendResetLink": "Send a reset link",
     "resetLinkSent": "We sent them a link to choose a new password.",
+    "ownAddressHint": "Your own email address and password are changed on your account page: a new address is confirmed by a code mailed to it.",
     "identityExists": "{email} already has an LGR account. Invite them to this organization instead.",
     "inviteInstead": "Send an invitation instead",
     "inviteSent": "Invitation sent.",
@@ -1562,7 +1563,8 @@
         "beyond_your_role": "You cannot give a role that allows more than your own.",
         "role_not_found": "That role is no longer in this organization. Choose another.",
         "no_role": "This organization has no role to give.",
-        "org_home_elsewhere": "This organization is managed on its own server: add people there."
+        "org_home_elsewhere": "This organization is managed on its own server: add people there.",
+        "invite_mail_limit": "Several invitations went to this person recently. Try again later."
       }
     },
     "inviteErrors": {
@@ -6558,7 +6560,13 @@
       "confirmation_attempts": "Too many wrong codes. Accept again for a new one.",
       "confirmation_limit": "Several codes were emailed in the last 15 minutes. Use the latest one, or wait a few minutes and accept again.",
       "confirmation_not_sent": "The code could not be emailed just now. Try again in a moment.",
-      "confirmation_password": "Choose a new password of at least 12 characters. Confirming makes this account yours alone: every other password, linked sign-in and session of it ends."
+      "confirmation_password": "Choose a new password of at least 12 characters. Confirming makes this account yours alone: every other password, linked sign-in and session of it ends.",
+      "change_on_account": "Change your own email address and password on your account page: a new address is confirmed by a code mailed to it.",
+      "confirm_current_address": "Confirm your current address first (we send a link to it from your account page).",
+      "invite_mail_limit": "Several invitations went to this person recently. Try again later.",
+      "email_same": "That is already your email address.",
+      "email_invalid": "Enter the new email address.",
+      "email_change_limit": "Several codes were mailed recently. Use the latest one, or try again later."
     }
   },
   "orgSwitcher": {
@@ -6628,6 +6636,34 @@
     "methodUnconfirmed": "Not confirmed yet",
     "unconfirmedHint": "An unconfirmed sign-in is confirmed the next time you use it.",
     "failed": "Could not change the password.",
+    "email": {
+      "change": "Change email",
+      "why": "A code goes to the new address. Confirming it there with a new password makes the address yours: every other session, linked sign-in and server password of this account ends.",
+      "newEmail": "New email address",
+      "currentPassword": "Your current password",
+      "sendCode": "Send a code",
+      "codeSent": "We sent a code to {email}. Enter it here with a new password. It works once, for 15 minutes.",
+      "code": "Code from the email",
+      "oldCode": "Code from the email to {email}",
+      "oldCodeSent": "Your current address is confirmed, so we also sent a code to {email}. Enter both: without the one from {email} the address does not change.",
+      "oldMailboxLost": "No longer able to read {email}? Then you cannot move the account yourself: write to LGR support at support{'@'}lgrai.app to do it.",
+      "confirm": "Confirm the new email",
+      "changed": "Your email address is now {email}. You were signed out everywhere else.",
+      "needsPassword": "To change your email address, first set a password with the link below.",
+      "confirmFirst": "Your current address {email} is not confirmed yet, so it cannot be moved from here. Confirm it first: we email a link to it, and choosing your password there confirms it. Then sign in again and change your address here.",
+      "askAdministrator": "Or ask your organisation's administrator to change it.",
+      "askSupport": "Or write to LGR support at support{'@'}lgrai.app to change it.",
+      "ownPasswordFirst": "Your password was set for you, not chosen by you, so the address cannot be moved from here. Choose your own first: change your password below, or use the link we email to {email}. Then change your address here.",
+      "sendProof": "Email a link to {email}",
+      "proofSent": "A link is on its way to {email}. It works once, for one hour: open it and choose your password. That confirms the address and signs you out; sign in again and change your address here.",
+      "failed": "Could not change the email address.",
+      "errors": {
+        "confirmation_spent": "This code no longer works: it lasts 15 minutes and is used once. Ask for a new one.",
+        "confirmation_attempts": "Too many wrong codes. Ask for a new one.",
+        "confirmation_wrong": "That code is not the one we mailed. Check the email and try again.",
+        "session_ended": "This session has ended. Sign in again and ask for a new code."
+      }
+    },
     "pin": {
       "title": "Till PIN",
       "description": "Sign in at this server's tills with your operator code and a PIN, even when the internet is down.",

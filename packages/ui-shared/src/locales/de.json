@@ -2160,6 +2160,7 @@
     "addressProvenHint": "Diese Person hat ihre E-Mail-Adresse bestätigt; sie legt ihr Passwort selbst fest, und ihre E-Mail-Adresse ändert nur sie. Senden Sie ihr stattdessen einen Link zum Zurücksetzen.",
     "sendResetLink": "Link zum Zurücksetzen senden",
     "resetLinkSent": "Wir haben der Person einen Link gesendet, mit dem sie ein neues Passwort wählt.",
+    "ownAddressHint": "Ihre eigene E-Mail-Adresse und Ihr Passwort ändern Sie auf Ihrer Kontoseite: Eine neue Adresse wird mit einem an sie gesendeten Code bestätigt.",
     "identityExists": "{email} hat bereits ein LGR-Konto. Laden Sie die Person stattdessen in diese Organisation ein.",
     "inviteInstead": "Stattdessen einladen",
     "inviteSent": "Einladung gesendet.",
@@ -2237,7 +2238,8 @@
         "beyond_your_role": "Sie können keine Rolle vergeben, die mehr erlaubt als Ihre eigene.",
         "role_not_found": "Diese Rolle gibt es in der Organisation nicht mehr. Wählen Sie eine andere.",
         "no_role": "Diese Organisation hat keine Rolle, die vergeben werden kann.",
-        "org_home_elsewhere": "Diese Organisation wird auf ihrem eigenen Server verwaltet: Fügen Sie Personen dort hinzu."
+        "org_home_elsewhere": "Diese Organisation wird auf ihrem eigenen Server verwaltet: Fügen Sie Personen dort hinzu.",
+        "invite_mail_limit": "An diese Person gingen kürzlich mehrere Einladungen. Versuchen Sie es später erneut."
       }
     },
     "inviteErrors": {
@@ -6558,7 +6560,13 @@
       "confirmation_attempts": "Zu viele falsche Codes. Nehmen Sie erneut an, um einen neuen zu erhalten.",
       "confirmation_limit": "In den letzten 15 Minuten wurden mehrere Codes gesendet. Verwenden Sie den neuesten, oder warten Sie einige Minuten und nehmen Sie erneut an.",
       "confirmation_not_sent": "Der Code konnte gerade nicht gesendet werden. Versuchen Sie es gleich noch einmal.",
-      "confirmation_password": "Wählen Sie ein neues Passwort mit mindestens 12 Zeichen. Mit der Bestätigung gehört dieses Konto nur Ihnen: Alle anderen Passwörter, verknüpften Anmeldungen und Sitzungen des Kontos enden."
+      "confirmation_password": "Wählen Sie ein neues Passwort mit mindestens 12 Zeichen. Mit der Bestätigung gehört dieses Konto nur Ihnen: Alle anderen Passwörter, verknüpften Anmeldungen und Sitzungen des Kontos enden.",
+      "change_on_account": "Ändern Sie Ihre eigene E-Mail-Adresse und Ihr Passwort auf Ihrer Kontoseite: Eine neue Adresse wird mit einem an sie gesendeten Code bestätigt.",
+      "confirm_current_address": "Bestätigen Sie zuerst Ihre aktuelle Adresse (wir senden von Ihrer Kontoseite aus einen Link an sie).",
+      "invite_mail_limit": "An diese Person gingen kürzlich mehrere Einladungen. Versuchen Sie es später erneut.",
+      "email_same": "Das ist bereits Ihre E-Mail-Adresse.",
+      "email_invalid": "Geben Sie die neue E-Mail-Adresse ein.",
+      "email_change_limit": "Kürzlich wurden mehrere Codes gesendet. Verwenden Sie den neuesten oder versuchen Sie es später erneut."
     }
   },
   "orgSwitcher": {
@@ -6628,6 +6636,34 @@
     "methodUnconfirmed": "Noch nicht bestätigt",
     "unconfirmedHint": "Eine unbestätigte Anmeldung wird bei ihrer nächsten Verwendung bestätigt.",
     "failed": "Das Passwort konnte nicht geändert werden.",
+    "email": {
+      "change": "E-Mail ändern",
+      "why": "An die neue Adresse geht ein Code. Die Bestätigung dort mit einem neuen Passwort macht die Adresse zu Ihrer: Alle anderen Sitzungen, verknüpften Anmeldungen und Server-Passwörter dieses Kontos enden.",
+      "newEmail": "Neue E-Mail-Adresse",
+      "currentPassword": "Ihr aktuelles Passwort",
+      "sendCode": "Code senden",
+      "codeSent": "Wir haben einen Code an {email} gesendet. Geben Sie ihn hier mit einem neuen Passwort ein. Er funktioniert einmal, 15 Minuten lang.",
+      "code": "Code aus der E-Mail",
+      "oldCode": "Code aus der E-Mail an {email}",
+      "oldCodeSent": "Ihre aktuelle Adresse ist bestätigt, daher haben wir auch einen Code an {email} gesendet. Geben Sie beide ein: Ohne den Code von {email} ändert sich die Adresse nicht.",
+      "oldMailboxLost": "Sie können {email} nicht mehr lesen? Dann können Sie das Konto nicht selbst umziehen: Schreiben Sie an den LGR-Support unter support{'@'}lgrai.app.",
+      "confirm": "Neue E-Mail bestätigen",
+      "changed": "Ihre E-Mail-Adresse ist jetzt {email}. Überall sonst wurden Sie abgemeldet.",
+      "needsPassword": "Um Ihre E-Mail-Adresse zu ändern, legen Sie zuerst über den Link unten ein Passwort fest.",
+      "confirmFirst": "Ihre aktuelle Adresse {email} ist noch nicht bestätigt und kann deshalb nicht von hier aus umgezogen werden. Bestätigen Sie sie zuerst: Wir senden einen Link an sie, und wenn Sie dort Ihr Passwort wählen, ist sie bestätigt. Melden Sie sich dann erneut an und ändern Sie Ihre Adresse hier.",
+      "askAdministrator": "Oder bitten Sie den Administrator Ihrer Organisation, sie zu ändern.",
+      "askSupport": "Oder schreiben Sie an den LGR-Support unter support{'@'}lgrai.app, damit er sie ändert.",
+      "ownPasswordFirst": "Ihr Passwort wurde für Sie festgelegt, nicht von Ihnen gewählt, deshalb kann die Adresse nicht von hier aus umgezogen werden. Wählen Sie zuerst ein eigenes: Ändern Sie Ihr Passwort unten, oder nutzen Sie den Link, den wir an {email} senden. Ändern Sie dann Ihre Adresse hier.",
+      "sendProof": "Link an {email} senden",
+      "proofSent": "Ein Link ist an {email} unterwegs. Er funktioniert einmal, eine Stunde lang: Öffnen Sie ihn und wählen Sie Ihr Passwort. Das bestätigt die Adresse und meldet Sie ab; melden Sie sich erneut an und ändern Sie Ihre Adresse hier.",
+      "failed": "Die E-Mail-Adresse konnte nicht geändert werden.",
+      "errors": {
+        "confirmation_spent": "Dieser Code funktioniert nicht mehr: Er gilt 15 Minuten und einmal. Fordern Sie einen neuen an.",
+        "confirmation_attempts": "Zu viele falsche Codes. Fordern Sie einen neuen an.",
+        "confirmation_wrong": "Das ist nicht der Code, den wir gesendet haben. Prüfen Sie die E-Mail und versuchen Sie es erneut.",
+        "session_ended": "Diese Sitzung ist beendet. Melden Sie sich erneut an und fordern Sie einen neuen Code an."
+      }
+    },
     "pin": {
       "title": "Kassen-PIN",
       "description": "Melden Sie sich an den Kassen dieses Servers mit Ihrer Bedienernummer und einer PIN an, auch ohne Internet.",

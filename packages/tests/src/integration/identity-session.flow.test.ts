@@ -363,7 +363,11 @@ describe('ending a person\'s sessions', () => {
     const old = (await signInAs(`rev-${seq}@x.test`, PW)).body.token
     expect((await call('GET', '/auth/me', { token: old })).status).toBe(200)
 
-    const admin = (await signInAs(`rev-${seq}@x.test`, PW)).body.token
+    // Another administrator of the org: an admin's own password is changed on the account page only (#1430 F1).
+    const self = (await signInAs(`rev-${seq}@x.test`, PW)).body.token
+    expect((await call('PUT', `/org/${a.id}/user/${members[0]._id}`, { token: self, body: { password: OTHER_PW } })).body.code).toBe('change_on_account')
+    await person(`rev-admin-${seq}@x.test`, [a])
+    const admin = (await signInAs(`rev-admin-${seq}@x.test`, PW)).body.token
     expect((await call('PUT', `/org/${a.id}/user/${members[0]._id}`, { token: admin, body: { password: OTHER_PW } })).status).toBe(200)
 
     expect((await call('GET', '/auth/me', { token: old })).status).toBe(401)
