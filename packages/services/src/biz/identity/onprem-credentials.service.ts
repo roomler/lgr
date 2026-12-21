@@ -236,7 +236,7 @@ interface RegisterRow { _id: unknown; orgId: unknown; setAt: Date; removedAt?: D
  * `setOnpremCredential` and `removeOnpremCredential`, whose act is the newest of the register.
  */
 async function personPinState(identityId: string, orgIds: readonly string[], kind: OnpremCredentialKind): Promise<{ rows: RegisterRow[]; live: number; removed: number; newest: number }> {
-  const rows: RegisterRow[] = await OnpremCredential.find({ identityId, kind, orgId: { $in: orgIds } }, { orgId: 1, setAt: 1, removedAt: 1, srcSetAt: 1, tvAtSet: 1 }).lean() as any
+  const rows = await OnpremCredential.find({ identityId, kind, orgId: { $in: orgIds } }, { orgId: 1, setAt: 1, removedAt: 1, srcSetAt: 1, tvAtSet: 1 }).lean<RegisterRow[]>()
   let live = -Infinity
   let removed = -Infinity
   for (const r of rows) {
@@ -382,7 +382,8 @@ export async function applyCredentialChanges(
   let heldBack = 0
   const live: string[] = []
   // A PIN set here is judged by the up round only while that round reaches a lgrai.app that keeps one.
-  const upCloud = ((await NodeState.findById(CREDENTIAL_UP_STATE, { 'value.cloud': 1 }).lean()) as any)?.value?.cloud
+  const upState: { value?: { cloud?: unknown } } | null = await NodeState.findById(CREDENTIAL_UP_STATE, { 'value.cloud': 1 }).lean()
+  const upCloud = upState?.value?.cloud
   const roundJudges = upCloud !== 'cloud_too_old' && upCloud !== 'bad_seal'
   for (const raw of items) {
     if (!shapeOk(raw)) continue
@@ -499,69 +500,59 @@ export async function credentialFeedPass(
   const key = await publishSealKey()
   if (!key || !nodeId) return 0
   let heldBack = 0
+  // try/finally: every way out of the pass, an early one included, forgets the cursor when it held an item back.
   try {
-    return await feedPages(token, now, fetchImpl, nodeId, key, n => { heldBack += n })
+    const state: any = (await NodeState.findById(CRED_STATE_ID).lean())?.value ?? {}
+    // A new seal key: everything sealed before was sealed to the old one, so start from the beginning.
+    const full = !state.fullAt || state.sealKey !== key.publicKey || now.getTime() - new Date(state.fullAt).getTime() > FULL_EVERY_MS
+    let cursor: string | undefined = full ? undefined : state.cursor
+    let applied = 0
+    let complete = false
+    const live = new Set<string>()
+    for (let page = 0; page < 50; page++) {
+      const url = new URL('/api/node/v1/credential-changes', token.server)
+      if (cursor) url.searchParams.set('after', cursor)
+      url.searchParams.set('limit', String(CRED_PAGE))
+      const res = await fetchWithTimeout(url, { headers: { authorization: `Bearer ${token.token}` } }, { timeoutMs: 20_000, fetchImpl })
+      const body: any = await res.json().catch(() => ({}))
+      if (res.status === 409 && body?.code === 'no_seal_key') return applied // the supervisor has not signed it in yet
+      if (!res.ok) {
+        logger.warn({ status: res.status }, 'the credential feed was refused this round')
+        return applied
+      }
+      if (body?.sealKey !== key.publicKey) {
+        logger.info('lgrai.app does not have this master\'s seal key yet; the credential feed waits')
+        return applied
+      }
+      const r = await applyCredentialChanges(Array.isArray(body?.items) ? body.items : [], key, nodeId)
+      applied += r.applied
+      heldBack += r.heldBack
+      for (const k of r.live) live.add(k)
+      if (r.unopened) {
+        logger.warn({ unopened: r.unopened }, 'credentials from lgrai.app did not open; the credential feed waits')
+        return applied
+      }
+      cursor = typeof body?.cursor === 'string' ? body.cursor : cursor
+      complete = !body?.more
+      await NodeState.updateOne(
+        { _id: CRED_STATE_ID },
+        { $set: { value: { cursor, sealKey: key.publicKey, fullAt: full && complete ? now : state.sealKey === key.publicKey ? state.fullAt ?? null : null } } },
+        { upsert: true },
+      )
+      if (complete) break
+    }
+    if (full && complete) {
+      const delivered: any[] = await LocalCredential.find({ source: 'lgrai' }, { identityId: 1, kind: 1, forOrgId: 1 }).lean()
+      const gone = delivered.filter(c => !live.has(`${c.identityId}|${c.kind}|${c.forOrgId}`)).map(c => c._id)
+      if (gone.length) {
+        applied += (await LocalCredential.deleteMany({ _id: { $in: gone } }).exec()).deletedCount
+      }
+    }
+    if (applied) logger.info({ applied }, 'Applied local credentials from lgrai.app')
+    return applied
   } finally {
     if (heldBack) await forgetCredentialCursor()
   }
-}
-
-async function feedPages(
-  token: { server: string; token: string },
-  now: Date,
-  fetchImpl: typeof fetch,
-  nodeId: string,
-  key: { publicKey: string; privateKey: string },
-  heldBack: (n: number) => void,
-): Promise<number> {
-  const state: any = (await NodeState.findById(CRED_STATE_ID).lean())?.value ?? {}
-  // A new seal key: everything sealed before was sealed to the old one, so start from the beginning.
-  const full = !state.fullAt || state.sealKey !== key.publicKey || now.getTime() - new Date(state.fullAt).getTime() > FULL_EVERY_MS
-  let cursor: string | undefined = full ? undefined : state.cursor
-  let applied = 0
-  let complete = false
-  const live = new Set<string>()
-  for (let page = 0; page < 50; page++) {
-    const url = new URL('/api/node/v1/credential-changes', token.server)
-    if (cursor) url.searchParams.set('after', cursor)
-    url.searchParams.set('limit', String(CRED_PAGE))
-    const res = await fetchWithTimeout(url, { headers: { authorization: `Bearer ${token.token}` } }, { timeoutMs: 20_000, fetchImpl })
-    const body: any = await res.json().catch(() => ({}))
-    if (res.status === 409 && body?.code === 'no_seal_key') return applied // the supervisor has not signed it in yet
-    if (!res.ok) {
-      logger.warn({ status: res.status }, 'the credential feed was refused this round')
-      return applied
-    }
-    if (body?.sealKey !== key.publicKey) {
-      logger.info('lgrai.app does not have this master\'s seal key yet; the credential feed waits')
-      return applied
-    }
-    const r = await applyCredentialChanges(Array.isArray(body?.items) ? body.items : [], key, nodeId)
-    applied += r.applied
-    heldBack(r.heldBack)
-    for (const k of r.live) live.add(k)
-    if (r.unopened) {
-      logger.warn({ unopened: r.unopened }, 'credentials from lgrai.app did not open; the credential feed waits')
-      return applied
-    }
-    cursor = typeof body?.cursor === 'string' ? body.cursor : cursor
-    complete = !body?.more
-    await NodeState.updateOne(
-      { _id: CRED_STATE_ID },
-      { $set: { value: { cursor, sealKey: key.publicKey, fullAt: full && complete ? now : state.sealKey === key.publicKey ? state.fullAt ?? null : null } } },
-      { upsert: true },
-    )
-    if (complete) break
-  }
-  if (full && complete) {
-    const delivered: any[] = await LocalCredential.find({ source: 'lgrai' }, { identityId: 1, kind: 1, forOrgId: 1 }).lean()
-    const gone = delivered.filter(c => !live.has(`${c.identityId}|${c.kind}|${c.forOrgId}`)).map(c => c._id)
-    if (gone.length) {
-      applied += (await LocalCredential.deleteMany({ _id: { $in: gone } }).exec()).deletedCount
-    }
-  }
-  if (applied) logger.info({ applied }, 'Applied local credentials from lgrai.app')
-  return applied
 }
 
 // ── A PIN set at a server goes up (B39, FR-20.40) ───────────────────────────────────────────
