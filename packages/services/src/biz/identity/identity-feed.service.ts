@@ -3,7 +3,7 @@ import { Identity, Invite, NodeState, User } from 'db/models'
 import { logger } from '../../logger/logger.js'
 import { fetchWithTimeout } from '../outbound-fetch.js'
 import { readNodeToken } from '../relay/outbox-worker.js'
-import { credentialFeedPass, dropDeadCredentials, forgetCredentialCursor } from './onprem-credentials.service.js'
+import { credentialFeedPass, credentialUpPass, dropDeadCredentials, forgetCredentialCursor } from './onprem-credentials.service.js'
 import { forgetIdentity } from './session.service.js'
 import { addressTurns } from './identity.service.js'
 import { inTransaction } from '../transaction.js'
@@ -243,6 +243,8 @@ export async function identityFeedTick(now = new Date(), fetchImpl: typeof fetch
     }
     if (changed) logger.info({ changed }, 'Applied identity changes from lgrai.app')
     // After the people, so a credential set at a `tokenVersion` this master has just learned is live.
+    // B39: a PIN set here goes up first, so that the feed's pass right after brings it back as lgrai.app's.
+    await credentialUpPass(token, now, fetchImpl).catch(e => logger.warn({ err: String(e?.message ?? e) }, 'sending PINs set here to lgrai.app failed this round'))
     await credentialFeedPass(token, now, fetchImpl).catch(e => logger.warn({ err: String(e?.message ?? e) }, 'the credential feed failed this round'))
     return changed
   } catch (e: any) {

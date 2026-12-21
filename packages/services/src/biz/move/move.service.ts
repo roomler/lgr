@@ -91,7 +91,8 @@ const oid = (v: unknown) => new mongoose.Types.ObjectId(String(v)) as unknown as
 async function credentialsMissing(orgId: ObjectId): Promise<MissingCredential[]> {
   const members: any[] = await User.find({ orgId, isActive: true, identityId: { $ne: null } }, { identityId: 1, firstName: 1, lastName: 1, email: 1, username: 1 }).lean()
   if (!members.length) return []
-  const have = new Set((await OnpremCredential.find({ orgId, identityId: { $in: members.map(m => m.identityId) } }, { identityId: 1 }).lean()).map((c: any) => String(c.identityId)))
+  // A removed one (its tombstone, B39) is none: the person would arrive on the server with no way to sign in there.
+  const have = new Set((await OnpremCredential.find({ orgId, identityId: { $in: members.map(m => m.identityId) }, removedAt: { $exists: false } }, { identityId: 1 }).lean()).map((c: any) => String(c.identityId)))
   return members
     .filter(m => !have.has(String(m.identityId)))
     .map(m => ({ identityId: String(m.identityId), name: [m.firstName, m.lastName].filter(Boolean).join(' ') || m.username, email: m.email }))

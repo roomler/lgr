@@ -3155,6 +3155,272 @@ one text the shell is built to; align round 2):
   `install::tests` +3 (any kept installer's name, the uptime's reading, `keep_installer`'s stamp and result);
   mutations for rulings 1 (two), 2, 3 and 5, each caught.
 
+## A PIN set at a server goes up (2026-12-21, FR-20.40, B39, #1108)
+
+FR-20.40 lets a person set their till PIN where they stand: on their lgrai.app account, or at the linked server signed
+in with their password (P1-5). Until B39 a PIN set at the server stayed there (credentials travelled only down, as
+`source: 'lgrai'`), so a replacement server never received it, and its owner could not sign in there at a till with
+the link cut until they set one on lgrai.app. The open point of the ticket was taken at its recommendation: sent up as
+a verifier sealed the way the ones sent down are, kept as one set on the account page, and a PIN set before B39 sent
+up once.
+- **lgrai.app's seal key.** An X25519 key derived from its identity key by HKDF (`cloudSealKey`), so every pod holds the
+  same one and a new identity key makes a new one. `GET /node/v1/credential-seal` answers it in a statement of type
+  `lgr-cloud-seal+jws` signed by the identity key for the asking server (`aud`); the server verifies it with the
+  identity keys built into its package (`acceptedIdpKeys`), as it verifies a "Sign in with LGR" assertion, and asks no
+  clock of it (a server's may be wrong; an old statement names only a key lgrai.app held).
+- **The round** (`credentialUpPass`, on the identity feed's tick, before the credential feed so the feed brings the PIN
+  back at once): every PIN set at the server whose `upAt` is not its `setAt`, for each org of the person whose home
+  is the server, and every removal, sealed to that key with `upAad` (the server, the person, the org, the kind, the
+  version, the time), one `POST /node/v1/credentials` of at most 400 items, one result per item.
+- **lgrai.app** (`receiveCredentials`) writes the person's `OnpremCredential` as `setOnpremCredential` does, under
+  the checks of the rule file, and refuses a clone-alarmed server whole (409 `clone_alarm`). The feed then seals it to
+  each server of the org.
+- ⚠ **A PIN set at a linked server goes UP sealed, never as the PIN or a verifier in the clear** (criterion 23):
+  `onprem-credentials.service.ts#credentialUpPass`, run by the identity feed's tick before the credential feed, seals
+  each to lgrai.app's seal key (`cloudSealKey`, derived from its identity key) and binds it to the server and every
+  clear field of its item (`upAad`, apart from the feed's `credentialAad`). The server takes that key only from a
+  statement an identity key built into its package signed for it (`CLOUD_SEAL_TYPE`, `cloudSealOf`): a
+  TLS-inspecting proxy that answers with a key of its own gets `bad_seal`, and nothing goes up.
+- ⚠ **Only a PIN goes up.** A local password on a linked server is lgrai.app's to set, and only its feed writes one:
+  no route at the server sets one, the round sends none, and lgrai.app refuses one sent up (`password_from_cloud`).
+- lgrai.app keeps it as its account page keeps one (`OnpremCredential`, one per org of the person on the server: the
+  person's credential, node state, never the org's data), only from the org's HOME server (`org_not_on_node`), for an
+  active person with an active membership (`person_unknown`, `not_a_member`), at the person's current
+  `tokenVersion` (`stale`), and only an argon2id verifier within bounds (`not_a_verifier`). Newest wins against
+  what it holds, a removal included; a date ahead of lgrai.app's clock counts as now. The credential feed then
+  delivers it to every server of the org, so a replacement server receives it.
+- ⚠ **The cloud's half is rolled before a server release carries the server's half.** A cloud without
+  `GET /node/v1/credential-seal` and `POST /node/v1/credentials` answers 404: the server says so (`cloud_too_old`,
+  logged once, and on the person's PIN card through `GET /auth/local/pin`'s `cloud`), and the PIN works on the server
+  meanwhile. Neither route answers 404 of its own.
+- A PIN set at the server goes up until lgrai.app answers for it (`LocalCredential.upAt` is its `setAt`; a PIN set
+  before B39 has none, so it goes up once). One that did not open there goes again next round; one refused for good
+  keeps `upRefused`, and a dead one (its person's version moved) is set aside unsent. The feed's delivery of the same
+  PIN back (same `setAt`, version and verifier) makes it `source: 'lgrai'` and keeps its failure streak
+  (`applyCredentialChanges`). A PIN removed at the server goes up as a removal (`sealed: null`, kept in `NodeState`
+  `credential-up` until answered), or the daily full pass would deliver it back.
+- Known limit: a PIN lgrai.app refuses for good (a person it does not know, a membership it does not hold) stays on
+  its server until set again, and the card says `refused`.
+- Tests: `onprem-credentials.flow.test.ts`, describe "B39": the PIN up sealed (no hash shape and no PIN on the wire,
+  opened only by lgrai.app's key and only as sent), sent once and back as lgrai.app's with its streak kept; the link cut,
+  a cloud without the route (`cloud_too_old` on the card) and the link back; a replacement server that receives it and
+  signs in with the link cut, and the old server refused once it is no longer home; a local password neither sent nor
+  taken, and no route at the server that sets one; what lgrai.app refuses (unsealed, sealed for another server or to the
+  server's own key, stale, not a verifier, a clone alarm) and a removal that goes up; a forged seal statement.
+  `local-signin.flow.test.ts`: an unlinked server says `not_linked`.
+
+### Mend 1 (2026-12-21): a removed PIN never comes back
+
+The first review blocked on a removed PIN coming back. Its probe showed two ways: the answer to a PIN sent up was lost
+(lgrai.app took it, the server set no `upAt`), so `removePin` queued no removal and the next feed pass delivered the PIN
+again; and the PIN's own item sent again after its removal was taken, because a removal's `removedAt` equalled the PIN's
+`setAt` and a tie went to the set. The coordinator's rulings:
+- **A removed PIN never comes back.** `removePin` queues a removal ALWAYS while linked (one lgrai.app never held costs it
+  nothing, `kept_newer`); lgrai.app refuses a PIN item at or before a removal (`removed`, and `removedAt: { $lt: at }` in
+  the upsert's filter); and while a removal waits to go up, `applyCredentialChanges` skips a delivered PIN of that person
+  set at or before it, so the daily full pass cannot restore it.
+- **One PIN for two orgs** is delivered once per org: the second item reset the failure streak and flipped `forOrgId`
+  on every full pass. A held `lgrai` PIN with the same verifier is now held whatever `forOrgId` says.
+- **Clock skew.** lgrai.app kept a PIN from a server whose clock ran ahead at its own now, and the server kept its own
+  `setAt`, so the PIN delivered back was not the one held. Each result now carries the `at` kept, and the server adopts
+  it before `upAt`; a `setAt` more than 5 minutes ahead is refused (`future_set_at`, `clock_ahead` on the card), where it
+  was clamped.
+- One answer, `not_a_member`, for an unknown person and a non-member; `cloud_newer` on the card when lgrai.app holds a
+  newer PIN; the up round's comment says it runs before the credential feed's pass; no rate limit on
+  `POST /node/v1/credentials`, as on the other node routes, said in the rule.
+- Tests: `onprem-credentials.flow.test.ts`, "ruling 1a" to "ruling 6", and the one answer in the refusals test.
+  Mutations, each caught: the removal queued only for a PIN known held (1a), the tie to the set (1b), the skip removed
+  (1c), the streak reset (2), the clamp in place of the refusal (3).
+
+### Mend 2 (2026-12-21): one PIN per server; the clocks both ways; the newest act wins
+
+The second review blocked on a PIN removed on lgrai.app for one org that came back through another org's row on the
+same server (P5), and found a server two minutes behind losing its newer PIN (P4) and a removal on lgrai.app that the
+server ignored (P3). The coordinator's rulings:
+- **One PIN per person per server** (P5). `removeOnpremCredential` removes the person's row of every org that shares
+  a server with the org (`orgsSharingAServerWith`, what that server's feed delivers), so the daily full pass has no
+  other row to bring it back through. A row of an org on no such server stays.
+- **Clock skew both ways** (P4). The up request carries the server's `now` as it leaves; lgrai.app measures the offset,
+  refuses a round beyond 5 minutes either way (409 `clock_skew`, `skew`; the card says `clock_ahead` or
+  `clock_behind`, and the PINs go up by themselves once the clock is right), and shifts each item's `setAt` by it,
+  never past its own now. The server adopts an `at` within 5 minutes of its `setAt`, either way. A removal now goes up
+  with the time it was made (`UpRemoval.at`), so it is compared by the same shifted clock: the PIN's own `setAt`, from
+  the server's clock or lgrai.app's as it happened to be, could not be shifted reliably.
+- **The newest act wins** (P3). On `removed` the server deletes its PIN (only as read), ends its PIN families, and the
+  card says `removed_on_lgrai` ("set a new one here or there", en, bg, de, mk; a new `SAID_FOR` entry).
+- **`removePin` is atomic**: the PIN deleted and its removal queued in one transaction.
+- **The removal queue keeps one entry per person**, the newest PIN's, in one pipeline update, and no `$slice` cap.
+- **The feed reads the queue again** before it creates a PIN when none is held; a removal waiting to go up covers a
+  delivered PIN up to the removed PIN's `setAt`, or the removal's time plus 5 minutes (`queuedRemovalsUntil`).
+- **A code mailed for one org is refused for another org of the person**: a test, which fails with the org dropped from
+  `forKey`.
+- Tests: `onprem-credentials.flow.test.ts`, "mend 2, ruling 1" to "ruling 6" in "B39", "ruling 7" in "#1444". The
+  review's probes P3 and P5 are real tests (rulings 3 and 1); P4's clock is the server's own `now` (`upBy`). Mutations,
+  each caught (27 pass / 1 fail, the ruling's own test): only the org's own row removed (1), no shift by the offset (2),
+  no `clock_skew` refusal (2), `removed` leaving the PIN (3), the capped push (5), no re-read (6), `forKey` without the
+  org (7).
+
+### Mend 3 (2026-12-21): one register per person per server, proven over every order
+
+Three fresh reviews each blocked on a new ORDER of events in which a removed PIN worked at a till again (P1-P2, P3-P5,
+P6 and P9), and each mend patched the order found. The cause: lgrai.app keeps a PIN per ORG row, a server one per
+PERSON. The coordinator's rulings:
+- **One register per person per server** (P6: a PIN set here, removed on lgrai.app for the one org that had a row, was
+  taken through the other org, which had none). `personPinState` reads the person's rows of every org an ACTIVE server
+  of the org holds; a PIN from a server is taken only when newer than the newest live PIN and the newest removal of all
+  of them, a removal from a server or on the account page applies to all of them, and an act on the account page is the
+  register's newest (`max(now, newest + 1 ms)`). `orgsSharingAServerWith` counts active nodes only.
+- **A removal names the PIN it removes** (P9: a slow request kept the PIN 10 s later than the removal made while it was
+  on the way). The removal item carries `pinSetAt` and `pinClock`; lgrai.app removes every live row at or before the
+  later of the removal's shifted time and the PIN's (shifted, plus the 20 s deadline, when on the server's clock), and
+  every row that is that PIN (`OnpremCredential.srcSetAt`, the server's own `setAt` of a PIN it took), so a clock set
+  right in between changes nothing. The tombstone names it, and the PIN sent again or late is refused. The server: a
+  `removed` answer wins over an org that took it.
+- **A held-back item is not lost** (P7: a PIN set on lgrai.app a minute after a removal here waited for the daily full
+  pass). A feed pass that held an item back forgets its cursor as it ends, and so does a round answered `kept_newer`.
+- **Transit bias** (P8): the measured offset includes the one-way delay, at most the 20 s deadline; a known limit in the
+  rule part, not an NTP.
+- **The feed's window is closed by its write's filter, not a second read**: a PIN removed at a linked server stays a
+  tombstone (`LocalCredential.removedAt`, `holdUntil`) until its removal is answered, written with the queue entry in
+  one transaction and removed with it in one (`settleRemovals`); the feed's write matches only the row as read, so a
+  removal between its read and its write is not undone. `queuedRemovalsUntil` and its re-read are gone.
+- **Found by the order test, fixed**: a PIN set here and answered `kept_newer`, then the newer one removed on lgrai.app,
+  stayed at the till (a tombstone now takes away a PIN that yields); and a PIN set here, not yet judged, is no longer
+  replaced by one delivered within 5 min 20 s of it on another clock (the round decides first).
+- Tests: `pin-register-orders.flow.test.ts` plays every order of a set and a removal at each place, the up round (its
+  answer lost or not) and a feed pass, for one person in two orgs on one server, at 0 and plus or minus 2 minutes of
+  server clock with a 10 s transit, then asserts that the newest act wins at the till and on lgrai.app (480 orders by
+  default, 4 320 with `LGR_PIN_ORDERS=all`). `onprem-credentials.flow.test.ts`, "mend 3": the register (P6), active
+  nodes only, the named removal (P9, and with the clock set right in between), the held-back PIN on the next pass (P7),
+  `removePin`'s transaction, the feed's write filter.
+
+### Mend 4 (2026-12-21): the register is the person's, with no topology
+
+The fourth review blocked outside the order test's model: with one server every order held, but P11 put one org on two
+active servers (S1 {A, B}, S2 {B, C}), and a removal on the account page for A left C's row, which S2's feed delivered
+back. Mend 3's register was "the org and the orgs sharing an active server with it", a topology. The coordinator's
+rulings:
+- **The register is the PERSON's** (P11): every server-relevant row of the person and kind, the row of every org a
+  server node holds (any status) or whose home is a server node (any state), plus the org of the act
+  (`onprem-pin-register.ts#personPinState`). An account-page removal removes every live row of it (`removeFromRegister`),
+  an account-page set writes its org's row newer than it, and `receiveOne` / `removeOne` judge against it.
+  `orgsSharingAServerWith` is gone. A row of an org no server holds stays outside.
+- **Found by the order test, fixed**: with the register person-wide, a PIN set at S1 was answered `kept_newer` for a
+  newer PIN of C, an org of S2 only; S1 never receives C's row, so its PIN stayed with no row on lgrai.app, and a later
+  removal could not reach it (9 of 240 two-server orders). `kept_newer` now counts only a newer PIN of an org the
+  sending server holds: it promises that the feed brings that PIN.
+- **An up answer never touches a tombstone** (P10): the `taken` / `held` write, the `removed` delete and the dead mark
+  ask `removedAt: { $exists: false }`. A PIN removed while its request was on the way had its tombstone's `setAt`
+  rewritten to lgrai.app's `at`, so `settleRemovals` (which matches the queued `setAt`) never removed it, and it held
+  back every newer PIN.
+- **A removal is dated no later than lgrai.app's now plus 5 minutes** (P12): `removeOne` clamps its bound there and
+  refuses a `pinSetAt` past it, `future_set_at`. A removal naming a PIN a year ahead had dated the register's newest act,
+  and every later set on the account page, a year ahead.
+- **A move's preflight counts a tombstone as no credential** (`move.service.ts#credentialsMissing`).
+- **The register moved to its own module**, `onprem-pin-register.ts`; the service file is 915 lines.
+- **The order test** (ruling 4) checks invariant (b) after EVERY event: a place a removal (the newest act) has reached
+  never has a working credential again, and the removal's own place has none from the act on. One gap of each run is
+  15 s, going round the positions, so the removal's bound and the tombstone's hold are reached; the judge allows either
+  outcome only within the documented limit (a server's act less than the transit plus the 20 s deadline before
+  lgrai.app's newest act). Two more worlds: two servers sharing an org (S1 {A, B}, S2 {B, C}, their clocks off opposite
+  ways, each server's local state swapped in and out of the one database), and the password kind.
+- Tests: `onprem-credentials.flow.test.ts`, "mend 4": the register with no topology (an org a revoked server holds,
+  one homed on a server no node lists, one on no server), P11, a person on two servers that share none, P10, P12 (with
+  the account page's set and removal after it), `kept_newer` for another org of the server, one time for every row of a
+  PIN; `move.flow.test.ts`, the tombstone in the preflight. The order test: one server 480 orders, two servers 240 (every second order), the password kind 96, none broke an
+  invariant by default (110 s); with `LGR_PIN_ORDERS=all`, every order (but those that begin with a sync event) with every clock, lost and not: 2 880, 2 880 and 576 runs, none broke one (2 092 s). Review 4's eleven mutations: the order test now catches four
+  (the register read from the org's own row, the register's removals ignored, no `removed` refusal, no tombstone
+  hold-back: 25 one-server orders, which only the after-every-event check sees); the other seven are each caught by
+  `onprem-credentials.flow` (two of them, the account removal dated at now and `kept_newer` dropped, and a third, the
+  first-kept time dropped, by tests added for them). Mend 4's own: each caught, the `delivered` restriction by the order
+  test alone (9 two-server orders).
+
+### Mend 5 (2026-12-21): a removal takes every row of the person; clamped, never refused; `kept_newer` by the feed's predicate
+
+The fifth review blocked on three probes outside the order test's model. The coordinator's rulings:
+- **A removal takes EVERY live row of the person and kind** (P13b): `removeFromRegister` (no org filter) and `removeOne`
+  (`every`), an org no server holds today included. Mend 4 left such a row "outside"; the person removed their PIN, the
+  org came back to a server (a move, a server registered for it again), and its feed delivered the removed PIN to the
+  till. Judging a PIN sent up still reads the register's rows; a set on the account page is dated after the person's
+  newest act of any row.
+- **A removal dated ahead is clamped, never refused** (P14): its bound stops at lgrai.app's now plus 5 minutes and it
+  removes every live row up to there. Mend 4 refused it whole (`future_set_at`); the server then settled its tombstone,
+  and lgrai.app's older PIN, the one the removed PIN had replaced at that till, came back there. Nothing is dated past
+  the clamp (P12 holds). A SET dated ahead is unchanged: refused, `clock_ahead`, it works at its server only.
+- **`kept_newer` counts only a row the feed delivers LIVE** (P15): ONE predicate, `feedDeliversLive`
+  (`onprem-pin-register.ts`), which the feed seals by too: the sending server holds the org, the person is active with
+  an active membership of it, and `tvAtSet` is their `tokenVersion`. Counted for a row the feed delivers dead (a
+  membership ended), the server's PIN yielded to nothing and was lost.
+- **Tests of `kept_newer`'s scope, both ways** (ruling 4): a targeted test in `pin-register-orders.flow.test.ts`
+  (another org of the same server: `kept_newer`; another server's org, or an ended membership: taken), and in
+  `onprem-credentials.flow` a removal answered `kept_newer` whose round forgets the feed's cursor, and one answered
+  `removed` when the newer PIN is at an old version.
+- Tests: `onprem-credentials.flow.test.ts`, "mend 5": P13b, a removal from a server taking an org on no server, P14,
+  P15, a removal answered `kept_newer` (and its cursor forgotten), one answered `removed` against a newer PIN at an old
+  version; the mend 2 and mend 4 tests of an org on no server, and P12, now expect it removed and clamped. 47 pass.
+  `pin-register-orders`: the three worlds as before (480, 240 and 96 orders, none broke an invariant) and the scope
+  test; with `LGR_PIN_ORDERS=all`, 2 880, 2 880 and 576 runs, none broke one (2 229 s). Review 5's mutations, each red: `delivered` always true (MA: two-server orders 9, the scope test, P15), the
+  PIN's org only (MB) and never (MC) (the scope test, the mend 4 flow test), a removal never `kept_newer` (MD: the
+  removal test). Mend 5's own, each red in `onprem-credentials.flow`: the account removal `$in` the register's orgs,
+  `removeOne` reading the register's rows only, the `future_set_at` refusal back, no clamp, the membership left out of
+  the predicate (also the scope test), the version left out.
+- Note: a removal clamped at lgrai.app's now plus 5 minutes dates the person's next act after it, so for up to those
+  5 minutes a PIN set at a server yields to a set on the account page made after the removal (the fourth review's P12
+  probe now answers `kept_newer` for its server PIN, where mend 4 answered `taken`).
+
+### Mend 6 (2026-12-21): a server removes only for a person tied to it; one Remove per kind; a removal wins over every row
+
+The sixth review blocked on a cross-tenant removal (rv6): mend 5's removal takes every live row of the person in every
+org, and `receiveOne` sent a removal to `removeOne` before any check of the person, so any server removed a stranger's
+PIN everywhere by naming them. The coordinator's rulings:
+- **A server removes only for a person tied to it** (ruling 1): a membership, in ANY state, of an org the server holds
+  (`User.exists` in `receiveOne`, before `removeOne`), else `not_a_member`, the answer an unknown person gets. An ended
+  membership counts, so a person whose membership just ended still removes at the till, on every server.
+- **The account card** (ruling 2): one Remove per kind, below the orgs, not one per org; its text says before ("removing
+  one takes it off every server of every organization above, and off lgrai.app") and after ("Every server of every
+  organization drops it within a minute") that it acts on every server, in en, bg, de and mk. A Remove beside one org
+  read as that org's alone.
+- **"A removal wins" reads `every`** (ruling 3): the register's `removed` is the newest `removedAt` of every row of the
+  person, as the removal itself takes every row; a removal on the account page whose rows were all of orgs no server
+  holds left a PIN sent up from before it taken.
+- **The upsert's duplicate key answers as the judging does** (ruling 4): it answered `kept_newer` whatever landed. Now a
+  removal at or after the PIN is `removed`, a newer row is `kept_newer` only by `feedDeliversLive`, a row the feed
+  delivers dead (set at an older version, newer in time) is replaced as read (`taken`; before, the PIN yielded to
+  nothing), and anything else is `raced`, which the server sends again next round. Known limit: the person and their
+  memberships are read once per item, a window of milliseconds.
+- Tests: `onprem-credentials.flow.test.ts`, "mend 6": rv6 as a flow (a stranger's removal and an unknown person's,
+  both `not_a_member`, every other org's row live, no tombstone in the server's org), an ex-member's removal at the
+  till taking every row, a removal on the account page over orgs on no server beating an older PIN sent up (through
+  `DELETE /auth/onprem`), a write landing during the judging (a removal: `removed`; a live PIN: `kept_newer`), and a
+  dead newer row replaced (`taken`). 52 pass. Each red under its mutation, restored from a byte copy: the tie check
+  dropped (rv6), the tie check on active memberships only (the ex-member), `removed` over the rows (ruling 3), the
+  duplicate key answering `kept_newer` (both ruling 4 tests), without `feedDeliversLive` (the dead row), without the
+  removal (the landing removal). The probes P1-P15 and rv6 print the fixed outcomes; `pin-register-orders` 480, 240
+  and 96 orders, none broke an invariant; with `LGR_PIN_ORDERS=all`, 2 880, 2 880 and 576 runs, none broke one (1 326 s).
+
+### Mend 7 (2026-12-21): the tie is the org the removal names; the `raced` path tested; the server's PIN card says where a removal goes
+
+The seventh review held, with three items to close before the merge. The coordinator's rulings:
+- **The tie is a membership of the org the removal NAMES** (ruling 1, the review's G1): mend 6 tied a person to a server
+  by a membership of any org in `node.orgIds`. An org still listed but no longer homed there (moved back to lgrai.app,
+  to another server, a move in flight) tied a person who was never a member of an org the server is home of, and that
+  server removed their PIN in every org. Now `receiveOne` asks `User.exists({ identityId, orgId: it.org })`, any state,
+  for the org already checked as on the server and homed there; an honest server names only such orgs (`orgsHereOf`).
+  An ex-member still removes at the till.
+- **The `raced` path is tested** (ruling 2): a write lands between the re-read of the org's row and its replace; the
+  answer is `raced`, the server leaves its PIN unmarked, and the next round takes it.
+- **The server's till PIN card** (ruling 3): its Remove says "Remove my PIN from every server", and after it "removed
+  here; removed from lgrai.app and every other server too, once this server reaches lgrai.app", in en, bg, de and mk.
+  The account card's "every server of every organization above" lost its "above": a removal takes rows of orgs not
+  listed there too.
+- Tests: `onprem-credentials.flow.test.ts`, "mend 7": G1 as a flow (Q a member of E on S2, C on no server, and Y, which
+  this server lists but is not home of: a removal naming the server's org is `not_a_member`, every row stays, no
+  tombstone in the server's org; one naming Y is `org_not_on_node`), and the `raced` path (a stub lands the write before
+  the replace). 54 pass. Each red under its mutation, restored from a byte copy: the tie back on `node.orgIds` (G1:
+  `removed`), the replace matching `_id` only (`taken`), the server not resending `raced` (the PIN marked
+  `upRefused: raced`). The probes rv6 F1 and rv7 G1, G1b and G2 print `not_a_member` with every row live;
+  `pin-register-orders` 480, 240 and 96 orders, none broke an invariant.
+
 ## The Install button installs again (2026-12-21, FR-20 B56, #1470)
 
 Found by desktop 0.1.18's field run (lane `desk-rollback-win11`, #1469): a press of Install on the Overview answered

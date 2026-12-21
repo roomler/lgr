@@ -602,7 +602,7 @@ describe('the cloud: a person who signs in with a provider', () => {
     }
   })
 
-  it('the account page is told whether the person has a password: one who signs in only with a provider sets a local password without one', async () => {
+  it('the account page is told whether the person has a password: one who signs in only with a provider sets a local password with a mailed code (#1444)', async () => {
     const s = await aLinkedServer()
     const pia = await aProviderPerson(newAddress())
     await aCopyOf(pia, s.oid)
@@ -611,8 +611,22 @@ describe('the cloud: a person who signs in with a provider', () => {
 
     const listed = await call(s, 'GET', '/api/auth/onprem', tab)
     expect([listed.status, listed.body.hasPassword, listed.body.orgs.map((o: any) => o.orgId)]).toEqual([200, false, [s.orgId]])
-    const set = await call(s, 'PUT', `/api/auth/onprem/${s.orgId}/password`, tab, { secret: 'local-password-4567' })
-    expect([set.status, set.body?.set]).toEqual([200, true])
+    // #1444: never with the session alone. An unproven address sets nothing; a proven one takes the code mailed there.
+    const unproven = await call(s, 'PUT', `/api/auth/onprem/${s.orgId}/password`, tab, { secret: 'local-password-4567' })
+    expect([unproven.status, unproven.body?.code]).toEqual([409, 'confirm_current_address'])
+    await Identity.updateOne({ _id: pia._id }, { $set: { emailVerified: true } }).exec()
+    const alone = await call(s, 'PUT', `/api/auth/onprem/${s.orgId}/password`, tab, { secret: 'local-password-4567' })
+    expect([alone.status, alone.body?.code]).toEqual([403, 'code_required'])
+    const mailbox = openMailbox()
+    try {
+      expect((await call(s, 'POST', '/api/auth/onprem/code', tab, { org: s.orgId, kind: 'password' })).status).toBe(200)
+      const code = mailbox.confirmationCode(pia.email)
+      expect(code).toBeTruthy()
+      const set = await call(s, 'PUT', `/api/auth/onprem/${s.orgId}/password`, tab, { secret: 'local-password-4567', code })
+      expect([set.status, set.body?.set]).toEqual([200, true])
+    } finally {
+      mailbox.close()
+    }
 
     // One with a password is told so, and the card asks for it: the rule that checks it is unchanged.
     const joe = await aPerson()
