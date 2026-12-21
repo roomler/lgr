@@ -704,7 +704,8 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
         }
         more = { $push: { verdicts: { desktopId: till._id, turn: t.name, verdict: word.verdict, at: new Date(now) } } }
         if (word.verdict === 'passed') {
-          set = { turn: null, ...(word.printerAnswered ? { printerAnswered: true } : {}) }
+          // #1476: the shell's own word is the stronger proof, and takes the place of a device's answer (`device_status`).
+          set = { turn: null, ...(word.printerAnswered ? { printerAnswered: true, printerProof: { by: 'shell', desktopId: till._id, turn: t.name, at: new Date(now) } } : {}) }
           more = { ...more, $push: { ...(more.$push as object), passed: { desktopId: till._id, turn: t.name, at: new Date(now) } }, $pull: { waiting: { desktopId: till._id } } }
           notify = await waitersOf(r.orgId, till._id)
         } else if (word.verdict === 'back') {
@@ -741,6 +742,67 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
   }
   // The record changed under every try: not acknowledged, so the shell says it again.
   return answer(false, false)
+}
+
+// ── #1476: the printer proven by what the hub reads of the till's device ────────────────────────
+
+/** #1476: a till's device answers often (a receipt is a dozen commands): its proof is looked for this often at most. */
+export const PROOF_EVERY_MS = 30_000
+const proofTried = new Map<string, number>()
+
+/**
+ * #1476: whether a command's answer says the device works. It answered: the command fulfilled (a rejection, a timeout
+ * or a refusal is no answer, `tracked` tells none of them). A status read says more: connected, with no condition that
+ * stops the device (`errors`: out of paper, a fiscal memory error, …; a `warning` does not stop it), since a driver
+ * answers a read that failed as `connected: false`. Opening or closing the transport reaches no device.
+ */
+export function healthyAnswer(method: string, result: unknown): boolean {
+  if (method === 'connect' || method === 'disconnect') return false
+  if (method !== 'getStatus') return true
+  const s = result as { connected?: boolean; errors?: unknown[] } | null | undefined
+  return s?.connected === true && !s.errors?.length
+}
+
+/**
+ * #1476: the printer proven by the device the hub reads, for a shell that says no `printerAnswered` (B56's, 0.1.18
+ * among them). Before, only a verdict `passed` with `printerAnswered: true` (B57's) set `printerAnswered`, so in a shop
+ * with two device tills or more every rollout held every device till after the first at `printer_unproven`.
+ *
+ * A command `deviceId` ANSWERED, healthy (`healthyAnswer`), through the bridge of `desktopId` registered in this process
+ * (the bridge's own desktop token names its till: `fiscal-device.service.ts#registerPrinter`'s holder) proves the
+ * printer under the version that till runs, on that version's record, when all of this holds:
+ * - the device is that till's own (its row's `fiscalDeviceIds`), and the till is active;
+ * - the till's row runs the version (`appVersion`, which its own report sets, the report that carries its `started`);
+ * - and on that record the till PASSED (in `passed`: its verdict `passed`, or a report of the version that ended a
+ *   legacy hold), or holds the turn at `started`: its own word that it runs the version. So an answer from before the
+ *   version, while it installs (the hub refuses its printing then, the shell every command), or from another till,
+ *   proves nothing; and none is kept to be read later: only an answer that comes after that word counts.
+ * - no printer answered under it yet: the shell's `printerAnswered`, the stronger proof, is never written over.
+ *
+ * Only the org's home writes the record (`tenantPlugin`'s guard: `HomeElsewhereError`), and a bridge registers only
+ * there (`fiscal-bridge-device.ts#offHome`). No `rev` is moved: the proof only lifts a hold, so no compare-and-set
+ * needs to lose to it. A till that asks between this write and its own `keepWaiting` is not told, and asks again after
+ * its `retryAfterSec`. Returns the tills told to wait `printer_unproven` on that record: they may ask again.
+ */
+export async function provePrinterByDevice(orgId: string, desktopId: string, deviceId: string, now = Date.now()): Promise<string[]> {
+  if (!mongoose.isValidObjectId(orgId) || !mongoose.isValidObjectId(desktopId)) return []
+  const key = `${orgId}:${desktopId}:${deviceId}`
+  const last = proofTried.get(key)
+  if (last !== undefined && Math.abs(now - last) < PROOF_EVERY_MS) return []
+  proofTried.set(key, now)
+  const till = await Desktop.findOne({ _id: desktopId, orgId, status: 'active' }, { appVersion: 1, fiscalDeviceIds: 1 }).lean()
+  if (!till?.appVersion || !(till.fiscalDeviceIds ?? []).some(id => String(id) === deviceId)) return []
+  const r = await DesktopRollout.findOneAndUpdate(
+    {
+      orgId, version: till.appVersion, printerAnswered: { $ne: true },
+      $or: [{ 'passed.desktopId': till._id }, { 'turn.desktopId': till._id, 'turn.step': 'started' }],
+    },
+    { $set: { printerAnswered: true, printerProof: { by: 'device_status', desktopId: till._id, deviceId, at: new Date(now) } } },
+    { new: true, projection: { waiting: 1 } },
+  ).lean<IDesktopRollout>()
+  if (!r) return []
+  logger.info({ orgId, desktopId, deviceId, version: till.appVersion }, 'The turn: a printer answered under the version on the till that took it; the device tills that wait may go')
+  return (r.waiting ?? []).filter(w => w.reason === 'printer_unproven' && !same(w.desktopId, till._id)).map(w => String(w.desktopId))
 }
 
 /** A verdict of an earlier turn, kept under the version it names, never over a later one (row 90). */

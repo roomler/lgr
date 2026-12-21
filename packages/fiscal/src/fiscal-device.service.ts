@@ -36,6 +36,35 @@ export function onDeviceHeld(fn: (deviceId: string) => void): () => void {
   return () => { heldListeners.delete(fn) }
 }
 
+/**
+ * #1476: the till whose bridge a printer registered here is: the desktop the bridge's token names, and its org. Kept by
+ * the printer object itself, so a printer routed again (#1222) keeps it and one replaced takes it away with it. A
+ * browser's bridge, or a device this process opened over TCP, has none.
+ */
+export interface PrinterHolder { orgId: string; desktopId: string }
+const holders = new WeakMap<IFiscalPrinter, PrinterHolder>()
+
+/**
+ * #1476: told of every command a device ANSWERED (fulfilled, `tracked`'s `onAnswered`) through a printer a till's bridge
+ * registered here, with that till: what the turn reads as a printer that answered under the version a till runs
+ * (`till-turn.service.ts#provePrinterByDevice`). Synchronous and best effort: a listener never turns an answer into an
+ * error, and never delays it.
+ */
+export type DeviceAnswered = (deviceId: string, holder: PrinterHolder, method: string, result: unknown) => void
+const answeredListeners = new Set<DeviceAnswered>()
+export function onDesktopDeviceAnswered(fn: DeviceAnswered): () => void {
+  answeredListeners.add(fn)
+  return () => { answeredListeners.delete(fn) }
+}
+
+function heardFromHolder(deviceId: string, printer: IFiscalPrinter, method: string, result: unknown): void {
+  const holder = holders.get(printer)
+  if (!holder) return
+  for (const fn of answeredListeners) {
+    try { fn(deviceId, holder, method, result) } catch { /* a listener never stops an answer */ }
+  }
+}
+
 function setActive(deviceId: string, printer: IFiscalPrinter): void {
   activeConnections.set(deviceId, printer)
   lostAt.delete(deviceId)
@@ -148,10 +177,14 @@ export function getPrinter(deviceId: string): IFiscalPrinter {
   }
   let view = trackedPrinters.get(printer)
   if (!view) {
-    // Each answer is the device reached (FR-20.49): what the two-hour rule reads.
+    // Each answer is the device reached (FR-20.49): what the two-hour rule reads. #1476: and, through a till's bridge,
+    // a printer that answered on that till (`onDesktopDeviceAnswered`).
     view = tracked(
       printer,
-      (method, result) => noteAnswered(deviceId, method, result),
+      (method, result) => {
+        noteAnswered(deviceId, method, result)
+        heardFromHolder(deviceId, printer, method, result)
+      },
       // #1286: each command's outcome says whether a receipt may be left open on the device (`receipt-left.ts`).
       (method, run) => watchReceipt(deviceId, method, PRINTING_COMMANDS.has(method) ? deviceTurn(deviceId, async () => run()) : run()),
     )
@@ -201,8 +234,11 @@ export function getActiveDeviceIds(): string[] {
 /**
  * Register an externally-created printer (e.g., WebSocketFiscalPrinter from browser bridge).
  * Unlike connectDevice(), this does NOT call printer.connect() — the caller manages the connection.
+ *
+ * `holder` (#1476): the till whose bridge this is (its desktop token's), for a desktop's bridge only.
  */
-export function registerPrinter(deviceId: string, printer: IFiscalPrinter): void {
+export function registerPrinter(deviceId: string, printer: IFiscalPrinter, holder?: PrinterHolder): void {
+  if (holder) holders.set(printer, holder)
   setActive(deviceId, printer)
   logger.info({ deviceId }, 'Fiscal printer registered (external)')
 }

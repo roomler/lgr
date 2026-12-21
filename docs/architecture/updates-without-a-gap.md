@@ -1264,7 +1264,9 @@ what a shell does on each, is stated in one place: [The turn's protocol](the-tur
     for none of the handover's blocks;
   - the first till to take Y has its way back kept;
   - for a till with a fiscal device: no till with a device has taken Y yet, or a printer has
-    answered under Y somewhere in the shop.
+    answered under Y somewhere in the shop. Besides the verdict of "The check after an update", which
+    says so, the hub takes as that answer a command a device answers, healthy, through the bridge of
+    a till that has said it runs Y (#1476, [the turn's protocol](the-turn-protocol.md), section 4).
 - **The holder says where it is**: `installing`, `started`, then the verdict of its check; or that
   it gives the turn back, having installed nothing. It says so on the route a till already reports
   itself on (`PUT /api/desktop/v1/self`). The hub's yes names the turn, and every word of the holder

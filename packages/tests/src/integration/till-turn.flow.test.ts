@@ -21,15 +21,16 @@ import { revokeDesktop, signDesktopToken, updateDesktop } from 'services/biz/des
 import { resetDesktopReleaseCache } from 'services/biz/desktop/release-download'
 import { setHubAnsweringSince } from 'services/biz/desktop/till-sells.service'
 import {
-  TAKE_BACK_MS, LEGACY_HOLD_MS, LEGACY_PASS_MS, SILENT_AFTER_INSTALL_MS, HEARD_MS, YES_BUDGET_MS, BUSY_AGAIN_SEC, askTurn, busyWait,
-  deviceRefusedBy, legacyManifestTurn, markUpdateRequested, noteReportedVersion, takeTurnWord,
+  TAKE_BACK_MS, LEGACY_HOLD_MS, LEGACY_PASS_MS, SILENT_AFTER_INSTALL_MS, HEARD_MS, YES_BUDGET_MS, BUSY_AGAIN_SEC, ASK_AGAIN_SEC, PROOF_EVERY_MS, askTurn, busyWait,
+  deviceRefusedBy, healthyAnswer, legacyManifestTurn, markUpdateRequested, noteReportedVersion, provePrinterByDevice, takeTurnWord,
   tillRefusedBy, tillTurnForGate, turnFree, type TurnCtx,
 } from 'services/biz/desktop/till-turn.service'
 import { END_TURN_AFTER_MS, RolloutError, endTillTurn, goOnFrom, goOnWithout, releaseTillDevices, rolloutsOf } from 'services/biz/desktop/till-turn-page.service'
 import { CONFIRM_ANSWER_MS, RECORD_PART_MS, boundedStepFailed, confirmTurn, type ConfirmCtx, type YesParts } from 'services/biz/desktop/till-turn-confirm.service'
 import { POD_ID } from 'services/biz/fiscal-presence.service'
 import { EltradeFiscalPrinter } from 'fiscal/eltrade'
-import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
+import { getPrinter, registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
+import { IslResponseCollector } from 'ui-shared/composables/fiscalIslResponse'
 import {
   DeviceRefusalUnreadError, DeviceUpdatingError, REFUSAL_READ_MS, YES_PART_MS, deviceTurn, giveYesPart, setTurnRefusal, takeYesPartBack, yesPartHolds,
 } from 'fiscal/device-turn'
@@ -38,6 +39,7 @@ import { receiptOpenOn, tillSellsHere } from '../../../api/src/lib/till-receipts
 import { STALE_HOLDER_MS, refusalOfRecord, yesParts } from '../../../api/src/lib/till-turn.js'
 import { assertPrinterConnected, tillContext } from '../../../api/src/invoicing/lib/cash-register-till.js'
 import { prepareReceipt } from '../../../api/src/invoicing/lib/counter-receipt.js'
+import { handleClose, handleMessage } from '../../../api/src/websocket/fiscal-bridge.js'
 
 /**
  * #1287, "The turn" (FR-20 B56): the tills of a shop install one at a time, and never on a till that sells.
@@ -2237,5 +2239,266 @@ describe('#1434 mend 5: a way back\'s yes said again is a word of the turn for "
     expect(await endTillTurn(w.orgId, w.tillA.id, t0 + 29 * 60_000 + 10_000)).toMatchObject({ turn: t, step: 'going_back' })
     expect((await rollout(w)).turn).toBeNull()
     expect(await deviceRefusedBy(w.deviceId)).toBe(t)
+  })
+})
+
+// ── #1476: the hub lifts `printer_unproven` from what the till's own device answers ──────────────
+
+/** #1476: a third till, C, with a device of its own: the next device till, held `printer_unproven`. */
+async function deviceTillC(w: World) {
+  const device = await createTestFiscalDevice(w.org._id, w.wh._id, {
+    name: 'Eltrade C', deviceNumber: 'ED654321', manufacturer: 'eltrade', connectionType: 'desktop', status: 'online',
+  } as any)
+  const d = await Desktop.create({
+    orgId: w.org._id, name: 'TILL-C', installationId: `inst-C-${Math.random()}`, machineId: 'm-C', publicKey: 'x'.repeat(60),
+    status: 'active', appVersion: '0.2.0', fiscalDeviceIds: [device._id], lastSeenAt: new Date(),
+  })
+  return { id: String(d._id), deviceId: String(device._id) }
+}
+
+/** C's first question. */
+const askOf = async (w: World, till: { id: string }): Promise<any> =>
+  askTurn(w.orgId, await w.row(till.id), { version: OFFER.version, wayBack: true }, w.ctx(till.id))
+
+/** Till A's install of 1.2.3 as a 0.1.18 shell makes it: its new version's report (the row runs 1.2.3), `started`, `passed`. */
+async function passA(w: World, more: Record<string, unknown> = {}): Promise<string> {
+  const t = await yes(w, w.tillA)
+  await word(w, w.tillA, { step: 'installing', turn: t, version: OFFER.version })
+  await Desktop.updateOne({ _id: w.tillA.id }, { $set: { appVersion: OFFER.version } })
+  await word(w, w.tillA, { step: 'started', turn: t, version: OFFER.version })
+  expect(await word(w, w.tillA, { step: 'verdict', turn: t, version: OFFER.version, verdict: 'passed', ...more })).toMatchObject({ acted: true })
+  return t
+}
+
+/** A printer A's own bridge registered here: it names its till, as `fiscal-bridge.ts#register` does. */
+function heldByA(w: World, printer: any): void {
+  registerPrinter(w.deviceId, printer, { orgId: w.orgId, desktopId: w.tillA.id })
+}
+
+/** The proof is noted off the answer's path: read until it lands, or 3 s. */
+async function until<T>(read: () => Promise<T>, ok: (v: T) => boolean): Promise<T> {
+  let v = await read()
+  for (let i = 0; i < 60 && !ok(v); i++) {
+    await new Promise(r => setTimeout(r, 50))
+    v = await read()
+  }
+  return v
+}
+/** Long enough for an answer's note, had it been made, to land. */
+const settle = () => new Promise(r => setTimeout(r, 300))
+
+/** A stand-in for a till's bridge socket: each command it is sent, the simulator answers through the hub's handler. */
+function bridgeSocket(sim: EltradeSimulator) {
+  const sent: any[] = []
+  const ws: any = {
+    raw: { id: Math.random() },
+    sent,
+    close: () => {},
+    has: (type: string) => sent.some(m => m.type === type),
+    send: (s: string) => {
+      const msg = JSON.parse(s)
+      sent.push(msg)
+      if (msg.type !== 'fiscal:command') return
+      const frame = Buffer.from(msg.frame, 'base64')
+      void (async () => {
+        const collector = new IslResponseCollector(frame[2])
+        collector.push(new Uint8Array(await sim.exchange(frame)))
+        await handleMessage(ws, { type: 'fiscal:response', commandId: msg.commandId, frame: Buffer.from(collector.bytes()).toString('base64') })
+      })()
+    },
+  }
+  return ws
+}
+
+describe('#1476: the hub lifts `printer_unproven` from what the till\'s own device answers', () => {
+  it('a device till updated, its device healthy through its own bridge: the next device till is told, and gets its turn', async () => {
+    const w = await world()
+    const c = await deviceTillC(w)
+    await passA(w)
+    // As before: a 0.1.18 shell says no `printerAnswered`, so C waits, with the words it had.
+    expect(await askOf(w, c)).toMatchObject({ answer: 'no', reason: 'printer_unproven', retryAfterSec: ASK_AGAIN_SEC })
+    expect(await rollout(w)).toMatchObject({ printerAnswered: false, deviceTillTook: true })
+    // A's device answers a status read through A's bridge, under 1.2.3.
+    heldByA(w, new EltradeFiscalPrinter(async (frame: Buffer) => w.sim.exchange(frame), w.deviceId))
+    expect(await getPrinter(w.deviceId).getStatus()).toMatchObject({ connected: true, errors: [] })
+    const r = await until(() => rollout(w), x => x.printerAnswered)
+    expect(r).toMatchObject({ printerAnswered: true, printerProof: { by: 'device_status', deviceId: w.deviceId } })
+    expect(String(r.printerProof.desktopId)).toBe(w.tillA.id)
+    // C, which waited for it, is told at once (`by: turn`), and gets its turn.
+    expect((await until(() => w.row(c.id), x => x.updateRequestedBy === 'turn')).updateRequestedBy).toBe('turn')
+    expect(await askOf(w, c)).toMatchObject({ answer: 'yes' })
+  })
+
+  it('a device that answers unhealthy, or not at all, proves nothing; the same device answering healthy then does', async () => {
+    const w = await world()
+    const c = await deviceTillC(w)
+    await passA(w)
+    let silent = false
+    let status: any = { connected: true, paperPresent: false, fiscalMemoryOk: true, errors: ['out of paper'], warnings: [] }
+    heldByA(w, {
+      getStatus: async () => {
+        if (silent) throw new Error('Fiscal bridge command timeout (60000ms)')
+        return status
+      },
+      readDateTime: async () => { throw new Error('Fiscal bridge command timeout (60000ms)') },
+    })
+    // Out of paper: answered, and unhealthy.
+    expect((await getPrinter(w.deviceId).getStatus()).errors).toEqual(['out of paper'])
+    // A read that failed, as a driver says it: `connected: false`.
+    status = { connected: false, paperPresent: false, fiscalMemoryOk: false, errors: ['timeout'] }
+    expect((await getPrinter(w.deviceId).getStatus()).connected).toBe(false)
+    // Silent: no answer at all.
+    silent = true
+    expect(await captureRejection(getPrinter(w.deviceId).getStatus())).toBeInstanceOf(Error)
+    expect(await captureRejection(getPrinter(w.deviceId).readDateTime())).toBeInstanceOf(Error)
+    await settle()
+    const held = await rollout(w)
+    expect(held.printerAnswered).toBe(false)
+    expect(held.printerProof ?? null).toBeNull()
+    expect(await askOf(w, c)).toMatchObject({ answer: 'no', reason: 'printer_unproven', retryAfterSec: ASK_AGAIN_SEC })
+    // The same device, healthy (a warning stops nothing): proven.
+    silent = false
+    status = { connected: true, paperPresent: true, fiscalMemoryOk: true, errors: [], warnings: ['paper is running low'] }
+    await getPrinter(w.deviceId).getStatus()
+    expect((await until(() => rollout(w), x => x.printerAnswered)).printerProof).toMatchObject({ by: 'device_status' })
+    expect(await askOf(w, c)).toMatchObject({ answer: 'yes' })
+  })
+
+  it('what counts as a healthy answer', () => {
+    expect(healthyAnswer('getStatus', { connected: true, errors: [] })).toBe(true)
+    expect(healthyAnswer('getStatus', { connected: true })).toBe(true)
+    expect(healthyAnswer('getStatus', { connected: true, errors: ['fiscal memory is full'] })).toBe(false)
+    expect(healthyAnswer('getStatus', { connected: false, errors: [] })).toBe(false)
+    expect(healthyAnswer('getStatus', undefined)).toBe(false)
+    // A command the device carried out is an answer; opening or closing the transport reaches no device.
+    expect(healthyAnswer('closeFiscalReceipt', { fiscalReceiptNumber: '12' })).toBe(true)
+    expect(healthyAnswer('readDateTime', new Date())).toBe(true)
+    expect(healthyAnswer('connect', undefined)).toBe(false)
+    expect(healthyAnswer('disconnect', undefined)).toBe(false)
+  })
+
+  it('an answer from before the till ran the version, or while it installs, proves nothing, and none is kept for later; a till gone back neither', async () => {
+    const w = await world()
+    const c = await deviceTillC(w)
+    const t0 = Date.now()
+    // Before its turn, under 0.2.0.
+    expect(await provePrinterByDevice(w.orgId, w.tillA.id, w.deviceId, t0)).toEqual([])
+    const t = await yes(w, w.tillA)
+    // B (no device) waits for the turn meanwhile: it is no till the printer's proof names.
+    expect(await askOf(w, w.tillB)).toMatchObject({ reason: 'turn_held' })
+    await word(w, w.tillA, { step: 'installing', turn: t, version: OFFER.version })
+    // While it installs: its new shell's first report may already say 1.2.3 before it can say `started` (section 6).
+    await Desktop.updateOne({ _id: w.tillA.id }, { $set: { appVersion: OFFER.version } })
+    expect(await provePrinterByDevice(w.orgId, w.tillA.id, w.deviceId, t0 + PROOF_EVERY_MS + 1)).toEqual([])
+    expect((await rollout(w)).printerAnswered).toBe(false)
+    // Passed with no answer since: nothing kept from before counts, and C waits.
+    await word(w, w.tillA, { step: 'started', turn: t, version: OFFER.version })
+    expect(await word(w, w.tillA, { step: 'verdict', turn: t, version: OFFER.version, verdict: 'passed' })).toMatchObject({ acted: true })
+    expect(await askOf(w, c)).toMatchObject({ reason: 'printer_unproven' })
+    // An answer within `PROOF_EVERY_MS` of the last look is not looked at (a receipt is a dozen commands).
+    expect(PROOF_EVERY_MS).toBe(30_000)
+    expect(await provePrinterByDevice(w.orgId, w.tillA.id, w.deviceId, t0 + PROOF_EVERY_MS + 1000)).toEqual([])
+    expect((await rollout(w)).printerAnswered).toBe(false)
+    // The first one past it, after the till passed: proven, and C (which waits for it) is named to be told.
+    expect(await provePrinterByDevice(w.orgId, w.tillA.id, w.deviceId, t0 + 2 * PROOF_EVERY_MS + 2)).toEqual([c.id])
+    expect(await rollout(w)).toMatchObject({ printerAnswered: true, printerProof: { by: 'device_status', deviceId: w.deviceId } })
+
+    // A till that passed and then went back (its row runs 0.2.0 again): its device's answer proves nothing of 1.2.3.
+    const w2 = await world()
+    const c2 = await deviceTillC(w2)
+    await passA(w2)
+    await Desktop.updateOne({ _id: w2.tillA.id }, { $set: { appVersion: '0.2.0' } })
+    expect(await provePrinterByDevice(w2.orgId, w2.tillA.id, w2.deviceId)).toEqual([])
+    expect((await rollout(w2)).printerAnswered).toBe(false)
+    expect(await askOf(w2, c2)).toMatchObject({ reason: 'printer_unproven' })
+  })
+
+  it('an answer through another till\'s bridge proves nothing: the waiting till\'s own device, a device that is not the bridge\'s till\'s, another org', async () => {
+    const w = await world()
+    const c = await deviceTillC(w)
+    await passA(w)
+    // C runs 1.2.3 (installed by hand, say), but did not pass it here.
+    await Desktop.updateOne({ _id: c.id }, { $set: { appVersion: OFFER.version } })
+    expect(await provePrinterByDevice(w.orgId, c.id, c.deviceId)).toEqual([])
+    // A's device under C's name, and under B's, which carries none and passed 1.2.3 itself (a device moved off it, say):
+    // not the bridge's till's own device.
+    const tb = await yes(w, w.tillB)
+    await word(w, w.tillB, { step: 'installing', turn: tb, version: OFFER.version })
+    await Desktop.updateOne({ _id: w.tillB.id }, { $set: { appVersion: OFFER.version } })
+    await word(w, w.tillB, { step: 'started', turn: tb, version: OFFER.version })
+    expect(await word(w, w.tillB, { step: 'verdict', turn: tb, version: OFFER.version, verdict: 'passed' })).toMatchObject({ acted: true })
+    expect(await provePrinterByDevice(w.orgId, c.id, w.deviceId)).toEqual([])
+    expect(await provePrinterByDevice(w.orgId, w.tillB.id, w.deviceId)).toEqual([])
+    // A till of the org named under another org.
+    const other = await createTestOrg()
+    expect(await provePrinterByDevice(String(other._id), w.tillA.id, w.deviceId)).toEqual([])
+    // C's device answering healthy through C's own bridge: nothing either.
+    registerPrinter(c.deviceId, new EltradeFiscalPrinter(async (frame: Buffer) => new EltradeSimulator().exchange(frame), c.deviceId), { orgId: w.orgId, desktopId: c.id })
+    registered.push(c.deviceId)
+    expect((await getPrinter(c.deviceId).getStatus()).connected).toBe(true)
+    await settle()
+    expect((await rollout(w)).printerAnswered).toBe(false)
+    expect(await askOf(w, c)).toMatchObject({ reason: 'printer_unproven' })
+  })
+
+  it('a till without a device is unaffected: after a device till passed with no printer proven, it gets its turn', async () => {
+    const w = await world()
+    await passA(w)
+    expect(await rollout(w)).toMatchObject({ printerAnswered: false, deviceTillTook: true })
+    expect(await askOf(w, w.tillB)).toMatchObject({ answer: 'yes' })
+  })
+
+  it('the shell\'s `printerAnswered` still proves it, and wins: a device\'s answer never writes over it, and it takes the place of one', async () => {
+    // The shell first.
+    const w = await world()
+    const c = await deviceTillC(w)
+    const t = await passA(w, { printerAnswered: true })
+    expect(await rollout(w)).toMatchObject({ printerAnswered: true, printerProof: { by: 'shell', turn: t } })
+    expect(String((await rollout(w)).printerProof.desktopId)).toBe(w.tillA.id)
+    expect(await provePrinterByDevice(w.orgId, w.tillA.id, w.deviceId)).toEqual([])
+    expect((await rollout(w)).printerProof).toMatchObject({ by: 'shell', turn: t })
+    expect(await askOf(w, c)).toMatchObject({ answer: 'yes' })
+
+    // The device first, while its till is at `started` (its own word that it runs the version), then the shell says it.
+    const w2 = await world()
+    const c2 = await deviceTillC(w2)
+    const t2 = await yes(w2, w2.tillA)
+    await word(w2, w2.tillA, { step: 'installing', turn: t2, version: OFFER.version })
+    await Desktop.updateOne({ _id: w2.tillA.id }, { $set: { appVersion: OFFER.version } })
+    await word(w2, w2.tillA, { step: 'started', turn: t2, version: OFFER.version })
+    expect(await provePrinterByDevice(w2.orgId, w2.tillA.id, w2.deviceId)).toEqual([])
+    expect(await rollout(w2)).toMatchObject({ printerAnswered: true, printerProof: { by: 'device_status' } })
+    // The turn is A's still: C waits for it, not for a printer.
+    expect(await askOf(w2, c2)).toMatchObject({ reason: 'turn_held' })
+    await word(w2, w2.tillA, { step: 'verdict', turn: t2, version: OFFER.version, verdict: 'passed', printerAnswered: true })
+    expect((await rollout(w2)).printerProof).toMatchObject({ by: 'shell', turn: t2 })
+    expect(await askOf(w2, c2)).toMatchObject({ answer: 'yes' })
+  })
+
+  it('a till\'s bridge, registered with its desktop token, names its till: what the device answers through it proves the printer', async () => {
+    const w = await world()
+    const c = await deviceTillC(w)
+    await passA(w)
+    expect(await askOf(w, c)).toMatchObject({ reason: 'printer_unproven' })
+    // The world's presence row names no till: A's bridge takes the device as a till reconnecting would.
+    await FiscalPresence.deleteMany({ orgId: w.org._id })
+    const ws = bridgeSocket(w.sim)
+    try {
+      await handleMessage(ws, { type: 'fiscal:bridge:register', deviceNumber: w.device.deviceNumber, token: w.tillA.token })
+      expect(ws.has('fiscal:bridge:registered')).toBe(true)
+      // The Eltrade's identity read after the registration goes around the counted printer: it proves nothing (B57's step 2
+      // sends it through the count).
+      await until(async () => ws.has('fiscal:bridge:info'), x => x)
+      await settle()
+      expect((await rollout(w)).printerAnswered).toBe(false)
+      // A status read through the counted printer, carried by A's bridge to its device and answered.
+      expect(await getPrinter(w.deviceId).getStatus()).toMatchObject({ connected: true })
+      expect(ws.sent.some((m: any) => m.type === 'fiscal:command')).toBe(true)
+      const r = await until(() => rollout(w), x => x.printerAnswered)
+      expect(r.printerProof).toMatchObject({ by: 'device_status', deviceId: w.deviceId })
+      expect(String(r.printerProof.desktopId)).toBe(w.tillA.id)
+    } finally {
+      await handleClose(ws)
+    }
   })
 })

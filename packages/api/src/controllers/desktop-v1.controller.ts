@@ -14,9 +14,10 @@ import { cachedRelease } from 'services/biz/desktop/release-cache'
 import { currentLan } from 'services/biz/desktop/desktop.service'
 import { takeWindowWord } from 'services/biz/desktop/till-sells.service'
 import {
-  askTurn, legacyManifestTurn, markUpdateRequested, noteReportedVersion, takeTurnWord,
+  askTurn, healthyAnswer, legacyManifestTurn, markUpdateRequested, noteReportedVersion, provePrinterByDevice, takeTurnWord,
   type TurnCtx, type TurnOffer, type WordTaken,
 } from 'services/biz/desktop/till-turn.service'
+import { onDesktopDeviceAnswered } from 'fiscal/fiscal-device.service'
 import { CONFIRM_ANSWER_MS, TurnDeadlineError, confirmTurn, within } from 'services/biz/desktop/till-turn-confirm.service'
 import { serverOnTrial } from 'services/biz/node/server-status'
 import { HomeElsewhereError } from 'db/home/home'
@@ -185,6 +186,27 @@ export async function tellTills(orgId: string, desktopIds: string[] | undefined)
   // `by: 'turn'` (mend 2): the turn is free, never an admin's request; an admin's that waits is kept (`markUpdateRequested`).
   for (const id of desktopIds) requestDesktopUpdate(id, at, 'turn')
 }
+
+let printerProofInstalled = false
+/**
+ * #1476: what a till's device answers through that till's own bridge, held in this process, proves the printer for
+ * that till's turn (`provePrinterByDevice`), and the device tills that wait for it are told. Off the answer's path:
+ * never awaited by it, and what fails is logged and tried again by a later answer. Once per process.
+ */
+export function installPrinterProof(): void {
+  if (printerProofInstalled) return
+  printerProofInstalled = true
+  onDesktopDeviceAnswered((deviceId, holder, method, result) => {
+    if (!healthyAnswer(method, result)) return
+    provePrinterByDevice(holder.orgId, holder.desktopId, deviceId)
+      .then(told => tellTills(holder.orgId, told))
+      .catch((e: unknown) => {
+        if (e instanceof HomeElsewhereError) return
+        logger.warn({ err: e, deviceId, desktopId: holder.desktopId }, 'The turn: a printer that answered could not be noted for its till; a later answer tries again')
+      })
+  })
+}
+installPrinterProof()
 
 /** A holder's word, taken; an org whose home is elsewhere takes none, and the shell says it again. */
 async function takeWord(desktop: any, word: any): Promise<WordTaken> {

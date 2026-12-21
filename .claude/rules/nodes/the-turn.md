@@ -174,6 +174,16 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
   at the till, and gets no new turn meanwhile (`turn_ended`, mend 4). Never lift that refusal there, never offer it
   earlier, to another role, or without the dialog that says so: the shell that cannot know whether its installer runs
   says nothing.
+- ⚠ **A printer answered under a version is proven two ways** (#1476, `printerProof.by`): the shell's verdict `passed`
+  with `printerAnswered: true` (`shell`, B57's check; the stronger, written in the place of the other) or a command the
+  till's own device ANSWERED, healthy, through that till's own bridge (`device_status`,
+  `till-turn.service.ts#provePrinterByDevice`). The device's proof counts only for a device assigned to that till
+  (`fiscalDeviceIds`), on the record of the version its row runs (`appVersion`), once the till said it runs it (its
+  turn at `started`, or it is in `passed`), and while no printer is proven there yet. No answer is kept to be read
+  later, so one from before the version, while it installs or through another till's bridge proves nothing. Never set
+  `printerAnswered` from the bridge's registration, its presence row or the device row's `status` /
+  `lastCommunicationAt` (a registration writes both without the device answering), and never write a `device_status`
+  proof over a `shell` one.
 - `till-turn.service.ts` stays under 1 000 lines: the Desktops page's actions are `till-turn-page.service.ts` (mend 2).
 
 ## The turn, the shell's side (B56, #1287; #1418)

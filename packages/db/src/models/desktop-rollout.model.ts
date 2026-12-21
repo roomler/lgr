@@ -114,6 +114,19 @@ export interface IRolloutSilent {
   at: Date
 }
 
+/** #1476: how a printer was proven under a version, and where. */
+export interface IRolloutPrinterProof {
+  by: 'shell' | 'device_status'
+  /** The till whose verdict, or whose device's answer, proved it. */
+  desktopId: Types.ObjectId
+  /** `device_status`: the device that answered. */
+  deviceId?: string
+  /** `shell`: the turn whose verdict said so. */
+  turn?: string
+  /** By the hub's clock. */
+  at: Date
+}
+
 export interface IRolloutTill {
   desktopId: Types.ObjectId
   turn?: string
@@ -146,6 +159,13 @@ export interface IDesktopRollout extends Document {
   verdicts: Array<{ desktopId: Types.ObjectId; turn: string; verdict: string; at: Date }>
   /** A printer has answered under this version somewhere in the shop. */
   printerAnswered: boolean
+  /**
+   * #1476: what proved it, and on which till. `shell`: a verdict `passed` with `printerAnswered: true` (B57's check, the
+   * stronger proof, which takes the place of the other). `device_status`: a command the till's device answered, healthy,
+   * through that till's own bridge, once that till passed this version, or said `started` under it, and while its row
+   * runs it (`till-turn.service.ts#provePrinterByDevice`). Unset while no printer answered, and on a record from before.
+   */
+  printerProof?: IRolloutPrinterProof | null
   /** A till with a fiscal device has taken this version. */
   deviceTillTook: boolean
   rev: number
@@ -231,6 +251,19 @@ const desktopRolloutSchema = new Schema<IDesktopRollout>(
       default: [],
     },
     printerAnswered: { type: Boolean, default: false },
+    printerProof: {
+      type: new Schema<IRolloutPrinterProof>(
+        {
+          by: { type: String, enum: ['shell', 'device_status'], required: true },
+          desktopId: { type: Schema.Types.ObjectId, required: true },
+          deviceId: String,
+          turn: String,
+          at: { type: Date, required: true },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     deviceTillTook: { type: Boolean, default: false },
     rev: { type: Number, default: 0 },
   },

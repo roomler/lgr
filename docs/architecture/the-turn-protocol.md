@@ -1,13 +1,15 @@
 # The turn's protocol: what a till's shell says to its hub, and what it does on each answer
 
-**Status:** built, the hub's side (FR-20 B56, #1287: #1416, #1427, #1434). **This page is the protocol**: the one
+**Status:** built, the hub's side (FR-20 B56, #1287: #1416, #1427, #1434; the printer proven by the hub's read of the
+device, #1476). **This page is the protocol**: the one
 text the shell (`packages/desktop/src-tauri`, #1418) aligns to. The design it serves is
 [Updates without a gap](updates-without-a-gap.md), "When a till installs", "One till at a time" and "The check after an
 update" (its verdict *Back*), and its rows of "What can go wrong" (36, 37, 39, 41, 42, 67, 71, 78, 84, 88, 89, 90). A
 change of the protocol changes this page in the same pull request, whose body ends with `PROTOCOL CHANGED in #<n>: …`
 naming what changed here.
 
-The hub's code: `packages/services/src/biz/desktop/till-turn.service.ts` (the first question, the words),
+The hub's code: `packages/services/src/biz/desktop/till-turn.service.ts` (the first question, the words, the
+printer's proof by the device),
 `till-turn-confirm.service.ts` (the second question, of an install and of a way back), `till-turn-page.service.ts` (the
 Desktops page's actions), `packages/api/src/controllers/desktop-v1.controller.ts` (the shell's routes),
 `desktop-rollout.controller.ts` (the page's routes), `packages/api/src/lib/till-turn.ts` (the refusal and the parts of a
@@ -240,6 +242,21 @@ The answer's `turn` field: `{ "step", "turn", "ack": true|false, "acted": true|f
   back's yes.
 - **A kept word is said on every report (every 15 seconds) until it is acknowledged**: `started`, `give_back`, the
   verdict. Ask for the turn again only once a `give_back` is acknowledged.
+- **A printer answered under the version** (#1476). Once a till with a fiscal device has taken a version (its
+  `installing` acknowledged), the next till with a device waits (`printer_unproven`, section 9) until a printer
+  answered under that version in the shop. The hub records that it did (`printerAnswered`, and which proof:
+  `printerProof`) on either of two proofs:
+
+  | Proof (`printerProof.by`) | What it is | When it counts |
+  |---|---|---|
+  | `shell` | the verdict `passed` with `printerAnswered: true` (the check after an update, B57) | always; the stronger proof: it is recorded in the place of a `device_status` one, and never written over |
+  | `device_status` | a command the till's device ANSWERED, healthy, through that till's own bridge: the device's bridge registered with that till's desktop token, the command carried through the hub's counted printer and answered (a status read answered connected with no condition that stops the device, or any command the device carried out); a command refused, unanswered or timed out, a status read `connected: false` or with an error (out of paper, a fiscal memory error) is none | when the answer comes AFTER the till said it runs the version (its turn at `started`, or the till in the version's `passed`), while its row runs that version, on a device assigned to it, and no printer was proven yet. Nothing is kept from before: an answer while it installs, under the version before, or through another till's bridge proves nothing, then or later |
+
+  The shell says nothing new for it: a shell that says no `printerAnswered` (0.1.18 and every shell before B57) has
+  its device's next answer under the version taken as the proof, at the first sale, status read or time sync after
+  its `started`. The tills that wait `printer_unproven` are then told at once (`desktop:update`, `by: "turn"`,
+  section 7), and ask again. A device that is off, unplugged or out of paper keeps them waiting with the words they
+  had; *Go on without it* does not lift it (section 5); a till without a device never waits for it.
 - What each acts on:
   - `started` from `installing` (or a sealed `confirmed`, or `asked` at start): the refusal ends. Said from a yes kept
     but never sealed: `ack: true, acted: false`. Said again at `started` (its answer lost): `ack: true, acted: false`,
@@ -247,7 +264,8 @@ The answer's `turn` field: `{ "step", "turn", "ack": true|false, "acted": true|f
   - `started` at `failed` or `going_back` under a version other than the turn's: the turn that failed ends. Under the
     turn's own version there: `ack: true, acted: false`.
   - `verdict: passed` (from `started`) ends the turn, with or without `printerAnswered`; without it the next till with
-    a device waits (`printer_unproven`) until a printer answered under the version.
+    a device waits (`printer_unproven`) until a printer answered under the version: the hub's own read of the till's
+    device (#1476), "A printer answered under the version", below.
   - `verdict: failed` (from `started`): the rollout of that version stops in this shop, and the till keeps the turn at
     `failed` (#1434 mend 2): nothing is refused yet. Its way back asks its own second question when the till is free
     (section 3), whose yes refuses its printing (`going_back`) until `started` under the version it went back to.
@@ -418,7 +436,8 @@ minutes); a turn's notice never replaces an admin's request still being delivere
 
 **Refusals of the first question** (`reason`): `not_offered`, `stopped`, `passed` (this till passed this version),
 `turn_held` (+`holder`: another till holds a turn, of this version or another), `first_till`, `below_min_first`,
-`way_back_needed`, `printer_unproven`, `server_on_trial`, `sells` (+`why`), `cloud_at_start`, `home_elsewhere`, `busy`
+`way_back_needed`, `printer_unproven` (a till with a device, after another took the version, until a printer answered
+under it: section 4, "A printer answered under the version"; #1476), `server_on_trial`, `sells` (+`why`), `cloud_at_start`, `home_elsewhere`, `busy`
 (out of tries, 10), `runs_version`, `own_turn` (+`turn`, `version`, `step`, `legacy`?, `backTo`? at `failed` and
 `going_back`; 0), `turn_ended` (+`turn`, `version`: a turn of its own the hub ended while it refused; #1434 mend 4); on
 the cloud, `no_turn` (an answer of its own, not a refusal).
@@ -473,6 +492,7 @@ again (#1434 mend 3).
 | "End this till's turn" offered: no word of the turn (a way back's `yes` said again is a word, #1434 mend 5) | 15 min | the hub (the Desktops page) |
 | A legacy hold from its last manifest | 20 min | the hub |
 | A legacy turn after its report without `seq` | 5 min | the hub |
+| A device's answer looked at for the printer's proof, per till and device (#1476; a receipt is a dozen commands) | at most every 30 s | the hub |
 
 ## Known limits
 
@@ -496,3 +516,17 @@ again (#1434 mend 3).
   turn, so nothing it says frees it (#1434 mend 5).
 - **The record is the home's** (class N): after an org moves home its stopped rollouts and its refusals kept for a till
   gone on without stay on the home it left.
+- **The printer's proof by the device needs a command after `started`** (#1476). The hub reads only what the device
+  answers through its counted printer; the Eltrade's identity read right after a bridge registers goes around it,
+  and a till's new shell refuses every command until its `started` is acknowledged. So a device till that, after its
+  `started`, prints nothing and is asked nothing (no sale, no status read from the Devices page, no time sync) keeps
+  the next device till waiting `printer_unproven` until it does. And of the answers of one device on one till, one
+  every 30 seconds is looked at: one that comes within 30 seconds of a look before its till's `started` waits for the
+  next.
+- **A till that asks while the printer's proof is written may not be told** (#1476): it asks again after its
+  `retryAfterSec` (60), and is answered by the proof then.
+- **What B57 still adds to the printer's proof** (#1476): the shell's own `printerAnswered`, judged on every device
+  the till carries and recorded as `shell` in the place of a `device_status` proof; the hub's status read after every
+  registration, for every driver, through the counted printer (its plan step 2), so that the proof comes without a
+  sale; and the verdict "proven but for the printer", after which the turn passes on to tills without a device only
+  until the device's first answer under the version.

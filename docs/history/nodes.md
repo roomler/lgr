@@ -3468,3 +3468,64 @@ seconds and *Not now* leave the main thread free; Tauri runs such a plain `fn` i
 - Mutations: each fix reverted alone, each caught (the body called in the async task, no `spawn_blocking`, no
   guard, no `catch_unwind` in the loop or a `continue` past its wait, no `catch_unwind` around `attempt`, a panic
   that skips `Pending::failed`, the panic not logged, the raw panic text answered).
+
+## The hub proves the printer from what the till's device answers (2026-12-21, FR-20 B56, #1476)
+
+Found by desktop 0.1.18's field run (#1471, item 1; the analysis #1473 wrote into B57's plan entry): the hub gave the
+turn to a second till with a fiscal device only once a printer answered under the version (`printer_unproven`), and
+only a verdict `passed` with `printerAnswered: true` said so, which only B57's check says. 0.1.18 says `passed` at its
+UI and nothing of its printer, and *Go on without it* does not lift the hold. So in a shop with two device tills or
+more, every desktop release stopped after its first device till, 0.1.18 included. The coordinator's ruling: the hub
+lifts the hold itself from what it already reads of the till's device, and the shell's `printerAnswered` stays the
+stronger proof. The protocol page says it (section 4, "A printer answered under the version"; section 9; the waits;
+the known limits).
+
+- **The signal chosen: a command the till's device answers through its counted printer** (`getPrinter`'s view, the
+  answer the two-hour rule already trusts), in the process that holds that till's bridge, after the till's own word
+  that it runs the version. It is from that till (the bridge registered with its desktop token, kept on the printer),
+  after the version (evaluated when it comes, against the till's `started` or its place in `passed`, and its row's
+  `appVersion`), and says the device answers (fulfilled; a status read connected with no stopping condition). The
+  candidates it beat: the bridge's registration (`fiscal:bridge:registered`, `markOnline`) says a socket opened a port,
+  not that a device answers; the presence row's heartbeat (`fiscal_presence`, 5 s) is the socket's, alive over a dead
+  printer; the device row's `status` and `lastCommunicationAt` name no till and are written by the registration as well
+  as by an answer, so neither tells an answer from a registration; the Eltrade's identity read after a registration
+  (`probeBridgeDevice`) answers for one driver only, goes around the counted printer, and lands while the new shell
+  still refuses every command (before its `started` is acknowledged).
+- ⚠ **A printer answered under a version is proven two ways** (#1476, `printerProof.by`): the shell's verdict `passed`
+  with `printerAnswered: true` (`shell`, B57's check; the stronger, written in the place of the other) or a command the
+  till's own device ANSWERED, healthy, through that till's own bridge (`device_status`,
+  `till-turn.service.ts#provePrinterByDevice`). The device's proof counts only for a device assigned to that till
+  (`fiscalDeviceIds`), on the record of the version its row runs (`appVersion`), once the till said it runs it (its
+  turn at `started`, or it is in `passed`), and while no printer is proven there yet. No answer is kept to be read
+  later, so one from before the version, while it installs or through another till's bridge proves nothing. Never set
+  `printerAnswered` from the bridge's registration, its presence row or the device row's `status` /
+  `lastCommunicationAt` (a registration writes both without the device answering), and never write a `device_status`
+  proof over a `shell` one.
+- ⚠ **A till's bridge names its till on its printer** (#1476, `fiscal-device.service.ts#registerPrinter`'s `holder`,
+  kept by the printer object, so a bridge routed again keeps it): a desktop's bridge only
+  (`fiscal-bridge.ts#printerHolderOf`, at its registration and at `rebindBridgePrinter`), never a browser's or a device
+  this process opened over TCP. The counted view (`getPrinter`) tells `onDesktopDeviceAnswered` of every command such a
+  printer's device answered, beside `noteAnswered`; the listener (`desktop-v1.controller.ts#installPrinterProof`) keeps
+  the healthy ones (`healthyAnswer`: a status read `connected` with no `errors`, or any other command carried out),
+  proves off the answer's path (never awaited by it, at most once every `PROOF_EVERY_MS` per till and device) and tells
+  the tills that waited `printer_unproven`. A new way to register a till's printer passes its holder, or what its device
+  answers proves nothing.
+- The record keeps which proof (`DesktopRollout.printerProof`: `by`, the till, the device or the turn, the time); a
+  record from before has none. Nothing else changed: a silent or unhealthy device keeps the next device till waiting
+  with the words it had (`printer_unproven`, 60), *Go on without it* is as it was, a till without a device never waits
+  for a printer, and the shell says nothing new.
+- Known limits (the protocol page's): the proof needs a command after the till's `started` (a sale, a status read, the
+  time sync); the Eltrade's read after a registration goes around the count until B57's step 2 sends it through; a
+  till that asks while the proof is written asks again after its 60 seconds.
+- Tests (`integration/till-turn.flow`, `#1476`): a device till updated and its device healthy through its own bridge
+  (the counted printer, end to end) proves it, the till that waited is told and gets its turn; out of paper, a read
+  `connected: false`, a timeout prove nothing, and the same device healthy then does; an answer before the version or
+  while the till installs proves nothing then or later, an answer within 30 s of the last look is not looked at, and a
+  till gone back proves nothing; another till's bridge, a device not the bridge's till's (a till that passed itself),
+  another org prove nothing; a till without a device gets its turn; the shell's `printerAnswered` proves it and is never
+  written over, and takes the place of a device's proof; a bridge registered with the till's desktop token names its
+  till, and the Eltrade's read after the registration proves nothing.
+- Mutations, each alone, each caught: no `started`/`passed` condition; no own-device check; any version's record; any
+  status healthy; a device's proof over the shell's; the shell's verdict naming no proof; the bridge naming no till;
+  the counted view telling no listener; no throttle; the waiting tills not told; no proof at `started`; the proof
+  naming no waiter; waiters of any reason told.
