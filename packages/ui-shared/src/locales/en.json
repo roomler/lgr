@@ -6404,7 +6404,7 @@
       "releaseDevices": "Release the devices of {name}",
       "endTurn": "End this till's turn",
       "endTurnTitle": "End the turn of {name}",
-      "endTurnWarning": "This till has said nothing of its turn for 15 minutes, but it may still be installing. Ending its turn lets its fiscal devices print again and the next till take the turn, even while it installs. Do it only when you know it is not installing: switched off, or looked at on the till itself.",
+      "endTurnWarning": "This till has said nothing of its turn for 15 minutes, but it may still be installing. Ending its turn lets the next till take the turn, even while this one installs. Its fiscal devices, if refused now, stay refused until the till is heard from again, or until you release its devices after looking at the till itself.",
       "endTurnReason": "Why (kept in the audit log)",
       "refused": "Not done: look at the rollout again.",
       "first": "First till: {name}",

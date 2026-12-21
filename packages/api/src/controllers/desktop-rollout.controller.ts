@@ -23,7 +23,8 @@ import { offerNow, tellTills } from './desktop-v1.controller.js'
  * - `POST …/rollout/tills/:desktopId/end-turn`: "End this till's turn" (#1434 mend 2), the Administrator's ONLY (every
  *   capability, `grantOf(user).all`), with the reason the person gave in the dialog that says the till may still be
  *   installing: a till whose turn has had no word for 15 minutes (`till-turn-page.service.ts#endTillTurn`; 409
- *   `turn_not_quiet` before, `no_turn_held`, `turn_changed`). The turn ends as a `give_back` would. Audited, who and why.
+ *   `turn_not_quiet` before, `no_turn_held`, `turn_changed`). The turn passes on; a till whose printing it refused stays
+ *   refused (mend 3, ruling 2), as after *Go on without it*, until "release its devices". Audited, who and why.
  *
  * Under the `desktops` rule (`config/access/routes.ts`, each named). "Update now" and "Update all" stay where they were
  * (`desktop.controller.ts`): they make the tills ask, and each still waits for its turn.

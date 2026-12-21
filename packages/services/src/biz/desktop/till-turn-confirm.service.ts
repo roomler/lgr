@@ -112,21 +112,28 @@ export interface ConfirmCtx extends TurnCtx {
 export const RECORD_PART_MS = 15_000
 
 /**
- * The turn's end on this confirm's own name: still at `asked`, or kept by this confirm, sealed or not (#1427 mend 1: a
- * yes answered `busy` was never said; its seal lands before this end, which then takes it, or after, and matches nothing).
+ * The turn's end on this confirm's own name: still at `asked`, or kept by this confirm and NOT sealed (#1434 mend 3,
+ * ruling 1). A seal that landed stays, however late its answer: an undo never touches a sealed turn. The end lands
+ * before the seal, which then matches nothing (the yes was never said), or after it, and matches nothing itself: the
+ * sealed `confirmed` stays until the till's next ask ends it (`askTurn#endedOwn`, asked at once: `busy` 0), a confirm
+ * meets it (`kept_yes_met`), or it is taken back after 2 minutes.
  */
 const ours = (part?: string): Record<string, unknown> =>
-  part ? { $or: [{ 'turn.step': 'asked' }, { 'turn.step': 'confirmed', 'turn.confirmId': part }] } : { 'turn.step': 'asked' }
+  part ? { $or: [{ 'turn.step': 'asked' }, { 'turn.step': 'confirmed', 'turn.confirmId': part, 'turn.sealed': false }] } : { 'turn.step': 'asked' }
 
 /**
  * #1434 mend 2 (ruling 1): a way back's second question that gives no yes ends nothing: the turn goes back to `failed`,
  * still the till's, its printing refused no more, on the turn's name while it is at `failed` or holds this confirm's own
- * way back's yes, sealed or not (as `ours`); this confirm's part is taken out of the record. The till asks again when it
- * is free.
+ * way back's yes NOT sealed (#1434 mend 3, ruling 1: an undo never touches a sealed turn; a sealed `going_back` stays,
+ * however late the answer of the confirm that sealed it, and is answered `yes` again when asked again); this confirm's
+ * part is taken out of the record. The till asks again when it is free.
  */
 export async function backToFailed(r: IDesktopRollout, name: string, part?: string): Promise<boolean> {
   const res = await DesktopRollout.updateOne(
-    { _id: r._id, orgId: r.orgId, 'turn.name': name, $or: [{ 'turn.step': 'failed' }, ...(part ? [{ 'turn.step': 'going_back', 'turn.confirmId': part }] : [])] },
+    {
+      _id: r._id, orgId: r.orgId, 'turn.name': name,
+      $or: [{ 'turn.step': 'failed' }, ...(part ? [{ 'turn.step': 'going_back', 'turn.confirmId': part, 'turn.sealed': false }] : [])],
+    },
     {
       $set: { 'turn.step': 'failed', 'turn.refusing': false },
       $unset: { 'turn.confirmId': '', 'turn.sealed': '', 'turn.wayBackAt': '' },
@@ -155,9 +162,9 @@ export async function backToFailed(r: IDesktopRollout, name: string, part?: stri
  * parts given back run on without the answer waiting (a part left behind dies at its 15 s by itself). Once the record
  * refuses, the parts are given back without being waited for, whatever the answer.
  *
- * #1427 mend 1: every `busy` once the turn was read ends it, on its name at `asked` or on this confirm's own yes, sealed
- * or not; only a deadline before the record was read, or an end that does not land, leaves it to the till's next ask
- * (`retryAfterSec: 0`), which ends the till's own turn (`askTurn`).
+ * #1427 mend 1: every `busy` once the turn was read ends it, on its name at `asked` or on this confirm's own yes not
+ * sealed (#1434 mend 3); only a deadline before the record was read, an end that does not land, or a seal that landed
+ * before it, leaves it to the till's next ask (`retryAfterSec: 0`), which ends the till's own turn (`askTurn`).
  *
  * #1425 (item 3): before any process is asked for its part, the record keeps this confirm's part (`turn.parts`), which
  * every process's door and device turn reads: a device held by no process when its holder is looked for is refused
@@ -176,6 +183,12 @@ export async function backToFailed(r: IDesktopRollout, name: string, part?: stri
  * answer lost, or a copy late), is answered yes again and nothing is renewed: the record has refused the till's
  * printing since that yes, and a late copy changes nothing under a way back that runs. One kept and not sealed goes
  * back to `failed` (`busy`, at once).
+ *
+ * #1434 mend 3 (ruling 1): **an undo never touches a sealed turn.** Every path that undoes what this confirm began (a
+ * `no` once the turn was read, the deadline, a step failed on its way, a yes met not sealed) matches only a yes of that
+ * confirm NOT sealed (`ours`, `backToFailed`). A seal that landed and answered past the deadline stays: the answer was
+ * `busy` 0, so the till asks again at once; at a way back its second question is answered `yes` (the seal stands), at an
+ * install its first question ends the sealed `confirmed` by its name.
  */
 export async function confirmTurn(orgId: string, till: Till, input: { turn: string; version: string }, ctx: ConfirmCtx): Promise<TurnAnswer> {
   const now = ctx.now ?? Date.now()
@@ -224,7 +237,8 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
       }
       if (t.step === 'going_back' && !t.legacy) {
         // #1434 mend 2: a way back's yes, sealed: said again, nothing renewed. Kept and not sealed (a confirm racing
-        // this one, or one that gave up): back to `failed`, and the till asks again.
+        // this one, or one that gave up): back to `failed`, and the till asks again. Mend 3 (ruling 1): only while it is
+        // still not sealed; sealed meanwhile, nothing matches and it is read again (and answered yes).
         if (t.sealed !== false) return { answer: 'yes', turn: t.name, version: r.version }
         if (await bounded(backToFailed(r, t.name, t.confirmId))) {
           if (t.confirmId && t.deviceIds?.length) fire(ctx.parts.takeBack(orgId, t.deviceIds.map(String), t.confirmId), 'giving the parts of a yes back')
@@ -322,14 +336,16 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
   } catch (e: unknown) {
     if (held) {
       if (held.part) giveBack(held.part)
-      // Every no ends the turn: on its name at `asked`, or this confirm's own yes, sealed or not (#1427 mend 1); a way
-      // back's goes back to `failed` (#1434 mend 2).
+      // Every no ends the turn: on its name at `asked`, or this confirm's own yes not sealed (#1427 mend 1; #1434 mend
+      // 3, ruling 1: a seal that landed before this, its answer lost to the deadline, stays); a way back's goes back to
+      // `failed` (#1434 mend 2), on the same terms.
       if (!(e instanceof HomeElsewhereError)) fire(undo(held), 'ending the turn after its deadline')
     }
     // #1434 (N1): a step's own bound (`maxTimeMS`) or its way (the network) failed it: as past the deadline, never a 500.
     if (boundedStepFailed(e)) {
       logger.warn({ err: e, turn: input.turn }, 'The turn: a step of the second question ran past its deadline or failed on its way; answered busy')
-      // Once the turn was read, a yes of this confirm may be kept or sealed and its end not landed: asked again at once.
+      // Once the turn was read, a yes of this confirm may be kept and its end not landed, or sealed (and kept): asked
+      // again at once.
       return busy(held ? 'deadline' : 'before_read')
     }
     throw e

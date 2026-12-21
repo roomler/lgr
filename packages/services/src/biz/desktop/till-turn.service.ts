@@ -616,13 +616,16 @@ export async function releaseSilentRefused(orgId: string, desktopId: string, dev
 /**
  * #1425 (item 5): the turn the till holds now, when it is live and not a legacy hold (which refuses nothing). A device
  * moved onto such a till would be in none of its turn's parts and none of its refused devices, and could print while
- * the till installs: the move is refused while it lasts (`desktop.service.ts#updateDesktop`).
+ * the till installs: the move is refused while it lasts (`desktop.service.ts#updateDesktop`). #1434 mend 3 (F4): not at
+ * `failed`, where nothing is refused and the way back's second question reads the till's devices again: its yes reads
+ * them after it keeps its own write, and the move reads the turn after its own (`going_back` then), so one of the two
+ * sees the other, as at an install's yes.
  */
 export async function liveTurnOf(orgId: string, desktopId: string, now = Date.now()): Promise<IRolloutTurn | null> {
   if (!mongoose.isValidObjectId(desktopId)) return null
   const r = await DesktopRollout.findOne({ orgId, 'turn.desktopId': new mongoose.Types.ObjectId(String(desktopId)) }, { turn: 1 }).lean<IDesktopRollout>()
   const t = r?.turn
-  return t && !t.legacy && !turnFree(t, now) ? t : null
+  return t && !t.legacy && t.step !== 'failed' && !turnFree(t, now) ? t : null
 }
 
 /**
@@ -671,7 +674,8 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
           break
         }
         if (!ofVersion) return answer(true, false)
-        if (t.step === 'started') return answer(true, true)
+        // #1434 mend 3 (F5): said again at `started` (its answer lost): acknowledged, and nothing done.
+        if (t.step === 'started') return answer(true, false)
         // #1425 (item 2): from `confirmed` only once its yes is sealed, as `installing`: an unsealed yes was never said,
         // so a `started` that names it is acknowledged and acted on in nothing.
         if (!(t.step === 'installing' || (t.step === 'confirmed' && t.sealed) || (t.step === 'asked' && t.atStart))) return answer(true, false)

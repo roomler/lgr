@@ -2448,6 +2448,28 @@ Its second review blocked on the page again (the hub held). Mend 2, as the coord
   way back's yes, the words at `failed`, "End this till's turn" (refused to a seller and a manager, refused before 15
   minutes, audited, the next till's yes), `own_turn` first on the cloud.
 
+Its third review blocked on a race (F1) and the page. Mend 3, as the coordinator ruled:
+
+- **An undo never touches a sealed turn** (ruling 1). A way back's confirm whose seal landed but answered past its
+  deadline (`busy` 0) left its undo running; the till, asking again at once, was answered `yes` (the seal stood) and
+  went back, and then the late undo put the turn back at `failed`: the way back ran with nothing refused. Every undo of
+  the confirm (`ours` for an install, `backToFailed` for a way back, the catch's and a met unsealed yes's alike) now
+  matches only a yes of that confirm NOT sealed: a seal that landed stays, an install's until the till's ask ends it, a
+  way back's answered `yes` again. This reverses #1427 mend 1's "sealed or not" for the undo; the ask still ends an
+  unheard `confirmed`, sealed or not.
+- **End this till's turn keeps a refused till's devices refused** (`silentRefused`, as *Go on without it*; ruling 2):
+  the admin releases them with "Release the devices of …" after a look at the till. Dialog text in four languages.
+- A device move onto a till at `failed` is taken (`liveTurnOf`; ruling 4): nothing is refused there and the way back's
+  question reads the devices again. `started` said again at `started` is `acted: false` (ruling 5).
+- The page: the `installing` row with the turn's version running says `started` only once no installer runs; the
+  `going_back` row asks the second question again before it goes back; "A kept turn the hub has ended" (on `stale`, or
+  `own_turn` no more: drop it, lift the shell's refusal only once no installer runs); no new sale from the second
+  question to its answer; what the shell looks for before the installer's id is kept (its path and the app's
+  uninstaller path, a re-launched copy elsewhere not found); the known limit of a till that sells at `failed`.
+- Tests: `till-turn.flow` +5 (86 in all): review 3's Z1 and its install twin (red before the fix), a seal landing
+  between a second confirm's read and its undo, a move at `failed`, `started` said again; End's test proves the
+  refusal kept and released, and 404 for another org's till. #1425's late-seal test now holds the seal kept.
+
 ## The ingress watches a held request's client (2026-12-20, FR-20.124, #1404)
 
 B49's known limit is closed: a held request whose client went is dropped during the hold, never sent, even when the

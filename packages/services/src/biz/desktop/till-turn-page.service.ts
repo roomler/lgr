@@ -199,10 +199,12 @@ export async function nameFirstTill(orgId: string, version: string, desktopId: s
  * #1434 mend 2 (ruling 2): "End this till's turn", an Administrator's word on the Desktops page, for a till whose turn
  * has had no word for 15 minutes (`turnEndable`): its shell cannot say whether its installer still runs, and says
  * nothing (the protocol's section 6), or the till is heard from and so never silent for *Go on without it*. The turn
- * ends as a `give_back` would: its refusal ends, its devices print again, and the tills that wait are told. The page's
- * dialog says that the till may still be installing; the route keeps who and why in the audit log. The write wins only
- * on the turn read (its name, its step and its last word): a word that came meanwhile refuses it (`turn_changed`).
- * Returns what the audit names and the tills to tell.
+ * passes on and the tills that wait are told; #1434 mend 3 (ruling 2): a till whose printing the turn refused STAYS
+ * refused (`silentRefused`), as after *Go on without it*, since it may still be installing: until it speaks again of
+ * that turn or works in a later one, or the admin releases its devices ("release its devices") after a look at the till.
+ * The page's dialog says so; the route keeps who and why in the audit log. The write wins only on the turn read (its
+ * name, its step and its last word): a word that came meanwhile refuses it (`turn_changed`). Returns what the audit
+ * names and the tills to tell.
  */
 export async function endTillTurn(
   orgId: string, desktopId: string, now = Date.now(),
@@ -220,9 +222,11 @@ export async function endTillTurn(
       'This till said a word of its turn less than 15 minutes ago: it may still be installing. Wait until its turn has had no word for 15 minutes.',
     )
   }
+  // Mend 3 (ruling 2): its printing, refused now, stays refused, as after *Go on without it*.
+  const still = turnRefuses(t, now) ? { $push: { silentRefused: { name: t.name, desktopId: t.desktopId, deviceIds: t.deviceIds ?? [], at: new Date(now) } } } : {}
   const res = await DesktopRollout.updateOne(
     { _id: r._id, orgId: r.orgId, 'turn.name': t.name, 'turn.step': t.step, 'turn.lastWordAt': t.lastWordAt },
-    { $set: { turn: null }, $inc: { rev: 1 } },
+    { $set: { turn: null }, $inc: { rev: 1 }, ...still },
   )
   if (!res.matchedCount) throw new RolloutError(409, 'turn_changed', 'The turn has moved on since this page read it. Look at the rollout again.')
   return { version: r.version, turn: t.name, step: t.step, notify: await waitersOf(r.orgId, t.desktopId) }
