@@ -116,14 +116,15 @@ async function walk(page: Page, key: Key): Promise<Record<string, string>> {
     }
     return off.length ? off.join(', ') : true
   })
-  await check('switcher: Inventory, Invoicing', async () => {
+  // FR-35 (#1437): Orders & Deliveries too, the Consultant's for its orders, the Seller's for its Deliveries alone.
+  await check('switcher: Inventory, Invoicing, Orders & Deliveries', async () => {
     await page.locator('button:has(.mdi-apps)').first().click()
     const tiles = page.locator('.v-overlay--active .app-tile')
     await expect(tiles.first()).toBeVisible()
     const names = (await tiles.allInnerTexts()).map(t => t.trim()).sort()
     const portal = await page.locator('.v-overlay--active').getByText('Portal', { exact: true }).count()
     await page.keyboard.press('Escape')
-    return names.join(',') === 'Inventory,Invoicing' && !portal ? true : `${names.join(', ')}${portal ? ', Portal' : ''}`
+    return names.join(',') === 'Inventory,Invoicing,Orders & Deliveries' && !portal ? true : `${names.join(', ')}${portal ? ', Portal' : ''}`
   })
   await check('invoices: no totals, no Import (#493 2, 5)', async () => {
     await page.goto('/invoicing/invoices')
@@ -136,10 +137,17 @@ async function walk(page: Page, key: Key): Promise<Record<string, string>> {
   await check('invoicing menu', async () => {
     const groups = (await topMenu(page)).join('|')
     if (/incoming|payments/i.test(groups)) return `has ${groups}`
-    if (key === 'sales_consultant') return /orders/i.test(groups) ? true : `no Orders: ${groups}`
+    // FR-35 (#1437): the Orders group is in Orders & Deliveries now (the check after this one), on no role's invoicing menu.
     if (/orders/i.test(groups)) return `has Orders: ${groups}`
     const config = await menuTexts(page, /Configuration/)
     return config.join(',') === 'Contacts,Devices' ? true : `Configuration: ${config.join(', ')}`
+  })
+  await check('orders menu: the Consultant\'s Orders group (FR-35)', async () => {
+    if (key !== 'sales_consultant') return true
+    await page.goto('/orders/customer-orders')
+    await expect(page.locator('.top-menu-inline')).toBeVisible({ timeout: 15_000 })
+    const groups = (await topMenu(page)).join('|')
+    return /orders/i.test(groups) ? true : `no Orders: ${groups}`
   })
   await check('inventory menu, read-only', async () => {
     await page.goto('/inventory/products')

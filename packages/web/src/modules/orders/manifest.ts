@@ -1,5 +1,4 @@
-import { withPageRules, type ModuleManifest } from 'ui-shell/module'
-import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
+import { homeRoute, withPageRules, type ModuleManifest } from 'ui-shell/module'
 import { canOpenPage, pageById, type PageViewer } from 'ui-shared/nav/page-registry'
 
 /** The app's lists, in the menu's order, by route name and page id. */
@@ -45,7 +44,8 @@ export const manifest: ModuleManifest = {
     { labelKey: 'nav.deliveries', icon: 'mdi-truck-delivery-outline', to: '/deliveries' },
   ]),
   routes: [
-    { path: '', redirect: () => ordersLanding(sessionViewer()) },
+    // Decided after the router's guard, where the grant is learnt (`homeRoute`), never in a redirect before it.
+    homeRoute('orders.home', ordersLanding),
 
     // ── Customer orders (ORDI) ──
     { path: 'customer-orders', name: 'orders.customer', component: () => import('./views/InternalOrdersView.vue') },

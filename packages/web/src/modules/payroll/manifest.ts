@@ -1,5 +1,4 @@
-import type { ModuleManifest } from 'ui-shell/module'
-import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
+import { homeRoute, type ModuleManifest } from 'ui-shell/module'
 import { canOpenPage, pageById, type PageViewer } from 'ui-shared/nav/page-registry'
 
 const opens = (path: string) => (who: PageViewer | null) => canOpenPage(pageById(`/payroll${path}`)!, who)
@@ -23,7 +22,8 @@ export const manifest: ModuleManifest = {
   { labelKey: 'payroll.timesheets', icon: 'mdi-clock-outline', to: '/timesheets', when: opens('/timesheets') },
 ],
   routes: [
-      { path: '', redirect: () => payrollLanding(sessionViewer()) },
+      // Decided after the router's guard, where the grant is learnt (`homeRoute`), never in a redirect before it.
+      homeRoute('payroll.home', payrollLanding),
       { path: 'employees', name: 'payroll.employees', component: () => import('./views/payroll/EmployeesView.vue') },
       { path: 'employees/new', name: 'payroll.employee-new', component: () => import('./views/payroll/EmployeeFormView.vue') },
       { path: 'employees/:id/edit', name: 'payroll.employee-edit', component: () => import('./views/payroll/EmployeeFormView.vue') },

@@ -4,9 +4,9 @@ import { join, relative } from 'path'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { visibleMenu, type ModuleManifest, type ModuleMenuItem } from '../../../ui-shell/src/module'
 import { inModule, pendingRestoreUrl } from 'ui-shared/nav/open-page'
-import { APP_NAV_META, canOpenPage, isTillOnly, matchPage, PAGE_REGISTRY, readsDocuments, type PageViewer } from 'ui-shared/nav/page-registry'
+import { APP_NAV_META, canOpenPage, isTillOnly, matchPage, pageAt, PAGE_REGISTRY, readsDocuments, type PageViewer } from 'ui-shared/nav/page-registry'
 import { ROLES, type Role } from 'config/constants'
-import { ALL, templateGrant, type CapabilityId, type Grant } from 'config/access'
+import { ALL, PAGE_ACCESS, templateGrant, type CapabilityId, type Grant } from 'config/access'
 import { capsOfPermissions } from '../helpers/permission-caps'
 
 /** A grant with these capabilities added: what a legacy role's NAME gave on top of its permissions (FR-27 P3-6). */
@@ -282,6 +282,16 @@ describe('the till\'s guard', () => {
   it('has nothing to say about another module: the server refuses there', async () => {
     expect(await guarded('/inventory/products', session(cashier))).toBe('/inventory/products')
   })
+
+  // FR-35 (#1437): the orders left Invoicing for their own app; a till-only session reaches them no more than before.
+  it('takes a till-only session from the orders, in their own app, to the terminal', async () => {
+    for (const who of [cashier, pinAdmin]) {
+      for (const page of ['/customer-orders', '/customer-orders/6a1b/edit', '/supplier-orders/new', '/reservations/6a1b', '/deliveries', '/']) {
+        expect({ page, to: await guarded(`/orders${page}`, session(who)) }).toEqual({ page, to: '/invoicing/cash-sales/new' })
+      }
+    }
+    expect(await guarded('/orders/customer-orders/6a1b/edit', session(sales))).toBe('/orders/customer-orders/6a1b/edit')
+  })
 })
 
 /**
@@ -310,6 +320,37 @@ describe('payroll: a run\'s totals, and the people (FR-25 §3.11)', () => {
       expect(canOpenPage(matchPage(path)!, totalsOnly)).toBe(false)
     }
     expect(canOpenPage(matchPage('/payroll/runs')!, totalsOnly)).toBe(true)
+  })
+})
+
+/**
+ * A home that depends on the person (`homeRoute`) decides once the grant is known. vue-router runs a `redirect` while it
+ * resolves the address, BEFORE `router.beforeEach` awaits the grant on a fresh load (`whenAccessSettled`): there every
+ * `canOpenPage` was false, and a warehouse manager landed on the customer orders they are refused.
+ */
+describe('a home that depends on the person', () => {
+  const HOMES: Array<[string, string]> = [['/orders', 'orders.home'], ['/orders/', 'orders.home'], ['/payroll', 'payroll.home'], ['/payroll/', 'payroll.home']]
+
+  it('is a view the guard reaches as it is, never a redirect run before it', async () => {
+    for (const [path, name] of HOMES) {
+      const router = oneRouter()
+      let reached: unknown = null
+      router.beforeEach((to) => {
+        reached = to.name
+        return false
+      })
+      await router.push(path)
+      const home = router.resolve(path).matched.at(-1)!
+      expect({ path, reached, redirect: !!home.redirect, view: !!home.components?.default }).toEqual({ path, reached: name, redirect: false, view: true })
+    }
+  })
+
+  it('asks the landing of its module, with the person the view reads after the guard', () => {
+    const landingOf = (path: string) => oneRouter().resolve(path).meta.landing as (who: PageViewer | null) => unknown
+    const warehouse: PageViewer = { grant: templateGrant('warehouse_manager') }
+    expect(landingOf('/orders')(warehouse)).toEqual({ name: 'orders.supplier' })
+    expect(landingOf('/orders')({ grant: capsOfPermissions('inventory.read') })).toEqual({ name: 'orders.supplier' })
+    expect(landingOf('/payroll')({ grant: templateGrant('manager') })).toEqual({ name: 'payroll.runs' })
   })
 })
 
@@ -917,6 +958,15 @@ describe('the Orders & Deliveries app (FR-35, #1437)', () => {
     expect(ordersLanding(role('manager'))).toEqual({ name: 'orders.customer' })
     // What inventory reads opens the supplier orders alone (`orders.browse`).
     expect(ordersLanding(set('inventory.read'))).toEqual({ name: 'orders.supplier' })
+    // The Seller reads no order, and its sales documents open the Deliveries (the owner, 2026-12-20).
+    expect(ordersLanding(role('seller'))).toEqual({ name: 'orders.deliveries' })
+  })
+
+  it('the Deliveries are read on the sales documents\' capability, so their page is refused to whoever lacks it', () => {
+    expect(PAGE_ACCESS['/orders/deliveries'].anyOf).toEqual(['sales-docs.view'])
+    expect(pageAt('/orders/deliveries')?.id).toBe('/orders/deliveries')
+    expect(canOpenPage(matchPage('/orders/deliveries')!, role('seller'))).toBe(true)
+    expect(canOpenPage(matchPage('/orders/deliveries')!, set('inventory.read'))).toBe(false)
   })
 
   it('offers each person exactly the pages `canOpenPage` opens', () => {
