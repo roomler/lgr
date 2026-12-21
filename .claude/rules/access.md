@@ -29,7 +29,7 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 
 | Part | What is in it | Loads with |
 |---|---|---|
-| [`access/address-proof.md`](access/address-proof.md) | a proof or a change of a person's address (`addressTurns`), activation, reset and invitation codes, codes as credentials, restores of people, a proven address's credentials, a person's change of their own address, the reset-link, "Add now" and IdP code limits (#1411, #1426) | `packages/services/src/biz/identity/**`, `packages/services/src/biz/auth.service.ts`, `packages/api/src/controllers/auth.controller.ts`, … (12 in all) |
+| [`access/address-proof.md`](access/address-proof.md) | a proof or a change of a person's address (`addressTurns`), activation, reset and invitation codes, codes as credentials, restores of people, a proven address's credentials, a person's change of their own address, the reset-link, "Add now" and IdP code limits (#1411, #1426), the code an on-prem credential takes without a password (#1444) | `packages/services/src/biz/identity/**`, `packages/services/src/biz/auth.service.ts`, `packages/api/src/controllers/auth.controller.ts`, … (12 in all) |
 
 ## People and their orgs (multi-org sign-in, 2026-10)
 

@@ -1162,8 +1162,8 @@ When a shop's internet is down, its people sign in to their master with a local 
 till with their operator code and a PIN. They set both on their lgrai.app account (*Servers in your
 shops*), before the org moves too.
 - **Global keeps only an argon2id verifier** (`OnpremCredential`, node state: no backup carries
-  one). It is set with the person's own password, and a local password equal to the lgrai.app one
-  is refused. A PIN needs an operator code in that org. Removing one leaves a tombstone, so the
+  one). It is set with the person's own password (a person with none proves it with a code mailed
+  to their proven address, #1444), and a local password equal to the lgrai.app one is refused. A PIN needs an operator code in that org. Removing one leaves a tombstone, so the
   master hears of it.
 - **The master's seal key.** The master's API makes an X25519 key once and keeps it in
   `node_state`. It puts the public half in `state/seal-pub.json`, and the supervisor signs that into
@@ -1186,6 +1186,22 @@ shops*), before the org moves too.
   kind: the newer wins, and the feed never removes one set on the master itself.
 - **Ended** by a `tokenVersion` bump or a deactivation on lgrai.app: there at once, and on the master
   when the identity feed brings it (`dropDeadCredentials`).
+- **A PIN set at the master goes up** (B39). The master asks `GET /api/node/v1/credential-seal` for lgrai.app's seal
+  key, signed by lgrai.app's identity key, which it verifies with the keys built into its package, and sends each PIN
+  set there (and each removal) with `POST /api/node/v1/credentials`, sealed to that key. lgrai.app keeps it as one set
+  on the account page, for each org of the person whose home is that master, and the feed delivers it to every server
+  of the org, a replacement one included. Only a PIN: a local password is lgrai.app's to set. A cloud without the
+  routes answers 404, and the master says so and keeps the PIN. The request carries the master's clock: lgrai.app
+  compares every PIN and removal by its own clock, shifted by the offset it measures, and refuses a master more than
+  five minutes off. The newest act wins: a removal on lgrai.app after the PIN was set removes it on the master too, and
+  a removal there removes the person's PIN for every org on every master (a master keeps one PIN per person, and a
+  person may sit in orgs on several); so lgrai.app takes a removal only from the home master of the org it names,
+  and only when the person has a membership of that org, ended ones included, and the account page offers one Remove per kind, for every server. Every such decision on lgrai.app reads the person's one register: their rows of
+  every org a master holds or is home of, whatever the topology. A removal takes every live row of the person, an org
+  on no master today included (it may come back to one), is dated no later than lgrai.app's now plus five minutes
+  (clamped, never refused), and names the PIN it removes; until lgrai.app answers it the master keeps a tombstone that
+  the feed, and the round's own answer, cannot write over. A PIN sent up yields (`kept_newer`) only to a newer one the
+  sending master's feed delivers live, by the feed's own predicate.
 
 ## The mirror (FR-20.61–FR-20.66)
 

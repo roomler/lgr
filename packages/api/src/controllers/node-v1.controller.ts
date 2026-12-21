@@ -14,7 +14,7 @@ import { acknowledgeJoins, memberJoinsFor } from 'services/biz/identity/member-j
 import { ServerReleaseError, offeredTo, openServerBundle, serverReleaseOffer } from 'services/biz/node/server-release.service'
 import { IdpError, redeem as redeemIdpCode } from 'services/biz/idp/idp.service'
 import { identityChangesFor } from 'services/biz/identity/identity-feed.service'
-import { OnpremCredentialError, credentialChangesFor } from 'services/biz/identity/onprem-credentials.service'
+import { OnpremCredentialError, cloudSealStatement, credentialChangesFor, receiveCredentials } from 'services/biz/identity/onprem-credentials.service'
 import { MoveError, copied, copyFailed, copyFor, movesForNode } from 'services/biz/move/move.service'
 import { orgHomeForNode, recordOldCopyRemoval } from 'services/biz/move/old-copy.service'
 import { drained } from 'services/biz/move/move-back.service'
@@ -402,6 +402,52 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
       throw e
     }
   })
+  /**
+   * B39 (FR-20.40): lgrai.app's seal key, signed by its identity key for this server: what a PIN set at the server is
+   * sealed to before it goes up. ⚠ Never 404 of its own: a 404 tells the server that this cloud does not have the route.
+   */
+  .get('/credential-seal', ({ node, status }: any) => {
+    try {
+      return { statement: cloudSealStatement(node) }
+    } catch (e) {
+      if (e instanceof OnpremCredentialError) return status(e.statusCode, { code: e.code, message: e.message })
+      throw e
+    }
+  })
+  /**
+   * B39 (FR-20.40): PINs set at this server (and removed there), each sealed to lgrai.app's seal key, kept as the account
+   * page keeps one; one result per item, in the order sent. ⚠ Only a PIN: a password is refused (`password_from_cloud`),
+   * so `kind` is any word here, to reach that refusal. ⚠ Never 404 of its own, as above. Mend 2 (ruling 2): `now` is the
+   * server's clock as it sent them; more than five minutes off lgrai.app's, 409 `clock_skew` with `skew` (`ahead`/`behind`). Mend 3 (ruling 2): a removal
+   * names the PIN it removes (`pinSetAt`, `pinClock`).
+   */
+  .post(
+    '/credentials',
+    async ({ node, body, status }: any) => {
+      try {
+        return await receiveCredentials(node, body.items, body.now)
+      } catch (e) {
+        if (e instanceof OnpremCredentialError) return status(e.statusCode, { code: e.code, message: e.message, ...e.extra })
+        throw e
+      }
+    },
+    {
+      body: t.Object({
+        now: t.String({ maxLength: 40 }),
+        items: t.Array(t.Object({
+          iid: t.String({ pattern: '^[0-9a-f]{24}$' }),
+          org: t.String({ pattern: '^[0-9a-f]{24}$' }),
+          kind: t.String({ maxLength: 20 }),
+          tv: t.Integer({ minimum: 0 }),
+          setAt: t.String({ maxLength: 40 }),
+          sealed: t.Union([t.String({ maxLength: 4096 }), t.Null()]),
+          // Mend 3 (ruling 2): a removal names the PIN it removes.
+          pinSetAt: t.Optional(t.String({ maxLength: 40 })),
+          pinClock: t.Optional(t.Union([t.Literal('lgrai'), t.Literal('here')])),
+        }), { maxItems: 500 }),
+      }),
+    },
+  )
 
   /**
    * FR-20.79 (plan step P3-6a): the moves of an org to this server, live or ended in the last

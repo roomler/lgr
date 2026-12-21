@@ -3,7 +3,8 @@ import { replicate } from '../replication/declare.js'
 
 /**
  * A person's credential for THIS master (FR-20.40, plan step P1-5): a till PIN of at least six
- * digits, or a local password for an outage. It never leaves the node.
+ * digits, or a local password for an outage. It leaves the node only as a PIN set here,
+ * sealed to lgrai.app (B39, `upAt` below).
  *
  * ⚠ What this is NOT:
  * - not an Identity field: an Identity travels in every backup bundle of the person's orgs
@@ -22,6 +23,15 @@ import { replicate } from '../replication/declare.js'
  *
  * ⚠ `forOrgId`, never `orgId`: a model with an `orgId` path is org data to the backup bundle
  * (`tenantCollections()`), and FR-20.21 says no backup holds a local credential.
+ *
+ * `upAt` (B39, FR-20.40): a PIN set HERE goes up to lgrai.app, sealed to lgrai.app's seal key, so that a
+ * replacement server receives it (`onprem-credentials.service.ts#credentialUpPass`). `upAt` is the `setAt` lgrai.app
+ * answered for, taken or refused for good (`upRefused`, its code); a PIN whose `upAt` is not its `setAt` goes up at the
+ * next round, a PIN set before B39 included. Once lgrai.app delivers it back, it is `source: 'lgrai'` like any other.
+ *
+ * ⚠ `removedAt` (B39 mend 3): a PIN removed on a linked server stays a TOMBSTONE until lgrai.app has answered its removal,
+ * so that the credential feed's write cannot bring it back (its filter refuses a PIN at or before `holdUntil`). Every
+ * reader of a PIN asks `removedAt: { $exists: false }`: a tombstone has no verifier and signs nobody in.
  */
 export type LocalCredentialKind = 'pin' | 'password'
 
@@ -37,19 +47,35 @@ export interface ILocalCredential extends Document {
   source?: 'lgrai'
   /** The org it was set for on lgrai.app (`source: 'lgrai'` only). */
   forOrgId?: Types.ObjectId
+  /** B39: the `setAt` of the PIN set here that lgrai.app answered for (took, or refused for good). */
+  upAt?: Date
+  /** B39: why lgrai.app refused it for good, when it did. */
+  upRefused?: string
+  /**
+   * B39 mend 3: a PIN removed HERE whose removal has not been answered by lgrai.app yet: the row stays as a tombstone (no
+   * verifier, nothing signs in with it), `setAt` the removed PIN's, `removedAt` when it was removed (this server's clock).
+   */
+  removedAt?: Date
+  /** B39 mend 3: the latest `setAt` a PIN lgrai.app delivers may have and still be one this removal takes away. */
+  holdUntil?: Date
 }
 
 const localCredentialSchema = new Schema<ILocalCredential>(
   {
     identityId: { type: Schema.Types.ObjectId, ref: 'Identity', required: true },
     kind: { type: String, required: true, enum: ['pin', 'password'] },
-    verifier: { type: String, required: true, select: false },
+    // A tombstone (mend 3) has none.
+    verifier: { type: String, required(this: { removedAt?: Date }) { return !this.removedAt }, select: false },
     tvAtSet: { type: Number, required: true, default: 0 },
     failures: { type: Number, required: true, default: 0 },
     nextAttemptAt: Date,
     setAt: { type: Date, required: true, default: Date.now },
     source: { type: String, enum: ['lgrai'] },
     forOrgId: { type: Schema.Types.ObjectId, ref: 'Org' },
+    upAt: Date,
+    upRefused: String,
+    removedAt: Date,
+    holdUntil: Date,
   },
   { collection: 'local_credentials' },
 )

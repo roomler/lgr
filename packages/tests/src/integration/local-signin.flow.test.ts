@@ -141,7 +141,9 @@ describe('setting a PIN', () => {
     }
     const ok = await call('PUT', '/api/auth/local/pin', { token: tokens.cashier, body: { password: 'the password', pin: '402613' } })
     expect(ok.status).toBe(200)
-    expect((await call('GET', '/api/auth/local/pin', { token: tokens.cashier })).json.set).toBe(true)
+    // B39: a server no lgrai.app links to keeps it to itself, and says so (`onprem-credentials.flow` sends one up).
+    expect(ok.json).toEqual({ set: true, cloud: 'not_linked' })
+    expect((await call('GET', '/api/auth/local/pin', { token: tokens.cashier })).json).toEqual({ set: true, cloud: 'not_linked' })
 
     // Stored as argon2id, never the digits.
     const row: any = await LocalCredential.findOne({ identityId }).select('+verifier').lean().exec()

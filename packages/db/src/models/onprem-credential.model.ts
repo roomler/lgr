@@ -28,6 +28,12 @@ export interface IOnpremCredential extends Document {
   tvAtSet: number
   setAt: Date
   removedAt?: Date
+  /**
+   * B39 mend 3: a PIN taken from a server, its `setAt` as that server sent it (its own clock). A removal from that server
+   * names the PIN it removes by it, whatever the clocks did in between, and a PIN item sent again after its removal is
+   * known by it. Kept on the tombstone; a PIN set on the account page has none.
+   */
+  srcSetAt?: Date
   updatedAt: Date
 }
 
@@ -40,6 +46,7 @@ const onpremCredentialSchema = new Schema<IOnpremCredential>(
     tvAtSet: { type: Number, required: true, default: 0 },
     setAt: { type: Date, required: true, default: Date.now },
     removedAt: Date,
+    srcSetAt: Date,
   },
   { timestamps: { createdAt: false, updatedAt: true }, collection: 'onprem_credentials' },
 )
