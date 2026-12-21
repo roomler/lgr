@@ -5,13 +5,15 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser } from '../helpers/factories'
 import { createApiApp } from '../../../api/src/api.js'
 import { makeNodeStub, nodeEnrollBody, type NodeStub } from '../helpers/node-stub'
-import { NodePresence, OrgHome, ServerNode } from 'db/models'
-import { enrollNode, issueNodeToken, mintNodeEnrollmentCode, revokeNodeForOrg } from 'services/biz/node/node.service'
+import { Identity, LicenceGrace, NodePresence, OrgHome, ServerNode, User } from 'db/models'
+import { recordHomeFacts } from 'services/biz/licence/grace-admins'
+import { enrollNode, issueNodeToken, mintNodeEnrollmentCode, revokeNodeForOrg, sanitizeHealth } from 'services/biz/node/node.service'
 import {
   CLOSE,
   CONTEST_GRACE_MS,
   CONTEST_OPEN_MS,
   DEAD_AFTER_MS,
+  HEALTH_EVERY_MS,
   HELLO_DEADLINE_MS,
   UPLINK_PATH,
   handleUplinkClose,
@@ -766,3 +768,122 @@ describe('a health frame that says whether the oplog keeps thirty days (FR-20.15
     }
   })
 })
+
+describe('#1445: the admins of the orgs homed on a server, from its health frame', () => {
+  const identity = async (email: string) => String((await Identity.create({ email, firstName: 'Ann', lastName: 'Admin' }))._id)
+  /**
+   * A person of `orgId` as global knows them (mend 1: only the org's own people are kept): global's own `User` row of
+   * the org names the identity, as the move's copy does. Made before the org is homed on its server.
+   */
+  const member = async (orgId: unknown, email: string) => {
+    const id = await identity(email)
+    const u = await createTestUser(orgId as any, { role: 'admin', email } as any)
+    await User.updateOne({ _id: u._id }, { $set: { identityId: id } })
+    return id
+  }
+  const OTHER_ORG = 'cccccccccccccccccccccccc'
+
+  it('kept on the org\'s LicenceGrace row: only for an org homed on the node and on its list, only ids of existing identities, nothing else', async () => {
+    const { stub, orgId, token } = await aNode()
+    // A second org on the node's list whose home is global (never moved, or moved back): nothing is kept for it.
+    const away = await createTestOrg()
+    await ServerNode.updateOne({ _id: stub.nodeId }, { $push: { orgIds: away._id } })
+    const ann = await member(orgId, 'ann@shop.test')
+    const bob = await member(orgId, 'bob@shop.test')
+    await OrgHome.create({ orgId, home: stub.nodeId, epoch: 1, state: 'active' } as any)
+    await OrgHome.create({ orgId: away._id, home: 'global', epoch: 2, state: 'active' } as any)
+    const ws = await connected(await token())
+    const frame = {
+      t: 'health', versions: { app: '0.1.18', protocol: 1 }, uptimeSecs: 30,
+      orgAdmins: [
+        {
+          orgId,
+          // An id of no identity, an address, a person's record: none is kept.
+          identityIds: [ann, bob, 'dddddddddddddddddddddddd', 'owner@shop.test', { id: ann, email: 'ann@shop.test' }],
+          name: 'Laden GmbH', locale: 'de', timezone: 'Europe/Berlin',
+          emails: ['ann@shop.test'], people: [{ firstName: 'Ann' }],
+        },
+        { orgId: String(away._id), identityIds: [ann] },
+        // Not on the node's list at all.
+        { orgId: OTHER_ORG, identityIds: [ann] },
+      ],
+    }
+    await handleUplinkMessage(ws, JSON.stringify(frame))
+    const row: any = await LicenceGrace.findById(orgId).lean()
+    expect(row.fromHome.nodeId).toBe(stub.nodeId)
+    expect(row.fromHome.identityIds.map(String).sort()).toEqual([ann, bob].sort())
+    expect({ name: row.fromHome.name, locale: row.fromHome.locale, timezone: row.fromHome.timezone }).toEqual({ name: 'Laden GmbH', locale: 'de', timezone: 'Europe/Berlin' })
+    expect(Math.abs(Date.now() - new Date(row.fromHome.at).getTime())).toBeLessThan(60_000)
+    expect(Object.keys(row.fromHome).sort()).toEqual(['at', 'identityIds', 'locale', 'name', 'nodeId', 'timezone'])
+    expect(JSON.stringify(row)).not.toContain('@')
+    expect(await LicenceGrace.exists({ _id: away._id })).toBeNull()
+    expect(await LicenceGrace.countDocuments({})).toBe(1)
+    // Never in the node's health.
+    const health: any = (await ServerNode.findById(stub.nodeId).lean() as any).health
+    expect(health.uptimeSecs).toBe(30)
+    expect(health.orgAdmins).toBeUndefined()
+    await handleUplinkClose(ws)
+  })
+
+  it('a frame without the field (a server before #1445, or its API did not answer) keeps the last list; a new one replaces it', async () => {
+    const { stub, orgId, token } = await aNode()
+    const ann = await member(orgId, 'ann@shop.test')
+    const bob = await member(orgId, 'bob@shop.test')
+    await OrgHome.create({ orgId, home: stub.nodeId, epoch: 1, state: 'active' } as any)
+    const ws = await connected(await token())
+    await handleUplinkMessage(ws, JSON.stringify({ t: 'health', uptimeSecs: 1, orgAdmins: [{ orgId, identityIds: [ann] }] }))
+    const first: any = await LicenceGrace.findById(orgId).lean()
+    expect(first.fromHome.identityIds.map(String)).toEqual([ann])
+    // One health frame per 20 s is kept: each next one comes as the next minute's would.
+    const realNow = Date.now
+    const minuteLater = async (n: number, f: unknown) => {
+      Date.now = () => realNow() + n * (HEALTH_EVERY_MS + 1)
+      try { await handleUplinkMessage(ws, JSON.stringify(f)) } finally { Date.now = realNow }
+    }
+    await minuteLater(1, { t: 'health', uptimeSecs: 61 })
+    expect(((await ServerNode.findById(stub.nodeId).lean() as any).health).uptimeSecs).toBe(61)
+    const kept: any = await LicenceGrace.findById(orgId).lean()
+    expect(kept.fromHome.identityIds.map(String)).toEqual([ann])
+    expect(new Date(kept.fromHome.at).getTime()).toBe(new Date(first.fromHome.at).getTime())
+    // An admin gone and another made: the list the server sends replaces the old one whole.
+    await minuteLater(2, { t: 'health', uptimeSecs: 121, orgAdmins: [{ orgId, identityIds: [bob] }] })
+    expect(((await LicenceGrace.findById(orgId).lean()) as any).fromHome.identityIds.map(String)).toEqual([bob])
+    await handleUplinkClose(ws)
+  })
+
+  it('mend 1: an org homed on the node but not on its list is dropped (its home record alone is not enough)', async () => {
+    const { stub, orgId, token } = await aNode()
+    // `stray` names this node as its home, but the node is not registered for it (never enrolled for it, or removed).
+    const stray = await createTestOrg()
+    const ann = await member(orgId, 'ann@shop.test')
+    const eve = await member(stray._id, 'eve@stray.test')
+    await OrgHome.create({ orgId, home: stub.nodeId, epoch: 1, state: 'active' } as any)
+    await OrgHome.create({ orgId: stray._id, home: stub.nodeId, epoch: 1, state: 'active' } as any)
+    const ws = await connected(await token())
+    await handleUplinkMessage(ws, JSON.stringify({
+      t: 'health', uptimeSecs: 5,
+      orgAdmins: [{ orgId: String(stray._id), identityIds: [eve], name: 'Stray', locale: 'de' }, { orgId, identityIds: [ann] }],
+    }))
+    // The frame was read (its listed org kept), and the stray org's entry dropped whole.
+    expect(((await LicenceGrace.findById(orgId).lean()) as any).fromHome.identityIds.map(String)).toEqual([ann])
+    expect(await LicenceGrace.exists({ _id: stray._id })).toBeNull()
+    await handleUplinkClose(ws)
+  })
+
+  it('mend 1: a revoked node keeps nothing, though it is still the org\'s home and lists it', async () => {
+    const { stub, orgId } = await aNode()
+    const ann = await member(orgId, 'ann@shop.test')
+    await OrgHome.create({ orgId, home: stub.nodeId, epoch: 1, state: 'active' } as any)
+    await ServerNode.updateOne({ _id: stub.nodeId }, { $set: { status: 'revoked', revokedAt: new Date() } })
+    expect(await recordHomeFacts(stub.nodeId, [{ orgId, identityIds: [ann], name: 'Shop' }])).toBe(0)
+    expect(await LicenceGrace.countDocuments({})).toBe(0)
+  })
+
+  it('a cloud before #1445 reads the frame as before: its health keeps the same fields with the list or without it', () => {
+    const at = new Date('2026-12-21T10:00:00Z')
+    const frame = { t: 'health', versions: { app: '0.1.18', protocol: 1 }, uptimeSecs: 9, api: { ok: true, posOpen: 0 } }
+    const withList = { ...frame, orgAdmins: [{ orgId: OTHER_ORG, identityIds: ['dddddddddddddddddddddddd'], name: 'Shop' }] }
+    expect(sanitizeHealth(withList, at)).toEqual(sanitizeHealth(frame, at))
+  })
+})
+

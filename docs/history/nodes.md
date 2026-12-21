@@ -2894,6 +2894,42 @@ air-gapped since keeps its `ServerNode`, and is mailed.
   31 minutes, three admins: three mails), a sender killed mid-list (the takeover mails only the rest), a slow live
   sender not taken over, a refused day given back whole, the link naming the org; `unit/org-link.test.ts`; the org
   list's `administrator` (`identity-session.flow.test.ts`).
+- **The admins at Control (2026-12-21, #1445, ruling 2 of B38's first review).** Global's `User`, `Role` and `Org` rows
+  of an org homed on a server are as old as the move below link level Full, the default, so the mail could reach a
+  person no longer an Administrator, miss a new one, and speak the org's old language on its old clock. Now the
+  server's API says, in its status, for each org homed on it (not fenced): the identity ids of its active
+  Administrators (the role's `all`, an active membership, an identity linked), sorted, at most 50, and the org's name,
+  language and time zone (`master-health.ts#orgAdminsOf`). The supervisor rebuilds that field by field into the
+  `health` frame as `orgAdmins` (`uplink.rs#org_admins_of`), sent in a session's first frame, then when it changes and
+  once an hour (`OrgAdminsSent`). Global keeps it on the org's `LicenceGrace` row as `fromHome` (`nodeId`, `at`,
+  `identityIds`, `name`, `locale`, `timezone`) for an org on the node's list and homed on it, ids of existing
+  identities only (`grace-admins.ts#recordHomeFacts`, from the uplink's `health` handler). The mail reads the home's
+  `linkLevel`: Full, the `User` rows as before; otherwise the server's list through `Identity` (active ones); no list, or
+  one naming nobody, the billing contact (the Stripe customer's email, 10 s; `billingContactEmail`), its last line
+  saying so (`whyBilling`). `lastMail.source` and `listAt` say which; the zone, language and name are the server's when
+  it sent them. A list older than 7 days still counts and is flagged on the licences page (`graceMailViews`, a column
+  "Grace mail"): the server sends it hourly while linked, so a week means a week unlinked, and the flag leaves three of
+  the grace's four weeks to ask the org. Both directions of the release: a cloud before it ignores `orgAdmins` (its
+  `sanitizeHealth` keeps known fields), and a server before it sends none, so the billing contact. The server's half
+  rides the next server release; the cloud's goes first. Tests: `licence-grace-mail.flow` (Control with a list, with
+  none, with one naming nobody, no billing contact and a failed lookup, Full unchanged, the server's language and zone,
+  a list from a former home, a stale list on the licences page), `node-uplink.flow` (what is kept and what is not, a
+  frame without the list, the older cloud), `master-health.flow` (ids only, the cap), `uplink.rs` (the frame's
+  entries, the hourly gate, a session's first frame).
+- **Mend 1 of #1456 (2026-12-21, a fresh review held).** (1) A server could name any identity id and global kept it
+  if the identity existed, so lgrai.app would mail a stranger in the org's name. Now `recordHomeFacts` keeps an id only
+  when global sanctions that person as the org's by the mirror's own rule (`apply.ts#membership`, FR-20.63), moved into
+  `replication/sanctioned.ts` and read by both: global's `User {orgId, identityId}`, or a join it recorded in a
+  sanctioning state (`sanctioningJoin`, B29; B40's proof of the mailbox). Anyone else is dropped and logged as a count;
+  a list that keeps nobody goes to the billing contact. The rule part says why the server's org name is still taken
+  (its readers are the org's own people), beside B29's "no word of its own". (2) Tests for an org homed on the node but
+  not on its `orgIds` (dropped) and a revoked node (keeps nothing). (3) `masterHealth` catches `orgAdminsOf` alone: the
+  frame keeps the backup, fencing and outbox figures and leaves the list out. (4) The licences page translates the last
+  mail's status (4 languages) and says no "no admins from its server yet" of a Full org (`GraceMailView.full`). Tests:
+  `licence-grace-mail.flow` (a stranger and another org's people dropped and never mailed, a B29-joined and a moved
+  admin kept, a refused join not; a list keeping nobody to the billing contact), `node-uplink.flow` (the unlisted org,
+  the revoked node), `master-health.flow` (it fails alone). Mutations: the sanction filter, the `listed` filter and the
+  `.catch` each removed turn their test red.
 
 ## A PIN set at a server goes up (2026-12-21, FR-20.40, B39, #1108)
 

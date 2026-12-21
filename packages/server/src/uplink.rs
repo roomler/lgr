@@ -216,7 +216,75 @@ pub fn health_frame(status: &serde_json::Value, machine: Machine, lan: Option<&s
     if let Some(lan) = lan.filter(|l| l["url"].is_string() && l["caFingerprint"].is_string()) {
         frame["lan"] = serde_json::json!({ "url": lan["url"], "caFingerprint": lan["caFingerprint"] });
     }
+    // #1445: the identity ids of each homed org's active Administrators, and the org's name, language and time zone,
+    // for lgrai.app's grace mail at link level Control. Only when the API gave them; `session` sends them when they
+    // changed and once an hour (`OrgAdminsSent`). A cloud before #1445 ignores the field.
+    if let Some(admins) = org_admins_of(&status["api"]["orgAdmins"]) {
+        frame["orgAdmins"] = admins;
+    }
     frame
+}
+
+/// #1445: the most orgs, and identity ids per org, one frame carries (global keeps the same bounds).
+const ORG_ADMINS_MAX_ORGS: usize = 100;
+const ORG_ADMINS_MAX_IDS: usize = 50;
+/// #1445: the org admins ride a health frame when they changed, and at least once an hour.
+pub const ORG_ADMINS_EVERY: Duration = Duration::from_secs(3600);
+
+/// A Mongo ObjectId as the API writes one: 24 lowercase hex digits.
+fn is_object_id(s: &str) -> bool {
+    s.len() == 24 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// #1445: what the health frame says of the orgs homed here, rebuilt field by field from the API's account (never
+/// passed through): each org's id, the identity ids of its active Administrators, and its name, language and time
+/// zone. ⚠ Identity ids ONLY of the people: an entry the API gave anything else in (an address, a name) carries none
+/// of it, and an id that is not an ObjectId is dropped. None when the API gave no list (an API before #1445, or none
+/// within its 2 s): the frame then says nothing, and global keeps the last list it heard.
+fn org_admins_of(list: &serde_json::Value) -> Option<serde_json::Value> {
+    let list = list.as_array()?;
+    let text = |v: &serde_json::Value, max: usize| -> Option<String> { v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| s.chars().take(max).collect()) };
+    let orgs: Vec<serde_json::Value> = list
+        .iter()
+        .filter_map(|o| {
+            let org_id = o["orgId"].as_str().filter(|s| is_object_id(s))?;
+            let ids: Vec<&str> = o["identityIds"].as_array()?.iter().filter_map(|i| i.as_str().filter(|s| is_object_id(s))).take(ORG_ADMINS_MAX_IDS).collect();
+            let mut out = serde_json::json!({ "orgId": org_id, "identityIds": ids });
+            for (key, max) in [("name", 200), ("locale", 16), ("timezone", 64)] {
+                if let Some(v) = text(&o[key], max) {
+                    out[key] = v.into();
+                }
+            }
+            Some(out)
+        })
+        .take(ORG_ADMINS_MAX_ORGS)
+        .collect();
+    Some(serde_json::Value::Array(orgs))
+}
+
+/// #1445: what one session last sent of the org admins, and when. A new session (a reconnect) sends them at its first
+/// health frame; after that only when they changed, or an hour after they were last sent, so global hears them
+/// again however its copy was lost.
+#[derive(Default)]
+pub struct OrgAdminsSent {
+    last: Option<(serde_json::Value, Instant)>,
+}
+
+impl OrgAdminsSent {
+    /// Takes `orgAdmins` out of `frame` when it says what this session sent less than an hour ago; otherwise keeps it,
+    /// as now sent.
+    pub fn thin(&mut self, frame: &mut serde_json::Value, now: Instant) {
+        let Some(admins) = frame.get("orgAdmins").cloned() else { return };
+        if let Some((sent, at)) = &self.last {
+            if *sent == admins && now.saturating_duration_since(*at) < ORG_ADMINS_EVERY {
+                if let Some(o) = frame.as_object_mut() {
+                    o.remove("orgAdmins");
+                }
+                return;
+            }
+        }
+        self.last = Some((admins, now));
+    }
 }
 
 /// What the health frame says of the database (`fcv.rs`): its version, what its data is compatible
@@ -360,6 +428,8 @@ where
     let mut ping_n: u64 = 0;
     let mut in_flight: std::collections::VecDeque<(u64, Instant)> = std::collections::VecDeque::new();
     let mut last_ping = Instant::now();
+    // #1445: what this session last sent of the org admins.
+    let mut org_admins_sent = OrgAdminsSent::default();
     // The first health soon after welcome, then once a minute.
     let mut health_tick = tokio::time::interval_at(tokio::time::Instant::now() + Duration::from_secs(2).min(timing.health), timing.health);
     let mut last = Instant::now();
@@ -396,7 +466,8 @@ where
                 last_ping = Instant::now();
             }
             _ = health_tick.tick(), if hooks.health.is_some() => {
-                let frame = (hooks.health.as_ref().expect("guarded"))().await;
+                let mut frame = (hooks.health.as_ref().expect("guarded"))().await;
+                org_admins_sent.thin(&mut frame, Instant::now());
                 if let Err(e) = ws.send(Message::text(frame.to_string())).await {
                     return Ended::Closed(format!("health was not sent: {e}"));
                 }
@@ -731,6 +802,89 @@ mod tests {
         assert!(h["clock"].as_str().is_some_and(|c| c.starts_with("20")));
         assert_eq!(h["children"][0]["name"], "api");
         assert_eq!((h["lan"]["url"].as_str(), h["lan"]["caFingerprint"].as_str()), (Some("https://192.168.8.115:4443"), Some("sha256:J4_Wvnqz")));
+    }
+
+    /// #1445: an org of the API's account, for the frames below.
+    const ORG: &str = "aaaaaaaaaaaaaaaaaaaaaaaa";
+    const ANN: &str = "0123456789abcdef01234567";
+    const BOB: &str = "fedcba9876543210fedcba98";
+
+    #[test]
+    fn the_org_admins_ride_in_health_as_identity_ids_and_nothing_else_of_a_person() {
+        let api = serde_json::json!({ "orgAdmins": [
+            {
+                "orgId": ORG,
+                // An address, a number, a person's record: none is an identity id, none crosses.
+                "identityIds": [ANN, "owner@shop.test", 42, { "id": BOB, "email": "bob@shop.test" }, BOB, "0123456789ABCDEF01234567"],
+                "name": "  Shop Ltd ", "locale": "bg", "timezone": "Europe/Sofia",
+                "emails": ["owner@shop.test"], "people": [{ "firstName": "Ann", "lastName": "Smith" }],
+            },
+            { "orgId": "not-an-object-id", "identityIds": [ANN] },
+            { "orgId": ORG, "identityIds": "owner@shop.test" },
+        ] });
+        let f = health_frame(&serde_json::json!({ "api": api }), Machine::default(), None);
+        assert_eq!(f["orgAdmins"], serde_json::json!([{ "orgId": ORG, "identityIds": [ANN, BOB], "name": "Shop Ltd", "locale": "bg", "timezone": "Europe/Sofia" }]));
+        let said = f["orgAdmins"].to_string();
+        for word in ["@", "Ann", "Smith", "email", "people", "firstName"] {
+            assert!(!said.contains(word), "{word} crossed: {said}");
+        }
+        // Bounded: 50 ids an org.
+        let many: Vec<String> = (0..80u32).map(|i| format!("{i:024x}")).collect();
+        let f = health_frame(&serde_json::json!({ "api": { "orgAdmins": [{ "orgId": ORG, "identityIds": many }] } }), Machine::default(), None);
+        assert_eq!(f["orgAdmins"][0]["identityIds"].as_array().map(Vec::len), Some(50));
+        // An org with no admin linked to lgrai.app is said as such; an API before #1445, or one that did not answer,
+        // says nothing, and the frame carries no field.
+        let none = health_frame(&serde_json::json!({ "api": { "orgAdmins": [{ "orgId": ORG, "identityIds": [] }] } }), Machine::default(), None);
+        assert_eq!(none["orgAdmins"], serde_json::json!([{ "orgId": ORG, "identityIds": [] }]));
+        assert!(health_frame(&serde_json::json!({ "api": { "ok": true } }), Machine::default(), None).get("orgAdmins").is_none());
+        assert!(health_frame(&serde_json::json!({ "api": { "error": "its control socket answered 500" } }), Machine::default(), None).get("orgAdmins").is_none());
+    }
+
+    #[test]
+    fn the_org_admins_go_when_they_change_and_once_an_hour() {
+        let with = |ids: &[&str]| serde_json::json!({ "t": "health", "orgAdmins": [{ "orgId": ORG, "identityIds": ids }] });
+        let goes = |sent: &mut OrgAdminsSent, mut f: serde_json::Value, at: Instant| {
+            sent.thin(&mut f, at);
+            f.get("orgAdmins").is_some()
+        };
+        let mut sent = OrgAdminsSent::default();
+        let t0 = Instant::now();
+        let min = |m: u64| t0 + Duration::from_secs(60 * m);
+        assert!(goes(&mut sent, with(&[ANN]), t0), "the session's first frame carries them");
+        assert!(!goes(&mut sent, with(&[ANN]), min(1)), "unchanged: not every minute");
+        assert!(goes(&mut sent, with(&[ANN, BOB]), min(2)), "a new admin: at once");
+        assert!(!goes(&mut sent, with(&[ANN, BOB]), min(61)));
+        // A frame without them (the API did not answer in time) changes nothing.
+        assert!(!goes(&mut sent, serde_json::json!({ "t": "health" }), min(62)));
+        assert!(goes(&mut sent, with(&[ANN, BOB]), min(62)), "unchanged: once an hour");
+        assert!(goes(&mut sent, with(&[BOB]), min(63)), "an admin gone: at once");
+        // A new session (a reconnect) sends them at its first frame.
+        assert!(goes(&mut OrgAdminsSent::default(), with(&[BOB]), min(64)));
+    }
+
+    #[tokio::test]
+    async fn a_session_sends_the_org_admins_in_its_first_health_frame_and_not_again_unchanged() {
+        let (url, server) = fake_global(|_| {
+            let mut steps = vec![Some(welcome())];
+            steps.extend(std::iter::repeat_with(|| None).take(14));
+            steps
+        })
+        .await;
+        let status: Status = Arc::new(Mutex::new(serde_json::json!({})));
+        let addr = url.trim_start_matches("ws://").split('/').next().unwrap().to_string();
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let health: HealthFn = Arc::new(|| {
+            let api = serde_json::json!({ "ok": true, "orgAdmins": [{ "orgId": ORG, "identityIds": [ANN], "name": "Shop Ltd" }] });
+            Box::pin(async move { health_frame(&serde_json::json!({ "api": api }), Machine::default(), None) })
+        });
+        let mut t = quick();
+        t.health = Duration::from_millis(40);
+        session(&url, tcp, hello(), "interactive", t, &status, Hooks { health: Some(health), ..Default::default() }).await;
+        let heard = server.await.unwrap();
+        let healths: Vec<serde_json::Value> = heard.iter().filter_map(|f| serde_json::from_str::<serde_json::Value>(f).ok()).filter(|v| v["t"] == "health").collect();
+        assert!(healths.len() >= 3, "{heard:?}");
+        assert_eq!(healths[0]["orgAdmins"][0]["identityIds"], serde_json::json!([ANN]));
+        assert!(healths[1..].iter().all(|h| h.get("orgAdmins").is_none()), "{healths:?}");
     }
 
     #[test]

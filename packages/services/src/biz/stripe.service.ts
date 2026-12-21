@@ -33,6 +33,23 @@ export function subscriptionIdOf(invoice: Stripe.Invoice): string | null {
   return typeof ref === 'string' ? ref : ref.id
 }
 
+/** #1445: how long the billing contact's lookup may take, and it is not retried: the grace mail's next tick is. */
+export const BILLING_CONTACT_TIMEOUT_MS = 10_000
+
+/**
+ * #1445: the address of an org's billing contact: its Stripe customer's email (`Org.subscription.stripeCustomerId`).
+ * Null when it has none: no Stripe customer (a pilot), a deleted one, one with no email, or no Stripe key here. A
+ * lookup that fails or passes {@link BILLING_CONTACT_TIMEOUT_MS} throws: the grace mail then gives its day back.
+ */
+export async function billingContactEmail(orgId: string): Promise<string | null> {
+  const org = await Org.findById(orgId, { 'subscription.stripeCustomerId': 1 }).lean()
+  const customerId = org?.subscription?.stripeCustomerId
+  if (!customerId || !config.stripe.secretKey) return null
+  const customer = await getStripe().customers.retrieve(customerId, {}, { timeout: BILLING_CONTACT_TIMEOUT_MS, maxNetworkRetries: 0 })
+  if ((customer as Stripe.DeletedCustomer).deleted) return null
+  return (customer as Stripe.Customer).email?.trim() || null
+}
+
 export const stripeService = {
   async createCheckoutSession(orgId: string, planId: PlanId, userEmail: string) {
     const org = await Org.findById(orgId)

@@ -4,6 +4,7 @@ import { NODE_ID_PATTERN, Org, OrgLicence, ServerNode } from 'db/models'
 import { AuthService } from '../auth/auth.service.js'
 import { notifyEntitlementsChanged } from '../websocket/uplink.js'
 import { entitlementsOf, issueLicences, issuerKey } from 'services/biz/licence/licence-issue.service'
+import { GRACE_LIST_STALE_DAYS, graceMailViews } from 'services/biz/licence/grace-admins'
 import { GRACE_DAYS, graceEndsAt } from 'services/biz/licence/licence-token'
 import { isSysAdmin } from 'services/biz/sys-admin'
 import { logger } from 'services/logger'
@@ -57,15 +58,17 @@ export const adminLicencesController = new Elysia({ prefix: '/admin/licences' })
       const masters = new Map<string, number>()
       for (const n of nodes as any[]) for (const id of n.orgIds ?? []) masters.set(String(id), (masters.get(String(id)) ?? 0) + 1)
       const ids = [...new Set([...pilots.map((p: any) => String(p.orgId)), ...masters.keys()])]
-      const [orgs, entitled] = await Promise.all([
+      const [orgs, entitled, graceMail] = await Promise.all([
         Org.find({ _id: { $in: ids } }).select('name slug subscription.plan subscription.status subscription.currentPeriodEnd').lean(),
         entitlementsOf(ids),
+        graceMailViews(ids),
       ])
       const pilotOf = new Map(pilots.map((p: any) => [String(p.orgId), p]))
       const signing = issuerKey()
       return {
         signing: signing.ok ? { ok: true, kid: signing.key.kid } : { ok: false, reason: signing.reason },
         graceDays: GRACE_DAYS,
+        graceListStaleDays: GRACE_LIST_STALE_DAYS,
         orgs: (orgs as any[]).map(o => {
           const id = String(o._id)
           const p: any = pilotOf.get(id)
@@ -76,6 +79,7 @@ export const adminLicencesController = new Elysia({ prefix: '/admin/licences' })
             subscription: { plan: o.subscription?.plan, status: o.subscription?.status, currentPeriodEnd: o.subscription?.currentPeriodEnd ?? null },
             pilot: p ? { until: p.until, note: p.note ?? '', issuedBy: p.issuedBy, issuedAt: p.issuedAt, revokedAt: p.revokedAt ?? null, revokedBy: p.revokedBy ?? null } : null,
             entitlement: e ? { plan: e.plan, paidThrough: e.paidThrough, graceEndsAt: graceEndsAt({ paidThrough: e.paidThrough.toISOString(), graceDays: GRACE_DAYS }) } : null,
+            graceMail: graceMail.get(id) ?? null,
           }
         }).sort((a, b) => a.name.localeCompare(b.name)),
       }
