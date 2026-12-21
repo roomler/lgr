@@ -213,6 +213,7 @@
     "./nav/record-view-key": "./src/nav/record-view-key.ts",
     "./nav/return-path": "./src/nav/return-path.ts",
     "./composables/form-shortcuts": "./src/composables/form-shortcuts.ts",
+    "./session/org-link": "./src/session/org-link.ts",
     "./session/refresh": "./src/session/refresh.ts",
     "./session/session": "./src/session/session.ts",
     "./session/switch-guards": "./src/session/switch-guards.ts",

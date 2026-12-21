@@ -2716,12 +2716,14 @@ what was done:
 
 FR-20.55 asks, beside the banner, for a daily mail to the admins in the 30 days of grace. lgrai.app sends it, never a
 server: it signs a linked server's licence and holds the admins' addresses, so the mail goes while the server is
-offline too. An air-gapped server never registers, and has its banner only.
+offline too. A server that never linked (a licence file from the start) has its banner only; one linked once and
+air-gapped since keeps its `ServerNode`, and is mailed.
 - `services/biz/licence/grace-mail.service.ts#graceMailTick`, the scheduler `licence-grace-mail` (every pod, every
-  `LICENCE_GRACE_MAIL_INTERVAL_MS`, 30 minutes; 0 off, as `.env.test`; on global only). It takes every org of an
-  active `ServerNode`, and mails its active Administrators (`administratorFilter`) in the org's language (`en`, `bg`,
-  `de`, `mk`; any other reads English): the paid-through date, the days of grace left, the date new till sales and
-  sales documents stop and what keeps working, and a button to `/settings/billing`.
+  `LICENCE_GRACE_MAIL_INTERVAL_MS`, 30 minutes; 0 off, as `.env.test`; on global only). It takes every org whose
+  HOME is a `ServerNode` (`org_homes.home`, a node of any status: mend 1), and mails its active Administrators
+  (`administratorFilter`) in the org's language (`en`, `bg`, `de`, `mk`; any other reads English): the last paid
+  day, the days of grace left, the date new till sales and sales documents stop and what keeps working, and a button
+  to the org's billing (`/settings/billing?orgId=<id>` since #1447).
 - **The days are the banner's** (`grace-mail.ts#graceMailDue` runs `licenceStatus`): from the paid-through instant to
   the day before `restrictedFrom`, on the org's clock (`zoneOrBulgarian`), from 09:00. So a pilot paid through
   1 March (UTC) is mailed 2 March to 1 April in Sofia, 31 mails, the last saying it is the last day.
@@ -2735,7 +2737,8 @@ offline too. An air-gapped server never registers, and has its banner only.
   send of which the provider refused is given back for the next tick; a day with no admin or no mail key is settled
   without mail (`lastMail.reason`).
 - ⚠ **The grace mail writes none of the org's data**: the org's home is a server. No `EmailLog` row (`log: false`); the
-  row's `lastMail` is the trace. `LicenceGrace` has no `orgId` path, so no bundle carries it.
+  row's `lastMail` is the trace. `LicenceGrace` is class `N`, which keeps it out of a move's bundle (its
+  `orgPath: '_id'` would otherwise name the org's row); a backup bundle takes only models with an `orgId` path.
 - **Mend 1 (2026-12-21, the first review).** Whose: the orgs whose HOME is a server (`org_homes.home` is a
   `ServerNode._id`, any status), not every org on a node's `orgIds`: an org moved back to global, or never moved, was
   mailed, and a server that only listed the org was named. A send with no answer (a network error, the 60-second
@@ -2744,3 +2747,17 @@ offline too. An air-gapped server never registers, and has its banner only.
   claim, not the tick's start. The mail names the last paid day in the org's zone (`lastPaidDay`), never "paid
   through" the first day of grace. Known limits: the admins at Control (#1445), an org with no zone read as Sofia
   against the server machine's zone, and the paid-through date as recorded at signing.
+- **Follow-ups (2026-12-21, #1447, review 2).** *An overtaken send was sent twice*: the claim's time was stamped once,
+  and the loop never checked it still held the claim, so a sender stalled 30 minutes in one send (3 admins) was taken
+  over, and the takeover sent to all three again (6 mails). Now the claim names its owner (`claim.by`), and before each
+  send one write matched by it refreshes `claim.at` and records the address (`claim.sent`); a lost claim stops the
+  loop, and a takeover keeps `claim.sent` and skips those addresses (`lastMail` lists them `earlierClaim`). The record
+  comes before the send: a process killed between them costs that one admin the day's mail, never a duplicate. *The pay
+  link names the org*: `?orgId=`, which the web app's router follows before any page (`follow-org-link.ts`): an
+  Administrator of the org (`/auth/orgs` now says `administrator` per org, from the role's `all`) is moved into it,
+  anyone else stays and the billing page says the link was for another org. Not `?org=`, the old dev handoff's, which
+  a return path drops. *Docs*: a linked-then-air-gapped server is still mailed; `LicenceGrace` is kept out of bundles
+  by class `N`; known limit (4), paid again while the server stays offline. Tests: the probe's case (a send stalled
+  31 minutes, three admins: three mails), a sender killed mid-list (the takeover mails only the rest), a slow live
+  sender not taken over, a refused day given back whole, the link naming the org; `unit/org-link.test.ts`; the org
+  list's `administrator` (`identity-session.flow.test.ts`).

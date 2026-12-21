@@ -29,6 +29,11 @@ export interface OrgChoice {
    * answers 409 `kept_on_server`): the person signs in at that server.
    */
   keptOnServer?: boolean
+  /**
+   * #1447: the person is an Administrator there (their role is `all`). A link that names an org for its admins moves the
+   * tab into it only then (`org-link.ts`). Absent otherwise. Never decide by `role`, which is display only.
+   */
+  administrator?: boolean
 }
 
 export interface Invitation {
