@@ -81,7 +81,9 @@
       },
       "autoUpdateOn": "Automatische Updates sind aktiviert.",
       "autoUpdateOff": "Automatische Updates sind deaktiviert. Updates werden nur installiert, wenn Sie auf Installieren klicken.",
-      "updateWaitsForTurn": "Wartet, bis es an der Reihe ist: Eine andere Kasse des Geschäfts wird aktualisiert, oder diese Kasse wird benutzt. Das Update installiert sich von selbst, sobald es an der Reihe ist."
+      "updateWaitsForTurn": "Wartet, bis es an der Reihe ist: Eine andere Kasse des Geschäfts wird aktualisiert, oder diese Kasse wird benutzt. Das Update installiert sich von selbst, sobald es an der Reihe ist.",
+      "updateFault": "Das Update wurde durch einen Fehler in LGR Desktop abgebrochen; Einzelheiten stehen im Protokoll der Kasse.",
+      "updateFaultShort": "ein Fehler in LGR Desktop"
     },
     "registration": {
       "label": "Registrierung",

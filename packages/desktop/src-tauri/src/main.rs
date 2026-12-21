@@ -700,10 +700,53 @@ fn start_turn_reporter(app: &AppHandle) {
 /// `InstallRequest` that the background loop carries out once the till is free, with automatic
 /// updates on or off.
 ///
-/// ⚠ B56: off the main thread (`async`). The turn holds this call for the notice's 10 seconds, and
-/// *Not now* (`update_not_now`) and the notice's window both need the main thread meanwhile.
-#[tauri::command(async)]
-fn install_update(app: AppHandle, version: String) -> Result<String, String> {
+/// ⚠ B56: off the main thread. The turn holds this call for the notice's 10 seconds, and *Not now*
+/// (`update_not_now`) and the notice's window both need the main thread meanwhile.
+///
+/// ⚠ #1470: and on a BLOCKING thread (`off_the_runtime`), never in the async task itself. B56 made
+/// it `#[tauri::command(async)]`, which runs a plain `fn`'s body inside the task Tauri spawns on its
+/// runtime, a tokio worker; on the way to the installer `install::install` waits for the updater
+/// plugin with `block_on` (`install::wait_for`), which panics there ("Cannot start a runtime from
+/// within a runtime"). 0.1.18's Install button installed nothing, and every later press answered
+/// `install_in_progress`. A command that blocks runs in `spawn_blocking`, as `open_lgr` does.
+#[tauri::command]
+async fn install_update(app: AppHandle, version: String) -> Result<String, String> {
+    let log = app.clone();
+    off_the_runtime(
+        "install_update",
+        move || install_update_blocking(&app, &version),
+        move |m| log.state::<AppState>().logger.error(m),
+    )
+    .await
+}
+
+/// #1470: what a command answers when its body stopped on a fault (a panic): `shell_fault: <command>`.
+/// The Overview says it in words (`shell.overview.updateFault`); the till's log has the panic.
+const SHELL_FAULT: &str = "shell_fault";
+
+/// #1470: `body` on the async runtime's blocking pool, where it may block and `block_on`, and its
+/// answer. A panic in it is said at ERROR through `said` (the till's log) with the command's name and
+/// the panic's message, and answered `shell_fault: <what>`: never a promise left unsettled, never the
+/// runtime's "task N panicked" on the screen.
+async fn off_the_runtime<T: Send + 'static>(
+    what: &'static str,
+    body: impl FnOnce() -> Result<T, String> + Send + 'static,
+    said: impl FnOnce(&str) + Send,
+) -> Result<T, String> {
+    match tauri::async_runtime::spawn_blocking(body).await {
+        Ok(answer) => answer,
+        Err(e) => {
+            let why = match e {
+                tauri::Error::JoinError(j) if j.is_panic() => format!("a panic: {}", update::panic_words(j.into_panic().as_ref())),
+                other => other.to_string(),
+            };
+            said(&format!("{what}: stopped on a fault inside the shell, {why}"));
+            Err(format!("{SHELL_FAULT}: {what}"))
+        }
+    }
+}
+
+fn install_update_blocking(app: &AppHandle, version: &str) -> Result<String, String> {
     let running = app.package_info().version.to_string();
     let state = app.state::<AppState>();
     // FR-14.28 — the bridge is what knows whether the till is in use: a command in flight, or one
@@ -715,7 +758,7 @@ fn install_update(app: AppHandle, version: String) -> Result<String, String> {
     let origin = update::Origin::Button;
     let p = origin.log_prefix();
 
-    match update::try_install(&app, &running, &version, till, in_flight, &state.pending, origin) {
+    match update::try_install(app, &running, version, till, in_flight, &state.pending, origin) {
         Ok(update::UpdateAction::Install) => Ok("installing".into()),
         // B56: waits for its turn: neither a deferral nor a failure, and the shell keeps asking.
         Ok(update::UpdateAction::Wait) => Ok("waits_for_turn".into()),
@@ -759,7 +802,9 @@ fn start_auto_update(app: &AppHandle) {
         let mut last: Option<std::time::Instant> = None;
         let mut logged_enabled: Option<bool> = None;
         restore_promise(&handle);
-        while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+        let logger = handle.clone();
+        let tick = |step: &TickStep| {
+            step.set("the setting");
             let enabled = settings::load(&handle).auto_update;
             if logged_enabled != Some(enabled) {
                 logged_enabled = Some(enabled);
@@ -774,13 +819,17 @@ fn start_auto_update(app: &AppHandle) {
             // and an admin's request also checks now and installs what it finds, automatic updates on
             // or off (ruling 6). ⚠ Before `keep_promise`: an admin's request makes a promise the
             // person's, which automatic updates switched off do not withdraw.
+            step.set("the hub's request");
             let asked = update::take_check_now();
             if let Some(by) = asked {
                 handle.state::<AppState>().pending.ask_now(by);
             }
             if stored_registered() {
+                step.set("the way back");
                 way_back_tick(&handle);
+                step.set("the promise");
                 keep_promise(&handle, enabled, started.elapsed().as_secs());
+                step.set("the check");
                 let due = update::checks_now(asked)
                     || update::auto_check_due(enabled, started.elapsed().as_secs(), last.map(|t| t.elapsed().as_secs()));
                 // ⚠ Not while a promise is open: it owns the retries, and a check of the same offer would
@@ -798,8 +847,10 @@ fn start_auto_update(app: &AppHandle) {
                     }
                 }
             }
-            // Short ticks so Quit is not held up and a changed setting is seen within seconds; and
-            // B56's `desktop:update` within one of them (put back for the loop's top to take).
+        };
+        // Short ticks so Quit is not held up and a changed setting is seen within seconds; and
+        // B56's `desktop:update` within one of them (put back for the loop's top to take).
+        let wait = || {
             for _ in 0..15 {
                 if stop.load(std::sync::atomic::Ordering::SeqCst) {
                     break;
@@ -810,8 +861,32 @@ fn start_auto_update(app: &AppHandle) {
                 }
                 std::thread::sleep(std::time::Duration::from_secs(1));
             }
-        }
+        };
+        let said = |e: &str| logger.state::<AppState>().logger.error(&format!("auto-update: {e}; the next tick runs"));
+        tick_loop(&stop, tick, wait, said);
     });
+}
+
+/// The step a tick of the update loop is at, for the log of a panic in it.
+type TickStep = std::cell::Cell<&'static str>;
+
+/// #1470: the update loop, `tick` then `wait` until `stop`, each tick under `catch_unwind`. ⚠ A panic
+/// in a tick (the way back, the promise, the check, an install) is said through `said` with the step
+/// it was at, and the loop goes on to its next tick: it never ends automatic updates, the kept
+/// promises or the way back until the shell restarts.
+fn tick_loop(
+    stop: &std::sync::atomic::AtomicBool,
+    mut tick: impl FnMut(&TickStep),
+    mut wait: impl FnMut(),
+    said: impl Fn(&str),
+) {
+    while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+        let step = TickStep::new("the tick's start");
+        if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tick(&step))) {
+            said(&format!("a panic at {}: {}", step.get(), update::panic_words(panic.as_ref())));
+        }
+        wait();
+    }
 }
 
 /// lgr#976 — a promise the previous run saved is this run's to keep, or to close.
@@ -2646,6 +2721,102 @@ fn windows_message_box(msg: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1470: the Install button's body, run as Tauri runs an async command (a task on its runtime,
+    /// a tokio worker), may wait for the updater plugin as `install::install` does. On 0.1.18 the
+    /// body ran in the task itself and `block_on` panicked there: nothing installed.
+    #[test]
+    fn the_install_buttons_body_may_block_on_the_updater() {
+        let command = tauri::async_runtime::spawn(off_the_runtime(
+            "install_update",
+            || Ok(install::wait_for(async { "installing" })),
+            |m| panic!("nothing is said: {m}"),
+        ));
+        let answer = tauri::async_runtime::block_on(command).expect("the command's task panicked");
+        assert_eq!(answer, Ok("installing"));
+    }
+
+    /// #1470: a panic in the body is said in the till's log with the command's name, and the command
+    /// answers `shell_fault`, never an IPC promise left unsettled nor the runtime's "task N panicked".
+    #[test]
+    fn a_panic_in_the_install_buttons_body_is_said_and_answered_in_words() {
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = heard.clone();
+        let command = tauri::async_runtime::spawn(off_the_runtime(
+            "install_update",
+            || -> Result<(), String> { panic!("in the install") },
+            move |m| log.lock().unwrap().push(m.to_string()),
+        ));
+        let answer = tauri::async_runtime::block_on(command).expect("the command's task panicked");
+        assert_eq!(answer, Err("shell_fault: install_update".to_string()));
+        assert_eq!(*heard.lock().unwrap(), ["install_update: stopped on a fault inside the shell, a panic: in the install"]);
+    }
+
+    /// #1470: the command the Overview's Install button calls runs its body through `off_the_runtime`,
+    /// and every `async fn` command runs its body off the runtime's workers. No `tauri::test` mock app
+    /// here: the commands take the concrete `AppHandle` (Wry), and `install_update`'s body needs the
+    /// shell's state. So the source is pinned: the 0.1.18 shape (the body called in the async task) fails.
+    #[test]
+    fn every_async_command_runs_its_body_off_the_runtime() {
+        let src = include_str!("main.rs");
+        let lines: Vec<&str> = src.lines().collect();
+        let no_space = |s: &[&str]| s.concat().chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        let mut seen = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            let line = line.trim();
+            assert!(!line.starts_with("#[tauri::command(async)]"), "line {}: a plain fn run inside the async task", i + 1);
+            if line != "#[tauri::command]" || !lines[i + 1].starts_with("async fn ") {
+                continue;
+            }
+            let end = (i + 1..lines.len()).find(|&j| lines[j].trim_end() == "}").expect("the command's end");
+            let body = no_space(&lines[i + 1..=end]);
+            let name = lines[i + 1]["async fn ".len()..].split('(').next().unwrap().to_string();
+            assert!(body.contains("spawn_blocking(") || body.contains("off_the_runtime("), "`{name}` runs its body in the async task");
+            seen.push(name);
+        }
+        for name in ["open_lgr", "print_lgr", "install_update", "discover_servers", "probe_server", "enroll_desktop"] {
+            assert!(seen.iter().any(|s| s == name), "{name} is not an async command any more: {seen:?}");
+        }
+        let start = lines.iter().position(|l| l.starts_with("async fn install_update(")).expect("install_update");
+        let end = (start..lines.len()).find(|&j| lines[j].trim_end() == "}").unwrap();
+        let body = no_space(&lines[start..=end]);
+        assert!(
+            body.contains("off_the_runtime(\"install_update\",move||install_update_blocking(&app,&version),"),
+            "install_update calls its blocking body only through off_the_runtime: {body}"
+        );
+        assert_eq!(body.matches("install_update_blocking(").count(), 1, "{body}");
+    }
+
+    /// #1470: a panic in a tick of the update loop is said with its step, and the next tick runs after
+    /// its wait. Before, it ended the loop's thread: no automatic update, no kept promise, no way back
+    /// until a restart.
+    #[test]
+    fn a_panic_in_a_tick_of_the_update_loop_is_said_and_the_next_tick_runs() {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let (st, heard) = (stop.clone(), said.clone());
+        let looped = std::thread::spawn(move || {
+            let (mut ticks, mut waits) = (0, 0);
+            tick_loop(
+                &st,
+                |step| {
+                    ticks += 1;
+                    step.set("the way back");
+                    if ticks == 1 {
+                        panic!("in the way back");
+                    }
+                    st.store(true, std::sync::atomic::Ordering::SeqCst);
+                },
+                || waits += 1,
+                |e| heard.lock().unwrap().push(e.to_string()),
+            );
+            (ticks, waits)
+        });
+        let (ticks, waits) = looped.join().expect("a panic in a tick ended the update loop");
+        assert_eq!(ticks, 2, "the tick after the panic ran");
+        assert_eq!(waits, 2, "a panicked tick waits too: never a tight loop of panics");
+        assert_eq!(*said.lock().unwrap(), ["a panic at the way back: in the way back"]);
+    }
 
     /// FR-14.19, #328 — the whole rule, as roomler tests `should_self_unenroll`.
     #[test]
