@@ -111,7 +111,16 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   `given_up`, or `failed` unanswered) is renewed too (`renewMemberItem`): the item keeps the new invitation (`renewal`),
   the revoke goes (asked again, `revoke.armedAt`), and `renewSpent` puts the new one in its place only once the item is
   spent (`outboxTick`: revokes, renewals, then the send). ⚠ Never propose a member's id again before its revoke is done:
-  the revoke names that id, and reaching the cloud after the new proposal it would cancel it.
+  the revoke of an item queued before #1464 names only that id, and reaching the cloud after the new proposal it would
+  cancel it.
+- ⚠ **A revoke names the invitation it withdraws** (#1464): every message 1 carries an id of its own, `offerId`, minted
+  only in `invite-proposal.service.ts#messageOf` (fresh for each, a renewal's too; `proposalId` stays the membership's),
+  and a revoke names the item's `payload.offerId` (`outbox-revoke.ts#invitationOf`), never the waiting renewal's. The
+  cloud (`invite-relay.service.ts#revokeInvite`) revokes only the named row, answers an older one (`replacedProposalId`,
+  kept `offerId`) `revoked`, and refuses `invite_not_current` one it never held while another is live; route 1
+  (`repeatOf`) answers by the invitation, so a late retry never brings a spent one back and another beside a live one
+  is `already_invited`. A message without `offerId` is handled as before (no migration: absent = legacy). Design:
+  `docs/architecture/nodes.md`, "One invitation of a membership, named on the wire".
 - ⚠ **Accepting it never makes a second membership**: the join comes back under the membership's own id and is
   ADOPTED (`member-join-verdict.ts`), never taken: a person holding another membership of the org is refused
   `already_member`, and the cloud's copy is linked in place (`apply.ts#linkHeld`), its `{identityId, orgId}` index
@@ -183,10 +192,11 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   accepts within 30 days of the first acceptance (`JOIN_WAIT_MS`), within one call's 100 joins; a membership of an org
   not homed on the server can have no join, so such a person waits for good. Mend 1 (N1): route 3 lists the oldest
   acceptances first, 100 per call, so 100 joins that wait (a shared person's, an address wait) hold the page for their
-  30 days and newer joins of the server's orgs are not listed until those end. Mend 1 (N6): a renewal shares its
-  `proposalId` (the membership's id) with the invitation it replaces, so a revoke that timed out here but reaches the
-  cloud after the renewal's proposal could cancel the renewal; narrow, as a renewal goes only after a revoke answered
-  `revoked`. The fix is a per-invitation id on the wire, roomler/lgr#1464. Mend 2 (N4): the list's `waitsFor.inactive`
+  30 days and newer joins of the server's orgs are not listed until those end. Mend 1 (N6), closed by #1464 (the
+  `offerId` above) except for an item a server queued before #1464: its revoke names only the `proposalId` every
+  invitation of the membership shares, so one that timed out here but reaches the cloud after the renewal's proposal
+  can still cancel the renewal (narrow: a renewal goes only after a revoke answered `revoked`). B29's own stays: a
+  proposal that reaches the cloud after its revoke was answered `unknown_proposal` is recorded live. Mend 2 (N4): the list's `waitsFor.inactive`
   flag and a changing `others` count tell an administrator, as one bit and never a name, that something changed for
   the person in an organisation the administrator is not in (a membership switched off or on, made or gone).
 
