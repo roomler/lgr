@@ -54,9 +54,9 @@ export interface ProposeInviteBody {
 
 export type InviteRelayAnswer =
   | { status: 200; body: Record<string, unknown> }
-  | { status: 403 | 409 | 422 | 429; body: { code: string; message: string; [k: string]: unknown } }
+  | { status: 403 | 409 | 422 | 429 | 503; body: { code: string; message: string; [k: string]: unknown } }
 
-function refuse(status: 403 | 409 | 422 | 429, code: string, message: string, extra: Record<string, unknown> = {}): InviteRelayAnswer {
+function refuse(status: 403 | 409 | 422 | 429 | 503, code: string, message: string, extra: Record<string, unknown> = {}): InviteRelayAnswer {
   return { status, body: { code, message, ...extra } }
 }
 
@@ -273,6 +273,52 @@ async function repeatOf(node: any, body: ProposeInviteBody, now = new Date()): P
   return recorded(row, row.mailOutcome === 'sent' ? 'sent' : 'not_sent')
 }
 
+/**
+ * Route 1's insert round: the spent or stray invitation under the id gives the id up, then the new row is inserted.
+ * `row` when recorded (`replaced`: it took the id from another row); `answer` when the id holds a repeat or a refusal;
+ * `again` (#1464 mend 2) when a request changed the row under the id meanwhile: the stray named was revoked or replaced
+ * between its finding and its update, or the insert met a row its repeat check does not answer. {@link proposeInvite}
+ * runs the round once more then, and only once.
+ */
+type Placed = { row: any; replaced: boolean } | { answer: InviteRelayAnswer } | { again: true; replaced: boolean }
+
+async function placeInvite(node: any, body: ProposeInviteBody, fields: Record<string, unknown>, now: Date): Promise<Placed> {
+  // B40: a spent member's invitation under this id gives the id up to this one, and keeps its own record
+  // (`replacedProposalId`, and its `offerId`, by which a late revoke of it is answered: #1464). Conditional on still
+  // being spent: one that changed meanwhile keeps the id, and the insert below answers from it, or goes round again.
+  const replaced = await spentToReplace(body, now)
+  if (replaced) {
+    await Invite.updateOne(
+      { _id: replaced._id, proposalId: replaced.proposalId, ...SPENT_MEMBER_ROW(now) },
+      { $unset: { proposalId: 1 }, $set: { replacedProposalId: replaced.proposalId } },
+    ).exec()
+  }
+  // #1464 mend 1 (F2): the live invitation this one renews ({@link strayToReplace}) is withdrawn, as its server holds
+  // it, and replaced as a spent one is, in one update conditional on its being still untaken. Mend 2: an update that
+  // matched nothing found the stray changed meanwhile, and the round goes again: revoked by a late route 2, it is spent
+  // and replaced as such; replaced by another proposal, that one answers; accepted, it keeps the id and the insert is
+  // answered `already_invited` (one live invitation per membership), never as a repeat.
+  const stray = replaced ? null : await strayToReplace(body)
+  if (stray) {
+    const taken = await Invite.updateOne(
+      { _id: stray._id, proposalId: stray.proposalId, offerId: stray.offerId, ...UNTAKEN },
+      { $unset: { proposalId: 1 }, $set: { replacedProposalId: stray.proposalId, status: 'revoked' } },
+    ).exec()
+    if (taken.matchedCount === 0) return { again: true, replaced: false }
+  }
+  try {
+    return { row: await Invite.create({ code: nanoid(21), ...fields }), replaced: Boolean(replaced || stray) }
+  } catch (e: any) {
+    // The same proposal twice at once: the unique index let one in, and the other answers from its row. A row it does
+    // not answer (one spent meanwhile, which a new proposal replaces) sends the round again.
+    if (e?.code === 11000 && e?.keyPattern?.proposalId) {
+      const raced = await repeatOf(node, body, now)
+      return raced ? { answer: raced } : { again: true, replaced: Boolean(replaced || stray) }
+    }
+    throw e
+  }
+}
+
 /** Route 1: record a server's proposal and mail it, or refuse it with a code. */
 export async function proposeInvite(node: any, body: ProposeInviteBody, now = new Date()): Promise<InviteRelayAnswer> {
   if (body.roleLabel !== undefined && !ROLE_LABEL.test(body.roleLabel)) {
@@ -302,7 +348,6 @@ export async function proposeInvite(node: any, body: ProposeInviteBody, now = ne
 
   // An insert, never an update keyed on the proposal: what is recorded is never rewritten by a request.
   const fields: Record<string, unknown> = {
-    code: nanoid(21),
     orgId: body.orgId,
     inviterId: inviter.memberId,
     targetEmail: address,
@@ -319,39 +364,19 @@ export async function proposeInvite(node: any, body: ProposeInviteBody, now = ne
     ...(body.existingMember === true ? { existingMember: true } : {}),
     ...(body.offerId !== undefined ? { offerId: body.offerId } : {}),
   }
-  // B40: a spent member's invitation under this id gives the id up to this one, and keeps its own record
-  // (`replacedProposalId`, and its `offerId`, by which a late revoke of it is answered: #1464). Conditional on still being spent: one that changed meanwhile keeps the id, and the insert
-  // below then answers as a repeat.
-  const replaced = await spentToReplace(body, now)
-  if (replaced) {
-    await Invite.updateOne(
-      { _id: replaced._id, proposalId: replaced.proposalId, ...SPENT_MEMBER_ROW(now) },
-      { $unset: { proposalId: 1 }, $set: { replacedProposalId: replaced.proposalId } },
-    ).exec()
+  // #1464 mend 2: a request that changed the row under the id meanwhile (a late revoke of the stray this one renews)
+  // sends the insert round once more, as the rows now stand; a second such round is answered in our words, never a 500.
+  const first = await placeInvite(node, body, fields, now)
+  const placed = 'again' in first ? await placeInvite(node, body, fields, now) : first
+  if ('answer' in placed) return placed.answer
+  if ('again' in placed) {
+    return refuse(503, 'proposal_busy', 'The invitation under this id changed while this one was being recorded: nothing was recorded, send it again.')
   }
-  // #1464 mend 1 (F2): the live invitation this one renews ({@link strayToReplace}) is withdrawn, as its server holds
-  // it, and replaced as a spent one is, in one update conditional on its being still untaken: accepted meanwhile, it
-  // keeps the id, and the insert below answers as a repeat.
-  const stray = replaced ? null : await strayToReplace(body)
-  if (stray) {
-    await Invite.updateOne(
-      { _id: stray._id, proposalId: stray.proposalId, offerId: stray.offerId, ...UNTAKEN },
-      { $unset: { proposalId: 1 }, $set: { replacedProposalId: stray.proposalId, status: 'revoked' } },
-    ).exec()
-  }
-  let row: any
-  try {
-    row = await Invite.create(fields)
-  } catch (e: any) {
-    // The same proposal twice at once: the unique index let one in, and the other answers from its row.
-    if (e?.code === 11000 && e?.keyPattern?.proposalId) {
-      const raced = await repeatOf(node, body, now)
-      if (raced) return raced
-    }
-    throw e
-  }
+  const row = placed.row
+  // A row that took the id from another, in this round or the one before, is a renewal: its mail counts on its own.
+  const renewal = placed.replaced || ('again' in first && first.replaced)
   // Spent before the mail: an invitation counts whether or not its mail went.
-  await spendMailBudget(String(node._id), body.orgId, replaced || stray ? `${body.proposalId}/${String(row._id)}` : body.proposalId, now)
+  await spendMailBudget(String(node._id), body.orgId, renewal ? `${body.proposalId}/${String(row._id)}` : body.proposalId, now)
 
   // Global's template: its org row's name and its person's name. The server's words never reach the mail.
   const org: any = await Org.findById(body.orgId, { name: 1, 'settings.locale': 1, 'settings.timezone': 1 }).lean().exec()

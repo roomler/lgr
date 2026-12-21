@@ -31,6 +31,7 @@ import { getOrCreateUser, signInWithOAuth } from 'services/biz/oauth.service'
 import { confirmJoinByInvite, requestPasswordReset, resetPassword } from 'services/biz/identity/account.service'
 import { activatePerson } from 'services/biz/auth.service'
 import { codeDao } from 'services/dao/code.dao'
+import { logger } from 'services/logger'
 import { buildBundle, readBundlePlain } from 'services/biz/backup/backup-bundle.service'
 import { aLinkedServer, aSecondOrgOn } from './linked-server'
 
@@ -3213,6 +3214,87 @@ describe('#1464, the cloud: a revoke and a repeat name their invitation (offerId
     expect(await revoke(s, m.by(renewal.offerId))).toEqual(REVOKED)
     expect((await rowOf(two.body.inviteId)).status).toBe('revoked')
     expect(await Invite.countDocuments({ orgId: s.oid })).toBe(2)
+  })
+
+  /** Mend 2: `landing` runs as route 1's update of the stray it found goes, once: a request that lands between the two. */
+  const withALanding = async <T>(landing: () => Promise<unknown>, f: () => Promise<T>): Promise<T> => {
+    const model: any = Invite
+    const original = model.updateOne
+    let once = false
+    model.updateOne = function (this: unknown, ...args: any[]) {
+      if (once || args[1]?.$set?.status !== 'revoked' || !args[1]?.$unset?.proposalId) return original.apply(model, args)
+      once = true
+      return { exec: async () => { await landing(); return original.apply(model, args).exec() } }
+    }
+    try {
+      return await f()
+    } finally {
+      model.updateOne = original
+    }
+  }
+
+  it('mend 2: a late revoke of the stray that lands as the renewal replaces it: the renewal is recorded once, the stray revoked and replaced, nothing logged', async () => {
+    const s = await aLinkedServer()
+    const m = await aMember(s)
+    const first = m.offer()
+    expect((await revoke(s, m.by(first.offerId))).body?.code).toBe('unknown_proposal')
+    const stray = await propose(s, first)
+    const renewal = m.offer({ replacesOfferId: first.offerId })
+    // What a 500 logs (the app's onError: `logger.error`), and any console error.
+    const logged: unknown[][] = []
+    const log: any = logger
+    const [logError, consoleError] = [log.error, console.error]
+    log.error = (...a: unknown[]) => { logged.push(a) }
+    console.error = (...a: unknown[]) => { logged.push(a) }
+    let late: any
+    let two: any
+    try {
+      two = await withALanding(async () => { late = await revoke(s, m.by(first.offerId)) }, () => propose(s, renewal))
+    } finally {
+      log.error = logError
+      console.error = consoleError
+    }
+    expect(late).toEqual(REVOKED)
+    expect([two.status, two.body?.state, two.body?.inviteId === stray.body.inviteId]).toEqual([200, 'recorded', false])
+    expect(logged).toEqual([])
+    // The stray: revoked by its revoke, and replaced; the renewal: the membership's one live row.
+    const old = await rowOf(stray.body.inviteId)
+    expect([old.status, old.proposalId, String(old.replacedProposalId), String(old.offerId)]).toEqual(['revoked', undefined, m.id, first.offerId])
+    const renewed = await rowOf(two.body.inviteId)
+    expect([renewed.status, String(renewed.proposalId), String(renewed.offerId), renewed.useCount]).toEqual(['active', m.id, renewal.offerId, 0])
+    expect(await Invite.countDocuments({ orgId: s.oid })).toBe(2)
+    // Its retry is its repeat, and its revoke revokes it.
+    expect((await propose(s, renewal)).body?.inviteId).toBe(two.body.inviteId)
+    expect(await revoke(s, m.by(renewal.offerId))).toEqual(REVOKED)
+    expect(await Invite.countDocuments({ orgId: s.oid })).toBe(2)
+  })
+
+  it('mend 2: a round that goes again and meets a change again is answered proposal_busy (503), in our words, and records nothing', async () => {
+    const s = await aLinkedServer()
+    const m = await aMember(s)
+    const first = m.offer()
+    const stray = await propose(s, first)
+    const renewal = m.offer({ replacesOfferId: first.offerId })
+    // Every update of the stray finds it changed: the first round and the one after both go again.
+    const model: any = Invite
+    const original = model.updateOne
+    model.updateOne = function (this: unknown, ...args: any[]) {
+      if (args[1]?.$set?.status === 'revoked' && args[1]?.$unset?.proposalId) return { exec: async () => ({ matchedCount: 0, modifiedCount: 0 }) }
+      return original.apply(model, args)
+    }
+    let two: any
+    try {
+      two = await propose(s, renewal)
+    } finally {
+      model.updateOne = original
+    }
+    expect([two.status, two.body?.code]).toEqual([503, 'proposal_busy'])
+    expect(two.body?.message).toContain('send it again')
+    expect(await rowOf(stray.body.inviteId)).toMatchObject({ status: 'active', proposalId: asId(m.id) })
+    expect(await Invite.countDocuments({ orgId: s.oid })).toBe(1)
+    // Sent again with nothing in its way, it is recorded.
+    const three = await propose(s, renewal)
+    expect([three.status, three.body?.state]).toEqual([200, 'recorded'])
   })
 
   it('mend 1 (F2): a replacesOfferId naming an older offer, another membership\'s, one accepted, or a plain invitation\'s changes nothing', async () => {
