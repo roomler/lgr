@@ -80,10 +80,11 @@ export type OwnedModel = keyof typeof SERVER_OWNED
  */
 export const DECLARED_SERVER_OWNED = {
   // `POST /:id/post` and `/void` set the status and the stamps; the postings make the key and the hash. #1459: an
-  // automatic posting held as a draft says why (`heldBack`), and posting it clears that.
+  // automatic posting held as a draft says why (`heldBack`), and posting it clears that. #1465: the fiscal period is
+  // the one of the entry's day, on `POST` as on `PUT`.
   JournalEntry: {
     controller: 'api/src/accounting/controllers/journal.controller.ts',
-    fields: ['status', 'createdBy', 'postedBy', 'postedAt', 'postingKey', 'postingHash', 'heldBack'],
+    fields: ['status', 'createdBy', 'postedBy', 'postedAt', 'postingKey', 'postingHash', 'heldBack', 'fiscalPeriodId'],
   },
 } as const satisfies Record<string, { controller: string; fields: readonly string[] }>
 

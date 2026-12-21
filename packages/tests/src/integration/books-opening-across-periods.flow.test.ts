@@ -19,8 +19,9 @@ import { localDayEnd } from 'services/biz/local-day'
  * is drawn inside one financial year (`books-ledger.ts#readingOf`):
  *
  * - a period across an imported opening with anything booked before it (December to January, 31 December - 1 January)
- *   is REFUSED in every book, 422 `period_crosses_opening` in our words: from its first day it would count December
- *   twice, and from the opening it would drop December unsaid (review 1 of #1461);
+ *   is REFUSED in every book that adds up, 422 `period_crosses_opening` in our words: from its first day it would count
+ *   December twice, and from the opening it would drop December unsaid (review 1 of #1461). The document journal adds
+ *   nothing up and has no opening column: it reads such a period, every document of it (#1465);
  * - a period across an imported opening with nothing booked before it (the first year of books, read from December)
  *   starts at the opening: the opening is its opening column. Until #1459 its opening column was empty, and the
  *   opening, being no turnover, was nowhere;
@@ -103,11 +104,11 @@ async function columns(orgId: string, period: { from: string; to: string }) {
 }
 
 describe('#1459: a period across an imported opening is refused with entries before it, and starts at it without', () => {
-  it('a period across an imported opening (December to January) with December booked is refused in every book, in our words', async () => {
+  it('a period across an imported opening (December to January) with December booked is refused in every book that adds up, in our words; the document journal reads it', async () => {
     const b = await books('across-opening', 'books')
-    await b.post(d('2025-12-15'), b.cash, b.sales, 50)
+    await b.post(d('2025-12-15'), b.cash, b.sales, 50, { docType: 'invoice', docNumber: 'D-1' })
     await b.post(d('2026-01-01'), b.cash, b.capital, 1000, OPENING)
-    await b.post(d('2026-01-15'), b.cash, b.sales, 100)
+    await b.post(d('2026-01-15'), b.cash, b.sales, 100, { docType: 'invoice', docNumber: 'D-2' })
     const SPAN = { from: '2025-12-01', to: '2026-01-31' }
 
     const refusals = await Promise.all([
@@ -115,13 +116,18 @@ describe('#1459: a period across an imported opening is refused with entries bef
       captureRejection(analyticTrialBalance(b.orgId, SPAN, 'КАСИ')),
       captureRejection(mainBook(b.orgId, SPAN)),
       captureRejection(chronology(b.orgId, b.cash._id, SPAN, 10)),
-      captureRejection(documentJournal(b.orgId, SPAN, undefined, 10)),
     ])
     expect(refusals.map(e => [e instanceof PeriodCrossesOpeningError, e?.refusal?.statusCode, e?.refusal?.body]))
-      .toEqual(Array(5).fill([true, 422, REFUSAL_2026]))
+      .toEqual(Array(4).fill([true, 422, REFUSAL_2026]))
+
+    // #1465: the document journal has no opening column and adds nothing up: it reads the span, December and January.
+    const docs = await documentJournal(b.orgId, SPAN, undefined, 10)
+    expect([docs.truncated, docs.rows.map((r: any) => r.docNumber)]).toEqual([false, ['D-1', 'D-2']])
+    const report = await run(b, 'accounting-documents', { period: SPAN })
+    expect([report.status, report.json?.rows?.map((r: any) => [r.date, r.docNumber])]).toEqual([200, [['2025-12-15', 'D-1'], ['2026-01-15', 'D-2']]])
 
     // Through the routes: 422 with our words, never a 500, in the reports and in the books' own reading.
-    for (const id of ['accounting-trial-balance', 'accounting-analytic-balance', 'accounting-main-book', 'accounting-documents']) {
+    for (const id of ['accounting-trial-balance', 'accounting-analytic-balance', 'accounting-main-book']) {
       const res = await run(b, id, { period: SPAN, root: 'КЛИЕНТИ' })
       expect([id, res.status, res.json]).toEqual([id, 422, REFUSAL_2026])
     }

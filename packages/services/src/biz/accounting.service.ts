@@ -1,9 +1,9 @@
-import type { RepositoryRegistry } from 'dal'
+import type { Filter, RepositoryRegistry } from 'dal'
 import type { IAccount, IFiscalPeriod, IFiscalYear, IJournalEntry } from 'dal/entities'
 import { getRepos } from '../context.js'
 import { logger } from '../logger/logger.js'
 import { fiscalDayOf, fiscalRangeFilter } from '../utils/fiscal-range.js'
-import { isDuplicateKey } from './transaction.js'
+import { inTransaction, isDuplicateKey } from './transaction.js'
 import { localDayEnd, localDayOf, localDayStart, zoneOrBulgarian } from './local-day.js'
 import { openingStart, startsAt } from './accounting-books/opening.js'
 
@@ -130,11 +130,49 @@ export class PeriodClosedError extends JournalEntryRefusedError {
 }
 
 /**
- * The reversal of a held entry is held until its original is posted (#1459, `auto-journal.service.ts#holdOf`): posted
- * first, it would undo in the books what is not in them yet.
+ * The reversal of a held entry is held until its original is posted (#1459, `auto-journal.service.ts#createReversalEntry`):
+ * posted first, it would undo in the books what is not in them yet.
  */
 export class OriginalHeldError extends JournalEntryRefusedError {
   readonly code = 'original_held'
+}
+
+/**
+ * The reversal of a held entry is dated before its original (#1465): the original, a draft, was dated again after it.
+ * Posted so, the books would hold an undoing before what it undoes, and a period between the two would show neither.
+ */
+export class ReversalBeforeOriginalError extends JournalEntryRefusedError {
+  readonly code = 'reversal_before_original'
+}
+
+/**
+ * #1465: the reversals held for an entry (`original_held`, `auto-journal.service.ts#createReversalEntry`), which go the
+ * way it goes. A draft deleted or voided, or an entry voided, is out of the books for good, and its reversal, posted,
+ * would undo what is in none: it was refused for ever, and listed on the journal's banner for ever.
+ */
+const heldFor = (orgId: string, originalId: string): Filter<IJournalEntry> =>
+  ({ orgId, status: 'draft', 'heldBack.code': 'original_held', 'heldBack.originalId': originalId })
+/** What a void writes. */
+const VOIDED: Partial<IJournalEntry> = { status: 'voided' }
+
+/** A draft voided with the reversals held for it, in one transaction (#1465). False when it is no draft (any more). */
+export async function voidDraftEntry(orgId: string, entryId: string, repos?: RepositoryRegistry): Promise<boolean> {
+  const r = repos ?? getRepos()
+  return inTransaction(async session => {
+    const voided = await r.journalEntries.updateInOrg(entryId, orgId, VOIDED, { status: 'draft' }, { session })
+    if (voided) await r.journalEntries.updateMany(heldFor(orgId, entryId), VOIDED, { session })
+    return !!voided
+  })
+}
+
+/** A draft deleted with the reversals held for it, in one transaction (#1465). False when it is no draft (any more). */
+export async function deleteDraftEntry(orgId: string, entryId: string, repos?: RepositoryRegistry): Promise<boolean> {
+  const r = repos ?? getRepos()
+  return inTransaction(async session => {
+    const deleted = await r.journalEntries.deleteInOrg(entryId, orgId, { status: 'draft' }, { session })
+    if (deleted) await r.journalEntries.deleteMany(heldFor(orgId, entryId), { session })
+    return deleted
+  })
 }
 
 /**
@@ -218,6 +256,13 @@ export async function postJournalEntry(entryId: string, userId: string, repos?: 
     if (original?.status !== 'posted') {
       throw new OriginalHeldError(`This entry reverses ${original?.entryNumber ?? 'an entry'}, which is not posted: post ${original?.entryNumber ?? 'it'} first.`)
     }
+    // #1465: and after it. The original, a draft until now, may have been dated again; days in the org's zone, as the
+    // reports read both.
+    const zone = zoneOrBulgarian((await r.orgs.findById(entry.orgId))?.settings?.timezone)
+    const [its, theirs] = [localDayOf(entry.date, zone), localDayOf(original.date, zone)]
+    if (theirs > its) {
+      throw new ReversalBeforeOriginalError(`This entry reverses ${original.entryNumber}, dated ${theirs}, after this entry's ${its}: date this entry ${theirs} or later, then post it.`)
+    }
   }
 
   // Claimed before the balances move: of two posts at once, one moves them and the other is refused. An automatic
@@ -247,7 +292,13 @@ export async function voidJournalEntry(entryId: string, repos?: RepositoryRegist
 
   const effects = balanceEffects(entry, await accountsOf(entry, r))
 
-  const updated = await r.journalEntries.updateInOrg(entryId, entry.orgId, { status: 'voided' } as any, { status: 'posted' })
+  // #1465: a reversal still held for it (made while it was held, `original_held`) goes with it, in the same transaction:
+  // posted, it would undo what is in the books no more.
+  const updated = await inTransaction(async session => {
+    const voided = await r.journalEntries.updateInOrg(entryId, entry.orgId, VOIDED, { status: 'posted' }, { session })
+    if (voided) await r.journalEntries.updateMany(heldFor(entry.orgId, entryId), VOIDED, { session })
+    return voided
+  })
   if (!updated) throw new JournalEntryRefusedError('Only posted entries can be voided')
 
   await r.accounts.adjustBalances(entry.orgId, Object.fromEntries(Object.entries(effects).map(([id, amount]) => [id, -amount])))

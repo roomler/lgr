@@ -573,3 +573,48 @@ entries made before #1452 are not re-periodised: the trial balance of a period r
     with nothing before the opening, the reversal of a held entry left plain, posted before its original, the banner
     newest first or on the UTC day, `PUT` keeping the period, the carried period read too, no year of a day without
     periods, the void unchecked, its 409 dropped, the retire throwing or reversing twice, `postingHealth` without `held`.
+
+## #1461's follow-ups: a withdrawn payment's reversal, a held reversal that follows its original, the document journal across an opening (2026-12-21, #1465)
+
+Review 2 of #1461 reasoned five holes from the code; each has a test now, written first where the review gave a
+sequence.
+
+- **A payment taken back in a closed period refused its invoice's attach for ever.** The cash settlement's retire keeps
+  such a payment's entry posted and undoes it by a reversal dated today, naming the invoice (`postingKey`
+  `retired:<id>`). `ownEntriesOf` took both for the invoice's own posting: the attach to a cash sale was refused ("void
+  its journal entry first") while the void was 409 `period_closed`. And an attach whose own retire found today closed
+  voided the held reversal as an own draft, leaving the payment in the books undone by nothing.
+  - ⚠ **A withdrawn payment's entry and its `retired:` reversal are the payment's, never the invoice's own posting**
+    (`cash-sale-invoice.service.ts#ownEntriesOf`, `cash-settlement.service.ts#RETIRED`): an entry keyed `retired:*` and
+    the entry its key names are left out, whatever state the reversal is in.
+- **A reversal held for its original (`original_held`) was stuck when the original went.** Its original deleted, or
+  voided (a draft by the retire or the attach, a posted entry by hand), posting it was refused for ever and the banner
+  listed it for ever. It goes the way its original goes now, in the same transaction: deleted with a deleted draft,
+  voided with a voided entry (a voided original stays as a trail, and so does its reversal, with its number).
+  - ⚠ **A draft entry is voided or deleted through `voidDraftEntry` / `deleteDraftEntry` (`accounting.service.ts`),
+    never a bare update or delete**: a reversal held for it goes with it, in one transaction. `voidJournalEntry` does the
+    same for a posted entry.
+- **A held reversal posted before its re-dated original.** The order guard read only that the original was posted. An
+  original dated again after its reversal is refused now, in our words: 409 `reversal_before_original`, "This entry
+  reverses JE-…, dated 2026-12-10, after this entry's 2026-12-05: date this entry 2026-12-10 or later, then post it."
+  Days in the org's zone; the same day posts.
+- **The document journal reads a span across an imported opening.** It has no opening column and adds nothing up, so
+  the refusal of #1459 guarded nothing there; the trial balances, the main book and the chronology keep it.
+- **`POST /journal` stored a body-named `fiscalPeriodId`** while the close check read the day and the list filtered by
+  the stored one. It takes the period of the entry's day now, as `PUT` does since #1461; the body schema no longer names
+  it, and `server-owned.ts#DECLARED_SERVER_OWNED` lists it, so a schema that names it again fails `unit/server-owned`.
+- **An undo that throws inside `retireAll` is only logged** (pre-existing, not changed): see the PR of #1465. The
+  payment's row is already gone from the document when its entry's undo runs, so a throw there leaves the entry in the
+  books with nothing listing it; in the attach the throw is not caught, and the attach answers 500 after the invoice is
+  attached. A held draft that records it needs a code of its own, and the write that records it can fail as the undo did.
+- Tests: `integration/cash-sale-attach.flow` (the review's sequence: October closed, the payment taken back, the
+  invoice offered and attached; today closed too, the held reversal stays held), `integration/period-closed-posting.flow`
+  (16: a draft by hand takes its day's period whatever its body names, and the list of that period holds it; the held
+  reversal deleted with its draft, voided with it by the retire, voided with it posted and voided by hand, left held by
+  another entry's delete; refused before its re-dated original, posted once dated on its day),
+  `integration/books-opening-across-periods.flow` (the document journal and its report read December - January).
+  Fifteen mutations, each turning one of them red: `retired:` entries not left out, the original they name counted, the
+  reversal counted, the held reversal voided as an own draft; the reversal left behind by a delete, a draft's void and
+  a posted entry's void, any original's reversal matched, the delete route and the retire back to a bare write; the
+  order unchecked, its 409 dropped; the document journal refused; `POST` honouring a body's period, a body schema
+  naming it.

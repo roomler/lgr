@@ -84,8 +84,9 @@ export class PeriodCrossesOpeningError extends ReportRefusal {
 /**
  * What a balance of the period reads (#1459): its days, from the imported opening it starts at.
  *
- * ⚠ **One rule for every book here: a period that crosses an imported opening is refused when anything is booked in
- * it before the opening** (`PeriodCrossesOpeningError`, 422), and otherwise starts at the opening. Nothing is dropped
+ * ⚠ **One rule for every book here that adds up (all but the document journal, #1465): a period that crosses an imported
+ * opening is refused when anything is booked in it before the opening** (`PeriodCrossesOpeningError`, 422), and
+ * otherwise starts at the opening. Nothing is dropped
  * unsaid: an opening restates what the year before ended with, so the period's days before it are either empty or in
  * the opening column already, and counted again as turnover they would be there twice. With nothing booked before it
  * (the first year of books, its period beginning in the year before) the opening is the opening column and the
@@ -419,11 +420,11 @@ export async function chronology(orgId: string, accountId: ObjectId, period: Boo
 
 /**
  * Журнал на документите: one row a document, with what the document itself says it is for. Its period is every day of
- * it, and refused across an imported opening as every book is (`readingOf`): one book of a year, one period.
+ * it, across an imported opening too (#1465): it has no opening column and adds nothing up, so no day of it is counted
+ * twice or dropped, and the refusal every other book keeps (`readingOf`) has nothing to guard here.
  */
 export async function documentJournal(orgId: string, period: BooksPeriod, docType: string | undefined, cap: number) {
   const org = oid(orgId)
-  await readingOf(org, period)
   const days = await daysOf(org, period)
   const rows = await JournalEntry.aggregate([
     { $match: { orgId: org, ...POSTED_BOOKS, date: { $gte: days.from, $lte: days.to }, docType: docType ?? { $exists: true } } },

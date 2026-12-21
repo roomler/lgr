@@ -32,6 +32,8 @@ import { Account, FiscalPeriod, FiscalYear, Journal, JournalEntry, Org, PostingJ
  * - **The reversal of a held entry is held too**, naming it, listed after it, and posted after it.
  * - **A void into a closed period is refused** (409 `period_closed`); the automatic retire of a counter payment undoes
  *   a closed period's entry by a reversal dated today instead (held if today's period is closed).
+ * - #1465: **a draft made by hand takes its day's period**, whatever its body names; **a reversal held for an entry
+ *   follows it** (deleted with its deleted draft, voided with it voided), and **posts only on or after its day**.
  *
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
@@ -170,30 +172,49 @@ describe('#1459: a post by hand', () => {
     const posted = await w.call('POST', `/accounting/journal/${id}/post`)
     expect([posted.status, posted.json.journalEntry.status, await balanceOf(w.cash)]).toEqual([200, 'posted', 10])
 
-    // A draft that carries the closed November, named in its body, and is dated 6 December posts too: only its day counts.
-    const named = await w.call('POST', '/accounting/journal', {
+    // A draft that carries the closed November, as one made before #1465 with it named in its body, and is dated 6
+    // December posts too: only its day counts.
+    const named = await createTestJournalEntry(w.org._id, w.november as any, w.user._id, {
+      date: new Date('2026-12-06T00:00:00.000Z'), status: 'draft', totalDebit: 5, totalCredit: 5, lines: [
+        { accountId: w.cash._id, debit: 5, credit: 0, currency: 'EUR', exchangeRate: 1, baseDebit: 5, baseCredit: 0 },
+        { accountId: w.revenue._id, debit: 0, credit: 5, currency: 'EUR', exchangeRate: 1, baseDebit: 0, baseCredit: 5 },
+      ],
+    } as any)
+    expect(String((await w.entry(named.id)).fiscalPeriodId)).toBe(w.november)
+    expect((await w.call('POST', `/accounting/journal/${named.id}/post`)).status).toBe(200)
+  })
+
+  it("#1465: a draft made by hand takes its day's period, whatever period its body names", async () => {
+    const w = await world()
+    await w.setPeriod(w.november, 'closed')
+    const made = await w.call('POST', '/accounting/journal', {
       date: '2026-12-06', fiscalPeriodId: w.november, description: 'Named into November', lines: [
         { accountId: String(w.cash._id), debit: 5, credit: 0 },
         { accountId: String(w.revenue._id), debit: 0, credit: 5 },
       ],
     })
-    expect(String((await w.entry(named.json.journalEntry.id)).fiscalPeriodId)).toBe(w.november)
-    expect((await w.call('POST', `/accounting/journal/${named.json.journalEntry.id}/post`)).status).toBe(200)
+    expect(made.status).toBe(200)
+    const december = await ensureFiscalPeriod(w.orgId, new Date('2026-12-06T00:00:00.000Z'))
+    expect(String((await w.entry(made.json.journalEntry.id)).fiscalPeriodId)).toBe(String(december))
+    // And the list of December's period holds it, November's does not.
+    const listed = async (period: string) => (await w.call('GET', `/accounting/journal?fiscalPeriodId=${period}`)).json.journalEntries.map((e: any) => String(e.id ?? e._id))
+    expect([await listed(String(december)), await listed(w.november)]).toEqual([[String(made.json.journalEntry.id)], []])
+    expect((await w.call('POST', `/accounting/journal/${made.json.journalEntry.id}/post`)).status).toBe(200)
   })
 
   it('dated in a year typed by hand and closed, which has no periods, is refused naming the year', async () => {
     const w = await world()
     await FiscalYear.create({ orgId: w.org._id, name: 'FY 2024', startDate: new Date('2024-01-01T00:00:00.000Z'), endDate: new Date('2024-12-31T00:00:00.000Z'), status: 'closed' })
-    // A period named in the body: none is made for the draft's day, so the year's own dates are what hold it.
-    const made = await w.call('POST', '/accounting/journal', {
-      date: '2024-06-10', fiscalPeriodId: w.november, description: 'Typed into a closed year', lines: [
-        { accountId: String(w.cash._id), debit: 10, credit: 0 },
-        { accountId: String(w.revenue._id), debit: 0, credit: 10 },
+    // A draft that carries another period, as one made before #1465 with it named in its body: none is made for its
+    // day, so the year's own dates are what hold it.
+    const made = await createTestJournalEntry(w.org._id, w.november as any, w.user._id, {
+      date: new Date('2024-06-10T00:00:00.000Z'), status: 'draft', totalDebit: 10, totalCredit: 10, lines: [
+        { accountId: w.cash._id, debit: 10, credit: 0, currency: 'EUR', exchangeRate: 1, baseDebit: 10, baseCredit: 0 },
+        { accountId: w.revenue._id, debit: 0, credit: 10, currency: 'EUR', exchangeRate: 1, baseDebit: 0, baseCredit: 10 },
       ],
-    })
-    expect(made.status).toBe(200)
+    } as any)
     expect(await FiscalPeriod.countDocuments({ orgId: w.org._id, startDate: { $lte: new Date('2024-06-10T12:00:00.000Z') }, endDate: { $gte: new Date('2024-06-10T00:00:00.000Z') } })).toBe(0)
-    const refused = await w.call('POST', `/accounting/journal/${made.json.journalEntry.id}/post`)
+    const refused = await w.call('POST', `/accounting/journal/${made.id}/post`)
     expect([refused.status, refused.json]).toEqual([409, { code: 'period_closed', message: 'The fiscal year FY 2024 is closed: nothing is posted into it until it is open again.' }])
   })
 })
@@ -370,5 +391,67 @@ describe('#1459: an automatic posting into a closed period waits as a draft, wit
     expect((await banner()).heldEntries.map((e: any) => e.id)).toEqual([String(reversal.id)])
     const posted = await w.call('POST', `/accounting/journal/${reversal.id}/post`)
     expect([posted.status, (await w.entry(reversal.id)).heldBack, (await banner()).held]).toEqual([200, undefined, 0])
+  })
+})
+
+describe('#1465: the reversal held for an entry follows it', () => {
+  /** A November valuation held in its closed period, and its reversal held for it in an open December, on `day`. */
+  async function heldPair(w: World, day = '2026-12-05') {
+    const movement = (n: number) => ({ id: new mongoose.Types.ObjectId().toString(), type: 'receipt', movementNumber: `MV-${n}`, toWarehouseId: String(w.main._id), createdBy: String(w.user._id) })
+    await w.setPeriod(w.november, 'closed')
+    const original: any = await createMovementValuationEntry(w.orgId, movement(1), [{ productId: String(w.bolt._id), quantity: 2, unitCost: 5 }], new Date('2026-11-20T10:00:00.000Z'))
+    const reversal: any = await createMovementReversalEntry(w.orgId, { ...movement(2), date: new Date(`${day}T10:00:00.000Z`) }, original)
+    expect([(await w.entry(original.id)).heldBack?.code, (await w.entry(reversal.id)).heldBack?.code]).toEqual(['period_closed', 'original_held'])
+    return { original, reversal }
+  }
+  const banner = async (w: World) => (await w.call('GET', '/accounting/journal/postings')).json
+
+  it('its original draft deleted by hand: the reversal is deleted with it, and the banner lists neither', async () => {
+    const w = await world()
+    const { original, reversal } = await heldPair(w)
+    expect((await banner(w)).held).toBe(2)
+    expect((await w.call('DELETE', `/accounting/journal/${original.id}`)).status).toBe(200)
+    expect([await w.entry(original.id), await w.entry(reversal.id), (await banner(w)).held]).toEqual([null, null, 0])
+  })
+
+  it('its original draft voided (a withdrawn payment\'s retire): the reversal is voided with it', async () => {
+    const w = await world()
+    const { original, reversal } = await heldPair(w)
+    await retireAutomaticPayments([{ journalEntryId: original.id }])
+    expect([(await w.entry(original.id)).status, (await w.entry(reversal.id)).status, (await banner(w)).held]).toEqual(['voided', 'voided', 0])
+  })
+
+  it('its original posted once reopened, then voided by hand: the reversal still held for it is voided with it', async () => {
+    const w = await world()
+    const { original, reversal } = await heldPair(w)
+    await w.setPeriod(w.november, 'open')
+    expect((await w.call('POST', `/accounting/journal/${original.id}/post`)).status).toBe(200)
+    expect((await w.call('POST', `/accounting/journal/${original.id}/void`)).status).toBe(200)
+    expect([(await w.entry(original.id)).status, (await w.entry(reversal.id)).status, (await banner(w)).held]).toEqual(['voided', 'voided', 0])
+  })
+
+  it('another entry deleted or voided leaves it held', async () => {
+    const w = await world()
+    const { reversal } = await heldPair(w)
+    const other = await handDraft(w, '2026-12-07')
+    expect((await w.call('DELETE', `/accounting/journal/${other}`)).status).toBe(200)
+    expect([(await w.entry(reversal.id)).status, (await w.entry(reversal.id)).heldBack?.code]).toEqual(['draft', 'original_held'])
+  })
+
+  it('its original dated again after it: posting it is refused in our words until it is dated on or after its original', async () => {
+    const w = await world()
+    const { original, reversal } = await heldPair(w)
+    // The accountant moves the held original out of the closed November into an open December, after its reversal.
+    expect((await w.call('PUT', `/accounting/journal/${original.id}`, { date: '2026-12-10' })).status).toBe(200)
+    expect((await w.call('POST', `/accounting/journal/${original.id}/post`)).status).toBe(200)
+    const early = await w.call('POST', `/accounting/journal/${reversal.id}/post`)
+    expect([early.status, early.json]).toEqual([409, {
+      code: 'reversal_before_original',
+      message: `This entry reverses ${original.entryNumber}, dated 2026-12-10, after this entry's 2026-12-05: date this entry 2026-12-10 or later, then post it.`,
+    }])
+    expect((await w.entry(reversal.id)).status).toBe('draft')
+    // Dated on its original's day, it posts.
+    expect((await w.call('PUT', `/accounting/journal/${reversal.id}`, { date: '2026-12-10' })).status).toBe(200)
+    expect((await w.call('POST', `/accounting/journal/${reversal.id}/post`)).status).toBe(200)
   })
 })

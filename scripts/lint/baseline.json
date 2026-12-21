@@ -332,7 +332,7 @@
     "lgr/no-as-any": 5
   },
   "packages/services/src/biz/accounting.service.ts": {
-    "lgr/no-as-any": 11
+    "lgr/no-as-any": 10
   },
   "packages/services/src/biz/address/org-address.service.ts": {
     "lgr/no-as-any": 1
@@ -388,10 +388,10 @@
     "lgr/catch-drops-error": 1
   },
   "packages/services/src/biz/cash-sale-invoice.service.ts": {
-    "lgr/no-as-any": 41
+    "lgr/no-as-any": 40
   },
   "packages/services/src/biz/cash-settlement.service.ts": {
-    "lgr/no-as-any": 4
+    "lgr/no-as-any": 3
   },
   "packages/services/src/biz/cloud-storage.service.ts": {
     "lgr/no-as-any": 1
