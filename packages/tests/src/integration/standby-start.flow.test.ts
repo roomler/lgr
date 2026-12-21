@@ -19,7 +19,7 @@ import { mongoose } from 'db/connection'
 import { checksumOf, COLLECTION } from 'migrations/runner'
 import { MIGRATIONS } from 'migrations/registry'
 import { startNode, startReplSet, type Node } from '../two-node/harness'
-import { apiModeFromEnv, isStandby, standbyRefusal, startAs } from '../../../api/src/front/standby'
+import { apiModeFromEnv, isStandby, serve, standbyRefusal, startAs, type ServeSteps } from '../../../api/src/front/standby'
 
 const { MongoClient, ObjectId } = mongoose.mongo
 type Client = InstanceType<typeof MongoClient>
@@ -78,17 +78,20 @@ async function watch(name: string): Promise<{ stop: () => Promise<string[]> }> {
   }
 }
 
+const NODE_ID = 'master-standbyflowtest23'
+
 /** A master started as the supervisor starts a standby beside the API that serves. */
-async function standby(name: string, socket: string): Promise<Node> {
+async function standby(name: string, socket: string, env: Record<string, string> = {}): Promise<Node> {
   return startNode('master', scratch, {
     mongoUri: mongo.getUri(name),
     env: {
+      ...env,
       LGR_API_MODE: 'standby',
       LGR_FRONT_SECRET: SECRET,
       LGR_CONTROL_SOCKET: socket,
       LGR_MIGRATIONS_CONTRACT: 'hold',
       LGR_SERVER_VERSION: VERSION,
-      LGR_NODE_ID: 'master-standbyflowtest23',
+      LGR_NODE_ID: NODE_ID,
       LGR_STOP_WAIT_MS: '3000',
     },
     probeHeaders: FRONT,
@@ -194,10 +197,132 @@ describe('B51: an API started as a standby', () => {
   }, 240_000)
 })
 
+/**
+ * B51 step 3 (the design's step 10, row 10): the supervisor's word to serve, on the control socket, to a real master
+ * started as a standby.
+ */
+describe('B51: told to serve', () => {
+  test('it serves at its word, with no scheduler started and no device opened before it; then its schedulers', async () => {
+    const name = 'standby-serve'
+    await versionBefore(name)
+    const db = client.db(name)
+    const socket = join(scratch, 'c.sock')
+    const node = await standby(name, socket)
+    let stopped = false
+    try {
+      expect((await fetch(`${node.url}/api/auth/me`, { headers: FRONT })).status).toBe(503)
+      await Bun.sleep(1500)
+      const before = await (await control(socket, '/status')).json() as any
+      expect(before.schedulers).toEqual([])
+
+      const told = Date.now()
+      const res = await control(socket, '/serve', { method: 'POST' })
+      const word = await res.json() as any
+      // The design's budget is 30 s from the word to serve to the word that it serves (row 10).
+      console.log(`B51 serve: it said that it serves ${Date.now() - told} ms after it was told (${JSON.stringify(word.took)})`)
+      expect(Date.now() - told).toBeLessThan(30_000)
+      expect(res.status).toBe(200)
+      expect(word).toMatchObject({ serving: true, version: VERSION, migrations: { applied: [], caughtUp: [] } })
+      // Nothing started and nothing opened before the word: an API ended before it holds no device and runs no job.
+      expect(word.atWord).toEqual({ schedulers: 0, devicesOpen: 0 })
+      // The indexes its standby built none of: built before the word.
+      expect((await db.collection('fiscaldevices').indexes()).map(i => i.name)).toEqual(expect.arrayContaining(['orgId_1_deviceNumber_1']))
+
+      // After the word: it answers everything, its writers are given, its schedulers start.
+      expect((await fetch(`${node.url}/api/auth/me`, { headers: FRONT })).status).not.toBe(503)
+      expect((await control(socket, '/migrations/release', { method: 'POST' })).status).toBe(200)
+      let status: any
+      for (let i = 0; i < 100; i++) {
+        status = await (await control(socket, '/status')).json()
+        if (status.schedulers.length) break
+        await Bun.sleep(100)
+      }
+      expect(status.standby).toBeUndefined()
+      expect(status.schedulers.length).toBeGreaterThan(5)
+      // Asked again: it serves.
+      expect(await (await control(socket, '/serve', { method: 'POST' })).json()).toMatchObject({ serving: true })
+      await stopThrough(socket, node)
+      stopped = true
+    } finally {
+      if (!stopped) await node.stop()
+    }
+  }, 240_000)
+
+  test('with a step that waits and is not marked it does not serve: it stays a standby, and starts nothing', async () => {
+    const name = 'standby-serve-waits'
+    const last = MIGRATIONS[MIGRATIONS.length - 1].id
+    await versionBefore(name, [last])
+    const changes = await watch(name)
+    const socket = join(scratch, 'd.sock')
+    const node = await standby(name, socket)
+    let stopped = false
+    try {
+      const res = await control(socket, '/serve', { method: 'POST' })
+      expect(res.status).toBe(500)
+      const answer = await res.json() as any
+      expect(answer.serving).toBe(false)
+      expect(answer.error).toContain('switched to by a restart')
+      await Bun.sleep(1000)
+      const status = await (await control(socket, '/status')).json() as any
+      expect(status.standby.mode).toBe('standby')
+      expect(status.schedulers).toEqual([])
+      expect((await fetch(`${node.url}/api/auth/me`, { headers: FRONT })).status).toBe(503)
+      await stopThrough(socket, node)
+      stopped = true
+    } finally {
+      if (!stopped) await node.stop()
+    }
+    expect(await changes.stop()).toEqual([])
+  }, 240_000)
+
+  test('its order: the marked steps, the checks, the indexes, the writers, the word; only then what follows it', async () => {
+    const said: string[] = []
+    const log = { info: () => undefined, error: () => undefined }
+    let following!: () => void
+    const followed = new Promise<void>(resolve => { following = resolve })
+    const steps = (fail?: string): ServeSteps => ({
+      migrate: async () => { said.push(`migrate ${isStandby()}`); return fail === 'waits' ? { applied: [], waiting: ['0099-x'] } : { applied: [], caughtUp: ['0098-y'] } },
+      checks: async () => { said.push('checks'); if (fail === 'checks') throw new Error('the journal could not be read') },
+      indexes: async () => { said.push('indexes') },
+      handlers: () => { said.push(`handlers ${isStandby()}`) },
+      atWord: async () => { said.push('atWord'); return { schedulers: 0, devicesOpen: 0 } },
+      afterWord: async () => { said.push(`after the word ${isStandby()}`); following() },
+    })
+    try {
+      for (const fail of ['waits', 'checks']) {
+        startAs({ LGR_API_MODE: 'standby' })
+        said.length = 0
+        const answer = await serve(steps(fail), log)
+        expect(answer.serving).toBe(false)
+        expect(isStandby()).toBe(true)
+        expect(said).not.toContain('handlers true')
+        expect(said.some(s => s.startsWith('after the word'))).toBe(false)
+      }
+      startAs({ LGR_API_MODE: 'standby' })
+      said.length = 0
+      const asked = serve(steps(), log)
+      // Asked again while it runs: the same serve.
+      expect(serve(steps(), log)).toBe(asked)
+      const answer = await asked
+      expect(answer).toMatchObject({ serving: true, atWord: { schedulers: 0, devicesOpen: 0 }, migrations: { applied: [], caughtUp: ['0098-y'] } })
+      // The answer is out before anything follows the word.
+      expect(said).toEqual(['migrate true', 'checks', 'indexes', 'atWord', 'handlers true'])
+      await followed
+      expect(said.at(-1)).toBe('after the word false')
+      expect(await serve(steps(), log)).toMatchObject({ serving: true })
+      expect(said.filter(s => s.startsWith('migrate')).length).toBe(1)
+    } finally {
+      startAs({})
+    }
+  })
+})
+
 describe('B51: the word that makes a standby, and what it answers', () => {
-  test('LGR_API_MODE=standby stands by; no word is the start as before; a word it does not know stands by and is said', () => {
+  test('LGR_API_MODE=standby stands by; no word, or serve, is the start as before; a word it does not know stands by and is said', () => {
     expect(apiModeFromEnv({})).toEqual({ mode: 'serve' })
     expect(apiModeFromEnv({ LGR_API_MODE: '  ' })).toEqual({ mode: 'serve' })
+    expect(apiModeFromEnv({ LGR_API_MODE: 'serve' })).toEqual({ mode: 'serve' })
+    expect(apiModeFromEnv({ LGR_API_MODE: ' serve ' })).toEqual({ mode: 'serve' })
     expect(apiModeFromEnv({ LGR_API_MODE: 'standby' })).toEqual({ mode: 'standby' })
     expect(apiModeFromEnv({ LGR_API_MODE: 'serve-later' })).toEqual({ mode: 'standby', unknown: 'serve-later' })
   })

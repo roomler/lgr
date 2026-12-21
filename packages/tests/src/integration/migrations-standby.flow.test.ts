@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { mongoose } from 'db/connection'
-import { runMigrations, checksumOf, COLLECTION, WRITE_LAG_MS, MigrationChecksumError } from 'migrations/runner'
-import { besideNow, forgetStartMigrations, migrateAtStart, runMarkedAgain, startMigrationsHealth } from 'migrations/start'
+import { runMigrations, checksumOf, COLLECTION, WRITE_LAG_MS, MigrationChecksumError, MigrationLockError, finishMarked } from 'migrations/runner'
+import { besideNow, finishMarkedSteps, forgetStartMigrations, migrateAtStart, runMarkedAgain, startMigrationsHealth } from 'migrations/start'
 import type { Migration, MigrationContext } from 'migrations/types'
 import { captureRejection } from '../helpers/capture-rejection'
 
@@ -28,7 +28,7 @@ afterEach(async () => {
 })
 
 const db = () => mongoose.connection.db!
-const recorded = async () => (await db().collection(COLLECTION).find({ _id: { $ne: '__lock__' as any } }).sort({ _id: 1 }).toArray()).map(r => String(r._id))
+const recorded = async () => (await db().collection(COLLECTION).find({ _id: { $nin: ['__lock__', '__beside_lock__'] as any } }).sort({ _id: 1 }).toArray()).map(r => String(r._id))
 const record = (id: string) => db().collection(COLLECTION).findOne({ _id: id as any }) as Promise<any>
 
 /** A migration that counts its runs, and keeps the `since` each was given. */
@@ -59,7 +59,37 @@ async function writesDuring(run: () => Promise<unknown>): Promise<string[]> {
 }
 
 describe('B51: the runner of a standby', () => {
-  it('runs the marked steps only: a contract step is held, a step not marked waits, and every step after it with it', async () => {
+  it('runs the marked steps only, under a lock of their own, and holds a contract step', async () => {
+    const ran: Array<{ id: string; since?: Date }> = []
+    const locks: string[] = []
+    const migrations = [
+      counting('0001-mark', ran, { beside: true }),
+      counting('0002-drop', ran, { contract: true }),
+      // What the database holds of the locks while a marked step runs.
+      { ...counting('0003-mark', ran, { beside: true }), async up(ctx: MigrationContext) { ran.push({ id: '0003-mark', since: ctx.since }); locks.push(...(await ctx.db.collection(COLLECTION).find({ _id: { $in: ['__lock__', '__beside_lock__'] } }).toArray()).map((l: any) => String(l._id))) } },
+    ]
+    let res!: Awaited<ReturnType<typeof runMigrations>>
+    // What it writes: its lock, and the records of the marked steps it ran (the stream sees writes: the next test's [] is no blind spot).
+    const writes = await writesDuring(async () => { res = await runMigrations({ db: db(), migrations, standby: true, appVersion: '0.1.20' }) })
+    expect(writes).toEqual(expect.arrayContaining(['insert _migrations', 'update _migrations', 'delete _migrations']))
+    expect(writes.every(w => w.endsWith(' _migrations'))).toBe(true)
+    expect(ran.map(r => r.id)).toEqual(['0001-mark', '0003-mark'])
+    expect(ran.every(r => r.since === undefined)).toBe(true)
+    expect(res.applied).toEqual(['0001-mark', '0003-mark'])
+    expect(res.held).toEqual(['0002-drop'])
+    expect(res.waiting).toEqual([])
+    // Its own lock, never the migrations' lock, which the version that serves takes at every start.
+    expect(locks).toEqual(['__beside_lock__'])
+    expect(await recorded()).toEqual(['0001-mark', '0003-mark'])
+    const rec = await record('0001-mark')
+    expect(rec.appVersion).toBe('0.1.20')
+    expect(rec.ranFrom).toBeInstanceOf(Date)
+    expect(rec.finishedAt).toBeUndefined()
+    expect(await record('__lock__')).toBeNull()
+    expect(await record('__beside_lock__')).toBeNull()
+  })
+
+  it('runs NOTHING while a step waits that is not marked: not the marked steps before it, nor any after it', async () => {
     const ran: Array<{ id: string; since?: Date }> = []
     const migrations = [
       counting('0001-mark', ran, { beside: true }),
@@ -70,20 +100,28 @@ describe('B51: the runner of a standby', () => {
       counting('0006-other', ran),
     ]
     let res!: Awaited<ReturnType<typeof runMigrations>>
-    // What it writes: the lock, and the records of the marked steps it ran (the stream sees writes: the next test's [] is no blind spot).
     const writes = await writesDuring(async () => { res = await runMigrations({ db: db(), migrations, standby: true, appVersion: '0.1.20' }) })
-    expect(writes).toEqual(expect.arrayContaining(['insert _migrations', 'update _migrations', 'delete _migrations']))
-    expect(writes.every(w => w.endsWith(' _migrations'))).toBe(true)
-    expect(ran.map(r => r.id)).toEqual(['0001-mark', '0003-mark'])
-    expect(ran.every(r => r.since === undefined)).toBe(true)
-    expect(res.applied).toEqual(['0001-mark', '0003-mark'])
+    expect(writes).toEqual([])
+    expect(ran).toEqual([])
+    expect(res.applied).toEqual([])
     expect(res.held).toEqual(['0002-drop'])
-    // 0005 is marked, but may rely on what 0004 would have done: it waits with it.
-    expect(res.waiting).toEqual(['0004-other', '0005-mark', '0006-other'])
-    expect(await recorded()).toEqual(['0001-mark', '0003-mark'])
-    const rec = await record('0001-mark')
-    expect(rec.appVersion).toBe('0.1.20')
-    expect(rec.ranFrom).toBeInstanceOf(Date)
+    // The update is a restart (row 7), whose run applies them all: every one this run would have run is said.
+    expect(res.waiting).toEqual(['0001-mark', '0003-mark', '0004-other', '0005-mark', '0006-other'])
+    expect(await besideNow({ db: db(), env: {}, migrations })).toEqual({ run: [], held: ['0002-drop'], waiting: res.waiting })
+  })
+
+  it('never waits for the migrations\' lock that the version that serves holds at its start', async () => {
+    const ran: Array<{ id: string; since?: Date }> = []
+    // A live run of another machine holds the migrations' lock: the version that serves, starting again.
+    await db().collection(COLLECTION).insertOne({ _id: '__lock__' as any, owner: 'other-host:4242:00000000-0000-4000-8000-000000000000', expiresAt: new Date(Date.now() + 600_000) })
+    const res = await runMigrations({ db: db(), migrations: [counting('0001-mark', ran, { beside: true })], standby: true, lockWaitMs: 500 })
+    expect(res.applied).toEqual(['0001-mark'])
+    expect((await record('__lock__')).owner).toBe('other-host:4242:00000000-0000-4000-8000-000000000000')
+    // A normal run of this version waits for the marked steps' lock, which a live standby holds.
+    await db().collection(COLLECTION).deleteOne({ _id: '__lock__' as any })
+    await db().collection(COLLECTION).insertOne({ _id: '__beside_lock__' as any, owner: 'other-host:4243:00000000-0000-4000-8000-000000000000', expiresAt: new Date(Date.now() + 600_000) })
+    const err = await captureRejection(runMigrations({ db: db(), migrations: [counting('0001-mark', ran, { beside: true })], lockWaitMs: 500 }))
+    expect(err).toBeInstanceOf(MigrationLockError)
     expect(await record('__lock__')).toBeNull()
   })
 
@@ -151,6 +189,8 @@ describe('B51: the runner of a standby', () => {
     expect(res).toEqual({ applied: ['0001-mark', '0002-other', '0003-drop'], alreadyApplied: [], held: [], reapplied: [], deferred: [] })
     expect(ran.map(r => r.id)).toEqual(['0001-mark', '0002-other', '0003-drop'])
     expect((await record('0001-mark')).ranFrom).toBeUndefined()
+    // Finished at once: the API of a normal run serves after it.
+    expect((await record('0001-mark')).finishedAt).toBeInstanceOf(Date)
     ran.length = 0
     expect((await runMigrations({ db: db(), migrations })).applied).toEqual([])
     expect(ran).toEqual([])
@@ -163,12 +203,12 @@ describe('B51: the start of a standby (migrations/start.ts)', () => {
     db: db(), scope: async () => ({}), log: () => {}, warn: () => {}, env, migrations, standby,
   })
 
-  it('says what it ran and what waits; its run again is the marked steps once more; a start that is no standby has none', async () => {
+  it('says what it ran and what waits; its run again is the marked steps once more, finished after it serves; a start that is no standby has none', async () => {
     const ran: Array<{ id: string; since?: Date }> = []
-    const migrations = [counting('0001-mark', ran, { beside: true }), counting('0002-drop', ran, { contract: true }), counting('0003-other', ran)]
+    const migrations = [counting('0001-mark', ran, { beside: true }), counting('0002-drop', ran, { contract: true })]
     await migrateAtStart(o(migrations, true))
     const h = startMigrationsHealth()!
-    expect(h.standby).toMatchObject({ applied: ['0001-mark'], caughtUp: [], waiting: ['0003-other'] })
+    expect(h.standby).toMatchObject({ applied: ['0001-mark'], caughtUp: [], waiting: [] })
     expect(h.held).toEqual(['0002-drop'])
     expect(h.heldBecause).toBe('confirmation')
 
@@ -177,7 +217,24 @@ describe('B51: the start of a standby (migrations/start.ts)', () => {
     expect(again.caughtUp).toEqual(['0001-mark'])
     expect(ran.map(r => r.id)).toEqual(['0001-mark'])
     expect(ran[0].since).toBeInstanceOf(Date)
-    expect(startMigrationsHealth()!.standby).toMatchObject({ applied: ['0001-mark'], caughtUp: ['0001-mark'], waiting: ['0003-other'] })
+    expect(startMigrationsHealth()!.standby).toMatchObject({ applied: ['0001-mark'], caughtUp: ['0001-mark'], waiting: [] })
+    // Unfinished until the API says that it serves; finished then, and never run again.
+    expect((await record('0001-mark')).finishedAt).toBeUndefined()
+    expect(await finishMarkedSteps({ db: db(), migrations })).toEqual(['0001-mark'])
+    expect((await record('0001-mark')).finishedAt).toBeInstanceOf(Date)
+    expect(startMigrationsHealth()!.standby!.finished).toEqual(['0001-mark'])
+    ran.length = 0
+    expect((await runMarkedAgain()).caughtUp).toEqual([])
+    expect(ran).toEqual([])
+
+    // A step that waits and is not marked at the start: nothing ran, and its run again runs nothing either.
+    forgetStartMigrations()
+    await clearCollections()
+    await migrateAtStart(o([...migrations, counting('0003-other', ran)], true))
+    expect(startMigrationsHealth()!.standby).toMatchObject({ applied: [], caughtUp: [], waiting: ['0001-mark', '0003-other'] })
+    expect((await runMarkedAgain()).waiting).toEqual(['0001-mark', '0003-other'])
+    expect(ran).toEqual([])
+    expect(await recorded()).toEqual([])
 
     forgetStartMigrations()
     await clearCollections()
@@ -185,6 +242,80 @@ describe('B51: the start of a standby (migrations/start.ts)', () => {
     expect(startMigrationsHealth()!.standby).toBeUndefined()
     const err = await captureRejection(runMarkedAgain())
     expect(String(err?.message)).toContain('did not start as a standby')
+  })
+})
+
+/**
+ * B51, the finish of a marked step (the review of steps 1 and 2): a marked step is finished only when an API carrying it
+ * begins to serve. A record with the mark is never run again, by anyone; one a standby ran and left without it is taken
+ * again from its `ranFrom` by ANY later run, a normal one too: a version switched to by a restart, after its handover
+ * was called off, fills what the version before wrote meanwhile.
+ */
+describe('B51: a marked step is finished only when an API carrying it serves', () => {
+  const C = 'b51_finish_fill'
+  const fill = (sink: Array<Date | undefined>): Migration => ({
+    id: '0001-fill-b', description: 'b from a', beside: true,
+    async up(ctx) {
+      sink.push(ctx.since)
+      await ctx.db.collection(C).updateMany({ b: { $exists: false }, ...(ctx.since ? ctx.sinceFilter!() : {}) }, [{ $set: { b: { $multiply: ['$a', 2] } } }])
+    },
+  })
+  afterEach(async () => { await db().collection(C).drop().catch(() => undefined) })
+
+  it('one a normal start applied, long ago, is never run again by a standby (the review\'s probe A)', async () => {
+    const sink: Array<Date | undefined> = []
+    await runMigrations({ db: db(), migrations: [fill(sink)], appVersion: '1.0' })
+    await db().collection(COLLECTION).updateOne({ _id: '0001-fill-b' as any }, { $set: { appliedAt: new Date(Date.now() - 200 * 86400_000) } })
+    sink.length = 0
+    const r = await runMigrations({ db: db(), migrations: [fill(sink)], appVersion: '1.5', standby: true })
+    expect(sink).toEqual([])
+    expect(r.caughtUp).toEqual([])
+    expect(r.alreadyApplied).toEqual(['0001-fill-b'])
+    // And a record from before the mark, a normal run's (no `ranFrom`), reads as finished too.
+    await db().collection(COLLECTION).updateOne({ _id: '0001-fill-b' as any }, { $unset: { finishedAt: '' } })
+    expect((await runMigrations({ db: db(), migrations: [fill(sink)], standby: true })).caughtUp).toEqual([])
+    expect(sink).toEqual([])
+  })
+
+  it('one a standby ran, whose handover was called off, is filled by the restart that switches to its version (the review\'s probe B)', async () => {
+    await db().collection(C).createIndex({ updatedAt: 1 })
+    await db().collection(C).insertMany(Array.from({ length: 10 }, (_, i) => ({ a: i, updatedAt: new Date(Date.now() - 86400_000) })))
+    const sink: Array<Date | undefined> = []
+    await runMigrations({ db: db(), migrations: [fill(sink)], appVersion: '1.1', standby: true })
+    expect(await db().collection(C).countDocuments({ b: { $exists: false } })).toBe(0)
+    // The version before goes on writing in the old shape (an insert that stamps no time field among them); the handover is called off.
+    await db().collection(C).insertMany(Array.from({ length: 5 }, (_, i) => ({ a: 100 + i, updatedAt: new Date() })))
+    await db().collection(C).insertOne({ a: 200 })
+    const ranFrom = (await record('0001-fill-b')).ranFrom as Date
+    // The version is switched to by a restart at the quiet gate: a normal start of 1.1.
+    sink.length = 0
+    const r = await runMigrations({ db: db(), migrations: [fill(sink)], appVersion: '1.1', contract: 'hold' })
+    expect(r.caughtUp).toEqual(['0001-fill-b'])
+    expect(sink).toEqual([new Date(ranFrom.getTime() - WRITE_LAG_MS)])
+    expect(await db().collection(C).countDocuments({ b: { $exists: false } })).toBe(0)
+    expect((await record('0001-fill-b')).finishedAt).toBeInstanceOf(Date)
+    // Finished: no later run, normal or standby, takes it again.
+    sink.length = 0
+    await runMigrations({ db: db(), migrations: [fill(sink)], appVersion: '1.1' })
+    await runMigrations({ db: db(), migrations: [fill(sink)], appVersion: '1.2', standby: true })
+    expect(sink).toEqual([])
+  })
+
+  it('one a standby ran and finished as its API began to serve is never run again; one left unfinished, by the next standby', async () => {
+    const sink: Array<Date | undefined> = []
+    await runMigrations({ db: db(), migrations: [fill(sink)], standby: true })
+    // An API ended before its word: unfinished, and the next standby takes it again.
+    sink.length = 0
+    expect((await runMigrations({ db: db(), migrations: [fill(sink)], standby: true })).caughtUp).toEqual(['0001-fill-b'])
+    expect(sink.length).toBe(1)
+    // The word, then the mark.
+    expect(await finishMarked({ db: db(), migrations: [fill(sink)] })).toEqual(['0001-fill-b'])
+    expect(await finishMarked({ db: db(), migrations: [fill(sink)] })).toEqual([])
+    sink.length = 0
+    const standby = await runMigrations({ db: db(), migrations: [fill(sink)], standby: true })
+    const normal = await runMigrations({ db: db(), migrations: [fill(sink)] })
+    expect([standby.caughtUp, normal.caughtUp]).toEqual([[], undefined])
+    expect(sink).toEqual([])
   })
 })
 

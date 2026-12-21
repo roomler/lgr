@@ -33,7 +33,7 @@ import { frontRefusal } from './front/front-guard.js'
 import { tunnelRouter } from './tunnel/router.js'
 import { startControlSocket, type ControlHandlers } from './front/control-socket.js'
 import { fiscalAnswer, gracefulStop, isStopping } from './front/graceful-stop.js'
-import { standbyRefusal, standbyStatus, startAs } from './front/standby.js'
+import { isStandby, serve, standbyRefusal, standbyStatus, startAs } from './front/standby.js'
 
 // B51: an API the supervisor starts beside the one that serves, on the same database, stands by until it is told to
 // serve, and writes nothing the version before cannot live with (`front/standby.ts`). Every `standby` below is a part
@@ -66,6 +66,9 @@ if (config.migrations.auto) {
     env: process.env,
     // B51: only the steps marked as safe beside the version that serves; what waits for a restart is said.
     standby,
+    // B51 (left by B46, FR-20.123): once the supervisor releases what this start held, the version is settled, and the
+    // unique indexes that waited for it are built.
+    afterRelease: async () => (await import('db/indexes/verify')).verifyIndexes({ settled: true }),
   })
 }
 
@@ -77,8 +80,10 @@ import { registerEventHandlers } from 'services/events/handlers'
 registerEventHandlers()
 
 // FR-20.51 (P3-7): a master whose database went back in time locks its legal series BEFORE it serves.
-// B51: not a standby. Each check may lock a series, a write, and the version that serves makes them each minute.
-if (config.node.role === 'master' && !standby) {
+// B51: not a standby, whose serve makes them before its word. Each check may lock a series, a write, and the version
+// that serves makes them each minute.
+async function legalSeriesChecks(): Promise<void> {
+  if (config.node.role !== 'master') return
   const { journalHwmTick, lanCloneTick } = await import('services/biz/home/series-lock.service')
   await journalHwmTick().catch(e => logger.error({ err: e?.message ?? String(e) }, 'Series lock: the journal\'s high-water mark could not be checked'))
   // The legal counters against their own mark, beside the database and on the backup drive (#549):
@@ -88,6 +93,7 @@ if (config.node.role === 'master' && !standby) {
   // A clone the supervisor saw on the shop's network before this start (AC 50).
   await lanCloneTick().catch(e => logger.error({ err: e?.message ?? String(e) }, 'Series lock: the clone record could not be read'))
 }
+if (!standby) await legalSeriesChecks()
 
 /**
  * Where the built SPA is (FR-24.21: one, `packages/web`). From the repository: `packages/web/dist`,
@@ -296,8 +302,8 @@ if (config.front.controlSocket && config.front.secret) {
         // FR-20.98–20.101 (P3-8): the last backup, the orgs fenced here, what waits for the internet.
         ...((await (await import('services/biz/node/master-health')).masterHealth().catch(() => null)) ?? {}),
         // B51: a standby's word, since when, its version and its check of itself, which the supervisor reads before it
-        // tells it to serve. Only on a standby: an API that serves says what it said before.
-        ...(standby ? { standby: await standbyStatus({ migrations: migrationsNow }) } : {}),
+        // tells it to serve. Only on a standby: an API that serves, one told to serve included, says what it said before.
+        ...(isStandby() ? { standby: await standbyStatus({ migrations: migrationsNow }) } : {}),
       }
     },
     // B44: the supervisor's ask each second while the API stops: the count in memory, nothing else.
@@ -305,6 +311,29 @@ if (config.front.controlSocket && config.front.secret) {
     stop: stopNow,
     // FR-20.18 (#350): the setup console's view of this server: the orgs homed here, the desktops paired.
     setup: async () => (await import('services/biz/node/setup-facts')).setupFacts(),
+    // B51 step 3: the supervisor's word to serve (`front/standby.ts#serve`), in the handover's hold. Every part named here.
+    serve: async () => ({ ...(await serve({
+      migrate: async () => (config.migrations.auto ? (await import('migrations/start')).runMarkedAgain() : null),
+      checks: legalSeriesChecks,
+      // Its standby built no index, and Mongoose builds a model's once: built now, before it serves.
+      indexes: async () => {
+        ;(await import('db/connection')).buildFromNowOn()
+        const failed = await (await import('db/indexes/verify')).buildDeclaredIndexes()
+        if (failed.length) logger.warn({ failed }, 'Told to serve: some declared indexes did not build (the verification says which)')
+      },
+      handlers: () => { Object.assign(handlers, serving) },
+      atWord: async () => ({
+        schedulers: (await import('services/scheduler/registry')).schedulerHealth().length,
+        devicesOpen: (await import('fiscal/fiscal-device.service')).getActiveDeviceIds().length,
+      }),
+      afterWord: async () => {
+        if (config.migrations.auto) {
+          await (await import('migrations/start')).finishMarkedSteps({ db: mongoose.connection.db! })
+            .catch((e: unknown) => logger.error({ err: e instanceof Error ? e.message : String(e) }, 'The marked migration steps could not be marked finished: the next run takes them again'))
+        }
+        await startTasksAndSchedulers()
+      },
+    }, logger)) }),
     ...(standby ? {} : serving),
   }
   const control = startControlSocket(config.front.controlSocket, config.front.secret, handlers)
@@ -585,8 +614,8 @@ async function startTasksAndSchedulers(): Promise<void> {
   ])
 }
 // B51: a standby starts no start-up task and no scheduler: no lease taken, no fiscal device opened (the time sync is
-// one), no index built by the verification, nothing written. The serve (B51 step 3) starts them only after its word
-// that it serves, so an API ended before that word holds nothing.
+// one), no index built by the verification, nothing written. Its serve (`front/standby.ts#serve`) starts them only
+// after its word that it serves, so an API ended before that word holds nothing.
 if (!standby) setTimeout(startTasksAndSchedulers, 100)
 
 // Graceful shutdown (FR-20.23): the same stop as the control socket's — the listener closes, an
