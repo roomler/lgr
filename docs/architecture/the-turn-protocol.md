@@ -251,6 +251,15 @@ The answer's `turn` field: `{ "step", "turn", "ack": true|false, "acted": true|f
   so at every ask, so no way of ending a turn (*Go on without it*, *End this till's turn*, `back`, `failed`, a crash)
   lets a till that did not pass carry another; the drops below only keep the record honest.
 
+  **What the stored `printerAnswered` means** (#1476 mend 3): a printer proof that COUNTS, never more. A
+  `device_status` proof sets it only when it counts at its own write (its till in `passed`, or holding a legacy turn
+  run out, whose pass that same compare-and-set writes); written at `started` it is kept with `printerAnswered: false`,
+  and the write that puts that till in `passed` (its verdict `passed`, a legacy hold ended as passed or run out) sets
+  it in the same write. A till skipped, ended, failed or gone back never sets it, and a drop clears both. So an API from
+  before #1476, which reads the flag raw (a pod of a rolling deploy, an image rolled back), never gives a till its turn
+  on a proof that counts for nobody. The hub itself still decides by the rule above at every ask (`printerProven`),
+  not by the flag. The proof's write is a compare-and-set on the record (`rev`), so a pass that races it reads again.
+
   | Proof (`printerProof.by`) | What it is | When it is written, and when it counts |
   |---|---|---|
   | `shell` | the verdict `passed` with `printerAnswered: true` (the check after an update, B57) | always; the stronger proof: it is recorded in the place of a `device_status` one, and never written over |
@@ -260,7 +269,9 @@ The answer's `turn` field: `{ "step", "turn", "ack": true|false, "acted": true|f
   its device's next answer under the version taken as the proof, at the first sale, status read or time sync after
   its `started`. The tills that wait `printer_unproven` are told at once (`desktop:update`, `by: "turn"`, section 7)
   when it counts: at its write by a till that passed, or at the verdict `passed` of the till whose proof it is; and
-  they ask again. A device that is off, unplugged or out of paper keeps them waiting with the words they had; *Go on
+  they ask again. A till that waits is kept with the LATEST answer it was told (mend 3): one that first waited
+  `turn_held` (during another till's install) and then `printer_unproven` is kept as `printer_unproven`, so it is told
+  too. A device that is off, unplugged or out of paper keeps them waiting with the words they had; *Go on
   without it* does not lift it, and a skipped till's proof does not count (section 5); a till without a device never
   waits for it. The Devices page's status read (`GET …/fiscal/device/:id/status`) is one of the commands that count:
   it goes through the counted printer too (#1476 mend 1).
@@ -545,7 +556,8 @@ again (#1434 mend 3).
   every 30 seconds is looked at: one that comes within 30 seconds of a look before its till's `started` waits for the
   next.
 - **A till that asks while the printer's proof is written may not be told** (#1476): it asks again after its
-  `retryAfterSec` (60), and is answered by the proof then.
+  `retryAfterSec` (60), and is answered by the proof then. Only that race: a till already waiting, whatever it was told
+  first, is kept with its latest answer and told (mend 3).
 - **A device till that did not pass holds the next device till** (#1476 mend 2, as for a failed one before it): skipped
   by *Go on without it* or its turn ended by *End this till's turn*, its device's proof counts for nobody, and the next
   till with a device waits `printer_unproven` until a printer answers on a till in `passed`, or a shell says

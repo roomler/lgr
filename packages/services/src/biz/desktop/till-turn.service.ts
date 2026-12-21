@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto'
 import { Desktop, DesktopRollout, type IDesktopRollout, type IRolloutTurn } from 'db/models'
 import { homeScope } from 'db/home/home'
 import { mongoose } from 'db/connection'
-import { QUERY_TIME_LIMIT_MS } from 'db/plugins/query-time-limit'
 import { logger } from '../../logger/logger.js'
 import { isUpgrade, meetsMinimum } from './version'
 import type { TillSells, TillSellsReason } from './till-sells.service'
@@ -359,7 +358,7 @@ async function turnsElsewhere(r: IDesktopRollout, now: number): Promise<{ held: 
 /** The free turns of other records cleared, each on its record as read: false when one changed meanwhile. */
 async function clearFree(rows: IDesktopRollout[], now: number): Promise<boolean> {
   for (const x of rows) {
-    if (!(await writeIf(x, { turn: null }, passOfFreed(x.turn, now), { 'turn.name': x.turn?.name }))) return false
+    if (!(await writeIf(x, { turn: null, ...proofOfFreed(x, now) }, passOfFreed(x.turn, now), { 'turn.name': x.turn?.name }))) return false
   }
   return true
 }
@@ -369,12 +368,25 @@ async function waitsNoMore(orgId: unknown, desktopId: unknown): Promise<void> {
   await DesktopRollout.updateMany({ orgId, 'waiting.desktopId': desktopId }, { $pull: { waiting: { desktopId } } })
 }
 
-/** The till told to wait, kept so that it is told at once when the turn is free. */
+/**
+ * The till told to wait, kept so that it is told at once when the turn is free. #1476 mend 3 (ruling 1): a till already
+ * waiting keeps the LATEST answer it was told, its reason and its time: one that first waited `turn_held` and was later
+ * told `printer_unproven` is kept as `printer_unproven`, so the proof that lifts that hold tells it at once
+ * (`provePrinterByDevice` tells only the `printer_unproven` waiters). Moves no `rev`, as before.
+ */
 async function keepWaiting(r: IDesktopRollout, desktopId: unknown, reason: string, now: number): Promise<void> {
-  await DesktopRollout.updateOne(
-    { _id: r._id, orgId: r.orgId, 'waiting.desktopId': { $ne: desktopId } },
+  const at = { _id: r._id, orgId: r.orgId }
+  const latest = () => DesktopRollout.updateOne(
+    { ...at, 'waiting.desktopId': desktopId },
+    { $set: { 'waiting.$.reason': reason, 'waiting.$.since': new Date(now) } },
+  )
+  if ((await latest()).matchedCount) return
+  const added = await DesktopRollout.updateOne(
+    { ...at, 'waiting.desktopId': { $ne: desktopId } },
     { $push: { waiting: { desktopId, since: new Date(now), reason } } },
   )
+  // Pushed by another ask of the same till meanwhile: this answer is the latest.
+  if (!added.matchedCount) await latest()
 }
 
 export const listed = (list: Array<{ desktopId: unknown }> | undefined, id: unknown) => !!list?.some(t => same(t.desktopId, id))
@@ -394,9 +406,28 @@ async function orderSays(r: IDesktopRollout, till: Till, offer: TurnOffer, now: 
 }
 
 /** A legacy turn run out after its till reported the version: a pass, written by the next that takes the turn. */
-const freedPass = (t: IRolloutTurn | null | undefined, now: number): boolean => !!(t?.legacy && t.step === 'started' && turnFree(t, now))
-const passOfFreed = (t: IRolloutTurn | null | undefined, now: number): Record<string, unknown> =>
+export const freedPass = (t: IRolloutTurn | null | undefined, now: number): boolean => !!(t?.legacy && t.step === 'started' && turnFree(t, now))
+export const passOfFreed = (t: IRolloutTurn | null | undefined, now: number): Record<string, unknown> =>
   t && freedPass(t, now) ? { $push: { passed: { desktopId: t.desktopId, turn: t.name, at: new Date(now) } } } : {}
+
+/**
+ * #1476 mend 3 (ruling 2): what a write that puts `desktopId` in `passed` sets beside it: `printerAnswered: true` when
+ * the record, as read, keeps that till's device proof (`device_status`), which counts from that pass on. So the stored
+ * flag never says more than counts (a pre-#1476 API reads it raw: a pod of a rolling deploy, a rolled-back image) and
+ * says it once it does. The proof's own write moves `rev` (`provePrinterByDevice`), so a write on `rev` as read loses to
+ * a proof that landed meanwhile and reads again; a write that is not on `rev` filters on the proof as read (`only`).
+ */
+function passProof(r: Pick<IDesktopRollout, 'printerProof'>, desktopId: unknown): { set: Record<string, unknown>; only: Record<string, unknown> } {
+  const mine = { 'printerProof.by': 'device_status', 'printerProof.desktopId': desktopId }
+  const p = r.printerProof
+  return p?.by === 'device_status' && same(p.desktopId, desktopId)
+    ? { set: { printerAnswered: true }, only: mine }
+    : { set: {}, only: { $nor: [mine] } }
+}
+
+/** A legacy turn run out written as passed (`passOfFreed`): its device's proof counts from that write. */
+const proofOfFreed = (r: Pick<IDesktopRollout, 'printerProof' | 'turn'>, now: number): Record<string, unknown> =>
+  r.turn && freedPass(r.turn, now) ? passProof(r, r.turn.desktopId).set : {}
 
 /**
  * #1476 mend 2: whether a printer answered under the record's version, the one rule every reader reads it by. A
@@ -405,12 +436,15 @@ const passOfFreed = (t: IRolloutTurn | null | undefined, now: number): Record<st
  * turn an admin ended, or that failed or went back proves no printer for another till, however its turn ended and
  * whether or not its proof was dropped (`dropDeviceProof` keeps the record honest; this keeps the rule). The shell's
  * proof comes only with a `passed`, and `printerAnswered` with no proof is a record from before #1476: both count.
+ *
+ * Mend 3 (ruling 2): a `device_status` proof is decided here by its till alone, never by the stored `printerAnswered`,
+ * which is written true only once the proof counts (`passProof`, `provePrinterByDevice`) and so may say less than this
+ * does for a moment (a legacy turn run out, not yet written as passed), never more.
  */
 export function printerProven(r: Pick<IDesktopRollout, 'printerAnswered' | 'printerProof' | 'passed' | 'turn'>, now: number): boolean {
   const p = r.printerProof
-  if (!r.printerAnswered) return false
-  if (p?.by !== 'device_status') return true
-  return listed(r.passed, p.desktopId) || (same(r.turn?.desktopId, p.desktopId) && freedPass(r.turn, now))
+  if (p?.by === 'device_status') return listed(r.passed, p.desktopId) || (same(r.turn?.desktopId, p.desktopId) && freedPass(r.turn, now))
+  return !!r.printerAnswered
 }
 
 const turnOf = (till: Till, now: number, runs: string | undefined, more: Partial<IRolloutTurn> = {}): Record<string, unknown> => ({
@@ -447,9 +481,12 @@ async function ownTurn(r: IDesktopRollout | null | undefined, till: Till, runs: 
   const t = r?.turn
   if (!r || !t || !same(t.desktopId, till._id) || turnFree(t, now)) return null
   if (t.legacy && runs && runs === r.version) {
+    // #1476 mend 3 (ruling 2): its device's proof, kept as read, counts from this pass (a proof changed meanwhile: lost,
+    // and the caller reads again).
+    const proof = passProof(r, t.desktopId)
     await DesktopRollout.updateOne(
-      { _id: r._id, orgId: r.orgId, 'turn.name': t.name },
-      { $set: { turn: null }, $inc: { rev: 1 }, $push: { passed: { desktopId: t.desktopId, turn: t.name, at: new Date(now) } } },
+      { _id: r._id, orgId: r.orgId, 'turn.name': t.name, ...proof.only },
+      { $set: { turn: null, ...proof.set }, $inc: { rev: 1 }, $push: { passed: { desktopId: t.desktopId, turn: t.name, at: new Date(now) } } },
     )
     return 'ended'
   }
@@ -569,7 +606,7 @@ export async function askTurn(orgId: string, till: Till, input: AskInput, ctx: T
       return no('sells', { why: sells?.why ?? [] })
     }
     const turn = turnOf(till, now, input.runs, input.atStart ? { atStart: true } : {})
-    if ((await clearFree(elsewhere.free, now)) && (await writeIf(r, { turn }, { ...passOfFreed(t, now), $pull: { waiting: { desktopId: till._id } } }))) {
+    if ((await clearFree(elsewhere.free, now)) && (await writeIf(r, { turn, ...proofOfFreed(r, now) }, { ...passOfFreed(t, now), $pull: { waiting: { desktopId: till._id } } }))) {
       await waitsNoMore(r.orgId, till._id)
       return { answer: 'yes', turn: String(turn.name), version: r.version }
     }
@@ -735,7 +772,8 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
         more = { $push: { verdicts: { desktopId: till._id, turn: t.name, verdict: word.verdict, at: new Date(now) } } }
         if (word.verdict === 'passed') {
           // #1476: the shell's own word is the stronger proof, and takes the place of a device's answer (`device_status`).
-          set = { turn: null, ...(word.printerAnswered ? { printerAnswered: true, printerProof: { by: 'shell', desktopId: till._id, turn: t.name, at: new Date(now) } } : {}) }
+          // Mend 3 (ruling 2): without it, this till's own device proof, kept on the record as read, counts from this pass.
+          set = { turn: null, ...(word.printerAnswered ? { printerAnswered: true, printerProof: { by: 'shell', desktopId: till._id, turn: t.name, at: new Date(now) } } : passProof(r, till._id).set) }
           more = { ...more, $push: { ...(more.$push as object), passed: { desktopId: till._id, turn: t.name, at: new Date(now) } }, $pull: { waiting: { desktopId: till._id } } }
           notify = await waitersOf(r.orgId, till._id)
         } else if (word.verdict === 'back') {
@@ -777,72 +815,7 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
   return answer(false, false)
 }
 
-// ── #1476: the printer proven by what the hub reads of the till's device ────────────────────────
-
-/** #1476: a till's device answers often (a receipt is a dozen commands): its proof is looked for this often at most. */
-export const PROOF_EVERY_MS = 30_000
-const proofTried = new Map<string, number>()
-
-/**
- * #1476: whether a command's answer says the device works. It answered: the command fulfilled (a rejection, a timeout
- * or a refusal is no answer, `tracked` tells none of them). A status read says more: connected, with no condition that
- * stops the device (`errors`: out of paper, a fiscal memory error, …; a `warning` does not stop it), since a driver
- * answers a read that failed as `connected: false`. Opening or closing the transport reaches no device.
- */
-export function healthyAnswer(method: string, result: unknown): boolean {
-  if (method === 'connect' || method === 'disconnect') return false
-  if (method !== 'getStatus') return true
-  const s = result as { connected?: boolean; errors?: unknown[] } | null | undefined
-  return s?.connected === true && !s.errors?.length
-}
-
-/**
- * #1476: the printer proven by the device the hub reads, for a shell that says no `printerAnswered` (B56's, 0.1.18
- * among them). Before, only a verdict `passed` with `printerAnswered: true` (B57's) set `printerAnswered`, so in a shop
- * with two device tills or more every rollout held every device till after the first at `printer_unproven`.
- *
- * A command `deviceId` ANSWERED, healthy (`healthyAnswer`), through the bridge of `desktopId` registered in this process
- * (the bridge's own desktop token names its till: `fiscal-device.service.ts#registerPrinter`'s holder) proves the
- * printer under the version that till runs, on that version's record, when all of this holds:
- * - the device is that till's own (its row's `fiscalDeviceIds`), and the till is active;
- * - the till's row runs the version (`appVersion`, which its own report sets, the report that carries its `started`);
- * - and on that record the till PASSED (in `passed`: its verdict `passed`, or a report of the version that ended a
- *   legacy hold), or holds the turn at `started`: its own word that it runs the version. So an answer from before the
- *   version, while it installs (the hub refuses its printing then, the shell every command), or from another till,
- *   proves nothing; and none is kept to be read later: only an answer that comes after that word counts.
- * - no printer proven under it yet (`printerProven`, mend 2): the shell's `printerAnswered`, the stronger proof, is never
- *   written over, nor a device's proof that counts; one of a till not in `passed` counts for nobody and gives way.
- *
- * Only the org's home writes the record (`tenantPlugin`'s guard: `HomeElsewhereError`), and a bridge registers only
- * there (`fiscal-bridge-device.ts#offHome`). No `rev` is moved: the proof only lifts a hold, so no compare-and-set
- * needs to lose to it. A till that asks between this write and its own `keepWaiting` is not told, and asks again after
- * its `retryAfterSec`. Returns the tills told to wait `printer_unproven` on that record: they may ask again.
- */
-export async function provePrinterByDevice(orgId: string, desktopId: string, deviceId: string, now = Date.now()): Promise<string[]> {
-  if (!mongoose.isValidObjectId(orgId) || !mongoose.isValidObjectId(desktopId)) return []
-  const key = `${orgId}:${desktopId}:${deviceId}`
-  const last = proofTried.get(key)
-  if (last !== undefined && Math.abs(now - last) < PROOF_EVERY_MS) return []
-  proofTried.set(key, now)
-  // Mend 2: no request's time limit reaches here (`outsideRequest`): the proof's queries carry it themselves.
-  const till = await Desktop.findOne({ _id: desktopId, orgId, status: 'active' }, { appVersion: 1, fiscalDeviceIds: 1 }).maxTimeMS(QUERY_TIME_LIMIT_MS).lean()
-  if (!till?.appVersion || !(till.fiscalDeviceIds ?? []).some(id => String(id) === deviceId)) return []
-  const its = { orgId, version: till.appVersion, $or: [{ 'passed.desktopId': till._id }, { 'turn.desktopId': till._id, 'turn.step': 'started' }] }
-  const was = await DesktopRollout.findOne(its).maxTimeMS(QUERY_TIME_LIMIT_MS).lean<IDesktopRollout>()
-  // Mend 2: a proof that counts (`printerProven`) is never written over, nor this till's own; one of a till that did
-  // not pass counts for nobody and gives way, written over only as it was read.
-  const p = was?.printerAnswered ? was.printerProof : null
-  if (!was || printerProven(was, now) || same(p?.desktopId, till._id)) return []
-  const asRead = p ? { 'printerProof.by': 'device_status', 'printerProof.desktopId': p.desktopId, 'printerProof.at': p.at } : { printerAnswered: { $ne: true } }
-  const r = await DesktopRollout.findOneAndUpdate(
-    { _id: was._id, ...its, ...asRead },
-    { $set: { printerAnswered: true, printerProof: { by: 'device_status', desktopId: till._id, deviceId, at: new Date(now) } } },
-    { new: true, projection: { waiting: 1 } },
-  ).maxTimeMS(QUERY_TIME_LIMIT_MS).lean<IDesktopRollout>()
-  if (!r) return []
-  logger.info({ orgId, desktopId, deviceId, version: till.appVersion }, 'The turn: a printer answered under the version on the till that took it; the device tills that wait may go')
-  return (r.waiting ?? []).filter(w => w.reason === 'printer_unproven' && !same(w.desktopId, till._id)).map(w => String(w.desktopId))
-}
+// ── #1476: the printer proven by what the hub reads of the till's device: `till-turn-proof.service.ts` (mend 3 split it off)
 
 /**
  * #1476 mend 1 (ruling 1): a device's proof (`device_status`) of a till that did not pass the version, taken back on the
@@ -850,11 +823,12 @@ export async function provePrinterByDevice(orgId: string, desktopId: string, dev
  * then failed or went back from proves nothing of that version, and *Release again* must not give the next device till
  * its turn on it. The shell's proof (`shell`) is never touched: it is written only with a `passed`.
  *
- * Its own write, after the word's: the device's proof moves no `rev` (`provePrinterByDevice`), so a proof that landed
- * between the word's read and its write is taken back too, and once the turn left `started` none of that till is
- * written again. It moves `rev`, so an ask that read the proof loses its compare-and-set. *Release again* drops the
- * same (`till-turn-page.service.ts#releaseAgain`), so a proof left by a process that stopped between the two writes is
- * gone before the version is taken again.
+ * Its own write, after the word's: a proof that landed after the word's read made the word's compare-and-set lose and
+ * read again (mend 3: the proof's write moves `rev`), and is taken back here all the same; once the turn left `started`
+ * none of that till is written again. It moves `rev`, so an ask that read the proof loses its compare-and-set. *Release
+ * again* drops the same (`till-turn-page.service.ts#releaseAgain`), so a proof left by a process that stopped between
+ * the two writes is gone before the version is taken again. Mend 3 (ruling 2): it clears both, the proof unset and
+ * `printerAnswered` back to its default, false (which such a proof never set true anyway, its till not in `passed`).
  */
 export async function dropDeviceProof(filter: Record<string, unknown>): Promise<void> {
   await DesktopRollout.updateMany(
@@ -904,7 +878,7 @@ export async function legacyManifestTurn(orgId: string, till: Till, offer: TurnO
     }
     if (await orderSays(r, till, offer, now)) return 'withhold'
     const turn = turnOf(till, now, undefined, { legacy: true, legacyUntil: new Date(now + LEGACY_HOLD_MS) })
-    if ((await clearFree(elsewhere.free, now)) && (await writeIf(r, { turn }, { ...passOfFreed(t, now), $pull: { waiting: { desktopId: till._id } } }))) {
+    if ((await clearFree(elsewhere.free, now)) && (await writeIf(r, { turn, ...proofOfFreed(r, now) }, { ...passOfFreed(t, now), $pull: { waiting: { desktopId: till._id } } }))) {
       await waitsNoMore(r.orgId, till._id)
       return 'serve'
     }
@@ -932,12 +906,14 @@ export async function noteReportedVersion(orgId: string, desktopId: string, vers
     await DesktopRollout.updateOne(holds, { $set: { 'turn.step': 'started', 'turn.startedAt': new Date(now) }, $inc: { rev: 1 } })
     return []
   }
-  const r = await DesktopRollout.findOne(holds, { turn: 1 }).lean<IDesktopRollout>()
+  const r = await DesktopRollout.findOne(holds, { turn: 1, printerProof: 1 }).lean<IDesktopRollout>()
   const name = r?.turn?.name
   if (!name) return []
+  // #1476 mend 3 (ruling 2): its device's proof, kept as read, counts from this pass (changed meanwhile: its next report).
+  const proof = passProof(r, desktopId)
   const ended = await DesktopRollout.updateOne(
-    { ...holds, 'turn.name': name },
-    { $set: { turn: null }, $push: { passed: { desktopId, turn: name, at: new Date(now) } }, $pull: { waiting: { desktopId } }, $inc: { rev: 1 } },
+    { ...holds, 'turn.name': name, ...proof.only },
+    { $set: { turn: null, ...proof.set }, $push: { passed: { desktopId, turn: name, at: new Date(now) } }, $pull: { waiting: { desktopId } }, $inc: { rev: 1 } },
   )
   return ended.matchedCount ? waitersOf(orgId, desktopId) : []
 }

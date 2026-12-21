@@ -14,9 +14,10 @@ import { cachedRelease } from 'services/biz/desktop/release-cache'
 import { currentLan } from 'services/biz/desktop/desktop.service'
 import { takeWindowWord } from 'services/biz/desktop/till-sells.service'
 import {
-  askTurn, healthyAnswer, legacyManifestTurn, markUpdateRequested, noteReportedVersion, provePrinterByDevice, takeTurnWord,
+  askTurn, legacyManifestTurn, markUpdateRequested, noteReportedVersion, takeTurnWord,
   type TurnCtx, type TurnOffer, type WordTaken,
 } from 'services/biz/desktop/till-turn.service'
+import { healthyAnswer, provePrinterByDevice } from 'services/biz/desktop/till-turn-proof.service'
 import { onDesktopDeviceAnswered } from 'fiscal/fiscal-device.service'
 import { CONFIRM_ANSWER_MS, TurnDeadlineError, confirmTurn, within } from 'services/biz/desktop/till-turn-confirm.service'
 import { serverOnTrial } from 'services/biz/node/server-status'

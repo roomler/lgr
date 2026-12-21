@@ -47,7 +47,7 @@ const holders = new WeakMap<IFiscalPrinter, PrinterHolder>()
 /**
  * #1476: told of every command a device ANSWERED (fulfilled, `tracked`'s `onAnswered`) through a printer a till's bridge
  * registered here, with that till: what the turn reads as a printer that answered under the version a till runs
- * (`till-turn.service.ts#provePrinterByDevice`). Synchronous and best effort: a listener never turns an answer into an
+ * (`till-turn-proof.service.ts#provePrinterByDevice`). Synchronous and best effort: a listener never turns an answer into an
  * error, and never delays it.
  */
 export type DeviceAnswered = (deviceId: string, holder: PrinterHolder, method: string, result: unknown) => void
@@ -209,7 +209,7 @@ export function lastFiscalized(deviceId: string): boolean | undefined {
 }
 
 /**
- * Get status of a connected fiscal device (the Devices page's status read, `GET …/fiscal-devices/:id/status`).
+ * Get status of a connected fiscal device (the Devices page's status read, `GET …/fiscal/device/:id/status`).
  *
  * #1476 mend 1 (ruling 2): read through the counted view (`getPrinter`), as every other command, so its answer is the
  * device reached (`noteAnswered`) and, through a till's own bridge, a printer that answered on that till

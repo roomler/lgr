@@ -3645,3 +3645,31 @@ the known limits).
   - Mutations, each alone from a byte copy and restored, each caught: the helper ignoring `passed`; `askTurn` reading
     `printerAnswered` raw; `provePrinterByDevice` reading it raw; the helper ignoring the run-out legacy pass; the
     earlier-turn drop removed (caught by the stored record's assertions only: C still waits, the read-time rule holds).
+- **Mend 3** (fresh review 3 held: the safety rule stands; the coordinator's three small rulings):
+  - **A waiting till is told when the proof lands** (`till-turn.service.ts#keepWaiting`): a till already waiting keeps
+    its LATEST answer, its reason and its time. Before, C that first asked during A's install stayed `turn_held` after
+    it was told `printer_unproven`, and the proof (which tells only `printer_unproven` waiters) never told it: it waited
+    its 60 s. The page lists the waiting tills by name only; the API's `waiting[].reason` now says the latest reason.
+  - **The stored record never says more than counts** (`passProof`): a pre-#1476 API reads `printerAnswered` raw (a
+    pod of a rolling deploy, prod runs 2, or an image rolled back) and would have given C `yes` on a proof that counts
+    for nobody. A `device_status` proof sets `printerAnswered: true` only when it counts at its write (its till in
+    `passed`, or a legacy turn run out whose pass the same compare-and-set writes), else stores the proof with the flag
+    false; every write that puts that till in `passed` sets it in the same write (the verdict `passed`, `passOfFreed`'s
+    three writers, `ownTurn`'s legacy pass, `noteReportedVersion`). The proof's write is now a compare-and-set on `rev`
+    and moves it. `printerProven` decides a `device_status` proof by its till alone, never by the flag. The drops clear
+    both, as before.
+  - `till-turn.service.ts` passed 1 000 lines (FR-32.26): the proof by the device (`provePrinterByDevice`,
+    `healthyAnswer`, `PROOF_EVERY_MS`) moved, unchanged but for the above, to `till-turn-proof.service.ts`.
+  - A comment named the status route `GET …/fiscal-devices/:id/status`: it is `GET …/fiscal/device/:id/status`.
+  - `origin/master` merged first (#1482: the device's reach kept outside the request, its own `outsideRequest`, the
+    same function): no conflict.
+  - Tests (`integration/till-turn.flow`, `#1476 mend 3`, 5), each red on `0b684acea`: review 3's RV3-P1 (A yes, its
+    install, C `turn_held`, A started and passed, C `printer_unproven`, A's device answers: C is told); a proof at
+    `started` keeps the flag false and that till's `passed` sets it; a skipped or ended till's proof never sets it; a
+    run-out legacy turn's proof writes its pass and the flag, and one not run out is said by the ask that finds it run
+    out; `ownTurn`'s and `noteReportedVersion`'s legacy passes say it. Four assertions of mends 0 to 2 that read the
+    flag `true` at `started` now read `false`.
+  - Mutations, each alone from a byte copy and restored, each caught: `keepWaiting` keeping the first answer; the proof
+    always saying the flag (8 tests); the verdict `passed` not saying it; `proofOfFreed` saying nothing; `ownTurn`'s and
+    `noteReportedVersion`'s passes not saying it; the proof not writing a run-out legacy pass; `printerProven` reading
+    the flag for a device proof (2); a drop leaving the flag (2).

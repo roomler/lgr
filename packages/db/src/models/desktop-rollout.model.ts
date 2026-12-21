@@ -158,15 +158,17 @@ export interface IDesktopRollout extends Document {
   /** Verdicts of earlier turns, kept under the version they name (row 90). */
   verdicts: Array<{ desktopId: Types.ObjectId; turn: string; verdict: string; at: Date }>
   /**
-   * A printer has answered under this version somewhere in the shop, as written. #1476 mend 2: read only through
-   * `till-turn.service.ts#printerProven`: a `device_status` proof counts only while its till is in `passed`.
+   * A printer has answered under this version somewhere in the shop, on a proof that COUNTS (#1476 mend 3): a
+   * `device_status` proof sets it only once its till is in `passed` (kept false at `started`; the till's pass sets it),
+   * so an API from before #1476 that reads it raw never says more than counts. #1476 mend 2: the hub reads it only
+   * through `till-turn.service.ts#printerProven`: a `device_status` proof counts only while its till is in `passed`.
    */
   printerAnswered: boolean
   /**
    * #1476: what proved it, and on which till. `shell`: a verdict `passed` with `printerAnswered: true` (B57's check, the
    * stronger proof, which takes the place of the other). `device_status`: a command the till's device answered, healthy,
    * through that till's own bridge, once that till passed this version, or said `started` under it, and while its row
-   * runs it (`till-turn.service.ts#provePrinterByDevice`). Unset while no printer answered, and on a record from before.
+   * runs it (`till-turn-proof.service.ts#provePrinterByDevice`). Unset while no printer answered, and on a record from before.
    */
   printerProof?: IRolloutPrinterProof | null
   /** A till with a fiscal device has taken this version. */

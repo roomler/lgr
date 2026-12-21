@@ -22,10 +22,11 @@ import { revokeDesktop, signDesktopToken, updateDesktop } from 'services/biz/des
 import { resetDesktopReleaseCache } from 'services/biz/desktop/release-download'
 import { setHubAnsweringSince } from 'services/biz/desktop/till-sells.service'
 import {
-  TAKE_BACK_MS, LEGACY_HOLD_MS, LEGACY_PASS_MS, SILENT_AFTER_INSTALL_MS, HEARD_MS, YES_BUDGET_MS, BUSY_AGAIN_SEC, ASK_AGAIN_SEC, PROOF_EVERY_MS, askTurn, busyWait,
-  deviceRefusedBy, healthyAnswer, legacyManifestTurn, markUpdateRequested, noteReportedVersion, printerProven, provePrinterByDevice, takeTurnWord,
+  TAKE_BACK_MS, LEGACY_HOLD_MS, LEGACY_PASS_MS, SILENT_AFTER_INSTALL_MS, HEARD_MS, YES_BUDGET_MS, BUSY_AGAIN_SEC, ASK_AGAIN_SEC, askTurn, busyWait,
+  deviceRefusedBy, legacyManifestTurn, markUpdateRequested, noteReportedVersion, printerProven, takeTurnWord,
   tillRefusedBy, tillTurnForGate, turnFree, type TurnCtx,
 } from 'services/biz/desktop/till-turn.service'
+import { PROOF_EVERY_MS, healthyAnswer, provePrinterByDevice } from 'services/biz/desktop/till-turn-proof.service'
 import {
   END_TURN_AFTER_MS, RolloutError, endTillTurn, goOnFrom, goOnWithout, releaseAgain, releaseTillDevices, rolloutsOf, stopRollout,
 } from 'services/biz/desktop/till-turn-page.service'
@@ -2497,7 +2498,8 @@ describe('#1476: the hub lifts `printer_unproven` from what the till\'s own devi
     await Desktop.updateOne({ _id: w2.tillA.id }, { $set: { appVersion: OFFER.version } })
     await word(w2, w2.tillA, { step: 'started', turn: t2, version: OFFER.version })
     expect(await provePrinterByDevice(w2.orgId, w2.tillA.id, w2.deviceId)).toEqual([])
-    expect(await rollout(w2)).toMatchObject({ printerAnswered: true, printerProof: { by: 'device_status' } })
+    // Mend 3 (ruling 2): stored, and not counted yet: A has not passed.
+    expect(await rollout(w2)).toMatchObject({ printerAnswered: false, printerProof: { by: 'device_status' } })
     // The turn is A's still: C waits for it, not for a printer.
     expect(await askOf(w2, c2)).toMatchObject({ reason: 'turn_held' })
     await word(w2, w2.tillA, { step: 'verdict', turn: t2, version: OFFER.version, verdict: 'passed', printerAnswered: true })
@@ -2562,9 +2564,9 @@ describe('#1476 mend 1: a device\'s proof from a till that went back is dropped;
     const w = await world()
     const c = await deviceTillC(w)
     await startA(w)
-    // A's device answers under 1.2.3 while A is at `started`: proven, for now.
+    // A's device answers under 1.2.3 while A is at `started`: kept, to count once A passes (mend 3: not said yet).
     expect(await provePrinterByDevice(w.orgId, w.tillA.id, w.deviceId)).toEqual([])
-    expect(await rollout(w)).toMatchObject({ printerAnswered: true, printerProof: { by: 'device_status' } })
+    expect(await rollout(w)).toMatchObject({ printerAnswered: false, printerProof: { by: 'device_status' } })
     const t = (await rollout(w)).turn.name
     expect(await word(w, w.tillA, { step: 'verdict', turn: t, version: OFFER.version, verdict: 'back', reason: 'crash_loop' })).toMatchObject({ acted: true })
     // Its till went back: the device's answer proved nothing of 1.2.3.
@@ -2657,7 +2659,11 @@ describe('#1476 mend 1: a device\'s proof from a till that went back is dropped;
     expect(await provePrinterByDevice(w4.orgId, w4.tillA.id, w4.deviceId)).toEqual([])
     await DesktopRollout.updateOne({ orgId: w4.orgId, version: OFFER.version }, { $push: { passed: { desktopId: w4.tillA.id, turn: 'legacy', at: new Date() } } })
     expect(await word(w4, w4.tillA, { step: 'verdict', turn: t4, version: OFFER.version, verdict: 'back' })).toMatchObject({ acted: true })
-    expect(await rollout(w4)).toMatchObject({ printerAnswered: true, printerProof: { by: 'device_status' } })
+    // Kept, and it counts (`printerProven`); the flag stays as stored: the pass was pushed here by hand, around every
+    // write of a pass (`passProof`).
+    const kept4 = await rollout(w4)
+    expect(kept4).toMatchObject({ printerAnswered: false, printerProof: { by: 'device_status' } })
+    expect(printerProven(kept4, Date.now())).toBe(true)
   })
 
   it('ruling 2 (RVP5): the Devices page\'s status read goes through the counted printer: after A passed, it proves the printer, and C is told', async () => {
@@ -2747,7 +2753,8 @@ describe('#1476 mend 2: a device\'s proof counts only from a till that passed, h
     await goOnFrom(await rollout(w2), Date.now() + SILENT_AFTER_INSTALL_MS + 60_000)
     expect(await askOf(w2, c2)).toMatchObject({ answer: 'no', reason: 'printer_unproven' })
     const left = await rollout(w2)
-    expect(left).toMatchObject({ printerAnswered: true, printerProof: { by: 'device_status' } })
+    // Mend 3 (ruling 2): kept, and never said: A did not pass.
+    expect(left).toMatchObject({ printerAnswered: false, printerProof: { by: 'device_status' } })
     expect(printerProven(left, Date.now())).toBe(false)
     // Its `failed` on the old turn takes it back as well.
     expect(await word(w2, w2.tillA, { step: 'verdict', turn: left.skipped[0].turn, version: OFFER.version, verdict: 'failed' })).toMatchObject({ acted: false })
@@ -2846,5 +2853,152 @@ describe('#1476 mend 2: a device\'s proof counts only from a till that passed, h
     // A proof that counts is never written over: A's device answering again changes nothing.
     expect(await provePrinterByDevice(w.orgId, w.tillA.id, w.deviceId, Date.now() + PROOF_EVERY_MS + 1)).toEqual([])
     expect(String((await rollout(w)).printerProof.desktopId)).toBe(d.id)
+  })
+})
+
+// ── #1476 mend 3 ─────────────────────────────────────────────────────────────────────────────────
+
+/** A device till that runs 1.2.3 and has not passed it (a legacy hold's till). */
+async function deviceTillOnVersion(w: World, name: string) {
+  const device = await createTestFiscalDevice(w.org._id, w.wh._id, {
+    name: `Eltrade ${name}`, deviceNumber: `ED${Math.floor(100000 + Math.random() * 899999)}`, manufacturer: 'eltrade', connectionType: 'desktop', status: 'online',
+  } as any)
+  const d = await Desktop.create({
+    orgId: w.org._id, name, installationId: `inst-${name}-${Math.random()}`, machineId: `m-${name}`, publicKey: 'x'.repeat(60),
+    status: 'active', appVersion: OFFER.version, fiscalDeviceIds: [device._id], lastSeenAt: new Date(),
+  })
+  return { id: String(d._id), deviceId: String(device._id) }
+}
+
+/** A legacy hold of `till` at `started` since `startedAt` (a shell from before the turn that reported the version). */
+const legacyStarted = (w: World, till: { id: string }, startedAt: number) => DesktopRollout.updateOne({ orgId: w.orgId, version: OFFER.version }, {
+  $set: { turn: { name: `legacy-${till.id}`, desktopId: till.id, legacy: true, step: 'started', since: new Date(startedAt), startedAt: new Date(startedAt), lastWordAt: new Date(startedAt), refusing: false, deviceIds: [] } },
+  $inc: { rev: 1 },
+})
+
+describe('#1476 mend 3: a waiting till is told when the proof lands; the stored record never says more than counts', () => {
+  it('ruling 1 (RV3-P1): C first waited `turn_held` while A installed, then `printer_unproven`: it is kept so, and A\'s device\'s proof tells it', async () => {
+    const w = await world()
+    const c = await deviceTillC(w)
+    const t = await yes(w, w.tillA)
+    await word(w, w.tillA, { step: 'installing', turn: t, version: OFFER.version })
+    expect(await askOf(w, c)).toMatchObject({ answer: 'no', reason: 'turn_held' })
+    const first = (await rollout(w)).waiting.find((x: any) => String(x.desktopId) === c.id)
+    expect(first).toMatchObject({ reason: 'turn_held' })
+    await Desktop.updateOne({ _id: w.tillA.id }, { $set: { appVersion: OFFER.version } })
+    await word(w, w.tillA, { step: 'started', turn: t, version: OFFER.version })
+    expect(await word(w, w.tillA, { step: 'verdict', turn: t, version: OFFER.version, verdict: 'passed' })).toMatchObject({ acted: true })
+    await new Promise(r => setTimeout(r, 5))
+    expect(await askOf(w, c)).toMatchObject({ answer: 'no', reason: 'printer_unproven' })
+    // The latest answer is kept: its reason and its time; still one entry for C.
+    const kept = (await rollout(w)).waiting.filter((x: any) => String(x.desktopId) === c.id)
+    expect(kept).toHaveLength(1)
+    expect(kept[0].reason).toBe('printer_unproven')
+    expect(kept[0].since.getTime()).toBeGreaterThan(first.since.getTime())
+    // A's device answers: C is told.
+    expect(await provePrinterByDevice(w.orgId, w.tillA.id, w.deviceId)).toEqual([c.id])
+    expect(await askOf(w, c)).toMatchObject({ answer: 'yes' })
+  })
+
+  it('ruling 2: a proof at `started` is stored with `printerAnswered` false; that till\'s `passed` sets it, and the device tills that wait go', async () => {
+    const w = await world()
+    const c = await deviceTillC(w)
+    const t = await startA(w)
+    expect(await provePrinterByDevice(w.orgId, w.tillA.id, w.deviceId)).toEqual([])
+    // Stored, and not said: a pre-#1476 API reads the flag raw.
+    const stored = await rollout(w)
+    expect(stored).toMatchObject({ printerAnswered: false, printerProof: { by: 'device_status', deviceId: w.deviceId } })
+    expect(String(stored.printerProof.desktopId)).toBe(w.tillA.id)
+    expect(await askOf(w, c)).toMatchObject({ reason: 'turn_held' })
+    const passed = await word(w, w.tillA, { step: 'verdict', turn: t, version: OFFER.version, verdict: 'passed' })
+    expect(passed).toMatchObject({ acted: true })
+    expect(passed.notify).toContain(c.id)
+    expect(await rollout(w)).toMatchObject({ printerAnswered: true, printerProof: { by: 'device_status' } })
+    expect(await askOf(w, c)).toMatchObject({ answer: 'yes' })
+  })
+
+  it('ruling 2: a skipped or ended till\'s proof never sets `printerAnswered`, whatever it says next', async () => {
+    // Skipped (*Go on without it*) at `started`, its proof stored, then a late answer of its device.
+    const w = await world()
+    const c = await deviceTillC(w)
+    await startA(w)
+    expect(await provePrinterByDevice(w.orgId, w.tillA.id, w.deviceId)).toEqual([])
+    await goOnFrom(await rollout(w), Date.now() + SILENT_AFTER_INSTALL_MS + 60_000)
+    expect(await provePrinterByDevice(w.orgId, w.tillA.id, w.deviceId, Date.now() + PROOF_EVERY_MS + 1)).toEqual([])
+    expect(await rollout(w)).toMatchObject({ printerAnswered: false, printerProof: { by: 'device_status' } })
+    expect(await askOf(w, c)).toMatchObject({ reason: 'printer_unproven' })
+    // A word `passed` of its old turn is acted on in nothing, and sets nothing.
+    const old = (await rollout(w)).skipped[0].turn
+    expect(await word(w, w.tillA, { step: 'verdict', turn: old, version: OFFER.version, verdict: 'passed' })).toMatchObject({ acted: false })
+    expect((await rollout(w)).printerAnswered).toBe(false)
+
+    // Ended (*End this till's turn*) at `started`.
+    const w2 = await world()
+    const c2 = await deviceTillC(w2)
+    const t2 = await startA(w2)
+    expect(await provePrinterByDevice(w2.orgId, w2.tillA.id, w2.deviceId)).toEqual([])
+    expect(await endTillTurn(w2.orgId, w2.tillA.id, Date.now() + END_TURN_AFTER_MS + 60_000)).toMatchObject({ turn: t2 })
+    expect(await word(w2, w2.tillA, { step: 'verdict', turn: t2, version: OFFER.version, verdict: 'passed' })).toMatchObject({ acted: false })
+    expect(await rollout(w2)).toMatchObject({ printerAnswered: false })
+    expect(await askOf(w2, c2)).toMatchObject({ reason: 'printer_unproven' })
+  })
+
+  it('ruling 2: a legacy turn run out: the proof writes its pass in the same compare-and-set and says it; one not run out is stored, and the next write\'s pass says it', async () => {
+    // Run out at the proof's write: the pass, the flag and the proof in one write; C is told.
+    const w = await world()
+    const c = await deviceTillC(w)
+    await passA(w)
+    expect(await askOf(w, c)).toMatchObject({ reason: 'printer_unproven' })
+    const d = await deviceTillOnVersion(w, 'TILL-D')
+    await legacyStarted(w, d, Date.now() - LEGACY_PASS_MS - 1000)
+    expect(await provePrinterByDevice(w.orgId, d.id, d.deviceId)).toEqual([c.id])
+    const r = await rollout(w)
+    expect(r).toMatchObject({ printerAnswered: true, turn: null, printerProof: { by: 'device_status', deviceId: d.deviceId } })
+    expect(r.passed.map((p: any) => String(p.desktopId))).toContain(d.id)
+    expect(await askOf(w, c)).toMatchObject({ answer: 'yes' })
+
+    // Not run out at the proof's write: stored, not said; the ask that finds it run out keeps the pass, and says it.
+    const w2 = await world()
+    const c2 = await deviceTillC(w2)
+    await passA(w2)
+    const d2 = await deviceTillOnVersion(w2, 'TILL-D')
+    const startedAt = Date.now() - LEGACY_PASS_MS - 1000
+    await legacyStarted(w2, d2, startedAt)
+    expect(await provePrinterByDevice(w2.orgId, d2.id, d2.deviceId, startedAt + 1000)).toEqual([])
+    expect(await rollout(w2)).toMatchObject({ printerAnswered: false, printerProof: { by: 'device_status' }, turn: { legacy: true } })
+    expect(await askOf(w2, c2)).toMatchObject({ answer: 'yes' })
+    const r2 = await rollout(w2)
+    expect(r2.printerAnswered).toBe(true)
+    expect(r2.passed.map((p: any) => String(p.desktopId))).toContain(d2.id)
+  })
+
+  it('ruling 2: a legacy hold ended as passed by its own ask says its device\'s proof; a report of the version that ends one too', async () => {
+    // Its ask that runs the version (`ownTurn`).
+    const w = await world()
+    await passA(w)
+    const d = await deviceTillOnVersion(w, 'TILL-D')
+    const startedAt = Date.now() - 1000
+    await legacyStarted(w, d, startedAt)
+    expect(await provePrinterByDevice(w.orgId, d.id, d.deviceId, startedAt + 500)).toEqual([])
+    expect((await rollout(w)).printerAnswered).toBe(false)
+    expect(await askTurn(w.orgId, await w.row(d.id), { version: OFFER.version, runs: OFFER.version, wayBack: true }, w.ctx(d.id))).toMatchObject({ answer: 'no' })
+    const r = await rollout(w)
+    expect(r).toMatchObject({ printerAnswered: true, turn: null })
+    expect(r.passed.map((p: any) => String(p.desktopId))).toContain(d.id)
+
+    // A counted report of the version that ends a legacy hold at `asked` (`noteReportedVersion`), its proof kept by hand.
+    const w2 = await world()
+    await passA(w2)
+    const d2 = await deviceTillOnVersion(w2, 'TILL-D')
+    await DesktopRollout.updateOne({ orgId: w2.orgId, version: OFFER.version }, {
+      $set: {
+        turn: { name: 'legacy-asked', desktopId: d2.id, legacy: true, step: 'asked', since: new Date(), legacyUntil: new Date(Date.now() + LEGACY_HOLD_MS), lastWordAt: new Date(), refusing: false, deviceIds: [] },
+        printerAnswered: false, printerProof: { by: 'device_status', desktopId: d2.id, deviceId: d2.deviceId, at: new Date() },
+      },
+    })
+    await noteReportedVersion(w2.orgId, d2.id, OFFER.version, true)
+    const r2 = await rollout(w2)
+    expect(r2).toMatchObject({ printerAnswered: true, turn: null })
+    expect(r2.passed.map((p: any) => String(p.desktopId))).toContain(d2.id)
   })
 })

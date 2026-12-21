@@ -177,7 +177,7 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
 - ⚠ **A printer answered under a version is proven two ways** (#1476, `printerProof.by`): the shell's verdict `passed`
   with `printerAnswered: true` (`shell`, B57's check; the stronger, written in the place of the other) or a command the
   till's own device ANSWERED, healthy, through that till's own bridge (`device_status`,
-  `till-turn.service.ts#provePrinterByDevice`). The device's proof counts only for a device assigned to that till
+  `till-turn-proof.service.ts#provePrinterByDevice`). The device's proof counts only for a device assigned to that till
   (`fiscalDeviceIds`), on the record of the version its row runs (`appVersion`), once the till said it runs it (its
   turn at `started`, or it is in `passed`), and while no printer is proven there yet. No answer is kept to be read
   later, so one from before the version, while it installs or through another till's bridge proves nothing. Never set
@@ -188,7 +188,7 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
     `started`, before the verdict, so a till that then says `back` or `failed` (or `started` under the version it went
     back to) leaves it behind: before the mend, *Release again* gave the next device till `yes` on a failed till's
     answer. `takeTurnWord` drops a `device_status` proof FROM that till unless it is in `passed`, in its own write after
-    the word's (the proof moves no `rev`, so one that landed between the word's read and write goes too), and
+    the word's (a proof that landed after the word's read made its compare-and-set lose: mend 3's proof moves `rev`), and
     `releaseAgain` drops every `device_status` proof whose till is not in `passed` first. Never drop a `shell` proof,
     and never let a new way to end a turn as failed or gone back skip the drop.
   - ⚠ **A proof counts only from a till that passed; the drops are hygiene** (#1476 mend 2, `printerProven`). Every
@@ -201,7 +201,20 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
     for nobody gives way to a till that passed). Never read `r.printerAnswered` raw, in a query or in code, for a
     till's turn. `takeTurnWord`'s earlier-turn path drops one too (`back`, `failed`, `started` under another version,
     where the till holds no turn and did not pass), as hygiene.
-- `till-turn.service.ts` stays under 1 000 lines: the Desktops page's actions are `till-turn-page.service.ts` (mend 2).
+  - ⚠ **The stored `printerAnswered` never says more than counts** (#1476 mend 3, `passProof`). An API from before
+    #1476 (a pod of a rolling deploy, prod runs 2; an image rolled back) reads it raw, so a `device_status` proof sets it
+    only when it counts at its write (`provePrinterByDevice`: its till in `passed`, or a legacy turn run out whose pass
+    the same compare-and-set writes); at `started` it is stored with `printerAnswered: false`. EVERY write that puts a
+    till in `passed` sets the flag from that till's stored proof in the same write: the verdict `passed`, `passOfFreed`
+    (`proofOfFreed`: `clearFree`, `askTurn`, `legacyManifestTurn`), `ownTurn`'s legacy pass, `noteReportedVersion`. A
+    new way to pass a till goes through `passProof`, or the flag lags (safe, but an old pod holds). The proof's write is
+    a compare-and-set on `rev` and moves it, so a pass that read the record before it loses and reads again. The hub
+    still decides by `printerProven`, never the flag.
+  - ⚠ **A waiting till keeps its LATEST answer** (#1476 mend 3, `keepWaiting`): its reason and its time are updated, so
+    a till that first waited `turn_held` and then `printer_unproven` is told when the proof lands (`provePrinterByDevice`
+    tells only `printer_unproven` waiters). Before, it stayed `turn_held` and waited its 60 s.
+- `till-turn.service.ts` stays under 1 000 lines: the Desktops page's actions are `till-turn-page.service.ts` (mend 2),
+  the printer's proof by the device (`provePrinterByDevice`, `healthyAnswer`) `till-turn-proof.service.ts` (#1476 mend 3).
 
 ## The turn, the shell's side (B56, #1287; #1418)
 
