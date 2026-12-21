@@ -2,7 +2,7 @@
 
 <!-- Written by docs/tools/code-graph.cjs --write. Do not edit by hand: run it again. -->
 
-A picture taken at commit 439d89d9d of 2026-12-21, or at the change right after it. The tree moves on and this page does not: before you change a file, ask the tool, which reads the tree as it is.
+A picture taken at commit 2706653b7 of 2026-12-21, or at the change right after it. The tree moves on and this page does not: before you change a file, ask the tool, which reads the tree as it is.
 
 To find the section that answers a question, do not walk this graph: `bun docs/tools/docs-find.cjs <words of the question>` prints the sections that match it best, and `--outline <doc>` prints a page's headings.
 
@@ -71,7 +71,7 @@ flowchart LR
 | `.claude/rules/nodes.md` | 35.1 KB | 9 | 11 |
 | `.claude/rules/invoicing.md` | 13.7 KB | 8 | 10 |
 | `docs/history/invoicing.md` | 128.2 KB | 1 | 10 |
-| `docs/history/nodes.md` | 227.0 KB | 1 | 10 |
+| `docs/history/nodes.md` | 228.2 KB | 1 | 10 |
 | `.claude/rules/platform.md` | 16.6 KB | 7 | 9 |
 | `.claude/rules/fiscal.md` | 6.2 KB | 6 | 8 |
 | `docs/history/fiscal.md` | 127.9 KB | 2 | 8 |
@@ -83,7 +83,7 @@ flowchart LR
 | `.claude/rules/fiscal/cash-register.md` | 26.4 KB | 3 | 5 |
 | `docs/architecture/desktop.md` | 22.0 KB | 3 | 5 |
 | `.claude/rules/fiscal/session-auto-close.md` | 27.8 KB | 4 | 4 |
-| `.claude/rules/nodes/standby.md` | 7.1 KB | 2 | 4 |
+| `.claude/rules/nodes/standby.md` | 9.8 KB | 2 | 4 |
 | `docs/data-model.md` | 19.9 KB | 2 | 4 |
 | `docs/fr/FR-25a-books-schema-reconciliation.md` | 40.0 KB | 1 | 4 |
 | `docs/fr/FR-29-atomic-bookings-records-runtime.md` | 52.8 KB | 4 | 4 |
@@ -109,7 +109,7 @@ flowchart LR
 | `docs/fr/FR-25-books-payroll-and-bg-filings.md` | 182.5 KB | 1 | 3 |
 | `docs/models/core/identity.md` | 12.8 KB | 1 | 3 |
 | `docs/models/warehouse/stock-movement.md` | 18.6 KB | 1 | 3 |
-| `.claude/rules/fiscal/devices.md` | 27.9 KB | 3 | 2 |
+| `.claude/rules/fiscal/devices.md` | 27.8 KB | 3 | 2 |
 | `.claude/rules/fiscal/payment-receipts.md` | 27.5 KB | 3 | 2 |
 | `.claude/rules/fiscal/till-pages.md` | 8.8 KB | 2 | 2 |
 | `.claude/rules/invoicing/cash-sales.md` | 10.8 KB | 2 | 2 |
@@ -149,7 +149,7 @@ flowchart LR
 | `.claude/skills/pull-plusminus-api/SKILL.md` | 15.7 KB | 1 | 1 |
 | `docs/agents/architecture.md` | 6.6 KB | 2 | 1 |
 | `docs/agents/commands.md` | 1.9 KB | 0 | 1 |
-| `docs/agents/docs-graph.md` | 18.1 KB | 0 | 1 |
+| `docs/agents/docs-graph.md` | 18.0 KB | 0 | 1 |
 | `docs/agents/issue-workflow.md` | 0.8 KB | 0 | 1 |
 | `docs/architecture/dal.md` | 3.1 KB | 0 | 1 |
 | `docs/export.md` | 5.8 KB | 2 | 1 |
