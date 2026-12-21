@@ -293,6 +293,9 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   it (`websocket/fiscal-server-holds.ts#reopenServerHeld`). A new path that ends the server's hold removes the mark
   too (`forgetServerHeld`), or the next start opens a printer nobody asked for. Rules and story:
   [`nodes/standby.md`](../nodes/standby.md), "An API that stands by", and `docs/history/nodes.md`, "An API told to serve".
+  #1448: what opens or closes the server's connection to a device (Connect, Disconnect, a deactivation, the reopen) runs
+  in the device's turn with `printsNothing` (`device-turn.ts`): queued with the prints, refused by no till's update, no
+  opener run.
 
 - **Fiscal bridge WebSocket**: `ws[s]://host/ws/fiscal-bridge` — a browser tab (Web Serial) or a
   registered LGR Desktop (Rust `serialport`) relays commands from the LGR server to a USB fiscal

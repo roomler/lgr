@@ -32,6 +32,13 @@ export interface IndexReport {
   failures: IndexFailure[]
   /** B46: the unique indexes that wait for the version to be settled, not built yet because it is not. */
   waiting: Array<{ model: string; index: string }>
+  /**
+   * #1448 (B51): the declared indexes still missing over documents after this verification ({@link
+   * missingDeclaredIndexes}). While any is listed, the next version's standby fails its check, so every update of this
+   * server takes the restart route (row 7) until it builds: the status and the sys-admin health say so here. Null when it
+   * could not be read.
+   */
+  refuseHandover: Array<{ model: string; index: string }> | null
 }
 
 /**
@@ -61,6 +68,46 @@ export function declaredIndexSpecs(model: Pick<mongoose.Model<unknown>, 'schema'
     const { _autoIndex, background: _, ...createOptions } = (options ?? {}) as Record<string, unknown>
     return _autoIndex === false ? [] : [{ ...createOptions, key: fields as Record<string, 1 | -1> }]
   })
+}
+
+/** An index as `collection.indexes()` lists it. */
+type ExistingIndex = { name?: string; key: Record<string, unknown> } & Record<string, unknown>
+
+/**
+ * The options of an index that change what it holds or refuses: two indexes of one key that differ in one of them are
+ * two indexes (a collection may hold the same key plain and unique-partial, `vatregisterentries`, `possessions`).
+ */
+const ENFORCING = ['unique', 'sparse', 'partialFilterExpression', 'expireAfterSeconds'] as const
+
+/** One value of an index's options, as `collection.indexes()` gives it back: in key order, an id or a date as text. */
+const canonical = (v: unknown): string => JSON.stringify(v ?? null)
+
+/** Whether an option is set the same way: `unique: false` is no `unique`, as the server stores it. */
+function sameOption(name: (typeof ENFORCING)[number], declared: unknown, existing: unknown): boolean {
+  if (name === 'unique' || name === 'sparse') return !!declared === !!existing
+  if (name === 'expireAfterSeconds') return (declared === undefined ? undefined : Number(declared)) === (existing === undefined ? undefined : Number(existing))
+  return canonical(declared) === canonical(existing)
+}
+
+/**
+ * #1448 (B51): whether a declared index (`spec`, as {@link declaredIndexSpecs} makes it) is in the collection: an index of
+ * its NAME (the one it declares, or the server's default for its key), its key, and every option that changes what it
+ * enforces ({@link ENFORCING}; a collation it declares, field by field). Never by the key alone: a key declared twice,
+ * plain and unique-partial, was there for both once one of them was. A text index's key is stored as `_fts`/`_ftsx`.
+ */
+export function declaredIndexThere(existing: readonly ExistingIndex[], spec: { key: Record<string, unknown> } & Record<string, unknown>): boolean {
+  const name = typeof spec.name === 'string' ? spec.name : nameOf(spec.key)
+  const ix = existing.find(i => i.name === name)
+  if (!ix) return false
+  const text = Object.values(spec.key).some(v => v === 'text')
+  if (text ? ix.key._fts !== 'text' : !sameKey(ix.key, spec.key)) return false
+  if (!ENFORCING.every(o => sameOption(o, spec[o], ix[o]))) return false
+  const collation = spec.collation as Record<string, unknown> | undefined
+  if (collation) {
+    const has = (ix.collation ?? {}) as Record<string, unknown>
+    if (!Object.entries(collation).every(([k, v]) => canonical(has[k]) === canonical(v))) return false
+  }
+  return true
 }
 
 /**
@@ -111,8 +158,11 @@ export async function buildDeclaredIndexes(o: { models?: string[] } = {}): Promi
  *
  * Read after the standby's run of the marked steps (`migrateAtStart`, before its control socket answers), so an index a
  * marked step builds (the way a new version's plain index is built, `connection.ts#connectDB`) is there, not listed. A
- * collection that does not exist, or holds nothing, is not listed: its build is at once. A text index is there when the
- * collection has one (its key is stored as `_fts`/`_ftsx`). Throws when the database cannot be read.
+ * collection that does not exist, or holds nothing, is not listed: its build is at once. An index is there only with its
+ * name, its key and what it enforces ({@link declaredIndexThere}, #1448). Throws when the database cannot be read.
+ *
+ * ⚠ The serve runs it again before it writes anything (`api/src/front/standby.ts#serve`, its `indexCheck`): the
+ * supervisor's status may be 10 s old, and an index dropped meanwhile would be built inside the 30 s.
  */
 export async function missingDeclaredIndexes(o: { models?: string[] } = {}): Promise<Array<{ model: string; index: string }>> {
   const missing: Array<{ model: string; index: string }> = []
@@ -122,24 +172,19 @@ export async function missingDeclaredIndexes(o: { models?: string[] } = {}): Pro
     const model = mongoose.model(name)
     const specs = declaredIndexSpecs(model)
     if (!specs.length) return
-    let existing: Array<{ key: Record<string, unknown> }>
+    let existing: ExistingIndex[]
     try {
-      existing = (await model.collection.indexes()) as Array<{ key: Record<string, unknown> }>
+      existing = (await model.collection.indexes()) as ExistingIndex[]
     } catch (e) {
       if ((e as { codeName?: string })?.codeName === 'NamespaceNotFound') return
       throw e
     }
     if ((await model.collection.estimatedDocumentCount()) === 0) return
     for (const spec of specs) {
-      const { key } = spec
+      // #1448: by its name, key and what it enforces, never by the key alone (`declaredIndexThere`).
+      if (declaredIndexThere(existing, spec)) continue
       const given = (spec as Record<string, unknown>).name
-      // A text index's declared direction is the word `text`, which its key's type does not say.
-      const text = Object.values(key).some(v => (v as unknown) === 'text')
-      const there = text
-        ? existing.some(ix => ix.key._fts === 'text')
-        : existing.some(ix => sameKey(ix.key, key))
-      if (there) continue
-      const index = typeof given === 'string' ? given : nameOf(key)
+      const index = typeof given === 'string' ? given : nameOf(spec.key)
       const id = `${model.collection.collectionName}/${index}`
       if (seen.has(id)) continue
       seen.add(id)
@@ -170,7 +215,8 @@ export async function verifyIndexes(opts: { models?: string[]; settled?: boolean
       reason = e instanceof Error ? e.message : String(e)
     }
     // B46: what waits for settled, which `init()` (autoIndex) never builds: built now, or said apart.
-    const waits = model.schema.indexes().filter(([fields, options]) =>
+    const all = model.schema.indexes()
+    const waits = all.filter(([fields, options]) =>
       (options as { _autoIndex?: boolean } | undefined)?._autoIndex === false &&
       declared.some(d => d.release === 'waits' && d.model === name && sameKey(d.key, fields as Record<string, unknown>)))
     for (const [fields, options] of waits) {
@@ -186,26 +232,32 @@ export async function verifyIndexes(opts: { models?: string[]; settled?: boolean
         reason ||= e instanceof Error ? e.message : String(e)
       }
     }
-    let existing: Array<{ key: Record<string, unknown> }> = []
+    let existing: ExistingIndex[] = []
     try {
-      existing = (await model.collection.indexes()) as Array<{ key: Record<string, unknown> }>
+      existing = (await model.collection.indexes()) as ExistingIndex[]
     } catch (e) {
       // A collection that does not exist yet has no indexes to read; its build made none either.
       const code = (e as { codeName?: string })?.codeName
       if (code !== 'NamespaceNotFound') reason ||= e instanceof Error ? e.message : String(e)
     }
-    for (const [fields, options] of model.schema.indexes()) {
+    for (const entry of all) {
+      const [fields, options] = entry
       const key = fields as Record<string, unknown>
       if (Object.values(key).some(v => v === 'text')) continue
-      if (!settled && waits.some(([w]) => sameKey(w as Record<string, unknown>, key))) continue
-      if (existing.some(ix => sameKey(ix.key, key))) continue
+      const { _autoIndex: _, background: __, ...asked } = (options ?? {}) as Record<string, unknown>
+      // The one that waits, not another index of its key (#1448).
+      if (!settled && waits.includes(entry)) continue
+      // #1448: by its name, key and what it enforces: a key declared twice is not there for both once one of them is.
+      if (declaredIndexThere(existing, { ...asked, key })) continue
       // No collection yet: nothing clashes, the index is made with the first write.
       if (!existing.length && !reason) continue
       const index = (options as { name?: string })?.name ?? nameOf(key)
-      const guard = GUARD_INDEXES.find(g => g.model === name && sameKey(g.key, key))
+      const guard = asked.unique ? GUARD_INDEXES.find(g => g.model === name && sameKey(g.key, key)) : undefined
       failures.push({ model: name, index, reason: reason || 'not built', ...(guard ? { guards: guard.guards } : {}) })
     }
   }
-  last = { checkedAt: new Date(), models: names.length, failures, waiting }
+  // #1448: what a standby of the next version would list, said where the supervisor and the sys-admin read (B51).
+  const refuseHandover = await missingDeclaredIndexes({ models: names }).catch(() => /* cannot say: said as null */ null)
+  last = { checkedAt: new Date(), models: names.length, failures, waiting, refuseHandover }
   return last
 }

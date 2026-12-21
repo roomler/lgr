@@ -28,8 +28,29 @@ import { forgetServerHeld, holdServerDevice, releaseServerDevice } from '../webs
 function editEndsServerHold(existing: any, body: { isActive?: boolean; connectionType?: string; manufacturer?: string }, closes: boolean): boolean {
   return body.isActive === false || (body.connectionType ?? existing.connectionType) !== 'tcp' || closes
 }
+/**
+ * #1448: how long a person's Connect, Disconnect or deactivation waits for the device's turn, behind a document printing
+ * on it: past it, 409 `device_busy`, nothing done.
+ */
+const OPEN_CLOSE_TURN_WAIT_MS = 30_000
+
+/**
+ * #1448: what opens or closes the server's connection to a device, and its writes, in the device's turn (`printsNothing`):
+ * a person's Connect, Disconnect and deactivation, and the reopen of a device the server held over TCP
+ * (`fiscal-server-holds.ts#reopenServerHeld`). None lands between another's open and its write, and none inside a
+ * document printing on it. Null when the turn did not come in time: the caller answers 409.
+ */
+async function inOpenCloseTurn<T>(deviceId: string, run: () => Promise<T>): Promise<{ done: T } | null> {
+  try {
+    return { done: await deviceTurn(deviceId, run, { printsNothing: true, waitMs: OPEN_CLOSE_TURN_WAIT_MS }) }
+  } catch (e) {
+    if (e instanceof DeviceBusyError) return null
+    throw e
+  }
+}
+const BUSY = { message: 'A document is printing on this fiscal device. Nothing was changed: try again once it has finished.', code: 'device_busy' }
 import { holderOf, livePresenceByDevice } from 'services/biz/fiscal-presence.service'
-import { deviceTurn } from 'fiscal/device-turn'
+import { DeviceBusyError, deviceTurn } from 'fiscal/device-turn'
 import { fiscalOperation } from 'fiscal/in-flight'
 import type { ZReportResult } from 'fiscal/types'
 import { settleAsOpener } from '../invoicing/lib/owed-z.js'
@@ -245,25 +266,40 @@ export const fiscalDeviceController = new Elysia({ prefix: '/org/:orgId/fiscal/d
     )
     if (targetError) return status(400, targetError)
 
-    // A live connection still runs the driver of the OLD manufacturer: the edit closes it, below.
-    const closes = !!body.manufacturer && body.manufacturer !== existing.manufacturer && isDeviceConnected(id)
-    // B51: a deactivation, a type off TCP or that close ends the server's hold: no start opens the device again.
-    const endsHold = editEndsServerHold(existing, changes, closes)
-    const updated = await r.fiscalDevices.updateInOrg(id, orgId, changes as any, {}, endsHold ? { unset: ['serverHeldAt'] } : {})
+    const edit = async () => {
+      // A live connection still runs the driver of the OLD manufacturer: the edit closes it, below.
+      const closes = !!body.manufacturer && body.manufacturer !== existing.manufacturer && isDeviceConnected(id)
+      // B51: a deactivation, a type off TCP or that close ends the server's hold: no start opens the device again.
+      const endsHold = editEndsServerHold(existing, changes, closes)
+      const saved = await r.fiscalDevices.updateInOrg(id, orgId, changes as any, {}, endsHold ? { unset: ['serverHeldAt'] } : {})
 
-    // A live connection still runs the driver of the OLD manufacturer — replace it.
-    if (closes) {
-      // ⚠ `desktop` rebinds exactly like `browser`: both are bridges holding a port on the far
-      // end of a socket, and the driver lives here either way. Only the transport differs, and
-      // `rebindBridgePrinter` does not care which — it looks the socket up by (org, number).
-      if (existing.connectionType === 'browser' || existing.connectionType === 'desktop') {
-        // ⚠ `orgId` is part of the bridge's key now (two orgs may use the same device number).
-        if (!rebindBridgePrinter(id, orgId, existing.deviceNumber, body.manufacturer!)) await disconnectDevice(id)
-      } else {
-        await disconnectDevice(id)
-        // Closed: its presence row goes with it, as at a Disconnect.
-        await releaseServerDevice(orgId, String(existing.deviceNumber))
+      // A live connection still runs the driver of the OLD manufacturer — replace it.
+      if (closes) {
+        // ⚠ `desktop` rebinds exactly like `browser`: both are bridges holding a port on the far
+        // end of a socket, and the driver lives here either way. Only the transport differs, and
+        // `rebindBridgePrinter` does not care which — it looks the socket up by (org, number).
+        if (existing.connectionType === 'browser' || existing.connectionType === 'desktop') {
+          // ⚠ `orgId` is part of the bridge's key now (two orgs may use the same device number).
+          if (!rebindBridgePrinter(id, orgId, existing.deviceNumber, body.manufacturer!)) await disconnectDevice(id)
+        } else {
+          await disconnectDevice(id)
+          // Closed: its presence row goes with it, as at a Disconnect.
+          await releaseServerDevice(orgId, String(existing.deviceNumber))
+        }
       }
+      return saved
+    }
+    // #1448: an edit that may end the server's hold or close the device (a deactivation, a type off TCP, another
+    // manufacturer) does it in the device's turn, as a Disconnect does.
+    const mayEndHold = body.isActive === false || (body.connectionType !== undefined && body.connectionType !== 'tcp') ||
+      (!!body.manufacturer && body.manufacturer !== existing.manufacturer)
+    let updated: Awaited<ReturnType<typeof edit>>
+    if (mayEndHold) {
+      const turn = await inOpenCloseTurn(id, edit)
+      if (!turn) return status(409, BUSY)
+      updated = turn.done
+    } else {
+      updated = await edit()
     }
 
     createAuditEntry({ orgId, userId: user.id, action: 'update', module: 'fiscal', entityType: 'fiscal_device', entityId: id, entityName: existing.name })
@@ -305,10 +341,14 @@ export const fiscalDeviceController = new Elysia({ prefix: '/org/:orgId/fiscal/d
     const existing = await r.fiscalDevices.findOne({ id, orgId } as any)
     if (!existing) return status(404, { message: 'Fiscal device not found' })
 
-    // B51: deactivated, it is no longer the server's to open again at a start.
-    await r.fiscalDevices.updateInOrg(id, orgId, { isActive: false, deactivatedAt: new Date() } as any, {}, { unset: ['serverHeldAt'] })
-    await disconnectDevice(id)
-    await releaseServerDevice(orgId, String(existing.deviceNumber))
+    // B51: deactivated, it is no longer the server's to open again at a start. #1448: in the device's turn, so no open
+    // (the reopen's, a Connect's) lands between this write and the close.
+    const turn = await inOpenCloseTurn(id, async () => {
+      await r.fiscalDevices.updateInOrg(id, orgId, { isActive: false, deactivatedAt: new Date() } as any, {}, { unset: ['serverHeldAt'] })
+      await disconnectDevice(id)
+      await releaseServerDevice(orgId, String(existing.deviceNumber))
+    })
+    if (!turn) return status(409, BUSY)
 
     createAuditEntry({ orgId, userId: user.id, action: 'deactivate', module: 'fiscal', entityType: 'fiscal_device', entityId: id, entityName: existing.name })
 
@@ -343,28 +383,32 @@ export const fiscalDeviceController = new Elysia({ prefix: '/org/:orgId/fiscal/d
     // FR-24.45: the device is the server's while it holds the presence row; not when another holds it.
     // B51 (row 94): a Connect that fails ends the server's hold, so no start opens the device again; one over TCP that
     // opens it marks it (`serverHeldAt`), so the API that serves after a stop opens it again by itself.
+    // #1448: the hold, the open and the writes in the device's turn, as the reopen's and a Disconnect's.
     const endHold = { unset: ['serverHeldAt'] }
-    const heldBy = await holdServerDevice({ orgId, deviceNumber: String(device.deviceNumber), deviceId: id, label: device.name || 'the server' })
-    if (heldBy) {
-      await forgetServerHeld(id, orgId)
-      return status(409, { message: `This device is already connected by ${heldBy}.`, code: 'bridge_in_use' })
-    }
-    try {
-      const config = buildConnectionConfig(device.connectionType, device.connectionParams || {})
-      await connectDevice(id, device.manufacturer, config)
-      await r.fiscalDevices.updateInOrg(id, orgId, { status: 'online', lastCommunicationAt: new Date(), ...(device.connectionType === 'tcp' ? { serverHeldAt: new Date() } : {}) } as any)
-      return { message: 'Connected', status: 'online' }
-    } catch (e: any) {
-      // A refused address is the device's configuration, not a broken printer: nothing was
-      // opened, and the device is NOT marked `error`, which would stop every sale on it.
-      await releaseServerDevice(orgId, String(device.deviceNumber))
-      if (e instanceof FiscalTargetError) {
+    const turn = await inOpenCloseTurn(id, async () => {
+      const heldBy = await holdServerDevice({ orgId, deviceNumber: String(device.deviceNumber), deviceId: id, label: device.name || 'the server' })
+      if (heldBy) {
         await forgetServerHeld(id, orgId)
-        return status(422, { message: e.message, code: e.code })
+        return status(409, { message: `This device is already connected by ${heldBy.label}.`, code: 'bridge_in_use' })
       }
-      await r.fiscalDevices.updateInOrg(id, orgId, { status: 'error' } as any, {}, endHold)
-      return status(500, { message: `Connection failed: ${e.message}` })
-    }
+      try {
+        const config = buildConnectionConfig(device.connectionType, device.connectionParams || {})
+        await connectDevice(id, device.manufacturer, config)
+        await r.fiscalDevices.updateInOrg(id, orgId, { status: 'online', lastCommunicationAt: new Date(), ...(device.connectionType === 'tcp' ? { serverHeldAt: new Date() } : {}) } as any)
+        return { message: 'Connected', status: 'online' }
+      } catch (e: any) {
+        // A refused address is the device's configuration, not a broken printer: nothing was
+        // opened, and the device is NOT marked `error`, which would stop every sale on it.
+        await releaseServerDevice(orgId, String(device.deviceNumber))
+        if (e instanceof FiscalTargetError) {
+          await forgetServerHeld(id, orgId)
+          return status(422, { message: e.message, code: e.code })
+        }
+        await r.fiscalDevices.updateInOrg(id, orgId, { status: 'error' } as any, {}, endHold)
+        return status(500, { message: `Connection failed: ${e.message}` })
+      }
+    })
+    return turn ? turn.done : status(409, BUSY)
   }, { isSignIn: true, fiscalDevice: deviceFromParams })
   .post('/:id/disconnect', async ({ params: { orgId, id }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
@@ -374,10 +418,14 @@ export const fiscalDeviceController = new Elysia({ prefix: '/org/:orgId/fiscal/d
     const device = await r.fiscalDevices.findOne({ id, orgId } as any)
     if (!device) return status(404, { message: 'Fiscal device not found' })
 
-    await disconnectDevice(id)
-    await releaseServerDevice(orgId, String(device.deviceNumber))
-    // B51: let go by a person, it is no longer the server's to open again at a start.
-    await r.fiscalDevices.updateInOrg(id, orgId, { status: 'offline' } as any, {}, { unset: ['serverHeldAt'] })
+    // #1448: in the device's turn, so the reopen's open and its `online` never land between this close and this write.
+    const turn = await inOpenCloseTurn(id, async () => {
+      await disconnectDevice(id)
+      await releaseServerDevice(orgId, String(device.deviceNumber))
+      // B51: let go by a person, it is no longer the server's to open again at a start.
+      await r.fiscalDevices.updateInOrg(id, orgId, { status: 'offline' } as any, {}, { unset: ['serverHeldAt'] })
+    })
+    if (!turn) return status(409, BUSY)
 
     return { message: 'Disconnected', status: 'offline' }
   }, { isSignIn: true, fiscalDevice: deviceFromParams })

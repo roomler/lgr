@@ -2629,6 +2629,42 @@ what was done:
   the API before not yet let go) is read as another's, its mark removed, and nobody opens it again until a person's
   Connect.
 
+**The follow-ups of review 3** (#1448, 2026-12-21). Review 3 of #1435 probed three windows; each is closed:
+- *A Disconnect or a deactivation while the reopen's open was in flight.* The route's close found no connection yet (a
+  printer is registered only once its open ends), let the hold go and removed the mark; the open then ended and wrote
+  `online` all the same (`b51-rv3-race`: open, `online`, deactivated). Now the reopen reads the device again, opens it
+  and writes `online` in the device's turn (`deviceTurn`, with the new `printsNothing`: queued with the prints, refused
+  by no till's update, no opener), and so do a person's Connect, Disconnect and deactivation (DELETE, and an edit that
+  deactivates, moves off TCP or changes the manufacturer). And the `online` write is one `updateInOrg` whose filter is
+  "still marked, active, over TCP, of a home org": when another process changed it, what was opened is closed and let go
+  (`gone`). `integration/fiscal-server-held.flow.test.ts`: the open delayed 800 ms and the route at 300 ms, for a
+  Disconnect and for DELETE (closed, not `online`, no mark, no row, no socket left open on the printer); the same with the
+  route's own write delayed 1 s, the window only the turn closes; a raw write by "another process" of each of the four
+  conditions during the open (`gone`, closed).
+- *The index check compared keys only.* `vatregisterentries` and `possessions` declare one key twice (plain and
+  unique-partial), so with `vat_row_frozen_unique` dropped the check listed nothing and the serve built a unique index
+  over the VAT register inside its 30 s. A declared index is now there only by its name, its key and each option that
+  changes what it enforces (`db/indexes/verify.ts#declaredIndexThere`), in the standby's check and in the verification;
+  and the serve reads the check again itself (`indexCheck`) before `markLost`, refusing on any, since the supervisor's
+  status may be 10 s old and the supervisor is not built yet. A refused serve writes nothing (it wrote `bridgeLostAt`
+  when it was refused in its later parts). `integration/declared-indexes.flow.test.ts`: a database every model's
+  declarations built lists nothing; the frozen-rows index dropped, rebuilt without `unique`, without its filter or with
+  another, under another name, its name over another key, a TTL index with another expiry and a sparse one built dense
+  are each listed. `integration/standby-start.flow.test.ts`: a real standby told to serve over an org without `slug_1`
+  refuses (`took`: `migrate`, `indexCheck`), and its change stream sees no write.
+- *A predecessor holding a device past the 20 s lost its mark.* The API before heartbeats its rows until its stop lets
+  them go, after its wait for a fiscal operation (up to 1710 s), so the reopen read its row as another's and removed the
+  mark. A holder of kind `server` is now waited for up to `SERVER_HOLDER_WAIT_MS` (1765 s) and the device opened once its
+  row goes; past that it keeps its mark. A person's holder after 20 s is theirs, as before.
+- *Operator visibility.* The verification's report carries `refuseHandover`, the declared indexes missing over
+  documents, in the control socket's `/status` (`indexes`) and `GET /api/admin/nodes/health`: a unique index that cannot
+  build sends every handover down the restart route, and both now say which. The verification itself matches as the
+  check does, so such an index is in its `failures` too.
+- The re-read test now changes each condition alone by a raw write (the mark, `isActive`, `connectionType`), adds a
+  Disconnect and an address change during the wait, and counts the printer's connections, so dropping any of them from
+  the read again fails it.
+- `docs/agents/code-graph.md` written again: its nodes row lacked `nodes/standby.md`.
+
 ## The grace mail (2026-12-20, FR-20.55, B38, #1107)
 
 FR-20.55 asks, beside the banner, for a daily mail to the admins in the 30 days of grace. lgrai.app sends it, never a

@@ -7,7 +7,8 @@ paths:
   - "packages/db/src/indexes/verify.ts"
   - "packages/api/src/websocket/fiscal-server-holds.ts"
   - "packages/api/src/controllers/fiscal-device.controller.ts"
-  - "packages/tests/src/integration/{standby-start,migrations-standby,fiscal-server-held}.flow.test.ts"
+  - "packages/fiscal/src/device-turn.ts"
+  - "packages/tests/src/integration/{standby-start,migrations-standby,fiscal-server-held,declared-indexes}.flow.test.ts"
   - "packages/tests/src/unit/migration-kinds.test.ts"
 ---
 
@@ -61,16 +62,36 @@ Told to serve (`POST /serve`, `front/standby.ts#serve`, B51 step 3) and the devi
   holds documents, which no marked step built (`db/indexes/verify.ts#missingDeclaredIndexes`, the check's
   `indexes.missing`). The serve's `buildDeclaredIndexes` is bounded only by that check: over a shop's documents one
   build takes seconds to minutes, and the serve has 30 s (row 10). A new version's plain index on such a collection is
-  built by a marked step, or that version is switched to by a restart (row 7).
+  built by a marked step, or that version is switched to by a restart (row 7). #1448: an index is there only by its
+  name, its key and every option that changes what it enforces (`declaredIndexThere`: `unique`, `sparse`,
+  `partialFilterExpression`, `expireAfterSeconds`, a declared collation), never by the key alone: a key declared twice,
+  plain and unique-partial, was there for both once one was. The serve reads it again itself (`indexCheck`, before
+  `markLost`) and refuses on any; the verification's report lists the same (`refuseHandover`) in the status and the
+  sys-admin health. A new option that changes what an index enforces joins `ENFORCING`.
 - ⚠ **Nothing that writes, holds or opens runs before the serve's word, but what the serve itself needs**: no scheduler
   (no lease), no device opened, no bridge. A new part of the start that does goes after the word (`afterWord` in
   `unified.ts`), and the answer's `atWord` must stay `{ schedulers: 0, devicesOpen: 0 }`. A serve that is refused writes
-  nothing of its own: the devices are marked lost (`markLost`) only after the marked steps' run found none waiting.
+  nothing of its own: the devices are marked lost (`markLost`) only after the marked steps' run found none waiting and
+  the serve's own index check none missing. A new check that refuses goes before `markLost`.
 - ⚠ **A device the server held over TCP is opened again only from its mark** (`serverHeldAt`), and every path that ends
   the server's hold removes it: a start opens again only what a stop let go. A device that does not open keeps its mark
   and is never marked `error`. The open may come 20 s after the list was read: each device is read again once held
   (marked, active, over TCP, its org's home here, `reopenServerHeld`), and one changed meanwhile is let go (`gone`).
-  The reopen checks more than the Connect route, which does not refuse an inactive device.
+  The reopen checks more than the Connect route, which does not refuse an inactive device. #1448: the write that says
+  it is `online` is made only if it is still all four (one write, `updateInOrg` with them as its filter); else what was
+  opened is closed and let go (`gone`): another process's Disconnect or deactivation takes no turn here.
+- ⚠ **What opens or closes the server's connection to a device takes the device's turn** (#1448,
+  `deviceTurn(id, run, { printsNothing: true })`): a person's Connect and Disconnect, a deactivation (DELETE, and an
+  edit that deactivates, moves off TCP or changes the manufacturer), and the reopen's read again, open and `online`
+  write. So none lands between another's open and its write (a Disconnect that found nothing open yet, then wrote after
+  the reopen's `online`, left a connection nothing said was open), and none inside a document printing. A
+  `printsNothing` turn is refused by no till's update (#1287) and runs no opener (#1349); at the routes it waits 30 s
+  behind a print, then 409 `device_busy`, nothing changed. A new path that opens or closes a device does the same.
+- ⚠ **A holder of kind `server` in another process is the API before, waited for, never forgotten** (#1448): its
+  device keeps its mark and is opened once that row goes, up to `SERVER_HOLDER_WAIT_MS` (1765 s: that API's stop waits
+  up to 1710 s for a fiscal operation, its supervisor ends it 15 s later, its row lapses 20 s after that, and 20 s more
+  for the stop being asked after this API's word). Past it, left to it with its mark. Another holder still there after
+  the 20 s (`DEAD_MS`) is a person's: left to them, its mark removed. A stop of this process ends the wait (`stopping`).
 
 Known limits (the review of steps 3 and 4):
 - A standby's run killed mid-step leaves `__beside_lock__` until its 10 minutes lapse. A normal run of that version with
@@ -78,6 +99,10 @@ Known limits (the review of steps 3 and 4):
   and a respawn of the API that serves, which takes that lock at every start, waits behind both.
 - A normal run takes the migrations' lock, then the marked steps'. Waiting for a live standby's run, it holds the first
   for up to 15 minutes: never start a version normally while its own standby runs.
-- A device another SERVER process holds (a live row `kind: 'server'`, the API before not yet let go) after the 20 s is
-  read as another's: its mark is removed, and when that process lets it go nobody opens it again until a person's
-  Connect.
+- An API before whose presence row lapsed while it still ran (stalled past 20 s), and whose next heartbeat finds the row
+  taken, removes the mark itself (its `heartbeatServerHolds`): before the reopen's `online` write, the reopen closes what
+  it opened (`gone`); after it, the device stays open but unmarked, and the next start does not open it again. Either
+  way it waits for a person's Connect, as before B51.
+- A Disconnect or a deactivation behind a document printing waits for it (the turn, 30 s at the route): a print that
+  hangs on a dead printer is no longer cut by a Disconnect; it ends at its own command's timeout, and the Disconnect
+  answers 409 meanwhile.
