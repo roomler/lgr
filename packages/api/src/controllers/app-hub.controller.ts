@@ -25,7 +25,8 @@ export const appHubController = new Elysia({ prefix: '/org/:orgId/apps' })
       } catch (err: any) {
         // #1477: an app the catalogue does not have names nothing here, and nothing was written.
         if (err instanceof UnknownAppError) return status(404, { code: err.code, message: err.message, param: err.param })
-        return status(400, { message: err.message })
+        // Anything else is rethrown: the error handler passes only our own words, never a database error's text.
+        throw err
       }
     },
     { isSignIn: true },
@@ -42,7 +43,8 @@ export const appHubController = new Elysia({ prefix: '/org/:orgId/apps' })
       } catch (err: any) {
         // #1477: an app the catalogue does not have names nothing here, and nothing was written.
         if (err instanceof UnknownAppError) return status(404, { code: err.code, message: err.message, param: err.param })
-        return status(400, { message: err.message })
+        // Anything else is rethrown: the error handler passes only our own words, never a database error's text.
+        throw err
       }
     },
     { isSignIn: true },
