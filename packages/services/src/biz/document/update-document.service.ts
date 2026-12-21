@@ -81,9 +81,11 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
   const unlinked = orderLinkRefusal(user, body, existing)
   if (unlinked) return refuse(403, unlinked)
   // #1485: a line at quantity 0 or unit price 0, or without an article where the org allows none, is refused on a
-  // document we issue (`./line-rules`); an invoice for
-  // a cash sale keeps the sale's lines. A save that sends no lines changes none, and is not asked.
-  const lineRule = await lineRuleRefusal(orgId, existing, body.lines)
+  // document we issue (`./line-rules`); an invoice for a cash sale keeps the sale's lines, and a note may carry its
+  // invoice's as they were. A save that sends no lines changes none, and is not asked.
+  const lineRule = await lineRuleRefusal(orgId, {
+    ...existing, relatedInvoiceId: body.relatedInvoiceId !== undefined ? body.relatedInvoiceId : existing.relatedInvoiceId,
+  }, body.lines)
   if (lineRule) return refuse(422, lineRule)
   // #724: a line price this session's role may not type is refused (FR-27 `sales-docs.manual-price`; the
   // document's own lines are not this save's figures), and an outgoing article line's unit is its article's.

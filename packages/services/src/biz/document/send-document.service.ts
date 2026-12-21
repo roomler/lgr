@@ -117,9 +117,9 @@ export async function sendDocument(req: SendRequest): Promise<unknown> {
   }
 
   // #1485: no document we issue is issued with a line at 0, or without an article where the org allows none
-  // (`./line-rules`): a draft saved before the rule, or one made from stock
-  // notes or an order with a line the engine found no price for, is priced first. An invoice for a cash sale keeps
-  // the sale's lines (`config/zero-lines`).
+  // (`./line-rules`): a draft saved before the rule, or one made from stock notes or an order with a line the engine
+  // found no price for, is priced first. An invoice for a cash sale keeps the sale's lines (`config/zero-lines`); a note
+  // and a number clash's re-issue may carry those of the invoice they correct.
   const lineRule = await lineRuleRefusal(orgId, invoice, invoice.lines)
   if (lineRule) {
     await discardAsked()

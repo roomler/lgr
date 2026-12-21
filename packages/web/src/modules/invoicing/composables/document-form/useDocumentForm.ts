@@ -135,7 +135,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
 
   // #1485: no line at 0 and no blank row on a document we issue, marked on its row; saving, issuing and converting ask.
   const lineChecks = useFormLineChecks(state)
-  const { lineProblemOf, linesFit } = lineChecks
+  const { lineProblemOf, linesFit, refusedByServer } = lineChecks
   const {
     buildPayload, validate, partyChosen, leaveToList, saveIfNeeded, onSave, onSaveParty, submitCreate, onSaveAndReceive, receiving,
     receiptOverlap, onConvert, converting, convertingTo,
@@ -322,7 +322,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     if (issuing.value) return
     if (!partyChosen()) return
     // #1485: a draft stored with a line at 0 is not issued (the server refuses it too); a dirty one is asked as it saves.
-    if (!linesFit()) return
+    if (!(await linesFit()) || issuing.value) return
     issuing.value = true
     issuingWithPrint.value = !!print
     issueError.value = ''
@@ -337,7 +337,11 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
       })
       // Refused: the draft as stored, with the reason on it. ('transfer': the dialog is open, and
       // confirming it issues — and prints — the document.)
-      if (outcome === 'failed') await loadDocument()
+      if (outcome === 'failed') {
+        await loadDocument()
+        // #1485: refused for its lines: said on them and at the top, in place of the server's words.
+        if (refusedByServer(issuer.lastRefusal.value)) issueError.value = ''
+      }
     } finally {
       issuing.value = false
       issuingWithPrint.value = false

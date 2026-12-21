@@ -221,9 +221,9 @@ export async function createDocument(req: CreateRequest, till: CashSaleTill): Pr
    */
   const discardRequested = () => discardPendingTransfers(orgId, pendingTransferIds, { createdBy: user.id })
   // #1485: a line at quantity 0 or unit price 0, or without an article where the org allows none, is refused on a
-  // document we issue (`./line-rules`). A definitive
-  // answer, so the transfers drawn up for it go (#454).
-  const lineRule = await lineRuleRefusal(orgId, { type: body.type, direction: body.direction }, body.lines)
+  // document we issue (`./line-rules`), but for a note's lines as its invoice has them. A definitive answer, so the
+  // transfers drawn up for it go (#454).
+  const lineRule = await lineRuleRefusal(orgId, { type: body.type, direction: body.direction, relatedInvoiceId: body.relatedInvoiceId }, body.lines)
   if (lineRule) {
     await discardRequested()
     return refuse(422, lineRule)

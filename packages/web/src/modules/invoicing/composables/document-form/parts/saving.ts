@@ -29,7 +29,7 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
   const { showPlaceOfDeal } = lines
   const { loadDocument } = load
   // #1485: no line at 0 and no blank row on a document we issue, marked on its row.
-  const { linesFit } = checks
+  const { linesFit, refusedByServer } = checks
 
   // ── persistence ──
   function buildPayload(): Record<string, any> {
@@ -74,7 +74,7 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
     const dateErrors = issueDateRef.value ? await issueDateRef.value.validate() : []
     const main = formRef.value ? (await formRef.value.validate()).valid : true
     // The lines last: their refusal is the one the top of the form keeps.
-    const lines = linesFit()
+    const lines = await linesFit()
     return dateErrors.length === 0 && main && lines
   }
 
@@ -150,6 +150,8 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
     } catch (e: any) {
       // FR-35: a delivery changed the document while it was edited; the refusal says so, and the form offers a reload.
       if (e?.response?.status === 409 && e.response.data?.code === 'document_changed') documentChanged.value = true
+      // #1485: a refusal of the lines is marked on them, and said in the reader's words.
+      if (refusedByServer(e?.response?.data)) return null
       // A receipt's refusal in its own words (FR-23); a stock refusal in the user's language (#168, FR-22.61: an
       // invoice made from a stock note keeps its quantities); any other as the server said it. Said at the top of the
       // form, where it stays until it is closed or the next save succeeds (FR-31.8).
@@ -256,7 +258,7 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
   async function onConvert(target: 'invoice' | 'proforma' = 'invoice') {
     if (converting.value) return
     // #1485: what it becomes takes no line at 0, so a quote stored with one is corrected first (the server asks too).
-    if (!linesFit()) return
+    if (!(await linesFit()) || converting.value) return
     converting.value = true
     convertingTo.value = target
     try {
@@ -267,7 +269,7 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
       showSuccess(t(target === 'proforma' ? 'invoicing.convertedToProforma' : 'invoicing.convertedToInvoice'))
       await router.push({ name: target === 'proforma' ? 'invoicing.proforma.edit' : 'invoicing.sales.edit', params: { id: invoice._id } })
     } catch (e: any) {
-      feedback.refused(e?.response?.data?.message || t('common.operationFailed'))
+      if (!refusedByServer(e?.response?.data)) feedback.refused(e?.response?.data?.message || t('common.operationFailed'))
     } finally {
       converting.value = false
       convertingTo.value = ''

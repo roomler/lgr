@@ -7,9 +7,11 @@ import { createApiApp } from '../../../api/src/api.js'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { config } from 'config'
 import { TYPED_LINE_CODE, ZERO_LINE_CODE } from 'config/zero-lines'
+import { mongoose } from 'db/connection'
 import { Delivery, Identity, Invoice, Org, StockMovement } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import { sessionFor } from 'services/biz/auth.service'
+import { prepareClashCorrection } from 'services/biz/number-clash.service'
 import { createTransferMovements } from 'services/biz/stock-transfer.service'
 
 /**
@@ -260,16 +262,16 @@ describe('#1485: what the rule leaves alone, and the doors it was missing', () =
   }, 60_000)
 })
 
-describe('#1485: an org that allows no line without an article (settings.invoicing.allowTypedLines: false)', () => {
-  /** The world above, in an org that turned typed lines off; its user is the Administrator. */
-  async function offWorld() {
-    const w = await world()
-    await Org.updateOne({ _id: w.org._id }, { $set: { 'settings.invoicing.allowTypedLines': false } }).exec()
-    const product = await createTestProduct(w.org._id, { name: 'Bolt', sellingPrice: 10, taxRate: 20 } as any)
-    const article = { ...line('Bolt', 2, 10), productId: String(product._id) }
-    return { ...w, product, article }
-  }
+/** The world above, in an org that turned typed lines off; its user is the Administrator. */
+async function offWorld() {
+  const w = await world()
+  await Org.updateOne({ _id: w.org._id }, { $set: { 'settings.invoicing.allowTypedLines': false } }).exec()
+  const product = await createTestProduct(w.org._id, { name: 'Bolt', sellingPrice: 10, taxRate: 20 } as any)
+  const article = { ...line('Bolt', 2, 10), productId: String(product._id) }
+  return { ...w, product, article }
+}
 
+describe('#1485: an org that allows no line without an article (settings.invoicing.allowTypedLines: false)', () => {
   it('a create with a typed line is refused, naming it, for the Administrator too; article lines go through', async () => {
     const w = await offWorld()
     const res = await w.call('POST', '/invoices', body('invoice', 'outgoing', [w.article as any, line('Delivery', 1, 15)], { contactId: String(w.contact._id) }))
@@ -321,5 +323,118 @@ describe('#1485: an org that allows no line without an article (settings.invoici
     await Org.updateOne({ _id: w.org._id }, { $set: { 'settings.invoicing.allowTypedLines': true } }).exec()
     const on = await w.call('POST', '/invoices', body('invoice', 'outgoing', [line('Delivery', 1, 15)], { contactId: String(w.contact._id) }))
     expect(on.status).toBe(200)
+  }, 60_000)
+
+  it('a made-up article, another org\'s and a malformed id are no article; a deactivated one is', async () => {
+    const w = await offWorld()
+    const otherOrg = await createTestOrg()
+    const foreign = await createTestProduct(otherOrg._id, { name: 'Theirs', sellingPrice: 5, taxRate: 20 } as any)
+    const old = await createTestProduct(w.org._id, { name: 'Old', sellingPrice: 5, taxRate: 20, isActive: false } as any)
+    const as = (productId: string) => ({ ...line('Bolt', 1, 5), productId })
+    const lines = [w.article, as(String(new mongoose.Types.ObjectId())), as(String(foreign._id)), as('twelve chars'), as(String(old._id))]
+    const res = await w.call('POST', '/invoices', body('invoice', 'outgoing', lines as any, { contactId: String(w.contact._id) }))
+    expect({ status: res.status, code: res.json?.code }).toEqual({ status: 422, code: TYPED_LINE_CODE })
+    expect(res.json.lines).toEqual([2, 3, 4].map(n => ({ line: n, problem: 'no_article' })))
+    const ok = await w.call('POST', '/invoices', body('invoice', 'outgoing', [w.article, as(String(old._id))] as any, { contactId: String(w.contact._id) }))
+    expect(ok.status).toBe(200)
+  }, 60_000)
+
+  it('one answer lists a line without an article and a line at 0', async () => {
+    const w = await offWorld()
+    const res = await w.call('POST', '/invoices', body('invoice', 'outgoing', [
+      { ...w.article, quantity: 0 }, w.article, line('Delivery', 1, 15), line('Gift', 1, 0),
+    ] as any, { contactId: String(w.contact._id) }))
+    expect({ status: res.status, code: res.json?.code }).toEqual({ status: 422, code: TYPED_LINE_CODE })
+    expect(res.json.lines).toEqual([
+      { line: 1, problem: 'zero_quantity' }, { line: 3, problem: 'no_article' }, { line: 4, problem: 'no_article' }, { line: 4, problem: 'zero_price' },
+    ])
+    expect(await w.count()).toBe(0)
+  }, 60_000)
+})
+
+describe('#1485: a correction carries the lines of the invoice it corrects as they were', () => {
+  /** An issued invoice from before the rules: an article line, a typed line and a line at price 0. Typed lines are off. */
+  async function issuedWorld(over: Record<string, unknown> = {}) {
+    const w = await offWorld()
+    const wh = await createTestWarehouse(w.org._id, { name: 'Shop' } as any)
+    await createTestStockLevel(w.org._id, w.product._id, wh._id, { quantity: 20, availableQuantity: 20, avgCost: 4 } as any)
+    const warehouseId = String(wh._id)
+    const lines = [{ ...stored('Bolt', 2, 10, w.product._id), warehouseId }, stored('Delivery', 4, 15), { ...stored('Sample', 1, 0, w.product._id), warehouseId }]
+    const issued = await createTestInvoice(w.org._id, w.contact._id, {
+      invoiceNumber: `INV-${new Date().getFullYear()}-00042`, status: 'sent', paymentMethod: 'bank_transfer', lines,
+      subtotal: 80, taxTotal: 16, total: 96, amountPaid: 0, amountDue: 96, ...over,
+    } as any)
+    const own = [{ ...w.article, warehouseId }, line('Delivery', 1, 15), { ...line('Sample', 1, 0), productId: String(w.product._id), warehouseId }] as any[]
+    const extra = { contactId: String(w.contact._id), relatedInvoiceId: String(issued._id), paymentMethod: 'bank_transfer' }
+    return { ...w, issued, own, extra }
+  }
+  const statusOf = async (id: unknown) => ((await Invoice.findById(id).lean().exec()) as any).status
+
+  it('a credit note with its typed line, reduced, and its line at price 0 saves and issues', async () => {
+    const w = await issuedWorld()
+    const made = await w.call('POST', '/invoices', body('credit_note', 'outgoing', w.own, w.extra))
+    expect({ status: made.status, code: made.json?.code }).toEqual({ status: 200, code: undefined })
+    const id = made.json.invoice._id
+    const saved = await w.call('PUT', `/invoices/${id}`, { lines: w.own, reason: 'Returned' })
+    expect({ status: saved.status, code: saved.json?.code }).toEqual({ status: 200, code: undefined })
+    const sent = await w.call('POST', `/invoices/${id}/send`, {})
+    expect({ status: sent.status, code: sent.json?.code, message: sent.json?.message }).toEqual({ status: 200, code: undefined, message: undefined })
+    expect(await statusOf(id)).not.toBe('draft')
+  }, 60_000)
+
+  it('a line the invoice did not have still follows both rules, and only it is named', async () => {
+    const w = await issuedWorld()
+    const refused = [{ line: 4, problem: 'no_article' }]
+    const res = await w.call('POST', '/invoices', body('credit_note', 'outgoing', [...w.own, line('Packing', 1, 3)], w.extra))
+    expect({ status: res.status, code: res.json?.code, lines: res.json?.lines }).toEqual({ status: 422, code: TYPED_LINE_CODE, lines: refused })
+    const made = await w.call('POST', '/invoices', body('credit_note', 'outgoing', w.own, w.extra))
+    const id = made.json.invoice._id
+    const saved = await w.call('PUT', `/invoices/${id}`, { lines: [...w.own, line('Packing', 1, 3)] })
+    expect({ status: saved.status, lines: saved.json?.lines }).toEqual({ status: 422, lines: refused })
+    // A price of 0 the invoice did not have is no line of it as it was.
+    const zeroed = await w.call('POST', '/invoices', body('credit_note', 'outgoing', [{ ...w.article, unitPrice: 0 }, w.own[1]], w.extra))
+    expect({ status: zeroed.status, code: zeroed.json?.code, lines: zeroed.json?.lines }).toEqual({ status: 422, code: ZERO_LINE_CODE, lines: [{ line: 1, problem: 'zero_price' }] })
+  }, 60_000)
+
+  it('a debit note likewise', async () => {
+    const w = await issuedWorld()
+    const res = await w.call('POST', '/invoices', body('debit_note', 'outgoing', [w.own[1], w.own[2], line('Packing', 1, 3)], w.extra))
+    expect({ status: res.status, lines: res.json?.lines }).toEqual({ status: 422, lines: [{ line: 3, problem: 'no_article' }] })
+    const made = await w.call('POST', '/invoices', body('debit_note', 'outgoing', [w.own[1], w.own[2]], w.extra))
+    expect(made.status).toBe(200)
+    const sent = await w.call('POST', `/invoices/${made.json.invoice._id}/send`, {})
+    expect({ status: sent.status, code: sent.json?.code, message: sent.json?.message }).toEqual({ status: 200, code: undefined, message: undefined })
+  }, 60_000)
+
+  it('a number clash\'s credit note and re-issue are saved and issued; a line added to the re-issue is refused', async () => {
+    const w = await issuedWorld()
+    const { _id: _drop, ...rest } = (await Invoice.findById(w.issued._id).lean().exec()) as any
+    const flagged = {
+      ...rest, _id: new mongoose.Types.ObjectId(), issueDate: new Date(), createdAt: new Date(Date.now() + 1000),
+      numberClash: { withId: w.issued._id, withNumber: rest.invoiceNumber, source: 'fenced_export', at: new Date() },
+    }
+    await Invoice.collection.insertOne(flagged)
+    const made = await prepareClashCorrection(w.orgId, String(flagged._id), { id: String(w.user._id) })
+    const draft: any = await Invoice.findById(made.reissue.id).lean().exec()
+    expect(draft.lines.map((l: any) => [l.description, l.unitPrice])).toEqual([['Bolt', 10], ['Delivery', 15], ['Sample', 0]])
+    const added = await w.call('PUT', `/invoices/${made.reissue.id}`, { lines: [...w.own, line('Packing', 1, 3)] })
+    expect({ status: added.status, lines: added.json?.lines }).toEqual({ status: 422, lines: [{ line: 4, problem: 'no_article' }] })
+    const saved = await w.call('PUT', `/invoices/${made.reissue.id}`, { lines: draft.lines.map(({ _id, ...l }: any) => ({ ...l, ...(l.productId ? { productId: String(l.productId) } : {}) })) })
+    expect({ status: saved.status, code: saved.json?.code }).toEqual({ status: 200, code: undefined })
+    for (const id of [made.creditNote.id, made.reissue.id]) {
+      const sent = await w.call('POST', `/invoices/${id}/send`, {})
+      expect({ status: sent.status, code: sent.json?.code, message: sent.json?.message }).toEqual({ status: 200, code: undefined, message: undefined })
+      expect(await statusOf(id)).not.toBe('draft')
+    }
+  }, 60_000)
+
+  it('another org\'s invoice lends no line', async () => {
+    const w = await issuedWorld()
+    const other = await createTestOrg()
+    const theirs = await createTestInvoice(other._id, w.contact._id, { status: 'sent', lines: [stored('Delivery', 1, 15)] } as any)
+    const draft = await createTestInvoice(w.org._id, w.contact._id, { type: 'credit_note', invoiceNumber: 'DRAFT-CN-1', lines: [stored('Delivery', 1, 15)] } as any)
+    await Invoice.collection.updateOne({ _id: draft._id } as any, { $set: { relatedInvoiceId: theirs._id } })
+    const sent = await w.call('POST', `/invoices/${draft._id}/send`, {})
+    expect({ status: sent.status, code: sent.json?.code }).toEqual({ status: 422, code: TYPED_LINE_CODE })
   }, 60_000)
 })

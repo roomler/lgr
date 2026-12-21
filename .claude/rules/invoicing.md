@@ -129,7 +129,7 @@ asks for the same; a column the user sorts by wins. Under the number, in either 
 
 - ⚠ **A line with quantity 0 or unit price 0 is refused** on a sales invoice, an offer, a proforma, a cash sale and a
   credit or debit note we issue: `422 { code: 'line_zero_value', lines: [{ line, problem }], message }`, each line by
-  its number from 1. One rule, `config/zero-lines#zeroLineRefusal`, asked through `document/line-rules#lineRuleRefusal`
+  its number from 1. One rule, `config/zero-lines#lineRefusal`, asked through `document/line-rules#lineRuleRefusal`
   by `createDocument`, `updateDocument` (when the body sends lines), `sendDocument`, `convertQuote` and
   `doc-import/persist#convertDraftInvoice` (`POST /doc-import/convert` issues any draft id) for a draft the import did
   not write (`isImportedDocument`: its first status `ocr_import`). A line below zero stays (an advance or a discount
@@ -142,12 +142,21 @@ asks for the same; a column the user sorts by wins. Under the number, in either 
 - ⚠ **A line without an article is the org's to allow** (owner, 2026-12-21): `Org.settings.invoicing.allowTypedLines`,
   Settings → Organization, „Sales documents". **Unset reads as allowed** (`config/zero-lines#typedLinesAllowedOf`; most
   orgs never set it, so never read it as a plain boolean). `false` refuses, on the same documents and paths as the
-  zero rule, every line with no `productId`: `422 { code: 'line_without_article', lines: [{ line, problem: 'no_article' }] }`,
+  zero rule, every line with no `productId`, or one that is no article of the org (a made-up, another org's or a
+  malformed id; a deactivated article is one): `422 { code: 'line_without_article', lines: [{ line, problem: 'no_article' }] }`,
   for every role, the Administrator too, before the price is asked; the form marks such a row `no_article`. Where it
   is allowed, a typed line's figure is still `sales-docs.manual-price`'s (`typedPriceRefusal`), and never 0. Off on
   regal-pz, regal-sf, test-regal-pz and test-regal-sf (migration `0036`). The test-org copy job does not carry
   settings over: a copy keeps its own.
+- ⚠ **One answer lists every fault of every line** (a line with two is named twice). Its code is `line_without_article`
+  when any line has no article, else `line_zero_value`: read `lines[].problem`, never the code, to say what is wrong.
+- ⚠ **A correction may carry its invoice's own lines as they were** (owner, 2026-12-21): a credit or debit note's
+  (`relatedInvoiceId`), and those of a number clash's re-issue (`stockSource.detectedBy: 'number_clash'`, whose marker
+  names the invoice; no client writes it): `correctedInvoiceOf`. A line is the invoice's own by the same article (or
+  both without one) and the same description, not by its quantity or price (`isOriginalLine`). It needs no article, and
+  may be at 0 only where the invoice's line was: a price or quantity set to 0 on the note is refused, as is an added line.
 - ⚠ **What a stored document holds is not rewritten.** A draft made from stock notes or an order with a line the price
   engine found no price for, a quote or a document saved before the rule, keeps its line, and is refused only when it
   is saved with its lines, issued or converted. `scripts/import-cash-register-sales*.ts` post `POST /invoices`: a day
-  with an aggregated row at 0 is refused whole.
+  with an aggregated row at 0 is refused whole. `scripts/import-cash-register-sales-api.ts` posts a row it matched to no
+  article with no `productId`: where the switch is off, a day with one unmatched row is refused whole.

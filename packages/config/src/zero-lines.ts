@@ -8,12 +8,15 @@
  *   - an invoice for a cash sale (`cashSaleRef`): its lines are the sale's, as its receipt printed them (#171);
  *   - the till's own sale, the importers and the copies of a whole org, which never reach the routes that ask.
  *
- * The routes answer `422 { code: 'line_zero_value', lines: [{ line, problem }], message }`, `line` counted from 1 as
- * the form numbers its rows. The form asks the same before it sends, and marks each row on its line
+ * The same documents, on the same paths, refuse a line without an article where the org allows none (below).
+ *
+ * The routes answer one `422 { code, lines: [{ line, problem }], message }` with every faulty line and every fault on it
+ * (`lineRefusal`), `line` counted from 1 as the form numbers its rows. The code is `line_without_article` when any line
+ * has no article, else `line_zero_value`. The form asks the same before it sends, and marks each row on its line
  * (`web/.../document-form/line-checks.ts`), where a row left blank is a fault too, not dropped.
  *
- * The same documents, on the same paths, refuse a line without an article where the org allows none
- * (`typedLineRefusal`, below: `422 line_without_article`).
+ * A note, and a number clash's re-issue, may repeat the lines of the invoice they correct as they were
+ * (`correctedInvoiceOf`, `isOriginalLine`), so a correction the law asks for is never blocked.
  *
  * Import-pure: the API's services and the web app read the same rule.
  */
@@ -47,39 +50,12 @@ function figure(v: unknown): number {
   return Number(v)
 }
 
-/** What is at 0 on `line`, the quantity before the price, or null. */
-export function zeroValueOf(line: { quantity?: unknown; unitPrice?: unknown } | null | undefined): ZeroValue | null {
-  if (figure(line?.quantity) === 0) return 'zero_quantity'
-  if (figure(line?.unitPrice) === 0) return 'zero_price'
-  return null
-}
-
-/** The words for one line, in the API's language (the web app says it in the reader's: `invoicing.lineRefusal.*`). */
-export function zeroLineWords(line: number, problem: ZeroValue): string {
-  return problem === 'zero_quantity' ? `Line ${line}: quantity cannot be 0` : `Line ${line}: unit price cannot be 0`
-}
-
-export interface ZeroLineRefusal {
-  code: typeof ZERO_LINE_CODE
-  lines: Array<{ line: number; problem: ZeroValue }>
-  message: string
-}
-
-/**
- * Why `lines` may not stand on `doc`, or null. Every line at 0 is named, each by its number; `source` (a quote being
- * converted) says whose lines they are and what to do.
- */
-export function zeroLineRefusal(doc: ZeroLineDoc, lines: ReadonlyArray<any> | undefined, source?: string): ZeroLineRefusal | null {
-  if (!refusesZeroLines(doc) || !Array.isArray(lines)) return null
-  const bad: Array<{ line: number; problem: ZeroValue }> = []
-  lines.forEach((l, i) => {
-    const problem = zeroValueOf(l)
-    if (problem) bad.push({ line: i + 1, problem })
-  })
-  if (!bad.length) return null
-  const said = bad.map(b => zeroLineWords(b.line, b.problem)).join('; ')
-  const message = source ? `${source}: ${said}. Correct ${source} first, then try again.` : `${said}. Correct the line or delete it.`
-  return { code: ZERO_LINE_CODE, lines: bad, message }
+/** Everything at 0 on `line`, the quantity before the price. */
+export function zeroValuesOf(line: { quantity?: unknown; unitPrice?: unknown } | null | undefined): ZeroValue[] {
+  const out: ZeroValue[] = []
+  if (figure(line?.quantity) === 0) out.push('zero_quantity')
+  if (figure(line?.unitPrice) === 0) out.push('zero_price')
+  return out
 }
 
 /**
@@ -97,33 +73,107 @@ export function typedLinesAllowedOf(org: { settings?: { invoicing?: { allowTyped
   return org?.settings?.invoicing?.allowTypedLines !== false
 }
 
-/** The line's article as a request, a stored document or the form holds it (`productId`, or the older `product`). */
-export function lineHasArticle(line: { productId?: unknown; product?: unknown } | null | undefined): boolean {
-  const id = line?.productId ?? line?.product
-  return id !== undefined && id !== null && String(id) !== ''
+type LineArticle = { productId?: unknown; product?: unknown } | null | undefined
+
+/** The id of the line's article as a request, a stored document or the form holds it (`productId`, or the older `product`), or ''. */
+export function lineArticleId(line: LineArticle): string {
+  const id = line?.productId || line?.product
+  return id ? String((id as { _id?: unknown })._id ?? id) : ''
 }
 
-export interface TypedLineRefusal {
-  code: typeof TYPED_LINE_CODE
-  lines: Array<{ line: number; problem: 'no_article' }>
+/** Whether the line names an article. The server also asks that it is one of the org's (`document/line-rules`). */
+export function lineHasArticle(line: LineArticle): boolean {
+  return lineArticleId(line) !== ''
+}
+
+/** The marker a number clash's two drafts carry (`biz/number-clash.service`): the invoice they correct. */
+const CLASH_MARKER = /^number_clash:([0-9a-f]{24})$/
+
+/** What `correctedInvoiceOf` reads of a document. */
+export interface CorrectingDoc extends ZeroLineDoc {
+  relatedInvoiceId?: unknown
+  stockSource?: { marker?: unknown; detectedBy?: unknown } | null
+}
+
+/**
+ * The id of the issued invoice whose lines `doc` may repeat as they were, or null (owner, 2026-12-21: "A credit or debit
+ * note for an issued invoice may carry that invoice's own lines as they were (a typed line, a 0-price line), so a
+ * legally needed correction is never blocked. Lines added to the note that the invoice did not have still follow both
+ * rules."): a note's `relatedInvoiceId`, and the invoice a number clash's re-issue was prepared from. That link is
+ * `stockSource`, which no client writes: a create and a save drop it from the body.
+ */
+export function correctedInvoiceOf(doc: CorrectingDoc): string | null {
+  if (doc.type === 'credit_note' || doc.type === 'debit_note') return doc.relatedInvoiceId ? String(doc.relatedInvoiceId) : null
+  if (doc.type === 'invoice' && doc.stockSource?.detectedBy === 'number_clash') {
+    return CLASH_MARKER.exec(String(doc.stockSource.marker ?? ''))?.[1] ?? null
+  }
+  return null
+}
+
+const words = (v: unknown): string => String(v ?? '').trim().replace(/\s+/g, ' ')
+
+/**
+ * Whether `line` is `original`, a line of the invoice being corrected: the same article (or both without one) and the
+ * same description. Not the quantity, the price, the discount or the VAT: correcting those is what a note is for.
+ */
+export function isOriginalLine(line: any, original: any): boolean {
+  return lineArticleId(line) === lineArticleId(original) && words(line?.description) === words(original?.description)
+}
+
+/** What is wrong with a line the rules refuse. */
+export type LineProblem = ZeroValue | 'no_article'
+
+export interface LineRules {
+  /** `false` where the org allows no line without an article (`typedLinesAllowedOf`). */
+  typedLines?: boolean
+  /** Whether a line names an article. The server's asks the catalogue; the default, only that an id is there. */
+  hasArticle?: (line: any) => boolean
+  /** The lines of the invoice the document corrects (`correctedInvoiceOf`). */
+  originals?: ReadonlyArray<any> | null
+}
+
+/**
+ * Everything wrong with `line`, the missing article first. A line of the corrected invoice needs no article, and may be
+ * at 0 where the invoice's was: its price of 0 comes along, a price or a quantity set to 0 on the note does not.
+ */
+export function lineProblemsOf(line: any, rules: LineRules = {}): LineProblem[] {
+  const own = (rules.originals ?? []).filter(o => isOriginalLine(line, o))
+  const out: LineProblem[] = []
+  if (rules.typedLines === false && !(rules.hasArticle ?? lineHasArticle)(line) && !own.length) out.push('no_article')
+  for (const zero of zeroValuesOf(line)) if (!own.some(o => zeroValuesOf(o).includes(zero))) out.push(zero)
+  return out
+}
+
+/** The words of each fault, in the API's language (the web app says it in the reader's: `invoicing.lineRefusal.*`). */
+const PROBLEM_WORDS: Record<LineProblem, string> = {
+  no_article: 'no article chosen',
+  zero_quantity: 'quantity cannot be 0',
+  zero_price: 'unit price cannot be 0',
+}
+
+export interface LineRefusal {
+  code: typeof TYPED_LINE_CODE | typeof ZERO_LINE_CODE
+  /** One entry for each fault, in the order of the lines: a line with two faults is named twice. */
+  lines: Array<{ line: number; problem: LineProblem }>
   message: string
 }
 
 /**
- * Why `lines` may not stand on `doc` in an org that allows no typed line (`allowed: false`), or null: every line
- * without an article, each by its number. The same documents as the zero rule (`refusesZeroLines`).
+ * Why `lines` may not stand on `doc`, or null: every fault of every line, each line by its number. `source` (a quote
+ * being converted) says whose lines they are and what to do.
  */
-export function typedLineRefusal(doc: ZeroLineDoc, lines: ReadonlyArray<any> | undefined, allowed: boolean, source?: string): TypedLineRefusal | null {
-  if (allowed || !refusesZeroLines(doc) || !Array.isArray(lines)) return null
-  const bad: Array<{ line: number; problem: 'no_article' }> = []
-  lines.forEach((l, i) => {
-    if (!lineHasArticle(l)) bad.push({ line: i + 1, problem: 'no_article' })
-  })
+export function lineRefusal(doc: ZeroLineDoc, lines: ReadonlyArray<any> | undefined, rules: LineRules & { source?: string } = {}): LineRefusal | null {
+  if (!refusesZeroLines(doc) || !Array.isArray(lines)) return null
+  const bad = lines.flatMap((l, i) => lineProblemsOf(l, rules).map(problem => ({ line: i + 1, problem })))
   if (!bad.length) return null
-  const said = bad.map(b => `Line ${b.line}: no article chosen`).join('; ')
+  const said = bad.map(b => `Line ${b.line}: ${PROBLEM_WORDS[b.problem]}`).join('; ')
+  const typed = bad.some(b => b.problem === 'no_article')
+  const zero = bad.some(b => b.problem !== 'no_article')
+  const { source } = rules
   const rule = 'This organization takes only articles of its catalogue on a sales document'
-  const message = source
-    ? `${source}: ${said}. ${rule}: correct ${source} first, then try again.`
-    : `${said}. ${rule}: choose the article, or delete the line.`
-  return { code: TYPED_LINE_CODE, lines: bad, message }
+  const remedy = typed && zero ? 'choose the article, correct the line or delete it' : typed ? 'choose the article, or delete the line' : 'correct the line or delete it'
+  const first = `correct ${source} first, then try again`
+  const todo = source ? first : remedy
+  const message = `${source ? `${source}: ` : ''}${said}. ${typed ? `${rule}: ${todo}` : todo.charAt(0).toUpperCase() + todo.slice(1)}.`
+  return { code: typed ? TYPED_LINE_CODE : ZERO_LINE_CODE, lines: bad, message }
 }
