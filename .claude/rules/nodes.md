@@ -294,20 +294,11 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
   reads the till's devices again after its keeping write and answers `busy` for one it did not cover. Of the move and
   the yes, the later reader sees the other's write. A device moved OFF a till in its turn stays refused until the turn
   ends.
-- ⚠ **#1434.** (1) A till's own turn at `installing`/`started`/`going_back`, of any version, is answered at its ask
-  `own_turn` with its name, version and step (`ownTurn`, read before `runs_version`), so the shell ends it by its word;
-  an own legacy hold ends at an ask whose `runs` IS its version (mend 1, F3), else `own_turn` + `legacy`; `give_back` ends it. (2) A device
-  registered here is this process's only while its LIVE presence row is this process's (`holderElsewhere`,
-  `receiptOpenOn`): never shortcut on `isDeviceConnected`. (N1) A failed bounded step (`maxTimeMS`, the network) in the
-  confirm is `busy`, never a 500 (`boundedStepFailed`). (N5) A move refused after its write undoes the whole request
-  (`undoUpdate`). (N6) The device turn's read of the record has its deadline (`REFUSAL_READ_MS`) and fails closed in our
-  words (`DeviceRefusalUnreadError`).
-- ⚠ **#1434 mend 1.** The hub trusts `give_back`/`verdict: back`: the protocol page (section 6) lets a shell say one
-  only once no installer of that turn runs or can start (F1). An own unheard yes is ended at the ask BEFORE any check
-  (P3). `own_turn` carries `backTo`; `installing` said again is `ack: true, acted: false`, `installingAt` kept (P6). A
-  way back refuses printing (`going_back` in `turnRefuses`/`refusingFilter`, `refusing` set by `failed`; F6). A
-  step-down, a write concern, a client not connected are `busy` (F5). `undoUpdate` undoes only what still holds the
-  request's values, and puts a device back only while no other till carries it (F4). `REFUSAL_READ_MS` 10 s (F7).
+- ⚠ **#1434.** An own turn at `installing` or later is answered `own_turn` by name (`ownTurn`); an own legacy hold
+  ends only at an ask whose `runs` IS its version. The hub trusts `give_back`/`verdict: back`: the page's section 6
+  lets a shell say one only once no installer of that turn can run. An own unheard yes ends BEFORE any check. A device
+  is this process's only by its LIVE row (`holderElsewhere`), never `isDeviceConnected`. `boundedStepFailed` (a bound,
+  the network, a step-down) is `busy`. `undoUpdate` undoes only what holds the request's values. `REFUSAL_READ_MS` 10 s.
 - A part's life in its own process runs on `performance.now()` (#1425, item 7), never the wall clock; the record's
   `until` is the hub's wall clock, read by every process.
 - ⚠ **A way back counts as an install** (mend 3, F4): at `going_back` the gate's 15 minutes (`tillTurnForGate`) and
