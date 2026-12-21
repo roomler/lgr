@@ -43,6 +43,9 @@ The session of every SPA (never read `lgr_token` / `lgr_org` yourself, go throug
 
 - ⚠ Redirects in a manifest go by NAME: a path names a router's base (the products redirect broke in the
   one SPA). `unit/module-manifests.test.ts` refuses a path redirect.
+  ⚠ **A home that depends on the person is a view, never a `redirect`** (`ui-shell/module#homeRoute`, FR-35):
+  vue-router runs a redirect before `router.beforeEach`, where a fresh load learns the grant (`whenAccessSettled`),
+  so there every `canOpenPage` is false (`/orders/` sent a warehouse manager to the customer orders, "Not available").
 
 - **A move that fails has one rule, `stale.ts#installChunkRecovery`.** A deploy takes the files of every page
   a tab has not opened, and only a page load brings the new build, so it loads the page: for a chunk that did not

@@ -81,6 +81,7 @@ export const PAGE_REGISTRY: PageDef[] = [
   page('orders', '/customer-orders', 'nav.internalOrders', 'mdi-account-clock-outline'),
   page('orders', '/supplier-orders', 'nav.externalOrders', 'mdi-clipboard-list-outline'),
   page('orders', '/reservations', 'nav.reservations', 'mdi-lock-clock'),
+  page('orders', '/deliveries', 'nav.deliveries', 'mdi-truck-delivery-outline'),
   // ── New documents (FR-22.49, FR-22.51) ──
   // The daily forms, blank: ★ can pin one, and „+ Нов" lists them (NEW_DOCUMENT_MENU below).
   // `matchPage` prefers these over their lists, so a pin made on /invoicing/invoices/new pins

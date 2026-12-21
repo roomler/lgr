@@ -78,9 +78,10 @@ describe("FR-27.5: the App Hub shows the role's apps, live", () => {
 
   it('an edit reaches the tiles with the same token: Invoicing comes, and goes again', async () => {
     expect((await call('PUT', `/org/${orgId}/roles/${roleId}`, adminToken, { caps: ['products.view', 'sales-docs.view'] })).status).toBe(200)
-    expect(await tiles(memberToken)).toEqual(['inventory', 'invoicing'])
+    // FR-35 (#1437): the sales documents open the Deliveries, a page of Orders & Deliveries.
+    expect(await tiles(memberToken)).toEqual(['inventory', 'invoicing', 'orders'])
     expect((await call('PUT', `/org/${orgId}/roles/${roleId}`, adminToken, { caps: ['sales-docs.view'] })).status).toBe(200)
-    expect(await tiles(memberToken)).toEqual(['invoicing'])
+    expect(await tiles(memberToken)).toEqual(['invoicing', 'orders'])
   })
 
   it('the Administrator has every tile', async () => {

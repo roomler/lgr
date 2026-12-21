@@ -1,5 +1,4 @@
-import { withPageRules, type ModuleManifest } from 'ui-shell/module'
-import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
+import { homeRoute, withPageRules, type ModuleManifest } from 'ui-shell/module'
 import { canOpenPage, pageById, type PageViewer } from 'ui-shared/nav/page-registry'
 
 /** The app's lists, in the menu's order, by route name and page id. */
@@ -7,6 +6,8 @@ const LISTS = [
   { name: 'orders.customer', page: '/orders/customer-orders' },
   { name: 'orders.supplier', page: '/orders/supplier-orders' },
   { name: 'orders.reservations', page: '/orders/reservations' },
+  // FR-35: a Seller reads the sales documents but no order (the owner, 2026-12-20: the app for its Deliveries is fine).
+  { name: 'orders.deliveries', page: '/orders/deliveries' },
 ] as const
 
 /**
@@ -42,7 +43,8 @@ export const manifest: ModuleManifest = {
     // FR-35: Deliveries joins the menu with its list, once its API is in; until then its route holds a placeholder.
   ]),
   routes: [
-    { path: '', redirect: () => ordersLanding(sessionViewer()) },
+    // Decided after the router's guard, where the grant is learnt (`homeRoute`), never in a redirect before it.
+    homeRoute('orders.home', ordersLanding),
 
     // ── Customer orders (ORDI) ──
     { path: 'customer-orders', name: 'orders.customer', component: () => import('./views/InternalOrdersView.vue') },
