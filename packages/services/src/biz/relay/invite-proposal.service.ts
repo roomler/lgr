@@ -190,7 +190,14 @@ export function acceptanceGone(revoke: any, now: Date): boolean {
 function spentItem(item: any, now: Date): Record<string, unknown> | null {
   // Mend 4 (F3): a join refused here is spent only once the cloud took that refusal (`join.ackedAt`). Until then the
   // cloud still lists the join as accepted, and an item made in its place would let the next round adopt it.
-  if (item.join?.outcome === 'refused') return item.join.ackedAt ? { 'join.outcome': 'refused', 'join.ackedAt': { $exists: true } } : null
+  // Mend 2 (ruling 2): a refusal whose acknowledgement was lost is never taken once the cloud has ended the join (it
+  // acknowledges only joins it still lists): spent too once the refusal is JOIN_GONE_MS old, as the join was accepted
+  // before it was recorded here ({@link JOIN_GONE_MS}).
+  if (item.join?.outcome === 'refused') {
+    if (item.join.ackedAt) return { 'join.outcome': 'refused', 'join.ackedAt': { $exists: true } }
+    const gone = new Date(now.getTime() - JOIN_GONE_MS)
+    return new Date(item.join.at).getTime() <= gone.getTime() ? { 'join.outcome': 'refused', 'join.ackedAt': { $exists: false }, 'join.at': { $lte: gone } } : null
+  }
   if (waitEnded(item.join, now)) return { 'join.outcome': 'waiting', 'join.at': { $lte: new Date(now.getTime() - JOIN_GONE_MS) } }
   if (item.join) return null
   const noJoin = { join: { $exists: false } }
@@ -279,7 +286,8 @@ export const ACCEPTED_FIRST = 'accepted_first'
 function renewableItem(item: any): Record<string, unknown> | null {
   // #1412 mend 1 (F1): withdrawn, and its revoke answered `already_accepted`: the old invitation's join is still to be
   // refused here and that refusal taken (until then the cloud lists it), with no join recorded yet or one refused and
-  // not yet taken. Only then is it spent ({@link spentItem}).
+  // not yet taken. Only then is it spent ({@link spentItem}); mend 2: a refusal never taken is spent too once it is
+  // JOIN_GONE_MS old (the cloud ended the join), so the renewal kept here goes on the outbox's tick.
   if (item.state === 'withdrawn' && item.revoke?.state === 'done' && !revokeConfirmed(item.revoke)) {
     const unconfirmed = { state: 'withdrawn', 'revoke.state': 'done', ...REVOKE_UNCONFIRMED }
     if (!item.join) return { ...unconfirmed, join: { $exists: false } }

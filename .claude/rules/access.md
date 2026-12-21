@@ -101,7 +101,10 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   `accepted_first`). Else the cloud answers the new proposal as a repeat of its accepted row, and the next round adopts
   the old acceptance. Mend 2 (F1): with no join of it recorded here, it is spent `JOIN_GONE_MS` after that answer
   (`acceptanceGone`): the acceptance came before the revoke, so the cloud has ended or refuses that join by then; else
-  a join this server never listed locks the member out for good. And only after the re-invitation
+  a join this server never listed locks the member out for good. Likewise a join refused here whose acknowledgement
+  was lost (`join.ackedAt` never set: the cloud acknowledges only joins it still lists) is spent once the refusal is
+  `JOIN_GONE_MS` old (`spentItem`'s refused branch; a renewal kept under `already_accepted` then goes on the tick).
+  And only after the re-invitation
   passed its checks (`memberRequestRefusal`); the cloud lets a new proposal take the
   id of a spent row (`invite-relay.service.ts#SPENT_MEMBER_ROW`, the old row keeps `replacedProposalId`), never of a
   live one: one live invitation per membership. #1412: one the cloud may still hold (withdrawn with its revoke `owed` or
@@ -125,8 +128,9 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   "nobody left"); joins of different people
   are all `member_accounts_differ` (mend 1: B40's `member_shared` keeps its meaning and words). A join's outcome is
   recorded only on its item as the round read it (`asRead`): a renewal put in its place keeps none. ⚠ `joined` lands
-  only on an item made at or before the join's acceptance (mend 2, N2, `recordJoined`: `createdAt <= acceptedAt`, in
-  the take's and the adoption's transaction): a renewal keeps the id, so a listing read before the old item went (a
+  only on an item made at or before the join's acceptance (mend 2, N2, `recordJoined`: `createdAt <= acceptedAt` plus
+  `JOIN_CLOCK_SKEW_MS`, 5 minutes for a master's clock ahead of the cloud's, as B39 allows; in the take's and the
+  adoption's transaction): a renewal keeps the id, so a listing read before the old item went (a
   second API process) would otherwise adopt the old acceptance onto the new invitation.
   ⚠ Never move one membership of a shared local person alone: the address stays theirs for the others. A duplicate key in its transaction is a refusal, never a failure every round repeats. A replayed join
   (`present`) gives back no role the join gave or the adoption kept (`givenByJoin`): an administrator took it.

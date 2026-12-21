@@ -17,7 +17,7 @@ import { revokeNodeForOrg } from 'services/biz/node/node.service'
 import { sessionFor } from 'services/biz/auth.service'
 import { BSON, chainHash } from 'services/biz/replication/pages'
 import { applyPage } from 'services/biz/replication/apply'
-import { acknowledgementOf, applyMemberJoins, forgetJoinRound, memberJoinsTick } from 'services/biz/identity/member-join-take.service'
+import { JOIN_CLOCK_SKEW_MS, acknowledgementOf, applyMemberJoins, forgetJoinRound, memberJoinsTick } from 'services/biz/identity/member-join-take.service'
 import { giveUp, outboxTick, revokeOne } from 'services/biz/relay/outbox-worker'
 import { acceptNodeInvite, type MemberJoinItem } from 'services/biz/identity/member-join.service'
 import { mailMemberConfirmation, redeemMemberConfirmation } from 'services/biz/identity/member-confirmation.service'
@@ -2184,20 +2184,53 @@ describe('#1412 mend 1, the server: a withdrawal lgrai.app did not confirm, and 
     expect(await itemOf(id)).toMatchObject({ state: 'queued' })
   })
 
-  it('N2 (mend 2): a stale listing never adopts an old acceptance onto the invitation made in its place; the new one\'s acceptance is adopted', async () => {
+  it('N2 (mend 2): a stale listing never adopts an old acceptance onto the invitation made in its place; one the master\'s clock puts up to 5 minutes before its item is adopted', async () => {
     const shop = await aShop()
     const id = String(shop.member._id)
-    // J1 accepted the old invitation two minutes ago, and was listed then; the item under the id was made since.
-    const j1 = joinOf(shop, { iid: hex(), email: shop.lena.email }, { acceptedAt: new Date(Date.now() - 120_000) })
     await heldItem(shop)
+    const made = new Date((await itemOf(id)).createdAt).getTime()
+    // J1 accepted the old invitation 6 minutes before the item under the id was made, and was listed then.
+    const j1 = joinOf(shop, { iid: hex(), email: shop.lena.email }, { acceptedAt: new Date(made - 6 * 60_000) })
     const start = await snapshot()
     const [applied] = await applyMemberJoins([j1])
     expect(applied).toMatchObject({ verdict: 'wait', why: 'failed', detail: 'the invitation was made after this join was accepted' })
     expect(await snapshot()).toBe(start)
     expect((await itemOf(id)).join).toBeUndefined()
-    const j2 = joinOf(shop, { iid: hex(), email: shop.lena.email })
+    // 4 minutes before it: inside the clocks' tolerance (a master's clock a few minutes fast), adopted.
+    const j2 = joinOf(shop, { iid: hex(), email: shop.lena.email }, { acceptedAt: new Date(made - 4 * 60_000) })
     expect((await applyMemberJoins([j2]))[0]).toMatchObject({ verdict: 'adopt' })
     expect((await itemOf(id)).join).toMatchObject({ outcome: 'joined', joinId: j2.joinId })
+    expect(JOIN_CLOCK_SKEW_MS).toBe(5 * 60_000)
+  })
+
+  it('mend 2 (ruling 2): a join refused here whose acknowledgement was lost frees the member once the cloud has ended it (JOIN_GONE_MS), invited plainly or renewed; before, it stands', async () => {
+    const shop = await aShop()
+    const id = String(shop.member._id)
+    await heldItem(shop)
+    const { state: cloud } = aCloud()
+    const refusedAgo = (ms: number, reason = 'address_unproven') => Outbox.updateOne({ _id: id }, { $set: { join: { outcome: 'refused', at: new Date(Date.now() - ms), reason, joinId: hex(), iid: hex() } } })
+    // Plain: the refusal never taken stands while the cloud may still list the join.
+    await refusedAgo(JOIN_GONE_MS - 3_600_000)
+    expect((await inviteMember(shop, { memberId: id })).body?.code).toBe('member_invited')
+    await refusedAgo(JOIN_GONE_MS + 60_000)
+    const r = await inviteMember(shop, { memberId: id })
+    expect([r.status, r.body?.state]).toEqual([200, 'recorded'])
+    expect(cloud.calls).toEqual([`invite:${id}`])
+    // Renewed: withdrawn, its revoke answered already_accepted, the old join refused (withdrawn) and never taken.
+    await Outbox.updateOne({ _id: id }, { $set: {
+      state: 'withdrawn', withdrawnAt: new Date(), attempts: 1,
+      revoke: { state: 'done', byIid: String(shop.ana._id), attempts: 1, nextAt: new Date(), answer: { status: 409, code: 'already_accepted' }, doneAt: new Date() },
+    }, $unset: { answer: 1 } })
+    await refusedAgo(JOIN_GONE_MS - 3_600_000, 'withdrawn')
+    const kept = await inviteMember(shop, { memberId: id })
+    expect([kept.status, kept.body?.reason]).toEqual([202, 'accepted_first'])
+    await outboxTick()
+    expect(cloud.calls).toEqual([`invite:${id}`])
+    await Outbox.updateOne({ _id: id }, { $set: { 'join.at': new Date(Date.now() - JOIN_GONE_MS - 60_000) } })
+    await outboxTick()
+    expect(cloud.calls).toEqual([`invite:${id}`, `invite:${id}`])
+    const renewed = await itemOf(id)
+    expect([renewed.state, renewed.join, renewed.renewal, renewed.revoke]).toEqual(['sent', undefined, undefined, undefined])
   })
 
   it('mend 2: the tick puts the oldest renewals in place first, so 50 that still wait never hold one behind them for good', async () => {

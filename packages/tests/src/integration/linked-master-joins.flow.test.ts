@@ -336,8 +336,8 @@ describe('the item knows what became of its join', () => {
 
   it('#1412 mend 2 (N2): a join accepted before its item was made takes nothing: the item is another invitation under the same id', async () => {
     const s = await anOrg()
-    // The cloud listed it a while ago (another API process's round), and the item was made since.
-    const j = aJoin(s, { acceptedAt: new Date(Date.now() - 120_000) })
+    // The cloud listed it a while ago (another API process's round), and the item was made since: past the clocks' 5 minutes.
+    const j = aJoin(s, { acceptedAt: new Date(Date.now() - 10 * 60_000) })
     await anItem(s, j.userId)
     const before = await everything()
     const [out] = await applyMemberJoins([j], T1)

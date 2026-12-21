@@ -2301,10 +2301,12 @@ ways to change a password answered `edit_on_lgrai` for someone the cloud had no 
   never recorded (a server down, or a page of 100 older joins) was never freed: the cloud ended that join after its 30
   days (`not_taken`), no round ever listed it, and every re-invitation answered 202 `accepted_first` for ever. It is
   spent once that answer is `JOIN_GONE_MS` old (`JOIN_WAIT_MS` and a day, `invite-proposal.service.ts#acceptanceGone`):
-  the acceptance came before the revoke, so by then the cloud has ended or refuses that join. (N3) `waitEnded` counts
+  the acceptance came before the revoke, so by then the cloud has ended or refuses that join. The same holds for a
+  join refused here whose acknowledgement was lost (`join.ackedAt` never set; the cloud acknowledges only joins it
+  still lists): spent once the refusal is `JOIN_GONE_MS` old (`spentItem`'s refused branch). (N3) `waitEnded` counts
   with the same day, so a master's clock moved forward never ends a wait the cloud still lists. (N2) `joined` lands only
-  on an item made at or before the join's acceptance (`member-join-take.service.ts#recordJoined`, the take's and the
-  adoption's transaction): a renewal keeps the membership's id, and a listing read before the old item went (a second
+  on an item made at or before the join's acceptance, with 5 minutes for a master's clock ahead of the cloud's
+  (`member-join-take.service.ts#recordJoined`, `JOIN_CLOCK_SKEW_MS`; the take's and the adoption's transaction): a renewal keeps the membership's id, and a listing read before the old item went (a second
   API process) adopted the old acceptance onto it. (4) `renewSpentItems` takes the oldest renewals first. (N4) A known
   limit in the rule: `waitsFor.inactive` and a changing `others` tell an administrator, as one bit and never a name,
   that something changed for the person in an organisation they are not in. (N1) The release order is a hard

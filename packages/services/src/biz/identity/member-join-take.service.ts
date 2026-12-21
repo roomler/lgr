@@ -114,9 +114,18 @@ async function record(j: MemberJoinItem, item: any, r: JoinRecord): Promise<void
 }
 
 /**
+ * #1412 mend 2: how far the master's clock (an item's `createdAt`) may run ahead of the cloud's (a join's `acceptedAt`)
+ * before {@link recordJoined} counts the join as older than its item: the 5 minutes B39 allows between a server's clock
+ * and lgrai.app's. Without it a master a few minutes fast refuses a person who accepts at once, every round, for the
+ * join's 30 days. A stale join is older than its item by far more: its acceptance came before the revoke, the round that
+ * refused it, the acknowledgement and the renewal.
+ */
+export const JOIN_CLOCK_SKEW_MS = 5 * 60_000
+
+/**
  * A take's or an adoption's `joined`, written on the join's item inside its transaction, or the transaction ends. An item
  * withdrawn since it was read ends it: the next round refuses the join as withdrawn. #1412 mend 2 (N2): so does an item
- * made after the join was accepted (`createdAt` past `acceptedAt`): that join answered the invitation before it, as a
+ * made after the join was accepted (`createdAt` past `acceptedAt` and {@link JOIN_CLOCK_SKEW_MS}): that join answered the invitation before it, as a
  * renewal keeps the membership's id (`invite-proposal.service.ts#renewSpent`), and a round that listed it before the
  * old item went (another API process, a slow one) never adopts it onto the new one. Its next listing has it no more.
  */
@@ -124,7 +133,7 @@ async function recordJoined(j: MemberJoinItem, r: JoinRecord, session: ClientSes
   const live = { ...itemOf(j), state: { $ne: 'withdrawn' } }
   const accepted = new Date(j.acceptedAt)
   if (Number.isNaN(accepted.getTime())) throw new Error('the join says no time of its acceptance')
-  const answered = { $or: [{ createdAt: { $lte: accepted } }, { createdAt: { $exists: false } }] }
+  const answered = { $or: [{ createdAt: { $lte: new Date(accepted.getTime() + JOIN_CLOCK_SKEW_MS) } }, { createdAt: { $exists: false } }] }
   const written = await Outbox.updateOne({ ...live, ...answered }, { $set: { join: recordOf(j, r) } }, { session }).exec()
   if (written.matchedCount) return
   if (await Outbox.exists(live).session(session).exec()) throw new Error('the invitation was made after this join was accepted')
