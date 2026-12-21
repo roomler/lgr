@@ -1,7 +1,10 @@
 import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { getRepos } from 'services/context'
-import { ensureFiscalPeriod, JournalEntryRefusedError, OriginalHeldError, PeriodClosedError, postJournalEntry, voidJournalEntry } from 'services/biz/accounting.service'
+import {
+  deleteDraftEntry, ensureFiscalPeriod, JournalEntryRefusedError, OriginalHeldError, PeriodClosedError, postJournalEntry,
+  ReversalBeforeOriginalError, voidJournalEntry,
+} from 'services/biz/accounting.service'
 import { nextJournalEntryNumber } from 'services/biz/journal-number'
 import { dateLeavesNumberYear } from 'services/biz/number-year-lock'
 import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
@@ -182,14 +185,12 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
 
       const lines = body.lines.map(storedLine)
 
-      // Auto-resolve fiscal period from date — creates FY + periods if needed. #1459: a draft may be made in a closed
-      // period: it moves nothing and no report reads it, and the accountant prepares a correction before reopening.
-      // Posting it is what a closed period refuses (`postJournalEntry`).
-      let fiscalPeriodId = body.fiscalPeriodId
-      if (!fiscalPeriodId) {
-        const entryDate = new Date(body.date)
-        fiscalPeriodId = await ensureFiscalPeriod(orgId, entryDate)
-      }
+      // The fiscal period of its day in the org's zone — creates FY + periods if needed. #1459: a draft may be made in a
+      // closed period: it moves nothing and no report reads it, and the accountant prepares a correction before
+      // reopening. Posting it is what a closed period refuses (`postJournalEntry`).
+      // ⚠ #1465: always its day's, as `PUT` moves it: a body no longer names it. A period named so was stored while the
+      // close check read the day, and the list, filtering by the stored one, showed the entry in another month.
+      const fiscalPeriodId = await ensureFiscalPeriod(orgId, new Date(body.date))
 
       // None given: the org's next from the `JE` counter the postings draw from too, of the entry date's year in
       // the org's zone (#1402). The latest of the clock's year + 1 it took before collided with them.
@@ -217,7 +218,6 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
       body: t.Object({
         entryNumber: t.Optional(t.String()),
         date: t.String(),
-        fiscalPeriodId: t.Optional(t.String()),
         description: t.String({ minLength: 1 }),
         reference: t.Optional(t.String()),
         type: t.Optional(t.Union([
@@ -347,7 +347,8 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
     if (!entry) return status(404, { message: 'Journal entry not found' })
     if ((entry as any).status !== 'draft') return status(400, { message: 'Can only delete draft entries' })
 
-    await r.journalEntries.deleteInOrg(id, orgId)
+    // #1465: a reversal held for it (`original_held`) goes with it, in one transaction: it waited for a post that never comes.
+    if (!(await deleteDraftEntry(orgId, id))) return status(400, { message: 'Can only delete draft entries' })
 
     createAuditEntry({ orgId, userId: user.id, action: 'delete', module: 'accounting', entityType: 'journal_entry', entityId: id, entityName: entry.entryNumber })
 
@@ -367,7 +368,9 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
     } catch (err) {
       // #1459: a closed or locked period or year is no bad request: the entry is fine, the books are closed. Nor is a
       // reversal whose original is held: it is posted after it.
-      if (err instanceof PeriodClosedError || err instanceof OriginalHeldError) return status(409, { code: err.code, message: err.message })
+      if (err instanceof PeriodClosedError || err instanceof OriginalHeldError || err instanceof ReversalBeforeOriginalError) {
+        return status(409, { code: err.code, message: err.message })
+      }
       if (err instanceof JournalEntryRefusedError) return status(400, { message: err.message })
       throw err
     }

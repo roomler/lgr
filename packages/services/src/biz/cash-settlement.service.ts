@@ -3,7 +3,7 @@ import { getRepos } from '../context.js'
 import { eventBus } from '../events/event-bus.js'
 import { logger } from '../logger/logger.js'
 import { createAuditEntry } from './audit-log.service.js'
-import { PeriodClosedError, voidJournalEntry } from './accounting.service.js'
+import { PeriodClosedError, voidDraftEntry, voidJournalEntry } from './accounting.service.js'
 import { createReversalEntry } from './auto-journal.service.js'
 import { notBeingVoided } from './invoice-payment.js'
 import { inTransaction } from './transaction.js'
@@ -105,6 +105,12 @@ function statusFor(total: number, paid: number): string {
 }
 
 /**
+ * The posting key of the reversal that undoes a withdrawn payment's entry in a closed period, before the entry's id
+ * (`retired:<id>`). Both are the payment's, never the invoice's own posting (`cash-sale-invoice.service.ts#ownEntriesOf`, #1465).
+ */
+export const RETIRED = 'retired:'
+
+/**
  * Take back the ledger entry an automatic payment posted, whatever state it reached.
  *
  * ⚠ #1459: a posted entry in a closed period is not voided (`voidJournalEntry` refuses it: it would change books someone
@@ -116,7 +122,8 @@ async function retireJournalEntry(entryId: string): Promise<void> {
   const je: any = await r.journalEntries.findById(entryId)
   if (!je || je.status === 'voided') return
   if (je.status !== 'posted') {
-    await r.journalEntries.update(entryId, { status: 'voided' } as any)
+    // A draft, held or not: voided with any reversal held for it (#1465).
+    await voidDraftEntry(String(je.orgId), entryId, r)
     return
   }
   try {
@@ -129,7 +136,7 @@ async function retireJournalEntry(entryId: string): Promise<void> {
       sourceModule: je.sourceModule ?? 'invoicing',
       sourceId: je.sourceId,
       createdBy: je.createdBy,
-    }, r, { postingKey: `retired:${entryId}` })
+    }, r, { postingKey: `${RETIRED}${entryId}` })
   }
 }
 

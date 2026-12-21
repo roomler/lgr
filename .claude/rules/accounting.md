@@ -425,9 +425,9 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
 
 - ⚠ **A closed or locked fiscal period, or year, refuses a post and a void** (`accounting.service.ts#closedPeriodReason`,
   409 `period_closed`, the period or year named). Only the period and year of the entry's DAY in the org's zone are
-  read, never the `fiscalPeriodId` it carries, and a draft whose date moves goes to its new day's period (`PUT`). A
-  draft may still be made in a closed period: it moves nothing and no report reads it. The books import and the shadow
-  sales keep their own refusals.
+  read, never the `fiscalPeriodId` it carries, and a draft takes its day's period when it is made (`POST`, whatever its
+  body names, #1465) and when its date moves (`PUT`). A draft may still be made in a closed period: it moves nothing and
+  no report reads it. The books import and the shadow sales keep their own refusals.
 
 - ⚠ **An automatic posting into a closed period waits as a draft, never fails** (`auto-journal.service.ts#heldIfClosed`):
   the invoice, payment, movement or till close it is for stands, its entry is a draft with `heldBack` (why), and the
@@ -438,14 +438,16 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
 - ⚠ **An entry is undone by a reversal, never by a void, once its period is closed**
   (`auto-journal.service.ts#createReversalEntry`). The reversal of a HELD entry is held too (`original_held`, naming
   it): a plain draft would be lost, listed nowhere, and the original, once posted, undone by nothing. It posts only after
-  its original (409 `original_held`). The cash settlement's retire voids a payment's entry in an open period and, in a
+  its original (409 `original_held`) and on or after its day (409 `reversal_before_original`, #1465), and goes the way
+  its original goes: deleted with its deleted draft, voided with it voided (#1465, below). The cash settlement's retire voids a payment's entry in an open period and, in a
   closed one, posts a reversal dated today, once per entry (`postingKey` `retired:<id>`), held if today's period is
   closed.
 
 - ⚠ **A books period that crosses an imported opening with anything posted before it is refused**
   (`books-ledger.ts#readingOf`, `PeriodCrossesOpeningError`, 422 `period_crosses_opening`: "The period crosses the
-  opening of 2026: read 2025 and 2026 apart."), in every book: the trial balances, the main book, the chronology and the
-  document journal, through the reports and `/accounting/books/*`. A trial balance is drawn inside one financial year,
+  opening of 2026: read 2025 and 2026 apart."), in every book that adds up: the trial balances, the main book and the
+  chronology, through the reports and `/accounting/books/*`. The document journal adds nothing up and has no opening
+  column: it reads such a period (#1465). A trial balance is drawn inside one financial year,
   and the opening restates the year before: read from its first day such a period counts December twice, read from the
   opening it drops December unsaid. With nothing posted before the opening (the first year of books) the period starts
   at it: the opening is its opening column, the turnover what moved from its day on. Never the opening as a movement:
@@ -454,3 +456,15 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
 - ⚠ **The trial balance of a fiscal period or year reads the periods' days in the org's zone, never an entry's
   `fiscalPeriodId`** (`accounting.service.ts#trialBalanceLines`): an entry made before #1452 carries the UTC month's
   period, and every other report counts it in the org's month.
+
+## #1461's follow-ups: a withdrawn payment's reversal, a held reversal that follows its original (2026-12-21, #1465)
+
+- ⚠ **A withdrawn payment's entry and its `retired:` reversal are the payment's, never the invoice's own posting**
+  (`cash-sale-invoice.service.ts#ownEntriesOf`, `cash-settlement.service.ts#RETIRED`): an entry keyed `retired:*` and
+  the entry its key names are left out, whatever state the reversal is in. Taken for the invoice's own, they refused its
+  attach to a cash sale for ever (the original cannot be voided in its closed period), and the attach voided a held
+  reversal as an own draft, leaving the payment undone by nothing.
+
+- ⚠ **A draft entry is voided or deleted through `voidDraftEntry` / `deleteDraftEntry` (`accounting.service.ts`),
+  never a bare update or delete**: a reversal held for it goes with it, in one transaction. `voidJournalEntry` does the
+  same for a posted entry. Left behind, the reversal was refused for ever and listed on the banner for ever.

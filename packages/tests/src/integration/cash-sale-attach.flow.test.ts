@@ -9,8 +9,9 @@ import {
 } from '../helpers/factories'
 import { invoiceController } from 'api/src/invoicing/controllers/invoice.controller'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
-import { Invoice, JournalEntry, StockLevel, StockMovement } from 'db/models'
+import { FiscalPeriod, Invoice, JournalEntry, StockLevel, StockMovement } from 'db/models'
 import { getRepos } from 'services/context'
+import { ensureFiscalPeriod } from 'services/biz/accounting.service'
 import { reverseInvoiceStockMovement } from 'services/biz/invoicing.service'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
@@ -371,5 +372,45 @@ describe('attaching an invoice to the cash sale of its day', () => {
     expect((await w.candidates(cash._id)).eligible).toBe(true)
     expect((await w.attach(cash._id, cs._id)).status).toBe(200)
     expect(await statusOf(payEntry)).toBe('voided')
+  }, 60_000)
+
+  it("#1465: a counter payment taken back in a closed period, undone by a reversal, is still the payment's: the invoice attaches, and a reversal held for today's closed period stays held", async () => {
+    const w = await world()
+    const cs = await w.cashSale([[w.bolt, 5, 10]])
+    const onDay = new Date(`${DAY}T10:00:00.000Z`)
+    const october = String(await ensureFiscalPeriod(w.orgId, onDay))
+    const today = String(await ensureFiscalPeriod(w.orgId, new Date()))
+    const setPeriod = (id: string, status: 'open' | 'closed') => FiscalPeriod.updateOne({ _id: id, orgId: w.orgId }, { $set: { status } }).exec()
+    const entry = (id: unknown) => JournalEntry.findById(id).lean().exec() as Promise<any>
+    const reversalOf = (id: unknown) => JournalEntry.findOne({ orgId: w.orgId, postingKey: `retired:${id}` }).lean().exec() as Promise<any>
+    /** An invoice paid in cash at the counter, its payment's entry posted on its day (what `payment.recorded` makes). */
+    async function paidAtCounter() {
+      const inv = await w.invoice([[w.bolt, 1, 10]], { paymentMethod: 'cash' })
+      const pay = await createTestJournalEntry(new Types.ObjectId(w.orgId), new Types.ObjectId(october), new Types.ObjectId(), {
+        status: 'posted', date: onDay, sourceModule: 'invoicing', sourceId: inv._id,
+      } as any)
+      await Invoice.updateOne({ _id: inv._id, 'payments.origin': 'cash_on_issue' }, { $set: { 'payments.$.journalEntryId': pay._id } }).exec()
+      return { inv, pay }
+    }
+
+    // #1461's second review, in its order: October closed, the payment taken back (the method is now a transfer). Its
+    // entry stays posted, and a reversal dated today, naming the invoice, undoes it.
+    const first = await paidAtCounter()
+    await setPeriod(october, 'closed')
+    expect((await w.call('PUT', `/${first.inv._id}`, { paymentMethod: 'bank_transfer' })).status).toBe(200)
+    const undone = await reversalOf(first.pay._id)
+    expect([(await entry(first.pay._id)).status, undone?.status, String(undone?.sourceId)]).toEqual(['posted', 'posted', String(first.inv._id)])
+    // Both are the payment's, never the invoice's own posting: offered, and attached.
+    expect(await w.candidates(first.inv._id)).toMatchObject({ eligible: true })
+    expect((await w.attach(first.inv._id, cs._id)).status).toBe(200)
+    expect([(await entry(first.pay._id)).status, (await entry(undone._id)).status]).toEqual(['posted', 'posted'])
+
+    // Today's period closed too: the attach's own retire holds its reversal as a draft, and the attach does not void it
+    // as a draft of the invoice's own. Voided, the payment would stand in October's books, undone by nothing.
+    const second = await paidAtCounter()
+    await setPeriod(today, 'closed')
+    expect((await w.attach(second.inv._id, cs._id)).status).toBe(200)
+    const held = await reversalOf(second.pay._id)
+    expect([(await entry(second.pay._id)).status, held?.status, held?.heldBack?.code]).toEqual(['posted', 'draft', 'period_closed'])
   }, 60_000)
 })

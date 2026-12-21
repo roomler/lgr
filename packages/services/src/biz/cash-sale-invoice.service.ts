@@ -8,7 +8,8 @@ import { getNextInvoiceNumber, getNextDraftInvoiceNumber, issuableRefusal } from
 import { LEASE_MS, assertSameRequest, clientKeyIs, isDuplicateKey, takeLease, waitForCompletion } from './hot-path-key.js'
 import { CASH_SALE_REF_ID } from './sale-counting.js'
 import { reverseInvoiceStockMovement } from './invoicing.service.js'
-import { retireAutomaticPayments } from './cash-settlement.service.js'
+import { RETIRED, retireAutomaticPayments } from './cash-settlement.service.js'
+import { voidDraftEntry } from './accounting.service.js'
 import { freezeRefusal } from './cash-register/payment-receipt.service.js'
 import { releaseOrphanClaims } from './cash-register/register.service.js'
 import { leftByMethod, lineKey, returnedByLine } from './cash-register/storno-lines.js'
@@ -1057,15 +1058,15 @@ function handPaymentRefusal(inv: any): { statusCode: number; code: string; messa
 }
 
 /**
- * The invoice's OWN journal entries in `status` — what its issue posted (`invoice.posted`). A
- * payment's entry carries the same `sourceId`, so the entries its payments name are left out: the
- * automatic ones go with their payments (`retireAutomaticPayments`), and a payment entered by hand
- * refuses the attach before any of this. A shadow posting (FR-25 R3) names the invoice too, and is none of them.
+ * The invoice's OWN journal entries in `status`, what its issue posted (`invoice.posted`). Not its payments' (same
+ * `sourceId`; the automatic ones go with them, `retireAutomaticPayments`, and one entered by hand refuses the attach
+ * first), nor a withdrawn payment's and its `retired:<id>` reversal (#1465), nor a shadow posting (FR-25 R3).
  */
 async function ownEntriesOf(orgId: string, inv: any, status: 'posted' | 'draft'): Promise<string[]> {
   const ofPayments = new Set((inv.payments || []).map((p: any) => idOf(p.journalEntryId)).filter(Boolean))
-  const rows: any[] = await JournalEntry.find({ orgId, sourceId: inv._id, status, ...BOOKS_LEDGER } as any, { _id: 1 }).lean().exec()
-  return rows.map(e => idOf(e._id)).filter(id => !ofPayments.has(id))
+  const rows: any[] = await JournalEntry.find({ orgId, sourceId: inv._id, ...BOOKS_LEDGER } as any, { _id: 1, status: 1, postingKey: 1 }).lean().exec()
+  for (const e of rows) if (String(e.postingKey ?? '').startsWith(RETIRED)) ofPayments.add(idOf(e._id)).add(e.postingKey.slice(RETIRED.length))
+  return rows.filter(e => e.status === status).map(e => idOf(e._id)).filter(id => !ofPayments.has(id))
 }
 
 /**
@@ -1356,9 +1357,8 @@ export async function attachInvoiceToCashSale(orgId: string, actor: Actor, invoi
   if (!done) throw new CashSaleInvoiceError(409, 'invoice_changed', `${inv.invoiceNumber} changed meanwhile — open it again`)
   // The on-issue payments it had were the same money: their journal entries go with them.
   await retireAutomaticPayments(replaced)
-  // And it posts nothing of its own now (R0): a draft entry its issue made goes too. A posted one
-  // was refused above; the link stays on the invoice, to a voided entry, as the trail.
-  for (const id of await ownEntriesOf(orgId, inv, 'draft')) await r.journalEntries.update(id, { status: 'voided' } as any)
+  // And nothing of its own now (R0): its issue's draft is voided (a posted one was refused above); the link stays, as the trail.
+  for (const id of await ownEntriesOf(orgId, inv, 'draft')) await voidDraftEntry(orgId, id, r)
 
   createAuditEntry({
     orgId, userId: actor.id, action: 'update', module: 'invoicing', entityType: 'invoice',
