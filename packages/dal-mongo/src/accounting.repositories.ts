@@ -45,7 +45,7 @@ export class MongoJournalEntryRepository extends MongoRepository<IJournalEntry> 
   }
 
   /** The one place that decides which entries a statement reads. */
-  private async postedIn({ orgId, fiscalPeriodIds, from, to, before, turnoverOnly }: JournalLineTotalsQuery, opts?: SessionOptions) {
+  private async postedIn({ orgId, fiscalPeriodIds, from, to, before, openingAt, turnoverOnly }: JournalLineTotalsQuery, opts?: SessionOptions) {
     // ⚠ `orgId` is cast by hand: an aggregation is not cast against the schema, so as a string it
     // matches nothing and the statement comes back empty.
     const org = new Types.ObjectId(orgId)
@@ -53,7 +53,8 @@ export class MongoJournalEntryRepository extends MongoRepository<IJournalEntry> 
     if (fiscalPeriodIds) match.fiscalPeriodId = { $in: ids(fiscalPeriodIds) }
 
     if (before) {
-      const opening = await this.lastOpening(org, before, opts)
+      // An opening after `before` (its calendar date, east of UTC: `openingAt`) is the reading alone: the range is empty.
+      const opening = await this.lastOpening(org, openingAt ?? before, opts)
       if (opening) match.$or = [{ _id: opening._id }, { date: { $gte: opening.date, $lt: before } }]
       else match.date = { $lt: before }
     } else if (from || fiscalPeriodIds) {

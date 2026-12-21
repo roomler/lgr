@@ -22,6 +22,8 @@
 import { mongoose } from 'db/connection'
 import { Account, AccountingAnalytic, BOOKS_IMPORT, IMPORTED_OPENING, JournalEntry, Org, POSTED_BOOKS } from 'db/models'
 import { getRepos } from '../../context.js'
+import { localDayEnd, localDayOf, localDayStart } from '../local-day.js'
+import { orgTimeZone } from '../org-day.js'
 import { ledgerCurrencyOn } from './registry.js'
 
 type ObjectId = mongoose.Types.ObjectId
@@ -33,8 +35,31 @@ export interface BooksPeriod {
 }
 
 const oid = (v: unknown) => new mongoose.Types.ObjectId(String(v))
-const startOf = (iso: string) => new Date(`${iso}T00:00:00.000Z`)
-const endOf = (iso: string) => new Date(`${iso}T23:59:59.999Z`)
+/** 00:00 UTC of a calendar date: the date an imported entry, and every imported opening, keeps. */
+const calendarStart = (iso: string) => new Date(`${iso}T00:00:00.000Z`)
+
+/**
+ * A period's days in the org's zone (#1452), as the profit and loss, the balance sheet and the journal analysis bound
+ * them: one rule for every accounting report. An entry's `date` is not always a calendar date: an invoice's entry takes
+ * its `issueDate`, a till sale's the moment it was rung, a payment's its time and a session's close `new Date()`
+ * (`auto-journal.service.ts`). Bounded on the UTC day, an entry of 00:20 on 1 January in Sofia (22:20 UTC on the 31st)
+ * fell in December. A calendar-dated entry (an imported one, 00:00 UTC of its day) stays in its own day in a zone at or
+ * east of UTC, every org's here; west of UTC it lands a day early, a known limit.
+ *
+ * `opening` is where an imported opening of the period's first day is looked up: it keeps a calendar date, after
+ * 00:00 of that day in a zone east of UTC.
+ */
+interface Days {
+  zone: string
+  from: Date
+  to: Date
+  opening: Date
+}
+
+async function daysOf(orgId: unknown, period: BooksPeriod): Promise<Days> {
+  const zone = await orgTimeZone(orgId)
+  return { zone, from: localDayStart(period.from, zone), to: localDayEnd(period.to, zone), opening: calendarStart(period.from) }
+}
 
 /** Sums of doubles carry noise past anything booked: the file's amounts have at most ten decimals. */
 const clean = (n: number) => Math.round(n * 1e8) / 1e8 || 0
@@ -48,20 +73,19 @@ interface Amounts {
  * Which amounts a reading adds up. An org that keeps its own books has no booked currency of its own:
  * its lines can be in anything, so its reports are in base, as every statement of it is (FR-25 D2).
  */
-async function amountsFor(orgId: ObjectId, period: BooksPeriod): Promise<Amounts> {
+async function amountsFor(orgId: ObjectId, period: BooksPeriod, days: Days): Promise<Amounts> {
   const org: any = await Org.findById(orgId, { 'settings.baseCurrency': 1, 'settings.accounting.books.mode': 1, 'settings.accounting.books.split.homeOrgId': 1 }).lean()
   const books = org?.settings?.accounting?.books
   if (books?.mode !== 'books') return { asBooked: false, currency: org?.settings?.baseCurrency ?? 'EUR' }
 
   // What the opening column adds up starts here, not at the period. In a split the home's opening is
   // the group's (FR-25 R7), so each share reads the same amounts and the shares add up.
-  const from = startOf(period.from)
   const openingOrg = books.split?.homeOrgId ? oid(books.split.homeOrgId) : orgId
-  const opening: any = await JournalEntry.findOne({ orgId: openingOrg, ...POSTED_BOOKS, ...IMPORTED_OPENING, date: { $lte: from } }, { date: 1 }).sort({ date: -1 }).lean()
+  const opening: any = await JournalEntry.findOne({ orgId: openingOrg, ...POSTED_BOOKS, ...IMPORTED_OPENING, date: { $lte: days.opening } }, { date: 1 }).sort({ date: -1 }).lean()
   const first: any = opening ?? await JournalEntry.findOne({ orgId, ...POSTED_BOOKS }, { date: 1 }).sort({ date: 1 }).lean()
 
   const currency = ledgerCurrencyOn(period.to)
-  const start = first?.date ? first.date.toISOString().slice(0, 10) : period.from
+  const start = first?.date ? localDayOf(first.date, days.zone) : period.from
   return ledgerCurrencyOn(start) === currency ? { asBooked: true, currency } : { asBooked: false, currency: 'EUR' }
 }
 
@@ -75,26 +99,25 @@ interface Cell {
 const NO_CELL: Cell = { debit: 0, credit: 0 }
 
 /** The two readings every report here is made of: what stands before the period, and what moved in it. */
-function windows(orgId: string, period: BooksPeriod, amounts: Amounts, only?: string[]) {
-  const from = startOf(period.from)
+function windows(orgId: string, days: Days, amounts: Amounts, only?: string[]) {
   const shared = { orgId, asBooked: amounts.asBooked, ...(only ? { only } : {}) }
   return {
-    before: { ...shared, before: from },
-    within: { ...shared, from, to: endOf(period.to), turnoverOnly: true },
+    before: { ...shared, before: days.from, openingAt: days.opening },
+    within: { ...shared, from: days.from, to: days.to, turnoverOnly: true },
   }
 }
 
-async function readAccounts(orgId: string, period: BooksPeriod, amounts: Amounts, only?: string[]) {
+async function readAccounts(orgId: string, days: Days, amounts: Amounts, only?: string[]) {
   const r = getRepos().journalEntries
-  const { before, within } = windows(orgId, period, amounts, only)
+  const { before, within } = windows(orgId, days, amounts, only)
   const [opening, turnover] = await Promise.all([r.sumPostedLines(before), r.sumPostedLines(within)])
   const byId = (rows: typeof opening) => new Map<string, Cell>(rows.map(row => [row.accountId, row]))
   return { opening: byId(opening), turnover: byId(turnover) }
 }
 
-async function readAnalytics(orgId: string, period: BooksPeriod, amounts: Amounts, only?: string[]) {
+async function readAnalytics(orgId: string, days: Days, amounts: Amounts, only?: string[]) {
   const r = getRepos().journalEntries
-  const { before, within } = windows(orgId, period, amounts, only)
+  const { before, within } = windows(orgId, days, amounts, only)
   const [opening, turnover] = await Promise.all([r.sumPostedAnalytics(before), r.sumPostedAnalytics(within)])
   const byId = (rows: typeof opening) => new Map<string, Cell>(rows.map(row => [row.analyticId, row]))
   return { opening: byId(opening), turnover: byId(turnover) }
@@ -133,8 +156,9 @@ export interface TrialBalanceRow extends BalanceColumns {
 /** Оборотна ведомост, синтетична: the accounts that hold or moved anything, by code. */
 export async function trialBalance(orgId: string, period: BooksPeriod): Promise<{ currency: string; rows: TrialBalanceRow[] }> {
   const org = oid(orgId)
-  const amounts = await amountsFor(org, period)
-  const { opening, turnover } = await readAccounts(orgId, period, amounts)
+  const days = await daysOf(org, period)
+  const amounts = await amountsFor(org, period, days)
+  const { opening, turnover } = await readAccounts(orgId, days, amounts)
   const ids = [...new Set([...opening.keys(), ...turnover.keys()])]
   const accounts: any[] = await Account.find({ orgId: org, _id: { $in: ids } }, { code: 1, name: 1 }).lean()
 
@@ -165,8 +189,9 @@ export interface AnalyticBalanceRow extends BalanceColumns {
 export async function analyticTrialBalance(orgId: string, period: BooksPeriod, root?: string): Promise<{ currency: string; rows: AnalyticBalanceRow[] }> {
   const org = oid(orgId)
   const analytics: any[] = await AccountingAnalytic.find({ orgId: org, ...(root ? { root } : {}) }, { path: 1, unit: 1 }).lean()
-  const amounts = await amountsFor(org, period)
-  const { opening, turnover } = await readAnalytics(orgId, period, amounts, root ? analytics.map(a => String(a._id)) : undefined)
+  const days = await daysOf(org, period)
+  const amounts = await amountsFor(org, period, days)
+  const { opening, turnover } = await readAnalytics(orgId, days, amounts, root ? analytics.map(a => String(a._id)) : undefined)
 
   const rows: AnalyticBalanceRow[] = []
   for (const analytic of analytics) {
@@ -206,10 +231,11 @@ export interface MainBookAccount extends TrialBalanceRow {
 export async function mainBook(orgId: string, period: BooksPeriod): Promise<{ currency: string; accounts: MainBookAccount[] }> {
   const org = oid(orgId)
   const { currency, rows } = await trialBalance(orgId, period)
-  const { asBooked } = await amountsFor(org, period)
+  const days = await daysOf(org, period)
+  const { asBooked } = await amountsFor(org, period, days)
 
   const pairs = await JournalEntry.aggregate([
-    { $match: { orgId: org, ...POSTED_BOOKS, date: { $gte: startOf(period.from), $lte: endOf(period.to) }, $nor: [IMPORTED_OPENING], 'lines.opNo': { $exists: true } } },
+    { $match: { orgId: org, ...POSTED_BOOKS, date: { $gte: days.from, $lte: days.to }, $nor: [IMPORTED_OPENING], 'lines.opNo': { $exists: true } } },
     { $project: { 'lines.opNo': 1, 'lines.side': 1, 'lines.accountId': 1, 'lines.debit': 1, 'lines.baseDebit': 1 } },
     { $unwind: '$lines' },
     { $match: { 'lines.opNo': { $ne: null } } },
@@ -268,15 +294,16 @@ export interface ChronologyRow {
  */
 export async function chronology(orgId: string, accountId: ObjectId, period: BooksPeriod, cap: number) {
   const org = oid(orgId)
-  const amounts = await amountsFor(org, period)
+  const days = await daysOf(org, period)
+  const amounts = await amountsFor(org, period, days)
   const id = String(accountId)
-  const { opening, turnover } = await readAccounts(orgId, period, amounts, [id])
+  const { opening, turnover } = await readAccounts(orgId, days, amounts, [id])
   const before = opening.get(id) ?? NO_CELL
   const during = turnover.get(id) ?? NO_CELL
   const openingQuantity = (before.quantityDebit ?? 0) - (before.quantityCredit ?? 0)
 
   const lines = await JournalEntry.aggregate([
-    { $match: { orgId: org, ...POSTED_BOOKS, 'lines.accountId': accountId, date: { $gte: startOf(period.from), $lte: endOf(period.to) }, $nor: [IMPORTED_OPENING] } },
+    { $match: { orgId: org, ...POSTED_BOOKS, 'lines.accountId': accountId, date: { $gte: days.from, $lte: days.to }, $nor: [IMPORTED_OPENING] } },
     { $project: { date: 1, docType: 1, docNumber: 1, description: 1, lines: { accountId: 1, opNo: 1, side: 1, debit: 1, credit: 1, baseDebit: 1, baseCredit: 1, quantity: 1, analyticId: 1, description: 1 } } },
     { $sort: { date: 1, _id: 1 } },
     { $set: { own: { $filter: { input: '$lines', cond: { $eq: ['$$this.accountId', accountId] } } } } },
@@ -303,7 +330,8 @@ export async function chronology(orgId: string, accountId: ObjectId, period: Boo
     balance += (l.debit ?? 0) - (l.credit ?? 0)
     if (quantity) quantityBalance += debitSide ? quantity : -quantity
     return {
-      date: l.date.toISOString().slice(0, 10),
+      // The org's day of the entry, as its period's (#1452).
+      date: localDayOf(l.date, days.zone),
       docType: l.docType,
       docNumber: l.docNumber,
       counterCode: l.counter ? accounts.get(String(l.counter.accountId)) : undefined,
@@ -333,8 +361,9 @@ export async function chronology(orgId: string, accountId: ObjectId, period: Boo
 /** Журнал на документите: one row a document, with what the document itself says it is for. */
 export async function documentJournal(orgId: string, period: BooksPeriod, docType: string | undefined, cap: number) {
   const org = oid(orgId)
+  const days = await daysOf(org, period)
   const rows = await JournalEntry.aggregate([
-    { $match: { orgId: org, ...POSTED_BOOKS, date: { $gte: startOf(period.from), $lte: endOf(period.to) }, docType: docType ?? { $exists: true } } },
+    { $match: { orgId: org, ...POSTED_BOOKS, date: { $gte: days.from, $lte: days.to }, docType: docType ?? { $exists: true } } },
     { $sort: { date: 1, docNumber: 1 } },
     { $limit: cap + 1 },
     { $project: { date: 1, docDate: 1, docType: 1, docNumber: 1, vatKind: 1, docTotal: 1, docVat: 1, docCurrency: 1, description: 1, partnerAnalyticId: 1 } },
@@ -349,14 +378,15 @@ export async function documentJournal(orgId: string, period: BooksPeriod, docTyp
     },
   ]).allowDiskUse(true).exec()
   const truncated = rows.length > cap
-  return { rows: truncated ? rows.slice(0, cap) : rows, truncated }
+  return { rows: truncated ? rows.slice(0, cap) : rows, truncated, timeZone: days.zone }
 }
 
 /** A year's closing per account, or null when nothing of that year is imported. */
 export async function closingOfYear(orgId: string, year: number): Promise<{ currency: string; balances: Map<string, number> } | null> {
   const org = oid(orgId)
   const period = { from: `${year}-01-01`, to: `${year}-12-31` }
-  const imported = await JournalEntry.exists({ orgId: org, ...POSTED_BOOKS, sourceModule: BOOKS_IMPORT, date: { $gte: startOf(period.from), $lte: endOf(period.to) } })
+  const days = await daysOf(org, period)
+  const imported = await JournalEntry.exists({ orgId: org, ...POSTED_BOOKS, sourceModule: BOOKS_IMPORT, date: { $gte: days.from, $lte: days.to } })
   if (!imported) return null
   const { currency, rows } = await trialBalance(orgId, period)
   return { currency, balances: new Map(rows.map(r => [r.code, r.closingDebit - r.closingCredit])) }

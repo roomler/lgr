@@ -103,6 +103,12 @@ export interface JournalLineTotalsQuery {
    * included, and the lines since. Instead of `from`, `to` and `fiscalPeriodIds`.
    */
   before?: Date
+  /**
+   * With `before`: the moment the imported opening is looked up at, when it is not `before` itself. An opening keeps a
+   * calendar date (00:00 UTC of its day), and a period bounded in the org's zone starts before that east of UTC (#1452):
+   * the opening of the period's first day is still the one it starts from.
+   */
+  openingAt?: Date
   /** Leave imported openings out: they restate a balance, and nothing moved it. */
   turnoverOnly?: boolean
   /** The amounts as booked, in their lines' currency, not in base. For a reading inside one currency. */

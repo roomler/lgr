@@ -2273,6 +2273,14 @@
       "autoCloseTime": "Schließt um",
       "autoCloseTimeHint": "Uhrzeit in der Zeitzone der Organisation ({zone})",
       "autoCloseTimeInvalid": "Eine Uhrzeit, HH:MM"
+    },
+    "orgLinkRefused": {
+      "notMember": "Der Link, dem Sie gefolgt sind, gilt einer Organisation, deren Mitglied Sie nicht sind.",
+      "notAdministrator": "Der Link, dem Sie gefolgt sind, gilt einer anderen Organisation, in der Sie kein Administrator sind: Nur ihre Administratoren öffnen ihre Abrechnung über einen Link.",
+      "keptOnServer": "Der Link, dem Sie gefolgt sind, gilt einer anderen Organisation, deren eigener Server Ihre Mitgliedschaft führt; sie wird daher hier nicht geöffnet.",
+      "busy": "Der Link, dem Sie gefolgt sind, gilt einer anderen Organisation, doch dieser Tab hat nicht gewechselt: Ein laufender Verkauf oder ein verbundener Fiskaldrucker hält ihn. Schließen Sie den Verkauf ab oder trennen Sie den Drucker und folgen Sie dem Link erneut, oder öffnen Sie ihn in einem neuen Tab.",
+      "failed": "Der Link, dem Sie gefolgt sind, gilt einer anderen Organisation, doch der Wechsel dorthin ist fehlgeschlagen. Folgen Sie dem Link erneut.",
+      "stayed": "Dieser Tab ist in {org} geblieben: Diese Seite ist deren Abrechnung und bezahlt nur für sie."
     }
   },
   "admin": {
@@ -5795,8 +5803,8 @@
   },
   "licence": {
     "evaluation": "Dieser Server hat noch keine Lizenz für diese Organisation und läuft in einer 30-tägigen Testphase. Neue Kassenverkäufe und Verkaufsbelege werden am {date} gestoppt, wenn er nicht mit lgrai.app verbunden wird oder eine Lizenzdatei erhält.",
-    "grace": "Die Lizenz dieses Servers ist am {paid} abgelaufen. Neue Kassenverkäufe und Verkaufsbelege werden am {date} gestoppt, wenn sie nicht auf lgrai.app verlängert wird.",
-    "restricted": "Die Lizenz dieses Servers ist abgelaufen: Seit dem {date} werden an der Kasse keine neuen Verkäufe erfasst und keine neuen Verkaufsbelege ausgestellt. Eine Kassensitzung lässt sich weiterhin öffnen, um Zahlungen auf bestehende Belege anzunehmen. Lesen, Exporte, Tagesabschluss, Gutschriften und Zahlungen funktionieren weiterhin. Ein Administrator verlängert sie auf lgrai.app.",
+    "grace": "Die Lizenz dieses Servers ist am {paid} abgelaufen. Neue Kassenverkäufe und Verkaufsbelege werden am {date} gestoppt, wenn sie nicht auf lgrai.app verlängert wird und dieser Server sie erhält: über seine Verbindung mit lgrai.app oder als Lizenzdatei. Bereits verlängert? Verbinden Sie diesen Server mit lgrai.app, dann trifft die neue Lizenz innerhalb von Minuten ein.",
+    "restricted": "Die Lizenz dieses Servers ist abgelaufen: Seit dem {date} werden an der Kasse keine neuen Verkäufe erfasst und keine neuen Verkaufsbelege ausgestellt. Eine Kassensitzung lässt sich weiterhin öffnen, um Zahlungen auf bestehende Belege anzunehmen. Lesen, Exporte, Tagesabschluss, Gutschriften und Zahlungen funktionieren weiterhin. Ein Administrator verlängert sie auf lgrai.app, und dieser Server erhält die neue Lizenz über seine Verbindung mit lgrai.app (innerhalb von Minuten) oder als Lizenzdatei.",
     "restrictedEvaluation": "Dieser Server hat keine Lizenz für diese Organisation und die 30-tägige Testphase ist abgelaufen: Seit dem {date} werden an der Kasse keine neuen Verkäufe erfasst und keine neuen Verkaufsbelege ausgestellt. Eine Kassensitzung lässt sich weiterhin öffnen, um Zahlungen auf bestehende Belege anzunehmen. Lesen, Exporte, Tagesabschluss, Gutschriften und Zahlungen funktionieren weiterhin.",
     "problem": "Eine Lizenzdatei ist vorhanden und wurde nicht verwendet: {why}.",
     "problems": {

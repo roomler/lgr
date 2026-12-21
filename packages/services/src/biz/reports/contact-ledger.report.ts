@@ -19,6 +19,7 @@ import {
   type ReportHandlerContext,
   type ReportResult,
 } from '../report-registry.types.js'
+import { dayIn, reportZone } from './report-zone.js'
 
 const COLUMNS: ReportColumn[] = [
   { key: 'date',           labelKey: 'reports.columns.date',      type: 'date', sortWith: ['documentNumber'] },
@@ -40,12 +41,15 @@ export async function runContactLedger(ctx: ReportHandlerContext): Promise<Repor
 
   const cap = rowCapFor(ctx.output)
   const period = (ctx.params.period || {}) as { from?: string; to?: string }
+  // #1452: the period's days are the org's, and so is the day a row prints.
+  const zone = await reportZone(ctx)
 
   // The service pages; the report wants one capped page. `size: cap + 1` is the same
   // "ask for one more than the cap" trick the aggregation handlers use to detect truncation.
   const read = await getContactLedger(ctx.orgId, contactId, {
     dateFrom: period.from,
     dateTo: period.to,
+    timeZone: zone,
     documentTypes: ctx.params.docTypes as string[] | undefined,
     // As the ledger's own route reads it: no incoming document without the purchases side (FR-26.6)…
     outgoingOnly: ctx.sees ? !ctx.sees.bills : false,
@@ -60,6 +64,9 @@ export async function runContactLedger(ctx: ReportHandlerContext): Promise<Repor
 
   const rows = entries.map(({ movements, ...e }) => ({
     ...e,
+    // The org's day of the row, as the other reports send it: a moment, sent raw, printed the server's (UTC) day in
+    // the PDF and the sheet (a till's sale of 00:20 on 1 January in Sofia as 31.12).
+    date: dayIn(e.date, zone),
     // `documentType` is a raw enum value; the UI translates it through the same
     // `reports.docTypes.*` keys the warehouse-operations report uses.
     movementNumbers: movements.map(m => m.number).join(', '),

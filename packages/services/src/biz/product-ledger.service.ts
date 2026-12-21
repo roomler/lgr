@@ -1,6 +1,7 @@
 import { StockMovement, InventoryCount, Warehouse, Invoice } from 'db/models'
 import { NOT_UNPROVED_STORNO, saleScopeFilter } from './sale-counting.js'
-import { endOfDate } from './local-day.js'
+import { isDateOnly, knownTimeZone, localDayEnd, localDayStart } from './local-day.js'
+import { orgTimeZone } from './org-day.js'
 import { mongoose } from 'db/connection'
 import { returnLeavesWarehouse } from 'config/movement-warehouses'
 const { Types } = mongoose
@@ -50,8 +51,11 @@ export interface ProductLedgerResult {
 
 export interface ProductLedgerOptions {
   warehouseId?: string
+  /** A calendar date (`YYYY-MM-DD`) bounds a whole day, in the org's time (`timeZone`); anything else is an instant. */
   dateFrom?: string
   dateTo?: string
+  /** #1452: the zone a calendar date's day is in; absent, the org's (`orgTimeZone`). */
+  timeZone?: string
   contactId?: string
   eventTypes?: string[]
   /** One of `LEDGER_SORT_KEYS`; unset or unknown: the booking order, oldest first. */
@@ -114,10 +118,24 @@ export function sortLedgerEntries(entries: ProductLedgerEntry[], sortBy?: string
     .map(x => x.e)
 }
 
-/** A bare `YYYY-MM-DD` upper bound runs to the end of that day: an invoice books its dispatch at the time it was issued. */
-function endOfPeriod(dateTo: string): number {
-  const t = new Date(dateTo).getTime()
-  return /^\d{4}-\d{2}-\d{2}$/.test(dateTo) ? t + 86_400_000 - 1 : t
+/**
+ * The period's ends as instants. A calendar date (`YYYY-MM-DD`) is its whole day in the org's zone (#1452: until then
+ * the UTC day, which put a movement booked from 00:00 to 02:00 Sofia time on the day before): an invoice books its
+ * dispatch at the time it was issued, and a document of a calendar date (00:00 UTC) falls in its own day there.
+ * Anything else is the instant it names.
+ */
+function periodStartOf(dateFrom: string, zone: string): number {
+  return isDateOnly(dateFrom) ? localDayStart(dateFrom, zone).getTime() : new Date(dateFrom).getTime()
+}
+function periodEndOf(dateTo: string, zone: string): number {
+  return isDateOnly(dateTo) ? localDayEnd(dateTo, zone).getTime() : new Date(dateTo).getTime()
+}
+
+/** The zone the period's calendar dates are in: the caller's, else the org's (read only when a date asks for it). */
+async function periodZone(orgId: string, options: ProductLedgerOptions): Promise<string> {
+  const known = knownTimeZone(options.timeZone)
+  if (known) return known
+  return isDateOnly(options.dateFrom) || isDateOnly(options.dateTo) ? orgTimeZone(orgId) : 'UTC'
 }
 
 export async function getProductLedger(
@@ -390,8 +408,9 @@ export async function getProductLedger(
 
   // Period, contact and event type AFTER the running totals (they stay absolute). The contact is
   // the row's own, so a movement whose customer is on its invoice counts too.
-  const from = options.dateFrom ? new Date(options.dateFrom).getTime() : -Infinity
-  const to = options.dateTo ? endOfPeriod(options.dateTo) : Infinity
+  const zone = await periodZone(orgId, options)
+  const from = options.dateFrom ? periodStartOf(options.dateFrom, zone) : -Infinity
+  const to = options.dateTo ? periodEndOf(options.dateTo, zone) : Infinity
   const filteredEntries = allEntries.filter(e => {
     const t = new Date(e.date).getTime()
     if (t < from || t > to) return false
@@ -425,7 +444,7 @@ export async function getProductLedger(
   }
 
   // Compute sales summary from invoices (pass all filters)
-  const salesSummary = await computeSalesSummary(orgId, productId, options.warehouseId, options.dateFrom, options.dateTo, options.contactId)
+  const salesSummary = await computeSalesSummary(orgId, productId, zone, options.warehouseId, options.dateFrom, options.dateTo, options.contactId)
 
   return {
     entries: paginatedEntries,
@@ -446,6 +465,7 @@ export async function getProductLedger(
 async function computeSalesSummary(
   orgId: string,
   productId: string,
+  zone: string,
   warehouseId?: string,
   dateFrom?: string,
   dateTo?: string,
@@ -471,8 +491,8 @@ async function computeSalesSummary(
   Object.assign(matchStage, await saleScopeFilter(orgId, contactId))
   if (dateFrom || dateTo) {
     matchStage.issueDate = {} as any
-    if (dateFrom) matchStage.issueDate.$gte = new Date(dateFrom)
-    if (dateTo) matchStage.issueDate.$lte = endOfDate(dateTo)
+    if (dateFrom) matchStage.issueDate.$gte = new Date(periodStartOf(dateFrom, zone))
+    if (dateTo) matchStage.issueDate.$lte = new Date(periodEndOf(dateTo, zone))
   }
 
   const pipeline: any[] = [

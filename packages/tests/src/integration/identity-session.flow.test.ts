@@ -3,11 +3,11 @@ import { Elysia } from 'elysia'
 import { setupTestDB, teardownTestDB } from '../setup'
 import { createTestOrg, createTestUser } from '../helpers/factories'
 import { createApiApp } from '../../../api/src/api.js'
-import { AuditLog, Identity, User } from 'db/models'
+import { AuditLog, Identity, Role, User } from 'db/models'
 import { mongoose } from 'db/connection'
 import { isPublicRoute } from 'services/biz/public-routes'
 import { isIdentityRoute, IDENTITY_ROUTE_KEYS } from 'services/biz/identity-routes'
-import { forgetIdentity } from 'services/biz/identity/session.service'
+import { forgetIdentity, membershipsOf } from 'services/biz/identity/session.service'
 import type { Types } from 'mongoose'
 
 /**
@@ -413,5 +413,26 @@ describe('#1447: the org list says where the person is an Administrator', () => 
     // The sign-in's own list says the same.
     expect(res.body.orgs.find((o: any) => o.slug === a.slug).administrator).toBe(true)
     expect(res.body.orgs.find((o: any) => o.slug === b.slug).administrator).toBeUndefined()
+  })
+
+  it('#1455: a role counts only in its own org: a membership naming ANOTHER org\'s Administrator role is no Administrator', async () => {
+    const [a, b] = [await org('adm-own-a'), await org('adm-own-b')]
+    const email = `adm-own-${seq}@x.test`
+    const identity = await Identity.create({ email, firstName: 'Per', lastName: 'Son', password: await Bun.password.hash(PW), passwordSetBy: 'self' })
+    for (const [o, role] of [[a, 'admin'], [b, 'manager']] as const) {
+      await createTestUser(o._id, { email, username: `adm-own-${seq}`, role, identityId: identity._id, password: await Bun.password.hash(OTHER_PW) } as any)
+    }
+    // B's membership names A's Administrator role: same name, `all`, but A's.
+    const inA: any = await User.findOne({ orgId: a._id, identityId: identity._id }).lean()
+    const aAdmin: any = await Role.findById(inA.roleId).lean()
+    expect(aAdmin).toMatchObject({ all: true })
+    expect(String(aAdmin.orgId)).toBe(String(a._id))
+    const bAdmin: any = await Role.findOne({ orgId: b._id, all: true }).lean()
+    expect(bAdmin?.name).toBe(aAdmin.name)
+    await User.updateOne({ orgId: b._id, identityId: identity._id }, { $set: { roleId: aAdmin._id } })
+    const memberships = await membershipsOf(identity._id)
+    const of = (o: { _id: unknown }) => memberships.find(m => m.org.id === String(o._id))!
+    expect(of(a).administrator).toBe(true)
+    expect(of(b).administrator).toBeUndefined()
   })
 })
