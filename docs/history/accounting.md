@@ -613,3 +613,8 @@ sequence.
   reversal deleted with its draft, voided with it by the retire, voided with it posted and voided by hand, left held by
   another entry's delete; refused before its re-dated original, posted once dated on its day),
   `integration/books-opening-across-periods.flow` (the document journal and its report read December - January).
+  Fifteen mutations, each turning one of them red: `retired:` entries not left out, the original they name counted, the
+  reversal counted, the held reversal voided as an own draft; the reversal left behind by a delete, a draft's void and
+  a posted entry's void, any original's reversal matched, the delete route and the retire back to a bare write; the
+  order unchecked, its 409 dropped; the document journal refused; `POST` honouring a body's period, a body schema
+  naming it.
