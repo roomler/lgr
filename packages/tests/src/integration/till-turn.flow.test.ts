@@ -1899,6 +1899,11 @@ describe('#1434 mend 2: the way back asks its own second question; a person\'s w
     }))
     expect((await end(w.sellerToken)).status).toBe(403)
     expect((await end(managerToken)).status).toBe(403)
+    // One who manages the desktops (admin.settings) but is no Administrator: the rest of the page, never this.
+    const settings = await createTestUser(w.org._id, { role: 'manager', permissions: ['admin.settings'], email: `st-${w.orgId}@t.test` } as any)
+    const settingsToken = await signer.sign({ id: String(settings._id), orgId: w.orgId, email: settings.email, username: settings.username, firstName: 'T', lastName: 'S' })
+    expect((await app.handle(new Request(`http://localhost/api/org/${w.orgId}/desktops/rollout`, { headers: { authorization: `Bearer ${settingsToken}` } }))).status).toBe(200)
+    expect((await end(settingsToken)).status).toBe(403)
     // A word of the turn within 15 minutes: refused, in our own words, and nothing changes.
     const early = await end(w.adminToken)
     expect(early.status).toBe(409)
