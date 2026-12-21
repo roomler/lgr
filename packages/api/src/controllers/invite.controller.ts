@@ -18,7 +18,7 @@ import { isLinkedMaster, linkedServer } from 'services/biz/node/link'
 import { confirmJoinByInvite, joinOrgByInvite } from 'services/biz/identity/account.service'
 import { personNameOf, settleJoin } from 'services/biz/identity/member-join.service'
 import { inviteUrl, isEmailAddress, mailInvite } from 'services/biz/invite-email.service'
-import { heldMember, memberItemFree, memberRequestRefusal, proposeForMember, proposeInvitation } from 'services/biz/relay/invite-proposal.service'
+import { heldMember, memberItemFree, memberRequestRefusal, proposeForMember, proposeInvitation, renewMemberItem } from 'services/biz/relay/invite-proposal.service'
 import { normalizeEmail } from 'services/biz/identity/email'
 import { listInvitations, withdrawInvitation } from 'services/biz/relay/invite-items.service'
 import { BEARER_REQUIRED, NOT_A_PERSON, bearerPresent, callerOf, enterOrg, grantRefreshToken } from '../auth/session-answer.js'
@@ -177,7 +177,8 @@ export const inviteController = new Elysia()
       if (!can(user, 'invites.manage')) return status(403, { message: 'Admin only' })
       // B29: a linked server's invitations are its proposals to the cloud (its `invite` items), never rows.
       // `viaCloud` tells the page that people come through the cloud, which an empty list cannot.
-      if (isLinkedMaster()) return { ...(await listInvitations(orgId, query)), viaCloud: true }
+      // #1412: the viewer's person decides which other organisations a member's waiting join may name (`waitsFor`).
+      if (isLinkedMaster()) return { ...(await listInvitations(orgId, query, new Date(), user.iid)), viaCloud: true }
 
       const filter: Record<string, any> = { orgId }
       // FR-27 P3-7: an invite's `legacyArchive` (migration 0017) is never sent. No schema names it since P3-9, and
@@ -238,7 +239,12 @@ export const inviteController = new Elysia()
         // a refused re-invitation leaves the member's item exactly as it was.
         const refused = memberRequestRefusal(request)
         if (refused) return status(refused.status, refused.body)
-        if (!(await memberItemFree(orgId, member.id))) return status(409, MEMBER_INVITED)
+        if (!(await memberItemFree(orgId, member.id))) {
+          // #1412: one the cloud may still hold (withdrawn with its revoke owed or unanswered, or never answered) is
+          // renewed: the revoke goes first, then the new invitation under the same id. Any other stands.
+          const renewed = await renewMemberItem(request, member)
+          return renewed ? status(renewed.status, renewed.body) : status(409, MEMBER_INVITED)
+        }
         try {
           const answer = await proposeForMember(request, member)
           return status(answer.status, answer.body)

@@ -189,9 +189,15 @@ const SPENT_MEMBER_ROW = (now: Date) => ({
   ],
 })
 
-/** B40: the spent member's invitation of the org under this id that a new proposal of that membership replaces, or null. */
+/**
+ * B40: the spent member's invitation of the org under this id that a new proposal of that membership replaces, or null.
+ * #1412 mend 1 (F2): an accepted join that has waited its time is settled first (`settleJoin`): a server re-invites a
+ * member once its recorded wait outlived the cloud's window, and no route 3 may have settled that join yet.
+ */
 async function spentToReplace(body: ProposeInviteBody, now: Date): Promise<any> {
   if (body.existingMember !== true) return null
+  const before: any = await Invite.findOne({ proposalId: body.proposalId, orgId: body.orgId, existingMember: true, 'join.state': 'accepted' }, { orgId: 1, proposalId: 1, join: 1 }).lean().exec()
+  if (before) await settleJoin(before, now)
   return Invite.findOne({ proposalId: body.proposalId, orgId: body.orgId, ...SPENT_MEMBER_ROW(now) }, { _id: 1, proposalId: 1 }).lean().exec()
 }
 

@@ -237,9 +237,14 @@ async function deliverInvite(item: any, token: NodeToken, now: Date, fetchImpl: 
 export async function giveUp(now = new Date()): Promise<number> {
   const stale = await Outbox.find({ state: 'queued', createdAt: { $lt: new Date(now.getTime() - GIVE_UP_MS) } }).limit(100).lean()
   for (const item of stale as any[]) await settle(item, 'failed', now, `Not sent in ${GIVE_UP_DAYS} days: ${item.lastError ?? 'lgrai.app was not reached'}`, 'queued')
-  // B29: a revoke owed as long, whatever kept it (no round ran without a token), is given up too.
+  // B29: a revoke owed as long, whatever kept it (no round ran without a token), is given up too. #1412: counted from when
+  // it was asked again (`armedAt`, a renewal), else from the withdrawal.
+  const before = new Date(now.getTime() - GIVE_UP_MS)
   const revokes = await Outbox.updateMany(
-    { kind: 'invite', state: 'withdrawn', 'revoke.state': 'owed', withdrawnAt: { $lt: new Date(now.getTime() - GIVE_UP_MS) }, 'revoke.leaseUntil': { $not: { $gt: now } } },
+    {
+      kind: 'invite', state: 'withdrawn', 'revoke.state': 'owed', 'revoke.leaseUntil': { $not: { $gt: now } },
+      $or: [{ 'revoke.armedAt': { $lt: before } }, { 'revoke.armedAt': { $exists: false }, withdrawnAt: { $lt: before } }],
+    },
     { $set: { 'revoke.state': 'given_up', 'revoke.doneAt': now } },
   )
   return stale.length + revokes.modifiedCount
@@ -252,12 +257,14 @@ export type RevokeOutcome = 'done' | 'retry' | 'given_up' | 'idle' | 'no_token'
  * asked until the cloud answers that it revoked it, holds none or that it was accepted already, or until
  * {@link GIVE_UP_DAYS} days after the withdrawal; every other answer waits, with the outbox's backoff.
  */
-export async function revokeOne(now = new Date(), fetchImpl: typeof fetch = fetch): Promise<RevokeOutcome> {
+export async function revokeOne(now = new Date(), fetchImpl: typeof fetch = fetch, only?: string): Promise<RevokeOutcome> {
   const token = readNodeToken(config.outbox.tokenFile, now.getTime())
   if (!token) return 'no_token'
   const leaseUntil = new Date(now.getTime() + LEASE_MS)
   const item: any = await Outbox.findOneAndUpdate(
     {
+      // #1412: the renewal route asks the revoke of its own item at once (`only`).
+      ...(only ? { _id: only } : {}),
       kind: 'invite', state: 'withdrawn', 'revoke.state': 'owed',
       $or: [
         { 'revoke.nextAt': { $lte: now }, 'revoke.leaseUntil': { $not: { $gt: now } } },
@@ -274,10 +281,13 @@ export async function revokeOne(now = new Date(), fetchImpl: typeof fetch = fetc
   // Written only while this round still holds it.
   const held = { _id: item._id, state: 'withdrawn', 'revoke.state': 'owed', 'revoke.leaseUntil': leaseUntil }
   if (v.verdict === 'revoked' || v.verdict === 'accepted') {
+    // The revoke is over either way: nothing more to ask. #1412 mend 1 (F1): `already_accepted` (kept in `answer`)
+    // confirms no withdrawal, so a member's item stays unspent until its join is refused here and the refusal taken
+    // (`invite-proposal.service.ts#revokeConfirmed`, `#spentItem`).
     await Outbox.updateOne(held, { $set: { 'revoke.state': 'done', 'revoke.answer': v.answer, 'revoke.doneAt': now }, $unset: { 'revoke.leaseUntil': 1 } })
     return 'done'
   }
-  if (now.getTime() - new Date(item.withdrawnAt).getTime() > GIVE_UP_MS) {
+  if (now.getTime() - new Date(r.armedAt ?? item.withdrawnAt).getTime() > GIVE_UP_MS) {
     await Outbox.updateOne(held, { $set: { 'revoke.state': 'given_up', 'revoke.doneAt': now, 'revoke.lastError': `Not revoked in ${GIVE_UP_DAYS} days: ${v.reason}`.slice(0, 1000) }, $unset: { 'revoke.leaseUntil': 1 } })
     return 'given_up'
   }
@@ -294,14 +304,20 @@ export async function outboxTick(now = () => new Date()): Promise<void> {
   running = true
   try {
     await giveUp(now())
-    for (let i = 0; i < PER_TICK; i++) {
-      const outcome = await drainOne(now())
-      if (outcome === 'idle' || outcome === 'no_token') break
+    const drain = async () => {
+      for (let i = 0; i < PER_TICK; i++) {
+        const outcome = await drainOne(now())
+        if (outcome === 'idle' || outcome === 'no_token') break
+      }
     }
+    await drain()
     for (let i = 0; i < PER_TICK; i++) {
       const outcome = await revokeOne(now())
       if (outcome === 'idle' || outcome === 'no_token') break
     }
+    // #1412: a member's invitation renewed meanwhile takes the place of its spent item (its revoke done above or before,
+    // or its join's refusal taken), and goes in this tick, after the revoke.
+    if ((await (await import('./invite-proposal.service.js')).renewSpentItems(now())) > 0) await drain()
   } finally {
     running = false
   }

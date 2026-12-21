@@ -92,20 +92,47 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 - The cloud refuses a member's proposal with no `memberIid` when the server's pages named a person for it
   (`MirrorState.unlinkedMembers`, `member_person_untold`).
 - A spent invitation is renewable on both sides: the server frees an item whose join was refused AND whose refusal the
-  cloud took (`join.ackedAt`: until then the cloud lists the join, and the refusal stays sticky), that expired unjoined,
-  or whose withdrawal the cloud confirmed (`invite-proposal.service.ts#spentItem`), and only after the re-invitation
+  cloud took (`join.ackedAt`: until then the cloud lists the join, and the refusal stays sticky), whose recorded wait
+  outlived the cloud's `JOIN_WAIT_MS` and a day (#1412 mend 1, `waitEnded`; mend 2, N3: `JOIN_GONE_MS`, so a master's
+  clock moved forward never ends a wait the cloud still lists; the cloud settles it first, `spentToReplace`), that
+  expired unjoined, or whose withdrawal the cloud CONFIRMED (`revokeConfirmed`: `revoked` or `unknown_proposal`;
+  `invite-proposal.service.ts#spentItem`). ⚠ A revoke answered `already_accepted` confirms nothing: the old join is
+  still listed, and the item stays until it is refused here and the refusal taken (a re-invitation waits, 202
+  `accepted_first`). Else the cloud answers the new proposal as a repeat of its accepted row, and the next round adopts
+  the old acceptance. Mend 2 (F1): with no join of it recorded here, it is spent `JOIN_GONE_MS` after that answer
+  (`acceptanceGone`): the acceptance came before the revoke, so the cloud has ended or refuses that join by then; else
+  a join this server never listed locks the member out for good. Likewise a join refused here whose acknowledgement
+  was lost (`join.ackedAt` never set: the cloud acknowledges only joins it still lists) is spent once the refusal is
+  `JOIN_GONE_MS` old (`spentItem`'s refused branch; a renewal kept under `already_accepted` then goes on the tick).
+  And only after the re-invitation
   passed its checks (`memberRequestRefusal`); the cloud lets a new proposal take the
   id of a spent row (`invite-relay.service.ts#SPENT_MEMBER_ROW`, the old row keeps `replacedProposalId`), never of a
-  live one: one live invitation per membership.
+  live one: one live invitation per membership. #1412: one the cloud may still hold (withdrawn with its revoke `owed` or
+  `given_up`, or `failed` unanswered) is renewed too (`renewMemberItem`): the item keeps the new invitation (`renewal`),
+  the revoke goes (asked again, `revoke.armedAt`), and `renewSpent` puts the new one in its place only once the item is
+  spent (`outboxTick`: revokes, renewals, then the send). ⚠ Never propose a member's id again before its revoke is done:
+  the revoke names that id, and reaching the cloud after the new proposal it would cancel it.
 - ⚠ **Accepting it never makes a second membership**: the join comes back under the membership's own id and is
   ADOPTED (`member-join-verdict.ts`), never taken: a person holding another membership of the org is refused
   `already_member`, and the cloud's copy is linked in place (`apply.ts#linkHeld`), its `{identityId, orgId}` index
   holding one per person. An item whose membership is gone is refused `member_changed`, never taken.
 - ⚠ **The adoption moves one membership, and only as invited** (`adoptionRefusal`): its person is local (nothing here
   says the cloud knows them: `member-join-take.service.ts#cloudKnowsPerson`), still at the address invited, which is
-  the join's (both normalised), else `member_changed`; a person who holds another membership here, in any org, is
-  `member_shared`, never moved with it. The local person and their local credentials go only with their last
-  membership. A duplicate key in its transaction is a refusal, never a failure every round repeats. A replayed join
+  the join's (both normalised), else `member_changed`. A person who holds memberships of other orgs here (any org) is
+  adopted only with ALL of them at once (#1412, `member-join-take.service.ts#decideTogether`): each membership has its
+  own invitation's join in the SAME round, all of one cloud person, then one transaction moves them all and the local
+  person goes; until then each waits `member_others` (recorded; the list's `waitsFor` names only the orgs the viewer
+  is an active member of, FR-27's visibility, and counts the rest: mend 1, the count is the other ACTIVE memberships the
+  viewer is no member of, accepted or not, so it never tells another tenant's acceptance; an inactive membership still
+  holds the wait, fail closed, and is flagged `inactive`, said with no number, `waitsForOtherMemberships`, never
+  "nobody left"); joins of different people
+  are all `member_accounts_differ` (mend 1: B40's `member_shared` keeps its meaning and words). A join's outcome is
+  recorded only on its item as the round read it (`asRead`): a renewal put in its place keeps none. ⚠ `joined` lands
+  only on an item made at or before the join's acceptance (mend 2, N2, `recordJoined`: `createdAt <= acceptedAt` plus
+  `JOIN_CLOCK_SKEW_MS`, 5 minutes for a master's clock ahead of the cloud's, as B39 allows; in the take's and the
+  adoption's transaction): a renewal keeps the id, so a listing read before the old item went (a
+  second API process) would otherwise adopt the old acceptance onto the new invitation.
+  ⚠ Never move one membership of a shared local person alone: the address stays theirs for the others. A duplicate key in its transaction is a refusal, never a failure every round repeats. A replayed join
   (`present`) gives back no role the join gave or the adoption kept (`givenByJoin`): an administrator took it.
 - ⚠ A new join refusal code reaches the cloud first: one it does not know refuses the whole acknowledgement (`ackProblem`).
 - ⚠ **A join recorded for a person makes them shared** (mend 5): `activeMembershipsElsewhere` counts their node joins
@@ -129,7 +156,9 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   address, removes EVERY provider link (the person's and their home-here memberships': one is linked again at their
   next provider sign-in), moves `tokenVersion`, and `identity.service.ts#endCredentialsOf` revokes every refresh
   family, tombstones every `OnpremCredential`, sets the legacy password copies and ends every open reset, activation
-  and confirmation token. The confirming browser gets a fresh session in the answer (`token`). So the order in which
+  and confirmation token. The confirming browser gets a fresh session in the answer (`token`). ⚠ The code is used
+  only inside that transaction, before the reset (`member-join.service.ts#spendProof`, #1412; the address's proof
+  likewise): `redeemMemberConfirmation` checks it and never uses it, so a record that gives way burns no code. So the order in which
   anyone set a credential before it never matters; never add a check that chases one credential instead. Everyone sets
   a password there, a Google-only person too: the session token does not say which provider signed it in.
 - ⚠ **A provider's FIRST proof of an address ends what was set before it, for every account** (mend 6, pre-account
@@ -150,7 +179,16 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   refuse a member's invitation (`invite_invalid`).
 - ⚠ Known limits: the invited address is the one the server held for the member, never proven to be theirs, so
   whoever reads that mailbox takes the membership (N3); a person-activation link mailed before mend 4's deploy carries
-  no address and answers "bad link" (N5).
+  no address and answers "bad link" (N5). #1412: a shared person's joins must all be listed together, so every org
+  accepts within 30 days of the first acceptance (`JOIN_WAIT_MS`), within one call's 100 joins; a membership of an org
+  not homed on the server can have no join, so such a person waits for good. Mend 1 (N1): route 3 lists the oldest
+  acceptances first, 100 per call, so 100 joins that wait (a shared person's, an address wait) hold the page for their
+  30 days and newer joins of the server's orgs are not listed until those end. Mend 1 (N6): a renewal shares its
+  `proposalId` (the membership's id) with the invitation it replaces, so a revoke that timed out here but reaches the
+  cloud after the renewal's proposal could cancel the renewal; narrow, as a renewal goes only after a revoke answered
+  `revoked`. The fix is a per-invitation id on the wire, roomler/lgr#1464. Mend 2 (N4): the list's `waitsFor.inactive`
+  flag and a changing `others` count tell an administrator, as one bit and never a name, that something changed for
+  the person in an organisation the administrator is not in (a membership switched off or on, made or gone).
 
 ## Each browser tab keeps its own org (the SPAs, Phase 3)
 

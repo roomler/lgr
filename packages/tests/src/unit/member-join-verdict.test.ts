@@ -132,7 +132,10 @@ describe('what a linked server does with a join (joinVerdict)', () => {
 
   it('refuses only with a reason of the cloud\'s list', () => {
     const reasons = ROWS.map(([, over]) => joinVerdict(JOIN, facts(over))).flatMap(v => (v.verdict === 'refuse' ? [v.reason] : []))
-    expect([...new Set(reasons)].sort()).toEqual([...JOIN_REFUSALS].sort())
+    // #1412 mend 1 (N5): `member_accounts_differ` is the round's own (`member-join-take.service.ts#decideTogether`), never
+    // one join's verdict: it is on the cloud's list all the same.
+    expect([...new Set(reasons)].sort()).toEqual(JOIN_REFUSALS.filter(r => r !== 'member_accounts_differ').sort())
+    expect(JOIN_REFUSALS).toContain('member_accounts_differ')
   })
 
   it('reads no other field of the join than its org and its person', () => {

@@ -29,6 +29,20 @@ export interface OutboxRevoke {
   lastError?: string
   answer?: Record<string, unknown>
   doneAt?: Date
+  /** #1412: asked again by a renewal ({@link OutboxRenewal}) after it was given up; its 45 days count from then. */
+  armedAt?: Date
+}
+
+/**
+ * #1412, a withdrawn member's `invite` item whose invitation the cloud may still hold: the invitation that renews it,
+ * kept until the old one is spent (its revoke done, or its join's refusal taken), then put in its place under the same
+ * id (`relay/invite-proposal.service.ts#renewSpent`). `payload` is message 1 of the new invitation, as the route made it.
+ */
+export interface OutboxRenewal {
+  payload: Record<string, unknown>
+  /** The membership that asked. */
+  by: string
+  at: Date
 }
 
 /**
@@ -85,6 +99,8 @@ export interface IOutbox extends Omit<Document, '_id'> {
   revoke?: OutboxRevoke
   /** B29, an `invite` item: what became of the join of its invitation, when this server decided one. */
   join?: OutboxJoin
+  /** #1412, a withdrawn member's `invite` item: the invitation that renews it, once the old one is spent. */
+  renewal?: OutboxRenewal
   createdAt: Date
   updatedAt: Date
 }
@@ -106,6 +122,7 @@ const outboxSchema = new Schema<IOutbox>(
     withdrawnBy: String,
     revoke: Schema.Types.Mixed,
     join: Schema.Types.Mixed,
+    renewal: Schema.Types.Mixed,
   },
   { timestamps: true, collection: 'outbox', minimize: false },
 )

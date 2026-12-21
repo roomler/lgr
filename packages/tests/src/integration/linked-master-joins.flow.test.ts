@@ -85,10 +85,13 @@ function aJoin(s: Org, over: Partial<MemberJoinItem> & { email?: string } = {}):
   }
 }
 
-/** This server's invite item of a proposal. */
+/**
+ * This server's invite item of a proposal. Made a minute ago: before its join was accepted (`aJoin`, now), as an item
+ * always is (#1412 mend 2: a join records `joined` only on an item made before its acceptance).
+ */
 async function anItem(s: Org, id: string, over: Record<string, unknown> = {}) {
   await Outbox.create({
-    _id: id, orgId: s.org._id, kind: 'invite', state: 'sent', nextAt: new Date(), attempts: 1,
+    _id: id, orgId: s.org._id, kind: 'invite', state: 'sent', nextAt: new Date(), attempts: 1, createdAt: new Date(Date.now() - 60_000),
     payload: { proposalId: id, orgId: s.orgId, inviterIid: String(s.person._id), targetEmail: 'x@home.test', assignRoleId: s.memberRole },
     ...over,
   })
@@ -329,6 +332,21 @@ describe('the item knows what became of its join', () => {
     expect(await recordOf(j.userId)).toEqual({ outcome: 'joined', joinId: j.joinId, iid: j.person.iid, at: T1 })
     const row = await shown(j.userId)
     expect({ state: row.state, joinedAt: row.joinedAt, withoutRole: row.withoutRole }).toEqual({ state: 'joined', joinedAt: T1, withoutRole: undefined })
+  })
+
+  it('#1412 mend 2 (N2): a join accepted before its item was made takes nothing: the item is another invitation under the same id', async () => {
+    const s = await anOrg()
+    // The cloud listed it a while ago (another API process's round), and the item was made since: past the clocks' 5 minutes.
+    const j = aJoin(s, { acceptedAt: new Date(Date.now() - 10 * 60_000) })
+    await anItem(s, j.userId)
+    const before = await everything()
+    const [out] = await applyMemberJoins([j], T1)
+    expect(out).toEqual({ joinId: j.joinId, verdict: 'wait', why: 'failed', detail: 'the invitation was made after this join was accepted' })
+    expect(await everything()).toEqual(before)
+    // Accepted after the item was made: taken.
+    const later = { ...j, acceptedAt: new Date() }
+    expect((await applyMemberJoins([later], T1))[0].verdict).toBe('take')
+    expect(await recordOf(j.userId)).toMatchObject({ outcome: 'joined', joinId: j.joinId })
   })
 
   it('a membership made without a role: the record and the list say so', async () => {

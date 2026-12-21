@@ -2238,6 +2238,91 @@ ways to change a password answered `edit_on_lgrai` for someone the cloud had no 
 - Tests: `linked-invite.flow.test.ts`, the B40 describes, among them the journey across a cloud and a server in one
   test (`twoSides`: each side's database waits in memory while the other acts).
 
+## B40's limits taken up: a person of several organisations, a renewal under a revoke, the code used with its record (2026-12-21, #1412)
+
+- **A local person with memberships of several organisations on one server** (each org's invitation was refused
+  `member_shared` before) is adopted in all of them at once (`member-join-take.service.ts#decideTogether`): the round
+  takes every such join whose verdict would adopt but for the person's other memberships, groups them by the local
+  person, and adopts only when EVERY membership the person holds on the server has its own invitation's join in that
+  round, all accepted by the same person of lgrai.app; then one transaction (`adopt`, now over a group) moves them all
+  and the local person goes with their credentials. Until then each join waits `member_others`, recorded on its item and
+  decided again in every round (the cloud lists an accepted join until it is taken or its 30 days end); joins of
+  different people are all refused `member_shared`, so its words changed (four languages, both on the server's
+  invitation list and on the newcomer's page). Fail-closed as before: no organisation's membership moves alone, and no
+  inviter's consent stands for another's. A withdrawn invitation refuses its own join (`withdrawn`); the others wait on
+  until that organisation invites the member again and the invitation is accepted. A membership made meanwhile ends
+  the transaction (`the member's memberships changed meanwhile`), and the next round decides again.
+- The server's invitation list says what such a join waits for (`invite-items.service.ts#waitsForOf`): the other
+  organisations still to accept, by name only where the viewer is an active member (FR-27: a person sees only the
+  orgs they belong to, `/auth/orgs`), the rest as a count. An administrator of one tenant learns no other tenant's
+  name from a member they share, only that the member's other memberships must agree, without which the wait cannot be
+  understood.
+- **A member's invitation the cloud may still hold is renewable** (`invite-proposal.service.ts#renewMemberItem`):
+  withdrawn while its revoke is owed or was never answered, or never answered itself. Old and new share the id (the
+  membership's) and a revoke names that id, so order keeps them apart: the item keeps the new invitation (`renewal`),
+  the revoke goes first (one never answered is asked again, its 45 days counted from `revoke.armedAt`), and only once
+  the cloud says nothing live is left does the new invitation take the item's place (`renewSpent`, in `outboxTick`
+  after the revokes, and at once in the request when lgrai.app answers). The owed revoke can never follow the new
+  proposal, so it never cancels it. The route answers 202 `revoke_first` meanwhile; the list marks the withdrawn row
+  (`renewal`); withdrawing again drops the renewal.
+- **The confirmation code is used with its record** (`member-join.service.ts#spendProof`): `redeemMemberConfirmation`
+  checks it (tries, expiry, bounds) and no longer uses it; `acceptNodeInvite` uses it inside its transaction, after the
+  claim and before the reset ends every open code, and the address's proof (`confirmAddressByInvite`) inside
+  `provenByMail`'s. A credential changed at that moment aborts the record and leaves the code open for the next try.
+  A confirmation that lost the claim to another is refused `confirmation_spent`, never handed a session.
+- Release order: either. The adoption together and the renewal are the server's (a server release): the new wait
+  (`member_others`) is never sent, no join refusal is new, and the renewal only puts message 2 before message 1, which
+  every cloud since B40 mend 3 takes (a revoked row is spent). The code used with its record is the cloud's alone
+  (deploy on merge), as are the newcomer page's new words for `member_shared`.
+- Tests: `linked-invite.flow.test.ts`, the describes "B40 follow-ups (#1412)" and the changed B40 ones (the shared
+  person now waits; a refusal that stays refused is now `member_changed`; the credential race keeps its code);
+  `unit/invite-admin-view.test.ts` (the waits, the names and counts, the renewal's lines).
+- **Mend 1 (review 1).** (F1) A revoke answered `already_accepted` confirms no withdrawal: the person accepted the old
+  invitation and the cloud lists that join until this server refuses it. A withdrawn member's item is spent only when
+  the revoke was CONFIRMED (`revoked`, or `unknown_proposal`: `invite-proposal.service.ts#revokeConfirmed`), or when its
+  join was refused and the cloud took the refusal; until then a re-invitation, plain or a renewal, is kept and waits
+  (202 `accepted_first`, the list's `renewalReason`), and the old join, listed later, is refused `withdrawn`, never
+  adopted. Before, the renewal went at once, the cloud answered it as a repeat of its accepted row, and the next round
+  adopted the old acceptance. (F2) A recorded wait older than the cloud's `JOIN_WAIT_MS` counts as ended
+  (`waitEnded`): the item is spent and renewable, the list shows it `ended` with no `waitsFor`, and the cloud settles
+  such a join before it judges the row spent (`invite-relay.service.ts#spentToReplace`). (N2) `waitsFor.others` counts
+  the other ACTIVE memberships the viewer is no member of, accepted or not: a constant of that set, which never tells
+  another tenant's acceptance; only the viewer's own organisations still to accept are named. An inactive membership
+  still holds the wait (fail closed, `decideTogether` counts every membership) and is flagged (`waitsFor.inactive`,
+  shown without a number: `waitsForOtherMemberships`); only with nothing left does the list say so (`waitsForNone`). (N3) A join's outcome is recorded only on the item as the round read it
+  (`member-join-take.service.ts#asRead`); one replaced meanwhile keeps none. (N4) The adoption's "withdrawn meanwhile"
+  guard is tested alone and in a group. (N5) Joins of different lgrai.app accounts are refused with a code of their
+  own, `member_accounts_differ`; `member_shared` keeps B40's words for the records it made. (N1) The 100-per-call
+  page is a known limit in the rule, and so is N6: a renewal shares its `proposalId` with the invitation it replaces,
+  so a revoke that timed out here but reaches the cloud after the renewal's proposal could cancel it (narrow: a renewal
+  goes only after a revoke answered `revoked`); the fix, a per-invitation id on the wire, is roomler/lgr#1464. Release order: the cloud first (deploy on merge), as it must know
+  `member_accounts_differ` before a server sends it (`ackProblem` refuses the whole acknowledgement otherwise).
+- **Mend 2 (review 2).** (F1) A withdrawn item whose revoke was answered `already_accepted` and whose join this server
+  never recorded (a server down, or a page of 100 older joins) was never freed: the cloud ended that join after its 30
+  days (`not_taken`), no round ever listed it, and every re-invitation answered 202 `accepted_first` for ever. It is
+  spent once that answer is `JOIN_GONE_MS` old (`JOIN_WAIT_MS` and a day, `invite-proposal.service.ts#acceptanceGone`):
+  the acceptance came before the revoke, so by then the cloud has ended or refuses that join. The same holds for a
+  join refused here whose acknowledgement was lost (`join.ackedAt` never set; the cloud acknowledges only joins it
+  still lists): spent once the refusal is `JOIN_GONE_MS` old (`spentItem`'s refused branch). (N3) `waitEnded` counts
+  with the same day, so a master's clock moved forward never ends a wait the cloud still lists. (N2) `joined` lands only
+  on an item made at or before the join's acceptance, with 5 minutes for a master's clock ahead of the cloud's
+  (`member-join-take.service.ts#recordJoined`, `JOIN_CLOCK_SKEW_MS`; the take's and the adoption's transaction): a renewal keeps the membership's id, and a listing read before the old item went (a second
+  API process) adopted the old acceptance onto it. (4) `renewSpentItems` takes the oldest renewals first. (N4) A known
+  limit in the rule: `waitsFor.inactive` and a changing `others` tell an administrator, as one bit and never a name,
+  that something changed for the person in an organisation they are not in. (N1) The release order is a hard
+  requirement (below).
+- **For the release notes (owed; the coordinator posts them).** #1412 (mend 1, review 2's N1): the cloud MUST run
+  #1412 before any server does. A server of #1412 refuses a join `member_accounts_differ`, a code an older cloud does
+  not know, and such a cloud refuses the server's WHOLE acknowledgement (422 `invalid_ack`): no join of that server is
+  acknowledged until the cloud is updated. The cloud deploys on merge, long before a server release, so the order holds
+  by itself; a server must never be released from a build whose cloud is not live yet.
+- Since #1407 (B40 mend 6), on lgrai.app, an account
+  whose address was never verified (an administrator's "Add user", a registration not yet activated, a migrated
+  person) loses at its FIRST provider sign-in (Google) the password set before it, its sessions and refresh tokens,
+  and the credentials it held on a linked server (`identity.service.ts#provenByProvider`). Such a person signs in with
+  the provider from then on, and sets a password by "Forgot password"; on a linked server they set their local password
+  or PIN again once it is reset. A person who verified their address by mail keeps everything when they add Google.
+
 ## The turn (2026-12-20, B56, #1287), the hub's side
 
 The tills of a shop install one at a time, and never on a till that sells. The hub keeps a rollout's record for each

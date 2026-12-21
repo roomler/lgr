@@ -2173,6 +2173,11 @@
       "joinedOn": "Beigetreten am {date}.",
       "joinedWithoutRole": "Ohne Rolle: Die Person kann sich bei dieser Organisation erst anmelden, wenn ein Administrator ihr auf der Seite „Benutzer & Rollen“ eine Rolle gibt.",
       "waitingSince": "Wartet seit {date}.",
+      "waitsForOrgs": "Noch anzunehmen: {orgs}.",
+      "waitsForOthers": "Organisationen dieses Servers, in denen Sie nicht Mitglied sind und deren Einladungen das Mitglied ebenfalls annehmen muss: {count}.",
+      "waitsForNone": "Keine der anderen Organisationen des Mitglieds hier muss noch annehmen: Der Beitritt wird beim nächsten Austausch mit lgrai.app erneut entschieden.",
+      "waitsForOtherMemberships": "Wartet auf die anderen Mitgliedschaften dieser Person auf diesem Server.",
+      "joinWaitEnded": "lgrai.app hat diese Annahme nach 30 Tagen ohne Beitritt beendet: Nichts wartet mehr. Sie können das Mitglied erneut einladen.",
       "joinRefusals": {
         "address_held": "Eine Person dieses Servers hat diese Adresse, und lgrai.app kennt sie nicht.",
         "member_id_taken": "Eine andere Mitgliedschaft auf diesem Server hat bereits die ID dieser Einladung.",
@@ -2180,11 +2185,13 @@
         "withdrawn": "Die Einladung wurde auf diesem Server zurückgezogen.",
         "member_changed": "Das Mitglied, das diese Einladung nannte, ist nicht mehr wie eingeladen: Die Mitgliedschaft ist weg, ihre Person hat ein Konto bei lgrai.app, oder ihre Adresse hat sich geändert. Niemand wurde hinzugefügt.",
         "member_shared": "Die Person des Mitglieds hat auf diesem Server auch eine Mitgliedschaft in einer anderen Organisation, daher konnte diese Mitgliedschaft ihr lgrai.app-Konto nicht übernehmen. Niemand wurde hinzugefügt.",
+        "member_accounts_differ": "Die Person des Mitglieds auf diesem Server hat auch Mitgliedschaften in anderen Organisationen hier, und ihre Einladungen wurden von verschiedenen lgrai.app-Konten angenommen. Eine Person hier kann nicht zu zweien werden, daher wurde niemand hinzugefügt. Laden Sie das Mitglied in jeder Organisation erneut ein; es nimmt jede Einladung mit demselben Konto an.",
         "address_unproven": "lgrai.app hat nicht bestätigt, dass die Person, die angenommen hat, die eingeladene Adresse nachgewiesen hat, daher wurde ihr die Mitgliedschaft nicht gegeben. Niemand wurde hinzugefügt. Laden Sie das Mitglied erneut ein: Es weist seine Adresse zuerst auf lgrai.app nach."
       },
       "joinWaits": {
         "address_untold": "Die Person hat auf lgrai.app angenommen, aber eine andere Person auf diesem Server hat diese Adresse bereits. Der Beitritt geht von selbst weiter, sobald diese Adresse geändert ist, oder Sie ziehen die Einladung zurück.",
-        "address_member": "Die Person hat auf lgrai.app angenommen, aber ein anderes Mitglied dieser Organisation hat diese Adresse bereits. Der Beitritt geht von selbst weiter, sobald diese Adresse geändert ist, oder Sie ziehen die Einladung zurück."
+        "address_member": "Die Person hat auf lgrai.app angenommen, aber ein anderes Mitglied dieser Organisation hat diese Adresse bereits. Der Beitritt geht von selbst weiter, sobald diese Adresse geändert ist, oder Sie ziehen die Einladung zurück.",
+        "member_others": "Die Person des Mitglieds auf diesem Server hat auch Mitgliedschaften in anderen Organisationen hier. Sie übernimmt ihr lgrai.app-Konto in allen zugleich, sobald jede dieser Organisationen sie eingeladen und sie jede Einladung angenommen hat; bis dahin ändert sich nichts. Wird eine Einladung zurückgezogen, beginnt dieses Warten für ihre Organisation von vorn."
       },
       "withdraw": "Zurückziehen",
       "withdrawConfirm": "Die Einladung an {email} zurückziehen?",
@@ -2209,6 +2216,8 @@
       "mailNotWent": "Die E-Mail wurde nicht gesendet: Geben Sie den Link weiter.",
       "withdrawnOn": "Zurückgezogen am {date}.",
       "revokeOwed": "lgrai.app muss es noch erfahren.",
+      "renewalWaits": "Eine neue Einladung geht hinaus, sobald lgrai.app bestätigt, dass diese zurückgezogen ist.",
+      "renewalWaitsAccepted": "Die Person hat diese Einladung angenommen, bevor sie zurückgezogen wurde: Eine neue Einladung geht hinaus, sobald dieser Server diese Annahme abgelehnt und lgrai.app die Ablehnung übernommen hat.",
       "expiresIn": "Läuft ab in (Stunden, 1 bis 720; leer = 168)",
       "refused": "Die Einladung wurde abgelehnt, und es wurde nichts gesendet.",
       "viaCloud": "Personen treten dieser Organisation per Einladung bei und nehmen sie auf lgrai.app an.",
@@ -2217,7 +2226,9 @@
         "cloud_too_old": "lgrai.app nimmt noch keine Einladungen von einem Server an. Die Einladung wartet, bis es das tut.",
         "rate_limited": "Dieser Server hat über lgrai.app vorerst so viele E-Mails gesendet, wie er darf.",
         "not_home": "lgrai.app sieht diese Organisation gerade nicht auf diesem Server, etwa während sie verschoben wird.",
-        "clone_alarm": "lgrai.app sieht einen anderen Rechner, der als dieser Server verbunden ist, und leitet nichts weiter, bis ein Administrator den echten erneut registriert."
+        "clone_alarm": "lgrai.app sieht einen anderen Rechner, der als dieser Server verbunden ist, und leitet nichts weiter, bis ein Administrator den echten erneut registriert.",
+        "revoke_first": "Die vorherige Einladung ist in lgrai.app womöglich noch offen: Die neue geht hinaus, sobald lgrai.app bestätigt, dass die alte zurückgezogen ist.",
+        "accepted_first": "Die vorherige Einladung wurde in lgrai.app angenommen, bevor sie zurückgezogen wurde: Die neue geht hinaus, sobald dieser Server diese Annahme abgelehnt und lgrai.app die Ablehnung übernommen hat."
       },
       "waiting": "Die Einladung an {email} wartet auf diesem Server und geht an lgrai.app, sobald es erreichbar ist. lgrai.app sendet sie dann per E-Mail.",
       "title": "Einladung erstellt",
@@ -6763,6 +6774,7 @@
         "withdrawn": "Die Administration hat die Einladung auf dem Server der Organisation zurückgezogen.",
         "member_changed": "Die Mitgliedschaft, für die diese Einladung galt, hat sich auf dem Server der Organisation geändert, daher wurden Sie nicht hinzugefügt. Fragen Sie die Person, die Sie eingeladen hat.",
         "member_shared": "Der Server der Organisation konnte Ihnen diese Mitgliedschaft nicht geben, da ihre Person dort auch zu einer anderen Organisation auf diesem Server gehört. Fragen Sie die Person, die Sie eingeladen hat.",
+        "member_accounts_differ": "Der Server der Organisation konnte Ihnen diese Mitgliedschaft nicht geben: Ihre Person dort gehört auch zu anderen Organisationen auf diesem Server, deren Einladungen ein anderes lgrai.app-Konto angenommen hat. Nehmen Sie jede Einladung dieser Person mit demselben Konto an, oder fragen Sie die Person, die Sie eingeladen hat.",
         "address_unproven": "Der Server der Organisation konnte Ihnen diese Mitgliedschaft nicht geben, da Ihre E-Mail-Adresse auf lgrai.app nicht nachgewiesen ist. Weisen Sie sie nach (nutzen Sie „Passwort vergessen“ und öffnen Sie den Link aus der E-Mail) und bitten Sie dann die Person, die Sie eingeladen hat, um eine neue Einladung.",
         "other": "Der Server der Organisation konnte Sie nicht hinzufügen."
       },
