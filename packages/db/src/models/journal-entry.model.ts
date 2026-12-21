@@ -192,8 +192,9 @@ export interface IJournalEntry extends Document {
    */
   heldBack?: IJournalEntryHold
   /**
-   * #1467: the entry this one reverses (`auto-journal.service.ts#createReversalEntry`), held, posted or voided. A posted
-   * reversal refuses its original's void (`voidJournalEntry`: void the reversal first), and a draft one goes with it.
+   * #1467: the entry this one reverses (`auto-journal.service.ts#createReversalEntry`), held, posted or voided. It goes
+   * with its original's void (posted, with its balances), is never voided or deleted alone while its original stands,
+   * posts only after it, and keeps its lines (`accounting.service.ts`, mend 1).
    * A held reversal made before #1467 names it in `heldBack.originalId` only, and one made by a withdrawn payment's retire
    * in its key too (`retired:<id>`).
    */

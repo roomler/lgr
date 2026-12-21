@@ -632,7 +632,7 @@ deleted by hand, and two checks had no test that would notice them broken.
   drafts not voided, no audit entry. Both now run the write and the undo (a void, a reversal, a held reversal) in one
   transaction (`cash-settlement.service.ts#writeWithUndo`), and the reversal is made in it (`PostingOptions.session`:
   the key's entry is looked for first, as a duplicate key inside a transaction aborts it).
-  - ⚠ **A withdrawn payment's entry is undone inside the transaction of the write that withdraws it, never after it nor
+  - The first cut's rule: **a withdrawn payment's entry is undone inside the transaction of the write that withdraws it, never after it nor
     before it** (`cash-settlement.service.ts#writeWithUndo`; `retireAutomaticPayments(payments, session)`): the cash
     settlement of an edit, an issue or an import, and an invoice attached to a cash sale. The undo (a void, a reversal, a
     held reversal) commits with the document write or neither does. A failed undo answers 409 `entry_undo_failed` in our
@@ -646,7 +646,7 @@ deleted by hand, and two checks had no test that would notice them broken.
   then the original voided by hand, took the inventory from 0 to −10; a withdrawn payment's `retired:` reversal posted,
   the payment's period reopened and its entry voided, took the cash to −12. And a `retired:` reversal held
   `period_closed` was not voided with its original.
-  - ⚠ **An entry is never undone twice** (`accounting.service.ts#voidPostedIn`, `reversalsOf`): its void is refused
+  - The first cut's rule, replaced by mend 1 (below): **an entry is never undone twice** (`accounting.service.ts#voidPostedIn`, `reversalsOf`): its void is refused
     while a reversal of it stands posted (409 `reversal_posted`, "JE-… is undone by its reversal JE-…, which is posted:
     void JE-… first, then JE-…"), and a reversal held for it of either kind (`original_held`, a withdrawn payment's
     `retired:` one held `period_closed`) is voided with it, in one transaction. Every reversal `createReversalEntry` makes
@@ -657,7 +657,7 @@ deleted by hand, and two checks had no test that would notice them broken.
     the same way.
 - **A held reversal could be deleted by hand** (`DELETE /journal/:id`), leaving its original, once posted, undone by
   nothing.
-  - ⚠ **A held reversal is not deleted while its original stands** (`deleteDraftEntry`, 409 `reversal_follows_original`):
+  - The first cut's rule: **a held reversal is not deleted while its original stands** (`deleteDraftEntry`, 409 `reversal_follows_original`):
     it is posted after its original, or goes with it. Deleted alone, the original, once posted, stood undone by nothing.
 - **Two checks had no test that would notice them broken**: the order of a held reversal and its original near midnight
   in the org's zone (read as UTC days, it still passed), and the org in the filter of the held reversals (without it,
@@ -681,3 +681,34 @@ deleted by hand, and two checks had no test that would notice them broken.
   dropped, the lease kept on a failure; the posted reversal not refused, its 409 dropped, a reversal naming nothing, a
   post dropping the held link, the `retired:` key not a link, a posted void leaving a held reversal; a held reversal
   deletable, its 409 dropped; the order by UTC day, the held reversals' filter without the org.
+
+**Mend 1 (the fresh review blocked; the coordinator's rulings, one rule: a reversal never stands without its original).**
+- **The edit and its undo commit together.** The edit of an issued document was saved, then its settlement's undo
+  failed: the answer said the invoice "was left as it was" while its new method stood (the probe: `bank_transfer`,
+  `paid`, the cash row still there). The edit's write and the settlement are one transaction now
+  (`update-document.service.ts#writeIssued`, `cash-settlement.service.ts#withEntryUndo`, `settleWithin`); the
+  settlement's audit entry and event run after the commit (`Settled.after`). An issue's or an import's settlement, whose
+  document committed before it, says so ("is saved, and its payments were left as they were"), and an attach "is not
+  attached yet".
+- **A reversal never stands alone.** The two-step 409 `reversal_posted` went: voiding an original voids its posted
+  reversals with it, balances and all, when both periods are open, and is refused (`period_closed`, naming both) when
+  either is closed; voiding a reversal alone while its original is posted is refused (`reversal_follows_original`). The
+  review's probe T1 (a closed-period retire, its `retired:` reversal voided alone: cash back to 12) is a test.
+- **No reversal before its original, by any link.** A plain draft reversal (auto-post off) could be posted before its
+  original, and the draft original then deleted (probe T2: inventory −10). Posting any linked reversal waits for its
+  original; a draft reversal is not deleted alone while its original stands; a draft original is not deleted under a
+  posted reversal (`reversal_stands`).
+- **A reversal's lines are not edited** (`PUT /journal/:id`, 409 `reversal_lines`; probe T5); its date still is.
+- **An aborted undo moves no balance** (probe T6, a retire of two entries whose second is refused): a test now, red
+  with `{ session }` dropped from the void's balance write.
+- **The attach refuses inside its transaction** when its own issue draft is no draft any more
+  (`accounting.service.ts#voidDraftOrRefuse`; its own entries read in the session), instead of skipping it.
+- **Migration `0035-movement-reversal-names-its-original`**: a reverted movement's reversal made before #1467 names its
+  original, read from the movements (`journalEntryId`, `reversalOf`, the valuation's posting key), with totals checked;
+  a dry run prints the count. Also closes the first cut's open question (a posted `original_held` reversal made before
+  #1467 named nothing).
+- JE number gaps from an aborted transaction: accepted (FR-22:312), unchanged.
+- Tests: `period-closed-posting.flow` (26), `cash-settlement.flow`, `cash-sale-attach.flow` (16, the item-6 race among
+  them), `movement-reversal-names-its-original.migration` (2), `cash-invoice-receipts.flow` (294: four tests of the
+  second review's finding 5 forced a payment or a hold into the gap between the edit's commit and the settlement's;
+  that gap is gone, so what arrives there now waits for the one commit and lands after it, `alongside`).
