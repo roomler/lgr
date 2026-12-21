@@ -18,6 +18,17 @@ export interface RevokeMessage {
   proposalId: string
   orgId: string
   byIid: string
+  /** #1464: the invitation withdrawn ({@link invitationOf}); absent for an item queued before #1464, whose message 1 had none. */
+  offerId?: string
+}
+
+/**
+ * #1464: the invitation an item's revoke names: its message 1's `offerId`, the invitation being withdrawn. Never a
+ * waiting renewal's (`renewal.payload`): that one is proposed only after this revoke is done.
+ */
+export function invitationOf(item: { payload?: Record<string, unknown> }): { offerId?: string } {
+  const offerId = item.payload?.offerId
+  return typeof offerId === 'string' ? { offerId } : {}
 }
 
 export type RevokeVerdict =

@@ -38,13 +38,25 @@ export interface ProposeInviteBody {
    * knows (`member_person_known`): that person has their account here, and their membership is linked by the pages.
    */
   memberIid?: string
+  /**
+   * #1464: the invitation's own id, which the server minted for this message. `proposalId` is shared by every invitation
+   * of one membership (B40), so a revoke names the invitation by this ({@link revokeInvite}), and a repeat is answered by
+   * it ({@link repeatOf}). Absent from a server before #1464: such a message is handled as before.
+   */
+  offerId?: string
+  /**
+   * #1464 mend 1 (F2), a member's invitation only: the invitation this one renews, the `offerId` of the one before it,
+   * which the server holds withdrawn or spent. Should the cloud hold THAT one live (B29's race: its revoke was answered
+   * `unknown_proposal` and the proposal arrived after), this one replaces it ({@link strayToReplace}). Absent: as before.
+   */
+  replacesOfferId?: string
 }
 
 export type InviteRelayAnswer =
   | { status: 200; body: Record<string, unknown> }
-  | { status: 403 | 409 | 422 | 429; body: { code: string; message: string; [k: string]: unknown } }
+  | { status: 403 | 409 | 422 | 429 | 503; body: { code: string; message: string; [k: string]: unknown } }
 
-function refuse(status: 403 | 409 | 422 | 429, code: string, message: string, extra: Record<string, unknown> = {}): InviteRelayAnswer {
+function refuse(status: 403 | 409 | 422 | 429 | 503, code: string, message: string, extra: Record<string, unknown> = {}): InviteRelayAnswer {
   return { status, body: { code, message, ...extra } }
 }
 
@@ -201,19 +213,110 @@ async function spentToReplace(body: ProposeInviteBody, now: Date): Promise<any> 
   return Invite.findOne({ proposalId: body.proposalId, orgId: body.orgId, ...SPENT_MEMBER_ROW(now) }, { _id: 1, proposalId: 1 }).lean().exec()
 }
 
+/** #1464 mend 1 (F2): a row nobody used: active or expired, no use, no join. The condition of a revoke, and no join. */
+const UNTAKEN = { status: { $in: ['active', 'expired'] }, useCount: { $lt: 1 }, join: { $exists: false } }
+
+/**
+ * #1464 mend 1 (F2): an invitation the cloud holds live although its server withdrew it (B29's race: its revoke was
+ * answered `unknown_proposal` before the proposal arrived), and that the proposal renews by name (`replacesOfferId`).
+ * Only the membership's current row of THIS org (`proposalId` and `orgId`), a member's, holding the `offerId` named, and
+ * untaken ({@link UNTAKEN}). A name that is any other (an older offer, another membership's), a row accepted, or one
+ * with no `offerId` finds nothing, and the proposal is answered as before.
+ */
+async function strayToReplace(body: ProposeInviteBody): Promise<any> {
+  if (body.existingMember !== true || body.replacesOfferId === undefined || body.replacesOfferId === body.offerId) return null
+  return Invite.findOne(
+    { proposalId: body.proposalId, orgId: body.orgId, existingMember: true, offerId: body.replacesOfferId, ...UNTAKEN },
+    { _id: 1, proposalId: 1, offerId: 1 },
+  ).lean().exec()
+}
+
 /**
  * A proposal global already recorded under this id: the first answer when it is the same server, org
  * and address, and never a second row or mail. Anything else under the same id is a conflict. The mail
  * is `sent` only when the row says it went: global may have stopped between the row and the mail.
  * B40: a spent member's invitation of the org ({@link spentToReplace}) is no repeat: the new proposal replaces it.
+ *
+ * #1464: a proposal that names its invitation (`offerId`) is a repeat of THAT row only, the membership's current one or
+ * one replaced since: a late retry of an old proposal is answered from its own row and never recorded again. A live row
+ * under the id that holds another invitation (or none named) is not this one: `already_invited` for a member's (one
+ * live invitation per membership), else `proposal_conflict`. Answered as a repeat, the row would keep an `offerId`
+ * the server does not hold, and every revoke of it would be refused.
+ *
+ * Mend 1 (F1): a row with no `offerId` is legacy on both sides: a cloud before #1464 recorded it (it drops the field),
+ * from a server of #1464 too, so a proposal naming an invitation is answered from it by the id alone, as before. The row
+ * is never given the named `offerId`: it may be another invitation of the membership (a renewal the older cloud
+ * recorded), whose revoke would then be refused. Mend 1 (F2): beside a live member's row that is the invitation this one
+ * renews ({@link strayToReplace}) it is no repeat: the proposal replaces that row.
  */
 async function repeatOf(node: any, body: ProposeInviteBody, now = new Date()): Promise<InviteRelayAnswer | null> {
+  const sameAs = (row: any) => row.nodeId === String(node._id) && String(row.orgId) === body.orgId && row.targetEmail === normalizeEmail(body.targetEmail)
+  if (body.offerId !== undefined) {
+    const own: any = await Invite.findOne({
+      orgId: body.orgId, offerId: body.offerId, $or: [{ proposalId: body.proposalId }, { replacedProposalId: body.proposalId }],
+    }).lean().exec()
+    if (own) return sameAs(own) ? recorded(own, own.mailOutcome === 'sent' ? 'sent' : 'not_sent') : refuse(409, 'proposal_conflict', 'Another invitation was recorded under this id.')
+  }
   const row: any = await Invite.findOne({ proposalId: body.proposalId }).lean().exec()
   if (!row) return null
   if (await spentToReplace(body, now)) return null
-  const same = row.nodeId === String(node._id) && String(row.orgId) === body.orgId && row.targetEmail === normalizeEmail(body.targetEmail)
-  if (!same) return refuse(409, 'proposal_conflict', 'Another invitation was recorded under this id.')
+  if (!sameAs(row)) return refuse(409, 'proposal_conflict', 'Another invitation was recorded under this id.')
+  if (body.offerId !== undefined && row.offerId != null) {
+    if (row.existingMember === true) {
+      if (await strayToReplace(body)) return null
+      return refuse(409, 'already_invited', 'That member has a live invitation of the organization already.', {
+        inviteId: String(row._id), proposalId: String(row.proposalId), expiresAt: row.expiresAt,
+      })
+    }
+    return refuse(409, 'proposal_conflict', 'Another invitation was recorded under this id.')
+  }
   return recorded(row, row.mailOutcome === 'sent' ? 'sent' : 'not_sent')
+}
+
+/**
+ * Route 1's insert round: the spent or stray invitation under the id gives the id up, then the new row is inserted.
+ * `row` when recorded (`replaced`: it took the id from another row); `answer` when the id holds a repeat or a refusal;
+ * `again` (#1464 mend 2) when a request changed the row under the id meanwhile: the stray named was revoked or replaced
+ * between its finding and its update, or the insert met a row its repeat check does not answer. {@link proposeInvite}
+ * runs the round once more then, and only once.
+ */
+type Placed = { row: any; replaced: boolean } | { answer: InviteRelayAnswer } | { again: true; replaced: boolean }
+
+async function placeInvite(node: any, body: ProposeInviteBody, fields: Record<string, unknown>, now: Date): Promise<Placed> {
+  // B40: a spent member's invitation under this id gives the id up to this one, and keeps its own record
+  // (`replacedProposalId`, and its `offerId`, by which a late revoke of it is answered: #1464). Conditional on still
+  // being spent: one that changed meanwhile keeps the id, and the insert below answers from it, or goes round again.
+  const replaced = await spentToReplace(body, now)
+  if (replaced) {
+    await Invite.updateOne(
+      { _id: replaced._id, proposalId: replaced.proposalId, ...SPENT_MEMBER_ROW(now) },
+      { $unset: { proposalId: 1 }, $set: { replacedProposalId: replaced.proposalId } },
+    ).exec()
+  }
+  // #1464 mend 1 (F2): the live invitation this one renews ({@link strayToReplace}) is withdrawn, as its server holds
+  // it, and replaced as a spent one is, in one update conditional on its being still untaken. Mend 2: an update that
+  // matched nothing found the stray changed meanwhile, and the round goes again: revoked by a late route 2, it is spent
+  // and replaced as such; replaced by another proposal, that one answers; accepted, it keeps the id and the insert is
+  // answered `already_invited` (one live invitation per membership), never as a repeat.
+  const stray = replaced ? null : await strayToReplace(body)
+  if (stray) {
+    const taken = await Invite.updateOne(
+      { _id: stray._id, proposalId: stray.proposalId, offerId: stray.offerId, ...UNTAKEN },
+      { $unset: { proposalId: 1 }, $set: { replacedProposalId: stray.proposalId, status: 'revoked' } },
+    ).exec()
+    if (taken.matchedCount === 0) return { again: true, replaced: false }
+  }
+  try {
+    return { row: await Invite.create({ code: nanoid(21), ...fields }), replaced: Boolean(replaced || stray) }
+  } catch (e: any) {
+    // The same proposal twice at once: the unique index let one in, and the other answers from its row. A row it does
+    // not answer (one spent meanwhile, which a new proposal replaces) sends the round again.
+    if (e?.code === 11000 && e?.keyPattern?.proposalId) {
+      const raced = await repeatOf(node, body, now)
+      return raced ? { answer: raced } : { again: true, replaced: Boolean(replaced || stray) }
+    }
+    throw e
+  }
 }
 
 /** Route 1: record a server's proposal and mail it, or refuse it with a code. */
@@ -245,7 +348,6 @@ export async function proposeInvite(node: any, body: ProposeInviteBody, now = ne
 
   // An insert, never an update keyed on the proposal: what is recorded is never rewritten by a request.
   const fields: Record<string, unknown> = {
-    code: nanoid(21),
     orgId: body.orgId,
     inviterId: inviter.memberId,
     targetEmail: address,
@@ -260,30 +362,21 @@ export async function proposeInvite(node: any, body: ProposeInviteBody, now = ne
     inviterIdentityId: inviter.identityId,
     ...(body.roleLabel !== undefined ? { roleLabel: body.roleLabel } : {}),
     ...(body.existingMember === true ? { existingMember: true } : {}),
+    ...(body.offerId !== undefined ? { offerId: body.offerId } : {}),
   }
-  // B40: a spent member's invitation under this id gives the id up to this one, and keeps its own record
-  // (`replacedProposalId`). Conditional on still being spent: one that changed meanwhile keeps the id, and the insert
-  // below then answers as a repeat.
-  const replaced = await spentToReplace(body, now)
-  if (replaced) {
-    await Invite.updateOne(
-      { _id: replaced._id, proposalId: replaced.proposalId, ...SPENT_MEMBER_ROW(now) },
-      { $unset: { proposalId: 1 }, $set: { replacedProposalId: replaced.proposalId } },
-    ).exec()
+  // #1464 mend 2: a request that changed the row under the id meanwhile (a late revoke of the stray this one renews)
+  // sends the insert round once more, as the rows now stand; a second such round is answered in our words, never a 500.
+  const first = await placeInvite(node, body, fields, now)
+  const placed = 'again' in first ? await placeInvite(node, body, fields, now) : first
+  if ('answer' in placed) return placed.answer
+  if ('again' in placed) {
+    return refuse(503, 'proposal_busy', 'The invitation under this id changed while this one was being recorded: nothing was recorded, send it again.')
   }
-  let row: any
-  try {
-    row = await Invite.create(fields)
-  } catch (e: any) {
-    // The same proposal twice at once: the unique index let one in, and the other answers from its row.
-    if (e?.code === 11000 && e?.keyPattern?.proposalId) {
-      const raced = await repeatOf(node, body, now)
-      if (raced) return raced
-    }
-    throw e
-  }
+  const row = placed.row
+  // A row that took the id from another, in this round or the one before, is a renewal: its mail counts on its own.
+  const renewal = placed.replaced || ('again' in first && first.replaced)
   // Spent before the mail: an invitation counts whether or not its mail went.
-  await spendMailBudget(String(node._id), body.orgId, replaced ? `${body.proposalId}/${String(row._id)}` : body.proposalId, now)
+  await spendMailBudget(String(node._id), body.orgId, renewal ? `${body.proposalId}/${String(row._id)}` : body.proposalId, now)
 
   // Global's template: its org row's name and its person's name. The server's words never reach the mail.
   const org: any = await Org.findById(body.orgId, { name: 1, 'settings.locale': 1, 'settings.timezone': 1 }).lean().exec()
@@ -297,24 +390,58 @@ export interface RevokeInviteBody {
   proposalId: string
   orgId: string
   byIid: string
+  /** #1464: the invitation it withdraws (its message 1's `offerId`). Absent from a server before #1464. */
+  offerId?: string
 }
 
 /**
  * Route 2: revoke an invitation a server proposed, with route 1's checks on the server, the org and the
  * person. It is found by its id and its org together, never by the server that proposed it: after a
  * move, the org's new server revokes what the old one proposed. An accepted one stays accepted.
+ *
+ * #1464: a revoke that names its invitation (`offerId`) withdraws that one only. Every invitation of one membership
+ * has the membership's id (B40), so a revoke of an old one that reaches the cloud after its renewal was recorded would
+ * otherwise cancel the renewal. Named: the membership's current row when it is that invitation, as before; an older one
+ * (replaced since, so spent) is answered `revoked`, already done; one the cloud never held is `unknown_proposal` when
+ * nothing of the membership is live (nothing to cancel), else refused `invite_not_current` and nothing changes.
+ * A revoke that names none (a server before #1464, or an item it queued) is handled as before. Mend 1 (F1): so is a named
+ * one while the membership's current row names none (a cloud before #1464 recorded it, from a server of #1464 too).
  */
-export async function revokeInvite(node: any, body: RevokeInviteBody): Promise<InviteRelayAnswer> {
+export async function revokeInvite(node: any, body: RevokeInviteBody, now = new Date()): Promise<InviteRelayAnswer> {
   const tenancy = await tenancyRefusal(node, body.orgId)
   if (tenancy) return tenancy
   if (!(await inviterOf(body.orgId, body.byIid))) return refuse(403, 'inviter_unknown', 'The cloud does not know who revokes as an active member of that organization.')
+  if (body.offerId === undefined) return (await revokeRow(body, {})) ?? unknownProposal()
+  const named = await revokeRow(body, { offerId: body.offerId })
+  if (named) return named
+  // An older invitation of the membership: a row is replaced only once it is spent, or (mend 1, F2) revoked with it,
+  // so nothing of it is live.
+  if (await Invite.exists({ orgId: body.orgId, replacedProposalId: body.proposalId, offerId: body.offerId }).exec()) return { status: 200, body: { state: 'revoked' } }
+  const current: any = await Invite.findOne({ proposalId: body.proposalId, orgId: body.orgId }, { _id: 1, offerId: 1 }).lean().exec()
+  // Mend 1 (F1): a current row that names no invitation is legacy: revoked by the id alone, as before, while it names none.
+  if (current && current.offerId == null) return (await revokeRow(body, { offerId: { $exists: false } })) ?? unknownProposal()
+  if (current && !(await Invite.exists({ _id: current._id, ...SPENT_MEMBER_ROW(now) }).exec())) {
+    return refuse(409, 'invite_not_current', 'The cloud holds another live invitation under this id than the one named: nothing was revoked.')
+  }
+  return unknownProposal()
+}
+
+function unknownProposal(): InviteRelayAnswer {
+  return refuse(409, 'unknown_proposal', 'The cloud has no invitation of that organization under this id.')
+}
+
+/**
+ * Route 2's own row: the one under the id, of the org and of the invitation `named` (`{}`: whichever). Revoked when no
+ * one used it; else `revoked` (done already) or `already_accepted`. Null when there is none.
+ */
+async function revokeRow(body: RevokeInviteBody, named: Record<string, unknown>): Promise<InviteRelayAnswer | null> {
   const done = await Invite.findOneAndUpdate(
-    { proposalId: body.proposalId, orgId: body.orgId, status: { $in: ['active', 'expired'] }, useCount: { $lt: 1 } },
+    { proposalId: body.proposalId, orgId: body.orgId, ...named, status: { $in: ['active', 'expired'] }, useCount: { $lt: 1 } },
     { $set: { status: 'revoked' } },
   ).lean().exec()
   if (done) return { status: 200, body: { state: 'revoked' } }
-  const row: any = await Invite.findOne({ proposalId: body.proposalId, orgId: body.orgId }, { status: 1 }).lean().exec()
-  if (!row) return refuse(409, 'unknown_proposal', 'The cloud has no invitation of that organization under this id.')
+  const row: any = await Invite.findOne({ proposalId: body.proposalId, orgId: body.orgId, ...named }, { status: 1 }).lean().exec()
+  if (!row) return null
   if (row.status === 'revoked') return { status: 200, body: { state: 'revoked' } }
   return refuse(409, 'already_accepted', 'The invitation was accepted already: once the person arrives, deactivate them on the server.')
 }

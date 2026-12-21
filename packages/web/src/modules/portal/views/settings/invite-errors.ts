@@ -12,7 +12,9 @@ export const CODES = [
   'one_address', 'inviter_unknown', 'invalid_expiry', 'invite_refused', 'cloud_unreachable',
   // The cloud's, passed on by a linked server.
   'org_not_on_node', 'invalid_role_label', 'already_member', 'already_invited', 'member_id_taken', 'proposal_conflict', 'member_person_known', 'member_person_untold',
-  'already_accepted', 'unknown_proposal', 'not_home', 'clone_alarm', 'rate_limited',
+  'already_accepted', 'unknown_proposal', 'invite_not_current', 'not_home', 'clone_alarm', 'rate_limited',
+  // #1464 mend 2: a 503, which the server's worker retries; words for the one a person ever sees.
+  'proposal_busy',
 ] as const
 
 /** The key of a code's words, or null for a code that has none. */
