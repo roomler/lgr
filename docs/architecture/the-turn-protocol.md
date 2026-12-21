@@ -272,7 +272,9 @@ The answer's `turn` field: `{ "step", "turn", "ack": true|false, "acted": true|f
   question are answered `turn_ended` naming that turn (#1434 mend 4; a word of a later turn no longer frees it, since
   no later turn is given).
 - **End this till's turn** (the Desktops page, #1434 mend 2; an Administrator's only): for a till whose turn has had no
-  word for 15 minutes, heard from or not. Its shell may be one that cannot know whether its installer still runs, and
+  word for 15 minutes, heard from or not. A way back's second question asked again and answered `yes` again at a
+  sealed `going_back` counts as a word (#1434 mend 5): the 15 minutes run from the latest yes the till was told, and an
+  End read before that yes is refused (`turn_changed`). Its shell may be one that cannot know whether its installer still runs, and
   so says nothing (section 6), while a till heard from is never silent for *Go on without it*. Its dialog says that the
   till may still be installing and asks why; the audit log keeps who and why. The turn passes on, and the tills that
   wait are told (`desktop:update`, `by: "turn"`). **Its devices stay refused** (#1434 mend 3), as after *Go on without
@@ -345,7 +347,7 @@ while its printing was refused, the ask is answered `turn_ended` naming it inste
 refusal and gives no new turn, and the shell goes on looking, as "A kept turn the hub has ended" says. On Windows the
 installer closes the shell it replaces, so an installer that hangs leaves the till silent: once it has not been heard
 from for 90 seconds, 15 minutes from its install *Go on without it* opens (section 5), and the till's devices stay
-refused until it speaks again or an admin releases them. A shell that runs meanwhile (the one the installer started
+refused until its word naming that turn or an admin releases them. A shell that runs meanwhile (the one the installer started
 again, or one a person started) is heard, so *Go on without it* waits: for that till an Administrator has *End this
 till's turn* once its turn has had no word for 15 minutes (section 5), after a look at the till.
 
@@ -364,8 +366,13 @@ other answer). An ended turn is not replaced by a new one (#1434 mend 4). The sh
   for its kept step and the version it runs, naming that turn (`started`, `give_back` or `verdict: back`; at a kept
   `confirmed`, which no installer reached, at once). The hub answers it `ack: true, acted: false`, and that
   word frees the hub's refusal of the till's devices. Only then it lifts its own refusal (section 4), drops the kept
-  turn, and may ask again. Until it knows, it says nothing, keeps refusing, and looks again at each report. A shell
-  that lost the name learns it from `turn_ended` (its `turn` and `version`) and follows the same rule.
+  turn, and may ask again. Until it knows, it says nothing, keeps refusing, and looks again at each report.
+- **A shell that lost its disk state** (its kept turn, its step and its installer's identity) learns the turn's name
+  and version from `turn_ended` (its `turn` and `version`; #1434 mend 5). It keeps them on disk at once, as above, and
+  then, **only once it knows that no installer of that turn runs or can still start** (above: with no kept process id,
+  by the window's rule, a boot since or no process from the installer's or the uninstaller's path; when it cannot
+  tell, nothing, and the way out is the admin's release), says, naming that turn: `started` with that `version` when
+  it runs the turn's version, `give_back` when it runs another. Never `installing`, and never a way back under it.
 
 The hub's refusal of the till's devices, kept if the turn was ended while it refused (section 5), ends only by a word
 naming that turn (acknowledged, `acted: false`), or by the admin's "Release the devices of …" (or the till revoked, or
@@ -396,6 +403,11 @@ minutes); a turn's notice never replaces an admin's request still being delivere
   held 20 minutes at most from its last request answered with the version. Once the till reports that version, the turn
   ends: at that report, as passed, when the report carries `seq` (the new version is a shell of the turn); otherwise 5
   minutes after it.
+- **A till with a kept ended-turn refusal** (a turn of its own the hub ended while it refused its printing: End, or *Go
+  on without it*, section 5) that asks such a manifest, a shell from before the turn running on it now (one installed
+  by hand, say), gets 204 (withheld) as long as that refusal is kept (#1434 mend 4). That shell cannot name the turn,
+  so nothing it says frees it: its devices stay refused until an admin releases them ("Release the devices of …",
+  after a look at the till), or the till is revoked or a device moved off it (#1434 mend 5).
 - **`seq`** on a report (the shell's report counter) says the version is a shell of the turn.
 - **`updateWait`** on every report: `{ "version", "since" }` (since when a fetched version waits for a free moment), or
   `null` when nothing waits. The Desktops page marks a till after a day, and gives the advice after three.
@@ -458,7 +470,7 @@ again (#1434 mend 3).
 | The device's turn's read of the record, else nothing prints | 10 s | the hub |
 | Silent holder: from its install, its verdict `failed`, its way back's yes (the latest told, #1434 mend 4), or its `started` | 15 min | the hub |
 | Heard from (on the version it installs from) | 90 s | the hub |
-| "End this till's turn" offered: no word of the turn | 15 min | the hub (the Desktops page) |
+| "End this till's turn" offered: no word of the turn (a way back's `yes` said again is a word, #1434 mend 5) | 15 min | the hub (the Desktops page) |
 | A legacy hold from its last manifest | 20 min | the hub |
 | A legacy turn after its report without `seq` | 5 min | the hub |
 
@@ -479,5 +491,8 @@ again (#1434 mend 3).
 - **In the window before the installer's process id is kept** (section 6), a process re-launched from elsewhere than
   the installer's or the app's uninstaller path (an NSIS uninstaller's copy under the temporary folder) is not seen:
   the shell may then count the installer as ended while that copy still runs.
+- **A till with a kept ended-turn refusal that runs a shell from before the turn** (section 8) is withheld every
+  update (204) on its manifest, and its devices stay refused, until an admin releases them: that shell cannot name the
+  turn, so nothing it says frees it (#1434 mend 5).
 - **The record is the home's** (class N): after an org moves home its stopped rollouts and its refusals kept for a till
   gone on without stay on the home it left.

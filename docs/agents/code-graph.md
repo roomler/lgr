@@ -2,7 +2,7 @@
 
 <!-- Written by docs/tools/code-graph.cjs --write. Do not edit by hand: run it again. -->
 
-A picture taken at commit 5eaef5855 of 2026-12-21, or at the change right after it. The tree moves on and this page does not: before you change a file, ask the tool, which reads the tree as it is.
+A picture taken at commit 5e7469a26 of 2026-12-21, or at the change right after it. The tree moves on and this page does not: before you change a file, ask the tool, which reads the tree as it is.
 
 | Ask | With |
 |---|---|
@@ -28,7 +28,7 @@ flowchart TB
   desktop["desktop<br/>25 files"]
   desktop_ui["desktop-ui<br/>15 files"]
   e2e["e2e<br/>226 files"]
-  fiscal["fiscal<br/>30 files"]
+  fiscal["fiscal<br/>28 files"]
   migrations["migrations<br/>42 files"]
   ocr_server["ocr-server<br/>8 files"]
   reporting["reporting<br/>46 files"]
@@ -91,7 +91,7 @@ flowchart TB
 | `packages/desktop` | 25 | — | — |
 | `packages/desktop-ui` | 15 | ui-shared | tests (2) |
 | `packages/e2e` | 226 | — | tests (8) |
-| `packages/fiscal` | 30 | config, db, services | tests (145), api (70) |
+| `packages/fiscal` | 28 | config, db, services | tests (145), api (70) |
 | `packages/migrations` | 42 | config, db, services | tests (82), api (1) |
 | `packages/ocr-server` | 8 | — | tests (1) |
 | `packages/reporting` | 46 | config, db | tests (149), api (33), services (14) |
@@ -213,7 +213,7 @@ The code column is what the `paths:` of the rule file match now. `--area <area>`
 | files | [`files.md`](../../.claude/rules/files.md) 19.2 KB | 82 | `packages/services/src/biz/doc-import` (30), `packages/services/src/biz/backup` (12), `packages/services/src/biz/files` (9), `packages/ocr-server` (7) |
 | fiscal | [`fiscal.md`](../../.claude/rules/fiscal.md) 6.2 KB<br/>[`fiscal/cash-register.md`](../../.claude/rules/fiscal/cash-register.md) 26.4 KB<br/>[`fiscal/devices.md`](../../.claude/rules/fiscal/devices.md) 28.8 KB<br/>[`fiscal/payment-receipts.md`](../../.claude/rules/fiscal/payment-receipts.md) 27.5 KB<br/>[`fiscal/session-auto-close.md`](../../.claude/rules/fiscal/session-auto-close.md) 27.8 KB<br/>[`fiscal/till-pages.md`](../../.claude/rules/fiscal/till-pages.md) 8.8 KB | 291 | `packages/tests/src/integration` (54), `packages/desktop` (47), `packages/fiscal/src` (28), `packages/services/src/biz/cash-register` (27) |
 | invoicing | [`invoicing.md`](../../.claude/rules/invoicing.md) 13.7 KB<br/>[`invoicing/cash-sales.md`](../../.claude/rules/invoicing/cash-sales.md) 10.8 KB<br/>[`invoicing/contact-ledger.md`](../../.claude/rules/invoicing/contact-ledger.md) 10.8 KB<br/>[`invoicing/document-form.md`](../../.claude/rules/invoicing/document-form.md) 26.4 KB<br/>[`invoicing/email.md`](../../.claude/rules/invoicing/email.md) 9.3 KB<br/>[`invoicing/numbering.md`](../../.claude/rules/invoicing/numbering.md) 13.1 KB<br/>[`invoicing/prints.md`](../../.claude/rules/invoicing/prints.md) 15.4 KB<br/>[`invoicing/stock-links.md`](../../.claude/rules/invoicing/stock-links.md) 16.9 KB | 528 | `packages/web/src/modules/invoicing` (163), `packages/api/src/invoicing` (50), `packages/tests/src/integration` (41), `packages/services/src/biz` (34) |
-| nodes | [`nodes.md`](../../.claude/rules/nodes.md) 24.0 KB<br/>[`nodes/homes-moves.md`](../../.claude/rules/nodes/homes-moves.md) 22.7 KB<br/>[`nodes/lan-ca.md`](../../.claude/rules/nodes/lan-ca.md) 2.6 KB<br/>[`nodes/master-services.md`](../../.claude/rules/nodes/master-services.md) 14.4 KB<br/>[`nodes/mirror.md`](../../.claude/rules/nodes/mirror.md) 13.1 KB<br/>[`nodes/packages.md`](../../.claude/rules/nodes/packages.md) 9.0 KB<br/>[`nodes/recovery.md`](../../.claude/rules/nodes/recovery.md) 21.9 KB<br/>[`nodes/standby.md`](../../.claude/rules/nodes/standby.md) 11.6 KB<br/>[`nodes/supervisor.md`](../../.claude/rules/nodes/supervisor.md) 38.8 KB<br/>[`nodes/the-turn.md`](../../.claude/rules/nodes/the-turn.md) 17.4 KB | 396 | `packages/server/src` (48), `packages/desktop` (47), `packages/migrations/src/migrations` (36), `packages/db/src/models` (22) |
+| nodes | [`nodes.md`](../../.claude/rules/nodes.md) 24.0 KB<br/>[`nodes/homes-moves.md`](../../.claude/rules/nodes/homes-moves.md) 22.7 KB<br/>[`nodes/lan-ca.md`](../../.claude/rules/nodes/lan-ca.md) 2.6 KB<br/>[`nodes/master-services.md`](../../.claude/rules/nodes/master-services.md) 14.4 KB<br/>[`nodes/mirror.md`](../../.claude/rules/nodes/mirror.md) 13.1 KB<br/>[`nodes/packages.md`](../../.claude/rules/nodes/packages.md) 9.0 KB<br/>[`nodes/recovery.md`](../../.claude/rules/nodes/recovery.md) 21.9 KB<br/>[`nodes/standby.md`](../../.claude/rules/nodes/standby.md) 11.6 KB<br/>[`nodes/supervisor.md`](../../.claude/rules/nodes/supervisor.md) 38.8 KB<br/>[`nodes/the-turn.md`](../../.claude/rules/nodes/the-turn.md) 17.2 KB | 396 | `packages/server/src` (48), `packages/desktop` (47), `packages/migrations/src/migrations` (36), `packages/db/src/models` (22) |
 | platform | [`platform.md`](../../.claude/rules/platform.md) 16.6 KB<br/>[`platform/agent-files.md`](../../.claude/rules/platform/agent-files.md) 3.5 KB<br/>[`platform/environment.md`](../../.claude/rules/platform/environment.md) 2.1 KB<br/>[`platform/home-writes.md`](../../.claude/rules/platform/home-writes.md) 9.4 KB<br/>[`platform/server.md`](../../.claude/rules/platform/server.md) 7.4 KB<br/>[`platform/tenancy.md`](../../.claude/rules/platform/tenancy.md) 11.8 KB<br/>[`platform/testing.md`](../../.claude/rules/platform/testing.md) 5.5 KB | 3167 | `packages/tests/src/integration` (486), `packages/tests/src/unit` (387), `packages/e2e` (230), `scripts` (170) |
 | reporting | [`reporting.md`](../../.claude/rules/reporting.md) 36.4 KB | 95 | `packages/reporting/src/pdf` (21), `packages/web/src/modules/reports` (19), `packages/reporting/src/excel` (13), `packages/reporting/src` (12) |
 | warehouse | [`warehouse.md`](../../.claude/rules/warehouse.md) 3.7 KB<br/>[`warehouse/movements.md`](../../.claude/rules/warehouse/movements.md) 24.7 KB<br/>[`warehouse/orders.md`](../../.claude/rules/warehouse/orders.md) 15.8 KB<br/>[`warehouse/products.md`](../../.claude/rules/warehouse/products.md) 22.9 KB<br/>[`warehouse/suppliers.md`](../../.claude/rules/warehouse/suppliers.md) 14.2 KB | 445 | `packages/tests/src/integration` (81), `packages/tests/src/unit` (67), `packages/services/src/biz` (50), `packages/web/src/modules/inventory` (48) |

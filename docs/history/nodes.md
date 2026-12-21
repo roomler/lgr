@@ -2489,6 +2489,25 @@ coordinator ruled:
   release free it, a later turn's word frees nothing, the gate's clock moved by the repeat; mend 3's two tests of a
   later turn rewritten to `turn_ended`.
 
+Its fifth review blocked: a way back's yes said again moved the gate's clock but not `lastWordAt`, so *End this till's
+turn* counted its 15 minutes from the first yes, and an Administrator could end a way back the till had been told to
+run a minute before. Mend 5:
+
+- **The repeated yes is a word of the turn** (F1, `till-turn-confirm.service.ts#confirmTurn`): at a sealed `going_back`
+  it moves `lastWordAt` with `wayBackAt` (`$max`), so End (`till-turn-page.service.ts#turnEndable`) counts from the
+  latest yes, and an End that read the turn before it gets `turn_changed` (its write matches the `lastWordAt` it read).
+- **The words** (F2): End's dialog (`desktops.rollout.endTurnWarning`) and the list of tills kept refused
+  (`rollout.silentRefused`) say the till gets no new turn until it reports how that install ended; `rollout.silent`
+  no longer says "heard from again"; en, bg, de, mk. The design page's row 41 names `turn_ended` and the kept refusal.
+- **The page** (F3, F4): section 6, a shell that lost its disk state and learns the turn from `turn_ended` says
+  `started` (it runs that version) or `give_back` (another), only once it knows no installer runs; section 5 and the
+  waits table count the repeated yes as a word; section 8 and the known limits: a till with a kept ended-turn refusal
+  is withheld on a legacy manifest (204), and since a shell from before the turn cannot name it, only the admin's
+  release frees its devices.
+- origin/master merged: `fiscal/device-turn.ts` keeps the bounded read (N6) inside #1448's `!opts.printsNothing` guard.
+- Tests: `till-turn.flow` +1 (92 in all): review 5's W1 (End at 15 min 5 s from the seal, 65 s after the repeated yes:
+  `turn_not_quiet`, the gate held; at 29 min 10 s: ended, the devices still refused); red with `lastWordAt` not moved.
+
 ## The ingress watches a held request's client (2026-12-20, FR-20.124, #1404)
 
 B49's known limit is closed: a held request whose client went is dropped during the hold, never sent, even when the

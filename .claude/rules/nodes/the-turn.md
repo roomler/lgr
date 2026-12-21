@@ -123,7 +123,8 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
   (`wayBackAt`, `refusing`, `confirmId`, sealed as an install's) and only that sealed yes refuses its printing. A `no`
   there ends nothing (`backToFailed`: back to `failed`, this confirm's part pulled). A sealed `going_back` asked again
   is answered yes (a late copy must not lift the refusal under a running way back), and moves `wayBackAt` (the gate's
-  clock, the silence) forward to it with `$max`, never back, nothing else (mend 4, ruling 2); an unsealed one
+  clock, the silence) and `lastWordAt` (End's 15 minutes, mend 5) forward to it with `$max`, never back, nothing
+  else (mend 4, ruling 2); an unsealed one
   goes back to `failed` (`busy`, 0), only while still unsealed (mend 3). Never refuse from the verdict, and never end
   the turn on a way back's `no`.
 - ⚠ **Known limit (#1434 mend 3, ruling 8): a till can sit at `failed` while it sells**, for as long as its way back's

@@ -563,7 +563,7 @@ interface Rollout {
     endable?: boolean
   }
   passed: string[]; failed: Array<{ desktopId: string; reason: string | null }>; skipped: string[]; waiting: Array<{ desktopId: string; since: string; reason: string }>
-  /** Tills gone on without whose printing stays refused until each is heard from again. */
+  /** Tills gone on without whose printing stays refused until each says a word naming that turn, or its devices are released. */
   silentRefused?: string[]
 }
 const offered = ref<string | null>(null)

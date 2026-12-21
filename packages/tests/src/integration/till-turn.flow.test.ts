@@ -2208,3 +2208,34 @@ describe('#1434 mend 4: an ended turn is not replaced by a new one; a way back\'
     expect(await deviceRefusedBy(w.deviceId)).toBe(t)
   })
 })
+
+describe('#1434 mend 5: a way back\'s yes said again is a word of the turn for "End this till\'s turn" too', () => {
+  const confirmOf = async (w: World, till: { id: string }, turn: string, over: Partial<TurnCtx> = {}): Promise<any> =>
+    confirmTurn(w.orgId, await w.row(till.id), { turn, version: OFFER.version }, { ...w.ctx(till.id, over), parts: yesParts })
+
+  it('F1 (review 5\'s W1): sealed at t0, said again at t0 + 14 min: End at t0 + 15 min 5 s is refused (`turn_not_quiet`) and the gate held; at t0 + 29 min 10 s it is allowed', async () => {
+    const w = await world()
+    const t = await yes(w, w.tillA)
+    await word(w, w.tillA, { step: 'installing', turn: t, version: OFFER.version })
+    await word(w, w.tillA, { step: 'started', turn: t, version: OFFER.version })
+    expect(await word(w, w.tillA, { step: 'verdict', turn: t, version: OFFER.version, verdict: 'failed', backTo: '0.2.0' })).toMatchObject({ acted: true })
+    const t0 = Date.now()
+    const yesT = { answer: 'yes', turn: t, version: OFFER.version }
+    expect(await confirmOf(w, w.tillA, t, { now: t0 })).toEqual(yesT)
+    // Its answer lost, asked again 14 minutes on: yes, and that is the till's latest word of its turn.
+    const t14 = t0 + 14 * 60_000
+    expect(await confirmOf(w, w.tillA, t, { now: t14 })).toEqual(yesT)
+    expect(new Date((await rollout(w)).turn.lastWordAt).getTime()).toBe(t14)
+    // 15 minutes 5 seconds from the seal, 65 seconds from the yes the till was told: not quiet.
+    const early = await captureRejection(endTillTurn(w.orgId, w.tillA.id, t0 + 15 * 60_000 + 5_000))
+    expect(early).toBeInstanceOf(RolloutError)
+    expect(early).toMatchObject({ statusCode: 409, code: 'turn_not_quiet' })
+    expect((await rollout(w)).turn).toMatchObject({ name: t, step: 'going_back', refusing: true, sealed: true })
+    expect((await tillTurnForGate(t0 + 15 * 60_000 + 10_000)).held).toBe(true)
+    expect(await deviceRefusedBy(w.deviceId)).toBe(t)
+    // 15 minutes 10 seconds from the repeat: allowed, and its devices stay refused.
+    expect(await endTillTurn(w.orgId, w.tillA.id, t0 + 29 * 60_000 + 10_000)).toMatchObject({ turn: t, step: 'going_back' })
+    expect((await rollout(w)).turn).toBeNull()
+    expect(await deviceRefusedBy(w.deviceId)).toBe(t)
+  })
+})
