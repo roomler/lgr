@@ -460,6 +460,8 @@ paths = [
 paths = [
   "lgr:packages/services/src/biz/licence/grace-mail*.ts",
   "lgr:packages/tests/src/integration/licence-grace-mail.flow.test.ts",
+  "lgr:packages/tests/src/unit/licence-grace-mail.test.ts",
+  "lgr:packages/db/src/models/licence-grace.model.ts",
 ]
 
 [blocks.B39]

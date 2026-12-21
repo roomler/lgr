@@ -1,5 +1,5 @@
-import { config } from 'config'
-import { Org, OrgLicence } from 'db/models'
+import { config, nodeRole } from 'config'
+import { LicenceGrace, Org, OrgLicence } from 'db/models'
 import { logger } from '../../logger/logger.js'
 import {
   BUILT_IN_KEYS,
@@ -120,7 +120,28 @@ export async function issueLicences(nodeId: string, orgIds: readonly unknown[]):
     )
     out.set(orgId, { orgId, jws, entitlement: e })
   }
+  await recordSigned(out)
   return out
+}
+
+/**
+ * B38: what global signed for each org. A server keeps that licence once the org stops being entitled (a
+ * subscription past due or cancelled, a pilot revoked) and global signs nothing more, so its grace mail
+ * (`grace-mail.service.ts`) counts from this date. Never fails the issue: the licence matters more than the mail.
+ */
+async function recordSigned(issued: ReadonlyMap<string, IssuedLicence>): Promise<void> {
+  if (nodeRole() !== 'global' || !issued.size) return
+  const at = new Date()
+  try {
+    await LicenceGrace.bulkWrite(
+      [...issued.values()].map(l => ({
+        updateOne: { filter: { _id: l.orgId }, update: { $set: { plan: l.entitlement.plan, paidThrough: l.entitlement.paidThrough, signedAt: at } }, upsert: true },
+      })),
+      { ordered: false },
+    )
+  } catch (e) {
+    logger.warn({ err: String(e), orgIds: [...issued.keys()] }, 'what was signed was not recorded for the grace mail')
+  }
 }
 
 /** What a licence says, as a master would compare it: a re-signed licence with the same terms is no news. */

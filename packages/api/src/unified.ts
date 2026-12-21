@@ -511,6 +511,7 @@ async function startTasksAndSchedulers(): Promise<void> {
       name: 'node-reaper', where: 'one', intervalMs: config.node.role === 'global' ? config.node.reaperIntervalMs : 0, immediate: true,
       ...lazy(() => import('services/biz/node/node.service'), m => m.reapEphemeralNodes()),
     },
+    { name: 'licence-grace-mail', where: 'every-pod', intervalMs: config.node.role === 'global' ? config.licence.graceMailIntervalMs : 0, immediate: true, ...lazy(() => import('services/biz/licence/grace-mail.service'), m => m.graceMailTick()) }, // FR-20.55 (B38): on global, a linked server's org admins once a day in its licence's grace; the org's row is the day's claim
     // FR-20.43 (P2-5) — on a master, its people's changes on lgrai.app, which end their sessions here.
     {
       name: 'identity-feed', where: 'one', intervalMs: config.node.role === 'master' ? config.identityFeed.intervalMs : 0, immediate: true,
