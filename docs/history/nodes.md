@@ -2692,6 +2692,26 @@ what was done:
   passes its check and serves, the index left as it was; `integration/fiscal-server-held.flow.test.ts`, the Connect
   during the wait for the API before, and the 409 path.
 
+**Mend 2 of #1448** (2026-12-21, review 2 of #1450). The review blocked on one case mend 1 left `wouldBuild`:
+- *An index that differs only in its expiry is a conflict.* With the declared name free, an index under another name of
+  the same key, `unique`, `sparse`, partial filter and collation, but another `expireAfterSeconds` (or one on one side
+  only), is refused by MongoDB 7.0 as "an equivalent index already exists with a different name and options" (error
+  85), which builds nothing (probe `rv2-options`). It was `wouldBuild`, so a presence TTL rebuilt by hand under another
+  name refused every handover for an index no build makes. `declaredIndexGap` now answers a `conflict` (`by: 'expiry'`,
+  `taken` that index) before `wouldBuild`; the verification's failure says "another index has its key and options but
+  another expiry". Every other option that differs makes MongoDB build a second index: still `wouldBuild`.
+- *What production would see.* Production's index list (171 collections, 759 indexes, mongod 7.0.30, read-only at
+  04:03Z) loaded into an in-memory 7.0 with one document a collection, then a global start's verification: this branch
+  and master both report no failure, no conflict and nothing to build, and the start built no index; a standby's
+  check of this branch lists nothing either. A control run (one index left out, the presence TTL loaded under another
+  name at 3600 s) showed both, and master's verification missed the second.
+- *The wait at the routes, said in `fiscal/devices.md`*: a Connect, Disconnect or deactivation behind a print waits
+  30 s, then 409; a Z or fiscal-memory report holds the turn up to `REPORT_MAX_MS` (≈ 990 s), so the 409 may come again
+  and again, and its words say a document is printing and to try again once it has finished.
+- Tests: `integration/declared-indexes.flow.test.ts`, each option difference against what MongoDB itself does (four
+  conflicts it refuses with 85, ten second indexes it builds), and the presence TTL under another name: no serve
+  refused, a conflict, the build changing nothing.
+
 ## The grace mail (2026-12-20, FR-20.55, B38, #1107)
 
 FR-20.55 asks, beside the banner, for a daily mail to the admins in the 30 days of grace. lgrai.app sends it, never a

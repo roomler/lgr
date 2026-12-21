@@ -71,7 +71,11 @@ Told to serve (`POST /serve`, `front/standby.ts#serve`, B51 step 3) and the devi
 - ⚠ **Only an index a build would make refuses** (#1448 mend 1, `declaredIndexGaps`): `wouldBuild`, not there and its
   name free, is what the standby's check and the serve refuse on. A `conflict`, its name held by an index of another key
   or other options (a TTL with another expiry, a unique index built plain), refuses nothing: `createIndex` fails at once
-  and builds nothing, and a restart would find it the same. It stays in the verification's `failures` (`conflict`, "needs
+  and builds nothing, and a restart would find it the same. Mend 2: so is an index under ANOTHER name that is the
+  declared one but for its `expireAfterSeconds` (another, or missing on one side; `differsOnlyInExpiry`): MongoDB 7.0
+  calls it "an equivalent index" (error 85) and builds nothing. Any other option that differs (`unique`, `sparse`, a
+  partial filter, a collation) makes a second index, which it builds: `wouldBuild`. A new option is put on one side or
+  the other only after a probe of what MongoDB does with it (review 2 of #1450, `rv2-options`). It stays in the verification's `failures` (`conflict`, "needs
   an operator: drop it") and `conflicts`, beside `wouldBuild`, in `/status` and `GET /api/admin/nodes/health`.
 - ⚠ **Nothing that writes, holds or opens runs before the serve's word, but what the serve itself needs**: no scheduler
   (no lease), no device opened, no bridge. A new part of the start that does goes after the word (`afterWord` in

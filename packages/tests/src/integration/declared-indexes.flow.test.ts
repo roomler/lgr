@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { clearCollections, setupTestDB, teardownTestDB } from '../setup'
 import { mongoose } from 'db/connection'
 import 'db/models'
-import { buildDeclaredIndexes, declaredIndexGaps, declaredIndexSpecs, lastIndexReport, missingDeclaredIndexes, verifyIndexes } from 'db/indexes/verify'
+import { buildDeclaredIndexes, declaredIndexGap, declaredIndexGaps, declaredIndexSpecs, lastIndexReport, missingDeclaredIndexes, verifyIndexes } from 'db/indexes/verify'
 
 /**
  * #1448 (B51, review 3 of #1435, its probe `b51-rv3-index`): what a standby's check (`missingDeclaredIndexes`) and the
@@ -17,6 +17,11 @@ import { buildDeclaredIndexes, declaredIndexGaps, declaredIndexSpecs, lastIndexR
  * not there is said apart: `wouldBuild` (its name free: a build makes it, with no bound, so the serve refuses) and
  * `conflicts` (its name held by an index of another key or options: no build makes it, so no serve is refused, and an
  * operator drops that index).
+ *
+ * Mend 2 (review 2 of #1450, its probe `rv2-options`): an index under another name that is the declared one but for its
+ * `expireAfterSeconds` (another, or missing on one side) is a conflict too: MongoDB 7.0 refuses the declared one as "an
+ * equivalent index" (error 85) and builds nothing. Any other option that differs (`unique`, `sparse`, a partial filter,
+ * a collation) makes a second index, which it builds: still `wouldBuild`.
  *
  * Against a real mongod, on a database every model's own declarations built, with a document in each collection.
  *
@@ -207,4 +212,78 @@ describe('#1448: a declared index is there by its key and what it enforces, unde
     }
     expect(await declaredIndexGaps({ models })).toEqual(NONE)
   }, 60_000)
+  describe('mend 2: one under another name that differs from the declared index only in its expiry', () => {
+    /** What MongoDB does with the declared index beside `have` (under another name), and what `declaredIndexGap` says. */
+    for (const [what, have, want, mongoBuilds] of [
+      ['another expiry', { expireAfterSeconds: 100 }, { expireAfterSeconds: 200 }, false],
+      ['no expiry, one declared', {}, { expireAfterSeconds: 200 }, false],
+      ['an expiry, none declared', { expireAfterSeconds: 100 }, {}, false],
+      ['unique, both with another expiry', { unique: true, expireAfterSeconds: 100 }, { unique: true, expireAfterSeconds: 200 }, false],
+      ['plain, unique declared', {}, { unique: true }, true],
+      ['unique, plain declared', { unique: true }, {}, true],
+      ['plain, sparse declared', {}, { sparse: true }, true],
+      ['sparse, plain declared', { sparse: true }, {}, true],
+      ['plain, a partial filter declared', {}, { partialFilterExpression: { a: { $gt: 0 } } }, true],
+      ['plain, unique with a partial filter declared', {}, { unique: true, partialFilterExpression: { a: { $gt: 0 } } }, true],
+      ['unique, unique and sparse declared', { unique: true }, { unique: true, sparse: true }, true],
+      ['plain, a collation declared', {}, { collation: { locale: 'en', strength: 2 } }, true],
+      ['an expiry, another expiry and unique declared', { expireAfterSeconds: 100 }, { unique: true, expireAfterSeconds: 200 }, true],
+      ['an expiry, another expiry and a collation declared', { expireAfterSeconds: 100 }, { expireAfterSeconds: 200, collation: { locale: 'en', strength: 2 } }, true],
+    ] as const) {
+      it(`${what}: ${mongoBuilds ? 'MongoDB builds a second index, so a build would' : 'MongoDB refuses it (85) and builds nothing, so a conflict'}`, async () => {
+        const c = db().collection(`declared_indexes_mend2_${what.replace(/\W+/g, '_')}`)
+        try {
+          await c.insertOne({ a: 1 })
+          await c.createIndex({ a: 1 }, { ...have, name: 'other' } as any)
+          const existing = await c.indexes()
+          const gap = declaredIndexGap(existing as any, { key: { a: 1 }, ...want })
+          let refused: { code?: number } | undefined
+          try {
+            await c.createIndex({ a: 1 }, want as any)
+          } catch (e) {
+            refused = e as { code?: number }
+          }
+          const now = (await c.indexes()).map(ix => ix.name)
+          if (mongoBuilds) {
+            expect({ gap, refused, now }).toEqual({ gap: { kind: 'wouldBuild' }, refused: undefined, now: ['_id_', 'other', 'a_1'] })
+          } else {
+            expect({ gap, code: refused?.code, now }).toEqual({ gap: { kind: 'conflict', by: 'expiry', taken: expect.stringMatching(/^other \{"a":1\}/) }, code: 85, now: ['_id_', 'other'] })
+          }
+        } finally {
+          await c.drop()
+        }
+      }, 60_000)
+    }
+
+    it('a TTL index of the declared key under another name with another expiry: no serve refused, a conflict, the build changes nothing', async () => {
+      // Review 2 of #1450, `rv2-options`: it was `wouldBuild`, so every handover was refused for an index MongoDB never builds.
+      const presence = db().collection('fiscal_presence')
+      const models = ['FiscalPresence']
+      try {
+        await presence.dropIndex('heartbeatAt_1')
+        await presence.createIndex({ heartbeatAt: 1 }, { name: 'presence_lapse', expireAfterSeconds: 3_600 })
+        // The serve's check: nothing it would build.
+        expect(await missingDeclaredIndexes({ models })).toEqual([])
+        expect(await declaredIndexGaps({ models }))
+          .toEqual({ wouldBuild: [], conflicts: [{ model: 'FiscalPresence', index: 'heartbeatAt_1', taken: expect.stringContaining('presence_lapse {"heartbeatAt":1} {"expireAfterSeconds":3600}'), needs: 'needs an operator: drop it' }] })
+        const before = await indexesOf('fiscal_presence')
+        // What the serve builds: refused at once (85), nothing built or changed.
+        const failed = await buildDeclaredIndexes({ models })
+        expect(failed.map(f => f.reason).join(' ')).toContain('equivalent index already exists')
+        expect(await indexesOf('fiscal_presence')).toEqual(before)
+        // The operator's view: a failure that says what to do, and the conflict.
+        const report = await verifyIndexes({ models, settled: true })
+        expect(report.failures.map(f => ({ index: f.index, reason: f.reason.split(' (')[0], conflict: f.conflict }))).toEqual([
+          { index: 'heartbeatAt_1', reason: 'needs an operator: drop it: another index has its key and options but another expiry', conflict: expect.stringContaining('presence_lapse') },
+        ])
+        expect(report.wouldBuild).toEqual([])
+        expect(report.conflicts?.map(c => [c.model, c.index])).toEqual([['FiscalPresence', 'heartbeatAt_1']])
+        expect(await indexesOf('fiscal_presence')).toEqual(before)
+      } finally {
+        await presence.dropIndex('presence_lapse').catch(() => undefined)
+        await presence.createIndexes(declaredIndexSpecs(mongoose.model('FiscalPresence')) as any)
+      }
+      expect(await declaredIndexGaps({ models })).toEqual(NONE)
+    }, 60_000)
+  })
 })
