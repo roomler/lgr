@@ -25,7 +25,7 @@ import { PASSWORD_MIN, localeOf, type Locale } from './account.service.js'
  *    person, and per client (`login-throttle.service.ts#emailChangeKeys`). ⚠ An address that is someone else's is
  *    answered EXACTLY as a free one, at the request and at every wrong code after it (#1430 F2: its token is written
  *    open, under the hash of a code nobody is ever mailed); its mail says it is taken, and holds no code.
- * 2. `POST /auth/email/confirm { code, oldCode?, newPassword }` ({@link confirmAddressChange}): the code is tried as
+ * 2. `POST /auth/email/confirm { code, oldCode, newPassword }` ({@link confirmAddressChange}): the code is tried as
  *    B40's is (15 minutes, used once, five tries, only the newest, bound to the person, the address it went to, the
  *    address the person held when they asked, and #1430 F3 the person's version when they asked, `tv`: a version, not a
  *    session, so another session at that version confirms too, and a move of the version ends it), then in ONE
@@ -49,6 +49,10 @@ import { PASSWORD_MIN, localeOf, type Locale } from './account.service.js'
  */
 
 export const ADDRESS_CHANGE_TTL_MS = 15 * 60_000
+/** #1430 mend 3 (F-2): the contact the notice and the account page name (the server package's maintainer address too). */
+export const LGR_SUPPORT = 'support@lgrai.app'
+/** F-4: `confirm_current_address`'s words for a person who works in two or more orgs. */
+const CONFIRM_CURRENT_SHARED = `Confirm your current address first (we send a link to it from your account page), or write to ${LGR_SUPPORT} to change it.`
 export const ADDRESS_CHANGE_TRIES = 5
 
 /** What a request answers, for a free address and a taken one alike. */
@@ -106,7 +110,12 @@ export async function requestAddressChange(
   if (!person.password) throw new IdentityError('no_password')
   // #1430 mend 2 (B1, B2): only a proven address, and a password of the person's own, ask. Asked before the password:
   // the answer tells the session's holder nothing the account page does not show them.
-  if (person.emailVerified !== true) throw new IdentityError('confirm_current_address')
+  if (person.emailVerified !== true) {
+    // #1430 mend 3 (F-4): who changes it for them: their org's administrator while they work in one org; LGR support
+    // once they work in two or more (an administrator of one is refused `identity_shared`). The count is their own.
+    const orgs = (await User.distinct('orgId', { identityId: person._id, isActive: true }).exec()).length
+    throw new IdentityError('confirm_current_address', orgs > 1 ? CONFIRM_CURRENT_SHARED : undefined, { orgs })
+  }
   if (person.passwordSetBy !== 'self') throw new IdentityError('own_password_required')
   if (!(await verifyPassword(currentPassword, person.password))) throw new IdentityError('wrong_password')
   if (!currentSession(asking.tv, person.tokenVersion)) throw new IdentityError('session_ended')
@@ -260,7 +269,7 @@ function frame(...parts: string[]): string {
 function codeMail(locale: Locale, from: string, to: string, code: string): string {
   const text = CODE_EMAIL[locale]
   return frame(
-    `<p>${esc(text.intro.replace('{from}', from).replace('{to}', to))}</p>`,
+    `<p>${esc(text.intro.replaceAll('{from}', from).replaceAll('{to}', to))}</p>`,
     `<p style="margin: 24px 0; font-size: 28px; font-weight: bold; letter-spacing: 4px; font-family: monospace;">${code.slice(0, 4)}-${code.slice(4)}</p>`,
     `<p>${esc(text.expires)}</p>`,
     `<p style="color:#666;font-size:13px;">${esc(text.ignore)}</p>`,
@@ -269,12 +278,13 @@ function codeMail(locale: Locale, from: string, to: string, code: string): strin
 
 function takenMail(locale: Locale, from: string, to: string): string {
   const text = TAKEN_EMAIL[locale]
-  return frame(`<p>${esc(text.intro.replace('{from}', from).replace('{to}', to))}</p>`, `<p style="color:#666;font-size:13px;">${esc(text.ignore)}</p>`)
+  return frame(`<p>${esc(text.intro.replaceAll('{from}', from).replaceAll('{to}', to))}</p>`, `<p style="color:#666;font-size:13px;">${esc(text.ignore)}</p>`)
 }
 
 function noticeMail(locale: Locale, from: string, to: string): string {
   const text = NOTICE_EMAIL[locale]
-  return frame(`<p>${esc(text.intro.replace('{from}', from).replace('{to}', to))}</p>`, `<p>${esc(text.warning)}</p>`)
+  // ⚠ `replaceAll`: the intro names the new address twice (until mend 3 the second stayed `{to}`).
+  return frame(`<p>${esc(text.intro.replaceAll('{from}', from).replaceAll('{to}', to))}</p>`, `<p>${esc(text.warning)}</p>`)
 }
 
 /** #1430 F4: the code to the proven current address, which names the new one and says what to do if it was not them. */
@@ -365,26 +375,27 @@ const TAKEN_EMAIL: Record<Locale, { subject: string; intro: string; ignore: stri
   },
 }
 
-const NOTICE_EMAIL: Record<Locale, { subject: string; intro: string; warning: string }> = {
+export const NOTICE_EMAIL: Record<Locale, { subject: string; intro: string; warning: string }> = {
   en: {
     subject: 'Your LGR email address was changed',
     intro: 'The email address of your LGR account was changed from {from} to {to}. From now on you sign in with {to}, with the password chosen at the change; links and codes sent to this address no longer work.',
-    warning: 'If this was not you, someone who knew your password changed it: contact LGR support right away. Your organization’s administrator cannot change it back.',
+    // #1430 mend 3 (F-2, F-3): a concrete contact, and the mailbox too: the change needed a code mailed to it.
+    warning: `If this was not you, whoever changed it knew your LGR password and could read this mailbox too: the change needs a code mailed here. Secure this mailbox now by changing its password, then write to ${LGR_SUPPORT} right away. Your organization’s administrator cannot change it back.`,
   },
   bg: {
     subject: 'Имейлът ви в LGR беше сменен',
     intro: 'Имейлът на вашия LGR акаунт беше сменен от {from} на {to}. Отсега нататък влизате с {to}, с паролата, избрана при смяната; връзките и кодовете, изпратени на този адрес, вече не работят.',
-    warning: 'Ако това не сте вие, някой, който е знаел паролата ви, го е сменил: свържете се веднага с поддръжката на LGR. Администраторът на вашата организация не може да го върне.',
+    warning: `Ако това не сте вие, който го е сменил, е знаел паролата ви за LGR и е можел да чете и тази пощенска кутия: смяната изисква код, изпратен тук. Защитете веднага тази пощенска кутия, като смените паролата ѝ, след което пишете незабавно на ${LGR_SUPPORT}. Администраторът на вашата организация не може да го върне.`,
   },
   de: {
     subject: 'Ihre LGR-E-Mail-Adresse wurde geändert',
     intro: 'Die E-Mail-Adresse Ihres LGR-Kontos wurde von {from} in {to} geändert. Ab jetzt melden Sie sich mit {to} an, mit dem bei der Änderung gewählten Passwort; an diese Adresse gesendete Links und Codes funktionieren nicht mehr.',
-    warning: 'Wenn Sie das nicht waren, hat jemand, der Ihr Passwort kannte, sie geändert: Wenden Sie sich sofort an den LGR-Support. Der Administrator Ihrer Organisation kann sie nicht zurückändern.',
+    warning: `Wenn Sie das nicht waren, kannte die Person, die sie geändert hat, Ihr LGR-Passwort und konnte auch dieses Postfach lesen: Die Änderung braucht einen hierher gesendeten Code. Sichern Sie dieses Postfach sofort, indem Sie sein Passwort ändern, und schreiben Sie dann umgehend an ${LGR_SUPPORT}. Der Administrator Ihrer Organisation kann sie nicht zurückändern.`,
   },
   mk: {
     subject: 'Вашата е-пошта во LGR беше променета',
     intro: 'Е-поштата на вашата LGR сметка беше променета од {from} во {to}. Отсега се најавувате со {to}, со лозинката избрана при промената; врските и кодовите испратени на оваа адреса повеќе не работат.',
-    warning: 'Ако ова не сте вие, некој што ја знаел вашата лозинка ја променил: веднаш контактирајте ја поддршката на LGR. Администраторот на вашата организација не може да ја врати.',
+    warning: `Ако ова не сте вие, тој што ја променил ја знаел вашата лозинка за LGR и можел да ја чита и оваа поштенска кутија: промената бара код испратен тука. Веднаш заштитете ја оваа поштенска кутија така што ќе ја промените нејзината лозинка, а потоа веднаш пишете на ${LGR_SUPPORT}. Администраторот на вашата организација не може да ја врати.`,
   },
 }
 

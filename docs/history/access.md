@@ -752,3 +752,28 @@ The second review of #1430 blocked on one rule, found twice; the coordinator rul
 - Tests: `own-address-change.flow.test.ts` U1 (the reset then the two codes), U2 (shared and unproven, then proven with
   a password set for the person; the identity-only token's 401), and a pending change without the old code or after
   the password stopped being the person's own.
+
+### Mend 3: a password is set only on the person as read (2026-12-21, #1430)
+
+The third review held; its fix-soon items landed before the merge.
+
+- **F-1, a reset link of the old address set its password on the moved account** (review 3's R4): `resetPassword`'s
+  proven branch spent the link, hashed, then wrote the password by the person's id; a move confirmed during the hash,
+  so the old mailbox's reader set the moved account's only password. `setOwnPassword` now takes the filter of what its
+  caller read (`{ email: row.email }` for a reset, `{ password: <the hash proved> }` for a change), in one update with
+  the proof, in one transaction with the refresh families, the memberships' copies and the open `email_change` tokens;
+  when it matches nothing it writes nothing (no family revoked: the mover's fresh session lives) and a reset answers
+  `reset_invalid`, a change `session_ended`. A reset link without its address, and one whose address moved, set
+  nothing now (before: the password, without the proof); `linked-invite` and `refresh-token` were changed to match.
+- **F-2, F-3**: the notice to the old address names `support@lgrai.app` and says whoever moved it could read this
+  mailbox (the change needs a code mailed there), so to change that mailbox's password too; en, bg, de, mk. Its intro
+  named the new address twice and filled only the first (`replace`): every mail fills with `replaceAll` now.
+- **F-4**: `confirm_current_address` says "ask your organisation's administrator" only to a person of ONE active org,
+  "write to support@lgrai.app" for two or more; the refusal carries `details.orgs`, the person's own count, and the
+  account card reads it, or the person's org list when it is blocked on opening (`OwnAddressChange.vue`). The generic
+  `identity.errors.confirm_current_address` lost the clause; `oldMailboxLost` names the address.
+- **F-5**: `oldCode` is required by the confirmation's body schema (422 without it, no try spent).
+- **F-6**: review 3's R1-R3 are tests: a change of `passwordSetBy`, `emailVerified` or `tokenVersion` landing during
+  the confirmation's password hash is refused by the transaction's own filter.
+- Tests: `own-address-change.flow.test.ts` R1-R3, R4, R5 (a password change proved against the password the move
+  replaced sets nothing), F-2/F-3, F-4, F-5.

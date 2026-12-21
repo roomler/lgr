@@ -103,7 +103,7 @@ The #1411 section stands here as it stood in [`access.md`](../access.md) until #
 ## A person changes their own address by a code mailed to the new one (#1426, #1430)
 
 - ⚠ **A person's own address changes only by a code mailed to the NEW address** (`identity/address-change.service.ts`):
-  `POST /auth/email { email, currentPassword }` mails it, `POST /auth/email/confirm { code, oldCode?, newPassword }`
+  `POST /auth/email { email, currentPassword }` mails it, `POST /auth/email/confirm { code, oldCode, newPassword }`
   changes the address and proves it in ONE transaction by `addressTurns` `change` then `mail` (reset-grade: the password
   chosen there becomes the account's only one, and every provider link, session, on-prem credential and open link ends;
   the route signs the confirming browser in again, and the old address is told, with no undo link). On a linked master
@@ -156,3 +156,16 @@ The #1411 section stands here as it stood in [`access.md`](../access.md) until #
   moved** (`idp.service.ts#redeem`; a code without one is refused, and a session without one stores none, #1430 F7): a
   session that a password change, a turn of the address or a change of role ended is still honoured for up to a minute
   (`identityStillValid`'s cache), and a code it issued must not outlive that.
+- ⚠ **A password a person sets is written only on the person as the caller read them** (#1430 mend 3, F-1):
+  `account.service.ts#setOwnPassword` takes the filter of what was read (a reset: the address its link went to; a
+  change: the password hash it proved), in ONE conditional update, in one transaction with the refresh families, the
+  memberships' copies and the open `email_change` tokens; else it writes nothing, and a reset answers `reset_invalid`,
+  a change `session_ended`. A write by id after a read lands on whatever the account became during the hash (review
+  3's R4: a reset link of the OLD address, used while the move confirmed, set the old mailbox reader's password on the
+  moved account). A link without its address sets nothing. A new path that writes a credential by id filters on what
+  it read.
+- The notice to the old address and the account page name `support@lgrai.app` (`LGR_SUPPORT`), and the notice says
+  whoever moved it could read that mailbox (mend 3, F-2, F-3). `confirm_current_address` points to the org's
+  administrator only while the person works in ONE org, to `support@lgrai.app` for two or more (an administrator of
+  one is refused `identity_shared`); its `details.orgs` is the person's own count (F-4). ⚠ An address in a
+  `vue-i18n` message is written `support{'@'}lgrai.app`: a bare `@` starts a linked message.

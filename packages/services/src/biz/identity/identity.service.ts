@@ -187,6 +187,8 @@ const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   email_invalid: { status: 422, message: 'Enter the new email address.' },
   email_change_limit: { status: 429, message: 'Several codes were mailed recently. Use the latest one, or try again later.' },
   session_ended: { status: 401, message: 'Sign in again: this session has ended.' },
+  // #1430 mend 3 (F-4): the words of a person who works in ONE org. One in two or more is pointed to LGR support
+  // instead (`address-change.service.ts#requestAddressChange`): no single org's administrator changes a shared address.
   confirm_current_address: {
     status: 409,
     message:
@@ -194,10 +196,13 @@ const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   },
 }
 
-/** A refusal the HTTP layer answers with `status` and `{ code, message }`. */
+/**
+ * A refusal the HTTP layer answers with `status` and `{ code, message }`, and `details` when it has some: only what the
+ * asking person may read about themselves (#1430 mend 3: `confirm_current_address` carries their own org count).
+ */
 export class IdentityError extends Error {
   readonly status: number
-  constructor(readonly code: IdentityRefusal, message = REFUSALS[code].message) {
+  constructor(readonly code: IdentityRefusal, message = REFUSALS[code].message, readonly details?: Record<string, unknown>) {
     super(message)
     this.status = REFUSALS[code].status
   }

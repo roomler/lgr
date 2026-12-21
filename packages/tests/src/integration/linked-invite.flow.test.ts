@@ -1483,24 +1483,28 @@ describe('B40 mend 4: a mail proves the address it went to, and a new address en
     const someone = async () => Identity.create({ email: `p-${randomBytes(3).toString('hex')}@mail.test`, firstName: 'P', lastName: 'Cloud', isActive: false, emailVerified: false }) as Promise<any>
     const now = async (p: any) => Identity.findById(p._id).lean().exec() as Promise<any>
 
-    // A reset: the address moved after the link went out (a writer that did not end it): the password is set, nothing proven.
+    // A reset: the address moved after the link went out (a writer that did not end it): nothing proven, and since #1430
+    // mend 3 (F-1) no password set either: the link answers `reset_invalid`.
     const moved = await someone()
     await requestPasswordReset(moved.email)
     const movedLink = resetTokenIn(sent.at(-1))
     await Identity.updateOne({ _id: moved._id }, { $set: { email: `elsewhere-${randomBytes(3).toString('hex')}@mail.test` } })
-    await resetPassword(movedLink, 'a-new-password-1')
-    expect(await now(moved)).toMatchObject({ passwordSetBy: 'self', emailVerified: false, isActive: false })
+    const movedBefore = await now(moved)
+    expect((await captureRejection(resetPassword(movedLink, 'a-new-password-1')))?.code).toBe('reset_invalid')
+    expect(await now(moved)).toEqual(movedBefore)
     // The address stayed: proven, and the person is live.
     const stayed = await someone()
     await requestPasswordReset(stayed.email)
     await resetPassword(resetTokenIn(sent.at(-1)), 'a-new-password-1')
     expect(await now(stayed)).toMatchObject({ passwordSetBy: 'self', emailVerified: true, isActive: true })
-    // A link made before addresses were recorded proves nothing.
+    // A link made before addresses were recorded proves nothing, and since #1430 mend 3 (F-1) sets nothing either: the
+    // password is set only on the address the link went to.
     const old = await someone()
     const oldLink = hex()
     await AuthToken.create({ purpose: 'password_reset', identityId: old._id, tokenHash: sha256(oldLink), expiresAt: new Date(Date.now() + 3600_000) })
-    await resetPassword(oldLink, 'a-new-password-1')
-    expect(await now(old)).toMatchObject({ passwordSetBy: 'self', emailVerified: false })
+    const before = await now(old)
+    expect((await captureRejection(resetPassword(oldLink, 'a-new-password-1')))?.code).toBe('reset_invalid')
+    expect(await now(old)).toEqual(before)
 
     // A person's activation link (B29).
     const activation = async (p: any, email?: string) => {

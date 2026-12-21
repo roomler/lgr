@@ -65,25 +65,37 @@ export async function hasGlobalPassword(identityId: string): Promise<boolean> {
  * every session they hold ends (`tokenVersion`) and so does every refresh family (2026-12; a change
  * gives its own browser a new one), and the legacy per-org copy follows on every membership so a
  * rollback still signs them in.
+ *
+ * ⚠ #1430 mend 3 (F-1): only on the person as the caller read them (`held`: the address a reset link went to, the
+ * password a change proved), in ONE conditional update, in one transaction with everything that follows it. A write by
+ * id alone lands on whatever the account has become during the password's hash: review 3's R4, a reset link of the OLD
+ * address used while the person's own move of the address confirmed, set the old mailbox reader's password on the
+ * moved account. Answers whether it set anything; when it did not, nothing at all was written (no family revoked).
  */
-async function setOwnPassword(identityId: unknown, hash: string, extra: Record<string, unknown> = {}): Promise<void> {
-  await revokeRefreshTokensOf(identityId, 'password')
-  await Identity.updateOne(
-    { _id: identityId },
-    {
-      $set: { password: hash, passwordSetBy: 'self', passwordChangedAt: new Date(), ...extra },
-      $unset: { passwordSetByOrgId: 1 },
-      $inc: { tokenVersion: 1 },
-    },
-  ).exec()
-  // FR-20.5: only the memberships of orgs whose home is here; a master updates its own copies from
-  // the identity feed. Without the scope the write guard would refuse the whole fan-out, AFTER the
-  // identity above was already changed.
-  await User.updateMany({ identityId, ...(await homeScope()) }, { $set: { password: hash } }).exec()
-  // #1430 (mend 1, F3): a change of the person's own address asked before ends with the password (review 1's P2: it
-  // survived a change and a reset, and a session they ended confirmed it).
-  await AuthToken.updateMany({ identityId, purpose: 'email_change', usedAt: null }, { $set: { usedAt: new Date() } }).exec()
-  forgetIdentity(identityId)
+async function setOwnPassword(identityId: unknown, hash: string, held: Record<string, unknown>, extra: Record<string, unknown> = {}): Promise<boolean> {
+  const now = new Date()
+  const set = await inTransaction(async session => {
+    const r = await Identity.updateOne(
+      { ...held, _id: identityId },
+      {
+        $set: { password: hash, passwordSetBy: 'self', passwordChangedAt: now, ...extra },
+        $unset: { passwordSetByOrgId: 1 },
+        $inc: { tokenVersion: 1 },
+      },
+      { session },
+    ).exec()
+    if (!r.matchedCount) return false
+    await revokeRefreshTokensOf(identityId, 'password', session)
+    // FR-20.5: only the memberships of orgs whose home is here; a master updates its own copies from
+    // the identity feed. Without the scope the write guard would refuse the whole fan-out.
+    await User.updateMany({ identityId, ...(await homeScope()) }, { $set: { password: hash } }, { session }).exec()
+    // #1430 (mend 1, F3): a change of the person's own address asked before ends with the password (review 1's P2: it
+    // survived a change and a reset, and a session they ended confirmed it).
+    await AuthToken.updateMany({ identityId, purpose: 'email_change', usedAt: null }, { $set: { usedAt: now } }, { session }).exec()
+    return true
+  })
+  if (set) forgetIdentity(identityId)
+  return set
 }
 
 // ── Change ──────────────────────────────────────────────────────────────────────────────────
@@ -96,7 +108,11 @@ export async function changePassword(identityId: unknown, current: string, next:
   if (!identity) throw new IdentityError('wrong_password')
   if (!identity.password) throw new IdentityError('no_password')
   if (!(await verifyPassword(current, identity.password))) throw new IdentityError('wrong_password')
-  await setOwnPassword(identityId, await Bun.password.hash(next))
+  // #1430 mend 3 (F-1): set only while the password proved here is still the account's. A reset, a move of the address
+  // or another change that landed during the hash replaced it, and ended this session with it.
+  if (!(await setOwnPassword(identityId, await Bun.password.hash(next), { password: identity.password }))) {
+    throw new IdentityError('session_ended')
+  }
   return (await Identity.findById(identityId).exec())!
 }
 
@@ -224,8 +240,10 @@ export async function personAddressOf(identityId: unknown): Promise<string | nul
  *
  * B40 (mend 4): the mail proves only the address it went to (`email` on the token), so the address is proven, and the
  * person and their memberships made live, only while the person's address is still that one, in one conditional
- * update. A change of the address ends the open links too (`endAddressTokens`); a link made before addresses were
- * recorded sets the password and proves nothing.
+ * update. A change of the address ends the open links too (`endAddressTokens`). ⚠ #1430 mend 3 (F-1): the PASSWORD too
+ * is set only while the address is still the link's, in that same update: a link used while the address moved (its
+ * token already spent, hashing) sets nothing and answers `reset_invalid`. A link made before addresses were recorded
+ * (none can still be open: a link lasts an hour) sets nothing either.
  */
 export async function resetPassword(token: string, next: string): Promise<void> {
   if (isLinkedMaster()) throw new IdentityError('edit_on_lgrai')
@@ -256,11 +274,11 @@ export async function resetPassword(token: string, next: string): Promise<void> 
     return
   }
 
-  await setOwnPassword(row.identityId, hash)
-  const proven = row.email
-    ? (await Identity.updateOne({ _id: row.identityId, email: row.email }, { $set: { isActive: true, emailVerified: true, emailVerifiedAt: now } }).exec()).matchedCount === 1
-    : false
-  if (proven) await User.updateMany({ identityId: row.identityId, isActive: false, deactivatedAt: null, ...(await homeScope()) }, { $set: { isActive: true } }).exec()
+  // A person proven before: the password and the proof in ONE update, on the address the link went to.
+  if (!row.email) throw new IdentityError('reset_invalid')
+  const proof = { isActive: true, emailVerified: true, emailVerifiedAt: now }
+  if (!(await setOwnPassword(row.identityId, hash, { email: row.email }, proof))) throw new IdentityError('reset_invalid')
+  await User.updateMany({ identityId: row.identityId, isActive: false, deactivatedAt: null, ...(await homeScope()) }, { $set: { isActive: true } }).exec()
   await AuthToken.updateMany({ identityId: row.identityId, purpose: 'password_reset', usedAt: null }, { $set: { usedAt: now } }).exec()
 }
 

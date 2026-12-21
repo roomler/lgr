@@ -20,7 +20,7 @@
            The way on is the reset link to the current address: it proves the address and makes the password theirs. -->
       <template v-else-if="blocked">
         <v-alert type="warning" density="compact" variant="tonal" class="mb-3" data-testid="account-email-blocked">
-          {{ blocked === 'own_password_required' ? $t('account.email.ownPasswordFirst', { email }) : $t('account.email.confirmFirst', { email }) }}
+          {{ blockedText }}
         </v-alert>
         <v-alert v-if="proofSent" type="success" density="compact" variant="tonal" class="mb-3" data-testid="account-email-proof-sent">
           {{ $t('account.email.proofSent', { email }) }}
@@ -117,11 +117,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
-import { refusalCode } from 'ui-shared/session/useOrgSession'
+import { fetchMyOrgs, refusalCode } from 'ui-shared/session/useOrgSession'
 import { useAppStore } from '../../store/app.store'
 
 /**
@@ -163,6 +163,17 @@ const done = ref('')
 type Blocked = '' | 'confirm_current_address' | 'own_password_required'
 const blocked = ref<Blocked>('')
 const proofSent = ref(false)
+/**
+ * #1430 mend 3 (F-4): how many orgs the person works in, for who can change an unconfirmed address for them: their org's
+ * administrator while they work in ONE, LGR support for two or more (and while it is not known). From the server's
+ * refusal (`details.orgs`), or from the person's own org list when the card is blocked on opening.
+ */
+const orgCount = ref<number | null>(null)
+const blockedText = computed(() => {
+  if (blocked.value === 'own_password_required') return t('account.email.ownPasswordFirst', { email: props.email })
+  const who = orgCount.value === 1 ? t('account.email.askAdministrator') : t('account.email.askSupport')
+  return `${t('account.email.confirmFirst', { email: props.email })} ${who}`
+})
 
 /** What the server would refuse, read from the person as the page has them. */
 function blockedNow(): Blocked {
@@ -191,6 +202,17 @@ function open() {
   proofSent.value = false
   blocked.value = blockedNow()
   step.value = 'ask'
+  if (blocked.value === 'confirm_current_address') void countOrgs()
+}
+
+/** The person's own orgs (`GET /auth/orgs`, as the org picker reads them); unknown on a failure. */
+async function countOrgs() {
+  orgCount.value = null
+  try {
+    orgCount.value = (await fetchMyOrgs()).orgs.length
+  } catch {
+    orgCount.value = null
+  }
 }
 
 function close() {
@@ -215,8 +237,11 @@ async function ask() {
     step.value = 'confirm'
   } catch (err) {
     const c = refusalCode(err)
-    if (c === 'confirm_current_address' || c === 'own_password_required') blocked.value = c
-    else error.value = message(err)
+    if (c === 'confirm_current_address' || c === 'own_password_required') {
+      const orgs = (err as { response?: { data?: { details?: { orgs?: unknown } } } })?.response?.data?.details?.orgs
+      orgCount.value = typeof orgs === 'number' ? orgs : null
+      blocked.value = c
+    } else error.value = message(err)
   } finally {
     busy.value = false
   }

@@ -495,7 +495,8 @@ export const authController = new Elysia({ prefix: '/auth' })
       } catch (err) {
         if (err instanceof IdentityError) {
           if (err.code === 'wrong_password') await recordLoginFailure(attempt).catch(e => logger.warn({ err: e }, 'Sign-in throttle write failed'))
-          return status(err.status, { message: err.message, code: err.code })
+          // #1430 mend 3 (F-4): `confirm_current_address` carries the person's own org count, for the account page's words.
+          return status(err.status, { message: err.message, code: err.code, ...(err.details ? { details: err.details } : {}) })
         }
         throw err
       }
@@ -551,7 +552,8 @@ export const authController = new Elysia({ prefix: '/auth' })
     {
       body: t.Object({
         code: t.String({ minLength: 1, maxLength: 32 }),
-        oldCode: t.Optional(t.String({ maxLength: 32 })),
+        // #1430 mend 3 (F-5): every request mails the current address a code (mend 2), so the confirmation asks it.
+        oldCode: t.String({ minLength: 1, maxLength: 32 }),
         // S-09: the password chosen with the proof is the account's only one.
         newPassword: t.String({ minLength: 12, maxLength: 256 }),
       }),
