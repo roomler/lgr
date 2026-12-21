@@ -3154,3 +3154,37 @@ one text the shell is built to; align round 2):
   never asked again; End reached against a double that keeps `lastWordAt` by the hub's rule; the clock step) and
   `install::tests` +3 (any kept installer's name, the uptime's reading, `keep_installer`'s stamp and result);
   mutations for rulings 1 (two), 2, 3 and 5, each caught.
+
+## The desktop 0.1.18 field run's other findings (2026-12-21, #1471)
+
+The field run of desktop 0.1.18 (the turn on real tills, `FR-14-lgr-desktop-app-server-mode.md`, its 0.1.18 entry) left
+five findings beside the Install button (#1470).
+
+- **The way back from a master (item 2; B57 step 4).** A master served only the release it offered, so a till that
+  fetched the installer of the version it runs by version (`keep_the_way_back`) was answered 404 (`not_served`) and
+  installed with no way back. Global's `/api/node/v1/desktop-release` now names `wayBack`: the published releases
+  before the offered one (`DESKTOP_WAY_BACK_KEPT` = 2, from GitHub's list of releases, no draft, no prerelease, cached
+  ten minutes), and of each the updater installer and `.sig` of every target (`release-download.ts#desktopWayBacks`).
+  The supervisor keeps each in its own version's directory, with its own `release.json`, BEFORE it switches
+  `current.json`, which names them (`wayBack`); a way back that cannot be fetched is logged, does not hold the switch,
+  and stays named when it was kept whole before; `wayBack` left out (global could not ask GitHub) keeps those kept
+  (`desktop_releases.rs#keep_way_back`). The API serves a file of any version `current.json` names (`version`,
+  `previous`, `wayBack`) at its recorded size (`release-cache.ts#cachedFile`); `previous`, kept on disk "for a till
+  still downloading it", was never served before either. lgrai.app serves any published release by version from
+  GitHub (`openDesktopAsset`), so it never had this gap; a draft has no way back on either. The till's side is
+  unchanged: it fetches the same address.
+- **A sale with no receipt while its till held its turn (item 5).** The door refuses by the device a sale prints on
+  and by the window's till token (`assertTillNotUpdating`). With the holder's device offline (its bridge closed by its
+  installer), a sale from another till's window prints on no device: a real org refuses it before anything is written
+  (`fiscal_device_not_connected`, the printer gate), and only an org that sells with no connected printer (the test
+  org of the run) saves it without a receipt. Held by `till-turn.flow.test.ts` "#1471 (item 5)".
+- **`printer_unproven` across device tills (item 1).** As the protocol says, and left to B57: written into its plan
+  entry (`updates-without-a-gap.md`, "The check after an update, and the way back it starts"). Until B57, a release
+  offered to a shop with two device tills or more stalls after the first.
+- Tests: `desktop-release-master.flow.test.ts` +4 (the master serves the release before and each way back, bytes
+  unchanged, and nothing `current.json` does not name; a kept file at another size; global names the ways back;
+  global leaves them out when GitHub cannot list), `cargo test desktop_releases` +2 (kept whole and named, kept across
+  a failed look and a `wayBack` left out, the release before gains its way back's files; a way back named badly holds
+  nothing up), `till-turn.flow.test.ts` +1. Mutations: `cachedFile` serving only the current version, or every version
+  on disk; the prerelease filter dropped; an empty `wayBack` on an error; a failed look dropping a kept way back;
+  `wayBack` left out dropping them; the printer gate skipped. Each caught.

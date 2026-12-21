@@ -1,5 +1,6 @@
 import { Elysia, t } from 'elysia'
 import { config } from 'config'
+import { logger } from 'services/logger'
 import { NODE_LINK_LEVELS, ServerNode } from 'db/models'
 import { NodeAuth } from '../auth/node-auth.service.js'
 import { clientIp } from '../auth/client-ip.js'
@@ -31,6 +32,7 @@ import {
   UPDATER_INSTALLERS,
   classifyDesktopAsset,
   desktopDownloadsConfigured,
+  desktopWayBacks,
   findDesktopRelease,
   updaterManifest,
 } from 'services/biz/desktop/release-download'
@@ -145,6 +147,8 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
    * ⚠ The master fetches the bytes from the public download endpoint, so the GitHub token never
    * leaves global. Nothing here is a trust boundary: each till verifies the updater signature
    * against a key pinned in its own binary, whoever served the file. 204: nothing to keep.
+   * `wayBack` (#1471): the published releases before it whose installers the master keeps too, for a till that
+   * fetches the version it runs as its way back.
    */
   .get('/desktop-release', async ({ set, status }: any) => {
     const release = configuredRelease('stable')
@@ -160,7 +164,13 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
         const m = await updaterManifest(release.version, platform)
         if (m) updater[platform] = { file: decodeURIComponent(m.url.slice(m.url.lastIndexOf('/') + 1)), signature: m.signature }
       }
-      return { version: release.version, notes: release.notes ?? null, minVersion: config.desktop.minVersion || null, files, updater }
+      // #1471 (item 2): the ways back its tills may fetch by version. Left out (not empty) when GitHub could not be
+      // asked: the master then keeps the ways back it has, and an empty list would drop them.
+      const wayBack = await desktopWayBacks(release.version).catch((e: unknown) => {
+        logger.warn({ version: release.version, err: e instanceof Error ? e.message : String(e) }, 'the desktop ways back could not be listed')
+        return undefined
+      })
+      return { version: release.version, notes: release.notes ?? null, minVersion: config.desktop.minVersion || null, files, updater, ...(wayBack ? { wayBack } : {}) }
     } catch (e) {
       if (e instanceof DesktopDownloadError) return status(e.statusCode === 404 ? 502 : e.statusCode, { code: e.code })
       throw e

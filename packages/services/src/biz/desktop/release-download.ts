@@ -17,7 +17,8 @@
  * those, never taken from the API's answer.
  */
 import { config } from 'config'
-import { GithubReleaseError, openReleaseAsset, releaseByTag } from '../github-release.js'
+import { GithubReleaseError, openReleaseAsset, publishedReleaseTags, releaseByTag } from '../github-release.js'
+import { compareVersions, parseVersion } from './version.js'
 
 export const DESKTOP_DOWNLOAD_VERSION_RE = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/
 
@@ -102,6 +103,7 @@ const cache = new Map<string, { at: number; assets: DesktopReleaseAsset[] | null
 export function resetDesktopReleaseCache(): void {
   cache.clear()
   sigCache.clear()
+  versionsCache = null
 }
 
 const AGENT = 'lgr-desktop-download'
@@ -244,4 +246,71 @@ export async function updaterManifest(
 export function desktopDownloadPageUrl(version: string): string {
   if (!desktopDownloadsConfigured() || !DESKTOP_DOWNLOAD_VERSION_RE.test(version)) return ''
   return `${config.email.appUrl.replace(/\/$/, '')}/api/desktop/download/${version}`
+}
+
+/**
+ * #1471 (item 2): how many published releases before the offered one a master keeps as the ways back of its tills. A
+ * till keeps the installer of the version it runs before it installs another (`keep_the_way_back`), and fetches it by
+ * version from its hub when it has none kept: the version before the offered one, or the one before that for a till
+ * that skipped a release.
+ */
+export const DESKTOP_WAY_BACK_KEPT = 2
+
+let versionsCache: { at: number; versions: string[] } | null = null
+
+/**
+ * The published, non-prerelease `desktop-v<version>` releases older than `version`, newest first, at most `count`.
+ * The list of releases is cached for ten minutes, as a release is; an error is not cached.
+ */
+export async function desktopVersionsBefore(version: string, count = DESKTOP_WAY_BACK_KEPT, over: Partial<Deps> = {}): Promise<string[]> {
+  const d = deps(over)
+  const offered = parseVersion(version)
+  if (!d.repo || !offered || count <= 0) return []
+  if (!versionsCache || d.now() - versionsCache.at >= CACHE_TTL_MS) {
+    const tags = await publishedReleaseTags(d, AGENT).catch(e => { throw asDownloadError(e) })
+    const versions = tags
+      .filter(t => !t.prerelease)
+      .map(t => /^desktop-v(\d{1,4}\.\d{1,4}\.\d{1,4})$/.exec(t.tag)?.[1])
+      .filter((v): v is string => !!v)
+    versionsCache = { at: d.now(), versions }
+  }
+  return [...new Set(versionsCache.versions)]
+    .filter(v => compareVersions(parseVersion(v)!, offered) < 0)
+    .sort((a, b) => compareVersions(parseVersion(b)!, parseVersion(a)!))
+    .slice(0, count)
+}
+
+/** A release a master keeps as a way back: the updater installer of every target that has one, and its `.sig`. */
+export interface DesktopWayBack {
+  version: string
+  files: Array<{ name: string; size: number }>
+  updater: Record<string, { file: string; signature: string }>
+}
+
+/**
+ * #1471 (item 2): the ways back a master keeps beside the offered release, so that a till fetching the installer of the
+ * version it runs by version (`/api/desktop/download/<version>/<file>`) is served by its hub, as it is by lgrai.app,
+ * which serves any published release from GitHub. Only the files a till goes back with: per updater target its
+ * installer and that installer's minisign signature, the bytes of the release unchanged. A release with no updater
+ * installer is no way back, and is left out.
+ */
+export async function desktopWayBacks(version: string, over: Partial<Deps> = {}): Promise<DesktopWayBack[]> {
+  const out: DesktopWayBack[] = []
+  for (const v of await desktopVersionsBefore(version, DESKTOP_WAY_BACK_KEPT, over)) {
+    const assets = (await findDesktopRelease(v, over)) ?? []
+    const files: DesktopWayBack['files'] = []
+    const updater: DesktopWayBack['updater'] = {}
+    for (const platform of Object.keys(UPDATER_INSTALLERS)) {
+      const m = await updaterManifest(v, platform, over)
+      if (!m) continue
+      const file = decodeURIComponent(m.url.slice(m.url.lastIndexOf('/') + 1))
+      const installer = assets.find(a => a.name === file)
+      const sig = assets.find(a => a.name === `${file}.sig`)
+      if (!installer || !sig) continue
+      files.push({ name: installer.name, size: installer.size }, { name: sig.name, size: sig.size })
+      updater[platform] = { file, signature: m.signature }
+    }
+    if (files.length) out.push({ version: v, files, updater })
+  }
+  return out
 }

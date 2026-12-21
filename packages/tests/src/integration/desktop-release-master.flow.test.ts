@@ -130,6 +130,63 @@ describe('a master serves its tills from the release it keeps', () => {
   })
 })
 
+/** #1471 (item 2): a release kept beside the current one, as the supervisor leaves a way back. */
+function writeKept(version: string, files: Record<string, string>, listed = Object.keys(files)) {
+  const v = join(cache, version)
+  mkdirSync(v)
+  for (const [name, body] of Object.entries(files)) writeFileSync(join(v, name), body)
+  writeFileSync(join(v, 'release.json'), JSON.stringify({
+    version,
+    files: listed.map(name => ({ name, size: Buffer.byteLength(files[name] ?? '') })),
+    updater: { 'windows-x86_64': { file: `LGR.Desktop_${version}_x64-setup.exe`, signature: 'b2xk' } },
+  }))
+}
+
+describe('#1471 (item 2): a master serves its tills the way back by version', () => {
+  const setupOf = (v: string) => `LGR.Desktop_${v}_x64-setup.exe`
+
+  it('the installer and signature of the release offered before and of each way back, bytes unchanged; nothing else', async () => {
+    d.releasesDir = writeCache()
+    // 1.2.2 was offered before; 1.2.1 and 1.2.0 are ways back global named; 1.1.9 is on disk and named nowhere.
+    writeKept('1.2.2', { [setupOf('1.2.2')]: 'TWO-TWO!', [`${setupOf('1.2.2')}.sig`]: 'c2ln' })
+    writeKept('1.2.1', { [setupOf('1.2.1')]: 'TWO-ONE!', [`${setupOf('1.2.1')}.sig`]: 'b2xk', 'LGR.Desktop_1.2.1_x64_en-US.msi': 'not listed' }, [setupOf('1.2.1'), `${setupOf('1.2.1')}.sig`])
+    writeKept('1.2.0', { [setupOf('1.2.0')]: 'TWO-ZERO', [`${setupOf('1.2.0')}.sig`]: 'b2xl' })
+    writeKept('1.1.9', { [setupOf('1.1.9')]: 'ONE-NINE', [`${setupOf('1.1.9')}.sig`]: 'b2xm' })
+    writeFileSync(join(cache, 'current.json'), JSON.stringify({ version: '1.2.3', previous: '1.2.2', wayBack: ['1.2.1', '1.2.0'] }))
+    const token = await aDesktopToken()
+    ;(config.node as any).role = 'master'
+    ;(config.front as any).lan = { ...lanBefore, url: 'https://192.168.1.10:4443', caFingerprint: 'sha256:test', stateFile: '' }
+    app = new Elysia().use(createApiApp())
+
+    // The till's fetch, as `keep_the_way_back` makes it: the installer, then its `.sig`, with its token (the route is
+    // public, as the offered installer's is).
+    for (const [v, body, sig] of [['1.2.2', 'TWO-TWO!', 'c2ln'], ['1.2.1', 'TWO-ONE!', 'b2xk'], ['1.2.0', 'TWO-ZERO', 'b2xl']]) {
+      const file = await call(`/api/desktop/download/${v}/${setupOf(v!)}`, token)
+      expect(file.status).toBe(200)
+      expect(await file.text()).toBe(body!)
+      const signature = await call(`/api/desktop/download/${v}/${setupOf(v!)}.sig`)
+      expect(signature.status).toBe(200)
+      expect(await signature.text()).toBe(sig!)
+    }
+    // The current release is served as before, and the manifest still offers only it.
+    expect(await (await call(`/api/desktop/download/1.2.3/${SETUP}`)).text()).toBe('INSTALLER!')
+    expect((await (await call('/api/desktop/v1/update?platform=windows-x86_64', token)).json()).version).toBe('1.2.3')
+    // A version on disk that current.json does not name, a file a kept release does not list, a version not kept.
+    expect((await call(`/api/desktop/download/1.1.9/${setupOf('1.1.9')}`)).status).toBe(404)
+    expect((await call('/api/desktop/download/1.2.1/LGR.Desktop_1.2.1_x64_en-US.msi')).status).toBe(404)
+    expect((await call(`/api/desktop/download/1.0.0/${setupOf('1.0.0')}`)).status).toBe(404)
+    expect(cachedFile('1.2.1', `../1.1.9/${setupOf('1.1.9')}`)).toBeNull()
+  })
+
+  it('a kept release whose file is not at its recorded size is not served', async () => {
+    d.releasesDir = writeCache()
+    writeKept('1.2.1', { [setupOf('1.2.1')]: 'TWO-ONE!' })
+    writeFileSync(join(cache, '1.2.1', setupOf('1.2.1')), 'TWO-ONE! and more')
+    writeFileSync(join(cache, 'current.json'), JSON.stringify({ version: '1.2.3', previous: null, wayBack: ['1.2.1'] }))
+    expect(cachedFile('1.2.1', setupOf('1.2.1'))).toBeNull()
+  })
+})
+
 describe('global tells a registered master which release to keep', () => {
   async function nodeToken() {
     const org = await createTestOrg()
@@ -168,5 +225,74 @@ describe('global tells a registered master which release to keep', () => {
     expect(body.version).toBe('1.2.3')
     expect(body.files).toEqual([{ name: SETUP, size: 10 }, { name: `${SETUP}.sig`, size: 4 }])
     expect(body.updater).toEqual({ 'windows-x86_64': { file: SETUP, signature: 'c2ln' } })
+  })
+
+  it('#1471 (item 2): names the published releases before it as ways back, the updater installers and their signatures only', async () => {
+    Object.assign(d, { releaseGithubToken: 'test-token', releaseRepo: 'gjovanov/lgr', releaseVersion: '1.2.3' })
+    const files = (v: string, base: number) => [
+      { id: base + 1, name: `LGR.Desktop_${v}_x64-setup.exe`, size: 10 },
+      { id: base + 2, name: `LGR.Desktop_${v}_x64-setup.exe.sig`, size: 4 },
+      { id: base + 3, name: `LGR.Desktop_${v}_x64_en-US.msi`, size: 20 },
+      { id: base + 4, name: `LGR.Desktop_${v}_aarch64.app.tar.gz`, size: 30 },
+      { id: base + 5, name: `LGR.Desktop_${v}_aarch64.app.tar.gz.sig`, size: 4 },
+    ]
+    const releases: Record<string, any[]> = { '1.2.3': files('1.2.3', 0), '1.2.2': files('1.2.2', 10), '1.1.0': files('1.1.0', 20), '1.0.9': files('1.0.9', 30) }
+    const listed = [
+      { tag_name: 'desktop-v1.2.4', draft: false, prerelease: false }, // newer than the offered one
+      { tag_name: 'desktop-v1.2.3', draft: false, prerelease: false },
+      { tag_name: 'web-2026-12-21', draft: false, prerelease: false },
+      { tag_name: 'desktop-v1.2.2', draft: false, prerelease: false },
+      { tag_name: 'desktop-v1.2.1', draft: false, prerelease: true }, // a prerelease is no way back
+      { tag_name: 'desktop-v1.1.999', draft: true, prerelease: false }, // a draft neither
+      { tag_name: 'desktop-v1.1.0', draft: false, prerelease: false },
+      { tag_name: 'desktop-v1.0.9', draft: false, prerelease: false }, // past the two kept
+    ]
+    let lists = 0
+    globalThis.fetch = (async (input: any) => {
+      const url = String(input)
+      if (url.includes('/releases?per_page=100&page=1')) { lists++; return Response.json(listed) }
+      const tag = /\/releases\/tags\/desktop-v([\d.]+)$/.exec(url)?.[1]
+      if (tag) return releases[tag] ? Response.json({ draft: false, prerelease: false, assets: releases[tag] }) : new Response('{}', { status: 404 })
+      const sig = /\/releases\/assets\/(\d+)$/.exec(url)?.[1]
+      if (sig) return new Response(null, { status: 302, headers: { location: `https://storage.example/${sig}` } })
+      if (url.startsWith('https://storage.example/')) return new Response(`c2ln${url.slice(-2)}`, { status: 200 })
+      return new Response('unexpected', { status: 500 })
+    }) as typeof fetch
+    app = new Elysia().use(createApiApp())
+    const token = await nodeToken()
+    const body = await (await call('/api/node/v1/desktop-release', token)).json()
+    expect(body.version).toBe('1.2.3')
+    expect(body.wayBack.map((w: any) => w.version)).toEqual(['1.2.2', '1.1.0'])
+    const [first] = body.wayBack
+    expect(first.files).toEqual([
+      { name: 'LGR.Desktop_1.2.2_x64-setup.exe', size: 10 },
+      { name: 'LGR.Desktop_1.2.2_x64-setup.exe.sig', size: 4 },
+      { name: 'LGR.Desktop_1.2.2_aarch64.app.tar.gz', size: 30 },
+      { name: 'LGR.Desktop_1.2.2_aarch64.app.tar.gz.sig', size: 4 },
+    ])
+    expect(Object.keys(first.updater).sort()).toEqual(['darwin-aarch64', 'windows-x86_64'])
+    expect(first.updater['windows-x86_64'].file).toBe('LGR.Desktop_1.2.2_x64-setup.exe')
+    // The list is read once in ten minutes.
+    await call('/api/node/v1/desktop-release', token)
+    expect(lists).toBe(1)
+  })
+
+  it('#1471 (item 2): leaves the ways back out, and still names the release, when GitHub cannot list the releases', async () => {
+    Object.assign(d, { releaseGithubToken: 'test-token', releaseRepo: 'gjovanov/lgr', releaseVersion: '1.2.3' })
+    const assets = [{ id: 1, name: SETUP, size: 10 }, { id: 2, name: `${SETUP}.sig`, size: 4 }]
+    globalThis.fetch = (async (input: any) => {
+      const url = String(input)
+      if (url.includes('/releases?')) return new Response('{}', { status: 503 })
+      if (url.includes('/releases/tags/desktop-v1.2.3')) return Response.json({ draft: false, prerelease: false, assets })
+      if (url.endsWith('/releases/assets/2')) return new Response(null, { status: 302, headers: { location: 'https://storage.example/2' } })
+      if (url.startsWith('https://storage.example/2')) return new Response('c2ln', { status: 200 })
+      return new Response('unexpected', { status: 500 })
+    }) as typeof fetch
+    app = new Elysia().use(createApiApp())
+    const res = await call('/api/node/v1/desktop-release', await nodeToken())
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.version).toBe('1.2.3')
+    expect('wayBack' in body).toBe(false)
   })
 })

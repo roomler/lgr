@@ -1488,10 +1488,11 @@ it does so after every registration of a bridge (`packages/api/src/websocket/fis
 | Linux (`deb`, `rpm`) | Reports only. Root installs the package, and the hub offers no manifest (`docs/architecture/desktop.md`). | X's program, in `previous/` under the package's own folder. | None at the moment of going back. Root gives it once: Y's package keeps X in its script before the install. | the seconds measured by the lane of the block "Linux goes back" |
 
 **Windows, per user.** The way back as built gains two starters, the check and a person, and one
-source: the shop's server serves the files of the release before as well. Today it keeps them and
-serves only the current release (`packages/services/src/biz/desktop/release-cache.ts`,
-`packages/server/src/desktop_releases.rs`), so a till that was installed by hand cannot fetch its
-way back with the internet down.
+source: the shop's server serves the files of the release before as well. Before #1471 it kept them and
+served only the current release, so a till that was installed by hand could not fetch its way back
+from it (the desktop 0.1.18 field run: 404, `not_served`); since #1471 it keeps the published releases
+before the offered one and serves them by version (`packages/services/src/biz/desktop/release-cache.ts`,
+`packages/server/src/desktop_releases.rs`).
 
 **Windows, per machine: two versions on the machine, as on the server.**
 - Y's installer, in the hands of whoever manages the machine, keeps X's program files in
@@ -2357,7 +2358,25 @@ goes back on the first till and reaches no second one.
 | 1 | The snapshot before the installer. The three checks and their answers. The verdicts. The trial ends at the verdict, and X's installer is kept until then. A check that cannot be made for a reason that may change (`server_away`, `held_elsewhere`, `not_before`) is asked again every 15 seconds, and its window grows with it, up to 15 minutes from the install. A check of the page that cannot be made for `server_changed`, which never changes back, is kept the same way and ends with them. Past that the verdict is *held*: the till keeps Y and X's installer, gives the turn back, the rollout holds, and the Desktops page tells a person, with *Go on without it* and *Stop*. The first later check that passes ends the trial. | 1 |
 | 2 | The hub asks every device for its status after every registration, for every driver, through the counted printer (`getPrinter`, `packages/fiscal/src/fiscal-device.service.ts`), so that the drain counts the read (`packages/fiscal/src/in-flight.ts`), where today it goes around the count. `updateCheck` on the report route, acknowledged. The Desktops page shows it, and the verdict moves the rollout. The verdict of a Y that a shell from before "The turn" installed names no turn, and ends the turn the hub holds for that till, where a Y from before this block ends it after 5 minutes connected (row 71). | 1 |
 | 3 | A failed verdict sends the per-user Windows build back when the till is free. "Go back to X" on the shell's page, and on its page for a server it cannot reach while the check is not made (row 88), and from the Desktops page with the admin capability and an audit entry, an ask the hub says again at each connection of the shell until the shell has acknowledged it. The ask names the version it goes back from: a shell that runs another acknowledges it and does nothing, and the hub stops saying it once the till reports another version (row 92). A way back that a person or an admin asks takes the turn as an install does: one till at a time, never a till that sells, and the next goes when the one before has given the turn back. A person whose server does not answer the turn's question within 10 seconds is told so, and may go back at that till alone after a yes. A way back after a failed check is made inside the turn the till already holds. Every way back on a shell that runs, after a failed check, a person's or an admin's, asks the hub's second question first and goes only on its yes, which ends the till's printing as an install's yes does (row 67), from then until the till says `started` again under X; a shell from before the turn says it by reporting its version. Every way back on a shell that runs then takes the built wait for a command in flight before X's installer, as an install's step 5 does, and is put off when one still runs; from the wait's true answer the shell refuses every new command for its devices and answers the hub that the till is updating, until the way back ends or is called off. | 1 |
-| 4 | The shop's server serves the files of the release before. | 0.5 |
+| 4 | The shop's server serves the files of the release before. **Built in #1471** (item 2 of the desktop 0.1.18 field run): global names the published releases before the offered one (`wayBack`, two), the supervisor keeps each one's updater installer and signature for every target before it switches `current.json`, and the master serves them by version (`release-cache.ts#cachedFile`). | 0.5 |
+
+**`printerAnswered`, which "The turn" leaves to this block** (#1471, item 1, from the desktop 0.1.18 field run). The hub
+gives the turn to a second till with a fiscal device only once a printer answered under the version
+(`printer_unproven`, [the turn's protocol](the-turn-protocol.md), section 4), and only a verdict says so. A shell of
+"The turn" (0.1.18) says `passed` at its UI and never `printerAnswered`. So in a shop with more than one till that
+carries a device, every rollout of a version whose shell is from before this block (a release that only mends
+0.1.18's Install button included) reaches the first device till and holds every other one at `printer_unproven`, for as
+long as that version is offered: *Go on without it* opens only for a silent holder, and nothing else sets
+`printerAnswered`. A newer version has its own record and starts over. The hub's half is built and stays as it is:
+`deviceTillTook` at an acknowledged `installing` of a till with devices, `printerAnswered` from a `passed` verdict
+(`till-turn.service.ts`). This block's shell:
+- says `verdict: passed` with `printerAnswered: true` only once "The printer answers" passed under Y, on every device the
+  till carries (the hub's status read after the registration, carried and answered);
+- says `passed` without it for *proven but for the printer*, which keeps the next device till waiting, as the design
+  wants: the turn passes on to tills without a fiscal device only;
+- says nothing of a printer on a till with no device: the hub never set `deviceTillTook` for one.
+Until this block ships, a release offered to a shop with two device tills or more stalls there after the first; offer
+it there knowing that, or hold it for this block.
 
 Starts after "The turn". Its lane, `till-check.broken-bridge`: a build whose bridge cannot
 register. The first till is back on X and the seconds it takes are written down, the second never

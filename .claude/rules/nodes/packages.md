@@ -78,6 +78,15 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ `current.json` names a version only once every file is whole, at its listed size.
   `release-cache.ts` serves only listed release files at their recorded size, inside the
   directory. A part-file or a leftover is never served.
+- ⚠ **A master serves the way back by version** (#1471, B57 step 4): a till fetches the installer of the version it
+  runs from its hub before it installs another (`install.rs#keep_the_way_back`). Global names the published releases
+  before the offered one (`wayBack`, `DESKTOP_WAY_BACK_KEPT` = 2, from GitHub's list of releases: no draft, no
+  prerelease), and the supervisor keeps each one's updater installers and `.sig` (every target) in its own version's
+  directory BEFORE it switches `current.json`, so no till is offered a version while its way back is not here.
+  `cachedFile` serves only a version `current.json` names (`version`, `previous`, `wayBack`). Global leaving `wayBack`
+  OUT (GitHub could not be asked) keeps the ways back kept; never send an empty list for an error, which drops them.
+  lgrai.app serves any published release by version from GitHub, so a draft or a throwaway build has no way back there
+  either.
 
 ## The server packages (2026-10-25, FR-20.10, plan step P1-7)
 

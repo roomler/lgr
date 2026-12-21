@@ -65,6 +65,28 @@ export async function releaseByTag(src: GithubSource, tag: string, agent: string
 }
 
 /**
+ * The tags of the repository's releases that are published (a draft is left out: it has no tag a release is fetched
+ * by), newest first as GitHub lists them, at most `pages` pages of 100. A GitHub error throws, as `releaseByTag`'s.
+ */
+export async function publishedReleaseTags(src: GithubSource, agent: string, pages = 3): Promise<Array<{ tag: string; prerelease: boolean }>> {
+  const tags: Array<{ tag: string; prerelease: boolean }> = []
+  for (let page = 1; page <= pages; page++) {
+    const res = await src.fetch(`https://api.github.com/repos/${src.repo}/releases?per_page=100&page=${page}`, {
+      headers: githubHeaders(src.token, 'application/vnd.github+json', agent),
+      signal: AbortSignal.timeout(10_000),
+    })
+    if (!res.ok) throw new GithubReleaseError(502, 'upstream', `GitHub answered ${res.status} for the list of releases.`)
+    const list: any = await res.json()
+    if (!Array.isArray(list)) throw new GithubReleaseError(502, 'upstream', 'GitHub answered the list of releases with something else.')
+    for (const r of list) {
+      if (!r?.draft && typeof r?.tag_name === 'string') tags.push({ tag: r.tag_name, prerelease: !!r.prerelease })
+    }
+    if (list.length < 100) break
+  }
+  return tags
+}
+
+/**
  * One file of the release under `tag`, as a streaming Response. The caller has already checked the
  * file is one it may serve, and one of THAT release's assets.
  */

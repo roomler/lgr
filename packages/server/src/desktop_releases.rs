@@ -8,6 +8,12 @@
 //! tills from there, so they stay current with the internet down, and the GitHub token never leaves
 //! global.
 //!
+//! #1471 (item 2): beside it, the ways back global names (`wayBack`: the published releases before the
+//! offered one, the updater installer of each target and its signature), each in its own version's
+//! directory with its own `release.json`, and named in `current.json` (`wayBack`). A till fetches the
+//! installer of the version it runs from here by version before it installs (`keep_the_way_back`):
+//! before, a master served only the version it offered, and that fetch was answered 404.
+//!
 //! ⚠ Nothing here is a trust boundary. Each till verifies the updater signature against a key pinned
 //! in its own binary, whoever served the file. What this module guards is the shop's disk: names,
 //! sizes and paths are checked before anything is written.
@@ -58,30 +64,10 @@ pub async fn sync_once(data: &Path, client: &Https, server: &str, token: &str) -
     if !valid_version(&version) {
         bail!("global named no valid desktop version ({version:?})");
     }
-    let mut files = vec![];
-    for f in release["files"].as_array().into_iter().flatten() {
-        let name = f["name"].as_str().unwrap_or_default();
-        let size = f["size"].as_u64().unwrap_or(u64::MAX);
-        if !valid_name(name) || size > MAX_FILE {
-            bail!("global listed a file this master will not keep: {name:?} ({size} bytes)");
-        }
-        files.push((name.to_string(), size));
-    }
+    let files = listed_files(&release["files"])?;
     let base = root(data);
     let dir = base.join(&version);
-    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    for (name, size) in &files {
-        let dest = dir.join(name);
-        if std::fs::metadata(&dest).map(|m| m.len()).ok() == Some(*size) {
-            continue;
-        }
-        // Global's download page for the tills is public: no token goes with it.
-        let got = client.download(&format!("{server}/api/desktop/download/{version}/{name}"), None, &dest, *size, DOWNLOAD_TIMEOUT).await?;
-        if got != *size {
-            let _ = std::fs::remove_file(&dest);
-            bail!("{name} came as {got} bytes, not the {size} global listed");
-        }
-    }
+    fetch_files(client, server, &version, &dir, &files).await?;
     // The manifest of this version, then the switch: `current.json` names only a version that is whole.
     let manifest = serde_json::json!({
         "version": version,
@@ -89,7 +75,7 @@ pub async fn sync_once(data: &Path, client: &Https, server: &str, token: &str) -
         "minVersion": release["minVersion"],
         "files": files.iter().map(|(n, s)| serde_json::json!({ "name": n, "size": s })).collect::<Vec<_>>(),
         "updater": release["updater"],
-        "fetchedAt": time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap_or_default(),
+        "fetchedAt": now_rfc3339(),
     });
     write_atomic(&dir.join("release.json"), &serde_json::to_string_pretty(&manifest)?)?;
     let current = base.join("current.json");
@@ -99,17 +85,120 @@ pub async fn sync_once(data: &Path, client: &Https, server: &str, token: &str) -
         Some(v) if v != version => Some(v.to_string()),
         _ => before["previous"].as_str().map(String::from),
     };
-    write_atomic(&current, &serde_json::json!({ "version": version, "previous": previous }).to_string())?;
-    prune(&base, &version, previous.as_deref());
+    // #1471 (item 2): the ways back, kept BEFORE the switch, so that no till is offered `version` while the installer
+    // of the version it runs, which it fetches from here by version before it installs, is not here yet. One that
+    // cannot be kept is logged and does not hold the switch. Global leaving `wayBack` out (it could not ask GitHub)
+    // keeps the ways back kept before.
+    let kept_before: Vec<String> = before["wayBack"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str())
+        .filter(|v| valid_version(v) && *v != version && base.join(v).join("release.json").is_file())
+        .map(String::from)
+        .collect();
+    let way_back = match release["wayBack"].as_array() {
+        Some(list) => {
+            let mut kept = vec![];
+            for wb in list {
+                match keep_way_back(client, server, &base, &version, wb).await {
+                    Ok(v) => kept.push(v),
+                    Err(e) => {
+                        tracing::warn!("a desktop way back could not be kept: {e:#}");
+                        // A way back kept whole before stays named: a failed look does not throw it away.
+                        let named = wb["version"].as_str().unwrap_or_default();
+                        if let Some(v) = kept_before.iter().find(|v| v.as_str() == named) {
+                            kept.push(v.clone());
+                        }
+                    }
+                }
+            }
+            kept
+        }
+        None => kept_before,
+    };
+    write_atomic(&current, &serde_json::json!({ "version": version, "previous": previous, "wayBack": way_back }).to_string())?;
+    let mut keep: Vec<&str> = way_back.iter().map(String::as_str).collect();
+    keep.extend(previous.as_deref());
+    prune(&base, &version, &keep);
     Ok(Some(version))
 }
 
-/// Keep the current version and the one before it; anything else in the directory goes.
-fn prune(base: &Path, current: &str, previous: Option<&str>) {
+fn now_rfc3339() -> String {
+    time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
+}
+
+/// The files global lists for a release, each name and size checked before anything is written.
+fn listed_files(list: &serde_json::Value) -> Result<Vec<(String, u64)>> {
+    let mut files = vec![];
+    for f in list.as_array().into_iter().flatten() {
+        let name = f["name"].as_str().unwrap_or_default();
+        let size = f["size"].as_u64().unwrap_or(u64::MAX);
+        if !valid_name(name) || size > MAX_FILE {
+            bail!("global listed a file this master will not keep: {name:?} ({size} bytes)");
+        }
+        files.push((name.to_string(), size));
+    }
+    Ok(files)
+}
+
+/// Each file not on disk at its listed size yet, from global's public download page (no token goes with it).
+async fn fetch_files(client: &Https, server: &str, version: &str, dir: &Path, files: &[(String, u64)]) -> Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    for (name, size) in files {
+        let dest = dir.join(name);
+        if std::fs::metadata(&dest).map(|m| m.len()).ok() == Some(*size) {
+            continue;
+        }
+        let got = client.download(&format!("{server}/api/desktop/download/{version}/{name}"), None, &dest, *size, DOWNLOAD_TIMEOUT).await?;
+        if got != *size {
+            let _ = std::fs::remove_file(&dest);
+            bail!("{name} came as {got} bytes, not the {size} global listed");
+        }
+    }
+    Ok(())
+}
+
+/// #1471 (item 2): one way back global names, whole on disk: its files fetched (the updater installer of each target and
+/// its signature, the release's bytes unchanged) and its `release.json` written once they are. A version kept already,
+/// the one offered before with every file of it, keeps what its manifest lists, and gains what it lacked.
+async fn keep_way_back(client: &Https, server: &str, base: &Path, current: &str, wb: &serde_json::Value) -> Result<String> {
+    let version = wb["version"].as_str().unwrap_or_default().to_string();
+    if !valid_version(&version) || version == current {
+        bail!("global named no valid way back ({version:?})");
+    }
+    let files = listed_files(&wb["files"])?;
+    let dir = base.join(&version);
+    fetch_files(client, server, &version, &dir, &files).await?;
+    let manifest_path = dir.join("release.json");
+    let mut manifest = std::fs::read_to_string(&manifest_path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .filter(|m| m["version"].as_str() == Some(version.as_str()))
+        .unwrap_or_else(|| serde_json::json!({ "version": version, "notes": null, "minVersion": null, "files": [], "updater": {} }));
+    let mut listed: Vec<serde_json::Value> = manifest["files"].as_array().cloned().unwrap_or_default();
+    for (name, size) in &files {
+        listed.retain(|f| f["name"].as_str() != Some(name.as_str()));
+        listed.push(serde_json::json!({ "name": name, "size": size }));
+    }
+    manifest["files"] = listed.into();
+    if !manifest["updater"].is_object() {
+        manifest["updater"] = serde_json::json!({});
+    }
+    for (platform, u) in wb["updater"].as_object().into_iter().flatten() {
+        manifest["updater"][platform] = u.clone();
+    }
+    manifest["fetchedAt"] = now_rfc3339().into();
+    write_atomic(&manifest_path, &serde_json::to_string_pretty(&manifest)?)?;
+    Ok(version)
+}
+
+/// Keep the current version, the one before it and the ways back; anything else in the directory goes.
+fn prune(base: &Path, current: &str, keep: &[&str]) {
     let Ok(entries) = std::fs::read_dir(base) else { return };
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        if e.path().is_dir() && valid_version(&name) && name != current && Some(name.as_str()) != previous {
+        if e.path().is_dir() && valid_version(&name) && name != current && !keep.contains(&name.as_str()) {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
@@ -209,6 +298,108 @@ mod tests {
         let mut kept: Vec<String> = std::fs::read_dir(&base).unwrap().flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().to_string()).collect();
         kept.sort();
         assert_eq!(kept, vec!["1.2.4".to_string(), "1.2.5".to_string()]);
+    }
+
+    fn way_back(version: &str) -> serde_json::Value {
+        let setup = format!("LGR.Desktop_{version}_x64-setup.exe");
+        serde_json::json!({
+            "version": version,
+            "files": [{ "name": setup, "size": 7 }, { "name": format!("{setup}.sig"), "size": 4 }],
+            "updater": { "windows-x86_64": { "file": setup, "signature": "b2xk" } },
+        })
+    }
+
+    fn current_json(base: &Path) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(base.join("current.json")).unwrap()).unwrap()
+    }
+
+    /// #1471 (item 2): a till fetches the installer of the version it runs from its master by version.
+    #[tokio::test]
+    async fn the_ways_back_global_names_are_kept_whole_beside_the_release_and_named_in_current() {
+        let dir = tempfile::tempdir().unwrap();
+        let offered = Arc::new(std::sync::Mutex::new(release("1.2.5", 10)));
+        let fail_old = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (o, f) = (offered.clone(), fail_old.clone());
+        let server = testkit::global(move |method, path| {
+            if path == "/api/node/v1/desktop-release" {
+                return (200, o.lock().unwrap().to_string().into_bytes());
+            }
+            if method == "GET" && path.starts_with("/api/desktop/download/1.2.3/") && f.load(std::sync::atomic::Ordering::SeqCst) {
+                return (502, b"{}".to_vec());
+            }
+            if method == "GET" && path.starts_with("/api/desktop/download/") {
+                // The releases offered are 10 bytes, the older ways back 7.
+                let n = if path.ends_with(".sig") { 4 } else if path.contains("/1.2.5/") || path.contains("/1.2.6/") { 10 } else { 7 };
+                return (200, vec![b'x'; n]);
+            }
+            (404, b"{}".to_vec())
+        })
+        .await;
+        let base = root(dir.path());
+
+        // Global names two ways back: each is whole on disk, with its manifest, and named in `current.json`.
+        offered.lock().unwrap()["wayBack"] = serde_json::json!([way_back("1.2.4"), way_back("1.2.3")]);
+        sync_once(dir.path(), &server.client, &server.url, "tok").await.unwrap();
+        for v in ["1.2.4", "1.2.3"] {
+            let setup = format!("LGR.Desktop_{v}_x64-setup.exe");
+            assert_eq!(std::fs::metadata(base.join(v).join(&setup)).unwrap().len(), 7);
+            assert_eq!(std::fs::metadata(base.join(v).join(format!("{setup}.sig"))).unwrap().len(), 4);
+            let m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(base.join(v).join("release.json")).unwrap()).unwrap();
+            assert_eq!(m["version"], v);
+            assert_eq!(m["files"].as_array().unwrap().len(), 2);
+            assert_eq!(m["updater"]["windows-x86_64"]["signature"], "b2xk");
+        }
+        assert_eq!(current_json(&base), serde_json::json!({ "version": "1.2.5", "previous": null, "wayBack": ["1.2.4", "1.2.3"] }));
+
+        // Global could not list them (`wayBack` left out): the ways back kept stay.
+        offered.lock().unwrap().as_object_mut().unwrap().remove("wayBack");
+        sync_once(dir.path(), &server.client, &server.url, "tok").await.unwrap();
+        assert_eq!(current_json(&base)["wayBack"], serde_json::json!(["1.2.4", "1.2.3"]));
+
+        // A way back whose files cannot be fetched now stays, when it was kept whole before.
+        fail_old.store(true, std::sync::atomic::Ordering::SeqCst);
+        std::fs::remove_file(base.join("1.2.3").join("LGR.Desktop_1.2.3_x64-setup.exe.sig")).unwrap();
+        offered.lock().unwrap()["wayBack"] = serde_json::json!([way_back("1.2.4"), way_back("1.2.3")]);
+        sync_once(dir.path(), &server.client, &server.url, "tok").await.unwrap();
+        assert_eq!(current_json(&base)["wayBack"], serde_json::json!(["1.2.4", "1.2.3"]));
+        fail_old.store(false, std::sync::atomic::Ordering::SeqCst);
+
+        // A newer release: the one offered before keeps every file it had and gains what the way back lists; a way
+        // back global no longer names goes.
+        *offered.lock().unwrap() = release("1.2.6", 10);
+        offered.lock().unwrap()["wayBack"] = serde_json::json!([way_back("1.2.5"), way_back("1.2.4")]);
+        // The way back of 1.2.5 is its own installer at its own size.
+        offered.lock().unwrap()["wayBack"][0]["files"][0]["size"] = 10.into();
+        sync_once(dir.path(), &server.client, &server.url, "tok").await.unwrap();
+        assert_eq!(current_json(&base), serde_json::json!({ "version": "1.2.6", "previous": "1.2.5", "wayBack": ["1.2.5", "1.2.4"] }));
+        let m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(base.join("1.2.5").join("release.json")).unwrap()).unwrap();
+        assert_eq!(m["notes"], "fixes");
+        assert_eq!(m["files"].as_array().unwrap().len(), 2);
+        let mut kept: Vec<String> = std::fs::read_dir(&base).unwrap().flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        kept.sort();
+        assert_eq!(kept, vec!["1.2.4".to_string(), "1.2.5".to_string(), "1.2.6".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_way_back_global_names_badly_is_not_kept_and_holds_nothing_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut offered = release("2.0.0", 10);
+        let mut bad = way_back("1.9.9");
+        bad["files"][0]["name"] = "../evil.exe".into();
+        offered["wayBack"] = serde_json::json!([bad, { "version": "../1.0.0", "files": [] }, way_back("2.0.0")]);
+        let body = offered.to_string();
+        let server = testkit::global(move |_, path| {
+            if path == "/api/node/v1/desktop-release" {
+                return (200, body.clone().into_bytes());
+            }
+            (200, vec![b'x'; if path.ends_with(".sig") { 4 } else { 10 }])
+        })
+        .await;
+        assert_eq!(sync_once(dir.path(), &server.client, &server.url, "tok").await.unwrap().as_deref(), Some("2.0.0"));
+        let base = root(dir.path());
+        assert_eq!(current_json(&base), serde_json::json!({ "version": "2.0.0", "previous": null, "wayBack": [] }));
+        assert!(!base.join("1.9.9").join("release.json").exists());
+        assert!(!dir.path().join("evil.exe").exists());
     }
 
     #[tokio::test]

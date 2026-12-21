@@ -11,7 +11,7 @@ import { forgetAllHomes } from 'db/home/home'
 import { REPLICATION_META } from 'db/replication/meta.generated'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import {
-  createTestFiscalDevice, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse,
+  allowSalesWithoutPrinter, createTestFiscalDevice, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse,
 } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
 import { EltradeSimulator } from '../helpers/eltrade-simulator'
@@ -332,6 +332,33 @@ describe('the refusal of the holder\'s printing (row 67)', () => {
     expect(await captureRejection(deviceTurn(w.deviceId, async () => 1))).toBeInstanceOf(DeviceUpdatingError)
     takeYesPartBack(w.deviceId, 'part')
     expect(await deviceTurn(w.deviceId, async () => 1)).toBe(1)
+  })
+})
+
+describe('#1471 (item 5): a sale while the holder\'s device is offline, from another till\'s window', () => {
+  it('a real org refuses it before anything is written (no printer connected); only an org that sells with no printer saves it, with no receipt', async () => {
+    const w = await world()
+    config.front.secret = 'front-secret-for-the-test'
+    const lan = (token: string) => ({ 'x-lgr-source': 'lan', 'x-lgr-desktop-token': token })
+    await yes(w, w.tillA)
+    // Till A's installer runs: its shell exits, its bridge closes, and its device is held by no process.
+    unregisterPrinter(w.deviceId)
+    await FiscalPresence.deleteMany({ orgId: w.org._id })
+    const before = { docs: await Invoice.countDocuments({ orgId: w.orgId }), receipts: w.sim.receipts.length }
+
+    // The door refuses by the device a sale prints on, and none is connected: a real org's printer gate refuses it.
+    const refused = await w.sell(lan(w.tillB.token))
+    expect([refused.status, refused.body?.code]).toEqual([409, 'fiscal_device_not_connected'])
+    // From the holder's own window: refused by its token.
+    const own = await w.sell(lan(w.tillA.token))
+    expect([own.status, own.body?.code]).toEqual([409, 'till_updating'])
+    expect(await Invoice.countDocuments({ orgId: w.orgId })).toBe(before.docs)
+
+    // The field run's CS-2026-00004: a test org that sells with no connected printer saves the sale, with no receipt.
+    await allowSalesWithoutPrinter(w.org._id)
+    expect((await w.sell(lan(w.tillB.token))).status).toBe(200)
+    expect(await Invoice.countDocuments({ orgId: w.orgId })).toBe(before.docs + 1)
+    expect(w.sim.receipts.length).toBe(before.receipts)
   })
 })
 
