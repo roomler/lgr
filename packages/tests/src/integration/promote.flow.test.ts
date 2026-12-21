@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createHash, randomBytes } from 'node:crypto'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { allowSalesWithoutPrinter, createTestContact, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse } from '../helpers/factories'
+import { orgYearNow, allowSalesWithoutPrinter, createTestContact, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
 import { makeNodeStub, nodeEnrollBody } from '../helpers/node-stub'
 import { config } from 'config'
@@ -90,9 +90,9 @@ async function lost(opts: { silentFor?: number; connected?: boolean } = {}) {
   await db().collection('mirror_state').insertOne({ orgId: org._id, nodeId: stub.nodeId, watermark: 41, chainHash: 'c'.repeat(64), lastPageAt: new Date(lastSeen.getTime() - 60_000), refused: 0, alarms: [] })
   // The mirror's counters, as the master's pages left them.
   await Sequence.collection.insertMany([
-    { orgId: org._id, prefix: 'SALES_DOC', year: new Date().getFullYear(), lastNumber: 120 },
+    { orgId: org._id, prefix: 'SALES_DOC', year: orgYearNow(), lastNumber: 120 },
     { orgId: org._id, prefix: 'UNP-ED123456', year: 0, lastNumber: 900 },
-    { orgId: org._id, prefix: 'DRAFT_INV', year: new Date().getFullYear(), lastNumber: 7 },
+    { orgId: org._id, prefix: 'DRAFT_INV', year: orgYearNow(), lastNumber: 7 },
   ] as any)
   // A document the master made, its file held here by content.
   const content = randomBytes(800)
@@ -150,7 +150,7 @@ describe('promoting the mirror (FR-20.81)', () => {
 
     // Every series must be given, so none opens by omission.
     const series = await legalSeriesOf(s.orgId)
-    const year = new Date().getFullYear()
+    const year = orgYearNow()
     expect(series).toEqual([
       { prefix: 'CASH_SALE', year, last: 0 },
       { prefix: 'SALES_DOC', year, last: 120 },

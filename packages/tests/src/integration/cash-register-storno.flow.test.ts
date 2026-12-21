@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import type { Elysia } from 'elysia'
 import type { Types } from 'mongoose'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestAccount, createTestContact, createTestInvoice, createTestPOSTransaction, createTestStockMovement } from '../helpers/factories'
+import { orgYearNow, createTestAccount, createTestContact, createTestInvoice, createTestPOSTransaction, createTestStockMovement } from '../helpers/factories'
 import { tillApp, tillWorld, forgetDevices, type TillWorld } from '../helpers/till-world'
 import { tillRow } from '../helpers/till-row'
 import { migrateTill } from '../helpers/migrate-till'
@@ -40,7 +40,7 @@ afterEach(async () => {
   await clearCollections()
 }, 30_000)
 
-const year = new Date().getFullYear()
+const year = orgYearNow()
 
 describe('a storno of a till sale', () => {
   it('is a cash_storno document; the sale stays paid, stornoed; one storno receipt; the drawer gives the money back', async () => {

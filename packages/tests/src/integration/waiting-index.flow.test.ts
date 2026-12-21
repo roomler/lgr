@@ -37,6 +37,8 @@ const MODELS = ['WaitingIxProbe', 'WaitingIxClash']
 beforeAll(async () => { await setupTestDB() })
 afterAll(async () => {
   for (const m of MODELS) await mongoose.connection.db!.collection(m.toLowerCase()).drop().catch(() => undefined)
+  // The probes leave the registry too: a later file of the process reads every model there (#1443).
+  for (const m of MODELS) if (mongoose.models[m]) mongoose.deleteModel(m)
   await teardownTestDB()
 })
 

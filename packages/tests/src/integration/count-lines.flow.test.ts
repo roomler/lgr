@@ -85,7 +85,8 @@ afterAll(async () => { await teardownTestDB() }, 60_000)
 describe('FR-33.13 one line per article', () => {
   it('POST: a count naming an article twice is refused, names it, and takes no number', async () => {
     const before = await counts()
-    const next = await nextCountNumber(orgId)
+    // The number of the count's own date, which a POST dated 2026 draws from in any year (#1442).
+    const next = await nextCountNumber(orgId, '2026-11-25')
     const r = await call('POST', '/warehouse/inventory-count', {
       warehouseId: String(main._id), date: '2026-11-25', type: 'partial',
       lines: [line('bolt', 100, 98), line('screw', 40, 40), line('bolt', 100, 98)],

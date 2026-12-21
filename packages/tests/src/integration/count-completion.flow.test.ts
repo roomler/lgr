@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse } from '../helpers/factories'
+import { orgYearNow, orgTodayNow, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse } from '../helpers/factories'
 import { inventoryCountController } from 'api/src/warehouse/controllers/inventory-count.controller'
 import { movementController } from 'api/src/warehouse/controllers/movement.controller'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
@@ -55,7 +55,7 @@ async function world() {
   /** A count of the bolt: 100 on the books, `counted` on the shelf. */
   const count = async (counted = 97) => {
     const made = await call('POST', '/warehouse/inventory-count', {
-      warehouseId: String(warehouse._id), date: '2026-10-21', type: 'partial',
+      warehouseId: String(warehouse._id), date: orgTodayNow(), type: 'partial',
       lines: [{ productId: String(bolt._id), systemQuantity: 100, countedQuantity: counted, variance: counted - 100 }],
     })
     expect(made.status).toBe(200)
@@ -145,7 +145,7 @@ describe('a count is completed once', () => {
     const taken = await w.call('PUT', `/warehouse/inventory-count/${id}`, { notes: 'x', leaseUntil: until })
     expect([taken.status, taken.json?.code]).toEqual([422, 'server_owned_field'])
     const born = await w.call('POST', '/warehouse/inventory-count', {
-      warehouseId: String(w.warehouse._id), date: '2026-10-21', type: 'partial', leaseUntil: until,
+      warehouseId: String(w.warehouse._id), date: orgTodayNow(), type: 'partial', leaseUntil: until,
       lines: [{ productId: String(w.bolt._id), systemQuantity: 100, countedQuantity: 99, variance: -1 }],
     })
     expect([born.status, born.json?.code]).toEqual([422, 'server_owned_field'])
@@ -200,14 +200,14 @@ describe('a count is completed once', () => {
 })
 
 describe('a count has a number of its own (#713)', () => {
-  const year = new Date().getFullYear()
+  const year = orgYearNow()
   const ic = (n: number) => `IC-${year}-${String(n).padStart(5, '0')}`
   const numbers = async (orgId: string) => ((await InventoryCount.find({ orgId }, { countNumber: 1 }).lean().exec()) as any[]).map(c => c.countNumber).sort()
 
   it('five counts made at the same moment: five numbers, none twice, none skipped', async () => {
     const w = await world()
     const made = await Promise.all(Array.from({ length: 5 }, () => w.call('POST', '/warehouse/inventory-count', {
-      warehouseId: String(w.warehouse._id), date: '2026-10-21', type: 'partial',
+      warehouseId: String(w.warehouse._id), date: orgTodayNow(), type: 'partial',
       lines: [{ productId: String(w.bolt._id), systemQuantity: 100, countedQuantity: 99, variance: -1 }],
     })))
     expect(made.map(m => m.status)).toEqual(Array(5).fill(200))
@@ -240,7 +240,7 @@ describe('a count has a number of its own (#713)', () => {
     await w.count(99) // IC-…-00001, made the ordinary way
     const adjustment = async (quantity: number) => {
       const made = await w.call('POST', '/warehouse/movement', {
-        type: 'adjustment', date: '2026-10-21', toWarehouseId: String(w.warehouse._id),
+        type: 'adjustment', date: orgTodayNow(), toWarehouseId: String(w.warehouse._id),
         lines: [{ productId: String(w.bolt._id), quantity, unitCost: 5, totalCost: quantity * 5 }], totalAmount: quantity * 5,
       })
       expect(made.status).toBe(200)
