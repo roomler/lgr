@@ -114,6 +114,24 @@ async function record(j: MemberJoinItem, item: any, r: JoinRecord): Promise<void
 }
 
 /**
+ * A take's or an adoption's `joined`, written on the join's item inside its transaction, or the transaction ends. An item
+ * withdrawn since it was read ends it: the next round refuses the join as withdrawn. #1412 mend 2 (N2): so does an item
+ * made after the join was accepted (`createdAt` past `acceptedAt`): that join answered the invitation before it, as a
+ * renewal keeps the membership's id (`invite-proposal.service.ts#renewSpent`), and a round that listed it before the
+ * old item went (another API process, a slow one) never adopts it onto the new one. Its next listing has it no more.
+ */
+async function recordJoined(j: MemberJoinItem, r: JoinRecord, session: ClientSession): Promise<void> {
+  const live = { ...itemOf(j), state: { $ne: 'withdrawn' } }
+  const accepted = new Date(j.acceptedAt)
+  if (Number.isNaN(accepted.getTime())) throw new Error('the join says no time of its acceptance')
+  const answered = { $or: [{ createdAt: { $lte: accepted } }, { createdAt: { $exists: false } }] }
+  const written = await Outbox.updateOne({ ...live, ...answered }, { $set: { join: recordOf(j, r) } }, { session }).exec()
+  if (written.matchedCount) return
+  if (await Outbox.exists(live).session(session).exec()) throw new Error('the invitation was made after this join was accepted')
+  throw new Error('the invitation was withdrawn meanwhile')
+}
+
+/**
  * B40: whether something on this server says the cloud knows this person. A person carries no mark of where they
  * came from (see `readJoin`), so only two traces tell: a credential the cloud's feed delivered for them (set on
  * lgrai.app), or a join this server took for them (they accepted an invitation there). Neither is there for a person
@@ -214,13 +232,8 @@ async function take(j: MemberJoinItem, person: IdentityChange, item: any, now: D
       isActive: true,
       ...(role ? { roleId: role._id, roleHistory: [roleHistoryEntry(role, now, actor)] } : {}),
     }], { session })
-    // The item's record is written with the membership, or neither is. An item withdrawn since it was read
-    // ends the take: the next round refuses the join as withdrawn.
-    if (item) {
-      const joined: JoinRecord = { outcome: 'joined', at: now, ...(role ? {} : { withoutRole: true as const }) }
-      const written = await Outbox.updateOne({ ...itemOf(j), state: { $ne: 'withdrawn' } }, { $set: { join: recordOf(j, joined) } }, { session }).exec()
-      if (!written.matchedCount) throw new Error('the invitation was withdrawn meanwhile')
-    }
+    // The item's record is written with the membership, or neither is ({@link recordJoined}).
+    if (item) await recordJoined(j, { outcome: 'joined', at: now, ...(role ? {} : { withoutRole: true as const }) }, session)
   })
   if (changed && Object.keys(changed).length) await afterPersonChange(person, changed)
   createAuditEntry({
@@ -317,10 +330,7 @@ async function adopt(group: readonly Adoption[], now: Date): Promise<JoinApplied
       for (const { j, item } of group) {
         const moved = await User.updateOne({ _id: j.userId, orgId: j.orgId, identityId: local ?? null }, { $set: fields }, { session }).exec()
         if (!moved.matchedCount) throw new Error('the membership changed meanwhile')
-        if (item) {
-          const written = await Outbox.updateOne({ ...itemOf(j), state: { $ne: 'withdrawn' } }, { $set: { join: recordOf(j, { outcome: 'joined', at: now }) } }, { session }).exec()
-          if (!written.matchedCount) throw new Error('the invitation was withdrawn meanwhile')
-        }
+        if (item) await recordJoined(j, { outcome: 'joined', at: now }, session)
       }
     })
   } catch (e: any) {

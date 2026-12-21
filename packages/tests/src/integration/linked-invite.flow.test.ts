@@ -25,7 +25,8 @@ import { moveBackTick } from 'services/biz/move/move-back.service'
 import { issueRefreshToken } from 'services/biz/identity/refresh-token.service'
 import { identityClaims, identityStillValid } from 'services/biz/identity/session.service'
 import { applyIdentityChanges } from 'services/biz/identity/identity-feed.service'
-import { applyAdminIdentityEdit, canOrgAdminManageCredentials, peopleSharedElsewhere } from 'services/biz/identity/identity.service'
+import { JOIN_WAIT_MS, applyAdminIdentityEdit, canOrgAdminManageCredentials, peopleSharedElsewhere } from 'services/biz/identity/identity.service'
+import { JOIN_GONE_MS, acceptanceGone, renewSpentItems, waitEnded } from 'services/biz/relay/invite-proposal.service'
 import { getOrCreateUser, signInWithOAuth } from 'services/biz/oauth.service'
 import { confirmJoinByInvite, requestPasswordReset, resetPassword } from 'services/biz/identity/account.service'
 import { activatePerson } from 'services/biz/auth.service'
@@ -2124,6 +2125,100 @@ describe('#1412 mend 1, the server: a withdrawal lgrai.app did not confirm, and 
     expect([again.status, again.body?.state, again.body?.reason]).toEqual([202, 'waiting', 'cloud_too_old'])
     expect(await itemOf(id)).toMatchObject({ state: 'queued', payload: { existingMember: true } })
     expect((await itemOf(id)).join).toBeUndefined()
+  })
+
+  it('R1 (mend 2, F1): a withdrawal answered already_accepted whose join this server never recorded frees the member a day past the cloud\'s 30 days, renewed or invited plainly; before that day it waits', async () => {
+    const shop = await aShop()
+    const id = String(shop.member._id)
+    await heldItem(shop)
+    const { state: cloud } = aCloud()
+    const answeredAgo = (ms: number) => Outbox.updateOne({ _id: id }, {
+      $set: { state: 'withdrawn', withdrawnAt: new Date(Date.now() - ms), attempts: 1, revoke: { state: 'done', byIid: String(shop.ana._id), attempts: 1, nextAt: new Date(Date.now() - ms), answer: { status: 409, code: 'already_accepted' }, doneAt: new Date(Date.now() - ms) } },
+      $unset: { answer: 1, join: 1, renewal: 1 },
+    })
+    const start = await snapshot()
+    // Inside the cloud's 30 days and the day's margin the old join may still be listed: the renewal waits.
+    await answeredAgo(JOIN_GONE_MS - 3_600_000)
+    const r = await inviteMember(shop, { memberId: id })
+    expect([r.status, r.body?.reason]).toEqual([202, 'accepted_first'])
+    expect(await renewSpentItems()).toBe(0)
+    await outboxTick()
+    expect(cloud.calls).toEqual([])
+    // A day past the cloud's 30 days that join is gone there: the next tick puts the renewal in the item's place.
+    await Outbox.updateOne({ _id: id }, { $set: { 'revoke.doneAt': new Date(Date.now() - JOIN_GONE_MS - 60_000) } })
+    expect((await listOf(shop))[0]).toMatchObject({ state: 'withdrawn', renewal: true, renewalReason: 'accepted_first' })
+    await outboxTick()
+    expect(cloud.calls).toEqual([`invite:${id}`])
+    const renewed = await itemOf(id)
+    expect([renewed.state, renewed.revoke, renewed.renewal, renewed.join]).toEqual(['sent', undefined, undefined, undefined])
+    // Withdrawn so 40 days ago, with no renewal kept: a plain re-invitation is proposed in the request.
+    await answeredAgo(40 * 86_400_000)
+    const again = await inviteMember(shop, { memberId: id })
+    expect([again.status, again.body?.state]).toEqual([200, 'recorded'])
+    expect(cloud.calls).toEqual([`invite:${id}`, `invite:${id}`])
+    expect(await snapshot()).toBe(start)
+  })
+
+  it('N3 (mend 2): a wait, and an acceptance before a withdrawal, end here only a day past the cloud\'s 30 days: a master\'s clock moved forward never ends one the cloud still lists', async () => {
+    const at = new Date('2026-11-01T00:00:00.000Z')
+    const edge = at.getTime() + JOIN_WAIT_MS + 86_400_000
+    const waiting = { outcome: 'waiting', at, reason: 'member_others' }
+    expect([waitEnded(waiting, new Date(at.getTime() + JOIN_WAIT_MS)), waitEnded(waiting, new Date(edge - 1)), waitEnded(waiting, new Date(edge))]).toEqual([false, false, true])
+    const accepted = { state: 'done', answer: { status: 409, code: 'already_accepted' }, doneAt: at }
+    expect([acceptanceGone(accepted, new Date(at.getTime() + JOIN_WAIT_MS)), acceptanceGone(accepted, new Date(edge - 1)), acceptanceGone(accepted, new Date(edge))]).toEqual([false, false, true])
+    // Through the route and the list: 30 days and 23 hours stand; a minute past the day, the member is invited again.
+    const shop = await aShop()
+    const id = String(shop.member._id)
+    await heldItem(shop)
+    const waited = (ms: number) => Outbox.updateOne({ _id: id }, { $set: {
+      answer: { status: 200, state: 'recorded', inviteId: hex(), expiresAt: new Date(Date.now() - ms + 7 * 86_400_000), mail: 'sent' },
+      join: { outcome: 'waiting', at: new Date(Date.now() - ms), reason: 'member_others', joinId: hex(), iid: hex() },
+    } })
+    cloudTooOld()
+    await waited(JOIN_GONE_MS - 3_600_000)
+    expect((await inviteMember(shop, { memberId: id })).body?.code).toBe('member_invited')
+    expect((await listOf(shop))[0].ended).toBeUndefined()
+    await waited(JOIN_GONE_MS + 60_000)
+    expect((await listOf(shop))[0]).toMatchObject({ state: 'join_waiting', ended: true })
+    expect((await inviteMember(shop, { memberId: id })).status).toBe(202)
+    expect(await itemOf(id)).toMatchObject({ state: 'queued' })
+  })
+
+  it('N2 (mend 2): a stale listing never adopts an old acceptance onto the invitation made in its place; the new one\'s acceptance is adopted', async () => {
+    const shop = await aShop()
+    const id = String(shop.member._id)
+    // J1 accepted the old invitation two minutes ago, and was listed then; the item under the id was made since.
+    const j1 = joinOf(shop, { iid: hex(), email: shop.lena.email }, { acceptedAt: new Date(Date.now() - 120_000) })
+    await heldItem(shop)
+    const start = await snapshot()
+    const [applied] = await applyMemberJoins([j1])
+    expect(applied).toMatchObject({ verdict: 'wait', why: 'failed', detail: 'the invitation was made after this join was accepted' })
+    expect(await snapshot()).toBe(start)
+    expect((await itemOf(id)).join).toBeUndefined()
+    const j2 = joinOf(shop, { iid: hex(), email: shop.lena.email })
+    expect((await applyMemberJoins([j2]))[0]).toMatchObject({ verdict: 'adopt' })
+    expect((await itemOf(id)).join).toMatchObject({ outcome: 'joined', joinId: j2.joinId })
+  })
+
+  it('mend 2: the tick puts the oldest renewals in place first, so 50 that still wait never hold one behind them for good', async () => {
+    const shop = await aShop()
+    const payload = (id: string) => ({ proposalId: id, orgId: shop.orgId, inviterIid: String(shop.ana._id), targetEmail: `m-${id}@shop.test`, existingMember: true })
+    const renewal = (id: string, minutesAgo: number) => ({ payload: payload(id), by: String(shop.admin._id), at: new Date(Date.now() - minutesAgo * 60_000) })
+    // 50 newer renewals whose revoke is still owed (they wait), first in the collection ...
+    const waiting = Array.from({ length: 50 }, () => hex())
+    await Outbox.insertMany(waiting.map(id => ({
+      _id: id, orgId: shop.org._id, kind: 'invite', state: 'withdrawn', nextAt: new Date(), attempts: 1, payload: payload(id),
+      revoke: { state: 'owed', byIid: hex(), attempts: 0, nextAt: new Date(Date.now() + 86_400_000) }, renewal: renewal(id, 1),
+    })))
+    // ... and an older one, after them, whose revoke lgrai.app confirmed.
+    const spent = hex()
+    await Outbox.create({
+      _id: spent, orgId: shop.org._id, kind: 'invite', state: 'withdrawn', nextAt: new Date(), attempts: 1, payload: payload(spent),
+      revoke: { state: 'done', byIid: hex(), attempts: 1, nextAt: new Date(), answer: { status: 200, state: 'revoked' }, doneAt: new Date() }, renewal: renewal(spent, 60),
+    })
+    expect(await renewSpentItems()).toBe(1)
+    expect(await itemOf(spent)).toMatchObject({ state: 'queued', payload: { proposalId: spent } })
+    expect(await Outbox.countDocuments({ renewal: { $exists: true } })).toBe(50)
   })
 })
 

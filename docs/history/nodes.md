@@ -2297,7 +2297,24 @@ ways to change a password answered `edit_on_lgrai` for someone the cloud had no 
   so a revoke that timed out here but reaches the cloud after the renewal's proposal could cancel it (narrow: a renewal
   goes only after a revoke answered `revoked`); the fix, a per-invitation id on the wire, is roomler/lgr#1464. Release order: the cloud first (deploy on merge), as it must know
   `member_accounts_differ` before a server sends it (`ackProblem` refuses the whole acknowledgement otherwise).
-- **For the release notes (owed; the coordinator posts them).** Since #1407 (B40 mend 6), on lgrai.app, an account
+- **Mend 2 (review 2).** (F1) A withdrawn item whose revoke was answered `already_accepted` and whose join this server
+  never recorded (a server down, or a page of 100 older joins) was never freed: the cloud ended that join after its 30
+  days (`not_taken`), no round ever listed it, and every re-invitation answered 202 `accepted_first` for ever. It is
+  spent once that answer is `JOIN_GONE_MS` old (`JOIN_WAIT_MS` and a day, `invite-proposal.service.ts#acceptanceGone`):
+  the acceptance came before the revoke, so by then the cloud has ended or refuses that join. (N3) `waitEnded` counts
+  with the same day, so a master's clock moved forward never ends a wait the cloud still lists. (N2) `joined` lands only
+  on an item made at or before the join's acceptance (`member-join-take.service.ts#recordJoined`, the take's and the
+  adoption's transaction): a renewal keeps the membership's id, and a listing read before the old item went (a second
+  API process) adopted the old acceptance onto it. (4) `renewSpentItems` takes the oldest renewals first. (N4) A known
+  limit in the rule: `waitsFor.inactive` and a changing `others` tell an administrator, as one bit and never a name,
+  that something changed for the person in an organisation they are not in. (N1) The release order is a hard
+  requirement (below).
+- **For the release notes (owed; the coordinator posts them).** #1412 (mend 1, review 2's N1): the cloud MUST run
+  #1412 before any server does. A server of #1412 refuses a join `member_accounts_differ`, a code an older cloud does
+  not know, and such a cloud refuses the server's WHOLE acknowledgement (422 `invalid_ack`): no join of that server is
+  acknowledged until the cloud is updated. The cloud deploys on merge, long before a server release, so the order holds
+  by itself; a server must never be released from a build whose cloud is not live yet.
+- Since #1407 (B40 mend 6), on lgrai.app, an account
   whose address was never verified (an administrator's "Add user", a registration not yet activated, a migrated
   person) loses at its FIRST provider sign-in (Google) the password set before it, its sessions and refresh tokens,
   and the credentials it held on a linked server (`identity.service.ts#provenByProvider`). Such a person signs in with

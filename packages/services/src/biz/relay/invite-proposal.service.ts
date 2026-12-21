@@ -150,12 +150,31 @@ const REVOKE_CONFIRMED = { $or: [{ 'revoke.answer.state': 'revoked' }, { 'revoke
 const REVOKE_UNCONFIRMED = { $nor: REVOKE_CONFIRMED.$or }
 
 /**
+ * #1412 mend 2: how long this server counts a join the cloud may list as still there: the cloud's {@link JOIN_WAIT_MS}
+ * and one day. The day is the margin between two clocks: a master's clock moved forward (a correction, a wrong time
+ * set) must not end, here, a join the cloud still lists, as the next round would then adopt it onto the item made in
+ * its place. Past it, the cloud has ended the join (`not_taken`) or refuses it.
+ */
+export const JOIN_GONE_MS = JOIN_WAIT_MS + 86_400_000
+
+/**
  * #1412 mend 1 (F2): a join recorded as waiting that the cloud has ended since. The cloud lists an accepted join for
  * {@link JOIN_WAIT_MS} from its acceptance, then ends it (`not_taken`), and the wait was recorded at or after the
  * acceptance (`join.at`, rewritten only by another join or reason): past that much from the record, nothing waits.
+ * Mend 2 (N3): counted with the day's margin, {@link JOIN_GONE_MS}.
  */
 export function waitEnded(join: any, now: Date): boolean {
-  return join?.outcome === 'waiting' && new Date(join.at).getTime() <= now.getTime() - JOIN_WAIT_MS
+  return join?.outcome === 'waiting' && new Date(join.at).getTime() <= now.getTime() - JOIN_GONE_MS
+}
+
+/**
+ * #1412 mend 2 (F1): a revoke answered `already_accepted` so long ago that the join it named is gone from the cloud. The
+ * person accepted before the revoke was answered (`revoke.doneAt`), so {@link JOIN_GONE_MS} after that answer the cloud
+ * has ended that join (`not_taken`) or refuses it: it is listed no more, and no round can adopt it. A server that never
+ * listed it (down, or past the 100 joins of a page) would otherwise keep the item for ever (`accepted_first`).
+ */
+export function acceptanceGone(revoke: any, now: Date): boolean {
+  return revoke?.state === 'done' && !revokeConfirmed(revoke) && !!revoke.doneAt && new Date(revoke.doneAt).getTime() <= now.getTime() - JOIN_GONE_MS
 }
 
 /**
@@ -165,15 +184,21 @@ export function waitEnded(join: any, now: Date): boolean {
  * expiry with no join; or withdrawn while the cloud holds nothing live of it (never sent, or its revoke confirmed,
  * {@link revokeConfirmed}). Standing: waiting or being sent, recorded and live, accepted (its join waits or joined),
  * unanswered for good (the cloud may have recorded it), or withdrawn while its revoke is owed, was never answered, or
- * was answered `already_accepted` (#1412 mend 1: that join is still to be refused here, and the refusal taken).
+ * was answered `already_accepted` (#1412 mend 1: that join is still to be refused here, and the refusal taken; mend 2:
+ * unless no join of it was recorded here and the answer is {@link JOIN_GONE_MS} old, {@link acceptanceGone}).
  */
 function spentItem(item: any, now: Date): Record<string, unknown> | null {
   // Mend 4 (F3): a join refused here is spent only once the cloud took that refusal (`join.ackedAt`). Until then the
   // cloud still lists the join as accepted, and an item made in its place would let the next round adopt it.
   if (item.join?.outcome === 'refused') return item.join.ackedAt ? { 'join.outcome': 'refused', 'join.ackedAt': { $exists: true } } : null
-  if (waitEnded(item.join, now)) return { 'join.outcome': 'waiting', 'join.at': { $lte: new Date(now.getTime() - JOIN_WAIT_MS) } }
+  if (waitEnded(item.join, now)) return { 'join.outcome': 'waiting', 'join.at': { $lte: new Date(now.getTime() - JOIN_GONE_MS) } }
   if (item.join) return null
   const noJoin = { join: { $exists: false } }
+  // #1412 mend 2 (F1): accepted before the withdrawal, and no join of it ever recorded here, long enough ago that the
+  // cloud lists it no more ({@link acceptanceGone}).
+  if (item.state === 'withdrawn' && acceptanceGone(item.revoke, now)) {
+    return { ...noJoin, state: 'withdrawn', 'revoke.state': 'done', ...REVOKE_UNCONFIRMED, 'revoke.doneAt': { $lte: new Date(now.getTime() - JOIN_GONE_MS) } }
+  }
   if (item.state === 'failed' && typeof item.answer?.code === 'string') return { ...noJoin, state: 'failed', 'answer.code': item.answer.code }
   const expiresAt = item.answer?.expiresAt ? new Date(item.answer.expiresAt) : null
   if (item.state === 'sent' && expiresAt && expiresAt.getTime() <= now.getTime()) return { ...noJoin, state: 'sent', 'answer.expiresAt': { $lte: now } }
@@ -327,7 +352,9 @@ export async function renewSpent(id: string, now = new Date()): Promise<boolean>
 
 /** #1412: the items whose renewal waits, each put in place once spent (the outbox's tick). */
 export async function renewSpentItems(now = new Date()): Promise<number> {
-  const waiting: any[] = await Outbox.find({ kind: 'invite', renewal: { $exists: true } }, { _id: 1 }).limit(50).lean().exec()
+  // #1412 mend 2: the oldest renewals first, in a fixed order: one is never passed over for good by newer ones, and
+  // each that waits leaves once it is spent (its revoke, its join's refusal, or the day past the cloud's wait).
+  const waiting: any[] = await Outbox.find({ kind: 'invite', renewal: { $exists: true } }, { _id: 1 }).sort({ 'renewal.at': 1, _id: 1 }).limit(50).lean().exec()
   let renewed = 0
   for (const w of waiting) if (await renewSpent(String(w._id), now)) renewed++
   return renewed

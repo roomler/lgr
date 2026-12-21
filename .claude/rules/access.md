@@ -93,12 +93,15 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   (`MirrorState.unlinkedMembers`, `member_person_untold`).
 - A spent invitation is renewable on both sides: the server frees an item whose join was refused AND whose refusal the
   cloud took (`join.ackedAt`: until then the cloud lists the join, and the refusal stays sticky), whose recorded wait
-  outlived the cloud's `JOIN_WAIT_MS` (#1412 mend 1, `waitEnded`; the cloud settles it first, `spentToReplace`), that
+  outlived the cloud's `JOIN_WAIT_MS` and a day (#1412 mend 1, `waitEnded`; mend 2, N3: `JOIN_GONE_MS`, so a master's
+  clock moved forward never ends a wait the cloud still lists; the cloud settles it first, `spentToReplace`), that
   expired unjoined, or whose withdrawal the cloud CONFIRMED (`revokeConfirmed`: `revoked` or `unknown_proposal`;
   `invite-proposal.service.ts#spentItem`). ⚠ A revoke answered `already_accepted` confirms nothing: the old join is
   still listed, and the item stays until it is refused here and the refusal taken (a re-invitation waits, 202
   `accepted_first`). Else the cloud answers the new proposal as a repeat of its accepted row, and the next round adopts
-  the old acceptance. And only after the re-invitation
+  the old acceptance. Mend 2 (F1): with no join of it recorded here, it is spent `JOIN_GONE_MS` after that answer
+  (`acceptanceGone`): the acceptance came before the revoke, so the cloud has ended or refuses that join by then; else
+  a join this server never listed locks the member out for good. And only after the re-invitation
   passed its checks (`memberRequestRefusal`); the cloud lets a new proposal take the
   id of a spent row (`invite-relay.service.ts#SPENT_MEMBER_ROW`, the old row keeps `replacedProposalId`), never of a
   live one: one live invitation per membership. #1412: one the cloud may still hold (withdrawn with its revoke `owed` or
@@ -121,7 +124,10 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   holds the wait, fail closed, and is flagged `inactive`, said with no number, `waitsForOtherMemberships`, never
   "nobody left"); joins of different people
   are all `member_accounts_differ` (mend 1: B40's `member_shared` keeps its meaning and words). A join's outcome is
-  recorded only on its item as the round read it (`asRead`): a renewal put in its place keeps none.
+  recorded only on its item as the round read it (`asRead`): a renewal put in its place keeps none. ⚠ `joined` lands
+  only on an item made at or before the join's acceptance (mend 2, N2, `recordJoined`: `createdAt <= acceptedAt`, in
+  the take's and the adoption's transaction): a renewal keeps the id, so a listing read before the old item went (a
+  second API process) would otherwise adopt the old acceptance onto the new invitation.
   ⚠ Never move one membership of a shared local person alone: the address stays theirs for the others. A duplicate key in its transaction is a refusal, never a failure every round repeats. A replayed join
   (`present`) gives back no role the join gave or the adoption kept (`givenByJoin`): an administrator took it.
 - ⚠ A new join refusal code reaches the cloud first: one it does not know refuses the whole acknowledgement (`ackProblem`).
@@ -176,7 +182,9 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   30 days and newer joins of the server's orgs are not listed until those end. Mend 1 (N6): a renewal shares its
   `proposalId` (the membership's id) with the invitation it replaces, so a revoke that timed out here but reaches the
   cloud after the renewal's proposal could cancel the renewal; narrow, as a renewal goes only after a revoke answered
-  `revoked`. The fix is a per-invitation id on the wire, roomler/lgr#1464.
+  `revoked`. The fix is a per-invitation id on the wire, roomler/lgr#1464. Mend 2 (N4): the list's `waitsFor.inactive`
+  flag and a changing `others` count tell an administrator, as one bit and never a name, that something changed for
+  the person in an organisation the administrator is not in (a membership switched off or on, made or gone).
 
 ## Each browser tab keeps its own org (the SPAs, Phase 3)
 
