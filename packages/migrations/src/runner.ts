@@ -162,9 +162,11 @@ export interface RunOptions {
  * ⚠ It holds only for a step whose every write path of the version before stamps the field the step reads by, and for
  * a write that takes no longer than this from its stamp to its commit. A write outside a transaction that outlasts it
  * (a long `bulkWrite` whose documents were stamped at its start), or a path that writes without stamping (a raw driver
- * update), is missed by the run again. What the step's author checks: `.claude/rules/nodes.md`, "An API that stands by".
- * An insert is caught however it was stamped when the step reads by `MigrationContext.sinceFilter`: an `ObjectId` is
- * stamped by the version before as it builds the document.
+ * update), is missed by the run again, and so is a write that carries an older stamp (a document replayed or replicated
+ * with the `updatedAt` or `_id` of where it was first written). What the step's author checks:
+ * `.claude/rules/nodes/standby.md`, "An API that stands by". An insert that stamped no time field is caught when the
+ * step reads by `MigrationContext.sinceFilter` only if its `_id` is an `ObjectId`, which the version before stamps as it
+ * builds the document: a string `_id` carries no time, and is never `$gte` an `ObjectId`.
  */
 export const WRITE_LAG_MS = 60_000
 

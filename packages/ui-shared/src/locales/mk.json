@@ -2802,6 +2802,7 @@
         "sellingPrice": "Продажна цена",
         "sentAt": "Испратено на",
         "sequencePrefix": "Префикс на бројот",
+        "serverHeldAt": "Држено од серверот преку TCP од",
         "sessionNumber": "Сесија бр.",
         "settings": "Поставки",
         "shippingAddress": "Адреса за испорака",
