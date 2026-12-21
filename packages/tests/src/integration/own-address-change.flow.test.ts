@@ -611,14 +611,16 @@ describe('mend 3 of #1430: what the third review found', () => {
     }
     expect(moved?.status).toBe(200)
     expect(refused?.code).toBe('reset_invalid')
+    // Nothing of the refused reset reached the moved account: the mover's fresh refresh family lives on (read before
+    // any sign-in below grants another).
+    expect(await RefreshToken.countDocuments({ identityId: A.identityId, revokedAt: null }).exec()).toBe(1)
     const after = await personOf(A.identityId)
     expect([after.email, after.emailVerified, after.passwordSetBy]).toEqual([NEW, true, 'self'])
     expect(await Bun.password.verify(MOVER, after.password)).toBe(true)
     expect((await login(NEW, MOVER)).status).toBe(200)
     expect((await login(NEW, RESETTER)).status).toBe(401)
-    // Nothing of the refused reset reached the moved account: the mover's fresh session and refresh family live on.
+    // And the mover's fresh session.
     expect((await me(moved!.body.token)).status).toBe(200)
-    expect(await RefreshToken.countDocuments({ identityId: A.identityId, revokedAt: null }).exec()).toBeGreaterThan(0)
   })
 
   it('R5 (F-1): a password change proved against the password the move replaced sets nothing', async () => {
