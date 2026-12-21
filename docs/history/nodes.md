@@ -3311,4 +3311,4 @@ PIN everywhere by naming them. The coordinator's rulings:
   dropped (rv6), the tie check on active memberships only (the ex-member), `removed` over the rows (ruling 3), the
   duplicate key answering `kept_newer` (both ruling 4 tests), without `feedDeliversLive` (the dead row), without the
   removal (the landing removal). The probes P1-P15 and rv6 print the fixed outcomes; `pin-register-orders` 480, 240
-  and 96 orders, none broke an invariant.
+  and 96 orders, none broke an invariant; with `LGR_PIN_ORDERS=all`, 2 880, 2 880 and 576 runs, none broke one (1 326 s).
