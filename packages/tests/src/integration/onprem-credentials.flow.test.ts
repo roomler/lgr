@@ -1311,6 +1311,146 @@ describe('B39: a PIN set at a linked server goes up to lgrai.app (FR-20.40)', ()
     expect(await m.up(answersTo(m, answers))).toBe('sent')
     expect(answers).toEqual([[{ outcome: 'removed' }]])
   })
+
+  // ── Mend 6 ──────────────────────────────────────────────────────────────────────────────────
+
+  /** POST /node/v1/credentials as server `m`, with items of its making. */
+  const sendAs = (m: Awaited<ReturnType<typeof aLinkedServerWithAPin>>, items: unknown[]) =>
+    asGlobal(async () => (await (await call(m.app, 'POST', '/api/node/v1/credentials', m.token.token, { now: new Date().toISOString(), items })).json()).results)
+  const aRemovalOf = (iid: string, org: string) => {
+    const now = new Date().toISOString()
+    return { iid, org, kind: 'pin', tv: 0, setAt: now, sealed: null, pinSetAt: now, pinClock: 'here' }
+  }
+  const liveRowsOf = async (iid: string) =>
+    (await OnpremCredential.find({ identityId: iid, kind: 'pin' }).lean()).map((r: any) => `${String(r.orgId)}:${r.removedAt ? 'removed' : 'live'}`).sort()
+
+  it('mend 6, ruling 1 (rv6): a server removes only for a person tied to it: a stranger\'s removal is refused, every org\'s row stays, and no tombstone is planted', async () => {
+    const m = await aLinkedServerWithAPin(false)
+    // Another tenant: Q is a member of E (on its own server S2) and of C (on no server), never of this server's org.
+    const q = await asGlobal(async () => {
+      const orgE: any = await createTestOrg({ slug: `ten-e-${randomBytes(3).toString('hex')}` } as any)
+      const orgC: any = await createTestOrg({ slug: `ten-c-${randomBytes(3).toString('hex')}` } as any)
+      const person: any = await Identity.create({ email: `q-${randomBytes(3).toString('hex')}@other.test`, firstName: 'Q', lastName: 'Y', password: await Bun.password.hash(GLOBAL_PW), passwordSetBy: 'self' })
+      const qE: any = await createTestUser(orgE._id, { role: 'admin', identityId: person._id, email: person.email, operatorCode: '0101' } as any)
+      await createTestUser(orgC._id, { role: 'admin', identityId: person._id, email: person.email, operatorCode: '0102' } as any)
+      const stub2 = makeNodeStub()
+      const { code } = await mintNodeEnrollmentCode(String(orgE._id), String(qE._id))
+      await enrollNode({ ...nodeEnrollBody(stub2, ENROLL), code } as any, [ENROLL])
+      const verifier = await Bun.password.hash(PIN, { algorithm: 'argon2id' })
+      const setAt = new Date(Date.now() - 60_000)
+      for (const org of [orgE, orgC]) await OnpremCredential.create({ identityId: person._id, orgId: org._id, kind: 'pin', verifier, tvAtSet: 0, setAt })
+      return { iid: String(person._id), e: String(orgE._id), c: String(orgC._id), s2: stub2.nodeId }
+    })
+    expect(q.s2).not.toBe(m.nodeId)
+    const before = await liveRowsOf(q.iid)
+    expect(before).toEqual([`${q.c}:live`, `${q.e}:live`].sort())
+    // This server names Q for its own org: refused, with the answer an unknown person gets.
+    expect(await sendAs(m, [aRemovalOf(q.iid, m.orgId), aRemovalOf('aaaaaaaaaaaaaaaaaaaaaaaa', m.orgId)]))
+      .toEqual([{ outcome: 'refused', code: 'not_a_member' }, { outcome: 'refused', code: 'not_a_member' }])
+    expect(await liveRowsOf(q.iid)).toEqual(before)
+    expect(await OnpremCredential.countDocuments({ orgId: m.orgId })).toBe(0)
+  })
+
+  it('mend 6, ruling 1: a person whose membership just ended still removes at the till, on every server', async () => {
+    const m = await aLinkedServerWithAPin()
+    expect(await m.up()).toBe('sent')
+    const cId = await asGlobal(async () => {
+      const org: any = await createTestOrg({ slug: `none-${randomBytes(3).toString('hex')}` } as any)
+      await createTestUser(org._id, { role: 'admin', identityId: m.identity._id, email: m.identity.email, operatorCode: '0010' } as any)
+      await OnpremCredential.create({ identityId: m.identity._id, orgId: org._id, kind: 'pin', verifier: await Bun.password.hash(PIN, { algorithm: 'argon2id' }), tvAtSet: 0, setAt: new Date(Date.now() - 60_000) })
+      return String(org._id)
+    })
+    expect(await liveRowsOf(m.iid)).toEqual([`${cId}:live`, `${m.orgId}:live`].sort())
+    await User.collection.updateOne({ identityId: oid(m.iid), orgId: oid(m.orgId) } as any, { $set: { isActive: false } })
+    await removePin(m.iid)
+    const answers: unknown[] = []
+    expect(await m.up(answersTo(m, answers))).toBe('sent')
+    expect(answers).toEqual([[{ outcome: 'removed' }]])
+    expect(await liveRowsOf(m.iid)).toEqual([`${cId}:removed`, `${m.orgId}:removed`].sort())
+    expect(((await NodeState.findById('credential-up').lean()) as any).value.removals).toEqual([])
+  })
+
+  it('mend 6, ruling 3: a removal on the account page whose rows are all of orgs no server holds still wins over an older PIN sent up', async () => {
+    // The PIN is set at the till; before it goes up, the person removes their PIN on lgrai.app, which held one only for
+    // C, an org no server holds: outside the register's rows, so mend 5 read no removal there and took the older PIN.
+    const m = await aLinkedServerWithAPin()
+    const cId = await asGlobal(async () => {
+      const org: any = await createTestOrg({ slug: `none-${randomBytes(3).toString('hex')}` } as any)
+      await createTestUser(org._id, { role: 'admin', identityId: m.identity._id, email: m.identity.email, operatorCode: '0010' } as any)
+      await OnpremCredential.create({ identityId: m.identity._id, orgId: org._id, kind: 'pin', verifier: await Bun.password.hash(PIN, { algorithm: 'argon2id' }), tvAtSet: 0, setAt: new Date(Date.now() - 60_000) })
+      return String(org._id)
+    })
+    await new Promise(r => setTimeout(r, 20))
+    const removed = await asGlobal(async () => (await (await call(m.app, 'DELETE', `/api/auth/onprem/${m.orgId}/pin`, m.session)).json()).removed)
+    expect(removed).toBe(true)
+    expect(await liveRowsOf(m.iid)).toEqual([`${cId}:removed`])
+    const answers: unknown[] = []
+    expect(await m.up(answersTo(m, answers))).toBe('sent')
+    expect(answers).toEqual([[{ outcome: 'refused', code: 'removed' }]])
+    expect(await OnpremCredential.countDocuments({ identityId: m.iid, removedAt: { $exists: false } })).toBe(0)
+    expect(await LocalCredential.countDocuments({ identityId: m.iid })).toBe(0)
+    expect(await pinCloudOf(m.iid)).toBe('removed_on_lgrai')
+  })
+
+  /**
+   * Mend 6, ruling 4: a write to the org's row lands between lgrai.app's judging of a PIN and its write (the upsert's
+   * duplicate key). `landing` is that write, made as the PIN's write goes.
+   */
+  const withAWriteLanding = async <T>(landing: () => Promise<unknown>, f: () => Promise<T>): Promise<T> => {
+    const model: any = OnpremCredential
+    const original = model.updateOne
+    let once = false
+    model.updateOne = function (this: unknown, ...args: any[]) {
+      if (once || !args[2]?.upsert || !args[1]?.$set?.srcSetAt) return original.apply(model, args)
+      once = true
+      return { exec: async () => { await landing(); return original.apply(model, args).exec() } }
+    }
+    try {
+      return await f()
+    } finally {
+      model.updateOne = original
+    }
+  }
+
+  it('mend 6, ruling 4: a write landing during the judging is answered as the judging answers: a removal wins, a newer live PIN is kept_newer', async () => {
+    const m = await aLinkedServerWithAPin()
+    const verifier = await Bun.password.hash(PIN, { algorithm: 'argon2id' })
+    const ahead = () => new Date(Date.now() + 60_000)
+    // A removal on the account page lands: `removed`, and the PIN goes here too.
+    const answers: unknown[] = []
+    await withAWriteLanding(
+      () => OnpremCredential.collection.insertOne({ identityId: oid(m.iid), orgId: oid(m.orgId), kind: 'pin', tvAtSet: 0, setAt: ahead(), removedAt: ahead() } as any),
+      async () => expect(await m.up(answersTo(m, answers))).toBe('sent'),
+    )
+    expect(answers).toEqual([[{ outcome: 'refused', code: 'removed' }]])
+    expect(await LocalCredential.countDocuments({ identityId: m.iid })).toBe(0)
+    // A newer PIN the feed delivers live lands: `kept_newer`, and the feed brings it.
+    await OnpremCredential.deleteMany({ identityId: m.iid })
+    await setPin(m.iid, GLOBAL_PW, SERVER_PIN)
+    answers.length = 0
+    await withAWriteLanding(
+      () => OnpremCredential.collection.insertOne({ identityId: oid(m.iid), orgId: oid(m.orgId), kind: 'pin', verifier, tvAtSet: 0, setAt: ahead() } as any),
+      async () => expect(await m.up(answersTo(m, answers))).toBe('sent'),
+    )
+    expect(answers).toEqual([[{ outcome: 'kept_newer' }]])
+    expect(await pinCloudOf(m.iid)).toBe('cloud_newer')
+  })
+
+  it('mend 6, ruling 4: a newer row the feed delivers dead (set at an older version) is no PIN: the PIN set here replaces it, never kept_newer', async () => {
+    const m = await aLinkedServerWithAPin(false)
+    // lgrai.app's row of the shop, set a minute ahead at version 0; then the person signs out everywhere (version 1).
+    await asGlobal(async () => OnpremCredential.create({ identityId: m.identity._id, orgId: m.orgId, kind: 'pin', verifier: await Bun.password.hash(PIN, { algorithm: 'argon2id' }), tvAtSet: 0, setAt: new Date(Date.now() + 60_000) }))
+    await Identity.collection.updateOne({ _id: oid(m.iid) } as any, { $inc: { tokenVersion: 1 } })
+    await setPin(m.iid, GLOBAL_PW, SERVER_PIN)
+    const answers: any[] = []
+    expect(await m.up(answersTo(m, answers))).toBe('sent')
+    expect(answers.map(a => a.map((r: any) => r.outcome))).toEqual([['taken']])
+    const kept: any = await OnpremCredential.findOne({ identityId: m.iid, orgId: m.orgId }).select('+verifier').lean()
+    expect([kept.tvAtSet, await Bun.password.verify(SERVER_PIN, kept.verifier)]).toEqual([1, true])
+    expect(await pinCloudOf(m.iid)).toBe('held')
+    await m.down()
+    expect(await signsIn(m.orgId, '0007', SERVER_PIN)).toBe(m.identity.email)
+  })
 })
 
 describe('#1444: a person with no password proves an on-prem credential with a code mailed to their proven address', () => {

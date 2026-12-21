@@ -18,7 +18,11 @@ import type { CredentialChange, UpResult } from './onprem-credentials.service.js
  * ⚠ Mend 5 (ruling 1, the fifth review's P13b): **a removal takes EVERY live row of the person and kind**, the rows of an
  * org no server holds today included (`every`): such a row is still the person's credential, and the org comes back to a
  * server (a move to one, a server registered for it again), whose feed then delivered the removed PIN back to its till.
- * Removing more is never a security fault. Only the judging of a PIN sent up reads the register's rows alone.
+ * ⚠ Mend 6 (ruling 1, the sixth review's rv6): **only a server the person is tied to removes**, one holding an org of
+ * which the person has a membership in ANY state (`receiveOne` refuses any other `not_a_member` before it calls
+ * `removeOne`): a removal reaching every org of the person is the person's own act, at a till of theirs, never a
+ * server's over a stranger. Only the judging of a PIN sent up reads the register's rows alone; its "a removal wins"
+ * reads every row's `removedAt` (mend 6, ruling 3).
  */
 
 /** One row of a person's register, as `personPinState` reads it. */
@@ -29,8 +33,13 @@ export interface PersonRegister {
   rows: RegisterRow[]
   /** Every row of the person and kind, whatever its org: what a removal takes (mend 5, ruling 1). */
   every: RegisterRow[]
-  /** Of the register's rows, the newest `setAt` of a live row and the newest `removedAt` (`-Infinity` for none). */
+  /** Of the register's rows, the newest `setAt` of a live row (`-Infinity` for none). */
   live: number
+  /**
+   * The newest `removedAt` of EVERY row of the person and kind (`-Infinity` for none). ⚠ Mend 6 (ruling 3): over `every`,
+   * as a removal takes `every`: a removal whose rows are all of orgs no server holds today is still the person's newest
+   * act, and a PIN sent up from before it is refused `removed`.
+   */
   removed: number
   /** The person's newest act of any row (`every`): a set or a removal on the account page is dated after it. */
   newest: number
@@ -86,9 +95,9 @@ export async function personPinState(identityId: string, kind: OnpremCredentialK
     }
     return { live, removed }
   }
-  const { live, removed } = newestOf(rows)
+  const { live } = newestOf(rows)
   const any = newestOf(all)
-  return { rows, every: all, live, removed, newest: Math.max(any.live, any.removed) }
+  return { rows, every: all, live, removed: any.removed, newest: Math.max(any.live, any.removed) }
 }
 
 /**
@@ -121,6 +130,8 @@ export async function removeFromRegister(identityId: string, kind: OnpremCredent
  * had replaced at that till) was delivered back and worked there again. Clamped, it removes every live row up to the
  * clamped bound, so that PIN goes too, and nothing is dated past the clamp.
  * ⚠ Mend 5 (ruling 1): it takes every live row of the PERSON (`every`), an org no server holds today included.
+ * ⚠ Mend 6 (ruling 1): so it is called only for a person tied to the sending server (a membership, in any state, of an
+ * org it holds): `receiveOne` refuses any other `not_a_member` first. Never call it without that check.
  */
 export async function removeOne(
   it: CredentialChange,

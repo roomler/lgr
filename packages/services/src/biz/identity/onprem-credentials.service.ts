@@ -651,12 +651,22 @@ async function receiveOne(node: any, key: { privateKey: string }, raw: unknown, 
     User.distinct('orgId', { identityId: it.iid, orgId: { $in: node.orgIds ?? [] }, isActive: true }).exec(),
   ])
   const memberOf = new Set(memberOrgs.map(String))
+  // Known limit (mend 6, ruling 4): the person and their memberships are read once per item, so a membership that ends,
+  // or a version that moves, in the milliseconds between this read and the write below is judged as it was read.
   // ⚠ Mend 5 (ruling 3): a row this server's feed DELIVERS LIVE (the feed's own predicate): only such a newer PIN makes
   // it yield (`kept_newer`). One of an org it holds that the feed delivers dead (the membership ended, the version moved)
   // brings nothing, and the PIN that yielded to it was lost (the fifth review's P15).
   const delivered = (r: RegisterRow) => feedDeliversLive(node, r, person, o => memberOf.has(o))
   const time = (d: unknown) => (d ? new Date(d as Date).getTime() : Number.NaN)
-  if (it.sealed === null) return removeOne(it, register, filter, at, offset, now, delivered)
+  if (it.sealed === null) {
+    // ⚠ Mend 6 (ruling 1, the sixth review's rv6): a server removes only for a person TIED to it, one with a membership,
+    // in ANY state, of an org it holds. A removal takes every live row of the person, in every org (`removeOne`), so
+    // without this any server removed any stranger's PIN by naming them. An ended membership still counts: the person
+    // whose membership just ended removes their PIN at the till, and that removal reaches every server. The same answer
+    // as a PIN's: it says nothing of who exists.
+    if (!(await User.exists({ identityId: it.iid, orgId: { $in: node.orgIds ?? [] } }))) return refuse('not_a_member')
+    return removeOne(it, register, filter, at, offset, now, delivered)
+  }
   // A PIN (not a removal) dated past lgrai.app's now plus 5 min is refused: it stays at its server (`clock_ahead`).
   if (shifted > now.getTime() + UP_CLOCK_SKEW_MS) return refuse('future_set_at')
   // One answer for a person lgrai.app does not know and for one who is not a member: it says nothing of who exists.
@@ -681,7 +691,9 @@ async function receiveOne(node: any, key: { privateKey: string }, raw: unknown, 
   // ⚠ A removal wins a tie, and a removal that named this PIN wins whatever the clocks: the PIN itself sent again (an
   // answer that was lost, a replay) never brings it back (mend 1, ruling 1b; mend 3, ruling 2). Mend 2 (ruling 3): the
   // server deletes its PIN on this answer, as the newest act, the removal, says.
-  if (register.removed >= keep || register.rows.some(r => r.removedAt && isThis(r))) return refuse('removed')
+  // ⚠ Mend 6 (ruling 3): read over EVERY row of the person (`register.removed`, `every`), as the removal itself takes
+  // them: a removal whose rows are all of orgs no server holds today is still the newest act.
+  if (register.removed >= keep || register.every.some(r => r.removedAt && isThis(r))) return refuse('removed')
   // ⚠ Mend 3 (ruling 1): taken only when newer than every other PIN of the register that this server's feed delivers, a
   // tie going to the one held: `kept_newer` says the feed brings that newer one, and the PIN here yields to it. ⚠ Mend 4,
   // found by the order test: a newer PIN of an org on ANOTHER server only (no row of it reaches this one) does not count.
@@ -689,20 +701,31 @@ async function receiveOne(node: any, key: { privateKey: string }, raw: unknown, 
   if (register.rows.some(r => !r.removedAt && !isThis(r) && delivered(r) && time(r.setAt) >= keep)) return { outcome: 'kept_newer' }
   const own = register.rows.find(r => String(r.orgId) === it.org)
   if (own && !own.removedAt && isThis(own) && own.tvAtSet === it.tv) return { outcome: 'held', at: new Date(time(own.setAt)).toISOString() }
+  const write = { $set: { verifier, tvAtSet: it.tv, setAt: new Date(keep), srcSetAt: new Date(sent) }, $unset: { removedAt: 1 } }
+  const taken: UpResult = { outcome: 'taken', at: new Date(keep).toISOString() }
   try {
     // As the account page keeps one: the verifier, the version it was set at, when. The filter holds the rules above
     // against a write to this row that landed in between, a removal's tie included (`$lt`).
     await OnpremCredential.updateOne(
       { ...filter, setAt: { $lte: new Date(keep) }, $or: [{ removedAt: { $exists: false } }, { removedAt: { $lt: new Date(keep) } }] },
-      { $set: { verifier, tvAtSet: it.tv, setAt: new Date(keep), srcSetAt: new Date(sent) }, $unset: { removedAt: 1 } },
+      write,
       { upsert: true },
     ).exec()
-    return { outcome: 'taken', at: new Date(keep).toISOString() }
+    return taken
   } catch (e: any) {
-    // A newer one landed between the read and the write.
-    if (e?.code === 11000) return { outcome: 'kept_newer' }
-    throw e
+    if (e?.code !== 11000) throw e
   }
+  // The org's row holds a newer PIN or a removal at or after this one (or one landed since the read). ⚠ Mend 6 (ruling 4):
+  // answered as the judging above answers, never `kept_newer` blindly: a removal at or after this PIN wins (`removed`); a
+  // newer PIN counts only when this server's feed delivers it LIVE (`feedDeliversLive`), since `kept_newer` makes the PIN
+  // here yield to it. A row the feed delivers dead (set at an older version) is no PIN: this one replaces it, by the row
+  // as read, as the judging above already took it; a write that landed in between is judged next round (`raced`).
+  const row = await OnpremCredential.findOne(filter, { orgId: 1, setAt: 1, removedAt: 1, srcSetAt: 1, tvAtSet: 1 }).lean<RegisterRow>()
+  if (!row) return refuse('raced')
+  if (row.removedAt && time(row.removedAt) >= keep) return refuse('removed')
+  if (!row.removedAt && delivered(row) && time(row.setAt) >= keep) return { outcome: 'kept_newer' }
+  const asRead = { _id: row._id, setAt: row.setAt, removedAt: row.removedAt ?? { $exists: false } }
+  return (await OnpremCredential.updateOne(asRead, write).exec()).modifiedCount ? taken : refuse('raced')
 }
 
 export type UpRound = 'idle' | 'nothing' | 'unreachable' | 'cloud_too_old' | 'bad_seal' | 'refused' | 'sent'
@@ -849,7 +872,8 @@ export async function credentialUpPass(
   let cloudNewer = false
   from.forEach((f, i) => {
     const r = body.results[i]
-    const retry = !r || (r.outcome === 'refused' && r.code === 'unopened')
+    // `raced` (mend 6, ruling 4): another write to the org's row landed during lgrai.app's judging: judged again next round.
+    const retry = !r || (r.outcome === 'refused' && (r.code === 'unopened' || r.code === 'raced'))
     if (f.pin) {
       if (retry) again.add(f.pin)
       else if (r.outcome === 'taken' || r.outcome === 'held') { if (!tookAt.has(f.pin)) tookAt.set(f.pin, cloudAtOf(r.at, f.pin.setAt)) }
