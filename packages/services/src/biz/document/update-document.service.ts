@@ -7,7 +7,7 @@ import { grantOf } from '../access/evaluate.js'
 import { keepStoredTrails } from '../access/price-trails.js'
 import { createAuditEntry, diffChanges } from '../audit-log.service.js'
 import { CashSaleInvoiceError, checkInvoiceForCashSaleEdit, liveInvoiceNumbersFor } from '../cash-sale-invoice.service.js'
-import { settlesOnIssue, syncCashSettlement } from '../cash-settlement.service.js'
+import { settleWithin, settlesOnIssue, withEntryUndo, type Settled } from '../cash-settlement.service.js'
 import { isImmutableRegisterDocument, partyMovesAlone, REGISTER_DOCUMENT_IMMUTABLE } from '../cash-register/immutability.js'
 import { DOCUMENT_CHANGED, DOCUMENT_CLAIMED, freezeRefusal, owedByMovingToDelivery } from '../cash-register/payment-receipt.service.js'
 import { movesPrintedMoney } from '../cash-register/receipt-lines.js'
@@ -245,6 +245,25 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
   }
   const guarded = Object.keys(deliveryGuard).length > 0
 
+  // An issued invoice edited to cash (or its total changed while cash) is paid; one edited away from cash gives back the
+  // payment that rule recorded. A debit note the same, and a credit note its refund. Drafts are untouched.
+  // ⚠ FR-23: where LGR prints the rule does not settle. That money goes through the payment action, which prints, and an
+  // edit must not take it silently. An imported document never prints, so the rule stays its own.
+  // ⚠ #1467 mend: the edit's write and that settlement are ONE transaction (`withEntryUndo`). Before, the edit was saved
+  // first, and when the withdrawn payment's entry could not be undone the answer said the invoice "was left as it was"
+  // while its new method stood beside the old payment.
+  const settling = settlesOnIssue(existing) && existing.status !== 'draft'
+  const settles = settling ? await ruleSettles(orgId, { ...existing, ...body }) : false
+  let settlement: Settled | undefined
+  const writeIssued = (where: Record<string, unknown>): Promise<any> => !settling
+    ? r.invoices.updateInOrg(id, orgId, body, where)
+    : withEntryUndo({ orgId, number: existing.invoiceNumber }, async (session, undo) => {
+      settlement = undefined
+      const written = await r.invoices.updateInOrg(id, orgId, body, where, { session })
+      if (written) settlement = await settleWithin(orgId, id, user.id, { settles }, { session, undo })
+      return written
+    })
+
   let updated: any
   if (Array.isArray(productUpdates) && productUpdates.length > 0) {
     if (!(existing.type === 'invoice' && existing.direction === 'incoming')) {
@@ -289,7 +308,7 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
     // here, past its own write: nothing stands on this document until its receipt does, and an
     // edit in that gap printed 36 for a receipt of 24.
     const writing = new Date()
-    updated = await r.invoices.updateInOrg(id, orgId, body, {
+    updated = await writeIssued({
       'receiptHolds.0': { $exists: false }, amountPaid: existing.amountPaid ?? null, $and: [issueLeaseFree(writing), notBeingVoided(writing)],
       ...deliveryGuard,
     })
@@ -302,12 +321,14 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
       return refuse(409, { ...(isBeingVoided(now) ? DOCUMENT_CLAIMED : DOCUMENT_CHANGED) })
     }
   } else {
-    updated = await r.invoices.updateInOrg(id, orgId, body, deliveryGuard)
+    updated = await writeIssued(deliveryGuard)
     // FR-35: a delivery was made or reversed while this edit was on its way; what it was checked against is gone.
     if (!updated && guarded) return refuse(409, { ...DOCUMENT_CHANGED })
   }
 
   createAuditEntry({ orgId, userId: user.id, action: 'update', module: 'invoicing', entityType: 'invoice', entityId: id, entityName: updated?.invoiceNumber || existing?.invoiceNumber, changes: diffChanges(existing, updated) })
+  // What the settlement says once it is committed: its audit entry and its event, after the edit's.
+  settlement?.after?.()
 
   // #1365: the movements the document booked itself are booked again as its lines say now. The document is saved by now,
   // and what could refuse was refused above: a failure here is logged, and the next save of its lines puts it right.
@@ -344,18 +365,9 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
   await retakeDocumentPrices(orgId, updated || existing, user.id)
     .catch(e => logger.warn({ orgId, documentId: id, err: e?.message }, 'movement-prices: the movements kept the prices they had'))
 
-  // An issued invoice edited to cash (or its total changed while cash) is paid; one edited
-  // away from cash gives back the payment that rule recorded. A debit note the same, and a
-  // credit note its refund. Drafts are untouched.
-  // ⚠ FR-23: where LGR prints the rule does not settle. That money goes through the payment
-  // action, which prints, and an edit must not take it silently. An imported document never
-  // prints, so the rule stays its own.
-  let settled = false
-  if (settlesOnIssue(existing) && existing.status !== 'draft') {
-    const settlement = await syncCashSettlement(orgId, id, user.id, { settles: await ruleSettles(orgId, updated ?? existing) })
-    settled = settlement.action !== 'none'
-    if (settled) updated = await r.invoices.findOne({ id, orgId })
-  }
+  // The settlement ran in the edit's transaction (`writeIssued`, above): the document as it left it.
+  const settled = !!settlement && settlement.result.action !== 'none'
+  if (settled) updated = await r.invoices.findOne({ id, orgId })
   // Whatever that rule left alone: a bill, a draft, a document paid by bank. A cash sale owes
   // nothing, and an invoice for one is the service's above.
   const owes = existing.type !== 'cash_sale' && !existing.cashSaleRef?.cashSaleId

@@ -9,7 +9,7 @@ import { LEASE_MS, assertSameRequest, clientKeyIs, isDuplicateKey, takeLease, wa
 import { CASH_SALE_REF_ID } from './sale-counting.js'
 import { reverseInvoiceStockMovement } from './invoicing.service.js'
 import { RETIRED, retireAutomaticPayments, writeWithUndo } from './cash-settlement.service.js'
-import { voidDraftIn } from './accounting.service.js'
+import { voidDraftOrRefuse } from './accounting.service.js'
 import { freezeRefusal } from './cash-register/payment-receipt.service.js'
 import { releaseOrphanClaims } from './cash-register/register.service.js'
 import { leftByMethod, lineKey, returnedByLine } from './cash-register/storno-lines.js'
@@ -1058,15 +1058,15 @@ function handPaymentRefusal(inv: any): { statusCode: number; code: string; messa
 }
 
 /**
- * The invoice's OWN journal entries in `status`, what its issue posted (`invoice.posted`). Not its payments' (same
+ * The invoice's OWN journal entries in `status` (`standing`: not voided), what its issue posted. Not its payments' (same
  * `sourceId`; the automatic ones go with them, `retireAutomaticPayments`, and one entered by hand refuses the attach
  * first), nor a withdrawn payment's and its `retired:<id>` reversal (#1465), nor a shadow posting (FR-25 R3).
  */
-async function ownEntriesOf(orgId: string, inv: any, status: 'posted' | 'draft'): Promise<string[]> {
+async function ownEntriesOf(orgId: string, inv: any, status: 'posted' | 'draft' | 'standing', session?: import('mongoose').ClientSession): Promise<string[]> {
   const ofPayments = new Set((inv.payments || []).map((p: any) => idOf(p.journalEntryId)).filter(Boolean))
-  const rows: any[] = await JournalEntry.find({ orgId, sourceId: inv._id, ...BOOKS_LEDGER } as any, { _id: 1, status: 1, postingKey: 1 }).lean().exec()
+  const rows: any[] = await JournalEntry.find({ orgId, sourceId: inv._id, ...BOOKS_LEDGER } as any, { _id: 1, status: 1, postingKey: 1 }).session(session ?? null).lean().exec()
   for (const e of rows) if (String(e.postingKey ?? '').startsWith(RETIRED)) ofPayments.add(idOf(e._id)).add(e.postingKey.slice(RETIRED.length))
-  return rows.filter(e => e.status === status).map(e => idOf(e._id)).filter(id => !ofPayments.has(id))
+  return rows.filter(e => e.status === status || (status === 'standing' && e.status !== 'voided')).map(e => idOf(e._id)).filter(id => !ofPayments.has(id))
 }
 
 /**
@@ -1336,10 +1336,10 @@ export async function attachInvoiceToCashSale(orgId: string, actor: Actor, invoi
   const payments = mirroredPayments(cs, num(claimedDoc.total), paidOn)
   const csMovements = (await StockMovement.find({ orgId, invoiceId: cs._id } as any, { _id: 1 }).lean().exec()).map((x: any) => x._id)
   const replaced = (claimedDoc.payments || []).filter((p: any) => AUTO_PAYMENT_ORIGINS.has(p.origin))
-  // #1467: in one transaction with the undo of what it no longer has (`writeWithUndo`): the on-issue payments it had were
-  // the same money, their entries go with them; nothing of its own now (R0), its issue's draft is voided (a posted one was
-  // refused above), the link staying as the trail. Failed, it stays claimed, its lease let go: the attach resumes at once.
-  const done = await writeWithUndo({ orgId, number: inv.invoiceNumber }, session => Invoice.findOneAndUpdate(
+  // #1467: one transaction with the undo of what it no longer has: its on-issue payments' entries, its issue's draft (a
+  // draft posted meanwhile refuses it all). Failed, it stays claimed, its lease let go, and says so: the attach resumes.
+  const left = `${inv.invoiceNumber} is not attached yet (attach it again to finish), and its payments were left as they were`
+  const done = await writeWithUndo({ orgId, number: inv.invoiceNumber, left }, session => Invoice.findOneAndUpdate(
     { _id: inv._id, orgId, [CASH_SALE_REF_ID]: cs._id } as any,
     {
       $set: {
@@ -1352,7 +1352,7 @@ export async function attachInvoiceToCashSale(orgId: string, actor: Actor, invoi
     { new: true, session },
   ).lean().exec(), async session => {
     await retireAutomaticPayments(replaced, session)
-    for (const id of await ownEntriesOf(orgId, inv, 'draft')) await voidDraftIn(orgId, id, session, r)
+    for (const id of await ownEntriesOf(orgId, inv, 'standing', session)) await voidDraftOrRefuse(orgId, id, session, r)
   }).catch(async (e: unknown) => {
     await Invoice.updateOne({ _id: inv._id, orgId }, { $unset: { leaseUntil: 1, voidingUntil: 1 } }).exec()
     throw e

@@ -35,6 +35,7 @@ import { reportCapabilities } from './migrations/0031-report-capabilities.js'
 import { issueDateIsADay } from './migrations/0032-issue-date-is-a-day.js'
 import { bulgarianOrgsKeepSofiaTime } from './migrations/0033-bulgarian-orgs-keep-sofia-time.js'
 import { deliveriesFromCompanionNumbers } from './migrations/0034-deliveries-from-companion-numbers.js'
+import { movementReversalNamesItsOriginal } from './migrations/0035-movement-reversal-names-its-original.js'
 import FINGERPRINTS from './fingerprints.json' with { type: 'json' }
 
 /**
@@ -88,6 +89,7 @@ export const RELEASED: Migration[] = [
   issueDateIsADay,
   bulgarianOrgsKeepSofiaTime,
   deliveriesFromCompanionNumbers,
+  movementReversalNamesItsOriginal,
 ]
 
 /**
@@ -180,6 +182,8 @@ export const AT_A_RESTART: ReadonlySet<string> = new Set([
   '0033-bulgarian-orgs-keep-sofia-time',
   // FR-35 R7: it reads the documents' companion numbers by no time index, and the version before still prints new ones.
   '0034-deliveries-from-companion-numbers',
+  // #1467: it reads the movements by no time index, and the version before writes reversal entries that name nothing.
+  '0035-movement-reversal-names-its-original',
 ])
 
 /**

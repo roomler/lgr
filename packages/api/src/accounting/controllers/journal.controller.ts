@@ -3,7 +3,7 @@ import { AppAuthService } from '../auth/app-auth.service.js'
 import { getRepos } from 'services/context'
 import {
   deleteDraftEntry, ensureFiscalPeriod, JournalEntryRefusedError, OriginalHeldError, PeriodClosedError, postJournalEntry,
-  ReversalBeforeOriginalError, ReversalFollowsOriginalError, ReversalPostedError, voidJournalEntry,
+  ReversalBeforeOriginalError, ReversalFollowsOriginalError, ReversalStandsError, reversedIdOf, voidJournalEntry,
 } from 'services/biz/accounting.service'
 import { nextJournalEntryNumber } from 'services/biz/journal-number'
 import { dateLeavesNumberYear } from 'services/biz/number-year-lock'
@@ -284,6 +284,16 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
       // moment it is made and keeps it when posted, so a draft is held; a posted entry is not edited at all (above).
       const leaves = await dateLeavesNumberYear(orgId, existing.entryNumber, (existing as { date?: unknown }).date, fullBody.date)
       if (leaves) return status(422, leaves)
+      // #1467 mend: a reversal's lines are its original's, swapped (`createReversalEntry`): edited, it would undo what
+      // the original never booked. Its date may move (the post checks it is on or after its original's day).
+      const reversed = reversedIdOf(existing)
+      if (reversed && (fullBody.lines !== undefined || fullBody.totalDebit !== undefined || fullBody.totalCredit !== undefined)) {
+        const original = await r.journalEntries.findByIdInOrg(reversed, orgId)
+        return status(409, {
+          code: 'reversal_lines',
+          message: `This entry reverses ${original?.entryNumber ?? 'another entry'}: its lines are that entry's, swapped, and are not edited. Its date may be.`,
+        })
+      }
 
       const { rest, header } = splitHeader(fullBody)
       const body = rest as typeof fullBody
@@ -352,7 +362,7 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
     try {
       if (!(await deleteDraftEntry(orgId, id))) return status(400, { message: 'Can only delete draft entries' })
     } catch (err) {
-      if (err instanceof ReversalFollowsOriginalError) return status(409, { code: err.code, message: err.message })
+      if (err instanceof ReversalFollowsOriginalError || err instanceof ReversalStandsError) return status(409, { code: err.code, message: err.message })
       throw err
     }
 
@@ -396,16 +406,22 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
     if ((entry as any).status !== 'posted') return status(400, { message: 'Can only void posted entries' })
 
     let updated
+    const taken: NonNullable<Parameters<typeof voidJournalEntry>[2]> = []
     try {
-      updated = await voidJournalEntry(id)
+      updated = await voidJournalEntry(id, undefined, taken)
     } catch (err) {
-      // #1459: voiding takes the entry out of books someone closed. #1467: or undoes a second time what a posted reversal undid.
-      if (err instanceof PeriodClosedError || err instanceof ReversalPostedError) return status(409, { code: err.code, message: err.message })
+      // #1459: voiding takes the entry out of books someone closed (its own, or a posted reversal's that goes with it).
+      // #1467: a reversal is not voided on its own while its original is posted: the original's void takes it.
+      if (err instanceof PeriodClosedError || err instanceof ReversalFollowsOriginalError) return status(409, { code: err.code, message: err.message })
       if (err instanceof JournalEntryRefusedError) return status(400, { message: err.message })
       throw err
     }
 
     createAuditEntry({ orgId, userId: user.id, action: 'void', module: 'accounting', entityType: 'journal_entry', entityId: id, entityName: entry.entryNumber })
+    // #1467 mend: the posted reversals voided with it, each its own entry in the trail.
+    for (const reversal of taken) {
+      createAuditEntry({ orgId, userId: user.id, action: 'void', module: 'accounting', entityType: 'journal_entry', entityId: reversal.id, entityName: reversal.entryNumber, correlationId: id })
+    }
 
     return { journalEntry: updated }
   }, { isSignIn: true })
