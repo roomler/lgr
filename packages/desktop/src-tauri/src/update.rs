@@ -2152,9 +2152,9 @@ pub const LEARN_SECS: u64 = 60;
 /// - `own_turn` naming this turn: still held. Nothing said, keep refusing (`StillHeld`).
 /// - `turn_ended` naming it: dropped through `hub_ended` (its word once no installer runs, the
 ///   refusal lifted on its acknowledgement), as the second question's `turn_ended`.
-/// - `runs_version`, `not_offered`: answered past those two checks, so the hub holds neither: ended
+/// - `runs_version`, `not_offered`, `no_turn` (or a 404): answered past those two checks, so the hub holds neither: ended
 ///   here the same way (an admin's Release after End, or the turn gone some other way).
-/// - Anything else (no answer, a 404, `home_elsewhere`, a turn of another name): not known, asked
+/// - Anything else (no answer, `home_elsewhere`, a turn of another name): not known, asked
 ///   again after `LEARN_SECS`.
 pub fn learn_turn(hub: &dyn TurnHub, till: &dyn TurnTill, h: &HeldTurn) -> WayBack {
     if !till.learn_due(&h.turn) {
@@ -2168,7 +2168,15 @@ pub fn learn_turn(hub: &dyn TurnHub, till: &dyn TurnTill, h: &HeldTurn) -> WayBa
             till.lift_sales();
             WayBack::Ended
         }
+        // #1418 review 3, finding 1: `no_turn` too (the cloud's answer past its own-turn and ended-turn
+        // checks; a 404 from a hub before the turn reads the same) — safe, as the word still waits for
+        // no installer to run, and a hub that still holds the turn acts on that word.
         Ok(TurnAnswer::No { reason, .. }) if reason == RUNS_VERSION || reason == "not_offered" => {
+            till.hub_ended(&h.turn);
+            till.lift_sales();
+            WayBack::Ended
+        }
+        Ok(TurnAnswer::NoTurn) => {
             till.hub_ended(&h.turn);
             till.lift_sales();
             WayBack::Ended
@@ -4235,15 +4243,15 @@ mod turn_tests {
             assert_eq!(hub.count("ask"), 1);
             // `turn_ended` naming it, or an answer given past the hub's own-turn and ended-turn checks
             // (`runs_version`, `not_offered`): ended here, its word once no installer runs.
-            for ended in [ended_t1(), no(RUNS_VERSION, 60), no("not_offered", 60)] {
+            for ended in [ended_t1(), no(RUNS_VERSION, 60), no("not_offered", 60), Ok(TurnAnswer::NoTurn)] {
                 let t = cannot(h);
                 assert_eq!(take_way_back(&hub_of(ended.clone()), &t, h, "1.2.2"), WayBack::Ended, "{:?} {ended:?}", h.step);
                 assert!(t.did("hub ended T1"));
                 let mut s = TurnState { held: t.held(), ..Default::default() };
                 assert_eq!(s.decide("1.2.3", "", |_| true, T0), Next::Say(TurnWord::started("T1", "1.2.3")));
             }
-            // No answer, a 404, a turn of another name, `home_elsewhere`: not known, nothing changed.
-            for unknown in [Err("x".to_string()), Ok(TurnAnswer::NoTurn), no("home_elsewhere", 60), Ok(TurnAnswer::OwnTurn { turn: "T9".into(), version: "1.2.4".into(), step: HeldStep::Installing, legacy: false, back_to: None })] {
+            // No answer, a turn of another name, `home_elsewhere`: not known, nothing changed.
+            for unknown in [Err("x".to_string()), no("home_elsewhere", 60), Ok(TurnAnswer::OwnTurn { turn: "T9".into(), version: "1.2.4".into(), step: HeldStep::Installing, legacy: false, back_to: None })] {
                 let t = cannot(h);
                 assert_eq!(take_way_back(&hub_of(unknown.clone()), &t, h, "1.2.2"), WayBack::NotKnown, "{unknown:?}");
                 assert!(!t.did("hub ended T1") && t.held() == Some(h.clone()));
