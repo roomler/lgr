@@ -1351,6 +1351,40 @@ describe('B39: a PIN set at a linked server goes up to lgrai.app (FR-20.40)', ()
     expect(await OnpremCredential.countDocuments({ orgId: m.orgId })).toBe(0)
   })
 
+  it('mend 7, ruling 1 (rv7 G1): the tie is a membership of the org the removal names: an org the server still lists but is no longer home of ties no one', async () => {
+    const m = await aLinkedServerWithAPin(false)
+    // Q is a member of E (on its own server S2), of C (on no server) and of Y, which this server still LISTS (an old
+    // copy after Y moved back to lgrai.app) but is not home of; never of this server's org.
+    const q = await asGlobal(async () => {
+      const orgs: any[] = []
+      for (const slug of ['ten-e', 'ten-c', 'ten-y']) orgs.push(await createTestOrg({ slug: `${slug}-${randomBytes(3).toString('hex')}` } as any))
+      const [orgE, orgC, orgY] = orgs
+      const person: any = await Identity.create({ email: `q-${randomBytes(3).toString('hex')}@other.test`, firstName: 'Q', lastName: 'Y', password: await Bun.password.hash(GLOBAL_PW), passwordSetBy: 'self' })
+      const members: any[] = []
+      for (const [i, org] of orgs.entries()) members.push(await createTestUser(org._id, { role: 'admin', identityId: person._id, email: person.email, operatorCode: `010${i + 1}` } as any))
+      const stub2 = makeNodeStub()
+      const { code } = await mintNodeEnrollmentCode(String(orgE._id), String(members[0]._id))
+      await enrollNode({ ...nodeEnrollBody(stub2, ENROLL), code } as any, [ENROLL])
+      const verifier = await Bun.password.hash(PIN, { algorithm: 'argon2id' })
+      const setAt = new Date(Date.now() - 60_000)
+      for (const org of [orgE, orgC]) await OnpremCredential.create({ identityId: person._id, orgId: org._id, kind: 'pin', verifier, tvAtSet: 0, setAt })
+      await ServerNode.updateOne({ _id: m.nodeId }, { $addToSet: { orgIds: orgY._id } })
+      return { iid: String(person._id), e: String(orgE._id), c: String(orgC._id), y: String(orgY._id) }
+    })
+    const s1: any = await ServerNode.findById(m.nodeId).lean()
+    expect(s1.orgIds.map(String)).toContain(q.y)
+    expect(await OrgHome.countDocuments({ orgId: q.y, home: m.nodeId })).toBe(0)
+    const before = await liveRowsOf(q.iid)
+    expect(before).toEqual([`${q.c}:live`, `${q.e}:live`].sort())
+    // Named for this server's own org, where Q holds no membership: refused, every row stays, and no tombstone in it.
+    expect(await sendAs(m, [aRemovalOf(q.iid, m.orgId)])).toEqual([{ outcome: 'refused', code: 'not_a_member' }])
+    expect(await liveRowsOf(q.iid)).toEqual(before)
+    expect(await OnpremCredential.countDocuments({ orgId: m.orgId })).toBe(0)
+    // Named for Y itself: not this server's to name (`org_not_on_node`), so it removes nothing either.
+    expect(await sendAs(m, [aRemovalOf(q.iid, q.y)])).toEqual([{ outcome: 'refused', code: 'org_not_on_node' }])
+    expect(await liveRowsOf(q.iid)).toEqual(before)
+  })
+
   it('mend 6, ruling 1: a person whose membership just ended still removes at the till, on every server', async () => {
     const m = await aLinkedServerWithAPin()
     expect(await m.up()).toBe('sent')
@@ -1443,6 +1477,48 @@ describe('B39: a PIN set at a linked server goes up to lgrai.app (FR-20.40)', ()
     await Identity.collection.updateOne({ _id: oid(m.iid) } as any, { $inc: { tokenVersion: 1 } })
     await setPin(m.iid, GLOBAL_PW, SERVER_PIN)
     const answers: any[] = []
+    expect(await m.up(answersTo(m, answers))).toBe('sent')
+    expect(answers.map(a => a.map((r: any) => r.outcome))).toEqual([['taken']])
+    const kept: any = await OnpremCredential.findOne({ identityId: m.iid, orgId: m.orgId }).select('+verifier').lean()
+    expect([kept.tvAtSet, await Bun.password.verify(SERVER_PIN, kept.verifier)]).toEqual([1, true])
+    expect(await pinCloudOf(m.iid)).toBe('held')
+    await m.down()
+    expect(await signsIn(m.orgId, '0007', SERVER_PIN)).toBe(m.identity.email)
+  })
+
+  it('mend 7, ruling 2: a write landing between the re-read of the org\'s row and its replace is `raced`; the server sends the PIN again and the next round takes it', async () => {
+    const m = await aLinkedServerWithAPin(false)
+    // As above: lgrai.app's row of the shop is newer but dead (version 0, the person is at 1), so the PIN set here
+    // goes through the duplicate key, the re-read and the replace of that row as read.
+    await asGlobal(async () => OnpremCredential.create({ identityId: m.identity._id, orgId: m.orgId, kind: 'pin', verifier: await Bun.password.hash(PIN, { algorithm: 'argon2id' }), tvAtSet: 0, setAt: new Date(Date.now() + 60_000) }))
+    await Identity.collection.updateOne({ _id: oid(m.iid) } as any, { $inc: { tokenVersion: 1 } })
+    await setPin(m.iid, GLOBAL_PW, SERVER_PIN)
+    // The replace (no upsert, by the row's `_id`): another write to the row (still dead, dated later) lands first.
+    const model: any = OnpremCredential
+    const original = model.updateOne
+    let landed = 0
+    model.updateOne = function (this: unknown, ...args: any[]) {
+      if (landed || args[2]?.upsert || !args[0]?._id || !args[1]?.$set?.srcSetAt) return original.apply(model, args)
+      landed++
+      return { exec: async () => {
+        await OnpremCredential.collection.updateOne({ _id: args[0]._id } as any, { $set: { setAt: new Date(Date.now() + 90_000) } })
+        return original.apply(model, args).exec()
+      } }
+    }
+    const answers: any[] = []
+    try {
+      expect(await m.up(answersTo(m, answers))).toBe('sent')
+    } finally {
+      model.updateOne = original
+    }
+    expect(landed).toBe(1)
+    expect(answers).toEqual([[{ outcome: 'refused', code: 'raced' }]])
+    // Not answered for: the PIN stays here unmarked, and lgrai.app's row is the write that landed, untouched.
+    const here: any = await LocalCredential.findOne({ identityId: m.iid, kind: 'pin' }).lean()
+    expect([here.upAt ?? null, here.upRefused ?? null]).toEqual([null, null])
+    expect(((await OnpremCredential.findOne({ identityId: m.iid, orgId: m.orgId }).lean()) as any).tvAtSet).toBe(0)
+    // The next round sends it again, and lgrai.app judges it again: taken.
+    answers.length = 0
     expect(await m.up(answersTo(m, answers))).toBe('sent')
     expect(answers.map(a => a.map((r: any) => r.outcome))).toEqual([['taken']])
     const kept: any = await OnpremCredential.findOne({ identityId: m.iid, orgId: m.orgId }).select('+verifier').lean()

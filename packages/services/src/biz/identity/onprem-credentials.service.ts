@@ -664,7 +664,11 @@ async function receiveOne(node: any, key: { privateKey: string }, raw: unknown, 
     // without this any server removed any stranger's PIN by naming them. An ended membership still counts: the person
     // whose membership just ended removes their PIN at the till, and that removal reaches every server. The same answer
     // as a PIN's: it says nothing of who exists.
-    if (!(await User.exists({ identityId: it.iid, orgId: { $in: node.orgIds ?? [] } }))) return refuse('not_a_member')
+    // ⚠ Mend 7 (ruling 1, the seventh review's G1): the tie is a membership of the org the item NAMES (`it.org`, checked
+    // above as on this server and homed here; an honest server names only such orgs, `orgsHereOf`), never of any org
+    // the server lists: an org still listed but no longer homed here (moved back to lgrai.app, to another server, a move
+    // in flight) let a server remove the PIN of a person who was never a member of any org it is home of.
+    if (!(await User.exists({ identityId: it.iid, orgId: it.org }))) return refuse('not_a_member')
     return removeOne(it, register, filter, at, offset, now, delivered)
   }
   // A PIN (not a removal) dated past lgrai.app's now plus 5 min is refused: it stays at its server (`clock_ahead`).
