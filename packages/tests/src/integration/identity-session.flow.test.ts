@@ -395,3 +395,23 @@ describe('ending a person\'s sessions', () => {
     expect(JSON.stringify(me.body)).not.toContain('$argon2')
   })
 })
+
+describe('#1447: the org list says where the person is an Administrator', () => {
+  it('marks the orgs whose role is the Administrator, and no other: what a link naming its org decides by', async () => {
+    const [a, b] = [await org('adm-a'), await org('adm-b')]
+    const email = `adm-${seq}@x.test`
+    const identity = await Identity.create({ email, firstName: 'Per', lastName: 'Son', password: await Bun.password.hash(PW), passwordSetBy: 'self' })
+    for (const [o, role] of [[a, 'admin'], [b, 'manager']] as const) {
+      await createTestUser(o._id, { email, username: `adm-${seq}`, role, identityId: identity._id, password: await Bun.password.hash(OTHER_PW) } as any)
+    }
+    const res = await signInAs(email, PW)
+    expect(res.status).toBe(200)
+    const listed = await call('GET', '/auth/orgs', { token: res.body.token })
+    const bySlug = new Map(listed.body.orgs.map((o: any) => [o.slug, o]))
+    expect((bySlug.get(a.slug) as any).administrator).toBe(true)
+    expect('administrator' in (bySlug.get(b.slug) as any)).toBe(false)
+    // The sign-in's own list says the same.
+    expect(res.body.orgs.find((o: any) => o.slug === a.slug).administrator).toBe(true)
+    expect(res.body.orgs.find((o: any) => o.slug === b.slug).administrator).toBeUndefined()
+  })
+})

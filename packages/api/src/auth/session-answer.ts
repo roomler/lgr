@@ -29,6 +29,8 @@ export function orgList(memberships: Membership[], currentOrgId?: string) {
     current: m.org.id === currentOrgId,
     // B29: kept on its server, where the person signs in; absent for every other membership.
     ...(m.keptOnServer ? { keptOnServer: true } : {}),
+    // #1447: an Administrator there (the role is `all`); absent otherwise. What a link naming the org decides by.
+    ...(m.administrator ? { administrator: true } : {}),
   }))
 }
 

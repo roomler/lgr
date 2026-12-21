@@ -9,6 +9,11 @@
     <v-alert v-if="$route.query.canceled" type="info" closable class="mb-6">
       Checkout was canceled. No changes were made.
     </v-alert>
+    <!-- #1447: the link followed named another org, which this tab did not enter: this page is the current org's. -->
+    <v-alert v-if="orgLinkRefused" type="warning" class="mb-6" data-testid="billing-org-link-refused">
+      The link you followed is for another organization, which this tab did not open: a link takes only that
+      organization's Administrators there. This page is {{ org.name || 'the current organization' }}'s, and pays for it only.
+    </v-alert>
 
     <!-- Current Plan -->
     <v-card variant="outlined" class="mb-8 pa-6">
@@ -103,6 +108,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { getOrg } from 'ui-shared/session/session'
+import { ORG_LINK_REFUSED_PARAM } from 'ui-shared/session/org-link'
 
 const route = useRoute()
 
@@ -128,6 +134,8 @@ const portalLoading = ref(false)
 const checkoutLoading = ref<string | null>(null)
 
 const org = computed<Record<string, any>>(() => getOrg() ?? {})
+/** #1447: a link naming another org was followed, and the tab stayed in this one (`follow-org-link.ts`). */
+const orgLinkRefused = computed(() => !!route.query[ORG_LINK_REFUSED_PARAM])
 
 const subscription = computed(() => {
   return org.value?.subscription || {}

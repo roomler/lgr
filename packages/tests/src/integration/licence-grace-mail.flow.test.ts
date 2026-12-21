@@ -62,7 +62,7 @@ function fakeSendGrid(status: () => number = () => 202): Mail[] {
  * An org on a linked server, homed there, with two admins, a manager and a switched-off admin. Its pilot ran until
  * `until` (the whole of that UTC day), and global signed the server's licence for it, as the uplink does.
  */
-async function linkedOrg(opts: { locale?: string; timezone?: string; until: string; name?: string; node?: string; home?: string | null }) {
+async function linkedOrg(opts: { locale?: string; timezone?: string; until: string; name?: string; node?: string; home?: string | null; thirdAdmin?: boolean }) {
   ;(config.node as any).role = 'global'
   const org = await createTestOrg({ name: opts.name ?? 'Shop Ltd', settings: { locale: opts.locale ?? 'bg', timezone: opts.timezone ?? 'Europe/Sofia' } } as any)
   const orgId = String(org._id)
@@ -71,6 +71,8 @@ async function linkedOrg(opts: { locale?: string; timezone?: string; until: stri
   await createTestUser(org._id as any, { role: 'admin', email: `second-${tag}@shop.test` } as any)
   await createTestUser(org._id as any, { role: 'manager', email: `manager-${tag}@shop.test` } as any)
   await createTestUser(org._id as any, { role: 'admin', email: `gone-${tag}@shop.test`, isActive: false } as any)
+  // #1447: a third active admin, before the org leaves for its server (global then writes none of its people).
+  if (opts.thirdAdmin) await createTestUser(org._id as any, { role: 'admin', email: `third-${tag}@shop.test` } as any)
   const node = opts.node ?? NODE
   if (!(await ServerNode.exists({ _id: node }))) {
     await ServerNode.create({ _id: node, name: `Server ${node.slice(-4)}`, installationId: `inst-${node}`, publicKey: 'AAAA', orgIds: [org._id], enrolledAt: new Date() })
@@ -203,7 +205,7 @@ describe('B38: the grace mail goes once a day in the grace, and never outside it
     expect(await graceMailTick(sofia('2026-03-10'))).toEqual({ checked: 0, due: 0, sent: 0 })
     expect(sent.length).toBe(0)
 
-    // An air-gapped server never registers, so no `ServerNode` has its id: even with global's home record naming it
+    // A server air-gapped from the start never registers, so no `ServerNode` has its id (one linked once keeps it, #1447): even with global's home record naming it
     // (the org moved there by file) and a licence global signed for it, its org gets nothing.
     ;(config.node as any).role = 'global'
     await clearCollections()
@@ -363,5 +365,116 @@ describe('B38 mend 1: only orgs whose HOME is a linked server, and the mail name
     await ServerNode.updateOne({ _id: NODE }, { $set: { status: 'revoked' }, $pull: { orgIds: orgId } })
     expect((await graceMailTick(sofia('2026-03-10'))).sent).toBe(1)
     expect(sent.length).toBe(2)
+  })
+})
+
+describe('#1447: an overtaken send is not sent twice, and the pay link names the org', () => {
+  it('a send stalled past the 30 minutes: the takeover mails only the admins not yet recorded, three mails in all', async () => {
+    const { orgId } = await linkedOrg({ until: '2026-03-01', locale: 'en', thirdAdmin: true })
+    const start = sofia('2026-03-10')
+    const calls: string[] = []
+    let taken: { sent: number } | undefined
+    // A's first send stalls 31 minutes (a send that hung, a paused pod); meanwhile B ticks, and takes the claim over.
+    const sendB = async (m: { to: string }) => { calls.push(`B:${m.to}`); return { ok: true as const } }
+    const sendA = async (m: { to: string }) => {
+      calls.push(`A:${m.to}`)
+      if (!taken) {
+        const later = new Date(start.getTime() + 31 * 60_000)
+        taken = await graceMailTick(later, sendB, () => later)
+      }
+      return { ok: true as const }
+    }
+    const a = await graceMailTick(start, sendA, () => start)
+    expect(taken!.sent).toBe(1)
+    // A stops at its next send: the claim is no longer its own. It reports nothing sent and settles nothing.
+    expect(a.sent).toBe(0)
+    expect(calls.length).toBe(3)
+    expect(calls.filter(c => c.startsWith('A:')).length).toBe(1)
+    const to = calls.map(c => c.slice(2)).sort()
+    expect(new Set(to).size).toBe(3) // each admin once
+    const row: any = await LicenceGrace.findById(orgId).lean()
+    expect(row.mailedDay).toBe('2026-03-10')
+    expect(row.claim).toBeUndefined()
+    // B's trace: its two sends, and the one an earlier claim recorded, which B did not send.
+    expect(row.lastMail.status).toBe('partial')
+    expect(row.lastMail.recipients.filter((r: any) => r.ok).length).toBe(2)
+    expect(row.lastMail.recipients.filter((r: any) => r.earlierClaim).map((r: any) => r.email)).toEqual([calls[0]!.slice(2)])
+  })
+
+  it('a sender killed mid-list: the takeover mails only the rest, and the admin whose send never finished gets none that day', async () => {
+    const { orgId } = await linkedOrg({ until: '2026-03-01', locale: 'en', thirdAdmin: true })
+    const start = sofia('2026-03-10')
+    const byA: string[] = []
+    let killed!: () => void
+    const atKill = new Promise<void>(r => { killed = r })
+    // A's second send never returns: the process died there.
+    const sendA = (m: { to: string }) => {
+      byA.push(m.to)
+      if (byA.length === 2) { killed(); return new Promise<never>(() => {}) }
+      return Promise.resolve({ ok: true as const })
+    }
+    void graceMailTick(start, sendA as any, () => start)
+    await atKill
+    const recorded: any = await LicenceGrace.findById(orgId).lean()
+    expect([...recorded.claim.sent].sort()).toEqual([...byA].sort())
+
+    // Within the 30 minutes nobody sends over it; after them the takeover mails only the third.
+    const byB: string[] = []
+    const sendB = async (m: { to: string }) => { byB.push(m.to); return { ok: true as const } }
+    const soon = new Date(start.getTime() + 29 * 60_000)
+    expect((await graceMailTick(soon, sendB, () => soon)).sent).toBe(0)
+    const later = new Date(start.getTime() + GRACE_MAIL_STALE_CLAIM_MS + 60_000)
+    expect((await graceMailTick(later, sendB, () => later)).sent).toBe(1)
+    expect(byB.length).toBe(1)
+    expect(byA).not.toContain(byB[0])
+    const row: any = await LicenceGrace.findById(orgId).lean()
+    expect(row.mailedDay).toBe('2026-03-10')
+    expect(row.lastMail.recipients.filter((r: any) => r.earlierClaim).map((r: any) => r.email).sort()).toEqual([...byA].sort())
+    // And the day is done: another tick sends nothing.
+    expect((await graceMailTick(later, sendB, () => later)).sent).toBe(0)
+    expect(byB.length).toBe(1)
+  })
+
+  it('a live sender is never overtaken: each send refreshes the claim, so a slow list is not taken over at 30 minutes', async () => {
+    await linkedOrg({ until: '2026-03-01', locale: 'en', thirdAdmin: true })
+    const start = sofia('2026-03-10')
+    let t = start.getTime()
+    const clock = () => new Date(t)
+    const calls: string[] = []
+    let other = -1
+    const sendB = async (m: { to: string }) => { calls.push(`B:${m.to}`); return { ok: true as const } }
+    const sendA = async (m: { to: string }) => {
+      calls.push(`A:${m.to}`)
+      if (calls.length === 1) t += 20 * 60_000 // the first send takes 20 minutes
+      else if (calls.length === 2) {
+        t += 15 * 60_000 // the second 15: 35 minutes from the claim, 15 from its refresh
+        other = (await graceMailTick(new Date(t), sendB, clock)).sent
+      }
+      return { ok: true as const }
+    }
+    expect((await graceMailTick(start, sendA, clock)).sent).toBe(1)
+    expect(other).toBe(0)
+    expect(calls.length).toBe(3)
+    expect(calls.every(c => c.startsWith('A:'))).toBe(true)
+  })
+
+  it('a day every send of which was refused is given back whole: the next tick mails every admin again', async () => {
+    let code = 503
+    const sent = fakeSendGrid(() => code)
+    const { orgId } = await linkedOrg({ until: '2026-03-01' })
+    expect((await graceMailTick(sofia('2026-03-10', 10))).sent).toBe(0)
+    const row: any = await LicenceGrace.findById(orgId).lean()
+    expect(row.claim).toBeUndefined() // the recorded addresses go with the claim
+    code = 202
+    expect((await graceMailTick(sofia('2026-03-10', 11))).sent).toBe(1)
+    expect(sent.length).toBe(2)
+  })
+
+  it('the pay link opens the billing of THAT org: it names the org', async () => {
+    const sent = fakeSendGrid()
+    const { orgId } = await linkedOrg({ until: '2026-03-01' })
+    await graceMailTick(sofia('2026-03-10'))
+    expect(sent.length).toBe(2)
+    for (const m of sent) expect(m.html).toContain(`href="${config.email.appUrl}/settings/billing?orgId=${orgId}"`)
   })
 })
