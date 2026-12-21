@@ -25,6 +25,12 @@ export interface IIdpCode extends Document {
   codeChallenge: string
   /** How the person signed in to lgrai.app. */
   amr: string[]
+  /**
+   * #1426: the `tokenVersion` of the session that agreed (its `tv`). The redemption refuses a code whose person's version
+   * moved since (a password change, a proof or change of the address, a change of role): a session that had ended, but
+   * that the minute's cache (`session.service.ts#identityStillValid`) still honoured, gets no sign-in out of it.
+   */
+  tv?: number
   expiresAt: Date
   /** Set by the redemption's conditional update: two redemptions of one code cannot both win. */
   usedAt?: Date
@@ -41,6 +47,7 @@ const idpCodeSchema = new Schema<IIdpCode>(
     redirectUri: { type: String, required: true, maxlength: 400 },
     codeChallenge: { type: String, required: true },
     amr: [String],
+    tv: Number,
     expiresAt: { type: Date, required: true },
     usedAt: Date,
   },

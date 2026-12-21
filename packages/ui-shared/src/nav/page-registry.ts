@@ -25,6 +25,7 @@ export interface PageDef {
 /** Each app's base path, name, permission and colour. Every app is a module of the one SPA (FR-24.21). */
 export const APP_NAV_META: Record<string, { base: string; nameKey: string; permission: string; color: string }> = {
   invoicing: { base: '/invoicing', nameKey: 'apps.invoicing', permission: 'invoicing.read', color: '#2196f3' },
+  orders: { base: '/orders', nameKey: 'apps.orders', permission: 'invoicing.read', color: '#00897b' },
   inventory: { base: '/inventory', nameKey: 'apps.inventory', permission: 'inventory.read', color: '#ff9800' },
   accounting: { base: '/accounting', nameKey: 'apps.accounting', permission: 'accounting.read', color: '#4caf50' },
   payroll: { base: '/payroll', nameKey: 'apps.payroll', permission: 'payroll.read', color: '#9c27b0' },
@@ -35,6 +36,7 @@ export const APP_NAV_META: Record<string, { base: string; nameKey: string; permi
 /** FR-27: the capability that opens each app's first page, for `landingWithoutPortal`. */
 const APP_OPENED_BY: Readonly<Record<string, CapabilityId>> = {
   invoicing: 'sales-docs.view',
+  orders: 'orders.view',
   inventory: 'products.view',
   accounting: 'accounts.view',
   payroll: 'payroll-runs.view',
@@ -56,9 +58,6 @@ export const PAGE_REGISTRY: PageDef[] = [
   // FR-01: credit/debit notes merged into the sales/purchase document grids; their old
   // paths redirect, so stale favorites keep working while the rows themselves are gone.
   page('invoicing', '/invoices', 'nav.salesDocs', 'mdi-receipt-text-outline'),
-  page('invoicing', '/orders', 'nav.externalOrders', 'mdi-clipboard-list-outline'),
-  page('invoicing', '/internal-orders', 'nav.internalOrders', 'mdi-account-clock-outline'),
-  page('invoicing', '/reservations', 'nav.reservations', 'mdi-lock-clock'),
   page('invoicing', '/proforma', 'nav.proforma', 'mdi-file-document-outline'),
   page('invoicing', '/offer', 'nav.offers', 'mdi-file-sign'),
   page('invoicing', '/bills', 'nav.purchaseDocs', 'mdi-receipt-text'),
@@ -78,6 +77,11 @@ export const PAGE_REGISTRY: PageDef[] = [
   page('inventory', '/inventory-counts', 'nav.inventoryCount', 'mdi-clipboard-check'),
   // Stock levels, Inventory valuation and Opening stock are gone (FR-34.50): their old paths redirect, and a ★
   // pinned to one is remapped on load (LEGACY_PAGE_IDS).
+  // ── Orders & Deliveries (FR-35, #1437): Invoicing's Orders menu moved here; a ★ on an old path is remapped ──
+  page('orders', '/customer-orders', 'nav.internalOrders', 'mdi-account-clock-outline'),
+  page('orders', '/supplier-orders', 'nav.externalOrders', 'mdi-clipboard-list-outline'),
+  page('orders', '/reservations', 'nav.reservations', 'mdi-lock-clock'),
+  page('orders', '/deliveries', 'nav.deliveries', 'mdi-truck-delivery-outline'),
   // ── New documents (FR-22.49, FR-22.51) ──
   // The daily forms, blank: ★ can pin one, and „+ Нов" lists them (NEW_DOCUMENT_MENU below).
   // `matchPage` prefers these over their lists, so a pin made on /invoicing/invoices/new pins
@@ -92,10 +96,10 @@ export const PAGE_REGISTRY: PageDef[] = [
   page('invoicing', '/bills/new', 'nav.newDocPage.bill', 'mdi-receipt-text-arrow-left-outline'),
   // FR-26.8.6: the form makes every type, and a transfer-only session (a Seller) saves transfers.
   page('inventory', '/movements/new', 'nav.newDocPage.stockMovement', 'mdi-truck-delivery-outline'),
-  page('invoicing', '/internal-orders/new', 'nav.newDocPage.customerOrder', 'mdi-clipboard-account-outline'),
-  page('invoicing', '/orders/new', 'nav.newDocPage.supplierOrder', 'mdi-clipboard-arrow-right-outline'),
+  page('orders', '/customer-orders/new', 'nav.newDocPage.customerOrder', 'mdi-clipboard-account-outline'),
+  page('orders', '/supplier-orders/new', 'nav.newDocPage.supplierOrder', 'mdi-clipboard-arrow-right-outline'),
   // FR-22.37: the Reservations list with its create dialog open (a redirect to `?new=1`).
-  page('invoicing', '/reservations/new', 'nav.newDocPage.reservation', 'mdi-lock-plus-outline'),
+  page('orders', '/reservations/new', 'nav.newDocPage.reservation', 'mdi-lock-plus-outline'),
   // ── Accounting ──
   page('accounting', '/accounts', 'nav.accounts', 'mdi-chart-bar'),
   page('accounting', '/analytics', 'nav.analytics', 'mdi-file-tree-outline'),
@@ -172,6 +176,13 @@ export const LEGACY_PAGE_IDS: Record<string, string> = {
   '/inventory/stock-levels': '/reports/stock-levels',
   '/inventory/inventory-valuation': '/reports/inventory-valuation',
   '/inventory/opening-stock': '/inventory/movements',
+  // FR-35 (#1437): Invoicing's Orders menu moved into the Orders & Deliveries app, its pages with it.
+  '/invoicing/internal-orders': '/orders/customer-orders',
+  '/invoicing/internal-orders/new': '/orders/customer-orders/new',
+  '/invoicing/orders': '/orders/supplier-orders',
+  '/invoicing/orders/new': '/orders/supplier-orders/new',
+  '/invoicing/reservations': '/orders/reservations',
+  '/invoicing/reservations/new': '/orders/reservations/new',
 }
 
 /** Map a stored page id onto its current one. Unknown ids pass through untouched. */
@@ -367,9 +378,9 @@ export const NEW_DOCUMENT_MENU: ReadonlyArray<ReadonlyArray<{ pageId: string; la
     { pageId: '/inventory/movements/new', labelKey: 'nav.newDoc.stockMovement' },
   ],
   [
-    { pageId: '/invoicing/internal-orders/new', labelKey: 'nav.newDoc.customerOrder' },
-    { pageId: '/invoicing/orders/new', labelKey: 'nav.newDoc.supplierOrder' },
-    { pageId: '/invoicing/reservations/new', labelKey: 'nav.newDoc.reservation' },
+    { pageId: '/orders/customer-orders/new', labelKey: 'nav.newDoc.customerOrder' },
+    { pageId: '/orders/supplier-orders/new', labelKey: 'nav.newDoc.supplierOrder' },
+    { pageId: '/orders/reservations/new', labelKey: 'nav.newDoc.reservation' },
   ],
 ]
 

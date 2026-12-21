@@ -258,6 +258,10 @@
   content: "\F0CF4";
 }
 
+.mdi-certificate-outline::before {
+  content: "\F1188";
+}
+
 .mdi-chart-areaspline::before {
   content: "\F0127";
 }
@@ -1184,6 +1188,10 @@
 
 .mdi-trending-up::before {
   content: "\F0535";
+}
+
+.mdi-truck-alert-outline::before {
+  content: "\F19DF";
 }
 
 .mdi-truck-check-outline::before {

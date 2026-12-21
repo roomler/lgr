@@ -270,6 +270,25 @@
         </v-card-text>
       </v-card>
 
+      <!-- FR-35 R6: the payment methods whose documents must be delivered. Shown on the sales lists and the form while
+           such a document is not fully delivered; nothing is refused. Unset reads bank transfer; empty, none. -->
+      <v-card class="mb-4">
+        <v-card-title>{{ $t('nav.deliveries') }}</v-card-title>
+        <v-card-text>
+          <v-select
+            v-model="form.deliveryRequiredPaymentMethods"
+            :items="deliveryMethodItems"
+            :label="$t('orders.deliveries.requiredMethods')"
+            :hint="$t('orders.deliveries.requiredMethodsHint')"
+            persistent-hint
+            multiple
+            chips
+            closable-chips
+            data-testid="delivery-required-methods"
+          />
+        </v-card-text>
+      </v-card>
+
       <!-- Daily digest (FR-11 #21) -->
       <v-card class="mb-4">
         <v-card-title class="d-flex align-center">
@@ -410,6 +429,8 @@ import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { grantOfViewer } from 'ui-shared/nav/page-registry'
 import { can } from 'config/access'
+import { DEFAULT_DELIVERY_REQUIRED_METHODS, PAYMENT_METHOD_KEYS, deliveryRequiredMethodsOf } from 'config/deliveries'
+import { paymentMethodKey } from 'ui-shared/composables/usePaymentMethods'
 import { resizeImage, ImageResizeError, LOGO_MAX_WIDTH, LOGO_MAX_HEIGHT } from 'ui-shared/composables/useImageResize'
 import {
   isValidActivityCode, MAX_ACTIVITY_CODE_LENGTH, MAX_PLACE_OF_ISSUE_LENGTH, MAX_REPRESENTATIVE_LENGTH,
@@ -446,6 +467,9 @@ const logoResizeBox = `${LOGO_MAX_WIDTH}x${LOGO_MAX_HEIGHT}`
 // so fall back to the JWT, which is always there. (The server enforces admin on POST/DELETE.)
 // FR-27: what the org's PUT and its logo ask (`org-settings.edit`).
 const isAdmin = computed(() => can(grantOfViewer(sessionViewer()), 'org-settings.edit'))
+
+/** FR-35 R6: every payment method a document carries (`config/deliveries#PAYMENT_METHOD_KEYS`), by its name. */
+const deliveryMethodItems = computed(() => PAYMENT_METHOD_KEYS.map(value => ({ value, title: t(paymentMethodKey(value)) })))
 
 function setLogoObjectUrl(blob: Blob | null) {
   if (logoUrl.value) URL.revokeObjectURL(logoUrl.value)
@@ -542,6 +566,8 @@ const form = reactive({
   requireConnectedDevice: true,
   autoCloseEnabled: false,
   autoCloseTime: '21:00',
+  deliveryRequiredPaymentMethods: [...DEFAULT_DELIVERY_REQUIRED_METHODS] as string[],
+  deliveryRequiredPaymentMethodsStored: null as string[] | null,
   subscription: null as any,
   // FR-11 (#21) — daily digest.
   digestEnabled: false,
@@ -640,7 +666,14 @@ async function save() {
   try {
     // #816: what the page shows, a change sent as a change (`org-save-payload.ts`). No module list and no payroll
     // block: the page has no control for either, and the route keeps what a save does not name.
-    await store.saveOrganization(orgSavePayload(form))
+    const payload = orgSavePayload(form)
+    await store.saveOrganization(payload)
+    // FR-35 R6: the sales lists and forms read the methods from the tab's org; they follow the save at once.
+    const current = appStore.currentOrg
+    if (payload.settings.invoicing) {
+      form.deliveryRequiredPaymentMethodsStored = [...form.deliveryRequiredPaymentMethods]
+      if (current) current.settings = { ...current.settings, invoicing: { ...current.settings?.invoicing, deliveryRequiredPaymentMethods: [...form.deliveryRequiredPaymentMethods] } }
+    }
     showSuccess(t('common.savedSuccessfully'))
   } catch (e: any) {
     showError(e?.response?.data?.message || t('common.operationFailed'))
@@ -678,6 +711,9 @@ onMounted(async () => {
     form.requireConnectedDevice = org.settings?.cashRegister?.requireConnectedDevice !== false
     form.autoCloseEnabled = org.settings?.cashRegister?.autoClose?.enabled === true
     form.autoCloseTime = org.settings?.cashRegister?.autoClose?.time || '21:00'
+    form.deliveryRequiredPaymentMethods = deliveryRequiredMethodsOf(org)
+    form.deliveryRequiredPaymentMethodsStored = Array.isArray(org.settings?.invoicing?.deliveryRequiredPaymentMethods)
+      ? [...org.settings.invoicing.deliveryRequiredPaymentMethods] : null
     form.subscription = org.subscription || null
 
     // FR-11 (#21) — daily digest. Sections default ON: a digest nobody tuned should be the

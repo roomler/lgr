@@ -77,7 +77,7 @@ test('P7 new: a reservation made on the Reservations list', async ({ page }, tes
   // #1264 (owner, 2026-12-15): made on the list, it stays there; it opened its own page until then.
   await walk.click(dialog.getByRole('button', { name: 'Резервирай' }), 'reserve')
   await expect(dialog).toBeHidden()
-  await expect(page).toHaveURL(/\/invoicing\/reservations(\?|$)/)
+  await expect(page).toHaveURL(/\/orders\/reservations(\?|$)/)
   // What the walk did (uncounted): the one active reservation of the article, the earlier ones cancelled above.
   const { reservations: active } = await walk.offTheClock(() => api.get(`/invoicing/reservations?productId=${product._id}&status=active&size=100`))
   expect(active).toHaveLength(1)

@@ -13,7 +13,8 @@ import { join, resolve } from 'node:path'
  * its work there again.
  */
 const PACKAGES = resolve(import.meta.dir, '..', '..', '..')
-const UI = join(PACKAGES, 'web', 'src', 'modules', 'invoicing')
+// FR-35 (#1437): the order forms moved into the Orders & Deliveries app.
+const UI = join(PACKAGES, 'web', 'src', 'modules', 'orders')
 const MAX_LINES = 900
 const FORMS = ['views/OrderFormView.vue', 'views/InternalOrderFormView.vue']
 
@@ -44,13 +45,13 @@ describe('the two order forms (FR-32.23)', () => {
     }
   })
 
-  it('their route names are the ones they had', () => {
+  it('their routes are the Orders & Deliveries app\'s (FR-35); the old names redirect there (module-manifests)', () => {
     const manifest = readFileSync(join(UI, 'manifest.ts'), 'utf8')
     for (const [name, view] of [
-      ['invoicing.orders.new', 'OrderFormView'],
-      ['invoicing.orders.edit', 'OrderFormView'],
-      ['invoicing.internalOrders.new', 'InternalOrderFormView'],
-      ['invoicing.internalOrders.edit', 'InternalOrderFormView'],
+      ['orders.supplier.new', 'OrderFormView'],
+      ['orders.supplier.edit', 'OrderFormView'],
+      ['orders.customer.new', 'InternalOrderFormView'],
+      ['orders.customer.edit', 'InternalOrderFormView'],
     ]) {
       expect(manifest, name).toMatch(new RegExp(`name: '${name.replace(/\./g, '\\.')}', component: \\(\\) => import\\('\\./views/${view}\\.vue'\\)`))
     }

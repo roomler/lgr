@@ -198,7 +198,7 @@ describe("a new document's number preview asks for the form's issue date (#1402)
     const base = readFileSync(web('invoicing', 'composables', 'order-form', 'useOrderFormBase.ts'), 'utf8')
     expect(base).toMatch(/async function fetchPeekedNumber\(issueDate\?: string\) \{\s*try \{\s*peekedNumber\.value = \(await spec\.routes\.peekNext\(issueDate\)\)\.next/)
     for (const view of ['OrderFormView.vue', 'InternalOrderFormView.vue']) {
-      const src = readFileSync(web('invoicing', 'views', view), 'utf8')
+      const src = readFileSync(web('orders', 'views', view), 'utf8')
       expect([view, /\} else fetchPeekedNumber\(form\.issueDate\)/.test(src)]).toEqual([view, true])
       expect([view, /watch\(\(\) => form\.issueDate\?\.slice\(0, 4\), \(year, before\) => \{ if \(!isEdit\.value && year && before && year !== before\) void fetchPeekedNumber\(form\.issueDate\) \}\)/.test(src)]).toEqual([view, true])
     }
@@ -211,8 +211,8 @@ describe('no form makes its default date from the UTC day or the browser\'s (#14
     ['invoicing', 'composables', 'document-form', 'parts', 'state.ts'],
     ['invoicing', 'components', 'CashSaleInvoiceDialog.vue'],
     ['invoicing', 'components', 'RecordPaymentDialog.vue'],
-    ['invoicing', 'views', 'OrderFormView.vue'],
-    ['invoicing', 'views', 'InternalOrderFormView.vue'],
+    ['orders', 'views', 'OrderFormView.vue'],
+    ['orders', 'views', 'InternalOrderFormView.vue'],
     ['accounting', 'views', 'accounting', 'ExchangeRateFormView.vue'],
     ['accounting', 'views', 'accounting', 'FinancialStatementsView.vue'],
     ['accounting', 'views', 'accounting', 'GroupCostsView.vue'],

@@ -180,7 +180,7 @@ test('below minimum, select all that match, create a supplier order, set the sup
 
   await dialog.getByTestId('order-create').click()
   // It opens the new draft (FR-22.35): the browser lands on its URL.
-  await page.waitForURL(/\/invoicing\/orders\/[0-9a-f]{24}\/edit$/, { timeout: 15000 })
+  await page.waitForURL(/\/orders\/supplier-orders\/[0-9a-f]{24}\/edit$/, { timeout: 15000 })
   const id = page.url().match(/orders\/([0-9a-f]{24})\/edit/)![1]
   expect(ids.orders).toContain(id)
 
@@ -229,7 +229,7 @@ test('the selection is cleared after an order is created, and pressing Create tw
 
   // Two presses in the same instant.
   await dialog.getByTestId('order-create').dblclick()
-  await page.waitForURL(/\/invoicing\/orders\/[0-9a-f]{24}\/edit$/, { timeout: 15000 })
+  await page.waitForURL(/\/orders\/supplier-orders\/[0-9a-f]{24}\/edit$/, { timeout: 15000 })
 
   // Whatever reached the server carried ONE request id, and made ONE order.
   expect(posts.length).toBeGreaterThanOrEqual(1)
@@ -290,8 +290,8 @@ test('a customer order from two articles: a client and a date, one draft, opened
   await expect(dialog.getByTestId('order-create')).toBeEnabled()
   await dialog.getByTestId('order-create').click()
 
-  await page.waitForURL(/\/invoicing\/internal-orders\/[0-9a-f]{24}\/edit$/, { timeout: 15000 })
-  const id = page.url().match(/internal-orders\/([0-9a-f]{24})\/edit/)![1]
+  await page.waitForURL(/\/orders\/customer-orders\/[0-9a-f]{24}\/edit$/, { timeout: 15000 })
+  const id = page.url().match(/customer-orders\/([0-9a-f]{24})\/edit/)![1]
   expect(ids.internalOrders).toContain(id)
   const { internalOrder } = await apiGet(admin, `/invoicing/internal-orders/${id}`)
   expect(internalOrder.status).toBe('draft')

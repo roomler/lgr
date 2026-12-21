@@ -303,7 +303,8 @@ if (config.front.controlSocket && config.front.secret) {
         ...((await (await import('services/biz/node/master-health')).masterHealth().catch(() => null)) ?? {}),
         // B51: a standby's word, since when, its version and its check of itself, which the supervisor reads before it
         // tells it to serve. Only on a standby: an API that serves, one told to serve included, says what it said before.
-        ...(isStandby() ? { standby: await standbyStatus({ migrations: migrationsNow }) } : {}),
+        // B51 mend 1: and each declared index its serve would build, which has no bound there: none, or a restart.
+        ...(isStandby() ? { standby: await standbyStatus({ migrations: migrationsNow, indexes: async () => (await import('db/indexes/verify')).missingDeclaredIndexes() }) } : {}),
       }
     },
     // B44: the supervisor's ask each second while the API stops: the count in memory, nothing else.
@@ -314,6 +315,13 @@ if (config.front.controlSocket && config.front.secret) {
     // B51 step 3: the supervisor's word to serve (`front/standby.ts#serve`), in the handover's hold. Every part named here.
     serve: async () => ({ ...(await serve({
       migrate: async () => (config.migrations.auto ? (await import('migrations/start')).runMarkedAgain() : null),
+      // Row 94: once no step waits (a refused serve writes nothing), the devices the server held over TCP are lost until
+      // it opens them after its word.
+      markLost: async () => {
+        if (config.node.role !== 'master') return
+        await (await import('./websocket/fiscal-server-holds.js')).markServerHeldLost()
+          .catch((e: unknown) => logger.warn({ err: e instanceof Error ? e.message : String(e) }, 'The fiscal devices the server held could not be marked as lost'))
+      },
       checks: legalSeriesChecks,
       // Its standby built no index, and Mongoose builds a model's once: built now, before it serves.
       indexes: async () => {
@@ -612,6 +620,12 @@ async function startTasksAndSchedulers(): Promise<void> {
       ...lazy(() => import('services/biz/postings/posting.service'), m => m.drainPostings()),
     },
   ])
+  // B51 step 4 (row 94): on a master, beside its schedulers, each fiscal device it held over TCP before its stop, opened
+  // again once no live presence row of another process holds it (20 s at most). At a start, and at a standby's serve
+  // after its word: never before it. Nothing waits for it.
+  if (config.node.role === 'master' && !isStopping()) {
+    void once('fiscal-server-held', async () => (await import('./websocket/fiscal-server-holds.js')).reopenServerHeld())
+  }
 }
 // B51: a standby starts no start-up task and no scheduler: no lease taken, no fiscal device opened (the time sync is
 // one), no index built by the verification, nothing written. Its serve (`front/standby.ts#serve`) starts them only

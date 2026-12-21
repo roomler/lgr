@@ -425,6 +425,14 @@ export interface IInvoice extends Document {
    * later copy of the declaration and the protocol.
    */
   companionNote?: string
+  /**
+   * FR-35 (server-owned, kept by every delivery write and storno, `services/biz/deliveries`): how much of the document
+   * its active deliveries handed over, and how many active deliveries and certificates it has (the list's badge).
+   * Unset reads as `none` / 0: a document no delivery ever touched. The POST/PUT bodies do not declare them.
+   */
+  deliveryStatus?: 'none' | 'partial' | 'full'
+  deliveryCount?: number
+  certificateCount?: number
   /** Append-only log of every number this document has carried, in allocation order. */
   numberHistory?: Array<{ number: string; allocatedAt: Date; status: string }>
   /**
@@ -678,6 +686,10 @@ const invoiceSchema = new Schema<IInvoice>(
     draftNumber: String,
     certificateNumber: String,
     ppProtocolNumber: String,
+    // FR-35: no default, so a document no delivery touched reads as unset (`none`, 0), and R7 tells it apart.
+    deliveryStatus: { type: String, enum: ['none', 'partial', 'full'] },
+    deliveryCount: Number,
+    certificateCount: Number,
     // Capped like printNote — the companion form reserves one block for it.
     companionNote: { type: String, maxlength: 300 },
     numberHistory: [

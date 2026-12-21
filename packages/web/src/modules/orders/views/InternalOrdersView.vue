@@ -1,5 +1,6 @@
 <template>
   <ListScaffold
+    grid-id="invoicing.internalOrders"
     :title="$t('nav.internalOrders')"
     :subtitle="$t('nav.internalOrdersHint')"
     :headers="headers"
@@ -15,7 +16,7 @@
     @update:options="onUpdateOptions"
   >
     <template #actions>
-      <CreateButton :label="$t('invoicing.newInternalOrder')" :to="{ name: 'invoicing.internalOrders.new' }" />
+      <CreateButton :label="$t('invoicing.newInternalOrder')" :to="{ name: 'orders.customer.new' }" />
     </template>
 
     <template #filters>
@@ -36,7 +37,7 @@
     </template>
 
     <template #empty-actions>
-      <CreateButton :label="$t('invoicing.newInternalOrder')" :to="{ name: 'invoicing.internalOrders.new' }" />
+      <CreateButton :label="$t('invoicing.newInternalOrder')" :to="{ name: 'orders.customer.new' }" />
     </template>
 
     <!-- The ticked orders by e-mail: each as its printed sheet, to the client who placed it, or all to one address. -->
@@ -45,7 +46,7 @@
     </template>
 
     <template #item.number="{ item }">
-      <entity-link :label="item.number" :to="{ name: 'invoicing.internalOrders.edit', params: { id: item._id } }" />
+      <entity-link :label="item.number" :to="{ name: 'orders.customer.edit', params: { id: item._id } }" />
     </template>
     <!-- `fit`: a row is one line, so a client's name that runs long is cut short, whole in its `title`. -->
     <template #item.contactName="{ item }">
@@ -80,7 +81,7 @@
       <!-- One row of icons, each the size of a document list's row menu: a draft has four, and wrapped in the
            column's width they made its row two lines tall at 1366 px. -->
       <div class="d-flex flex-nowrap">
-        <v-btn icon="mdi-pencil" size="small" density="comfortable" variant="text" :to="{ name: 'invoicing.internalOrders.edit', params: { id: item._id } }" :title="$t('common.edit')" :aria-label="$t('common.edit')" />
+        <v-btn icon="mdi-pencil" size="small" density="comfortable" variant="text" :to="{ name: 'orders.customer.edit', params: { id: item._id } }" :title="$t('common.edit')" :aria-label="$t('common.edit')" />
         <!-- The order's sheet (PDF). Every row has it, so it stands before the actions only a draft has. -->
         <v-btn v-cap="'sales-docs.export'" icon="mdi-printer" size="small" density="comfortable" variant="text" :loading="printingId === item._id" :title="$t('common.print')" :aria-label="$t('common.print')" data-testid="print-order-row" @click="printOrder(item)" />
         <v-btn v-if="item.status === 'draft'" icon="mdi-check" size="small" density="comfortable" variant="text" color="primary" :title="$t('invoicing.confirmOrder')" :aria-label="$t('invoicing.confirmOrder')" @click="confirmOrder(item)" />
@@ -106,8 +107,8 @@
 import { formatDate } from 'ui-shared/format'
 import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useAppStore } from '../store/app.store'
-import { deleteInternalOrder, runInternalOrderAction } from '../api/internal-orders'
+import { useAppStore } from '../../invoicing/store/app.store'
+import { deleteInternalOrder, runInternalOrderAction } from '../../invoicing/api/internal-orders'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
 import { useSearchDebounce } from 'ui-shared/composables/useSearchDebounce'
@@ -123,9 +124,9 @@ import ProductFilterField from 'ui-shared/components/ProductFilterField.vue'
 import ProductCategoryFilterField from 'ui-shared/components/ProductCategoryFilterField.vue'
 import ContactFilterField from 'ui-shared/components/ContactFilterField.vue'
 import StatusMultiselect from 'ui-shared/components/StatusMultiselect.vue'
-import DocEmailBar from '../components/DocEmailBar.vue'
-import { useDocEmailAccess } from '../composables/doc-email-access'
-import { useCustomerOrderPrint } from '../composables/useCustomerOrderPrint'
+import DocEmailBar from '../../invoicing/components/DocEmailBar.vue'
+import { useDocEmailAccess } from '../../invoicing/composables/doc-email-access'
+import { useCustomerOrderPrint } from '../../invoicing/composables/useCustomerOrderPrint'
 
 interface Item {
   _id: string

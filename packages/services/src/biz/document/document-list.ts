@@ -1,4 +1,5 @@
 import { partitionFilter } from 'config/access'
+import { DELIVERY_DOCUMENT_TYPES, DELIVERY_STATUSES, UNDELIVERABLE_STATUSES, deliveryRequiredMethodsOf } from 'config/deliveries'
 import { putsDraftsFirst, tieBreakOf, type ChosenSort } from 'config/list-sorts'
 import type { Projection } from 'dal'
 import { getRepos } from '../../context.js'
@@ -165,6 +166,23 @@ export async function listFilter(orgId: string, query: any, user: any): Promise<
       // The last day whole (#1355): `new Date(endDate)` is its first instant.
       if (query.endDate) filter.issueDate.$lte = endOfDate(String(query.endDate))
     }
+  }
+  // FR-35: by delivery status (`none,partial`; unset is `none`: a document no delivery touched), and `deliveryRequired=open`:
+  // the documents an org's payment methods require delivered (R6) that are not fully delivered yet.
+  if (query.deliveryStatus) {
+    const asked = String(query.deliveryStatus).split(',').map(s => s.trim()).filter(s => (DELIVERY_STATUSES as readonly string[]).includes(s))
+    if (asked.length) {
+      const cond = asked.includes('none') ? { $or: [{ deliveryStatus: { $in: asked } }, { deliveryStatus: { $exists: false } }] } : { deliveryStatus: { $in: asked } }
+      ;(filter.$and ||= []).push(cond)
+    }
+  }
+  if (query.deliveryRequired === 'open') {
+    const org: any = await getRepos().orgs.findById(orgId)
+    const methods = deliveryRequiredMethodsOf(org)
+    ;(filter.$and ||= []).push(
+      { type: { $in: [...DELIVERY_DOCUMENT_TYPES] }, direction: 'outgoing', status: { $nin: [...UNDELIVERABLE_STATUSES] }, deliveryStatus: { $ne: 'full' } },
+      { $or: [{ paymentMethod: { $in: methods } }, { paymentMethod: { $in: [null, ''] }, 'payments.method': { $in: methods } }] },
+    )
   }
   // Cash sales list: `invoiced=yes` keeps the cash sales an invoice was issued for, `no` the rest.
   if (query.invoiced === 'yes' || query.invoiced === 'no') {

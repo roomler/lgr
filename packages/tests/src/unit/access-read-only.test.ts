@@ -137,6 +137,8 @@ const CONSULTS = [/\buseAccess\b/, /\bgrantOfViewer\b/, /\bv-cap\b/, /\bcap:\s*(
 const PERSONAL = new Set([
   'web/src/modules/portal/views/account/AccountView.vue',
   'web/src/modules/portal/views/account/OnpremCredentialsCard.vue',
+  // #1426: the person's own address.
+  'web/src/modules/portal/views/account/OwnAddressChange.vue',
   'web/src/modules/portal/views/account/TillPinCard.vue',
   'web/src/modules/portal/views/auth/ForgotPasswordView.vue',
   'web/src/modules/portal/views/auth/ResetPasswordView.vue',

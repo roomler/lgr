@@ -4,9 +4,9 @@ import { join, relative } from 'path'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { visibleMenu, type ModuleManifest, type ModuleMenuItem } from '../../../ui-shell/src/module'
 import { inModule, pendingRestoreUrl } from 'ui-shared/nav/open-page'
-import { APP_NAV_META, canOpenPage, isTillOnly, matchPage, PAGE_REGISTRY, readsDocuments, type PageViewer } from 'ui-shared/nav/page-registry'
+import { APP_NAV_META, canOpenPage, isTillOnly, matchPage, pageAt, PAGE_REGISTRY, readsDocuments, type PageViewer } from 'ui-shared/nav/page-registry'
 import { ROLES, type Role } from 'config/constants'
-import { ALL, templateGrant, type CapabilityId, type Grant } from 'config/access'
+import { ALL, PAGE_ACCESS, templateGrant, type CapabilityId, type Grant } from 'config/access'
 import { capsOfPermissions } from '../helpers/permission-caps'
 
 /** A grant with these capabilities added: what a legacy role's NAME gave on top of its permissions (FR-27 P3-6). */
@@ -14,6 +14,7 @@ const withCaps = (g: Grant, ...caps: CapabilityId[]): Grant => ({ caps: new Set(
 import { manifest as accounting } from '../../../web/src/modules/accounting/manifest'
 import { manifest as inventory } from '../../../web/src/modules/inventory/manifest'
 import { manifest as invoicing } from '../../../web/src/modules/invoicing/manifest'
+import { manifest as orders, ordersLanding } from '../../../web/src/modules/orders/manifest'
 import { journalRoute, pinAtTill, tillLanding, tillRedirect, type TillSession } from '../../../web/src/modules/invoicing/pos/till-rules'
 import { pinOffered } from '../../../web/src/modules/invoicing/pos/composables/useTillPin'
 import { manifest as payroll, payrollLanding } from '../../../web/src/modules/payroll/manifest'
@@ -29,7 +30,7 @@ import { routes as oneSpaRoutes } from '../../../web/src/routes'
  * on a router's base, so the same table mounts unchanged under one SPA (Phase 2).
  */
 
-const MANIFESTS: ModuleManifest[] = [accounting, inventory, invoicing, payroll, reports, files]
+const MANIFESTS: ModuleManifest[] = [accounting, inventory, invoicing, orders, payroll, reports, files]
 const PACKAGES = join(import.meta.dirname, '..', '..', '..')
 
 /** Every route of the module as a regex over module-relative paths ("/orders/:id"). */
@@ -122,7 +123,7 @@ describe('FR-24.4: every app-relative path resolves in its own module', () => {
   it('back-to values in the views and form configs', () => {
     const misses: string[] = []
     const pattern = /back-to="(\/[^"]*)"|backTo:\s*'(\/[^']*)'/g
-    for (const id of ['accounting', 'inventory', 'invoicing', 'payroll', 'reports', 'files']) {
+    for (const id of ['accounting', 'inventory', 'invoicing', 'orders', 'payroll', 'reports', 'files']) {
       for (const file of sources(join(PACKAGES, 'web', 'src', 'modules', id))) {
         const rel = relative(PACKAGES, file).replace(/\\/g, '/')
         const m = moduleOf(rel)
@@ -281,6 +282,16 @@ describe('the till\'s guard', () => {
   it('has nothing to say about another module: the server refuses there', async () => {
     expect(await guarded('/inventory/products', session(cashier))).toBe('/inventory/products')
   })
+
+  // FR-35 (#1437): the orders left Invoicing for their own app; a till-only session reaches them no more than before.
+  it('takes a till-only session from the orders, in their own app, to the terminal', async () => {
+    for (const who of [cashier, pinAdmin]) {
+      for (const page of ['/customer-orders', '/customer-orders/6a1b/edit', '/supplier-orders/new', '/reservations/6a1b', '/deliveries', '/']) {
+        expect({ page, to: await guarded(`/orders${page}`, session(who)) }).toEqual({ page, to: '/invoicing/cash-sales/new' })
+      }
+    }
+    expect(await guarded('/orders/customer-orders/6a1b/edit', session(sales))).toBe('/orders/customer-orders/6a1b/edit')
+  })
 })
 
 /**
@@ -312,6 +323,37 @@ describe('payroll: a run\'s totals, and the people (FR-25 §3.11)', () => {
   })
 })
 
+/**
+ * A home that depends on the person (`homeRoute`) decides once the grant is known. vue-router runs a `redirect` while it
+ * resolves the address, BEFORE `router.beforeEach` awaits the grant on a fresh load (`whenAccessSettled`): there every
+ * `canOpenPage` was false, and a warehouse manager landed on the customer orders they are refused.
+ */
+describe('a home that depends on the person', () => {
+  const HOMES: Array<[string, string]> = [['/orders', 'orders.home'], ['/orders/', 'orders.home'], ['/payroll', 'payroll.home'], ['/payroll/', 'payroll.home']]
+
+  it('is a view the guard reaches as it is, never a redirect run before it', async () => {
+    for (const [path, name] of HOMES) {
+      const router = oneRouter()
+      let reached: unknown = null
+      router.beforeEach((to) => {
+        reached = to.name
+        return false
+      })
+      await router.push(path)
+      const home = router.resolve(path).matched.at(-1)!
+      expect({ path, reached, redirect: !!home.redirect, view: !!home.components?.default }).toEqual({ path, reached: name, redirect: false, view: true })
+    }
+  })
+
+  it('asks the landing of its module, with the person the view reads after the guard', () => {
+    const landingOf = (path: string) => oneRouter().resolve(path).meta.landing as (who: PageViewer | null) => unknown
+    const warehouse: PageViewer = { grant: templateGrant('warehouse_manager') }
+    expect(landingOf('/orders')(warehouse)).toEqual({ name: 'orders.supplier' })
+    expect(landingOf('/orders')({ grant: capsOfPermissions('inventory.read') })).toEqual({ name: 'orders.supplier' })
+    expect(landingOf('/payroll')({ grant: templateGrant('manager') })).toEqual({ name: 'payroll.runs' })
+  })
+})
+
 describe('who may open what', () => {
   const role = (r: Role): PageViewer => ({ grant: templateGrant(r) })
   const set = (...permissions: string[]): PageViewer => ({ grant: capsOfPermissions(...permissions) })
@@ -322,7 +364,7 @@ describe('who may open what', () => {
   const SESSIONS = '/invoicing/cash-register/sessions'
   const DEVICES = '/invoicing/configuration/devices'
   const INVOICES = '/invoicing/invoices'
-  const ORDER = '/invoicing/orders/6a1b/edit'
+  const ORDER = '/orders/supplier-orders/6a1b/edit'
   const CONTACTS = '/invoicing/contacts'
 
   /** [who, tile, the Invoicing tile's landing, then where each page ends up]. */
@@ -405,8 +447,10 @@ describe('who may open what', () => {
   // `route-permission.ts` reads `invoicing/orders` and `invoicing/contact` for `inventory.*` too.
   // Asked of `invoicing.*` alone, a warehouse manager in on a link had an empty menu.
   it('someone in on what inventory reads is offered it', () => {
-    expect(menuPaths(visibleMenu(invoicing.menu!, role('warehouse_manager')))).toEqual(['/orders', '/contacts', '/configuration/devices'])
-    expect(menuPaths(visibleMenu(invoicing.menu!, set('pos.read', 'pos.write', 'inventory.read')))).toEqual(['/cash-sales/new', '/cash-sales', '/cash-register/sessions', '/orders', '/contacts', '/configuration/devices'])
+    expect(menuPaths(visibleMenu(invoicing.menu!, role('warehouse_manager')))).toEqual(['/contacts', '/configuration/devices'])
+    expect(menuPaths(visibleMenu(invoicing.menu!, set('pos.read', 'pos.write', 'inventory.read')))).toEqual(['/cash-sales/new', '/cash-sales', '/cash-register/sessions', '/contacts', '/configuration/devices'])
+    // FR-35 (#1437): the supplier orders are in the Orders & Deliveries app now.
+    expect(menuPaths(visibleMenu(orders.menu!, set('pos.read', 'pos.write', 'inventory.read')))).toEqual(['/supplier-orders'])
   })
 
   // Not the same question: the back-office form and the print of a sale read `/invoices`.
@@ -829,8 +873,9 @@ describe('visibleMenu', () => {
   })
 
   it('every other module is untouched: no entry of theirs asks anything', () => {
-    // FR-26.8.2: the inventory menu asks `canOpenPage` too, and nobody (`nobody`) opens its pages.
-    for (const m of MANIFESTS.filter(x => x !== invoicing && x !== payroll && x.id !== 'inventory' && x.menu)) {
+    // FR-26.8.2: the inventory menu asks `canOpenPage` too, and nobody (`nobody`) opens its pages; so does the
+    // Orders & Deliveries menu (FR-35), which came from Invoicing's.
+    for (const m of MANIFESTS.filter(x => x !== invoicing && x !== payroll && x.id !== 'inventory' && x.id !== 'orders' && x.menu)) {
       expect({ id: m.id, menu: menuPaths(visibleMenu(m.menu!, nobody)) }).toEqual({ id: m.id, menu: menuPaths(m.menu) })
     }
   })
@@ -840,5 +885,96 @@ describe('visibleMenu', () => {
     const who: PageViewer = { grant: templateGrant('sales') }
     visibleMenu([entry('/a', (w) => { seen.push(w); return true })], who)
     expect(seen).toEqual([who])
+  })
+})
+
+describe('the Orders & Deliveries app (FR-35, #1437)', () => {
+  // Each old address of Invoicing's Orders menu, and where it lands now: the query, the params and the hash come along.
+  const MOVED: Array<[string, string]> = [
+    ['/invoicing/internal-orders', '/orders/customer-orders'],
+    ['/invoicing/internal-orders/new', '/orders/customer-orders/new'],
+    ['/invoicing/internal-orders/6a1b/edit?line=l1#x', '/orders/customer-orders/6a1b/edit?line=l1#x'],
+    ['/invoicing/orders?status=draft', '/orders/supplier-orders?status=draft'],
+    ['/invoicing/orders/new', '/orders/supplier-orders/new'],
+    ['/invoicing/orders/6a1b/edit?restore=e1', '/orders/supplier-orders/6a1b/edit?restore=e1'],
+    ['/invoicing/reservations', '/orders/reservations'],
+    ['/invoicing/reservations/new?productId=p1', '/orders/reservations?productId=p1&new=1'],
+    ['/invoicing/reservations/6a1b', '/orders/reservations/6a1b'],
+  ]
+  const NAMES: Record<string, string> = {
+    'invoicing.internalOrders': 'orders.customer',
+    'invoicing.internalOrders.new': 'orders.customer.new',
+    'invoicing.internalOrders.edit': 'orders.customer.edit',
+    'invoicing.orders': 'orders.supplier',
+    'invoicing.orders.new': 'orders.supplier.new',
+    'invoicing.orders.edit': 'orders.supplier.edit',
+    'invoicing.reservations': 'orders.reservations',
+    'invoicing.reservations.new': 'orders.reservations.new',
+    'invoicing.reservations.detail': 'orders.reservations.detail',
+  }
+  const role = (r: Role): PageViewer => ({ grant: templateGrant(r) })
+  const set = (...permissions: string[]): PageViewer => ({ grant: capsOfPermissions(...permissions) })
+
+  it('holds the Orders menu, whole, and the Deliveries; Invoicing holds the Orders no more', () => {
+    expect(orders.menu!.map(g => g.labelKey)).toEqual(['nav.orders', 'nav.deliveries'])
+    expect(menuPaths(orders.menu)).toEqual(['/customer-orders', '/supplier-orders', '/reservations', '/deliveries'])
+    expect(invoicing.menu!.map(g => g.labelKey)).not.toContain('nav.orders')
+  })
+
+  it('every old address lands on its page in the new app', async () => {
+    for (const [from, to] of MOVED) expect({ from, landed: await landing(from) }).toEqual({ from, landed: to })
+  })
+
+  it('every old route name is a redirect to the new one, and a push by it lands there with its params and query', async () => {
+    const routes = leaves(invoicing.routes)
+    for (const [old, now] of Object.entries(NAMES)) {
+      const r = routes.find(x => x.name === old)
+      expect({ old, redirect: !!r?.redirect, view: !!r?.component }).toEqual({ old, redirect: true, view: false })
+      expect(leaves(orders.routes).some(x => x.name === now)).toBe(true)
+    }
+    const router = oneRouter()
+    let landed = ''
+    router.beforeEach((to) => {
+      landed = to.fullPath
+      return false
+    })
+    // A pending change of the supplier order's form, recorded before the move, reopens by its name.
+    await router.push({ name: 'invoicing.orders.edit', params: { id: '6a1b' }, query: { restore: 'e3' } })
+    expect(landed).toBe('/orders/supplier-orders/6a1b/edit?restore=e3')
+    await router.push({ name: 'invoicing.reservations.detail', params: { id: '7c2d' } })
+    expect(landed).toBe('/orders/reservations/7c2d')
+  })
+
+  it('a ★ on an old page is that page in the new app, and the page search finds none at the old address', () => {
+    for (const [from, to] of MOVED) {
+      const path = from.split(/[?#]/)[0]
+      if (!['/invoicing/internal-orders', '/invoicing/orders', '/invoicing/reservations'].includes(path)) continue
+      expect(matchPage(path)).toBeNull()
+      expect(matchPage(to.split('?')[0])?.appId).toBe('orders')
+    }
+  })
+
+  it('its home is the first list the person opens', () => {
+    expect(ordersLanding(role('manager'))).toEqual({ name: 'orders.customer' })
+    // What inventory reads opens the supplier orders alone (`orders.browse`).
+    expect(ordersLanding(set('inventory.read'))).toEqual({ name: 'orders.supplier' })
+    // The Seller reads no order, and its sales documents open the Deliveries (the owner, 2026-12-20).
+    expect(ordersLanding(role('seller'))).toEqual({ name: 'orders.deliveries' })
+  })
+
+  it('the Deliveries are read on the sales documents\' capability, so their page is refused to whoever lacks it', () => {
+    expect(PAGE_ACCESS['/orders/deliveries'].anyOf).toEqual(['sales-docs.view'])
+    expect(pageAt('/orders/deliveries')?.id).toBe('/orders/deliveries')
+    expect(canOpenPage(matchPage('/orders/deliveries')!, role('seller'))).toBe(true)
+    expect(canOpenPage(matchPage('/orders/deliveries')!, set('inventory.read'))).toBe(false)
+  })
+
+  it('offers each person exactly the pages `canOpenPage` opens', () => {
+    for (const who of [role('manager'), role('sales'), role('warehouse_manager'), role('accountant'), set('inventory.read'), set('pos.read')]) {
+      const shown = menuPaths(visibleMenu(orders.menu!, who))
+      const open = menuPaths(orders.menu).filter(p => canOpenPage(matchPage(`/orders${p}`)!, who))
+      expect(shown).toEqual(open)
+    }
+    expect(menuPaths(visibleMenu(orders.menu!, set('pos.read')))).toEqual([])
   })
 })

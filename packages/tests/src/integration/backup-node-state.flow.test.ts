@@ -31,7 +31,7 @@ import { applyRestore, inspectBundle } from 'services/biz/backup/backup-restore.
  */
 const ORG_DATA = [
   'AbsenceEntry', 'Account', 'AccountingAnalytic', 'ArchiveUnit', 'AuditLog', 'BankAccount', 'BankReconciliation', 'CashOrder',
-  'Contact', 'CostLayer', 'Desktop', 'DesktopEnrollmentCode', 'DesktopEnrollmentKey',
+  'Contact', 'CostLayer', 'Delivery', 'DeliveryCertificate', 'Desktop', 'DesktopEnrollmentCode', 'DesktopEnrollmentKey',
   'DesktopEnrollmentKeyUse', 'DocFile', 'EmailLog', 'Employee', 'EmploymentContract', 'ExchangeRate', 'File',
   'FiscalDevice', 'FiscalPeriod', 'FiscalPosition', 'FiscalYear', 'FixedAsset', 'GroupCostOverride', 'InternalOrder',
   'InventoryCount', 'Invite', 'Invoice', 'Journal', 'JournalEntry', 'LeaveBalance', 'Notification',

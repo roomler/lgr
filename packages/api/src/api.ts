@@ -58,6 +58,7 @@ import { numberClashController } from './invoicing/controllers/number-clash.cont
 import { orderController } from './invoicing/controllers/order.controller.js'
 import { internalOrderController } from './invoicing/controllers/internal-order.controller.js'
 import { reservationController } from './invoicing/controllers/reservation.controller.js'
+import { deliveryController, invoiceDeliveriesController } from './invoicing/controllers/delivery.controller.js'
 import { productSupplyController } from './invoicing/controllers/product-supply.controller.js'
 import { billImportController } from './invoicing/controllers/bill-import.controller.js'
 import { receiptBillController } from './invoicing/controllers/receipt-bill.controller.js'
@@ -272,7 +273,9 @@ export function createApiApp() {
         .use(numberClashController)
         .use(orderController)
         .use(internalOrderController)
-        .use(reservationController)
+        // FR-35: deliveries (DEL + PPP) and their certificates (CERT), in the reservations' `.use`: the chain is as long as
+        // the type checker follows (TS2589).
+        .use(new Elysia().use(reservationController).use(deliveryController).use(invoiceDeliveriesController))
         .use(productSupplyController)
         .use(billImportController)
         // FR-22.31/32 (#168): the supplier's bill for goods a receipt already booked.

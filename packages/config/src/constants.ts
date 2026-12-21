@@ -176,7 +176,7 @@ export const DOCUMENT_ACCESS_LEVELS = ['private', 'workspace', 'public'] as cons
 
 // POS is no app of its own: the till lives in Invoicing. `pos` stays a module with its `pos.*`
 // permissions, and an org's old `OrgApp` row for it is simply never read again.
-export const APP_IDS = ['accounting', 'inventory', 'invoicing', 'payroll', 'reports', 'files'] as const
+export const APP_IDS = ['accounting', 'inventory', 'invoicing', 'orders', 'payroll', 'reports', 'files'] as const
 export type AppId = (typeof APP_IDS)[number]
 
 export const APP_REGISTRY: Record<AppId, {
@@ -194,7 +194,10 @@ export const APP_REGISTRY: Record<AppId, {
   // The till's pages live here, and the server reads the app for any of its permissions, so each of
   // these opens a page of it. `unit/page-registry.test.ts` holds this list to `canOpenPage`.
   invoicing:  { name: 'Invoicing',  icon: 'mdi-receipt-text',  color: '#2196f3', path: '/invoicing/', requiredPermission: 'invoicing.read', alsoOpenedBy: ['invoicing.write', 'invoicing.send', 'pos.read', 'pos.write'], description: 'Contacts, invoices, payments' },
-  payroll:    { name: 'Payroll',    icon: 'mdi-cash-multiple',  color: '#9c27b0', path: '/payroll/',  requiredPermission: 'payroll.read', description: 'Employees, payroll runs, payslips, timesheets' },
+  // FR-35 (#1437): the Orders menu of Invoicing moved here, with the deliveries. What reads the orders opens it: every
+  // invoicing permission (`orders.view`), and what inventory reads (`orders.browse`, the supplier orders).
+  orders:     { name: 'Orders & Deliveries', icon: 'mdi-truck-outline', color: '#00897b', path: '/orders/', requiredPermission: 'invoicing.read', alsoOpenedBy: ['invoicing.write', 'invoicing.send', 'inventory.read', 'inventory.write', 'inventory.adjust'], description: 'Customer and supplier orders, reservations, deliveries' },
+  payroll:   { name: 'Payroll',    icon: 'mdi-cash-multiple',  color: '#9c27b0', path: '/payroll/',  requiredPermission: 'payroll.read', description: 'Employees, payroll runs, payslips, timesheets' },
   // FR-6.1/6.2 (#14): P1 gated this tile on `invoicing.read` to avoid a backfill. P2
   // introduces the real `reports.read` — the SUPTO tables are not an invoicing concern,
   // and a warehouse_manager needs the app without invoicing rights.

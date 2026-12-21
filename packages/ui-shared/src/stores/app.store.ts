@@ -62,6 +62,8 @@ export interface OrgBankDetail {
 export interface OrgClientSettings {
   taxConfig?: { vatEnabled?: boolean; defaultVatRate?: number; vatRates?: { name: string; rate: number }[]; taxIdLabel?: string }
   cashRegister?: { requireConnectedDevice?: boolean }
+  /** FR-35 R6: the payment methods whose documents must be delivered; unset reads `['bank_transfer']` (`config/deliveries`). */
+  invoicing?: { deliveryRequiredPaymentMethods?: string[] }
   timezone?: string
 }
 

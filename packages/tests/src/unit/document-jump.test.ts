@@ -48,9 +48,9 @@ describe('where a match opens', () => {
     expect(documentRoute(match('proforma', { type: 'offer' }), true).name).toBe('invoicing.offer.edit')
     expect(documentRoute(match('proforma', { type: 'proforma' }), true).name).toBe('invoicing.proforma.edit')
     expect(documentRoute(match('bill'), true).name).toBe('invoicing.purchases.edit')
-    expect(documentRoute(match('supplierOrder'), true).name).toBe('invoicing.orders.edit')
-    expect(documentRoute(match('customerOrder'), true).name).toBe('invoicing.internalOrders.edit')
-    expect(documentRoute(match('reservation'), true).name).toBe('invoicing.reservations.detail')
+    expect(documentRoute(match('supplierOrder'), true).name).toBe('orders.supplier.edit')
+    expect(documentRoute(match('customerOrder'), true).name).toBe('orders.customer.edit')
+    expect(documentRoute(match('reservation'), true).name).toBe('orders.reservations.detail')
     expect(documentRoute(match('movement'), true).name).toBe('inventory.movements.view')
   })
 
