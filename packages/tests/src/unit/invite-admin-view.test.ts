@@ -221,7 +221,7 @@ describe('the list of a linked server (property 5)', () => {
       ...view.JOIN_WAITS.map((reason): [Record<string, unknown>, Record<string, unknown>] =>
         [{ state: 'join_waiting', reason, waitingSince: at }, { stateKey: S('join_waiting'), color: 'warning', details: [{ key: R(`joinWaits.${reason}`) }, { key: R('waitingSince'), params: { date: '[2026-12-08]' } }], link: null }]),
     ]
-    expect(cases.length).toBe(13)
+    expect(cases.length).toBe(14)
     for (const [row, shown] of cases) expect({ row, shown: view.rowView({ ...base, ...row }, date) }).toEqual({ row, shown: { role: 'r1', by: 'An Admin', ...shown } })
   })
 
@@ -234,6 +234,8 @@ describe('the list of a linked server (property 5)', () => {
       [{ orgs: ['Shop Two', 'Shop Three'], others: 1 }, [waits, { key: R('waitsForOrgs'), params: { orgs: 'Shop Two, Shop Three' } }, { key: R('waitsForOthers'), params: { count: '1' } }, since]],
       [{ orgs: [], others: 2 }, [waits, { key: R('waitsForOthers'), params: { count: '2' } }, since]],
       [{ orgs: ['Shop Two'], others: 0 }, [waits, { key: R('waitsForOrgs'), params: { orgs: 'Shop Two' } }, since]],
+      // Mend 1: nobody left to name or count is said.
+      [{ orgs: [], others: 0 }, [waits, { key: R('waitsForNone') }, since]],
       // Nothing the page can read: the wait's own sentence alone.
       [undefined, [waits, since]],
       [{ orgs: 'Shop Two', others: -1 }, [waits, since]],
@@ -242,6 +244,21 @@ describe('the list of a linked server (property 5)', () => {
       expect({ waitsFor, details: view.rowView({ ...base, state: 'join_waiting', reason: 'member_others', waitingSince: at, waitsFor } as any, date).details })
         .toEqual({ waitsFor, details })
     }
+  })
+
+  it('#1412 mend 1: a wait lgrai.app ended says so, and names nobody to wait for', () => {
+    const R = (k: string) => `settings.inviteResult.${k}`
+    expect(view.rowView({ ...base, state: 'join_waiting', reason: 'member_others', waitingSince: '2026-12-08T12:00:00.000Z', ended: true, waitsFor: { orgs: ['Shop Two'], others: 1 } } as any, date).details)
+      .toEqual([{ key: R('joinWaits.member_others') }, { key: R('joinWaitEnded') }, { key: R('waitingSince'), params: { date: '[2026-12-08]' } }])
+    expect(missingTexts(['waitsForNone', 'joinWaitEnded', 'renewalWaitsAccepted', 'waitReasons.accepted_first', 'joinRefusals.member_accounts_differ'].map(R))).toEqual([])
+  })
+
+  it('#1412 mend 1: a renewal that waits for the old acceptance\'s refusal says so', () => {
+    const R = (k: string) => `settings.inviteResult.${k}`
+    expect(view.rowView({ ...base, state: 'withdrawn', withdrawnAt: '2026-12-08T12:00:00.000Z', revoke: 'done', renewal: true, renewalReason: 'accepted_first' } as any, date).details)
+      .toEqual([{ key: R('withdrawnOn'), params: { date: '[2026-12-08]' } }, { key: R('renewalWaitsAccepted') }])
+    expect(view.outcomeOfAnswer({ state: 'waiting', targetEmail: 'lena@shop.test', reason: 'accepted_first' }))
+      .toEqual({ kind: 'waiting', targetEmail: 'lena@shop.test', reasonKey: R('waitReasons.accepted_first') })
   })
 
   it('#1412: a withdrawn member\'s invitation says when its renewal waits for lgrai.app', () => {

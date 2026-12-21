@@ -40,7 +40,7 @@ import { forgetIdentity } from './session.service.js'
  *   several organisations here is adopted in all of them at once, or in none: only when every one of those memberships
  *   has its own invitation's join, accepted by the SAME person of lgrai.app, in the same round
  *   ({@link decideTogether}). Until then each such join waits (`member_others`), and joins of different people are
- *   refused (`member_shared`).
+ *   refused (`member_accounts_differ`, mend 1: B40's `member_shared` keeps its own meaning and words).
  * - The invite item of the join, when this server holds it, records what became of it (`OutboxJoin`):
  *   joined (in the take's own transaction), refused, or waiting for a person to end the wait. The list
  *   of invitations shows that record (`relay/invite-items.service.ts`).
@@ -89,12 +89,28 @@ function recordOf(j: MemberJoinItem, r: JoinRecord): OutboxJoin {
 }
 
 /**
+ * #1412 mend 1 (N3): the item as this round read it: its state, its proposal, when it was made, and the join it
+ * recorded. An item put in its place since (a renewal, `invite-proposal.service.ts#renewSpent`, which keeps the id),
+ * withdrawn or decided by another round since, matches no more.
+ */
+function asRead(item: any): Record<string, unknown> {
+  return {
+    state: item.state,
+    createdAt: item.createdAt ?? { $exists: false },
+    'payload.proposalId': item.payload?.proposalId ?? { $exists: false },
+    ...(item.join ? { 'join.joinId': item.join.joinId, 'join.outcome': item.join.outcome } : { join: { $exists: false } }),
+  }
+}
+
+/**
  * The item's record of what became of its join, written when the outcome is new or changes (a refusal's or a
- * wait's reason with it), never once more in every round. None when this server holds no item of the join.
+ * wait's reason with it, or another join), never once more in every round. None when this server holds no item of
+ * the join. #1412 mend 1 (N3): written only onto the item the join was decided by ({@link asRead}); a record for an item
+ * replaced or changed meanwhile is dropped, and the next round decides the join again against what is there.
  */
 async function record(j: MemberJoinItem, item: any, r: JoinRecord): Promise<void> {
-  if (!item || (item.join?.outcome === r.outcome && item.join?.reason === r.reason)) return
-  await Outbox.updateOne(itemOf(j), { $set: { join: recordOf(j, r) } }).exec()
+  if (!item || (item.join?.outcome === r.outcome && item.join?.reason === r.reason && item.join?.joinId === j.joinId)) return
+  await Outbox.updateOne({ ...itemOf(j), ...asRead(item) }, { $set: { join: recordOf(j, r) } }).exec()
 }
 
 /**
@@ -124,7 +140,7 @@ async function heldMemberFacts(row: any, item: any): Promise<HeldMemberFacts> {
 async function readJoin(j: MemberJoinItem, person: IdentityChange) {
   const home = await homeOf(j.orgId, { fresh: true })
   const here = thisNode()
-  const item: any = await Outbox.findOne(itemOf(j), { state: 1, payload: 1, join: 1 }).lean().exec()
+  const item: any = await Outbox.findOne(itemOf(j), { state: 1, payload: 1, join: 1, createdAt: 1 }).lean().exec()
   const row: any = await User.findById(j.userId, { orgId: 1, identityId: 1, email: 1, operatorCode: 1, roleId: 1, createdAt: 1 }).lean().exec()
   const held = item?.payload?.existingMember === true
   const other = await User.exists({ orgId: j.orgId, identityId: person.iid, _id: { $ne: j.userId } }).exec()
@@ -345,8 +361,8 @@ async function adopt(group: readonly Adoption[], now: Date): Promise<JoinApplied
  * all of the same person of lgrai.app: then all at once ({@link adopt}, one transaction). The organisations agree that
  * way, each by its own invitation, its own administrator and the person's own proof of the mailbox, and none is adopted
  * alone (the address stays the local person's while any membership keeps them). Otherwise:
- * - joins of different people (or two of one membership) are all refused `member_shared`: the memberships of one person
- *   here cannot go to two;
+ * - joins of different people (or two of one membership) are all refused `member_accounts_differ` (mend 1, N5: a code
+ *   of its own): the memberships of one person here cannot go to two;
  * - else each waits (`member_others`, recorded on its item, which the invitation list shows with the organisations
  *   still to accept). The cloud lists an accepted join in every round until it is taken or ends, so the wait is decided
  *   again in each; an invitation withdrawn meanwhile refuses its own join (`withdrawn`), and the others wait on until
@@ -358,8 +374,8 @@ async function decideTogether(local: string, group: readonly Adoption[], now: Da
   if (people.size > 1 || new Set(ids).size !== ids.length) {
     const out: JoinApplied[] = []
     for (const { j, item } of group) {
-      await record(j, item, { outcome: 'refused', at: now, reason: 'member_shared' })
-      out.push({ joinId: j.joinId, verdict: 'refuse', reason: 'member_shared' })
+      await record(j, item, { outcome: 'refused', at: now, reason: 'member_accounts_differ' })
+      out.push({ joinId: j.joinId, verdict: 'refuse', reason: 'member_accounts_differ' })
     }
     return out
   }

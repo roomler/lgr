@@ -1,6 +1,7 @@
 import { mongoose } from 'db/connection'
 import { Identity, Outbox, Role, User } from 'db/models'
 import { normalizeEmail } from '../identity/email.js'
+import { JOIN_WAIT_MS } from '../identity/identity.service.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { ROLE_LABEL } from './invite-relay.service.js'
 import { CLOUD_UNREACHABLE } from './outbox-invite.js'
@@ -35,9 +36,10 @@ const WORDS = {
   invite_refused: 'lgrai.app refused this invitation, so there is nothing to withdraw.',
   already_accepted: 'The person accepted this invitation and is a member of this organization now, so there is nothing to withdraw.',
   renewal: 'The new invitation waits until lgrai.app confirms that the one before it is withdrawn, then goes. lgrai.app then emails it.',
+  renewal_accepted: 'The invitation before it was accepted on lgrai.app before it was withdrawn. The new one goes once this server has refused that acceptance and lgrai.app took the refusal. lgrai.app then emails it.',
 } as const
 
-export function refusal(status: number, code: Exclude<keyof typeof WORDS, 'waiting' | 'renewal'>): RouteAnswer {
+export function refusal(status: number, code: Exclude<keyof typeof WORDS, 'waiting' | 'renewal' | 'renewal_accepted'>): RouteAnswer {
   return { status, body: { code, message: WORDS[code] } }
 }
 
@@ -137,22 +139,45 @@ export async function proposeForMember(req: Omit<InvitationRequest, 'assignRoleI
 }
 
 /**
+ * #1412 mend 1 (F1): the cloud CONFIRMED the revoke: it revoked the invitation, or never recorded one under the id
+ * (`outbox-revoke.ts`, verdict `revoked`). A revoke answered `already_accepted` is over too (nothing more to ask), but
+ * confirms nothing: the person accepted the old invitation, and the cloud lists that join until this server refuses it.
+ */
+export function revokeConfirmed(revoke: any): boolean {
+  return revoke?.state === 'done' && (revoke.answer?.state === 'revoked' || revoke.answer?.code === 'unknown_proposal')
+}
+const REVOKE_CONFIRMED = { $or: [{ 'revoke.answer.state': 'revoked' }, { 'revoke.answer.code': 'unknown_proposal' }] }
+const REVOKE_UNCONFIRMED = { $nor: REVOKE_CONFIRMED.$or }
+
+/**
+ * #1412 mend 1 (F2): a join recorded as waiting that the cloud has ended since. The cloud lists an accepted join for
+ * {@link JOIN_WAIT_MS} from its acceptance, then ends it (`not_taken`), and the wait was recorded at or after the
+ * acceptance (`join.at`, rewritten only by another join or reason): past that much from the record, nothing waits.
+ */
+export function waitEnded(join: any, now: Date): boolean {
+  return join?.outcome === 'waiting' && new Date(join.at).getTime() <= now.getTime() - JOIN_WAIT_MS
+}
+
+/**
  * B40: the filter that still matches a member's item when it is spent, or null when it stands. Spent: the cloud refused
- * it (it recorded nothing); its join was refused here and the cloud took that refusal (the cloud's invitation is spent with it); recorded, and past its
- * expiry with no join; or withdrawn while the cloud holds nothing live of it (never sent, or its revoke done). Standing:
- * waiting or being sent, recorded and live, accepted (its join waits or joined), unanswered for good (the cloud may
- * have recorded it), or withdrawn while its revoke is owed or was never answered.
+ * it (it recorded nothing); its join was refused here and the cloud took that refusal (the cloud's invitation is spent
+ * with it); its join waited here until the cloud ended it (#1412 mend 1, {@link waitEnded}); recorded, and past its
+ * expiry with no join; or withdrawn while the cloud holds nothing live of it (never sent, or its revoke confirmed,
+ * {@link revokeConfirmed}). Standing: waiting or being sent, recorded and live, accepted (its join waits or joined),
+ * unanswered for good (the cloud may have recorded it), or withdrawn while its revoke is owed, was never answered, or
+ * was answered `already_accepted` (#1412 mend 1: that join is still to be refused here, and the refusal taken).
  */
 function spentItem(item: any, now: Date): Record<string, unknown> | null {
   // Mend 4 (F3): a join refused here is spent only once the cloud took that refusal (`join.ackedAt`). Until then the
   // cloud still lists the join as accepted, and an item made in its place would let the next round adopt it.
   if (item.join?.outcome === 'refused') return item.join.ackedAt ? { 'join.outcome': 'refused', 'join.ackedAt': { $exists: true } } : null
+  if (waitEnded(item.join, now)) return { 'join.outcome': 'waiting', 'join.at': { $lte: new Date(now.getTime() - JOIN_WAIT_MS) } }
   if (item.join) return null
   const noJoin = { join: { $exists: false } }
   if (item.state === 'failed' && typeof item.answer?.code === 'string') return { ...noJoin, state: 'failed', 'answer.code': item.answer.code }
   const expiresAt = item.answer?.expiresAt ? new Date(item.answer.expiresAt) : null
   if (item.state === 'sent' && expiresAt && expiresAt.getTime() <= now.getTime()) return { ...noJoin, state: 'sent', 'answer.expiresAt': { $lte: now } }
-  if (item.state === 'withdrawn' && item.revoke?.state === 'done') return { ...noJoin, state: 'withdrawn', 'revoke.state': 'done' }
+  if (item.state === 'withdrawn' && revokeConfirmed(item.revoke)) return { ...noJoin, state: 'withdrawn', 'revoke.state': 'done', ...REVOKE_CONFIRMED }
   if (item.state === 'withdrawn' && !item.revoke && !(item.attempts > 0)) return { ...noJoin, state: 'withdrawn', revoke: { $exists: false }, attempts: { $not: { $gt: 0 } } }
   return null
 }
@@ -213,6 +238,12 @@ async function sentAndAnswered(proposalId: string, targetEmail: string, member: 
 
 /** The reason a renewal waits, on the route's answer (`settings.inviteResult.waitReasons.revoke_first`). */
 export const REVOKE_FIRST = 'revoke_first'
+/**
+ * #1412 mend 1: the reason a renewal waits when the revoke was answered `already_accepted`
+ * (`settings.inviteResult.waitReasons.accepted_first`): the old invitation's join is still to be listed, refused here
+ * (`withdrawn`) and the refusal taken by the cloud.
+ */
+export const ACCEPTED_FIRST = 'accepted_first'
 
 /**
  * #1412: the filter that still matches a member's item that stands only because the cloud may hold its invitation live,
@@ -221,6 +252,15 @@ export const REVOKE_FIRST = 'revoke_first'
  * stands (waiting, live, accepted) cannot.
  */
 function renewableItem(item: any): Record<string, unknown> | null {
+  // #1412 mend 1 (F1): withdrawn, and its revoke answered `already_accepted`: the old invitation's join is still to be
+  // refused here and that refusal taken (until then the cloud lists it), with no join recorded yet or one refused and
+  // not yet taken. Only then is it spent ({@link spentItem}).
+  if (item.state === 'withdrawn' && item.revoke?.state === 'done' && !revokeConfirmed(item.revoke)) {
+    const unconfirmed = { state: 'withdrawn', 'revoke.state': 'done', ...REVOKE_UNCONFIRMED }
+    if (!item.join) return { ...unconfirmed, join: { $exists: false } }
+    if (item.join.outcome === 'refused' && !item.join.ackedAt) return { ...unconfirmed, 'join.outcome': 'refused', 'join.ackedAt': { $exists: false } }
+    return null
+  }
   if (item.join) return null
   const noJoin = { join: { $exists: false } }
   if (item.state === 'withdrawn' && (item.revoke?.state === 'owed' || item.revoke?.state === 'given_up')) return { ...noJoin, state: 'withdrawn', 'revoke.state': item.revoke.state }
@@ -264,12 +304,15 @@ export async function renewMemberItem(req: Omit<InvitationRequest, 'assignRoleId
   if ((await revokeOne(now, opts.fetchImpl, member.id)) === 'done' && (await renewSpent(member.id, now))) {
     return sentAndAnswered(member.id, member.address, true)
   }
-  return { status: 202, body: { state: 'waiting', code: 'waiting', message: WORDS.renewal, id: member.id, targetEmail: member.address, reason: REVOKE_FIRST } }
+  // #1412 mend 1 (F1): a revoke answered `already_accepted` waits for the old join's refusal, not for the cloud.
+  const after: any = await Outbox.findOne({ _id: member.id, kind: 'invite', orgId: req.orgId }, { revoke: 1 }).lean().exec()
+  const accepted = after?.revoke?.state === 'done' && !revokeConfirmed(after.revoke)
+  return { status: 202, body: { state: 'waiting', code: 'waiting', message: accepted ? WORDS.renewal_accepted : WORDS.renewal, id: member.id, targetEmail: member.address, reason: accepted ? ACCEPTED_FIRST : REVOKE_FIRST } }
 }
 
 /**
  * #1412: the renewal an item keeps ({@link renewMemberItem}) takes its place once the item is spent ({@link spentItem}:
- * its revoke done, or its join refused and that refusal taken): the item becomes the new invitation, queued, under the
+ * its revoke confirmed, or its join refused and that refusal taken; mend 1: never on a revoke answered `already_accepted`): the item becomes the new invitation, queued, under the
  * same id, in one conditional replace of the item as read. True when it did.
  */
 export async function renewSpent(id: string, now = new Date()): Promise<boolean> {

@@ -347,10 +347,12 @@ export async function memberJoinsFor(node: any, now = new Date()): Promise<Membe
  * Why a server could not add the person: a fixed list, because the newcomer is shown it. B40's three: `member_changed`,
  * the membership the invitation named is gone, names a person lgrai.app knows, or no longer has the address invited;
  * `member_shared`, its person on the server holds a membership of another organisation there too; `address_unproven`,
- * lgrai.app did not say that the person's address is proven (`addressProven`).
+ * lgrai.app did not say that the person's address is proven (`addressProven`). #1412 mend 1 (N5):
+ * `member_accounts_differ`, that person's memberships here were invited by their organisations and the invitations
+ * accepted by different lgrai.app accounts (a code of its own, so that a B40 `member_shared` record keeps its words).
  * ⚠ The cloud learns a new code before a server sends it: one it does not know refuses the whole acknowledgement.
  */
-export const JOIN_REFUSALS = ['address_held', 'member_id_taken', 'already_member', 'withdrawn', 'member_changed', 'member_shared', 'address_unproven'] as const
+export const JOIN_REFUSALS = ['address_held', 'member_id_taken', 'already_member', 'withdrawn', 'member_changed', 'member_shared', 'address_unproven', 'member_accounts_differ'] as const
 export type JoinRefusal = (typeof JOIN_REFUSALS)[number]
 
 /** One item of route 4: a join the server took (`joined`, with the operator code it gave) or could not take. */

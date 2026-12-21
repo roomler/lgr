@@ -2,7 +2,7 @@ import { config } from 'config'
 import { Identity, Org, Outbox, User } from 'db/models'
 import { paginateQuery } from '../../utils/pagination.js'
 import { createAuditEntry } from '../audit-log.service.js'
-import { refusal, type RouteAnswer } from './invite-proposal.service.js'
+import { ACCEPTED_FIRST, REVOKE_FIRST, refusal, revokeConfirmed, waitEnded, type RouteAnswer } from './invite-proposal.service.js'
 import { CLOUD_TOO_OLD, CLOUD_UNREACHABLE } from './outbox-invite.js'
 import { postRevoke } from './outbox-revoke.js'
 import { GIVE_UP_DAYS, LEASE_MS, SEND_NOW_TIMEOUT_MS, readNodeToken } from './outbox-worker.js'
@@ -43,9 +43,12 @@ function reasonOf(lastError: unknown): string | undefined {
  * - `join_refused`: this server refused the join, by its `reason`;
  * - `join_waiting`: the join waits here since `waitingSince`, by its `reason`, until a person ends it. #1412: a member
  *   whose person holds memberships of other organisations here waits for those to accept (`member_others`), and
- *   `waitsFor` says which ({@link waitsForOf}).
+ *   `waitsFor` says which ({@link waitsForOf}). Mend 1 (F2): `ended` once the cloud has ended that acceptance
+ *   (`invite-proposal.service.ts#waitEnded`): nobody waits any more, and the member can be invited again.
  *
- * #1412: a withdrawn member's item says when a renewal waits for the cloud to confirm the withdrawal (`renewal`).
+ * #1412: a withdrawn member's item says when a renewal waits (`renewal`), and for what (`renewalReason`): the cloud's
+ * confirmation of the withdrawal (`revoke_first`), or, the revoke answered `already_accepted`, the old join's refusal
+ * here and the cloud taking it (`accepted_first`, mend 1).
  */
 export function listedInvite(item: any, now: Date, name?: string, roleless?: boolean, waitsFor?: WaitsFor): Record<string, unknown> {
   const p = item.payload ?? {}
@@ -61,13 +64,16 @@ export function listedInvite(item: any, now: Date, name?: string, roleless?: boo
   const join = item.state === 'withdrawn' ? undefined : item.join
   if (join?.outcome === 'joined') return { ...row, state: 'joined', joinedAt: join.at, ...(join.withoutRole && roleless !== false ? { withoutRole: true } : {}) }
   if (join?.outcome === 'refused') return { ...row, state: 'join_refused', reason: join.reason }
-  if (join?.outcome === 'waiting') return { ...row, state: 'join_waiting', reason: join.reason, waitingSince: join.at, ...(waitsFor ? { waitsFor } : {}) }
+  if (join?.outcome === 'waiting') {
+    if (waitEnded(join, now)) return { ...row, state: 'join_waiting', reason: join.reason, waitingSince: join.at, ended: true }
+    return { ...row, state: 'join_waiting', reason: join.reason, waitingSince: join.at, ...(waitsFor ? { waitsFor } : {}) }
+  }
   switch (item.state) {
     case 'withdrawn':
       // `revoke`: whether the cloud, which may hold it, is still to be told (`owed`), was told (`done`), or never answered (`given_up`).
       return {
         ...row, state: 'withdrawn', ...(item.withdrawnAt ? { withdrawnAt: item.withdrawnAt } : {}), ...(item.revoke?.state ? { revoke: item.revoke.state } : {}),
-        ...(item.renewal ? { renewal: true } : {}),
+        ...(item.renewal ? { renewal: true, renewalReason: item.revoke?.state === 'done' && !revokeConfirmed(item.revoke) ? ACCEPTED_FIRST : REVOKE_FIRST } : {}),
       }
     case 'sent': {
       const ended = new Date(a.expiresAt).getTime() <= now.getTime()
@@ -103,33 +109,40 @@ export interface WaitsFor {
 }
 
 /**
- * #1412: for each member's item whose join waits for the member's other organisations here (`member_others`), those
- * still to accept: each other membership of the item's local person whose own item holds no join of the same person
- * waiting for the same reason. Read now, as the list is.
+ * #1412: for each member's item whose join waits for the member's other organisations here (`member_others`): the
+ * organisations of the item's local person's other ACTIVE memberships. Read now, as the list is. A wait the cloud ended
+ * (mend 1, `waitEnded`) waits for nobody and gets none.
  *
  * Which of them are NAMED follows FR-27's visibility of an organisation: a person sees the name of an organisation they
  * are an active member of (the one org list they get, `/auth/orgs`), never another's. So the viewer (the session's
- * person) is told the names of the organisations they belong to, and of the rest only how many: an administrator of one
- * tenant learns no other tenant's name from a member they share, only that the member's other memberships here still
- * have to agree, which the wait cannot be understood without.
+ * person) is told the names of the organisations they belong to that are still to accept (each one's own list shows
+ * them its join), and of the rest only how many: an administrator of one tenant learns no other tenant's name from a
+ * member they share, only that the member's other memberships here have to agree too, which the wait cannot be
+ * understood without. Mend 1 (N2): that count is a constant of the member's active memberships, the organisations the
+ * viewer is no member of, whether or not they accepted: it never moves with another tenant's acceptance, which it
+ * would otherwise tell. No organisation left to name or count is `{ orgs: [], others: 0 }`, which the list says.
  */
-async function waitsForOf(items: any[], viewerIid?: string): Promise<Map<string, WaitsFor>> {
+async function waitsForOf(items: any[], now: Date, viewerIid?: string): Promise<Map<string, WaitsFor>> {
   const out = new Map<string, WaitsFor>()
-  const waiting = items.filter(i => i.state !== 'withdrawn' && i.join?.outcome === 'waiting' && i.join.reason === 'member_others')
+  const waiting = items.filter(i => i.state !== 'withdrawn' && i.join?.outcome === 'waiting' && i.join.reason === 'member_others' && !waitEnded(i.join, now))
   for (const i of waiting) {
     // Read across the organisations of one person, by their id: only names the viewer may see, and a count, leave here.
     const row: any = await User.findOne({ _id: i._id, orgId: i.orgId }, { identityId: 1 }).lean().exec()
     if (!row?.identityId) continue
-    const others: any[] = await User.find({ identityId: row.identityId, _id: { $ne: i._id } }, { orgId: 1 }).lean().exec()
-    const theirs: any[] = others.length ? await Outbox.find({ _id: { $in: others.map(o => String(o._id)) }, kind: 'invite' }, { orgId: 1, state: 1, join: 1 }).lean().exec() : []
+    const others: any[] = await User.find({ identityId: row.identityId, _id: { $ne: i._id }, isActive: true }, { orgId: 1 }).lean().exec()
+    const orgIds = [...new Set(others.map(o => String(o.orgId)))]
+    const mine = viewerIid && orgIds.length
+      ? [...new Set((await User.find({ identityId: viewerIid, isActive: true, orgId: { $in: orgIds } }, { orgId: 1 }).lean().exec()).map((m: any) => String(m.orgId)))]
+      : []
+    // Of the viewer's own organisations, those still to accept: a membership there whose item holds no join of the same
+    // cloud person waiting for the same reason.
+    const inMine = others.filter(o => mine.includes(String(o.orgId)))
+    const theirs: any[] = inMine.length ? await Outbox.find({ _id: { $in: inMine.map(o => String(o._id)) }, kind: 'invite' }, { orgId: 1, state: 1, join: 1 }).lean().exec() : []
     const agreed = (o: any) => theirs.some(t => t._id === String(o._id) && String(t.orgId) === String(o.orgId) && t.state !== 'withdrawn'
       && t.join?.outcome === 'waiting' && t.join.reason === 'member_others' && t.join.iid === i.join.iid)
-    const orgIds = [...new Set(others.filter(o => !agreed(o)).map(o => String(o.orgId)))]
-    const mine = viewerIid && orgIds.length
-      ? (await User.find({ identityId: viewerIid, isActive: true, orgId: { $in: orgIds } }, { orgId: 1 }).lean().exec()).map((m: any) => String(m.orgId))
-      : []
-    const named: any[] = mine.length ? await Org.find({ _id: { $in: mine } }, { name: 1 }).lean().exec() : []
-    out.set(String(i._id), { orgs: named.map(o => String(o.name ?? '')).filter(Boolean).sort(), others: orgIds.length - named.length })
+    const toAccept = [...new Set(inMine.filter(o => !agreed(o)).map(o => String(o.orgId)))]
+    const named: any[] = toAccept.length ? await Org.find({ _id: { $in: toAccept } }, { name: 1 }).lean().exec() : []
+    out.set(String(i._id), { orgs: named.map(o => String(o.name ?? '')).filter(Boolean).sort(), others: orgIds.length - mine.length })
   }
   return out
 }
@@ -140,7 +153,7 @@ async function shown(items: any[], now: Date, viewerIid?: string): Promise<Array
   const people = iids.length ? await Identity.find({ _id: { $in: iids } }, { firstName: 1, lastName: 1 }).lean().exec() : []
   const names = new Map(people.map((p: any) => [String(p._id), `${p.firstName ?? ''} ${p.lastName ?? ''}`.trim()]))
   const roleless = await stillRoleless(items)
-  const waits = await waitsForOf(items, viewerIid)
+  const waits = await waitsForOf(items, now, viewerIid)
   return items.map(i => listedInvite(i, now, names.get(String(i.payload?.inviterIid)) || undefined, roleless.has(String(i._id)), waits.get(String(i._id))))
 }
 

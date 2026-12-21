@@ -281,6 +281,9 @@ export async function revokeOne(now = new Date(), fetchImpl: typeof fetch = fetc
   // Written only while this round still holds it.
   const held = { _id: item._id, state: 'withdrawn', 'revoke.state': 'owed', 'revoke.leaseUntil': leaseUntil }
   if (v.verdict === 'revoked' || v.verdict === 'accepted') {
+    // The revoke is over either way: nothing more to ask. #1412 mend 1 (F1): `already_accepted` (kept in `answer`)
+    // confirms no withdrawal, so a member's item stays unspent until its join is refused here and the refusal taken
+    // (`invite-proposal.service.ts#revokeConfirmed`, `#spentItem`).
     await Outbox.updateOne(held, { $set: { 'revoke.state': 'done', 'revoke.answer': v.answer, 'revoke.doneAt': now }, $unset: { 'revoke.leaseUntil': 1 } })
     return 'done'
   }

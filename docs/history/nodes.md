@@ -2277,6 +2277,23 @@ ways to change a password answered `edit_on_lgrai` for someone the cloud had no 
 - Tests: `linked-invite.flow.test.ts`, the describes "B40 follow-ups (#1412)" and the changed B40 ones (the shared
   person now waits; a refusal that stays refused is now `member_changed`; the credential race keeps its code);
   `unit/invite-admin-view.test.ts` (the waits, the names and counts, the renewal's lines).
+- **Mend 1 (review 1).** (F1) A revoke answered `already_accepted` confirms no withdrawal: the person accepted the old
+  invitation and the cloud lists that join until this server refuses it. A withdrawn member's item is spent only when
+  the revoke was CONFIRMED (`revoked`, or `unknown_proposal`: `invite-proposal.service.ts#revokeConfirmed`), or when its
+  join was refused and the cloud took the refusal; until then a re-invitation, plain or a renewal, is kept and waits
+  (202 `accepted_first`, the list's `renewalReason`), and the old join, listed later, is refused `withdrawn`, never
+  adopted. Before, the renewal went at once, the cloud answered it as a repeat of its accepted row, and the next round
+  adopted the old acceptance. (F2) A recorded wait older than the cloud's `JOIN_WAIT_MS` counts as ended
+  (`waitEnded`): the item is spent and renewable, the list shows it `ended` with no `waitsFor`, and the cloud settles
+  such a join before it judges the row spent (`invite-relay.service.ts#spentToReplace`). (N2) `waitsFor.others` counts
+  the other ACTIVE memberships the viewer is no member of, accepted or not: a constant of that set, which never tells
+  another tenant's acceptance; only the viewer's own organisations still to accept are named, and none left says so
+  (`waitsForNone`). (N3) A join's outcome is recorded only on the item as the round read it
+  (`member-join-take.service.ts#asRead`); one replaced meanwhile keeps none. (N4) The adoption's "withdrawn meanwhile"
+  guard is tested alone and in a group. (N5) Joins of different lgrai.app accounts are refused with a code of their
+  own, `member_accounts_differ`; `member_shared` keeps B40's words for the records it made. (N1) The 100-per-call
+  page is a known limit in the rule. Release order: the cloud first (deploy on merge), as it must know
+  `member_accounts_differ` before a server sends it (`ackProblem` refuses the whole acknowledgement otherwise).
 - **For the release notes (owed; the coordinator posts them).** Since #1407 (B40 mend 6), on lgrai.app, an account
   whose address was never verified (an administrator's "Add user", a registration not yet activated, a migrated
   person) loses at its FIRST provider sign-in (Google) the password set before it, its sessions and refresh tokens,

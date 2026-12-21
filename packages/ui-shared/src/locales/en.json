@@ -1494,14 +1494,17 @@
       "joinedWithoutRole": "Without a role: they cannot sign in to this organization until an administrator gives them one on the Users & Roles page.",
       "waitingSince": "Waiting since {date}.",
       "waitsForOrgs": "Still to accept: {orgs}.",
-      "waitsForOthers": "Organizations of this server you are not a member of, still to accept: {count}.",
+      "waitsForOthers": "Organizations of this server you are not a member of, whose invitations the member must accept too: {count}.",
+      "waitsForNone": "None of the member's other organizations here is left to accept: the join is decided again at the next exchange with lgrai.app.",
+      "joinWaitEnded": "lgrai.app ended this acceptance after 30 days without a join: nothing waits any more. You can invite the member again.",
       "joinRefusals": {
         "address_held": "A person of this server holds that address, and lgrai.app does not know them.",
         "member_id_taken": "Another membership on this server already has the id of this invitation.",
         "already_member": "The person is already a member of this organization.",
         "withdrawn": "The invitation was withdrawn on this server.",
         "member_changed": "The member this invitation named is no longer as invited: the membership is gone, its person has an lgrai.app account, or its address changed. Nobody was added.",
-        "member_shared": "The member's person on this server holds memberships of other organizations here too, and their invitations were accepted by different lgrai.app accounts. One person here cannot become two, so nobody was added. Invite the member again in each organization; they accept every invitation with the same account.",
+        "member_shared": "The member's person on this server also holds a membership of another organization here, so this membership could not take their lgrai.app account. Nobody was added.",
+        "member_accounts_differ": "The member's person on this server holds memberships of other organizations here too, and their invitations were accepted by different lgrai.app accounts. One person here cannot become two, so nobody was added. Invite the member again in each organization; they accept every invitation with the same account.",
         "address_unproven": "lgrai.app did not confirm that the person who accepted had proven the address invited, so the membership was not given to them. Nobody was added. Invite the member again: they prove their address on lgrai.app first."
       },
       "joinWaits": {
@@ -1533,6 +1536,7 @@
       "withdrawnOn": "Withdrawn {date}.",
       "revokeOwed": "lgrai.app is still to be told.",
       "renewalWaits": "A new invitation goes once lgrai.app confirms that this one is withdrawn.",
+      "renewalWaitsAccepted": "The person accepted this invitation before it was withdrawn: a new invitation goes once this server has refused that acceptance and lgrai.app took the refusal.",
       "expiresIn": "Expires in (hours, 1 to 720; empty = 168)",
       "refused": "The invitation was refused, and nothing was sent.",
       "viaCloud": "People join this organization by invitation, and they accept it on lgrai.app.",
@@ -1542,7 +1546,8 @@
         "rate_limited": "This server has sent as many emails through lgrai.app as it may for now.",
         "not_home": "lgrai.app does not see this organization on this server right now, for example while it is being moved.",
         "clone_alarm": "lgrai.app sees another machine connected as this server, and relays nothing until an administrator registers the real one again.",
-        "revoke_first": "The invitation before it may still be open on lgrai.app: the new one goes as soon as lgrai.app confirms the old one is withdrawn."
+        "revoke_first": "The invitation before it may still be open on lgrai.app: the new one goes as soon as lgrai.app confirms the old one is withdrawn.",
+        "accepted_first": "The invitation before it was accepted on lgrai.app before it was withdrawn: the new one goes once this server has refused that acceptance and lgrai.app took the refusal."
       },
       "waiting": "The invitation to {email} waits on this server and goes to lgrai.app as soon as it can be reached. lgrai.app then emails it.",
       "title": "Invitation created",
@@ -6760,7 +6765,8 @@
         "already_member": "You are already a member of this organization on its server: sign in there.",
         "withdrawn": "The administrator withdrew the invitation on the organization's server.",
         "member_changed": "The membership this invitation was for has changed on the organization's server, so you were not added. Ask the person who invited you.",
-        "member_shared": "The organization's server could not give you this membership: its person there also belongs to other organizations on that server, whose invitations another lgrai.app account accepted. Accept every invitation of that person with the same account, or ask the person who invited you.",
+        "member_shared": "The organization's server could not give you this membership, as its person there also belongs to another organization on that server. Ask the person who invited you.",
+        "member_accounts_differ": "The organization's server could not give you this membership: its person there also belongs to other organizations on that server, whose invitations another lgrai.app account accepted. Accept every invitation of that person with the same account, or ask the person who invited you.",
         "address_unproven": "The organization's server could not give you this membership, because your email address was not proven on lgrai.app. Prove it (use “Forgot password” and open the link mailed to you), then ask the person who invited you for a new invitation.",
         "other": "The organization's server could not add you."
       },

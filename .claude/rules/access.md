@@ -92,8 +92,13 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 - The cloud refuses a member's proposal with no `memberIid` when the server's pages named a person for it
   (`MirrorState.unlinkedMembers`, `member_person_untold`).
 - A spent invitation is renewable on both sides: the server frees an item whose join was refused AND whose refusal the
-  cloud took (`join.ackedAt`: until then the cloud lists the join, and the refusal stays sticky), that expired unjoined,
-  or whose withdrawal the cloud confirmed (`invite-proposal.service.ts#spentItem`), and only after the re-invitation
+  cloud took (`join.ackedAt`: until then the cloud lists the join, and the refusal stays sticky), whose recorded wait
+  outlived the cloud's `JOIN_WAIT_MS` (#1412 mend 1, `waitEnded`; the cloud settles it first, `spentToReplace`), that
+  expired unjoined, or whose withdrawal the cloud CONFIRMED (`revokeConfirmed`: `revoked` or `unknown_proposal`;
+  `invite-proposal.service.ts#spentItem`). ⚠ A revoke answered `already_accepted` confirms nothing: the old join is
+  still listed, and the item stays until it is refused here and the refusal taken (a re-invitation waits, 202
+  `accepted_first`). Else the cloud answers the new proposal as a repeat of its accepted row, and the next round adopts
+  the old acceptance. And only after the re-invitation
   passed its checks (`memberRequestRefusal`); the cloud lets a new proposal take the
   id of a spent row (`invite-relay.service.ts#SPENT_MEMBER_ROW`, the old row keeps `replacedProposalId`), never of a
   live one: one live invitation per membership. #1412: one the cloud may still hold (withdrawn with its revoke `owed` or
@@ -111,7 +116,10 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   adopted only with ALL of them at once (#1412, `member-join-take.service.ts#decideTogether`): each membership has its
   own invitation's join in the SAME round, all of one cloud person, then one transaction moves them all and the local
   person goes; until then each waits `member_others` (recorded; the list's `waitsFor` names only the orgs the viewer
-  is an active member of, FR-27's visibility, and counts the rest); joins of different people are all `member_shared`.
+  is an active member of, FR-27's visibility, and counts the rest: mend 1, the count is the other ACTIVE memberships the
+  viewer is no member of, accepted or not, so it never tells another tenant's acceptance); joins of different people
+  are all `member_accounts_differ` (mend 1: B40's `member_shared` keeps its meaning and words). A join's outcome is
+  recorded only on its item as the round read it (`asRead`): a renewal put in its place keeps none.
   ⚠ Never move one membership of a shared local person alone: the address stays theirs for the others. A duplicate key in its transaction is a refusal, never a failure every round repeats. A replayed join
   (`present`) gives back no role the join gave or the adoption kept (`givenByJoin`): an administrator took it.
 - ⚠ A new join refusal code reaches the cloud first: one it does not know refuses the whole acknowledgement (`ackProblem`).
@@ -161,7 +169,9 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   whoever reads that mailbox takes the membership (N3); a person-activation link mailed before mend 4's deploy carries
   no address and answers "bad link" (N5). #1412: a shared person's joins must all be listed together, so every org
   accepts within 30 days of the first acceptance (`JOIN_WAIT_MS`), within one call's 100 joins; a membership of an org
-  not homed on the server can have no join, so such a person waits for good.
+  not homed on the server can have no join, so such a person waits for good. Mend 1 (N1): route 3 lists the oldest
+  acceptances first, 100 per call, so 100 joins that wait (a shared person's, an address wait) hold the page for their
+  30 days and newer joins of the server's orgs are not listed until those end.
 
 ## Each browser tab keeps its own org (the SPAs, Phase 3)
 
