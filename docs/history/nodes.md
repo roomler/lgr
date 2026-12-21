@@ -2930,3 +2930,23 @@ air-gapped since keeps its `ServerNode`, and is mailed.
   admin kept, a refused join not; a list keeping nobody to the billing contact), `node-uplink.flow` (the unlisted org,
   the revoked node), `master-health.flow` (it fails alone). Mutations: the sanction filter, the `listed` filter and the
   `.catch` each removed turn their test red.
+- **Follow-ups of #1453 (2026-12-21, #1455).** (1) *The banner after paying*: a server learns a renewed licence only
+  over its link (the uplink's `welcome` and `entitlements` frames, re-checked every 10 minutes) or from a licence file;
+  there is no other licence fetch. Linked, it receives the new licence within minutes of the payment, so the state
+  "paid, licence waiting" exists only while it is offline, which is exactly when global cannot tell it. So no new
+  state: the banner's words cover both (`licence.grace`: renewed on lgrai.app AND received by this server, over its
+  link or as a file; "Renewed already? Link this server"), `licence.restricted` and the till's 402 say the same, and
+  the grace mail tells the reader who pays that the server must be online and linked (`receive`, 4 languages). Known
+  limit (4) reworded. (2) `follow-org-link.ts` takes its browser as a parameter (`OrgLinkDeps`), and
+  `unit/follow-org-link.test.ts` walks every path: signed out, already there, each refusal, busy, a failed read or
+  switch, the switch. (3) *An overtaken last send counted as sent*: the final settle and the give-back were written
+  matched by the claim but never checked they matched, so a sender taken over during its LAST send logged "sent" and
+  counted 1 while the row said `unclear`. Both now check `matchedCount`: not matched, the process logs that it was
+  taken over and counts nothing. (4) `administratorMembers` (the org list's `administrator`) reads a role only in the
+  membership's own org (`Role {_id, orgId, all}`), as `administratorFilter` does: a `roleId` naming another org's
+  Administrator role made the person an Administrator there. (5) The billing page says why the link's org was not
+  entered, one warning per reason (`settings.orgLinkRefused.*`, 4 languages). Tests: `licence-grace-mail.flow` (the
+  last send overtaken, ok and refused), `identity-session.flow` (another org's Administrator role), `licence.flow`
+  (the 402's words), `unit/licence-grace-mail` (the mail's line, the banner's words in 4 languages),
+  `unit/follow-org-link`. Mutations: each match check removed, the role's org ignored, the mail's line, the banner's
+  old words and the 402's old words each turn their test red.

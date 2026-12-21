@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { GRACE_MAIL_HOUR, graceMailDue, graceMailLocale, lastPaidDay, renderGraceMail } from 'services/biz/licence/grace-mail'
 
 /**
@@ -76,6 +78,16 @@ describe('B38: the language of the mail', () => {
     }
   })
 
+  it('#1455: tells the reader who pays that the server takes the renewed licence over its link, in each language', () => {
+    const words = {
+      en: 'The server receives the renewed licence over its link to lgrai.app: once you have paid, make sure it is online and linked',
+      bg: 'Сървърът получава подновения лиценз чрез връзката си с lgrai.app',
+      de: 'Der Server erhält die verlängerte Lizenz über seine Verbindung mit lgrai.app',
+      mk: 'Серверот ја добива обновената лиценца преку својата врска со lgrai.app',
+    }
+    for (const [locale, text] of Object.entries(words)) expect(render(locale as 'en', 21).html).toContain(text)
+  })
+
   it('in each language, its own words', () => {
     expect(render('bg', 21).subject).toBe('LGR: лицензът на сървъра на Shop изтича след 21 дни')
     expect(render('bg', 21).html).toContain('2 април 2026')
@@ -89,5 +101,28 @@ describe('B38: the language of the mail', () => {
     const m = render('en', 5, '<b>{date} & $1</b>')
     expect(m.html).toContain('&lt;b&gt;{date} &amp; $1&lt;/b&gt;')
     expect(m.subject).toBe('LGR: the server licence of <b>{date} & $1</b> ends in 5 days')
+  })
+})
+
+describe('#1455: the server\'s banner, after the org paid on lgrai.app', () => {
+  // A server learns a renewed licence only over its link (the uplink's `welcome` and `entitlements` frames) or from a
+  // licence file: offline, it cannot know the org paid. So its banner never says "renew" alone: it says the server
+  // must receive the licence, and tells whoever renewed already to link it.
+  const banner = (locale: string) =>
+    JSON.parse(readFileSync(join(import.meta.dir, '..', '..', '..', 'ui-shared', 'src', 'locales', `${locale}.json`), 'utf8')).licence
+  const link = { en: 'Renewed already? Link this server to lgrai.app', bg: 'Вече е подновен? Свържете сървъра с lgrai.app', de: 'Bereits verlängert? Verbinden Sie diesen Server mit lgrai.app', mk: 'Веќе е обновена? Поврзете го серверот со lgrai.app' }
+  const receives = { en: 'this server receives the new licence over its link to lgrai.app', bg: 'сървърът получава новия лиценз чрез връзката си с lgrai.app', de: 'dieser Server erhält die neue Lizenz über seine Verbindung mit lgrai.app', mk: 'серверот ја добива новата лиценца преку својата врска со lgrai.app' }
+
+  it('in its grace: renewed on lgrai.app AND received by this server; renewed already, link it', () => {
+    for (const [locale, text] of Object.entries(link)) {
+      const grace: string = banner(locale).grace
+      expect(grace).toContain(text)
+      expect(grace).toContain('{paid}')
+      expect(grace).toContain('{date}')
+    }
+  })
+
+  it('restricted: the server receives the renewed licence over its link, or as a licence file', () => {
+    for (const [locale, text] of Object.entries(receives)) expect(banner(locale).restricted).toContain(text)
   })
 })

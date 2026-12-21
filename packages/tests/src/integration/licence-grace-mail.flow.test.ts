@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
+import { describe, it, expect, beforeAll, afterAll, afterEach, spyOn } from 'bun:test'
 import { Elysia } from 'elysia'
 import { config } from 'config'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
@@ -10,6 +10,8 @@ import { forgetAllHomes } from 'db/home/home'
 import { issueLicences } from 'services/biz/licence/licence-issue.service'
 import { GRACE_MAIL_STALE_CLAIM_MS, graceMailTick, type BillingContact } from 'services/biz/licence/grace-mail.service'
 import { GRACE_LIST_STALE_DAYS, graceMailViews, recordHomeFacts } from 'services/biz/licence/grace-admins'
+import type { SendEmailResult as SendResult } from 'services/biz/email.service'
+import { logger } from 'services/logger'
 
 /**
  * FR-20.55 (B38, #1107) — in the 30 days of grace after a linked server's licence is paid through, lgrai.app mails the
@@ -474,6 +476,59 @@ describe('#1447: an overtaken send is not sent twice, and the pay link names the
     code = 202
     expect((await graceMailTick(sofia('2026-03-10', 11))).sent).toBe(1)
     expect(sent.length).toBe(2)
+  })
+
+  /** A's LAST send stalls 31 minutes; meanwhile B ticks and takes the claim over. `result` answers A's sends. */
+  async function overtakenAtTheLast(result: () => SendResult) {
+    const { orgId } = await linkedOrg({ until: '2026-03-01', locale: 'en' })
+    const start = sofia('2026-03-10')
+    const calls: string[] = []
+    let taken: { sent: number } | undefined
+    const sendB = async (m: { to: string }) => { calls.push(`B:${m.to}`); return { ok: true as const } }
+    const sendA = async (m: { to: string }) => {
+      calls.push(`A:${m.to}`)
+      if (calls.length === 2) {
+        const later = new Date(start.getTime() + 31 * 60_000)
+        taken = await graceMailTick(later, sendB, () => later)
+      }
+      return result()
+    }
+    const info = spyOn(logger, 'info')
+    const warn = spyOn(logger, 'warn')
+    try {
+      const a = await graceMailTick(start, sendA, () => start)
+      const said = (spy: typeof info) => spy.mock.calls.map(c => ({ fields: c[0] as any, msg: String(c[1] ?? '') }))
+      return { orgId, a, taken: taken!, calls, infos: said(info), warns: said(warn) }
+    } finally {
+      info.mockRestore()
+      warn.mockRestore()
+    }
+  }
+
+  it('#1455: taken over during its LAST send, a sender counts nothing and logs no "sent": the takeover\'s trace stands', async () => {
+    const { orgId, a, taken, calls, infos, warns } = await overtakenAtTheLast(() => ({ ok: true as const }))
+    // B found both addresses recorded: it sent nothing, and settled the day unclear.
+    expect(calls.filter(c => c.startsWith('B:'))).toEqual([])
+    expect(taken.sent).toBe(0)
+    const row: any = await LicenceGrace.findById(orgId).lean()
+    expect(row.mailedDay).toBe('2026-03-10')
+    expect(row.lastMail).toMatchObject({ status: 'unclear', reason: 'earlier_claim' })
+    expect(row.lastMail.recipients.every((r: any) => r.earlierClaim && r.unclear)).toBe(true)
+    // A's last send came back ok, after the takeover: it counts nothing and never logs the day as sent.
+    expect(a.sent).toBe(0)
+    expect(infos.filter(l => l.msg === 'Licence grace mail').map(l => l.fields.status)).toEqual(['unclear'])
+    expect(warns.some(l => /taken over by another process before it settled the day/.test(l.msg) && l.fields.sentHere === 2)).toBe(true)
+  })
+
+  it('#1455: refused for every admin and taken over meanwhile: nothing is given back, and the log says it was taken over', async () => {
+    const { orgId, a, infos, warns } = await overtakenAtTheLast(() => ({ ok: false as const, reason: 'provider_error' as const, httpStatus: 503, detail: 'down' }))
+    expect(a.sent).toBe(0)
+    const row: any = await LicenceGrace.findById(orgId).lean()
+    expect(row.mailedDay).toBe('2026-03-10')
+    expect(row.lastMail).toMatchObject({ status: 'unclear', reason: 'earlier_claim' })
+    expect(infos.filter(l => l.msg === 'Licence grace mail').length).toBe(1) // B's settle only
+    expect(warns.some(l => /taken over by another process meanwhile/.test(l.msg))).toBe(true)
+    expect(warns.some(l => /tried again at the next tick/.test(l.msg))).toBe(false)
   })
 
   it('the pay link opens the billing of THAT org: it names the org', async () => {

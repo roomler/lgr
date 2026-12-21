@@ -38,7 +38,9 @@ import type { LicencePlan } from './licence-token.js'
  *   claim is another's: the loop stops, and settles nothing. So a live sender is never stale, and a takeover sends
  *   only to the addresses no claim recorded. The record comes BEFORE the send: a process that dies between the two
  *   leaves that one admin without the day's mail, never with two (and a sender stalled past the 30 minutes in its
- *   send has recorded it, so the takeover skips it). The skipped ones are in `lastMail` as `earlierClaim`.
+ *   send has recorded it, so the takeover skips it). The skipped ones are in `lastMail` as `earlierClaim`. A process
+ *   overtaken during its LAST send settles and gives back nothing either (#1455): its final write is matched by its
+ *   claim too, and finding none it logs that it was taken over and counts nothing; the takeover's trace stands.
  * - **A timeout is not a refusal:** the day is given back for the next tick ONLY when every send got an HTTP status
  *   from the provider refusing it (`SendEmailResult.httpStatus`). A network error or the 60-second timeout may have
  *   sent the mail, so that day is settled `unclear` and not resent; and once a send was attempted, an error after it
@@ -78,7 +80,10 @@ export interface GraceMailTick {
   checked: number
   /** Of those, the ones in their grace whose day's mail was due. */
   due: number
-  /** Mails this process sent (one per org and day, to every admin). */
+  /**
+   * Days this process mailed and settled (one per org and day, to every admin). A day taken over before this process
+   * settled it is not counted here (#1455): the takeover's trace is the row's.
+   */
   sent: number
 }
 
@@ -272,8 +277,13 @@ async function mailOrgDay(input: {
     const notAnswered = recipients.filter(r => r.unclear).length
     const refused = recipients.filter(r => !r.ok && r.httpStatus).length
     if (!ok && !notAnswered && refused) {
-      // The provider answered and refused every send: no mail went, give the day back for the next tick.
-      await LicenceGrace.updateOne(mine, { $unset: { claim: 1 } })
+      // The provider answered and refused every send: no mail went, give the day back for the next tick. Only while the
+      // claim is ours (#1455): a takeover that came during the last send has settled the day, and its trace stands.
+      const back = await LicenceGrace.updateOne(mine, { $unset: { claim: 1 } })
+      if (!back.matchedCount) {
+        logger.warn({ orgId: String(orgId), day: due.day, recipients }, 'The licence grace mail was refused for every admin here, and taken over by another process meanwhile; its trace stands')
+        return false
+      }
       logger.warn({ orgId: String(orgId), day: due.day, recipients }, 'The licence grace mail was refused for every admin; it is tried again at the next tick')
       return false
     }
@@ -282,10 +292,17 @@ async function mailOrgDay(input: {
     const reason = !emails.length
       ? 'no_administrators'
       : ok ? undefined : recipients.every(r => r.earlierClaim) ? 'earlier_claim' : notAnswered ? 'no_answer' : 'email_not_configured'
-    await LicenceGrace.updateOne(mine, {
+    const settled = await LicenceGrace.updateOne(mine, {
       $set: { mailedDay: due.day, lastMail: { day: due.day, at: input.clock(), status, ...(reason ? { reason } : {}), source, ...(listAt ? { listAt } : {}), daysLeft: due.daysLeft, locale, recipients } },
       $unset: { claim: 1 },
     })
+    if (!settled.matchedCount) {
+      // #1455: taken over during the last send (stalled past the 30 minutes). The takeover settled the day, and its
+      // trace (this one's addresses as `earlierClaim`, `unclear`) is the row's: this process says what it did, and
+      // counts nothing, so its log and its tick never say "sent" of a day the row calls otherwise.
+      logger.warn({ orgId: String(orgId), day: due.day, sentHere: ok, recipients }, 'The licence grace mail was taken over by another process before it settled the day; the takeover\'s trace stands')
+      return false
+    }
     logger.info({ orgId: String(orgId), day: due.day, daysLeft: due.daysLeft, status, reason, source, sent: ok }, 'Licence grace mail')
     return ok > 0
   } catch (e) {
@@ -293,10 +310,12 @@ async function mailOrgDay(input: {
       // A send was attempted: the day is never given back. Settle it; if that fails too, the claim stays and lapses
       // in 30 minutes, as a process that died while sending.
       await LicenceGrace.updateOne(mine, { $set: { mailedDay: due.day }, $unset: { claim: 1 } })
+        .then(r => { if (!r.matchedCount) logger.warn({ orgId: String(orgId), day: due.day }, 'The grace mail failed after it was taken over; the takeover settles the day') })
         .catch(err => logger.warn({ orgId: String(orgId), err: String(err) }, 'The grace mail could not settle its day'))
     } else {
       // Nothing went: give the day back for the next tick. If that fails too, the claim lapses in 30 minutes.
       await LicenceGrace.updateOne(mine, { $unset: { claim: 1 } })
+        .then(r => { if (!r.matchedCount) logger.warn({ orgId: String(orgId), day: due.day }, 'The grace mail failed after it was taken over; the takeover settles the day') })
         .catch(err => logger.warn({ orgId: String(orgId), err: String(err) }, 'The grace mail could not give its day back'))
     }
     throw e

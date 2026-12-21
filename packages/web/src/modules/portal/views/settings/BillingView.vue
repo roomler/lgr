@@ -9,10 +9,10 @@
     <v-alert v-if="$route.query.canceled" type="info" closable class="mb-6">
       Checkout was canceled. No changes were made.
     </v-alert>
-    <!-- #1447: the link followed named another org, which this tab did not enter: this page is the current org's. -->
-    <v-alert v-if="orgLinkRefused" type="warning" class="mb-6" data-testid="billing-org-link-refused">
-      The link you followed is for another organization, which this tab did not open: a link takes only that
-      organization's Administrators there. This page is {{ org.name || 'the current organization' }}'s, and pays for it only.
+    <!-- #1447: the link followed named another org, which this tab did not enter: this page is the current org's.
+         #1455: it says why, one warning per reason (`OrgLinkRefusal`). -->
+    <v-alert v-if="orgLinkWarning" type="warning" class="mb-6" data-testid="billing-org-link-refused" :data-reason="orgLinkReason">
+      {{ orgLinkWarning }}
     </v-alert>
 
     <!-- Current Plan -->
@@ -108,9 +108,11 @@ import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { getOrg } from 'ui-shared/session/session'
-import { ORG_LINK_REFUSED_PARAM } from 'ui-shared/session/org-link'
+import { useI18n } from 'vue-i18n'
+import { ORG_LINK_REFUSED_PARAM, type OrgLinkRefusal } from 'ui-shared/session/org-link'
 
 const route = useRoute()
+const { t } = useI18n()
 
 interface PlanLimit {
   maxUsers: number
@@ -134,8 +136,28 @@ const portalLoading = ref(false)
 const checkoutLoading = ref<string | null>(null)
 
 const org = computed<Record<string, any>>(() => getOrg() ?? {})
-/** #1447: a link naming another org was followed, and the tab stayed in this one (`follow-org-link.ts`). */
-const orgLinkRefused = computed(() => !!route.query[ORG_LINK_REFUSED_PARAM])
+/**
+ * #1447: a link naming another org was followed, and the tab stayed in this one (`follow-org-link.ts`). #1455: the
+ * warning says why, in the reader's language: one for each refusal (a `Record` over `OrgLinkRefusal`, so a new reason
+ * fails the typecheck until it has its words). A value no link sets (a hand-edited address) shows none.
+ */
+const ORG_LINK_WARNINGS: Record<OrgLinkRefusal, () => string> = {
+  not_member: () => t('settings.orgLinkRefused.notMember'),
+  not_administrator: () => t('settings.orgLinkRefused.notAdministrator'),
+  kept_on_server: () => t('settings.orgLinkRefused.keptOnServer'),
+  busy: () => t('settings.orgLinkRefused.busy'),
+  failed: () => t('settings.orgLinkRefused.failed'),
+}
+const orgLinkReason = computed(() => {
+  const raw = route.query[ORG_LINK_REFUSED_PARAM]
+  const reason = Array.isArray(raw) ? raw[0] : raw
+  return typeof reason === 'string' && Object.hasOwn(ORG_LINK_WARNINGS, reason) ? (reason as OrgLinkRefusal) : null
+})
+const orgLinkWarning = computed(() => {
+  const reason = orgLinkReason.value
+  if (!reason) return ''
+  return `${ORG_LINK_WARNINGS[reason]()} ${t('settings.orgLinkRefused.stayed', { org: org.value.name || org.value.slug || '' })}`
+})
 
 const subscription = computed(() => {
   return org.value?.subscription || {}
