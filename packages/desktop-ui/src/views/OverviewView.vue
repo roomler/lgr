@@ -161,7 +161,7 @@
               {{ $t('shell.overview.updateWaiting', { version: updateRequest.version }) }}
             </p>
             <p v-if="updateRequest.lastError" class="text-caption text-medium-emphasis mb-0" data-field="update-request-error">
-              {{ $t('shell.overview.updateWaitingRetry', { error: updateRequest.lastError }) }}
+              {{ $t('shell.overview.updateWaitingRetry', { error: errorWords(updateRequest.lastError, true) }) }}
             </p>
           </template>
           <p v-else-if="updateWithdrawn" class="text-body-2 text-medium-emphasis mt-2 mb-0" data-field="update-withdrawn">
@@ -221,6 +221,16 @@ const updateWithdrawn = computed(() => status.value?.update.withdrawn ?? null)
  * ⚠ `te()` before `t()`, as for device states: a newer shell may withdraw for a reason this build
  * predates, and the raw code beats a missing-key path.
  */
+/**
+ * #1470: a fault inside the shell (`shell_fault`, `install_panicked`) in words; the till's log has the panic.
+ * Every other error as the shell gave it.
+ */
+const FAULTS = ['shell_fault', 'install_panicked']
+function errorWords(error: string, short = false): string {
+  if (!FAULTS.includes(error.split(':')[0])) return error
+  return t(short ? 'shell.overview.updateFaultShort' : 'shell.overview.updateFault')
+}
+
 const withdrawnReason = computed(() => {
   const reason = updateWithdrawn.value?.reason ?? ''
   const code = reason.split(':')[0]
@@ -355,7 +365,7 @@ async function onInstall() {
     showSuccess(t(said ?? 'shell.overview.updateStarted'))
     if (said) await load()
   } catch (e: any) {
-    updateError.value = String(e?.message || e)
+    updateError.value = errorWords(String(e?.message || e))
   } finally {
     installing.value = false
   }

@@ -300,6 +300,16 @@ pub struct Withdrawn {
     pub at: i64,
 }
 
+/// #1470: `Pending::installing` held for as long as this lives, and cleared on every way out, a
+/// panic's unwinding included: a till never answers `install_in_progress` until its shell restarts.
+struct Installing<'a>(&'a AtomicBool);
+
+impl Drop for Installing<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 /// lgr#976 — the update the shell is waiting to install, shared by the Install button and the
 /// background loop: how often it was put off, the install it promised, and whether an install is
 /// under way.
@@ -444,6 +454,17 @@ impl Pending {
                 req.handed_over = true;
             }
         });
+    }
+
+    /// One install at a time: `install` runs with `installing` set, and `None` when another holds it.
+    fn while_installing<R>(&self, install: impl FnOnce() -> R) -> Option<R> {
+        if self.installing.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        let held = Installing(&self.installing);
+        let out = install();
+        drop(held);
+        Some(out)
     }
 }
 
@@ -1165,8 +1186,41 @@ pub fn try_install(
     pending: &Pending,
     origin: Origin,
 ) -> Result<UpdateAction, String> {
-    let outcome = attempt(app, running, candidate, till, in_flight, pending, origin);
-    let now = now_unix();
+    attempt_settled(pending, candidate, origin, || attempt(app, running, candidate, till, in_flight, pending, origin), now_unix)
+}
+
+/// #1470: the answer of an attempt that panicked. ⚠ Not final: it goes through the promise's failure
+/// path (`Pending::failed`: counted, backed off, withdrawn after `MAX_REQUEST_FAILURES`).
+pub const INSTALL_PANICKED: &str = "install_panicked";
+
+/// A panic's message, as `panic!` gave it.
+pub fn panic_words(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic with no message".into())
+}
+
+/// `attempt`, and the promise's bookkeeping of its outcome.
+///
+/// ⚠ #1470: a panic in the attempt is caught HERE and answered `install_panicked: <message>`, which
+/// goes through the failure path like any failed install: `failures`, `last_attempt_at` and so the
+/// retry's backoff, and `handed_over` cleared, so the next start does not count an
+/// `install_did_not_take` that never was. `installing` and the turn's `InHand` are guards, cleared
+/// on the way out.
+fn attempt_settled(
+    pending: &Pending,
+    candidate: &str,
+    origin: Origin,
+    attempt: impl FnOnce() -> Result<UpdateAction, String>,
+    now: impl Fn() -> i64,
+) -> Result<UpdateAction, String> {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(attempt)).unwrap_or_else(|panic| {
+        pending.not_handed_over(candidate);
+        Err(format!("{INSTALL_PANICKED}: {}", panic_words(panic.as_ref())))
+    });
+    let now = now();
     match &outcome {
         Ok(UpdateAction::Defer) => pending.promise(candidate, origin, now),
         // B56: the promise was told when to ask again (`Pending::waits`) in `attempt`.
@@ -1215,17 +1269,16 @@ fn attempt(
             Ok(UpdateAction::Defer)
         }
         UpdateAction::Install => {
-            if pending.installing.swap(true, Ordering::SeqCst) {
+            // `installing` is clear again once this returns: reached on a failure, or with no turn,
+            // since a successful install exits (Windows) or restarts (macOS) inside it.
+            let Some(handed) = pending.while_installing(|| {
+                // ⚠ BEFORE the attempt. Written afterwards, a crash loop has nothing to roll back to.
+                change_state(app, |s| s.begin_attempt(running, candidate));
+                pending.handing_over(candidate);
+                hand_to_installer(app, candidate, origin)
+            }) else {
                 return Err(INSTALL_IN_PROGRESS.into());
-            }
-            // ⚠ BEFORE the attempt. Written afterwards, a crash loop has nothing to roll back to.
-            change_state(app, |s| s.begin_attempt(running, candidate));
-            pending.handing_over(candidate);
-
-            let handed = hand_to_installer(app, candidate, origin);
-            // Reached on a failure, or with no turn: a successful install exits (Windows) or
-            // restarts (macOS) inside it.
-            pending.installing.store(false, Ordering::SeqCst);
+            };
             match handed {
                 Ok(TurnOutcome::Installed) | Ok(TurnOutcome::NoTurn) => Ok(UpdateAction::Install),
                 // *Not now* puts the install off as a busy till does.
@@ -2807,6 +2860,50 @@ mod tests {
         p.promise("0.1.16", Origin::Auto, T0 + 1800);
         let r = p.request().unwrap();
         assert_eq!((r.version.as_str(), r.origin, r.requested_at), ("0.1.16", Origin::Auto, T0 + 1800));
+    }
+
+    /// #1470: a panic in the install goes through the failure path: counted, backed off (the promise
+    /// waits, it does not attempt again at once), and no longer `handed_over`.
+    #[test]
+    fn a_panic_in_the_install_is_a_failure_of_the_promise() {
+        let p = Pending::default();
+        p.promise("0.1.15", Origin::Button, T0);
+        let answer = attempt_settled(
+            &p,
+            "0.1.15",
+            Origin::Button,
+            || {
+                p.handing_over("0.1.15");
+                panic!("Cannot start a runtime from within a runtime")
+            },
+            || T0 + 60,
+        );
+        assert_eq!(answer, Err("install_panicked: Cannot start a runtime from within a runtime".to_string()));
+        assert!(!is_final_error(INSTALL_PANICKED));
+        let r = p.request().expect("the promise still stands");
+        assert_eq!((r.failures, r.last_attempt_at, r.handed_over), (1, T0 + 60, false));
+        assert_eq!(r.last_error.as_deref(), Some("install_panicked: Cannot start a runtime from within a runtime"));
+        assert_eq!(request_step(&r, T0 + 61, RUNNING, TillState::Idle, false, false, false), RequestStep::Wait);
+        assert_eq!(request_step(&r, T0 + 60 + RETRY_AFTER_FAILURE_SECS, RUNNING, TillState::Idle, false, false, false), RequestStep::Attempt);
+        // The next start does not count a handover that never was.
+        assert_eq!(reconcile_at_start(r, "0.1.14", T0 + 120).map(|r| r.failures), Ok(1));
+    }
+
+    /// #1470: one install at a time, and `installing` clear on every way out of it. 0.1.18's Install
+    /// button panicked inside the install, the flag stayed set, and every later press (and the IPC's
+    /// own retry) answered `install_in_progress` until the shell restarted.
+    #[test]
+    fn a_panic_in_the_install_leaves_installing_clear() {
+        let p = Pending::default();
+        assert_eq!(p.while_installing(|| p.while_installing(|| ())), Some(None), "a second install waits for the first");
+        assert_eq!(p.while_installing(|| 1), Some(1), "and the flag is clear after it");
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            p.while_installing(|| panic!("Cannot start a runtime from within a runtime"))
+        }));
+        assert!(panicked.is_err(), "the panic goes on to the caller");
+        assert!(!p.installing.load(Ordering::SeqCst), "a panic in the install path left `installing` set");
+        assert_eq!(p.while_installing(|| 2), Some(2), "the next press installs");
     }
 
     #[test]
