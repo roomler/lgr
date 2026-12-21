@@ -891,13 +891,16 @@ describe('B39: a PIN set at a linked server goes up to lgrai.app (FR-20.40)', ()
       await createTestUser(org._id, { role: 'admin', identityId: m.identity._id, email: m.identity.email, operatorCode: '0010' } as any)
       return String(org._id)
     })
-    // Homed on a server (frozen, mid-move) that no node lists any more, and one on no server at all.
+    // Homed on a server (frozen, mid-move) that no node lists any more; held by the server and homed on lgrai.app still
+    // (before its move); and one on no server at all.
     const homedId = await anOrg('homed')
+    const heldId = await anOrg('held')
     const noServerId = await anOrg('none')
     await asGlobal(() => OrgHome.create({ orgId: homedId, home: 'node-gone', epoch: 2, state: 'frozen' } as any))
+    await ServerNode.updateOne({ _id: m.nodeId }, { $addToSet: { orgIds: new mongoose.Types.ObjectId(heldId) } })
     await asGlobal(async () => {
       const verifier = await Bun.password.hash(PIN, { algorithm: 'argon2id' })
-      for (const orgId of [m.orgId, org3Id, homedId, noServerId]) await OnpremCredential.create({ identityId: m.identity._id, orgId, kind: 'pin', verifier, tvAtSet: 0, setAt: new Date(Date.now() - 60_000) })
+      for (const orgId of [m.orgId, org3Id, homedId, heldId, noServerId]) await OnpremCredential.create({ identityId: m.identity._id, orgId, kind: 'pin', verifier, tvAtSet: 0, setAt: new Date(Date.now() - 60_000) })
     })
     // The server that held both orgs is revoked: they are still in the person's register.
     await ServerNode.updateOne({ _id: m.nodeId }, { $set: { status: 'revoked' } })
@@ -1138,10 +1141,39 @@ describe('B39: a PIN set at a linked server goes up to lgrai.app (FR-20.40)', ()
       expect(near.results).toEqual([{ outcome: 'removed' }])
       const row: any = await OnpremCredential.findOne({ identityId: m.iid, orgId: m.orgId }).lean()
       expect(row.removedAt.getTime()).toBe(now.getTime() + 5 * 60_000)
-      // A set on the account page then is newer than that, and no further.
+      // A set on the account page then is newer than that, and no further; and a removal there newer than that set.
       const { setAt } = await setOnpremCredential({ identityId: m.iid, orgId: m.orgId, kind: 'pin', secret: '615273', currentPassword: GLOBAL_PW })
       expect(setAt.getTime()).toBe(now.getTime() + 5 * 60_000 + 1)
+      expect(await removeOnpremCredential(m.iid, m.orgId, 'pin')).toBe(true)
+      const removed: any = await OnpremCredential.findOne({ identityId: m.iid, orgId: m.orgId }).lean()
+      expect(removed.removedAt.getTime()).toBe(now.getTime() + 5 * 60_000 + 2)
     })
+  })
+
+  it('mend 4: a PIN sent up older than a PIN of ANOTHER org of the same server is kept_newer: no row of it, and the card says so', async () => {
+    const m = await aLinkedServerWithAPin()
+    const org2Id = await aSecondOrgOnTheServer(m)
+    await new Promise(r => setTimeout(r, 30))
+    await asGlobal(() => setOnpremCredential({ identityId: m.iid, orgId: org2Id, kind: 'pin', secret: '615273', currentPassword: GLOBAL_PW }))
+    expect(await m.up()).toBe('sent')
+    expect(await OnpremCredential.countDocuments({ identityId: m.iid, orgId: m.orgId })).toBe(0)
+    expect(await pinCloudOf(m.iid)).toBe('cloud_newer')
+    // The feed brings the newer one, and the PIN set here yields to it.
+    await m.down()
+    expect((await pinSignIn({ orgId: m.orgId, operatorCode: '0007', pin: '615273' })).identity.email).toBe(m.identity.email)
+  })
+
+  it('mend 4: a PIN sent again for a second org is kept at the time it was first kept: every row of it is one PIN', async () => {
+    const m = await aLinkedServerWithAPin()
+    // Taken for the first org; the answer is lost. Then the server is home of a second org of the person too.
+    expect(await m.up(answerLost(m.app, m.sent))).toBe('unreachable')
+    const first: any = await OnpremCredential.findOne({ identityId: m.iid, orgId: m.orgId }).lean()
+    const org2Id = await aSecondOrgOnTheServer(m)
+    await new Promise(r => setTimeout(r, 30))
+    expect(await m.up()).toBe('sent')
+    const rows: any[] = await OnpremCredential.find({ identityId: m.iid, removedAt: { $exists: false } }).lean()
+    expect(rows.map(r => [String(r.orgId), r.setAt.getTime()]).sort()).toEqual([[m.orgId, first.setAt.getTime()], [org2Id, first.setAt.getTime()]].sort())
+    expect((await localPin(m.iid)).setAt.getTime()).toBe(first.setAt.getTime())
   })
 })
 
