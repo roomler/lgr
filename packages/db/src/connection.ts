@@ -50,6 +50,17 @@ export async function connectDB(opts: { readOnly?: boolean } = {}): Promise<type
   return conn
 }
 
+/**
+ * B51 step 3: the connection of an API that stood by, as it begins to serve: indexes and collections are built again
+ * from here on, as on any connection. ⚠ Not for the models already met: Mongoose builds a model's indexes ONCE, at its
+ * `init()`, which on the standby's connection built none and is not made again. Those are built by
+ * `indexes/verify.ts#buildDeclaredIndexes`, which the serve calls next.
+ */
+export function buildFromNowOn(): void {
+  mongoose.connection.config.autoIndex = true
+  mongoose.connection.config.autoCreate = true
+}
+
 export async function disconnectDB(): Promise<void> {
   if (!isConnected) return
   await mongoose.disconnect()

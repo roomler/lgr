@@ -1,5 +1,5 @@
 import type { mongo } from 'mongoose'
-import { besidePlan, runMigrations, type ContractMode, type RunResult } from './runner.js'
+import { besidePlan, finishMarked, runMigrations, type ContractMode, type RunResult } from './runner.js'
 import type { Migration } from './types.js'
 
 type Db = mongo.Db
@@ -75,7 +75,7 @@ export interface StartMigrationsHealth {
    * (`applied`, `caughtUp`); `waiting` are the steps it did not run that a restart would: not empty, this version is
    * switched to by a restart, never handed over to (the design's row 7).
    */
-  standby?: { applied: string[]; caughtUp: string[]; waiting: string[]; ranAt: string }
+  standby?: { applied: string[]; caughtUp: string[]; waiting: string[]; ranAt: string; finished?: string[] }
 }
 
 let health: StartMigrationsHealth | null = null
@@ -84,6 +84,18 @@ let waiting: { run: () => Promise<RunResult>; o: StartOptions } | null = null
 let releasing: Promise<void> | null = null
 /** B51: a standby's run once more, as it was made at the start (`runMarkedAgain`). */
 let besideAgain: (() => Promise<RunResult>) | null = null
+/** B51: what follows the release (`StartOptions.afterRelease`), owed once by a start that was told it is not settled. */
+let owedAfterRelease: StartOptions | null = null
+/** That run, when a release with nothing held started it: what `releaseSettled` awaits too. */
+let following: Promise<void> | null = null
+
+/** Runs what follows the release, once: said when it fails, never thrown. */
+async function afterReleaseOnce(): Promise<void> {
+  const o = owedAfterRelease
+  owedAfterRelease = null
+  if (!o?.afterRelease) return
+  await o.afterRelease().catch((e: any) => o.warn(`Migrations: what follows the release failed: ${e?.message ?? e}`))
+}
 
 /** This process's start migrations, or `null` when it ran none (`MIGRATIONS_AUTO` off). */
 export function startMigrationsHealth(): StartMigrationsHealth | null {
@@ -105,6 +117,12 @@ export interface StartOptions {
    * beside it run (`runner.ts#RunOptions.standby`), and what waits for a restart is said, never run.
    */
   standby?: boolean
+  /**
+   * B51 (left by B46, FR-20.123): what runs once the steps held for the confirmation ran (`releaseHeld`): the API's
+   * verification of its indexes, told the version is settled, which builds the unique indexes that waited for it.
+   * Its failure is said, and the release stands.
+   */
+  afterRelease?: () => Promise<unknown>
 }
 
 function sayDeferred(o: StartOptions, result: RunResult): void {
@@ -118,6 +136,7 @@ export async function migrateAtStart(o: StartOptions): Promise<RunResult> {
   waiting = null
   besideAgain = null
   const mode = startModeFromEnv(o.env)
+  owedAfterRelease = mode.contract === 'hold' || o.standby ? o : null
   if (mode.unknown) o.warn(`Migrations: the supervisor said ${JSON.stringify(mode.unknown)} of the contract steps, which this version does not know: they are held`)
   const run = async (contract: ContractMode, standby = false) => runMigrations({
     db: o.db,
@@ -171,7 +190,11 @@ export interface ReleaseAnswer {
 export function releaseHeld(): ReleaseAnswer {
   const held = health?.held ?? []
   if (releasing) return { released: false, releasing: true, held }
-  if (!waiting) return { released: true, releasing: false, held }
+  if (!waiting) {
+    // Nothing was held, but the start was told it is not settled: what follows the release runs all the same, once.
+    if (owedAfterRelease) following = afterReleaseOnce()
+    return { released: true, releasing: false, held }
+  }
   const w = waiting
   releasing = (async () => {
     try {
@@ -187,6 +210,7 @@ export function releaseHeld(): ReleaseAnswer {
       }
       waiting = null
       w.o.log('Migrations: the update is confirmed, and the contract steps held while it was watched ran', { applied: result.applied, held: result.held })
+      await afterReleaseOnce()
     } catch (e: any) {
       w.o.warn(`Migrations: the contract steps held while the update was watched could not run yet, and are tried again: ${e?.message ?? e}`)
     } finally {
@@ -209,6 +233,18 @@ export async function runMarkedAgain(): Promise<RunResult> {
 }
 
 /**
+ * B51: the finish of the marked steps (`runner.ts#finishMarked`), made by an API that stood by once it has said that it
+ * serves, never before: an API ended before its word leaves them for the next run to take again. Nothing on an API that
+ * did not start as a standby: a normal run finished what it ran itself.
+ */
+export async function finishMarkedSteps(o: { db: Db; migrations?: Migration[] }): Promise<string[]> {
+  if (!besideAgain) return []
+  const finished = await finishMarked({ db: o.db, migrations: o.migrations })
+  if (health?.standby) health = { ...health, standby: { ...health.standby, finished } }
+  return finished
+}
+
+/**
  * B51: what a standby's run would do now, read only: what its check of itself reads (`api/src/front/standby.ts`). A
  * changed checksum throws, as the run would.
  */
@@ -217,8 +253,9 @@ export async function besideNow(o: { db: Db; env: Record<string, string | undefi
 }
 
 /** The release under way, if any: what a test awaits. */
-export function releaseSettled(): Promise<void> {
-  return releasing ?? Promise.resolve()
+export async function releaseSettled(): Promise<void> {
+  await (releasing ?? Promise.resolve())
+  await (following ?? Promise.resolve())
 }
 
 /** Forgets this process's start migrations: for a test that runs more than one start. */
@@ -226,4 +263,5 @@ export function forgetStartMigrations(): void {
   health = null
   waiting = null
   besideAgain = null
+  owedAfterRelease = null
 }

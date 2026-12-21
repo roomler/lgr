@@ -16,8 +16,9 @@
               <v-radio label="Excel (.xlsx)" value="xlsx" />
             </v-radio-group>
           </v-col>
-          <!-- Modes are meaningless for the per-product pivot and for the documents' own prints — hidden for both. -->
-          <v-col v-if="!aggregated && !zipped" cols="12" md="6">
+          <!-- Modes are meaningless for the per-product pivot — hidden while aggregating. With „Original / ZIP" they are
+               the Print dialog's (#1438). -->
+          <v-col v-if="!aggregated" cols="12" md="6">
             <v-radio-group v-model="mode" :label="$t ? $t('common.mode') : 'Mode'" density="compact" inline hide-details>
               <v-radio :label="$t ? $t('export.compact') : 'Compact'" value="compact" />
               <v-radio :label="$t ? $t('export.detailed') : 'Detailed'" value="detailed" />
@@ -45,7 +46,7 @@
         />
 
         <div class="text-caption text-medium-emphasis mt-2 mb-2">
-          <span v-if="zipped">{{ $t ? $t('export.zipHint') : 'Every document as its Print makes it, one file each, in one ZIP.' }}</span>
+          <span v-if="zipped">{{ $t ? $t('export.zipHint') : 'Every document as its Print makes it, the ORIGINAL page only, one file each, in one ZIP.' }}</span>
           <span v-else-if="aggregated">{{ $t ? $t('export.aggregatedHint') : 'One row per product across the period; document headers are omitted.' }}</span>
           <span v-else-if="mode === 'compact'">{{ $t ? $t('export.compactHint') : 'One row per document, summary columns.' }}</span>
           <span v-else>{{ $t ? $t('export.detailedHint') : 'Includes line items (one row per line).' }}</span>
@@ -109,7 +110,6 @@
           </div>
         </div>
 
-        <template v-if="!zipped">
         <v-divider class="my-2" />
 
         <!-- The columns shape one printed form and are rarely changed, so a document's print dialog
@@ -159,7 +159,7 @@
           <div v-show="columnsOpen" :id="columnsId" data-testid="export-columns">
             <template v-if="headerColumns.length">
               <strong class="d-block px-2">{{ $t ? $t('export.documentFields') : 'Document fields' }}</strong>
-              <div v-if="!listExport" class="text-caption text-medium-emphasis px-2">{{ $t ? $t('export.documentFieldsHint') : '' }}</div>
+              <div v-if="!listView" class="text-caption text-medium-emphasis px-2">{{ $t ? $t('export.documentFieldsHint') : '' }}</div>
               <v-row dense class="px-2 mb-1" data-testid="export-header-columns">
                 <v-col v-for="col in headerColumns" :key="col.key" cols="12" sm="6">
                   <v-checkbox
@@ -213,12 +213,11 @@
             </v-col>
           </v-row>
         </v-expand-transition>
-        </template>
       </v-card-text>
       <v-card-actions>
         <v-spacer />
         <v-btn data-testid="export-cancel" @click="show = false" :disabled="loading">{{ $t ? $t('common.cancel') : 'Cancel' }}</v-btn>
-        <v-btn color="primary" :loading="loading" :disabled="!zipped && !gridColumns && !selectedColumns.length" data-testid="export-confirm" @click="onConfirm">
+        <v-btn color="primary" :loading="loading" :disabled="!gridColumns && !selectedColumns.length" data-testid="export-confirm" @click="onConfirm">
           {{ confirmLabel || ($t ? $t('common.download') : 'Download') }}
         </v-btn>
       </v-card-actions>
@@ -302,10 +301,17 @@ const props = defineProps<{
   listExport?: boolean
   /**
    * Offer „Original / ZIP" (#1431), ticked on every open: the confirm then asks for each document's own print, one file
-   * each, in one ZIP (`zip: true`), and the mode and the columns, which shape the list's file, are hidden. It and the
-   * per-product pivot exclude each other.
+   * each, in one ZIP (`zip: true`). Ticked, the dialog is the Print dialog (#1438): its modes, the document's fields
+   * and the line grid's columns, starting from `zipInitial`. It and the per-product pivot exclude each other.
    */
   zipOption?: boolean
+  /** #1438: where „Original / ZIP" starts, the user's last print (its mode and its columns), as the Print dialog does. */
+  zipInitial?: { mode: ExportMode; columns: string[] }
+  /**
+   * #1438: the list's own columns as this user last exported them, per mode (`aggregated` the per-product pivot's).
+   * A mode with none remembered starts from its defaults; Reset goes back to the defaults.
+   */
+  rememberedColumns?: Partial<Record<ExportMode | 'aggregated', string[]>>
   /** How far a ZIP being made is (`useListZipExport`): a bar under the options while it is set. */
   progress?: { done: number; total: number } | null
 }>()
@@ -340,7 +346,9 @@ const columnsOpen = ref(!props.collapsibleColumns)
 const columnsId = `export-columns-${useId()}`
 
 const docType = computed<DocType>(() => props.docType || 'invoice')
-const scope = computed(() => ({ list: !!props.listExport }))
+/** A list's own export: not while „Original / ZIP" is ticked, when the dialog is the Print dialog (#1438). */
+const listView = computed(() => !!props.listExport && !zipped.value)
+const scope = computed(() => ({ list: listView.value }))
 const availableColumns = computed<ExportColumn[]>(() =>
   aggregated.value ? CASH_AGG_COLUMNS : filterColumns(mode.value, docType.value, scope.value),
 )
@@ -348,12 +356,12 @@ const availableColumns = computed<ExportColumn[]>(() =>
 /** The columns shown are the document's line grid's (`lineChoice`, detailed mode). */
 const gridColumns = computed(() => !!props.lineChoice && !aggregated.value && mode.value === 'detailed')
 /** The columns shown in groups: beside the grid's columns, or in any mode of a list's export. */
-const sectioned = computed(() => gridColumns.value || (!!props.listExport && !aggregated.value))
+const sectioned = computed(() => gridColumns.value || (listView.value && !aggregated.value))
 /** The contact's fields, a group of their own in a list's export. */
-const contactColumns = computed(() => (props.listExport && sectioned.value ? availableColumns.value.filter(c => c.contact) : []))
+const contactColumns = computed(() => (listView.value && sectioned.value ? availableColumns.value.filter(c => c.contact) : []))
 /** The document's fields (the Excel file prints them above its lines), ticked as before. */
 const headerColumns = computed(() => (sectioned.value
-  ? availableColumns.value.filter(c => !c.line && !(props.listExport && c.contact))
+  ? availableColumns.value.filter(c => !c.line && !(listView.value && c.contact))
   : []))
 /** What the folded header counts: everything ticked in it — the document's fields and the grid's shown columns. */
 const shownCount = computed(() => gridColumns.value
@@ -362,18 +370,43 @@ const shownCount = computed(() => gridColumns.value
 
 // Reset columns when the dialog opens or mode/docType/aggregate changes so stale
 // selections from a previous export don't bleed in.
-function resetSelection() {
-  selectedColumns.value = aggregated.value
+function defaultColumns(): string[] {
+  return aggregated.value
     ? CASH_AGG_COLUMNS.filter(c => c.defaultOn).map(c => c.key)
     : defaultSelection(mode.value, docType.value, scope.value)
+}
+
+/**
+ * #1438: the columns this user chose last for what the dialog shows now: with „Original / ZIP" the last print's (in its
+ * mode), else the list's, per mode. Undefined when nothing is remembered.
+ */
+function rememberedNow(): string[] | undefined {
+  if (zipped.value) return props.zipInitial && props.zipInitial.mode === mode.value ? props.zipInitial.columns : undefined
+  return props.rememberedColumns?.[aggregated.value ? 'aggregated' : mode.value]
+}
+
+/** The columns a mode starts with: the remembered ones still offered, else the defaults. */
+function resetSelection() {
+  const wanted = rememberedNow()
+  if (wanted) {
+    const keep = new Set(wanted)
+    const cols = availableColumns.value.filter(c => keep.has(c.key)).map(c => c.key)
+    // Nothing of the document's beside the grid's columns is a choice too; elsewhere an empty choice cannot download.
+    if (cols.length || gridColumns.value) {
+      selectedColumns.value = cols
+      return
+    }
+  }
+  selectedColumns.value = defaultColumns()
 }
 
 watch(() => props.modelValue, (open) => {
   if (open) {
     format.value = props.defaultFormat || DEFAULT_FORMAT
-    mode.value = props.defaultMode || 'compact'
-    // „Original / ZIP" opens ticked where it is offered, and then the pivot does not (they exclude each other).
+    // „Original / ZIP" opens ticked where it is offered, and then the pivot does not (they exclude each other); its
+    // mode is the last print's (#1438).
     zip.value = !!props.zipOption
+    mode.value = zipped.value ? (props.zipInitial?.mode ?? 'detailed') : (props.defaultMode || 'compact')
     aggregated.value = props.showAggregate && !zip.value ? (props.defaultAggregate ?? false) : false
     columnsOpen.value = !props.collapsibleColumns
     resetSelection()
@@ -396,10 +429,17 @@ watch(aggregated, (on) => {
   resetSelection()
 })
 watch(zip, (on) => {
-  if (on) aggregated.value = false
-  // Unticked, the dialog is the list's export as it opens without the ZIP: the pivot back where it starts (the cash
-  // sales'), unless the pivot's own tick just unticked the ZIP.
-  else if (!aggregated.value) aggregated.value = props.showAggregate ? (props.defaultAggregate ?? false) : false
+  if (on) {
+    aggregated.value = false
+    mode.value = props.zipInitial?.mode ?? 'detailed'
+  } else {
+    // Unticked, the dialog is the list's export as it opens without the ZIP: the pivot back where it starts (the cash
+    // sales'), unless the pivot's own tick just unticked the ZIP; the list's mode.
+    if (!aggregated.value) aggregated.value = props.showAggregate ? (props.defaultAggregate ?? false) : false
+    mode.value = props.defaultMode || 'compact'
+  }
+  // The other columns: the Print dialog's or the list's (the mode watcher does it too when the mode changed).
+  resetSelection()
 })
 
 function toggle(key: string, checked: boolean | null) {
@@ -421,7 +461,7 @@ function selectNone() {
 }
 function resetColumns() {
   props.lineChoice!.resetDefaults()
-  resetSelection()
+  selectedColumns.value = defaultColumns()
 }
 
 function toggleCompanion(key: string, checked: boolean | null) {

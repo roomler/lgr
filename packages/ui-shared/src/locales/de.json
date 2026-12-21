@@ -583,7 +583,7 @@
     "compactHint": "Eine Zeile pro Dokument, nur Zusammenfassungs-Spalten.",
     "detailedHint": "Inklusive Positionen (eine Zeile pro Position).",
     "zip": "Original / ZIP",
-    "zipHint": "Jedes Dokument so, wie sein Druck es erstellt, als eigene Datei in einem ZIP.",
+    "zipHint": "Jedes Dokument so, wie sein Druck es erstellt, nur die Seite ORIGINAL, als eigene Datei in einem ZIP.",
     "zipProgress": "{done} von {total} Dokumenten",
     "columns": "Spalten",
     "success": "Export erstellt",

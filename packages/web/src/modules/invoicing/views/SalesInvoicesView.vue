@@ -153,7 +153,7 @@
     </template>
 
     <!-- Dialogs -->
-    <ExportDialog v-model="showExportDialog" :loading="exportLoading || !!zipProgress" doc-type="invoice" list-export zip-option :progress="zipProgress" :line-choice="exportLineChoice" default-format="pdf" @confirm="onExport" />
+    <ExportDialog v-model="showExportDialog" :loading="exportLoading || !!zipProgress" doc-type="invoice" list-export zip-option :progress="zipProgress" :default-mode="exportMode" :remembered-columns="exportRemembered" :zip-initial="exportZipInitial" :line-choice="exportLineChoice" default-format="pdf" @confirm="onExport" />
 
     <DocImportDialog
       v-model="showImportDialog"
@@ -271,6 +271,7 @@ import StatusMultiselect from 'ui-shared/components/StatusMultiselect.vue'
 import { useInvoicingExport } from 'ui-shared/composables/useInvoicingExport'
 import { listExportDocType, useListExportLines } from '../composables/list-export-lines'
 import { useListZipExport } from '../composables/list-export-zip'
+import { useListExportMemory } from '../composables/list-export-memory'
 import { useRowEmail } from '../composables/useRowEmail'
 import { useDocEmailAccess } from '../composables/doc-email-access'
 import { useDocumentIssue } from '../composables/useDocumentIssue'
@@ -735,6 +736,8 @@ const { lineChoice: exportLineChoice, exportColumns } = useListExportLines('invo
 
 // #1431: „Original / ZIP", each document as its Print makes it, in one ZIP.
 const { progress: zipProgress, exportZip } = useListZipExport()
+// #1438: the Export opens on this user's last choice of columns (the list's per mode, the ZIP's the last print's).
+const { mode: exportMode, columns: exportRemembered, zipInitial: exportZipInitial, remember: rememberExport } = useListExportMemory('invoices')
 
 async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detailed'; columns?: string[]; zip?: boolean }) {
   const filters = {
@@ -746,8 +749,9 @@ async function onExport(opts: { format: 'xlsx' | 'pdf'; mode: 'compact' | 'detai
     tags: tagFilter.value.length ? tagFilter.value.join(',') : undefined,
   }
   const sort = { sortBy: pagination.value.sortBy, sortOrder: pagination.value.sortOrder, locale: appStore.locale }
+  rememberExport(opts)
   try {
-    if (opts.zip) await exportZip('invoice', opts.format, filters, sort)
+    if (opts.zip) await exportZip('invoice', opts.format, filters, { ...sort, mode: opts.mode, columns: opts.columns ?? [] })
     else await exportList('invoice', opts.format, opts.mode, filters, { ...sort, ...exportColumns(opts) })
     showExportDialog.value = false
     showSuccess(t('export.success'))

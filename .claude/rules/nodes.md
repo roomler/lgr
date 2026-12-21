@@ -329,8 +329,9 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 ## An API that stands by (B51, FR-20.125)
 
 The supervisor starts the next version's API as a standby with `LGR_API_MODE=standby` (`api/src/front/standby.ts`);
-what it leaves out of the start is each `standby` in `unified.ts`. What it writes, and why the version before lives
-with it: [`docs/history/nodes.md`](../../docs/history/nodes.md), "An API that stands by".
+what it leaves out of the start is each `standby` in `unified.ts`; `LGR_API_MODE=serve`, or no word, is the start as
+before. What it writes, and why the version before lives with it: [`docs/history/nodes.md`](../../docs/history/nodes.md),
+"An API that stands by".
 
 - ⚠ **Every migration step is on ONE of the three lists of `registry.ts`**: `CONTRACT`, `BESIDE` or `AT_A_RESTART`,
   put there when it is written. `unit/migration-kinds.test.ts` fails a step on none, on two, or a list naming a step
@@ -347,6 +348,24 @@ with it: [`docs/history/nodes.md`](../../docs/history/nodes.md), "An API that st
 - ⚠ **A standby's control socket has no handler that writes**: `backup`, `replication` and `migrations` are given only
   to an API that serves (`unified.ts#serving`). The handlers are read at each ask: the serve adds them to the same
   object.
+
+Told to serve (`POST /serve`, `front/standby.ts#serve`, B51 step 3):
+[`docs/history/nodes.md`](../../docs/history/nodes.md), "An API told to serve".
+
+- ⚠ **A marked step is finished only when an API carrying it begins to serve** (`finishedAt`, written after the word,
+  `start.ts#finishMarkedSteps`, or by a normal run, whose API serves next). Any run takes a record with `ranFrom` and no
+  `finishedAt` again from `ranFrom`, and none runs one with it. Never write the mark before the word: an API ended
+  before it must leave the steps for the restart to fill what the version before wrote meanwhile.
+- ⚠ **A standby's run takes the marked steps' own lock** (`__beside_lock__`), never the migrations' lock, which the
+  version that serves takes at every start of its API.
+- ⚠ **A step is marked `BESIDE` only if every write path of the version before stamps the time field it reads by**, and
+  no write of it outside a transaction lasts longer than `WRITE_LAG_MS` from its stamp to its commit. Its author checks
+  each writer of the collection in the version before (a raw driver write stamps nothing; a `bulkWrite` stamps every
+  document at its start), and reads by `ctx.sinceFilter(field)`, which catches an insert that stamped nothing by its
+  `_id`. An update that stamps nothing is caught by neither: such a collection is not marked.
+- ⚠ **Nothing that writes, holds or opens runs before the serve's word, but what the serve itself needs**: no scheduler
+  (no lease), no device opened, no bridge. A new part of the start that does goes after the word (`afterWord` in
+  `unified.ts`), and the answer's `atWord` must stay `{ schedulers: 0, devicesOpen: 0 }`.
 
 ## The two-node harness (FR-20 plan Part F.2, step T-1)
 
