@@ -6395,11 +6395,16 @@
         "confirmed": "about to install: its printing is refused",
         "installing": "installing",
         "started": "started on the new version, checking",
-        "going_back": "going back to the version before"
+        "failed": "its check failed: it goes back to the version before when the till is free",
+        "going_back": "going back to the version before: its printing is refused"
       },
       "silent": "Not heard from on the version it installs from for 90 seconds, and 15 minutes since its install or its way back began, or since it started on the new version. It finishes, or goes back, by itself at its next start; its printing stays refused until it is heard from again.",
       "silentRefused": "Printing stays refused on {names} until each is heard from again, in that turn or a later one, or until its devices are released",
       "releaseDevices": "Release the devices of {name}",
+      "endTurn": "End this till's turn",
+      "endTurnTitle": "End the turn of {name}",
+      "endTurnWarning": "This till has said nothing of its turn for 15 minutes, but it may still be installing. Ending its turn lets its fiscal devices print again and the next till take the turn, even while it installs. Do it only when you know it is not installing: switched off, or looked at on the till itself.",
+      "endTurnReason": "Why (kept in the audit log)",
       "refused": "Not done: look at the rollout again.",
       "first": "First till: {name}",
       "passed": "Passed: {count}",

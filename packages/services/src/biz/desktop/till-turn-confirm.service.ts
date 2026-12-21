@@ -119,6 +119,25 @@ const ours = (part?: string): Record<string, unknown> =>
   part ? { $or: [{ 'turn.step': 'asked' }, { 'turn.step': 'confirmed', 'turn.confirmId': part }] } : { 'turn.step': 'asked' }
 
 /**
+ * #1434 mend 2 (ruling 1): a way back's second question that gives no yes ends nothing: the turn goes back to `failed`,
+ * still the till's, its printing refused no more, on the turn's name while it is at `failed` or holds this confirm's own
+ * way back's yes, sealed or not (as `ours`); this confirm's part is taken out of the record. The till asks again when it
+ * is free.
+ */
+export async function backToFailed(r: IDesktopRollout, name: string, part?: string): Promise<boolean> {
+  const res = await DesktopRollout.updateOne(
+    { _id: r._id, orgId: r.orgId, 'turn.name': name, $or: [{ 'turn.step': 'failed' }, ...(part ? [{ 'turn.step': 'going_back', 'turn.confirmId': part }] : [])] },
+    {
+      $set: { 'turn.step': 'failed', 'turn.refusing': false },
+      $unset: { 'turn.confirmId': '', 'turn.sealed': '', 'turn.wayBackAt': '' },
+      ...(part ? { $pull: { 'turn.parts': { name: part } } } : {}),
+      $inc: { rev: 1 },
+    },
+  )
+  return res.matchedCount > 0
+}
+
+/**
  * The second question: the yes that refuses the till's printing from now on, or no, and the turn ends.
  *
  * Mend 3 (F1): the yes is valid only if the record kept it while every device's part was still alive. The time is
@@ -148,6 +167,15 @@ const ours = (part?: string): Record<string, unknown> =>
  * #1425 (item 5): after the record keeps the yes, the till's devices are read again: a device moved onto the till
  * since its row was read is in no part, and the yes is not said (`busy`). The move refuses itself while the turn is
  * live (`desktop.service.ts#updateDesktop`); of the two, the later reader sees the other.
+ *
+ * #1434 mend 2 (ruling 1): **a way back asks it too.** A turn at `failed` (its verdict failed, nothing refused yet) is
+ * asked the same question when the till is free, with the same checks (`sells`, the server's trial, each device's part
+ * and `receipt_open`, the budget, the devices read again, the seal) but the rollout's stop, which that verdict made. Its
+ * yes keeps `going_back` (`wayBackAt`, `refusing`), sealed as an install's. A no ends nothing: the turn stays at
+ * `failed` (`backToFailed`), and the till asks again when it is free. A way back's yes already sealed, asked again (its
+ * answer lost, or a copy late), is answered yes again and nothing is renewed: the record has refused the till's
+ * printing since that yes, and a late copy changes nothing under a way back that runs. One kept and not sealed goes
+ * back to `failed` (`busy`, at once).
  */
 export async function confirmTurn(orgId: string, till: Till, input: { turn: string; version: string }, ctx: ConfirmCtx): Promise<TurnAnswer> {
   const now = ctx.now ?? Date.now()
@@ -173,7 +201,10 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
   let began: number | null = null
   // The turn this confirm last read at `asked`, and its parts' name once it has one: what a deadline or a failure ends,
   // a read after a compare-and-set that lost included (#1427 mend 1).
-  let held: { r: IDesktopRollout; name: string; part?: string } | null = null
+  let held: { r: IDesktopRollout; name: string; part?: string; wayBack?: boolean } | null = null
+  /** What a `no` once the turn was read undoes: an install's turn ended; a way back's back to `failed` (mend 2). */
+  const undo = (h: { r: IDesktopRollout; name: string; part?: string; wayBack?: boolean }) =>
+    h.wayBack ? backToFailed(h.r, h.name, h.part) : endTurn(h.r, h.name, ours(h.part))
   try {
     for (let i = 0; i < TRIES; i++) {
       const r = await bounded(
@@ -191,20 +222,31 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
         }
         continue
       }
-      if (t.step !== 'asked' || t.legacy) return no('stale', { turn: input.turn })
-      held = { r, name: t.name }
-      if (r.state === 'stopped') {
+      if (t.step === 'going_back' && !t.legacy) {
+        // #1434 mend 2: a way back's yes, sealed: said again, nothing renewed. Kept and not sealed (a confirm racing
+        // this one, or one that gave up): back to `failed`, and the till asks again.
+        if (t.sealed !== false) return { answer: 'yes', turn: t.name, version: r.version }
+        if (await bounded(backToFailed(r, t.name, t.confirmId))) {
+          if (t.confirmId && t.deviceIds?.length) fire(ctx.parts.takeBack(orgId, t.deviceIds.map(String), t.confirmId), 'giving the parts of a yes back')
+          return busy('kept_yes_met')
+        }
+        continue
+      }
+      const wayBack = t.step === 'failed'
+      if ((t.step !== 'asked' && !wayBack) || t.legacy) return no('stale', { turn: input.turn })
+      held = { r, name: t.name, wayBack }
+      if (r.state === 'stopped' && !wayBack) {
         await ending(endTurn(r, t.name))
         return no('stopped', { turn: input.turn })
       }
       // A sale or a storno begun in the notice's seconds is seen here (row 39).
       const sells = await bounded(ctx.sells(signal))
       if (!sells || sells.sells) {
-        await ending(endTurn(r, t.name))
+        if (!wayBack) await ending(endTurn(r, t.name))
         return no('sells', { why: sells?.why ?? [], turn: input.turn })
       }
       if ((await bounded(ctx.serverOnTrial())) !== false) {
-        await ending(endTurn(r, t.name))
+        if (!wayBack) await ending(endTurn(r, t.name))
         return no('server_on_trial', { turn: input.turn })
       }
       // This confirm's own name for its parts: never given back by another confirm (`device-turn.ts#giveYesPart`).
@@ -213,7 +255,7 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
       if (deviceIds.length) {
         // #1425 (item 3): kept where every process reads it, before any process is asked for its own.
         const keptPart = await bounded(DesktopRollout.updateOne(
-          { _id: r._id, orgId: r.orgId, 'turn.name': t.name, 'turn.step': 'asked' },
+          { _id: r._id, orgId: r.orgId, 'turn.name': t.name, 'turn.step': t.step },
           { $push: { 'turn.parts': { name: part, deviceIds, until: new Date(Date.now() + RECORD_PART_MS) } } },
         ).maxTimeMS(cut(answerLeft)).exec())
         if (!keptPart.matchedCount) continue
@@ -225,7 +267,7 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
       const parts = await within(ctx.parts.give(orgId, deviceIds, part, left), left)
       if (!parts.ok || left() <= 0) {
         giveBack(part)
-        await ending(endTurn(r, t.name))
+        await ending(undo(held))
         if (parts.ok) return busy('deadline')
         return parts.reason === 'busy' ? busy('parts_held') : no(parts.reason ?? 'receipt_open', { turn: input.turn })
       }
@@ -234,12 +276,13 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
         kept = await within(writeIf(
           r,
           {
-            'turn.step': 'confirmed', 'turn.confirmedAt': new Date(now), 'turn.lastWordAt': new Date(now), 'turn.refusing': true, 'turn.deviceIds': deviceIds,
-            'turn.confirmId': part, 'turn.sealed': false,
+            // #1434 mend 2: a way back's yes keeps `going_back`, timed from here (`wayBackAt`), as an install's keeps `confirmed`.
+            ...(wayBack ? { 'turn.step': 'going_back', 'turn.wayBackAt': new Date(now) } : { 'turn.step': 'confirmed', 'turn.confirmedAt': new Date(now) }),
+            'turn.lastWordAt': new Date(now), 'turn.refusing': true, 'turn.deviceIds': deviceIds, 'turn.confirmId': part, 'turn.sealed': false,
           },
           // The turn refuses by its devices from now on: the part kept for the asking is done.
           deviceIds.length ? { $pull: { 'turn.parts': { name: part } } } : {},
-          { 'turn.name': t.name, 'turn.step': 'asked' },
+          { 'turn.name': t.name, 'turn.step': t.step },
           cut(left),
         ), left)
       } catch (e: unknown) {
@@ -257,30 +300,31 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
         // Kept after the budget, or not known: a part may have run out before the record kept the yes. Ended on this
         // confirm's own name, and the till asks again from the first question.
         giveBack(part)
-        await ending(endTurn(r, t.name, ours(part)))
+        await ending(undo(held))
         return busy('late_keep')
       }
       // #1425 (item 5): a device moved onto the till since its row was read is in no part: no yes.
       const carried = await bounded(Desktop.findOne({ _id: till._id, orgId }, { fiscalDeviceIds: 1 }).maxTimeMS(cut(answerLeft)).lean().exec())
       if (!carried || ((carried as { fiscalDeviceIds?: unknown[] }).fiscalDeviceIds ?? []).some(d => !deviceIds.includes(String(d)))) {
         giveBack(part)
-        return busy('device_moved', await ending(endTurn(r, t.name, ours(part))))
+        return busy('device_moved', await ending(undo(held)))
       }
       // Every part was alive when the record kept the yes: sealed, and said.
       const sealed = await bounded(DesktopRollout.updateOne(
-        { _id: r._id, orgId: r.orgId, 'turn.name': t.name, 'turn.confirmId': part, 'turn.step': 'confirmed' },
+        { _id: r._id, orgId: r.orgId, 'turn.name': t.name, 'turn.confirmId': part, 'turn.step': wayBack ? 'going_back' : 'confirmed' },
         { $set: { 'turn.sealed': true }, $inc: { rev: 1 } },
       ).maxTimeMS(cut(answerLeft)).exec())
       // The record refuses from now on (or the yes was ended): the parts are given back, not waited for.
       giveBack(part)
       return sealed.matchedCount ? { answer: 'yes', turn: t.name, version: r.version } : busy('ended_meanwhile')
     }
-    return busy('out_of_tries', held ? await ending(endTurn(held.r, held.name, ours(held.part))) : true)
+    return busy('out_of_tries', held ? await ending(undo(held)) : true)
   } catch (e: unknown) {
     if (held) {
       if (held.part) giveBack(held.part)
-      // Every no ends the turn: on its name at `asked`, or this confirm's own yes, sealed or not (#1427 mend 1).
-      if (!(e instanceof HomeElsewhereError)) fire(endTurn(held.r, held.name, ours(held.part)), 'ending the turn after its deadline')
+      // Every no ends the turn: on its name at `asked`, or this confirm's own yes, sealed or not (#1427 mend 1); a way
+      // back's goes back to `failed` (#1434 mend 2).
+      if (!(e instanceof HomeElsewhereError)) fire(undo(held), 'ending the turn after its deadline')
     }
     // #1434 (N1): a step's own bound (`maxTimeMS`) or its way (the network) failed it: as past the deadline, never a 500.
     if (boundedStepFailed(e)) {

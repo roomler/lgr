@@ -1,0 +1,154 @@
+---
+paths:
+  - "packages/services/src/biz/desktop/till-turn*.ts"
+  - "packages/services/src/biz/desktop/till-sells.service.ts"
+  - "packages/api/src/lib/till-turn.ts"
+  - "packages/api/src/lib/till-receipts.ts"
+  - "packages/api/src/controllers/desktop-v1.controller.ts"
+  - "packages/api/src/controllers/desktop-rollout.controller.ts"
+  - "packages/fiscal/src/device-turn.ts"
+  - "packages/db/src/models/desktop-rollout.model.ts"
+  - "docs/architecture/the-turn-protocol.md"
+---
+
+# Rules and traps: Nodes: masters, the supervisor, the mirror, desktops: The turn
+
+Part of [`nodes.md`](../nodes.md), the rule of its area: the turn (B56), one till of a shop installs at a time
+Every section stands here as it stood there. Why each one exists: [`docs/history/nodes.md`](../../../docs/history/nodes.md).
+
+## The turn (B56, #1287)
+
+The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`](../../../docs/architecture/the-turn-protocol.md).
+⚠ A change of a question, answer, code, word or wait changes that page in the same PR (`PROTOCOL CHANGED in #<n>`).
+
+- ⚠ **The turn is the rollout's record, never a process's memory** (`DesktopRollout`, one per org and version, class
+  N, only the org's home writes it): ask and confirm are compare-and-sets on `rev`, so of two tills one wins (row 47).
+  A turn taken back after 2 minutes, or a legacy hold run out, is read free by everyone (`turnFree`) and written so
+  by the next write: never add a sweep that frees it, and never free one whose `installing` was acknowledged.
+- ⚠ **One turn per org, whatever its version** (mend 2): the turn lives on its version's record, and the unique
+  `one_turn_per_org` (`{orgId: -1}`, partial on `turn.name`) lets one record of an org keep one. Every way to take a
+  turn (`askTurn`, `legacyManifestTurn`, the cloud's at its start) refuses while another record keeps a turn not
+  free (`turnsElsewhere`), and clears a free one there first (`clearFree`): a free turn still holds the index. A clash
+  (11000) is a lost compare-and-set (`writeIf`). A new way to take a turn goes through the same two steps.
+- ⚠ **Go on without it is the server's to refuse** (`goOnFrom`): 409 `holder_not_silent` unless the holder is silent
+  (`holderSilent`: at `installing` 15 minutes from `installingAt`, at `failed` 15 minutes from `failedAt`, at
+  `going_back` 15 minutes from `wayBackAt` (the way back's yes, #1434 mend 2), and in these NOT heard from (`holderHeard`: `lastSeenAt` within `HEARD_MS`, 90 s, on the
+  version it installs from, `turn.from`, or at `failed` and `going_back` the turn's version); at `started` 15 minutes from
+  `startedAt`) or the first till waits; the write is conditioned on the turn's name and step (`turn_changed`). A till
+  heard under the NEW version without saying `started` (row 88) stays silent: never count every word as "heard".
+- ⚠ **Only the turn passes on**: a holder whose printing was refused is kept in `silentRefused`, refused at the device
+  and the doors until it speaks again: `started`, `give_back` or a verdict naming that turn (`heardAgain`;
+  `installing` is not), or any word of a LATER turn of that till acted on (`heardInLaterTurn`, mend 3). Besides those,
+  only `releaseSilentRefused` clears it: the till revoked, a device moved off it (that device only), or the Desktops
+  page's "release its devices" (`POST …/desktops/rollout/tills/:desktopId/release-devices`, audited). Never clear it
+  any other way, and never by a sweep or an age: a till switched off mid-install may still hold a receipt's port when
+  it comes back. `rolloutsOf` returns every record that keeps one, and the page shows it, whatever its version.
+- ⚠ **The yes is kept inside one budget** (mend 3, F1): `confirmTurn` notes the time before the first part and runs
+  the parts, their reads and hops and the record's write inside `YES_BUDGET_MS` (7 s, well inside a part's 15 s and the shell's 10 s wait,
+  `YES_PART_MS`), each bounded by what is left (`maxTimeMS`, the hop's signal). A write that comes back after it is
+  ended on its own confirm's name (`turn.confirmId`), the parts given back, and the answer is `busy`; otherwise a
+  second write seals it (`turn.sealed`) and only then is yes said. A confirm that meets a `confirmed` turn, sealed or
+  not, ends it and says `busy` (#1427 mend 1): a yes is said once. `installing` is acknowledged from `confirmed` only
+  when sealed. Never move the budget's start after the first part, and never answer yes before the seal.
+- ⚠ **A part of the yes is its confirm's own** (`device-turn.ts#giveYesPart`): named by the confirm, several per
+  device, and given back only by name, so one confirm never gives back another's part while that one still counts on
+  it.
+- ⚠ **A device with no live presence row is granted its part in the asking process only when no OTHER process's row
+  went stale within `STALE_HOLDER_MS`** (twice `DEAD_MS`, 40 s; mend 3, F5): otherwise `busy`. A read or hop that runs
+  past its deadline is `busy` too; `receipt_open` is said only when the process that holds the device said no.
+- ⚠ **One deadline for the whole confirm** (#1425; `till-turn-confirm.service.ts`): answered within
+  `CONFIRM_ANSWER_MS` (8 s) of the request's arrival, noted by the route before the window's word, inside the shell's
+  10 s wait. Every read, hop and write on its path is bounded in the process (`within`, the hop's signal) as well as on
+  the server (`maxTimeMS`), the steps before the parts too; a compare-and-set that lost restarts neither the deadline
+  nor the yes's budget, which leaves `SEAL_MS` of the deadline to the seal. Past it the answer is `busy` at once, and
+  the turn's end and the parts given back run on unawaited (`fire`; a part left behind dies at its 15 s). Once the
+  record refuses, the parts are given back unawaited too. Never await a step there without `within`, and never note the
+  arrival inside the loop. The arrival is noted by the desktop's guard before the token's check, whose read on this
+  route is bounded by the deadline (`maxTimeMS` and `within`; past it 503 `busy`; #1427 mend 1).
+- ⚠ **A `busy` names its path, and its wait is `busyWait(path)`** (#1427 mend 1): `retryAfterSec: 0` (at once) only
+  where the till's devices may stay refused until it asks again (`deadline` once the turn was read, a late seal
+  included; `late_keep`; `kept_yes_met`), else `BUSY_AGAIN_SEC` (10 s: `parts_held`, `device_moved`,
+  `ended_meanwhile`, `out_of_tries`, `before_read`), so a shell never loops its notice. A new `busy` takes a path
+  there, never a bare `no('busy')`. A `busy` whose `ending()` may not have landed waits 0 whatever its path
+  (`busyWait(path, ended)`, #1434 N2). Once the confirm read the turn, a `busy` ends it: on its name at `asked` (the turn last read, a read after a compare-and-set that lost included), or this
+  confirm's own yes, SEALED OR NOT (`ours`): a seal that lands before that end is taken by it, one after it matches
+  nothing. Left to the till's next ask: a deadline before the record was read (the turn at `asked`, which the re-ask
+  answers with the same turn) and an end that does not land. Never end only an unsealed yes on `busy`.
+- ⚠ **A yes the shell did not hear is never trusted** (#1427 mend 1, replacing #1425's same yes): at its ask, the
+  till's own turn at `confirmed`, sealed or not, of ANY version, and its own turn of another version at `asked`, are
+  ended by name (`endedOwn`, the parts given back by `ctx.takeBack`) and a turn is given afresh through every check:
+  a sale taken since the lost yes is seen (row 39). Safe because the installer starts only on `installing`'s `ack:
+  true`, which an ended turn never gets. Never answer a re-ask with the old yes, and never `turn_held` with itself as
+  the holder: at `installing` and after it is kept, and answered `own_turn` by name (#1434).
+- ⚠ **`started` is acted on from `confirmed` only when sealed** (#1425), as `installing` is: an unsealed yes was never
+  said, and a word that names it is acknowledged and acted on in nothing.
+- ⚠ **The part of a yes is in the record before any process is asked for its own** (#1425, item 3): `turn.parts`
+  (the confirm's name, its devices, `until` = `RECORD_PART_MS`, 15 s, the hub's clock), read by `deviceRefusedBy` and
+  `tillRefusedBy`; the keeping write pulls it, the turn's end takes it. A device's process writes its presence row
+  before it prints, and the confirm writes the part before it reads that row, so a bridge that comes back on another
+  process in the confirm's seconds is either seen there (its process is asked) or refused by the record. Never swap
+  either order.
+- ⚠ **No turn for the version the till runs** (#1425): `askTurn` answers `runs_version` only when the ask's own
+  `runs` (#1427 mend 1) equals the version, never from the row's `appVersion`, which lags the shell (a way back not
+  reported yet) and would refuse that version for good; an ask without `runs` never gets it. `from` is `runs` too.
+- ⚠ **No device is moved onto a till in its turn** (#1425, item 5): `updateDesktop` refuses (409 `till_updating`, our
+  own words) before anything is written while the till holds a live turn that is not a legacy hold (`liveTurnOf`), and
+  after its write looks again: a yes kept meanwhile, past `asked`, takes the device off again and refuses. The confirm
+  reads the till's devices again after its keeping write and answers `busy` for one it did not cover. Of the move and
+  the yes, the later reader sees the other's write. A device moved OFF a till in its turn stays refused until the turn
+  ends.
+- ⚠ **#1434.** An own turn at `installing` or later is answered `own_turn` by name (`ownTurn`), FIRST, on the cloud
+  too, before `no_turn` (mend 2); an own legacy hold ends only at an ask whose `runs` IS its version. The hub trusts `give_back`/`verdict: back`: the page's section 6
+  lets a shell say one only once no installer of that turn can run. An own unheard yes ends BEFORE any check. A device
+  is this process's only by its LIVE row (`holderElsewhere`), never `isDeviceConnected`. `boundedStepFailed` (a bound,
+  the network, a step-down) is `busy`. `undoUpdate` undoes only what holds the request's values. `REFUSAL_READ_MS` 10 s.
+- A part's life in its own process runs on `performance.now()` (#1425, item 7), never the wall clock; the record's
+  `until` is the hub's wall clock, read by every process.
+- ⚠ **A way back counts as an install** (mend 3, F4): at `failed` the gate's 15 minutes (`tillTurnForGate`) and the
+  holder's silence run from `failedAt`, at `going_back` from `wayBackAt` (its yes), never from the install it goes back
+  from.
+- ⚠ **A way back asks its own second question** (#1434 mend 2, ruling 1): the verdict `failed` keeps the turn at
+  `failed` and refuses NOTHING (`turn.refusing: false`; the gate stays held). When the till is free its shell asks
+  `confirmTurn` naming the turn: the same checks as an install's but the rollout's stop; the yes keeps `going_back`
+  (`wayBackAt`, `refusing`, `confirmId`, sealed as an install's) and only that sealed yes refuses its printing. A `no`
+  there ends nothing (`backToFailed`: back to `failed`, this confirm's part pulled). A sealed `going_back` asked again
+  is answered yes, nothing renewed (a late copy must not lift the refusal under a running way back); an unsealed one
+  goes back to `failed` (`busy`, 0). Never refuse from the verdict, and never end the turn on a way back's `no`.
+- ⚠ **The record is class N** (mend 3, F6): after an org moves home, its `stopped` rollouts and `silentRefused`
+  entries stay on the home it left, and the new home starts with none: a rollout stopped there is open on the new
+  home, and a till refused there prints. A known limit, not a bug to work around with a replicated copy.
+- ⚠ **A shell from before the turn has begun nothing at `asked`**: the gate's `installSince` is null for its whole
+  hold (20 minutes from its last manifest), and its report of the version times it. A report of the version that
+  carries `seq` ENDS its turn, as passed (`noteReportedVersion`): a B56 shell never says the verdict with no turn
+  (B57's), so waiting for it would hold the shop for ever. B57 may move that end to its verdict.
+- ⚠ **Every word of the holder is matched by the turn's name, and its version** (`takeTurnWord`): a word of an
+  earlier turn, or of a version the turn has left, is acknowledged and acted on in nothing (row 90), but a verdict,
+  which is kept under the version it names. `installing` is acknowledged (`ack: true`) only to the holder of the turn
+  it names, while that turn is not taken back: the shell starts its installer on nothing else.
+- ⚠ From that yes until `started`, or until the turn comes back, nothing prints on the till's devices: at the device's
+  turn, and sooner at the doors of a sale, a storno, a counter receipt and a counter refund, before anything is written,
+  by the device and by the till's token (`till_updating`, 409). From the way back's sealed yes (`going_back`) until
+  `started` under the version gone back to too; never at `failed` (#1434 mend 2, replacing mend 1's F6).
+- ⚠ A turn is taken back after 2 minutes without a word, only while `installing` is not acknowledged; `installing` is
+  acknowledged only to the holder, and written only while `turn.lastWordAt` is within the 2 minutes by a clock read
+  for that write (mend 2, N1). A word of an earlier turn or of a version the turn has left is acknowledged and acted
+  on in nothing; a verdict of one is kept under its version (row 90).
+- ⚠ `sells`, `server_on_trial` and `receipt_open` at an install's second question END the turn: the till asks again
+  from the first question. The confirm is never repeated after a no. At a way back's (`failed`) they end nothing.
+- ⚠ A verdict `back` (the shell already went back, a crash loop's way back included) is acted on from `installing`,
+  `started`, `failed` and `going_back`: kept, the rollout stopped, the turn ENDED. `failed` (only from `started`) keeps
+  the turn at `failed`, then `going_back`, until `started` under the version gone back to (at either step).
+- ⚠ **`desktop:update` says who asked** (`by`, the row's `updateRequestedBy`): `admin` (*Update now*/*Update all*,
+  installs even where automatic updates are off) or `turn` (the turn is free). A turn's notice never overwrites an
+  admin's request still being delivered (`markUpdateRequested`); a new sender says `by`, and absent reads `admin`.
+- ⚠ **`GET /api/desktop/v1/update` writes** (it gives a shell from before the turn the turn, row 71): listed in
+  `route-class.ts#GET_WRITERS`. A shell of the turn says `turn=1` there, and is served as always.
+- ⚠ **The gate's `tillTurn`**: absent or null is "cannot say", and the gate stays shut, as busy
+  (`updates.rs#till_turn_from`). An API and its supervisor ship together, so a supervisor of B56 under an API
+  without it is shut until the API is too.
+- ⚠ **"End this till's turn" is an Administrator's only** (#1434 mend 2, ruling 2; `till-turn-page.service.ts#endTillTurn`,
+  `POST …/desktops/rollout/tills/:desktopId/end-turn`, `grantOf(user).all`, a reason, audited): only once the turn has
+  had no word for `END_TURN_AFTER_MS` (15 minutes, `turnEndable`, heard from or not), written on the turn read (name,
+  step, `lastWordAt`). It ends the turn as a `give_back` would. Never offer it earlier, to another role, or without the
+  dialog that says the till may still be installing: the shell that cannot know whether its installer runs says nothing.
+- `till-turn.service.ts` stays under 1 000 lines: the Desktops page's actions are `till-turn-page.service.ts` (mend 2).

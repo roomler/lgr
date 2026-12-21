@@ -6395,11 +6395,16 @@
         "confirmed": "installiert gleich: ihr Druck ist gesperrt",
         "installing": "installiert",
         "started": "mit der neuen Version gestartet, wird geprüft",
-        "going_back": "kehrt zur vorherigen Version zurück"
+        "failed": "ihre Prüfung ist fehlgeschlagen: sie kehrt zur vorherigen Version zurück, sobald die Kasse frei ist",
+        "going_back": "kehrt zur vorherigen Version zurück: ihr Druck ist gesperrt"
       },
       "silent": "Seit 90 Sekunden auf der Version, von der aus sie installiert, nichts von ihr gehört, und 15 Minuten seit Beginn ihrer Installation oder ihres Rückwegs, oder seit dem Start der neuen Version. Sie schließt beim nächsten Start selbst ab oder kehrt zurück; ihr Drucken bleibt gesperrt, bis sie sich wieder meldet.",
       "silentRefused": "Drucken bleibt gesperrt auf {names}, bis sich jede wieder meldet, in diesem oder einem späteren Update, oder bis ihre Geräte freigegeben werden",
       "releaseDevices": "Geräte von {name} freigeben",
+      "endTurn": "Reihe dieser Kasse beenden",
+      "endTurnTitle": "Reihe von {name} beenden",
+      "endTurnWarning": "Diese Kasse hat seit 15 Minuten nichts zu ihrer Reihe gesagt, installiert aber vielleicht noch. Wird ihre Reihe beendet, drucken ihre Fiskalgeräte wieder und die nächste Kasse kommt an die Reihe, auch während sie installiert. Tun Sie es nur, wenn Sie wissen, dass sie nicht installiert: ausgeschaltet, oder an der Kasse selbst nachgesehen.",
+      "endTurnReason": "Grund (wird im Audit-Log festgehalten)",
       "refused": "Nicht ausgeführt: sehen Sie sich die Verteilung erneut an.",
       "first": "Erste Kasse: {name}",
       "passed": "Bestanden: {count}",

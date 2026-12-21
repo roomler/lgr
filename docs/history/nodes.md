@@ -2422,6 +2422,32 @@ Its fresh review blocked on the protocol page: the shell is built to it. Mend 1,
   port no longer says a shell gives back an unheard yes.
 - Tests: `till-turn.flow` +9 (76 in all): PE, PG and PD of the review, P3, P7, F4, F5, F6, F8.
 
+Its second review blocked on the page again (the hub held). Mend 2, as the coordinator ruled:
+
+- **The way back asks the second question, as the design says** (ruling 1). Mend 1's F6 refused the till's printing
+  from the verdict `failed`, with no look at whether the till sold: a sale in hand at that verdict was cut, and a
+  second question then asked for the way back was answered `stale`. Now the verdict keeps the turn at a step of its
+  own, `failed` (`failedAt`), refusing nothing, the gate held. When the till is free its shell asks the second question
+  naming the turn; the hub makes an install's checks but the rollout's stop, and its sealed yes keeps `going_back`
+  (`wayBackAt`) and refuses from then. A `no` there ends nothing (`backToFailed`); a sealed `going_back` asked again is
+  yes again, nothing renewed (no `stale` there); `started` under the version before, or `verdict: back`, ends the turn
+  from `failed` too.
+- **A person's way out** (ruling 2): "End this till's turn" on the Desktops page, an Administrator's only, with a
+  dialog that says the till may still be installing and a reason kept in the audit log, once the turn has had no word
+  for 15 minutes (`till-turn-page.service.ts#endTillTurn`, `POST …/rollout/tills/:desktopId/end-turn`). The page says
+  how a shell knows its installer has ended: it spawns the installer itself and keeps its process id and start time
+  right after the spawn; between the kept acknowledgement and the kept id, a boot since, or no process from the
+  installer's path nor one it started.
+- Ruling 3: `verdict: back` from `started` only once no installer of a way back runs. Ruling 4: `own_turn` first, on
+  the cloud too, before `no_turn` (a shell's ask at its next report got `no_turn` and would install as built). Ruling
+  5: the page says the shell runs as a single instance, restores its own refusal at start from a kept step, that a way
+  back a person or an admin asks for is not built, and the known limits.
+- The Desktops page's part of `till-turn.service.ts` became `till-turn-page.service.ts` (the file neared 1 000
+  lines); the rule file's "The turn" became the part `.claude/rules/nodes/the-turn.md` (40 000 characters).
+- Tests: `till-turn.flow` +5 (81 in all): Q1 of review 2 as a test (red before the fix), a receipt open and an unsealed
+  way back's yes, the words at `failed`, "End this till's turn" (refused to a seller and a manager, refused before 15
+  minutes, audited, the next till's yes), `own_turn` first on the cloud.
+
 ## The ingress watches a held request's client (2026-12-20, FR-20.124, #1404)
 
 B49's known limit is closed: a held request whose client went is dropped during the hold, never sent, even when the
