@@ -1264,7 +1264,10 @@ what a shell does on each, is stated in one place: [The turn's protocol](the-tur
     for none of the handover's blocks;
   - the first till to take Y has its way back kept;
   - for a till with a fiscal device: no till with a device has taken Y yet, or a printer has
-    answered under Y somewhere in the shop.
+    answered under Y somewhere in the shop. Besides the verdict of "The check after an update", which
+    says so, the hub takes as that answer a command a device answers, healthy, through the bridge of
+    a till that has said it runs Y, drops that answer if the till then fails Y or goes back from it, and counts it only
+    once that till passed Y (#1476 and its mends 1 and 2, [the turn's protocol](the-turn-protocol.md), section 4).
 - **The holder says where it is**: `installing`, `started`, then the verdict of its check; or that
   it gives the turn back, having installed nothing. It says so on the route a till already reports
   itself on (`PUT /api/desktop/v1/self`). The hub's yes names the turn, and every word of the holder
@@ -2365,18 +2368,23 @@ gives the turn to a second till with a fiscal device only once a printer answere
 (`printer_unproven`, [the turn's protocol](the-turn-protocol.md), section 4), and only a verdict says so. A shell of
 "The turn" (0.1.18) says `passed` at its UI and never `printerAnswered`. So in a shop with more than one till that
 carries a device, every rollout of a version whose shell is from before this block (a release that only mends
-0.1.18's Install button included) reaches the first device till and holds every other one at `printer_unproven`, for as
-long as that version is offered: *Go on without it* opens only for a silent holder, and nothing else sets
-`printerAnswered`. A newer version has its own record and starts over. The hub's half is built and stays as it is:
-`deviceTillTook` at an acknowledged `installing` of a till with devices, `printerAnswered` from a `passed` verdict
-(`till-turn.service.ts`). This block's shell:
+0.1.18's Install button included) reached the first device till and held every other one at `printer_unproven`, for as
+long as that version was offered: *Go on without it* opens only for a silent holder. Since #1476 the hub proves the
+printer itself from what the till's device answers through its own bridge once the till said it runs Y
+(`printerProof: device_status`, [the turn's protocol](the-turn-protocol.md), section 4, "A printer answered under the
+version"), so such a rollout goes on at that device's first answer under Y, once its till passed Y (#1476 mend 2: a
+skipped or ended till's answer counts for nobody). A newer version has its own record and starts
+over. The hub's half: `deviceTillTook` at an
+acknowledged `installing` of a till with devices, `printerAnswered` from a `passed` verdict (`printerProof: shell`, the
+stronger, which takes the place of a device's) or from the device (`till-turn.service.ts`). This block's shell:
 - says `verdict: passed` with `printerAnswered: true` only once "The printer answers" passed under Y, on every device the
   till carries (the hub's status read after the registration, carried and answered);
 - says `passed` without it for *proven but for the printer*, which keeps the next device till waiting, as the design
-  wants: the turn passes on to tills without a fiscal device only;
+  wants: the turn passes on to tills without a fiscal device only, until the device's first answer under Y (#1476);
 - says nothing of a printer on a till with no device: the hub never set `deviceTillTook` for one.
-Until this block ships, a release offered to a shop with two device tills or more stalls there after the first; offer
-it there knowing that, or hold it for this block.
+Before #1476, a release offered to a shop with two device tills or more stalled there after the first; since it, the
+next device till waits only until the first device till's printer answers under Y (a sale, a status read or the time
+sync after its `started`).
 
 Starts after "The turn". Its lane, `till-check.broken-bridge`: a build whose bridge cannot
 register. The first till is back on X and the seconds it takes are written down, the second never

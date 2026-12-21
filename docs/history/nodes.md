@@ -3537,3 +3537,139 @@ five findings beside the Install button (#1470).
   and `the_hubs_update_message_starts_the_check_now`; the 0.1.17 behaviour was its own, older code. No change.
 - The shell's comments on a master's ways back (`rollback.rs`, `not_kept::NOT_SERVED`, `fallback_installer_url`) now
   say what a master serves since item 2.
+
+## The hub proves the printer from what the till's device answers (2026-12-21, FR-20 B56, #1476)
+
+Found by desktop 0.1.18's field run (#1471, item 1; the analysis #1473 wrote into B57's plan entry): the hub gave the
+turn to a second till with a fiscal device only once a printer answered under the version (`printer_unproven`), and
+only a verdict `passed` with `printerAnswered: true` said so, which only B57's check says. 0.1.18 says `passed` at its
+UI and nothing of its printer, and *Go on without it* does not lift the hold. So in a shop with two device tills or
+more, every desktop release stopped after its first device till, 0.1.18 included. The coordinator's ruling: the hub
+lifts the hold itself from what it already reads of the till's device, and the shell's `printerAnswered` stays the
+stronger proof. The protocol page says it (section 4, "A printer answered under the version"; section 9; the waits;
+the known limits).
+
+- **The signal chosen: a command the till's device answers through its counted printer** (`getPrinter`'s view, the
+  answer the two-hour rule already trusts), in the process that holds that till's bridge, after the till's own word
+  that it runs the version. It is from that till (the bridge registered with its desktop token, kept on the printer),
+  after the version (evaluated when it comes, against the till's `started` or its place in `passed`, and its row's
+  `appVersion`), and says the device answers (fulfilled; a status read connected with no stopping condition). The
+  candidates it beat: the bridge's registration (`fiscal:bridge:registered`, `markOnline`) says a socket opened a port,
+  not that a device answers; the presence row's heartbeat (`fiscal_presence`, 5 s) is the socket's, alive over a dead
+  printer; the device row's `status` and `lastCommunicationAt` name no till and are written by the registration as well
+  as by an answer, so neither tells an answer from a registration; the Eltrade's identity read after a registration
+  (`probeBridgeDevice`) answers for one driver only, goes around the counted printer, and lands while the new shell
+  still refuses every command (before its `started` is acknowledged).
+- ⚠ **A printer answered under a version is proven two ways** (#1476, `printerProof.by`): the shell's verdict `passed`
+  with `printerAnswered: true` (`shell`, B57's check; the stronger, written in the place of the other) or a command the
+  till's own device ANSWERED, healthy, through that till's own bridge (`device_status`,
+  `till-turn.service.ts#provePrinterByDevice`). The device's proof counts only for a device assigned to that till
+  (`fiscalDeviceIds`), on the record of the version its row runs (`appVersion`), once the till said it runs it (its
+  turn at `started`, or it is in `passed`), and while no printer is proven there yet. No answer is kept to be read
+  later, so one from before the version, while it installs or through another till's bridge proves nothing. Never set
+  `printerAnswered` from the bridge's registration, its presence row or the device row's `status` /
+  `lastCommunicationAt` (a registration writes both without the device answering), and never write a `device_status`
+  proof over a `shell` one.
+- ⚠ **A till's bridge names its till on its printer** (#1476, `fiscal-device.service.ts#registerPrinter`'s `holder`,
+  kept by the printer object, so a bridge routed again keeps it): a desktop's bridge only
+  (`fiscal-bridge.ts#printerHolderOf`, at its registration and at `rebindBridgePrinter`), never a browser's or a device
+  this process opened over TCP. The counted view (`getPrinter`) tells `onDesktopDeviceAnswered` of every command such a
+  printer's device answered, beside `noteAnswered`; the listener (`desktop-v1.controller.ts#installPrinterProof`) keeps
+  the healthy ones (`healthyAnswer`: a status read `connected` with no `errors`, or any other command carried out),
+  proves off the answer's path (never awaited by it, at most once every `PROOF_EVERY_MS` per till and device) and tells
+  the tills that waited `printer_unproven`. A new way to register a till's printer passes its holder, or what its device
+  answers proves nothing.
+- The record keeps which proof (`DesktopRollout.printerProof`: `by`, the till, the device or the turn, the time); a
+  record from before has none. Nothing else changed: a silent or unhealthy device keeps the next device till waiting
+  with the words it had (`printer_unproven`, 60), *Go on without it* is as it was, a till without a device never waits
+  for a printer, and the shell says nothing new.
+- Known limits (the protocol page's): the proof needs a command after the till's `started` (a sale, a status read, the
+  time sync); the Eltrade's read after a registration goes around the count until B57's step 2 sends it through; a
+  till that asks while the proof is written asks again after its 60 seconds.
+- Tests (`integration/till-turn.flow`, `#1476`): a device till updated and its device healthy through its own bridge
+  (the counted printer, end to end) proves it, the till that waited is told and gets its turn; out of paper, a read
+  `connected: false`, a timeout prove nothing, and the same device healthy then does; an answer before the version or
+  while the till installs proves nothing then or later, an answer within 30 s of the last look is not looked at, and a
+  till gone back proves nothing; another till's bridge, a device not the bridge's till's (a till that passed itself),
+  another org prove nothing; a till without a device gets its turn; the shell's `printerAnswered` proves it and is never
+  written over, and takes the place of a device's proof; a bridge registered with the till's desktop token names its
+  till, and the Eltrade's read after the registration proves nothing.
+- Mutations, each alone, each caught: no `started`/`passed` condition; no own-device check; any version's record; any
+  status healthy; a device's proof over the shell's; the shell's verdict naming no proof; the bridge naming no till;
+  the counted view telling no listener; no throttle; the waiting tills not told; no proof at `started`; the proof
+  naming no waiter; waiters of any reason told.
+- **Mend 1** (a fresh review blocked; the coordinator's rulings):
+  - **A proof from a till that went back is dropped** (ruling 1, the review's RVP1 and RVP2). A `device_status` proof
+    written at `started` outlived its till's `verdict: back` / `failed` and *Release again*, so the next device till got
+    `yes` on a failed till's answer. `takeTurnWord` now drops a `device_status` proof from that till, unless it is in
+    `passed`, after a `back`, a `failed`, or a `started` under the version gone back to (`dropDeviceProof`, its own
+    write after the word's, moving `rev`), and `releaseAgain` drops every `device_status` proof whose till is not in
+    `passed` first. The shell's proof is never touched.
+  - **The Devices page's status read proves too** (ruling 2, RVP5): `getDeviceStatus` read the printer outside the
+    counted view, so an admin's status press never lifted the hold the protocol page said it lifts. It now reads
+    through `getPrinter`, with the same rule (`healthyAnswer`) and the same till's own bridge.
+  - **The proof is no request's** (ruling 3, RVP4): the listener ran it in the async context of the request whose
+    command the device answered, so `GET …/payment-names` recorded a `DesktopRollout.findOneAndUpdate` in
+    `readOnlyWrites` and warned. It runs in `outsideRequest` now (`db/home/request-context.ts`, new: there was no
+    detached-task helper), still with its own `.catch`.
+  - The throttle stamped before the eligibility check stays, as documented (ruling 4).
+  - Tests (`integration/till-turn.flow`, `#1476 mend 1`, 5, each red before the mend): RVP1 (`back` → the proof gone,
+    and after *Release again* C waits `printer_unproven`; the control without A's answer); RVP2 (`failed` drops it, a
+    proof left at `failed` goes with `started` under the version gone back to); *Release again* drops a left device
+    proof of a till not in `passed`, keeps one of a till that passed (through another till's `back` too) and the
+    shell's, and a till in `passed` that goes back keeps its proof; RVP5 (the status read, by the service and by the
+    route, proves; out of paper does not); RVP4 (`GET …/payment-names` proves, and records no `DesktopRollout` write).
+  - Mutations, each alone from a byte copy and restored, each caught: no drop after the word; `back`, `failed`, and
+    `started` gone back each not dropping; the drop naming no till; the drop ignoring `passed`; the drop taking the
+    shell's proof; *Release again* dropping nothing; *Release again* dropping a passed till's proof; the status read
+    around the counted view; the proof run inside the request; `outsideRequest` keeping the request's context.
+- **Mend 2** (a fresh review 2 blocked; the coordinator's ruling: hold by construction, not by one more drop):
+  - **The hole:** mend 1's drops cover only the words taken on a turn the till still holds. *Go on without it* at
+    `started`, then the till's `back` on its old turn, or *End this till's turn* at `started`, then its `started` under
+    the version before, both meet `takeTurnWord`'s earlier-turn return: no drop, and the next device till got `yes` on
+    the answer of a till that never passed.
+  - **A proof counts only from a till that passed, read so at every reader** (`till-turn.service.ts#printerProven`): a
+    `device_status` proof counts only while its till is in the version's `passed`, or holds a legacy turn at `started`
+    run out (a pass the next write keeps, `passOfFreed`). The shell's proof, and `printerAnswered` with no proof (a
+    record from before), count as before. The readers: `askTurn`'s `printer_unproven`, and `provePrinterByDevice`'s
+    "already proven", where a proof that counts for nobody now gives way to a till in `passed` (written over only as
+    read). The legacy manifest (`legacyManifestTurn`) and the Desktops page (`rolloutsOf`) read no printer state.
+  - **The earlier-turn path drops too, as hygiene:** a `back`, a `failed`, or a `started` under another version of an
+    earlier turn drops the till's `device_status` proof where it holds no turn and is not in `passed`.
+  - The proof's queries pass `maxTimeMS(QUERY_TIME_LIMIT_MS)` themselves: `outsideRequest` lost the request's 20 s
+    limit (mend 1).
+  - Tests (`integration/till-turn.flow`, `#1476 mend 2`, 5): review 2's (a) and (b), each red on `8b1ccd6af` (C got
+    `yes`), with their controls, and (a) with no word of A at all and with `failed`; a proof written by hand for a till
+    not in `passed` holds C; one of a till that passed and the shell's carry C; a run-out legacy turn at `started`
+    counts and is kept as passed; a proof that counts for nobody gives way to a till in `passed`, and C is told.
+  - Mutations, each alone from a byte copy and restored, each caught: the helper ignoring `passed`; `askTurn` reading
+    `printerAnswered` raw; `provePrinterByDevice` reading it raw; the helper ignoring the run-out legacy pass; the
+    earlier-turn drop removed (caught by the stored record's assertions only: C still waits, the read-time rule holds).
+- **Mend 3** (fresh review 3 held: the safety rule stands; the coordinator's three small rulings):
+  - **A waiting till is told when the proof lands** (`till-turn.service.ts#keepWaiting`): a till already waiting keeps
+    its LATEST answer, its reason and its time. Before, C that first asked during A's install stayed `turn_held` after
+    it was told `printer_unproven`, and the proof (which tells only `printer_unproven` waiters) never told it: it waited
+    its 60 s. The page lists the waiting tills by name only; the API's `waiting[].reason` now says the latest reason.
+  - **The stored record never says more than counts** (`passProof`): a pre-#1476 API reads `printerAnswered` raw (a
+    pod of a rolling deploy, prod runs 2, or an image rolled back) and would have given C `yes` on a proof that counts
+    for nobody. A `device_status` proof sets `printerAnswered: true` only when it counts at its write (its till in
+    `passed`, or a legacy turn run out whose pass the same compare-and-set writes), else stores the proof with the flag
+    false; every write that puts that till in `passed` sets it in the same write (the verdict `passed`, `passOfFreed`'s
+    three writers, `ownTurn`'s legacy pass, `noteReportedVersion`). The proof's write is now a compare-and-set on `rev`
+    and moves it. `printerProven` decides a `device_status` proof by its till alone, never by the flag. The drops clear
+    both, as before.
+  - `till-turn.service.ts` passed 1 000 lines (FR-32.26): the proof by the device (`provePrinterByDevice`,
+    `healthyAnswer`, `PROOF_EVERY_MS`) moved, unchanged but for the above, to `till-turn-proof.service.ts`.
+  - A comment named the status route `GET …/fiscal-devices/:id/status`: it is `GET …/fiscal/device/:id/status`.
+  - `origin/master` merged first (#1482: the device's reach kept outside the request, its own `outsideRequest`, the
+    same function): no conflict.
+  - Tests (`integration/till-turn.flow`, `#1476 mend 3`, 5), each red on `0b684acea`: review 3's RV3-P1 (A yes, its
+    install, C `turn_held`, A started and passed, C `printer_unproven`, A's device answers: C is told); a proof at
+    `started` keeps the flag false and that till's `passed` sets it; a skipped or ended till's proof never sets it; a
+    run-out legacy turn's proof writes its pass and the flag, and one not run out is said by the ask that finds it run
+    out; `ownTurn`'s and `noteReportedVersion`'s legacy passes say it. Four assertions of mends 0 to 2 that read the
+    flag `true` at `started` now read `false`.
+  - Mutations, each alone from a byte copy and restored, each caught: `keepWaiting` keeping the first answer; the proof
+    always saying the flag (8 tests); the verdict `passed` not saying it; `proofOfFreed` saying nothing; `ownTurn`'s and
+    `noteReportedVersion`'s passes not saying it; the proof not writing a run-out legacy pass; `printerProven` reading
+    the flag for a device proof (2); a drop leaving the flag (2).

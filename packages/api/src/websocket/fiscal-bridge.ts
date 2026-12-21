@@ -45,7 +45,7 @@
 
 import { FiscalDevice } from 'db/models'
 import { OFF_HOME, TRY_AGAIN, createBridgePrinter, goneWhileAway, letGo, letGoOffHome, markOnline, offHome, probeBridgeDevice, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
-import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
+import { registerPrinter, unregisterPrinter, type PrinterHolder } from 'fiscal/fiscal-device.service'
 import { heartbeatServerHolds, releaseAllServerDevices } from './fiscal-server-holds.js'
 import type { FiscalExchangeOptions } from 'fiscal/types'
 import { createAuditEntry } from 'services/biz/audit-log.service'
@@ -188,6 +188,11 @@ const connIdOf = (ws: any): string => {
     wsConnIds.set(socketKey(ws), id)
   }
   return id
+}
+
+/** #1476: the till a desktop's bridge is, kept on its printer (`registerPrinter`); a browser's bridge is none. */
+function printerHolderOf(principal: BridgePrincipal | null | undefined): PrinterHolder | undefined {
+  return principal?.kind === 'desktop' ? { orgId: principal.orgId, desktopId: principal.desktopId } : undefined
 }
 
 /** The presence row's view of a principal. */
@@ -748,7 +753,8 @@ async function register(ws: any, msg: any): Promise<void> {
   const sendCommand = createSendCommand(ws)
   const manufacturer = device.manufacturer || 'datecs'
   const printer = createBridgePrinter(manufacturer, sendCommand, deviceIdStr)
-  registerPrinter(deviceIdStr, printer)
+  // #1476: a till's bridge names its till, so that what its device answers counts for that till's turn.
+  registerPrinter(deviceIdStr, printer, printerHolderOf(principal))
   logger.info({ deviceId: deviceIdStr, manufacturer, printerType: printer.constructor.name }, 'Printer instance created')
 
   // #1222: the routing is set, so the bridge is answered whatever its device's status write does (`markOnline`). A home
@@ -1057,7 +1063,7 @@ export function rebindBridgePrinter(
 ): boolean {
   const ws = bridgeConnections.get(bridgeKey(orgId, deviceNumber))
   if (!ws) return false
-  registerPrinter(deviceId, createBridgePrinter(manufacturer, createSendCommand(ws), deviceId))
+  registerPrinter(deviceId, createBridgePrinter(manufacturer, createSendCommand(ws), deviceId), printerHolderOf(wsAuthMap.get(socketKey(ws))?.principal))
   logger.info({ deviceId, deviceNumber, manufacturer }, 'Fiscal bridge printer rebound to a new manufacturer')
   return true
 }

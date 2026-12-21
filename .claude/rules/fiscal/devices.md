@@ -270,6 +270,25 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   registered, so a till printing all day read "not reached since 07:00" by 09:00, and the rule would have
   stopped a working shop.
 
+- ⚠ **A till's bridge names its till on its printer** (#1476, `fiscal-device.service.ts#registerPrinter`'s `holder`,
+  kept by the printer object, so a bridge routed again keeps it): a desktop's bridge only
+  (`fiscal-bridge.ts#printerHolderOf`, at its registration and at `rebindBridgePrinter`), never a browser's or a device
+  this process opened over TCP. The counted view (`getPrinter`) tells `onDesktopDeviceAnswered` of every command such a
+  printer's device answered, beside `noteAnswered`; the listener (`desktop-v1.controller.ts#installPrinterProof`) keeps
+  the healthy ones (`healthyAnswer`: a status read `connected` with no `errors`, or any other command carried out),
+  proves off the answer's path (never awaited by it, at most once every `PROOF_EVERY_MS` per till and device) and tells
+  the tills that waited `printer_unproven`. A new way to register a till's printer passes its holder, or what its device
+  answers proves nothing.
+  - ⚠ **Every command reaches the device through `getPrinter`**, the Devices page's status read too
+    (`getDeviceStatus`, #1476 mend 1): it used to read the printer itself, so an admin's status press proved no printer
+    for a till's turn. A command sent around the counted view is not counted in flight, is not the device reached
+    (`noteAnswered`), and is no printer's proof.
+  - ⚠ **The proof is no request's** (#1476 mend 1): the answer arrives in the async context of the request that sent the
+    command, so the listener runs the proof in `outsideRequest` (`db/home/request-context.ts`). Inside it, a read-only
+    route (`GET …/payment-names`, the status read) recorded a `DesktopRollout` write in `readOnlyWrites` and warned "a
+    read-only route wrote". Work a request only sets going, from a listener, runs there, with its own `.catch`. There
+    no request's time limit reaches it either: its queries pass `maxTimeMS(QUERY_TIME_LIMIT_MS)` themselves (mend 2).
+
 - ⚠ **`SUPTO_MODE=production` enforced NOTHING before this:** it only logged a banner saying fiscal receipts
   are required. A fiscal sale on a warehouse whose device is not connected still completes without a receipt
   (`getFiscalContext` → null). That is the §2.8 SUPTO-compliance work, not done here. Prod runs `development`.

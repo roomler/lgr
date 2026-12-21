@@ -114,6 +114,19 @@ export interface IRolloutSilent {
   at: Date
 }
 
+/** #1476: how a printer was proven under a version, and where. */
+export interface IRolloutPrinterProof {
+  by: 'shell' | 'device_status'
+  /** The till whose verdict, or whose device's answer, proved it. */
+  desktopId: Types.ObjectId
+  /** `device_status`: the device that answered. */
+  deviceId?: string
+  /** `shell`: the turn whose verdict said so. */
+  turn?: string
+  /** By the hub's clock. */
+  at: Date
+}
+
 export interface IRolloutTill {
   desktopId: Types.ObjectId
   turn?: string
@@ -144,8 +157,20 @@ export interface IDesktopRollout extends Document {
   waiting: Array<{ desktopId: Types.ObjectId; since: Date; reason: string }>
   /** Verdicts of earlier turns, kept under the version they name (row 90). */
   verdicts: Array<{ desktopId: Types.ObjectId; turn: string; verdict: string; at: Date }>
-  /** A printer has answered under this version somewhere in the shop. */
+  /**
+   * A printer has answered under this version somewhere in the shop, on a proof that COUNTS (#1476 mend 3): a
+   * `device_status` proof sets it only once its till is in `passed` (kept false at `started`; the till's pass sets it),
+   * so an API from before #1476 that reads it raw never says more than counts. #1476 mend 2: the hub reads it only
+   * through `till-turn.service.ts#printerProven`: a `device_status` proof counts only while its till is in `passed`.
+   */
   printerAnswered: boolean
+  /**
+   * #1476: what proved it, and on which till. `shell`: a verdict `passed` with `printerAnswered: true` (B57's check, the
+   * stronger proof, which takes the place of the other). `device_status`: a command the till's device answered, healthy,
+   * through that till's own bridge, once that till passed this version, or said `started` under it, and while its row
+   * runs it (`till-turn-proof.service.ts#provePrinterByDevice`). Unset while no printer answered, and on a record from before.
+   */
+  printerProof?: IRolloutPrinterProof | null
   /** A till with a fiscal device has taken this version. */
   deviceTillTook: boolean
   rev: number
@@ -231,6 +256,19 @@ const desktopRolloutSchema = new Schema<IDesktopRollout>(
       default: [],
     },
     printerAnswered: { type: Boolean, default: false },
+    printerProof: {
+      type: new Schema<IRolloutPrinterProof>(
+        {
+          by: { type: String, enum: ['shell', 'device_status'], required: true },
+          desktopId: { type: Schema.Types.ObjectId, required: true },
+          deviceId: String,
+          turn: String,
+          at: { type: Date, required: true },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     deviceTillTook: { type: Boolean, default: false },
     rev: { type: Number, default: 0 },
   },
