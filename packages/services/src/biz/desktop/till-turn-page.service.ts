@@ -139,9 +139,10 @@ export async function goOnWithout(orgId: string, version: string, now = Date.now
 /**
  * *Go on without it* on the record as read. A silent holder's turn passes on: the write wins only on the turn read
  * (its name and its step), so a turn that moved on meanwhile, or another till's, is never ended by it. Only the turn
- * passes on: a holder whose printing was refused stays refused (`silentRefused`) until it speaks again (N3), in that
- * turn or a later one (mend 3, F3), or an admin releases its devices; it finishes, or goes back, by itself at its next
- * start. A holder still heard from on the version it installs from is not silent (mend 3, F2).
+ * passes on: a holder whose printing was refused stays refused (`silentRefused`) until it speaks again of that turn
+ * (N3), or an admin releases its devices; it finishes, or goes back, by itself at its next start, and gets no new turn
+ * meanwhile (#1434 mend 4, ruling 1: `endedTurnOf`; mend 3's freeing by a later turn is gone). A holder still heard from
+ * on the version it installs from is not silent (mend 3, F2).
  */
 export async function goOnFrom(r: IDesktopRollout, now = Date.now()): Promise<string[]> {
   const t = r.turn && !turnFree(r.turn, now) ? r.turn : null
@@ -201,7 +202,8 @@ export async function nameFirstTill(orgId: string, version: string, desktopId: s
  * nothing (the protocol's section 6), or the till is heard from and so never silent for *Go on without it*. The turn
  * passes on and the tills that wait are told; #1434 mend 3 (ruling 2): a till whose printing the turn refused STAYS
  * refused (`silentRefused`), as after *Go on without it*, since it may still be installing: until it speaks again of
- * that turn or works in a later one, or the admin releases its devices ("release its devices") after a look at the till.
+ * that turn, or the admin releases its devices ("release its devices") after a look at the till. #1434 mend 4 (ruling
+ * 1): its ask gets no new turn meanwhile (`turn_ended`, `endedTurnOf`).
  * The page's dialog says so; the route keeps who and why in the audit log. The write wins only on the turn read (its
  * name, its step and its last word): a word that came meanwhile refuses it (`turn_changed`). Returns what the audit
  * names and the tills to tell.

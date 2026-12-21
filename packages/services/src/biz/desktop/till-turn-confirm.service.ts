@@ -4,7 +4,7 @@ import { HomeElsewhereError } from 'db/home/home'
 import { isQueryTimeout } from 'db/plugins/query-time-limit'
 import { logger } from '../../logger/logger.js'
 import {
-  TRIES, YES_BUDGET_MS, busyNo, endTurn, no, same, turnFree, writeIf, type BusyPath, type Till, type TurnAnswer, type TurnCtx,
+  TRIES, YES_BUDGET_MS, busyNo, endTurn, endedTurnOf, no, same, turnFree, writeIf, type BusyPath, type Till, type TurnAnswer, type TurnCtx,
 } from './till-turn.service.js'
 
 /**
@@ -180,15 +180,21 @@ export async function backToFailed(r: IDesktopRollout, name: string, part?: stri
  * and `receipt_open`, the budget, the devices read again, the seal) but the rollout's stop, which that verdict made. Its
  * yes keeps `going_back` (`wayBackAt`, `refusing`), sealed as an install's. A no ends nothing: the turn stays at
  * `failed` (`backToFailed`), and the till asks again when it is free. A way back's yes already sealed, asked again (its
- * answer lost, or a copy late), is answered yes again and nothing is renewed: the record has refused the till's
- * printing since that yes, and a late copy changes nothing under a way back that runs. One kept and not sealed goes
- * back to `failed` (`busy`, at once).
+ * answer lost, or a copy late), is answered yes again and nothing but its clock is renewed: the record has refused the
+ * till's printing since that yes, and a late copy changes nothing under a way back that runs. One kept and not sealed
+ * goes back to `failed` (`busy`, at once). #1434 mend 4 (ruling 2): the sealed yes said again moves `wayBackAt` (the gate's
+ * clock and the holder's silence) forward to now, never back: the holds only lengthen, and the refusal stays as it is.
  *
  * #1434 mend 3 (ruling 1): **an undo never touches a sealed turn.** Every path that undoes what this confirm began (a
  * `no` once the turn was read, the deadline, a step failed on its way, a yes met not sealed) matches only a yes of that
  * confirm NOT sealed (`ours`, `backToFailed`). A seal that landed and answered past the deadline stays: the answer was
  * `busy` 0, so the till asks again at once; at a way back its second question is answered `yes` (the seal stands), at an
- * install its first question ends the sealed `confirmed` by its name.
+ * install its first question ends the sealed `confirmed` by its name. "Never" means THIS confirm's own undo: a confirm
+ * that meets an install's `confirmed`, sealed or not, ends it by design (`kept_yes_met`, #1427 mend 1), and that is safe,
+ * since the till's `installing` under the ended turn then gets `ack: false` and no installer starts.
+ *
+ * #1434 mend 4 (ruling 1): a till whose own turn the hub ended while it refused is answered `turn_ended` naming that
+ * turn, before anything is read of the turn this question names (`endedTurnOf`): no yes until that turn's word.
  */
 export async function confirmTurn(orgId: string, till: Till, input: { turn: string; version: string }, ctx: ConfirmCtx): Promise<TurnAnswer> {
   const now = ctx.now ?? Date.now()
@@ -219,6 +225,9 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
   const undo = (h: { r: IDesktopRollout; name: string; part?: string; wayBack?: boolean }) =>
     h.wayBack ? backToFailed(h.r, h.name, h.part) : endTurn(h.r, h.name, ours(h.part))
   try {
+    // #1434 mend 4 (ruling 1): an ended turn is not replaced by a new one, nor by a way back's yes, until its word.
+    const ended = await bounded(endedTurnOf(orgId, till, cut(answerLeft)))
+    if (ended) return ended
     for (let i = 0; i < TRIES; i++) {
       const r = await bounded(
         DesktopRollout.findOne({ orgId, version: input.version, 'turn.name': input.turn }).maxTimeMS(cut(answerLeft)).lean<IDesktopRollout>().exec(),
@@ -236,10 +245,20 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
         continue
       }
       if (t.step === 'going_back' && !t.legacy) {
-        // #1434 mend 2: a way back's yes, sealed: said again, nothing renewed. Kept and not sealed (a confirm racing
-        // this one, or one that gave up): back to `failed`, and the till asks again. Mend 3 (ruling 1): only while it is
-        // still not sealed; sealed meanwhile, nothing matches and it is read again (and answered yes).
-        if (t.sealed !== false) return { answer: 'yes', turn: t.name, version: r.version }
+        // #1434 mend 2: a way back's yes, sealed: said again. Kept and not sealed (a confirm racing this one, or one that
+        // gave up): back to `failed`, and the till asks again. Mend 3 (ruling 1): only while it is still not sealed;
+        // sealed meanwhile, nothing matches and it is read again (and answered yes).
+        if (t.sealed !== false) {
+          // #1434 mend 4 (ruling 2): the gate's clock and the holder's silence (`wayBackAt`) move forward to this answer,
+          // never back (a late copy): the holds only lengthen. The refusal stays as it is, and nothing else is renewed.
+          // The way back's yes moved on meanwhile (its `started`): read again.
+          const moved = await bounded(DesktopRollout.updateOne(
+            { _id: r._id, orgId: r.orgId, 'turn.name': t.name, 'turn.step': 'going_back', 'turn.sealed': true },
+            { $max: { 'turn.wayBackAt': new Date(now) }, $inc: { rev: 1 } },
+          ).maxTimeMS(cut(answerLeft)).exec())
+          if (moved.matchedCount) return { answer: 'yes', turn: t.name, version: r.version }
+          continue
+        }
         if (await bounded(backToFailed(r, t.name, t.confirmId))) {
           if (t.confirmId && t.deviceIds?.length) fire(ctx.parts.takeBack(orgId, t.deviceIds.map(String), t.confirmId), 'giving the parts of a yes back')
           return busy('kept_yes_met')

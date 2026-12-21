@@ -78,13 +78,15 @@ export const HEARD_MS = 90_000
 export type TurnRefusalCode =
   | 'not_offered' | 'stopped' | 'passed' | 'turn_held' | 'first_till' | 'below_min_first' | 'way_back_needed'
   | 'printer_unproven' | 'server_on_trial' | 'sells' | 'receipt_open' | 'stale' | 'taken_back' | 'cloud_at_start'
-  | 'home_elsewhere' | 'busy' | 'runs_version' | 'own_turn'
+  | 'home_elsewhere' | 'busy' | 'runs_version' | 'own_turn' | 'turn_ended'
 
 export type TurnAnswer =
   | { answer: 'yes'; turn: string; version: string }
   | { answer: 'no'; reason: TurnRefusalCode; why?: TillSellsReason[]; holder?: string; retryAfterSec: number; turn?: string }
   /** #1434 (item 1): the till's own turn, by its name, version and step: the shell says the word that ends it. */
   | { answer: 'no'; reason: 'own_turn'; turn: string; version: string; step: IRolloutTurn['step']; legacy?: true; backTo?: string; retryAfterSec: 0 }
+  /** #1434 mend 4 (ruling 1): a turn of its own the hub ended while it refused, by its name: no new turn until its word. */
+  | { answer: 'no'; reason: 'turn_ended'; turn: string; version: string; retryAfterSec: number }
   /** No turn is given here: the shell installs under the rules as built (a cloud and a shell from before B58). */
   | { answer: 'no_turn' }
 
@@ -459,6 +461,25 @@ async function endedOwn(orgId: string, r: IDesktopRollout, till: Till, version: 
   return true
 }
 
+/**
+ * #1434 mend 4 (ruling 1): **an ended turn is not replaced by a new one.** A till whose own turn the hub ended while it
+ * refused its printing (an Administrator's *End this till's turn*, or *Go on without it*: its entry in `silentRefused`)
+ * may still be installing under that turn. Its ask, and its second question, are answered `turn_ended` naming that turn
+ * and its version, never with a new turn, until a word naming it (`started`, `give_back` or a verdict, answered
+ * `acted: false`: `heardAgain`) or an admin's "release its devices" (`releaseSilentRefused`) frees it. Asked again after
+ * `BUSY_AGAIN_SEC`: asking sooner frees nothing, only its word does. Of several, the oldest. Null: none is kept.
+ * `maxTimeMS`: the confirm's bound on the read.
+ */
+export async function endedTurnOf(orgId: string, till: Till, maxTimeMS?: number): Promise<TurnAnswer | null> {
+  const q = DesktopRollout.find({ orgId, 'silentRefused.desktopId': till._id }, { version: 1, silentRefused: 1 })
+  if (maxTimeMS) q.maxTimeMS(maxTimeMS)
+  const rows = await q.lean<IDesktopRollout[]>().exec()
+  const kept = rows
+    .flatMap(r => (r.silentRefused ?? []).filter(s => same(s.desktopId, till._id)).map(s => ({ name: s.name, at: ms(s.at), version: r.version })))
+    .sort((a, b) => a.at - b.at)[0]
+  return kept ? { answer: 'no', reason: 'turn_ended', turn: kept.name, version: kept.version, retryAfterSec: BUSY_AGAIN_SEC } : null
+}
+
 /** The first question: the turn, or why not. */
 export async function askTurn(orgId: string, till: Till, input: AskInput, ctx: TurnCtx): Promise<TurnAnswer> {
   const now = ctx.now ?? Date.now()
@@ -467,6 +488,10 @@ export async function askTurn(orgId: string, till: Till, input: AskInput, ctx: T
   const mineAt = await DesktopRollout.findOne({ orgId, 'turn.desktopId': till._id }).lean<IDesktopRollout>()
   const own = await ownTurn(mineAt, till, input.runs, now)
   if (own && own !== 'ended') return own
+  // #1434 mend 4 (ruling 1): a turn of its own the hub ended while it refused: no new turn, on the cloud neither, until
+  // that turn's word frees it. Read after its own turn: an end that came between the two is seen here.
+  const ended = await endedTurnOf(orgId, till)
+  if (ended) return ended
   // The cloud: only at the shell's start, before its window opens (row 40).
   if (ctx.cloud && !input.atStart) return input.startInstall ? no('cloud_at_start') : { answer: 'no_turn' }
   // #1434 mend 1 (P3): its own yes it did not hear (or its turn of another version at `asked`) ended before any check,
@@ -570,24 +595,13 @@ export interface WordTaken { step: TurnWord['step']; turn: string; ack: boolean;
 
 /**
  * A till gone on without speaks again (row 41, mend 2, N3): its `started`, its turn given back or a verdict naming that
- * turn ends the refusal its devices kept.
+ * turn ends the refusal its devices kept. #1434 mend 4 (ruling 1): with *End this till's turn* too, and the only word
+ * that does: its next ask gets no turn until then (`endedTurnOf`).
  */
 async function heardAgain(orgId: string, till: Till, turn: string): Promise<void> {
   await DesktopRollout.updateMany(
     { orgId, silentRefused: { $elemMatch: { name: turn, desktopId: till._id } } },
     { $pull: { silentRefused: { name: turn } }, $inc: { rev: 1 } },
-  )
-}
-
-/**
- * Mend 3 (F3): a till gone on without that works again in a LATER turn (its `installing` acknowledged, its `started`, any
- * word of that turn acted on) prints again: every refusal kept for it by an earlier turn ends. Its own turn refuses its
- * printing from that turn's yes until its `started`, as for any till.
- */
-async function heardInLaterTurn(orgId: string, till: Till, turn: string): Promise<void> {
-  await DesktopRollout.updateMany(
-    { orgId, silentRefused: { $elemMatch: { desktopId: till._id, name: { $ne: turn } } } },
-    { $pull: { silentRefused: { desktopId: till._id, name: { $ne: turn } } }, $inc: { rev: 1 } },
   )
 }
 
@@ -719,9 +733,9 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
         notify = await waitersOf(r.orgId, till._id)
         break
     }
+    // #1434 mend 4 (ruling 1): a word of a later turn frees no refusal kept for an earlier one (mend 3's F3 is gone): only
+    // a word naming that turn, or an admin's release, does, and no later turn is given while one is kept (`endedTurnOf`).
     if (await writeIf(r, set ?? {}, more, { 'turn.name': t.name, ...only })) {
-      // Mend 3 (F3): a word of this, a later, turn acted on: the till works again, and a turn gone on without frees it.
-      await heardInLaterTurn(orgId, till, t.name)
       return answer(true, true, notify)
     }
   }
@@ -746,6 +760,8 @@ async function keepVerdict(orgId: string, till: Till, word: TurnWord, now: numbe
  */
 export async function legacyManifestTurn(orgId: string, till: Till, offer: TurnOffer, current: string | undefined, now = Date.now()): Promise<'serve' | 'withhold'> {
   if (!isUpgrade(current ?? till.appVersion, offer.version)) return 'serve'
+  // #1434 mend 4 (ruling 1): no turn for a till whose own turn the hub ended while it refused, a hold neither.
+  if (await endedTurnOf(orgId, till)) return 'withhold'
   let r = await recordOf(orgId, offer.version)
   for (let i = 0; i < TRIES; i++) {
     if (r.state === 'stopped') return 'withhold'

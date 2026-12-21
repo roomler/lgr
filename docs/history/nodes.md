@@ -2470,6 +2470,25 @@ Its third review blocked on a race (F1) and the page. Mend 3, as the coordinator
   between a second confirm's read and its undo, a move at `failed`, `started` said again; End's test proves the
   refusal kept and released, and 404 for another org's till. #1425's late-seal test now holds the seal kept.
 
+Its fourth review blocked: after End, the shell's next ask got a NEW turn, whose `installing` (through mend 3's
+`heardInLaterTurn`) freed the refusal End had kept, while the ended turn's installer might still run. Mend 4, as the
+coordinator ruled:
+
+- **An ended turn is not replaced by a new one** (ruling 1, `till-turn.service.ts#endedTurnOf`). An ask, a second
+  question or a legacy manifest from a till with its own `silentRefused` entry (its turn ended by End or *Go on
+  without it* while it refused) is answered `turn_ended` naming that turn and its version (10 s), never a turn, on the
+  cloud never `no_turn`, until a word naming THAT turn (`acted: false`) or the admin's release frees it.
+  `heardInLaterTurn` is gone: a word of a later turn frees nothing. The page's section 6: the shell keeps the ended
+  turn and its installer's identity, asks no turn while it holds one, and says that turn's word once no installer of
+  it runs; sections 2, 3, 4, 5 and 9 say the same.
+- **A way back's sealed yes said again moves `wayBackAt` forward** (ruling 2, `$max`): the gate's 15 minutes and the
+  holder's silence run from the latest `yes` the till was told; the refusal is untouched.
+- The rule file says that "an undo never touches a sealed turn" is the confirm's own undo; `kept_yes_met` still ends an
+  install's sealed `confirmed` (ruling 3).
+- Tests: `till-turn.flow` +5 (91 in all): review 4's Y2b as a test (red before the fix), `started` and the admin's
+  release free it, a later turn's word frees nothing, the gate's clock moved by the repeat; mend 3's two tests of a
+  later turn rewritten to `turn_ended`.
+
 ## The ingress watches a held request's client (2026-12-20, FR-20.124, #1404)
 
 B49's known limit is closed: a held request whose client went is dropped during the hold, never sent, even when the

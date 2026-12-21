@@ -37,8 +37,11 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
   `startedAt`) or the first till waits; the write is conditioned on the turn's name and step (`turn_changed`). A till
   heard under the NEW version without saying `started` (row 88) stays silent: never count every word as "heard".
 - ⚠ **Only the turn passes on**: a holder whose printing was refused is kept in `silentRefused`, refused at the device
-  and the doors until it speaks again: `started`, `give_back` or a verdict naming that turn (`heardAgain`;
-  `installing` is not), or any word of a LATER turn of that till acted on (`heardInLaterTurn`, mend 3). Besides those,
+  and the doors until it speaks again: `started`, `give_back` or a verdict naming THAT turn (`heardAgain`;
+  `installing` is not). ⚠ **An ended turn is not replaced by a new one** (#1434 mend 4, ruling 1): while a till has
+  its own entry, its ask (first, after `own_turn`, before the cloud's `no_turn`), its second question and its legacy
+  manifest get no turn (`endedTurnOf`: `turn_ended` + the turn's name and version, `BUSY_AGAIN_SEC`), and a word of a
+  later turn frees nothing (mend 3's `heardInLaterTurn` is gone: never bring it back). Besides those words,
   only `releaseSilentRefused` clears it: the till revoked, a device moved off it (that device only), or the Desktops
   page's "release its devices" (`POST …/desktops/rollout/tills/:desktopId/release-devices`, audited). Never clear it
   any other way, and never by a sweep or an age: a till switched off mid-install may still hold a receipt's port when
@@ -76,7 +79,9 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
   till's ask ends an install's (`endedOwn`), a way back's second question asked again is answered yes. An end before
   the seal makes the seal match nothing. Left to the till's next ask: a deadline before the record was read, an end
   that does not land, a seal that landed. Every undo filter of the confirm carries `'turn.sealed': false`; never drop it
-  (the way back would run unrefused).
+  (the way back would run unrefused). "Never" is THIS confirm's own undo (mend 4, ruling 3): a confirm that meets an
+  install's `confirmed`, sealed or not, ends it by design (`kept_yes_met`, `till-turn-confirm.service.ts`), safe since
+  that turn's `installing` then gets `ack: false` and no installer starts.
 - ⚠ **A yes the shell did not hear is never trusted** (#1427 mend 1, replacing #1425's same yes): at its ask, the
   till's own turn at `confirmed`, sealed or not, of ANY version, and its own turn of another version at `asked`, are
   ended by name (`endedOwn`, the parts given back by `ctx.takeBack`) and a turn is given afresh through every check:
@@ -117,7 +122,8 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
   `confirmTurn` naming the turn: the same checks as an install's but the rollout's stop; the yes keeps `going_back`
   (`wayBackAt`, `refusing`, `confirmId`, sealed as an install's) and only that sealed yes refuses its printing. A `no`
   there ends nothing (`backToFailed`: back to `failed`, this confirm's part pulled). A sealed `going_back` asked again
-  is answered yes, nothing renewed (a late copy must not lift the refusal under a running way back); an unsealed one
+  is answered yes (a late copy must not lift the refusal under a running way back), and moves `wayBackAt` (the gate's
+  clock, the silence) forward to it with `$max`, never back, nothing else (mend 4, ruling 2); an unsealed one
   goes back to `failed` (`busy`, 0), only while still unsealed (mend 3). Never refuse from the verdict, and never end
   the turn on a way back's `no`.
 - ⚠ **Known limit (#1434 mend 3, ruling 8): a till can sit at `failed` while it sells**, for as long as its way back's
@@ -160,7 +166,8 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
   `POST …/desktops/rollout/tills/:desktopId/end-turn`, `grantOf(user).all`, a reason, audited): only once the turn has
   had no word for `END_TURN_AFTER_MS` (15 minutes, `turnEndable`, heard from or not), written on the turn read (name,
   step, `lastWordAt`). The turn passes on, but a till whose printing it refused STAYS refused (`silentRefused`, mend 3,
-  ruling 2), as after *Go on without it*, until it speaks of that turn, works in a later one, or the admin releases
-  its devices after a look at the till. Never lift that refusal there, never offer it earlier, to another role, or
-  without the dialog that says so: the shell that cannot know whether its installer runs says nothing.
+  ruling 2), as after *Go on without it*, until it speaks of that turn or the admin releases its devices after a look
+  at the till, and gets no new turn meanwhile (`turn_ended`, mend 4). Never lift that refusal there, never offer it
+  earlier, to another role, or without the dialog that says so: the shell that cannot know whether its installer runs
+  says nothing.
 - `till-turn.service.ts` stays under 1 000 lines: the Desktops page's actions are `till-turn-page.service.ts` (mend 2).
