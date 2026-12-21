@@ -286,7 +286,14 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
       if (leaves) return status(422, leaves)
       // #1467 mend: a reversal's lines are its original's, swapped (`createReversalEntry`): edited, it would undo what
       // the original never booked. Its date may move (the post checks it is on or after its original's day).
+      // The web form sends every line back with any edit: lines and totals equal to the stored ones are no edit, and
+      // are dropped, so a date-only save from the form goes through (review 2 of #1468).
       const reversed = reversedIdOf(existing)
+      if (reversed && sameLinesAndTotals(existing, fullBody)) {
+        delete (fullBody as { lines?: unknown }).lines
+        delete (fullBody as { totalDebit?: unknown }).totalDebit
+        delete (fullBody as { totalCredit?: unknown }).totalCredit
+      }
       if (reversed && (fullBody.lines !== undefined || fullBody.totalDebit !== undefined || fullBody.totalCredit !== undefined)) {
         const original = await r.journalEntries.findByIdInOrg(reversed, orgId)
         return status(409, {
@@ -425,3 +432,19 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
 
     return { journalEntry: updated }
   }, { isSignIn: true })
+
+/** Whether a body's lines and totals, where it sends them, are the entry's own: same accounts, debits and credits,
+ * in the same order, to the cent. A line's other fields (its description) are not compared: they are not stored. */
+function sameLinesAndTotals(
+  existing: { lines?: Array<{ accountId?: unknown; debit?: number; credit?: number }>; totalDebit?: number; totalCredit?: number },
+  body: { lines?: Array<{ accountId?: unknown; debit?: number; credit?: number }>; totalDebit?: number; totalCredit?: number },
+): boolean {
+  const cents = (a?: number, b?: number) => Math.abs((a || 0) - (b || 0)) < 0.005
+  if (body.totalDebit !== undefined && !cents(body.totalDebit, existing.totalDebit)) return false
+  if (body.totalCredit !== undefined && !cents(body.totalCredit, existing.totalCredit)) return false
+  if (body.lines === undefined) return true
+  const held = existing.lines ?? []
+  if (body.lines.length !== held.length) return false
+  return body.lines.every((l, i) =>
+    String(l.accountId) === String(held[i]?.accountId) && cents(l.debit, held[i]?.debit) && cents(l.credit, held[i]?.credit))
+}

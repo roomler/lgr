@@ -618,6 +618,15 @@ describe('#1467: an entry is never undone twice', () => {
     // Its date may move.
     const dated = await w.call('PUT', `/accounting/journal/${reversal.id}`, { date: '2026-12-07' })
     expect([dated.status, String(dated.json.journalEntry.date).slice(0, 10)]).toEqual([200, '2026-12-07'])
+    // The web form sends every line back with a date edit: its own lines and totals are no edit (review 2 of #1468).
+    const own = (await w.entry(reversal.id)) as any
+    const asTheFormSends = own.lines.map((l: any) => ({ accountId: String(l.accountId), description: 'any words', debit: l.debit, credit: l.credit }))
+    const formSave = await w.call('PUT', `/accounting/journal/${reversal.id}`, { date: '2026-12-08', lines: asTheFormSends, totalDebit: own.totalDebit, totalCredit: own.totalCredit })
+    expect([formSave.status, String(formSave.json.journalEntry?.date).slice(0, 10)]).toEqual([200, '2026-12-08'])
+    expect([(await w.entry(reversal.id)).totalDebit, (await w.entry(reversal.id)).lines.length]).toEqual([10, reversal.lines.length])
+    // One cent off is an edit.
+    const nudged = asTheFormSends.map((l: any, i: number) => i === 0 ? { ...l, debit: l.debit ? l.debit + 0.01 : 0, credit: l.credit ? l.credit + 0.01 : 0 } : l)
+    expect((await w.call('PUT', `/accounting/journal/${reversal.id}`, { lines: nudged })).json?.code).toBe('reversal_lines')
     // Any link counts: one linked by its key alone, as a withdrawn payment's is.
     await JournalEntry.updateOne({ _id: reversal.id }, { $unset: { reverses: 1, heldBack: 1 }, $set: { postingKey: `retired:${original.id}` } }).exec()
     expect((await w.call('PUT', `/accounting/journal/${reversal.id}`, { lines })).json?.code).toBe('reversal_lines')
