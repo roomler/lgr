@@ -71,7 +71,15 @@ export function createHttpClient(baseURL = '/api'): AxiosInstance {
     async (config) => {
       // #1474: an address that names a missing value (`/invoices/undefined`) is answered here, as a 404, and never sent.
       const missing = missingPathValue(config.url)
-      if (missing) throw missingIdRefusal(config, missing)
+      if (missing) {
+        // Never silent (review of #1475): the link or call that built this address is a bug, and this line is its
+        // only trace. It names the address and the page it was asked from, never a body or a token.
+        console.warn('[lgr] not sent: the address names no record', {
+          url: config.url,
+          page: typeof location === 'undefined' ? undefined : `${location.pathname}${location.hash}`,
+        })
+        throw missingIdRefusal(config, missing)
+      }
       startSessionRefresh()
       const token = SESSION_CALL.test(String(config.url ?? '')) ? getToken() : await freshToken(30_000)
       if (token) {

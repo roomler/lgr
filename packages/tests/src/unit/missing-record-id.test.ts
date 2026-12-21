@@ -86,6 +86,22 @@ describe('the HTTP client never sends an address that names a missing value', ()
     expect(sent).toEqual([])
   })
 
+  it('a refusal is never silent: it warns, naming the address (the bug that built it leaves a trace)', async () => {
+    const { client } = recordingClient()
+    const warned: unknown[][] = []
+    const was = console.warn
+    console.warn = (...args: unknown[]) => { warned.push(args) }
+    try {
+      await failure(client.get('/org/0123456789abcdef01234567/invoices/undefined'))
+      await client.get('/org/0123456789abcdef01234567/invoices/0123456789abcdef01234568')
+    } finally {
+      console.warn = was
+    }
+    expect(warned.length).toBe(1)
+    expect(String(warned[0][0])).toContain('not sent')
+    expect((warned[0][1] as { url?: string }).url).toBe('/org/0123456789abcdef01234567/invoices/undefined')
+  })
+
   it('a well-formed address is sent as before, and a value in the query is not read', async () => {
     const { client, sent } = recordingClient()
     await client.get('/org/0123456789abcdef01234567/invoices/0123456789abcdef01234568')
