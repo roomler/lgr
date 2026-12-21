@@ -2258,8 +2258,12 @@ pub struct TurnState {
 /// What an acknowledgement did to the turn kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Heard {
-    /// Not the word said, or not acknowledged: said again.
+    /// Not acknowledged (another step, another turn, or `ack: false`): said again.
     Not,
+    /// The word acknowledged, but the turn kept no longer says it: an earlier answer to it was had
+    /// (#1471 item 3: the presence socket's report and the self report both carry it, and the first
+    /// answer moves the turn on), or the turn is no longer kept. Nothing to do, and nothing said again.
+    Already,
     /// `started` of the turn's version: kept at `started`, its verdict to follow.
     Started,
     /// Its last word: the turn is no longer kept.
@@ -2298,10 +2302,13 @@ impl TurnState {
     /// passed on is acknowledged `acted: false`, and it is that acknowledgement which frees the till's
     /// devices (section 6); waiting for `acted: true` would keep the turn, and every later one, away.
     pub fn heard(&mut self, said: &TurnWord, ack: &WordAck) -> Heard {
-        let Some(h) = self.held.as_mut() else { return Heard::Not };
-        if !said.acknowledged_by(ack) || h.turn != said.turn || h.word.as_ref() != Some(said) {
+        if !said.acknowledged_by(ack) {
             return Heard::Not;
         }
+        // Acknowledged, but no longer the word kept: an answer to it was had before (#1471 item 3).
+        let Some(h) = self.held.as_mut().filter(|h| h.turn == said.turn && h.word.as_ref() == Some(said)) else {
+            return Heard::Already;
+        };
         let goes_on = said.step == WordStep::Started
             && !h.hub_ended
             && matches!(h.step, HeldStep::Confirmed | HeldStep::Installing)
@@ -4033,9 +4040,23 @@ mod turn_tests {
         }
         assert_eq!(s.heard(&w, &WordAck { step: WordStep::Started, turn: "T1".into(), ack: true, acted: true }), Heard::Started);
         assert!(!s.refuses(), "`started`: the refusal ends");
+        // #1471 item 3: the other report carried `started` too, and its answer comes second: already
+        // had, never "not acknowledged", and the turn stays at `started`.
+        let kept = s.clone();
+        assert_eq!(s.heard(&w, &WordAck { step: WordStep::Started, turn: "T1".into(), ack: true, acted: true }), Heard::Already);
+        assert_eq!(s, kept, "a second answer to `started` changes nothing");
         assert_eq!(s.decide("1.2.3", "", |_| false, T0), Next::Say(TurnWord::passed("T1", "1.2.3")));
+        let started = w;
         let w = s.word_to_say().cloned().unwrap();
+        // `started` answered while the verdict is said: already had; the verdict is still said.
+        assert_eq!(s.heard(&started, &WordAck { step: WordStep::Started, turn: "T1".into(), ack: true, acted: true }), Heard::Already);
+        assert_eq!(s.word_to_say(), Some(&w));
         assert_eq!(s.heard(&w, &WordAck { step: WordStep::Verdict, turn: "T1".into(), ack: true, acted: false }), Heard::Done);
+        assert!(s.held.is_none());
+        // The verdict answered a second time, the turn no longer kept: already had.
+        assert_eq!(s.heard(&w, &WordAck { step: WordStep::Verdict, turn: "T1".into(), ack: true, acted: false }), Heard::Already);
+        // Not acknowledged with nothing kept stays `Not`.
+        assert_eq!(s.heard(&w, &WordAck { step: WordStep::Verdict, turn: "T1".into(), ack: false, acted: false }), Heard::Not);
         assert!(s.held.is_none());
         assert!(say_due(None) && !say_due(Some(14)) && say_due(Some(15)));
     }
