@@ -55,9 +55,13 @@ export interface DeliveryListQuery {
 }
 
 /** `GET /deliveries`: newest first, each with its customer's name and its active certificate's number. */
-export async function listDeliveries(orgId: string, query: DeliveryListQuery): Promise<{ deliveries: any[]; total: number; page: number; pageSize: number }> {
-  const page = Math.max(1, Math.floor(Number(query.page) || 1))
-  const size = Math.min(PAGE_MAX, Math.max(1, Math.floor(Number(query.size ?? query.pageSize) || 50)))
+export async function listDeliveries(orgId: string, query: DeliveryListQuery): Promise<{ deliveries: any[]; total: number; page: number; pageSize: number; truncated?: true }> {
+  // FR-30.8: "All" (`size <= 0`, as the grids send it) is the first PAGE_MAX rows, and an answer cut there says so
+  // (`truncated`): the grid then falls back to its largest page. It read as 50 rows under "All".
+  const asked = query.size ?? query.pageSize
+  const all = asked !== undefined && String(asked).trim() !== '' && Number(asked) <= 0
+  const page = all ? 1 : Math.max(1, Math.floor(Number(query.page) || 1))
+  const size = all ? PAGE_MAX : Math.min(PAGE_MAX, Math.max(1, Math.floor(Number(asked) || 50)))
   const filter: Record<string, any> = { orgId }
   if (query.invoiceId) {
     if (!isId(query.invoiceId)) return { deliveries: [], total: 0, page, pageSize: size }
@@ -92,6 +96,7 @@ export async function listDeliveries(orgId: string, query: DeliveryListQuery): P
     total,
     page,
     pageSize: size,
+    ...(all && total > size ? { truncated: true as const } : {}),
   }
 }
 

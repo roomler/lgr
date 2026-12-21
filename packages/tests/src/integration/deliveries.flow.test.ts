@@ -222,6 +222,25 @@ describe('a delivery and its protocol', () => {
     expect([one.status, one.json.invoice.invoiceNumber, one.json.certificate.number]).toEqual([200, (inv as any).invoiceNumber, cert(1)])
   }, 60_000)
 
+  it('"All" (size 0) answers up to 500 rows, and says when it cut there (truncated)', async () => {
+    const w = await world()
+    const inv = await w.invoice()
+    const rows = (from: number, count: number) => Array.from({ length: count }, (_, i) => ({
+      orgId: w.orgId, number: del(from + i), pppNumber: ppp(from + i), invoiceId: inv._id, invoiceNumber: (inv as any).invoiceNumber,
+      invoiceType: 'invoice', contactId: w.contact._id, date: new Date(), lines: [], status: 'active',
+    }))
+    // The grid's "All" read as 50 rows with no `truncated`: 60 deliveries showed "All" over 50 of them.
+    await Delivery.insertMany(rows(1, 60))
+    const sixty = await w.call('GET', '/invoicing/deliveries?page=1&size=0')
+    expect([sixty.status, sixty.json.deliveries.length, sixty.json.total, sixty.json.truncated]).toEqual([200, 60, 60, undefined])
+    const paged = await w.call('GET', '/invoicing/deliveries?page=2&size=50')
+    expect([paged.json.deliveries.length, paged.json.truncated]).toEqual([10, undefined])
+
+    await Delivery.insertMany(rows(61, 441))
+    const cut = await w.call('GET', '/invoicing/deliveries?page=3&size=0')
+    expect([cut.json.deliveries.length, cut.json.total, cut.json.truncated]).toEqual([500, 501, true])
+  }, 60_000)
+
   it('a body never sets the delivery status or counts of a document', async () => {
     const w = await world()
     const inv = await w.invoice()

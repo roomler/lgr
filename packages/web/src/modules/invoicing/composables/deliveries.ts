@@ -3,7 +3,7 @@ import { useI18n } from 'vue-i18n'
 import { deliveryRequired, deliveryRequiredMethodsOf, inDeliveryScope, UNDELIVERABLE_STATUSES } from 'config/deliveries'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAppStore } from '../store/app.store'
-import { printCertificate, printDelivery, type DeliverableLine, type DocumentDeliveryStatus } from '../api/deliveries'
+import { printCertificate, printDelivery, type DocumentDeliveryStatus } from '../api/deliveries'
 
 /**
  * FR-35 (#1437): what the screens of deliveries share: a refusal said in the server's own words, the PPP and CERT
@@ -55,22 +55,7 @@ export function useDeliveryRequired() {
   }
 }
 
-/** R4, the owner's default: every line at all it still has to deliver. */
-export function allRemaining(lines: ReadonlyArray<DeliverableLine>): Record<string, number> {
-  return Object.fromEntries(lines.filter(l => l.remaining > 0).map(l => [l.lineId, l.remaining]))
-}
-
-/** The lines a delivery body names: those with a quantity above zero. */
-export function chosenLines(lines: ReadonlyArray<DeliverableLine>, quantities: Record<string, number>): Array<{ lineId: string; quantity: number }> {
-  return lines
-    .map(l => ({ lineId: l.lineId, quantity: Number(quantities[l.lineId]) || 0 }))
-    .filter(l => l.quantity > 0)
-}
-
-/** Whether a choice asks more of a line than it has left (the server refuses it as `over_delivered`). */
-export function overRemaining(lines: ReadonlyArray<DeliverableLine>, quantities: Record<string, number>): boolean {
-  return lines.some(l => (Number(quantities[l.lineId]) || 0) > l.remaining)
-}
+export { allRemaining, chosenLines, overRemaining, planPrintDelivery, printDeliverable } from './delivery-lines'
 
 /** A document's delivery status as a chip colour. */
 export function deliveryStatusColor(status: DocumentDeliveryStatus | null | undefined): string {

@@ -270,9 +270,12 @@ async function load() {
   }
 }
 
-async function onWritten(state: DeliveryState) {
-  emit('changed', state)
+/** After a write, or a refused one (no state): read again, and say the document's state as it is now. */
+async function onWritten(state: DeliveryState | null) {
+  if (state) emit('changed', state)
   await load()
+  const now = info.value
+  if (!state && now) emit('changed', { deliveryStatus: now.deliveryStatus, deliveryCount: now.deliveryCount, certificateCount: now.certificateCount })
 }
 
 const storno = useDeliveryStorno((state) => onWritten(state))

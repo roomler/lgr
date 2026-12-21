@@ -7,9 +7,9 @@ import { deliveryRefusal } from './deliveries'
 /**
  * FR-35 R5: the storno of a delivery or of a certificate, behind `DeliveryStornoDialog`. A delivery that an active
  * certificate covers takes that certificate with it (as built): the dialog says so before it confirms, naming the
- * certificate, and the answer says what was reversed.
+ * certificate, and the answer says what was reversed. `done` runs after a refusal too, with no state: read it again.
  */
-export function useDeliveryStorno(done: (state: DeliveryState) => void | Promise<void>) {
+export function useDeliveryStorno(done: (state: DeliveryState | null) => void | Promise<void>) {
   const { t } = useI18n()
   const { showSuccess, showError } = useSnackbar()
 
@@ -55,6 +55,8 @@ export function useDeliveryStorno(done: (state: DeliveryState) => void | Promise
       }
     } catch (e: unknown) {
       showError(deliveryRefusal(e, t('common.operationFailed')))
+      // A refusal (`already_storno`, `delivery_certified`) means the screen is behind: it is read again.
+      await done(null)
     } finally {
       saving.value = false
     }

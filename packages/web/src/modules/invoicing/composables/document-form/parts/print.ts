@@ -3,21 +3,26 @@
  * itself with its companion documents. What starts a print (the buttons, the Print dialog's answer, „Издай и
  * печатай") is `useDocumentForm`'s.
  */
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useInvoicingExport, lineColumnsParam, type CompanionDoc } from 'ui-shared/composables/useInvoicingExport'
 import { documentColumns } from 'ui-shared/composables/useExportColumns'
 import { readPrintSettings, writePrintSettings, type PrintSettings } from '../../print-settings'
 import { createDelivery, getDocumentDeliveries, printCertificate, printDelivery } from '../../../api/deliveries'
-import { allRemaining, chosenLines, deliveryRefusal } from '../../deliveries'
+import { deliveryRefusal, planPrintDelivery } from '../../deliveries'
 import type { PrintChoice, PrintDeliveryChoice } from '../types'
 import type { FormState } from './state'
+
+type CreatedDelivery = Awaited<ReturnType<typeof createDelivery>>
 
 export function useFormPrint(s: FormState) {
   const { t, route, appStore, showSuccess, showError, invoiceNumber, printNote, companionNumbers, deliveryState, selectedCols } = s
 
   // ── export ──
   const showExportDialog = ref(false)
-  const { loading: exportLoading, exportOne } = useInvoicingExport(() => appStore.orgUrl())
+  const { loading: filesLoading, exportOne } = useInvoicingExport(() => appStore.orgUrl())
+  /** A print is under way, from its first request to its last file (`exportOne` alone is busy only per file). */
+  const printing = ref(false)
+  const exportLoading = computed(() => printing.value || filesLoading.value)
 
   /** FR-22.20: where a print starts — the user's last print settings (`../print-settings`). */
   const lastPrint = ref<PrintSettings>(readPrintSettings())
@@ -30,6 +35,17 @@ export function useFormPrint(s: FormState) {
   async function onExportSingle(o: PrintChoice): Promise<boolean> {
     const id = route.params.id as string
     if (!id) return false
+    // FR-35: one print at a time. A second click while a delivery was being made printed again and made a second one.
+    if (printing.value) return false
+    printing.value = true
+    try {
+      return await exportSingle(id, o)
+    } finally {
+      printing.value = false
+    }
+  }
+
+  async function exportSingle(id: string, o: PrintChoice): Promise<boolean> {
     const base = invoiceNumber.value || id
     // The document itself, then one file per ticked companion. Sequential so the browser
     // treats them as user-initiated downloads rather than a popup burst.
@@ -42,6 +58,10 @@ export function useFormPrint(s: FormState) {
     const lines = lineColumnsParam(selectedCols.value)
     const columns = documentColumns(o.columns)
     try {
+      // FR-35: the new delivery is made before anything prints, so a refusal (nothing chosen, more than remains, an
+      // over-delivery since the dialog opened, a role that makes none) comes before a download, not after it.
+      const made = o.delivery?.create ? await makeDelivery(id, o.delivery) : null
+      if (made === false) return false
       for (const job of jobs) {
         // The note and the line columns belong to the document itself; companion forms have their own layout.
         const printed = job.doc
@@ -50,7 +70,7 @@ export function useFormPrint(s: FormState) {
         // A companion's number, given by its first print and kept by every later one: the dialog shows it from now on.
         if (job.doc && printed.documentNumber) companionNumbers.value = { ...companionNumbers.value, [job.doc]: printed.documentNumber }
       }
-      if (o.delivery) await printDeliveries(id, o.delivery, o.format)
+      if (o.delivery) await printDeliveries(made, o.delivery, o.format)
       showExportDialog.value = false
       showSuccess(t('export.success'))
       // What the user printed with is where the next print starts.
@@ -65,20 +85,27 @@ export function useFormPrint(s: FormState) {
   }
 
   /**
-   * FR-35, after the document itself: a new delivery with its PPP (and a CERT over it when asked), made now, against
-   * what remains now, and printed; then the existing PPPs and CERTs chosen to print again. A refusal (an over-delivery
-   * since the dialog opened, a document out of reach) is thrown in the server's words.
+   * FR-35, before the document prints: a new delivery with its PPP (and a CERT over it when asked), made now, against
+   * what remains now. False: refused here, said, nothing made (nothing chosen, more than a line has left). A refusal of
+   * the server (an over-delivery since the dialog opened, a document out of reach) is thrown in its words.
    */
-  async function printDeliveries(id: string, choice: PrintDeliveryChoice, format: 'xlsx' | 'pdf') {
-    if (choice.create) {
-      const fresh = await getDocumentDeliveries(id)
-      const lines = chosenLines(fresh.lines, choice.quantities ?? allRemaining(fresh.lines))
-      if (lines.length) {
-        const made = await createDelivery({ invoiceId: id, lines, ...(choice.withCertificate ? { withCertificate: true } : {}) })
-        deliveryState.value = made.state
-        await printDelivery(made.delivery, appStore.locale, format)
-        if (made.certificate) await printCertificate(made.certificate, appStore.locale, format)
-      }
+  async function makeDelivery(id: string, choice: PrintDeliveryChoice): Promise<CreatedDelivery | false> {
+    const fresh = await getDocumentDeliveries(id)
+    const plan = planPrintDelivery(fresh.lines, choice.quantities)
+    if ('refused' in plan) {
+      showError(t(plan.refused === 'over' ? 'orders.deliveries.printOverRemaining' : 'orders.deliveries.printNothingChosen'))
+      return false
+    }
+    const made = await createDelivery({ invoiceId: id, lines: plan.lines, ...(choice.withCertificate ? { withCertificate: true } : {}) })
+    deliveryState.value = made.state
+    return made
+  }
+
+  /** After the document itself: the new delivery's PPP (and CERT), then the existing ones chosen to print again. */
+  async function printDeliveries(made: CreatedDelivery | null, choice: PrintDeliveryChoice, format: 'xlsx' | 'pdf') {
+    if (made) {
+      await printDelivery(made.delivery, appStore.locale, format)
+      if (made.certificate) await printCertificate(made.certificate, appStore.locale, format)
     }
     for (const d of choice.reprintDeliveries) await printDelivery({ _id: d }, appStore.locale, format)
     for (const c of choice.reprintCertificates) await printCertificate({ _id: c }, appStore.locale, format)

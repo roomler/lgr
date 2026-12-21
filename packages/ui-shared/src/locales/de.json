@@ -276,6 +276,8 @@
       "printReprint": "Erneut drucken",
       "printNothingRemains": "Alles ist geliefert: vorhandene Protokolle und Erklärungen können erneut gedruckt werden.",
       "printEdit": "Positionen und Mengen",
+      "printNothingChosen": "Keine Position hat eine Liefermenge: nichts wurde gedruckt. Wählen Sie die Mengen oder entfernen Sie den Haken bei der Lieferung.",
+      "printOverRemaining": "Eine Menge ist größer als der offene Rest ihrer Position: nichts wurde gedruckt. Prüfen Sie Positionen und Mengen.",
       "requiredMethods": "Zahlungsarten, die eine Lieferung verlangen",
       "requiredMethodsHint": "Ein so bezahlter Beleg, der nicht vollständig geliefert ist, wird als solcher angezeigt; nichts wird abgelehnt. Leer: keine.",
       "sequenceGroup": "Lieferungen (DEL)",
@@ -289,6 +291,7 @@
         "full": "Vollständig geliefert"
       },
       "documentChanged": "Die Lieferungen des Belegs haben sich geändert, während Sie ihn bearbeitet haben.",
+      "documentChangedAny": "Der Beleg hat sich geändert, während Sie ihn bearbeitet haben.",
       "reloadDocument": "Beleg neu laden",
       "voidRetry": "Erneut stornieren"
     }

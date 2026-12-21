@@ -10,6 +10,7 @@
 
     <template v-if="offersCreate">
       <v-checkbox
+        v-cap="['sales-docs.create', 'sales-docs.edit']"
         :model-value="modelValue.create"
         :label="$t('orders.deliveries.printCreate')"
         density="compact"
@@ -41,7 +42,7 @@
         </template>
       </template>
     </template>
-    <div v-else-if="info" class="text-caption text-medium-emphasis mb-1" data-testid="print-delivery-nothing-remains">
+    <div v-else-if="deliverable && info" class="text-caption text-medium-emphasis mb-1" data-testid="print-delivery-nothing-remains">
       {{ $t('orders.deliveries.printNothingRemains') }}
     </div>
 
@@ -91,6 +92,11 @@ const props = defineProps<{
    * change), so its delivery takes all that remains when it is made.
    */
   editable: boolean
+  /**
+   * A delivery may be made by this print: it issues the document, or the stored document is issued and not reversed
+   * (`printDeliverable`). A draft printed as it stands, or a voided document, would print and then be refused.
+   */
+  deliverable: boolean
 }>()
 const emit = defineEmits<{ 'update:modelValue': [choice: PrintDeliveryChoice] }>()
 
@@ -100,8 +106,8 @@ const linesOpen = ref(false)
 const loadError = ref('')
 
 const anyRemaining = computed(() => !info.value || info.value.lines.some(l => l.remaining > 0))
-/** A delivery is offered while anything remains (and for a document this print issues). */
-const offersCreate = computed(() => !props.editable || anyRemaining.value)
+/** A delivery is offered while anything remains (and for a document this print issues), never where it is refused. */
+const offersCreate = computed(() => props.deliverable && (!props.editable || anyRemaining.value))
 const activeDeliveries = computed(() => (info.value?.deliveries ?? []).filter(d => d.status === 'active'))
 const activeCertificates = computed(() => (info.value?.certificates ?? []).filter(c => c.status === 'active'))
 const quantities = computed(() => props.modelValue.quantities ?? (info.value ? allRemaining(info.value.lines) : {}))
@@ -136,6 +142,9 @@ async function load() {
     if (mine === asked) loading.value = false
   }
 }
+
+/** Read the document's deliveries again, the choice kept: a print refused (an over-delivery since it opened) calls it. */
+defineExpose({ reload: load })
 
 watch(() => props.open, (open) => {
   if (!open) return

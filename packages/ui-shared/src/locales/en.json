@@ -276,6 +276,8 @@
       "printReprint": "Print again",
       "printNothingRemains": "Everything is delivered: the existing protocols and declarations can be printed again.",
       "printEdit": "Lines and quantities",
+      "printNothingChosen": "No line has a quantity to deliver: nothing was printed. Choose the quantities, or untick the delivery.",
+      "printOverRemaining": "A quantity is more than its line has left to deliver: nothing was printed. Check the lines and quantities.",
       "requiredMethods": "Payment methods requiring delivery",
       "requiredMethodsHint": "A document paid this way that is not fully delivered is shown as such; nothing is refused. Empty: none.",
       "sequenceGroup": "Deliveries (DEL)",
@@ -289,6 +291,7 @@
         "full": "Fully delivered"
       },
       "documentChanged": "The document's deliveries changed while you edited it.",
+      "documentChangedAny": "The document changed while you edited it.",
       "reloadDocument": "Reload the document",
       "voidRetry": "Void again"
     }

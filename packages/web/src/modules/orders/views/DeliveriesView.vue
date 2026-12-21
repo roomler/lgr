@@ -29,7 +29,7 @@
     <template #filters>
       <FilterBar v-model:search="search">
         <v-col cols="12" sm="6" md="3">
-          <SalesDocumentPicker v-model="documentFilter" any-status :label="$t('orders.deliveries.colDocument')" />
+          <SalesDocumentPicker v-model="documentFilter" any-status :preset="documentPreset" :label="$t('orders.deliveries.colDocument')" @picked="onDocumentPicked" />
         </v-col>
         <v-col cols="12" sm="6" md="3">
           <ContactFilterField v-model="contactFilter" :org-url="appStore.orgUrl()" side="customer" />
@@ -110,7 +110,8 @@ import FilterBar from 'ui-shared/components/FilterBar.vue'
 import DateField from 'ui-shared/components/DateField.vue'
 import RowActionsMenu, { type RowAction } from 'ui-shared/components/RowActionsMenu.vue'
 import { useAppStore } from '../../invoicing/store/app.store'
-import { deliveriesListPath, type DeliveryRow } from '../../invoicing/api/deliveries'
+import { deliveriesListPath, getDocumentDeliveries, type DeliveryRow } from '../../invoicing/api/deliveries'
+import type { DocumentRow } from '../../invoicing/api/documents'
 import { useDeliveryPrints } from '../../invoicing/composables/deliveries'
 import { useDeliveryStorno } from '../../invoicing/composables/delivery-storno'
 import SalesDocumentPicker from '../../invoicing/components/deliveries/SalesDocumentPicker.vue'
@@ -156,6 +157,24 @@ useListQueryState([
   { key: 'from', ref: dateFrom, codec: 'date' },
   { key: 'to', ref: dateTo, codec: 'date' },
 ])
+
+/**
+ * The filter's document by its number: opened with `?invoiceId=` (a document's „Доставки" link, a bookmark), the
+ * picker's first page may not hold it, and it showed the bare id.
+ */
+const documentPreset = ref<{ _id: string; number: string; contactName?: string } | null>(null)
+function onDocumentPicked(row: DocumentRow | null) {
+  documentPreset.value = row ? { _id: row._id, number: row.number || row.invoiceNumber || '', contactName: row.contactName } : null
+}
+watch(documentFilter, async (id) => {
+  if (!id || documentPreset.value?._id === id) return
+  try {
+    const answer = await getDocumentDeliveries(id)
+    if (documentFilter.value === id) documentPreset.value = { _id: id, number: answer.invoice.invoiceNumber }
+  } catch {
+    // Not found, or not this role's: the filter still holds, and the list says what it finds.
+  }
+}, { immediate: true })
 
 const { items, loading, pagination, fetchItems, onUpdateOptions } = usePaginatedTable({
   url: computed(() => deliveriesListPath()),

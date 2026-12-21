@@ -119,11 +119,12 @@
     <!-- No row of buttons here: what a document offers (save, issue, print, e-mail, the stock receipt…) is
          ONE list, `barActions`, that the shell draws under the title and again at the foot of the form. -->
 
-    <!-- FR-35: a save refused because a delivery changed the document meanwhile (409 `document_changed`): the refusal
-         above says it in the server's words; this reads the document as it is now (the edits are dropped). -->
+    <!-- FR-35: a save refused because the document changed meanwhile (409 `document_changed`: a delivery, a payment, a
+         draft taken): the refusal above says it in the server's words; this reads the document as it is now (the edits
+         are dropped). Deliveries are named only on a document that has them. -->
     <v-alert v-if="doc.documentChanged.value" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="document-changed">
       <div class="d-flex align-center flex-wrap ga-2">
-        <span>{{ $t('orders.deliveries.documentChanged') }}</span>
+        <span>{{ $t(deliveryScoped ? 'orders.deliveries.documentChanged' : 'orders.deliveries.documentChangedAny') }}</span>
         <v-spacer />
         <v-btn size="small" variant="outlined" prepend-icon="mdi-refresh" data-testid="document-changed-reload" @click="reloadChanged">
           {{ $t('orders.deliveries.reloadDocument') }}
@@ -223,10 +224,12 @@
            prints it with the document, or prints the existing ones again. Other documents keep their two boxes. -->
       <template v-if="deliveryScoped" #companions>
         <PrintDeliveryOption
+          ref="printDeliveryOption"
           v-model="printDelivery"
           :invoice-id="isEdit ? (route.params.id as string) : null"
           :open="showExportDialog"
           :editable="isEdit && printDialogFor !== 'issue' && !isDraft"
+          :deliverable="printDeliverable({ issuing: printDialogFor === 'issue', stored: isEdit, status: invoiceStatus })"
         />
       </template>
     </ExportDialog>
@@ -595,7 +598,7 @@ import { COLLAPSE, withOutputActions } from '../../composables/document-form/for
 import { withoutProductColumns } from '../../composables/print-line-columns'
 import { inDeliveryScope } from 'config/deliveries'
 import type { PrintChoice, PrintDeliveryChoice } from '../../composables/document-form/types'
-import { useDeliveryRequired } from '../../composables/deliveries'
+import { printDeliverable, useDeliveryRequired } from '../../composables/deliveries'
 import PrintDeliveryOption from '../deliveries/PrintDeliveryOption.vue'
 import DocumentDeliveriesDialog from '../deliveries/DocumentDeliveriesDialog.vue'
 
@@ -843,8 +846,14 @@ async function reloadChanged() {
   await doc.loadDocument()
 }
 
-function onPrintConfirm(o: PrintChoice) {
-  return doc.onPrintDialogConfirm(deliveryScoped.value ? { ...o, delivery: { ...printDelivery.value } } : o)
+const printDeliveryOption = ref<{ reload: () => Promise<void> } | null>(null)
+
+async function onPrintConfirm(o: PrintChoice) {
+  const done = await doc.onPrintDialogConfirm(deliveryScoped.value ? { ...o, delivery: { ...printDelivery.value } } : o)
+  // A print refused with the dialog still open (an over-delivery since it opened, a role that makes none): what
+  // remains is read again, so the dialog shows the document as it is now.
+  if (done === false && showExportDialog.value) void printDeliveryOption.value?.reload()
+  return done
 }
 
 /**
