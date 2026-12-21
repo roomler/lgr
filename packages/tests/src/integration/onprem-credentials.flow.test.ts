@@ -1213,6 +1213,20 @@ describe('B39: a PIN set at a linked server goes up to lgrai.app (FR-20.40)', ()
     expect(await tillRefuses(dId, '0008', PIN)).toBe('pin_not_set')
   })
 
+  it('mend 5, ruling 1: a removal from a server takes the row of an org no server holds today too', async () => {
+    const m = await aLinkedServerWithAPin()
+    const node: any = await ServerNode.findById(m.nodeId).lean()
+    await asGlobal(async () => {
+      const org = await createTestOrg({ slug: `none-${randomBytes(3).toString('hex')}` } as any)
+      await createTestUser(org._id, { role: 'admin', identityId: m.identity._id, email: m.identity.email, operatorCode: '0010' } as any)
+      await OnpremCredential.create({ identityId: m.identity._id, orgId: org._id, kind: 'pin', verifier: await Bun.password.hash(PIN, { algorithm: 'argon2id' }), tvAtSet: 0, setAt: new Date(Date.now() - 60_000) })
+      const now = new Date()
+      const removal = { iid: m.iid, org: m.orgId, kind: 'pin', tv: 0, setAt: now.toISOString(), sealed: null, pinSetAt: new Date(now.getTime() - 30_000).toISOString(), pinClock: 'here' }
+      expect((await receiveCredentials(node, [removal], now.toISOString(), now)).results).toEqual([{ outcome: 'removed' }])
+      expect(await OnpremCredential.countDocuments({ identityId: m.iid, removedAt: { $exists: false } })).toBe(0)
+    })
+  })
+
   it('mend 5, ruling 2 (P14): a removal naming a PIN dated a year ahead is clamped, not refused: the PIN lgrai.app held before it does not come back at the till', async () => {
     const m = await aLinkedServerWithAPin(false)
     // lgrai.app holds a PIN for the shop, delivered to the till.
