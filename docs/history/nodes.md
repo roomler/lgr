@@ -3208,3 +3208,44 @@ PERSON. The coordinator's rulings:
   default, 4 320 with `LGR_PIN_ORDERS=all`). `onprem-credentials.flow.test.ts`, "mend 3": the register (P6), active
   nodes only, the named removal (P9, and with the clock set right in between), the held-back PIN on the next pass (P7),
   `removePin`'s transaction, the feed's write filter.
+
+### Mend 4 (2026-12-21): the register is the person's, with no topology
+
+The fourth review blocked outside the order test's model: with one server every order held, but P11 put one org on two
+active servers (S1 {A, B}, S2 {B, C}), and a removal on the account page for A left C's row, which S2's feed delivered
+back. Mend 3's register was "the org and the orgs sharing an active server with it", a topology. The coordinator's
+rulings:
+- **The register is the PERSON's** (P11): every server-relevant row of the person and kind, the row of every org a
+  server node holds (any status) or whose home is a server node (any state), plus the org of the act
+  (`onprem-pin-register.ts#personPinState`). An account-page removal removes every live row of it (`removeFromRegister`),
+  an account-page set writes its org's row newer than it, and `receiveOne` / `removeOne` judge against it.
+  `orgsSharingAServerWith` is gone. A row of an org no server holds stays outside.
+- **Found by the order test, fixed**: with the register person-wide, a PIN set at S1 was answered `kept_newer` for a
+  newer PIN of C, an org of S2 only; S1 never receives C's row, so its PIN stayed with no row on lgrai.app, and a later
+  removal could not reach it (9 of 240 two-server orders). `kept_newer` now counts only a newer PIN of an org the
+  sending server holds: it promises that the feed brings that PIN.
+- **An up answer never touches a tombstone** (P10): the `taken` / `held` write, the `removed` delete and the dead mark
+  ask `removedAt: { $exists: false }`. A PIN removed while its request was on the way had its tombstone's `setAt`
+  rewritten to lgrai.app's `at`, so `settleRemovals` (which matches the queued `setAt`) never removed it, and it held
+  back every newer PIN.
+- **A removal is dated no later than lgrai.app's now plus 5 minutes** (P12): `removeOne` clamps its bound there and
+  refuses a `pinSetAt` past it, `future_set_at`. A removal naming a PIN a year ahead had dated the register's newest act,
+  and every later set on the account page, a year ahead.
+- **A move's preflight counts a tombstone as no credential** (`move.service.ts#credentialsMissing`).
+- **The register moved to its own module**, `onprem-pin-register.ts`; the service file is 915 lines.
+- **The order test** (ruling 4) checks invariant (b) after EVERY event: a place a removal (the newest act) has reached
+  never has a working credential again, and the removal's own place has none from the act on. One gap of each run is
+  15 s, going round the positions, so the removal's bound and the tombstone's hold are reached; the judge allows either
+  outcome only within the documented limit (a server's act less than the transit plus the 20 s deadline before
+  lgrai.app's newest act). Two more worlds: two servers sharing an org (S1 {A, B}, S2 {B, C}, their clocks off opposite
+  ways, each server's local state swapped in and out of the one database), and the password kind.
+- Tests: `onprem-credentials.flow.test.ts`, "mend 4": the register with no topology (an org a revoked server holds,
+  one homed on a server no node lists, one on no server), P11, a person on two servers that share none, P10, P12 (with
+  the account page's set and removal after it), `kept_newer` for another org of the server, one time for every row of a
+  PIN; `move.flow.test.ts`, the tombstone in the preflight. The order test: one server 480 orders, two servers 240 (every second order), the password kind 96, none broke an
+  invariant by default (110 s); with `LGR_PIN_ORDERS=all`, every order (but those that begin with a sync event) with every clock, lost and not: 2 880, 2 880 and 576 runs, none broke one (2 092 s). Review 4's eleven mutations: the order test now catches four
+  (the register read from the org's own row, the register's removals ignored, no `removed` refusal, no tombstone
+  hold-back: 25 one-server orders, which only the after-every-event check sees); the other seven are each caught by
+  `onprem-credentials.flow` (two of them, the account removal dated at now and `kept_newer` dropped, and a third, the
+  first-kept time dropped, by tests added for them). Mend 4's own: each caught, the `delivered` restriction by the order
+  test alone (9 two-server orders).
