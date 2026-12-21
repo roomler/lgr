@@ -19,6 +19,14 @@ Every section stands here as it stood in `CLAUDE.md` until #1197, which keeps on
   as `tests/src/written-collections.ts` records them from the driver (#1018). Hand a child process the
   database only through `testDbUri()`: what the child writes passes no record, and `testDbUri()` makes
   every later clear of the file empty everything.
+- ⚠ A document's "today" is the org's day (`orgToday`, Sofia by default), never `new Date().toISOString().slice(0, 10)`,
+  the UTC date: from 22:00 to 24:00 UTC they differ, and a test comparing them fails every run then (#1442). A UTC date
+  a test only SENDS is fine (the day before, in Sofia). Run files at another moment with the preload
+  `src/clock-at.ts`: `TZ=UTC LGR_TEST_CLOCK_AT=23:30 bun run test --preload ./packages/tests/src/clock-at.ts <files>`,
+  and the same at `12:00`: what fails only at 23:30 is a date (its header says what it cannot move).
+- ⚠ A model a test compiles for itself (a probe) leaves Mongoose's registry in its teardown (`mongoose.deleteModel`):
+  a later file of the same process reads every registered model (#1443). The generation of what replicates reads only
+  what `db/models` exports (`declaredModels`).
 
 **E2E tests** (`packages/e2e/`):
 - Playwright against `http://localhost:4001`
