@@ -138,4 +138,12 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   `lib/companion-data#buildCompanionData` with `over`: the delivery's date, lines, note and `receivedBy` (printed
   after „Приел"); a certificate prints the union of its deliveries' lines in the document's order and names each
   protocol (`sourceDoc.ppprotocol`). Both answer `x-document-number` and are named by it.
-- Tests: `integration/deliveries.flow.test.ts`; `companion-documents.flow.test.ts` numbers a proforma since.
+- **The web** (`web/src/modules/invoicing/{api/deliveries.ts,components/deliveries/,composables/deliveries.ts}`, the
+  Orders & Deliveries app's `DeliveriesView`/`DeliveryDetailView`): one panel for a document's deliveries
+  (`DocumentDeliveriesPanel`) behind the sales list's badge and the form's „Доставки (n)"; the Print dialog draws its
+  delivery through `ExportDialog`'s `#companions` slot. A refusal is shown in the server's words (`deliveryRefusal`),
+  never a list of codes. ⚠ A delivery made by „Издай и печатай" (or any print of a draft) takes all that remains when
+  it is made, never quantities chosen before: the save before the issue gives the lines new ids. ⚠ `GET
+  /invoicing/deliveries` counts pages from 1, every other list from 0: its grid passes `firstPage: 1`.
+- Tests: `integration/deliveries.flow.test.ts`; `companion-documents.flow.test.ts` numbers a proforma since;
+  `e2e/tests/deliveries.spec.ts` (§6) and `companion-documents.spec.ts`.

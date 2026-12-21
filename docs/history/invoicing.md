@@ -1400,3 +1400,42 @@ shown on the form and accepted, and an issued document is not re-dated, so none 
   00:30 on 1 January, a stale stored org, the previews' `issueDate`), `integration/org-zone-answers.flow.test.ts`
   (`/auth/me`'s zone, the settings route's 422, no UTC fallback),
   `integration/proforma-convert-numbering.flow.test.ts`, `integration/bulgarian-orgs-keep-sofia-time.migration.test.ts`.
+
+## Deliveries in the web app: the list, the badge, the form and the Print dialog (2026-12-21, FR-35, #1437)
+
+The owner asked on 2026-12-20 for the paperwork of a sales document handed over in several goes: a delivery (DEL) with
+its handover protocol (PPP) each time, and certificates (CERT) over one or more of them. The server's contract is
+`docs/fr/FR-35-deliveries.md` §4 and its traps `.claude/rules/invoicing/prints.md` („Deliveries"); this is what the
+screens make of it.
+
+- **Orders & Deliveries → Deliveries** (`orders/views/DeliveriesView.vue`, `DeliveryDetailView.vue`): the list
+  (document, customer, status, dates, search; DEL, PPP, document, customer, date, CERT, status), newest first; a
+  delivery's page (its lines, its document, its PPP and CERT, print, storno) with its document's whole panel under it;
+  a new delivery in a dialog on the list (a document picked first; `/orders/deliveries/new?for=<id>` opens it). The page
+  is read on `sales-docs.view` (`config/access/pages.ts`), so a Seller, who reads no order, has the app for its
+  Deliveries (the owner: fine). `GET /invoicing/deliveries` counts its pages from 1: the shared grid says so with
+  `usePaginatedTable({ firstPage: 1 })`.
+- **One panel for a document's deliveries** (`invoicing/components/deliveries/DocumentDeliveriesPanel.vue`): its
+  deliveries (DEL, PPP, date, received by, CERT, status) and certificates, each printed by its own route and named by
+  `x-document-number` (`api/deliveries.ts#printDelivery`, `#printCertificate`), a storno of each (the confirm names the
+  certificate a delivery's storno reverses with it, R5 as built), a new delivery while anything remains (all that
+  remains by default, `DeliveryCreateDialog`), and a certificate over chosen active deliveries no certificate covers.
+  The sales list's badge, the form's Deliveries button and a delivery's page all show it.
+- **The sales list** (invoices, credit and debit notes: one grid): in „Свързани документи" a badge counts an in-scope
+  row's active deliveries and certificates and opens the panel; warning-coloured, with its reason in the title, while
+  the payment method requires delivery (R6, the org's methods from the tab's org) and it is not fully delivered. A
+  filter „Доставка": a status, or „required and not fully delivered" (`deliveryRequired=open`). The row's own CERT/PPP
+  links stay for a document out of scope only.
+- **The document form**: „Доставки (n)" beside Print on an issued invoice or note (`DocumentForm#deliveriesAction`,
+  collapse rank `deliveries`). Its Print dialog draws, in place of the two boxes (`ExportDialog`'s `#companions` slot,
+  `PrintDeliveryOption.vue`), a new delivery with its PPP and optionally a CERT over it, printed after the document in
+  the dialog's format, and the existing PPPs and CERTs to print again. On a document this print issues the lines are
+  saved again first (their ids change), so its delivery takes all that remains when it is made; on an issued one its
+  lines and quantities may be changed. A proforma, an offer and a cash sale keep their boxes.
+- **Settings → Organization**: the payment methods requiring delivery (multi-select over
+  `config/deliveries#PAYMENT_METHOD_KEYS`, sent whole; empty is none). The tab's org takes the saved list at once.
+- The sequences page names the `delivery` group.
+- Tests: `e2e/tests/deliveries.spec.ts` (§6: a partial delivery from the Print dialog, the rest and a CERT over both
+  from the form's button, the list's badge and dialog, a storno that takes the CERT); `companion-documents.spec.ts`
+  (a proforma's boxes as before; an invoice's old print 409 `companion_by_delivery`, the list's badge);
+  `unit/org-save-payload`, `access-apps`, `seller-roles`, `module-manifests`, `document-form-actions`.
