@@ -6,14 +6,14 @@ import { config } from 'config'
 import { tokenize } from 'services/biz/auth.service'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestWarehouse, createTestUser } from '../helpers/factories'
-import { fiscalDeviceController } from '../../../api/src/controllers/fiscal-device.controller'
+import { fiscalDeviceController, setOpenCloseTurnWait } from '../../../api/src/controllers/fiscal-device.controller'
 import {
   SERVER_HOLDER_WAIT_MS, heartbeatServerHolds, markServerHeldLost, releaseAllServerDevices, reopenServerHeld,
 } from '../../../api/src/websocket/fiscal-server-holds'
 import { FISCAL_STOP_WAIT_MS } from '../../../api/src/front/graceful-stop'
 import { DEAD_MS } from 'services/biz/fiscal-presence.service'
 import { getRepos } from 'services/context'
-import { setTurnOpener, setTurnRefusal } from 'fiscal/device-turn'
+import { deviceTurn, deviceTurnTaken, setTurnOpener, setTurnRefusal } from 'fiscal/device-turn'
 import * as deviceService from 'fiscal/fiscal-device.service'
 import { disconnectAll, isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { FiscalDevice, FiscalPresence, OrgHome } from 'db/models'
@@ -140,10 +140,22 @@ describe('B51: the mark that the server holds a device over TCP', () => {
 
     const taken = await device(orgId, warehouseId, { serverHeldAt: new Date() })
     const d = await stored(taken)
-    await FiscalPresence.create({ orgId, deviceNumber: d.deviceNumber, deviceId: taken, kind: 'server', label: 'another server', podId: 'elsewhere#1', connId: 'theirs', connectedAt: new Date(), heartbeatAt: new Date() } as any)
+    await FiscalPresence.create({ orgId, deviceNumber: d.deviceNumber, deviceId: taken, kind: 'user', label: 'a browser', instanceId: 'tab-1', podId: 'elsewhere#1', connId: 'theirs', connectedAt: new Date(), heartbeatAt: new Date() } as any)
     const res = await call('POST', dev(orgId, taken, '/connect'), tok)
     expect(res.status).toBe(409)
     expect(await marked(taken)).toBe(false)
+  })
+
+  test('a Connect refused because another SERVER holds it keeps the mark: that is the API before, whose stop lets it go (#1448 mend 1)', async () => {
+    const { orgId, warehouseId, tok } = await shop()
+    const taken = await device(orgId, warehouseId, { serverHeldAt: new Date() })
+    const d = await stored(taken)
+    await FiscalPresence.create({ orgId, deviceNumber: d.deviceNumber, deviceId: taken, kind: 'server', label: 'another server', podId: 'elsewhere#1', connId: 'theirs', connectedAt: new Date(), heartbeatAt: new Date() } as any)
+    const res = await call('POST', dev(orgId, taken, '/connect'), tok)
+    expect(res.status).toBe(409)
+    expect(res.json.code).toBe('bridge_in_use')
+    expect(await marked(taken)).toBe(true)
+    expect(isDeviceConnected(taken)).toBe(false)
   })
 
   test('another holder that takes it from the server removes it', async () => {
@@ -545,6 +557,25 @@ describe('#1448: the API before still holds the device past the 20 s', () => {
     expect(await marked(id)).toBe(true)
   }, 30_000)
 
+  test('a person\'s Connect during the wait is refused and keeps the mark; once the API before lets go, the reopen opens it (#1448 mend 1)', async () => {
+    const { orgId, warehouseId, tok } = await shop()
+    const id = await device(orgId, warehouseId, { serverHeldAt: new Date() })
+    await heldByAnother(id)
+    const reopening = reopenServerHeld({ waitMs: 300, serverWaitMs: 10_000, pollMs: 100 })
+    await Bun.sleep(600)
+    const res = await call('POST', dev(orgId, id, '/connect'), tok)
+    expect({ status: res.status, code: res.json?.code }).toEqual({ status: 409, code: 'bridge_in_use' })
+    expect(await marked(id)).toBe(true)
+    // The API before ends its stop and lets it go.
+    await FiscalPresence.deleteMany({ connId: /^theirs-/ })
+    const out = await reopening
+    expect(out.map(o => o.outcome)).toEqual(['opened'])
+    expect(isDeviceConnected(id)).toBe(true)
+    expect((await stored(id)).status).toBe('online')
+    expect(await marked(id)).toBe(true)
+    expect(accepted).toBe(1)
+  }, 30_000)
+
   test('bounded: one it still holds after the server wait is left to it, its mark kept; a person\'s after the short wait, its mark removed', async () => {
     const { orgId, warehouseId } = await shop()
     const server = await device(orgId, warehouseId, { serverHeldAt: new Date() })
@@ -580,5 +611,81 @@ describe('#1448: the API before still holds the device past the 20 s', () => {
     expect(out.map(o => o.outcome)).toEqual(['stopping'])
     expect(await marked(id)).toBe(true)
     expect(isDeviceConnected(id)).toBe(false)
+  }, 30_000)
+})
+
+/**
+ * #1448 mend 1 (ruling 4): a person's Connect, Disconnect and deactivation take the device's turn, behind a document
+ * printing on it: past the wait, 409 `device_busy`, and nothing of theirs is done. The wait shortened here
+ * (`setOpenCloseTurnWait`); the route's is 30 s.
+ */
+describe('#1448: behind a document printing, an open or a close waits its turn, then 409 device_busy, nothing changed', () => {
+  const WAIT_MS = 300
+  /** A document printing on the device: its turn held until `done()`. */
+  async function printing(id: string) {
+    let finish!: () => void
+    const gate = new Promise<void>(resolve => { finish = resolve })
+    const turn = deviceTurn(id, () => gate)
+    for (let i = 0; i < 50 && !deviceTurnTaken(id); i++) await Bun.sleep(10)
+    expect(deviceTurnTaken(id)).toBe(true)
+    return { done: async () => { finish(); await turn } }
+  }
+  /** What a route behind the print must leave as it was. */
+  async function what(id: string) {
+    const d = await stored(id)
+    return {
+      marked: d.serverHeldAt instanceof Date, isActive: d.isActive, status: d.status, connectionType: d.connectionType, manufacturer: d.manufacturer,
+      open: isDeviceConnected(id), rows: await FiscalPresence.countDocuments({ deviceId: id }),
+    }
+  }
+
+  for (const [what_, method, op, body, open] of [
+    ['a Connect', 'POST', '/connect', undefined, false],
+    ['a Disconnect', 'POST', '/disconnect', undefined, true],
+    ['a deactivation (DELETE)', 'DELETE', '', undefined, true],
+    ['an edit that deactivates', 'PUT', '', { isActive: false }, true],
+    ['an edit off TCP', 'PUT', '', { connectionType: 'serial', connectionParams: { port: 'COM3' } }, true],
+    ['an edit to another manufacturer', 'PUT', '', { manufacturer: 'tremol' }, true],
+  ] as const) {
+    test(`${what_}: waits, then 409 device_busy, nothing changed; once the print ends, it is done`, async () => {
+      const { orgId, warehouseId, tok } = await shop()
+      const id = await device(orgId, warehouseId, { serverHeldAt: new Date() })
+      if (open) expect((await call('POST', dev(orgId, id, '/connect'), tok)).status).toBe(200)
+      const before = await what(id)
+      setOpenCloseTurnWait(WAIT_MS)
+      const print = await printing(id)
+      let res: { status: number; json: any }
+      let took = 0
+      try {
+        const t = Date.now()
+        res = await call(method, dev(orgId, id, op), tok, body)
+        took = Date.now() - t
+        expect({ status: res.status, code: res.json?.code }).toEqual({ status: 409, code: 'device_busy' })
+        expect(took).toBeGreaterThanOrEqual(WAIT_MS - 20)
+        expect(await what(id)).toEqual(before)
+      } finally {
+        await print.done()
+        setOpenCloseTurnWait(null)
+      }
+      // The print ended: the same ask is done.
+      expect((await call(method, dev(orgId, id, op), tok, body)).status).toBe(200)
+    }, 30_000)
+  }
+
+  test('an edit that changes nothing of the connection (its name) takes no turn: done while it prints', async () => {
+    const { orgId, warehouseId, tok } = await shop()
+    const id = await device(orgId, warehouseId, { serverHeldAt: new Date() })
+    expect((await call('POST', dev(orgId, id, '/connect'), tok)).status).toBe(200)
+    setOpenCloseTurnWait(WAIT_MS)
+    const print = await printing(id)
+    try {
+      // Behind the print, a turn would answer 409 after the wait: 200 is an edit that took none.
+      expect((await call('PUT', dev(orgId, id), tok, { name: 'Каса 3' })).status).toBe(200)
+    } finally {
+      await print.done()
+      setOpenCloseTurnWait(null)
+    }
+    expect((await stored(id)).name).toBe('Каса 3')
+    expect(await marked(id)).toBe(true)
   }, 30_000)
 })

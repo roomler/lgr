@@ -2665,6 +2665,33 @@ what was done:
   the read again fails it.
 - `docs/agents/code-graph.md` written again: its nodes row lacked `nodes/standby.md`.
 
+**Mend 1 of #1448** (2026-12-21, review 1 of #1450). The review blocked on the index check by name; four rulings more:
+- *An index is there under any name.* `declaredIndexThere` asks whether ANY index has the declared key, every option in
+  `ENFORCING` and a declared collation. MongoDB refuses the same key and options under another name (error 85,
+  `IndexOptionsConflict`) and builds nothing, so the name compared made the check list an index that enforces what is
+  declared and that no build would make: the serve refused for nothing, and again at each update (probe
+  `rv1-samekey-othername`, Org's `slug` rebuilt as `renamed_slug`).
+- *What is not there is said apart* (`declaredIndexGaps`): `wouldBuild`, its name free, the only case `createIndex`
+  builds, is what the standby's check and the serve refuse on (`missingDeclaredIndexes` returns it); a `conflict`, its
+  name held by an index of another key or other options, refuses nothing, since `createIndex` fails at once and builds
+  nothing (probe `rv1-samename`: the presence TTL at 3600 s, the frozen-rows index built plain, both refused under
+  their names). A conflict stays in the verification's `failures` ("needs an operator: drop it", with the index that
+  holds the name) and in its `conflicts`; the report's `refuseHandover` is now `wouldBuild`. Both in `/status` and
+  `GET /api/admin/nodes/health`.
+- *A Connect refused by the API before keeps the mark.* A holder of kind `server` answers 409 and the mark stays: the
+  Connect had removed it, so the reopen waiting for that API found the device `gone` once it let go, and nothing opened
+  the printer. A person's holder still removes it.
+- *The 409 `device_busy` path, tested*: a Connect, a Disconnect, DELETE and each edit that takes the turn (deactivate,
+  off TCP, another manufacturer) behind a print wait, answer 409 and change nothing (the mark, `isActive`, the status,
+  the type, the manufacturer, the connection, the presence row), and are done once the print ends; an edit of the name
+  takes no turn. The route's 30 s are shortened in the test (`setOpenCloseTurnWait`).
+- *A rule for the supervisor's block*: it asks the API before to stop within 20 s of this API's word, the one `DEAD_MS`
+  that `SERVER_HOLDER_WAIT_MS` counts for it (`nodes/standby.md`).
+- Tests: `integration/declared-indexes.flow.test.ts` (the two probes made real, each case of a conflict, the serve's
+  build changing nothing); `integration/standby-start.flow.test.ts`, a real standby with an operator's plain `slug_1`
+  passes its check and serves, the index left as it was; `integration/fiscal-server-held.flow.test.ts`, the Connect
+  during the wait for the API before, and the 409 path.
+
 ## The grace mail (2026-12-20, FR-20.55, B38, #1107)
 
 FR-20.55 asks, beside the banner, for a daily mail to the admins in the 30 days of grace. lgrai.app sends it, never a

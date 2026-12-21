@@ -24,6 +24,12 @@ export interface IndexFailure {
   reason: string
   /** What the index guards, when it is a guard index (FR-29.25). */
   guards?: string
+  /**
+   * #1448 mend 1: the index that holds this one's NAME with another key or other options (its name, key and options as
+   * text). No build makes the declared one while it is there (MongoDB refuses at once and builds nothing): it needs an
+   * operator, who drops it. Absent when the declared index is simply not built.
+   */
+  conflict?: string
 }
 
 export interface IndexReport {
@@ -33,12 +39,27 @@ export interface IndexReport {
   /** B46: the unique indexes that wait for the version to be settled, not built yet because it is not. */
   waiting: Array<{ model: string; index: string }>
   /**
-   * #1448 (B51): the declared indexes still missing over documents after this verification ({@link
-   * missingDeclaredIndexes}). While any is listed, the next version's standby fails its check, so every update of this
-   * server takes the restart route (row 7) until it builds: the status and the sys-admin health say so here. Null when it
-   * could not be read.
+   * #1448 (B51): the declared indexes a build would still make over documents after this verification ({@link
+   * missingDeclaredIndexes}). While any is listed, the next version's standby fails its check and its serve refuses, so
+   * every update of this server takes the restart route (row 7) until it builds: the status and the sys-admin health say
+   * so here. Null when it could not be read.
    */
-  refuseHandover: Array<{ model: string; index: string }> | null
+  wouldBuild: Array<{ model: string; index: string }> | null
+  /**
+   * #1448 mend 1: the declared indexes whose NAME an index of another key or other options holds ({@link
+   * declaredIndexGaps}): no build makes them, so they refuse no serve, but each needs an operator, who drops the index
+   * that holds the name (`conflict`). In `failures` too. Null when it could not be read.
+   */
+  conflicts: IndexConflict[] | null
+}
+
+/** #1448 mend 1: a declared index whose name another index holds: `taken` is that index (name, key, options). */
+export interface IndexConflict {
+  model: string
+  index: string
+  taken: string
+  /** What the operator does. */
+  needs: string
 }
 
 /**
@@ -89,16 +110,8 @@ function sameOption(name: (typeof ENFORCING)[number], declared: unknown, existin
   return canonical(declared) === canonical(existing)
 }
 
-/**
- * #1448 (B51): whether a declared index (`spec`, as {@link declaredIndexSpecs} makes it) is in the collection: an index of
- * its NAME (the one it declares, or the server's default for its key), its key, and every option that changes what it
- * enforces ({@link ENFORCING}; a collation it declares, field by field). Never by the key alone: a key declared twice,
- * plain and unique-partial, was there for both once one of them was. A text index's key is stored as `_fts`/`_ftsx`.
- */
-export function declaredIndexThere(existing: readonly ExistingIndex[], spec: { key: Record<string, unknown> } & Record<string, unknown>): boolean {
-  const name = typeof spec.name === 'string' ? spec.name : nameOf(spec.key)
-  const ix = existing.find(i => i.name === name)
-  if (!ix) return false
+/** Whether one existing index is a declared one: its key, every option in {@link ENFORCING}, a declared collation. */
+function enforcesAsDeclared(ix: ExistingIndex, spec: { key: Record<string, unknown> } & Record<string, unknown>): boolean {
   const text = Object.values(spec.key).some(v => v === 'text')
   if (text ? ix.key._fts !== 'text' : !sameKey(ix.key, spec.key)) return false
   if (!ENFORCING.every(o => sameOption(o, spec[o], ix[o]))) return false
@@ -111,6 +124,38 @@ export function declaredIndexThere(existing: readonly ExistingIndex[], spec: { k
 }
 
 /**
+ * #1448 (B51): whether a declared index (`spec`, as {@link declaredIndexSpecs} makes it) is in the collection: ANY index of
+ * its key and every option that changes what it enforces ({@link ENFORCING}; a collation it declares, field by field).
+ * Never by the key alone: a key declared twice, plain and unique-partial, was there for both once one of them was. A text
+ * index's key is stored as `_fts`/`_ftsx`.
+ *
+ * ⚠ Not by its NAME (#1448 mend 1): the same key and options under another name enforce the same, and MongoDB refuses to
+ * build them again under the declared name (error 85, `IndexOptionsConflict`), building nothing: such an index is there.
+ */
+export function declaredIndexThere(existing: readonly ExistingIndex[], spec: { key: Record<string, unknown> } & Record<string, unknown>): boolean {
+  return existing.some(ix => enforcesAsDeclared(ix, spec))
+}
+
+/**
+ * #1448 mend 1: what a build of a declared index that is not there would do. `wouldBuild`: its name is free, so
+ * `createIndex` builds it (over documents, with no bound on how long). `conflict`: an index of another key or other
+ * options holds its name, so `createIndex` fails at once (error 85 or 86) and builds nothing: an operator drops that
+ * index. Null when the index is there ({@link declaredIndexThere}).
+ */
+export function declaredIndexGap(existing: readonly ExistingIndex[], spec: { key: Record<string, unknown> } & Record<string, unknown>):
+  { kind: 'wouldBuild' } | { kind: 'conflict'; taken: string } | null {
+  if (declaredIndexThere(existing, spec)) return null
+  const name = typeof spec.name === 'string' ? spec.name : nameOf(spec.key)
+  const holder = existing.find(i => i.name === name)
+  if (!holder) return { kind: 'wouldBuild' }
+  const options = Object.fromEntries([...ENFORCING, 'collation'].filter(o => holder[o] !== undefined).map(o => [o, holder[o]]))
+  return { kind: 'conflict', taken: `${name} ${canonical(holder.key)}${Object.keys(options).length ? ` ${canonical(options)}` : ''}` }
+}
+
+/** What an operator does about a conflict ({@link IndexConflict}). */
+const NEEDS_OPERATOR = 'needs an operator: drop it'
+
+/**
  * B51 step 3: build every index the models declare, but the unique ones that wait for settled, as a start that serves
  * builds them when its models meet the connection (`autoIndex`). For an API that stood by (`connection.ts#connectDB({
  * readOnly })`), whose models met a connection that built none, and whose `init()` Mongoose never makes again: called by
@@ -119,7 +164,8 @@ export function declaredIndexThere(existing: readonly ExistingIndex[], spec: { k
  *
  * ⚠ Bounded only because the standby's check ({@link missingDeclaredIndexes}) passed: every index this builds exists
  * already, and `createIndexes` of one that exists is a round trip. A build over a collection of the shop's documents is
- * minutes, and the serve has 30 s (row 10).
+ * minutes, and the serve has 30 s (row 10). One there under another name, or whose name another index holds (a
+ * conflict, #1448 mend 1), is refused at once and builds nothing (one command fails whole, then each is tried alone).
  */
 export async function buildDeclaredIndexes(o: { models?: string[] } = {}): Promise<Array<{ model: string; reason: string }>> {
   const failed: Array<{ model: string; reason: string }> = []
@@ -152,20 +198,33 @@ export async function buildDeclaredIndexes(o: { models?: string[] } = {}): Promi
 
 /**
  * B51 mend 1: what the serve's {@link buildDeclaredIndexes} would BUILD, read only: each declared index (as that builds
- * them) that is not in a collection holding documents. A standby's check of itself (`api/src/front/standby.ts#checkSelf`)
- * fails on any: its serve would build it inside the handover's 30 s with no bound on how long (an index over 600 000
- * documents is seconds to minutes), so that version is switched to by a restart (row 7), as when a step waits.
+ * them) that is not in a collection holding documents and whose name is free ({@link declaredIndexGaps}' `wouldBuild`).
+ * A standby's check of itself (`api/src/front/standby.ts#checkSelf`) fails on any: its serve would build it inside the
+ * handover's 30 s with no bound on how long (an index over 600 000 documents is seconds to minutes), so that version is
+ * switched to by a restart (row 7), as when a step waits.
  *
  * Read after the standby's run of the marked steps (`migrateAtStart`, before its control socket answers), so an index a
  * marked step builds (the way a new version's plain index is built, `connection.ts#connectDB`) is there, not listed. A
- * collection that does not exist, or holds nothing, is not listed: its build is at once. An index is there only with its
- * name, its key and what it enforces ({@link declaredIndexThere}, #1448). Throws when the database cannot be read.
+ * collection that does not exist, or holds nothing, is not listed: its build is at once. An index is there by its key
+ * and what it enforces, under any name ({@link declaredIndexThere}, #1448). One whose name another index holds is a
+ * conflict, not listed here: no build makes it, so it refuses no serve. Throws when the database cannot be read.
  *
  * ⚠ The serve runs it again before it writes anything (`api/src/front/standby.ts#serve`, its `indexCheck`): the
  * supervisor's status may be 10 s old, and an index dropped meanwhile would be built inside the 30 s.
  */
 export async function missingDeclaredIndexes(o: { models?: string[] } = {}): Promise<Array<{ model: string; index: string }>> {
-  const missing: Array<{ model: string; index: string }> = []
+  return (await declaredIndexGaps(o)).wouldBuild
+}
+
+/**
+ * #1448 mend 1: each declared index that is not there, said apart by what a build of it would do ({@link
+ * declaredIndexGap}): `wouldBuild`, over a collection that holds documents ({@link missingDeclaredIndexes}); and
+ * `conflicts`, its name held by an index of another key or other options, in any collection that exists: no build makes
+ * it, and it needs an operator. Throws when the database cannot be read.
+ */
+export async function declaredIndexGaps(o: { models?: string[] } = {}): Promise<{ wouldBuild: Array<{ model: string; index: string }>; conflicts: IndexConflict[] }> {
+  const wouldBuild: Array<{ model: string; index: string }> = []
+  const conflicts: IndexConflict[] = []
   // A discriminator shares its base model's collection: each collection's index is said once.
   const seen = new Set<string>()
   await Promise.all((o.models ?? mongoose.modelNames()).map(async name => {
@@ -179,19 +238,27 @@ export async function missingDeclaredIndexes(o: { models?: string[] } = {}): Pro
       if ((e as { codeName?: string })?.codeName === 'NamespaceNotFound') return
       throw e
     }
-    if ((await model.collection.estimatedDocumentCount()) === 0) return
+    let holdsDocuments: boolean | undefined
     for (const spec of specs) {
-      // #1448: by its name, key and what it enforces, never by the key alone (`declaredIndexThere`).
-      if (declaredIndexThere(existing, spec)) continue
+      const gap = declaredIndexGap(existing, spec)
+      if (!gap) continue
       const given = (spec as Record<string, unknown>).name
       const index = typeof given === 'string' ? given : nameOf(spec.key)
       const id = `${model.collection.collectionName}/${index}`
       if (seen.has(id)) continue
+      if (gap.kind === 'conflict') {
+        seen.add(id)
+        conflicts.push({ model: name, index, taken: gap.taken, needs: NEEDS_OPERATOR })
+        continue
+      }
+      holdsDocuments ??= (await model.collection.estimatedDocumentCount()) > 0
+      if (!holdsDocuments) continue
       seen.add(id)
-      missing.push({ model: name, index })
+      wouldBuild.push({ model: name, index })
     }
   }))
-  return missing.sort((a, b) => `${a.model}/${a.index}`.localeCompare(`${b.model}/${b.index}`))
+  const order = (a: { model: string; index: string }, b: { model: string; index: string }) => `${a.model}/${a.index}`.localeCompare(`${b.model}/${b.index}`)
+  return { wouldBuild: wouldBuild.sort(order), conflicts: conflicts.sort(order) }
 }
 
 const nameOf = (key: Record<string, unknown>) => Object.entries(key).map(([k, v]) => `${k}_${v}`).join('_')
@@ -247,17 +314,24 @@ export async function verifyIndexes(opts: { models?: string[]; settled?: boolean
       const { _autoIndex: _, background: __, ...asked } = (options ?? {}) as Record<string, unknown>
       // The one that waits, not another index of its key (#1448).
       if (!settled && waits.includes(entry)) continue
-      // #1448: by its name, key and what it enforces: a key declared twice is not there for both once one of them is.
-      if (declaredIndexThere(existing, { ...asked, key })) continue
+      // #1448: by its key and what it enforces, under any name: a key declared twice is not there for both once one of
+      // them is.
+      const gap = declaredIndexGap(existing, { ...asked, key })
+      if (!gap) continue
       // No collection yet: nothing clashes, the index is made with the first write.
       if (!existing.length && !reason) continue
       const index = (options as { name?: string })?.name ?? nameOf(key)
       const guard = asked.unique ? GUARD_INDEXES.find(g => g.model === name && sameKey(g.key, key)) : undefined
-      failures.push({ model: name, index, reason: reason || 'not built', ...(guard ? { guards: guard.guards } : {}) })
+      // #1448 mend 1: its name held by another index: no build makes it, whatever the build said; an operator drops that.
+      const conflict = gap.kind === 'conflict'
+        ? { reason: `${NEEDS_OPERATOR}: its name is held by another index (${gap.taken}), so no build makes it`, conflict: gap.taken }
+        : { reason: reason || 'not built' }
+      failures.push({ model: name, index, ...conflict, ...(guard ? { guards: guard.guards } : {}) })
     }
   }
-  // #1448: what a standby of the next version would list, said where the supervisor and the sys-admin read (B51).
-  const refuseHandover = await missingDeclaredIndexes({ models: names }).catch(() => /* cannot say: said as null */ null)
-  last = { checkedAt: new Date(), models: names.length, failures, waiting, refuseHandover }
+  // #1448: what a standby of the next version would refuse on, and what needs an operator, said where the supervisor and
+  // the sys-admin read (B51).
+  const gaps = await declaredIndexGaps({ models: names }).catch(() => /* cannot say: said as null */ null)
+  last = { checkedAt: new Date(), models: names.length, failures, waiting, wouldBuild: gaps?.wouldBuild ?? null, conflicts: gaps?.conflicts ?? null }
   return last
 }

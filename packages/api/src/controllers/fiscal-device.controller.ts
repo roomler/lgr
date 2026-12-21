@@ -33,6 +33,12 @@ function editEndsServerHold(existing: any, body: { isActive?: boolean; connectio
  * on it: past it, 409 `device_busy`, nothing done.
  */
 const OPEN_CLOSE_TURN_WAIT_MS = 30_000
+let openCloseTurnWaitMs = OPEN_CLOSE_TURN_WAIT_MS
+
+/** Tests only: a shorter wait for the turn, so the 409 `device_busy` path is proven in less than 30 s. Null puts it back. */
+export function setOpenCloseTurnWait(ms: number | null): void {
+  openCloseTurnWaitMs = ms ?? OPEN_CLOSE_TURN_WAIT_MS
+}
 
 /**
  * #1448: what opens or closes the server's connection to a device, and its writes, in the device's turn (`printsNothing`):
@@ -42,7 +48,7 @@ const OPEN_CLOSE_TURN_WAIT_MS = 30_000
  */
 async function inOpenCloseTurn<T>(deviceId: string, run: () => Promise<T>): Promise<{ done: T } | null> {
   try {
-    return { done: await deviceTurn(deviceId, run, { printsNothing: true, waitMs: OPEN_CLOSE_TURN_WAIT_MS }) }
+    return { done: await deviceTurn(deviceId, run, { printsNothing: true, waitMs: openCloseTurnWaitMs }) }
   } catch (e) {
     if (e instanceof DeviceBusyError) return null
     throw e
@@ -388,7 +394,10 @@ export const fiscalDeviceController = new Elysia({ prefix: '/org/:orgId/fiscal/d
     const turn = await inOpenCloseTurn(id, async () => {
       const heldBy = await holdServerDevice({ orgId, deviceNumber: String(device.deviceNumber), deviceId: id, label: device.name || 'the server' })
       if (heldBy) {
-        await forgetServerHeld(id, orgId)
+        // #1448 mend 1: a holder of kind `server` is another process's API, the one before this one, which lets the device
+        // go only at the end of its stop; this API's reopen waits for it (`reopenServerHeld`) and opens the device from
+        // its mark. So the mark stays: removed, the reopen would find it `gone` and nothing would open the printer.
+        if (heldBy.kind !== 'server') await forgetServerHeld(id, orgId)
         return status(409, { message: `This device is already connected by ${heldBy.label}.`, code: 'bridge_in_use' })
       }
       try {

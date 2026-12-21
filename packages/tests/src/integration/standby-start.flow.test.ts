@@ -420,6 +420,33 @@ describe('B51: told to serve', () => {
     expect(accepted).toBe(connections)
   }, 240_000)
 
+  test('with a declared index whose name another index holds, its check passes and it serves: no build makes it, so it refuses nothing (#1448 mend 1)', async () => {
+    const name = 'standby-serve-conflict'
+    // The version before kept its org, and an operator's `slug_1` that is not unique: the declared one is not there, and
+    // MongoDB refuses to build it under that name (error 85) and builds nothing. A restart would find it the same.
+    await versionBefore(name, [], { indexes: false })
+    const orgs = client.db(name).collection('orgs')
+    await orgs.createIndex({ slug: 1 }, { name: 'slug_1' })
+    const socket = join(scratch, 'g.sock')
+    const node = await standby(name, socket)
+    let stopped = false
+    try {
+      const status = await (await control(socket, '/status')).json() as any
+      expect(status.standby.check.indexes).toEqual({ missing: [] })
+      expect(status.standby.check.ok).toBe(true)
+      const res = await control(socket, '/serve', { method: 'POST' })
+      const answer = await res.json() as any
+      expect({ status: res.status, serving: answer.serving, error: answer.error }).toEqual({ status: 200, serving: true, error: undefined })
+      expect(Object.keys(answer.took)).toEqual(['migrate', 'indexCheck', 'markLost', 'checks', 'indexes'])
+      await stopThrough(socket, node)
+      stopped = true
+    } finally {
+      if (!stopped) await node.stop()
+    }
+    // Nothing built over it: still the operator's, for an operator to drop.
+    expect((await orgs.indexes()).map(i => ({ name: i.name, unique: i.unique ?? false }))).toEqual([{ name: '_id_', unique: false }, { name: 'slug_1', unique: false }])
+  }, 240_000)
+
   test('its order: the marked steps, the index check, lost, the checks, the indexes, the writers, the word; only then what follows it', async () => {
     const said: string[] = []
     const log = { info: () => undefined, error: () => undefined }
