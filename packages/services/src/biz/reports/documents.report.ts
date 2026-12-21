@@ -43,6 +43,7 @@
 import { NOT_UNPROVED_STORNO, headerIsNoMoney, printsHere } from '../sale-counting.js'
 import { paidByReceiptsOf } from '../cash-register/receipts-of-run.js'
 import { Invoice } from 'db/models'
+import { periodRange, reportZone } from './report-zone.js'
 import {
   rowCapFor,
   type ReportColumn,
@@ -72,9 +73,6 @@ const STATUS_OPTIONS = [
 function oid(v: unknown) {
   return new Invoice.base.Types.ObjectId(String(v))
 }
-
-function dayStart(d: string) { return new Date(`${d}T00:00:00.000`) }
-function dayEnd(d: string) { return new Date(`${d}T23:59:59.999`) }
 
 /** Onto cents, and never a negative zero: that prints as „-0,00". */
 function cents(n: number): number {
@@ -283,12 +281,10 @@ export function makeDocumentsReport(kind: DocumentKind) {
 
     const match: Record<string, any> = { orgId: oid(ctx.orgId), ...KIND_FILTER[kind], ...NOT_UNPROVED_STORNO }
 
-    if (period.from || period.to) {
-      match.issueDate = {
-        ...(period.from ? { $gte: dayStart(period.from) } : {}),
-        ...(period.to ? { $lte: dayEnd(period.to) } : {}),
-      }
-    }
+    // #1452: the period's days are the org's, and so is the day a row names.
+    const zone = await reportZone(ctx)
+    const range = periodRange(period, zone)
+    if (range) match.issueDate = range
     if (ctx.params.contactId) match.contactId = oid(ctx.params.contactId)
     if (ctx.params.currency) match.currency = String(ctx.params.currency)
 
@@ -313,7 +309,7 @@ export function makeDocumentsReport(kind: DocumentKind) {
         $project: {
           _id: 0,
           invoiceId: { $toString: '$_id' },
-          date: { $dateToString: { format: '%Y-%m-%d', date: '$issueDate' } },
+          date: { $dateToString: { format: '%Y-%m-%d', date: '$issueDate', timezone: zone } },
           number: '$invoiceNumber',
           docType: '$type',
           // #171: the cash sale an invoice was issued for. The „Cash sale" cell adds the till receipts that paid it (below).

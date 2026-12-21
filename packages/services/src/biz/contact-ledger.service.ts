@@ -1,6 +1,7 @@
 import { MOVEMENT_TYPES, QUOTE_TYPES, isQuoteType } from 'config/constants'
 import { Invoice, Product, StockMovement } from 'db/models'
-import { isDateOnly, localDayEnd, localDayStart } from './local-day.js'
+import { isDateOnly, knownTimeZone, localDayEnd, localDayStart } from './local-day.js'
+import { orgTimeZone } from './org-day.js'
 import { buildProductListFilter, listProductCategory } from './product-list-filter.js'
 import { NOT_PAYMENT_RECEIPT, NOT_UNPROVED_STORNO, saleScopeFilter } from './sale-counting.js'
 import { buildSearchFilter } from './search.utils.js'
@@ -104,9 +105,11 @@ export function withoutLedgerCosts<T extends { entries: any[]; summary: any }>(r
 }
 
 export interface ContactLedgerOptions {
-  /** A calendar date (`YYYY-MM-DD`) bounds a whole day, in the shop's time; anything else is an instant. */
+  /** A calendar date (`YYYY-MM-DD`) bounds a whole day, in the org's time (`timeZone`); anything else is an instant. */
   dateFrom?: string
   dateTo?: string
+  /** #1452: the zone a calendar date's day is in; absent, the org's (`orgTimeZone`). */
+  timeZone?: string
   /** Document types, and `stock_movement` for the movements no document carries. None: everything. */
   documentTypes?: string[]
   /**
@@ -135,19 +138,19 @@ export interface ContactLedgerOptions {
 }
 
 /**
- * A period as the instants it covers. A calendar date bounds a whole day in the shop's time (`local-day.ts`): a
+ * A period as the instants it covers. A calendar date bounds a whole day in the org's time (`local-day.ts`, `zone`): a
  * till document and a stock movement keep the moment they were made, and as the END of a period `new Date('…-12')`
- * is that day's first instant, which dropped everything made during it.
+ * is that day's first instant, which dropped everything made during it. Until #1452 the day was always Sofia's.
  */
-function periodOf(from?: string, to?: string): { $gte?: Date; $lte?: Date } | null {
+function periodOf(from: string | undefined, to: string | undefined, zone: string): { $gte?: Date; $lte?: Date } | null {
   // What is no date bounds nothing, as a filter left empty.
   const instant = (value: string) => {
     const at = new Date(value)
     return Number.isNaN(at.getTime()) ? undefined : at
   }
   const w: { $gte?: Date; $lte?: Date } = {}
-  const start = from ? (isDateOnly(from) ? localDayStart(from) : instant(from)) : undefined
-  const end = to ? (isDateOnly(to) ? localDayEnd(to) : instant(to)) : undefined
+  const start = from ? (isDateOnly(from) ? localDayStart(from, zone) : instant(from)) : undefined
+  const end = to ? (isDateOnly(to) ? localDayEnd(to, zone) : instant(to)) : undefined
   if (start) w.$gte = start
   if (end) w.$lte = end
   return start || end ? w : null
@@ -277,7 +280,9 @@ export async function getContactLedger(
   const page = options.page ?? 0
   const size = options.size ?? 25
   const types = options.documentTypes?.length ? options.documentTypes : null
-  const period = periodOf(options.dateFrom, options.dateTo)
+  const datesOnly = isDateOnly(options.dateFrom) || isDateOnly(options.dateTo)
+  const zone = knownTimeZone(options.timeZone) ?? (datesOnly ? await orgTimeZone(orgId) : 'UTC')
+  const period = periodOf(options.dateFrom, options.dateTo, zone)
 
   const matchStage: Record<string, any> = {
     orgId: orgOid,

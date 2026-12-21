@@ -138,6 +138,12 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
 - ⚠ **An imported opening restates the year before.** Adding lines across two imported years counts
   it twice, so a balance starts at the last one (`sumPostedLines`, `before`, `turnoverOnly`).
 
+- ⚠ **The books bound a period in the org's zone** (`books-ledger.ts#daysOf`, #1452), as every accounting report
+  does: a journal entry's `date` is not always a calendar date (a till sale's entry keeps its moment). An imported
+  opening keeps 00:00 UTC of its day, after the zone's 00:00 east of UTC, so the opening column looks it up at that
+  instant (`openingAt`), and an entry's fiscal period is the org's month (`ensureFiscalPeriod`). The rule in full:
+  [`reporting.md`](reporting.md), „A report's today …".
+
 - ⚠ **`contactId` belongs on a line whose analytic has a Contact.** The balance sheet splits 411 and
   401 by it; without it a debtor and a customer who paid in advance are netted, and the sheet still
   balances. Only an account with `balanceSide: 'both'`, or none set, is split: cash paid to a supplier

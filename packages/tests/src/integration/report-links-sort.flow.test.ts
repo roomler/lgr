@@ -3,7 +3,8 @@ import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import ExcelJS from 'exceljs'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestOrg, createTestUser, createTestContact, createTestInvoice } from '../helpers/factories'
+import { createTestOrg, createTestUser, createTestContact, createTestInvoice, TEST_ORG_TIME_ZONE } from '../helpers/factories'
+import { localInstant } from 'services/biz/local-day'
 import { reportsController, exportTable } from '../../../api/src/reports/controllers/report.controller'
 import { reportById, validateParams, rowLinks } from 'services/biz/report-registry'
 import { buildReportHtml } from 'reporting/pdf/report.pdf'
@@ -49,7 +50,8 @@ async function call(path: string, token: string, body: unknown) {
   return { status: res.status, json: type.includes('json') ? await res.json() as any : null, buffer: type.includes('json') ? null : await res.arrayBuffer() }
 }
 
-const at = (day: string, hhmm = '10:00') => new Date(`${day}T${hhmm}:00.000`)
+/** `hhmm` on `day` on the org's clock (#1452: the sales history shows a row's time on it, not on the server's). */
+const at = (day: string, hhmm = '10:00') => localInstant(day, Number(hhmm.slice(0, 2)), Number(hhmm.slice(3, 5)), 0, 0, TEST_ORG_TIME_ZONE)
 
 /**
  * Two days of sales: the server lists them newest day first, a day's highest number first. INV-999 and INV-1000 tell

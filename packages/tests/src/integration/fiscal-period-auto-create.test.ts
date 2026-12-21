@@ -140,7 +140,10 @@ describe('ensureFiscalPeriod', () => {
 
     expect(await periodName('2026-10-15')).toBe('October')
     expect(await periodName('2026-10-31T15:30:00Z')).toBe('October')
-    expect(await periodName('2026-10-31T23:59:59.999Z')).toBe('October')
+    // The org's day (Sofia, UTC+2 then), never the server's (#1452): 23:59:59.999 on the 31st there is October's, and
+    // 00:00 on 1 November there (22:00 UTC on the 31st) November's.
+    expect(await periodName('2026-10-31T21:59:59.999Z')).toBe('October')
+    expect(await periodName('2026-10-31T22:00:00Z')).toBe('November')
     expect(await periodName('2026-11-01T00:00:00Z')).toBe('November')
     expect(await periodName('2026-12-31T18:00:00Z')).toBe('December')
 

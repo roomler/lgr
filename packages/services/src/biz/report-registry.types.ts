@@ -21,6 +21,7 @@ import {
   withLegacyProductKeys,
 } from 'config/report-filters'
 import type { AccessCaller } from './access/evaluate.js'
+import { BULGARIAN_TIME_ZONE, localDayOf, zoneOrBulgarian } from './local-day.js'
 
 export const REPORT_CATEGORIES = ['sales', 'purchase', 'receivables', 'inventory', 'accounting', 'fiscal'] as const
 export type ReportCategory = (typeof REPORT_CATEGORIES)[number]
@@ -203,19 +204,26 @@ export function isIsoDate(v: unknown): v is string {
   return typeof v === 'string' && DATE_RE.test(v)
 }
 
-function iso(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+/** The calendar day `y`-`m`-`d` (`m` from 0; a day or month past its end runs on, as `Date.UTC` does) as `YYYY-MM-DD`. */
+function iso(y: number, m: number, d: number): string {
+  return new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10)
 }
 
 /**
- * Resolve a preset into a concrete from/to pair. Shared by the UI (to show the dates it is
- * about to request) and the server (which never trusts the client's arithmetic and always
- * re-resolves). `custom` passes the caller's own from/to through.
+ * Resolve a preset into a concrete from/to pair of calendar days (`YYYY-MM-DD`), on the ORG's calendar: `timeZone` is
+ * its zone (`orgTimeZone`, `Org.settings.timezone`), and today is the day its clock shows at `now`. The server never
+ * trusts the client's arithmetic and always re-resolves; `custom` passes the caller's own from/to through.
  *
- * Dates are calendar days in the caller's local zone — the same convention the existing
- * export endpoints use for their startDate/endDate query params.
+ * ⚠ Never the server's calendar (#1452): the server runs in UTC, so from 00:00 Sofia time (22:00 UTC, 21:00 in summer)
+ * to 00:00 UTC a Sofia org's "today" was yesterday, "this month" on the 1st the month before and "this year" on
+ * 1 January the year before. A zone this runtime does not know reads as Bulgarian time, as `orgTimeZone` reads it.
+ * What the days mean to a query (the instants they span in that zone): `reports/report-zone.ts#periodBounds`.
  */
-export function resolvePeriod(value: PeriodValue | undefined, now = new Date()): { from?: string; to?: string } {
+export function resolvePeriod(
+  value: PeriodValue | undefined,
+  timeZone: string = BULGARIAN_TIME_ZONE,
+  now: Date = new Date(),
+): { from?: string; to?: string } {
   const preset = value?.preset ?? 'custom'
   if (preset === 'custom') {
     return {
@@ -223,27 +231,26 @@ export function resolvePeriod(value: PeriodValue | undefined, now = new Date()):
       to: isIsoDate(value?.to) ? value!.to : undefined,
     }
   }
-  const y = now.getFullYear()
-  const m = now.getMonth()
-  const d = now.getDate()
+  const [y, month, d] = localDayOf(now, zoneOrBulgarian(timeZone)).split('-').map(Number)
+  const m = month - 1
   switch (preset) {
     case 'today':
-      return { from: iso(new Date(y, m, d)), to: iso(new Date(y, m, d)) }
+      return { from: iso(y, m, d), to: iso(y, m, d) }
     case 'this_week': {
       // ISO week: Monday-start.
-      const dow = (now.getDay() + 6) % 7
-      return { from: iso(new Date(y, m, d - dow)), to: iso(new Date(y, m, d - dow + 6)) }
+      const dow = (new Date(Date.UTC(y, m, d)).getUTCDay() + 6) % 7
+      return { from: iso(y, m, d - dow), to: iso(y, m, d - dow + 6) }
     }
     case 'this_month':
-      return { from: iso(new Date(y, m, 1)), to: iso(new Date(y, m + 1, 0)) }
+      return { from: iso(y, m, 1), to: iso(y, m + 1, 0) }
     case 'last_month':
-      return { from: iso(new Date(y, m - 1, 1)), to: iso(new Date(y, m, 0)) }
+      return { from: iso(y, m - 1, 1), to: iso(y, m, 0) }
     case 'this_quarter': {
       const q = Math.floor(m / 3) * 3
-      return { from: iso(new Date(y, q, 1)), to: iso(new Date(y, q + 3, 0)) }
+      return { from: iso(y, q, 1), to: iso(y, q + 3, 0) }
     }
     case 'this_year':
-      return { from: iso(new Date(y, 0, 1)), to: iso(new Date(y, 11, 31)) }
+      return { from: iso(y, 0, 1), to: iso(y, 11, 31) }
     default:
       return {}
   }
@@ -278,6 +285,11 @@ export interface ReportHandlerContext {
   /** Which surface asked — decides the row cap. */
   output: ReportOutput
   locale?: string
+  /**
+   * #1452: the org's zone, the calendar a period's days are on (`validateParams` resolved them in it), and so the zone
+   * a handler bounds them in (`reports/report-zone.ts`). Absent (a test, the digest), the handler reads the org's.
+   */
+  timeZone?: string
   /**
    * What the caller reads beyond the report's own gate, for a handler that reads a source with partitions of its own:
    * the purchases side (`bills`: incoming documents, and the bill behind a delivery, FR-26.6) and the cost figures
@@ -372,8 +384,15 @@ export class ReportRefusal extends Error {
  * Coerce + validate the caller's raw params against the entry's `ParamDef[]`.
  * Unknown keys are DROPPED rather than passed through — a handler only ever sees what its
  * own definition declares, so no report can be steered by an injected filter.
+ *
+ * `on.timeZone` is the org's zone, the calendar a period preset resolves on (#1452): the run and export routes pass it
+ * (`orgTimeZone`). Absent, Bulgarian time, as `orgTimeZone` reads an org that names no zone; `on.now` is now.
  */
-export function validateParams(entry: ReportEntry, raw: Record<string, any> | undefined): Record<string, any> {
+export function validateParams(
+  entry: ReportEntry,
+  raw: Record<string, any> | undefined,
+  on: { timeZone?: string; now?: Date } = {},
+): Record<string, any> {
   const input = raw && typeof raw === 'object' ? raw : {}
   const out: Record<string, any> = {}
 
@@ -400,7 +419,7 @@ export function validateParams(entry: ReportEntry, raw: Record<string, any> | un
       case 'period': {
         const period = (typeof value === 'object' ? value : {}) as PeriodValue
         // The server never trusts the client's date arithmetic — it re-resolves the preset.
-        const { from, to } = resolvePeriod(period)
+        const { from, to } = resolvePeriod(period, on.timeZone, on.now)
         if (from && to && from > to) {
           throw new ReportParamError(`Period start is after its end: ${from} > ${to}`, def.key)
         }

@@ -26,6 +26,8 @@ import { searchTextMatcher } from 'config/search-text'
 import { generateReportExcel } from 'reporting/excel/report.excel'
 import { generateReportPdf } from 'reporting/pdf/report.pdf'
 import { getOrgLogoDataUri } from 'services/biz/org-logo.service'
+import { orgTimeZone } from 'services/biz/org-day'
+import { localDayOf } from 'services/biz/local-day'
 
 /**
  * FR-06 (#14) — the Reports module's three endpoints. All of them read; none writes
@@ -59,9 +61,11 @@ const MAX_LABEL_LEN = 120
 interface ResolvedReport {
   entry: ReportEntry
   params: Record<string, any>
+  /** #1452: the org's zone: its calendar is the one a period preset resolved on, and the handler bounds the days in it. */
+  timeZone: string
 }
 
-function resolve(id: string, rawParams: any, user: any): ResolvedReport | { error: { status: 404 | 422; message: string } } {
+async function resolve(orgId: string, id: string, rawParams: any, user: any): Promise<ResolvedReport | { error: { status: 404 | 422; message: string } }> {
   const entry = reportById(id)
   if (!entry || !canAccessReport(entry, user)) {
     return { error: { status: 404, message: `Unknown report: ${id}` } }
@@ -69,8 +73,10 @@ function resolve(id: string, rawParams: any, user: any): ResolvedReport | { erro
   if (!entry.handler) {
     return { error: { status: 422, message: `Report ${id} has its own page and no generic handler` } }
   }
+  // #1452: "today", "this month", "this year" are the org's, never the server's (UTC) days.
+  const timeZone = await orgTimeZone(orgId)
   try {
-    return { entry, params: validateParams(entry, rawParams) }
+    return { entry, params: validateParams(entry, rawParams, { timeZone }), timeZone }
   } catch (e) {
     if (e instanceof ReportParamError) return { error: { status: 422, message: e.message } }
     throw e
@@ -262,8 +268,9 @@ async function runHandler(
   }
 }
 
-function filenameFor(id: string, format: string): string {
-  const stamp = new Date().toISOString().slice(0, 10)
+function filenameFor(id: string, format: string, timeZone: string): string {
+  // The org's today (#1452), as the period: `toISOString` named the day before from 00:00 Sofia time to 00:00 UTC.
+  const stamp = localDayOf(new Date(), timeZone)
   return `${id}-${stamp}.${format}`
 }
 
@@ -304,12 +311,13 @@ export const reportsController = new Elysia({ prefix: '/org/:orgId/reports' })
     if (!user) return status(401, { message: 'Unauthorized' })
     const refused = reportsRefusal(user)
     if (refused) return status(403, { message: refused, code: 'permission_required', permissions: ['reports.read'] })
-    const resolved = resolve(id, (body as any)?.params, user)
+    const resolved = await resolve(orgId, id, (body as any)?.params, user)
     if ('error' in resolved) return status(resolved.error.status, { message: resolved.error.message })
 
     const ran = await runHandler(resolved.entry, {
       orgId,
       params: resolved.params,
+      timeZone: resolved.timeZone,
       output: 'table',
       locale: (body as any)?.locale,
       sees: sightOf(user),
@@ -356,7 +364,7 @@ export const reportsController = new Elysia({ prefix: '/org/:orgId/reports' })
     const refused = reportsRefusal(user)
     if (refused) return status(403, { message: refused, code: 'permission_required', permissions: ['reports.read'] })
     const b = body as any
-    const resolved = resolve(id, b?.params, user)
+    const resolved = await resolve(orgId, id, b?.params, user)
     if ('error' in resolved) return status(resolved.error.status, { message: resolved.error.message })
 
     // FR-6.2: seeing a report and carrying it out of the building are different rights.
@@ -374,6 +382,7 @@ export const reportsController = new Elysia({ prefix: '/org/:orgId/reports' })
     const ran = await runHandler(resolved.entry, {
       orgId,
       params: resolved.params,
+      timeZone: resolved.timeZone,
       output: format,
       locale: b.locale,
       sees: sightOf(user),
@@ -392,7 +401,7 @@ export const reportsController = new Elysia({ prefix: '/org/:orgId/reports' })
       (v: any) => v && typeof v === 'object' && ('from' in v || 'to' in v),
     ) as { from?: string; to?: string } | undefined
 
-    const filename = filenameFor(id, format)
+    const filename = filenameFor(id, format, resolved.timeZone)
 
     if (format === 'xlsx') {
       const buffer = await generateReportExcel({
