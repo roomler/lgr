@@ -1,7 +1,7 @@
 import { Elysia, t } from 'elysia'
 import { can, grantOf } from 'services/biz/access/evaluate'
 import { AuthService } from '../auth/auth.service.js'
-import { getAvailableApps, activateApp, deactivateApp } from 'services/biz/app-hub.service'
+import { getAvailableApps, activateApp, deactivateApp, UnknownAppError } from 'services/biz/app-hub.service'
 import type { AppId } from 'config/constants'
 
 export const appHubController = new Elysia({ prefix: '/org/:orgId/apps' })
@@ -23,6 +23,8 @@ export const appHubController = new Elysia({ prefix: '/org/:orgId/apps' })
         const app = await activateApp(orgId, appId as AppId, user.id)
         return { app }
       } catch (err: any) {
+        // #1477: an app the catalogue does not have names nothing here, and nothing was written.
+        if (err instanceof UnknownAppError) return status(404, { code: err.code, message: err.message, param: err.param })
         return status(400, { message: err.message })
       }
     },
@@ -38,6 +40,8 @@ export const appHubController = new Elysia({ prefix: '/org/:orgId/apps' })
         const app = await deactivateApp(orgId, appId as AppId)
         return { app }
       } catch (err: any) {
+        // #1477: an app the catalogue does not have names nothing here, and nothing was written.
+        if (err instanceof UnknownAppError) return status(404, { code: err.code, message: err.message, param: err.param })
         return status(400, { message: err.message })
       }
     },

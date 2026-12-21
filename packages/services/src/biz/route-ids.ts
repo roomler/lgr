@@ -34,8 +34,8 @@ export interface KeyedParam {
 }
 
 export const KEYED_PARAMS: readonly KeyedParam[] = [
-  { route: 'apps/:appId/activate', param: 'appId', shape: null, why: 'an app of APP_IDS (`accounting`, `invoicing` …)' },
-  { route: 'apps/:appId/deactivate', param: 'appId', shape: null, why: 'an app of APP_IDS' },
+  { route: 'apps/:appId/activate', param: 'appId', shape: null, why: 'an app of APP_IDS (`accounting`, `invoicing` …); an unknown one is 404 `unknown_app` (#1477)' },
+  { route: 'apps/:appId/deactivate', param: 'appId', shape: null, why: 'an app of APP_IDS; an unknown one is 404 `unknown_app`' },
   { route: 'reports/:id/run', param: 'id', shape: null, why: 'a report of the catalogue (`stock-levels` …); an unknown one is 404 `Unknown report`' },
   { route: 'reports/:id/export', param: 'id', shape: null, why: 'a report of the catalogue' },
   { route: 'supto/export/:tableId', param: 'tableId', shape: null, why: 'a SUPTO table name; an unknown one is 400 `Invalid table`' },
