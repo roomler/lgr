@@ -2236,6 +2236,7 @@
         "revenueAccountId": "Revenue account",
         "reversalOf": "Reversal of",
         "reversals": "Reversals",
+        "reverses": "Reverses entry",
         "reversedAt": "Reverted at",
         "reversedBy": "Reverted by",
         "reversedMovements": "Reversed movements",

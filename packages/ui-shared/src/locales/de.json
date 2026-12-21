@@ -2911,6 +2911,7 @@
         "revenueAccountId": "Erlöskonto",
         "reversalOf": "Rücknahme von",
         "reversals": "Stornierungen",
+        "reverses": "Storniert Buchung",
         "reversedAt": "Zurückgenommen am",
         "reversedBy": "Zurückgenommen mit",
         "reversedMovements": "Stornierte Bewegungen",

@@ -2236,6 +2236,7 @@
         "revenueAccountId": "Сметка за приходи",
         "reversalOf": "Отмяна на",
         "reversals": "Сторнирания",
+        "reverses": "Сторнира статия",
         "reversedAt": "Отменено на",
         "reversedBy": "Отменено с",
         "reversedMovements": "Сторнирани движения",

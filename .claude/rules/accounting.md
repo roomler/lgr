@@ -439,7 +439,7 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
   (`auto-journal.service.ts#createReversalEntry`). The reversal of a HELD entry is held too (`original_held`, naming
   it): a plain draft would be lost, listed nowhere, and the original, once posted, undone by nothing. It posts only after
   its original (409 `original_held`) and on or after its day (409 `reversal_before_original`, #1465), and goes the way
-  its original goes: deleted with its deleted draft, voided with it voided (#1465, below). The cash settlement's retire voids a payment's entry in an open period and, in a
+  its original goes: deleted with its deleted draft, voided with it voided (#1465, below), never deleted alone (#1467). The cash settlement's retire voids a payment's entry in an open period and, in a
   closed one, posts a reversal dated today, once per entry (`postingKey` `retired:<id>`), held if today's period is
   closed.
 
@@ -463,8 +463,41 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
   (`cash-sale-invoice.service.ts#ownEntriesOf`, `cash-settlement.service.ts#RETIRED`): an entry keyed `retired:*` and
   the entry its key names are left out, whatever state the reversal is in. Taken for the invoice's own, they refused its
   attach to a cash sale for ever (the original cannot be voided in its closed period), and the attach voided a held
-  reversal as an own draft, leaving the payment undone by nothing.
+  reversal as an own draft, leaving the payment undone by nothing. They are left out even when the reversal is voided:
+  a reversal is voided only with its original (#1467, below), so then both are.
 
 - ⚠ **A draft entry is voided or deleted through `voidDraftEntry` / `deleteDraftEntry` (`accounting.service.ts`),
   never a bare update or delete**: a reversal held for it goes with it, in one transaction. `voidJournalEntry` does the
-  same for a posted entry. Left behind, the reversal was refused for ever and listed on the banner for ever.
+  same for a posted entry. Left behind, the reversal was refused for ever and listed on the banner for ever. Inside a
+  caller's transaction (#1467), the same is `voidDraftIn` / `voidPostedIn`.
+
+## An entry undone once, and its undo in its document's write (2026-12-21, #1467)
+
+- ⚠ **A document write and the undo of the journal entries it takes back are ONE transaction**
+  (`cash-settlement.service.ts#withEntryUndo`, `retireAutomaticPayments(payments, session)`): an edit of an issued
+  document with the cash settlement it asks for (`update-document.service.ts`, `settleWithin`: the edit's own write is
+  in it), an issue's or an import's settlement, an invoice attached to a cash sale. A failed undo answers 409
+  `entry_undo_failed` in our words (`EntryUndoError`, `spa-fallback.ts`), a refusal of ours quoted whole, and says what
+  stands: an edit "was left as it was"; an issue or import "is saved, and its payments were left as they were"; an attach
+  "is not attached yet" (claimed, its lease let go, its goods back already). The settlement's audit entry and event run
+  after the commit (`Settled.after`). Before mend 1 the edit was saved first, and kept beside a 409 saying it was not.
+  The attach voids its own issue draft in that transaction or refuses (`voidDraftOrRefuse`): one posted meanwhile,
+  skipped, left the sale in the books twice.
+
+- ⚠ **A reversal never stands without its original** (`accounting.service.ts`; any link: `reverses`,
+  `heldBack.originalId`, a `retired:<id>` key, `reversedIdOf` / `reversalsOf`):
+  - an original's void takes every reversal of it, in one transaction (`voidPostedIn`, `voidDraftIn`,
+    `reversalsGoWithIn`): a draft voided, a posted one voided with its balances, the whole refused (409 `period_closed`,
+    naming both) while either's books are closed;
+  - a reversal is not voided alone while its original is posted, nor deleted alone while it stands (409
+    `reversal_follows_original`), not posted before it nor dated before its day (409 `original_held`,
+    `reversal_before_original`), and its lines are not edited (`PUT /journal/:id`, 409 `reversal_lines`; its date is);
+  - a draft original is not deleted under a posted reversal (409 `reversal_stands`).
+  #1467's first cut refused the original's void until its posted reversal was voided by hand: between the two steps,
+  or stopped after the first, the original stood undone by nothing (cash back to 12). JE number gaps from an aborted
+  transaction are accepted (FR-22:312).
+
+- ⚠ **A reverted movement's reversal made before #1467 named nothing** (a held one lost `heldBack` when posted): migration
+  `0035-movement-reversal-names-its-original` links it from the movements (the reversal movement's `journalEntryId`;
+  its `reversalOf` movement's `journalEntryId` or `stock.movement.confirmed:<id>` entry), never from a description. A
+  withdrawn payment's is linked by its key. So every reversal LGR made is linked.

@@ -126,6 +126,21 @@ function during(at: (update: any) => boolean, meanwhile: () => Promise<unknown>)
   return () => { (Invoice as any).findOneAndUpdate = real }
 }
 
+/**
+ * #1467 mend: `meanwhile` started at that write and NOT awaited there. An edit's write and its settlement are one
+ * transaction now, so a request that arrives between the two meets the edit's uncommitted write and waits for its
+ * commit (awaited here, it would wait for ever). `landed()` is what it did.
+ */
+function alongside(at: (update: any) => boolean, meanwhile: () => Promise<unknown>) {
+  let running: Promise<unknown> = Promise.resolve()
+  const undo = during(at, async () => {
+    running = meanwhile()
+    // Long enough for it to read and to reach its write.
+    await new Promise(r => setTimeout(r, 150))
+  })
+  return { undo, landed: () => running }
+}
+
 /** The same, right AFTER that write has landed: what another request does one write later. */
 function justAfter(at: (update: any) => boolean, meanwhile: () => Promise<unknown>) {
   const real = Invoice.findOneAndUpdate
@@ -3193,6 +3208,8 @@ describe('a notes edit on a paid document with no payment rows (the second revie
   })
 })
 
+// #1467 mend: the edit's write and the settlement's are one transaction, so what arrives between them waits for its commit
+// (`alongside`), where until then it landed in a gap between two commits.
 describe('the write that follows a money-moving edit (the second review, finding 5)', () => {
   /** A cash invoice whose receipt failed: issued, unpaid, its total free to move. */
   async function unpaidCash(w: TillWorld) {
@@ -3214,14 +3231,14 @@ describe('the write that follows a money-moving edit (the second review, finding
   it('a bank payment forced into the gap: it is kept, what is due follows it, and the rows can never exceed the total', async () => {
     const w = await tillWorld(app)
     const d = await unpaidCash(w)
-    let inside: any
-    const undo = during(settlementWrite, async () => { inside = await pay(w, d.id, 10, 'bank_transfer') })
+    const meanwhile = alongside(settlementWrite, () => pay(w, d.id, 10, 'bank_transfer'))
     let edit: any
     try {
       edit = await raiseTotal(w, d.id)
     } finally {
-      undo()
+      meanwhile.undo()
     }
+    const inside: any = await meanwhile.landed()
 
     expect(inside.status).toBe(200)
     expect(edit.status).toBe(200)
@@ -3239,12 +3256,13 @@ describe('the write that follows a money-moving edit (the second review, finding
   it('a cash payment forced there, its receipt on the device: its row stays linked', async () => {
     const w = await tillWorld(app)
     const d = await unpaidCash(w)
-    const undo = during(settlementWrite, () => pay(w, d.id, 10))
+    const meanwhile = alongside(settlementWrite, () => pay(w, d.id, 10))
     try {
       await raiseTotal(w, d.id)
     } finally {
-      undo()
+      meanwhile.undo()
     }
+    await meanwhile.landed()
 
     const inv = await raw(d.id)
     expect(inv).toMatchObject({ total: 36, amountPaid: 10, amountDue: 26, status: 'partially_paid' })
@@ -3336,7 +3354,8 @@ describe('the write that follows a money-moving edit (the second review, finding
       expect(await statusOf(entry._id)).toBe('voided')
     })
 
-    it('an entry that cannot be voided does not fail the edit: the row is gone, and it is logged', async () => {
+    // #1467: no longer "the row is gone, and it is logged": the row and its entry's undo are one write, and the edit says so.
+    it('an entry that cannot be voided leaves the row with it, says so in our words (409), and the next edit withdraws both', async () => {
       const w = await tillWorld(app)
       const { d, entry } = await withAnEntry(w, false)
       // Its accounts cannot be read back.
@@ -3356,45 +3375,51 @@ describe('the write that follows a money-moving edit (the second review, finding
         ;(JournalEntry as any).findById = real
       }
 
-      expect(r.status).toBe(200)
-      expect((await raw(d.id)).payments).toHaveLength(0)
+      expect([r.status, r.json]).toEqual([409, {
+        code: 'entry_undo_failed',
+        message: `${(await raw(d.id)).invoiceNumber} was left as it was: the journal entries it takes back could not be undone. Try again in a moment.`,
+      }])
+      expect([(await raw(d.id)).payments.map((p: any) => p.origin), await statusOf(entry._id)]).toEqual([['cash_on_issue'], 'posted'])
+
+      const again = await w.call('PUT', `/invoices/${d.id}`, { paymentMethod: 'bank_transfer' })
+      expect([again.status, (await raw(d.id)).payments, await statusOf(entry._id)]).toEqual([200, [], 'voided'])
     })
   })
 
-  it('a second one in the second gap: the rule gives up, logs, and leaves the document as the payments left it', async () => {
+  // #1467 mend: there is no second gap any more (the settlement runs once, in the edit's transaction): two payments that
+  // arrive while it is open both wait for its commit, and both land on what it wrote.
+  it('two payments that arrive while the edit is open both land after it, and what is due follows them', async () => {
     const w = await tillWorld(app)
     const d = await unpaidCash(w)
-    let second: () => void = () => {}
-    const undo = during(settlementWrite, async () => {
+    const meanwhile = alongside(settlementWrite, async () => {
       await pay(w, d.id, 10, 'bank_transfer')
-      // A payment leaves what is due right, and then the rule has nothing to write: this gives it something.
-      await Invoice.updateOne({ _id: d.id }, { $set: { amountDue: 99 } })
-      second = during(settlementWrite, () => pay(w, d.id, 5, 'bank_transfer'))
+      await pay(w, d.id, 5, 'bank_transfer')
     })
     let edit: any
     try {
       edit = await raiseTotal(w, d.id)
     } finally {
-      second()
-      undo()
+      meanwhile.undo()
     }
+    await meanwhile.landed()
 
     expect(edit.status).toBe(200)
     expect(await raw(d.id)).toMatchObject({ total: 36, amountPaid: 15, amountDue: 21, status: 'partially_paid' })
     expect(await rowsOf(d.id)).toBe(15)
   })
 
-  it('a hold taken in the gap: nothing writes under it', async () => {
+  it('a hold taken while the edit is open waits for it: nothing writes under it, and it lands after', async () => {
     const w = await tillWorld(app)
     const d = await unpaidCash(w)
     const receiptId = new (Invoice.base as any).Types.ObjectId()
-    const undo = during(settlementWrite, () => Invoice.updateOne({ _id: d.id }, { $push: { receiptHolds: { receiptId, amount: 5 } } }))
+    const meanwhile = alongside(settlementWrite, () => Invoice.updateOne({ _id: d.id }, { $push: { receiptHolds: { receiptId, amount: 5 } } }))
     let edit: any
     try {
       edit = await raiseTotal(w, d.id)
     } finally {
-      undo()
+      meanwhile.undo()
     }
+    await meanwhile.landed()
 
     expect(edit.status).toBe(200)
     const inv = await raw(d.id)

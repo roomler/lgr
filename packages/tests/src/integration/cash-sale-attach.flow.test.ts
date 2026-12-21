@@ -413,4 +413,96 @@ describe('attaching an invoice to the cash sale of its day', () => {
     const held = await reversalOf(second.pay._id)
     expect([(await entry(second.pay._id)).status, held?.status, held?.heldBack?.code]).toEqual(['posted', 'draft', 'period_closed'])
   }, 60_000)
+
+  it("#1467: an undo that fails leaves the invoice unattached, claimed and free to resume, and says so in our words; resumed, it attaches", async () => {
+    const w = await world()
+    const cs = await w.cashSale([[w.bolt, 5, 10]])
+    const onDay = new Date(`${DAY}T10:00:00.000Z`)
+    const later = new Date('2026-11-10T10:00:00.000Z')
+    const october = String(await ensureFiscalPeriod(w.orgId, onDay))
+    const november = String(await ensureFiscalPeriod(w.orgId, later))
+    const entry = (id: unknown) => JournalEntry.findById(id).lean().exec() as Promise<any>
+    const made = (on: Date, period: string, over: Record<string, unknown>) => createTestJournalEntry(new Types.ObjectId(w.orgId), new Types.ObjectId(period), new Types.ObjectId(), {
+      date: on, sourceModule: 'invoicing', ...over,
+    } as any)
+    const inv = await w.invoice([[w.bolt, 1, 10]], { paymentMethod: 'cash' })
+    const pay = await made(onDay, october, { status: 'posted', sourceId: inv._id })
+    await Invoice.updateOne({ _id: inv._id, 'payments.origin': 'cash_on_issue' }, { $set: { 'payments.$.journalEntryId': pay._id } }).exec()
+    // The invoice's own issue draft, which the attach voids in the same transaction.
+    const own = await made(onDay, october, { status: 'draft', sourceId: inv._id })
+    // The payment's entry is undone already by a posted reversal in a November since closed: the payment's void takes it
+    // with it (#1467 mend), and that is refused while its books are closed.
+    const reversal = await made(later, november, { status: 'posted', reverses: pay._id })
+    await FiscalPeriod.updateOne({ _id: november, orgId: w.orgId }, { $set: { status: 'closed' } }).exec()
+    const left = `${inv.invoiceNumber} is not attached yet (attach it again to finish), and its payments were left as they were: the journal entries it takes back could not be undone`
+
+    const refused = await w.attach(inv._id, cs._id)
+    expect([refused.status, refused.json.code, refused.json.message]).toEqual([409, 'entry_undo_failed', expect.stringContaining(
+      `${left}: ${pay.entryNumber} is undone by its reversal ${reversal.entryNumber}, which goes with it, and ${reversal.entryNumber}'s books are closed: The fiscal period`,
+    )])
+    // Nothing of the finish: its payments, its status, its stock source, and every entry, as they were. Claimed, and its
+    // lease let go: the goods came back already, and the next attach resumes.
+    const after = await w.load(inv._id)
+    expect([after.status, after.payments.map((p: any) => p.origin), after.stockSource?.detectedBy, after.leaseUntil, after.voidingUntil, String(after.cashSaleRef?.cashSaleId)])
+      .toEqual(['paid', ['cash_on_issue'], inv.stockSource?.detectedBy, undefined, undefined, String(cs._id)])
+    expect([(await entry(pay._id)).status, (await entry(own._id)).status, (await entry(reversal._id)).status]).toEqual(['posted', 'draft', 'posted'])
+    expect(await w.stock(w.bolt)).toBe(95)
+
+    // An undo that fails in the machinery's words is said in ours too, never a bare 500.
+    await JournalEntry.updateOne({ _id: reversal._id }, { $set: { status: 'voided' } }).exec()
+    await FiscalPeriod.updateOne({ _id: october, orgId: w.orgId }, { $set: { status: 'closed' } }).exec()
+    await JournalEntry.updateOne({ _id: pay._id }, { $unset: { 'lines.0.accountId': 1 } }).exec()
+    const broken = await w.attach(inv._id, cs._id)
+    expect([broken.status, broken.json]).toEqual([409, { code: 'entry_undo_failed', message: `${left}. Try again in a moment.` }])
+    expect([(await w.load(inv._id)).status, (await entry(own._id)).status, await JournalEntry.countDocuments({ orgId: w.orgId, postingKey: `retired:${pay._id}` })]).toEqual(['paid', 'draft', 0])
+
+    // Mended, the attach resumes and finishes: the payment's entry voided, its own draft too.
+    await FiscalPeriod.updateOne({ _id: october, orgId: w.orgId }, { $set: { status: 'open' } }).exec()
+    const ok = await w.attach(inv._id, cs._id)
+    expect(ok.status).toBe(200)
+    const attached = await w.load(inv._id)
+    expect([attached.payments.map((p: any) => p.origin), attached.stockSource?.detectedBy]).toEqual([['cash_register'], 'cash_sale'])
+    expect([(await entry(pay._id)).status, (await entry(own._id)).status, await w.stock(w.bolt)]).toEqual(['voided', 'voided', 95])
+  }, 60_000)
+
+  it("#1467 mend: its own issue draft posted meanwhile refuses the attach in our words, inside its transaction; voided, the attach finishes", async () => {
+    const w = await world()
+    const cs = await w.cashSale([[w.bolt, 5, 10]])
+    const onDay = new Date(`${DAY}T10:00:00.000Z`)
+    const october = String(await ensureFiscalPeriod(w.orgId, onDay))
+    const inv = await w.invoice([[w.bolt, 1, 10]], { paymentMethod: 'bank_transfer' })
+    const own = await createTestJournalEntry(new Types.ObjectId(w.orgId), new Types.ObjectId(october), new Types.ObjectId(), {
+      date: onDay, sourceModule: 'invoicing', status: 'draft', sourceId: inv._id,
+    } as any)
+    // Posted between the attach's own check (a posted one is refused up front) and its finishing write: before, the
+    // void of a draft that was no draft any more was skipped, and the sale stood in the books twice.
+    const real = (Invoice as any).findOneAndUpdate
+    ;(Invoice as any).findOneAndUpdate = function (filter: any, update: any, opts: any) {
+      if (opts?.session) {
+        ;(Invoice as any).findOneAndUpdate = real
+        return { lean: () => ({ exec: async () => {
+          await JournalEntry.updateOne({ _id: own._id }, { $set: { status: 'posted' } }).exec()
+          return real.call(Invoice, filter, update, opts).lean().exec()
+        } }) }
+      }
+      return real.call(Invoice, filter, update, opts)
+    }
+    let refused
+    try {
+      refused = await w.attach(inv._id, cs._id)
+    } finally {
+      ;(Invoice as any).findOneAndUpdate = real
+    }
+    expect([refused.status, refused.json]).toEqual([409, {
+      code: 'entry_undo_failed',
+      message: `${inv.invoiceNumber} is not attached yet (attach it again to finish), and its payments were left as they were: the journal entries it takes back could not be undone: ${own.entryNumber} was posted meanwhile, and is no draft to void: void it in the journal first.`,
+    }])
+    const after = await w.load(inv._id)
+    expect([after.stockSource?.detectedBy === 'cash_sale', after.leaseUntil, (await JournalEntry.findById(own._id).lean().exec() as any).status]).toEqual([false, undefined, 'posted'])
+
+    // Voided in the journal, the attach finishes.
+    await JournalEntry.updateOne({ _id: own._id }, { $set: { status: 'voided' } }).exec()
+    const ok = await w.attach(inv._id, cs._id)
+    expect([ok.status, (await w.load(inv._id)).stockSource?.detectedBy]).toEqual([200, 'cash_sale'])
+  }, 60_000)
 })

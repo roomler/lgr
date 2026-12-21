@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { allowSalesWithoutPrinter, createTestOrg, createTestUser, createTestContact } from '../helpers/factories'
+import { allowSalesWithoutPrinter, createTestOrg, createTestUser, createTestContact, createTestJournalEntry } from '../helpers/factories'
 import { invoiceController } from 'api/src/invoicing/controllers/invoice.controller'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { convertDraftInvoice } from 'services/biz/doc-import/persist'
@@ -13,7 +13,9 @@ import { unsettledInvoices } from 'services/biz/settlement-backlog'
  *  import: the code this test is written against before the rule existed had no such export. */
 const CARD_ON_ISSUE = 'card_on_issue'
 import { eventBus } from 'services/events/event-bus'
-import { Invoice } from 'db/models'
+import { FiscalPeriod, Invoice, JournalEntry } from 'db/models'
+import { mongoose } from 'db/connection'
+import { ensureFiscalPeriod } from 'services/biz/accounting.service'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
 
@@ -584,5 +586,47 @@ describe('payment methods', () => {
     const cod = await w.pay(id, { date: '2026-10-06', amount: 120, method: 'cash_on_delivery' })
     expect(cod.status).toBe(200)
     expect(cod.json.invoice.status).toBe('paid')
+  })
+})
+
+describe('#1467: a withdrawn payment and the undo of its journal entry are one write', () => {
+  it("an undo that fails leaves the edit and the payment as they were, and says why in our words; mended, the next edit withdraws it", async () => {
+    const w = await world()
+    const id = await w.draft('cash')
+    await w.send(id)
+    const { Types } = mongoose
+    const day = new Date(`${ISSUE_DATE}T10:00:00.000Z`)
+    const later = new Date('2026-11-10T10:00:00.000Z')
+    const period = new Types.ObjectId(String(await ensureFiscalPeriod(w.orgId, day)))
+    const november = new Types.ObjectId(String(await ensureFiscalPeriod(w.orgId, later)))
+    const made = (on: Date, inPeriod: unknown, over: Record<string, unknown>) => createTestJournalEntry(new Types.ObjectId(w.orgId), inPeriod as any, new Types.ObjectId(w.userId), {
+      date: on, sourceModule: 'invoicing', sourceId: id, ...over,
+    } as any)
+    const entry = (je: any) => JournalEntry.findById(je._id).lean().exec() as Promise<any>
+    // The payment's entry, posted, and a posted reversal of it in a November since closed: the payment's undo takes its
+    // reversal with it (#1467 mend), and that is refused while either's books are closed.
+    const pay = await made(day, period, { status: 'posted' })
+    await Invoice.updateOne({ _id: id, 'payments.origin': CASH_ON_ISSUE }, { $set: { 'payments.$.journalEntryId': pay._id } }).exec()
+    const reversal = await made(later, november, { status: 'posted', reverses: pay._id })
+    await FiscalPeriod.updateOne({ _id: november }, { $set: { status: 'closed' } }).exec()
+    const inv = await w.load(id)
+
+    const refused = await w.put(id, { paymentMethod: 'bank_transfer' })
+    expect([refused.status, refused.json.code, refused.json.message]).toEqual([409, 'entry_undo_failed', expect.stringContaining(
+      `${inv.invoiceNumber} was left as it was: the journal entries it takes back could not be undone: ${pay.entryNumber} is undone by its reversal ${reversal.entryNumber}, which goes with it, and ${reversal.entryNumber}'s books are closed: The fiscal period`,
+    )])
+    // The edit, the payment and both entries, as they were: the edit's write and the settlement were one transaction.
+    // Before the mend the method change was kept (bank transfer, paid, the cash row still there) though the answer said
+    // the invoice was left as it was.
+    const kept = await w.load(id)
+    expect([kept.paymentMethod, kept.payments.map((p: any) => [p.amount, p.origin]), kept.amountPaid, kept.amountDue, kept.status])
+      .toEqual(['cash', [[120, CASH_ON_ISSUE]], 120, 0, 'paid'])
+    expect([(await entry(pay)).status, (await entry(reversal)).status]).toEqual(['posted', 'posted'])
+
+    // November reopened, the next edit withdraws the payment, its entry and that entry's reversal with it.
+    await FiscalPeriod.updateOne({ _id: november }, { $set: { status: 'open' } }).exec()
+    const withdrawn = await w.put(id, { paymentMethod: 'bank_transfer' })
+    expect([withdrawn.status, withdrawn.json.invoice.status, withdrawn.json.invoice.paymentMethod]).toEqual([200, 'sent', 'bank_transfer'])
+    expect([(await w.load(id)).payments, (await entry(pay)).status, (await entry(reversal)).status]).toEqual([[], 'voided', 'voided'])
   })
 })

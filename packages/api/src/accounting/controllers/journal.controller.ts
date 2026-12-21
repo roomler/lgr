@@ -3,7 +3,7 @@ import { AppAuthService } from '../auth/app-auth.service.js'
 import { getRepos } from 'services/context'
 import {
   deleteDraftEntry, ensureFiscalPeriod, JournalEntryRefusedError, OriginalHeldError, PeriodClosedError, postJournalEntry,
-  ReversalBeforeOriginalError, voidJournalEntry,
+  ReversalBeforeOriginalError, ReversalFollowsOriginalError, ReversalStandsError, reversedIdOf, voidJournalEntry,
 } from 'services/biz/accounting.service'
 import { nextJournalEntryNumber } from 'services/biz/journal-number'
 import { dateLeavesNumberYear } from 'services/biz/number-year-lock'
@@ -284,6 +284,23 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
       // moment it is made and keeps it when posted, so a draft is held; a posted entry is not edited at all (above).
       const leaves = await dateLeavesNumberYear(orgId, existing.entryNumber, (existing as { date?: unknown }).date, fullBody.date)
       if (leaves) return status(422, leaves)
+      // #1467 mend: a reversal's lines are its original's, swapped (`createReversalEntry`): edited, it would undo what
+      // the original never booked. Its date may move (the post checks it is on or after its original's day).
+      // The web form sends every line back with any edit: lines and totals equal to the stored ones are no edit, and
+      // are dropped, so a date-only save from the form goes through (review 2 of #1468).
+      const reversed = reversedIdOf(existing)
+      if (reversed && sameLinesAndTotals(existing, fullBody)) {
+        delete (fullBody as { lines?: unknown }).lines
+        delete (fullBody as { totalDebit?: unknown }).totalDebit
+        delete (fullBody as { totalCredit?: unknown }).totalCredit
+      }
+      if (reversed && (fullBody.lines !== undefined || fullBody.totalDebit !== undefined || fullBody.totalCredit !== undefined)) {
+        const original = await r.journalEntries.findByIdInOrg(reversed, orgId)
+        return status(409, {
+          code: 'reversal_lines',
+          message: `This entry reverses ${original?.entryNumber ?? 'another entry'}: its lines are that entry's, swapped, and are not edited. Its date may be.`,
+        })
+      }
 
       const { rest, header } = splitHeader(fullBody)
       const body = rest as typeof fullBody
@@ -348,7 +365,13 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
     if ((entry as any).status !== 'draft') return status(400, { message: 'Can only delete draft entries' })
 
     // #1465: a reversal held for it (`original_held`) goes with it, in one transaction: it waited for a post that never comes.
-    if (!(await deleteDraftEntry(orgId, id))) return status(400, { message: 'Can only delete draft entries' })
+    // #1467: and a held reversal itself is not deleted while its original stands: it is posted after it, or goes with it.
+    try {
+      if (!(await deleteDraftEntry(orgId, id))) return status(400, { message: 'Can only delete draft entries' })
+    } catch (err) {
+      if (err instanceof ReversalFollowsOriginalError || err instanceof ReversalStandsError) return status(409, { code: err.code, message: err.message })
+      throw err
+    }
 
     createAuditEntry({ orgId, userId: user.id, action: 'delete', module: 'accounting', entityType: 'journal_entry', entityId: id, entityName: entry.entryNumber })
 
@@ -390,16 +413,38 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
     if ((entry as any).status !== 'posted') return status(400, { message: 'Can only void posted entries' })
 
     let updated
+    const taken: NonNullable<Parameters<typeof voidJournalEntry>[2]> = []
     try {
-      updated = await voidJournalEntry(id)
+      updated = await voidJournalEntry(id, undefined, taken)
     } catch (err) {
-      // #1459: voiding takes the entry out of books someone closed.
-      if (err instanceof PeriodClosedError) return status(409, { code: err.code, message: err.message })
+      // #1459: voiding takes the entry out of books someone closed (its own, or a posted reversal's that goes with it).
+      // #1467: a reversal is not voided on its own while its original is posted: the original's void takes it.
+      if (err instanceof PeriodClosedError || err instanceof ReversalFollowsOriginalError) return status(409, { code: err.code, message: err.message })
       if (err instanceof JournalEntryRefusedError) return status(400, { message: err.message })
       throw err
     }
 
     createAuditEntry({ orgId, userId: user.id, action: 'void', module: 'accounting', entityType: 'journal_entry', entityId: id, entityName: entry.entryNumber })
+    // #1467 mend: the posted reversals voided with it, each its own entry in the trail.
+    for (const reversal of taken) {
+      createAuditEntry({ orgId, userId: user.id, action: 'void', module: 'accounting', entityType: 'journal_entry', entityId: reversal.id, entityName: reversal.entryNumber, correlationId: id })
+    }
 
     return { journalEntry: updated }
   }, { isSignIn: true })
+
+/** Whether a body's lines and totals, where it sends them, are the entry's own: same accounts, debits and credits,
+ * in the same order, to the cent. A line's other fields (its description) are not compared: they are not stored. */
+function sameLinesAndTotals(
+  existing: { lines?: Array<{ accountId?: unknown; debit?: number; credit?: number }>; totalDebit?: number; totalCredit?: number },
+  body: { lines?: Array<{ accountId?: unknown; debit?: number; credit?: number }>; totalDebit?: number; totalCredit?: number },
+): boolean {
+  const cents = (a?: number, b?: number) => Math.abs((a || 0) - (b || 0)) < 0.005
+  if (body.totalDebit !== undefined && !cents(body.totalDebit, existing.totalDebit)) return false
+  if (body.totalCredit !== undefined && !cents(body.totalCredit, existing.totalCredit)) return false
+  if (body.lines === undefined) return true
+  const held = existing.lines ?? []
+  if (body.lines.length !== held.length) return false
+  return body.lines.every((l, i) =>
+    String(l.accountId) === String(held[i]?.accountId) && cents(l.debit, held[i]?.debit) && cents(l.credit, held[i]?.credit))
+}

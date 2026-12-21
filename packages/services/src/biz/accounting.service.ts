@@ -1,3 +1,4 @@
+import type { ClientSession } from 'mongoose'
 import type { Filter, RepositoryRegistry } from 'dal'
 import type { IAccount, IFiscalPeriod, IFiscalYear, IJournalEntry } from 'dal/entities'
 import { getRepos } from '../context.js'
@@ -146,29 +147,129 @@ export class ReversalBeforeOriginalError extends JournalEntryRefusedError {
 }
 
 /**
- * #1465: the reversals held for an entry (`original_held`, `auto-journal.service.ts#createReversalEntry`), which go the
- * way it goes. A draft deleted or voided, or an entry voided, is out of the books for good, and its reversal, posted,
- * would undo what is in none: it was refused for ever, and listed on the journal's banner for ever.
+ * #1467 mend: a reversal never stands without its original, nor stands alone where its original is posted. A reversal
+ * is not deleted while its original stands (posted after it, or goes with it), nor voided on its own while its original
+ * is posted (voiding the original takes it with it). Deleted or voided alone, the original stood undone by nothing.
  */
-const heldFor = (orgId: string, originalId: string): Filter<IJournalEntry> =>
-  ({ orgId, status: 'draft', 'heldBack.code': 'original_held', 'heldBack.originalId': originalId })
+export class ReversalFollowsOriginalError extends JournalEntryRefusedError {
+  readonly code = 'reversal_follows_original'
+}
+
+/**
+ * #1467 mend: a draft is not deleted while a reversal of it stands posted (made before #1467's order check, or posted by
+ * hand before it). Deleted, its reversal would undo in the books what is in none (a receipt's inventory reverted, −10).
+ */
+export class ReversalStandsError extends JournalEntryRefusedError {
+  readonly code = 'reversal_stands'
+}
+
+/**
+ * The posting key of the reversal that undoes a withdrawn payment's entry in a closed period, before the entry's id
+ * (`retired:<id>`, `cash-settlement.service.ts#retireJournalEntry`).
+ */
+export const RETIRED = 'retired:'
+
+/**
+ * #1467: the reversals of an entry, by each link a reversal carries: `reverses` (#1467, on every reversal
+ * `createReversalEntry` makes), `heldBack.originalId` (one held for a held original before #1467) and the key of a
+ * withdrawn payment's (`retired:<id>`). Each branch names the org, so each reads its own index.
+ */
+const reversalsOf = (orgId: string, originalId: string): Filter<IJournalEntry> => ({
+  $or: [{ orgId, reverses: originalId }, { orgId, 'heldBack.originalId': originalId }, { orgId, postingKey: `${RETIRED}${originalId}` }],
+})
+/**
+ * #1465: the reversals held for an entry, which go the way it goes (#1467: of either kind, `original_held` or a withdrawn
+ * payment's held `period_closed`). A draft deleted or voided, or an entry voided, is out of the books for good, and its
+ * reversal, posted, would undo what is in none: it was refused for ever, and listed on the journal's banner for ever.
+ */
+const heldFor = (orgId: string, originalId: string): Filter<IJournalEntry> => ({ orgId, status: 'draft', ...reversalsOf(orgId, originalId) })
 /** What a void writes. */
 const VOIDED: Partial<IJournalEntry> = { status: 'voided' }
 
-/** A draft voided with the reversals held for it, in one transaction (#1465). False when it is no draft (any more). */
-export async function voidDraftEntry(orgId: string, entryId: string, repos?: RepositoryRegistry): Promise<boolean> {
-  const r = repos ?? getRepos()
-  return inTransaction(async session => {
-    const voided = await r.journalEntries.updateInOrg(entryId, orgId, VOIDED, { status: 'draft' }, { session })
-    if (voided) await r.journalEntries.updateMany(heldFor(orgId, entryId), VOIDED, { session })
-    return !!voided
-  })
+/** The id of the entry a reversal reverses, by whichever link it carries (`reversalsOf`), or undefined when it is none. */
+export function reversedIdOf(entry: Pick<IJournalEntry, 'reverses' | 'heldBack' | 'postingKey'>): string | undefined {
+  const key = String(entry.postingKey ?? '')
+  const id = entry.reverses ?? entry.heldBack?.originalId ?? (key.startsWith(RETIRED) ? key.slice(RETIRED.length) : undefined)
+  return id ? String(id) : undefined
 }
 
-/** A draft deleted with the reversals held for it, in one transaction (#1465). False when it is no draft (any more). */
+/** The entry a reversal reverses (`reversedIdOf`), or null when it is none. */
+async function originalOf(entry: IJournalEntry, r: RepositoryRegistry, session?: ClientSession): Promise<IJournalEntry | null> {
+  const id = reversedIdOf(entry)
+  return id ? r.journalEntries.findByIdInOrg(id, entry.orgId, session ? { session } : undefined) : null
+}
+
+/** A posted entry's balances taken back, in the session. */
+async function unpostBalancesIn(entry: IJournalEntry, session: ClientSession, r: RepositoryRegistry): Promise<void> {
+  const effects = balanceEffects(entry, await accountsOf(entry, r))
+  await r.accounts.adjustBalances(entry.orgId, Object.fromEntries(Object.entries(effects).map(([id, amount]) => [id, -amount])), { session })
+}
+
+/**
+ * #1465, #1467 mend: an entry's reversals go with it, inside the caller's transaction, whatever state they are in: a
+ * draft, held or not, is voided; a posted one is voided too, its balances with it, when its period is open, and the whole
+ * void is refused when it is closed (`PeriodClosedError`, naming both): the books hold the two or neither. Returns the
+ * posted ones voided.
+ */
+async function reversalsGoWithIn(entry: IJournalEntry, session: ClientSession, r: RepositoryRegistry): Promise<IJournalEntry[]> {
+  await r.journalEntries.updateMany(heldFor(entry.orgId, entry.id), VOIDED, { session })
+  const posted = await r.journalEntries.findMany({ status: 'posted', ...reversalsOf(entry.orgId, entry.id) }, undefined, { session })
+  for (const reversal of posted) {
+    const closed = await closedPeriodReason(entry.orgId, reversal.date, r)
+    if (closed) throw new PeriodClosedError(`${entry.entryNumber} is undone by its reversal ${reversal.entryNumber}, which goes with it, and ${reversal.entryNumber}'s books are closed: ${closed}`)
+    const voided = await r.journalEntries.updateInOrg(reversal.id, entry.orgId, VOIDED, { status: 'posted' }, { session })
+    if (voided) await unpostBalancesIn(reversal, session, r)
+  }
+  return posted
+}
+
+/**
+ * A draft voided with its reversals (`reversalsGoWithIn`), inside the caller's transaction (#1465, #1467: the write that
+ * takes back what it was for, a payment or an invoice's own posting, is in the same one). False when it is no draft (any
+ * more).
+ */
+export async function voidDraftIn(orgId: string, entryId: string, session: ClientSession, r: RepositoryRegistry = getRepos()): Promise<boolean> {
+  const voided = await r.journalEntries.updateInOrg(entryId, orgId, VOIDED, { status: 'draft' }, { session })
+  if (voided) await reversalsGoWithIn(voided, session, r)
+  return !!voided
+}
+
+/**
+ * #1467 mend: a draft the caller must see gone (an invoice's own issue draft, as it is attached to a cash sale), voided
+ * inside its transaction. One voided meanwhile is gone already; one posted meanwhile refuses the whole write: left
+ * standing, the books would count the sale twice, its own posting and the cash sale's.
+ */
+export async function voidDraftOrRefuse(orgId: string, entryId: string, session: ClientSession, r: RepositoryRegistry = getRepos()): Promise<void> {
+  if (await voidDraftIn(orgId, entryId, session, r)) return
+  const now = await r.journalEntries.findByIdInOrg(entryId, orgId, { session })
+  if (now && now.status !== 'voided') {
+    throw new JournalEntryRefusedError(`${now.entryNumber} was ${now.status} meanwhile, and is no draft to void: void it in the journal first.`)
+  }
+}
+
+/** A draft voided with the reversals held for it, in one transaction (#1465). False when it is no draft (any more). */
+export async function voidDraftEntry(orgId: string, entryId: string, repos?: RepositoryRegistry): Promise<boolean> {
+  return inTransaction(session => voidDraftIn(orgId, entryId, session, repos ?? getRepos()))
+}
+
+/**
+ * A draft deleted with the reversals held for it, in one transaction (#1465). False when it is no draft (any more).
+ * #1467: a reversal itself, held or not, is refused while its original stands (`ReversalFollowsOriginalError`), and so
+ * is an original while a reversal of it stands posted (`ReversalStandsError`).
+ */
 export async function deleteDraftEntry(orgId: string, entryId: string, repos?: RepositoryRegistry): Promise<boolean> {
   const r = repos ?? getRepos()
   return inTransaction(async session => {
+    const entry = await r.journalEntries.findByIdInOrg(entryId, orgId, { session })
+    if (entry?.status !== 'draft') return false
+    const original = await originalOf(entry, r, session)
+    if (original && original.status !== 'voided') {
+      throw new ReversalFollowsOriginalError(`This entry reverses ${original.entryNumber}, which stands: it is posted after ${original.entryNumber}, or goes with it when ${original.entryNumber} is voided or deleted, never alone.`)
+    }
+    const posted = await r.journalEntries.findOne({ status: 'posted', ...reversalsOf(orgId, entryId) }, { session })
+    if (posted) {
+      throw new ReversalStandsError(`${entry.entryNumber} is undone by its reversal ${posted.entryNumber}, which is posted: post ${entry.entryNumber}, which ${posted.entryNumber} then undoes, or void ${posted.entryNumber} first.`)
+    }
     const deleted = await r.journalEntries.deleteInOrg(entryId, orgId, { status: 'draft' }, { session })
     if (deleted) await r.journalEntries.deleteMany(heldFor(orgId, entryId), { session })
     return deleted
@@ -250,11 +351,17 @@ export async function postJournalEntry(entryId: string, userId: string, repos?: 
   // #1459: never into a closed or locked period or year.
   const closed = await closedPeriodReason(entry.orgId, entry.date, r)
   if (closed) throw new PeriodClosedError(closed)
-  // #1459: a reversal held for its original waits until the original is posted.
-  if (entry.heldBack?.code === 'original_held') {
-    const original = entry.heldBack.originalId ? await r.journalEntries.findByIdInOrg(String(entry.heldBack.originalId), entry.orgId) : null
+  // #1459: a reversal held for its original waits until the original is posted. #1467 mend: any reversal, by any link
+  // (`reversedIdOf`), held or a plain draft: posted first, it undid in the books what was not in them (a receipt's
+  // inventory reverted, then the original deleted: −10).
+  const originalId = reversedIdOf(entry)
+  if (originalId) {
+    const original = await r.journalEntries.findByIdInOrg(originalId, entry.orgId)
     if (original?.status !== 'posted') {
-      throw new OriginalHeldError(`This entry reverses ${original?.entryNumber ?? 'an entry'}, which is not posted: post ${original?.entryNumber ?? 'it'} first.`)
+      const name = original?.entryNumber ?? 'an entry'
+      throw new OriginalHeldError(original?.status === 'voided'
+        ? `This entry reverses ${name}, which is voided: there is nothing in the books for it to undo.`
+        : `This entry reverses ${name}, which is not posted: post ${original?.entryNumber ?? 'it'} first.`)
     }
     // #1465: and after it. The original, a draft until now, may have been dated again; days in the org's zone, as the
     // reports read both.
@@ -266,11 +373,14 @@ export async function postJournalEntry(entryId: string, userId: string, repos?: 
   }
 
   // Claimed before the balances move: of two posts at once, one moves them and the other is refused. An automatic
-  // posting held as a draft (`heldBack`) is held no more.
+  // posting held as a draft (`heldBack`) is held no more. #1467: a reversal held for its original before `reverses` was
+  // written keeps the link `heldBack` held, so its original's void still sees it posted.
+  const original = entry.heldBack?.code === 'original_held' && !entry.reverses ? entry.heldBack.originalId : undefined
   const updated = await r.journalEntries.updateInOrg(entryId, entry.orgId, {
     status: 'posted',
     postedBy: userId,
     postedAt: new Date(),
+    ...(original ? { reverses: original } : {}),
   } as any, { status: 'draft' }, { unset: ['heldBack'] })
   if (!updated) throw new JournalEntryRefusedError('Only draft entries can be posted')
 
@@ -280,31 +390,58 @@ export async function postJournalEntry(entryId: string, userId: string, repos?: 
   return updated
 }
 
-export async function voidJournalEntry(entryId: string, repos?: RepositoryRegistry): Promise<IJournalEntry> {
+/**
+ * A posted entry voided by hand, in one transaction with its reversals (`voidPostedIn`). `taken` receives the posted
+ * reversals voided with it, for the caller's audit.
+ */
+export async function voidJournalEntry(entryId: string, repos?: RepositoryRegistry, taken?: IJournalEntry[]): Promise<IJournalEntry> {
   const r = repos ?? getRepos()
   const entry = await r.journalEntries.findById(entryId)
   if (!entry) throw new Error('Journal entry not found')
   if (entry.status !== 'posted') throw new JournalEntryRefusedError('Only posted entries can be voided')
   // #1459: voiding takes an entry out of the books it is in, so a closed period refuses it as it refuses a post. A
-  // reversal dated into an open period undoes it there (`auto-journal.service.ts#createReversalEntry`).
+  // reversal dated into an open period undoes it there (`auto-journal.service.ts#createReversalEntry`). #1467 mend: a
+  // posted reversal would go with it, and the refusal names it.
   const closed = await closedPeriodReason(entry.orgId, entry.date, r)
-  if (closed) throw new PeriodClosedError(closed)
+  if (closed) {
+    const reversal = await r.journalEntries.findOne({ status: 'posted', ...reversalsOf(entry.orgId, entry.id) })
+    throw new PeriodClosedError(reversal
+      ? `${entry.entryNumber} and its reversal ${reversal.entryNumber}, which goes with it, are voided together, and ${entry.entryNumber}'s books are closed: ${closed}`
+      : closed)
+  }
 
-  const effects = balanceEffects(entry, await accountsOf(entry, r))
-
-  // #1465: a reversal still held for it (made while it was held, `original_held`) goes with it, in the same transaction:
-  // posted, it would undo what is in the books no more.
   const updated = await inTransaction(async session => {
-    const voided = await r.journalEntries.updateInOrg(entryId, entry.orgId, VOIDED, { status: 'posted' }, { session })
-    if (voided) await r.journalEntries.updateMany(heldFor(entry.orgId, entryId), VOIDED, { session })
-    return voided
+    const out = await voidPostedIn(entry, session, r)
+    taken?.splice(0, taken.length, ...out.reversals)
+    return out.voided
   })
-  if (!updated) throw new JournalEntryRefusedError('Only posted entries can be voided')
-
-  await r.accounts.adjustBalances(entry.orgId, Object.fromEntries(Object.entries(effects).map(([id, amount]) => [id, -amount])))
-
-  logger.info({ entryId, entryNumber: entry.entryNumber }, 'Journal entry voided')
+  logger.info({ entryId, entryNumber: entry.entryNumber, reversals: taken?.map(e => e.entryNumber) }, 'Journal entry voided')
   return updated
+}
+
+/**
+ * A posted entry voided inside the caller's transaction, its balances with it (#1467: a withdrawn payment's entry in the
+ * write that withdraws it). The caller has checked its period is open (`closedPeriodReason`). #1467 mend, one rule: a
+ * reversal never stands without its original.
+ *
+ * - A reversal is refused on its own while its original is posted (`ReversalFollowsOriginalError`): voiding the original
+ *   takes it with it. Voided alone, the original stood undone by nothing.
+ * - Its reversals go with it (`reversalsGoWithIn`): a draft, held or not, and a posted one with its balances, or the
+ *   whole void is refused when that one's period is closed. Before, a posted reversal refused the void until it was
+ *   voided first, by hand, and so for a while stood alone.
+ */
+export async function voidPostedIn(
+  entry: IJournalEntry, session: ClientSession, r: RepositoryRegistry = getRepos(),
+): Promise<{ voided: IJournalEntry; reversals: IJournalEntry[] }> {
+  const original = await originalOf(entry, r, session)
+  if (original?.status === 'posted') {
+    throw new ReversalFollowsOriginalError(`This entry reverses ${original.entryNumber}, which is posted: void ${original.entryNumber}, which takes this entry with it.`)
+  }
+  const voided = await r.journalEntries.updateInOrg(entry.id, entry.orgId, VOIDED, { status: 'posted' }, { session })
+  if (!voided) throw new JournalEntryRefusedError('Only posted entries can be voided')
+  await unpostBalancesIn(entry, session, r)
+  const reversals = await reversalsGoWithIn(entry, session, r)
+  return { voided, reversals }
 }
 
 export interface TrialBalanceRow {
