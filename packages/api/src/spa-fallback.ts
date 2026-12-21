@@ -241,6 +241,12 @@ export function spaErrorHandler(given?: OneSpaShell | Record<string, never> | nu
       set.status = 422
       return err.toBody()
     }
+    // #1467: a document write whose journal entries' undo failed, and so was not made (`cash-settlement.service.ts`,
+    // `writeWithUndo`): the cash settlement of an edit or an issue, and an invoice attached to a cash sale.
+    if (err?.name === 'EntryUndoError') {
+      set.status = 409
+      return { code: 'entry_undo_failed', message: err.message }
+    }
     // FR-20.81 (P3-6d): a legal number asked for while the series wait for the site's last numbers.
     if (err?.name === 'SeriesFrozenError') {
       set.status = 409

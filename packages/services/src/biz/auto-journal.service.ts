@@ -12,6 +12,7 @@ import { nextJournalEntryNumber } from './journal-number.js'
 import { keptByMethod, posRowSign, type MethodTotals } from './cash-register/counting.js'
 import { logger } from '../logger/logger.js'
 import { returnLeavesWarehouse } from 'config/movement-warehouses'
+import type { ClientSession } from 'mongoose'
 import type { RepositoryRegistry } from 'dal'
 import type { IJournalEntry } from 'dal/entities'
 
@@ -42,6 +43,11 @@ interface JournalRef {
  */
 export interface PostingOptions {
   postingKey?: string
+  /**
+   * #1467: made inside the caller's transaction (a withdrawn payment's reversal, in the write that withdraws it). The
+   * key's entry is looked for first: a duplicate key inside a transaction aborts it, and `inTransaction` runs it again.
+   */
+  session?: ClientSession
 }
 
 /** The duplicate key of `{ orgId, postingKey }`: the driver's, or the repository's `DuplicateError`. */
@@ -71,12 +77,16 @@ async function heldIfClosed(repos: RepositoryRegistry, orgId: string, data: Reco
 
 /** The entry, made once per posting key (see `PostingOptions`). */
 async function createPostingEntry(repos: RepositoryRegistry, orgId: string, posted: Record<string, unknown>, opts: PostingOptions): Promise<any> {
-  const { postingKey } = opts
+  const { postingKey, session } = opts
+  if (session && postingKey) {
+    const made = await repos.journalEntries.findOne({ orgId, postingKey }, { session })
+    if (made) return made
+  }
   const data = await heldIfClosed(repos, orgId, posted)
   try {
-    return await repos.journalEntries.create({ ...data, ...(postingKey ? { postingKey } : {}) } as any)
+    return await repos.journalEntries.create({ ...data, ...(postingKey ? { postingKey } : {}) } as any, { session })
   } catch (e) {
-    if (postingKey && isPostingKeyTaken(e)) {
+    if (postingKey && !session && isPostingKeyTaken(e)) {
       const made = await repos.journalEntries.findOne({ orgId, postingKey })
       if (made) return made
     }
@@ -517,6 +527,8 @@ export async function createReversalEntry(
     createdBy: reversal.createdBy,
     ...(posted ? { postedBy: reversal.createdBy, postedAt: new Date() } : {}),
     ...held,
+    // #1467: whatever it is in, it names what it reverses: posted, it refuses its original's void; held, it goes with it.
+    reverses: entry.id,
   }, opts)
 }
 

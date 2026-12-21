@@ -177,6 +177,8 @@ export interface IJournalEntry extends TenantEntity {
    * that is held itself (`original_held`, `originalId` that entry).
    */
   heldBack?: { code: 'period_closed' | 'original_held'; reason: string; at: Date; originalId?: string }
+  /** #1467: the entry this one reverses (`createReversalEntry`), whatever state either is in. */
+  reverses?: string
 }
 
 // ── FixedAsset ──

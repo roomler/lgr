@@ -413,4 +413,54 @@ describe('attaching an invoice to the cash sale of its day', () => {
     const held = await reversalOf(second.pay._id)
     expect([(await entry(second.pay._id)).status, held?.status, held?.heldBack?.code]).toEqual(['posted', 'draft', 'period_closed'])
   }, 60_000)
+
+  it("#1467: an undo that fails leaves the invoice as it was, claimed and free to resume, and says why in our words; resumed, it attaches", async () => {
+    const w = await world()
+    const cs = await w.cashSale([[w.bolt, 5, 10]])
+    const onDay = new Date(`${DAY}T10:00:00.000Z`)
+    const october = String(await ensureFiscalPeriod(w.orgId, onDay))
+    const entry = (id: unknown) => JournalEntry.findById(id).lean().exec() as Promise<any>
+    const made = (over: Record<string, unknown>) => createTestJournalEntry(new Types.ObjectId(w.orgId), new Types.ObjectId(october), new Types.ObjectId(), {
+      date: onDay, sourceModule: 'invoicing', ...over,
+    } as any)
+    const inv = await w.invoice([[w.bolt, 1, 10]], { paymentMethod: 'cash' })
+    const pay = await made({ status: 'posted', sourceId: inv._id })
+    await Invoice.updateOne({ _id: inv._id, 'payments.origin': 'cash_on_issue' }, { $set: { 'payments.$.journalEntryId': pay._id } }).exec()
+    // The invoice's own issue draft, which the attach voids in the same transaction.
+    const own = await made({ status: 'draft', sourceId: inv._id })
+    // The payment's entry is already undone by a posted reversal: voided too, it would be undone twice (#1467).
+    const reversal = await made({ status: 'posted', reverses: pay._id })
+
+    const refused = await w.attach(inv._id, cs._id)
+    expect([refused.status, refused.json]).toEqual([409, {
+      code: 'entry_undo_failed',
+      message: `${inv.invoiceNumber} was left as it was: the journal entries it takes back could not be undone: ${pay.entryNumber} is undone by its reversal ${reversal.entryNumber}, which is posted: void ${reversal.entryNumber} first, then ${pay.entryNumber}.`,
+    }])
+    // Nothing of the finish: its payments, its status, its stock source, and every entry, as they were. Claimed, and its
+    // lease let go: the goods came back already, and the next attach resumes.
+    const after = await w.load(inv._id)
+    expect([after.status, after.payments.map((p: any) => p.origin), after.stockSource?.detectedBy, after.leaseUntil, after.voidingUntil, String(after.cashSaleRef?.cashSaleId)])
+      .toEqual(['paid', ['cash_on_issue'], inv.stockSource?.detectedBy, undefined, undefined, String(cs._id)])
+    expect([(await entry(pay._id)).status, (await entry(own._id)).status, (await entry(reversal._id)).status]).toEqual(['posted', 'draft', 'posted'])
+    expect(await w.stock(w.bolt)).toBe(95)
+
+    // An undo that fails in the machinery's words is said in ours too, never a bare 500.
+    await JournalEntry.updateOne({ _id: reversal._id }, { $set: { status: 'voided' } }).exec()
+    await FiscalPeriod.updateOne({ _id: october, orgId: w.orgId }, { $set: { status: 'closed' } }).exec()
+    await JournalEntry.updateOne({ _id: pay._id }, { $unset: { 'lines.0.accountId': 1 } }).exec()
+    const broken = await w.attach(inv._id, cs._id)
+    expect([broken.status, broken.json]).toEqual([409, {
+      code: 'entry_undo_failed',
+      message: `${inv.invoiceNumber} was left as it was: the journal entries it takes back could not be undone. Try again in a moment.`,
+    }])
+    expect([(await w.load(inv._id)).status, (await entry(own._id)).status, await JournalEntry.countDocuments({ orgId: w.orgId, postingKey: `retired:${pay._id}` })]).toEqual(['paid', 'draft', 0])
+
+    // Mended, the attach resumes and finishes: the payment's entry voided, its own draft too.
+    await FiscalPeriod.updateOne({ _id: october, orgId: w.orgId }, { $set: { status: 'open' } }).exec()
+    const ok = await w.attach(inv._id, cs._id)
+    expect(ok.status).toBe(200)
+    const attached = await w.load(inv._id)
+    expect([attached.payments.map((p: any) => p.origin), attached.stockSource?.detectedBy]).toEqual([['cash_register'], 'cash_sale'])
+    expect([(await entry(pay._id)).status, (await entry(own._id)).status, await w.stock(w.bolt)]).toEqual(['voided', 'voided', 95])
+  }, 60_000)
 })

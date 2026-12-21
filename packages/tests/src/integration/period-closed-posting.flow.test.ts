@@ -34,6 +34,9 @@ import { Account, FiscalPeriod, FiscalYear, Journal, JournalEntry, Org, PostingJ
  *   a closed period's entry by a reversal dated today instead (held if today's period is closed).
  * - #1465: **a draft made by hand takes its day's period**, whatever its body names; **a reversal held for an entry
  *   follows it** (deleted with its deleted draft, voided with it voided), and **posts only on or after its day**.
+ * - #1467: **an entry is never undone twice**: its void is refused while a reversal of it stands posted (void the
+ *   reversal first), a held reversal of either kind (`original_held`, a withdrawn payment's `retired:`) is voided with
+ *   it, and a held reversal is not deleted alone while its original stands.
  *
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
@@ -100,7 +103,7 @@ async function world() {
     await FiscalYear.updateOne({ _id: period.fiscalYearId, orgId }, { $set: { status } }).exec()
   }
   const entry = (id: unknown) => JournalEntry.findById(id).lean().exec() as Promise<any>
-  return { org, orgId, user, customer, main, bolt, cash, receivable, revenue, cashJ, november: String(november), now: String(now), call, setPeriod, setYear, entry }
+  return { org, orgId, user, customer, main, bolt, cash, receivable, revenue, inventory, cashJ, november: String(november), now: String(now), call, setPeriod, setYear, entry }
 }
 
 type World = Awaited<ReturnType<typeof world>>
@@ -394,18 +397,18 @@ describe('#1459: an automatic posting into a closed period waits as a draft, wit
   })
 })
 
-describe('#1465: the reversal held for an entry follows it', () => {
-  /** A November valuation held in its closed period, and its reversal held for it in an open December, on `day`. */
-  async function heldPair(w: World, day = '2026-12-05') {
-    const movement = (n: number) => ({ id: new mongoose.Types.ObjectId().toString(), type: 'receipt', movementNumber: `MV-${n}`, toWarehouseId: String(w.main._id), createdBy: String(w.user._id) })
-    await w.setPeriod(w.november, 'closed')
-    const original: any = await createMovementValuationEntry(w.orgId, movement(1), [{ productId: String(w.bolt._id), quantity: 2, unitCost: 5 }], new Date('2026-11-20T10:00:00.000Z'))
-    const reversal: any = await createMovementReversalEntry(w.orgId, { ...movement(2), date: new Date(`${day}T10:00:00.000Z`) }, original)
-    expect([(await w.entry(original.id)).heldBack?.code, (await w.entry(reversal.id)).heldBack?.code]).toEqual(['period_closed', 'original_held'])
-    return { original, reversal }
-  }
-  const banner = async (w: World) => (await w.call('GET', '/accounting/journal/postings')).json
+/** A November valuation held in its closed period, and its reversal held for it in an open December, on `day`. */
+async function heldPair(w: World, day = '2026-12-05') {
+  const movement = (n: number) => ({ id: new mongoose.Types.ObjectId().toString(), type: 'receipt', movementNumber: `MV-${n}`, toWarehouseId: String(w.main._id), createdBy: String(w.user._id) })
+  await w.setPeriod(w.november, 'closed')
+  const original: any = await createMovementValuationEntry(w.orgId, movement(1), [{ productId: String(w.bolt._id), quantity: 2, unitCost: 5 }], new Date('2026-11-20T10:00:00.000Z'))
+  const reversal: any = await createMovementReversalEntry(w.orgId, { ...movement(2), date: new Date(`${day}T10:00:00.000Z`) }, original)
+  expect([(await w.entry(original.id)).heldBack?.code, (await w.entry(reversal.id)).heldBack?.code]).toEqual(['period_closed', 'original_held'])
+  return { original, reversal }
+}
+const banner = async (w: World) => (await w.call('GET', '/accounting/journal/postings')).json
 
+describe('#1465: the reversal held for an entry follows it', () => {
   it('its original draft deleted by hand: the reversal is deleted with it, and the banner lists neither', async () => {
     const w = await world()
     const { original, reversal } = await heldPair(w)
@@ -453,5 +456,161 @@ describe('#1465: the reversal held for an entry follows it', () => {
     // Dated on its original's day, it posts.
     expect((await w.call('PUT', `/accounting/journal/${reversal.id}`, { date: '2026-12-10' })).status).toBe(200)
     expect((await w.call('POST', `/accounting/journal/${reversal.id}/post`)).status).toBe(200)
+  })
+})
+
+/** What the books hold on `account`: its posted lines, debit less credit, as every report reads them. */
+async function booked(w: World, account: any): Promise<number> {
+  const entries: any[] = await JournalEntry.find({ orgId: w.org._id, status: 'posted' }).lean().exec()
+  const lines = entries.flatMap(e => e.lines).filter((l: any) => String(l.accountId) === String(account._id))
+  return Math.round(lines.reduce((sum: number, l: any) => sum + l.baseDebit - l.baseCredit, 0) * 100) / 100
+}
+
+describe('#1467: an entry is never undone twice', () => {
+  /** A counter payment's entry of 12 on cash, posted on `date` (what `payment.recorded` makes). */
+  const payment = (w: World, date: string) => createPaymentJournalEntry(w.orgId, {
+    id: new mongoose.Types.ObjectId().toString(), direction: 'outgoing', type: 'invoice', invoiceNumber: 'INV-9', contactId: String(w.customer._id),
+    currency: 'EUR', exchangeRate: 1, createdBy: String(w.user._id),
+  }, { amount: 12, method: 'cash', date: new Date(date) }, { receivableAccountId: String(w.receivable._id) }, { journalId: String(w.cashJ._id) }, true) as Promise<any>
+  const retiredOf = (w: World, id: unknown) => JournalEntry.findOne({ orgId: w.org._id, postingKey: `retired:${id}` }).lean().exec() as Promise<any>
+
+  it("a held reversal posted after its original: the original's void is refused in our words while it stands; the reversal voided first, the original voids (inventory 0, never −10)", async () => {
+    const w = await world()
+    const { original, reversal } = await heldPair(w)
+    await w.setPeriod(w.november, 'open')
+    expect((await w.call('POST', `/accounting/journal/${original.id}/post`)).status).toBe(200)
+    expect((await w.call('POST', `/accounting/journal/${reversal.id}/post`)).status).toBe(200)
+    expect([String((await w.entry(reversal.id)).reverses), await booked(w, w.inventory)]).toEqual([String(original.id), 0])
+
+    const refused = await w.call('POST', `/accounting/journal/${original.id}/void`)
+    expect([refused.status, refused.json]).toEqual([409, {
+      code: 'reversal_posted',
+      message: `${original.entryNumber} is undone by its reversal ${reversal.entryNumber}, which is posted: void ${reversal.entryNumber} first, then ${original.entryNumber}.`,
+    }])
+    expect([(await w.entry(original.id)).status, await booked(w, w.inventory)]).toEqual(['posted', 0])
+
+    expect((await w.call('POST', `/accounting/journal/${reversal.id}/void`)).status).toBe(200)
+    expect(await booked(w, w.inventory)).toBe(10)
+    expect((await w.call('POST', `/accounting/journal/${original.id}/void`)).status).toBe(200)
+    expect(await booked(w, w.inventory)).toBe(0)
+  })
+
+  it('a reversal held before #1467, linked by `heldBack.originalId` alone, keeps the link once posted: its original\'s void is still refused', async () => {
+    const w = await world()
+    const { original, reversal } = await heldPair(w)
+    await JournalEntry.updateOne({ _id: reversal.id }, { $unset: { reverses: 1 } }).exec()
+    await w.setPeriod(w.november, 'open')
+    expect((await w.call('POST', `/accounting/journal/${original.id}/post`)).status).toBe(200)
+    expect((await w.call('POST', `/accounting/journal/${reversal.id}/post`)).status).toBe(200)
+    const stored = await w.entry(reversal.id)
+    expect([stored.heldBack, String(stored.reverses)]).toEqual([undefined, String(original.id)])
+    const refused = await w.call('POST', `/accounting/journal/${original.id}/void`)
+    expect([refused.status, refused.json.code, await booked(w, w.inventory)]).toEqual([409, 'reversal_posted', 0])
+  })
+
+  it("a withdrawn payment's `retired:` reversal: posted, it refuses its original's void once the period reopens (cash 0, never −12); held, it is voided with it", async () => {
+    const w = await world()
+    // Posted: the payment's period closed, today's open.
+    const first = await payment(w, '2026-11-20T10:00:00.000Z')
+    await w.setPeriod(w.november, 'closed')
+    await retireAutomaticPayments([{ journalEntryId: first.id }])
+    const posted = await retiredOf(w, first.id)
+    expect([posted.status, String(posted.reverses), await booked(w, w.cash)]).toEqual(['posted', String(first.id), 0])
+    // As #1465 made it, linked by its key alone: the refusal reads the key too.
+    await JournalEntry.updateOne({ _id: posted._id }, { $unset: { reverses: 1 } }).exec()
+    await w.setPeriod(w.november, 'open')
+    const refused = await w.call('POST', `/accounting/journal/${first.id}/void`)
+    expect([refused.status, refused.json]).toEqual([409, {
+      code: 'reversal_posted',
+      message: `${first.entryNumber} is undone by its reversal ${posted.entryNumber}, which is posted: void ${posted.entryNumber} first, then ${first.entryNumber}.`,
+    }])
+    expect([(await w.entry(first.id)).status, await booked(w, w.cash)]).toEqual(['posted', 0])
+
+    // Held: today's period closed too, its reversal waits (`period_closed`); the payment's period reopened, the payment
+    // voided by hand takes its held reversal with it.
+    const second = await payment(w, '2026-11-21T10:00:00.000Z')
+    await w.setPeriod(w.november, 'closed')
+    await w.setPeriod(w.now, 'closed')
+    await retireAutomaticPayments([{ journalEntryId: second.id }])
+    const held = await retiredOf(w, second.id)
+    expect([held.status, held.heldBack?.code, await booked(w, w.cash)]).toEqual(['draft', 'period_closed', 12])
+    await w.setPeriod(w.november, 'open')
+    expect((await w.call('POST', `/accounting/journal/${second.id}/void`)).status).toBe(200)
+    expect([(await w.entry(held._id)).status, await booked(w, w.cash), (await banner(w)).held]).toEqual(['voided', 0, 0])
+  })
+
+  it("a reverted movement's reversal posted beside its posted original, in an open period: the original's void is refused the same way", async () => {
+    const w = await world()
+    const movement = (n: number) => ({ id: new mongoose.Types.ObjectId().toString(), type: 'receipt', movementNumber: `MV-${n}`, toWarehouseId: String(w.main._id), createdBy: String(w.user._id) })
+    const original: any = await createMovementValuationEntry(w.orgId, movement(1), [{ productId: String(w.bolt._id), quantity: 2, unitCost: 5 }], new Date('2026-11-20T10:00:00.000Z'))
+    const reversal: any = await createMovementReversalEntry(w.orgId, { ...movement(2), date: new Date('2026-11-25T10:00:00.000Z') }, original)
+    expect([(await w.entry(original.id)).status, (await w.entry(reversal.id)).status, await booked(w, w.inventory)]).toEqual(['posted', 'posted', 0])
+    const refused = await w.call('POST', `/accounting/journal/${original.id}/void`)
+    expect([refused.status, refused.json.code, (await w.entry(original.id)).status, await booked(w, w.inventory)]).toEqual([409, 'reversal_posted', 'posted', 0])
+  })
+
+  it('a held reversal is not deleted alone while its original stands, of either kind; its original deleted, it goes with it', async () => {
+    const w = await world()
+    const { original, reversal } = await heldPair(w)
+    const refused = await w.call('DELETE', `/accounting/journal/${reversal.id}`)
+    expect([refused.status, refused.json]).toEqual([409, {
+      code: 'reversal_follows_original',
+      message: `This entry reverses ${original.entryNumber}, which stands: it is posted after ${original.entryNumber}, or goes with it when ${original.entryNumber} is voided or deleted, never alone.`,
+    }])
+    expect((await w.entry(reversal.id)).status).toBe('draft')
+
+    // A withdrawn payment's, held for today's closed period while the payment stands posted in a closed November.
+    await w.setPeriod(w.november, 'open')
+    const paid = await payment(w, '2026-11-20T10:00:00.000Z')
+    await w.setPeriod(w.november, 'closed')
+    await w.setPeriod(w.now, 'closed')
+    await retireAutomaticPayments([{ journalEntryId: paid.id }])
+    const held = await retiredOf(w, paid.id)
+    const refusedToo = await w.call('DELETE', `/accounting/journal/${held._id}`)
+    expect([refusedToo.status, refusedToo.json.code, (await w.entry(held._id)).status]).toEqual([409, 'reversal_follows_original', 'draft'])
+
+    expect((await w.call('DELETE', `/accounting/journal/${original.id}`)).status).toBe(200)
+    expect([await w.entry(original.id), await w.entry(reversal.id)]).toEqual([null, null])
+  })
+
+  it("an entry of another org that names this one by every link is never touched by its delete or void", async () => {
+    const w = await world()
+    const other = await world()
+    const deleted = await handDraft(w, '2026-12-07')
+    const voided = await handDraft(w, '2026-12-08')
+    // Ids are unique across orgs: only a copy or a bug makes such a link. Held drafts, so each is what a cascade reaches.
+    const naming = (originalId: string) => createTestJournalEntry(other.org._id, other.now as any, other.user._id, {
+      status: 'draft', reverses: originalId, postingKey: `retired:${originalId}`,
+      heldBack: { code: 'original_held', reason: 'It names an entry of another org.', at: new Date(), originalId },
+    } as any)
+    const [a, b] = [await naming(deleted), await naming(voided)]
+    expect((await w.call('DELETE', `/accounting/journal/${deleted}`)).status).toBe(200)
+    await retireAutomaticPayments([{ journalEntryId: voided }])
+    expect([await w.entry(deleted), (await w.entry(voided)).status]).toEqual([null, 'voided'])
+    expect([(await other.entry(a.id))?.status, (await other.entry(b.id))?.status]).toEqual(['draft', 'draft'])
+  })
+
+  it("the order check reads days in the org's zone near midnight: the same day in Sofia posts, the day before is refused, whatever the UTC dates say", async () => {
+    const w = await world()
+    await Org.updateOne({ _id: w.org._id }, { $set: { 'settings.timezone': 'Europe/Sofia' } }).exec()
+    const dated = (id: unknown, iso: string) => JournalEntry.updateOne({ _id: id }, { $set: { date: new Date(iso) } }).exec()
+
+    // 11 December in Sofia, both: 07:00 the original, 00:10 the reversal (22:10 UTC on the 10th). It posts.
+    const same = await heldPair(w)
+    await dated(same.original.id, '2026-12-11T05:00:00.000Z')
+    await dated(same.reversal.id, '2026-12-10T22:10:00.000Z')
+    expect((await w.call('POST', `/accounting/journal/${same.original.id}/post`)).status).toBe(200)
+    expect((await w.call('POST', `/accounting/journal/${same.reversal.id}/post`)).status).toBe(200)
+
+    // One UTC day, two in Sofia: the original 00:30 on the 11th, the reversal 23:30 on the 10th. Refused.
+    const apart = await heldPair(w)
+    await dated(apart.original.id, '2026-12-10T22:30:00.000Z')
+    await dated(apart.reversal.id, '2026-12-10T21:30:00.000Z')
+    expect((await w.call('POST', `/accounting/journal/${apart.original.id}/post`)).status).toBe(200)
+    const early = await w.call('POST', `/accounting/journal/${apart.reversal.id}/post`)
+    expect([early.status, early.json]).toEqual([409, {
+      code: 'reversal_before_original',
+      message: `This entry reverses ${apart.original.entryNumber}, dated 2026-12-11, after this entry's 2026-12-10: date this entry 2026-12-11 or later, then post it.`,
+    }])
   })
 })

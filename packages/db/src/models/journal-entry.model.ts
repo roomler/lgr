@@ -191,6 +191,13 @@ export interface IJournalEntry extends Document {
    * it. The journal's banner lists these (`GET /journal/postings`, `held`); posting one by hand clears it.
    */
   heldBack?: IJournalEntryHold
+  /**
+   * #1467: the entry this one reverses (`auto-journal.service.ts#createReversalEntry`), held, posted or voided. A posted
+   * reversal refuses its original's void (`voidJournalEntry`: void the reversal first), and a draft one goes with it.
+   * A held reversal made before #1467 names it in `heldBack.originalId` only, and one made by a withdrawn payment's retire
+   * in its key too (`retired:<id>`).
+   */
+  reverses?: Types.ObjectId
   createdAt: Date
   updatedAt: Date
 }
@@ -325,6 +332,7 @@ const journalEntrySchema = new Schema<IJournalEntry>(
       }, { _id: false }),
       default: undefined,
     },
+    reverses: { type: Schema.Types.ObjectId, ref: 'JournalEntry' },
   },
   { timestamps: true },
 )
@@ -346,6 +354,9 @@ journalEntrySchema.index({ orgId: 1, importKey: 1 }, { unique: true, partialFilt
 // FR-29.14: one entry per posting. Partial, as `importKey`'s: the entries that carry no key are not in it, so it builds over
 // every journal that exists today.
 journalEntrySchema.index({ orgId: 1, postingKey: 1 }, { unique: true, partialFilterExpression: { postingKey: { $type: 'string' } } })
+// #1467: an entry's reversals, by either link (`accounting.service.ts#reversalsOf`): read on every void, and few entries carry one.
+journalEntrySchema.index({ orgId: 1, reverses: 1 }, { partialFilterExpression: { reverses: { $type: 'objectId' } } })
+journalEntrySchema.index({ orgId: 1, 'heldBack.originalId': 1 }, { partialFilterExpression: { 'heldBack.originalId': { $type: 'objectId' } } })
 // FR-25a §3.6: the journal grid's filters (`services/biz/journal-header.service.ts#journalListFilter`), newest first. A
 // books org holds years of entries, so a filter that fetched them all to test one field would read every one, twice
 // (the page and its count). Partial: only an entry that carries the field is in them, so an org without the books' header

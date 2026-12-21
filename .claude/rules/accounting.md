@@ -439,7 +439,7 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
   (`auto-journal.service.ts#createReversalEntry`). The reversal of a HELD entry is held too (`original_held`, naming
   it): a plain draft would be lost, listed nowhere, and the original, once posted, undone by nothing. It posts only after
   its original (409 `original_held`) and on or after its day (409 `reversal_before_original`, #1465), and goes the way
-  its original goes: deleted with its deleted draft, voided with it voided (#1465, below). The cash settlement's retire voids a payment's entry in an open period and, in a
+  its original goes: deleted with its deleted draft, voided with it voided (#1465, below), never deleted alone (#1467). The cash settlement's retire voids a payment's entry in an open period and, in a
   closed one, posts a reversal dated today, once per entry (`postingKey` `retired:<id>`), held if today's period is
   closed.
 
@@ -463,8 +463,34 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
   (`cash-sale-invoice.service.ts#ownEntriesOf`, `cash-settlement.service.ts#RETIRED`): an entry keyed `retired:*` and
   the entry its key names are left out, whatever state the reversal is in. Taken for the invoice's own, they refused its
   attach to a cash sale for ever (the original cannot be voided in its closed period), and the attach voided a held
-  reversal as an own draft, leaving the payment undone by nothing.
+  reversal as an own draft, leaving the payment undone by nothing. They are left out even when the reversal is voided:
+  a reversal is voided only with its original or as the first step of voiding it (#1467, below). A held one goes only
+  with it, and a posted one refuses its original's void until it is voided itself. A person who voids a posted
+  `retired:` reversal and stops there leaves the payment's entry standing in the books; that entry is still the
+  payment's, never the invoice's own.
 
 - ⚠ **A draft entry is voided or deleted through `voidDraftEntry` / `deleteDraftEntry` (`accounting.service.ts`),
   never a bare update or delete**: a reversal held for it goes with it, in one transaction. `voidJournalEntry` does the
-  same for a posted entry. Left behind, the reversal was refused for ever and listed on the banner for ever.
+  same for a posted entry. Left behind, the reversal was refused for ever and listed on the banner for ever. Inside a
+  caller's transaction (#1467), the same is `voidDraftIn` / `voidPostedIn`.
+
+## An entry undone once, and its undo in its document's write (2026-12-21, #1467)
+
+- ⚠ **A withdrawn payment's entry is undone inside the transaction of the write that withdraws it, never after it nor
+  before it** (`cash-settlement.service.ts#writeWithUndo`; `retireAutomaticPayments(payments, session)`): the cash
+  settlement of an edit, an issue or an import, and an invoice attached to a cash sale. The undo (a void, a reversal, a
+  held reversal) commits with the document write or neither does. A failed undo answers 409 `entry_undo_failed` in our
+  words (`EntryUndoError`, `spa-fallback.ts`); a refusal of ours is quoted whole. An attach that fails so stays claimed,
+  its lease let go, and the next attach resumes it. Before, the settlement only logged the throw (the row gone, the entry
+  standing, nothing listing it), and the attach answered a bare 500 with the invoice attached.
+
+- ⚠ **An entry is never undone twice** (`accounting.service.ts#voidPostedIn`, `reversalsOf`): its void is refused
+  while a reversal of it stands posted (409 `reversal_posted`, "JE-… is undone by its reversal JE-…, which is posted:
+  void JE-… first, then JE-…"), and a reversal held for it of either kind (`original_held`, a withdrawn payment's
+  `retired:` one held `period_closed`) is voided with it, in one transaction. Every reversal `createReversalEntry` makes
+  names its original in `reverses`. One held before #1467 is linked by `heldBack.originalId` alone, and `postJournalEntry`
+  copies that to `reverses` as it posts it; a withdrawn payment's is linked by its key too. A posted `original_held`
+  reversal made before #1467 carries no link (its post cleared `heldBack`): its original's void is not refused.
+
+- ⚠ **A held reversal is not deleted while its original stands** (`deleteDraftEntry`, 409 `reversal_follows_original`):
+  it is posted after its original, or goes with it. Deleted alone, the original, once posted, stood undone by nothing.

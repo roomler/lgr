@@ -3336,7 +3336,8 @@ describe('the write that follows a money-moving edit (the second review, finding
       expect(await statusOf(entry._id)).toBe('voided')
     })
 
-    it('an entry that cannot be voided does not fail the edit: the row is gone, and it is logged', async () => {
+    // #1467: no longer "the row is gone, and it is logged": the row and its entry's undo are one write, and the edit says so.
+    it('an entry that cannot be voided leaves the row with it, says so in our words (409), and the next edit withdraws both', async () => {
       const w = await tillWorld(app)
       const { d, entry } = await withAnEntry(w, false)
       // Its accounts cannot be read back.
@@ -3356,8 +3357,14 @@ describe('the write that follows a money-moving edit (the second review, finding
         ;(JournalEntry as any).findById = real
       }
 
-      expect(r.status).toBe(200)
-      expect((await raw(d.id)).payments).toHaveLength(0)
+      expect([r.status, r.json]).toEqual([409, {
+        code: 'entry_undo_failed',
+        message: `${(await raw(d.id)).invoiceNumber} was left as it was: the journal entries it takes back could not be undone. Try again in a moment.`,
+      }])
+      expect([(await raw(d.id)).payments.map((p: any) => p.origin), await statusOf(entry._id)]).toEqual([['cash_on_issue'], 'posted'])
+
+      const again = await w.call('PUT', `/invoices/${d.id}`, { paymentMethod: 'bank_transfer' })
+      expect([again.status, (await raw(d.id)).payments, await statusOf(entry._id)]).toEqual([200, [], 'voided'])
     })
   })
 

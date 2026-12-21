@@ -8,8 +8,8 @@ import { getNextInvoiceNumber, getNextDraftInvoiceNumber, issuableRefusal } from
 import { LEASE_MS, assertSameRequest, clientKeyIs, isDuplicateKey, takeLease, waitForCompletion } from './hot-path-key.js'
 import { CASH_SALE_REF_ID } from './sale-counting.js'
 import { reverseInvoiceStockMovement } from './invoicing.service.js'
-import { RETIRED, retireAutomaticPayments } from './cash-settlement.service.js'
-import { voidDraftEntry } from './accounting.service.js'
+import { RETIRED, retireAutomaticPayments, writeWithUndo } from './cash-settlement.service.js'
+import { voidDraftIn } from './accounting.service.js'
 import { freezeRefusal } from './cash-register/payment-receipt.service.js'
 import { releaseOrphanClaims } from './cash-register/register.service.js'
 import { leftByMethod, lineKey, returnedByLine } from './cash-register/storno-lines.js'
@@ -1336,29 +1336,28 @@ export async function attachInvoiceToCashSale(orgId: string, actor: Actor, invoi
   const payments = mirroredPayments(cs, num(claimedDoc.total), paidOn)
   const csMovements = (await StockMovement.find({ orgId, invoiceId: cs._id } as any, { _id: 1 }).lean().exec()).map((x: any) => x._id)
   const replaced = (claimedDoc.payments || []).filter((p: any) => AUTO_PAYMENT_ORIGINS.has(p.origin))
-  const done = await Invoice.findOneAndUpdate(
+  // #1467: in one transaction with the undo of what it no longer has (`writeWithUndo`): the on-issue payments it had were
+  // the same money, their entries go with them; nothing of its own now (R0), its issue's draft is voided (a posted one was
+  // refused above), the link staying as the trail. Failed, it stays claimed, its lease let go: the attach resumes at once.
+  const done = await writeWithUndo({ orgId, number: inv.invoiceNumber }, session => Invoice.findOneAndUpdate(
     { _id: inv._id, orgId, [CASH_SALE_REF_ID]: cs._id } as any,
     {
       $set: {
-        stockSource: stockSourceFor(cs, csMovements),
-        taxEventDate: cs.issueDate,
-        payments,
-        paymentMethod: mainMethod(payments),
-        amountPaid: round2(num(claimedDoc.total)),
-        amountDue: 0,
-        status: 'paid',
-        paidAt: paidOn,
+        stockSource: stockSourceFor(cs, csMovements), taxEventDate: cs.issueDate, payments, paymentMethod: mainMethod(payments),
+        amountPaid: round2(num(claimedDoc.total)), amountDue: 0, status: 'paid', paidAt: paidOn,
       },
       $unset: { leaseUntil: 1, voidingUntil: 1 },
       $push: { statusHistory: { status: 'paid', fromStatus: claimedDoc.status, changedAt: now, changedBy: actor.id, reason: `attached to cash sale ${cs.invoiceNumber}` } },
     },
-    { new: true },
-  ).lean().exec()
+    { new: true, session },
+  ).lean().exec(), async session => {
+    await retireAutomaticPayments(replaced, session)
+    for (const id of await ownEntriesOf(orgId, inv, 'draft')) await voidDraftIn(orgId, id, session, r)
+  }).catch(async (e: unknown) => {
+    await Invoice.updateOne({ _id: inv._id, orgId }, { $unset: { leaseUntil: 1, voidingUntil: 1 } }).exec()
+    throw e
+  })
   if (!done) throw new CashSaleInvoiceError(409, 'invoice_changed', `${inv.invoiceNumber} changed meanwhile — open it again`)
-  // The on-issue payments it had were the same money: their journal entries go with them.
-  await retireAutomaticPayments(replaced)
-  // And nothing of its own now (R0): its issue's draft is voided (a posted one was refused above); the link stays, as the trail.
-  for (const id of await ownEntriesOf(orgId, inv, 'draft')) await voidDraftEntry(orgId, id, r)
 
   createAuditEntry({
     orgId, userId: actor.id, action: 'update', module: 'invoicing', entityType: 'invoice',

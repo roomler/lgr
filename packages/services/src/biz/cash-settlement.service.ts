@@ -3,7 +3,8 @@ import { getRepos } from '../context.js'
 import { eventBus } from '../events/event-bus.js'
 import { logger } from '../logger/logger.js'
 import { createAuditEntry } from './audit-log.service.js'
-import { PeriodClosedError, voidDraftEntry, voidJournalEntry } from './accounting.service.js'
+import type { ClientSession } from 'mongoose'
+import { closedPeriodReason, JournalEntryRefusedError, RETIRED, voidDraftIn, voidPostedIn } from './accounting.service.js'
 import { createReversalEntry } from './auto-journal.service.js'
 import { notBeingVoided } from './invoice-payment.js'
 import { inTransaction } from './transaction.js'
@@ -108,44 +109,90 @@ function statusFor(total: number, paid: number): string {
  * The posting key of the reversal that undoes a withdrawn payment's entry in a closed period, before the entry's id
  * (`retired:<id>`). Both are the payment's, never the invoice's own posting (`cash-sale-invoice.service.ts#ownEntriesOf`, #1465).
  */
-export const RETIRED = 'retired:'
+export { RETIRED }
 
 /**
- * Take back the ledger entry an automatic payment posted, whatever state it reached.
+ * Take back the ledger entry an automatic payment posted, whatever state it reached, inside the transaction of the write
+ * that withdraws the payment (#1467): the undo commits with it, or neither does.
  *
  * ⚠ #1459: a posted entry in a closed period is not voided (`voidJournalEntry` refuses it: it would change books someone
  * closed). It is undone by a reversal dated today instead (`createReversalEntry`), posted, or held as a draft if today's
  * period is closed too. Once per entry: its posting key is the entry's, so a second retire finds the first reversal.
  */
-async function retireJournalEntry(entryId: string): Promise<void> {
+async function retireJournalEntry(entryId: string, session: ClientSession): Promise<void> {
   const r = getRepos()
-  const je: any = await r.journalEntries.findById(entryId)
+  const je: any = await r.journalEntries.findById(entryId, { session })
   if (!je || je.status === 'voided') return
   if (je.status !== 'posted') {
     // A draft, held or not: voided with any reversal held for it (#1465).
-    await voidDraftEntry(String(je.orgId), entryId, r)
+    await voidDraftIn(String(je.orgId), entryId, session, r)
     return
   }
+  if (!(await closedPeriodReason(je.orgId, je.date, r))) {
+    await voidPostedIn(je, session, r)
+    return
+  }
+  await createReversalEntry(je.orgId, je, {
+    date: new Date(),
+    description: `Reversal of ${je.entryNumber}: the payment is withdrawn, and its period is closed`,
+    sourceModule: je.sourceModule ?? 'invoicing',
+    sourceId: je.sourceId,
+    createdBy: je.createdBy,
+  }, r, { postingKey: `${RETIRED}${entryId}`, session })
+}
+
+async function retireAll(payments: any[], session: ClientSession): Promise<void> {
+  for (const p of payments) if (p.journalEntryId) await retireJournalEntry(String(p.journalEntryId), session)
+}
+
+/**
+ * For a caller that replaces automatic payments (an invoice attached to a cash sale): their entries go, in its
+ * transaction (#1467), or in one of their own without one.
+ */
+export function retireAutomaticPayments(payments: any[], session?: ClientSession): Promise<void> {
+  return session ? retireAll(payments, session) : inTransaction(s => retireAll(payments, s))
+}
+
+/**
+ * #1467: the entries a document write takes back could not be undone, and so the write was not made either: the
+ * document stands as it was, and says why (409 `entry_undo_failed`, `spa-fallback.ts`). Our own refusal is said whole
+ * (`JournalEntryRefusedError`, e.g. a reversal that stands posted); anything else is logged, and the person told to try again.
+ */
+export class EntryUndoError extends Error {
+  readonly name = 'EntryUndoError'
+  readonly code = 'entry_undo_failed'
+  readonly statusCode = 409
+}
+
+/**
+ * #1467: `write`, and when it lands `undo` (the entries it takes back), in ONE transaction. Before, the undo ran after the
+ * write had committed: in the cash settlement a throw was only logged (the payment's row gone, its entry standing, and
+ * nothing listing it), and the attach answered a bare 500 with the invoice already attached. A failed undo is said in our
+ * words (`EntryUndoError`); a failed write, or a lost race (`write` answers null), is the caller's as before.
+ */
+export async function writeWithUndo<T>(
+  doc: { orgId: string; number: string },
+  write: (session: ClientSession) => Promise<T | null>,
+  undo: (session: ClientSession) => Promise<void>,
+): Promise<T | null> {
+  let undoing = false
   try {
-    await voidJournalEntry(entryId)
-  } catch (e) {
-    if (!(e instanceof PeriodClosedError)) throw e
-    await createReversalEntry(je.orgId, je, {
-      date: new Date(),
-      description: `Reversal of ${je.entryNumber}: the payment is withdrawn, and its period is closed`,
-      sourceModule: je.sourceModule ?? 'invoicing',
-      sourceId: je.sourceId,
-      createdBy: je.createdBy,
-    }, r, { postingKey: `${RETIRED}${entryId}` })
+    return await inTransaction(async session => {
+      undoing = false
+      const written = await write(session)
+      if (!written) return written
+      undoing = true
+      await undo(session)
+      undoing = false
+      return written
+    })
+  } catch (e: any) {
+    if (!undoing) throw e
+    logger.error({ orgId: doc.orgId, document: doc.number, error: e?.message }, 'The journal entries a document write takes back could not be undone: neither was made')
+    const why = e instanceof JournalEntryRefusedError ? `: ${e.message}` : '. Try again in a moment.'
+    throw new EntryUndoError(`${doc.number || 'The document'} was left as it was: the journal entries it takes back could not be undone${why}`)
   }
 }
-
-async function retireAll(payments: any[]): Promise<void> {
-  for (const p of payments) if (p.journalEntryId) await retireJournalEntry(String(p.journalEntryId))
-}
-
-/** For a caller that replaces automatic payments (an invoice attached to a cash sale): their entries go. */
-export const retireAutomaticPayments = retireAll
 
 export async function syncCashSettlement(orgId: string, invoiceId: string, userId: string, opts: { settles?: boolean } = {}): Promise<CashSettlementResult> {
   const first = await applySettlement(orgId, invoiceId, userId, opts)
@@ -223,7 +270,11 @@ async function applySettlement(orgId: string, invoiceId: string, userId: string,
     : [...(inv.statusHistory || []), { status, fromStatus: inv.status, changedAt: new Date(), changedBy: userId, reason }]
   // FR-29.15: the automatic payment this adds, and the journal entry it owes, are stored in one transaction.
   const addedPaymentId = added > 0 ? String(next[next.length - 1]._id) : undefined
-  const written = await inTransaction(async session => {
+  // #1467: the rows it takes back, and their journal entries' undo, in the same transaction (`writeWithUndo`). Never
+  // before the write: a write that lost keeps its row, and a row whose entry was voided dropped out of the ledger with the
+  // document still saying it was paid. Never after it either: an undo that failed there was only logged, the row gone and
+  // its entry standing for good.
+  const written = await writeWithUndo({ orgId, number: inv.invoiceNumber }, async session => {
     const w = await r.invoices.updateInOrg(invoiceId, orgId, {
       ...(added || removed ? { payments: next } : {}),
       amountPaid: paid,
@@ -236,14 +287,8 @@ async function applySettlement(orgId: string, invoiceId: string, userId: string,
     } as any, { 'receiptHolds.0': { $exists: false }, amountPaid: inv.amountPaid ?? null, ...notBeingVoided() }, { session })
     if (w && addedPaymentId) await enqueuePosting(orgId, { event: 'payment.recorded', invoiceId, paymentId: addedPaymentId, userId }, { session })
     return w
-  })
+  }, session => retireAll(retiring, session))
   if (!written) return LOST
-  // ⚠ After the write, never before it. A write that lost keeps its row, and a row whose entry was voided
-  // has dropped out of the ledger with the document still saying it was paid. It can lose twice while a
-  // receipt holds the document. Past the write the row is gone, so a failure here is a person's to see.
-  await retireAll(retiring).catch((e: any) => {
-    logger.error({ orgId, invoiceId, entries: retiring.map(p => String(p.journalEntryId ?? '')), error: e?.message }, 'An automatic payment was withdrawn and its journal entry could not be voided')
-  })
   if (!added && !removed) return { action, amount: 0 }
 
   const changes: Array<{ field: string; oldValue: unknown; newValue: unknown }> = []

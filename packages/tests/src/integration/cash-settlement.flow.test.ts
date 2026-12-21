@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { allowSalesWithoutPrinter, createTestOrg, createTestUser, createTestContact } from '../helpers/factories'
+import { allowSalesWithoutPrinter, createTestOrg, createTestUser, createTestContact, createTestJournalEntry } from '../helpers/factories'
 import { invoiceController } from 'api/src/invoicing/controllers/invoice.controller'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { convertDraftInvoice } from 'services/biz/doc-import/persist'
@@ -13,7 +13,9 @@ import { unsettledInvoices } from 'services/biz/settlement-backlog'
  *  import: the code this test is written against before the rule existed had no such export. */
 const CARD_ON_ISSUE = 'card_on_issue'
 import { eventBus } from 'services/events/event-bus'
-import { Invoice } from 'db/models'
+import { Invoice, JournalEntry } from 'db/models'
+import { mongoose } from 'db/connection'
+import { ensureFiscalPeriod } from 'services/biz/accounting.service'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
 
@@ -586,3 +588,41 @@ describe('payment methods', () => {
     expect(cod.json.invoice.status).toBe('paid')
   })
 })
+
+describe('#1467: a withdrawn payment and the undo of its journal entry are one write', () => {
+  it("an undo that fails leaves the payment as it was and says why in our words; mended, the next edit withdraws it", async () => {
+    const w = await world()
+    const id = await w.draft('cash')
+    await w.send(id)
+    const { Types } = mongoose
+    const day = new Date(`${ISSUE_DATE}T10:00:00.000Z`)
+    const period = new Types.ObjectId(String(await ensureFiscalPeriod(w.orgId, day)))
+    const made = (over: Record<string, unknown>) => createTestJournalEntry(new Types.ObjectId(w.orgId), period, new Types.ObjectId(w.userId), {
+      date: day, sourceModule: 'invoicing', sourceId: id, ...over,
+    } as any)
+    const entry = (je: any) => JournalEntry.findById(je._id).lean().exec() as Promise<any>
+    // The payment's entry, posted, and a posted reversal that already undoes it: voided too, it would be undone twice.
+    const pay = await made({ status: 'posted' })
+    await Invoice.updateOne({ _id: id, 'payments.origin': CASH_ON_ISSUE }, { $set: { 'payments.$.journalEntryId': pay._id } }).exec()
+    const reversal = await made({ status: 'posted', reverses: pay._id })
+    const inv = await w.load(id)
+
+    const refused = await w.put(id, { paymentMethod: 'bank_transfer' })
+    expect([refused.status, refused.json]).toEqual([409, {
+      code: 'entry_undo_failed',
+      message: `${inv.invoiceNumber} was left as it was: the journal entries it takes back could not be undone: ${pay.entryNumber} is undone by its reversal ${reversal.entryNumber}, which is posted: void ${reversal.entryNumber} first, then ${pay.entryNumber}.`,
+    }])
+    // The payment is still on the document and its entry still in the books: neither went without the other. Before,
+    // the row went and the entry stayed, and only the log said so.
+    const kept = await w.load(id)
+    expect([kept.payments.map((p: any) => [p.amount, p.origin]), kept.amountPaid, kept.amountDue, kept.status, (await entry(pay)).status])
+      .toEqual([[[120, CASH_ON_ISSUE]], 120, 0, 'paid', 'posted'])
+
+    // The reversal voided first, the next edit withdraws the payment, and its entry with it.
+    await JournalEntry.updateOne({ _id: reversal._id }, { $set: { status: 'voided' } }).exec()
+    const withdrawn = await w.put(id, { paymentMethod: 'bank_transfer' })
+    expect([withdrawn.status, withdrawn.json.invoice.status]).toEqual([200, 'sent'])
+    expect([(await w.load(id)).payments, (await entry(pay)).status]).toEqual([[], 'voided'])
+  })
+})
+

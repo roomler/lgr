@@ -3,7 +3,7 @@ import { AppAuthService } from '../auth/app-auth.service.js'
 import { getRepos } from 'services/context'
 import {
   deleteDraftEntry, ensureFiscalPeriod, JournalEntryRefusedError, OriginalHeldError, PeriodClosedError, postJournalEntry,
-  ReversalBeforeOriginalError, voidJournalEntry,
+  ReversalBeforeOriginalError, ReversalFollowsOriginalError, ReversalPostedError, voidJournalEntry,
 } from 'services/biz/accounting.service'
 import { nextJournalEntryNumber } from 'services/biz/journal-number'
 import { dateLeavesNumberYear } from 'services/biz/number-year-lock'
@@ -348,7 +348,13 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
     if ((entry as any).status !== 'draft') return status(400, { message: 'Can only delete draft entries' })
 
     // #1465: a reversal held for it (`original_held`) goes with it, in one transaction: it waited for a post that never comes.
-    if (!(await deleteDraftEntry(orgId, id))) return status(400, { message: 'Can only delete draft entries' })
+    // #1467: and a held reversal itself is not deleted while its original stands: it is posted after it, or goes with it.
+    try {
+      if (!(await deleteDraftEntry(orgId, id))) return status(400, { message: 'Can only delete draft entries' })
+    } catch (err) {
+      if (err instanceof ReversalFollowsOriginalError) return status(409, { code: err.code, message: err.message })
+      throw err
+    }
 
     createAuditEntry({ orgId, userId: user.id, action: 'delete', module: 'accounting', entityType: 'journal_entry', entityId: id, entityName: entry.entryNumber })
 
@@ -393,8 +399,8 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
     try {
       updated = await voidJournalEntry(id)
     } catch (err) {
-      // #1459: voiding takes the entry out of books someone closed.
-      if (err instanceof PeriodClosedError) return status(409, { code: err.code, message: err.message })
+      // #1459: voiding takes the entry out of books someone closed. #1467: or undoes a second time what a posted reversal undid.
+      if (err instanceof PeriodClosedError || err instanceof ReversalPostedError) return status(409, { code: err.code, message: err.message })
       if (err instanceof JournalEntryRefusedError) return status(400, { message: err.message })
       throw err
     }
