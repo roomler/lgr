@@ -9,7 +9,7 @@
 //! global.
 //!
 //! #1471 (item 2): beside it, the ways back global names (`wayBack`: the published releases before the
-//! offered one, the updater installer of each target and its signature), each in its own version's
+//! offered one, the Windows updater installer and its signature), each in its own version's
 //! directory with its own `release.json`, and named in `current.json` (`wayBack`). A till fetches the
 //! installer of the version it runs from here by version before it installs (`keep_the_way_back`):
 //! before, a master served only the version it offered, and that fetch was answered 404.
@@ -34,6 +34,22 @@ const MAX_FILE: u64 = 512 << 20;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 pub const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 
+/// #1471, mend 1: how long the ways back may hold the switch to the offered release. They are kept before it, so that
+/// no till is offered a version while the way back it fetches by version is not here; but one download that stalls
+/// would otherwise hold every till off the offered release for the 15 minutes a file may take
+/// (`DOWNLOAD_TIMEOUT`), each, on every look. Two Windows installers come down a slow shop line well within this; what
+/// is not kept by then is fetched right after the switch, and `current.json` names it once it is whole.
+const WAY_BACK_BEFORE_SWITCH: Duration = Duration::from_secs(3 * 60);
+
+/// #1471, mend 1: at most this many ways back are kept, whatever global names. Mirrors `DESKTOP_WAY_BACK_KEPT`
+/// (`packages/services/src/biz/desktop/release-download.ts`): change both together.
+const WAY_BACK_KEPT: usize = 2;
+
+/// #1471, mend 1: the targets whose way back a master keeps: only where a till's crash loop re-runs a kept installer,
+/// Windows' per-user NSIS installer (`packages/desktop/src-tauri/src/install.rs#rollback_tail`, `None` elsewhere: a
+/// macOS till never fetches one). Mirrors `DESKTOP_WAY_BACK_TARGETS` in `release-download.ts`: change both together.
+const WAY_BACK_TARGETS: &[&str] = &["windows-x86_64"];
+
 pub fn root(data: &Path) -> PathBuf {
     data.join("desktop-releases")
 }
@@ -53,6 +69,11 @@ fn write_atomic(file: &Path, text: &str) -> Result<()> {
 
 /// One look: `Some(version)` when that release is now whole on disk, `None` when global offers none.
 pub async fn sync_once(data: &Path, client: &Https, server: &str, token: &str) -> Result<Option<String>> {
+    sync_within(data, client, server, token, WAY_BACK_BEFORE_SWITCH).await
+}
+
+/// `sync_once`, with the time the ways back may hold the switch (tests shorten it).
+async fn sync_within(data: &Path, client: &Https, server: &str, token: &str, before_switch: Duration) -> Result<Option<String>> {
     let (status, release) = client.json("GET", &format!("{server}/api/node/v1/desktop-release"), Some(token), None).await?;
     if status == 204 {
         return Ok(None);
@@ -67,7 +88,7 @@ pub async fn sync_once(data: &Path, client: &Https, server: &str, token: &str) -
     let files = listed_files(&release["files"])?;
     let base = root(data);
     let dir = base.join(&version);
-    fetch_files(client, server, &version, &dir, &files).await?;
+    fetch_files(client, server, &version, &dir, &files, None).await?;
     // The manifest of this version, then the switch: `current.json` names only a version that is whole.
     let manifest = serde_json::json!({
         "version": version,
@@ -95,29 +116,57 @@ pub async fn sync_once(data: &Path, client: &Https, server: &str, token: &str) -
         .flatten()
         .filter_map(|v| v.as_str())
         .filter(|v| valid_version(v) && *v != version && base.join(v).join("release.json").is_file())
+        .take(WAY_BACK_KEPT)
         .map(String::from)
         .collect();
-    let way_back = match release["wayBack"].as_array() {
+    // A way back kept whole before stays named, through a failed look and while it is fetched again after the switch.
+    let was_kept = |wb: &serde_json::Value| kept_before.iter().find(|v| Some(v.as_str()) == wb["version"].as_str()).cloned();
+    let listed: Option<Vec<serde_json::Value>> = release["wayBack"].as_array().map(|l| l.iter().take(WAY_BACK_KEPT).cloned().collect());
+    // Per way back, the version `current.json` names for it; and those the switch did not wait for.
+    let mut named: Vec<Option<String>> = vec![];
+    let mut after_switch: Vec<usize> = vec![];
+    match &listed {
+        None => named = kept_before.iter().cloned().map(Some).collect(),
         Some(list) => {
-            let mut kept = vec![];
-            for wb in list {
-                match keep_way_back(client, server, &base, &version, wb).await {
-                    Ok(v) => kept.push(v),
+            // #1471, mend 1: the switch waits for them only so long; what is not kept by then comes after it.
+            let deadline = tokio::time::Instant::now() + before_switch;
+            for (i, wb) in list.iter().enumerate() {
+                if tokio::time::Instant::now() >= deadline {
+                    after_switch.push(i);
+                    named.push(was_kept(wb));
+                    continue;
+                }
+                match keep_way_back(client, server, &base, &version, wb, Some(deadline)).await {
+                    Ok(v) => named.push(Some(v)),
+                    Err(_) if tokio::time::Instant::now() >= deadline => {
+                        after_switch.push(i);
+                        named.push(was_kept(wb));
+                    }
                     Err(e) => {
                         tracing::warn!("a desktop way back could not be kept: {e:#}");
-                        // A way back kept whole before stays named: a failed look does not throw it away.
-                        let named = wb["version"].as_str().unwrap_or_default();
-                        if let Some(v) = kept_before.iter().find(|v| v.as_str() == named) {
-                            kept.push(v.clone());
-                        }
+                        named.push(was_kept(wb));
                     }
                 }
             }
-            kept
         }
-        None => kept_before,
+    }
+    let switch = |named: &[Option<String>]| -> Result<Vec<String>> {
+        let way_back: Vec<String> = named.iter().flatten().cloned().collect();
+        write_atomic(&current, &serde_json::json!({ "version": version, "previous": previous, "wayBack": way_back }).to_string())?;
+        Ok(way_back)
     };
-    write_atomic(&current, &serde_json::json!({ "version": version, "previous": previous, "wayBack": way_back }).to_string())?;
+    let mut way_back = switch(&named)?;
+    if let (Some(list), false) = (&listed, after_switch.is_empty()) {
+        tracing::info!("desktop {version} is offered; {} way(s) back are fetched after the switch", after_switch.len());
+        for i in after_switch {
+            match keep_way_back(client, server, &base, &version, &list[i], None).await {
+                Ok(v) => named[i] = Some(v),
+                Err(e) => tracing::warn!("a desktop way back could not be kept: {e:#}"),
+            }
+        }
+        // Named once it is whole: `current.json` again, with the offered release unchanged.
+        way_back = switch(&named)?;
+    }
     let mut keep: Vec<&str> = way_back.iter().map(String::as_str).collect();
     keep.extend(previous.as_deref());
     prune(&base, &version, &keep);
@@ -142,15 +191,26 @@ fn listed_files(list: &serde_json::Value) -> Result<Vec<(String, u64)>> {
     Ok(files)
 }
 
-/// Each file not on disk at its listed size yet, from global's public download page (no token goes with it).
-async fn fetch_files(client: &Https, server: &str, version: &str, dir: &Path, files: &[(String, u64)]) -> Result<()> {
+/// Each file not on disk at its listed size yet, from global's public download page (no token goes with it). By
+/// `deadline` when one is set: a download still running then is ended, its part-file removed.
+async fn fetch_files(client: &Https, server: &str, version: &str, dir: &Path, files: &[(String, u64)], deadline: Option<tokio::time::Instant>) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     for (name, size) in files {
         let dest = dir.join(name);
         if std::fs::metadata(&dest).map(|m| m.len()).ok() == Some(*size) {
             continue;
         }
-        let got = client.download(&format!("{server}/api/desktop/download/{version}/{name}"), None, &dest, *size, DOWNLOAD_TIMEOUT).await?;
+        let timeout = match deadline {
+            Some(d) => {
+                let left = d.saturating_duration_since(tokio::time::Instant::now());
+                if left.is_zero() {
+                    bail!("no time was left for {name}");
+                }
+                left.min(DOWNLOAD_TIMEOUT)
+            }
+            None => DOWNLOAD_TIMEOUT,
+        };
+        let got = client.download(&format!("{server}/api/desktop/download/{version}/{name}"), None, &dest, *size, timeout).await?;
         if got != *size {
             let _ = std::fs::remove_file(&dest);
             bail!("{name} came as {got} bytes, not the {size} global listed");
@@ -159,17 +219,24 @@ async fn fetch_files(client: &Https, server: &str, version: &str, dir: &Path, fi
     Ok(())
 }
 
-/// #1471 (item 2): one way back global names, whole on disk: its files fetched (the updater installer of each target and
-/// its signature, the release's bytes unchanged) and its `release.json` written once they are. A version kept already,
-/// the one offered before with every file of it, keeps what its manifest lists, and gains what it lacked.
-async fn keep_way_back(client: &Https, server: &str, base: &Path, current: &str, wb: &serde_json::Value) -> Result<String> {
+/// #1471 (item 2): one way back global names, whole on disk: its files fetched (the updater installer of each target in
+/// `WAY_BACK_TARGETS` and its signature, the release's bytes unchanged) and its `release.json` written once they are. A
+/// version kept already, the one offered before with every file of it, keeps what its manifest lists, and gains what it
+/// lacked.
+async fn keep_way_back(client: &Https, server: &str, base: &Path, current: &str, wb: &serde_json::Value, deadline: Option<tokio::time::Instant>) -> Result<String> {
     let version = wb["version"].as_str().unwrap_or_default().to_string();
     if !valid_version(&version) || version == current {
         bail!("global named no valid way back ({version:?})");
     }
-    let files = listed_files(&wb["files"])?;
+    // Mend 1: only a target that goes back, and only its installer and that installer's signature.
+    let targets: Vec<(&String, &serde_json::Value)> = wb["updater"].as_object().into_iter().flatten().filter(|(p, _)| WAY_BACK_TARGETS.contains(&p.as_str())).collect();
+    let wanted: Vec<String> = targets.iter().filter_map(|(_, u)| u["file"].as_str()).flat_map(|f| [f.to_string(), format!("{f}.sig")]).collect();
+    let files: Vec<(String, u64)> = listed_files(&wb["files"])?.into_iter().filter(|(n, _)| wanted.contains(n)).collect();
+    if files.is_empty() {
+        bail!("global named no file of {version} for a target that goes back");
+    }
     let dir = base.join(&version);
-    fetch_files(client, server, &version, &dir, &files).await?;
+    fetch_files(client, server, &version, &dir, &files, deadline).await?;
     let manifest_path = dir.join("release.json");
     let mut manifest = std::fs::read_to_string(&manifest_path)
         .ok()
@@ -185,7 +252,7 @@ async fn keep_way_back(client: &Https, server: &str, base: &Path, current: &str,
     if !manifest["updater"].is_object() {
         manifest["updater"] = serde_json::json!({});
     }
-    for (platform, u) in wb["updater"].as_object().into_iter().flatten() {
+    for (platform, u) in targets {
         manifest["updater"][platform] = u.clone();
     }
     manifest["fetchedAt"] = now_rfc3339().into();
@@ -378,6 +445,126 @@ mod tests {
         let mut kept: Vec<String> = std::fs::read_dir(&base).unwrap().flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().to_string()).collect();
         kept.sort();
         assert_eq!(kept, vec!["1.2.4".to_string(), "1.2.5".to_string(), "1.2.6".to_string()]);
+    }
+
+    /// What `current.json` named when a request came: its version and its ways back.
+    fn named_now(base: &Path) -> (String, serde_json::Value) {
+        let c: serde_json::Value = std::fs::read_to_string(base.join("current.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        (c["version"].as_str().unwrap_or_default().to_string(), c["wayBack"].clone())
+    }
+
+    /// #1471, mend 1: the order is the point. A till offered the new version fetches the installer of the one it runs
+    /// from here by version; if `current.json` named the new version first, that fetch could come before it is here.
+    #[tokio::test]
+    async fn the_ways_back_are_kept_before_current_json_names_the_new_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = root(dir.path());
+        let offered = Arc::new(std::sync::Mutex::new(release("1.2.3", 10)));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let (o, s, b) = (offered.clone(), seen.clone(), base.clone());
+        let server = testkit::global(move |method, path| {
+            if path == "/api/node/v1/desktop-release" {
+                return (200, o.lock().unwrap().to_string().into_bytes());
+            }
+            if method == "GET" && path.starts_with("/api/desktop/download/1.2.2/") {
+                s.lock().unwrap().push(named_now(&b).0);
+            }
+            if method == "GET" && path.starts_with("/api/desktop/download/") {
+                let n = if path.ends_with(".sig") { 4 } else if path.contains("/1.2.2/") { 7 } else { 10 };
+                return (200, vec![b'x'; n]);
+            }
+            (404, b"{}".to_vec())
+        })
+        .await;
+        sync_once(dir.path(), &server.client, &server.url, "tok").await.unwrap();
+        *offered.lock().unwrap() = release("1.2.4", 10);
+        offered.lock().unwrap()["wayBack"] = serde_json::json!([way_back("1.2.2")]);
+        sync_once(dir.path(), &server.client, &server.url, "tok").await.unwrap();
+        // Its installer and its signature were fetched while `current.json` still offered 1.2.3.
+        assert_eq!(*seen.lock().unwrap(), vec!["1.2.3".to_string(), "1.2.3".to_string()]);
+        assert_eq!(current_json(&base), serde_json::json!({ "version": "1.2.4", "previous": "1.2.3", "wayBack": ["1.2.2"] }));
+    }
+
+    /// #1471, mend 1: a way back that stalls holds the switch only `before_switch`; it is fetched after the switch and
+    /// named once whole, and a way back kept before stays named throughout.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_way_back_that_stalls_holds_the_switch_only_so_long_and_is_named_once_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = root(dir.path());
+        let offered = Arc::new(std::sync::Mutex::new(release("1.2.3", 10)));
+        offered.lock().unwrap()["wayBack"] = serde_json::json!([way_back("1.2.1")]);
+        let stall = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, serde_json::Value)>::new()));
+        let (o, st, s, b) = (offered.clone(), stall.clone(), seen.clone(), base.clone());
+        let server = testkit::global(move |method, path| {
+            if path == "/api/node/v1/desktop-release" {
+                return (200, o.lock().unwrap().to_string().into_bytes());
+            }
+            if method == "GET" && path == "/api/desktop/download/1.2.2/LGR.Desktop_1.2.2_x64-setup.exe" {
+                s.lock().unwrap().push(named_now(&b));
+                // The first time, the line stalls far past the time the switch waits.
+                if st.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(2_000));
+                }
+            }
+            if method == "GET" && path.starts_with("/api/desktop/download/") {
+                let n = if path.ends_with(".sig") { 4 } else if path.contains("/1.2.3/") || path.contains("/1.2.4/") { 10 } else { 7 };
+                return (200, vec![b'x'; n]);
+            }
+            (404, b"{}".to_vec())
+        })
+        .await;
+        let budget = Duration::from_millis(300);
+        sync_within(dir.path(), &server.client, &server.url, "tok", budget).await.unwrap();
+        assert_eq!(current_json(&base)["wayBack"], serde_json::json!(["1.2.1"]));
+
+        *offered.lock().unwrap() = release("1.2.4", 10);
+        offered.lock().unwrap()["wayBack"] = serde_json::json!([way_back("1.2.2"), way_back("1.2.1")]);
+        sync_within(dir.path(), &server.client, &server.url, "tok", budget).await.unwrap();
+        // First before the switch, cut at the budget; then after it, while `current.json` offered 1.2.4 and still
+        // named the way back kept before.
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![("1.2.3".to_string(), serde_json::json!(["1.2.1"])), ("1.2.4".to_string(), serde_json::json!(["1.2.1"]))]
+        );
+        assert_eq!(current_json(&base), serde_json::json!({ "version": "1.2.4", "previous": "1.2.3", "wayBack": ["1.2.2", "1.2.1"] }));
+        assert_eq!(std::fs::metadata(base.join("1.2.2").join("LGR.Desktop_1.2.2_x64-setup.exe")).unwrap().len(), 7);
+        assert!(!base.join("1.2.2").join("LGR.Desktop_1.2.2_x64-setup.exe.part").exists());
+    }
+
+    /// #1471, mend 1: whatever global names, two ways back at most, and of each only the target that goes back after a
+    /// crash loop (`install.rs#rollback_tail`: Windows' per-user installer).
+    #[tokio::test]
+    async fn at_most_two_ways_back_and_only_their_windows_installer_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut offered = release("1.2.5", 10);
+        let mut first = way_back("1.2.4");
+        first["files"].as_array_mut().unwrap().extend([
+            serde_json::json!({ "name": "LGR.Desktop_1.2.4_aarch64.app.tar.gz", "size": 7 }),
+            serde_json::json!({ "name": "LGR.Desktop_1.2.4_aarch64.app.tar.gz.sig", "size": 4 }),
+        ]);
+        first["updater"]["darwin-aarch64"] = serde_json::json!({ "file": "LGR.Desktop_1.2.4_aarch64.app.tar.gz", "signature": "bWFj" });
+        offered["wayBack"] = serde_json::json!([first, way_back("1.2.3"), way_back("1.2.2")]);
+        let body = offered.to_string();
+        let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let a = asked.clone();
+        let server = testkit::global(move |_, path| {
+            if path == "/api/node/v1/desktop-release" {
+                return (200, body.clone().into_bytes());
+            }
+            a.lock().unwrap().push(path.to_string());
+            (200, vec![b'x'; if path.ends_with(".sig") { 4 } else if path.contains("/1.2.5/") { 10 } else { 7 }])
+        })
+        .await;
+        sync_once(dir.path(), &server.client, &server.url, "tok").await.unwrap();
+        let base = root(dir.path());
+        assert_eq!(current_json(&base)["wayBack"], serde_json::json!(["1.2.4", "1.2.3"]));
+        assert!(!base.join("1.2.2").exists());
+        assert!(asked.lock().unwrap().iter().all(|p| !p.contains("aarch64") && !p.contains("/1.2.2/")));
+        assert!(!base.join("1.2.4").join("LGR.Desktop_1.2.4_aarch64.app.tar.gz").exists());
+        let m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(base.join("1.2.4").join("release.json")).unwrap()).unwrap();
+        assert_eq!(m["files"].as_array().unwrap().len(), 2);
+        assert_eq!(m["updater"].as_object().unwrap().keys().collect::<Vec<_>>(), vec!["windows-x86_64"]);
     }
 
     #[tokio::test]

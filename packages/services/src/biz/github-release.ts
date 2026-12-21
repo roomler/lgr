@@ -89,8 +89,12 @@ export async function publishedReleaseTags(src: GithubSource, agent: string, pag
 /**
  * One file of the release under `tag`, as a streaming Response. The caller has already checked the
  * file is one it may serve, and one of THAT release's assets.
+ *
+ * `until` (#1471, mend 1): what the deadline of the storage hop bounds. `headers` (the default) for a file streamed on to
+ * a client, `body` for a small file the caller reads whole (a `.sig`): a storage host that sends the head and then stalls
+ * holds the read past it otherwise.
  */
-export async function openReleaseAsset(src: GithubSource, tag: string, asset: ReleaseAsset, agent: string): Promise<Response> {
+export async function openReleaseAsset(src: GithubSource, tag: string, asset: ReleaseAsset, agent: string, { until = 'headers', timeoutMs = 15_000 }: { until?: 'headers' | 'body'; timeoutMs?: number } = {}): Promise<Response> {
   let url = `https://api.github.com/repos/${src.repo}/releases/assets/${asset.id}`
   const askApi = (at: string) => src.fetch(at, {
     headers: githubHeaders(src.token, 'application/octet-stream', agent),
@@ -122,8 +126,8 @@ export async function openReleaseAsset(src: GithubSource, tag: string, asset: Re
     const location = first.headers.get('location')
     if (!location) throw new GithubReleaseError(502, 'upstream', 'GitHub redirected without a location.')
     // FR-20.53: the redirect target streams the file on to the client, so only the wait for its
-    // response is bounded — a slow but healthy download is never cut off.
-    res = await fetchWithTimeout(location, { headers: { 'User-Agent': agent } }, { timeoutMs: 15_000, until: 'headers', fetchImpl: src.fetch })
+    // response is bounded — a slow but healthy download is never cut off. A small file read whole asks `body`.
+    res = await fetchWithTimeout(location, { headers: { 'User-Agent': agent } }, { timeoutMs, until, fetchImpl: src.fetch })
   }
   if (!res.ok) throw new GithubReleaseError(502, 'upstream', `The file could not be fetched (${res.status}).`)
   return res

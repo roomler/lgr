@@ -99,16 +99,16 @@ export function cachedFile(version: string, name: string): { path: string; size:
   const path = resolve(root, name)
   if (!path.startsWith(root + sep)) return null
   if (!existsSync(path)) return null
-  let listed: { name: string; size: number } | undefined
   try {
     const current = currentJson(base)
     if (!current || (current.version !== version && !current.kept.includes(version))) return null
     // Only the files of the release on record, at their recorded size: a part-file or a leftover is not served.
-    listed = readRelease(base, version)?.files.find(f => f.name === name)
+    const listed = readRelease(base, version)?.files.find(f => f.name === name)
+    if (!listed) return null
+    // Inside the `try` (#1471, mend 1): a file the supervisor prunes between the check above and this answers 404, not 500.
+    const size = statSync(path).size
+    return listed.size === size ? { path, size } : null
   } catch {
     return null
   }
-  const size = statSync(path).size
-  if (!listed || listed.size !== size) return null
-  return { path, size }
 }

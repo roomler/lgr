@@ -3454,3 +3454,20 @@ five findings beside the Install button (#1470).
   nothing up), `till-turn.flow.test.ts` +1. Mutations: `cachedFile` serving only the current version, or every version
   on disk; the prerelease filter dropped; an empty `wayBack` on an error; a failed look dropping a kept way back;
   `wayBack` left out dropping them; the printer gate skipped. Each caught.
+- **Mend 1 (a fresh review held; the coordinator's six rulings).** Global's ways back have a budget,
+  `DESKTOP_WAY_BACK_BUDGET_MS` = 8 s: with cold caches they are GitHub calls one after another, a probe at 2 s a call
+  took 30 s, which is the supervisor's whole request limit (`https.rs#TIMEOUT`), and the release itself then went
+  unkept. Every call made for them carries the budget's signal; past it `wayBack` is left out, as for a GitHub error.
+  The signature's body after the storage redirect has its deadline too (`openReleaseAsset`'s `until: 'body'`), where it
+  had one only for the head. The supervisor's switch waits for the ways back `WAY_BACK_BEFORE_SWITCH` = 3 min at most
+  (one stalled download held it up to 15 minutes a file); what is not kept by then is fetched after the switch and
+  `current.json` is written again once it is whole, a way back kept before staying named throughout. Only the
+  `windows-x86_64` way back is listed and kept: `install.rs#rollback_tail` is Windows-only, and every way back of the
+  shell is gated on it. The supervisor caps the list at `WAY_BACK_KEPT` = 2 itself, and `cachedFile` stats the file
+  inside its `try` (a file pruned mid-check answers 404, not 500). Tests: `cargo test desktop_releases` +3 (the order:
+  the way back fetched while `current.json` still offers the old version; a stalled way back after the switch, named
+  once whole; two at most, Windows only), `desktop-release-master.flow.test.ts` +2 (the budget, a call in flight cut;
+  a stalled signature body). Mutations, each caught: `current.json` written before the ways back; no budget before the
+  switch; no rewrite after it; a deferred kept way back unnamed meanwhile; no cap; darwin kept; global without its
+  budget; the budget not cutting the call in flight; the signature read bounded to the head; every updater target
+  listed.

@@ -10,7 +10,8 @@ import { makeNodeStub, nodeEnrollBody } from '../helpers/node-stub'
 import { createApiApp } from '../../../api/src/api.js'
 import { Desktop } from 'db/models'
 import { signDesktopToken } from 'services/biz/desktop/desktop.service'
-import { resetDesktopReleaseCache } from 'services/biz/desktop/release-download'
+import { DesktopDownloadError, desktopWayBacks, resetDesktopReleaseCache, updaterManifest } from 'services/biz/desktop/release-download'
+import { captureRejection } from '../helpers/capture-rejection'
 import { cachedFile, cachedRelease } from 'services/biz/desktop/release-cache'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode } from 'services/biz/node/node.service'
 
@@ -227,7 +228,7 @@ describe('global tells a registered master which release to keep', () => {
     expect(body.updater).toEqual({ 'windows-x86_64': { file: SETUP, signature: 'c2ln' } })
   })
 
-  it('#1471 (item 2): names the published releases before it as ways back, the updater installers and their signatures only', async () => {
+  it('#1471 (item 2): names the published releases before it as ways back, the Windows updater installer and its signature only', async () => {
     Object.assign(d, { releaseGithubToken: 'test-token', releaseRepo: 'gjovanov/lgr', releaseVersion: '1.2.3' })
     const files = (v: string, base: number) => [
       { id: base + 1, name: `LGR.Desktop_${v}_x64-setup.exe`, size: 10 },
@@ -264,13 +265,12 @@ describe('global tells a registered master which release to keep', () => {
     expect(body.version).toBe('1.2.3')
     expect(body.wayBack.map((w: any) => w.version)).toEqual(['1.2.2', '1.1.0'])
     const [first] = body.wayBack
+    // Mend 1: only the target whose crash loop re-runs a kept installer (`install.rs#rollback_tail`): no macOS archive.
     expect(first.files).toEqual([
       { name: 'LGR.Desktop_1.2.2_x64-setup.exe', size: 10 },
       { name: 'LGR.Desktop_1.2.2_x64-setup.exe.sig', size: 4 },
-      { name: 'LGR.Desktop_1.2.2_aarch64.app.tar.gz', size: 30 },
-      { name: 'LGR.Desktop_1.2.2_aarch64.app.tar.gz.sig', size: 4 },
     ])
-    expect(Object.keys(first.updater).sort()).toEqual(['darwin-aarch64', 'windows-x86_64'])
+    expect(Object.keys(first.updater)).toEqual(['windows-x86_64'])
     expect(first.updater['windows-x86_64'].file).toBe('LGR.Desktop_1.2.2_x64-setup.exe')
     // The list is read once in ten minutes.
     await call('/api/node/v1/desktop-release', token)
@@ -294,5 +294,73 @@ describe('global tells a registered master which release to keep', () => {
     const body = await res.json()
     expect(body.version).toBe('1.2.3')
     expect('wayBack' in body).toBe(false)
+  })
+  /**
+   * #1471, mend 1: global answers the master within the supervisor's own request limit. With cold caches the ways back
+   * are GitHub calls one after another; a GitHub that answers slowly must cost the answer its `wayBack`, never the
+   * answer itself.
+   */
+  it('#1471 (mend 1): the ways back are listed within their budget, and a call still in flight when it runs out is cut', async () => {
+    Object.assign(d, { releaseGithubToken: 'test-token', releaseRepo: 'gjovanov/lgr', releaseVersion: '1.2.3' })
+    const cut: string[] = []
+    let calls = 0
+    // Every call answers in 400 ms unless its signal ends it first: the list, then each release, then each signature.
+    const slow = ((input: any, init: RequestInit = {}) => new Promise<Response>((resolve, reject) => {
+      calls++
+      const url = String(input)
+      let done = false
+      const timer = setTimeout(() => {
+        done = true
+        if (url.includes('/releases?')) resolve(Response.json([{ tag_name: 'desktop-v1.2.2', draft: false, prerelease: false }, { tag_name: 'desktop-v1.2.1', draft: false, prerelease: false }]))
+        else resolve(Response.json({ draft: false, prerelease: false, assets: [{ id: 1, name: 'LGR.Desktop_1.2.2_x64-setup.exe', size: 10 }] }))
+      }, 400)
+      init.signal?.addEventListener('abort', () => {
+        if (done) return
+        clearTimeout(timer)
+        cut.push(url)
+        reject(init.signal!.reason)
+      })
+    })) as typeof fetch
+    const started = Date.now()
+    const err = await captureRejection(desktopWayBacks('1.2.3', { fetch: slow }, 600))
+    expect(err).toBeInstanceOf(DesktopDownloadError)
+    expect(Date.now() - started).toBeLessThan(1_500)
+    // The list came in time; the lookup of the first release was in flight at the budget's end, and was cut.
+    expect(calls).toBe(2)
+    expect(cut).toEqual(['https://api.github.com/repos/gjovanov/lgr/releases/tags/desktop-v1.2.2'])
+  })
+
+  it('#1471 (mend 1): a signature whose storage host sends the head and stalls fails within the deadline', async () => {
+    // A real server, so the abort reaches a real body: the head and two bytes, then nothing for 20 s.
+    const storage = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch: () => new Response(new ReadableStream({
+        async start(c) {
+          c.enqueue(new TextEncoder().encode('c2'))
+          await new Promise(r => setTimeout(r, 20_000))
+          c.close()
+        },
+      })),
+    })
+    try {
+      const assets = [{ id: 1, name: SETUP, size: 10 }, { id: 2, name: `${SETUP}.sig`, size: 4 }]
+      const fake = (async (input: any, init?: RequestInit) => {
+        const url = String(input)
+        if (url.includes('/releases/tags/desktop-v1.2.3')) return Response.json({ draft: false, prerelease: false, assets })
+        if (url.endsWith('/releases/assets/2')) return new Response(null, { status: 302, headers: { location: `http://127.0.0.1:${storage.port}/2` } })
+        if (url.startsWith(`http://127.0.0.1:${storage.port}/`)) return realFetch(url, init)
+        return new Response('unexpected', { status: 500 })
+      }) as typeof fetch
+      const started = Date.now()
+      const err = await captureRejection(Promise.race([
+        updaterManifest('1.2.3', 'windows-x86_64', { fetch: fake, repo: 'gjovanov/lgr', token: 'test-token', assetTimeoutMs: 400 }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('the read was not bounded')), 4_000)),
+      ]))
+      expect(err).toBeInstanceOf(DesktopDownloadError)
+      expect(Date.now() - started).toBeLessThan(3_000)
+    } finally {
+      storage.stop(true)
+    }
   })
 })
