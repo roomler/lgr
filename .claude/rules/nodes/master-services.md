@@ -166,8 +166,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **The mail says the last PAID day** (`grace-mail.ts#lastPaidDay`: the day before the first day of grace, in the
   org's zone), never "paid through" a date that is already a day of grace.
 
-- **Known limits.** (1) The admins are global's `User` rows, right at link level Full only; at Control they are as old
-  as the move (#1445: the server sends its admins' identity ids). (2) An org with no time zone is read as Sofia
+- **Known limits.** (1) At Control the admins are what the home server last sent (#1445, below): an admin made or
+  removed while it is offline is not in it until it links again. (2) An org with no time zone is read as Sofia
   (`zoneOrBulgarian`), while the server's banner reads the server machine's zone: the two can disagree by a day at the
   edges. (3) `LicenceGrace.paidThrough` is what global SIGNED, recorded at signing: a licence the server never received
   still moves the date, and an org last signed before B38 has no row (no mail until it is signed again or is entitled).
@@ -188,6 +188,27 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   the tab moves into the org only for an Administrator of it (`/auth/orgs`' `administrator`, the role's `all`, never
   its name); anyone else stays and the page says so (`?orgLink=<reason>`). Never `?org=`: that is the old dev
   handoff's, which a return path drops, so a sign-in would lose it.
+
+- ⚠ **Whose addresses, by the home server's link level** (#1445). Full: global's `User` rows (`administratorFilter`),
+  which the mirror keeps current. Any other level (Control, the default): the list the home server sends over its
+  uplink (`LicenceGrace.fromHome`: the identity ids of its active Administrators, resolved through global's `Identity`,
+  active ones only), read only while its `nodeId` is the org's home. No list (a server before #1445, or not linked
+  since), or one naming nobody lgrai.app can mail: the org's billing contact (`stripe.service.ts#billingContactEmail`,
+  10 s, no retry; a failed lookup gives the day back; none settles `no_administrators`). `lastMail.source` says which
+  (`users`, `server_list`, `billing_contact`), and the mail to a billing contact says it is one. The mail's language,
+  zone and name are the ones the server sent, when it did: global's `Org` is as old as the move too. A list older than
+  `GRACE_LIST_STALE_DAYS` (7) still counts, and the sys-admins' licences page flags it (`graceMailViews`).
+
+- ⚠ **Identity ids only cross, never anything else of a person** (#1445). The API's account
+  (`node/master-health.ts#orgAdminsOf`) reads only `orgId` and `identityId` of the people; the supervisor rebuilds each
+  entry field by field (`uplink.rs#org_admins_of`: ObjectIds only, 50 an org, 100 orgs); global keeps an entry only for
+  an org on the node's `orgIds` AND homed on it, and only ids of existing identities (`grace-admins.ts#recordHomeFacts`),
+  on the org's `LicenceGrace` row, never in `ServerNode.health` (`sanitizeHealth` drops it). A field added to an entry
+  needs the same care: `master-health.flow`, `node-uplink.flow` and `uplink.rs` scan for `@` and names.
+
+- The supervisor sends `orgAdmins` in a session's first health frame, then when it changes and once an hour
+  (`uplink.rs#OrgAdminsSent`). A frame without it (an older server, or the API not answering within 2 s) leaves the
+  last list as it was; a cloud before #1445 ignores the field.
 
 - ⚠ **The org's `LicenceGrace` row (`_id` = the org's id) is the day's lock**: one conditional write claims the
   org-local day (`mailedDay` not that day, and no claim of that day younger than 30 minutes), so two processes, or one

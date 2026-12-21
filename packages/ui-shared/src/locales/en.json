@@ -5775,7 +5775,17 @@
     "revoked": "revoked",
     "forbidden": "This page is for system administrators.",
     "none": "No organization has a server or a pilot.",
-    "saved": "Saved"
+    "saved": "Saved",
+    "graceMail": "Grace mail",
+    "graceList": "{n} admins from its server, {date}",
+    "graceListStale": "older than {days} days",
+    "graceNoList": "no admins from its server yet",
+    "graceLast": "last: {day}, {status}",
+    "graceSource": {
+      "users": "to its users here",
+      "server_list": "to its server's admins",
+      "billing_contact": "to the billing contact"
+    }
   },
   "licence": {
     "evaluation": "This server has no licence for this organization yet and runs on a 30-day evaluation. New till sales and sales documents stop on {date} unless it is linked to lgrai.app or given a licence file.",

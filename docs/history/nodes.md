@@ -2761,3 +2761,25 @@ air-gapped since keeps its `ServerNode`, and is mailed.
   31 minutes, three admins: three mails), a sender killed mid-list (the takeover mails only the rest), a slow live
   sender not taken over, a refused day given back whole, the link naming the org; `unit/org-link.test.ts`; the org
   list's `administrator` (`identity-session.flow.test.ts`).
+- **The admins at Control (2026-12-21, #1445, ruling 2 of B38's first review).** Global's `User`, `Role` and `Org` rows
+  of an org homed on a server are as old as the move below link level Full, the default, so the mail could reach a
+  person no longer an Administrator, miss a new one, and speak the org's old language on its old clock. Now the
+  server's API says, in its status, for each org homed on it (not fenced): the identity ids of its active
+  Administrators (the role's `all`, an active membership, an identity linked), sorted, at most 50, and the org's name,
+  language and time zone (`master-health.ts#orgAdminsOf`). The supervisor rebuilds that field by field into the
+  `health` frame as `orgAdmins` (`uplink.rs#org_admins_of`), sent in a session's first frame, then when it changes and
+  once an hour (`OrgAdminsSent`). Global keeps it on the org's `LicenceGrace` row as `fromHome` (`nodeId`, `at`,
+  `identityIds`, `name`, `locale`, `timezone`) for an org on the node's list and homed on it, ids of existing
+  identities only (`grace-admins.ts#recordHomeFacts`, from the uplink's `health` handler). The mail reads the home's
+  `linkLevel`: Full, the `User` rows as before; otherwise the server's list through `Identity` (active ones); no list, or
+  one naming nobody, the billing contact (the Stripe customer's email, 10 s; `billingContactEmail`), its last line
+  saying so (`whyBilling`). `lastMail.source` and `listAt` say which; the zone, language and name are the server's when
+  it sent them. A list older than 7 days still counts and is flagged on the licences page (`graceMailViews`, a column
+  "Grace mail"): the server sends it hourly while linked, so a week means a week unlinked, and the flag leaves three of
+  the grace's four weeks to ask the org. Both directions of the release: a cloud before it ignores `orgAdmins` (its
+  `sanitizeHealth` keeps known fields), and a server before it sends none, so the billing contact. The server's half
+  rides the next server release; the cloud's goes first. Tests: `licence-grace-mail.flow` (Control with a list, with
+  none, with one naming nobody, no billing contact and a failed lookup, Full unchanged, the server's language and zone,
+  a list from a former home, a stale list on the licences page), `node-uplink.flow` (what is kept and what is not, a
+  frame without the list, the older cloud), `master-health.flow` (ids only, the cap), `uplink.rs` (the frame's
+  entries, the hourly gate, a session's first frame).

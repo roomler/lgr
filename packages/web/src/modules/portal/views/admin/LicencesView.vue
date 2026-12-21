@@ -31,6 +31,19 @@
           </template>
           <span v-else class="text-medium-emphasis">{{ $t('adminLicences.notEntitled') }}</span>
         </template>
+        <template #item.graceMail="{ item }">
+          <template v-if="item.graceMail">
+            <div v-if="item.graceMail.list" data-test="grace-list">
+              {{ $t('adminLicences.graceList', { n: item.graceMail.list.admins, date: day(item.graceMail.list.at) }) }}
+              <v-chip v-if="item.graceMail.list.stale" size="x-small" color="warning" variant="tonal" class="ml-1" data-test="grace-list-stale">{{ $t('adminLicences.graceListStale', { days: graceListStaleDays }) }}</v-chip>
+            </div>
+            <div v-else-if="item.graceMail.lastMail" class="text-medium-emphasis">{{ $t('adminLicences.graceNoList') }}</div>
+            <div v-if="item.graceMail.lastMail" class="text-caption text-medium-emphasis">
+              {{ $t('adminLicences.graceLast', { day: item.graceMail.lastMail.day, status: item.graceMail.lastMail.status }) }}<template v-if="item.graceMail.lastMail.source">, {{ $t(`adminLicences.graceSource.${item.graceMail.lastMail.source}`) }}</template>
+            </div>
+          </template>
+          <span v-else>—</span>
+        </template>
         <template #item.actions="{ item }">
           <div class="d-flex ga-1 justify-end">
             <v-btn size="small" variant="text" @click="openPilot(item)">{{ item.pilot && !item.pilot.revokedAt ? $t('adminLicences.extendPilot') : $t('adminLicences.issuePilot') }}</v-btn>
@@ -102,6 +115,8 @@ const { t, locale } = useI18n()
 const { showSuccess } = useSnackbar()
 const items = ref<any[]>([])
 const signing = ref<{ ok: boolean; reason?: string } | null>(null)
+/** #1445: past this many days the admins a server sent are flagged (still used). */
+const graceListStaleDays = ref(7)
 const loading = ref(false)
 const forbidden = ref(false)
 const busy = ref(false)
@@ -113,6 +128,7 @@ const headers = computed(() => [
   { title: t('adminLicences.subscription'), key: 'subscription', sortable: false },
   { title: t('adminLicences.pilot'), key: 'pilot', sortable: false },
   { title: t('adminLicences.entitled'), key: 'entitlement', sortable: false },
+  { title: t('adminLicences.graceMail'), key: 'graceMail', sortable: false },
   { title: '', key: 'actions', sortable: false, align: 'end' as const },
 ])
 
@@ -125,6 +141,7 @@ async function load() {
     const { data } = await httpClient.get('/admin/licences')
     items.value = data.orgs ?? []
     signing.value = data.signing ?? null
+    graceListStaleDays.value = data.graceListStaleDays ?? 7
   } catch (e: any) {
     if (e?.response?.status === 403 || e?.response?.status === 404) forbidden.value = true
   } finally {
