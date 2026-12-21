@@ -1069,7 +1069,8 @@ pub mod procs {
     }
 
     /// Whether `path` is one of `paths`, or its file name ends with one of `suffixes` (case aside,
-    /// as Windows names files).
+    /// as Windows names files). Read on Windows only: elsewhere the paths are not read.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn matches(path: &str, paths: &[String], suffixes: &[String]) -> bool {
         let p = path.to_lowercase();
         let name = p.rsplit(['\\', '/']).next().unwrap_or(&p).to_string();
@@ -1279,6 +1280,18 @@ fn update_is_upgrade(current: &str, candidate: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// B56 (the turn's protocol, section 6): a process is the installer's by its full path, or, for a
+    /// turn the hub told, by the version's installer name wherever it lies; case aside, as Windows.
+    #[test]
+    fn an_installers_process_is_matched_by_its_path_or_its_versions_file_name() {
+        let paths = vec!["C:\\Users\\t\\AppData\\Local\\com.lgr.desktop\\candidate_1.2.3_x64-setup.exe".to_string()];
+        let suffixes = vec!["_1.2.3_x64-setup.exe".to_string()];
+        assert!(procs::matches("c:\\users\\t\\appdata\\local\\com.lgr.desktop\\CANDIDATE_1.2.3_x64-setup.exe", &paths, &[]));
+        assert!(!procs::matches("C:\\Temp\\candidate_1.2.3_x64-setup.exe", &paths, &[]), "the same name elsewhere is not its file");
+        assert!(procs::matches("C:\\Temp\\LGR Desktop_1.2.3_x64-setup.exe", &[], &suffixes));
+        assert!(!procs::matches("C:\\Temp\\LGR Desktop_1.2.30_x64-setup.exe", &[], &suffixes), "another version");
+    }
 
     // A THROWAWAY key, generated for these tests and used for nothing else. Its private half was
     // discarded. `SIG` signs `PAYLOAD` as the file `LGR Desktop_9.9.9_x64-setup.exe`.
