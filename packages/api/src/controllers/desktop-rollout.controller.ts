@@ -1,7 +1,9 @@
 import { Elysia, t } from 'elysia'
-import { can } from 'services/biz/access/evaluate'
+import { can, grantOf } from 'services/biz/access/evaluate'
 import { createAuditEntry } from 'services/biz/audit-log.service'
-import { RolloutError, goOnWithout, nameFirstTill, releaseAgain, releaseTillDevices, rolloutsOf, stopRollout } from 'services/biz/desktop/till-turn.service'
+import {
+  RolloutError, endTillTurn, goOnWithout, nameFirstTill, releaseAgain, releaseTillDevices, rolloutsOf, stopRollout,
+} from 'services/biz/desktop/till-turn-page.service'
 import { HomeElsewhereError } from 'db/home/home'
 import { AuthService } from '../auth/auth.service.js'
 import { offerNow, tellTills } from './desktop-v1.controller.js'
@@ -18,6 +20,11 @@ import { offerNow, tellTills } from './desktop-v1.controller.js'
  * - `POST …/rollout/:version/first`: the admin names the first till.
  * - `POST …/rollout/tills/:desktopId/release-devices`: "release its devices" (B56 mend 3, F3): a till gone on without
  *   whose printing stays refused prints again, by the admin's word. 409 `nothing_refused` when no rollout keeps one.
+ * - `POST …/rollout/tills/:desktopId/end-turn`: "End this till's turn" (#1434 mend 2), the Administrator's ONLY (every
+ *   capability, `grantOf(user).all`), with the reason the person gave in the dialog that says the till may still be
+ *   installing: a till whose turn has had no word for 15 minutes (`till-turn-page.service.ts#endTillTurn`; 409
+ *   `turn_not_quiet` before, `no_turn_held`, `turn_changed`). The turn passes on; a till whose printing it refused stays
+ *   refused (mend 3, ruling 2), as after *Go on without it*, until "release its devices". Audited, who and why.
  *
  * Under the `desktops` rule (`config/access/routes.ts`, each named). "Update now" and "Update all" stay where they were
  * (`desktop.controller.ts`): they make the tills ask, and each still waits for its turn.
@@ -120,4 +127,25 @@ export const desktopRolloutController = new Elysia({ prefix: '/org/:orgId/deskto
       return { ok: true, versions }
     },
     { isSignIn: true, params: tillParams, body: nothing },
+  )
+  .post(
+    '/tills/:desktopId/end-turn',
+    async ({ params: { orgId, desktopId }, body, user, status }: any) => {
+      if (!user) return status(401, { message: 'Unauthorized' })
+      // #1434 mend 2 (ruling 2): the Administrator's only. The till may still be installing: a person's word, not a setting.
+      if (!grantOf(user).all) return status(403, { message: 'Only an Administrator ends a till\'s turn.' })
+      let ended: Awaited<ReturnType<typeof endTillTurn>>
+      try {
+        ended = await endTillTurn(orgId, desktopId)
+      } catch (e) {
+        return refused(status, e)
+      }
+      await tellTills(orgId, ended.notify)
+      createAuditEntry({
+        orgId, userId: user.id, operatorCode: user.operatorCode, action: 'update', module: 'admin', entityType: 'desktop', entityId: desktopId,
+        entityName: `rollout ${ended.version}`, changes: [{ field: 'turn', oldValue: `${ended.turn} (${ended.step})`, newValue: `ended by an administrator: ${body.reason.trim()}` }],
+      })
+      return { ok: true, version: ended.version }
+    },
+    { isSignIn: true, params: tillParams, body: t.Object({ reason: t.String({ minLength: 1, maxLength: 500, pattern: '\\S' }) }, { additionalProperties: false }) },
   )

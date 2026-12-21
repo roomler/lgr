@@ -787,11 +787,15 @@ export async function updateDesktop(
 ): Promise<IDesktop> {
   const desktop = await Desktop.findOne({ _id: desktopId, orgId })
   if (!desktop) throw new DesktopError(404, 'not_found', 'Desktop not found.')
+  // #1434 (N5): what the row was, so that a move refused after its write leaves nothing of the request written.
+  const before = { name: desktop.name, nameAdminSet: desktop.nameAdminSet, startPath: desktop.startPath }
+  const undo: Undo = {}
 
   if (input.name !== undefined && input.name !== desktop.name) {
     desktop.name = input.name
     // ⚠ From now on the desktop's own reported name loses, including across re-enrollment.
     desktop.nameAdminSet = true
+    undo.name = { wrote: input.name, was: before.name, adminSet: before.nameAdminSet }
   }
   const had = (desktop.fiscalDeviceIds ?? []).map(String)
   const movedOff = input.fiscalDeviceIds === undefined ? [] : had.filter(id => !input.fiscalDeviceIds!.includes(id))
@@ -800,7 +804,10 @@ export async function updateDesktop(
   // written. A turn's devices are fixed at its yes, so a device added meanwhile would print while the till installs.
   if (movedOn.length && (await liveTurnOf(orgId, String(desktop._id)))) throw tillUpdating()
   if (input.fiscalDeviceIds !== undefined) desktop.fiscalDeviceIds = input.fiscalDeviceIds as any
-  if (input.startPath !== undefined) desktop.startPath = input.startPath || undefined
+  if (input.startPath !== undefined && (input.startPath || undefined) !== before.startPath) {
+    desktop.startPath = input.startPath || undefined
+    undo.startPath = { wrote: input.startPath || undefined, was: before.startPath }
+  }
   await desktop.save()
   if (movedOn.length) {
     // Read again after the write: a yes kept between the look above and the write has not seen the device (the yes
@@ -808,13 +815,43 @@ export async function updateDesktop(
     // sees the other). At `asked` the yes to come reads it; past it, the device is taken off again.
     const live = await liveTurnOf(orgId, String(desktop._id))
     if (live && live.step !== 'asked' && movedOn.some(id => !live.deviceIds.includes(id))) {
-      await Desktop.updateOne({ _id: desktop._id, orgId }, { $pull: { fiscalDeviceIds: { $in: movedOn } } })
+      await undoUpdate(orgId, desktop._id, undo, movedOn, movedOff)
       throw tillUpdating()
     }
   }
   // #1287 (B56 mend 3, F3): a device moved off a till gone on without is refused for it no more.
   if (movedOff.length) await releaseSilentRefused(orgId, String(desktop._id), movedOff)
   return desktop
+}
+
+/** #1434 (N5): what a request wrote of the name and the start page, and what they were before it. */
+type Undo = {
+  name?: { wrote: string; was: string; adminSet: boolean | undefined }
+  startPath?: { wrote: string | undefined; was: string | undefined }
+}
+
+/** A field's value as a filter: absent when it is unset. */
+const valueOrAbsent = (v: string | undefined) => (v === undefined ? { $exists: false } : v)
+
+/**
+ * #1434 (N5): a move refused after its write writes nothing of the request: the devices moved on are taken off again,
+ * those moved off put back, and the name and the start page as they were. Mend 1 (F4): each only while it still holds
+ * what this request wrote (a change by another meanwhile is kept), and a device moved off put back only while no other
+ * till carries it (another request may have moved it there meanwhile).
+ */
+async function undoUpdate(orgId: string, id: unknown, undo: Undo, movedOn: string[], movedOff: string[]): Promise<void> {
+  await Desktop.updateOne({ _id: id, orgId }, { $pull: { fiscalDeviceIds: { $in: movedOn } } })
+  if (undo.name) {
+    await Desktop.updateOne({ _id: id, orgId, name: undo.name.wrote }, { $set: { name: undo.name.was, nameAdminSet: undo.name.adminSet ?? false } })
+  }
+  if (undo.startPath) {
+    const back = undo.startPath.was === undefined ? { $unset: { startPath: '' } } : { $set: { startPath: undo.startPath.was } }
+    await Desktop.updateOne({ _id: id, orgId, startPath: valueOrAbsent(undo.startPath.wrote) }, back)
+  }
+  for (const device of movedOff) {
+    if (await Desktop.exists({ orgId, _id: { $ne: id }, status: 'active', fiscalDeviceIds: device })) continue
+    await Desktop.updateOne({ _id: id, orgId }, { $addToSet: { fiscalDeviceIds: device } })
+  }
 }
 
 /** #1425 (item 5): the words of a device move refused while the till installs. */

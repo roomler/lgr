@@ -35,7 +35,8 @@ export const RECEIPT_OPEN_PATH = '/api/fiscal-hop/receipt-open'
  * `signal`: a deadline of the caller's besides the hop's own (#1425: the turn's second question).
  */
 export async function receiptOpenOn(orgId: string, deviceId: string, signal?: AbortSignal): Promise<boolean | null> {
-  if (isDeviceConnected(deviceId)) return receiptOpenHere(deviceId)
+  // ⚠ #1434 (item 2): the live presence row is read even for a device registered here: a registration left behind
+  // (another process took its bridge over) is not the holder's count. Only a row of this process, or none, is.
   const device: any = await FiscalDevice.findOne({ _id: deviceId, orgId }, { deviceNumber: 1 }).lean()
   if (!device) return receiptOpenHere(deviceId)
   const row = await livePresence({ orgId, deviceNumber: String(device.deviceNumber) })

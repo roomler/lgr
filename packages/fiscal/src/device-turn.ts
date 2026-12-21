@@ -56,10 +56,46 @@ export class DeviceUpdatingError extends DeviceBusyError {
 }
 
 /**
+ * #1434 (N6): the device's turn waits this long for the record's word on it (`refusal`, a read of the database), on the
+ * server (`maxTimeMS`) and here. A read that fails or runs past it prints nothing (`DeviceRefusalUnreadError`): it fails
+ * closed. Mend 1 (F7): 10 s, so a slow database delays a print rather than refusing it.
+ */
+export const REFUSAL_READ_MS = 10_000
+
+/**
+ * #1434 (N6): whether the till that carries the device is updating could not be read in time: nothing is sent to the
+ * device, as for a device that never came free (a `DeviceBusyError` by kind, `reason` telling it apart), and the
+ * person is told so in our own words, never the database's.
+ */
+export class DeviceRefusalUnreadError extends DeviceBusyError {
+  readonly reason = 'refusal_unread'
+  constructor(deviceId: string, cause?: unknown) {
+    super(deviceId)
+    this.message = 'Whether the till that carries this fiscal device is updating could not be read in time. Nothing was printed; try again in a moment.'
+    if (cause !== undefined) Object.assign(this, { cause })
+  }
+}
+
+/** #1434 (N6): the record's word on the device, within `REFUSAL_READ_MS`, or `DeviceRefusalUnreadError`. */
+async function refusedNow(read: TurnRefusal, deviceId: string): Promise<string | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new DeviceRefusalUnreadError(deviceId)), REFUSAL_READ_MS) })
+  const word = read(deviceId, REFUSAL_READ_MS)
+  word.catch(() => /* a read that fails after its deadline: answered to nobody */ undefined)
+  try {
+    return await Promise.race([word, late])
+  } catch (e: unknown) {
+    throw e instanceof DeviceRefusalUnreadError ? e : new DeviceRefusalUnreadError(deviceId, e)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
  * #1287: the yes the hub keeps in the rollout's record, which every process reads: the name of the turn or the yes that
  * refuses the device now, or null. Installed by the API (`api/lib/till-turn.ts`); with none, nothing is refused by it.
  */
-export type TurnRefusal = (deviceId: string) => Promise<string | null>
+export type TurnRefusal = (deviceId: string, maxTimeMS: number) => Promise<string | null>
 let refusal: TurnRefusal | null = null
 export function setTurnRefusal(fn: TurnRefusal | null): void {
   refusal = fn
@@ -184,7 +220,8 @@ export async function deviceTurn<T>(deviceId: string, run: (opened?: unknown) =>
     return await holding.run(new Set([...(holding.getStore() ?? []), deviceId]), async () => {
       // #1287: the yes the rollout's record keeps, read in the turn and before its opener: nothing reaches the device.
       // ⚠ In the turn: a yes asked meanwhile sees the turn taken and is not given, so the record cannot change under it.
-      if (!opts.printsNothing && refusal && await refusal(deviceId)) throw new DeviceUpdatingError(deviceId)
+      // #1434 (N6): within its own deadline; a read that fails or runs past it prints nothing, said in our own words.
+      if (!opts.printsNothing && refusal && await refusedNow(refusal, deviceId)) throw new DeviceUpdatingError(deviceId)
       // `noOpener`: the turn IS the opener's work, run by its own caller (`owed-z.ts#printOwedZ`).
       const opened = opener && !opts.noOpener && !opts.printsNothing ? await opener(deviceId) : undefined
       return run(opened)

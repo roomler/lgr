@@ -2375,6 +2375,139 @@ Mend 1 of #1427 (the fresh review blocked; the coordinator's rulings):
   compare-and-set then a late read; the token's check bounded; the wait per `busy` path, out of tries, a deadline
   before the read.
 
+The second follow-ups of #1427's fresh review (#1434, the coordinator's rulings), before the shell's side (#1418)
+aligns to the protocol:
+
+- **A till's own turn answered by its name.** At `installing` and after, the ask answered `turn_held` with the asker
+  as the holder, for the same version too: a shell whose install aborted and which lost the turn's name was refused
+  for good (its printing refused, *Go on without it* `holder_not_silent` while it was heard on its old version,
+  *Release its devices* `nothing_refused`). Now its ask, of any version and before `runs_version`, is answered
+  `own_turn` with the turn's name, version and step, `retryAfterSec: 0`, and the shell ends it by its word
+  (`give_back`, `verdict: back`, `started`, its verdict). An own legacy hold ends at an ask that says `runs` (passed
+  when it runs that version); without `runs` it is answered `own_turn` with `legacy: true`, and its `give_back` now ends
+  it.
+- **The presence row read for a device registered here.** `holderElsewhere` and `receiptOpenOn` trusted a local
+  registration without reading the row: one left behind after another process took the bridge over gave the yes's
+  part, and counted the receipts, in a process that no longer held the device. Now the live row decides.
+- **The turn's protocol in one page**, `docs/architecture/the-turn-protocol.md`: every question, answer, code, word and
+  wait, and what a shell does on each. The design page's rows 39, 41 and 78 and its block step 2 agree with it (row 78
+  still had the shell give the turn back after a second question it got no answer to).
+- N1: a failed bounded step in the confirm (`MaxTimeMSExpired`, a network or server-selection error) is `busy`, no
+  longer a 500. N2: `device_moved` and `out_of_tries` whose end of the turn may not have landed wait 0. N5: a device
+  move refused after its write undoes all of it (the name, the start page, the devices moved off), not only the devices
+  moved on. N6: the device turn's read of the record is bounded (`REFUSAL_READ_MS`, 3 s, `maxTimeMS` too), and a read
+  that fails or runs past it prints nothing, in our own words (`DeviceRefusalUnreadError`, a `device_busy`).
+- Tests: `till-turn.flow` +8: review 2's V4 as tests (red before the fix), the legacy hold, the row of another
+  process, N1, N2, N5 and N6.
+
+Its fresh review blocked on the protocol page: the shell is built to it. Mend 1, as the coordinator ruled:
+
+- **F1, F2: the shell's word at its start, one rule.** The hub ends a turn on `give_back` or `verdict: back` at once,
+  so a shell that said either while its installer could still run would let a second till install. The page's
+  section 6 is now ONE rule for a kept turn name and an `own_turn` alike (step × the version it runs, row 42's case a
+  `give_back`), and the shell says `give_back` or `verdict: back` for a turn at `installing` only once it knows that no
+  installer of that turn runs or can still start (a lock the installer takes, or its process seen to end, by platform);
+  until then it says nothing, and the hub keeps refusing (a test holds that).
+- **F3:** an own legacy hold ends only at an ask whose `runs` is its version; any other ask is `own_turn` + `legacy`
+  (it ended at any ask with `runs` before, and the gate opened while that install could still run).
+- **F4:** the device move's undo restores the name and the start page only while they hold what the request wrote, and
+  puts a device back only while no other till carries it. **F5:** a primary stepping down, a write concern not met, a
+  client not connected answer `busy` in the confirm; the page says that any other HTTP answer to either question is no
+  answer. **F6:** a way back refuses the till's printing, as an install does (the verdict `failed` sets `refusing`).
+  **F7:** `REFUSAL_READ_MS` 10 s. **F8:** a test reads the record's `maxTimeMS`.
+- **The page:** the ask's checks in the hub's order (`no_turn` first on the cloud; the till's own unheard yes now ended
+  BEFORE the checks of the version, so `not_offered`, `runs_version`, `stopped` or `passed` no longer leave its printing
+  refused for 2 minutes); every `ack: false`; `installing` said once per turn, and said again answered `ack: true,
+  acted: false` with `installingAt` kept; `own_turn` carries `backTo`; the design page's line on a page that holds a
+  port no longer says a shell gives back an unheard yes.
+- Tests: `till-turn.flow` +9 (76 in all): PE, PG and PD of the review, P3, P7, F4, F5, F6, F8.
+
+Its second review blocked on the page again (the hub held). Mend 2, as the coordinator ruled:
+
+- **The way back asks the second question, as the design says** (ruling 1). Mend 1's F6 refused the till's printing
+  from the verdict `failed`, with no look at whether the till sold: a sale in hand at that verdict was cut, and a
+  second question then asked for the way back was answered `stale`. Now the verdict keeps the turn at a step of its
+  own, `failed` (`failedAt`), refusing nothing, the gate held. When the till is free its shell asks the second question
+  naming the turn; the hub makes an install's checks but the rollout's stop, and its sealed yes keeps `going_back`
+  (`wayBackAt`) and refuses from then. A `no` there ends nothing (`backToFailed`); a sealed `going_back` asked again is
+  yes again, nothing renewed (no `stale` there); `started` under the version before, or `verdict: back`, ends the turn
+  from `failed` too.
+- **A person's way out** (ruling 2): "End this till's turn" on the Desktops page, an Administrator's only, with a
+  dialog that says the till may still be installing and a reason kept in the audit log, once the turn has had no word
+  for 15 minutes (`till-turn-page.service.ts#endTillTurn`, `POST …/rollout/tills/:desktopId/end-turn`). The page says
+  how a shell knows its installer has ended: it spawns the installer itself and keeps its process id and start time
+  right after the spawn; between the kept acknowledgement and the kept id, a boot since, or no process from the
+  installer's path nor one it started.
+- Ruling 3: `verdict: back` from `started` only once no installer of a way back runs. Ruling 4: `own_turn` first, on
+  the cloud too, before `no_turn` (a shell's ask at its next report got `no_turn` and would install as built). Ruling
+  5: the page says the shell runs as a single instance, restores its own refusal at start from a kept step, that a way
+  back a person or an admin asks for is not built, and the known limits.
+- The Desktops page's part of `till-turn.service.ts` became `till-turn-page.service.ts` (the file neared 1 000
+  lines); the rule file's "The turn" became the part `.claude/rules/nodes/the-turn.md` (40 000 characters).
+- Tests: `till-turn.flow` +5 (81 in all): Q1 of review 2 as a test (red before the fix), a receipt open and an unsealed
+  way back's yes, the words at `failed`, "End this till's turn" (refused to a seller and a manager, refused before 15
+  minutes, audited, the next till's yes), `own_turn` first on the cloud.
+
+Its third review blocked on a race (F1) and the page. Mend 3, as the coordinator ruled:
+
+- **An undo never touches a sealed turn** (ruling 1). A way back's confirm whose seal landed but answered past its
+  deadline (`busy` 0) left its undo running; the till, asking again at once, was answered `yes` (the seal stood) and
+  went back, and then the late undo put the turn back at `failed`: the way back ran with nothing refused. Every undo of
+  the confirm (`ours` for an install, `backToFailed` for a way back, the catch's and a met unsealed yes's alike) now
+  matches only a yes of that confirm NOT sealed: a seal that landed stays, an install's until the till's ask ends it, a
+  way back's answered `yes` again. This reverses #1427 mend 1's "sealed or not" for the undo; the ask still ends an
+  unheard `confirmed`, sealed or not.
+- **End this till's turn keeps a refused till's devices refused** (`silentRefused`, as *Go on without it*; ruling 2):
+  the admin releases them with "Release the devices of …" after a look at the till. Dialog text in four languages.
+- A device move onto a till at `failed` is taken (`liveTurnOf`; ruling 4): nothing is refused there and the way back's
+  question reads the devices again. `started` said again at `started` is `acted: false` (ruling 5).
+- The page: the `installing` row with the turn's version running says `started` only once no installer runs; the
+  `going_back` row asks the second question again before it goes back; "A kept turn the hub has ended" (on `stale`, or
+  `own_turn` no more: drop it, lift the shell's refusal only once no installer runs); no new sale from the second
+  question to its answer; what the shell looks for before the installer's id is kept (its path and the app's
+  uninstaller path, a re-launched copy elsewhere not found); the known limit of a till that sells at `failed`.
+- Tests: `till-turn.flow` +5 (86 in all): review 3's Z1 and its install twin (red before the fix), a seal landing
+  between a second confirm's read and its undo, a move at `failed`, `started` said again; End's test proves the
+  refusal kept and released, and 404 for another org's till. #1425's late-seal test now holds the seal kept.
+
+Its fourth review blocked: after End, the shell's next ask got a NEW turn, whose `installing` (through mend 3's
+`heardInLaterTurn`) freed the refusal End had kept, while the ended turn's installer might still run. Mend 4, as the
+coordinator ruled:
+
+- **An ended turn is not replaced by a new one** (ruling 1, `till-turn.service.ts#endedTurnOf`). An ask, a second
+  question or a legacy manifest from a till with its own `silentRefused` entry (its turn ended by End or *Go on
+  without it* while it refused) is answered `turn_ended` naming that turn and its version (10 s), never a turn, on the
+  cloud never `no_turn`, until a word naming THAT turn (`acted: false`) or the admin's release frees it.
+  `heardInLaterTurn` is gone: a word of a later turn frees nothing. The page's section 6: the shell keeps the ended
+  turn and its installer's identity, asks no turn while it holds one, and says that turn's word once no installer of
+  it runs; sections 2, 3, 4, 5 and 9 say the same.
+- **A way back's sealed yes said again moves `wayBackAt` forward** (ruling 2, `$max`): the gate's 15 minutes and the
+  holder's silence run from the latest `yes` the till was told; the refusal is untouched.
+- The rule file says that "an undo never touches a sealed turn" is the confirm's own undo; `kept_yes_met` still ends an
+  install's sealed `confirmed` (ruling 3).
+- Tests: `till-turn.flow` +5 (91 in all): review 4's Y2b as a test (red before the fix), `started` and the admin's
+  release free it, a later turn's word frees nothing, the gate's clock moved by the repeat; mend 3's two tests of a
+  later turn rewritten to `turn_ended`.
+
+Its fifth review blocked: a way back's yes said again moved the gate's clock but not `lastWordAt`, so *End this till's
+turn* counted its 15 minutes from the first yes, and an Administrator could end a way back the till had been told to
+run a minute before. Mend 5:
+
+- **The repeated yes is a word of the turn** (F1, `till-turn-confirm.service.ts#confirmTurn`): at a sealed `going_back`
+  it moves `lastWordAt` with `wayBackAt` (`$max`), so End (`till-turn-page.service.ts#turnEndable`) counts from the
+  latest yes, and an End that read the turn before it gets `turn_changed` (its write matches the `lastWordAt` it read).
+- **The words** (F2): End's dialog (`desktops.rollout.endTurnWarning`) and the list of tills kept refused
+  (`rollout.silentRefused`) say the till gets no new turn until it reports how that install ended; `rollout.silent`
+  no longer says "heard from again"; en, bg, de, mk. The design page's row 41 names `turn_ended` and the kept refusal.
+- **The page** (F3, F4): section 6, a shell that lost its disk state and learns the turn from `turn_ended` says
+  `started` (it runs that version) or `give_back` (another), only once it knows no installer runs; section 5 and the
+  waits table count the repeated yes as a word; section 8 and the known limits: a till with a kept ended-turn refusal
+  is withheld on a legacy manifest (204), and since a shell from before the turn cannot name it, only the admin's
+  release frees its devices.
+- origin/master merged: `fiscal/device-turn.ts` keeps the bounded read (N6) inside #1448's `!opts.printsNothing` guard.
+- Tests: `till-turn.flow` +1 (92 in all): review 5's W1 (End at 15 min 5 s from the seal, 65 s after the repeated yes:
+  `turn_not_quiet`, the gate held; at 29 min 10 s: ended, the devices still refused); red with `lastWordAt` not moved.
+
 ## The ingress watches a held request's client (2026-12-20, FR-20.124, #1404)
 
 B49's known limit is closed: a held request whose client went is dropped during the hold, never sent, even when the
