@@ -2987,6 +2987,6 @@ one text the shell is built to; align round 2):
 - A told turn at `failed` / `going_back` also looks for its way back's installer, `last-good_<X>…` (ruling 5).
 - The installer is given `/P /UPDATE /R /ARGS <the shell's arguments>`, escaped as the plugin did, and the candidate
   file is held open sharing reads only from its proof to its spawn (ruling 7).
-- Tests: `turn_tests` +8 (the disk, a kept installer under `confirmed`, the way back that cannot be made, the 404,
+- Tests: `turn_tests` +7 (the disk, a kept installer under `confirmed`, the way back that cannot be made, the 404,
   the told boot, the kept boot, the way back's installer) and `install::tests` +3 (the child's window, the arguments,
   the pinned file on Windows); mutations for rulings 1 (three), 2 (two), 3, 4, 5 and 6, each caught.
