@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { config, nodeRole } from 'config'
-import { LicenceGrace, Org, OrgHome, ServerNode, User } from 'db/models'
+import { Identity, LicenceGrace, Org, OrgHome, ServerNode, User, type GraceMailSource } from 'db/models'
 import { logger } from '../../logger/logger.js'
 import { administratorFilter } from '../access/role.service.js'
 import { sendEmail, type SendEmailOptions, type SendEmailResult } from '../email.service.js'
+import { billingContactEmail } from '../stripe.service.js'
+import { homeFactsOf, type HomeFacts } from './grace-admins.js'
 import { zoneOrBulgarian } from '../local-day.js'
 import { entitlementsOf } from './licence-issue.service.js'
 import { graceMailDue, graceMailLocale, renderGraceMail, type GraceMailDue } from './grace-mail.js'
@@ -41,8 +43,17 @@ import type { LicencePlan } from './licence-token.js'
  *   from the provider refusing it (`SendEmailResult.httpStatus`). A network error or the 60-second timeout may have
  *   sent the mail, so that day is settled `unclear` and not resent; and once a send was attempted, an error after it
  *   settles the day, never gives it back.
- * - **To whom:** the org's active Administrators (`administratorFilter`), each in the org's language. ⚠ Global's
- *   `User`/`Role` rows are as old as the move: right at link level Full only. Which admins at Control: #1445.
+ * - **To whom (#1445):** the org's active Administrators, by the home server's link level (`ServerNode.linkLevel`):
+ *   - **Full:** global's `User` rows (`administratorFilter`), which the mirror keeps current.
+ *   - **Any other level (Control):** global's `User`/`Role` rows are as old as the move, so the list the home server
+ *     sends over its uplink (`LicenceGrace.fromHome`, `grace-admins.ts`): its admins' identity ids, resolved through
+ *     global's `Identity` (active ones only). A list from a server that is no longer the org's home is not read. A
+ *     list older than `GRACE_LIST_STALE_DAYS` still counts (the operator's page flags it).
+ *   - **No list (a server before #1445, or not linked since), or one that names nobody lgrai.app can mail:** the org's
+ *     billing contact (`Org.subscription`'s Stripe customer, with a deadline). None (a pilot with no Stripe customer):
+ *     the day is settled `no_administrators`.
+ *   `lastMail.source` says which. The mail's language, zone and name are the ones the home server sent, when it did
+ *   (at Control global's `Org` is as old as the move too), else global's `Org`.
  *
  * ⚠ Global writes only its own node state here (`LicenceGrace`), never the org's data: the org's home is a server.
  * So the mail keeps no `EmailLog` row (`log: false`), which is the org's data; the row's `lastMail` is the trace.
@@ -58,6 +69,9 @@ interface GraceOrg {
 export const GRACE_MAIL_STALE_CLAIM_MS = 30 * 60 * 1000
 
 export type GraceMailSender = (opts: SendEmailOptions) => Promise<SendEmailResult>
+
+/** #1445: the org's billing contact's address, or null when it has none. Throws when it cannot be read. */
+export type BillingContact = (orgId: string) => Promise<string | null>
 
 export interface GraceMailTick {
   /** Orgs homed on a linked server looked at. */
@@ -86,24 +100,25 @@ export async function graceMailTick(
   now = new Date(),
   send: GraceMailSender = sendEmail,
   clock: () => Date = () => new Date(),
+  billing: BillingContact = billingContactEmail,
 ): Promise<GraceMailTick> {
   const out: GraceMailTick = { checked: 0, due: 0, sent: 0 }
   if (nodeRole() !== 'global') return out
   // The org's home, never the servers that list it: a node's `orgIds` outlive a move back to global.
   const homes = await OrgHome.find({ home: { $ne: 'global' } }).select('orgId home').lean<Array<{ orgId: unknown; home: string }>>()
   if (!homes.length) return out
-  const nodes = await ServerNode.find({ _id: { $in: [...new Set(homes.map(h => h.home))] } }).select('name').lean<Array<{ _id: string; name?: string }>>()
-  const nameOf = new Map(nodes.map(n => [String(n._id), String(n.name ?? n._id)]))
-  const serverOf = new Map<string, string>()
+  const nodes = await ServerNode.find({ _id: { $in: [...new Set(homes.map(h => h.home))] } }).select('name linkLevel').lean<Array<{ _id: string; name?: string; linkLevel?: string }>>()
+  const nodeOf = new Map(nodes.map(n => [String(n._id), n]))
+  const serverOf = new Map<string, HomeServer>()
   for (const h of homes) {
-    const name = nameOf.get(String(h.home))
-    if (name !== undefined) serverOf.set(String(h.orgId), name)
+    const n = nodeOf.get(String(h.home))
+    if (n) serverOf.set(String(h.orgId), { id: String(n._id), name: String(n.name ?? n._id), level: n.linkLevel ?? 'control' })
   }
   const ids = [...serverOf.keys()]
   if (!ids.length) return out
   const [orgs, signed, entitled] = await Promise.all([
     Org.find({ _id: { $in: ids } }).select('name settings.locale settings.timezone').lean<GraceOrg[]>(),
-    LicenceGrace.find({ _id: { $in: ids } }).select('plan paidThrough').lean<Array<{ _id: unknown; plan?: LicencePlan; paidThrough?: Date }>>(),
+    LicenceGrace.find({ _id: { $in: ids } }).select('plan paidThrough fromHome').lean<Array<{ _id: unknown; plan?: LicencePlan; paidThrough?: Date; fromHome?: HomeFacts }>>(),
     entitlementsOf(ids),
   ])
   const signedOf = new Map(signed.map(r => [String(r._id), r]))
@@ -117,12 +132,16 @@ export async function graceMailTick(
       ...(e ? [e] : []),
     ].sort((a, b) => b.paidThrough.getTime() - a.paidThrough.getTime())[0]
     if (!terms) continue
-    const timezone = zoneOrBulgarian(org.settings?.timezone)
+    const server = serverOf.get(orgId)!
+    // #1445: what the org's home said of it, only while it is the home; its zone, language and name before global's.
+    const told = homeFactsOf(s?.fromHome, server.id)
+    const timezone = zoneOrBulgarian(told?.timezone ?? org.settings?.timezone)
     const due = graceMailDue({ paidThrough: terms.paidThrough, plan: terms.plan, now, timezone })
     if (!due) continue
     out.due++
+    const said: GraceOrg = { _id: org._id, name: told?.name ?? org.name, settings: { locale: told?.locale ?? org.settings?.locale, timezone } }
     try {
-      if (await mailOrgDay({ org, server: serverOf.get(orgId)!, paidThrough: terms.paidThrough, due, timezone, clock, send })) out.sent++
+      if (await mailOrgDay({ org: said, server, told, paidThrough: terms.paidThrough, due, timezone, clock, send, billing })) out.sent++
     } catch (err) {
       logger.error({ orgId, day: due.day, err: String(err) }, 'The licence grace mail failed')
     }
@@ -165,10 +184,42 @@ async function claimDay(orgId: unknown, day: string, clock: () => Date): Promise
   }
 }
 
+/** The org's home server: its id, its name (what the mail names) and its link level. */
+interface HomeServer {
+  id: string
+  name: string
+  level: string
+}
+
+/**
+ * #1445: whose addresses the day's mail goes to, and from where (`lastMail.source`). Full: global's `User` rows. Any
+ * other level: the home server's list through `Identity`, active ones only. No list, or one naming nobody lgrai.app
+ * can mail: the billing contact.
+ */
+async function recipientsOf(orgId: unknown, server: HomeServer, told: HomeFacts | undefined, billing: BillingContact): Promise<{ source: GraceMailSource; emails: string[]; listAt?: Date }> {
+  const clean = (list: unknown[]) => [...new Set(list.map(e => String(e ?? '').trim().toLowerCase()).filter(Boolean))]
+  if (server.level === 'full') {
+    const people = await User.find({ ...(await administratorFilter(orgId)), isActive: { $ne: false } }, { email: 1 }).lean<Array<{ email?: string }>>()
+    return { source: 'users', emails: clean(people.map(p => p.email)) }
+  }
+  if (told) {
+    const people = told.identityIds.length
+      ? await Identity.find({ _id: { $in: told.identityIds }, isActive: true }, { email: 1 }).lean<Array<{ email?: string }>>()
+      : []
+    const emails = clean(people.map(p => p.email))
+    if (emails.length) return { source: 'server_list', emails, listAt: new Date(told.at) }
+  }
+  const contact = await billing(String(orgId))
+  return { source: 'billing_contact', emails: clean([contact]) }
+}
+
 async function mailOrgDay(input: {
   org: GraceOrg
-  /** The org's home server, by name. */
-  server: string
+  /** The org's home server. */
+  server: HomeServer
+  /** What the home server said of the org (`LicenceGrace.fromHome`), while it is the home. */
+  told: HomeFacts | undefined
+  billing: BillingContact
   paidThrough: Date
   due: GraceMailDue
   timezone: string
@@ -184,13 +235,13 @@ async function mailOrgDay(input: {
   // An address an earlier claim recorded may have gone: the day is never given back once there is one.
   let attempted = claim.recorded.length > 0
   try {
-    const people = await User.find({ ...(await administratorFilter(orgId)), isActive: { $ne: false } }, { email: 1 }).lean<Array<{ email?: string }>>()
-    const emails = [...new Set(people.map(p => String(p.email ?? '').trim().toLowerCase()).filter(Boolean))]
+    const { source, emails, listAt } = await recipientsOf(orgId, input.server, input.told, input.billing)
     const locale = graceMailLocale(org.settings?.locale)
     const recipients: GraceRecipient[] = []
     if (emails.length) {
       const mail = renderGraceMail({
-        locale, orgName: String(org.name ?? ''), server: input.server, paidThrough: input.paidThrough, due, timezone: input.timezone, payUrl: graceMailPayUrl(orgId),
+        locale, orgName: String(org.name ?? ''), server: input.server.name, paidThrough: input.paidThrough, due, timezone: input.timezone, payUrl: graceMailPayUrl(orgId),
+        toBilling: source === 'billing_contact',
       })
       for (const to of emails) {
         if (claim.recorded.includes(to)) {
@@ -232,10 +283,10 @@ async function mailOrgDay(input: {
       ? 'no_administrators'
       : ok ? undefined : recipients.every(r => r.earlierClaim) ? 'earlier_claim' : notAnswered ? 'no_answer' : 'email_not_configured'
     await LicenceGrace.updateOne(mine, {
-      $set: { mailedDay: due.day, lastMail: { day: due.day, at: input.clock(), status, ...(reason ? { reason } : {}), daysLeft: due.daysLeft, locale, recipients } },
+      $set: { mailedDay: due.day, lastMail: { day: due.day, at: input.clock(), status, ...(reason ? { reason } : {}), source, ...(listAt ? { listAt } : {}), daysLeft: due.daysLeft, locale, recipients } },
       $unset: { claim: 1 },
     })
-    logger.info({ orgId: String(orgId), day: due.day, daysLeft: due.daysLeft, status, reason, sent: ok }, 'Licence grace mail')
+    logger.info({ orgId: String(orgId), day: due.day, daysLeft: due.daysLeft, status, reason, source, sent: ok }, 'Licence grace mail')
     return ok > 0
   } catch (e) {
     if (attempted) {

@@ -142,7 +142,7 @@ export { FiscalPresence, type IFiscalPresence, FISCAL_HOLDER_KINDS, type FiscalH
 // A pilot licence a sys-admin issued for an org on a master (FR-20.55). Global only.
 export { OrgLicence, type IOrgLicence } from './org-licence.model.js'
 // What global last signed for an org's linked servers, and the day its grace mail went (FR-20.55, B38). Global only.
-export { LicenceGrace, type ILicenceGrace } from './licence-grace.model.js'
+export { LicenceGrace, GRACE_HOME_MAX_ADMINS, GRACE_MAIL_SOURCES, type GraceMailSource, type ILicenceGrace } from './licence-grace.model.js'
 export { OrgAddress, type IOrgAddress, type OrgAddressState } from './org-address.model.js'
 // A master's queued outbound work, and global's receipts for what it relayed (FR-20.59, FR-20.86).
 export { Outbox, type IOutbox, OUTBOX_KINDS, OUTBOX_STATES, type OutboxJoin, type OutboxKind, type OutboxState } from './outbox.model.js'

@@ -11,6 +11,7 @@ import { loadActiveNode, NodeError, sanitizeHealth, verifyNodeToken, type NodeTo
 import { countTraffic } from 'services/biz/node/node-traffic'
 import { meetsMinimum } from 'services/biz/desktop/version'
 import { issueLicences, licenceTerms } from 'services/biz/licence/licence-issue.service'
+import { recordHomeFacts } from 'services/biz/licence/grace-admins'
 import { logger } from 'services/logger'
 import { isTunFrame } from 'services/biz/tunnel/tunnel-frame'
 import { setTunnelSocketLookup } from '../tunnel/sockets.js'
@@ -47,7 +48,8 @@ import { podAddr } from '../tunnel/pod.js'
  * link level changed), 4411 refused while another boot holds this server's place.
  *
  * Control (FR-20.57, FR-20.58, plan step P2-3a): the master's `health` every 60 s on the interactive
- * socket is kept on its node; a master older than `NODE_MIN_MASTER_VERSION` is answered
+ * socket is kept on its node (#1445: its `orgAdmins`, the admins' identity ids of each org homed there, on each org's
+ * `LicenceGrace` row instead, for the grace mail); a master older than `NODE_MIN_MASTER_VERSION` is answered
  * `master_outdated`, and is not trusted for pages or the tunnel while it stays connected for updates.
  *
  * Licences (FR-20.55, plan step P2-3b), on the interactive socket only: one per entitled org in
@@ -241,6 +243,13 @@ export async function handleUplinkMessage(ws: any, raw: any): Promise<void> {
     if (conn.ch !== 'interactive' || conn.suspended || Date.now() - conn.lastHealthAt < HEALTH_EVERY_MS) return
     conn.lastHealthAt = Date.now()
     await ServerNode.updateOne({ _id: conn.nodeId, status: 'active' }, { $set: { health: sanitizeHealth(msg) } })
+    // #1445: the orgs homed on it, for the grace mail: their admins' identity ids, and their name, language and zone.
+    // Kept apart from `health` (never in it), on each org's `LicenceGrace` row. A failure here costs the list, never
+    // the frame: the supervisor sends it again within the hour.
+    if (msg.orgAdmins !== undefined) {
+      await recordHomeFacts(conn.nodeId, msg.orgAdmins)
+        .catch(e => logger.warn({ err: String(e), nodeId: conn.nodeId }, 'The org admins a server sent were not kept'))
+    }
     return
   }
   if (msg.t.startsWith('tun-')) {
