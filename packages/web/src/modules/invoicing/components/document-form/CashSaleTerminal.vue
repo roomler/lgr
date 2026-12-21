@@ -222,6 +222,10 @@
               style="max-width: 90px"
               data-testid="cart-discount"
             />
+            <!-- #1485: a line at 0 holds the sale back, said on its line until it is fixed or removed. -->
+            <div v-if="lineRefusalOf(line)" class="w-100 text-caption text-error" role="alert" data-testid="line-refusal">
+              <v-icon icon="mdi-alert-circle-outline" size="x-small" class="mr-1" />{{ lineRefusalOf(line) }}
+            </div>
           </template>
           <!-- The line columns, as an invoice's: the one choice the print edits too. Its Discount turns the
                lines' discount on and off (owner, 2026-12-13). -->
@@ -396,7 +400,7 @@ const {
   docWarehouseId, onDocWarehouseChange, pinDefaultWarehouse, isPinnedDefaultWarehouse,
   paymentMethods, fmtCurrency, subtotal, discountTotal, taxTotal, documentTotal, uniformTaxRate,
   computeLineTotal, removeLine, addLine, resolvePriceForLine,
-  onLinePriceChange, onLinePriceSelected,
+  onLinePriceChange, onLinePriceSelected, lineRefusalOf,
   loadError, refusal, dismissRefusal, loadDocument,
   columnPickerOpen, lineColumnEntries, isColActive, toggleCol, moveCol, reorderCol, selectAllCols, selectNoCols, resetColDefaults,
 } = doc

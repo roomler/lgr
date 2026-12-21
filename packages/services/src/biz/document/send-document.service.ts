@@ -1,4 +1,5 @@
 import { isQuoteType } from 'config/constants'
+import { zeroLineRefusal } from 'config/zero-lines'
 import { Invoice } from 'db/models'
 import { getRepos } from '../../context.js'
 import { eventBus } from '../../events/event-bus.js'
@@ -113,6 +114,15 @@ export async function sendDocument(req: SendRequest): Promise<unknown> {
   if (frozen) {
     await discardAsked()
     return refuse(409, { code: frozen.code, message: frozen.message })
+  }
+
+  // #1485: no document we issue is issued with a line at 0: a draft saved before the rule, or one made from stock
+  // notes or an order with a line the engine found no price for, is priced first. An invoice for a cash sale keeps
+  // the sale's lines (`config/zero-lines`).
+  const zeroLine = zeroLineRefusal(invoice, invoice.lines)
+  if (zeroLine) {
+    await discardAsked()
+    return refuse(422, zeroLine)
   }
 
   // A bill issued here books its goods as `/receive` does, so it answers the same question first.

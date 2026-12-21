@@ -3151,7 +3151,11 @@
       "notIssued": "it may be for goods a dispatch already delivered, and the question was not answered"
     },
     "lineRefusal": {
-      "short": "Not enough stock: {available} available, {requested} needed"
+      "short": "Not enough stock: {available} available, {requested} needed",
+      "empty": "Empty line: choose an article or write a description, or delete the line",
+      "zeroQuantity": "Quantity cannot be 0",
+      "zeroPrice": "Unit price cannot be 0",
+      "blocked": "Correct or delete the lines marked in red: {lines}"
     },
     "transfer": {
       "covered": "Covered",

@@ -124,3 +124,20 @@ asks for the same; a column the user sorts by wins. Under the number, in either 
 - ⚠ **A document stored before #1368 is never rewritten to full precision** (owner, 2026-12-20): its cent-rounded
   `lineTotal` and `taxAmount` are what its client was given, and an audit compares the two. No migration, script or
   sweep recomputes them; only a document saved from now on takes the full precision.
+
+## A document we issue takes no line at 0 (2026-12-21, #1485)
+
+- ⚠ **A line with quantity 0 or unit price 0 is refused** on a sales invoice, an offer, a proforma, a cash sale and a
+  credit or debit note we issue: `422 { code: 'line_zero_value', lines: [{ line, problem }], message }`, each line by
+  its number from 1. One rule, `config/zero-lines#zeroLineRefusal`, asked by `createDocument`, `updateDocument` (when
+  the body sends lines), `sendDocument` and `convertQuote`. A line below zero stays (an advance or a discount taken
+  off). Not asked: an incoming document, an invoice for a cash sale (`cashSaleRef`: the sale's lines), the till, the
+  importers' own writes (`doc-import/persist`), an org copy. A new path that writes lines of these types asks it too.
+- ⚠ **The form no longer drops a blank row** of such a document: a row with no article and no description is a fault on
+  its row, as a line at 0 is (`document-form/line-checks.ts`), and nothing is sent until it is filled in or deleted.
+  Only the last row while nothing is on it, the row for the next article, is left out. A bill still drops its blank
+  rows.
+- ⚠ **What a stored document holds is not rewritten.** A draft made from stock notes or an order with a line the price
+  engine found no price for, a quote or a document saved before the rule, keeps its line, and is refused only when it
+  is saved with its lines, issued or converted. `scripts/import-cash-register-sales*.ts` post `POST /invoices`: a day
+  with an aggregated row at 0 is refused whole.

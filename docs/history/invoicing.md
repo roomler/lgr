@@ -1446,3 +1446,30 @@ screens make of it.
   from the form's button, the list's badge and dialog, a storno that takes the CERT); `companion-documents.spec.ts`
   (a proforma's boxes as before; an invoice's old print 409 `companion_by_delivery`, the list's badge);
   `unit/org-save-payload`, `access-apps`, `seller-roles`, `module-manifests`, `document-form-actions`.
+
+## A document we issue takes no line at 0 (2026-12-21, #1485)
+
+Owner, 2026-12-21: a line with quantity 0 or unit price 0 is refused on sales invoices, offers, proformas, cash sales,
+credit and debit notes; a completely blank row is an error too, said on its row, and blocks the save until it is fixed
+or deleted; a supplier's documents keep working as before.
+
+- ⚠ **A line with quantity 0 or unit price 0 is refused** on a sales invoice, an offer, a proforma, a cash sale and a
+  credit or debit note we issue: `422 { code: 'line_zero_value', lines: [{ line, problem }], message }`, each line by
+  its number from 1. One rule, `config/zero-lines#zeroLineRefusal`, asked by `createDocument`, `updateDocument` (when
+  the body sends lines), `sendDocument` and `convertQuote`. A line below zero stays (an advance or a discount taken
+  off). Not asked: an incoming document, an invoice for a cash sale (`cashSaleRef`: the sale's lines), the till, the
+  importers' own writes (`doc-import/persist`), an org copy. A new path that writes lines of these types asks it too.
+- ⚠ **The form no longer drops a blank row** of such a document: a row with no article and no description is a fault on
+  its row, as a line at 0 is (`document-form/line-checks.ts`), and nothing is sent until it is filled in or deleted.
+  Only the last row while nothing is on it, the row for the next article, is left out. A bill still drops its blank
+  rows.
+- ⚠ **What a stored document holds is not rewritten.** A draft made from stock notes or an order with a line the price
+  engine found no price for, a quote or a document saved before the rule, keeps its line, and is refused only when it
+  is saved with its lines, issued or converted. `scripts/import-cash-register-sales*.ts` post `POST /invoices`: a day
+  with an aggregated row at 0 is refused whole.
+- **The form** (`parts/line-checks.ts`): the rows are marked from the first save, issue or conversion asked for, and
+  then as the person edits; the top of the form names the rows and goes with the last one. A row's words are
+  `invoicing.lineRefusal.{empty,zeroQuantity,zeroPrice}` in the four catalogs; the cash sale's terminal says them
+  under its cart line. A delivery (FR-35) carries no price, and already refused a quantity of 0 (`invalid_quantity`).
+- Tests: `integration/zero-lines.flow` (each type, a bill, a line below zero, a save, an issue, a conversion, a
+  delivery), `unit/zero-lines` (the rule and the form's rows), `unit/document-form-parts`.

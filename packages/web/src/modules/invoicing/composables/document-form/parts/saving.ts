@@ -18,8 +18,9 @@ import type { FormState } from './state'
 import type { FormTotals } from './totals'
 import type { FormLines } from './lines'
 import type { FormLoad } from './load'
+import type { FormLineChecks } from './line-checks'
 
-export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormLines, load: FormLoad, opts: UseDocumentFormOptions) {
+export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormLines, load: FormLoad, opts: UseDocumentFormOptions, checks: FormLineChecks) {
   const {
     config, t, route, router, appStore, feedback, showSuccess, isEdit, loading, form, baseCurrency, formRef, issueDateRef,
     partyRef, grColumnsVisible, payMethodMemory, markSaved, printNote, companionNote, isDirtyNow, documentChanged,
@@ -27,6 +28,8 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
   const { totals } = totalsPart
   const { showPlaceOfDeal } = lines
   const { loadDocument } = load
+  // #1485: no line at 0 and no blank row on a document we issue, marked on its row.
+  const { linesFit } = checks
 
   // ── persistence ──
   function buildPayload(): Record<string, any> {
@@ -70,7 +73,9 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
     // AND no date).
     const dateErrors = issueDateRef.value ? await issueDateRef.value.validate() : []
     const main = formRef.value ? (await formRef.value.validate()).valid : true
-    return dateErrors.length === 0 && main
+    // The lines last: their refusal is the one the top of the form keeps.
+    const lines = linesFit()
+    return dateErrors.length === 0 && main && lines
   }
 
   /**
@@ -250,6 +255,8 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
   const convertingTo = ref<'' | 'invoice' | 'proforma'>('')
   async function onConvert(target: 'invoice' | 'proforma' = 'invoice') {
     if (converting.value) return
+    // #1485: what it becomes takes no line at 0, so a quote stored with one is corrected first (the server asks too).
+    if (!linesFit()) return
     converting.value = true
     convertingTo.value = target
     try {

@@ -35,6 +35,7 @@ import { useFormParty } from './parts/party'
 import { useFormLoad } from './parts/load'
 import { useFormStatus } from './parts/status'
 import { useFormPrint } from './parts/print'
+import { useFormLineChecks } from './parts/line-checks'
 import { useFormSaving } from './parts/saving'
 import { useFormIssue } from './parts/issue'
 
@@ -132,15 +133,20 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
       }
     : null))
 
+  // #1485: no line at 0 and no blank row on a document we issue, marked on its row; saving, issuing and converting ask.
+  const lineChecks = useFormLineChecks(state)
+  const { lineProblemOf, linesFit } = lineChecks
   const {
     buildPayload, validate, partyChosen, leaveToList, saveIfNeeded, onSave, onSaveParty, submitCreate, onSaveAndReceive, receiving,
     receiptOverlap, onConvert, converting, convertingTo,
-  } = useFormSaving(state, totals, lines, load, opts)
+  } = useFormSaving(state, totals, lines, load, opts, lineChecks)
   const {
-    issuer, issuing, issuingWithPrint, issueError, receiptError, lineRefusalOf, receiptTakesPayment, paymentDialog,
+    issuer, issuing, issuingWithPrint, issueError, receiptError, lineRefusalOf: issueRefusalOf, receiptTakesPayment, paymentDialog,
     payableDoc, onPaymentRecorded, deliveryReceiptDue, receiptInDoubt, paymentReceipts, printingReceipt,
     printDeliveryReceipt,
   } = useFormIssue(state, load)
+  /** What a row is marked with: a line at 0 or a blank row first (#1485), else why the last issue was refused (FR-31.8). */
+  const lineRefusalOf = (line: any): string => lineProblemOf(line) || issueRefusalOf(line)
 
   // ── actions ──
   /**
@@ -315,6 +321,8 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
   async function issueFromForm(print: PrintChoice | null) {
     if (issuing.value) return
     if (!partyChosen()) return
+    // #1485: a draft stored with a line at 0 is not issued (the server refuses it too); a dirty one is asked as it saves.
+    if (!linesFit()) return
     issuing.value = true
     issuingWithPrint.value = !!print
     issueError.value = ''

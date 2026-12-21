@@ -3826,7 +3826,11 @@
       "notIssued": "sie betrifft vielleicht Ware, die ein Warenausgang schon geliefert hat, und die Frage blieb unbeantwortet"
     },
     "lineRefusal": {
-      "short": "Nicht genug Bestand: {available} verfügbar, {requested} benötigt"
+      "short": "Nicht genug Bestand: {available} verfügbar, {requested} benötigt",
+      "empty": "Leere Zeile: Artikel wählen oder Beschreibung eingeben, oder die Zeile löschen",
+      "zeroQuantity": "Die Menge darf nicht 0 sein",
+      "zeroPrice": "Der Einzelpreis darf nicht 0 sein",
+      "blocked": "Korrigieren oder löschen Sie die rot markierten Zeilen: {lines}"
     },
     "transfer": {
       "covered": "Gedeckt",

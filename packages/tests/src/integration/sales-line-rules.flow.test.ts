@@ -184,9 +184,11 @@ describe('rule 1 on a sales document: the Seller saves a price the form could ha
     expect(stored.lines.map((l: any) => [l.unitPrice, l.unit])).toEqual([[6.6, 'box']])
   })
 
-  it('a typed line (no article) is offered nothing: 0 goes through, a figure does not', async () => {
+  it('a typed line (no article) is offered nothing: a figure is refused, and so is 0 since #1485', async () => {
     const contactId = await customer(shop)
-    expect((await call(shopId, 'POST', '/invoices', tokens.seller, invoiceBody(contactId, [{ description: 'Delivery', unitPrice: 0, unit: 'pcs' }]))).status).toBe(200)
+    // #1485 (owner, 2026-12-21): no line of a sales document at unit price 0, whoever saves it.
+    const zero = await call(shopId, 'POST', '/invoices', tokens.seller, invoiceBody(contactId, [{ description: 'Delivery', unitPrice: 0, unit: 'pcs' }]))
+    expect({ status: zero.status, code: zero.json?.code }).toEqual({ status: 422, code: 'line_zero_value' })
     const r = await call(shopId, 'POST', '/invoices', tokens.seller, invoiceBody(contactId, [{ description: 'Delivery', unitPrice: 15, unit: 'pcs' }]))
     expect({ status: r.status, code: r.json?.code, lines: r.json?.lines }).toEqual({ status: 403, code: 'price_not_offered', lines: [{ line: 1, unitPrice: 15 }] })
   })
