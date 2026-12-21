@@ -3,7 +3,7 @@
 **Status:** built, the hub's side (FR-20 B56, #1287: #1416, #1427, #1434). **This page is the protocol**: the one
 text the shell (`packages/desktop/src-tauri`, #1418) aligns to. The design it serves is
 [Updates without a gap](updates-without-a-gap.md), "When a till installs" and "One till at a time", and its rows of
-"What can go wrong" (39, 41, 67, 71, 78, 84, 88, 89, 90). A change of the protocol changes this page in the same pull
+"What can go wrong" (39, 41, 42, 67, 71, 78, 84, 88, 89, 90). A change of the protocol changes this page in the same pull
 request, whose body ends with `PROTOCOL CHANGED in #<n>: …` naming what changed here.
 
 The hub's code: `packages/services/src/biz/desktop/till-turn.service.ts` (the first question, the words, the page's
@@ -13,8 +13,10 @@ actions), `till-turn-confirm.service.ts` (the second question), `packages/api/sr
 ## What the turn is
 
 The tills of a shop install a version one at a time, and never on a till that sells. One till of a shop (an org) holds
-**the turn**, whatever its version. From the hub's yes at the second question until the till says `started` (or the
-turn comes back), nothing prints on that till's fiscal devices: the hub refuses it.
+**the turn**, whatever its version. From the hub's yes at the second question until the till says `started`, and from
+its verdict `failed` until it says `started` under the version it went back to (a way back counts as an install), or
+until the turn comes back, nothing prints on that till's fiscal devices: the hub refuses it, and the shell refuses it
+too (section 4).
 
 Every request below is the desktop's own: `Authorization: Bearer <desktop token>`, as for every `/api/desktop/v1/*`.
 Times are ISO strings, and every answer of `POST /turn` carries `serverTime`.
@@ -53,22 +55,32 @@ The answers:
 |---|---|
 | `{ "answer": "yes", "turn", "version" }` | It holds the turn at `asked`. It has 2 minutes to say its next word (the second question, or `installing` at its start), or the turn is taken back. A first question asked again while its turn is at `asked` (same version) gets the same name. |
 | `{ "answer": "no", "reason", "retryAfterSec", "holder"?, "why"? }` | Ask again after `retryAfterSec`, or at once on `desktop:update` with `by: "turn"` (section 7). The codes are in section 9. |
-| `{ "answer": "no", "reason": "own_turn", "turn", "version", "step", "legacy"?, "retryAfterSec": 0 }` | Its OWN turn is past its yes (#1434): say the word that ends it, naming that `turn` (section 6), then ask again once it is acknowledged. |
+| `{ "answer": "no", "reason": "own_turn", "turn", "version", "step", "legacy"?, "backTo"?, "retryAfterSec": 0 }` | Its OWN turn is past its yes (#1434): say the word that ends it, naming that `turn`, by the rule of section 6 (which may be to say nothing yet), then ask again once it is acknowledged. |
 | `{ "answer": "no_turn" }` | The cloud, asked not at its start: install under the rules as built, as under a hub from before the turn. |
 
-What the hub does at an ask, before any other check:
+The checks of an ask, in the hub's order (the first that answers ends the ask):
 
-- **Its own turn at `installing`, `started` or `going_back`, of any version**, is answered `own_turn` by its name, its
-  version and its step. It is never answered `turn_held` with itself as the holder. Nothing changes on the hub: its
-  printing stays refused while the turn refuses it, until its word (section 6).
-- **Its own legacy hold** (a shell from before the turn on this till was given the turn by its manifest request): with
-  `runs`, the hold ends (as passed when `runs` is the hold's version) and the ask goes on; without `runs`, it is
-  answered `own_turn` with `legacy: true`, and a `give_back` naming it ends it.
-- **Its own turn at `confirmed`, sealed or not, of any version, and its own turn of another version at `asked`** are
-  ended by their name (a yes the shell did not hear is never trusted, #1427), and a turn is given afresh through every
-  check, under a NEW name.
-- `runs` equal to `version`: `runs_version`, and no record is made. Do not ask again for that version. An ask without
-  `runs` never gets it.
+1. **On the cloud, an ask not at the shell's start** is answered `no_turn` (`cloud_at_start` when it says
+   `startInstall`), before anything else is read. The cloud gives a turn only at a shell's start.
+2. **Its own turn at `installing`, `started` or `going_back`, of any version**, is answered `own_turn` by its name, its
+   version and its step, and at `going_back` the version it goes back to (`backTo`, when its verdict said one). It is
+   never answered `turn_held` with itself as the holder. Nothing changes on the hub: its printing stays refused while
+   the turn refuses it, until its word (section 6).
+3. **Its own legacy hold** (a shell from before the turn on this till was given the turn by its manifest request): with
+   `runs` equal to the hold's version, the hold ends as passed (that install is done) and the ask goes on; otherwise
+   (no `runs`, or another version: that install may still run) it is answered `own_turn` with `legacy: true`, and a
+   `give_back` naming it ends it (section 6).
+4. **Its own turn at `confirmed`, sealed or not, of any version, and its own turn of another version at `asked`** are
+   ended by their name (a yes the shell did not hear is never trusted, #1427), and the ask goes on through every check
+   below, a turn given afresh under a NEW name. This comes before the checks of the version (#1434 mend 1): nothing
+   was installed under that yes, so an answer that gives no turn (`not_offered`, `runs_version`, `stopped`, `passed`)
+   never leaves the till's printing refused for the 2 minutes until it would be taken back.
+5. `not_offered`: `version` is not the version offered.
+6. `runs_version`: `runs` equal to `version`, and no record is made. Do not ask again for that version. An ask without
+   `runs` never gets it.
+7. On the version's record: `stopped`; `passed`; its own turn at `asked` of this version (the same yes, above); another
+   till's turn, of this version or another, `turn_held`; the order (`first_till`, `below_min_first`); `way_back_needed`;
+   `printer_unproven`; `server_on_trial`; `sells`. Then the yes. A record that changed under every try: `busy` (10).
 
 ## 3. The second question: confirm
 
@@ -98,10 +110,17 @@ Ask it after the notice to the person (10 seconds, with *Not now*), when the til
 - **After `busy`, ask again after `retryAfterSec`**: `0` means at once, because the till's devices may stay refused
   until it does (its ask ends its own turn); `10` otherwise. After any other `no`, after `retryAfterSec` (60), or at
   once on `desktop:update`.
-- **No answer within the 10 seconds, or the request failed on its way (a 503 `busy` included):** the yes, if there was
-  one, was not heard, and is never trusted. Ask again from the first question at once. The hub ends the till's own
-  `confirmed` turn at that ask and gives a turn afresh under a new name. Never install under the old name: its
-  `installing` is `ack: false`.
+- **No answer within the 10 seconds, or the request failed on its way:** the yes, if there was one, was not heard,
+  and is never trusted. Ask again from the first question at once. The hub ends the till's own `confirmed` turn at
+  that ask and gives a turn afresh under a new name. Never install under the old name: its `installing` is `ack: false`.
+
+**Any other HTTP answer, to either question, is no answer** (#1434 mend 1): a status that is not 200, the 503
+`{ "code": "busy" }` of the token's check (it could not be made in time, before any step of the turn) among them, or a
+body that cannot be read. Only the desktop's own credential answers (`desktop_revoked`, `key_rotated`, as on every
+route) are handled as on every route. After no answer to the **second** question: ask again from the first question at
+once, as above. After no answer to the **first** question: ask again from the first question after 10 seconds (a yes
+that was lost is answered again with the same turn while it is at `asked`). Never confirm a turn whose first question
+got no answer.
 
 ## 4. The holder's words
 
@@ -121,11 +140,31 @@ They go on the report, `PUT /api/desktop/v1/self`, field `turn`:
 The answer's `turn` field: `{ "step", "turn", "ack": true|false, "acted": true|false }`.
 
 - **`installing` is acknowledged (`ack: true`) only to the holder of the turn it names**, at `confirmed` with its yes
-  sealed (or at `asked` at its start), while that turn is not taken back. **Start the installer only on `ack: true`.**
-  With `ack: false`, or no acknowledgement within 50 seconds, install nothing, carry commands again, give the turn back
-  and ask again.
+  sealed (or at `asked` at its start), while that turn is not taken back. **Start the installer only on `ack: true`,
+  and keep on disk that `installing` was acknowledged before it starts** (section 6 reads it). With `ack: false`, or no
+  acknowledgement within 50 seconds, install nothing, carry commands again, give the turn back and ask again.
+- **`installing` is said once per turn, by the shell that heard its yes, in that run** (#1434 mend 1). Never for a turn
+  the shell was told by `own_turn`, and never after a restart: section 6 says the word for those. Said again at
+  `installing` (its answer lost on the way) it is answered `ack: true, acted: false`, and nothing is renewed: the time
+  of the install, from which the gate and the silence count, stays.
+- **Every case of `ack: false`**, all with `acted: false`:
+  - `installing` that names no turn the hub keeps, another till's turn, or a legacy hold;
+  - `installing` of a version the turn does not have, or of a turn taken back (2 minutes without a word, read by the
+    clock of the write);
+  - `installing` while the turn is at `confirmed` not sealed, at `asked` not asked at its start, or at `started` or
+    `going_back`;
+  - any word, `installing` or another, when the record changed under every try (4), or on a server that is not the
+    org's home (`home_elsewhere`): say it again on the next report.
+  A report answered without a `turn` field (a 503 `report_not_kept`, or any answer but 200) did not acknowledge its
+  word either.
 - Every other word is acknowledged. `acted: false` means it was of an earlier turn, or of a version the turn has left,
-  and nothing was done with it (row 90). A verdict of an earlier turn is still kept under the version it names.
+  or of a step it does not act on (below), and nothing was done with it (row 90). A verdict of an earlier turn is still
+  kept under the version it names.
+- **The shell's own refusal.** From the built wait for a command in flight right before its installer (an install, or
+  a way back after its verdict `failed`), the shell refuses every new command for its devices and answers the hub that
+  the till is updating (section 8), until it says `started` under the version it installed or went back to, or calls
+  the install off and gives the turn back (rows 67, 78). The hub refuses the same from its yes and from the verdict
+  `failed`: neither is enough alone.
 - **A kept word is said on every report (every 15 seconds) until it is acknowledged**: `started`, `give_back`, the
   verdict. Ask for the turn again only once a `give_back` is acknowledged.
 - What each acts on:
@@ -135,7 +174,8 @@ The answer's `turn` field: `{ "step", "turn", "ack": true|false, "acted": true|f
   - `verdict: passed` (from `started`) ends the turn, with or without `printerAnswered`; without it the next till with
     a device waits (`printer_unproven`) until a printer answered under the version.
   - `verdict: failed` (from `started`): the rollout of that version stops in this shop, and the till keeps the turn
-    (`going_back`, its printing as it is) until it says `started` under the version it went back to.
+    (`going_back`) until it says `started` under the version it went back to. Its printing is refused again from this
+    verdict (#1434 mend 1: a way back counts as an install), until that `started`.
   - `verdict: back` (from `installing`, `started` or `going_back`): it is kept, the rollout of that version STOPS in this
     shop, and the turn ENDS at once (its printing is refused no more).
   - `give_back` (from `asked`, `confirmed` or `installing`, or an own legacy hold): the turn ends, and the refusal with
@@ -155,21 +195,54 @@ The answer's `turn` field: `{ "step", "turn", "ack": true|false, "acted": true|f
 - **A kept word never acknowledged** may be given up after a day: the turn it named is long over. But a till gone on
   without while refused prints again only as said above, so keep such a word as long as you can.
 
-## 6. A shell that lost its turn's name: `own_turn`
+## 6. At the shell's start, and on `own_turn`: one rule
 
-The shell keeps the name and version of the turn it confirmed (section 3) before it says `installing`, across a
-restart, until the turn's last word is acknowledged. If it lost them anyway (its install aborted and its memory with
-it, a disk restored), its next ask is answered `own_turn` with the name, the version and the step. It never runs an
-installer while it asks, so it says, naming that `turn`, on its next report:
+The shell keeps the name and version of the turn it confirmed (section 3) before it says `installing`, and the step it
+has reached (`confirmed`; `installing` once acknowledged, kept before the installer starts; `started`; `going_back` once
+its verdict `failed` is said), across a restart, until the turn's last word is acknowledged. At its start, with a kept
+name, it says that turn's word before it asks for any turn. If it lost the name anyway (its install aborted and its
+memory with it, a disk restored), its next ask is answered `own_turn` with the name, the version, the step (and
+`backTo` at `going_back`). The two cases follow ONE rule: by the step (the kept one, or `own_turn`'s) and by the
+version the shell runs now, it says, naming that `turn`, on its next report:
 
-| `step` | It runs `version` (the turn's) | It runs another version |
+| Step | It runs the turn's `version` | It runs another version |
 |---|---|---|
-| any, with `legacy: true` (a hold of its own, taken by a shell from before the turn) | `give_back` | `give_back` |
-| `installing` | `started` with `version`, then its verdict as after any start | `give_back` if the new version never ran; `verdict: back` if it ran and the shell went back by itself |
-| `started` | its verdict (`passed` or `failed`) | `verdict: back` |
-| `going_back` | carry on its way back, then `started` | `started` with the version it runs |
+| `confirmed` (a kept name only: the hub answers no `own_turn` at `confirmed`, an ask ends it) | `started` with `version`, then its check and its verdict, as at `installing` | `give_back`: no installer of that turn was started (it starts one only after keeping that `installing` was acknowledged) |
+| `installing` | `started` with `version`, then its check and its verdict (`passed`, `failed` or `back`) | **Only once it knows that no installer of that turn runs or can still start** (below): `give_back` when the turn's version never ran here (row 42: the installer did not take, or never ran; the turn passes on, and the till asks again later); `verdict: back` when it ran and the shell went back by itself. Before it knows: nothing. |
+| `started` | its check, then `verdict: passed` or `failed` | `verdict: back` (it went back by itself) |
+| `going_back` | its way back again (an install: the same rule of the installer), then `started` with the version it went back to | `started` with the version it runs, once it knows that no installer of the way back runs or can still start |
+| any, with `legacy: true` (`own_turn` only: a hold of its own, taken by a shell from before the turn) | (never: an ask whose `runs` is the hold's version ends it) | `give_back`, once it knows that no installer of that version runs or can still start |
 
-Then it asks again once the word is acknowledged (`retryAfterSec` is 0).
+Then it asks again once the word is acknowledged (`retryAfterSec` is 0). Never `installing` for such a turn (section 4).
+
+**No installer of that turn runs or can still start.** The hub trusts the word: a `give_back` or a `verdict: back`
+ends the turn and the refusal of the till's printing at once, and the next till may be given the turn. So the shell
+says either only when it KNOWS that no installer of that turn runs now, nor can start later. It knows it when one of
+these holds:
+
+- **It holds a lock that the installer takes for its whole run**: while the shell holds it, none runs and none can
+  start.
+- **It saw the installer's process end**: the process it started for that turn, by the process id and the start time
+  it kept on disk before starting it, is gone; and it first dropped every install of that turn it had queued, so
+  nothing of its own can start one later.
+
+By platform:
+
+- **Windows** (the per-user NSIS installer, which the shell starts as a process of its own and exits for; the installer
+  closes a running shell, installs, and starts the app again): the installer's process has ended, read by its id and
+  start time, or a lock the installer holds for its run is free and held by the shell. A shell the installer started
+  again may run before that process has exited, and a person may start the old shell while the installer still runs:
+  it looks every time.
+- **macOS** (the app replaced in place by the shell's own process, which then starts again): the process that
+  installed is the shell of before; it has ended, read by its id and start time, so nothing of it runs.
+- **Linux** (no manifest is offered today): a package installed by the system's package manager holds that manager's
+  lock while it runs, and the shell holds the same lock or sees the manager's process end; an image replaced in place
+  by the shell's own process is as on macOS.
+
+**Otherwise it says NOTHING of that turn**, and asks again at its next report (15 seconds), looking again each time.
+Meanwhile the hub answers `own_turn` at every ask and keeps the till's printing refused and the gate of the server's
+own update held, since it is never told the turn is over. A till heard from on the version it installs from is not
+silent, so *Go on without it* waits too: an installer that never ends is a person's to end at the till.
 
 ## 7. The hub's notice: `desktop:update`
 
@@ -201,18 +274,20 @@ minutes); a turn's notice never replaces an admin's request still being delivere
 **Refusals of the first question** (`reason`): `not_offered`, `stopped`, `passed` (this till passed this version),
 `turn_held` (+`holder`: another till holds a turn, of this version or another), `first_till`, `below_min_first`,
 `way_back_needed`, `printer_unproven`, `server_on_trial`, `sells` (+`why`), `cloud_at_start`, `home_elsewhere`, `busy`
-(out of tries, 10), `runs_version`, `own_turn` (+`turn`, `version`, `step`, `legacy`?; 0).
+(out of tries, 10), `runs_version`, `own_turn` (+`turn`, `version`, `step`, `legacy`?, `backTo`? at `going_back`; 0);
+on the cloud, `no_turn` (an answer of its own, not a refusal).
 
 **Refusals of the second question:** `stale`, `taken_back`, `stopped`, `sells`, `server_on_trial`, `receipt_open`,
 `busy` (0 or 10), `home_elsewhere`.
 
 **`retryAfterSec`:** 60 for every refusal but `busy` (10, or 0 where the till's devices may stay refused until it asks:
 the deadline once the turn was read, a yes kept late, a kept yes met, or any `busy` whose end of the turn may not have
-landed, #1434) and `own_turn` (0).
+landed, #1434) and `own_turn` (0; a shell that cannot say its word yet asks again at its next report, section 6).
 
-**Printing refused** while a till holds its turn, and for a till gone on without until it is heard from: `409 {
-"code": "till_updating" }` at the doors; at the device, a refused print in our own words. A device turn that cannot
-read the record in time prints nothing either, and says so in our own words (#1434).
+**Printing refused** while a till holds its turn (from its yes until `started`, and from its verdict `failed` until
+`started` under the version it went back to), and for a till gone on without until it is heard from: `409 { "code":
+"till_updating" }` at the doors; at the device, a refused print in our own words. A device turn that cannot read the
+record within 10 seconds prints nothing either (#1434): the device is reported busy (`device_busy`) in our own words.
 
 **The Desktops page** (not the shell's): *Go on without it* answers `409` `holder_not_silent`, `turn_changed` or
 `nothing_to_skip`; "Release the devices of …" answers `409 nothing_refused`, and 404 for a till not of the org. A move of
@@ -223,6 +298,7 @@ a fiscal device onto a till in its turn: `409 till_updating`, and nothing of tha
 | Wait | Length | Whose |
 |---|---|---|
 | The shell's wait for an answer to a question | 10 s | the shell |
+| A first question asked again after no answer | 10 s | the shell |
 | The hub's answer to the second question, from its arrival | 8 s | the hub |
 | The yes's own budget, from its first device's part | 7 s | the hub |
 | A turn at `asked` or `confirmed` taken back without a word | 2 min | the hub |
@@ -231,6 +307,8 @@ a fiscal device onto a till in its turn: `409 till_updating`, and nothing of tha
 | A refusal's `retryAfterSec` | 60 s | the hub's answer |
 | `busy` | 10 s, or 0 | the hub's answer |
 | `own_turn` | 0 | the hub's answer |
+| An `own_turn` whose word the shell cannot say yet: asked again | at its next report, 15 s | the shell |
+| The device's turn's read of the record, else nothing prints | 10 s | the hub |
 | Silent holder: from its install, its way back or its `started` | 15 min | the hub |
 | Heard from (on the version it installs from) | 90 s | the hub |
 | A legacy hold from its last manifest | 20 min | the hub |

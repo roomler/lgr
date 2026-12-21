@@ -25,7 +25,7 @@ import {
   deviceRefusedBy, goOnFrom, goOnWithout, legacyManifestTurn, markUpdateRequested, noteReportedVersion, rolloutsOf, takeTurnWord,
   tillRefusedBy, tillTurnForGate, turnFree, type TurnCtx,
 } from 'services/biz/desktop/till-turn.service'
-import { CONFIRM_ANSWER_MS, RECORD_PART_MS, confirmTurn, type YesParts } from 'services/biz/desktop/till-turn-confirm.service'
+import { CONFIRM_ANSWER_MS, RECORD_PART_MS, boundedStepFailed, confirmTurn, type YesParts } from 'services/biz/desktop/till-turn-confirm.service'
 import { POD_ID } from 'services/biz/fiscal-presence.service'
 import { EltradeFiscalPrinter } from 'fiscal/eltrade'
 import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
@@ -1546,7 +1546,7 @@ describe('#1434, N6: the device\'s turn reads the record\'s word within a deadli
     }
     // The record's own read, with its bound on the server: nothing refuses, and the document prints.
     expect(await deviceTurn(w.deviceId, run)).toBe('printed')
-  }, 15_000)
+  }, REFUSAL_READ_MS + 10_000)
 })
 
 describe('#1434, N1 and N2: a bounded step that failed is `busy`, and a `busy` whose end may not have landed is asked again at once', () => {
@@ -1607,5 +1607,188 @@ describe('#1434, N1 and N2: a bounded step that failed is `busy`, and a `busy` w
     )
     expect(tries.hooked).toBe(4)
     expect(tries.result.result).toMatchObject({ answer: 'no', reason: 'busy', retryAfterSec: 0 })
+  })
+})
+
+// ── #1434 mend 1: the review's findings ────────────────────────────────────────────────────────
+
+describe('#1434 mend 1: the turn\'s protocol page, held by the hub', () => {
+  const ask = async (w: World, till: { id: string }, version: string, runs?: string, over: Partial<TurnCtx> = {}): Promise<any> =>
+    askTurn(w.orgId, await w.row(till.id), { version, wayBack: true, ...(runs ? { runs } : {}) }, w.ctx(till.id, { offer: { version, minVersion: null }, ...over }))
+
+  it('F1 (PE): an own turn at `installing` with no word: every ask is `own_turn`, its printing stays refused and the gate held, until its word', async () => {
+    const w = await world()
+    const t = await yes(w, w.tillA)
+    const at = Date.now()
+    await word(w, w.tillA, { step: 'installing', turn: t, version: OFFER.version }, at)
+    const installSince = new Date(at).toISOString()
+    for (const runs of ['0.2.0', '0.2.0', undefined]) {
+      expect(await ask(w, w.tillA, OFFER.version, runs)).toMatchObject({ reason: 'own_turn', turn: t, step: 'installing', retryAfterSec: 0 })
+      expect(await deviceRefusedBy(w.deviceId)).toBe(t)
+      expect((await w.sell()).body?.code).toBe('till_updating')
+      expect(await tillTurnForGate()).toMatchObject({ held: true, installSince })
+      expect(await ask(w, w.tillB, OFFER.version)).toMatchObject({ answer: 'no', reason: 'turn_held', holder: w.tillA.id })
+    }
+    // The hub trusts the word, and only the word: the shell says it once no installer of that turn runs or can start.
+    expect(await word(w, w.tillA, { step: 'give_back', turn: t })).toMatchObject({ ack: true, acted: true })
+    expect(await deviceRefusedBy(w.deviceId)).toBeNull()
+    expect((await tillTurnForGate()).held).toBe(false)
+  })
+
+  it('F3 (PG): an own legacy hold met by an ask that runs another version is answered `own_turn` + `legacy`, refused or not; the hold and the gate stay', async () => {
+    for (const kind of ['sells', 'not_offered', 'yes'] as const) {
+      const w = await world()
+      const t0 = Date.now()
+      expect(await legacyManifestTurn(w.orgId, await w.row(w.tillA.id), OFFER, '0.2.0', t0)).toBe('serve')
+      const held = (await rollout(w)).turn
+      const over: Partial<TurnCtx> = {
+        now: t0 + 1000,
+        ...(kind === 'sells' ? { sells: async () => ({ sells: true, why: ['sale_in_hand'] } as any) } : {}),
+        ...(kind === 'not_offered' ? { offer: OFFER } : {}),
+      }
+      const x = await ask(w, w.tillA, kind === 'not_offered' ? '9.9.9' : OFFER.version, '0.1.9', over)
+      expect(x).toEqual({ answer: 'no', reason: 'own_turn', turn: held.name, version: OFFER.version, step: 'asked', legacy: true, retryAfterSec: 0 })
+      expect((await rollout(w)).turn?.name).toBe(held.name)
+      expect(await tillTurnForGate(t0 + 2000)).toEqual({ held: true, installSince: null, installSecsAgo: null })
+      expect(await ask(w, w.tillB, OFFER.version, '0.2.0', { now: t0 + 2000 })).toMatchObject({ answer: 'no', reason: 'turn_held', holder: w.tillA.id })
+    }
+  })
+
+  it('P6 (PD): `installing` said again (after `own_turn`, or its answer lost): `ack: true, acted: false`, and its install time is not renewed', async () => {
+    const w = await world()
+    const t = await yes(w, w.tillA)
+    const at = Date.now() - 60_000
+    expect(await word(w, w.tillA, { step: 'installing', turn: t, version: OFFER.version }, at)).toMatchObject({ ack: true, acted: true })
+    const own = await ask(w, w.tillA, OFFER.version, '0.2.0')
+    expect(own).toMatchObject({ reason: 'own_turn', step: 'installing' })
+    expect(await word(w, w.tillA, { step: 'installing', turn: own.turn, version: own.version })).toEqual({ step: 'installing', turn: t, ack: true, acted: false })
+    expect((await rollout(w)).turn).toMatchObject({ step: 'installing', installingAt: new Date(at) })
+    expect((await tillTurnForGate()).installSince).toBe(new Date(at).toISOString())
+  })
+
+  it('P3 (PC): its own sealed yes it did not hear is ended at its ask before any check, so `not_offered`, `runs_version` and `stopped` leave nothing refused', async () => {
+    for (const kind of ['not_offered', 'runs_version', 'stopped'] as const) {
+      const w = await world()
+      const t = await yes(w, w.tillA)
+      expect(await deviceRefusedBy(w.deviceId)).toBe(t)
+      if (kind === 'stopped') await DesktopRollout.updateOne({ orgId: w.orgId, version: OFFER.version }, { $set: { state: 'stopped' } })
+      const x = kind === 'not_offered'
+        ? await ask(w, w.tillA, '1.2.4', '0.2.0', { offer: { version: '1.2.5', minVersion: null } })
+        : await ask(w, w.tillA, OFFER.version, kind === 'runs_version' ? OFFER.version : '0.2.0')
+      expect(x).toMatchObject({ answer: 'no', reason: kind })
+      expect((await rollout(w)).turn).toBeNull()
+      expect(await deviceRefusedBy(w.deviceId)).toBeNull()
+      expect((await w.sell()).status).toBe(200)
+    }
+  })
+
+  it('P7: `own_turn` at `going_back` names the version gone back to (`backTo`)', async () => {
+    const w = await world()
+    const t = await yes(w, w.tillA)
+    await word(w, w.tillA, { step: 'installing', turn: t, version: OFFER.version })
+    await word(w, w.tillA, { step: 'started', turn: t, version: OFFER.version })
+    await word(w, w.tillA, { step: 'verdict', turn: t, version: OFFER.version, verdict: 'failed', backTo: '0.2.0' })
+    expect(await ask(w, w.tillA, OFFER.version, OFFER.version))
+      .toEqual({ answer: 'no', reason: 'own_turn', turn: t, version: OFFER.version, step: 'going_back', backTo: '0.2.0', retryAfterSec: 0 })
+  })
+
+  it('F6: a way back counts as an install: from the verdict `failed` the till\'s printing is refused, until `started` under the version gone back to', async () => {
+    const w = await world()
+    const t = await yes(w, w.tillA)
+    await word(w, w.tillA, { step: 'installing', turn: t, version: OFFER.version })
+    await word(w, w.tillA, { step: 'started', turn: t, version: OFFER.version })
+    expect((await w.sell()).status).toBe(200)
+    expect(await word(w, w.tillA, { step: 'verdict', turn: t, version: OFFER.version, verdict: 'failed', backTo: '0.2.0' })).toMatchObject({ ack: true, acted: true })
+    expect(await deviceRefusedBy(w.deviceId)).toBe(t)
+    expect(await tillRefusedBy(w.orgId, { desktopId: w.tillA.id })).toBe(t)
+    const sale = await w.sell()
+    expect([sale.status, sale.body?.code]).toEqual([409, 'till_updating'])
+    expect(await captureRejection(deviceTurn(w.deviceId, async () => 'printed'))).toBeInstanceOf(DeviceUpdatingError)
+    expect((await rolloutsOf(w.orgId))[0].turn).toMatchObject({ step: 'going_back', refusing: true })
+    expect(await word(w, w.tillA, { step: 'started', turn: t, version: '0.2.0' })).toMatchObject({ ack: true, acted: true })
+    expect(await deviceRefusedBy(w.deviceId)).toBeNull()
+    expect((await w.sell()).status).toBe(200)
+  })
+
+  it('F5: a primary stepping down, a write concern not met, a client not connected: `busy` at once, never a 500, and the turn ends', async () => {
+    const stepDown = () => Object.assign(new Error('not primary'), { name: 'MongoServerError', code: 10107, codeName: 'NotWritablePrimary' })
+    const steppedDown = () => Object.assign(new Error('stepped down'), { name: 'MongoServerError', code: 189, codeName: 'PrimarySteppedDown' })
+    const concern = () => Object.assign(new Error('waiting for replication timed out'), { name: 'MongoWriteConcernError', code: 64 })
+    const concernIn = () => Object.assign(new Error('write concern'), { name: 'MongoServerError', code: 2, writeConcernError: { code: 64 } })
+    const notConnected = () => Object.assign(new Error('Client must be connected'), { name: 'MongoNotConnectedError' })
+    for (const e of [stepDown, steppedDown, concern, concernIn, notConnected]) expect(boundedStepFailed(e())).toBe(true)
+    // Not every error is the database changing hands: a bug is still a bug.
+    expect(boundedStepFailed(Object.assign(new Error('E11000'), { name: 'MongoServerError', code: 11000 }))).toBe(false)
+    expect(boundedStepFailed(new TypeError('x is undefined'))).toBe(false)
+
+    const w = await world()
+    const desktop = await w.row(w.tillA.id)
+    const keepingPart = (args: any[]) => !!args[1]?.$push?.['turn.parts']
+    for (const e of [stepDown, concern, notConnected]) {
+      const asked: any = await askTurn(w.orgId, desktop, { version: OFFER.version, wayBack: true }, w.ctx(w.tillA.id))
+      expect(asked.answer).toBe('yes')
+      const { result, hooked } = await hookingUpdate(keepingPart, async () => { throw e() },
+        () => confirmTurn(w.orgId, desktop, { turn: asked.turn, version: OFFER.version }, { ...w.ctx(w.tillA.id), parts: yesParts }))
+      expect(hooked).toBe(1)
+      expect(result).toEqual({ answer: 'no', reason: 'busy', retryAfterSec: 0, turn: asked.turn })
+      expect(await eventually(async () => (await rollout(w)).turn === null)).toBe(true)
+    }
+  })
+
+  it('F4: a move refused after its write undoes only what still holds this request\'s values: another\'s edit meanwhile is kept', async () => {
+    const w = await world()
+    const d2 = String((await createTestFiscalDevice(w.org._id, w.wh._id, {
+      name: 'Eltrade B', deviceNumber: 'ED654321', manufacturer: 'eltrade', connectionType: 'desktop', status: 'online',
+    } as any))._id)
+    await Desktop.updateOne({ _id: w.tillA.id }, { $set: { startPath: '/pos' } })
+    const save = (Desktop as any).prototype.save
+    let t = ''
+    ;(Desktop as any).prototype.save = async function (this: unknown, ...a: any[]) {
+      ;(Desktop as any).prototype.save = save
+      t = await yes(w, w.tillA)
+      const saved = await save.apply(this, a)
+      // Another admin, between this request's write and its undo: the name, the start page, and the device moved off
+      // this till put on till B.
+      await Desktop.updateOne({ _id: w.tillA.id }, { $set: { name: 'Theirs', startPath: '/theirs' } })
+      await Desktop.updateOne({ _id: w.tillB.id }, { $addToSet: { fiscalDeviceIds: w.device._id } })
+      return saved
+    }
+    let refused: any
+    try {
+      refused = await captureRejection(updateDesktop(w.orgId, w.tillA.id, { name: 'Renamed', startPath: '/invoices', fiscalDeviceIds: [d2] }))
+    } finally {
+      ;(Desktop as any).prototype.save = save
+    }
+    expect(t).not.toBe('')
+    expect(refused).toMatchObject({ statusCode: 409, code: 'till_updating' })
+    const row = await w.row(w.tillA.id)
+    expect({ name: row.name, startPath: row.startPath, devices: row.fiscalDeviceIds.map(String) }).toEqual({ name: 'Theirs', startPath: '/theirs', devices: [] })
+    expect((await w.row(w.tillB.id)).fiscalDeviceIds.map(String)).toEqual([w.deviceId])
+  })
+
+  it('F8: the device\'s turn asks the record with its bound, and the record\'s read carries that bound to the server (`maxTimeMS`)', async () => {
+    const w = await world()
+    expect(REFUSAL_READ_MS).toBe(10_000)
+    const original = DesktopRollout.findOne
+    const reads: any[] = []
+    ;(DesktopRollout as any).findOne = function (this: unknown, ...args: any[]) {
+      const q = (original as any).apply(DesktopRollout, args)
+      reads.push(q)
+      return q
+    }
+    try {
+      expect(await refusalOfRecord(w.deviceId, 1234)).toBeNull()
+    } finally {
+      ;(DesktopRollout as any).findOne = original
+    }
+    expect(reads.map(q => q.getOptions().maxTimeMS)).toEqual([1234])
+    let bound = 0
+    try {
+      setTurnRefusal(async (_id, ms) => { bound = ms; return null })
+      expect(await deviceTurn(w.deviceId, async () => 'printed')).toBe('printed')
+    } finally {
+      setTurnRefusal(refusalOfRecord)
+    }
+    expect(bound).toBe(REFUSAL_READ_MS)
   })
 })

@@ -2400,6 +2400,28 @@ aligns to the protocol:
 - Tests: `till-turn.flow` +8: review 2's V4 as tests (red before the fix), the legacy hold, the row of another
   process, N1, N2, N5 and N6.
 
+Its fresh review blocked on the protocol page: the shell is built to it. Mend 1, as the coordinator ruled:
+
+- **F1, F2: the shell's word at its start, one rule.** The hub ends a turn on `give_back` or `verdict: back` at once,
+  so a shell that said either while its installer could still run would let a second till install. The page's
+  section 6 is now ONE rule for a kept turn name and an `own_turn` alike (step × the version it runs, row 42's case a
+  `give_back`), and the shell says `give_back` or `verdict: back` for a turn at `installing` only once it knows that no
+  installer of that turn runs or can still start (a lock the installer takes, or its process seen to end, by platform);
+  until then it says nothing, and the hub keeps refusing (a test holds that).
+- **F3:** an own legacy hold ends only at an ask whose `runs` is its version; any other ask is `own_turn` + `legacy`
+  (it ended at any ask with `runs` before, and the gate opened while that install could still run).
+- **F4:** the device move's undo restores the name and the start page only while they hold what the request wrote, and
+  puts a device back only while no other till carries it. **F5:** a primary stepping down, a write concern not met, a
+  client not connected answer `busy` in the confirm; the page says that any other HTTP answer to either question is no
+  answer. **F6:** a way back refuses the till's printing, as an install does (the verdict `failed` sets `refusing`).
+  **F7:** `REFUSAL_READ_MS` 10 s. **F8:** a test reads the record's `maxTimeMS`.
+- **The page:** the ask's checks in the hub's order (`no_turn` first on the cloud; the till's own unheard yes now ended
+  BEFORE the checks of the version, so `not_offered`, `runs_version`, `stopped` or `passed` no longer leave its printing
+  refused for 2 minutes); every `ack: false`; `installing` said once per turn, and said again answered `ack: true,
+  acted: false` with `installingAt` kept; `own_turn` carries `backTo`; the design page's line on a page that holds a
+  port no longer says a shell gives back an unheard yes.
+- Tests: `till-turn.flow` +9 (76 in all): PE, PG and PD of the review, P3, P7, F4, F5, F6, F8.
+
 ## The ingress watches a held request's client (2026-12-20, FR-20.124, #1404)
 
 B49's known limit is closed: a held request whose client went is dropped during the hold, never sent, even when the

@@ -296,12 +296,18 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
   ends.
 - ⚠ **#1434.** (1) A till's own turn at `installing`/`started`/`going_back`, of any version, is answered at its ask
   `own_turn` with its name, version and step (`ownTurn`, read before `runs_version`), so the shell ends it by its word;
-  an own legacy hold ends at an ask with `runs`, else `own_turn` + `legacy`, and `give_back` ends it. (2) A device
+  an own legacy hold ends at an ask whose `runs` IS its version (mend 1, F3), else `own_turn` + `legacy`; `give_back` ends it. (2) A device
   registered here is this process's only while its LIVE presence row is this process's (`holderElsewhere`,
   `receiptOpenOn`): never shortcut on `isDeviceConnected`. (N1) A failed bounded step (`maxTimeMS`, the network) in the
   confirm is `busy`, never a 500 (`boundedStepFailed`). (N5) A move refused after its write undoes the whole request
   (`undoUpdate`). (N6) The device turn's read of the record has its deadline (`REFUSAL_READ_MS`) and fails closed in our
   words (`DeviceRefusalUnreadError`).
+- ⚠ **#1434 mend 1.** The hub trusts `give_back`/`verdict: back`: the protocol page (section 6) lets a shell say one
+  only once no installer of that turn runs or can start (F1). An own unheard yes is ended at the ask BEFORE any check
+  (P3). `own_turn` carries `backTo`; `installing` said again is `ack: true, acted: false`, `installingAt` kept (P6). A
+  way back refuses printing (`going_back` in `turnRefuses`/`refusingFilter`, `refusing` set by `failed`; F6). A
+  step-down, a write concern, a client not connected are `busy` (F5). `undoUpdate` undoes only what still holds the
+  request's values, and puts a device back only while no other till carries it (F4). `REFUSAL_READ_MS` 10 s (F7).
 - A part's life in its own process runs on `performance.now()` (#1425, item 7), never the wall clock; the record's
   `until` is the hub's wall clock, read by every process.
 - ⚠ **A way back counts as an install** (mend 3, F4): at `going_back` the gate's 15 minutes (`tillTurnForGate`) and
@@ -319,7 +325,7 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
   it names, while that turn is not taken back: the shell starts its installer on nothing else.
 - ⚠ From that yes until `started`, or until the turn comes back, nothing prints on the till's devices: at the device's
   turn, and sooner at the doors of a sale, a storno, a counter receipt and a counter refund, before anything is written,
-  by the device and by the till's token (`till_updating`, 409).
+  by the device and by the till's token (`till_updating`, 409). From `failed` until `started` again too (mend 1, F6).
 - ⚠ A turn is taken back after 2 minutes without a word, only while `installing` is not acknowledged; `installing` is
   acknowledged only to the holder, and written only while `turn.lastWordAt` is within the 2 minutes by a clock read
   for that write (mend 2, N1). A word of an earlier turn or of a version the turn has left is acknowledged and acted

@@ -53,13 +53,28 @@ export function within<T>(p: Promise<T>, left: () => number): Promise<T> {
 const cut = (left: () => number): number => Math.max(1, Math.floor(left()))
 
 /**
+ * #1434 mend 1 (F5): the server's answers that say the step met a primary stepping down, a node shutting down, or a write
+ * concern not met: the step may or may not have landed, and the database is changing hands, not refusing.
+ */
+const STEPPING_DOWN = new Set([
+  'PrimarySteppedDown', 'NotWritablePrimary', 'NotPrimaryNoSecondaryOk', 'NotPrimaryOrSecondary', 'InterruptedDueToReplStateChange',
+  'InterruptedAtShutdown', 'ShutdownInProgress', 'WriteConcernFailed', 'WriteConcernTimeout',
+])
+const STEPPING_DOWN_CODES = new Set([189, 10107, 13435, 13436, 11602, 11600, 91, 64])
+
+/**
  * #1434 (N1): a bounded step that failed by its bound or on its way: the server's `maxTimeMS` (`MaxTimeMSExpired`), or
- * the driver's network, its pool or its choice of a server. Answered `busy` as the deadline is, never a 500.
+ * the driver's network, its pool or its choice of a server. Mend 1 (F5): a primary stepping down, a node shutting down,
+ * a write concern not met (`MongoWriteConcernError`, or a server error that carries one), and a client not connected.
+ * Answered `busy` as the deadline is, never a 500.
  */
 export function boundedStepFailed(e: unknown): boolean {
   if (e instanceof TurnDeadlineError || isQueryTimeout(e)) return true
-  const name = (e as { name?: unknown } | null | undefined)?.name
-  return typeof name === 'string' && /^Mongo(Network|NetworkTimeout|ServerSelection|PoolCleared|Topology\w*)Error$/.test(name)
+  const err = e as { name?: unknown; code?: unknown; codeName?: unknown; writeConcernError?: unknown } | null | undefined
+  const name = err?.name
+  if (typeof name === 'string' && /^Mongo(Network|NetworkTimeout|ServerSelection|PoolCleared|NotConnected|WriteConcern|Topology\w*)Error$/.test(name)) return true
+  if (typeof err?.codeName === 'string' && STEPPING_DOWN.has(err.codeName)) return true
+  return (typeof err?.code === 'number' && STEPPING_DOWN_CODES.has(err.code)) || !!err?.writeConcernError
 }
 
 /** Work the answer does not wait for: a failure is logged, never thrown (a part left behind dies at its 15 s). */

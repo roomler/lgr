@@ -57,9 +57,10 @@ export class DeviceUpdatingError extends DeviceBusyError {
 
 /**
  * #1434 (N6): the device's turn waits this long for the record's word on it (`refusal`, a read of the database), on the
- * server (`maxTimeMS`) and here. A read that fails or runs past it prints nothing (`DeviceRefusalUnreadError`).
+ * server (`maxTimeMS`) and here. A read that fails or runs past it prints nothing (`DeviceRefusalUnreadError`): it fails
+ * closed. Mend 1 (F7): 10 s, so a slow database delays a print rather than refusing it.
  */
-export const REFUSAL_READ_MS = 3_000
+export const REFUSAL_READ_MS = 10_000
 
 /**
  * #1434 (N6): whether the till that carries the device is updating could not be read in time: nothing is sent to the

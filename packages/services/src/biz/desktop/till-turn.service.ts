@@ -84,7 +84,7 @@ export type TurnAnswer =
   | { answer: 'yes'; turn: string; version: string }
   | { answer: 'no'; reason: TurnRefusalCode; why?: TillSellsReason[]; holder?: string; retryAfterSec: number; turn?: string }
   /** #1434 (item 1): the till's own turn, by its name, version and step: the shell says the word that ends it. */
-  | { answer: 'no'; reason: 'own_turn'; turn: string; version: string; step: IRolloutTurn['step']; legacy?: true; retryAfterSec: 0 }
+  | { answer: 'no'; reason: 'own_turn'; turn: string; version: string; step: IRolloutTurn['step']; legacy?: true; backTo?: string; retryAfterSec: 0 }
   /** No turn is given here: the shell installs under the rules as built (a cloud and a shell from before B58). */
   | { answer: 'no_turn' }
 
@@ -153,9 +153,13 @@ export function turnFree(turn: IRolloutTurn | null | undefined, now: number): bo
   return false
 }
 
-/** Whether the holder's printing is refused now: from the yes at its second question until `started`, or the turn's end. */
+/**
+ * Whether the holder's printing is refused now: from the yes at its second question until `started`, and from its
+ * verdict `failed` until `started` under the version it went back to (#1434 mend 1, F6: a way back counts as an
+ * install), or the turn's end.
+ */
 export function turnRefuses(turn: IRolloutTurn | null | undefined, now: number): boolean {
-  return !!turn?.refusing && (turn.step === 'confirmed' || turn.step === 'installing') && !turnFree(turn, now)
+  return !!turn?.refusing && (turn.step === 'confirmed' || turn.step === 'installing' || turn.step === 'going_back') && !turnFree(turn, now)
 }
 
 /**
@@ -202,7 +206,7 @@ export function holderSilent(turn: IRolloutTurn | null | undefined, now: number,
 function refusingFilter(now: number): Record<string, unknown> {
   return {
     'turn.refusing': true,
-    $or: [{ 'turn.step': 'installing' }, { 'turn.step': 'confirmed', 'turn.lastWordAt': { $gte: new Date(now - TAKE_BACK_MS) } }],
+    $or: [{ 'turn.step': { $in: ['installing', 'going_back'] } }, { 'turn.step': 'confirmed', 'turn.lastWordAt': { $gte: new Date(now - TAKE_BACK_MS) } }],
   }
 }
 
@@ -407,21 +411,27 @@ const PAST_INSTALL: ReadonlySet<string> = new Set(['installing', 'started', 'goi
 /**
  * #1434 (item 1): the till's own turn at `installing` or later, or its own legacy hold, answered by its name, version and
  * step (`own_turn`), never `turn_held` with itself as the holder: a shell that lost the name (its install aborted, a
- * restart) says the word that ends it, naming it (`docs/architecture/the-turn-protocol.md`). A legacy hold (a shell from
- * before the turn took it; the asker is a shell of the turn) is ended instead when the ask says what it runs, as passed
- * when that is its version. 'ended': read again. Null: no such turn of its own.
+ * restart) says the word that ends it, naming it (`docs/architecture/the-turn-protocol.md`, section 6). A legacy hold (a
+ * shell from before the turn took it) is ended, as passed, only by an ask that says it runs the hold's version (mend 1,
+ * F3): its install is done. Any other ask is answered `own_turn` + `legacy`, since that install may still run. At
+ * `going_back` it names the version gone back to (`backTo`). 'ended': read again. Null: no such turn of its own.
  */
 async function ownTurn(r: IDesktopRollout | null | undefined, till: Till, runs: string | undefined, now: number): Promise<TurnAnswer | 'ended' | null> {
   const t = r?.turn
   if (!r || !t || !same(t.desktopId, till._id) || turnFree(t, now)) return null
-  if (t.legacy && runs) {
-    const passed = runs === r.version ? { $push: { passed: { desktopId: t.desktopId, turn: t.name, at: new Date(now) } } } : {}
-    await DesktopRollout.updateOne({ _id: r._id, orgId: r.orgId, 'turn.name': t.name }, { $set: { turn: null }, $inc: { rev: 1 }, ...passed })
+  if (t.legacy && runs && runs === r.version) {
+    await DesktopRollout.updateOne(
+      { _id: r._id, orgId: r.orgId, 'turn.name': t.name },
+      { $set: { turn: null }, $inc: { rev: 1 }, $push: { passed: { desktopId: t.desktopId, turn: t.name, at: new Date(now) } } },
+    )
     return 'ended'
   }
   if (!t.legacy && !PAST_INSTALL.has(t.step)) return null
   // A legacy hold says so: whatever its step, its way out is `give_back`.
-  return { answer: 'no', reason: 'own_turn', turn: t.name, version: r.version, step: t.step, ...(t.legacy ? { legacy: true as const } : {}), retryAfterSec: 0 }
+  return {
+    answer: 'no', reason: 'own_turn', turn: t.name, version: r.version, step: t.step, ...(t.legacy ? { legacy: true as const } : {}),
+    ...(t.step === 'going_back' && t.backTo ? { backTo: t.backTo } : {}), retryAfterSec: 0,
+  }
 }
 
 /**
@@ -447,8 +457,12 @@ export async function askTurn(orgId: string, till: Till, input: AskInput, ctx: T
   // The cloud: only at the shell's start, before its window opens (row 40).
   if (ctx.cloud && !input.atStart) return input.startInstall ? no('cloud_at_start') : { answer: 'no_turn' }
   // #1434 (item 1): its own turn past its yes, of whatever version, before anything is asked of the version.
-  const own = await ownTurn(await DesktopRollout.findOne({ orgId, 'turn.desktopId': till._id }).lean<IDesktopRollout>(), till, input.runs, now)
+  const mineAt = await DesktopRollout.findOne({ orgId, 'turn.desktopId': till._id }).lean<IDesktopRollout>()
+  const own = await ownTurn(mineAt, till, input.runs, now)
   if (own && own !== 'ended') return own
+  // #1434 mend 1 (P3): its own yes it did not hear (or its turn of another version at `asked`) ended before any check,
+  // so an answer `not_offered`, `runs_version`, `stopped` or `passed` never leaves its printing refused for 2 minutes.
+  if (mineAt && !own) await endedOwn(orgId, mineAt, till, input.version, ctx)
   if (!ctx.offer || ctx.offer.version !== input.version) return no('not_offered')
   // #1425 (item 4): the version it already runs is no update. #1427 mend 1: by the shell's own word (`runs`), never the
   // row, which lags it (a way back not reported yet) and would refuse that version for good. An older shell says none.
@@ -630,7 +644,8 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
     switch (word.step) {
       case 'installing':
         if (!ofVersion || freeNow) return answer(false, false)
-        if (t.step === 'installing') return answer(true, true)
+        // #1434 mend 1 (P6): said again (its answer lost): acknowledged, and nothing renewed (`installingAt` stands).
+        if (t.step === 'installing') return answer(true, false)
         // Mend 3 (F1): from `confirmed` only once its yes is sealed, the only yes a shell is ever told.
         if (!((t.step === 'confirmed' && t.sealed) || (t.step === 'asked' && t.atStart))) return answer(false, false)
         // A till with a device has taken the version: the next one with a device waits for a printer that answered.
@@ -676,6 +691,8 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
             state: 'stopped', stoppedAt: new Date(now), stoppedBy: 'failure', stopReason: word.reason ?? word.verdict,
             // Mend 3 (F4): a way back counts as an install, timed afresh from this verdict.
             'turn.step': 'going_back', 'turn.lastWordAt': new Date(now), 'turn.wayBackAt': new Date(now), ...(word.backTo ? { 'turn.backTo': word.backTo } : {}),
+            // #1434 mend 1 (F6): its printing is refused through the way back, until `started` under the version gone back to.
+            'turn.refusing': true,
           }
           more = { ...more, $push: { ...(more.$push as object), failed: { desktopId: till._id, turn: t.name, at: new Date(now), reason: word.reason ?? word.verdict } } }
         }
