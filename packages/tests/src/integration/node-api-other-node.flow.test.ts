@@ -156,7 +156,7 @@ describe('node a asks for what is org b\'s: its joins, its jobs, its code, its p
     const redeem = async (s: typeof a, c: string, verifier: string) => s.call('POST', '/api/node/v1/idp/redeem', { code: c, codeVerifier: verifier, redirectUri: REDIRECT })
     const make = async () => {
       const verifier = randomBytes(32).toString('base64url')
-      const { code: c } = await authorize({ identityId: String(b.identity._id), amr: ['pwd'], clientId: b.nodeId, orgId: b.orgId, redirectUri: REDIRECT, codeChallenge: createHash('sha256').update(verifier).digest('base64url'), codeChallengeMethod: 'S256' })
+      const { code: c } = await authorize({ identityId: String(b.identity._id), tv: b.identity.tokenVersion ?? 0, amr: ['pwd'], clientId: b.nodeId, orgId: b.orgId, redirectUri: REDIRECT, codeChallenge: createHash('sha256').update(verifier).digest('base64url'), codeChallengeMethod: 'S256' })
       return { c, verifier }
     }
     const [one, two] = [await make(), await make()]

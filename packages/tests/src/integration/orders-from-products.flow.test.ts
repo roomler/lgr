@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestOrg, createTestUser, createTestContact, createTestInvoice, createTestProduct, createTestStockLevel, createTestWarehouse, createTestPerson } from '../helpers/factories'
+import { orgYearNow, createTestOrg, createTestUser, createTestContact, createTestInvoice, createTestProduct, createTestStockLevel, createTestWarehouse, createTestPerson } from '../helpers/factories'
 import { tokenize } from 'services/biz/auth.service'
 import { orderController } from 'api/src/invoicing/controllers/order.controller'
 import { productController } from 'api/src/warehouse/controllers/product.controller'
@@ -40,7 +40,7 @@ afterAll(async () => { await teardownTestDB() }, 60_000)
 afterEach(async () => { await clearCollections() }, 30_000)
 
 const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
-const year = new Date().getFullYear()
+const year = orgYearNow()
 const day = (iso: string) => new Date(`${iso}T10:00:00Z`)
 
 // Roles as their tokens carry them. The Seller of FR-26 holds invoicing and an `areas` list: it may create an order

@@ -3,7 +3,7 @@ import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestContact, createTestInvoice, createTestOrg, createTestUser } from '../helpers/factories'
+import { orgYearNow, createTestContact, createTestInvoice, createTestOrg, createTestUser } from '../helpers/factories'
 import { createApiApp } from '../../../api/src/api.js'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { config } from 'config'
@@ -21,7 +21,7 @@ import { getNextContinuousNumber, highestCounter, isContinuousSeries, setContinu
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
 
-const year = new Date().getFullYear()
+const year = orgYearNow()
 const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
 let app: Elysia
 

@@ -5,7 +5,8 @@ import { replicate } from '../replication/declare.js'
  * A one-time link sent by email (multi-org sign-in, Phase 4): a password reset, and (B29) the
  * activation of a person who registered through a server's invitation and has no membership yet. B40
  * (mend 4): the one-time confirmation of a member's invitation, a short code mailed to the invited address at
- * the moment the person accepts it (`identity/member-confirmation.service.ts`).
+ * the moment the person accepts it (`identity/member-confirmation.service.ts`). #1426: the code a person's change of their
+ * own address mails to the NEW address (`identity/address-change.service.ts`).
  *
  * Global like `Identity` (no `tenantPlugin`, no `orgId`): it belongs to a person, not an org.
  *
@@ -15,7 +16,7 @@ import { replicate } from '../replication/declare.js'
  * password. Redemption is a conditional `findOneAndUpdate` on `usedAt: null` (the `OAuthHandoff`
  * pattern), so two simultaneous redeems of one link cannot both succeed.
  */
-export type AuthTokenPurpose = 'password_reset' | 'identity_activation' | 'member_confirmation'
+export type AuthTokenPurpose = 'password_reset' | 'identity_activation' | 'member_confirmation' | 'email_change'
 
 export interface IAuthToken extends Document {
   _id: Types.ObjectId
@@ -29,12 +30,25 @@ export interface IAuthToken extends Document {
    * the person's address only while it is still this one, and a change of the person's address ends their open tokens.
    */
   email?: string
+  /**
+   * #1426, `email_change` only: the person's address when the change was asked (`email` is the new one). The code proves
+   * the new address only while the person still holds this one, and the notice of the change goes to it.
+   */
+  fromEmail?: string
+  /**
+   * #1430 (mend 1), `email_change` only. `tv`: the `tokenVersion` of the session that asked; the confirmation needs its
+   * own session's version, this and the person's to be one (F3). ⚠ A version, not a session: any session of the person
+   * at that version confirms (mend 2, N1). `oldCodeHash`: the HMAC of the code mailed to the current address, which the
+   * confirmation needs as well (F4); every request has one since mend 2, and a token without it moves nothing.
+   */
+  tv?: number
+  oldCodeHash?: string
   /** B40, `member_confirmation` only: the invitation it confirms, and the membership that invitation named then. */
   inviteId?: Types.ObjectId
   proposalId?: Types.ObjectId
   /**
    * How many wrong codes were tried against it (at most five): B40, a `member_confirmation`; #1411 (mend 2), an
-   * `identity_activation`, which is spent at the fifth (`auth.service.ts#activatePerson`).
+   * `identity_activation`, which is spent at the fifth (`auth.service.ts#activatePerson`); #1426, an `email_change`.
    */
   attempts?: number
   /** B40 (mend 5), `member_confirmation` only: its place among the invitation's codes; only the newest is tried. */
@@ -47,11 +61,14 @@ export interface IAuthToken extends Document {
 
 const authTokenSchema = new Schema<IAuthToken>(
   {
-    purpose: { type: String, enum: ['password_reset', 'identity_activation', 'member_confirmation'], required: true },
+    purpose: { type: String, enum: ['password_reset', 'identity_activation', 'member_confirmation', 'email_change'], required: true },
     identityId: { type: Schema.Types.ObjectId, ref: 'Identity', required: true },
     tokenHash: { type: String, required: true, unique: true },
     expiresAt: { type: Date, required: true },
     email: { type: String },
+    fromEmail: { type: String },
+    tv: { type: Number },
+    oldCodeHash: { type: String },
     inviteId: { type: Schema.Types.ObjectId, ref: 'Invite' },
     proposalId: { type: Schema.Types.ObjectId },
     attempts: { type: Number },

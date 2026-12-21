@@ -315,6 +315,8 @@ if (config.front.controlSocket && config.front.secret) {
     // B51 step 3: the supervisor's word to serve (`front/standby.ts#serve`), in the handover's hold. Every part named here.
     serve: async () => ({ ...(await serve({
       migrate: async () => (config.migrations.auto ? (await import('migrations/start')).runMarkedAgain() : null),
+      // #1448: read again here, before anything is written: the supervisor's status may be 10 s old.
+      indexCheck: async () => (await import('db/indexes/verify')).missingDeclaredIndexes(),
       // Row 94: once no step waits (a refused serve writes nothing), the devices the server held over TCP are lost until
       // it opens them after its word.
       markLost: async () => {

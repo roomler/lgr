@@ -93,6 +93,9 @@ export const READ_PREFIXES: ReadonlyArray<readonly [string, AccessRule]> = [
   ['invoicing/orders', any('orders.view', 'orders.browse', 'orders.lookup')],
   ['invoicing/internal-orders', any('orders.view')],
   ['invoicing/reservations', any('orders.view')],
+  // FR-35: a sales document's deliveries and certificates, and their prints, are read with the document.
+  ['invoicing/deliveries', any('sales-docs.view')],
+  ['invoicing/delivery-certificates', any('sales-docs.view')],
   ['invoicing/bills', any('bills.view')],
   ['invoicing/payment-order', any('payments.view')],
   ['invoicing/cash-order', any('payments.view')],
@@ -172,6 +175,8 @@ export const EXACT_READS: ReadonlyMap<string, AccessRule> = new Map([
   // The documents that sum is made of are theirs who read the documents, as the ledger behind the Invoices button
   // is (FR-27.6). The bills among them go by the caller's own partition, in the controller.
   ['invoicing/contact/:id/unpaid', any('sales-docs.view')],
+  // FR-35: only a sales document is delivered; a proforma or a bill role has nothing to read here.
+  ['invoices/:id/deliveries', any('sales-docs.view')],
   ['trade/pos/session/:id/device-report', self('devices.report, as the device page (pos.controller)')],
   // #1286: whether each till sells, beside its row on the Desktops page: the `desktops` rule, said here by name.
   ['desktops/till-states', self(ADMIN_OR_SETTINGS)],
@@ -207,6 +212,9 @@ export const WRITE_PREFIXES: ReadonlyArray<readonly [string, AccessRule]> = [
   ['invoicing/orders', writes('orders')],
   ['invoicing/internal-orders', writes('orders')],
   ['invoicing/reservations', writes('orders')],
+  // FR-35: a delivery, a certificate and their stornos are work on the sales document (as its companion's first print was).
+  ['invoicing/deliveries', any('sales-docs.create', 'sales-docs.edit')],
+  ['invoicing/delivery-certificates', any('sales-docs.create', 'sales-docs.edit')],
   ['invoicing/bills', writes('bills')],
   ['bills/import', writes('bills')],
   ['invoicing/payment-order', writes('payments')],

@@ -52,7 +52,7 @@ describe('where the output actions go', () => {
 describe('whose label a narrow bar gives up first', () => {
   it('the action used least first; print keeps its word the longest', () => {
     const order = Object.entries(COLLAPSE).sort((a, b) => a[1] - b[1]).map(([name]) => name)
-    expect(order).toEqual(['import', 'followUp', 'debitNote', 'creditNote', 'stockReceipt', 'email', 'print'])
+    expect(order).toEqual(['import', 'followUp', 'debitNote', 'creditNote', 'stockReceipt', 'deliveries', 'email', 'print'])
     expect(new Set(Object.values(COLLAPSE)).size).toBe(Object.keys(COLLAPSE).length)
   })
 
@@ -119,7 +119,7 @@ describe('one list feeds both bars', () => {
     const template = templateOf(form)
     expect(template).toContain(':actions="barActions"')
     expect(template).toMatch(/<EntityFormShell[\s\S]*?\n {4}bottom-actions\n/)
-    expect(form).toContain('withOutputActions(formActions.value, [emailAction.value, printAction.value, stockReceiptAction.value])')
+    expect(form).toContain('withOutputActions(formActions.value, [emailAction.value, printAction.value, deliveriesAction.value, stockReceiptAction.value])')
   })
 
   it('and writes no button of its own for what the bars offer', () => {

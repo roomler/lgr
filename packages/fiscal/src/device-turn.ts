@@ -190,11 +190,19 @@ export function deviceTurnTaken(deviceId: string): boolean {
   return tails.has(deviceId)
 }
 
-/** Run `run` in the device's turn: when every turn asked for before it has ended, and nothing else meanwhile. */
-export async function deviceTurn<T>(deviceId: string, run: (opened?: unknown) => Promise<T>, opts: { waitMs?: number; noOpener?: boolean } = {}): Promise<T> {
+/**
+ * Run `run` in the device's turn: when every turn asked for before it has ended, and nothing else meanwhile.
+ *
+ * `printsNothing` (#1448): a turn that opens or closes the device's connection, and prints nothing: the server's
+ * Connect, Disconnect and deactivation, and the reopen of a device it held over TCP (`api/src/websocket/
+ * fiscal-server-holds.ts`). It queues with every other turn, so an open and a close of one device never interleave, and
+ * neither lands inside a document; and it is refused by nothing a print is refused by (a till's update, #1287) and runs
+ * no opener (an owed Z, #1349), which would print.
+ */
+export async function deviceTurn<T>(deviceId: string, run: (opened?: unknown) => Promise<T>, opts: { waitMs?: number; noOpener?: boolean; printsNothing?: boolean } = {}): Promise<T> {
   if (inDeviceTurn(deviceId)) return run()
   // #1287: a part of a yes given here refuses before the turn is even queued, so a yes and a turn never cross.
-  if (yesPartHolds(deviceId)) throw new DeviceUpdatingError(deviceId)
+  if (!opts.printsNothing && yesPartHolds(deviceId)) throw new DeviceUpdatingError(deviceId)
 
   const ahead = tails.get(deviceId) ?? Promise.resolve()
   let finish!: () => void
@@ -213,9 +221,9 @@ export async function deviceTurn<T>(deviceId: string, run: (opened?: unknown) =>
       // #1287: the yes the rollout's record keeps, read in the turn and before its opener: nothing reaches the device.
       // ⚠ In the turn: a yes asked meanwhile sees the turn taken and is not given, so the record cannot change under it.
       // #1434 (N6): within its own deadline; a read that fails or runs past it prints nothing, said in our own words.
-      if (refusal && await refusedNow(refusal, deviceId)) throw new DeviceUpdatingError(deviceId)
+      if (!opts.printsNothing && refusal && await refusedNow(refusal, deviceId)) throw new DeviceUpdatingError(deviceId)
       // `noOpener`: the turn IS the opener's work, run by its own caller (`owed-z.ts#printOwedZ`).
-      const opened = opener && !opts.noOpener ? await opener(deviceId) : undefined
+      const opened = opener && !opts.noOpener && !opts.printsNothing ? await opener(deviceId) : undefined
       return run(opened)
     })
   } finally {

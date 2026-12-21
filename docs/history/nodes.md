@@ -2743,6 +2743,89 @@ what was done:
   the API before not yet let go) is read as another's, its mark removed, and nobody opens it again until a person's
   Connect.
 
+**The follow-ups of review 3** (#1448, 2026-12-21). Review 3 of #1435 probed three windows; each is closed:
+- *A Disconnect or a deactivation while the reopen's open was in flight.* The route's close found no connection yet (a
+  printer is registered only once its open ends), let the hold go and removed the mark; the open then ended and wrote
+  `online` all the same (`b51-rv3-race`: open, `online`, deactivated). Now the reopen reads the device again, opens it
+  and writes `online` in the device's turn (`deviceTurn`, with the new `printsNothing`: queued with the prints, refused
+  by no till's update, no opener), and so do a person's Connect, Disconnect and deactivation (DELETE, and an edit that
+  deactivates, moves off TCP or changes the manufacturer). And the `online` write is one `updateInOrg` whose filter is
+  "still marked, active, over TCP, of a home org": when another process changed it, what was opened is closed and let go
+  (`gone`). `integration/fiscal-server-held.flow.test.ts`: the open delayed 800 ms and the route at 300 ms, for a
+  Disconnect and for DELETE (closed, not `online`, no mark, no row, no socket left open on the printer); the same with the
+  route's own write delayed 1 s, the window only the turn closes; a raw write by "another process" of each of the four
+  conditions during the open (`gone`, closed).
+- *The index check compared keys only.* `vatregisterentries` and `possessions` declare one key twice (plain and
+  unique-partial), so with `vat_row_frozen_unique` dropped the check listed nothing and the serve built a unique index
+  over the VAT register inside its 30 s. A declared index is now there only by its name, its key and each option that
+  changes what it enforces (`db/indexes/verify.ts#declaredIndexThere`), in the standby's check and in the verification;
+  and the serve reads the check again itself (`indexCheck`) before `markLost`, refusing on any, since the supervisor's
+  status may be 10 s old and the supervisor is not built yet. A refused serve writes nothing (it wrote `bridgeLostAt`
+  when it was refused in its later parts). `integration/declared-indexes.flow.test.ts`: a database every model's
+  declarations built lists nothing; the frozen-rows index dropped, rebuilt without `unique`, without its filter or with
+  another, under another name, its name over another key, a TTL index with another expiry and a sparse one built dense
+  are each listed. `integration/standby-start.flow.test.ts`: a real standby told to serve over an org without `slug_1`
+  refuses (`took`: `migrate`, `indexCheck`), and its change stream sees no write.
+- *A predecessor holding a device past the 20 s lost its mark.* The API before heartbeats its rows until its stop lets
+  them go, after its wait for a fiscal operation (up to 1710 s), so the reopen read its row as another's and removed the
+  mark. A holder of kind `server` is now waited for up to `SERVER_HOLDER_WAIT_MS` (1765 s) and the device opened once its
+  row goes; past that it keeps its mark. A person's holder after 20 s is theirs, as before.
+- *Operator visibility.* The verification's report carries `refuseHandover`, the declared indexes missing over
+  documents, in the control socket's `/status` (`indexes`) and `GET /api/admin/nodes/health`: a unique index that cannot
+  build sends every handover down the restart route, and both now say which. The verification itself matches as the
+  check does, so such an index is in its `failures` too.
+- The re-read test now changes each condition alone by a raw write (the mark, `isActive`, `connectionType`), adds a
+  Disconnect and an address change during the wait, and counts the printer's connections, so dropping any of them from
+  the read again fails it.
+- `docs/agents/code-graph.md` written again: its nodes row lacked `nodes/standby.md`.
+
+**Mend 1 of #1448** (2026-12-21, review 1 of #1450). The review blocked on the index check by name; four rulings more:
+- *An index is there under any name.* `declaredIndexThere` asks whether ANY index has the declared key, every option in
+  `ENFORCING` and a declared collation. MongoDB refuses the same key and options under another name (error 85,
+  `IndexOptionsConflict`) and builds nothing, so the name compared made the check list an index that enforces what is
+  declared and that no build would make: the serve refused for nothing, and again at each update (probe
+  `rv1-samekey-othername`, Org's `slug` rebuilt as `renamed_slug`).
+- *What is not there is said apart* (`declaredIndexGaps`): `wouldBuild`, its name free, the only case `createIndex`
+  builds, is what the standby's check and the serve refuse on (`missingDeclaredIndexes` returns it); a `conflict`, its
+  name held by an index of another key or other options, refuses nothing, since `createIndex` fails at once and builds
+  nothing (probe `rv1-samename`: the presence TTL at 3600 s, the frozen-rows index built plain, both refused under
+  their names). A conflict stays in the verification's `failures` ("needs an operator: drop it", with the index that
+  holds the name) and in its `conflicts`; the report's `refuseHandover` is now `wouldBuild`. Both in `/status` and
+  `GET /api/admin/nodes/health`.
+- *A Connect refused by the API before keeps the mark.* A holder of kind `server` answers 409 and the mark stays: the
+  Connect had removed it, so the reopen waiting for that API found the device `gone` once it let go, and nothing opened
+  the printer. A person's holder still removes it.
+- *The 409 `device_busy` path, tested*: a Connect, a Disconnect, DELETE and each edit that takes the turn (deactivate,
+  off TCP, another manufacturer) behind a print wait, answer 409 and change nothing (the mark, `isActive`, the status,
+  the type, the manufacturer, the connection, the presence row), and are done once the print ends; an edit of the name
+  takes no turn. The route's 30 s are shortened in the test (`setOpenCloseTurnWait`).
+- *A rule for the supervisor's block*: it asks the API before to stop within 20 s of this API's word, the one `DEAD_MS`
+  that `SERVER_HOLDER_WAIT_MS` counts for it (`nodes/standby.md`).
+- Tests: `integration/declared-indexes.flow.test.ts` (the two probes made real, each case of a conflict, the serve's
+  build changing nothing); `integration/standby-start.flow.test.ts`, a real standby with an operator's plain `slug_1`
+  passes its check and serves, the index left as it was; `integration/fiscal-server-held.flow.test.ts`, the Connect
+  during the wait for the API before, and the 409 path.
+
+**Mend 2 of #1448** (2026-12-21, review 2 of #1450). The review blocked on one case mend 1 left `wouldBuild`:
+- *An index that differs only in its expiry is a conflict.* With the declared name free, an index under another name of
+  the same key, `unique`, `sparse`, partial filter and collation, but another `expireAfterSeconds` (or one on one side
+  only), is refused by MongoDB 7.0 as "an equivalent index already exists with a different name and options" (error
+  85), which builds nothing (probe `rv2-options`). It was `wouldBuild`, so a presence TTL rebuilt by hand under another
+  name refused every handover for an index no build makes. `declaredIndexGap` now answers a `conflict` (`by: 'expiry'`,
+  `taken` that index) before `wouldBuild`; the verification's failure says "another index has its key and options but
+  another expiry". Every other option that differs makes MongoDB build a second index: still `wouldBuild`.
+- *What production would see.* Production's index list (171 collections, 759 indexes, mongod 7.0.30, read-only at
+  04:03Z) loaded into an in-memory 7.0 with one document a collection, then a global start's verification: this branch
+  and master both report no failure, no conflict and nothing to build, and the start built no index; a standby's
+  check of this branch lists nothing either. A control run (one index left out, the presence TTL loaded under another
+  name at 3600 s) showed both, and master's verification missed the second.
+- *The wait at the routes, said in `fiscal/devices.md`*: a Connect, Disconnect or deactivation behind a print waits
+  30 s, then 409; a Z or fiscal-memory report holds the turn up to `REPORT_MAX_MS` (≈ 990 s), so the 409 may come again
+  and again, and its words say a document is printing and to try again once it has finished.
+- Tests: `integration/declared-indexes.flow.test.ts`, each option difference against what MongoDB itself does (four
+  conflicts it refuses with 85, ten second indexes it builds), and the presence TTL under another name: no serve
+  refused, a conflict, the build changing nothing.
+
 ## The grace mail (2026-12-20, FR-20.55, B38, #1107)
 
 FR-20.55 asks, beside the banner, for a daily mail to the admins in the 30 days of grace. lgrai.app sends it, never a

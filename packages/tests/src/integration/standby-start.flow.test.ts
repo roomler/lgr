@@ -19,7 +19,7 @@ import { join } from 'node:path'
 import type { MongoMemoryReplSet } from 'mongodb-memory-server'
 import { mongoose } from 'db/connection'
 import { declaredIndexSpecs } from 'db/indexes/verify'
-import { Org } from 'db/models'
+import { FiscalDevice, Org, OrgHome } from 'db/models'
 import { checksumOf, COLLECTION } from 'migrations/runner'
 import { MIGRATIONS } from 'migrations/registry'
 import { startNode, startReplSet, type Node } from '../two-node/harness'
@@ -61,6 +61,11 @@ async function versionBefore(name: string, missing: string[] = [], o: { indexes?
   })))
   await db.collection('orgs').insertOne({ _id: new ObjectId(), name: 'Standby Shop', slug: 'standby-shop', createdAt: new Date(), updatedAt: new Date() })
   if (o.indexes !== false) await db.collection('orgs').createIndexes(declaredIndexSpecs(Org) as any)
+}
+
+/** The indexes these models declare, built in the database as the version before built them over its documents. */
+async function builtAsBefore(name: string, ...models: Array<typeof FiscalDevice | typeof OrgHome>): Promise<void> {
+  for (const m of models) await client.db(name).collection(m.collection.collectionName).createIndexes(declaredIndexSpecs(m) as any)
 }
 
 /** Each collection's index names, sorted. */
@@ -279,6 +284,8 @@ describe('B51: told to serve', () => {
     const held = tcp(here, 'DT000001')
     const theirs = tcp(away, 'DT000002')
     await db.collection('fiscaldevices').insertMany([held, theirs])
+    // Over documents, the version before built what they declare (the serve refuses to build one there, #1448).
+    await builtAsBefore(name, OrgHome, FiscalDevice)
     const socket = join(scratch, 'c.sock')
     const node = await standby(name, socket, { NODE_ENV: 'test', FISCAL_TCP_ALLOW_LOOPBACK: '1' })
     let stopped = false
@@ -303,8 +310,8 @@ describe('B51: told to serve', () => {
       const lost = await db.collection('fiscaldevices').findOne({ _id: held._id }) as any
       expect(lost.bridgeLostAt.getTime()).toBeGreaterThanOrEqual(told - 1000)
       expect((await db.collection('fiscaldevices').findOne({ _id: theirs._id }) as any).bridgeLostAt).toBeUndefined()
-      // The indexes its standby built none of: built before the word.
-      expect((await db.collection('fiscaldevices').indexes()).map(i => i.name)).toEqual(expect.arrayContaining(['orgId_1_deviceNumber_1']))
+      // The indexes its standby built none of: built before the word (a collection the version before never made).
+      expect((await db.collection('vatregisterentries').indexes()).map(i => i.name)).toEqual(expect.arrayContaining(['vat_row_frozen_unique']))
 
       // After the word: it answers everything, its writers are given, its schedulers start, the printer opens.
       expect((await fetch(`${node.url}/api/auth/me`, { headers: FRONT })).status).not.toBe(503)
@@ -372,7 +379,75 @@ describe('B51: told to serve', () => {
     expect(accepted).toBe(connections)
   }, 240_000)
 
-  test('its order: the marked steps, lost, the checks, the indexes, the writers, the word; only then what follows it', async () => {
+  test('with a declared index missing over documents it does not serve, and writes nothing: no device marked lost (#1448)', async () => {
+    const name = 'standby-serve-index'
+    // The version before kept its org, and never built the index this version declares on it.
+    await versionBefore(name, [], { indexes: false })
+    const db = client.db(name)
+    const here = new ObjectId()
+    await db.collection('org_homes').insertOne({ orgId: here, home: NODE_ID, epoch: 1, state: 'active', since: new Date() })
+    const held = {
+      _id: new ObjectId(), orgId: here, deviceNumber: 'DT000004', name: 'DT000004', manufacturer: 'datecs', connectionType: 'tcp', connectionParams: { ip: '127.0.0.1', tcpPort: port },
+      warehouseId: new ObjectId(), status: 'online', isActive: true, serverHeldAt: new Date(Date.now() - 86_400_000), createdAt: new Date(), updatedAt: new Date(),
+    }
+    await db.collection('fiscaldevices').insertOne(held)
+    await builtAsBefore(name, OrgHome, FiscalDevice)
+    const connections = accepted
+    const changes = await watch(name)
+    const socket = join(scratch, 'f.sock')
+    const node = await standby(name, socket)
+    let stopped = false
+    try {
+      // Told to serve however old the supervisor's last status was: the serve reads the indexes itself.
+      const res = await control(socket, '/serve', { method: 'POST' })
+      expect(res.status).toBe(500)
+      const answer = await res.json() as any
+      expect(answer.serving).toBe(false)
+      expect(answer.error).toContain('Org slug_1')
+      expect(answer.error).toContain('switched to by a restart')
+      expect(Object.keys(answer.took)).toEqual(['migrate', 'indexCheck'])
+      const status = await (await control(socket, '/status')).json() as any
+      expect(status.standby.mode).toBe('standby')
+      expect(status.schedulers).toEqual([])
+      await stopThrough(socket, node)
+      stopped = true
+    } finally {
+      if (!stopped) await node.stop()
+    }
+    expect(await changes.stop()).toEqual([])
+    expect((await db.collection('fiscaldevices').findOne({ _id: held._id }) as any).bridgeLostAt).toBeUndefined()
+    expect((await db.collection('orgs').indexes()).map(i => i.name)).toEqual(['_id_'])
+    expect(accepted).toBe(connections)
+  }, 240_000)
+
+  test('with a declared index whose name another index holds, its check passes and it serves: no build makes it, so it refuses nothing (#1448 mend 1)', async () => {
+    const name = 'standby-serve-conflict'
+    // The version before kept its org, and an operator's `slug_1` that is not unique: the declared one is not there, and
+    // MongoDB refuses to build it under that name (error 85) and builds nothing. A restart would find it the same.
+    await versionBefore(name, [], { indexes: false })
+    const orgs = client.db(name).collection('orgs')
+    await orgs.createIndex({ slug: 1 }, { name: 'slug_1' })
+    const socket = join(scratch, 'g.sock')
+    const node = await standby(name, socket)
+    let stopped = false
+    try {
+      const status = await (await control(socket, '/status')).json() as any
+      expect(status.standby.check.indexes).toEqual({ missing: [] })
+      expect(status.standby.check.ok).toBe(true)
+      const res = await control(socket, '/serve', { method: 'POST' })
+      const answer = await res.json() as any
+      expect({ status: res.status, serving: answer.serving, error: answer.error }).toEqual({ status: 200, serving: true, error: undefined })
+      expect(Object.keys(answer.took)).toEqual(['migrate', 'indexCheck', 'markLost', 'checks', 'indexes'])
+      await stopThrough(socket, node)
+      stopped = true
+    } finally {
+      if (!stopped) await node.stop()
+    }
+    // Nothing built over it: still the operator's, for an operator to drop.
+    expect((await orgs.indexes()).map(i => ({ name: i.name, unique: i.unique ?? false }))).toEqual([{ name: '_id_', unique: false }, { name: 'slug_1', unique: false }])
+  }, 240_000)
+
+  test('its order: the marked steps, the index check, lost, the checks, the indexes, the writers, the word; only then what follows it', async () => {
     const said: string[] = []
     const log = { info: () => undefined, error: () => undefined }
     let following!: () => void
@@ -380,6 +455,7 @@ describe('B51: told to serve', () => {
     const steps = (fail?: string): ServeSteps => ({
       markLost: async () => { said.push(`lost ${isStandby()}`) },
       migrate: async () => { said.push('migrate'); return fail === 'waits' ? { applied: [], waiting: ['0099-x'] } : { applied: [], caughtUp: ['0098-y'] } },
+      indexCheck: async () => { said.push('indexCheck'); return fail === 'index' ? [{ model: 'VatRegisterEntry', index: 'vat_row_frozen_unique' }] : [] },
       checks: async () => { said.push('checks'); if (fail === 'checks') throw new Error('the journal could not be read') },
       indexes: async () => { said.push('indexes') },
       handlers: () => { said.push(`handlers ${isStandby()}`) },
@@ -387,7 +463,7 @@ describe('B51: told to serve', () => {
       afterWord: async () => { said.push(`after the word ${isStandby()}`); following() },
     })
     try {
-      for (const fail of ['waits', 'checks']) {
+      for (const fail of ['waits', 'index', 'checks']) {
         startAs({ LGR_API_MODE: 'standby' })
         said.length = 0
         const answer = await serve(steps(fail), log)
@@ -397,6 +473,11 @@ describe('B51: told to serve', () => {
         expect(said.some(s => s.startsWith('after the word'))).toBe(false)
         // A serve refused for a step that waits writes nothing: no device marked lost (B51 mend 1).
         if (fail === 'waits') expect(said).toEqual(['migrate'])
+        // #1448: nor one refused for an index it would build.
+        if (fail === 'index') {
+          expect(said).toEqual(['migrate', 'indexCheck'])
+          expect(answer.error).toContain('VatRegisterEntry vat_row_frozen_unique')
+        }
       }
       startAs({ LGR_API_MODE: 'standby' })
       said.length = 0
@@ -406,7 +487,7 @@ describe('B51: told to serve', () => {
       const answer = await asked
       expect(answer).toMatchObject({ serving: true, atWord: { schedulers: 0, devicesOpen: 0 }, migrations: { applied: [], caughtUp: ['0098-y'] } })
       // The answer is out before anything follows the word.
-      expect(said).toEqual(['migrate', 'lost true', 'checks', 'indexes', 'atWord', 'handlers true'])
+      expect(said).toEqual(['migrate', 'indexCheck', 'lost true', 'checks', 'indexes', 'atWord', 'handlers true'])
       await followed
       expect(said.at(-1)).toBe('after the word false')
       expect(await serve(steps(), log)).toMatchObject({ serving: true })

@@ -1,3 +1,4 @@
+import type { ClientSession } from 'mongoose'
 import { mongoose } from 'db/connection'
 import { RefreshToken, type IRefreshScope, type RefreshRevokeReason } from 'db/models'
 import type { RefreshBearer } from './refresh-token.service.js'
@@ -107,9 +108,12 @@ export function atItsTill(scope: PinScope, here: Till | null): boolean {
 
 // ── Ending families ───────────────────────────────────────────────────────────────────────────
 
-/** End every live token of the families `filter` names, with why. The one write that revokes refresh tokens. */
-export async function endRefreshFamilies(filter: Record<string, unknown>, reason: RefreshRevokeReason): Promise<void> {
-  await RefreshToken.updateMany({ ...filter, revokedAt: null }, { $set: { revokedAt: new Date(), revokeReason: reason } }).exec()
+/**
+ * End every live token of the families `filter` names, with why. The one write that revokes refresh tokens; `session`
+ * puts it in the caller's transaction (#1430 mend 3: a password set only if the person is still as read).
+ */
+export async function endRefreshFamilies(filter: Record<string, unknown>, reason: RefreshRevokeReason, session?: ClientSession): Promise<void> {
+  await RefreshToken.updateMany({ ...filter, revokedAt: null }, { $set: { revokedAt: new Date(), revokeReason: reason } }, { session }).exec()
 }
 
 /** A PIN set, changed or removed: the person's PIN families end, at every till. Their other families go on. */

@@ -99,11 +99,16 @@ describe('FR-29.24/.25: declared indexes are verified', () => {
     const schema = new mongoose.Schema({ code: String }, { collection: 'ixprobes' })
     schema.index({ code: 1 }, { unique: true })
     const Probe = mongoose.models.IxProbe ?? mongoose.model('IxProbe', schema)
-    const report = await verifyIndexes({ models: [Probe.modelName] })
-    expect(report.failures).toHaveLength(1)
-    expect(report.failures[0]).toMatchObject({ model: 'IxProbe', index: 'code_1' })
-    expect(report.failures[0].reason).toMatch(/duplicate|E11000/i)
-    await coll.drop()
+    try {
+      const report = await verifyIndexes({ models: [Probe.modelName] })
+      expect(report.failures).toHaveLength(1)
+      expect(report.failures[0]).toMatchObject({ model: 'IxProbe', index: 'code_1' })
+      expect(report.failures[0].reason).toMatch(/duplicate|E11000/i)
+    } finally {
+      await coll.drop()
+      // A probe leaves the registry with its test: a later file of the process reads every model there (#1443).
+      mongoose.deleteModel('IxProbe')
+    }
   })
 
   it('a model whose indexes built reports nothing', async () => {

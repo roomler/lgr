@@ -43,9 +43,6 @@ const REPORT_PAGES = REPORT_TYPES.flatMap(type => [...REPORT_IDS[type]] as strin
 export const PAGE_ACCESS: Readonly<Record<string, PageAccess>> = {
   // ── Invoicing ──
   '/invoicing/invoices': p('sales-docs.view'),
-  '/invoicing/orders': p('orders.view', 'orders.browse'),
-  '/invoicing/internal-orders': p('orders.view'),
-  '/invoicing/reservations': p('orders.view'),
   '/invoicing/proforma': p('proforma.view'),
   // An offer is a quote, of the proforma kind (`partition.ts`): the proforma capabilities open it.
   '/invoicing/offer': p('proforma.view'),
@@ -59,6 +56,13 @@ export const PAGE_ACCESS: Readonly<Record<string, PageAccess>> = {
   '/inventory/warehouses': p('warehouses.view'),
   '/inventory/movements': p('movements.view'),
   '/inventory/inventory-counts': p('inventory-counts.view'),
+  // ── Orders & Deliveries (FR-35, #1437: Invoicing's Orders menu moved here) ──
+  '/orders/customer-orders': p('orders.view'),
+  '/orders/supplier-orders': p('orders.view', 'orders.browse'),
+  '/orders/reservations': p('orders.view'),
+  // FR-35: the deliveries are the sales documents' paperwork, read as they are (`invoicing/deliveries` in routes.ts). The
+  // owner, 2026-12-20: a Seller, who reads no order, opening the app for its Deliveries is fine.
+  '/orders/deliveries': p('sales-docs.view'),
   // ── New documents ──
   '/invoicing/invoices/new': p('sales-docs.create'),
   '/invoicing/invoices/new?type=credit_note': p('sales-docs.create'),
@@ -68,9 +72,9 @@ export const PAGE_ACCESS: Readonly<Record<string, PageAccess>> = {
   '/invoicing/cash-sales/new': till('till.sell'),
   '/invoicing/bills/new': p('bills.create'),
   '/inventory/movements/new': p('movements.create', 'movements.create:transfer'),
-  '/invoicing/internal-orders/new': p('orders.create'),
-  '/invoicing/orders/new': p('orders.create'),
-  '/invoicing/reservations/new': p('orders.create'),
+  '/orders/customer-orders/new': p('orders.create'),
+  '/orders/supplier-orders/new': p('orders.create'),
+  '/orders/reservations/new': p('orders.create'),
   // ── Accounting ──
   '/accounting/accounts': p('accounts.view'),
   // FR-25a §3.2: the analytic tree reads with the chart (`accounting/analytics` in routes.ts).

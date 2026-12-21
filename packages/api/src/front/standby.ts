@@ -173,6 +173,11 @@ export interface ServeSteps {
   /** The marked steps once more, over what the version before wrote since (`migrations/start.ts#runMarkedAgain`). */
   migrate: () => Promise<{ applied: string[]; caughtUp?: string[]; waiting?: string[] } | null>
   /**
+   * #1448: each declared index the serve would have to build (`db/indexes/verify.ts#missingDeclaredIndexes`), read again
+   * by the serve itself: the supervisor's status may be 10 s old. Any refuses the serve, before anything is written.
+   */
+  indexCheck: () => Promise<Array<{ model: string; index: string }>>
+  /**
    * Once no step waits: each device the server held over TCP is marked as lost, so a sale waits for it (row 94). Never
    * before that check: a serve refused for a step that waits writes nothing (B51 mend 1).
    */
@@ -208,7 +213,8 @@ let serving: Promise<ServeAnswer> | null = null
 /**
  * B51 step 3: the supervisor's word to a standby to serve (`POST /serve` on its control socket), made in the handover's
  * hold. In order: the marked steps once more (one that still waits and is not marked refuses the serve, which then wrote
- * nothing: the version is switched to by a restart, row 7), the devices the server held marked as lost, the legal
+ * nothing: the version is switched to by a restart, row 7), the indexes it would build read again (any refuses it the
+ * same way, #1448), the devices the server held marked as lost, the legal
  * series' checks, the indexes,
  * the control socket's writers, and THE WORD: it serves, its port answers everything and accepts the bridges. Only
  * after the word, on the next turn of the loop, its finish of the marked steps, its schedulers (their leases with them)
@@ -235,7 +241,12 @@ export function serve(steps: ServeSteps, log: { info: (o: object, m: string) => 
       if (run?.waiting?.length) {
         throw new Error(`${run.waiting.length} migration step(s) wait that are not marked as safe beside the version before (${run.waiting.join(', ')}): this version is switched to by a restart.`)
       }
-      // B51 mend 1: after the check that refuses, never before it: a refused serve leaves no device marked lost.
+      // #1448: an index its serve would build has no bound inside the 30 s (row 10): a restart, as for a step that waits.
+      const missing = await timed('indexCheck', steps.indexCheck)
+      if (missing.length) {
+        throw new Error(`${missing.length} declared index(es) are not in the database and no marked step built them (${missing.map(m => `${m.model} ${m.index}`).join(', ')}): the serve would build them with no bound on how long, so this version is switched to by a restart.`)
+      }
+      // B51 mend 1: after the checks that refuse, never before them: a refused serve leaves no device marked lost.
       await timed('markLost', steps.markLost)
       await timed('checks', steps.checks)
       await timed('indexes', steps.indexes)

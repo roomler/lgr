@@ -8,6 +8,7 @@ import { createAuditEntry } from 'services/biz/audit-log.service'
 import { orgSettingsUpdate } from 'services/biz/org-settings-update'
 import { knownTimeZone } from 'services/biz/local-day'
 import { orgForClient, type IOrg } from 'db/models'
+import { PAYMENT_METHOD_KEYS } from 'config/deliveries'
 import {
   ACTIVITY_CODE_PATTERN, MAX_ACTIVITY_CODE_LENGTH, MAX_PLACE_OF_ISSUE_LENGTH, MAX_REPRESENTATIVE_LENGTH,
   ORG_IDENTITY_FIELDS, orgIdentityUpdate,
@@ -142,6 +143,11 @@ export const orgController = new Elysia({ prefix: '/org/:orgId' })
               enabled: t.Optional(t.Boolean()),
               time: t.Optional(t.String({ pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' })),
             })),
+          })),
+          // FR-35 (R6): the payment methods whose documents must be delivered. A list is a value: the one sent replaces the
+          // stored one, `[]` names none; never sent, the org reads the default (`config/deliveries`).
+          invoicing: t.Optional(t.Object({
+            deliveryRequiredPaymentMethods: t.Optional(t.Array(t.Union(PAYMENT_METHOD_KEYS.map(k => t.Literal(k))), { maxItems: PAYMENT_METHOD_KEYS.length })),
           })),
           payroll: t.Optional(t.Object({
             payFrequency: t.Optional(t.String()),

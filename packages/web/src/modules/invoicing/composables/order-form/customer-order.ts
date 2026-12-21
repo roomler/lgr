@@ -109,10 +109,10 @@ export function coverageColor(c: string): string { return ({ none: 'error', part
 
 /** FR-28.46: the supplier order opens on the line (and the warehouse) a reservation is on, not at the top of the document. */
 export function orderLink(res: any) {
-  return res.orderId ? { name: 'invoicing.orders.edit', params: { id: String(res.orderId) }, query: orderLineQuery(res) } : undefined
+  return res.orderId ? { name: 'orders.supplier.edit', params: { id: String(res.orderId) }, query: orderLineQuery(res) } : undefined
 }
 export function rowOrderLink(row: ReservationRow) {
   return row.source === 'order' && row.orderId
-    ? { name: 'invoicing.orders.edit', params: { id: row.orderId }, query: orderLineQuery({ lineId: row.orderLineId, allocationId: row.allocationId }) }
+    ? { name: 'orders.supplier.edit', params: { id: row.orderId }, query: orderLineQuery({ lineId: row.orderLineId, allocationId: row.allocationId }) }
     : undefined
 }

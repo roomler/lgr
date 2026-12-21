@@ -46,7 +46,7 @@ export const CONFIRMATION_TRIES = 5
 export const CONFIRMATIONS_PER_WINDOW = 3
 /** 32 letters and digits that are never read as one another (no 0/O, 1/I): 8 of them, 40 bits. */
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
-const CODE_LENGTH = 8
+export const CODE_LENGTH = 8
 
 /**
  * What the acceptance of a member's invitation answers: a code went to the invited address, nothing is recorded yet.
@@ -60,7 +60,8 @@ export interface ConfirmationMailed {
   confirms: 'member' | 'address'
 }
 
-function newCode(): string {
+/** A fresh code of {@link CODE_LENGTH} letters and digits; #1426's change of address mails one too. */
+export function newCode(): string {
   let code = ''
   for (let n = 0; n < CODE_LENGTH; n++) code += ALPHABET[randomInt(ALPHABET.length)]
   return code

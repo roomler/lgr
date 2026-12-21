@@ -12,6 +12,7 @@ import { ref, reactive, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '../../../store/app.store'
+import type { DeliveryState } from '../../../api/deliveries'
 import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 import { useFormFeedback } from 'ui-shared/composables/useFormFeedback'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
@@ -318,6 +319,14 @@ export function useFormState(config: DocumentTypeConfig) {
    * taken from the answer of the print that gave it (`x-document-number`).
    */
   const companionNumbers = ref<Record<CompanionDoc, string>>({ certificate: '', ppprotocol: '' })
+  /**
+   * FR-35: what the document's deliveries left on it (`deliveryStatus`, `deliveryCount`, `certificateCount`, the
+   * server's): read on load, and taken from the answer of every delivery write made from the form (its Deliveries
+   * button, its Print dialog). Null until a stored document is read.
+   */
+  const deliveryState = ref<DeliveryState | null>(null)
+  /** FR-35: a save was refused because a delivery changed the document meanwhile (409 `document_changed`): offer a reload. */
+  const documentChanged = ref(false)
 
   /** Bumped when the form takes a fresh clean state, so `isDirtyNow` reads it again. */
   const cleanTick = ref(0)
@@ -355,7 +364,7 @@ export function useFormState(config: DocumentTypeConfig) {
     docTaxRate, docWarehouseId, userDefaultWarehouseId, userDefaultWhKey, loadUserDefaultWarehouse,
     emptyLine, form, selectedContact, paymentMethods, payMethodMemory, rememberedPaymentMethod, notesModel,
     markSaved, markLoaded, tryRestore, rules, orgUrl,
-    printNote, companionNote, companionNumbers, isDirtyNow, noteLoaded,
+    printNote, companionNote, companionNumbers, deliveryState, documentChanged, isDirtyNow, noteLoaded,
   }
 }
 

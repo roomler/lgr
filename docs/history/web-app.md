@@ -320,3 +320,22 @@ never applied (`tryRestore` runs on mount).
   answers the question first), e2e `in-place-record-move.spec.ts` (3: an in-place move shows B and a Save writes B; the
   panel's restore of B on A's form; an unsaved edit of A is asked about, and kept). On master's build each of the
   three failed at its first check of the move.
+
+## The Orders & Deliveries app (FR-35, #1437, owner 2026-12-20)
+
+- A seventh app, `orders` at `/orders` (`web/src/modules/orders/manifest.ts`, `APP_IDS` / `APP_REGISTRY` /
+  `APP_NAV_META`, „Поръчки и доставки"). Invoicing's Orders menu moved into it whole, with its six views (the
+  lists and forms of customer orders, supplier orders and reservations); their components, composables and API
+  modules stay in `modules/invoicing` and are imported from there.
+- New addresses and names: `/orders/customer-orders` (`orders.customer`, `.new`, `.edit`), `/orders/supplier-orders`
+  (`orders.supplier`, `.new`, `.edit`), `/orders/reservations` (`orders.reservations`, `.new`, `.detail`), and
+  `/orders/deliveries` (`orders.deliveries`), a placeholder with no menu entry until the Deliveries list is built.
+- Every old `/invoicing/...` address and route name of those pages is a named redirect, which keeps the params, the
+  query and the hash; a ★ and a role's landing on an old page id move through `LEGACY_PAGE_IDS`. The three grids keep
+  their old ids (`grid-id="invoicing.orders"`…), the key of a person's stored columns. A pending change takes `appId:
+  'orders'`; one recorded before reopens by its old route name.
+- Who opens it: `PAGE_ACCESS`'s rows moved with the pages (`orders.view`, the supplier orders `orders.browse` too), so a
+  role that opened the orders before opens the app now, and a role with none of them (the Seller) has no tile. Its
+  home (`ordersLanding`) is the first list the person opens. No org needs a row: the App Hub activates a missing app
+  at the org's home.
+- The server's report links send the order sheet's orders to `/orders/supplier-orders/<id>/edit`.

@@ -169,7 +169,7 @@ test('P7 chain: client order → reserve → external order → send → invoice
   // ── 1. New internal order ──
   // FR-22.50: the list's Create says what it creates.
   await walk.click(page.getByRole('link', { name: 'Нова входяща поръчка' }).first(), 'create internal order („Нова входяща поръчка")')
-  await page.waitForURL(/\/internal-orders\/new/)
+  await page.waitForURL(/\/customer-orders\/new/)
   await expect(page.getByRole('heading', { name: 'Нова входяща поръчка' })).toBeVisible()
 
   // A new document starts in its first field (FR-22.52): the customer search.
@@ -203,26 +203,26 @@ test('P7 chain: client order → reserve → external order → send → invoice
   await walk.click(page.locator('.form-actions-bar').getByRole('button', { name: 'Запази' }), 'save')
   // #1264 (owner, 2026-12-15): Save returns to the client orders; the order opens again from its number there. The
   // list puts its drafts first, the highest number first (#1296, owner 2026-12-15): the new draft is its first row.
-  await page.waitForURL(/\/internal-orders(\?|$)/)
+  await page.waitForURL(/\/customer-orders(\?|$)/)
   await expect(snackbar(walk, 'Успешно запазено')).toBeVisible()
   const ordiId = await walk.offTheClock(() => newClientOrder(api, p28._id))
   const draftNumber = await walk.offTheClock(() => orderNumberOf(api, ordiId))
   const firstRow = page.locator('.v-main tbody tr').first()
   await expect(firstRow.getByRole('link', { name: draftNumber, exact: true })).toBeVisible()
   await walk.click(firstRow.getByRole('link', { name: draftNumber, exact: true }), 'open the saved client order, the first row of the list')
-  await page.waitForURL(new RegExp(`/internal-orders/${ordiId}/edit`))
+  await page.waitForURL(new RegExp(`/customer-orders/${ordiId}/edit`))
   const confirmBtn = page.locator('.form-actions-bar').getByRole('button', { name: 'Потвърди' })
   await expect(confirmBtn).toBeVisible()
 
   await walk.click(confirmBtn, 'confirm the order')
   await expect(snackbar(walk, 'Поръчката е потвърдена')).toBeVisible()
   // Confirm returns to the client orders too, and the order opens again from its number.
-  await page.waitForURL(/\/internal-orders(\?|$)/)
+  await page.waitForURL(/\/customer-orders(\?|$)/)
   const ordiNumber = await walk.offTheClock(() => orderNumberOf(api, ordiId))
   expect(ordiNumber).toMatch(/^ORDI-/)
   // By its whole number: a draft's DRF-ORDI-2026-00003 holds ORDI-2026-00003, and the drafts come first (#1296).
   await walk.click(page.getByRole('link', { name: ordiNumber, exact: true }).first(), 'open the confirmed client order from the list')
-  await page.waitForURL(new RegExp(`/internal-orders/${ordiId}/edit`))
+  await page.waitForURL(new RegExp(`/customer-orders/${ordiId}/edit`))
   const reserveBtn = page.getByRole('button', { name: 'Резервирай от склад' })
   await expect(reserveBtn).toBeVisible()
   await settledShot(walk, 'ordi-confirmed')
@@ -270,7 +270,7 @@ test('P7 chain: client order → reserve → external order → send → invoice
   await walk.click(sendBtn, 'send the external order')
   await expect(snackbar(walk, 'Поръчката е изпратена')).toBeVisible()
   // #1264: Send returns to the supplier orders; the order opens again from its new number there.
-  await page.waitForURL(/\/invoicing\/orders(\?|$)/)
+  await page.waitForURL(/\/orders\/supplier-orders(\?|$)/)
   const ordoNumber = await walk.offTheClock(async () => (await api.get(`/invoicing/orders/${ordoId}`)).order.orderNumber as string)
   expect(ordoNumber).not.toBe(draftOrdo)
   await walk.click(page.getByRole('link', { name: ordoNumber, exact: true }).first(), 'open the sent external order from the list')
@@ -286,7 +286,7 @@ test('P7 chain: client order → reserve → external order → send → invoice
   await ordiLink.scrollIntoViewIfNeeded()
   await settledShot(walk, 'ordo-reservations')
   await walk.click(ordiLink, 'open the internal order (link on the reservation under the allocation)')
-  await page.waitForURL(new RegExp(`/internal-orders/${ordiId}/edit`))
+  await page.waitForURL(new RegExp(`/customer-orders/${ordiId}/edit`))
   const convertBtn = page.locator('.form-actions-bar').getByRole('button', { name: 'Преобразувай във фактура' })
   await expect(convertBtn).toBeVisible()
   await walk.click(convertBtn, 'convert to invoice')

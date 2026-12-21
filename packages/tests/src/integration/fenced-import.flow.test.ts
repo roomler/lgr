@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestAccount, createTestContact, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse } from '../helpers/factories'
+import { orgYearNow, createTestAccount, createTestContact, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
@@ -54,7 +54,7 @@ afterEach(async () => {
 const db = () => mongoose.connection.db as any
 const oid = () => new mongoose.Types.ObjectId()
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex')
-const year = new Date().getFullYear()
+const year = orgYearNow()
 const line = (productId: unknown, warehouseId: unknown, quantity: number, unitPrice = 10) => ({
   _id: oid(), productId, warehouseId, description: 'goods', quantity, unit: 'pcs', unitPrice, discount: 0, taxRate: 20,
   taxAmount: +(quantity * unitPrice * 0.2).toFixed(2), lineTotal: +(quantity * unitPrice * 1.2).toFixed(2),

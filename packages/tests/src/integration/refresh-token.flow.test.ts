@@ -322,7 +322,7 @@ describe('what ends a family', () => {
 
     // A reset by email ends that one too.
     const resetToken = randomBytes(32).toString('base64url')
-    await AuthToken.create({ purpose: 'password_reset', identityId: identity._id, tokenHash: hashOf(resetToken), expiresAt: new Date(Date.now() + 600_000) })
+    await AuthToken.create({ purpose: 'password_reset', identityId: identity._id, tokenHash: hashOf(resetToken), email: identity.email, expiresAt: new Date(Date.now() + 600_000) })
     expect((await call('POST', '/auth/password/reset', { body: { token: resetToken, newPassword: PW } })).status).toBe(200)
     expect((await refresh(going.body.token, refreshOf(going))).status).toBe(401)
   })

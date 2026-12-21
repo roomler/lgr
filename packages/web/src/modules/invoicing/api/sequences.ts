@@ -10,7 +10,7 @@ export interface SequenceRow {
   defaultDisplay: string
   displayPrefix: string
   group: 'invoice' | 'proforma' | 'offer' | 'bill' | 'cash_sale' | 'order'
-    | 'internal_order' | 'reservation' | 'certificate' | 'pp_protocol' | 'pos_session' | 'product'
+    | 'internal_order' | 'reservation' | 'certificate' | 'pp_protocol' | 'delivery' | 'pos_session' | 'product'
   variant: 'draft' | 'issued'
   year: number
   lastNumber: number
