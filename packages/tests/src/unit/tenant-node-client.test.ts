@@ -215,7 +215,7 @@ describe('the requests the client asks', () => {
 
   it('what it cannot ask in the field is named with its reason, and is not also asked', () => {
     expect(Object.keys(NOT_ASKED).sort()).toEqual([
-      'blob-unavailable', 'desktop-release', 'enroll', 'fenced-export', 'health', 'hello', 'idp-redeem', 'member-joins-ack', 'moves-bundle', 'moves-copied-live', 'moves-drained',
+      'blob-unavailable', 'credential-seal', 'credentials-up', 'desktop-release', 'enroll', 'fenced-export', 'health', 'hello', 'idp-redeem', 'member-joins-ack', 'moves-bundle', 'moves-copied-live', 'moves-drained',
       'moves-failed', 'moves-files', 'ping', 'self-delete', 'server-release', 'server-release-file', 'token', 'tunnel',
     ])
     for (const [name, why] of Object.entries(NOT_ASKED)) { expect(FIELD_REQUESTS as readonly string[]).not.toContain(name); expect(why.length).toBeGreaterThan(10) }
@@ -334,7 +334,7 @@ describe('the lists are the API: every route and every frame is asked or named, 
     'POST /enroll': ['enroll'], 'POST /token': ['token'], 'GET /desktop-release': ['desktop-release'], 'GET /server-release': ['server-release'], 'GET /server-release/:version/:file': ['server-release-file'],
     'POST /relay/mail': ['relay-mail'], 'POST /relay/documents': ['relay-documents'], 'GET /relay/documents/:requestId': ['relay-documents-read'], 'POST /relay/vat-lookup': ['relay-vat-lookup'],
     'POST /relay/invites': ['relay-invite'], 'POST /relay/invites/revoke': ['relay-invite-revoke'], 'GET /member-joins': ['member-joins'], 'POST /member-joins/ack': ['member-joins-ack'],
-    'POST /idp/redeem': ['idp-redeem'], 'GET /identity-changes': ['identity-changes'], 'GET /credential-changes': ['credential-changes'], 'GET /moves': ['moves-list'],
+    'POST /idp/redeem': ['idp-redeem'], 'GET /identity-changes': ['identity-changes'], 'GET /credential-changes': ['credential-changes'], 'GET /credential-seal': ['credential-seal'], 'POST /credentials': ['credentials-up'], 'GET /moves': ['moves-list'],
     'GET /moves/:id/fenced-export': ['fenced-export'], 'PUT /moves/:id/fenced-export': ['fenced-export'], 'GET /moves/:id/:part': ['moves-bundle', 'moves-files'],
     'POST /moves/:id/copied': ['moves-copied', 'moves-copied-live'], 'POST /moves/:id/drained': ['moves-drained'], 'POST /moves/:id/failed': ['moves-failed'],
     'GET /legal-series': ['legal-series'], 'GET /org-home': ['org-home'], 'POST /old-copy-removed': ['old-copy-removed'], 'POST /org-state': ['org-state'],

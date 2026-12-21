@@ -45,6 +45,9 @@ const ROUTE_CARRIES: Readonly<Record<string, TrafficCarries>> = {
   'POST /idp/redeem': 'control',
   'GET /identity-changes': 'control',
   'GET /credential-changes': 'control',
+  // B39: lgrai.app's seal key, and a PIN set at the server sent up sealed to it. Identity, as the feeds are.
+  'GET /credential-seal': 'control',
+  'POST /credentials': 'control',
   'GET /moves': 'control',
   'GET /legal-series': 'control',
   // B42: where an org lives, asked before a server removes its old copy: an answer about the org, none of its data.
