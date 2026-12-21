@@ -178,6 +178,8 @@ export const DOCUMENT_ACCESS_LEVELS = ['private', 'workspace', 'public'] as cons
 // permissions, and an org's old `OrgApp` row for it is simply never read again.
 export const APP_IDS = ['accounting', 'inventory', 'invoicing', 'orders', 'payroll', 'reports', 'files'] as const
 export type AppId = (typeof APP_IDS)[number]
+/** Whether a value names an app of the catalogue: an address's `:appId` is any string until this says so (#1477). */
+export const isAppId = (value: unknown): value is AppId => typeof value === 'string' && (APP_IDS as readonly string[]).includes(value)
 
 export const APP_REGISTRY: Record<AppId, {
   name: string

@@ -56,6 +56,9 @@ parameter holds another kind of key (an app, a report, a SUPTO table, a server's
 `KEYED_PARAMS` with the shape its value takes, and `integration/malformed-route-id.flow.test.ts` fails on an
 entry that names no route, on a listed key the guard refuses, and on any other id-style route that does not
 answer the 404 to `undefined` and `not-an-id`.
+⚠ A keyed parameter of shape `null` lets any key through: its handler refuses a key its catalogue does not have,
+before it reads or writes (`apps/:appId` answers 404 `unknown_app`, `app-hub.service.ts#UnknownAppError`; #1477: the
+activate route stored an `OrgApp` row for `not-an-id`).
 
 ## Controller Pattern
 
