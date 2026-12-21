@@ -6,7 +6,7 @@
  *
  * **How it is told.** `LGR_API_MODE=standby` in its environment, which the supervisor that starts it as a second child
  * sets, beside `LGR_MIGRATIONS_CONTRACT=hold` and its own `LGR_CONTROL_SOCKET`, `LGR_FRONT_SECRET` and `PORT`. No word,
- * or an empty one, is the start as it always was. ⚠ A word this API does not know stands by too, and says so: a
+ * an empty one, or `serve`, is the start as it always was. ⚠ A word this API does not know stands by too, and says so: a
  * standby writes nothing, so a misread word costs a start that serves late, never two APIs that both write.
  *
  * **What a standby does not do** (`unified.ts`): it connects without building an index or a collection
@@ -31,7 +31,7 @@ export type ApiMode = 'serve' | 'standby'
 /** What the supervisor said of this start. `unknown`: a word this API does not know, read as a standby. */
 export function apiModeFromEnv(env: Record<string, string | undefined>): { mode: ApiMode; unknown?: string } {
   const said = env[API_MODE_ENV]?.trim()
-  if (!said) return { mode: 'serve' }
+  if (!said || said === 'serve') return { mode: 'serve' }
   if (said === 'standby') return { mode: 'standby' }
   return { mode: 'standby', unknown: said }
 }
@@ -142,4 +142,93 @@ export async function standbyStatus(o: { migrations: MigrationsNow; now?: number
   const now = o.now ?? Date.now()
   if (!check || now - check.at > CHECK_FRESH_MS) check = { at: now, result: checkSelf({ migrations: o.migrations }) }
   return { mode: 'standby', since: state.since.toISOString(), version: state.version, check: await check.result }
+}
+
+/**
+ * B51 step 3 (the design's step 10): what the serve does, each part named by `unified.ts`, which has them in scope. The
+ * order is {@link serve}'s, and its test's (`integration/standby-start.flow.test.ts`).
+ */
+export interface ServeSteps {
+  /** The marked steps once more, over what the version before wrote since (`migrations/start.ts#runMarkedAgain`). */
+  migrate: () => Promise<{ applied: string[]; caughtUp?: string[]; waiting?: string[] } | null>
+  /** What a normal start does before it serves: the legal series' checks, each of which may lock one. */
+  checks: () => Promise<unknown>
+  /** The indexes its standby built none of (`db/indexes/verify.ts#buildDeclaredIndexes`). */
+  indexes: () => Promise<unknown>
+  /** The control socket's handlers that write, given at the word (`Object.assign(handlers, serving)`). */
+  handlers: () => void
+  /** What this process has started of its schedulers and opened of its devices, read at the word: none. */
+  atWord: () => Promise<{ schedulers: number; devicesOpen: number }>
+  /** After the word: the finish of the marked steps, the start-up tasks and the schedulers. */
+  afterWord: () => Promise<unknown>
+}
+
+/** The answer to the supervisor's serve: `serving` is the word. */
+export interface ServeAnswer {
+  serving: boolean
+  since?: string
+  version: string | null
+  /** What the word found started and opened: nothing, so an API ended before it holds no device and runs no job. */
+  atWord?: { schedulers: number; devicesOpen: number }
+  migrations?: { applied: string[]; caughtUp: string[] } | null
+  /** Why it does not serve: it stays a standby, and the supervisor ends it (row 10). */
+  error?: string
+  /** How long each part before the word took, in ms: the 30 s of row 10 are theirs. */
+  took?: Record<string, number>
+}
+
+let serving: Promise<ServeAnswer> | null = null
+
+/**
+ * B51 step 3: the supervisor's word to a standby to serve (`POST /serve` on its control socket), made in the handover's
+ * hold. In order: the marked steps once more (one that still waits and is not marked refuses the serve: the version
+ * is switched to by a restart, row 7), the legal series' checks, the indexes,
+ * the control socket's writers, and THE WORD: it serves, its port answers everything and accepts the bridges. Only
+ * after the word, on the next turn of the loop, its finish of the marked steps and its schedulers (their leases with
+ * them, and the time sync, which talks to the devices): an API ended at the serve's 30 seconds started none and holds
+ * none (step 10, row 10).
+ *
+ * Asked again while it runs, the same answer; asked of an API that serves, that it does. A part that fails leaves it a
+ * standby, said in `error`, never half serving.
+ */
+export function serve(steps: ServeSteps, log: { info: (o: object, m: string) => void; error: (o: object, m: string) => void }): Promise<ServeAnswer> {
+  if (!isStandby()) return Promise.resolve({ serving: true, since: state.since.toISOString(), version: state.version })
+  if (serving) return serving
+  serving = (async (): Promise<ServeAnswer> => {
+    const took: Record<string, number> = {}
+    const timed = async <T>(part: string, run: () => Promise<T>): Promise<T> => {
+      const t = Date.now()
+      try {
+        return await run()
+      } finally {
+        took[part] = Date.now() - t
+      }
+    }
+    try {
+      const run = await timed('migrate', steps.migrate)
+      if (run?.waiting?.length) {
+        throw new Error(`${run.waiting.length} migration step(s) wait that are not marked as safe beside the version before (${run.waiting.join(', ')}): this version is switched to by a restart.`)
+      }
+      await timed('checks', steps.checks)
+      await timed('indexes', steps.indexes)
+      const atWord = await steps.atWord()
+      // The word, with nothing awaited between it and the writers it gives.
+      steps.handlers()
+      state = { ...state, mode: 'serve', since: new Date() }
+      check = null
+      setTimeout(() => {
+        steps.afterWord().catch(e => log.error({ err: e instanceof Error ? e.message : String(e) }, 'What follows the word that it serves failed'))
+      }, 0)
+      const migrations = run ? { applied: run.applied, caughtUp: run.caughtUp ?? [] } : null
+      log.info({ atWord, migrations, took }, 'Told to serve: it serves')
+      return { serving: true, since: state.since.toISOString(), version: state.version, atWord, migrations, took }
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e)
+      log.error({ err: error, took }, 'Told to serve, it could not: it stands by')
+      return { serving: false, version: state.version, error, took }
+    } finally {
+      serving = null
+    }
+  })()
+  return serving
 }
