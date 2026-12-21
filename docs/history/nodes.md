@@ -2287,12 +2287,15 @@ ways to change a password answered `edit_on_lgrai` for someone the cloud had no 
   (`waitEnded`): the item is spent and renewable, the list shows it `ended` with no `waitsFor`, and the cloud settles
   such a join before it judges the row spent (`invite-relay.service.ts#spentToReplace`). (N2) `waitsFor.others` counts
   the other ACTIVE memberships the viewer is no member of, accepted or not: a constant of that set, which never tells
-  another tenant's acceptance; only the viewer's own organisations still to accept are named, and none left says so
-  (`waitsForNone`). (N3) A join's outcome is recorded only on the item as the round read it
+  another tenant's acceptance; only the viewer's own organisations still to accept are named. An inactive membership
+  still holds the wait (fail closed, `decideTogether` counts every membership) and is flagged (`waitsFor.inactive`,
+  shown without a number: `waitsForOtherMemberships`); only with nothing left does the list say so (`waitsForNone`). (N3) A join's outcome is recorded only on the item as the round read it
   (`member-join-take.service.ts#asRead`); one replaced meanwhile keeps none. (N4) The adoption's "withdrawn meanwhile"
   guard is tested alone and in a group. (N5) Joins of different lgrai.app accounts are refused with a code of their
   own, `member_accounts_differ`; `member_shared` keeps B40's words for the records it made. (N1) The 100-per-call
-  page is a known limit in the rule. Release order: the cloud first (deploy on merge), as it must know
+  page is a known limit in the rule, and so is N6: a renewal shares its `proposalId` with the invitation it replaces,
+  so a revoke that timed out here but reaches the cloud after the renewal's proposal could cancel it (narrow: a renewal
+  goes only after a revoke answered `revoked`); the fix, a per-invitation id on the wire, is roomler/lgr#1464. Release order: the cloud first (deploy on merge), as it must know
   `member_accounts_differ` before a server sends it (`ackProblem` refuses the whole acknowledgement otherwise).
 - **For the release notes (owed; the coordinator posts them).** Since #1407 (B40 mend 6), on lgrai.app, an account
   whose address was never verified (an administrator's "Add user", a registration not yet activated, a migrated

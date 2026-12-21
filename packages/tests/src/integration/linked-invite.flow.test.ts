@@ -1837,10 +1837,29 @@ describe('B40 follow-ups (#1412), the server: a local person of several organisa
     expect(applied.map(a => (a as any).why)).toEqual(['member_others', 'member_others'])
     expect(await joinOn(second._id)).toMatchObject({ outcome: 'waiting', reason: 'member_others', iid })
     expect((await listAs())[0].waitsFor).toEqual({ orgs: [], others: 2 })
-    // Inactive memberships are not counted; with none left, the list says so.
+    // Inactive memberships are not counted, but they still hold the wait: the list flags them, and never says nobody is left.
     // (Raw: the third organisation is not homed here, as in the test of a membership made meanwhile.)
     await User.collection.updateMany({ _id: { $in: [second._id, thirdRow._id] } }, { $set: { isActive: false } })
+    expect((await listAs())[0].waitsFor).toEqual({ orgs: [], others: 0, inactive: true })
+    // Truly nothing left: no other membership at all.
+    await User.collection.deleteMany({ _id: { $in: [second._id, thirdRow._id] } })
     expect((await listAs())[0].waitsFor).toEqual({ orgs: [], others: 0 })
+  })
+
+  it('an inactive membership in another organisation keeps the join waiting (fail closed), and the list says it waits for the person\'s other memberships, with no number (mend 1)', async () => {
+    const { shop, second, bea } = await twoShops()
+    await User.updateOne({ _id: second._id }, { $set: { isActive: false } })
+    const iid = hex()
+    const start = await snapshot()
+    for (let round = 0; round < 2; round++) {
+      expect((await applyMemberJoins([joinOf(shop, { iid, email: shop.lena.email })]))[0]).toMatchObject({ verdict: 'wait', why: 'member_others' })
+    }
+    expect(await snapshot()).toBe(start)
+    const listAs = async (member: any, person: any) => ((await (await call(shop.app, 'GET', `/api/org/${shop.orgId}/invite`, await bearerOf(member, person))).json()) as any).items as any[]
+    expect((await listAs(shop.admin, shop.ana))[0]).toMatchObject({ state: 'join_waiting', reason: 'member_others', waitsFor: { orgs: [], others: 0, inactive: true } })
+    // A viewer who is a member of Shop Two is told no more: the inactive membership is not named there either.
+    const both: any = await createTestUser(shop.org._id, { role: 'admin', identityId: bea._id, email: bea.email, username: 'bea' } as any)
+    expect((await listAs(both, bea)).find(i => i.id === String(shop.member._id))?.waitsFor).toEqual({ orgs: [], others: 0, inactive: true })
   })
 
   it('a membership of the person made meanwhile ends the adoption with nothing written, and the next round decides again', async () => {

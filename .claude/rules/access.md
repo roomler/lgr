@@ -117,7 +117,9 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   own invitation's join in the SAME round, all of one cloud person, then one transaction moves them all and the local
   person goes; until then each waits `member_others` (recorded; the list's `waitsFor` names only the orgs the viewer
   is an active member of, FR-27's visibility, and counts the rest: mend 1, the count is the other ACTIVE memberships the
-  viewer is no member of, accepted or not, so it never tells another tenant's acceptance); joins of different people
+  viewer is no member of, accepted or not, so it never tells another tenant's acceptance; an inactive membership still
+  holds the wait, fail closed, and is flagged `inactive`, said with no number, `waitsForOtherMemberships`, never
+  "nobody left"); joins of different people
   are all `member_accounts_differ` (mend 1: B40's `member_shared` keeps its meaning and words). A join's outcome is
   recorded only on its item as the round read it (`asRead`): a renewal put in its place keeps none.
   ⚠ Never move one membership of a shared local person alone: the address stays theirs for the others. A duplicate key in its transaction is a refusal, never a failure every round repeats. A replayed join
@@ -171,7 +173,10 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   accepts within 30 days of the first acceptance (`JOIN_WAIT_MS`), within one call's 100 joins; a membership of an org
   not homed on the server can have no join, so such a person waits for good. Mend 1 (N1): route 3 lists the oldest
   acceptances first, 100 per call, so 100 joins that wait (a shared person's, an address wait) hold the page for their
-  30 days and newer joins of the server's orgs are not listed until those end.
+  30 days and newer joins of the server's orgs are not listed until those end. Mend 1 (N6): a renewal shares its
+  `proposalId` (the membership's id) with the invitation it replaces, so a revoke that timed out here but reaches the
+  cloud after the renewal's proposal could cancel the renewal; narrow, as a renewal goes only after a revoke answered
+  `revoked`. The fix is a per-invitation id on the wire, roomler/lgr#1464.
 
 ## Each browser tab keeps its own org (the SPAs, Phase 3)
 

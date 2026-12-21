@@ -191,7 +191,7 @@ export interface ListedInvite {
    * #1412: the member's other organisations (`member_others`): by name the viewer's own still to accept, and how many the
    * viewer is no member of (mend 1: a constant of the member's active memberships, accepted or not).
    */
-  waitsFor?: { orgs?: string[]; others?: number }
+  waitsFor?: { orgs?: string[]; others?: number; inactive?: boolean }
 }
 
 /**
@@ -235,8 +235,11 @@ const STATE_COLORS: Record<string, string> = {
 function waitsForDetails(w: ListedInvite['waitsFor']): RowDetail[] {
   const orgs = Array.isArray(w?.orgs) ? w.orgs.filter(o => typeof o === 'string' && o) : []
   const others = typeof w?.others === 'number' && Number.isInteger(w.others) && w.others > 0 ? w.others : 0
-  // Mend 1: nobody left to name or count is said, never left blank.
-  if (Array.isArray(w?.orgs) && !orgs.length && w?.others === 0) return [{ key: 'settings.inviteResult.waitsForNone' }]
+  // Mend 1: nothing named or counted is said, never left blank: the person's other memberships that are not active
+  // still hold the wait (`inactive`, said without a number), and only without them is nobody left.
+  if (Array.isArray(w?.orgs) && !orgs.length && w?.others === 0) {
+    return [{ key: w?.inactive === true ? 'settings.inviteResult.waitsForOtherMemberships' : 'settings.inviteResult.waitsForNone' }]
+  }
   return [
     ...(orgs.length ? [{ key: 'settings.inviteResult.waitsForOrgs', params: { orgs: orgs.join(', ') } }] : []),
     ...(others ? [{ key: 'settings.inviteResult.waitsForOthers', params: { count: String(others) } }] : []),

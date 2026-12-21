@@ -106,6 +106,12 @@ async function stillRoleless(items: any[]): Promise<Set<string>> {
 export interface WaitsFor {
   orgs: string[]
   others: number
+  /**
+   * #1412 mend 1: the member holds other memberships here that are not active. The wait counts them all the same (fail
+   * closed: the local person goes only with every membership), but they are neither named nor counted, so the list
+   * says only that the wait is for the person's other memberships, never that nobody is left.
+   */
+  inactive?: true
 }
 
 /**
@@ -120,7 +126,8 @@ export interface WaitsFor {
  * member they share, only that the member's other memberships here have to agree too, which the wait cannot be
  * understood without. Mend 1 (N2): that count is a constant of the member's active memberships, the organisations the
  * viewer is no member of, whether or not they accepted: it never moves with another tenant's acceptance, which it
- * would otherwise tell. No organisation left to name or count is `{ orgs: [], others: 0 }`, which the list says.
+ * would otherwise tell. Other memberships that are not active still hold the wait (`decideTogether` counts every
+ * membership: fail closed) and are only flagged (`inactive`); `{ orgs: [], others: 0 }` without it is nobody left.
  */
 async function waitsForOf(items: any[], now: Date, viewerIid?: string): Promise<Map<string, WaitsFor>> {
   const out = new Map<string, WaitsFor>()
@@ -142,7 +149,8 @@ async function waitsForOf(items: any[], now: Date, viewerIid?: string): Promise<
       && t.join?.outcome === 'waiting' && t.join.reason === 'member_others' && t.join.iid === i.join.iid)
     const toAccept = [...new Set(inMine.filter(o => !agreed(o)).map(o => String(o.orgId)))]
     const named: any[] = toAccept.length ? await Org.find({ _id: { $in: toAccept } }, { name: 1 }).lean().exec() : []
-    out.set(String(i._id), { orgs: named.map(o => String(o.name ?? '')).filter(Boolean).sort(), others: orgIds.length - mine.length })
+    const inactive = await User.exists({ identityId: row.identityId, _id: { $ne: i._id }, isActive: { $ne: true } }).exec()
+    out.set(String(i._id), { orgs: named.map(o => String(o.name ?? '')).filter(Boolean).sort(), others: orgIds.length - mine.length, ...(inactive ? { inactive: true as const } : {}) })
   }
   return out
 }

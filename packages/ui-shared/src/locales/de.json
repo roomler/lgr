@@ -2171,6 +2171,7 @@
       "waitsForOrgs": "Noch anzunehmen: {orgs}.",
       "waitsForOthers": "Organisationen dieses Servers, in denen Sie nicht Mitglied sind und deren Einladungen das Mitglied ebenfalls annehmen muss: {count}.",
       "waitsForNone": "Keine der anderen Organisationen des Mitglieds hier muss noch annehmen: Der Beitritt wird beim nächsten Austausch mit lgrai.app erneut entschieden.",
+      "waitsForOtherMemberships": "Wartet auf die anderen Mitgliedschaften dieser Person auf diesem Server.",
       "joinWaitEnded": "lgrai.app hat diese Annahme nach 30 Tagen ohne Beitritt beendet: Nichts wartet mehr. Sie können das Mitglied erneut einladen.",
       "joinRefusals": {
         "address_held": "Eine Person dieses Servers hat diese Adresse, und lgrai.app kennt sie nicht.",

@@ -236,6 +236,8 @@ describe('the list of a linked server (property 5)', () => {
       [{ orgs: ['Shop Two'], others: 0 }, [waits, { key: R('waitsForOrgs'), params: { orgs: 'Shop Two' } }, since]],
       // Mend 1: nobody left to name or count is said.
       [{ orgs: [], others: 0 }, [waits, { key: R('waitsForNone') }, since]],
+      // Memberships that are not active still hold the wait: said without a number, never "nobody left".
+      [{ orgs: [], others: 0, inactive: true }, [waits, { key: R('waitsForOtherMemberships') }, since]],
       // Nothing the page can read: the wait's own sentence alone.
       [undefined, [waits, since]],
       [{ orgs: 'Shop Two', others: -1 }, [waits, since]],
@@ -250,7 +252,7 @@ describe('the list of a linked server (property 5)', () => {
     const R = (k: string) => `settings.inviteResult.${k}`
     expect(view.rowView({ ...base, state: 'join_waiting', reason: 'member_others', waitingSince: '2026-12-08T12:00:00.000Z', ended: true, waitsFor: { orgs: ['Shop Two'], others: 1 } } as any, date).details)
       .toEqual([{ key: R('joinWaits.member_others') }, { key: R('joinWaitEnded') }, { key: R('waitingSince'), params: { date: '[2026-12-08]' } }])
-    expect(missingTexts(['waitsForNone', 'joinWaitEnded', 'renewalWaitsAccepted', 'waitReasons.accepted_first', 'joinRefusals.member_accounts_differ'].map(R))).toEqual([])
+    expect(missingTexts(['waitsForNone', 'waitsForOtherMemberships', 'joinWaitEnded', 'renewalWaitsAccepted', 'waitReasons.accepted_first', 'joinRefusals.member_accounts_differ'].map(R))).toEqual([])
   })
 
   it('#1412 mend 1: a renewal that waits for the old acceptance\'s refusal says so', () => {
