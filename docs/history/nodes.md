@@ -2971,3 +2971,31 @@ again; and the PIN's own item sent again after its removal was taken, because a 
 - Tests: `onprem-credentials.flow.test.ts`, "ruling 1a" to "ruling 6", and the one answer in the refusals test.
   Mutations, each caught: the removal queued only for a PIN known held (1a), the tie to the set (1b), the skip removed
   (1c), the streak reset (2), the clamp in place of the refusal (3).
+
+### Mend 2 (2026-12-21): one PIN per server; the clocks both ways; the newest act wins
+
+The second review blocked on a PIN removed on lgrai.app for one org that came back through another org's row on the
+same server (P5), and found a server two minutes behind losing its newer PIN (P4) and a removal on lgrai.app that the
+server ignored (P3). The coordinator's rulings:
+- **One PIN per person per server** (P5). `removeOnpremCredential` removes the person's row of every org that shares
+  a server with the org (`orgsSharingAServerWith`, what that server's feed delivers), so the daily full pass has no
+  other row to bring it back through. A row of an org on no such server stays.
+- **Clock skew both ways** (P4). The up request carries the server's `now` as it leaves; lgrai.app measures the offset,
+  refuses a round beyond 5 minutes either way (409 `clock_skew`, `skew`; the card says `clock_ahead` or
+  `clock_behind`, and the PINs go up by themselves once the clock is right), and shifts each item's `setAt` by it,
+  never past its own now. The server adopts an `at` within 5 minutes of its `setAt`, either way. A removal now goes up
+  with the time it was made (`UpRemoval.at`), so it is compared by the same shifted clock: the PIN's own `setAt`, from
+  the server's clock or lgrai.app's as it happened to be, could not be shifted reliably.
+- **The newest act wins** (P3). On `removed` the server deletes its PIN (only as read), ends its PIN families, and the
+  card says `removed_on_lgrai` ("set a new one here or there", en, bg, de, mk; a new `SAID_FOR` entry).
+- **`removePin` is atomic**: the PIN deleted and its removal queued in one transaction.
+- **The removal queue keeps one entry per person**, the newest PIN's, in one pipeline update, and no `$slice` cap.
+- **The feed reads the queue again** before it creates a PIN when none is held; a removal waiting to go up covers a
+  delivered PIN up to the removed PIN's `setAt`, or the removal's time plus 5 minutes (`queuedRemovalsUntil`).
+- **A code mailed for one org is refused for another org of the person**: a test, which fails with the org dropped from
+  `forKey`.
+- Tests: `onprem-credentials.flow.test.ts`, "mend 2, ruling 1" to "ruling 6" in "B39", "ruling 7" in "#1444". The
+  review's probes P3 and P5 are real tests (rulings 3 and 1); P4's clock is the server's own `now` (`upBy`). Mutations,
+  each caught (27 pass / 1 fail, the ruling's own test): only the org's own row removed (1), no shift by the offset (2),
+  no `clock_skew` refusal (2), `removed` leaving the PIN (3), the capped push (5), no re-read (6), `forKey` without the
+  org (7).

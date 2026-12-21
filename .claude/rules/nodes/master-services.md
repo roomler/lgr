@@ -261,14 +261,25 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   nothing of who exists), at the person's current `tokenVersion` (`stale`), and only an argon2id verifier within
   bounds (`not_a_verifier`). Newest wins against what it holds. The credential feed then delivers it to every server
   of the org, so a replacement server receives it.
-- ⚠ **A removal wins a tie** (mend 1): a removal's `removedAt` is the `setAt` of the PIN it removed, and a PIN item at
-  or before a `removedAt` is refused (`removed`; the upsert's filter is `removedAt: { $lt: at }`), so the PIN sent again
-  (an answer lost, a replay) never brings it back.
-- ⚠ **Clock skew** (mend 1): a `setAt` up to `UP_CLOCK_AHEAD_MS` (5 min) past lgrai.app's clock is kept at its now;
-  each result carries the `at` it keeps, and the server makes that the PIN's `setAt` before it marks `upAt` (taken
-  only within `[setAt - 5 min, setAt]`), so the feed delivers back the very PIN held. Further past is refused
-  (`future_set_at`), and the PIN card says `clock_ahead`. A `kept_newer` answer (lgrai.app holds a newer PIN) says
-  `cloud_newer` on the card (`pinCloudOf`); the feed then brings that one.
+- ⚠ **The newest act wins, and a removal wins a tie.** A removal goes up with the time it was made at the server
+  (`UpRemoval.at`; mend 2), and its `removedAt` is never before the `setAt` of the PIN it removed: a PIN item at or
+  before a `removedAt` is refused (`removed`; the upsert's filter is `removedAt: { $lt: at }`), so the PIN sent again
+  (an answer lost, a replay) never brings it back (mend 1). ⚠ On `removed` the server DELETES its PIN (only as read),
+  ends its PIN families and says `removed_on_lgrai` on the card, with no PIN there (`value.removedThere` in
+  `credential-up`, forgotten by `setPin` and `removePin`): the person removed it on lgrai.app after setting it here
+  (mend 2, ruling 3).
+- ⚠ **One PIN per person per server** (mend 2, ruling 1): a server keeps one credential of a person per kind, whichever
+  org delivered it, so `removeOnpremCredential` removes the person's row of EVERY org that shares a server with the org
+  (`orgsSharingAServerWith`: what that server's feed delivers). Removing only the org's own row lets the daily full pass
+  deliver the PIN back through another org's row.
+- ⚠ **Clock skew, both ways** (mend 2, ruling 2): `POST /node/v1/credentials` carries the server's `now` as the request
+  leaves. lgrai.app measures the offset, refuses the round whole beyond `UP_CLOCK_SKEW_MS` (5 min) either way (409
+  `clock_skew`, `skew: 'ahead' | 'behind'`; the card says `clock_ahead` / `clock_behind`, the PINs stay pending and go
+  up once the clock is right), and otherwise shifts each item's `setAt` by it, never past its own now; an item still
+  more than 5 minutes past its now once shifted is refused alone (`future_set_at`, `clock_ahead`). Each result carries
+  the `at` it keeps, and the server makes that the PIN's `setAt` before it marks `upAt` (taken only within 5 minutes of
+  `setAt`, either way), so the feed delivers back the very PIN held (mend 1). A `kept_newer` answer (lgrai.app holds a
+  newer PIN) says `cloud_newer` on the card (`pinCloudOf`); the feed then brings that one.
 - ⚠ **The cloud's half is rolled before a server release carries the server's half.** A cloud without
   `GET /node/v1/credential-seal` and `POST /node/v1/credentials` answers 404: the server says so (`cloud_too_old`,
   logged once, and on the person's PIN card through `GET /auth/local/pin`'s `cloud`), and the PIN works on the server
@@ -281,8 +292,12 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   the daily full pass keeps its streak (mend 1).
 - ⚠ **A PIN removed at a linked server ALWAYS goes up as a removal** (`sealed: null`, kept in `NodeState`
   `credential-up` until answered), whether or not lgrai.app is known to hold it: an answer lost on the way leaves no
-  `upAt` (mend 1). Until it has gone up, `applyCredentialChanges` skips a delivered PIN of that person set at or before
-  it, or the daily full pass would deliver it back.
+  `upAt` (mend 1). The PIN is deleted and its removal queued in ONE transaction (`removePin`), and the queue keeps ONE
+  entry per person, the newest PIN's, with no cap that drops one (`queueRemoval`, one pipeline update; mend 2, rulings 4
+  and 5). Until it has gone up, `applyCredentialChanges` skips a delivered PIN of that person set at or before the
+  removed PIN's `setAt`, or the removal's time plus 5 minutes (`queuedRemovalsUntil`), or the daily full pass would
+  deliver it back; ⚠ with none held it reads the queue AGAIN before it creates the PIN, so a removal made while a page
+  is applied is not undone by it (mend 2, ruling 6).
 - No rate limit on `POST /node/v1/credentials`, as on the other node routes: a node token is the gate, and a page is
   at most 500 items (400 sent).
 - Known limit: a PIN lgrai.app refuses for good (a person it does not know, a membership it does not hold) stays on

@@ -1191,7 +1191,10 @@ shops*), before the org moves too.
   set there (and each removal) with `POST /api/node/v1/credentials`, sealed to that key. lgrai.app keeps it as one set
   on the account page, for each org of the person whose home is that master, and the feed delivers it to every server
   of the org, a replacement one included. Only a PIN: a local password is lgrai.app's to set. A cloud without the
-  routes answers 404, and the master says so and keeps the PIN.
+  routes answers 404, and the master says so and keeps the PIN. The request carries the master's clock: lgrai.app
+  compares every PIN and removal by its own clock, shifted by the offset it measures, and refuses a master more than
+  five minutes off. The newest act wins: a removal on lgrai.app after the PIN was set removes it on the master too, and
+  a removal there removes the person's PIN for every org on that master (a master keeps one PIN per person).
 
 ## The mirror (FR-20.61–FR-20.66)
 

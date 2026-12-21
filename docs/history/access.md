@@ -809,3 +809,9 @@ person reading it could not tell what they would allow. `POST /auth/onprem/code`
 `not_a_member` for an org not the person's), the mail names the org and "a local password" or "a PIN for the till" in
 en, bg, de and mk, and the code sets only that (`AuthToken.onpremFor`). Tests: describe "#1444", the mail's words and a
 PIN's code refused for a password.
+
+### Mend 2 (2026-12-21): a code for one org does not set another's
+
+The second review found no test of a code mailed for one org redeemed for another org of the same person on the same
+server. "Mend 2, ruling 7" in describe "#1444" refuses it (`code_spent`) and then sets the PIN for the org it was
+mailed for; it fails with the org dropped from `forKey`.
