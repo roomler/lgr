@@ -1266,8 +1266,8 @@ what a shell does on each, is stated in one place: [The turn's protocol](the-tur
   - for a till with a fiscal device: no till with a device has taken Y yet, or a printer has
     answered under Y somewhere in the shop. Besides the verdict of "The check after an update", which
     says so, the hub takes as that answer a command a device answers, healthy, through the bridge of
-    a till that has said it runs Y, and drops that answer if the till then fails Y or goes back from it (#1476 and its
-    mend 1, [the turn's protocol](the-turn-protocol.md), section 4).
+    a till that has said it runs Y, drops that answer if the till then fails Y or goes back from it, and counts it only
+    once that till passed Y (#1476 and its mends 1 and 2, [the turn's protocol](the-turn-protocol.md), section 4).
 - **The holder says where it is**: `installing`, `started`, then the verdict of its check; or that
   it gives the turn back, having installed nothing. It says so on the route a till already reports
   itself on (`PUT /api/desktop/v1/self`). The hub's yes names the turn, and every word of the holder
@@ -2372,7 +2372,8 @@ carries a device, every rollout of a version whose shell is from before this blo
 long as that version was offered: *Go on without it* opens only for a silent holder. Since #1476 the hub proves the
 printer itself from what the till's device answers through its own bridge once the till said it runs Y
 (`printerProof: device_status`, [the turn's protocol](the-turn-protocol.md), section 4, "A printer answered under the
-version"), so such a rollout goes on at that device's first answer under Y. A newer version has its own record and starts
+version"), so such a rollout goes on at that device's first answer under Y, once its till passed Y (#1476 mend 2: a
+skipped or ended till's answer counts for nobody). A newer version has its own record and starts
 over. The hub's half: `deviceTillTook` at an
 acknowledged `installing` of a till with devices, `printerAnswered` from a `passed` verdict (`printerProof: shell`, the
 stronger, which takes the place of a device's) or from the device (`till-turn.service.ts`). This block's shell:

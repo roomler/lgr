@@ -279,7 +279,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   - ⚠ **The proof is no request's** (#1476 mend 1): the answer arrives in the async context of the request that sent the
     command, so the listener runs the proof in `outsideRequest` (`db/home/request-context.ts`). Inside it, a read-only
     route (`GET …/payment-names`, the status read) recorded a `DesktopRollout` write in `readOnlyWrites` and warned "a
-    read-only route wrote". Work a request only sets going, from a listener, runs there, with its own `.catch`.
+    read-only route wrote". Work a request only sets going, from a listener, runs there, with its own `.catch`. There
+    no request's time limit reaches it either: its queries pass `maxTimeMS(QUERY_TIME_LIMIT_MS)` themselves (mend 2).
 
 - ⚠ **`SUPTO_MODE=production` enforced NOTHING before this:** it only logged a banner saying fiscal receipts
   are required. A fiscal sale on a warehouse whose device is not connected still completes without a receipt

@@ -3623,3 +3623,25 @@ the known limits).
     `started` gone back each not dropping; the drop naming no till; the drop ignoring `passed`; the drop taking the
     shell's proof; *Release again* dropping nothing; *Release again* dropping a passed till's proof; the status read
     around the counted view; the proof run inside the request; `outsideRequest` keeping the request's context.
+- **Mend 2** (a fresh review 2 blocked; the coordinator's ruling: hold by construction, not by one more drop):
+  - **The hole:** mend 1's drops cover only the words taken on a turn the till still holds. *Go on without it* at
+    `started`, then the till's `back` on its old turn, or *End this till's turn* at `started`, then its `started` under
+    the version before, both meet `takeTurnWord`'s earlier-turn return: no drop, and the next device till got `yes` on
+    the answer of a till that never passed.
+  - **A proof counts only from a till that passed, read so at every reader** (`till-turn.service.ts#printerProven`): a
+    `device_status` proof counts only while its till is in the version's `passed`, or holds a legacy turn at `started`
+    run out (a pass the next write keeps, `passOfFreed`). The shell's proof, and `printerAnswered` with no proof (a
+    record from before), count as before. The readers: `askTurn`'s `printer_unproven`, and `provePrinterByDevice`'s
+    "already proven", where a proof that counts for nobody now gives way to a till in `passed` (written over only as
+    read). The legacy manifest (`legacyManifestTurn`) and the Desktops page (`rolloutsOf`) read no printer state.
+  - **The earlier-turn path drops too, as hygiene:** a `back`, a `failed`, or a `started` under another version of an
+    earlier turn drops the till's `device_status` proof where it holds no turn and is not in `passed`.
+  - The proof's queries pass `maxTimeMS(QUERY_TIME_LIMIT_MS)` themselves: `outsideRequest` lost the request's 20 s
+    limit (mend 1).
+  - Tests (`integration/till-turn.flow`, `#1476 mend 2`, 5): review 2's (a) and (b), each red on `8b1ccd6af` (C got
+    `yes`), with their controls, and (a) with no word of A at all and with `failed`; a proof written by hand for a till
+    not in `passed` holds C; one of a till that passed and the shell's carry C; a run-out legacy turn at `started`
+    counts and is kept as passed; a proof that counts for nobody gives way to a till in `passed`, and C is told.
+  - Mutations, each alone from a byte copy and restored, each caught: the helper ignoring `passed`; `askTurn` reading
+    `printerAnswered` raw; `provePrinterByDevice` reading it raw; the helper ignoring the run-out legacy pass; the
+    earlier-turn drop removed (caught by the stored record's assertions only: C still waits, the read-time rule holds).

@@ -191,6 +191,16 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
     the word's (the proof moves no `rev`, so one that landed between the word's read and write goes too), and
     `releaseAgain` drops every `device_status` proof whose till is not in `passed` first. Never drop a `shell` proof,
     and never let a new way to end a turn as failed or gone back skip the drop.
+  - ⚠ **A proof counts only from a till that passed; the drops are hygiene** (#1476 mend 2, `printerProven`). Every
+    reader of `printerAnswered` reads it through `till-turn.service.ts#printerProven(record, now)`: a `device_status`
+    proof counts only while its till is in the version's `passed` (or holds a legacy turn at `started` run out, a pass
+    the next write keeps, `passOfFreed`). Why: the drops cover only the words taken on a turn the till still holds,
+    and a turn ended another way left the proof (*Go on without it* or *End this till's turn* at `started`, then the
+    till's `back` or `started` on its old turn hit the earlier-turn return, so the next device till got `yes`). The
+    readers today: `askTurn`'s `printer_unproven` and `provePrinterByDevice`'s "already proven" (a proof that counts
+    for nobody gives way to a till that passed). Never read `r.printerAnswered` raw, in a query or in code, for a
+    till's turn. `takeTurnWord`'s earlier-turn path drops one too (`back`, `failed`, `started` under another version,
+    where the till holds no turn and did not pass), as hygiene.
 - `till-turn.service.ts` stays under 1 000 lines: the Desktops page's actions are `till-turn-page.service.ts` (mend 2).
 
 ## The turn, the shell's side (B56, #1287; #1418)

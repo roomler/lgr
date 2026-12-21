@@ -245,26 +245,33 @@ The answer's `turn` field: `{ "step", "turn", "ack": true|false, "acted": true|f
 - **A printer answered under the version** (#1476). Once a till with a fiscal device has taken a version (its
   `installing` acknowledged), the next till with a device waits (`printer_unproven`, section 9) until a printer
   answered under that version in the shop. The hub records that it did (`printerAnswered`, and which proof:
-  `printerProof`) on either of two proofs:
+  `printerProof`) on either of two proofs, and **a proof counts only from a till that passed** (#1476 mend 2): a
+  `device_status` proof carries the next till only while its till is in the version's `passed` (a legacy hold at
+  `started` run out after its till reported the version counts as a pass), whatever the record says. The hub reads it
+  so at every ask, so no way of ending a turn (*Go on without it*, *End this till's turn*, `back`, `failed`, a crash)
+  lets a till that did not pass carry another; the drops below only keep the record honest.
 
-  | Proof (`printerProof.by`) | What it is | When it counts |
+  | Proof (`printerProof.by`) | What it is | When it is written, and when it counts |
   |---|---|---|
   | `shell` | the verdict `passed` with `printerAnswered: true` (the check after an update, B57) | always; the stronger proof: it is recorded in the place of a `device_status` one, and never written over |
-  | `device_status` | a command the till's device ANSWERED, healthy, through that till's own bridge: the device's bridge registered with that till's desktop token, the command carried through the hub's counted printer and answered (a status read answered connected with no condition that stops the device, or any command the device carried out); a command refused, unanswered or timed out, a status read `connected: false` or with an error (out of paper, a fiscal memory error) is none | when the answer comes AFTER the till said it runs the version (its turn at `started`, or the till in the version's `passed`), while its row runs that version, on a device assigned to it, and no printer was proven yet. Nothing is kept from before: an answer while it installs, under the version before, or through another till's bridge proves nothing, then or later |
+  | `device_status` | a command the till's device ANSWERED, healthy, through that till's own bridge: the device's bridge registered with that till's desktop token, the command carried through the hub's counted printer and answered (a status read answered connected with no condition that stops the device, or any command the device carried out); a command refused, unanswered or timed out, a status read `connected: false` or with an error (out of paper, a fiscal memory error) is none | WRITTEN when the answer comes AFTER the till said it runs the version (its turn at `started`, a legacy hold's at `started` included, or the till in the version's `passed`), while the till is active (`status: 'active'`) and its row runs that version, on a device assigned to it, and no proof that counts is there (one of a till not in `passed` gives way). Nothing is kept from before: an answer while it installs, under the version before, or through another till's bridge proves nothing, then or later. COUNTS only while its till is in the version's `passed` (mend 2): written at `started`, it carries the next till once that till passed, and never if it is skipped, ended, fails or goes back |
 
   The shell says nothing new for it: a shell that says no `printerAnswered` (0.1.18 and every shell before B57) has
   its device's next answer under the version taken as the proof, at the first sale, status read or time sync after
-  its `started`. The tills that wait `printer_unproven` are then told at once (`desktop:update`, `by: "turn"`,
-  section 7), and ask again. A device that is off, unplugged or out of paper keeps them waiting with the words they
-  had; *Go on without it* does not lift it (section 5); a till without a device never waits for it. The Devices page's
-  status read (`GET …/fiscal/device/:id/status`) is one of the commands that count: it goes through the counted
-  printer too (#1476 mend 1).
+  its `started`. The tills that wait `printer_unproven` are told at once (`desktop:update`, `by: "turn"`, section 7)
+  when it counts: at its write by a till that passed, or at the verdict `passed` of the till whose proof it is; and
+  they ask again. A device that is off, unplugged or out of paper keeps them waiting with the words they had; *Go on
+  without it* does not lift it, and a skipped till's proof does not count (section 5); a till without a device never
+  waits for it. The Devices page's status read (`GET …/fiscal/device/:id/status`) is one of the commands that count:
+  it goes through the counted printer too (#1476 mend 1).
 
   **A device's proof goes with a till that goes back** (#1476 mend 1). A `device_status` proof from a till is dropped
   when that till says `verdict: back` or `verdict: failed`, or `started` under the version it went back to, unless that
   till is in the version's `passed`; and *Release again* drops every `device_status` proof whose till is not in
-  `passed`. The next till with a device then waits `printer_unproven` again, until a printer answers under the version
-  on a till that did not go back. A `shell` proof is never dropped: it comes only with a `passed`.
+  `passed`. Mend 2: the same words of an earlier turn (its turn passed on by *Go on without it* or ended by *End this
+  till's turn*) drop it too, from a record where the till holds no turn and did not pass. The next till with a device
+  then waits `printer_unproven` again, until a printer answers under the version on a till that passes. A `shell` proof
+  is never dropped: it comes only with a `passed`. Each drop is hygiene: a proof one missed counts for nobody anyway.
 - What each acts on:
   - `started` from `installing` (or a sealed `confirmed`, or `asked` at start): the refusal ends. Said from a yes kept
     but never sealed: `ack: true, acted: false`. Said again at `started` (its answer lost): `ack: true, acted: false`,
@@ -298,7 +305,8 @@ The answer's `turn` field: `{ "step", "turn", "ack": true|false, "acted": true|f
   says `started`, `give_back` or a verdict naming that turn (`acted: false`), or an admin releases its devices, revokes
   the till or moves a device off it (that device only). Meanwhile the till gets no new turn: its ask and its second
   question are answered `turn_ended` naming that turn (#1434 mend 4; a word of a later turn no longer frees it, since
-  no later turn is given).
+  no later turn is given). It lifts no `printer_unproven` (#1476 mend 2): a device's proof of the till it skipped
+  counts for no other till, since that till is not in `passed` (section 4, "A printer answered under the version").
 - **End this till's turn** (the Desktops page, #1434 mend 2; an Administrator's only): for a till whose turn has had no
   word for 15 minutes, heard from or not. A way back's second question asked again and answered `yes` again at a
   sealed `going_back` counts as a word (#1434 mend 5): the 15 minutes run from the latest yes the till was told, and an
@@ -309,7 +317,8 @@ The answer's `turn` field: `{ "step", "turn", "ack": true|false, "acted": true|f
   it*, if its printing was refused (at `installing` or `going_back`): the till may still be installing.
   They print again as above: its word naming that turn (`acted: false`), or the admin's "Release the devices of …"
   after a look at the till. Until then the till gets no new turn (`turn_ended`, #1434 mend 4). Its words are words of
-  an earlier turn from then, as above.
+  an earlier turn from then, as above. It lifts no `printer_unproven` either (#1476 mend 2): the till whose turn ended
+  did not pass, so its device's proof counts for no other till.
 - **A kept word never acknowledged** may be given up after a day: the turn it named is long over. But a till gone on
   without while refused prints again only as said above, so keep such a word as long as you can.
 
@@ -447,8 +456,9 @@ minutes); a turn's notice never replaces an admin's request still being delivere
 **Refusals of the first question** (`reason`): `not_offered`, `stopped`, `passed` (this till passed this version),
 `turn_held` (+`holder`: another till holds a turn, of this version or another), `first_till`, `below_min_first`,
 `way_back_needed`, `printer_unproven` (a till with a device, after another took the version, until a printer answered
-under it, and again once a device's proof from a till that went back is dropped: section 4, "A printer answered under
-the version"; #1476 and its mend 1), `server_on_trial`, `sells` (+`why`), `cloud_at_start`, `home_elsewhere`, `busy`
+under it on a till that passed it: a device's proof counts only while its till is in `passed`, so one from a till
+skipped, ended, failed or gone back holds it still, dropped or not: section 4, "A printer answered under the version";
+#1476 and its mends 1 and 2), `server_on_trial`, `sells` (+`why`), `cloud_at_start`, `home_elsewhere`, `busy`
 (out of tries, 10), `runs_version`, `own_turn` (+`turn`, `version`, `step`, `legacy`?, `backTo`? at `failed` and
 `going_back`; 0), `turn_ended` (+`turn`, `version`: a turn of its own the hub ended while it refused; #1434 mend 4); on
 the cloud, `no_turn` (an answer of its own, not a refusal).
@@ -536,6 +546,10 @@ again (#1434 mend 3).
   next.
 - **A till that asks while the printer's proof is written may not be told** (#1476): it asks again after its
   `retryAfterSec` (60), and is answered by the proof then.
+- **A device till that did not pass holds the next device till** (#1476 mend 2, as for a failed one before it): skipped
+  by *Go on without it* or its turn ended by *End this till's turn*, its device's proof counts for nobody, and the next
+  till with a device waits `printer_unproven` until a printer answers on a till in `passed`, or a shell says
+  `printerAnswered` (B57). The tills without a device go on.
 - **What B57 still adds to the printer's proof** (#1476): the shell's own `printerAnswered`, judged on every device
   the till carries and recorded as `shell` in the place of a `device_status` proof; the hub's status read after every
   registration, for every driver, through the counted printer (its plan step 2), so that the proof comes without a

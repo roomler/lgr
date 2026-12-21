@@ -157,7 +157,10 @@ export interface IDesktopRollout extends Document {
   waiting: Array<{ desktopId: Types.ObjectId; since: Date; reason: string }>
   /** Verdicts of earlier turns, kept under the version they name (row 90). */
   verdicts: Array<{ desktopId: Types.ObjectId; turn: string; verdict: string; at: Date }>
-  /** A printer has answered under this version somewhere in the shop. */
+  /**
+   * A printer has answered under this version somewhere in the shop, as written. #1476 mend 2: read only through
+   * `till-turn.service.ts#printerProven`: a `device_status` proof counts only while its till is in `passed`.
+   */
   printerAnswered: boolean
   /**
    * #1476: what proved it, and on which till. `shell`: a verdict `passed` with `printerAnswered: true` (B57's check, the

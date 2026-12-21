@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { Desktop, DesktopRollout, type IDesktopRollout, type IRolloutTurn } from 'db/models'
 import { homeScope } from 'db/home/home'
 import { mongoose } from 'db/connection'
+import { QUERY_TIME_LIMIT_MS } from 'db/plugins/query-time-limit'
 import { logger } from '../../logger/logger.js'
 import { isUpgrade, meetsMinimum } from './version'
 import type { TillSells, TillSellsReason } from './till-sells.service'
@@ -393,8 +394,24 @@ async function orderSays(r: IDesktopRollout, till: Till, offer: TurnOffer, now: 
 }
 
 /** A legacy turn run out after its till reported the version: a pass, written by the next that takes the turn. */
+const freedPass = (t: IRolloutTurn | null | undefined, now: number): boolean => !!(t?.legacy && t.step === 'started' && turnFree(t, now))
 const passOfFreed = (t: IRolloutTurn | null | undefined, now: number): Record<string, unknown> =>
-  t?.legacy && t.step === 'started' && turnFree(t, now) ? { $push: { passed: { desktopId: t.desktopId, turn: t.name, at: new Date(now) } } } : {}
+  t && freedPass(t, now) ? { $push: { passed: { desktopId: t.desktopId, turn: t.name, at: new Date(now) } } } : {}
+
+/**
+ * #1476 mend 2: whether a printer answered under the record's version, the one rule every reader reads it by. A
+ * `device_status` proof COUNTS only while its till is in the version's `passed` (or holds a legacy turn run out after
+ * its report of the version: a pass the next write keeps, `passOfFreed`). So a till skipped (*Go on without it*), whose
+ * turn an admin ended, or that failed or went back proves no printer for another till, however its turn ended and
+ * whether or not its proof was dropped (`dropDeviceProof` keeps the record honest; this keeps the rule). The shell's
+ * proof comes only with a `passed`, and `printerAnswered` with no proof is a record from before #1476: both count.
+ */
+export function printerProven(r: Pick<IDesktopRollout, 'printerAnswered' | 'printerProof' | 'passed' | 'turn'>, now: number): boolean {
+  const p = r.printerProof
+  if (!r.printerAnswered) return false
+  if (p?.by !== 'device_status') return true
+  return listed(r.passed, p.desktopId) || (same(r.turn?.desktopId, p.desktopId) && freedPass(r.turn, now))
+}
 
 const turnOf = (till: Till, now: number, runs: string | undefined, more: Partial<IRolloutTurn> = {}): Record<string, unknown> => ({
   name: randomUUID(),
@@ -541,7 +558,7 @@ export async function askTurn(orgId: string, till: Till, input: AskInput, ctx: T
     // The first till to take the version has its way back kept.
     if (!r.passed.length && !r.failed.length && !input.wayBack) return no('way_back_needed')
     const devices = (till.fiscalDeviceIds ?? []).length > 0
-    if (devices && r.deviceTillTook && !r.printerAnswered) {
+    if (devices && r.deviceTillTook && !printerProven(r, now)) {
       await keepWaiting(r, till._id, 'printer_unproven', now)
       return no('printer_unproven')
     }
@@ -659,6 +676,16 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
       // till gone on without, heard again, prints again (N3).
       if (word.step === 'verdict' && word.version && word.verdict) await keepVerdict(orgId, till, word, now)
       if (word.step !== 'installing') await heardAgain(orgId, till, word.turn)
+      // #1476 mend 2: its turn ended another way (*Go on without it*, *End this till's turn*): a `back`, a `failed` or a
+      // `started` under another version still takes its device's proof back where it holds no turn and did not pass.
+      // Hygiene only: such a proof counts for no till anyway (`printerProven`).
+      const goneBack = word.step === 'verdict' ? word.verdict === 'back' || word.verdict === 'failed' : word.step === 'started'
+      if (goneBack && word.version) {
+        await dropDeviceProof({
+          orgId, version: word.step === 'started' ? { $ne: word.version } : word.version,
+          'printerProof.desktopId': till._id, 'passed.desktopId': { $ne: till._id }, 'turn.desktopId': { $ne: till._id },
+        })
+      }
       return answer(word.step !== 'installing', false)
     }
     const ofVersion = word.version === r.version
@@ -783,7 +810,8 @@ export function healthyAnswer(method: string, result: unknown): boolean {
  *   legacy hold), or holds the turn at `started`: its own word that it runs the version. So an answer from before the
  *   version, while it installs (the hub refuses its printing then, the shell every command), or from another till,
  *   proves nothing; and none is kept to be read later: only an answer that comes after that word counts.
- * - no printer answered under it yet: the shell's `printerAnswered`, the stronger proof, is never written over.
+ * - no printer proven under it yet (`printerProven`, mend 2): the shell's `printerAnswered`, the stronger proof, is never
+ *   written over, nor a device's proof that counts; one of a till not in `passed` counts for nobody and gives way.
  *
  * Only the org's home writes the record (`tenantPlugin`'s guard: `HomeElsewhereError`), and a bridge registers only
  * there (`fiscal-bridge-device.ts#offHome`). No `rev` is moved: the proof only lifts a hold, so no compare-and-set
@@ -796,16 +824,21 @@ export async function provePrinterByDevice(orgId: string, desktopId: string, dev
   const last = proofTried.get(key)
   if (last !== undefined && Math.abs(now - last) < PROOF_EVERY_MS) return []
   proofTried.set(key, now)
-  const till = await Desktop.findOne({ _id: desktopId, orgId, status: 'active' }, { appVersion: 1, fiscalDeviceIds: 1 }).lean()
+  // Mend 2: no request's time limit reaches here (`outsideRequest`): the proof's queries carry it themselves.
+  const till = await Desktop.findOne({ _id: desktopId, orgId, status: 'active' }, { appVersion: 1, fiscalDeviceIds: 1 }).maxTimeMS(QUERY_TIME_LIMIT_MS).lean()
   if (!till?.appVersion || !(till.fiscalDeviceIds ?? []).some(id => String(id) === deviceId)) return []
+  const its = { orgId, version: till.appVersion, $or: [{ 'passed.desktopId': till._id }, { 'turn.desktopId': till._id, 'turn.step': 'started' }] }
+  const was = await DesktopRollout.findOne(its).maxTimeMS(QUERY_TIME_LIMIT_MS).lean<IDesktopRollout>()
+  // Mend 2: a proof that counts (`printerProven`) is never written over, nor this till's own; one of a till that did
+  // not pass counts for nobody and gives way, written over only as it was read.
+  const p = was?.printerAnswered ? was.printerProof : null
+  if (!was || printerProven(was, now) || same(p?.desktopId, till._id)) return []
+  const asRead = p ? { 'printerProof.by': 'device_status', 'printerProof.desktopId': p.desktopId, 'printerProof.at': p.at } : { printerAnswered: { $ne: true } }
   const r = await DesktopRollout.findOneAndUpdate(
-    {
-      orgId, version: till.appVersion, printerAnswered: { $ne: true },
-      $or: [{ 'passed.desktopId': till._id }, { 'turn.desktopId': till._id, 'turn.step': 'started' }],
-    },
+    { _id: was._id, ...its, ...asRead },
     { $set: { printerAnswered: true, printerProof: { by: 'device_status', desktopId: till._id, deviceId, at: new Date(now) } } },
     { new: true, projection: { waiting: 1 } },
-  ).lean<IDesktopRollout>()
+  ).maxTimeMS(QUERY_TIME_LIMIT_MS).lean<IDesktopRollout>()
   if (!r) return []
   logger.info({ orgId, desktopId, deviceId, version: till.appVersion }, 'The turn: a printer answered under the version on the till that took it; the device tills that wait may go')
   return (r.waiting ?? []).filter(w => w.reason === 'printer_unproven' && !same(w.desktopId, till._id)).map(w => String(w.desktopId))
