@@ -104,11 +104,14 @@ export interface JournalLineTotalsQuery {
    */
   before?: Date
   /**
-   * With `before`: the moment the imported opening is looked up at, when it is not `before` itself. An opening keeps a
-   * calendar date (00:00 UTC of its day), and a period bounded in the org's zone starts before that east of UTC (#1452):
-   * the opening of the period's first day is still the one it starts from.
+   * With `before`, or with `to` alone (a balance): the imported opening the reading starts from, as the caller found it
+   * (`importedOpening`), and where the lines after it start: 00:00 of the opening's day in the org's zone
+   * (`accounting-books/opening.ts#openingStart`, #1459). An opening keeps a calendar date (00:00 UTC of its day), and a
+   * moment of that day before it (00:20 on 1 January in Sofia, 22:20 UTC on the 31st) is that day's turnover, after the
+   * opening, never before it. `null`: there is none, every line counts. Unset: the last one at or before the moment, and
+   * its lines from its own instant.
    */
-  openingAt?: Date
+  startsAt?: { openingId: string; from: Date } | null
   /** Leave imported openings out: they restate a balance, and nothing moved it. */
   turnoverOnly?: boolean
   /** The amounts as booked, in their lines' currency, not in base. For a reading inside one currency. */
@@ -145,6 +148,12 @@ export interface IJournalEntryRepository extends IBatchRepository<IJournalEntry>
 
   /** The same reading per analytic, for the lines that name one. `byContact` means nothing here. */
   sumPostedAnalytics(query: JournalLineTotalsQuery, opts?: SessionOptions): Promise<JournalAnalyticTotals[]>
+
+  /**
+   * The imported opening a balance at `at` starts from (the last one dated at or before it; with no `at`, the last
+   * there is), or null. A store keeping a share of split books (FR-25 R7) starts from its home's.
+   */
+  importedOpening(orgId: string, at?: Date, opts?: SessionOptions): Promise<{ id: string; date: Date } | null>
 }
 
 export interface IAccountRepository extends IBatchRepository<IAccount> {

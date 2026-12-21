@@ -489,3 +489,50 @@ on a missing key (`personal_data_locked`, with the KEK's words). Now each border
     of payroll by module and by its eight entity types, changes a timesheet and an absence, and writes one payroll
     entry under another module. Each seen red: the check off on each path, a run named by its name, the rule matching
     the module only, the guard ahead of the auth plugin in the payslip controller.
+
+## A closed period refuses a post; a period starts at the opening it holds (2026-12-21, #1459)
+
+The follow-ups of #1454's second review. Production held 30 moment-dated entries of 55 409, all in the demo org, so the
+entries made before #1452 are not re-periodised: the trial balance of a period reads its days instead.
+
+- **Tests that fail when wrong** for four bounds of #1454 that could go back to UTC unseen: the document journal's
+  window and row day, the analytic trial balance's reading and the year `closingOfYear` asks about
+  (`integration/report-org-day.flow`, the entry of 00:20 on 1 January in Sofia).
+- **The trial balance of a fiscal period or year** (`getTrialBalance` with `fiscalPeriodId` / `fiscalYearId`,
+  `GET /accounting/report/trial-balance`) read the entries by the `fiscalPeriodId` they carry, so an entry of 00:20 on
+  1 January in Sofia made before #1452 was December's there and January's everywhere else. It reads the periods' days
+  in the org's zone now (`trialBalanceLines`; a period's stored date is read as its day by `fiscal-range.ts#fiscalDayOf`).
+  - ⚠ **The trial balance of a fiscal period or year reads the periods' days in the org's zone, never an entry's
+    `fiscalPeriodId`** (`accounting.service.ts#trialBalanceLines`): an entry made before #1452 carries the UTC month's
+    period, and every other report counts it in the org's month.
+- **A closed period refuses a post.** `ensureFiscalPeriod` returns a period whatever its status, and only the books
+  import and the shadow sales checked it: a post by hand and every automatic posting went into closed books.
+  - ⚠ **A closed or locked fiscal period, or year, refuses a post** (`accounting.service.ts#closedPeriodReason`):
+    `postJournalEntry` throws `PeriodClosedError` (409 `period_closed`, the period or year named), and reads the period
+    the entry carries AND the period of its day, since a draft's date can be edited after. A draft may still be made in a
+    closed period: it moves nothing and no report reads it. The books import and the shadow sales keep their own refusals.
+  - ⚠ **An automatic posting into a closed period waits as a draft, never fails** (`auto-journal.service.ts#heldIfClosed`):
+    the invoice, payment, movement or till close it is for stands, its entry is a draft with `heldBack` (why), and the
+    journal's banner lists it (`GET /journal/postings`, `held`, `heldEntries`). Posting it by hand clears `heldBack`. A new
+    automatic posting goes through `createPostingEntry`, or it posts into closed books.
+  - Why a draft and not a refusal: a refused posting is thrown, so its job retried eight times and then showed as
+    failed, with a driver-like reason, and the entry the document owes was nowhere. A draft holds it, with its number,
+    for the accountant to post once the period is open, or to date into an open one.
+- **Openings across a period.** A period that held an imported opening left it out: its opening column was what stood
+  at the period's first day, and the opening, being no turnover, was nowhere (an empty column for a period across
+  December - January, a full year whose books start in July without its opening, a period across 31 December -
+  1 January without the new year's). And an entry of the opening's own day dated before its instant (00:20 on 1 January
+  in Sofia) was in January's turnover but not in February's opening column, nor in the balance sheet.
+  - ⚠ **A period that holds an imported opening starts at it, in every book** (`books-ledger.ts#readingOf`): the opening
+    is the opening column, the turnover what moved from its day on, and the period's days before it are not counted (the
+    opening restates them). Never the opening as a movement: it is no turnover. A full year whose books start mid-year,
+    and a period across 31 December - 1 January, read the opening they hold.
+  - The lines after an opening start at 00:00 of its day in the org's zone (`accounting-books/opening.ts#openingStart`,
+    the repository's `startsAt`, which replaces `openingAt`), in the books, the balance sheet and the trial balance as
+    of a day.
+  - Calendar-dated books (every live shop's) move only in a period that spans an opening: review 2's probe of #1454,
+    run on master and here, differs in those periods alone.
+- Tests: `integration/report-org-day.flow` (the four bounds, and the trial balance of a period and a year),
+  `integration/books-opening-across-periods.flow` (4), `integration/period-closed-posting.flow` (5: by hand, a locked
+  year, a draft whose date moved, an issued invoice through its posting job, a payment, a valuation, a reversal and a
+  till's close).

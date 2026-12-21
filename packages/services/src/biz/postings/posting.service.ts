@@ -12,7 +12,7 @@
  */
 import type { ClientSession } from 'mongoose'
 import { randomBytes } from 'node:crypto'
-import { PostingJob, type IPostingJob } from 'db/models'
+import { JournalEntry, PostingJob, type IPostingJob } from 'db/models'
 import { homeScope } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { postingKeyOf, postingSettingsOf, postsEvent, type OwedPosting } from './posting-rules.js'
@@ -203,6 +203,36 @@ export async function openPostings(orgId: string, opts: { limit?: number } = {})
       ...(j.invoiceId ? { invoiceId: String(j.invoiceId) } : {}),
       ...(j.movementId ? { movementId: String(j.movementId) } : {}),
       ...(j.sessionId ? { sessionId: String(j.sessionId) } : {}),
+    })),
+  }
+}
+
+/** An automatic posting that waits as a draft, its period closed (#1459, `auto-journal.service.ts#heldIfClosed`). */
+export interface HeldEntry {
+  id: string
+  entryNumber: string
+  date: Date
+  description: string
+  reason: string
+  heldAt: Date
+}
+
+/** An org's automatic postings held as drafts, their period closed, newest first, and how many. */
+export async function heldEntries(orgId: string, opts: { limit?: number } = {}): Promise<{ held: number; entries: HeldEntry[] }> {
+  const held = { orgId, status: 'draft', 'heldBack.code': { $exists: true } }
+  const [rows, count] = await Promise.all([
+    JournalEntry.find(held, { entryNumber: 1, date: 1, description: 1, heldBack: 1 }).sort({ 'heldBack.at': -1 }).limit(opts.limit ?? 100).lean().exec(),
+    JournalEntry.countDocuments(held).exec(),
+  ])
+  return {
+    held: count,
+    entries: rows.map(e => ({
+      id: String(e._id),
+      entryNumber: e.entryNumber,
+      date: e.date,
+      description: e.description,
+      reason: e.heldBack!.reason,
+      heldAt: e.heldBack!.at,
     })),
   }
 }

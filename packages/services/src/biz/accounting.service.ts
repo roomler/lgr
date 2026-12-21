@@ -1,10 +1,11 @@
 import type { RepositoryRegistry } from 'dal'
-import type { IAccount, IFiscalYear, IJournalEntry } from 'dal/entities'
+import type { IAccount, IFiscalPeriod, IFiscalYear, IJournalEntry } from 'dal/entities'
 import { getRepos } from '../context.js'
 import { logger } from '../logger/logger.js'
-import { fiscalRangeFilter } from '../utils/fiscal-range.js'
+import { fiscalDayOf, fiscalRangeFilter } from '../utils/fiscal-range.js'
 import { isDuplicateKey } from './transaction.js'
-import { localDayOf, zoneOrBulgarian } from './local-day.js'
+import { localDayEnd, localDayOf, localDayStart, zoneOrBulgarian } from './local-day.js'
+import { openingStart, startsAt } from './accounting-books/opening.js'
 
 const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -123,6 +124,43 @@ async function fiscalYearFor(
 /** The entry is not in a state to do this, or names what it cannot: a person can be told why. */
 export class JournalEntryRefusedError extends Error {}
 
+/** The entry would be posted into a fiscal period or year that is closed or locked (#1459). */
+export class PeriodClosedError extends JournalEntryRefusedError {
+  readonly code = 'period_closed'
+}
+
+/**
+ * Why nothing may be posted on `at` (#1459), or null when it may: the fiscal period the entry names, the period of its
+ * day in the org's zone, or the fiscal year of either, is closed or locked. Both periods are read: an entry's date can
+ * be edited after its period was set, and the reports read it by its day (#1452).
+ *
+ * ⚠ Until #1459 only the books import and the shadow sales refused a closed period: a post by hand and every automatic
+ * posting went into one, and changed books someone had closed.
+ */
+export async function closedPeriodReason(orgId: string, at: Date | string, fiscalPeriodId?: unknown, repos?: RepositoryRegistry): Promise<string | null> {
+  const r = repos ?? getRepos()
+  const org = await r.orgs.findById(orgId)
+  const date = orgDayOnServerClock(new Date(at), zoneOrBulgarian(org?.settings?.timezone))
+  const named = fiscalPeriodId ? await r.fiscalPeriods.findByIdInOrg(String(fiscalPeriodId), orgId) : null
+  const ofDay = await r.fiscalPeriods.findOne({ orgId, ...fiscalRangeFilter(date) })
+  const periods = [named, ofDay].filter((p, i, all): p is IFiscalPeriod => !!p && all.findIndex(q => q?.id === p.id) === i)
+
+  const yearIds = [...new Set(periods.map(p => String(p.fiscalYearId)))]
+  const years = (await Promise.all(yearIds.map(id => r.fiscalYears.findByIdInOrg(id, orgId)))).filter((y): y is IFiscalYear => !!y)
+  // A year closed before it had periods holds none for the day: its own dates say it holds it.
+  if (!ofDay) {
+    const yearOfDay = await r.fiscalYears.findOne({ orgId, ...fiscalRangeFilter(date) })
+    if (yearOfDay && !years.some(y => y.id === yearOfDay.id)) years.push(yearOfDay)
+  }
+
+  const year = years.find(y => y.status !== 'open')
+  if (year) return `The fiscal year ${year.name} is ${year.status}: nothing is posted into it until it is open again.`
+  const period = periods.find(p => p.status !== 'open')
+  if (!period) return null
+  const itsYear = years.find(y => y.id === String(period.fiscalYearId))
+  return `The fiscal period ${period.name}${itsYear ? ` of ${itsYear.name}` : ''} is ${period.status}: nothing is posted into it until it is open again.`
+}
+
 const round2 = (n: number) => Math.round(n * 100) / 100 || 0
 
 const isDebitNormal = (accountType: string) => ['asset', 'expense'].includes(accountType)
@@ -171,12 +209,17 @@ export async function postJournalEntry(entryId: string, userId: string, repos?: 
     if (!accounts.has(line.accountId)) throw new JournalEntryRefusedError(`Account ${line.accountId} not found`)
   }
 
-  // Claimed before the balances move: of two posts at once, one moves them and the other is refused.
+  // #1459: never into a closed or locked period or year.
+  const closed = await closedPeriodReason(entry.orgId, entry.date, entry.fiscalPeriodId, r)
+  if (closed) throw new PeriodClosedError(closed)
+
+  // Claimed before the balances move: of two posts at once, one moves them and the other is refused. An automatic
+  // posting held as a draft (`heldBack`) is held no more.
   const updated = await r.journalEntries.updateInOrg(entryId, entry.orgId, {
     status: 'posted',
     postedBy: userId,
     postedAt: new Date(),
-  } as any, { status: 'draft' })
+  } as any, { status: 'draft' }, { unset: ['heldBack'] })
   if (!updated) throw new JournalEntryRefusedError('Only draft entries can be posted')
 
   await r.accounts.adjustBalances(entry.orgId, balanceEffects(entry, accounts))
@@ -222,24 +265,42 @@ export interface TrialBalanceScope {
 /**
  * The fiscal periods a scope names, or undefined when it names none.
  *
- * An entry belongs to a year through its period, so a year is its periods, read in this org: another
- * org's year has none here and the report comes back empty. A period outside the named year is no
- * period at all.
+ * A year is its periods, read in this org: another org's year or period has none here and the report
+ * comes back empty. A period outside the named year is no period at all.
  */
-async function periodsInScope(orgId: string, scope: TrialBalanceScope, r: RepositoryRegistry): Promise<string[] | undefined> {
-  if (!scope.fiscalYearId) return scope.fiscalPeriodId ? [scope.fiscalPeriodId] : undefined
+async function periodsInScope(orgId: string, scope: TrialBalanceScope, r: RepositoryRegistry): Promise<IFiscalPeriod[] | undefined> {
+  if (!scope.fiscalYearId && !scope.fiscalPeriodId) return undefined
+  if (!scope.fiscalYearId) {
+    const period = await r.fiscalPeriods.findByIdInOrg(scope.fiscalPeriodId!, orgId)
+    return period ? [period] : []
+  }
   const periods = await r.fiscalPeriods.findMany({ orgId, fiscalYearId: scope.fiscalYearId } as any)
-  const ids = periods.map(p => p.id)
-  return scope.fiscalPeriodId ? ids.filter(id => id === scope.fiscalPeriodId) : ids
+  return scope.fiscalPeriodId ? periods.filter(p => p.id === scope.fiscalPeriodId) : periods
 }
+
+/**
+ * The lines a trial balance adds up (#1459). Scoped to periods, it reads their days in the org's zone, from 00:00 of the
+ * first to the end of the last, as every report bounds a day (#1452), and never the `fiscalPeriodId` an entry carries:
+ * an entry dated with a moment between 00:00 in the zone and 00:00 UTC on a month's first day is in that month for
+ * every other report, and an entry made before #1452 carries the month before. A year's periods follow each other, so
+ * their days are one window.
+ */
+async function trialBalanceLines(orgId: string, scope: TrialBalanceScope, r: RepositoryRegistry) {
+  const periods = await periodsInScope(orgId, scope, r)
+  const zone = await orgZone(orgId, r)
+  if (!periods) return r.journalEntries.sumPostedLines({ orgId, to: scope.asOf, startsAt: startsAt(await openingStart(orgId, scope.asOf, zone, r)) })
+  if (!periods.length) return []
+  const first = periods.map(p => fiscalDayOf(p.startDate)).sort()[0]
+  const last = periods.map(p => fiscalDayOf(p.endDate)).sort().at(-1)!
+  const end = localDayEnd(last, zone)
+  return r.journalEntries.sumPostedLines({ orgId, from: localDayStart(first, zone), to: scope.asOf && scope.asOf < end ? scope.asOf : end })
+}
+
+const orgZone = async (orgId: string, r: RepositoryRegistry) => zoneOrBulgarian((await r.orgs.findById(orgId))?.settings?.timezone)
 
 export async function getTrialBalance(orgId: string, scope: TrialBalanceScope = {}, repos?: RepositoryRegistry): Promise<TrialBalanceRow[]> {
   const r = repos ?? getRepos()
-  const accountTotals = new Map((await r.journalEntries.sumPostedLines({
-    orgId,
-    fiscalPeriodIds: await periodsInScope(orgId, scope, r),
-    to: scope.asOf,
-  })).map(t => [t.accountId, t]))
+  const accountTotals = new Map((await trialBalanceLines(orgId, scope, r)).map(t => [t.accountId, t]))
 
   const accounts = await r.accounts.findMany({ orgId }, { code: 1 })
   const rows: TrialBalanceRow[] = []
@@ -346,8 +407,10 @@ const canCross = (a: IAccount) => (a.type === 'asset' || a.type === 'liability')
 
 export async function getBalanceSheet(orgId: string, asOf: Date = new Date(), repos?: RepositoryRegistry): Promise<BalanceSheetData> {
   const r = repos ?? getRepos()
+  // From the last imported opening, the moments of its own day counted after it (`opening.ts`, #1459).
+  const start = startsAt(await openingStart(orgId, asOf, await orgZone(orgId, r), r))
   const [totals, accounts] = await Promise.all([
-    r.journalEntries.sumPostedLines({ orgId, to: asOf, byContact: true }),
+    r.journalEntries.sumPostedLines({ orgId, to: asOf, byContact: true, startsAt: start }),
     r.accounts.findMany({ orgId }, { code: 1 }),
   ])
   const accountOf = new Map(accounts.map(a => [a.id, a]))

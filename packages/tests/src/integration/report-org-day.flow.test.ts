@@ -12,13 +12,14 @@ import { exportTable } from '../../../api/src/reports/controllers/report.control
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { BOOKS_IMPORT, FiscalPeriod, FiscalYear, Invoice, Order, Org, StockMovement, User } from 'db/models'
+import { AccountingAnalytic, BOOKS_IMPORT, FiscalPeriod, FiscalYear, Invoice, Order, Org, StockMovement, User } from 'db/models'
 import { tokenize } from 'services/biz/auth.service'
 import { reportById, validateParams } from 'services/biz/report-registry'
 import { orgTimeZone } from 'services/biz/org-day'
 import { localDayStart } from 'services/biz/local-day'
 import { ensureFiscalPeriod } from 'services/biz/accounting.service'
-import { chronology, mainBook, trialBalance } from 'services/biz/accounting-books/books-ledger'
+import { analyticTrialBalance, chronology, closingOfYear, mainBook, trialBalance } from 'services/biz/accounting-books/books-ledger'
+import { runAccountingDocuments } from 'services/biz/reports/accounting-books.report'
 import { buildDailyDigest } from 'services/biz/digest/daily-digest.service'
 import { buildReportHtml } from 'reporting/pdf/report.pdf'
 
@@ -40,7 +41,8 @@ import { buildReportHtml } from 'reporting/pdf/report.pdf'
  * supplier's day), the order sheet, the product and contact ledgers, the digest's windows, the year so far of the
  * dashboard, the profit and loss, the journal analysis and the balance sheet, the report's and the SUPTO file's name;
  * the books (trial balance, main book, chronology) and the fiscal period of an entry of 00:20 on 1 January in Sofia;
- * and the day an export prints. The process runs in UTC, as the server does: a machine in Sofia would hide the bug.
+ * and the day an export prints. #1459: the document journal's window and row day, the analytic trial balance, the
+ * year `closingOfYear` asks about, and the trial balance scoped to fiscal periods, which reads their days. The process runs in UTC, as the server does: a machine in Sofia would hide the bug.
  *
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
@@ -282,6 +284,62 @@ describe("the defaults, the files' names and the books, at the turn (a fixed clo
     const book = await mainBook(w.orgId, JAN)
     expect(book.accounts.find(a => a.code === '702')?.counters).toEqual([{ code: '501', name: 'Cash', debit: 0, credit: 100 }])
     expect((await chronology(w.orgId, revenue._id, JAN, 10)).rows.map(r => [r.date, r.credit])).toEqual([['2027-01-01', 100]])
+  })
+
+  it("Sofia, #1459: the entry of 00:20 on 1 January is January's in the document journal (window and day), the analytic trial balance, the year closingOfYear reads, and the trial balance of a fiscal period or year, whatever period it carries", async () => {
+    const w = await orgIn('Europe/Sofia', 'org-day-books-bounds')
+    const admin: any = await createTestUser(w.org._id, { role: 'admin', username: 'org-day-bounds-admin', email: 'admin@org-day-bounds.test' } as any)
+    const revenue: any = await createTestAccount(w.org._id, { code: '702', name: 'Sales', type: 'revenue', subType: 'operating_revenue' } as any)
+    const cash: any = await createTestAccount(w.org._id, { code: '501', name: 'Cash', type: 'asset' } as any)
+    const till: any = await AccountingAnalytic.create({ orgId: w.org._id, root: 'КАСИ', path: 'КАСИ:Каса 1', name: 'Каса 1', nameLower: 'каса 1' })
+
+    // Imported, so `closingOfYear` has a year to read: dated with the moment (22:20 UTC on the 31st), the bound under test.
+    const at = new Date('2026-12-31T22:20:00.000Z')
+    await entry(w.org._id, admin._id, at, cash, revenue, 100, {
+      sourceModule: BOOKS_IMPORT, docType: 'invoice', docNumber: 'D-0001', description: 'The first sale of the year',
+      lines: [
+        { accountId: cash._id, side: 'debit', opNo: 1, debit: 100, credit: 0, currency: 'EUR', exchangeRate: 1, baseDebit: 100, baseCredit: 0, analyticId: till._id },
+        { accountId: revenue._id, side: 'credit', opNo: 1, debit: 0, credit: 100, currency: 'EUR', exchangeRate: 1, baseDebit: 0, baseCredit: 100 },
+      ],
+    })
+    // The same moment, posted before #1452: it carries December's period.
+    const december = await ensureFiscalPeriod(w.orgId, new Date('2026-12-15T12:00:00.000Z'))
+    await createTestJournalEntry(w.org._id, december as any, admin._id, {
+      date: at, status: 'posted', totalDebit: 7, totalCredit: 7,
+      lines: [
+        { accountId: cash._id, side: 'debit', debit: 7, credit: 0, currency: 'EUR', exchangeRate: 1, baseDebit: 7, baseCredit: 0 },
+        { accountId: revenue._id, side: 'credit', debit: 0, credit: 7, currency: 'EUR', exchangeRate: 1, baseDebit: 0, baseCredit: 7 },
+      ],
+    } as any)
+
+    const JAN = { from: '2027-01-01', to: '2027-01-31' }
+    const DEC = { from: '2026-12-01', to: '2026-12-31' }
+    const documents = (period: typeof JAN) => runAccountingDocuments({ orgId: w.orgId, params: { period }, output: 'table', timeZone: 'Europe/Sofia' } as any)
+    // The document journal's window, and the day its row shows.
+    expect((await documents(JAN)).rows.map((r: any) => [r.date, r.docNumber])).toEqual([['2027-01-01', 'D-0001']])
+    expect((await documents(DEC)).rows).toEqual([])
+
+    // The analytic trial balance.
+    const analytic = async (period: typeof JAN) => (await analyticTrialBalance(w.orgId, period, 'КАСИ')).rows.map(r => [r.path, r.turnoverDebit])
+    expect([await analytic(JAN), await analytic(DEC)]).toEqual([[['КАСИ:Каса 1', 100]], []])
+
+    // `closingOfYear`: 2027 holds the import, 2026 none.
+    expect([(await closingOfYear(w.orgId, 2027))?.balances.get('702'), await closingOfYear(w.orgId, 2026)]).toEqual([-107, null])
+
+    // The trial balance of a fiscal period or year reads its days: both entries are January's, whatever period each
+    // carries.
+    const token = await sign(admin._id)
+    const tb = async (query: string) => {
+      const res = await call('GET', `/org/${w.orgId}/accounting/report/trial-balance?${query}`, token)
+      expect(res.status).toBe(200)
+      return res.json.rows.map((r: any) => [r.code, r.debit, r.credit])
+    }
+    const decPeriod: any = await FiscalPeriod.findById(december).lean()
+    const january: any = await FiscalPeriod.findOne({ orgId: w.org._id, fiscalYearId: { $ne: decPeriod.fiscalYearId }, name: 'January' }).lean()
+    expect([await tb(`fiscalPeriodId=${january._id}`), await tb(`fiscalPeriodId=${december}`)])
+      .toEqual([[['501', 107, 0], ['702', 0, 107]], []])
+    expect([await tb(`fiscalYearId=${january.fiscalYearId}`), await tb(`fiscalYearId=${decPeriod.fiscalYearId}`)])
+      .toEqual([[['501', 107, 0], ['702', 0, 107]], []])
   })
 
   it("Sofia: an export prints the org's day of a sale rung at 00:20 on 1 January (warehouse operations, the contact and the product ledger)", async () => {

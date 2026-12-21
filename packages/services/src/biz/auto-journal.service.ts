@@ -7,7 +7,7 @@
  * - POS session close → the session's revenue, VAT and money (FR-21.2)
  */
 import { getRepos } from '../context.js'
-import { ensureFiscalPeriod } from './accounting.service.js'
+import { closedPeriodReason, ensureFiscalPeriod } from './accounting.service.js'
 import { nextJournalEntryNumber } from './journal-number.js'
 import { keptByMethod, posRowSign, type MethodTotals } from './cash-register/counting.js'
 import { logger } from '../logger/logger.js'
@@ -53,9 +53,26 @@ function isPostingKeyTaken(e: unknown): boolean {
   return /postingKey/.test(String(err.message ?? ''))
 }
 
+/**
+ * #1459: an entry that would be posted into a closed or locked fiscal period or year waits as a draft instead, with why
+ * (`heldBack`). Refusing it would fail the posting job eight times over, and the document it is for (an invoice, a
+ * payment, a till's close) is the person's and stands: the books are what is closed. The accountant sees it on the
+ * journal's banner (`GET /journal/postings`, `held`) and posts it by hand once the period is open, or dates it into an
+ * open one; posted by hand while the period is still closed, it is refused (`postJournalEntry`).
+ */
+async function heldIfClosed(repos: RepositoryRegistry, orgId: string, data: Record<string, unknown>): Promise<Record<string, unknown>> {
+  if (data.status !== 'posted') return data
+  const reason = await closedPeriodReason(orgId, data.date as Date, data.fiscalPeriodId, repos)
+  if (!reason) return data
+  logger.warn({ orgId, sourceModule: data.sourceModule, sourceId: data.sourceId, reason }, 'Automatic posting held as a draft: its period is closed')
+  const { postedBy: _by, postedAt: _at, ...rest } = data
+  return { ...rest, status: 'draft', heldBack: { code: 'period_closed', reason, at: new Date() } }
+}
+
 /** The entry, made once per posting key (see `PostingOptions`). */
-async function createPostingEntry(repos: RepositoryRegistry, orgId: string, data: Record<string, unknown>, opts: PostingOptions): Promise<any> {
+async function createPostingEntry(repos: RepositoryRegistry, orgId: string, posted: Record<string, unknown>, opts: PostingOptions): Promise<any> {
   const { postingKey } = opts
+  const data = await heldIfClosed(repos, orgId, posted)
   try {
     return await repos.journalEntries.create({ ...data, ...(postingKey ? { postingKey } : {}) } as any)
   } catch (e) {

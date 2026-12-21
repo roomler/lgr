@@ -140,9 +140,9 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
 
 - ⚠ **The books bound a period in the org's zone** (`books-ledger.ts#daysOf`, #1452), as every accounting report
   does: a journal entry's `date` is not always a calendar date (a till sale's entry keeps its moment). An imported
-  opening keeps 00:00 UTC of its day, after the zone's 00:00 east of UTC, so the opening column looks it up at that
-  instant (`openingAt`), and an entry's fiscal period is the org's month (`ensureFiscalPeriod`). The rule in full:
-  [`reporting.md`](reporting.md), „A report's today …".
+  opening keeps 00:00 UTC of its day, after the zone's 00:00 east of UTC, so the lines after it start at 00:00 of its
+  day in the zone (`accounting-books/opening.ts#openingStart`, `startsAt`, #1459), and an entry's fiscal period is the
+  org's month (`ensureFiscalPeriod`). The rule in full: [`reporting.md`](reporting.md), „A report's today …".
 
 - ⚠ **`contactId` belongs on a line whose analytic has a Contact.** The balance sheet splits 411 and
   401 by it; without it a debtor and a customer who paid in advance are netted, and the sheet still
@@ -420,3 +420,24 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
 - ⚠ **A read never makes a key row.** A search by ЕГН asks `existingVault`, null with no row; only a write goes through
   `forOrg`, which makes the first one. And `forOrg` reads the row again before it calls an org with sealed values and
   no row locked: another process may have just made it.
+
+## A closed period refuses a post; a period starts at the opening it holds (2026-12-21, #1459)
+
+- ⚠ **A closed or locked fiscal period, or year, refuses a post** (`accounting.service.ts#closedPeriodReason`):
+  `postJournalEntry` throws `PeriodClosedError` (409 `period_closed`, the period or year named), and reads the period
+  the entry carries AND the period of its day, since a draft's date can be edited after. A draft may still be made in a
+  closed period: it moves nothing and no report reads it. The books import and the shadow sales keep their own refusals.
+
+- ⚠ **An automatic posting into a closed period waits as a draft, never fails** (`auto-journal.service.ts#heldIfClosed`):
+  the invoice, payment, movement or till close it is for stands, its entry is a draft with `heldBack` (why), and the
+  journal's banner lists it (`GET /journal/postings`, `held`, `heldEntries`). Posting it by hand clears `heldBack`. A new
+  automatic posting goes through `createPostingEntry`, or it posts into closed books.
+
+- ⚠ **A period that holds an imported opening starts at it, in every book** (`books-ledger.ts#readingOf`): the opening
+  is the opening column, the turnover what moved from its day on, and the period's days before it are not counted (the
+  opening restates them). Never the opening as a movement: it is no turnover. A full year whose books start mid-year,
+  and a period across 31 December - 1 January, read the opening they hold.
+
+- ⚠ **The trial balance of a fiscal period or year reads the periods' days in the org's zone, never an entry's
+  `fiscalPeriodId`** (`accounting.service.ts#trialBalanceLines`): an entry made before #1452 carries the UTC month's
+  period, and every other report counts it in the org's month.

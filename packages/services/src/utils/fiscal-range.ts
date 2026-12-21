@@ -18,3 +18,14 @@ function startOfDay(date: Date): Date {
 export function fiscalRangeFilter(date: Date) {
   return { startDate: { $lte: date }, endDate: { $gte: startOfDay(date) } }
 }
+
+/**
+ * The calendar day (`YYYY-MM-DD`) a fiscal period's or year's stored date names (#1459): 00:00 of it on the server's
+ * clock, as `generateMonthlyPeriods` builds it, or 00:00 UTC, as a form sends it. The two are one instant on a server
+ * in UTC; elsewhere 00:00 UTC is read as the UTC day it is.
+ */
+export function fiscalDayOf(date: Date): string {
+  const d = new Date(date)
+  if (d.getUTCHours() === 0 && d.getUTCMinutes() === 0 && d.getUTCSeconds() === 0 && d.getUTCMilliseconds() === 0) return d.toISOString().slice(0, 10)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}

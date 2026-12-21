@@ -1125,6 +1125,7 @@
       "postings": {
         "owed": "{count} journal entries are owed by documents and not posted yet. They are tried again by themselves.",
         "failed": "{count} journal entries could not be posted after every retry.",
+        "held": "{count} automatic journal entries wait as drafts: their fiscal period is closed. Post them once it is open again, or date them into an open one.",
         "show": "Show",
         "hide": "Hide",
         "retry": "Try again",
@@ -1134,7 +1135,11 @@
           "state": "State",
           "attempts": "Attempts",
           "lastError": "Last error",
-          "createdAt": "Owed since"
+          "createdAt": "Owed since",
+          "entry": "Entry",
+          "date": "Date",
+          "description": "Description",
+          "reason": "Why it waits"
         },
         "events": {
           "invoice_posted": "Issued document",
@@ -2035,6 +2040,7 @@
         "gone": "Gone",
         "grossPay": "Gross pay",
         "groupId": "Supplier group",
+        "heldBack": "Held as a draft",
         "healthSecurityType": "Health insurance type",
         "home": "Server",
         "hoursPerDay": "Hours per day",

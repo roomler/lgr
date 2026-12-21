@@ -617,9 +617,10 @@ describe('getTrialBalance', () => {
     const cashAccount = await createTestAccount(org._id, { code: '1420', name: 'Cash', type: 'asset', subType: 'current_asset' })
     const revenueAccount = await createTestAccount(org._id, { code: '4220', name: 'Revenue', type: 'revenue', subType: 'operating_revenue' })
 
-    // Entry in period 1
+    // Entry in period 1. #1459: a period's trial balance reads its days, so each entry is dated in its period.
     const e1 = await createTestJournalEntry(org._id, fp1._id, user._id, {
       entryNumber: `JE-P1-${Date.now()}`,
+      date: new Date('2025-01-15T10:00:00.000Z'),
       lines: [
         { accountId: cashAccount._id, debit: 500, credit: 0, currency: 'EUR', exchangeRate: 1, baseDebit: 500, baseCredit: 0 },
         { accountId: revenueAccount._id, debit: 0, credit: 500, currency: 'EUR', exchangeRate: 1, baseDebit: 0, baseCredit: 500 },
@@ -632,6 +633,7 @@ describe('getTrialBalance', () => {
     // Entry in period 2
     const e2 = await createTestJournalEntry(org._id, fp2._id, user._id, {
       entryNumber: `JE-P2-${Date.now()}`,
+      date: new Date('2025-02-10T10:00:00.000Z'),
       lines: [
         { accountId: cashAccount._id, debit: 300, credit: 0, currency: 'EUR', exchangeRate: 1, baseDebit: 300, baseCredit: 0 },
         { accountId: revenueAccount._id, debit: 0, credit: 300, currency: 'EUR', exchangeRate: 1, baseDebit: 0, baseCredit: 300 },

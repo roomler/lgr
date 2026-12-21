@@ -1,12 +1,12 @@
 import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { getRepos } from 'services/context'
-import { ensureFiscalPeriod, JournalEntryRefusedError, postJournalEntry, voidJournalEntry } from 'services/biz/accounting.service'
+import { ensureFiscalPeriod, JournalEntryRefusedError, PeriodClosedError, postJournalEntry, voidJournalEntry } from 'services/biz/accounting.service'
 import { nextJournalEntryNumber } from 'services/biz/journal-number'
 import { dateLeavesNumberYear } from 'services/biz/number-year-lock'
 import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
 import { listJournalEntries, withHeaderReferences } from 'services/biz/journal-header.service'
-import { openPostings, retryPosting } from 'services/biz/postings/posting.service'
+import { heldEntries, openPostings, retryPosting } from 'services/biz/postings/posting.service'
 import { Invoice, POSSession, StockMovement } from 'db/models'
 import {
   BOOKS_SOURCE_MODULE, JOURNAL_HEADER_FIELDS, headerProblems, headerUpdateOf, isAsBooked, mergedHeader,
@@ -127,15 +127,18 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
   }, { isSignIn: true })
   /**
    * FR-29.17 (D-5): the journal entries this organization's documents still owe, queued or failed after every retry,
-   * with the document each is for. The banner and the list on the journal entries page.
+   * with the document each is for. The banner and the list on the journal entries page. #1459: and the automatic
+   * postings held as drafts because their period is closed (`held`, `heldEntries`), each with why.
    */
   .get('/postings', async ({ params: { orgId }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
-    const open = await openPostings(orgId)
+    const [open, held] = await Promise.all([openPostings(orgId), heldEntries(orgId)])
     const docs = await postingDocuments(orgId, open.postings)
     return {
       owed: open.owed,
       failed: open.failed,
+      held: held.held,
+      heldEntries: held.entries,
       postings: open.postings.map(p => ({
         ...p,
         document: p.invoiceId
@@ -179,7 +182,9 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
 
       const lines = body.lines.map(storedLine)
 
-      // Auto-resolve fiscal period from date — creates FY + periods if needed
+      // Auto-resolve fiscal period from date — creates FY + periods if needed. #1459: a draft may be made in a closed
+      // period: it moves nothing and no report reads it, and the accountant prepares a correction before reopening.
+      // Posting it is what a closed period refuses (`postJournalEntry`).
       let fiscalPeriodId = body.fiscalPeriodId
       if (!fiscalPeriodId) {
         const entryDate = new Date(body.date)
@@ -356,6 +361,8 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
     try {
       updated = await postJournalEntry(id, user.id)
     } catch (err) {
+      // #1459: a closed or locked period or year is no bad request: the entry is fine, the books are closed.
+      if (err instanceof PeriodClosedError) return status(409, { code: err.code, message: err.message })
       if (err instanceof JournalEntryRefusedError) return status(400, { message: err.message })
       throw err
     }
