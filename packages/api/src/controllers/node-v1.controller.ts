@@ -311,6 +311,8 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
         existingMember: t.Optional(t.Boolean()),
         // B40: the person that membership names on the server, which global refuses when it knows them.
         memberIid: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
+        // #1464: the invitation's own id, minted by the server; absent from a server before #1464.
+        offerId: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
       }),
     },
   )
@@ -326,6 +328,8 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
         proposalId: t.String({ pattern: '^[0-9a-f]{24}$' }),
         orgId: t.String({ pattern: '^[0-9a-f]{24}$' }),
         byIid: t.String({ pattern: '^[0-9a-f]{24}$' }),
+        // #1464: the invitation it withdraws (route 1's `offerId`); absent, it is revoked by `proposalId` as before.
+        offerId: t.Optional(t.String({ pattern: '^[0-9a-f]{24}$' })),
       }),
     },
   )

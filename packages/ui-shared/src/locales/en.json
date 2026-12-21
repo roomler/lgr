@@ -1590,6 +1590,7 @@
       "invite_refused": "lgrai.app refused this invitation, so it reached nobody and there is nothing to withdraw. The list shows why.",
       "already_accepted": "The invitation was already accepted, so it cannot be withdrawn. Once the person appears among the users of this organization, you can deactivate them there.",
       "unknown_proposal": "lgrai.app holds no such invitation of this organization, so there is nothing to withdraw.",
+      "invite_not_current": "lgrai.app holds another live invitation of this member, not the one withdrawn here, so it changed nothing. Try again later.",
       "not_home": "lgrai.app does not see this organization on this server right now, for example while it is being moved. Try again later.",
       "clone_alarm": "lgrai.app sees another machine connected as this server, and takes nothing from this server until an administrator registers the real one again.",
       "rate_limited": "This server has reached its limit on lgrai.app for now. Try again later.",

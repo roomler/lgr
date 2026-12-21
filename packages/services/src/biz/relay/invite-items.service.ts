@@ -4,7 +4,7 @@ import { paginateQuery } from '../../utils/pagination.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { ACCEPTED_FIRST, REVOKE_FIRST, refusal, revokeConfirmed, waitEnded, type RouteAnswer } from './invite-proposal.service.js'
 import { CLOUD_TOO_OLD, CLOUD_UNREACHABLE } from './outbox-invite.js'
-import { postRevoke } from './outbox-revoke.js'
+import { invitationOf, postRevoke } from './outbox-revoke.js'
 import { GIVE_UP_DAYS, LEASE_MS, SEND_NOW_TIMEOUT_MS, readNodeToken } from './outbox-worker.js'
 
 /**
@@ -261,7 +261,7 @@ async function revokeRecorded(item: any, by: Withdrawer, now: Date, { fetchImpl 
   if (!by.iid) return refusal(403, 'inviter_unknown')
   const token = readNodeToken(config.outbox.tokenFile, now.getTime())
   if (!token) return refusal(503, 'cloud_unreachable')
-  const v = await postRevoke(token, { proposalId: item._id, orgId: String(item.orgId), byIid: by.iid }, { fetchImpl, timeoutMs })
+  const v = await postRevoke(token, { proposalId: item._id, orgId: String(item.orgId), byIid: by.iid, ...invitationOf(item) }, { fetchImpl, timeoutMs })
   if (v.verdict === 'unreachable') return refusal(503, 'cloud_unreachable')
   if (v.verdict !== 'revoked') {
     const { status, ...answer } = v.answer

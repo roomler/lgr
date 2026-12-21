@@ -4,7 +4,7 @@ import { EmailLog, Invoice, Outbox } from 'db/models'
 import { logger } from '../../logger/logger.js'
 import { fetchWithTimeout } from '../outbound-fetch.js'
 import { CLOUD_UNREACHABLE, INVITE_ROUTE, inviteVerdict } from './outbox-invite.js'
-import { postRevoke } from './outbox-revoke.js'
+import { invitationOf, postRevoke } from './outbox-revoke.js'
 
 /**
  * FR-20.86 (plan step P2-6) — a master's outbox, drained through global's relay (FR-20.59).
@@ -277,7 +277,7 @@ export async function revokeOne(now = new Date(), fetchImpl: typeof fetch = fetc
   ).lean().exec()
   if (!item) return 'idle'
   const r = item.revoke
-  const v = await postRevoke(token, { proposalId: item._id, orgId: String(item.orgId), byIid: r.byIid }, { fetchImpl, timeoutMs: 90_000 })
+  const v = await postRevoke(token, { proposalId: item._id, orgId: String(item.orgId), byIid: r.byIid, ...invitationOf(item) }, { fetchImpl, timeoutMs: 90_000 })
   // Written only while this round still holds it.
   const held = { _id: item._id, state: 'withdrawn', 'revoke.state': 'owed', 'revoke.leaseUntil': leaseUntil }
   if (v.verdict === 'revoked' || v.verdict === 'accepted') {

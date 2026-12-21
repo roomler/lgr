@@ -49,6 +49,13 @@ export interface IInvite extends Document {
    */
   replacedProposalId?: Types.ObjectId
   /**
+   * #1464: the invitation's own id, which its server minted for its message 1, beside `proposalId` (for a member's
+   * invitation the membership's id, shared by every invitation of it). A revoke that names one withdraws only that
+   * invitation (`relay/invite-relay.service.ts#revokeInvite`). Kept when the row is replaced. Absent: proposed by a
+   * server before #1464, and matched only by its messages, which name none.
+   */
+  offerId?: Types.ObjectId
+  /**
    * B40 (mend 5), a member's invitation only: when each confirmation code was mailed at its acceptance, the last three
    * (`member-confirmation.service.ts`). The mail limit is one conditional update of this list.
    */
@@ -108,6 +115,7 @@ const inviteSchema = new Schema<IInvite>(
     mailOutcome: { type: String, enum: ['sent', 'not_sent'] },
     existingMember: { type: Boolean },
     replacedProposalId: { type: Schema.Types.ObjectId },
+    offerId: { type: Schema.Types.ObjectId },
     confirmationsMailedAt: { type: [Date], default: undefined },
     confirmationSeq: { type: Number },
     // A single nested subdocument with no default: "no join" is the path's absence, which the acceptance's

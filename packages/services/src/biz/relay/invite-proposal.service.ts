@@ -230,7 +230,11 @@ export async function memberItemFree(orgId: string, memberId: string, now = new 
 
 type Extra = { existingMember?: true; memberIid?: string }
 
-/** Message 1 as the cloud takes it: the worker posts it as it stands. */
+/**
+ * Message 1 as the cloud takes it: the worker posts it as it stands. #1464: each one names its invitation by an id of
+ * its own (`offerId`), a renewal's too: `proposalId` is shared by every invitation of one membership (B40), and the
+ * revoke names the invitation it withdraws by this (`outbox-revoke.ts#invitationOf`). A cloud before #1464 drops it.
+ */
 async function messageOf(req: Pick<InvitationRequest, 'orgId' | 'inviter' | 'expiresInHours'>, proposalId: string, targetEmail: string, assignRoleId: string | undefined, extra: Extra): Promise<Record<string, unknown>> {
   const hours = req.expiresInHours
   const role = assignRoleId ? await Role.findOne({ _id: assignRoleId, orgId: req.orgId }, { name: 1 }).lean<{ name?: string }>().exec() : null
@@ -241,6 +245,7 @@ async function messageOf(req: Pick<InvitationRequest, 'orgId' | 'inviter' | 'exp
     ...(roleLabel ? { roleLabel } : {}),
     ...(hours !== undefined ? { expiresInHours: hours } : {}),
     ...extra,
+    offerId: new mongoose.Types.ObjectId().toHexString(),
   }
 }
 
