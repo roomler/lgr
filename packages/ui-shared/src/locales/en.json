@@ -2226,6 +2226,7 @@
         "sellingPrice": "Selling price",
         "sentAt": "Sent at",
         "sequencePrefix": "Number prefix",
+        "serverHeldAt": "Held by the server over TCP since",
         "sessionNumber": "Session #",
         "settings": "Settings",
         "shippingAddress": "Shipping address",

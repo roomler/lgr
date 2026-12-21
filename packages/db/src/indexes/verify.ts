@@ -53,22 +53,32 @@ export function lastIndexReport(): IndexReport | null {
 }
 
 /**
+ * What a model's `init()` builds, as `createIndexes` specs: every declared index but one that says `_autoIndex: false`
+ * (a unique index that waits for settled, B46), made as {@link verifyIndexes} makes one that waits.
+ */
+export function declaredIndexSpecs(model: Pick<mongoose.Model<unknown>, 'schema'>) {
+  return model.schema.indexes().flatMap(([fields, options]) => {
+    const { _autoIndex, background: _, ...createOptions } = (options ?? {}) as Record<string, unknown>
+    return _autoIndex === false ? [] : [{ ...createOptions, key: fields as Record<string, 1 | -1> }]
+  })
+}
+
+/**
  * B51 step 3: build every index the models declare, but the unique ones that wait for settled, as a start that serves
  * builds them when its models meet the connection (`autoIndex`). For an API that stood by (`connection.ts#connectDB({
  * readOnly })`), whose models met a connection that built none, and whose `init()` Mongoose never makes again: called by
  * its serve, before its word, after `connection.ts#buildFromNowOn`. What did not build is returned, and said again by the
  * verification its schedulers run. Never throws.
+ *
+ * ⚠ Bounded only because the standby's check ({@link missingDeclaredIndexes}) passed: every index this builds exists
+ * already, and `createIndexes` of one that exists is a round trip. A build over a collection of the shop's documents is
+ * minutes, and the serve has 30 s (row 10).
  */
 export async function buildDeclaredIndexes(o: { models?: string[] } = {}): Promise<Array<{ model: string; reason: string }>> {
   const failed: Array<{ model: string; reason: string }> = []
   const build = async (name: string) => {
     const model = mongoose.model(name)
-    // What `init()` builds: every declared index but one that says `_autoIndex: false` (a unique index that waits),
-    // made as {@link verifyIndexes} makes one that waits.
-    const specs = model.schema.indexes().flatMap(([fields, options]) => {
-      const { _autoIndex, background: _, ...createOptions } = (options ?? {}) as Record<string, unknown>
-      return _autoIndex === false ? [] : [{ ...createOptions, key: fields as Record<string, 1 | -1> }]
-    })
+    const specs = declaredIndexSpecs(model)
     if (!specs.length) return
     try {
       // One command for the collection: an index that exists already costs nothing, so on the database the version
@@ -91,6 +101,52 @@ export async function buildDeclaredIndexes(o: { models?: string[] } = {}): Promi
     for (let name = names.shift(); name !== undefined; name = names.shift()) await build(name)
   }))
   return failed
+}
+
+/**
+ * B51 mend 1: what the serve's {@link buildDeclaredIndexes} would BUILD, read only: each declared index (as that builds
+ * them) that is not in a collection holding documents. A standby's check of itself (`api/src/front/standby.ts#checkSelf`)
+ * fails on any: its serve would build it inside the handover's 30 s with no bound on how long (an index over 600 000
+ * documents is seconds to minutes), so that version is switched to by a restart (row 7), as when a step waits.
+ *
+ * Read after the standby's run of the marked steps (`migrateAtStart`, before its control socket answers), so an index a
+ * marked step builds (the way a new version's plain index is built, `connection.ts#connectDB`) is there, not listed. A
+ * collection that does not exist, or holds nothing, is not listed: its build is at once. A text index is there when the
+ * collection has one (its key is stored as `_fts`/`_ftsx`). Throws when the database cannot be read.
+ */
+export async function missingDeclaredIndexes(o: { models?: string[] } = {}): Promise<Array<{ model: string; index: string }>> {
+  const missing: Array<{ model: string; index: string }> = []
+  // A discriminator shares its base model's collection: each collection's index is said once.
+  const seen = new Set<string>()
+  await Promise.all((o.models ?? mongoose.modelNames()).map(async name => {
+    const model = mongoose.model(name)
+    const specs = declaredIndexSpecs(model)
+    if (!specs.length) return
+    let existing: Array<{ key: Record<string, unknown> }>
+    try {
+      existing = (await model.collection.indexes()) as Array<{ key: Record<string, unknown> }>
+    } catch (e) {
+      if ((e as { codeName?: string })?.codeName === 'NamespaceNotFound') return
+      throw e
+    }
+    if ((await model.collection.estimatedDocumentCount()) === 0) return
+    for (const spec of specs) {
+      const { key } = spec
+      const given = (spec as Record<string, unknown>).name
+      // A text index's declared direction is the word `text`, which its key's type does not say.
+      const text = Object.values(key).some(v => (v as unknown) === 'text')
+      const there = text
+        ? existing.some(ix => ix.key._fts === 'text')
+        : existing.some(ix => sameKey(ix.key, key))
+      if (there) continue
+      const index = typeof given === 'string' ? given : nameOf(key)
+      const id = `${model.collection.collectionName}/${index}`
+      if (seen.has(id)) continue
+      seen.add(id)
+      missing.push({ model: name, index })
+    }
+  }))
+  return missing.sort((a, b) => `${a.model}/${a.index}`.localeCompare(`${b.model}/${b.index}`))
 }
 
 const nameOf = (key: Record<string, unknown>) => Object.entries(key).map(([k, v]) => `${k}_${v}`).join('_')

@@ -93,16 +93,26 @@ export interface StandbyCheck {
   migrations: { run: string[]; held: string[]; waiting: string[] } | null
   /** Every model of this version read through its schema: how many, how many found a document, which failed. */
   models: { read: number; found: number; failed: Array<{ model: string; error: string }> }
+  /**
+   * B51 mend 1: each declared index the serve would have to BUILD (`db/indexes/verify.ts#missingDeclaredIndexes`): not in
+   * a collection that holds documents, and built by no marked step. `missing` must be empty: a build there has no bound
+   * inside the serve's 30 s. Null when not asked, or when it could not be read (a problem then).
+   */
+  indexes: { missing: Array<{ model: string; index: string }> } | null
 }
+
+/** What the index check reads: `db/indexes/verify.ts#missingDeclaredIndexes`. */
+export type IndexesMissing = () => Promise<Array<{ model: string; index: string }>>
 
 /** How long a read of the check may take. A slow database is a failed check, never a hung status. */
 const READ_MS = 5_000
 
 /**
  * The check of itself, read only: the database answers; each model of this version reads a document through its schema
- * (the design's row 6: a collection it cannot read); and no migration step waits that is not marked (row 7).
+ * (the design's row 6: a collection it cannot read); no migration step waits that is not marked (row 7); and no declared
+ * index is missing that its serve would build (B51 mend 1: unbounded, so a restart too, row 7).
  */
-export async function checkSelf(o: { migrations: MigrationsNow; models?: string[] }): Promise<StandbyCheck> {
+export async function checkSelf(o: { migrations: MigrationsNow; indexes?: IndexesMissing; models?: string[] }): Promise<StandbyCheck> {
   const problems: string[] = []
   const database = mongoose.connection.readyState === 1
   if (!database) problems.push('The database does not answer this API.')
@@ -127,7 +137,18 @@ export async function checkSelf(o: { migrations: MigrationsNow; models?: string[
   }))
   failed.sort((a, b) => a.model.localeCompare(b.model))
   if (failed.length) problems.push(`${failed.length} model(s) could not be read: ${failed.map(f => f.model).join(', ')}.`)
-  return { ok: problems.length === 0, at: new Date().toISOString(), problems, database, migrations, models: { read: names.length, found, failed } }
+  let indexes: StandbyCheck['indexes'] = null
+  if (o.indexes) {
+    try {
+      indexes = { missing: await o.indexes() }
+      if (indexes.missing.length) {
+        problems.push(`${indexes.missing.length} declared index(es) are not in the database and no marked step built them (${indexes.missing.map(m => `${m.model} ${m.index}`).join(', ')}): the serve would build them with no bound on how long, so this version is switched to by a restart.`)
+      }
+    } catch (e) {
+      problems.push(`The indexes could not be read: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+  return { ok: problems.length === 0, at: new Date().toISOString(), problems, database, migrations, models: { read: names.length, found, failed }, indexes }
 }
 
 /** How old a check the status may answer with before it checks again. */
@@ -137,10 +158,10 @@ const CHECK_FRESH_MS = 10_000
  * What the status says of a standby (`/status`'s `standby`): null when this API serves. Its check is made again when
  * the last is older than ten seconds; asks meanwhile share one.
  */
-export async function standbyStatus(o: { migrations: MigrationsNow; now?: number }): Promise<null | { mode: 'standby'; since: string; version: string | null; check: StandbyCheck }> {
+export async function standbyStatus(o: { migrations: MigrationsNow; indexes?: IndexesMissing; now?: number }): Promise<null | { mode: 'standby'; since: string; version: string | null; check: StandbyCheck }> {
   if (!isStandby()) return null
   const now = o.now ?? Date.now()
-  if (!check || now - check.at > CHECK_FRESH_MS) check = { at: now, result: checkSelf({ migrations: o.migrations }) }
+  if (!check || now - check.at > CHECK_FRESH_MS) check = { at: now, result: checkSelf({ migrations: o.migrations, indexes: o.indexes }) }
   return { mode: 'standby', since: state.since.toISOString(), version: state.version, check: await check.result }
 }
 
@@ -151,6 +172,11 @@ export async function standbyStatus(o: { migrations: MigrationsNow; now?: number
 export interface ServeSteps {
   /** The marked steps once more, over what the version before wrote since (`migrations/start.ts#runMarkedAgain`). */
   migrate: () => Promise<{ applied: string[]; caughtUp?: string[]; waiting?: string[] } | null>
+  /**
+   * Once no step waits: each device the server held over TCP is marked as lost, so a sale waits for it (row 94). Never
+   * before that check: a serve refused for a step that waits writes nothing (B51 mend 1).
+   */
+  markLost: () => Promise<unknown>
   /** What a normal start does before it serves: the legal series' checks, each of which may lock one. */
   checks: () => Promise<unknown>
   /** The indexes its standby built none of (`db/indexes/verify.ts#buildDeclaredIndexes`). */
@@ -159,7 +185,7 @@ export interface ServeSteps {
   handlers: () => void
   /** What this process has started of its schedulers and opened of its devices, read at the word: none. */
   atWord: () => Promise<{ schedulers: number; devicesOpen: number }>
-  /** After the word: the finish of the marked steps, the start-up tasks and the schedulers. */
+  /** After the word: the finish of the marked steps, the start-up tasks and schedulers, the devices held over TCP. */
   afterWord: () => Promise<unknown>
 }
 
@@ -181,12 +207,12 @@ let serving: Promise<ServeAnswer> | null = null
 
 /**
  * B51 step 3: the supervisor's word to a standby to serve (`POST /serve` on its control socket), made in the handover's
- * hold. In order: the marked steps once more (one that still waits and is not marked refuses the serve: the version
- * is switched to by a restart, row 7), the legal series' checks, the indexes,
+ * hold. In order: the marked steps once more (one that still waits and is not marked refuses the serve, which then wrote
+ * nothing: the version is switched to by a restart, row 7), the devices the server held marked as lost, the legal
+ * series' checks, the indexes,
  * the control socket's writers, and THE WORD: it serves, its port answers everything and accepts the bridges. Only
- * after the word, on the next turn of the loop, its finish of the marked steps and its schedulers (their leases with
- * them, and the time sync, which talks to the devices): an API ended at the serve's 30 seconds started none and holds
- * none (step 10, row 10).
+ * after the word, on the next turn of the loop, its finish of the marked steps, its schedulers (their leases with them)
+ * and the devices it opens: an API ended at the serve's 30 seconds started none and holds none (step 10, row 10).
  *
  * Asked again while it runs, the same answer; asked of an API that serves, that it does. A part that fails leaves it a
  * standby, said in `error`, never half serving.
@@ -209,6 +235,8 @@ export function serve(steps: ServeSteps, log: { info: (o: object, m: string) => 
       if (run?.waiting?.length) {
         throw new Error(`${run.waiting.length} migration step(s) wait that are not marked as safe beside the version before (${run.waiting.join(', ')}): this version is switched to by a restart.`)
       }
+      // B51 mend 1: after the check that refuses, never before it: a refused serve leaves no device marked lost.
+      await timed('markLost', steps.markLost)
       await timed('checks', steps.checks)
       await timed('indexes', steps.indexes)
       const atWord = await steps.atWord()

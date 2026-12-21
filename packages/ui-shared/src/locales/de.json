@@ -2901,6 +2901,7 @@
         "sellingPrice": "Verkaufspreis",
         "sentAt": "Gesendet am",
         "sequencePrefix": "Nummernpräfix",
+        "serverHeldAt": "Vom Server über TCP gehalten seit",
         "sessionNumber": "Sitzung Nr.",
         "settings": "Einstellungen",
         "shippingAddress": "Lieferadresse",

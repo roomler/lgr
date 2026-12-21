@@ -19,7 +19,7 @@ paths:
   - "packages/api/src/websocket/uplink.ts"
   - "packages/web/src/modules/invoicing/pos/composables/useTillPin.ts"
   - "packages/config/src/licence-keys.json"
-  - "packages/db/src/models/{server-node,node-presence,node-state,local-credential,org-licence,outbox,node-enrollment}.model.ts"
+  - "packages/db/src/models/{server-node,node-presence,node-state,local-credential,org-licence,licence-grace,outbox,node-enrollment}.model.ts"
   - "packages/server/src/{register,uplink,licence,node_key,node_token,ingress}.rs"
   - "packages/db/src/home/node-state.ts"
   - "packages/desktop/src-tauri/src/web.rs"
@@ -144,6 +144,40 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   decides on its body (credit notes go through), asks `licenceGate` in its handler.
 
 - `OrgLicence` is NODE STATE (`home/node-state.ts`): never in an org's bundle.
+
+## The grace mail (2026-12-20, FR-20.55, B38, #1107)
+
+- lgrai.app mails a linked server's org admins once a day in the licence's 30 days of grace
+  (`grace-mail.service.ts#graceMailTick`, scheduler `licence-grace-mail`, global only); never a server. The days are the
+  banner's (`graceMailDue` runs `licenceStatus`), from 09:00 on the org's clock. The date is the later of what global
+  last signed for the org (`LicenceGrace.paidThrough`, written by `issueLicences`) and what it is entitled to now.
+
+- ⚠ **Whose: orgs whose HOME is a server** (`org_homes.home` = a `ServerNode._id`, of ANY status: a revoked server
+  keeps running on its licence), never the orgs on a node's `orgIds`, which outlive a move back to global. The mail
+  names only that home server. An air-gapped server has no `ServerNode`, so its orgs get nothing.
+
+- ⚠ **A timeout is not a refusal**: the day is given back only when every send got an HTTP status refusing it
+  (`SendEmailResult.httpStatus`). A network error or the 60-second timeout settles the day `unclear` (not resent), and
+  an error after a send was attempted settles the day, never gives it back. The claim's `at` is the moment of the
+  claim (`clock()`), never the tick's start: a tick slowed by sends would leave later claims already stale.
+
+- ⚠ **The mail says the last PAID day** (`grace-mail.ts#lastPaidDay`: the day before the first day of grace, in the
+  org's zone), never "paid through" a date that is already a day of grace.
+
+- **Known limits.** (1) The admins are global's `User` rows, right at link level Full only; at Control they are as old
+  as the move (#1445: the server sends its admins' identity ids). (2) An org with no time zone is read as Sofia
+  (`zoneOrBulgarian`), while the server's banner reads the server machine's zone: the two can disagree by a day at the
+  edges. (3) `LicenceGrace.paidThrough` is what global SIGNED, recorded at signing: a licence the server never received
+  still moves the date, and an org last signed before B38 has no row (no mail until it is signed again or is entitled).
+
+- ⚠ **The org's `LicenceGrace` row (`_id` = the org's id) is the day's lock**: one conditional write claims the
+  org-local day (`mailedDay` not that day, and no claim of that day younger than 30 minutes), so two processes, or one
+  after a restart, never mail a day twice. A claim a dead process left is taken over after 30 minutes; a day every
+  send of which the provider refused is given back for the next tick; a day with no admin or no mail key is settled
+  without mail (`lastMail.reason`).
+
+- ⚠ **The grace mail writes none of the org's data**: the org's home is a server. No `EmailLog` row (`log: false`); the
+  row's `lastMail` is the trace. `LicenceGrace` has no `orgId` path, so no bundle carries it.
 
 ## Mail through lgrai.app (2026-10-25, FR-20.59/86, plan step P2-6)
 

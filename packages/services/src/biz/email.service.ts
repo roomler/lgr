@@ -87,7 +87,13 @@ export function withoutLink(html: string, link: string): string {
  */
 export type SendEmailResult =
   | { ok: true; queued?: true }
-  | { ok: false; reason: 'not_configured' | 'provider_error'; detail?: string }
+  | {
+    ok: false
+    reason: 'not_configured' | 'provider_error'
+    detail?: string
+    /** The HTTP status the provider answered with. Absent on a network error or the timeout: the mail may have gone. */
+    httpStatus?: number
+  }
 
 /** SendGrid rejects messages over 30 MB encoded; stay well under it. */
 export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
@@ -263,7 +269,7 @@ export async function sendEmail(opts: SendEmailOptions): Promise<SendEmailResult
     const detail = `SendGrid ${response.status}: ${body.slice(0, 500)}`
     console.warn(detail)
     await logEmail(opts, 'failed', detail)
-    return { ok: false, reason: 'provider_error', detail }
+    return { ok: false, reason: 'provider_error', detail, httpStatus: response.status }
   }
 
   await logEmail(opts, 'sent')
