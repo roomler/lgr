@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import type { Elysia } from 'elysia'
 import type { Types } from 'mongoose'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { orgYearNow, createTestAccount, createTestContact, createTestInvoice, createTestPOSTransaction, createTestStockMovement } from '../helpers/factories'
+import { orgYearNow, orgTodayNow, createTestAccount, createTestContact, createTestInvoice, createTestPOSTransaction, createTestStockMovement } from '../helpers/factories'
 import { tillApp, tillWorld, forgetDevices, type TillWorld } from '../helpers/till-world'
 import { tillRow } from '../helpers/till-row'
 import { migrateTill } from '../helpers/migrate-till'
@@ -13,6 +13,7 @@ import { createMovementValuationEntry } from 'services/biz/auto-journal.service'
 import { reportById } from 'services/biz/report-registry'
 import { validateParams } from 'services/biz/report-registry.types'
 import { getRepos } from 'services/context'
+import { orgTimeZone } from 'services/biz/org-day'
 
 /**
  * FR-21.18 — a storno is its own `cash_storno` document (D-2, §3.5).
@@ -289,9 +290,8 @@ describe('a till storno\'s return: its price as its value, its cost apart (#467)
     const keep = await w.sell(2)
     expect(keep.status).toBe(200)
 
-    // The report reads its days on the process's clock (`dayStart`), so the day is today's there, not UTC's.
-    const now = new Date()
-    const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+    // The report's days are the org's, in its zone (#1452): today is the org's, never the process's or UTC's.
+    const day = orgTodayNow(await orgTimeZone(w.orgId))
     const entry = reportById('warehouse-operations')!
     const result = await entry.handler!({ orgId: w.orgId, params: validateParams(entry, { operation: 'sales', period: { preset: 'custom', from: day, to: day } }), output: 'table' } as any)
 

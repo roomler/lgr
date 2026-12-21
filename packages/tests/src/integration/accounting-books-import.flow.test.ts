@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { clearCollections, setupTestDB, teardownTestDB } from '../setup'
-import { createTestOrg, createTestUser } from '../helpers/factories'
+import { createTestOrg, createTestUser, orgTodayNow } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
@@ -1116,7 +1116,9 @@ describe('the statements, over imported books', () => {
   })
 
   describe('a shadow entry reaches no statement (FR-25 §3.4)', () => {
-    const today = new Date().toISOString().slice(0, 10)
+    // The org's today (`createTestOrg`'s org is in Berlin), never the UTC date: the dashboard counts the org's year so
+    // far (#1452), and from 23:00 UTC on 31 December an entry of the UTC date is the year before's.
+    const today = orgTodayNow()
     const THIS_YEAR = { from: `${today.slice(0, 4)}-01-01`, to: today }
     const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
 
