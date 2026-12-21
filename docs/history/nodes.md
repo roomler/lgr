@@ -3303,3 +3303,12 @@ PIN everywhere by naming them. The coordinator's rulings:
   delivers dead (set at an older version, newer in time) is replaced as read (`taken`; before, the PIN yielded to
   nothing), and anything else is `raced`, which the server sends again next round. Known limit: the person and their
   memberships are read once per item, a window of milliseconds.
+- Tests: `onprem-credentials.flow.test.ts`, "mend 6": rv6 as a flow (a stranger's removal and an unknown person's,
+  both `not_a_member`, every other org's row live, no tombstone in the server's org), an ex-member's removal at the
+  till taking every row, a removal on the account page over orgs on no server beating an older PIN sent up (through
+  `DELETE /auth/onprem`), a write landing during the judging (a removal: `removed`; a live PIN: `kept_newer`), and a
+  dead newer row replaced (`taken`). 52 pass. Each red under its mutation, restored from a byte copy: the tie check
+  dropped (rv6), the tie check on active memberships only (the ex-member), `removed` over the rows (ruling 3), the
+  duplicate key answering `kept_newer` (both ruling 4 tests), without `feedDeliversLive` (the dead row), without the
+  removal (the landing removal). The probes P1-P15 and rv6 print the fixed outcomes; `pin-register-orders` 480, 240
+  and 96 orders, none broke an invariant.
