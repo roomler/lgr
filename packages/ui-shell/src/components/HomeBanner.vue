@@ -20,6 +20,7 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient, setRefusalTranslator, UNEXPECTED_ERROR_CODE } from 'ui-shared/composables/useHttpClient'
 import { STOCK_REFUSAL_CODES } from 'ui-shared/composables/stock-refusals'
+import { RECORD_ID_MISSING } from 'ui-shared/composables/missing-id'
 import { CONTACT_REQUIRED, contactRequiredKey } from 'config/document-party'
 import { onHomeChanged } from 'ui-shared/composables/useHomeChanged'
 import { homeWaitText, type HomeWait } from './home-wait'
@@ -88,6 +89,10 @@ const REFUSALS: Record<string, string> = {
   // FR-29.23, FR-29.26: "try again", never a sign-out.
   session_check_unavailable: 'common.sessionCheckUnavailable',
   query_timeout: 'common.queryTimeout',
+  // #1474: an address whose id cannot name a record: the server's 404 (`services/biz/route-ids.ts`), and the web's own
+  // for an address it does not send (`ui-shared/composables/missing-id.ts`).
+  no_such_record: 'common.noSuchRecord',
+  [RECORD_ID_MISSING]: 'common.noSuchRecord',
 }
 /**
  * The shell's words for a coded refusal (FR-31.9): the home's, the stock refusals' (`warehouse.refusals.*`, with what

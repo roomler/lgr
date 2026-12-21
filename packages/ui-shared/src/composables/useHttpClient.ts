@@ -6,6 +6,7 @@ import { portalHref } from '../nav/navigate'
 import { currentReturnPath, signInPath } from '../nav/return-path'
 import { followAccessVersion } from '../access/live-grant'
 import { isAbort } from './latest-only'
+import { missingIdRefusal, missingPathValue } from './missing-id'
 
 /**
  * FR-20.75 (P3-5): the app shell's words for a refusal the server names by code. The client has no
@@ -68,6 +69,9 @@ export function createHttpClient(baseURL = '/api'): AxiosInstance {
   // has run out is refreshed first (2026-12), rather than sent to be refused.
   client.interceptors.request.use(
     async (config) => {
+      // #1474: an address that names a missing value (`/invoices/undefined`) is answered here, as a 404, and never sent.
+      const missing = missingPathValue(config.url)
+      if (missing) throw missingIdRefusal(config, missing)
       startSessionRefresh()
       const token = SESSION_CALL.test(String(config.url ?? '')) ? getToken() : await freshToken(30_000)
       if (token) {

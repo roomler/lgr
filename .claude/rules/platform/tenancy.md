@@ -46,6 +46,17 @@ without a full body schema carries `t.Object({ orgId: t.Optional(t.Never()) }, {
 `tenant-isolation.flow.test.ts` probes every by-id route with another org's document and fails on
 a controller that passes a URL id to an unscoped method.
 
+⚠ **An id in an org address that cannot name a record is 404 before the handler** (#1474). The session plugins'
+transform hook asks `services/biz/route-ids.ts#malformedRouteId`, after the access checks and before the body is
+validated: every `:id` and `:xxxId` (`orgId` aside) of a route under `/api/org/:orgId` must be 24 hex digits, or
+the answer is 404 `{ code: 'no_such_record', message, param }`. Before it, a handler that read the id with
+`findOne({ _id: id })` answered `GET /invoices/undefined` with a Mongoose CastError, a 500 logged at error level
+(114 routes did, measured over the route table). A new route needs nothing for it. A route whose id-style
+parameter holds another kind of key (an app, a report, a SUPTO table, a server's node id) is listed in
+`KEYED_PARAMS` with the shape its value takes, and `integration/malformed-route-id.flow.test.ts` fails on an
+entry that names no route, on a listed key the guard refuses, and on any other id-style route that does not
+answer the 404 to `undefined` and `not-an-id`.
+
 ## Controller Pattern
 
 ```typescript
