@@ -45,18 +45,28 @@ export const onpremCredentialsController = new Elysia({ prefix: '/auth/onprem' }
   })
   /**
    * #1444: a person with no password (one who signs in only with a provider) proves the credential they set below with a
-   * code mailed to their proven address, never with the session alone (`onprem-code.service.ts`).
+   * code mailed to their proven address, never with the session alone (`onprem-code.service.ts`). Mend 1: the body names
+   * what it sets, `org` and `kind`; the mail says so, and the code sets only that.
    */
-  .post('/code', async ({ user, person, headers, status }: any) => {
-    if (!bearerPresent(headers.authorization)) return status(401, BEARER_REQUIRED)
-    const caller = callerOf(user, person)
-    if (!caller?.iid) return status(401, NOT_A_PERSON)
-    try {
-      return await mailOnpremCode(caller.iid)
-    } catch (e) {
-      return failed(status, e)
-    }
-  })
+  .post(
+    '/code',
+    async ({ user, person, body, headers, status }: any) => {
+      if (!bearerPresent(headers.authorization)) return status(401, BEARER_REQUIRED)
+      const caller = callerOf(user, person)
+      if (!caller?.iid) return status(401, NOT_A_PERSON)
+      try {
+        return await mailOnpremCode(caller.iid, { orgId: body.org, kind: body.kind })
+      } catch (e) {
+        return failed(status, e)
+      }
+    },
+    {
+      body: t.Object({
+        org: t.String({ pattern: '^[0-9a-f]{24}$' }),
+        kind: t.Union([t.Literal('password'), t.Literal('pin')]),
+      }),
+    },
+  )
   /**
    * Set or change one. The person's password proves it (and wrong ones count against the sign-in
    * throttle, as a password change's do: a stolen session must not be a way to guess it); #1444, a

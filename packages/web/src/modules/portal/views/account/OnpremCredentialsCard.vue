@@ -222,13 +222,14 @@ async function save() {
   }
 }
 
-/** #1444: the code that proves it, mailed to the person's own address. */
+/** #1444: the code that proves it, mailed to the person's own address; the mail names the org and what it sets. */
 async function askCode() {
+  if (!editing.value) return
   mailing.value = true
   error.value = codeSent.value = ''
   errorResetLink.value = false
   try {
-    const { data } = await httpClient.post('/auth/onprem/code')
+    const { data } = await httpClient.post('/auth/onprem/code', { org: editing.value.org.orgId, kind: editing.value.kind })
     codeSent.value = t('account.onprem.codeSent', { email: data?.sentTo ?? '' })
   } catch (err) {
     const said = refusal(err)

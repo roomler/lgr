@@ -144,14 +144,18 @@ export async function setPin(identityId: string, password: string, pin: string):
 }
 
 /**
- * Remove the person's PIN here. Their tills' PIN sessions stop refreshing, as `setPin` says. B39: on a linked server a
- * PIN lgrai.app may hold (one that went up, or one it delivered) is removed there too, at the next round
- * (`onprem-credentials.service.ts#credentialUpPass`), or its feed would deliver it back.
+ * Remove the person's PIN here. Their tills' PIN sessions stop refreshing, as `setPin` says. B39: on a linked server it
+ * is removed on lgrai.app too, at the next round (`onprem-credentials.service.ts#credentialUpPass`), or its feed would
+ * deliver it back; until then the feed does not apply it (`applyCredentialChanges`).
+ *
+ * ⚠ Mend 1 (ruling 1a): ALWAYS while linked, not only for a PIN lgrai.app is known to hold. One whose answer was lost on
+ * the way (lgrai.app took it, `upAt` never came) would otherwise come back with the next feed pass. A removal of a PIN
+ * lgrai.app never held costs it nothing (`kept_newer`).
  */
 export async function removePin(identityId: string): Promise<void> {
   requireMaster()
-  const gone: any = await LocalCredential.findOneAndDelete({ identityId, kind: 'pin' }, { projection: { setAt: 1, source: 1, upAt: 1 } }).lean().exec()
-  if (gone && isLinkedMaster() && (gone.source === 'lgrai' || gone.upAt)) {
+  const gone: any = await LocalCredential.findOneAndDelete({ identityId, kind: 'pin' }, { projection: { setAt: 1 } }).lean().exec()
+  if (gone && isLinkedMaster()) {
     const removal: UpRemoval = { iid: String(identityId), setAt: new Date(gone.setAt).toISOString() }
     await NodeState.updateOne(
       { _id: CREDENTIAL_UP_STATE },
@@ -172,9 +176,12 @@ export interface UpRemoval { iid: string; setAt: string }
 /**
  * Whether lgrai.app holds the person's PIN, so that a replacement server receives it (B39): `held`; `pending` until the
  * next round; `cloud_too_old` while lgrai.app has no route for it (it works on this server only); `refused` when
- * lgrai.app would not take it; `not_linked` on a server no lgrai.app links to. Null without a PIN.
+ * lgrai.app would not take it; `not_linked` on a server no lgrai.app links to. Null without a PIN. Mend 1:
+ * `cloud_newer` when lgrai.app holds a newer PIN of the person (ruling 6: the feed brings it, and it replaces this one);
+ * `clock_ahead` when this server's clock was too far ahead of lgrai.app's for it to take the PIN (ruling 3).
  */
-export type PinCloud = 'held' | 'pending' | 'cloud_too_old' | 'refused' | 'not_linked'
+export type PinCloud = 'held' | 'pending' | 'cloud_too_old' | 'refused' | 'cloud_newer' | 'clock_ahead' | 'not_linked'
+const SAID_FOR: Record<string, PinCloud> = { kept_newer: 'cloud_newer', future_set_at: 'clock_ahead' }
 
 export async function pinCloudOf(identityId: string): Promise<PinCloud | null> {
   requireMaster()
@@ -182,7 +189,7 @@ export async function pinCloudOf(identityId: string): Promise<PinCloud | null> {
   if (!cred) return null
   if (!isLinkedMaster()) return 'not_linked'
   if (cred.source === 'lgrai') return 'held'
-  if (cred.upAt && new Date(cred.upAt).getTime() === new Date(cred.setAt).getTime()) return cred.upRefused ? 'refused' : 'held'
+  if (cred.upAt && new Date(cred.upAt).getTime() === new Date(cred.setAt).getTime()) return cred.upRefused ? SAID_FOR[cred.upRefused] ?? 'refused' : 'held'
   const state: any = (await NodeState.findById(CREDENTIAL_UP_STATE, { 'value.cloud': 1 }).lean().exec())?.value
   return state?.cloud === 'cloud_too_old' ? 'cloud_too_old' : 'pending'
 }

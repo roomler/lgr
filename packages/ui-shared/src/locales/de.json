@@ -6672,6 +6672,8 @@
       "cloudPending": "Sie geht an lgrai.app, sobald dieser Server es erreicht, damit ein Server, der diesen ersetzt, sie erhält.",
       "cloudTooOld": "lgrai.app kann eine hier festgelegte PIN noch nicht aufbewahren: Sie funktioniert nur auf diesem Server. Legen Sie sie auch in lgrai.app in Ihrem Konto fest.",
       "cloudRefused": "lgrai.app hat sie nicht angenommen: Sie funktioniert nur auf diesem Server. Legen Sie sie in lgrai.app in Ihrem Konto fest.",
+      "cloudNewer": "lgrai.app hält eine neuere PIN von Ihnen, die nach dieser festgelegt wurde: Dieser Server übernimmt sie, sobald er lgrai.app das nächste Mal erreicht, und die hier festgelegte PIN funktioniert dann nicht mehr.",
+      "cloudClockAhead": "Die Uhr dieses Servers geht gegenüber lgrai.app vor, daher hat lgrai.app die PIN nicht angenommen: Sie funktioniert nur auf diesem Server. Lassen Sie die Uhr richtig stellen und legen Sie die PIN dann erneut fest.",
       "newPin": "Neue PIN",
       "confirmPin": "PIN wiederholen",
       "rule": "6 bis 12 Ziffern, keine wiederholte Ziffer und keine Folge wie 123456.",

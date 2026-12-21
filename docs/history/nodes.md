@@ -2715,3 +2715,26 @@ up once.
   taken, and no route at the server that sets one; what lgrai.app refuses (unsealed, sealed for another server or to the
   server's own key, stale, not a verifier, a clone alarm) and a removal that goes up; a forged seal statement.
   `local-signin.flow.test.ts`: an unlinked server says `not_linked`.
+
+### Mend 1 (2026-12-21): a removed PIN never comes back
+
+The first review blocked on a removed PIN coming back. Its probe showed two ways: the answer to a PIN sent up was lost
+(lgrai.app took it, the server set no `upAt`), so `removePin` queued no removal and the next feed pass delivered the PIN
+again; and the PIN's own item sent again after its removal was taken, because a removal's `removedAt` equalled the PIN's
+`setAt` and a tie went to the set. The coordinator's rulings:
+- **A removed PIN never comes back.** `removePin` queues a removal ALWAYS while linked (one lgrai.app never held costs it
+  nothing, `kept_newer`); lgrai.app refuses a PIN item at or before a removal (`removed`, and `removedAt: { $lt: at }` in
+  the upsert's filter); and while a removal waits to go up, `applyCredentialChanges` skips a delivered PIN of that person
+  set at or before it, so the daily full pass cannot restore it.
+- **One PIN for two orgs** is delivered once per org: the second item reset the failure streak and flipped `forOrgId`
+  on every full pass. A held `lgrai` PIN with the same verifier is now held whatever `forOrgId` says.
+- **Clock skew.** lgrai.app kept a PIN from a server whose clock ran ahead at its own now, and the server kept its own
+  `setAt`, so the PIN delivered back was not the one held. Each result now carries the `at` kept, and the server adopts
+  it before `upAt`; a `setAt` more than 5 minutes ahead is refused (`future_set_at`, `clock_ahead` on the card), where it
+  was clamped.
+- One answer, `not_a_member`, for an unknown person and a non-member; `cloud_newer` on the card when lgrai.app holds a
+  newer PIN; the up round's comment says it runs before the credential feed's pass; no rate limit on
+  `POST /node/v1/credentials`, as on the other node routes, said in the rule.
+- Tests: `onprem-credentials.flow.test.ts`, "ruling 1a" to "ruling 6", and the one answer in the refusals test.
+  Mutations, each caught: the removal queued only for a PIN known held (1a), the tie to the set (1b), the skip removed
+  (1c), the streak reset (2), the clamp in place of the refusal (3).

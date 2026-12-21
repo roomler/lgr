@@ -181,3 +181,7 @@ The #1411 section stands here as it stood in [`access.md`](../access.md) until #
   (`code_attempts`), only the newest open, three a person in 15 minutes (`code_limit`), bound to the person, the
   address and their `tokenVersion`; an `AuthToken` of purpose `onprem_credential`, in no answer and no log
   (`log: false`). A new route that sets a credential of the person's from a session asks the password, or this code.
+- The code is for ONE credential (mend 1): `POST /auth/onprem/code { org, kind }` (404 `not_a_member` for an org not the
+  person's) mails it naming the org and what it sets ("a local password", "a PIN for the till"; en, bg, de, mk), and it
+  sets only that (`AuthToken.onpremFor`, `<orgId>|<kind>`; a code mailed for another is `code_spent`). A mail that
+  names nothing lets a person approve what they did not mean.

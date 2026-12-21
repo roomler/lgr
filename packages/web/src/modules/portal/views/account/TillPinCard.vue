@@ -83,6 +83,9 @@ const CLOUD_KEYS: Record<string, string> = {
   pending: 'account.pin.cloudPending',
   cloud_too_old: 'account.pin.cloudTooOld',
   refused: 'account.pin.cloudRefused',
+  // Mend 1: lgrai.app holds a newer PIN (ruling 6), or this server's clock was too far ahead (ruling 3).
+  cloud_newer: 'account.pin.cloudNewer',
+  clock_ahead: 'account.pin.cloudClockAhead',
 }
 const cloudKey = computed(() => (isSet.value && cloud.value ? CLOUD_KEYS[cloud.value] : undefined))
 

@@ -54,6 +54,11 @@ export interface IAuthToken extends Document {
    * an `onprem_credential`.
    */
   attempts?: number
+  /**
+   * #1444 (mend 1), `onprem_credential` only: what the code sets, `<orgId>|<kind>`, which its mail names. A code is
+   * redeemed only for that. ⚠ Not `orgId`: this model is a person's, not an org's (`replicate` class G).
+   */
+  onpremFor?: string
   /** B40 (mend 5), `member_confirmation` only: its place among the invitation's codes; only the newest is tried. */
   seq?: number
   /** Set when the link is used. Single use is enforced against this, not against deletion. */
@@ -75,6 +80,7 @@ const authTokenSchema = new Schema<IAuthToken>(
     inviteId: { type: Schema.Types.ObjectId, ref: 'Invite' },
     proposalId: { type: Schema.Types.ObjectId },
     attempts: { type: Number },
+    onpremFor: { type: String },
     seq: { type: Number },
     usedAt: { type: Date, default: null },
   },

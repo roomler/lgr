@@ -236,10 +236,18 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   no route at the server sets one, the round sends none, and lgrai.app refuses one sent up (`password_from_cloud`).
 - lgrai.app keeps it as its account page keeps one (`OnpremCredential`, one per org of the person on the server: the
   person's credential, node state, never the org's data), only from the org's HOME server (`org_not_on_node`), for an
-  active person with an active membership (`person_unknown`, `not_a_member`), at the person's current
-  `tokenVersion` (`stale`), and only an argon2id verifier within bounds (`not_a_verifier`). Newest wins against
-  what it holds, a removal included; a date ahead of lgrai.app's clock counts as now. The credential feed then
-  delivers it to every server of the org, so a replacement server receives it.
+  active person with an active membership (`not_a_member`, ONE answer for an unknown person and a non-member: it says
+  nothing of who exists), at the person's current `tokenVersion` (`stale`), and only an argon2id verifier within
+  bounds (`not_a_verifier`). Newest wins against what it holds. The credential feed then delivers it to every server
+  of the org, so a replacement server receives it.
+- ⚠ **A removal wins a tie** (mend 1): a removal's `removedAt` is the `setAt` of the PIN it removed, and a PIN item at
+  or before a `removedAt` is refused (`removed`; the upsert's filter is `removedAt: { $lt: at }`), so the PIN sent again
+  (an answer lost, a replay) never brings it back.
+- ⚠ **Clock skew** (mend 1): a `setAt` up to `UP_CLOCK_AHEAD_MS` (5 min) past lgrai.app's clock is kept at its now;
+  each result carries the `at` it keeps, and the server makes that the PIN's `setAt` before it marks `upAt` (taken
+  only within `[setAt - 5 min, setAt]`), so the feed delivers back the very PIN held. Further past is refused
+  (`future_set_at`), and the PIN card says `clock_ahead`. A `kept_newer` answer (lgrai.app holds a newer PIN) says
+  `cloud_newer` on the card (`pinCloudOf`); the feed then brings that one.
 - ⚠ **The cloud's half is rolled before a server release carries the server's half.** A cloud without
   `GET /node/v1/credential-seal` and `POST /node/v1/credentials` answers 404: the server says so (`cloud_too_old`,
   logged once, and on the person's PIN card through `GET /auth/local/pin`'s `cloud`), and the PIN works on the server
@@ -248,7 +256,13 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   before B39 has none, so it goes up once). One that did not open there goes again next round; one refused for good
   keeps `upRefused`, and a dead one (its person's version moved) is set aside unsent. The feed's delivery of the same
   PIN back (same `setAt`, version and verifier) makes it `source: 'lgrai'` and keeps its failure streak
-  (`applyCredentialChanges`). A PIN removed at the server goes up as a removal (`sealed: null`, kept in `NodeState`
-  `credential-up` until answered), or the daily full pass would deliver it back.
+  (`applyCredentialChanges`); one PIN for two orgs is held whatever `forOrgId` says when its verifier is the same, so
+  the daily full pass keeps its streak (mend 1).
+- ⚠ **A PIN removed at a linked server ALWAYS goes up as a removal** (`sealed: null`, kept in `NodeState`
+  `credential-up` until answered), whether or not lgrai.app is known to hold it: an answer lost on the way leaves no
+  `upAt` (mend 1). Until it has gone up, `applyCredentialChanges` skips a delivered PIN of that person set at or before
+  it, or the daily full pass would deliver it back.
+- No rate limit on `POST /node/v1/credentials`, as on the other node routes: a node token is the gate, and a page is
+  at most 500 items (400 sent).
 - Known limit: a PIN lgrai.app refuses for good (a person it does not know, a membership it does not hold) stays on
   its server until set again, and the card says `refused`.

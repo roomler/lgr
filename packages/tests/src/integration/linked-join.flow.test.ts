@@ -619,7 +619,7 @@ describe('the cloud: a person who signs in with a provider', () => {
     expect([alone.status, alone.body?.code]).toEqual([403, 'code_required'])
     const mailbox = openMailbox()
     try {
-      expect((await call(s, 'POST', '/api/auth/onprem/code', tab)).status).toBe(200)
+      expect((await call(s, 'POST', '/api/auth/onprem/code', tab, { org: s.orgId, kind: 'password' })).status).toBe(200)
       const code = mailbox.confirmationCode(pia.email)
       expect(code).toBeTruthy()
       const set = await call(s, 'PUT', `/api/auth/onprem/${s.orgId}/password`, tab, { secret: 'local-password-4567', code })

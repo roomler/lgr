@@ -801,3 +801,11 @@ that org's server, until the person's version moved or their address turned. Bui
 - Tests: `onprem-credentials.flow.test.ts`, describe "#1444": a stolen session alone refused and the code that works
   once; an unproven address that gets no code; the newest code only, five tries, three a quarter of an hour, and a move
   of the version that ends it.
+
+### Mend 1 (2026-12-21): the mail names what the code sets
+
+The first review found that the mail said "a local password or a till PIN for an organization's on-prem server": a
+person reading it could not tell what they would allow. `POST /auth/onprem/code` now takes `{ org, kind }` (404
+`not_a_member` for an org not the person's), the mail names the org and "a local password" or "a PIN for the till" in
+en, bg, de and mk, and the code sets only that (`AuthToken.onpremFor`). Tests: describe "#1444", the mail's words and a
+PIN's code refused for a password.
