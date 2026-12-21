@@ -31,6 +31,46 @@ use crate::enroll;
 use crate::socket::HubSocket;
 use crate::wake::Wake;
 
+/// B56 (#1287, row 40): whether the till's window (`lgr-web`) is open, and since when by the till's
+/// clock. The heartbeat, every report and both questions of the turn say it; a report goes again when
+/// it opens or closes. `None` until the shell has first looked.
+static WINDOW: Mutex<Option<crate::update::WindowWord>> = Mutex::new(None);
+
+/// The window as the shell last saw it: true when that changed it (and a report is due).
+pub fn set_window(open: bool) -> bool {
+    set_window_at(open, &crate::update::now_iso())
+}
+
+fn set_window_at(open: bool, since: &str) -> bool {
+    let mut w = WINDOW.lock().unwrap_or_else(|p| p.into_inner());
+    if w.as_ref().is_some_and(|w| w.open == open) {
+        return false;
+    }
+    *w = Some(crate::update::WindowWord { open, since: since.to_string() });
+    true
+}
+
+/// The window's word, as the heartbeat and the report say it.
+pub fn window_word() -> Option<crate::update::WindowWord> {
+    WINDOW.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
+/// B56 (#1287): the hub's `desktop:update` (an admin's *Update now*, or the turn come free) reaches the
+/// update loop within a second (`update::check_now`), where the shell used only to write it to its
+/// log. What it does there depends on `by` (`update::checks_now`, `update::on_check`).
+pub fn update_requested(by: crate::update::UpdateBy) {
+    crate::update::check_now(by);
+}
+
+/// The heartbeat: this machine's wall clock (FR-14.21), and the till's window (B56, row 40).
+pub fn heartbeat(client_time: &str, window: Option<&crate::update::WindowWord>) -> String {
+    let mut beat = serde_json::json!({ "type": "desktop:heartbeat", "clientTime": client_time });
+    if let Some(w) = window {
+        beat["window"] = serde_json::json!(w);
+    }
+    beat.to_string()
+}
+
 /// What the Overview's connection chip shows (FR-14.17).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Link {
@@ -162,8 +202,8 @@ pub enum Event {
     Authenticated,
     /// FR-14.22 — stop the bridge, delete the key, say so.
     Revoked(String),
-    /// FR-14.28 — an admin asked this desktop to update. C13 acts on it.
-    UpdateRequested,
+    /// FR-14.28 — an admin asked this desktop to update, or (B56) the turn came free: who, `by`.
+    UpdateRequested(crate::update::UpdateBy),
     /// FR-20.82 — the org moved to its own server: the signed instruction, and the server's name.
     /// Only `repoint::verify` decides whether it is believed.
     Repoint { instruction: String, name: String },
@@ -411,9 +451,7 @@ fn connect_once(
             // `clockSkewMs` and an admin can SEE a till whose clock is wrong.
             Next::Beat => {
                 let now = chrono::Utc::now().to_rfc3339();
-                if let Err(e) = socket.send(Message::Text(
-                    serde_json::json!({ "type": "desktop:heartbeat", "clientTime": now }).to_string(),
-                )) {
+                if let Err(e) = socket.send(Message::Text(heartbeat(&now, window_word().as_ref()))) {
                     return (Outcome::Unreachable, format!("the heartbeat could not be sent: {e}"));
                 }
                 last_beat = Instant::now();
@@ -443,7 +481,10 @@ fn connect_once(
                         socket.close();
                         return (Outcome::Refused, "revoked".into());
                     }
-                    Some(Incoming::Update) => on_event(Event::UpdateRequested),
+                    Some(Incoming::Update(by)) => {
+                        update_requested(by);
+                        on_event(Event::UpdateRequested(by))
+                    }
                     // FR-20.82: the refusal (`org_moved`) and the close follow; the loop ends there.
                     Some(Incoming::Repoint { instruction, name }) => on_event(Event::Repoint { instruction, name }),
                     Some(Incoming::Moved { name }) => on_event(Event::Moved { name }),
@@ -470,7 +511,8 @@ pub enum Incoming {
     Authenticated,
     HeartbeatAck,
     Revoked(String),
-    Update,
+    /// `desktop:update`, and who sent it (#1416 mend 2): no `by` reads as `admin`.
+    Update(crate::update::UpdateBy),
     /// The server turned the credential down, with the code it gave (for the log).
     Refused(String),
     Repoint { instruction: String, name: String },
@@ -485,7 +527,7 @@ pub fn classify(text: &str) -> Option<Incoming> {
         "desktop:revoked" => Some(Incoming::Revoked(
             v.get("message").and_then(|m| m.as_str()).unwrap_or_default().to_string(),
         )),
-        "desktop:update" => Some(Incoming::Update),
+        "desktop:update" => Some(Incoming::Update(crate::update::UpdateBy::of_message(&v))),
         "desktop:repoint" => Some(Incoming::Repoint {
             instruction: v.get("instruction")?.as_str()?.to_string(),
             name: v.get("name").and_then(|m| m.as_str()).unwrap_or_default().to_string(),
@@ -741,7 +783,11 @@ mod tests {
             classify(r#"{"type":"desktop:revoked","message":"removed"}"#),
             Some(Incoming::Revoked("removed".into()))
         );
-        assert_eq!(classify(r#"{"type":"desktop:update"}"#), Some(Incoming::Update));
+        // #1416 mend 2: `by`; a hub from before it says none, which is an admin's request (FR-14.22).
+        use crate::update::UpdateBy;
+        assert_eq!(classify(r#"{"type":"desktop:update"}"#), Some(Incoming::Update(UpdateBy::Admin)));
+        assert_eq!(classify(r#"{"type":"desktop:update","by":"admin"}"#), Some(Incoming::Update(UpdateBy::Admin)));
+        assert_eq!(classify(r#"{"type":"desktop:update","by":"turn"}"#), Some(Incoming::Update(UpdateBy::Turn)));
         assert_eq!(
             classify(r#"{"type":"desktop:repoint","instruction":"a.b.c","node":"master-x","name":"Kasa"}"#),
             Some(Incoming::Repoint { instruction: "a.b.c".into(), name: "Kasa".into() })
@@ -833,5 +879,21 @@ mod tests {
         }
         assert!(handle.is_finished(), "the run did not exit after its stop flag was set");
         handle.join().unwrap();
+    }
+
+    /// B56 (row 40): the heartbeat says whether the till's window is open and since when, and a
+    /// change of it is what makes the shell report again.
+    #[test]
+    fn the_window_is_said_on_the_heartbeat_and_a_change_is_seen_once() {
+        let beat: serde_json::Value = serde_json::from_str(&heartbeat("2026-12-20T10:00:00Z", None)).unwrap();
+        assert!(beat.get("window").is_none(), "nothing to say before the shell has looked");
+        assert!(set_window_at(true, "2026-12-20T10:00:00Z"), "the first look is a change");
+        assert!(!set_window_at(true, "2026-12-20T10:00:05Z"), "still open: no new report");
+        assert_eq!(window_word().map(|w| w.since), Some("2026-12-20T10:00:00Z".into()), "since when it opened, not since the last look");
+        assert!(set_window_at(false, "2026-12-20T10:01:00Z"), "closed: report again");
+        let w = window_word();
+        let beat: serde_json::Value = serde_json::from_str(&heartbeat("2026-12-20T10:01:30Z", w.as_ref())).unwrap();
+        assert_eq!(beat["type"], "desktop:heartbeat");
+        assert_eq!(beat["window"], serde_json::json!({ "open": false, "since": "2026-12-20T10:01:00Z" }));
     }
 }

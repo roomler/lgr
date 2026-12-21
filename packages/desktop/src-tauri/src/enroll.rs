@@ -360,15 +360,74 @@ pub fn mint_token_within(server_url: &str, timeout: Duration) -> Result<String, 
 /// start path when it moved (`""`: none, Open LGR goes to `/`).
 ///
 /// lgr#999: `recovery`, when there is one, rides along; `recovery_received` says the hub has it.
+///
+/// B56 (#1287): and what every report carries for the turn (`extras`): its number, the till's window,
+/// the word of the turn to say, and since when a fetched version waits. `turn` in the answer is the
+/// hub's answer to that word.
+pub fn report_self_with(
+    server_url: &str,
+    app_version: &str,
+    serial_ports: &[String],
+    recovery: Option<&crate::update::RecoveryReport>,
+    extras: &crate::update::ReportExtras,
+) -> Result<SelfReported, EnrollError> {
+    report_self_within(server_url, app_version, serial_ports, recovery, extras, Duration::from_secs(20))
+}
+
+/// The report as it was before the turn, for the tests that need only its route.
+#[cfg(test)]
 pub fn report_self(
     server_url: &str,
     app_version: &str,
     serial_ports: &[String],
     recovery: Option<&crate::update::RecoveryReport>,
 ) -> Result<SelfReported, EnrollError> {
+    report_self_with(server_url, app_version, serial_ports, recovery, &crate::update::ReportExtras::default())
+}
+
+/// `report_self` with the report's own request on a deadline of the caller's: `installing` has 50
+/// seconds in all (row 89), a credential minted as built (20 seconds, tried twice at most) and the
+/// word's own 10.
+pub fn report_self_within(
+    server_url: &str,
+    app_version: &str,
+    serial_ports: &[String],
+    recovery: Option<&crate::update::RecoveryReport>,
+    extras: &crate::update::ReportExtras,
+    put_timeout: Duration,
+) -> Result<SelfReported, EnrollError> {
     let token = mint_token(server_url)?;
     let url = format!("{}/api/desktop/v1/self", server_url.trim_end_matches('/'));
+    let body = self_body(app_version, serial_ports, recovery, extras);
+    let res = crate::trust::desktop_headers(client_within(server_url, put_timeout)?.put(&url), server_url, &token)
+        .json(&body)
+        .send()?;
+    if !res.status().is_success() {
+        return Err(EnrollError("report_failed".into()));
+    }
 
+    let answer = res.json::<SelfResponse>().ok();
+    let recovery_received = answer.as_ref().is_some_and(SelfResponse::recovery_received);
+    let turn = answer.as_ref().and_then(|r| r.turn.clone());
+    // A hub from before #328 sends no assignment, and the record is left as it is.
+    let Some(assignment) = answer.and_then(|r| r.assignment) else {
+        return Ok(SelfReported { start_path: None, recovery_received, turn });
+    };
+    let dir = keystore::secure_dir().map_err(|_| EnrollError("no_secure_storage".into()))?;
+    // Written only when it changed (`keystore::update` compares), and on the record as it is now.
+    let mut moved = None;
+    keystore::update(&dir, |s| moved = refresh_assignment(s, assignment).1)
+        .map_err(|_| EnrollError("cannot_store_record".into()))?;
+    Ok(SelfReported { start_path: moved, recovery_received, turn })
+}
+
+/// The body of `PUT /self`.
+fn self_body(
+    app_version: &str,
+    serial_ports: &[String],
+    recovery: Option<&crate::update::RecoveryReport>,
+    extras: &crate::update::ReportExtras,
+) -> serde_json::Value {
     let mut body = serde_json::json!({
         "appVersion": app_version,
         "hostname": crate::settings::hostname(),
@@ -390,24 +449,26 @@ pub fn report_self(
     if let Some(r) = recovery {
         body["updateRecovery"] = serde_json::json!(r);
     }
+    extras.apply(&mut body);
+    body
+}
 
-    let res = crate::trust::desktop_headers(client(server_url)?.put(&url), server_url, &token).json(&body).send()?;
-    if !res.status().is_success() {
-        return Err(EnrollError("report_failed".into()));
+/// B56 (#1287): a question of the turn, `POST /api/desktop/v1/turn`, within `timeout` for each of its
+/// two requests. `Ok(None)`: the route is not there, a hub from before the turn, which gives no turn.
+pub fn turn_question(server_url: &str, question: &crate::update::Question, timeout: Duration) -> Result<Option<crate::update::TurnAnswer>, EnrollError> {
+    let token = mint_token_within(server_url, timeout)?;
+    let url = format!("{}/api/desktop/v1/turn", server_url.trim_end_matches('/'));
+    let res = crate::trust::desktop_headers(client_within(server_url, timeout)?.post(&url), server_url, &token)
+        .json(question)
+        .send()?;
+    if res.status().as_u16() == 404 {
+        return Ok(None);
     }
-
-    let answer = res.json::<SelfResponse>().ok();
-    let recovery_received = answer.as_ref().is_some_and(SelfResponse::recovery_received);
-    // A hub from before #328 sends no assignment, and the record is left as it is.
-    let Some(assignment) = answer.and_then(|r| r.assignment) else {
-        return Ok(SelfReported { start_path: None, recovery_received });
-    };
-    let dir = keystore::secure_dir().map_err(|_| EnrollError("no_secure_storage".into()))?;
-    // Written only when it changed (`keystore::update` compares), and on the record as it is now.
-    let mut moved = None;
-    keystore::update(&dir, |s| moved = refresh_assignment(s, assignment).1)
-        .map_err(|_| EnrollError("cannot_store_record".into()))?;
-    Ok(SelfReported { start_path: moved, recovery_received })
+    if !res.status().is_success() {
+        return Err(EnrollError("turn_failed".into()));
+    }
+    let v: serde_json::Value = res.json().map_err(|_| EnrollError("bad_response".into()))?;
+    crate::update::parse_turn_answer(&v).map(Some).ok_or_else(|| EnrollError("bad_response".into()))
 }
 
 /// What `report_self` learned.
@@ -417,6 +478,8 @@ pub struct SelfReported {
     pub start_path: Option<String>,
     /// lgr#999 — the hub has the update-recovery report that was sent, and it may be forgotten here.
     pub recovery_received: bool,
+    /// B56 — the hub's answer to the word of the turn the report carried.
+    pub turn: Option<crate::update::WordAck>,
 }
 
 /// lgr#999 — the crash loop of the running build, said by the start guard before the app starts,
@@ -425,10 +488,13 @@ pub struct SelfReported {
 ///
 /// `true` when the hub has it. A hub from before #999 drops the field it does not know and answers
 /// without the acknowledgement, and the report is then kept for presence to send again.
+///
+/// B56: `seq`, the report's number, kept across starts (row 93), as every report carries it.
 pub fn report_recovery(
     server_url: &str,
     app_version: &str,
     report: &crate::update::RecoveryReport,
+    seq: u64,
     timeout: Duration,
 ) -> Result<bool, EnrollError> {
     let token = mint_token_within(server_url, timeout)?;
@@ -437,6 +503,7 @@ pub fn report_recovery(
         "appVersion": app_version,
         "clientTime": chrono::Utc::now().to_rfc3339(),
         "updateRecovery": report,
+        "seq": seq,
     });
     let res = crate::trust::desktop_headers(client_within(server_url, timeout)?.put(&url), server_url, &token)
         .json(&body)
@@ -455,6 +522,9 @@ struct SelfResponse {
     /// lgr#999 — `"received"` once the hub has the `updateRecovery` that came with the report.
     #[serde(default, rename = "updateRecovery")]
     update_recovery: Option<String>,
+    /// B56 — the hub's answer to the word of the turn (`{ step, turn, ack, acted }`).
+    #[serde(default)]
+    turn: Option<crate::update::WordAck>,
 }
 
 impl SelfResponse {
@@ -745,5 +815,28 @@ mod tests {
         assert_eq!(v["kind"], "no_rollback_kept");
         assert_eq!((v["version"].as_str(), v["fallback"].as_str()), (Some("1.1.0"), Some("1.0.0")));
         assert_eq!((v["failedStarts"].as_u64(), v["reason"].as_str(), v["at"].as_i64()), (Some(0), Some("not_served"), Some(1_800_000_000)));
+    }
+
+    /// B56 (#1287): the report carries its number, the window, the word of the turn and the wait,
+    /// and the hub's answer to the word is read from `turn`.
+    #[test]
+    fn a_report_carries_the_turn_and_its_answer_is_read() {
+        let extras = crate::update::ReportExtras {
+            seq: 42,
+            window: Some(crate::update::WindowWord { open: true, since: "2026-12-20T10:00:00Z".into() }),
+            turn: Some(crate::update::TurnWord::started("T1", "1.2.3")),
+            update_wait: None,
+        };
+        let body = self_body("1.2.3", &[], None, &extras);
+        assert_eq!(body["seq"], 42);
+        assert_eq!(body["window"]["open"], true);
+        assert_eq!(body["turn"], serde_json::json!({ "step": "started", "turn": "T1", "version": "1.2.3" }));
+        assert!(body["updateWait"].is_null());
+        let answer: SelfResponse =
+            serde_json::from_str(r#"{"ok":true,"turn":{"step":"started","turn":"T1","ack":true,"acted":false}}"#).unwrap();
+        let ack = answer.turn.unwrap();
+        assert!(crate::update::TurnWord::started("T1", "1.2.3").acknowledged_by(&ack));
+        let older: SelfResponse = serde_json::from_str(r#"{"ok":true}"#).unwrap();
+        assert!(older.turn.is_none(), "a hub from before the turn answers no word");
     }
 }

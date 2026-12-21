@@ -11,14 +11,26 @@
       <v-btn variant="text" @click="hideSnackbar">{{ $t('shell.common.close') }}</v-btn>
     </template>
   </v-snackbar>
+  <!-- B56 (#1287): the notice of an install in its turn, with Not now. -->
+  <v-dialog :model-value="!!notice" persistent max-width="440" data-notice="update">
+    <v-card v-if="notice">
+      <v-card-title>{{ $t('shell.notice.title') }}</v-card-title>
+      <v-card-text>{{ $t('shell.notice.body', { version: notice.version, seconds: left }) }}</v-card-text>
+      <v-card-actions>
+        <v-spacer />
+        <v-btn variant="flat" color="primary" data-action="not-now" @click="notNow">{{ $t('shell.notice.notNow') }}</v-btn>
+      </v-card-actions>
+    </v-card>
+  </v-dialog>
 </template>
 
 <script setup lang="ts">
-import { onMounted } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
-import { onViewRequested, reportReady, takePendingDeepLink, takePendingView, getSettings } from './shell'
+import { onViewRequested, reportReady, takePendingDeepLink, takePendingView, getSettings, onUpdateNotice, updateNotice, updateNotNow } from './shell'
+import type { UpdateNotice } from './shell'
 import { resolveLocale } from './plugins/i18n'
 import { useShellState } from './composables/useShellState'
 
@@ -27,11 +39,44 @@ const router = useRouter()
 const { locale } = useI18n()
 const { pendingDeepLink } = useShellState()
 
+// B56: the notice counts down its seconds; *Not now* puts the install off.
+const notice = ref<UpdateNotice | null>(null)
+const left = ref(0)
+let tick: ReturnType<typeof setInterval> | undefined
+function showNotice(n: UpdateNotice) {
+  notice.value = n
+  left.value = n.seconds
+  clearInterval(tick)
+  tick = setInterval(() => {
+    left.value = Math.max(0, left.value - 1)
+  }, 1000)
+}
+function hideNotice() {
+  notice.value = null
+  clearInterval(tick)
+}
+async function notNow() {
+  try {
+    await updateNotNow()
+  } catch {
+    /* an older shell, with no Not now: the notice runs out, as it would have */
+  }
+  hideNotice()
+}
+
 onMounted(async () => {
   // ⚠ First, and before anything that could fail: this line in the log is what distinguishes
   // "the page never rendered" from "the app never started" (FR-14.10), and a blank window looks
   // identical either way to whoever reports it.
   await reportReady()
+
+  onUpdateNotice(showNotice, hideNotice)
+  try {
+    const up = await updateNotice()
+    if (up) showNotice({ version: up, seconds: 10 })
+  } catch {
+    /* an older shell has no notice to show */
+  }
 
   // ⚠ The stored choice wins; an empty `locale` means follow the OS, which the i18n instance
   // already did at construction. Doing this here rather than in `main.ts` keeps the mount
