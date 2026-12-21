@@ -43,6 +43,16 @@ export const NEW_UNIQUE_INDEXES: readonly NewUniqueIndex[] = [
     release: 'same-rule',
     why: 'one turn per org over the records that keep one (B56 mend 2): a collection the version before never writes',
   },
+  // FR-35: deliveries and their certificates are collections the version before never writes.
+  { model: 'Delivery', key: { orgId: 1, number: 1 }, release: 'same-rule', why: 'one delivery per DEL number: a collection the version before never writes' },
+  { model: 'Delivery', key: { orgId: 1, pppNumber: 1 }, release: 'same-rule', why: 'one delivery per PPP: a collection the version before never writes' },
+  {
+    model: 'Delivery',
+    key: { orgId: 1, invoiceId: 1, migrated: 1 },
+    release: 'same-rule',
+    why: 'one delivery made from a document\'s old companion numbers (R7): a collection the version before never writes',
+  },
+  { model: 'DeliveryCertificate', key: { orgId: 1, number: 1 }, release: 'same-rule', why: 'one certificate per CERT number: a collection the version before never writes' },
 ]
 
 /**

@@ -160,6 +160,15 @@ export interface IOrg extends Document {
        */
       autoClose?: { enabled?: boolean; time?: string }
     }
+    /** The invoicing app's own settings. */
+    invoicing?: {
+      /**
+       * FR-35 R6: the payment methods (`IInvoice.paymentMethod` keys) whose documents must be delivered. Shown, never
+       * blocking: such a document not fully delivered is marked on the lists and the form. UNSET reads as
+       * `['bank_transfer']` (`config/deliveries#deliveryRequiredMethodsOf`); an empty list names none.
+       */
+      deliveryRequiredPaymentMethods?: string[]
+    }
     /**
      * FR-27 (#529): which model decided access, as last switched (`legacy`, `shadow`, `roles`). Read by nothing since
      * P3-2: every org is decided by its people's roles, and P3-6 removed the legacy model and shadow mode.
@@ -352,6 +361,11 @@ const orgSchema = new Schema<IOrg>(
           enabled: Boolean,
           time: { type: String, match: /^([01]\d|2[0-3]):[0-5]\d$/ },
         },
+      },
+      // FR-35 R6. ⚠ `default: undefined`: an array path defaults to `[]`, which would read as "none required" on every
+      // org that never chose, where unset means the default (`['bank_transfer']`).
+      invoicing: {
+        deliveryRequiredPaymentMethods: { type: [String], default: undefined },
       },
       // FR-27: unset is `legacy`.
       access: {

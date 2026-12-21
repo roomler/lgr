@@ -22,7 +22,7 @@ import type { FormLoad } from './load'
 export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormLines, load: FormLoad, opts: UseDocumentFormOptions) {
   const {
     config, t, route, router, appStore, feedback, showSuccess, isEdit, loading, form, baseCurrency, formRef, issueDateRef,
-    partyRef, grColumnsVisible, payMethodMemory, markSaved, printNote, companionNote, isDirtyNow,
+    partyRef, grColumnsVisible, payMethodMemory, markSaved, printNote, companionNote, isDirtyNow, documentChanged,
   } = s
   const { totals } = totalsPart
   const { showPlaceOfDeal } = lines
@@ -125,6 +125,7 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
       }
       markSaved()
       feedback.succeeded()
+      documentChanged.value = false
       // FR-22.26: the method a new document was saved with is where the next one starts. Editing an
       // older document changes nothing about the next.
       if (created) payMethodMemory?.write(form.paymentMethod || '')
@@ -142,6 +143,8 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
       await loadDocument()
       return id
     } catch (e: any) {
+      // FR-35: a delivery changed the document while it was edited; the refusal says so, and the form offers a reload.
+      if (e?.response?.status === 409 && e.response.data?.code === 'document_changed') documentChanged.value = true
       // A receipt's refusal in its own words (FR-23); a stock refusal in the user's language (#168, FR-22.61: an
       // invoice made from a stock note keeps its quantities); any other as the server said it. Said at the top of the
       // form, where it stays until it is closed or the next save succeeds (FR-31.8).

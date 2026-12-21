@@ -20,6 +20,11 @@ import { sessionFor } from 'services/biz/auth.service'
  * not a conversion.
  *
  * Prints are asked for as Excel: the same route and the same numbering as the PDF, with no browser to launch.
+ *
+ * ⚠ FR-35 (R2): a sales invoice, credit note or debit note has its protocols and certificates by its deliveries
+ * (`deliveries.flow.test.ts`). This print reprints a number such a document already has and issues none there (409
+ * `companion_by_delivery`); the documents it still numbers are the proforma, the offer and the cash sale, so the
+ * numbering here is a proforma's.
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
 
@@ -69,7 +74,7 @@ async function world() {
   const print = (id: string, kind: 'certificate' | 'ppprotocol', token: string = admin.token) =>
     call('GET', `/invoicing/export/${id}?format=xlsx&doc=${kind}&locale=bg`, undefined, token)
   const invoice = (overrides: Record<string, unknown> = {}) =>
-    createTestInvoice(org._id, contact._id, { status: 'sent', ...overrides } as any)
+    createTestInvoice(org._id, contact._id, { status: 'sent', type: 'proforma', invoiceNumber: `PRF-${Math.random().toString(36).slice(2, 10)}`, ...overrides } as any)
   const stored = async (id: unknown) => {
     const doc = await Invoice.findById(id).lean().exec() as any
     return { certificate: doc?.certificateNumber ?? null, ppprotocol: doc?.ppProtocolNumber ?? null }
@@ -177,7 +182,7 @@ describe('nothing but a first print gives a document a companion number', () => 
   it('a new document starts without one, even when its body names one (a copy of a printed document)', async () => {
     const w = await world()
     const res = await w.call('POST', '/invoices', {
-      type: 'invoice', direction: 'outgoing', contactId: String(w.contact._id), issueDate: new Date().toISOString().slice(0, 10), currency: 'EUR',
+      type: 'proforma', direction: 'outgoing', contactId: String(w.contact._id), issueDate: new Date().toISOString().slice(0, 10), currency: 'EUR',
       lines: [{ description: 'Service', quantity: 1, unit: 'pcs', unitPrice: 10, taxRate: 20 }],
       subtotal: 10, taxTotal: 2, total: 12,
       certificateNumber: cert(7), ppProtocolNumber: ppp(7),
@@ -192,7 +197,7 @@ describe('nothing but a first print gives a document a companion number', () => 
 
   it('an invoice made from a printed proforma gets numbers of its own, never the proforma\'s', async () => {
     const w = await world()
-    const proforma = await w.invoice({ type: 'proforma', invoiceNumber: `PRF-${Date.now()}` })
+    const proforma = await w.invoice()
     expect((await w.print(String(proforma._id), 'certificate')).number).toBe(cert(1))
 
     const converted = await w.call('POST', `/invoices/${proforma._id}/convert`, {})
@@ -201,7 +206,10 @@ describe('nothing but a first print gives a document a companion number', () => 
     expect(invoiceId).toBeTruthy()
 
     expect(await w.stored(invoiceId)).toEqual({ certificate: null, ppprotocol: null })
-    expect((await w.print(String(invoiceId), 'certificate')).number).toBe(cert(2))
+    // FR-35: the invoice's certificates are its deliveries'; this print issues it none.
+    const refused = await w.print(String(invoiceId), 'certificate')
+    expect([refused.status, refused.json?.code]).toEqual([409, 'companion_by_delivery'])
+    expect(await w.drawn('certificate')).toBe(1)
     expect((await w.stored(proforma._id)).certificate).toBe(cert(1))
   }, 60_000)
 })
@@ -209,10 +217,9 @@ describe('nothing but a first print gives a document a companion number', () => 
 describe('the invoices list', () => {
   it('a row carries the numbers its „Свързани документи" cell links, and a row never printed carries none', async () => {
     const w = await world()
-    const printed = await w.invoice()
-    await w.print(String(printed._id), 'certificate')
-    await w.print(String(printed._id), 'ppprotocol')
-    const plain = await w.invoice()
+    // An invoice printed before FR-35: its numbers stay on it, and the row carries them.
+    const printed = await w.invoice({ type: 'invoice', invoiceNumber: `INV-${Date.now()}`, certificateNumber: cert(1), ppProtocolNumber: ppp(1) })
+    const plain = await w.invoice({ type: 'invoice', invoiceNumber: `INV-${Date.now()}-2` })
 
     // As the list asks: rows, not documents (FR-30.7).
     const res = await w.call('GET', '/invoices?fields=list&direction=outgoing&types=invoice,credit_note,debit_note&size=50')
@@ -223,6 +230,6 @@ describe('the invoices list', () => {
     expect([row(printed._id)?.certificateNumber, row(printed._id)?.ppProtocolNumber]).toEqual([cert(1), ppp(1)])
     expect([row(plain._id)?.certificateNumber ?? null, row(plain._id)?.ppProtocolNumber ?? null]).toEqual([null, null])
     // Listing them drew nothing.
-    expect([await w.drawn('certificate'), await w.drawn('ppprotocol')]).toEqual([1, 1])
+    expect([await w.drawn('certificate'), await w.drawn('ppprotocol')]).toEqual([0, 0])
   }, 60_000)
 })

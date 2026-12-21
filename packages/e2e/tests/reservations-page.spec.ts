@@ -90,11 +90,11 @@ test.describe('Reservations get a screen (FR-22.37)', () => {
     // #1264 (owner, 2026-12-15): made on the list, it stays there, read again, the new reservation in it. Its number
     // opens its page (it opened that page at once, FR-22.35).
     await expect(dialog).toBeHidden()
-    await expect(page).toHaveURL(/\/invoicing\/reservations(\?|$)/)
+    await expect(page).toHaveURL(/\/orders\/reservations(\?|$)/)
     const row = page.locator('tbody tr').filter({ hasText: w.product.sku })
     await expect(row).toHaveCount(1, { timeout: 15000 })
     await row.getByRole('link').first().click()
-    await page.waitForURL(/\/invoicing\/reservations\/[0-9a-f]{24}$/)
+    await page.waitForURL(/\/orders\/reservations\/[0-9a-f]{24}$/)
     await expect(page.getByRole('link', { name: sent.orderNumber })).toBeVisible()
     await expect(page.getByRole('link', { name: ordi.orderNumber })).toBeVisible()
     await expect(page.getByTestId('reservation-history')).toContainText('Created')
@@ -186,7 +186,7 @@ test.describe('Reservations get a screen (FR-22.37)', () => {
     await page.getByTestId('new-document-menu').click()
     await page.getByTestId('new-document-list').locator('.v-list-item').filter({ hasText: 'Reservation' }).click()
     await expect(page.getByTestId('reservation-create')).toBeVisible()
-    await expect(page).toHaveURL(/\/invoicing\/reservations(\?(?!.*new=)|$)/)
+    await expect(page).toHaveURL(/\/orders\/reservations(\?(?!.*new=)|$)/)
   })
 })
 

@@ -13,8 +13,11 @@ export const productHref = (id: unknown) => (isId(id) ? `/inventory/products/${i
 
 export const movementHref = (id: unknown) => (isId(id) ? `/inventory/movements/${id}` : undefined)
 
-/** An outgoing order (ORDO, the `Order` the order sheet reads). `/invoicing/orders/<id>` is no route: its form is. */
-export const orderHref = (id: unknown) => (isId(id) ? `/invoicing/orders/${id}/edit` : undefined)
+/**
+ * An outgoing order (ORDO, the `Order` the order sheet reads), in the Orders & Deliveries app (FR-35).
+ * `/orders/supplier-orders/<id>` is no route: its form is.
+ */
+export const orderHref = (id: unknown) => (isId(id) ? `/orders/supplier-orders/${id}/edit` : undefined)
 
 export const invoiceHref = (id: unknown) => (isId(id) ? `/invoicing/invoices/${id}/edit` : undefined)
 

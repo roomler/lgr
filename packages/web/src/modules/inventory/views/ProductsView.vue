@@ -211,7 +211,7 @@ function onOrderCreated(result: { kind: 'supplier' | 'customer'; order: { _id: s
   selection.clear()
   if (result.skipped.length) showSnackbar(t('productOrders.dialog.skipped', { n: result.skipped.length }), 'warning')
   // FR-22.35: the new draft opens; its number does not live only in a snackbar.
-  void router.push(result.kind === 'supplier' ? '/invoicing/orders/' + result.order._id + '/edit' : '/invoicing/internal-orders/' + result.order._id + '/edit')
+  void router.push(result.kind === 'supplier' ? '/orders/supplier-orders/' + result.order._id + '/edit' : '/orders/customer-orders/' + result.order._id + '/edit')
 }
 
 // FR-22.46 (#4.1): stock before unit, and what is reserved and on order right after the stock.

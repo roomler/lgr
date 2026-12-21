@@ -234,4 +234,22 @@ export interface PrintChoice {
   mode: 'compact' | 'detailed'
   columns?: string[]
   companions?: string[]
+  /** FR-35: on a document delivered by deliveries, what its Print dialog chose of them (`PrintDeliveryChoice`). */
+  delivery?: PrintDeliveryChoice
+}
+
+/**
+ * FR-35: the Print dialog of an invoice, a credit or a debit note. In place of the document's one CERT/PPP: a new
+ * delivery with its PPP (optionally a CERT over it), printed with the document, and the existing ones to print again.
+ */
+export interface PrintDeliveryChoice {
+  /** Make a delivery and print its PPP. */
+  create: boolean
+  /** Its quantities by document line (`lineId`); null: all that remains when it is made (a document issued by this print). */
+  quantities: Record<string, number> | null
+  /** And a certificate over it, printed too. */
+  withCertificate: boolean
+  /** Existing deliveries (their PPP) and certificates to print again. */
+  reprintDeliveries: string[]
+  reprintCertificates: string[]
 }

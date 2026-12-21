@@ -2,22 +2,23 @@ import { Elysia, t } from 'elysia'
 import { grantOf } from 'services/biz/access/evaluate'
 import { kindOfDocument, readsKind } from 'config/access'
 import { QTY_DECIMALS, roundPrice, roundTo } from 'config/price-precision'
-import { documentSigners } from 'config/document-signers'
+import { inDeliveryScope } from 'config/deliveries'
+import { legacyCompanionSource } from 'services/biz/deliveries/delivery-read.service'
 import { assertHomeIsHere, HomeElsewhereError } from 'db/home/home'
 import { AppAuthService } from '../auth/app-auth.service.js'
-import { Invoice, Contact, Org, Product } from 'db/models'
+import { Invoice, Org, Product } from 'db/models'
 import { generateInvoicingListXLSX, type InvoiceExportRow } from 'reporting/excel/invoicing-list.excel'
 import { generateInvoicingListPDF } from 'reporting/pdf/invoicing-list.pdf'
 import { generateCashAggXLSX, CASH_AGG_KEYS, type CashAggRow, type CashAggSection } from 'reporting/excel/cash-agg.excel'
 import { generateCashAggPDF } from 'reporting/pdf/cash-agg.pdf'
 import { generateInvoicingSingleXLSX } from 'reporting/excel/invoicing-single.excel'
 import { generateInvoicePDF, HEADER_NOTE_MAX } from 'reporting/pdf/invoice.pdf'
-import { generateCompanionDocPDF, type CompanionDocData } from 'reporting/pdf/companion-doc.pdf'
+import { generateCompanionDocPDF } from 'reporting/pdf/companion-doc.pdf'
 import { generateCompanionDocXLSX } from 'reporting/excel/companion-doc.excel'
 import { billMovementsPrint } from 'services/biz/stock-movement-print.service'
-import { personNameOf } from 'services/biz/creator-name'
 import { docTitleFor, exportI18n } from 'reporting/i18n'
-import { sourceDocLabel } from 'reporting/companion-doc.i18n'
+import { buildCompanionData } from '../lib/companion-data.js'
+export { buildCompanionData }
 import { getNextCompanionNumber, companionNumberField, buildPaymentMethodFilter, type CompanionDocKind } from './invoice.controller.js'
 import { chooseListSort, putsDraftsFirst } from 'config/list-sorts'
 import { orderedListIds, sortOf } from 'services/biz/document/document-list'
@@ -321,73 +322,6 @@ async function ensureCompanionNumber(orgId: string, invoice: any, kind: Companio
   // Lost the race — another print already stored a number; use theirs and drop ours.
   const current = await Invoice.findById(invoice._id, { [field]: 1 }).lean()
   return (current as any)?.[field] || allocated
-}
-
-function partyFromContact(contact: any, invoice: any) {
-  const addr = contact?.addresses?.find((a: any) => a.isDefault) || contact?.addresses?.[0] || invoice?.billingAddress
-  const name = contact
-    ? (contact.companyName || [contact.firstName, contact.lastName].filter(Boolean).join(' '))
-    : ''
-  return {
-    name: name || '',
-    city: addr?.city || '',
-    address: [addr?.street, addr?.street2].filter(Boolean).join(' '),
-    taxId: contact?.taxId || contact?.vatNumber || '',
-  }
-}
-
-function partyFromOrg(org: any) {
-  const addr = org?.addresses?.find((a: any) => a.isDefault) || org?.addresses?.[0]
-  return {
-    name: org?.name || '',
-    city: addr?.city || '',
-    address: addr?.street || '',
-    taxId: org?.taxNumber || org?.vatNumber || '',
-  }
-}
-
-/**
- * What a companion document prints, from its invoice. „Съставил" is the invoice's creator by the name they carry now,
- * or the name an import carried in (`config/document-signers`). Exported for the tests, which read it without Chromium.
- */
-export async function buildCompanionData(
-  orgId: string,
-  invoice: any,
-  kind: CompanionDocKind,
-  locale: string,
-  number: string,
-): Promise<CompanionDocData> {
-  const [contact, org, creator] = await Promise.all([
-    invoice.contactId ? Contact.findOne({ _id: invoice.contactId, orgId }).lean() : null,
-    Org.findById(orgId).lean(),
-    personNameOf(orgId, invoice.createdBy),
-  ])
-
-  return {
-    kind,
-    number,
-    date: invoice.issueDate,
-    recipient: partyFromContact(contact, invoice),
-    supplier: partyFromOrg(org),
-    // Service lines (no product) still belong on a handover protocol, so nothing is filtered out.
-    lines: (invoice.lines || []).map((l: any) => ({
-      name: l.description,
-      unit: l.unit || '',
-      quantity: Number(l.quantity || 0),
-    })),
-    sourceDocs: [{
-      label: sourceDocLabel(invoice.type, locale),
-      number: invoice.invoiceNumber,
-      date: invoice.issueDate,
-    }],
-    preparedBy: documentSigners(invoice, creator).preparedBy,
-    // Typed on the document, printed in the "Допълнителна информация" block of both companions.
-    additionalInfo: invoice.companionNote || '',
-    footerText: orgFooterLine(org),
-    // Same letterhead the invoice form prints; the generator falls back to the bundled asset.
-    logo: (await getOrgLogoDataUri(orgId)) ?? (org as any)?.logo,
-    locale,
-  }
 }
 
 // ── „Print Stock Movement" of a supplier bill: the goods receipts it booked (`stock-movement-print.service`) ──
@@ -795,20 +729,34 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
         // Allocating the number mutates the invoice, so a read-only role (nra_auditor) may only
         // reprint a companion whose number already exists.
         const existingNumber = (invoice as any)[companionNumberField(kind)]
+        // FR-35 (R2): a sales invoice, credit note or debit note has its protocols and certificates by its deliveries
+        // (`invoicing/deliveries`). This print still reprints a number it already has (R7 kept them on the migrated
+        // delivery and certificate), and issues none.
+        if (!existingNumber && inDeliveryScope(invoice)) {
+          return status(409, {
+            code: 'companion_by_delivery',
+            message: 'This document\'s handover protocols and certificates are issued with its deliveries: create a delivery to print one.',
+          })
+        }
         if (!existingNumber && !canWrite(user)) {
           return status(403, { message: 'Issuing a new companion document number requires write permission' })
         }
 
+        // FR-35 (R7): a number a delivery (a certificate) keeps prints as that delivery's PPP (that certificate's CERT):
+        // its own lines and quantities, never the document's lines as they are now.
+        const kept = existingNumber && inDeliveryScope(invoice) ? await legacyCompanionSource(orgId, id, kind, String(existingNumber), locale) : null
         let number: string
         try {
-          number = await ensureCompanionNumber(orgId, invoice, kind)
+          number = kept ? kept.number : await ensureCompanionNumber(orgId, invoice, kind)
         } catch (e) {
           if (e instanceof HomeElsewhereError) {
             return status(409, { code: 'org_home_elsewhere', message: 'This document has no companion number yet, and numbers are issued only on the server that is this organization\'s home.' })
           }
           throw e
         }
-        const data = await buildCompanionData(orgId, invoice, kind, locale, number)
+        const data = kept
+          ? await buildCompanionData(orgId, kept.invoice, kept.kind, locale, kept.number, kept.over)
+          : await buildCompanionData(orgId, invoice, kind, locale, number)
         const companionFilename = `${(invoice as any).invoiceNumber}-${kind}.${format}`
         set.headers['x-document-number'] = encodeURIComponent(number) // the number every reprint keeps: the page names the file by it
         if (format === 'xlsx') {

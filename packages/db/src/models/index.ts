@@ -71,6 +71,8 @@ export {
 export { Order, type IOrder, type IOrderSupplierGroup, type IOrderLine, type IOrderAllocation, type IOrderReservation } from './order.model.js'
 export { InternalOrder, type IInternalOrder, type IInternalOrderLine } from './internal-order.model.js'
 export { Reservation, type IReservation } from './reservation.model.js'
+export { Delivery, type IDelivery, type IDeliveryLine } from './delivery.model.js'
+export { DeliveryCertificate, type IDeliveryCertificate } from './delivery-certificate.model.js'
 export { SupplierProductAlias, normalizeAlias, type ISupplierProductAlias } from './supplier-product-alias.model.js'
 export { PaymentOrder, type IPaymentOrder } from './payment-order.model.js'
 export { CashOrder, type ICashOrder } from './cash-order.model.js'

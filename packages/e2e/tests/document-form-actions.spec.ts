@@ -75,7 +75,7 @@ test.describe('Document form: one list of actions, under the title and at the fo
     await expect(page.locator(NUMBER)).toHaveText(invoice.number, { timeout: 15000 })
 
     // What it can still change, what follows from it, then how it goes out. No Import once issued.
-    await expectBars(page, ['save', 'payment', 'credit-note', 'debit-note', 'attach', 'email', 'print'])
+    await expectBars(page, ['save', 'payment', 'credit-note', 'debit-note', 'attach', 'email', 'print', 'deliveries'])
 
     for (const bar of [headerBar(page), bottomBar(page)]) {
       await expect(bar.locator('[data-action="save"]').getByRole('button', { name: 'Save', exact: true })).toBeEnabled()
@@ -122,14 +122,14 @@ test.describe('Document form: one list of actions, under the title and at the fo
     await page.setViewportSize({ width: 1920, height: 900 })
     await page.goto(`/invoicing/invoices/${invoice.id}/edit`)
     await expect(page.locator(NUMBER)).toHaveText(invoice.number, { timeout: 15000 })
-    await expectBars(page, ['save', 'payment', 'credit-note', 'debit-note', 'attach', 'email', 'print'])
+    await expectBars(page, ['save', 'payment', 'credit-note', 'debit-note', 'attach', 'email', 'print', 'deliveries'])
     await expect.poll(() => iconOnlyKeys(headerBar(page))).toEqual([])
     await expect.poll(() => iconOnlyKeys(bottomBar(page))).toEqual([])
 
     // Narrow: the bars stay one line, and labels go in the order of how rarely the action is used.
     // Save and the payment never give theirs up.
     await page.setViewportSize({ width: 1000, height: 900 })
-    const givesUp = ['attach', 'debit-note', 'credit-note', 'email', 'print']
+    const givesUp = ['attach', 'debit-note', 'credit-note', 'deliveries', 'email', 'print']
     for (const bar of [headerBar(page), bottomBar(page)]) {
       await expect.poll(async () => (await iconOnlyKeys(bar)).length, { timeout: 10000 }).toBeGreaterThan(0)
       await expect.poll(() => isOneLine(bar)).toBe(true)
@@ -207,10 +207,9 @@ test.describe('„Issue and print" asks how to print first', () => {
     await expect(dialog.getByRole('radio', { name: /excel/i })).toBeVisible()
     await expect(dialog.getByRole('radio', { name: /compact/i })).toBeVisible()
     await expect(dialog.getByRole('radio', { name: /detailed/i })).toBeVisible()
-    await expect(dialog).toContainText('Additional documents')
-    await expect(dialog).toContainText('Each selected document is downloaded as a separate file, in the chosen format.')
-    await expect(dialog.getByRole('checkbox', { name: /declaration of conformity/i })).toBeVisible()
-    await expect(dialog.getByRole('checkbox', { name: /handover/i })).toBeVisible()
+    // FR-35: an invoice's protocol and certificate are its deliveries': the dialog offers a delivery, not the old boxes.
+    await expect(dialog).not.toContainText('Additional documents')
+    await expect(dialog.getByTestId('print-delivery-create').locator('input')).not.toBeChecked()
     // The button that finishes the job says what it will do.
     await expect(dialog.getByTestId('export-confirm')).toHaveText(/issue and print/i)
 
@@ -269,7 +268,8 @@ test.describe('„Issue and print" asks how to print first', () => {
     const dialog = printDialog(page)
     await expect(dialog).toBeVisible()
     await dialog.getByRole('radio', { name: /excel/i }).check()
-    await dialog.getByRole('checkbox', { name: /declaration of conformity/i }).check()
+    await dialog.getByTestId('print-delivery-create').locator('input').check()
+    await dialog.getByTestId('print-delivery-with-cert').locator('input').check()
     await dialog.getByTestId('export-confirm').click()
 
     // The dialog has said its part; what issuing asks is asked over the form.
@@ -277,30 +277,33 @@ test.describe('„Issue and print" asks how to print first', () => {
     await answerIssuePayment(page)
 
     // Printed as the dialog said, and only then the invoices list (#1264): the print is not lost by the move. The
-    // invoice and the document ticked with it, each a file, in Excel.
-    await expect.poll(() => downloads.length, { timeout: 60000 }).toBe(2)
+    // invoice, the delivery's protocol and the certificate over it, each a file, in Excel.
+    await expect.poll(() => downloads.length, { timeout: 60000 }).toBe(3)
     await page.waitForURL(/\/invoicing\/invoices(\?|$)/, { timeout: 20000 })
 
-    // Issued: a number of the issued series, and no longer a draft. The declaration is named by its own number, the
-    // one its first print gave it and every reprint keeps.
+    // Issued: a number of the issued series, and no longer a draft. The protocol and the declaration are named by their
+    // own numbers, the delivery's (FR-35).
     const session = await apiLogin()
     const issued = (await apiGet(session, `/invoices/${draft.id}`)).invoice
     expect(issued.status).not.toBe('draft')
     const number = issued.invoiceNumber as string
     expect(number).not.toMatch(/^DRF-/)
-    const certificate = issued.certificateNumber
+    const delivered = await apiGet(session, `/invoices/${draft.id}/deliveries`)
+    expect(delivered.deliveryStatus).toBe('full')
+    const ppp = delivered.deliveries[0].pppNumber as string
+    const certificate = delivered.certificates[0].number as string
     expect(certificate).toMatch(/^CERT-\d{4}-\d{5}$/)
-    expect(downloads.map((d) => d.suggestedFilename())).toEqual([`${number}.xlsx`, `${certificate}.xlsx`])
+    expect(downloads.map((d) => d.suggestedFilename())).toEqual([`${number}.xlsx`, `${ppp}.xlsx`, `${certificate}.xlsx`])
 
     // Opened again, it offers what an issued invoice offers, in both bars.
     await page.goto(`/invoicing/invoices/${draft.id}/edit`)
     await expect(page.locator(NUMBER)).toHaveText(number, { timeout: 15000 })
-    await expectBars(page, ['save', 'payment', 'credit-note', 'debit-note', 'attach', 'email', 'print'])
+    await expectBars(page, ['save', 'payment', 'credit-note', 'debit-note', 'attach', 'email', 'print', 'deliveries'])
 
     // Plain Print is still one click, and starts from what was just chosen: Excel, and no companion.
     await page.getByTestId('print-now').click()
-    await expect.poll(() => downloads.length, { timeout: 30000 }).toBe(3)
-    expect(downloads[2].suggestedFilename()).toBe(`${number}.xlsx`)
+    await expect.poll(() => downloads.length, { timeout: 30000 }).toBe(4)
+    expect(downloads[3].suggestedFilename()).toBe(`${number}.xlsx`)
 
     // „Print with options…" is the same dialog, for a print alone: it downloads, and issues nothing.
     await page.getByTestId('print-options').click()
@@ -308,11 +311,12 @@ test.describe('„Issue and print" asks how to print first', () => {
     await expect(dialog.getByTestId('export-confirm')).toHaveText(/^\s*download\s*$/i)
     await expect(dialog.getByRole('radio', { name: /excel/i })).toBeChecked()
     await expect(dialog.getByTestId('export-columns-toggle')).toHaveAttribute('aria-expanded', 'false')
-    // A companion is asked for each time, never carried over.
-    await expect(dialog.getByRole('checkbox', { name: /declaration of conformity/i })).not.toBeChecked()
+    // Nothing remains to deliver, so no delivery is offered; what was made is offered to print again.
+    await expect(dialog.getByTestId('print-delivery-create')).toHaveCount(0)
+    await expect(dialog.getByTestId(`print-reprint-${ppp}`)).toBeVisible()
     await dialog.getByTestId('export-cancel').click()
     await expect(dialog).toBeHidden()
-    expect(downloads).toHaveLength(3)
+    expect(downloads).toHaveLength(4)
   })
 
   test('a proforma is issued and printed the same way, with no payment question', async ({ page }) => {

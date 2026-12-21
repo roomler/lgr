@@ -1,5 +1,6 @@
 <template>
   <ListScaffold
+    grid-id="invoicing.orders"
     :title="$t('nav.externalOrders')"
     :subtitle="$t('nav.externalOrdersHint')"
     :headers="headers"
@@ -14,7 +15,7 @@
     @update:options="onUpdateOptions"
   >
     <template #actions>
-      <CreateButton :label="$t('invoicing.newOrder')" :to="{ name: 'invoicing.orders.new' }" />
+      <CreateButton :label="$t('invoicing.newOrder')" :to="{ name: 'orders.supplier.new' }" />
     </template>
 
     <template #filters>
@@ -35,7 +36,7 @@
     </template>
 
     <template #empty-actions>
-      <CreateButton :label="$t('invoicing.newOrder')" :to="{ name: 'invoicing.orders.new' }" />
+      <CreateButton :label="$t('invoicing.newOrder')" :to="{ name: 'orders.supplier.new' }" />
     </template>
 
     <!-- The ticked orders by e-mail: a sheet per supplier, each to its supplier, or all to one address. -->
@@ -44,7 +45,7 @@
     </template>
 
     <template #item.number="{ item }">
-      <entity-link :label="item.number" :to="{ name: 'invoicing.orders.edit', params: { id: item._id } }" />
+      <entity-link :label="item.number" :to="{ name: 'orders.supplier.edit', params: { id: item._id } }" />
     </template>
     <template #item.issueDate="{ item }">{{ formatDate(item.issueDate) }}</template>
     <template #item.supplierNames="{ item }">
@@ -59,7 +60,7 @@
       <StatusChip :status="item.status" :history="item.statusHistory" :color-fn="statusColor" />
     </template>
     <template #item.actions="{ item }">
-      <v-btn icon="mdi-pencil" size="small" variant="text" :to="{ name: 'invoicing.orders.edit', params: { id: item._id } }" :title="$t('common.edit')" :aria-label="$t('common.edit')" />
+      <v-btn icon="mdi-pencil" size="small" variant="text" :to="{ name: 'orders.supplier.edit', params: { id: item._id } }" :title="$t('common.edit')" :aria-label="$t('common.edit')" />
       <v-btn v-if="item.status === 'draft'" icon="mdi-send" size="small" variant="text" color="primary" :title="$t('invoicing.sendOrder')" :aria-label="$t('invoicing.sendOrder')" @click="sendOrder(item)" />
       <v-btn v-cap="'orders.delete'" v-if="item.status === 'draft'" icon="mdi-delete" size="small" variant="text" color="error" :title="$t('common.delete')" :aria-label="$t('common.delete')" @click="confirmDelete(item)" />
     </template>
@@ -82,8 +83,8 @@
 import { formatDate } from 'ui-shared/format'
 import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useAppStore } from '../store/app.store'
-import { deleteOrder, runOrderAction } from '../api/orders'
+import { useAppStore } from '../../invoicing/store/app.store'
+import { deleteOrder, runOrderAction } from '../../invoicing/api/orders'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
 import { useSearchDebounce } from 'ui-shared/composables/useSearchDebounce'
@@ -99,8 +100,8 @@ import ProductFilterField from 'ui-shared/components/ProductFilterField.vue'
 import ProductCategoryFilterField from 'ui-shared/components/ProductCategoryFilterField.vue'
 import ContactFilterField from 'ui-shared/components/ContactFilterField.vue'
 import StatusMultiselect from 'ui-shared/components/StatusMultiselect.vue'
-import DocEmailBar from '../components/DocEmailBar.vue'
-import { useDocEmailAccess } from '../composables/doc-email-access'
+import DocEmailBar from '../../invoicing/components/DocEmailBar.vue'
+import { useDocEmailAccess } from '../../invoicing/composables/doc-email-access'
 
 interface Item { _id: string; number: string; supplierNames: string[]; issueDate: string; status: string; orderedQuantity: number; receivedQuantity: number; statusHistory?: any[] }
 

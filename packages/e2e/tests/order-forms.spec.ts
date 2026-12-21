@@ -95,7 +95,7 @@ test.describe('An untouched order form is not „unsaved changes" (FR-22.13)', (
     await expect(page.locator('tbody tr').filter({ hasText: w.product.name }).getByText('3/3')).toBeVisible()
 
     await page.getByTestId('form-back').click()
-    await page.waitForURL(/\/invoicing\/internal-orders(\?|$)/)
+    await page.waitForURL(/\/orders\/customer-orders(\?|$)/)
     await expect(leaveDialog(page)).toHaveCount(0)
   })
 
@@ -111,7 +111,7 @@ test.describe('An untouched order form is not „unsaved changes" (FR-22.13)', (
     await page.getByRole('button', { name: /^save$/i }).first().click()
     await expect(page.getByText(/saved successfully/i).first()).toBeVisible()
     // It went to the list it came from (owner, 2026-12-15; FR-22.16 kept it open), with what was on the screen saved.
-    await page.waitForURL(/\/invoicing\/internal-orders(\?|$)/)
+    await page.waitForURL(/\/orders\/customer-orders(\?|$)/)
     await expect(leaveDialog(page)).toHaveCount(0)
     expect((await api.call('GET', `/invoicing/internal-orders/${ordi._id}`)).internalOrder.notes).toContain('saved note')
   })
@@ -129,7 +129,7 @@ test.describe('An untouched order form is not „unsaved changes" (FR-22.13)', (
     await expect(page.locator('.form-paper-header').getByText(order.orderNumber)).toBeVisible({ timeout: 15000 })
     await page.getByRole('textbox', { name: 'Notes' }).fill('sent with this note')
     await page.locator('.form-actions-bar').getByRole('button', { name: 'Send Order' }).click()
-    await page.waitForURL(/\/invoicing\/orders(\?|$)/, { timeout: 20000 })
+    await page.waitForURL(/\/orders\/supplier-orders(\?|$)/, { timeout: 20000 })
     await expect(leaveDialog(page)).toHaveCount(0)
     const stored = (await api.call('GET', `/invoicing/orders/${order._id}`)).order
     expect({ status: stored.status, notes: stored.notes }).toEqual({ status: 'sent', notes: expect.stringContaining('sent with this note') })
@@ -151,7 +151,7 @@ test.describe('An untouched order form is not „unsaved changes" (FR-22.13)', (
     await page.getByTestId('tree-toggle').first().click()
 
     await page.getByTestId('form-back').click()
-    await page.waitForURL(/\/invoicing\/orders(\?|$)/)
+    await page.waitForURL(/\/orders\/supplier-orders(\?|$)/)
     await expect(leaveDialog(page)).toHaveCount(0)
   })
 })
@@ -255,7 +255,7 @@ test.describe('Each hand-off lands on the next document (FR-22.35)', () => {
     await supplier.pressSequentially(w.supplierName, { delay: 20 })
     await page.locator('.v-overlay--active .v-list-item').filter({ hasText: w.supplierName }).first().click()
     await dialog.getByRole('button', { name: 'Create', exact: true }).click()
-    await page.waitForURL(/\/invoicing\/orders\/[0-9a-f]{24}\/edit$/)
+    await page.waitForURL(/\/orders\/supplier-orders\/[0-9a-f]{24}\/edit$/)
     const ordo = (await api.call('GET', `/invoicing/orders/${page.url().match(/orders\/([0-9a-f]{24})/)![1]}`)).order
     await expect(page.locator('.form-paper-header .text-h6')).toHaveText(ordo.orderNumber)
     expect(ordo.supplierGroups[0].lines[0].quantity).toBe(3)

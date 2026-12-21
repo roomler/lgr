@@ -25,7 +25,7 @@ export const AUDIT_MODULES = [
 /** The entity types: what an entry is about. */
 export const AUDIT_ENTITY_TYPES = [
   'DocFile', 'absence', 'account', 'accounting_analytic', 'accounting_import', 'backup', 'bank_account', 'bill', 'cash_order',
-  'cash_sale', 'contact', 'credit_note', 'debit_note', 'desktop', 'digest', 'employee', 'employment_contract', 'exchange_rate',
+  'cash_sale', 'contact', 'credit_note', 'debit_note', 'delivery', 'delivery_certificate', 'desktop', 'digest', 'employee', 'employment_contract', 'exchange_rate',
   'fenced_export', 'fiscalDevice', 'fiscal_device', 'fiscal_period', 'fiscal_position', 'fiscal_year', 'fixed_asset',
   'group_cost_override', 'integration', 'internal_order', 'inventory_count', 'invite', 'invoice', 'journal', 'journal_entry',
   'kept_sales', 'leave_balance', 'node', 'offer', 'old_copy', 'operation_type', 'order', 'org', 'org_home', 'org_move', 'organization',

@@ -50,6 +50,18 @@
         <v-col cols="12" sm="6" md="2">
           <DateField v-model="dateTo" :label="$t('invoicing.dateTo')" />
         </v-col>
+        <!-- FR-35: by how far its deliveries went, or the documents R6 requires delivered that are not yet. -->
+        <v-col cols="12" sm="6" md="2">
+          <v-select
+            v-model="deliveryFilter"
+            :items="deliveryOptions"
+            :label="$t('orders.deliveries.filter')"
+            density="compact"
+            hide-details
+            clearable
+            data-testid="sales-delivery-filter"
+          />
+        </v-col>
         <v-col cols="12" sm="6" md="3">
           <TagInput v-model="tagFilter" type="invoice" :org-url="appStore.orgUrl()" :label="$t('common.filterByTags')" />
         </v-col>
@@ -90,7 +102,7 @@
          invoice a note corrects, the quote an invoice came from (a proforma names the proforma, one made straight from an
          offer the offer), and the declaration of conformity and the handover protocol by their numbers. -->
     <template #item.relatedDocument="{ item }">
-      <RelatedDocsCell :item="item" @print="printCompanion(item, $event)" />
+      <RelatedDocsCell :item="item" @print="printCompanion(item, $event)" @deliveries="openDeliveries(item)" />
     </template>
     <template #item.contactName="{ item }">
       <!-- FR-22.23: a long name is cut short on the row, whole on hover. -->
@@ -153,6 +165,14 @@
 
     <RecordPaymentDialog v-model="paymentDialog" :document="paymentDoc" @recorded="refresh" />
 
+    <!-- FR-35: a row's deliveries and certificates, from its badge. -->
+    <DocumentDeliveriesDialog
+      v-model="deliveriesDialog"
+      :invoice-id="deliveriesDoc?._id ?? null"
+      :document-number="deliveriesDoc?.number"
+      @changed="onDeliveriesChanged"
+    />
+
     <v-dialog v-model="deleteDialog" max-width="400">
       <v-card>
         <v-card-title>{{ $t('common.confirm') }}</v-card-title>
@@ -169,11 +189,15 @@
     <v-dialog v-model="voidDialog" max-width="440">
       <v-card data-testid="void-dialog">
         <v-card-title>{{ $t('invoicing.void') }}</v-card-title>
-        <v-card-text>{{ $t('invoicing.voidConfirm', { number: voidTarget?.number || '' }) }}</v-card-text>
+        <v-card-text>
+          {{ $t('invoicing.voidConfirm', { number: voidTarget?.number || '' }) }}
+          <!-- FR-35: voided, but its deliveries were not all reversed: the server's words, and a void again finishes it. -->
+          <v-alert v-if="voidUnfinished" type="warning" variant="tonal" density="compact" class="mt-3" data-testid="void-unfinished">{{ voidUnfinished }}</v-alert>
+        </v-card-text>
         <v-card-actions>
           <v-spacer />
           <v-btn @click="voidDialog = false">{{ $t('common.cancel') }}</v-btn>
-          <v-btn color="error" :loading="loading" @click="doVoid">{{ $t('invoicing.void') }}</v-btn>
+          <v-btn color="error" :loading="loading" data-testid="void-confirm" @click="doVoid">{{ voidUnfinished ? $t('orders.deliveries.voidRetry') : $t('invoicing.void') }}</v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -257,6 +281,8 @@ import * as can from '../composables/document-row-actions'
 import { receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
 import RecordPaymentDialog from '../components/RecordPaymentDialog.vue'
 import DocEmailBar from '../components/DocEmailBar.vue'
+import DocumentDeliveriesDialog from '../components/deliveries/DocumentDeliveriesDialog.vue'
+import type { DeliveryState, DocumentDeliveryStatus } from '../api/deliveries'
 
 interface Invoice {
   _id: string
@@ -277,6 +303,10 @@ interface Invoice {
   /** The companion documents' numbers, given at their first print. */
   certificateNumber?: string
   ppProtocolNumber?: string
+  /** FR-35, the server's: how far its deliveries went, and its active deliveries and certificates. */
+  deliveryStatus?: DocumentDeliveryStatus
+  deliveryCount?: number
+  certificateCount?: number
 }
 
 const { t } = useI18n()
@@ -317,6 +347,14 @@ const statusFilter = ref<string[]>([...STATUSES])
 const dateFrom = ref('')
 const dateTo = ref('')
 const tagFilter = ref<string[]>([])
+/** FR-35: one delivery status, or `required` (R6: required and not fully delivered, `deliveryRequired=open`). */
+type DeliveryFilter = DocumentDeliveryStatus | 'required'
+const DELIVERY_FILTERS: readonly DeliveryFilter[] = ['required', 'none', 'partial', 'full']
+const deliveryFilter = ref<DeliveryFilter | null>(null)
+const deliveryOptions = computed(() => DELIVERY_FILTERS.map((value) => ({
+  value,
+  title: value === 'required' ? t('orders.deliveries.filterRequiredOpen') : t(`orders.deliveries.docStatus.${value}`),
+})))
 // FR-01: merged sales grid — invoice + credit note + debit note, filterable by type.
 const SALES_TYPES = ['invoice', 'credit_note', 'debit_note'] as const
 const TYPE_COLORS: Record<string, string> = { invoice: 'primary', credit_note: 'warning', debit_note: 'error' }
@@ -340,7 +378,7 @@ const activeTypes = computed(() =>
 )
 
 const hasActiveFilters = computed(() =>
-  !!debouncedSearch.value || productFilterActive.value || !!contactFilter.value || !allStatusesSelected.value || !allTypesSelected.value || !!dateFrom.value || !!dateTo.value || tagFilter.value.length > 0,
+  !!debouncedSearch.value || productFilterActive.value || !!contactFilter.value || !allStatusesSelected.value || !allTypesSelected.value || !!dateFrom.value || !!dateTo.value || tagFilter.value.length > 0 || !!deliveryFilter.value,
 )
 
 const filters = computed(() => {
@@ -350,6 +388,8 @@ const filters = computed(() => {
   if (dateFrom.value) f.startDate = dateFrom.value
   if (dateTo.value) f.endDate = dateTo.value
   if (tagFilter.value.length) f.tags = tagFilter.value.join(',')
+  if (deliveryFilter.value === 'required') f.deliveryRequired = 'open'
+  else if (deliveryFilter.value) f.deliveryStatus = deliveryFilter.value
   return withContactFilter(withProductSearch(f))
 })
 
@@ -365,6 +405,7 @@ useListQueryState([
   { key: 'from', ref: dateFrom, codec: 'date' },
   { key: 'to', ref: dateTo, codec: 'date' },
   { key: 'tags', ref: tagFilter, codec: 'csv' },
+  { key: 'delivery', ref: deliveryFilter, sanitize: (v: unknown) => ((DELIVERY_FILTERS as readonly unknown[]).includes(v) ? v : undefined) },
   { key: 'view', ref: viewMode, default: 'list' },
 ])
 
@@ -574,14 +615,23 @@ function openPaymentDialog(item: Invoice) {
   paymentDialog.value = true
 }
 
-async function voidInvoice(item: Invoice) {
+/** True once done; false when refused, and the dialog stays open on a void to finish (`voidUnfinished`). */
+async function voidInvoice(item: Invoice): Promise<boolean> {
   loading.value = true
   try {
     await voidDocument(item._id)
     showSuccess(t(VOIDED_KEY[item.type] || VOIDED_KEY.invoice))
     await refresh()
+    return true
   } catch (e: any) {
+    // FR-35: 409 `deliveries_not_reversed`: the document is voided, its deliveries' storno failed; voiding again finishes it.
+    if (e?.response?.status === 409 && e.response.data?.code === 'deliveries_not_reversed') {
+      voidUnfinished.value = receiptRefusalMessage(t, e, t('common.operationFailed'))
+      void refresh()
+      return false
+    }
     showError(receiptRefusalMessage(t, e, t('common.operationFailed')))
+    return true
   } finally {
     loading.value = false
   }
@@ -589,12 +639,14 @@ async function voidInvoice(item: Invoice) {
 
 const voidDialog = ref(false)
 const voidTarget = ref<Invoice | null>(null)
+const voidUnfinished = ref('')
 function confirmVoid(item: Invoice) {
   voidTarget.value = item
+  voidUnfinished.value = ''
   voidDialog.value = true
 }
 async function doVoid() {
-  if (voidTarget.value) await voidInvoice(voidTarget.value)
+  if (voidTarget.value && !(await voidInvoice(voidTarget.value))) return
   voidDialog.value = false
 }
 
@@ -635,6 +687,20 @@ function rowActions(item: Invoice): RowAction[] {
     { key: 'delete', label: t('common.delete'), icon: 'mdi-delete', color: 'error', divider: true, show: can.canDelete(row), handler: () => confirmDelete(item) },
   ]
 }
+
+// ── FR-35: a row's deliveries, from its badge ──
+const deliveriesDialog = ref(false)
+const deliveriesDoc = ref<Invoice | null>(null)
+function openDeliveries(item: Invoice) {
+  deliveriesDoc.value = item
+  deliveriesDialog.value = true
+}
+/** A delivery or a certificate was made or reversed: the row's badge says so at once, and the list reads again on close. */
+function onDeliveriesChanged(state: DeliveryState) {
+  const row = items.value.find((r: Invoice) => r._id === deliveriesDoc.value?._id)
+  if (row) Object.assign(row, state)
+}
+watch(deliveriesDialog, (open) => { if (!open && deliveryFilter.value) void fetchItems() })
 
 function confirmDelete(item: Invoice) {
   selectedId.value = item._id

@@ -31,7 +31,7 @@ export interface OrderFormSpec {
   /** The order's routes: `api/orders#supplierOrderRoutes` or `api/internal-orders#customerOrderRoutes`. */
   routes: OrderRoutes
   /** The list the form goes back to after a delete. */
-  listRoute: 'invoicing.orders' | 'invoicing.internalOrders'
+  listRoute: 'orders.supplier' | 'orders.customer'
   /** Which order this is, for what Cancel and Complete release (`cascadeSummary`). */
   side: 'supplier' | 'client'
   deleteConfirmKey: string

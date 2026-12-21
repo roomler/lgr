@@ -3,12 +3,12 @@ import { test, expect } from '@playwright/test'
 const PORTAL_API = process.env.BASE_URL || 'http://localhost:4001'
 
 /**
- * Apps in APP_REGISTRY: accounting, inventory, invoicing, payroll, reports, files. POS is no app
+ * Apps in APP_REGISTRY: accounting, inventory, invoicing, orders, payroll, reports, files. POS is no app
  * of its own: the till lives in Invoicing. This used to be a hard-coded `5` in three assertions;
  * FR-06 (#14) added the sixth and broke all three. Naming it means the next app is a one-line
- * change here.
+ * change here. FR-35 (#1437) added Orders & Deliveries, the seventh.
  */
-const APP_COUNT = 6
+const APP_COUNT = 7
 
 // Use native fetch for API-only tests (Playwright's APIRequestContext has a
 // Set-Cookie URL parsing bug in v1.58)
@@ -199,6 +199,8 @@ test.describe('App Hub', () => {
     expect(appIds).toContain('inventory')
     // FR-06 (#14): the Reports tile opens with the sales documents, which the accountant reads.
     expect(appIds).toContain('reports')
+    // FR-35 (#1437): the orders moved into an app of their own, and the accountant reads them.
+    expect(appIds).toContain('orders')
 
     // Payroll stays out: the role grants nothing of it.
     expect(appIds).not.toContain('payroll')
