@@ -157,6 +157,14 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   delivery through `ExportDialog`'s `#companions` slot. A refusal is shown in the server's words (`deliveryRefusal`),
   never a list of codes. ⚠ A delivery made by „Издай и печатай" (or any print of a draft) takes all that remains when
   it is made, never quantities chosen before: the save before the issue gives the lines new ids. ⚠ `GET
-  /invoicing/deliveries` counts pages from 1, every other list from 0: its grid passes `firstPage: 1`.
+  /invoicing/deliveries` counts pages from 1, every other list from 0: its grid passes `firstPage: 1`; „All"
+  (`size=0`) answers up to 500 rows and `truncated` past that.
+- ⚠ **The Print dialog makes the delivery BEFORE anything prints** (`document-form/parts/print.ts`): it re-reads the
+  remaining lines, refuses an over-remaining or all-zero choice (`delivery-lines#planPrintDelivery`), creates the
+  delivery, and only then prints the document, the PPP and the CERT, so a refusal never follows a download. One print
+  at a time (`printing`); it is offered only where it can succeed (`printDeliverable`: the issue path, or a stored
+  status not draft/voided/cancelled) and to a role holding `sales-docs.create`/`edit`.
+- A test app that prints an in-scope document's companions mounts `deliveryController` and
+  `invoiceDeliveriesController`: the old `?doc=` print of an invoice with no number answers 409 `companion_by_delivery`.
 - Tests: `integration/deliveries.flow.test.ts`; `companion-documents.flow.test.ts` numbers a proforma since;
   `e2e/tests/deliveries.spec.ts` (§6) and `companion-documents.spec.ts`.

@@ -116,6 +116,8 @@ const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.l
 
 /** FR-35 R6: the payment methods requiring delivery go in the save once the org stored a list or the form left the default. */
 function deliveryMethodsToSend(form: OrgSaveForm): boolean {
+  // A form that does not carry the list (a caller built before FR-35) sends nothing for it.
+  if (!Array.isArray(form.deliveryRequiredPaymentMethods)) return false
   if (form.deliveryRequiredPaymentMethodsStored) return true
   return !sameSet(form.deliveryRequiredPaymentMethods, DEFAULT_DELIVERY_REQUIRED_METHODS)
 }
