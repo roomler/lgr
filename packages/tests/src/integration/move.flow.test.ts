@@ -14,7 +14,7 @@ import { captureRejection } from '../helpers/capture-rejection'
 import { LOCAL_PASSWORD, type Shop, copying, db, member, orgDir, recorded, shop, shopWithCopy, socket, sockets, verifiedCopy } from '../helpers/move-fixtures'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { AuditLog, Identity, LocalCredential, NodeState, Org, OrgHome, OrgMove, ServerNode, User } from 'db/models'
+import { AuditLog, Identity, LocalCredential, NodeState, OnpremCredential, Org, OrgHome, OrgMove, ServerNode, User } from 'db/models'
 import { HOME_CACHE_MS, forgetAllHomes, homeOf } from 'db/home/home'
 import { openSealed } from 'services/biz/crypto/node-seal'
 import { credentialAad } from 'services/biz/identity/onprem-credentials.service'
@@ -175,6 +175,14 @@ describe('preflight (FR-20.79 step 1)', () => {
     await ServerNode.updateOne({ _id: s.nodeId }, { $set: { linkLevel: 'control', 'health.at': new Date(Date.now() - 10 * 60_000) }, $unset: { sealKey: 1 } })
     await db().collection('node_presence').updateMany({ nodeId: s.nodeId }, { $set: { heartbeatAt: new Date(Date.now() - 5 * 60_000) } })
     expect((await check()).failed.sort()).toEqual(['connected', 'full', 'healthy', 'no_job_running', 'no_till_open', 'seal_key'].sort())
+  }, 60_000)
+
+  it('a person whose local credential was removed (its tombstone, B39) is missing one', async () => {
+    const s = await shop()
+    const missing = async () => (await preflightMove(String(s.orgId), s.nodeId, s.allow)).missingCredentials.map(m => m.identityId).sort()
+    expect(await missing()).toEqual([String(s.boris.person._id)])
+    await OnpremCredential.updateMany({ identityId: s.ana.person._id }, { $set: { removedAt: new Date() }, $unset: { verifier: 1 } })
+    expect(await missing()).toEqual([String(s.ana.person._id), String(s.boris.person._id)].sort())
   }, 60_000)
 
   // #453: a master older than what the org holds would read it by older rules.

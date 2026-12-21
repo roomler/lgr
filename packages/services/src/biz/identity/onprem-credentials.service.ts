@@ -13,6 +13,7 @@ import { fetchWithTimeout } from '../outbound-fetch.js'
 import { hasOwnCredential } from './account.service.js'
 import { CREDENTIAL_UP_STATE, UP_CLOCK_SKEW_MS, UP_DEADLINE_MS, UP_HOLD_MS, pinRuleViolation, sayRemovedThere, type UpRemoval } from './local-credentials.service.js'
 import { redeemOnpremCode, type OnpremCodeRefusal } from './onprem-code.service.js'
+import { personPinState, removeFromRegister, removeOne, type RegisterRow } from './onprem-pin-register.js'
 import { endPinFamiliesOf } from './refresh-scope.js'
 import { verifyPassword } from './session.service.js'
 
@@ -183,9 +184,9 @@ export async function setOnpremCredential(input: {
   }
 
   const verifier = await Bun.password.hash(input.secret, { algorithm: 'argon2id' })
-  // ⚠ Mend 3 (ruling 1): the person acts now, so this is the newest act of their register: later than every PIN and
-  // removal it holds, a removal kept at a time a little ahead included (`receiveOne`).
-  const register = await personPinState(String(identity._id), await orgsSharingAServerWith(input.orgId), input.kind)
+  // ⚠ Mend 3 (ruling 1): the person acts now, so this is the newest act of their register (mend 4: the PERSON's, every
+  // server's rows): later than every PIN and removal it holds, a removal kept at a time a little ahead included.
+  const register = await personPinState(String(identity._id), input.kind, input.orgId)
   const setAt = new Date(Math.max(Date.now(), register.newest + 1))
   await OnpremCredential.updateOne(
     { identityId: identity._id, orgId: input.orgId, kind: input.kind },
@@ -198,52 +199,14 @@ export async function setOnpremCredential(input: {
 /**
  * Remove it. The tombstone tells the master, which removes its copy.
  *
- * ⚠ Mend 2 (ruling 1): **one per person and kind on a server.** A server keeps ONE PIN of a person (and one local
- * password), whichever of its orgs delivered it, so the person's row of every org that shares a server with this one goes
- * too: otherwise the feed's daily full pass delivers the removed PIN back to that server through another org's row.
+ * ⚠ Mend 4 (ruling 1): **the register is the person's** (`onprem-pin-register.ts`): a server keeps ONE credential of a
+ * person per kind, so the person's row of EVERY org a server holds (or is home of) goes, whatever the topology: otherwise
+ * a server's feed delivers the removed one back through another org's row (mend 2's P5, the fourth review's P11).
  */
 export async function removeOnpremCredential(identityId: string, orgId: string, kind: OnpremCredentialKind): Promise<boolean> {
   requireGlobal()
   if (!OBJECT_ID.test(orgId)) return false
-  const orgIds = await orgsSharingAServerWith(orgId)
-  // Mend 3 (ruling 1): the newest act of the register, as a set here is.
-  const register = await personPinState(identityId, orgIds, kind)
-  const r = await OnpremCredential.updateMany(
-    { identityId, orgId: { $in: orgIds }, kind, removedAt: { $exists: false } },
-    { $set: { removedAt: new Date(Math.max(Date.now(), register.newest + 1)) }, $unset: { verifier: 1 } },
-  ).exec()
-  return r.modifiedCount > 0
-}
-
-/**
- * Global: the org, and every org an ACTIVE server of it holds too (what that server's credential feed delivers,
- * `credentialChangesFor`): the orgs whose rows make the person's one register on those servers (mend 3, ruling 1).
- */
-async function orgsSharingAServerWith(orgId: string): Promise<string[]> {
-  const nodes: any[] = await ServerNode.find({ orgIds: orgId, status: 'active' }, { orgIds: 1 }).lean()
-  return [...new Set([orgId, ...nodes.flatMap(n => (n.orgIds ?? []).map(String))])]
-}
-
-/** One row of a person's register, as `personPinState` reads it. */
-interface RegisterRow { _id: unknown; orgId: unknown; setAt: Date; removedAt?: Date; srcSetAt?: Date; tvAtSet?: number }
-
-/**
- * ⚠ Mend 3 (ruling 1): ONE register per person per server. lgrai.app keeps a credential per ORG row, and a server keeps
- * ONE per person and kind, whichever of its orgs delivered it. So every decision about a credential a server holds
- * compares against the person's newest event across the rows of ALL the orgs that server's feed delivers
- * (`orgsSharingAServerWith`): the newest `setAt` of a live row (`live`), and the newest `removedAt` (`removed`).
- * `newest` is the later of the two. Used by `receiveOne` for a PIN and a removal from a server, and by
- * `setOnpremCredential` and `removeOnpremCredential`, whose act is the newest of the register.
- */
-async function personPinState(identityId: string, orgIds: readonly string[], kind: OnpremCredentialKind): Promise<{ rows: RegisterRow[]; live: number; removed: number; newest: number }> {
-  const rows = await OnpremCredential.find({ identityId, kind, orgId: { $in: orgIds } }, { orgId: 1, setAt: 1, removedAt: 1, srcSetAt: 1, tvAtSet: 1 }).lean<RegisterRow[]>()
-  let live = -Infinity
-  let removed = -Infinity
-  for (const r of rows) {
-    if (r.removedAt) removed = Math.max(removed, new Date(r.removedAt).getTime())
-    else live = Math.max(live, new Date(r.setAt).getTime())
-  }
-  return { rows, live, removed, newest: Math.max(live, removed) }
+  return removeFromRegister(identityId, orgId, kind)
 }
 
 // ── The credential feed ─────────────────────────────────────────────────────────────────────
@@ -680,10 +643,12 @@ async function receiveOne(node: any, key: { privateKey: string }, raw: unknown, 
   const shifted = sent + offset
   const at = Math.min(shifted, now.getTime())
   const filter = { identityId: it.iid, orgId: it.org, kind: it.kind }
-  // ⚠ Mend 3 (ruling 1): the person's ONE register on this server: every org row its feed delivers.
-  const register = await personPinState(it.iid, await orgsSharingAServerWith(it.org), 'pin')
+  // ⚠ Mend 4 (ruling 1): the person's ONE register, every server's rows (`onprem-pin-register.ts`).
+  const register = await personPinState(it.iid, 'pin', it.org)
+  // A row this server's feed delivers (an org it holds): only such a newer PIN makes it yield (`kept_newer`).
+  const delivered = (r: RegisterRow) => (node.orgIds ?? []).some((o: unknown) => String(o) === String(r.orgId))
   const time = (d: unknown) => (d ? new Date(d as Date).getTime() : Number.NaN)
-  if (it.sealed === null) return removeOne(it, register, filter, at, offset)
+  if (it.sealed === null) return removeOne(it, register, filter, at, offset, now, delivered)
   if (shifted > now.getTime() + UP_CLOCK_SKEW_MS) return refuse('future_set_at')
   const [person, member]: [any, unknown] = await Promise.all([
     Identity.findById(it.iid, { tokenVersion: 1, isActive: 1 }).lean(),
@@ -712,8 +677,11 @@ async function receiveOne(node: any, key: { privateKey: string }, raw: unknown, 
   // answer that was lost, a replay) never brings it back (mend 1, ruling 1b; mend 3, ruling 2). Mend 2 (ruling 3): the
   // server deletes its PIN on this answer, as the newest act, the removal, says.
   if (register.removed >= keep || register.rows.some(r => r.removedAt && isThis(r))) return refuse('removed')
-  // ⚠ Mend 3 (ruling 1): taken only when newer than every other PIN of the register, a tie going to the one held.
-  if (register.rows.some(r => !r.removedAt && !isThis(r) && time(r.setAt) >= keep)) return { outcome: 'kept_newer' }
+  // ⚠ Mend 3 (ruling 1): taken only when newer than every other PIN of the register that this server's feed delivers, a
+  // tie going to the one held: `kept_newer` says the feed brings that newer one, and the PIN here yields to it. ⚠ Mend 4,
+  // found by the order test: a newer PIN of an org on ANOTHER server only (no row of it reaches this one) does not count.
+  // Refused for it, this PIN stayed at its server with nothing on lgrai.app to remove, and outlived the person's removal.
+  if (register.rows.some(r => !r.removedAt && !isThis(r) && delivered(r) && time(r.setAt) >= keep)) return { outcome: 'kept_newer' }
   const own = register.rows.find(r => String(r.orgId) === it.org)
   if (own && !own.removedAt && isThis(own) && own.tvAtSet === it.tv) return { outcome: 'held', at: new Date(time(own.setAt)).toISOString() }
   try {
@@ -730,53 +698,6 @@ async function receiveOne(node: any, key: { privateKey: string }, raw: unknown, 
     if (e?.code === 11000) return { outcome: 'kept_newer' }
     throw e
   }
-}
-
-/**
- * Global: a removal a server sends up (`sealed: null`). ⚠ Mend 3 (ruling 2): **it names the PIN it removes**, and always
- * removes it, whatever the transit and the clocks: every live row of the person's register (ruling 1) set at or before
- * `bound`, the later of the removal's own time (`at`, shifted) and the removed PIN's time (`pinSetAt`: as lgrai.app keeps
- * it when `pinClock` is `lgrai`; otherwise the server's, shifted, plus the up request's deadline, which bounds how much
- * later lgrai.app may have kept it), and every row that IS that PIN (`srcSetAt`, `setAt`). The tombstone keeps
- * `removedAt` at the latest of those, and names the PIN, so that the PIN sent again, or arriving late, is refused. A
- * newer PIN in the register stays: `kept_newer`, and the server's feed then brings it.
- */
-async function removeOne(
-  it: CredentialChange,
-  register: Awaited<ReturnType<typeof personPinState>>,
-  filter: { identityId: string; orgId: string; kind: OnpremCredentialKind },
-  at: number,
-  offset: number,
-): Promise<UpResult> {
-  const time = (d: unknown) => (d ? new Date(d as Date).getTime() : Number.NaN)
-  // One queued before mend 3 names nothing beyond its own time.
-  const pin = time(it.pinSetAt ?? it.setAt)
-  const onLgrai = it.pinClock === 'lgrai'
-  const bound = Math.max(at, onLgrai ? pin : pin + offset + UP_DEADLINE_MS)
-  const isThat = (r: RegisterRow) => (onLgrai ? time(r.setAt) === pin : time(r.srcSetAt) === pin)
-  const gone = register.rows.filter(r => !r.removedAt && (time(r.setAt) <= bound || isThat(r)))
-  const removedAt = new Date(Math.max(bound, ...gone.map(r => time(r.setAt))))
-  for (const r of gone) {
-    // Only the row as read: a PIN set on it since is a newer act, and stays.
-    await OnpremCredential.updateOne({ _id: r._id, setAt: r.setAt, removedAt: { $exists: false } }, { $set: { removedAt }, $unset: { verifier: 1 } }).exec()
-  }
-  // The org's own row says the removal too, when it holds no live PIN: a tombstone naming the PIN, so that the PIN arriving
-  // after its removal (a request that took longer) is refused by it.
-  // An own row removed here as another PIN keeps that PIN's name.
-  const ownGone = gone.find(r => String(r.orgId) === it.org)
-  const named = onLgrai || (ownGone && !isThat(ownGone)) ? {} : { srcSetAt: new Date(pin) }
-  try {
-    await OnpremCredential.updateOne(
-      { ...filter, $or: [{ removedAt: { $lt: removedAt } }, { removedAt: removedAt }] },
-      { $set: { removedAt, ...named }, $unset: { verifier: 1 }, $setOnInsert: { setAt: removedAt, tvAtSet: it.tv } },
-      { upsert: true },
-    ).exec()
-  } catch (e: any) {
-    // The org's row holds a live PIN, or a later removal: it says enough.
-    if (e?.code !== 11000) throw e
-  }
-  const kept = register.rows.some(r => !r.removedAt && !gone.includes(r))
-  return { outcome: kept ? 'kept_newer' : 'removed' }
 }
 
 export type UpRound = 'idle' | 'nothing' | 'unreachable' | 'cloud_too_old' | 'bad_seal' | 'refused' | 'sent'
@@ -849,7 +770,7 @@ export async function credentialUpPass(
     const orgs = person ? await orgsHereOf(pin.identityId) : []
     const dead = !person || person.isActive === false || pin.tvAtSet !== (person.tokenVersion ?? 0) ? 'stale' : !orgs.length ? 'no_org' : null
     if (dead) {
-      await LocalCredential.updateOne({ _id: pin._id, setAt: pin.setAt, source: { $exists: false } }, { $set: { upAt: pin.setAt, upRefused: dead } }).exec()
+      await LocalCredential.updateOne({ _id: pin._id, setAt: pin.setAt, source: { $exists: false }, removedAt: { $exists: false } }, { $set: { upAt: pin.setAt, upRefused: dead } }).exec()
       continue
     }
     for (const org of orgs) {
@@ -941,7 +862,7 @@ export async function credentialUpPass(
     // this one was set: the PIN goes here too (only as read: one set again meanwhile stays), and the card says where.
     // ⚠ Mend 3 (ruling 2): a removal there wins over an org that took it, whatever came first in the answer.
     if (removedThere.has(pin)) {
-      const gone = await LocalCredential.deleteOne({ _id: pin._id, setAt: pin.setAt, source: { $exists: false } }).exec()
+      const gone = await LocalCredential.deleteOne({ _id: pin._id, setAt: pin.setAt, source: { $exists: false }, removedAt: { $exists: false } }).exec()
       if (gone.deletedCount) {
         logger.info({ identityId: String(pin.identityId) }, 'a PIN set here was removed on lgrai.app after it was set; it is removed here too')
         await sayRemovedThere(pin.identityId, pin.setAt)
@@ -953,8 +874,11 @@ export async function credentialUpPass(
     if (why === 'kept_newer') cloudNewer = true
     if (why && why !== 'kept_newer') logger.warn({ identityId: String(pin.identityId), code: why }, 'lgrai.app refused a PIN set here; it works on this server only')
     // Only the PIN as read: one set again during the round goes up next round. One taken is kept at lgrai.app's `at`.
+    // ⚠ Mend 4 (ruling 2): never a tombstone. A PIN removed here while its request was on the way keeps its own `setAt`,
+    // the one its queued removal names and `settleRemovals` matches: rewritten to `at`, it outlived its removal and held
+    // back every newer PIN lgrai.app delivered (the fourth review's P10).
     await LocalCredential.updateOne(
-      { _id: pin._id, setAt: pin.setAt, source: { $exists: false } },
+      { _id: pin._id, setAt: pin.setAt, source: { $exists: false }, removedAt: { $exists: false } },
       why ? { $set: { upAt: pin.setAt, upRefused: why } } : { $set: { setAt: at, upAt: at }, $unset: { upRefused: 1 } },
     ).exec()
   }
