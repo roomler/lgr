@@ -9,6 +9,7 @@ import { ALL, accessRuleFor, templateGrant, type CapabilityId } from 'config/acc
 import { accessRefusal } from 'services/biz/access/evaluate'
 import { manifest as inventory } from '../../../web/src/modules/inventory/manifest'
 import { manifest as invoicing } from '../../../web/src/modules/invoicing/manifest'
+import { manifest as orders } from '../../../web/src/modules/orders/manifest'
 
 /**
  * FR-26: what the Seller and the Sales Consultant see (§2.1), as the menus, „+ Нов", the portal
@@ -42,9 +43,13 @@ describe('the invoicing menu (§2.1)', () => {
     expect(entries(invoicing.menu!, seller)).toEqual(['/invoices', '/proforma', '/offer', '/cash-sales/new', '/cash-sales', '/cash-register/sessions', '/contacts', '/configuration/devices'])
   })
 
-  it('the Sales Consultant: the same, and the Orders group', () => {
+  // FR-35 (#1437): the Orders group lives in the Orders & Deliveries app now, and the Seller is offered none of it; the
+  // Deliveries, the sales documents' paperwork, both (the owner, 2026-12-20: a Seller in the app for them is fine).
+  it('the Sales Consultant: the same, and the Orders group in Orders & Deliveries; the Seller its Deliveries only', () => {
+    expect(entries(orders.menu!, consultant)).toEqual(['/customer-orders', '/supplier-orders', '/reservations', '/deliveries'])
+    expect(entries(orders.menu!, seller)).toEqual(['/deliveries'])
     const shown = entries(invoicing.menu!, consultant)
-    expect(shown).toEqual(expect.arrayContaining(['/orders', '/internal-orders', '/reservations', '/invoices', '/contacts']))
+    expect(shown).toEqual(expect.arrayContaining(['/invoices', '/contacts']))
     expect(shown).not.toContain('/bills')
     expect(shown).not.toContain('/configuration/sequences')
   })
@@ -105,7 +110,7 @@ describe('„+ Нов" (FR-26.8.6)', () => {
     expect(menu(seller).map(l => l.split(' ')[0])).toEqual([
       '/invoicing/invoices/new', '/invoicing/invoices/new?type=credit_note', '/invoicing/proforma/new', '/invoicing/offer/new', '/invoicing/cash-sales/new', '/inventory/movements/new',
     ])
-    expect(menu(consultant).map(l => l.split(' ')[0])).toEqual(expect.arrayContaining(['/invoicing/internal-orders/new', '/invoicing/orders/new', '/invoicing/reservations/new']))
+    expect(menu(consultant).map(l => l.split(' ')[0])).toEqual(expect.arrayContaining(['/orders/customer-orders/new', '/orders/supplier-orders/new', '/orders/reservations/new']))
     expect(menu(consultant).map(l => l.split(' ')[0])).not.toContain('/invoicing/bills/new')
   })
 })
@@ -116,7 +121,7 @@ describe('★ and the page search', () => {
     expect(opened.filter(p => ['accounting', 'payroll', 'reports', 'files'].includes(p.appId))).toEqual([])
     // The payment and cash orders, the price lists and the bulk pricing were carved out too, until their pages went (#1223),
     // and so were the stock levels, the inventory valuation and the opening stock, until theirs went (FR-34.50).
-    const carved = ['/invoicing/orders', '/invoicing/internal-orders', '/invoicing/reservations', '/invoicing/bills', '/inventory/inventory-counts']
+    const carved = ['/orders/supplier-orders', '/orders/customer-orders', '/orders/reservations', '/invoicing/bills', '/inventory/inventory-counts']
     expect(opened.map(p => p.id).filter(id => carved.some(c => id === c || id.startsWith(`${c}/`)))).toEqual([])
   })
 

@@ -1,3 +1,4 @@
+import { stornoDeliveriesOfDocument } from '../deliveries/delivery.service.js'
 import { DocFile, File as FileModel, Invoice, StockMovement, Product, StockLevel } from 'db/models'
 import { getRepos } from '../../context.js'
 import { createAuditEntry } from '../audit-log.service.js'
@@ -253,6 +254,8 @@ async function voidInvoice(orgId: string, userId: string, invId: string): Promis
   await releaseReceiptLinks(orgId, inv, userId)
   // And an invoice linked to stock notes gives those back (FR-22.61).
   await releaseDispatchLinks(orgId, inv, userId)
+  // FR-35 (R5): its deliveries and certificates are storno'd with it.
+  await stornoDeliveriesOfDocument(orgId, invId, userId)
 }
 
 /** Plan only — reads nothing but the manifest. */

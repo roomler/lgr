@@ -127,6 +127,8 @@ function groupLabel(group: string): string {
     reservation: t('nav.reservations'),
     certificate: t('export.certificate'),
     pp_protocol: t('export.ppProtocol'),
+    // FR-35: a delivery (DEL), each with its PPP from the series above.
+    delivery: t('orders.deliveries.sequenceGroup'),
     pos_session: t('sequences.posSessions'),
     product: t('sequences.productSku'),
   }

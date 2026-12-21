@@ -82,7 +82,7 @@ test.describe('Client reservations in the supplier order (#203)', () => {
     await page.getByRole('button', { name: /^save$/i }).first().click()
     await expect.poll(async () => (await reservationsOf(token, orgId, s.orderId)).map(r => [r.quantity, r.status])).toEqual([[4, 'active']])
     // Saved, the supplier orders (#1264, owner 2026-12-15): each save below returns there too.
-    await page.waitForURL(/\/invoicing\/orders(\?|$)/)
+    await page.waitForURL(/\/orders\/supplier-orders(\?|$)/)
     const number = (await reservationsOf(token, orgId, s.orderId))[0].reservationNumber
     const reopen = async () => {
       await page.goto(`/invoicing/orders/${s.orderId}/edit`)
@@ -104,7 +104,7 @@ test.describe('Client reservations in the supplier order (#203)', () => {
     await expect(page.getByText('unsaved changes')).toBeVisible()
     await page.getByRole('button', { name: /^save$/i }).first().click()
     await expect.poll(async () => (await reservationsOf(token, orgId, s.orderId))[0].quantity).toBe(3)
-    await page.waitForURL(/\/invoicing\/orders(\?|$)/)
+    await page.waitForURL(/\/orders\/supplier-orders(\?|$)/)
 
     await reopen()
     await expect(qtyField).toBeVisible({ timeout: 15000 })
@@ -112,7 +112,7 @@ test.describe('Client reservations in the supplier order (#203)', () => {
     await expect(page.getByText('cancelled on save').first()).toBeVisible()
     await page.getByRole('button', { name: /^save$/i }).first().click()
     await expect.poll(async () => (await reservationsOf(token, orgId, s.orderId))[0].status).toBe('cancelled')
-    await page.waitForURL(/\/invoicing\/orders(\?|$)/)
+    await page.waitForURL(/\/orders\/supplier-orders(\?|$)/)
   })
 
   test('the Reservations list names both orders and reserves a cancelled one again', async ({ page }) => {

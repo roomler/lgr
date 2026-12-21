@@ -96,6 +96,10 @@ export interface InvoiceDocument {
   /** The companion documents' numbers (CERT-…, PPP-…), given by their first print and kept by every reprint. */
   certificateNumber?: string
   ppProtocolNumber?: string
+  /** FR-35, the server's: how much of it its deliveries handed over (unset = none), and its active deliveries and certificates. */
+  deliveryStatus?: 'none' | 'partial' | 'full'
+  deliveryCount?: number
+  certificateCount?: number
   preparedBy?: string
   placeOfTransaction?: string
   tags?: string[]
@@ -150,6 +154,8 @@ export interface DocumentDetail extends Omit<InvoiceDocument, 'contactId'> {
 
 export interface DocumentListParams {
   type?: string
+  /** Several types, comma-separated (the sales list's invoices and notes). */
+  types?: string
   direction?: DocumentDirection
   /** Statuses, comma-separated. */
   status?: string
@@ -157,6 +163,8 @@ export interface DocumentListParams {
   search?: string
   page?: number
   size?: number
+  /** The rows without their lines (`config/list-rows`). */
+  fields?: 'list'
 }
 
 export async function listDocuments(params: DocumentListParams, signal?: AbortSignal): Promise<ListPage & { invoices: DocumentRow[] }> {

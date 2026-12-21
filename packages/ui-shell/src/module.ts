@@ -1,4 +1,4 @@
-import type { RouteRecordRaw } from 'vue-router'
+import type { RouteLocationRaw, RouteRecordRaw } from 'vue-router'
 import { canOpenPage, pageById, type PageViewer } from 'ui-shared/nav/page-registry'
 
 /**
@@ -82,4 +82,14 @@ export function withPageRules(base: string, menu: ModuleMenuItem[]): ModuleMenuI
       ...(item.children ? { children: withPageRules(base, item.children) } : {}),
     }
   })
+}
+
+/**
+ * A module's home whose first page depends on what the person opens (`ordersLanding`, `payrollLanding`). A view, never
+ * a `redirect`: vue-router runs a redirect while it resolves the address, BEFORE `router.beforeEach`, which on a fresh
+ * load is where the grant is learnt (`whenAccessSettled`); there every `canOpenPage` was still false and a person with
+ * a narrower role landed on a page they are refused. The view mounts after the guard and replaces itself.
+ */
+export function homeRoute(name: string, landing: (who: PageViewer | null) => RouteLocationRaw): RouteRecordRaw {
+  return { path: '', name, component: () => import('./components/ModuleHome.vue'), meta: { landing } }
 }

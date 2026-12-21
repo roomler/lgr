@@ -34,6 +34,7 @@ import { stockLevelCrumbs } from './migrations/0030-stock-level-crumbs.js'
 import { reportCapabilities } from './migrations/0031-report-capabilities.js'
 import { issueDateIsADay } from './migrations/0032-issue-date-is-a-day.js'
 import { bulgarianOrgsKeepSofiaTime } from './migrations/0033-bulgarian-orgs-keep-sofia-time.js'
+import { deliveriesFromCompanionNumbers } from './migrations/0034-deliveries-from-companion-numbers.js'
 import FINGERPRINTS from './fingerprints.json' with { type: 'json' }
 
 /**
@@ -86,6 +87,7 @@ export const RELEASED: Migration[] = [
   reportCapabilities,
   issueDateIsADay,
   bulgarianOrgsKeepSofiaTime,
+  deliveriesFromCompanionNumbers,
 ]
 
 /**
@@ -176,6 +178,8 @@ export const AT_A_RESTART: ReadonlySet<string> = new Set([
   '0031-report-capabilities',
   '0032-issue-date-is-a-day',
   '0033-bulgarian-orgs-keep-sofia-time',
+  // FR-35 R7: it reads the documents' companion numbers by no time index, and the version before still prints new ones.
+  '0034-deliveries-from-companion-numbers',
 ])
 
 /**

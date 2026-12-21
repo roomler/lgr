@@ -79,7 +79,7 @@
               <EntityLink
                 v-if="detail?.order"
                 :label="detail.order.orderNumber"
-                :to="{ name: 'invoicing.orders.edit', params: { id: detail.order._id }, query: orderLineQuery(res) }"
+                :to="{ name: 'orders.supplier.edit', params: { id: detail.order._id }, query: orderLineQuery(res) }"
               />
               <span v-else>{{ res.orderNumber || '—' }}</span>
               <v-chip v-if="detail?.order" size="x-small" label variant="tonal">{{ $t(`invoicing.status.${detail.order.status}`) }}</v-chip>
@@ -125,7 +125,7 @@
                 <div v-else-if="node.kind === 'reservation' && node.reservation" class="d-flex align-center flex-wrap gc-3 text-body-2" style="min-width: 0">
                   <span :class="node.reservation.status === 'cancelled' ? 'text-decoration-line-through text-medium-emphasis' : ''" :title="node.label">{{ node.label }}</span>
                   <span v-if="isThis(node)" class="text-no-wrap flex-shrink-0">{{ node.reservation.number }}</span>
-                  <EntityLink v-else-if="node.reservation.number && node.reservation.resId" class="text-no-wrap flex-shrink-0" :label="node.reservation.number" :to="{ name: 'invoicing.reservations.detail', params: { id: String(node.reservation.resId) } }" />
+                  <EntityLink v-else-if="node.reservation.number && node.reservation.resId" class="text-no-wrap flex-shrink-0" :label="node.reservation.number" :to="{ name: 'orders.reservations.detail', params: { id: String(node.reservation.resId) } }" />
                   <span v-if="orderNumberOf(node)" class="text-no-wrap flex-shrink-0 text-medium-emphasis" :title="$t('invoicing.internalOrder')">{{ orderNumberOf(node) }}</span>
                   <v-chip v-if="isThis(node)" size="x-small" label color="primary" variant="flat" data-testid="reservation-this">{{ $t('invoicing.reservations.page.thisReservation') }}</v-chip>
                 </div>
@@ -173,7 +173,7 @@
             <div class="d-flex align-center flex-wrap ga-2 text-body-1">
               <EntityLink
                 :label="detail?.internalOrder?.orderNumber || res.internalOrderNumber || '…'"
-                :to="{ name: 'invoicing.internalOrders.edit', params: { id: String(res.internalOrderId) }, query: internalOrderLineQuery(res) }"
+                :to="{ name: 'orders.customer.edit', params: { id: String(res.internalOrderId) }, query: internalOrderLineQuery(res) }"
               />
               <v-chip v-if="detail?.internalOrder" size="x-small" label variant="tonal">{{ $t(`invoicing.status.${detail.internalOrder.status}`) }}</v-chip>
               <v-chip v-if="detail?.internalOrder?.priority && detail.internalOrder.priority !== 'normal'" size="x-small" label variant="tonal" color="warning">
@@ -231,7 +231,7 @@
             <div class="text-caption text-medium-emphasis mt-2 mb-1">{{ $t('invoicing.reservations.linked') }}</div>
             <div v-for="l in links" :key="`${l.label}-${l.id}`" class="d-flex align-center flex-wrap ga-2 text-body-2" data-testid="reservation-link">
               <span class="text-medium-emphasis">{{ l.label }}:</span>
-              <EntityLink :label="l.number" :to="{ name: 'invoicing.reservations.detail', params: { id: l.id } }" />
+              <EntityLink :label="l.number" :to="{ name: 'orders.reservations.detail', params: { id: l.id } }" />
               <v-chip size="x-small" label variant="tonal" :color="statusColor(l.status)">{{ $t(`invoicing.status.${l.status}`) }}</v-chip>
               <span v-if="l.extra" class="text-medium-emphasis">{{ l.extra }}</span>
             </div>
@@ -266,24 +266,24 @@ import { formatDate, formatDateTime, intlLocale } from 'ui-shared/format'
 import { ref, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { getReservation, repeatReservation } from '../api/reservations'
+import { getReservation, repeatReservation } from '../../invoicing/api/reservations'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { appHref } from 'ui-shared/nav/navigate'
 import EntityFormShell, { type FormAction, type StatusDef } from 'ui-shared/components/EntityFormShell.vue'
 import EntityNotesPanel from 'ui-shared/components/EntityNotesPanel.vue'
 import EntityLink from 'ui-shared/components/EntityLink'
 import CollapsiblePanel from 'ui-shared/components/CollapsiblePanel.vue'
-import { useAppStore } from '../store/app.store'
-import ReservationQuantityDialog from '../components/ReservationQuantityDialog.vue'
-import ReservationReleaseDialog from '../components/ReservationReleaseDialog.vue'
-import ReservationCreateDialog from '../components/ReservationCreateDialog.vue'
-import DocumentBanner from '../components/document-form/DocumentBanner.vue'
-import { reservationHistory, type HistoryTone } from '../composables/reservation-history'
-import { isShortage, reservationErrorMessage } from '../composables/reservation-errors'
-import OrderTree from '../components/order-tree/OrderTree.vue'
-import { internalOrderLineQuery, orderLineQuery } from '../composables/order-tree/links'
-import { buildSupplyTree } from '../composables/order-tree/supply-tree'
-import type { SupplyInput, TreeColumn, TreeNode } from '../composables/order-tree/types'
+import { useAppStore } from '../../invoicing/store/app.store'
+import ReservationQuantityDialog from '../../invoicing/components/ReservationQuantityDialog.vue'
+import ReservationReleaseDialog from '../../invoicing/components/ReservationReleaseDialog.vue'
+import ReservationCreateDialog from '../../invoicing/components/ReservationCreateDialog.vue'
+import DocumentBanner from '../../invoicing/components/document-form/DocumentBanner.vue'
+import { reservationHistory, type HistoryTone } from '../../invoicing/composables/reservation-history'
+import { isShortage, reservationErrorMessage } from '../../invoicing/composables/reservation-errors'
+import OrderTree from '../../invoicing/components/order-tree/OrderTree.vue'
+import { internalOrderLineQuery, orderLineQuery } from '../../invoicing/composables/order-tree/links'
+import { buildSupplyTree } from '../../invoicing/composables/order-tree/supply-tree'
+import type { SupplyInput, TreeColumn, TreeNode } from '../../invoicing/composables/order-tree/types'
 
 /**
  * FR-22.37: a reservation's own page — `/reservations/:id`. Who it is for, what and how much, where
@@ -513,7 +513,7 @@ async function reserveAgain() {
 
 /** „Промени количество" saved: the reservations list follows (#1264, owner 2026-12-15), as a document's „Запази" does. */
 function backToList() {
-  void router.push({ name: 'invoicing.reservations' })
+  void router.push({ name: 'orders.reservations' })
 }
 
 function onRepeated(reservation: any, created: boolean) {
@@ -521,11 +521,11 @@ function onRepeated(reservation: any, created: boolean) {
   showSuccess(created
     ? t('invoicing.reservations.reservedAgain', { number })
     : t('invoicing.reservations.alreadyReservedAgain', { number }))
-  router.push({ name: 'invoicing.reservations.detail', params: { id: String(reservation._id) } })
+  router.push({ name: 'orders.reservations.detail', params: { id: String(reservation._id) } })
 }
 
 // The same view serves the next reservation (a repeat, a linked one): load whenever the id changes.
 watch(() => route.params.id, () => {
-  if (route.name === 'invoicing.reservations.detail') load()
+  if (route.name === 'orders.reservations.detail') load()
 }, { immediate: true })
 </script>

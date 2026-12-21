@@ -23,11 +23,12 @@ describe('appsOpenedBy: the apps whose pages a role opens', () => {
 
   it('one page of an app is enough, whatever legacy permission the role holds only part of', () => {
     expect(appsOpenedBy(caps('products.view'))).toEqual(['inventory'])
-    expect(appsOpenedBy(caps('sales-docs.view'))).toEqual(['invoicing'])
+    // FR-35: the sales documents open their Deliveries, a page of Orders & Deliveries.
+    expect(appsOpenedBy(caps('sales-docs.view'))).toEqual(['invoicing', 'orders'])
     // FR-34.31, .32 (#1324): a report opens Reports; the app alone, with no report it may run, opens no page of it.
-    expect(appsOpenedBy(caps('reports.view', 'reports-receivables.aging', 'sales-docs.view'))).toEqual(['invoicing', 'reports'])
+    expect(appsOpenedBy(caps('reports.view', 'reports-receivables.aging', 'sales-docs.view'))).toEqual(['invoicing', 'orders', 'reports'])
     expect(appsOpenedBy(caps('reports.view'))).toEqual([])
-    expect(appsOpenedBy(caps('products.view', 'sales-docs.view'))).toEqual(['inventory', 'invoicing'])
+    expect(appsOpenedBy(caps('products.view', 'sales-docs.view'))).toEqual(['inventory', 'invoicing', 'orders'])
   })
 
   it("a lookup opens no page, so no app: an invoice form's product reads are not the Inventory app", () => {
@@ -43,15 +44,24 @@ describe('appsOpenedBy: the apps whose pages a role opens', () => {
       // its Reports hub was empty; the menus now list only what opens, and its tile goes with the empty hub.
       if (role === 'hr_manager') expect({ role, pages }).toEqual({ role, pages: legacy.filter(a => a !== 'reports') })
       else if (role === 'warehouse_manager') expect({ role, pages }).toEqual({ role, pages: [...new Set([...legacy, 'invoicing'])].sort((a, b) => APP_IDS.indexOf(a) - APP_IDS.indexOf(b)) })
+      // FR-26 carved the orders out of the Seller's template (`TEMPLATE_WITHHOLDS`); its sales documents open the
+      // Deliveries (FR-35), so it has the Orders & Deliveries tile `invoicing.read` gave it, for them alone.
       else expect({ role, pages }).toEqual({ role, pages: legacy })
     }
   })
 
-  it('the Seller and the Sales Consultant templates open Inventory and Invoicing', () => {
+  it('the Seller and the Sales Consultant templates open Inventory, Invoicing and Orders & Deliveries (the Seller for its Deliveries alone)', () => {
     const keys = ROLE_TEMPLATES.map(t => t.key)
-    for (const key of ['seller', 'sales_consultant']) {
-      expect(keys).toContain(key)
-      expect(appsOpenedBy(templateGrant(key))).toEqual(['inventory', 'invoicing'])
-    }
+    expect(keys).toContain('seller')
+    expect(keys).toContain('sales_consultant')
+    expect(appsOpenedBy(templateGrant('seller'))).toEqual(['inventory', 'invoicing', 'orders'])
+    expect(appsOpenedBy(templateGrant('sales_consultant'))).toEqual(['inventory', 'invoicing', 'orders'])
+  })
+
+  // FR-35 (#1437): the orders' pages moved out of Invoicing, so they open their own app, and Invoicing no more.
+  it('the orders open Orders & Deliveries: all of it with `orders.view`, the supplier orders with `orders.browse`', () => {
+    expect(appsOpenedBy(caps('orders.view'))).toEqual(['orders'])
+    expect(appsOpenedBy(caps('orders.browse'))).toEqual(['orders'])
+    expect(appsOpenedBy(caps('orders.lookup'))).toEqual([])
   })
 })

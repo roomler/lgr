@@ -56,7 +56,7 @@ export const BOUNDED_RESTORE_KEEPS: Readonly<Record<string, string>> = {
  */
 export const BOUNDED_RESTORE_DATA: ReadonlySet<string> = new Set([
   'AbsenceEntry', 'Account', 'AccountingAnalytic', 'ArchiveUnit', 'BankAccount', 'BankReconciliation', 'CashOrder',
-  'Contact', 'CostLayer', 'DocFile', 'EmailLog', 'Employee', 'EmploymentContract', 'ExchangeRate', 'File', 'FiscalDevice',
+  'Contact', 'CostLayer', 'Delivery', 'DeliveryCertificate', 'DocFile', 'EmailLog', 'Employee', 'EmploymentContract', 'ExchangeRate', 'File', 'FiscalDevice',
   'FiscalPeriod', 'FiscalPosition', 'FiscalYear', 'FixedAsset', 'GroupCostOverride', 'InternalOrder', 'InventoryCount',
   'Invoice', 'Journal', 'JournalEntry', 'LeaveBalance', 'Notification', 'OperationType', 'Order', 'OrgLogo',
   'POSPaymentMethod', 'POSSession', 'POSTransaction', 'PaymentOrder', 'PaymentTerm', 'PayrollElement', 'PayrollRun',

@@ -8,6 +8,7 @@ import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
 import { invoiceExportController } from 'api/src/invoicing/controllers/invoice-export.controller'
 import { orderController } from 'api/src/invoicing/controllers/order.controller'
 import { internalOrderController } from 'api/src/invoicing/controllers/internal-order.controller'
+import { deliveryController, invoiceDeliveriesController } from 'api/src/invoicing/controllers/delivery.controller'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestContact, createTestInvoice, createTestOrg, createTestProduct, createTestUser } from '../helpers/factories'
@@ -27,7 +28,7 @@ let app: Elysia
 
 beforeAll(async () => {
   await setupTestDB()
-  app = new Elysia().onError(spaErrorHandler({}) as any).use(invoiceExportController).use(orderController).use(internalOrderController)
+  app = new Elysia().onError(spaErrorHandler({}) as any).use(invoiceExportController).use(orderController).use(internalOrderController).use(deliveryController).use(invoiceDeliveriesController)
 }, 60_000)
 afterAll(async () => { await teardownTestDB() }, 60_000)
 afterEach(async () => {
@@ -142,11 +143,24 @@ describe('no printed document names a party\'s МОЛ (owner, 2026-12-12)', () =
 
   it('the two companions, as PDF and as sheet', async () => {
     const w = await world()
-    const id = await w.invoice(KINDS.INV!)
+    // A proforma keeps the per-document companions (FR-35 R2).
+    const id = await w.invoice(KINDS.PRF!)
     for (const doc of ['certificate', 'ppprotocol']) {
       for (const format of ['pdf', 'xlsx']) {
-        namesNoRepresentative(`${doc} ${format}`, await said(await w.get(`/invoicing/export/${id}?format=${format}&doc=${doc}&locale=bg`)))
+        namesNoRepresentative(`PRF ${doc} ${format}`, await said(await w.get(`/invoicing/export/${id}?format=${format}&doc=${doc}&locale=bg`)))
       }
+    }
+    // An invoice's come from its delivery (FR-35): the PPP and the CERT over it.
+    const inv = await w.invoice(KINDS.INV!)
+    const info: any = await (await w.get(`/invoices/${inv}/deliveries`)).json()
+    const made = await w.post('/invoicing/deliveries', {
+      invoiceId: inv, withCertificate: true, lines: info.lines.map((l: any) => ({ lineId: l.lineId, quantity: l.remaining })),
+    })
+    expect(made.status).toBe(200)
+    const { delivery, certificate }: any = await made.json()
+    for (const format of ['pdf', 'xlsx']) {
+      namesNoRepresentative(`PPP ${format}`, await said(await w.get(`/invoicing/deliveries/${delivery._id}/print?format=${format}&locale=bg`)))
+      namesNoRepresentative(`CERT ${format}`, await said(await w.get(`/invoicing/delivery-certificates/${certificate._id}/print?format=${format}&locale=bg`)))
     }
   }, 60_000)
 

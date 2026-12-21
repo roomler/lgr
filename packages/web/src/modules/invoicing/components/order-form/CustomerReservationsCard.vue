@@ -41,7 +41,7 @@
           </thead>
           <tbody>
             <tr v-for="res in reservations" :key="res._id">
-              <td class="text-no-wrap"><EntityLink :label="res.reservationNumber" :to="{ name: 'invoicing.reservations.detail', params: { id: String(res._id) } }" /></td>
+              <td class="text-no-wrap"><EntityLink :label="res.reservationNumber" :to="{ name: 'orders.reservations.detail', params: { id: String(res._id) } }" /></td>
               <td>{{ lineDescription(res) }}</td>
               <td>
                 <v-chip

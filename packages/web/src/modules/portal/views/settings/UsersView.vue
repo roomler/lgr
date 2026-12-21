@@ -85,7 +85,14 @@
           </v-alert>
           <!-- #1411 (mend 5): a person who confirmed their email sets their own password, and their address is theirs:
                in place of those fields, the administrator mails them a reset link (`credentials_are_theirs`). -->
-          <v-alert v-if="provenLocked" type="info" variant="tonal" density="compact" class="mb-4" data-testid="user-address-proven">
+          <!-- #1426: the admin's own address is changed on their account page (a code goes to the new one), never here. -->
+          <v-alert v-if="ownAddressLocked" type="info" variant="tonal" density="compact" class="mb-4" data-testid="user-own-address">
+            {{ $t('settings.ownAddressHint') }}
+            <div class="mt-2">
+              <v-btn size="small" color="primary" variant="tonal" :to="{ name: 'account' }" data-testid="user-own-address-account">{{ $t('identity.toAccount') }}</v-btn>
+            </div>
+          </v-alert>
+          <v-alert v-else-if="provenLocked" type="info" variant="tonal" density="compact" class="mb-4" data-testid="user-address-proven">
             {{ $t('settings.addressProvenHint') }}
             <div class="mt-2">
               <v-btn
@@ -107,7 +114,7 @@
             <v-col cols="4"><v-text-field v-model="form.middleName" :label="$t('common.middleName')" :disabled="nameLocked" /></v-col>
             <v-col cols="4"><v-text-field v-model="form.lastName" :label="$t('common.lastName')" :disabled="nameLocked" /></v-col>
           </v-row>
-          <v-text-field v-model="form.email" :label="$t('common.email')" type="email" class="mb-2" :disabled="identityLocked || provenLocked" />
+          <v-text-field v-model="form.email" :label="$t('common.email')" type="email" class="mb-2" :disabled="identityLocked || provenLocked || (editing && isSelf)" />
           <v-text-field v-model="form.username" :label="$t('auth.username')" class="mb-2" />
           <v-text-field v-if="!editing" v-model="form.password" :label="$t('auth.password')" type="password" :rules="[passwordRule]" class="mb-2" />
           <!-- The address already belongs to a person: an org admin never takes over their account (rule 2). -->
@@ -331,6 +338,11 @@ const isSelf = computed(() => {
   return !!form._id && !!myId && String(form._id) === String(myId)
 })
 const canEditRole = computed(() => isAdmin.value && !isSelf.value)
+/**
+ * #1426: on their own row the admin's address is changed on the account page (`change_on_account`), whoever they are; a
+ * shared admin's row already says so (`multiOrgSelfHint`).
+ */
+const ownAddressLocked = computed(() => editing.value && isSelf.value && !identityLocked.value)
 /**
  * Their name stays locked for someone who also works elsewhere, except on the admin's own row: a
  * person's own name is theirs to change wherever they work (the server allows it from that row).

@@ -26,6 +26,7 @@ export type SequenceGroup =
   | 'reservation'
   | 'certificate'
   | 'pp_protocol'
+  | 'delivery'
   | 'pos_session'
   | 'product'
 
@@ -97,6 +98,8 @@ export const INVOICING_SEQUENCE_KEYS: SequenceKeyDef[] = [
   // Companion documents printed alongside an outgoing sales document — own running numbers.
   { prefix: 'CERTIFICATE', defaultDisplay: 'CERT',    group: 'certificate',    variant: 'issued' },
   { prefix: 'PP_PROTOCOL', defaultDisplay: 'PPP',     group: 'pp_protocol',    variant: 'issued' },
+  // FR-35: a delivery of a sales document, each with its one PP_PROTOCOL number (R3).
+  { prefix: 'DELIVERY',    defaultDisplay: 'DEL',     group: 'delivery',       variant: 'issued' },
   // The till's sessions (FR-21.17): `POS-2026-000051`.
   { prefix: 'POS',         defaultDisplay: 'POS',     group: 'pos_session',    variant: 'issued', padLength: 6 },
   // FR-21.17 (D-5): the till's own receipt series until R2. Every cash-register document is a

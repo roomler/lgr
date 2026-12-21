@@ -307,11 +307,11 @@ describe('the other runner reports link each column with a page', () => {
     expect(links('stock-movements', { movementId: A, productId: B, contactId: C })).toEqual({
       movementNumber: `/inventory/movements/${A}`, sku: `/inventory/products/${B}/edit`, productName: `/inventory/products/${B}/edit`, contactName: `/invoicing/contacts/${C}/edit`,
     })
-    // `/invoicing/orders/<id>` is no route of the invoicing app: the order opens on its form.
+    // `/orders/supplier-orders/<id>` is no route of the Orders & Deliveries app (FR-35): the order opens on its form.
     expect(links('order-sheet', { orderId: A, supplierId: C, productId: B })).toEqual({
-      orderNumber: `/invoicing/orders/${A}/edit`, supplierName: `/invoicing/contacts/${C}/edit`, sku: `/inventory/products/${B}/edit`, description: `/inventory/products/${B}/edit`,
+      orderNumber: `/orders/supplier-orders/${A}/edit`, supplierName: `/invoicing/contacts/${C}/edit`, sku: `/inventory/products/${B}/edit`, description: `/inventory/products/${B}/edit`,
     })
-    expect(reportById('order-sheet')!.drilldown!({ orderId: A })).toBe(`/invoicing/orders/${A}/edit`)
+    expect(reportById('order-sheet')!.drilldown!({ orderId: A })).toBe(`/orders/supplier-orders/${A}/edit`)
     expect(links('stock-levels', { productId: B })).toEqual({ sku: `/inventory/products/${B}/edit`, name: `/inventory/products/${B}/edit` })
     expect(links('inventory-valuation', { productId: B })).toEqual({ sku: `/inventory/products/${B}/edit`, name: `/inventory/products/${B}/edit` })
     expect(links('contact-ledger', { documentId: A, documentType: 'stock_movement', movementRefs: [{ id: B, number: 'SM-1' }, { id: C, number: 'SM-2' }], productId: B })).toEqual({

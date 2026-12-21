@@ -119,6 +119,19 @@
     <!-- No row of buttons here: what a document offers (save, issue, print, e-mail, the stock receipt…) is
          ONE list, `barActions`, that the shell draws under the title and again at the foot of the form. -->
 
+    <!-- FR-35: a save refused because the document changed meanwhile (409 `document_changed`: a delivery, a payment, a
+         draft taken): the refusal above says it in the server's words; this reads the document as it is now (the edits
+         are dropped). Deliveries are named only on a document that has them. -->
+    <v-alert v-if="doc.documentChanged.value" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="document-changed">
+      <div class="d-flex align-center flex-wrap ga-2">
+        <span>{{ $t(deliveryScoped ? 'orders.deliveries.documentChanged' : 'orders.deliveries.documentChangedAny') }}</span>
+        <v-spacer />
+        <v-btn size="small" variant="outlined" prepend-icon="mdi-refresh" data-testid="document-changed-reload" @click="reloadChanged">
+          {{ $t('orders.deliveries.reloadDocument') }}
+        </v-btn>
+      </div>
+    </v-alert>
+
     <!-- FR-22 §5.2: asked to be issued, and not issued — the draft says why. -->
     <v-alert
       v-if="issueError && isDraftDoc"
@@ -201,11 +214,33 @@
       :initial-columns="lastPrint.columns"
       :title="$t('common.print')"
       icon="mdi-printer"
-      :companion-docs="companionDocs"
+      :companion-docs="deliveryScoped ? undefined : companionDocs"
       collapsible-columns
       :line-choice="lineChoice"
       :confirm-label="printDialogFor === 'issue' ? $t('invoicing.issueFlow.issueAndPrint') : undefined"
-      @confirm="doc.onPrintDialogConfirm"
+      @confirm="onPrintConfirm"
+    >
+      <!-- FR-35: an invoice's or a note's protocols and certificates are its deliveries': the dialog makes one and
+           prints it with the document, or prints the existing ones again. Other documents keep their two boxes. -->
+      <template v-if="deliveryScoped" #companions>
+        <PrintDeliveryOption
+          ref="printDeliveryOption"
+          v-model="printDelivery"
+          :invoice-id="isEdit ? (route.params.id as string) : null"
+          :open="showExportDialog"
+          :editable="isEdit && printDialogFor !== 'issue' && !isDraft"
+          :deliverable="printDeliverable({ issuing: printDialogFor === 'issue', stored: isEdit, status: invoiceStatus })"
+        />
+      </template>
+    </ExportDialog>
+
+    <!-- FR-35: the document's deliveries and certificates (its Deliveries button). -->
+    <DocumentDeliveriesDialog
+      v-if="deliveryScoped && isEdit"
+      v-model="deliveriesOpen"
+      :invoice-id="route.params.id as string"
+      :document-number="invoiceNumber"
+      @changed="doc.deliveryState.value = $event"
     />
 
     <!-- Owner, 2026-12-10: a bill's „Print Stock Movement" asks which prices to print before it prints anything. -->
@@ -561,6 +596,11 @@ import { useInvoiceDispatches } from '../../composables/document-form/useInvoice
 import type { DocumentTypeConfig } from '../../composables/document-form/types'
 import { COLLAPSE, withOutputActions } from '../../composables/document-form/form-actions'
 import { withoutProductColumns } from '../../composables/print-line-columns'
+import { inDeliveryScope } from 'config/deliveries'
+import type { PrintChoice, PrintDeliveryChoice } from '../../composables/document-form/types'
+import { printDeliverable, useDeliveryRequired } from '../../composables/deliveries'
+import PrintDeliveryOption from '../deliveries/PrintDeliveryOption.vue'
+import DocumentDeliveriesDialog from '../deliveries/DocumentDeliveriesDialog.vue'
 
 const props = defineProps<{
   config: DocumentTypeConfig
@@ -792,6 +832,58 @@ watch(
   { immediate: true },
 )
 
+// ── FR-35: deliveries ─────────────────────────────────────────────────────
+
+/** An invoice, a credit or a debit note (R2): its protocols and certificates are its deliveries'. */
+const deliveryScoped = computed(() => inDeliveryScope({ type: props.config.apiType, direction: props.config.direction }))
+const deliveriesOpen = ref(false)
+/** What the Print dialog chose of the deliveries (`PrintDeliveryOption`), read when it confirms. */
+const printDelivery = ref<PrintDeliveryChoice>({ create: false, quantities: null, withCertificate: false, reprintDeliveries: [], reprintCertificates: [] })
+const deliveryRequiredOf = useDeliveryRequired()
+
+async function reloadChanged() {
+  doc.documentChanged.value = false
+  await doc.loadDocument()
+}
+
+const printDeliveryOption = ref<{ reload: () => Promise<void> } | null>(null)
+
+async function onPrintConfirm(o: PrintChoice) {
+  const done = await doc.onPrintDialogConfirm(deliveryScoped.value ? { ...o, delivery: { ...printDelivery.value } } : o)
+  // A print refused with the dialog still open (an over-delivery since it opened, a role that makes none): what
+  // remains is read again, so the dialog shows the document as it is now.
+  if (done === false && showExportDialog.value) void printDeliveryOption.value?.reload()
+  return done
+}
+
+/**
+ * „Доставки (n)" beside Print: an issued invoice's or note's deliveries and certificates, counted, in a dialog (list,
+ * view, create, storno). Warning-coloured while its payment method requires delivery (R6) and it is not fully delivered.
+ */
+const deliveriesAction = computed<FormAction | null>(() => {
+  if (!deliveryScoped.value || !isEdit.value || isDraft.value) return null
+  const state = doc.deliveryState.value
+  const count = (state?.deliveryCount || 0) + (state?.certificateCount || 0)
+  const required = deliveryRequiredOf({
+    type: props.config.apiType,
+    direction: props.config.direction,
+    status: invoiceStatus.value,
+    paymentMethod: doc.form.paymentMethod,
+    deliveryStatus: state?.deliveryStatus,
+  })
+  return {
+    key: 'deliveries',
+    label: `${t('orders.deliveries.button')} (${count})`,
+    color: required ? 'warning' : '',
+    variant: 'outlined',
+    icon: required ? 'mdi-truck-alert-outline' : 'mdi-truck-delivery-outline',
+    handler: () => { deliveriesOpen.value = true },
+    testId: 'document-deliveries',
+    title: required ? t('orders.deliveries.requiredTooltip') : undefined,
+    collapse: COLLAPSE.deliveries,
+  }
+})
+
 /**
  * „Изпрати по имейл" in the action bars (FR-10.8): a saved outgoing document. A draft is blocked, and the
  * button says why: a DRF- number in a customer's inbox is worse than no e-mail at all. FR-10.9: once it has
@@ -827,7 +919,7 @@ const emailAction = computed<FormAction | null>(() => (isEdit.value && props.con
  * e-mail and print sat in a third row inside the document.
  */
 const barActions = computed<FormAction[]>(() =>
-  withOutputActions(formActions.value, [emailAction.value, printAction.value, stockReceiptAction.value]),
+  withOutputActions(formActions.value, [emailAction.value, printAction.value, deliveriesAction.value, stockReceiptAction.value]),
 )
 
 /**

@@ -1,3 +1,5 @@
+import { inDeliveryScope } from 'config/deliveries'
+import { linesForEdit, refreshDeliveryStateNow } from '../deliveries/delivery.service.js'
 import { cashSaleLineAmounts } from 'config/line-amounts'
 import { Invoice } from 'db/models'
 import { getRepos } from '../../context.js'
@@ -229,6 +231,19 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
   if (body.paymentMethod === 'cash_on_delivery' && await owedByMovingToDelivery(orgId, existing)) {
     body.deliveryReceiptOwed = true
   }
+  // FR-35: an issued sales document's lines keep their ids, which its deliveries name, and an edit never takes back what
+  // they handed over. ⚠ Read from the model, never from `existing`: the repository's read drops every nested `_id`. For
+  // every such document, delivered or not, and here, after a cash sale's lines were rebuilt above: a first delivery
+  // made since `existing` was read names ids this edit keeps, and the write below holds only while the delivery count
+  // read here stands.
+  let deliveryGuard: Record<string, unknown> = {}
+  if (linesEdited && inDeliveryScope(existing)) {
+    const kept = await linesForEdit(orgId, id, body.lines)
+    if (kept.refusal) return refuse(422, kept.refusal)
+    body.lines = kept.lines
+    deliveryGuard = kept.guard
+  }
+  const guarded = Object.keys(deliveryGuard).length > 0
 
   let updated: any
   if (Array.isArray(productUpdates) && productUpdates.length > 0) {
@@ -276,6 +291,7 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
     const writing = new Date()
     updated = await r.invoices.updateInOrg(id, orgId, body, {
       'receiptHolds.0': { $exists: false }, amountPaid: existing.amountPaid ?? null, $and: [issueLeaseFree(writing), notBeingVoided(writing)],
+      ...deliveryGuard,
     })
     if (!updated) {
       const frozen = await freezeRefusal(orgId, id)
@@ -286,7 +302,9 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
       return refuse(409, { ...(isBeingVoided(now) ? DOCUMENT_CLAIMED : DOCUMENT_CHANGED) })
     }
   } else {
-    updated = await r.invoices.updateInOrg(id, orgId, body)
+    updated = await r.invoices.updateInOrg(id, orgId, body, deliveryGuard)
+    // FR-35: a delivery was made or reversed while this edit was on its way; what it was checked against is gone.
+    if (!updated && guarded) return refuse(409, { ...DOCUMENT_CHANGED })
   }
 
   createAuditEntry({ orgId, userId: user.id, action: 'update', module: 'invoicing', entityType: 'invoice', entityId: id, entityName: updated?.invoiceNumber || existing?.invoiceNumber, changes: diffChanges(existing, updated) })
@@ -296,6 +314,12 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
   if (linesEdited && updated) {
     await followDocumentStock(orgId, existing, updated, user.id)
       .catch(e => logger.error({ orgId, documentId: id, err: e?.message }, 'document-stock: the edited document\'s stock was not booked again'))
+  }
+  // FR-35: what its deliveries handed over is measured against its lines as they are now, in a transaction: a delivery
+  // committed meanwhile conflicts with it, and the state is never written from counts read before that delivery.
+  if (linesEdited && updated && inDeliveryScope(existing)) {
+    await refreshDeliveryStateNow(orgId, id)
+      .catch(e => logger.warn({ orgId, documentId: id, err: e?.message }, 'deliveries: the edited document\'s delivery status was not taken again'))
   }
   // Quantity edits on ORD-linked documents shift the derived reservation/receipt state.
   await syncOrderForInvoice(orgId, updated || existing, user.id)

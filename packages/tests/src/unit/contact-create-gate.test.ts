@@ -77,9 +77,9 @@ describe('the party is edited from the document by a person with contacts.edit',
 
   for (const [form, path, held] of [
     ['the stock movement (SM): its partner', 'packages/web/src/modules/inventory/views/MovementFormView.vue', 'form.contactId'],
-    ['the supplier order (ORDO): each supplier', 'packages/web/src/modules/invoicing/views/OrderFormView.vue', 'group.supplierId'],
-    ['the supplier order (ORDO): a reservation\'s client in the tree', 'packages/web/src/modules/invoicing/views/OrderFormView.vue', 'draft.contactId'],
-    ['the customer order (ORDI): its customer', 'packages/web/src/modules/invoicing/views/InternalOrderFormView.vue', 'form.contactId'],
+    ['the supplier order (ORDO): each supplier', 'packages/web/src/modules/orders/views/OrderFormView.vue', 'group.supplierId'],
+    ['the supplier order (ORDO): a reservation\'s client in the tree', 'packages/web/src/modules/orders/views/OrderFormView.vue', 'draft.contactId'],
+    ['the customer order (ORDI): its customer', 'packages/web/src/modules/orders/views/InternalOrderFormView.vue', 'form.contactId'],
     ['a reservation\'s client changed on the supplier order (RES)', 'packages/web/src/modules/invoicing/components/order-form/ClientChangeDialog.vue', 'state.contactId'],
     ['a new reservation\'s client (RES)', 'packages/web/src/modules/invoicing/components/ReservationCreateDialog.vue', 'contactId'],
   ] as const) {

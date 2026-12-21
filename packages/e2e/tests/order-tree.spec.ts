@@ -365,7 +365,7 @@ test.describe('+ Warehouse and + Client are rows', () => {
     await page.getByRole('button', { name: /^save$/i }).first().click()
     await expect.poll(async () => (await api.call('GET', `/invoicing/orders/${order._id}`)).reservations.filter((r: any) => r.status === 'active').map((r: any) => r.quantity)).toEqual([4])
     // Saved, the supplier orders (#1264, owner 2026-12-15), and nothing asked on the way out.
-    await page.waitForURL(/\/invoicing\/orders(\?|$)/)
+    await page.waitForURL(/\/orders\/supplier-orders(\?|$)/)
     await expect(page.getByText('You have unsaved changes')).toHaveCount(0)
     // Opened again, the saved reservation has a number and a link where the staged one had „new". (A line that holds a
     // live reservation may open by itself; one that did not is opened here.)
@@ -458,7 +458,7 @@ test.describe('Open and closed, across Save', () => {
     await expect(rowsUnder(page, l2)).toHaveCount(1)
     await page.getByRole('button', { name: /^save$/i }).first().click()
     await expect(page.getByText('Saved successfully').first()).toBeVisible()
-    await page.waitForURL(/\/invoicing\/orders(\?|$)/)
+    await page.waitForURL(/\/orders\/supplier-orders(\?|$)/)
     await expect(page.getByText('You have unsaved changes')).toHaveCount(0)
   })
 })

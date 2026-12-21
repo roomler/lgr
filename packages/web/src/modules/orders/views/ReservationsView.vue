@@ -1,5 +1,6 @@
 <template>
   <ListScaffold
+    grid-id="invoicing.reservations"
     :title="$t('nav.reservations')"
     :headers="headers"
     :items="items"
@@ -45,7 +46,7 @@
     </template>
 
     <template #item.number="{ item }">
-      <span class="text-no-wrap"><EntityLink :label="item.number" :to="{ name: 'invoicing.reservations.detail', params: { id: item._id } }" /></span>
+      <span class="text-no-wrap"><EntityLink :label="item.number" :to="{ name: 'orders.reservations.detail', params: { id: item._id } }" /></span>
       <v-icon v-if="item.shortage" size="14" color="error" class="ml-1" :title="$t('invoicing.stockShortage')">mdi-alert</v-icon>
       <div v-if="item.repeatOf" class="text-caption text-medium-emphasis">{{ $t('invoicing.reservations.repeatOf') }}</div>
     </template>
@@ -56,7 +57,7 @@
     <template #item.contactName="{ item }">{{ item.contactName }}</template>
     <!-- #203: where the goods come from — the shelf, or the outgoing order (ORDO) it waits for, by number. -->
     <template #item.source="{ item }">
-      <router-link v-if="item.source === 'order' && item.orderId" class="text-no-wrap" :to="{ name: 'invoicing.orders.edit', params: { id: item.orderId }, query: orderLineQuery(item) }">
+      <router-link v-if="item.source === 'order' && item.orderId" class="text-no-wrap" :to="{ name: 'orders.supplier.edit', params: { id: item.orderId }, query: orderLineQuery(item) }">
         {{ item.orderNumber || '…' }}
       </router-link>
       <v-chip v-else size="x-small" variant="tonal">{{ $t('invoicing.sourceStock') }}</v-chip>
@@ -65,7 +66,7 @@
       </div>
     </template>
     <template #item.internalOrderNumber="{ item }">
-      <router-link v-if="item.internalOrderId" class="text-no-wrap" :to="{ name: 'invoicing.internalOrders.edit', params: { id: item.internalOrderId }, query: internalOrderLineQuery(item) }">
+      <router-link v-if="item.internalOrderId" class="text-no-wrap" :to="{ name: 'orders.customer.edit', params: { id: item.internalOrderId }, query: internalOrderLineQuery(item) }">
         {{ item.internalOrderNumber }}
       </router-link>
       <span v-else class="text-medium-emphasis">—</span>
@@ -152,8 +153,8 @@ import { formatDate } from 'ui-shared/format'
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { useAppStore } from '../store/app.store'
-import { repeatReservation } from '../api/reservations'
+import { useAppStore } from '../../invoicing/store/app.store'
+import { repeatReservation } from '../../invoicing/api/reservations'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
 import { useSearchDebounce } from 'ui-shared/composables/useSearchDebounce'
@@ -166,11 +167,11 @@ import ResponsiveBtn from 'ui-shared/components/ResponsiveBtn'
 import ListScaffold from 'ui-shared/components/ListScaffold.vue'
 import FilterBar from 'ui-shared/components/FilterBar.vue'
 import StatusMultiselect from 'ui-shared/components/StatusMultiselect.vue'
-import ReservationQuantityDialog from '../components/ReservationQuantityDialog.vue'
-import ReservationReleaseDialog from '../components/ReservationReleaseDialog.vue'
-import ReservationCreateDialog from '../components/ReservationCreateDialog.vue'
-import { isShortage, reservationErrorMessage } from '../composables/reservation-errors'
-import { internalOrderLineQuery, orderLineQuery } from '../composables/order-tree/links'
+import ReservationQuantityDialog from '../../invoicing/components/ReservationQuantityDialog.vue'
+import ReservationReleaseDialog from '../../invoicing/components/ReservationReleaseDialog.vue'
+import ReservationCreateDialog from '../../invoicing/components/ReservationCreateDialog.vue'
+import { isShortage, reservationErrorMessage } from '../../invoicing/composables/reservation-errors'
+import { internalOrderLineQuery, orderLineQuery } from '../../invoicing/composables/order-tree/links'
 
 const { t } = useI18n()
 const route = useRoute()

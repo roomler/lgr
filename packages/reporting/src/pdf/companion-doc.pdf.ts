@@ -39,6 +39,8 @@ export interface CompanionDocData {
   additionalInfo?: string
   /** "Съставил" — author name, optionally followed by the fiscal operator code. */
   preparedBy?: string
+  /** FR-35: who received a delivery, printed after the protocol's „Приел". Unset on every older print. */
+  receivedBy?: string
   /** The issuing org's letterhead logo; falls back to the bundled asset when absent. */
   logo?: string
   /** Bottom-of-page line above the rule — the issuing org's contact details. Where the legacy
@@ -247,7 +249,7 @@ export function buildCompanionHtml(data: CompanionDocData): { html: string; css:
        </table>`
     : `<table class="signatures">
          <tr>
-           <td style="width:50%">${esc(L.receivedBy)}:</td>
+           <td style="width:50%">${esc(L.receivedBy)}:${data.receivedBy ? ` ${esc(data.receivedBy)}` : ''}</td>
            <td>${esc(L.preparedBy)}: ${esc(data.preparedBy || '')}</td>
          </tr>
          <tr>

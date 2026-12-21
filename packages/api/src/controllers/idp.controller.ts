@@ -48,6 +48,9 @@ export const idpController = new Elysia({ prefix: '/idp' })
       try {
         const { code } = await authorize({
           identityId: caller.iid,
+          // #1426: the code is bound to this session's version of the person, compared at the redemption.
+          // #1430 (mend 1, F7): a session without one gives none, and its code is refused; never read as version 0.
+          tv: typeof caller.tv === 'number' ? caller.tv : undefined,
           amr: Array.isArray(caller.amr) ? caller.amr : [],
           clientId: body.clientId,
           orgId: body.orgId,

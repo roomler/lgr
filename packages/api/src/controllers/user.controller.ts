@@ -341,8 +341,9 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
    * #1411 (mend 5, finding G): "Send a reset link". A person whose address is proven sets their own password, and an
    * administrator's `PUT` of it is refused (`credentials_are_theirs`); this mails them the reset link instead, to the
    * address they hold, which only its reader can use. Any member's person may be sent one (a reset link changes nothing
-   * until it comes back), so it asks `users.edit` and nothing of the person. Limited per address in a key of its own
-   * (`adminResetRetryAfterSeconds`), so the person's own "Forgot password" keeps its allowance.
+   * until it comes back), so it asks `users.edit` and nothing of the person. Limited in keys of its own
+   * (`adminResetRetryAfterSeconds`), so the person's own "Forgot password" keeps its allowance: per org and address,
+   * under a per-address ceiling (#1426).
    */
   .post('/:userId/reset-link', async ({ params: { orgId, userId }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
@@ -357,14 +358,15 @@ export const userController = new Elysia({ prefix: '/org/:orgId/user' })
     const address = await personAddressOf(existing.identityId)
     if (!address) return status(422, { code: 'no_person', message: 'This membership has no account to send a link to yet.' })
     // A throttle that cannot be read fails OPEN, as the sign-in's does.
-    const retryAfter = await adminResetRetryAfterSeconds(address).catch(e => {
+    // #1426: per org and address, under a per-address ceiling: another org's administrator never spends this one's.
+    const retryAfter = await adminResetRetryAfterSeconds(orgId, address).catch(e => {
       console.warn('Reset throttle read failed:', e)
       return 0
     })
     if (retryAfter > 0) {
       return status(429, { message: 'Several links went to this person recently. Try again later.', code: 'too_many_attempts', retryAfterSeconds: retryAfter })
     }
-    await recordAdminReset(address).catch(e => console.warn('Reset throttle write failed:', e))
+    await recordAdminReset(orgId, address).catch(e => console.warn('Reset throttle write failed:', e))
     await requestPasswordReset(address)
     createAuditEntry({ orgId, userId: user.id, action: 'email', module: 'admin', entityType: 'user', entityId: userId, entityName: `${existing.firstName} ${existing.lastName}` })
     return { message: 'We sent them a link to choose a new password.' }

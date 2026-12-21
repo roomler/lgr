@@ -199,7 +199,7 @@ test.describe('The save actions return to the list (#1264)', () => {
 
     await page.getByRole('textbox', { name: 'Notes' }).fill('E2E confirmed with this note')
     await headerBar(page).getByRole('button', { name: /^confirm$/i }).click()
-    await page.waitForURL(/\/invoicing\/internal-orders(\?|$)/, { timeout: 20000 })
+    await page.waitForURL(/\/orders\/customer-orders(\?|$)/, { timeout: 20000 })
     await expect(leaveDialog(page)).toHaveCount(0)
     const stored = (await apiGet(session, `/invoicing/internal-orders/${internalOrder._id}`)).internalOrder
     expect({ status: stored.status, notes: stored.notes }).toEqual({ status: 'confirmed', notes: expect.stringContaining('E2E confirmed with this note') })
@@ -243,7 +243,7 @@ test.describe('The save actions return to the list (#1264)', () => {
     const dialog = page.locator('.v-overlay--active .v-card').filter({ hasText: 'Change quantity' })
     await dialog.getByRole('spinbutton').fill('3')
     await dialog.getByRole('button', { name: 'Save' }).click()
-    await page.waitForURL(/\/invoicing\/reservations(\?|$)/, { timeout: 20000 })
+    await page.waitForURL(/\/orders\/reservations(\?|$)/, { timeout: 20000 })
     expect((await apiGet(session, `/invoicing/reservations/${reservation._id}`)).reservation.quantity).toBe(3)
   })
 })
@@ -296,7 +296,7 @@ test.describe('A new draft is the first row of the list „Save" returns to (#12
     await headerBar(page).getByRole('button', { name: /^save$/i }).click()
     const { internalOrder } = await (await saved).json()
     expect({ status: internalOrder.status, number: internalOrder.orderNumber }).toEqual({ status: 'draft', number: expect.stringMatching(/^DRF-/) })
-    await page.waitForURL(/\/invoicing\/internal-orders(\?|$)/, { timeout: 20000 })
+    await page.waitForURL(/\/orders\/customer-orders(\?|$)/, { timeout: 20000 })
     await expect(page.locator('.v-main tbody tr').first().getByRole('link', { name: internalOrder.orderNumber, exact: true })).toBeVisible({ timeout: 15000 })
   })
 })
