@@ -2967,3 +2967,26 @@ one text the shell is built to; align round 2):
 - Tests: `turn_tests` rewritten by section (32), `bridge` `hold_now`; mutations: `installing` said twice, a new turn
   asked while an ended one is held, the word (and so the refusal's end) decided before the installer is known ended,
   no refusal during the second question, each caught.
+
+**Mend 1 after review** (#1418, the coordinator's eight rulings):
+- Fail closed on the disk (ruling 1): `change_turn_at` says whether the state is on disk (written to a temporary file,
+  `sync_all`, renamed, read back equal); `keep_turn`, `acknowledged` and `going_back` return a result, and no
+  installer starts unless its step (and, before a spawn, its file) is on disk: a `confirmed` not kept is a yes not
+  heard (the first question again after 10 s, still refusing), an `installing` not kept starts nothing and leaves the
+  kept `confirmed` refusing. A `confirmed` with an installer's file or process kept on it is read as `installing`: its
+  word waits for the look.
+- A way back that cannot be made (row 44, ruling 2) still asks its second question, only to learn the turn's state:
+  `turn_ended` or `stale` end the turn here (its word once no installer runs, then dropped), a yes keeps `going_back`,
+  installs nothing and asks again at the next tick, so the admin's End and Release reach the shell. *Not now* on its
+  notice sets `way_back_after`; "cannot be made" is logged once.
+- After a yes in one go, a 404 to the first question is no answer (ruling 3), never "no turn".
+- The boot rule (rulings 4, 6): the boot time is kept at each stamp of the turn (its step kept, an installer's file
+  kept before a spawn, the start guard's too) and a boot since is a later boot past 60 s; it holds for a told turn and
+  on every OS, and decides when a kept process cannot be read. A child of a kept installer counts only when created
+  after it, and before a process that now holds its id.
+- A told turn at `failed` / `going_back` also looks for its way back's installer, `last-good_<X>…` (ruling 5).
+- The installer is given `/P /UPDATE /R /ARGS <the shell's arguments>`, escaped as the plugin did, and the candidate
+  file is held open sharing reads only from its proof to its spawn (ruling 7).
+- Tests: `turn_tests` +8 (the disk, a kept installer under `confirmed`, the way back that cannot be made, the 404,
+  the told boot, the kept boot, the way back's installer) and `install::tests` +3 (the child's window, the arguments,
+  the pinned file on Windows); mutations for rulings 1 (three), 2 (two), 3, 4, 5 and 6, each caught.

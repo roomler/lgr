@@ -191,12 +191,18 @@ Built to the page, section by section (`packages/desktop/src-tauri`): the state 
 - ⚠ **From the second question until its answer no new command begins** (`TurnTill::refuse_sales` →
   `BridgeState::hold_now`; a command in flight runs on). No answer, any other HTTP answer, a yes of another name, or
   `busy` 0: the FIRST question again at once, still refusing, then every 10 s until it has an answer
-  (`TurnTill::pause`). Every other `no` lifts it and ends the turn (never confirmed again). `lift_sales` never lifts
-  while the kept turn refuses (`TurnState::refuses`).
+  (`TurnTill::pause`). ⚠ After a yes in that go, a 404 to the first question is no answer, never `no_turn` (#1418
+  mend 1). Every other `no` lifts it and ends the turn (never confirmed again). `lift_sales` never lifts while the
+  kept turn refuses (`TurnState::refuses`).
 - ⚠ **The yes is kept at `confirmed` before `installing`, and `installing`'s acknowledgement at `installing` before the
   installer** (`TillHere::keep_turn`, `acknowledged`). `installing` is said ONCE, in `install_under`, by the shell that
   heard the yes: never from `HeldTurn::next`, never after a restart or for a told turn. A turn that is not installed
-  after its yes stays at `confirmed`, whose word is `give_back`.
+  after its yes stays at `confirmed`, whose word is `give_back`; a `confirmed` with an installer's file or process kept
+  on it is read as `installing` (its word waits for the look).
+- ⚠ **Fail closed on the disk** (#1418 mend 1): `change_turn_at` says whether the state is on disk (temporary file,
+  `sync_all`, rename, read back), and `keep_turn`, `acknowledged`, `going_back` and `keep_installer_path` return it.
+  Nothing is installed or spawned on a step that is not on disk: a `confirmed` not kept is a yes not heard (the first
+  question again, still refusing), an `installing` not kept starts nothing. Never act on a step you could not save.
 - ⚠ **The turn's reporter decides no word while the turn is in hand** (`update::TURN_IN_HAND`, `InHand`): a kept
   `confirmed` would otherwise be given back between its yes and `installing`. Process-local on purpose.
 - ⚠ **Section 6's table is `HeldTurn::next`, one rule for a start and for `own_turn`**; a word, once decided, is
@@ -205,22 +211,29 @@ Built to the page, section by section (`packages/desktop/src-tauri`): the state 
   `confirmed`/`installing` moves it to `started` (its verdict at the UI follows); every other acknowledged word ends
   it. A word never acknowledged in a day is given up (`drop_stale`, logged).
 - ⚠ **A word that ends a turn waits until the shell KNOWS no installer of it runs or can still start**
-  (`no_installer_runs`): a kept process by id AND start time, and the processes it started; before an id was kept,
-  a boot since the kept acknowledgement or no process from the installer's file nor `uninstall.exe`; a told turn by
-  the version's installer name. Anything it cannot read is "not known": nothing said, still refusing. Never drop that
-  look to free a till sooner: the hub frees its devices on the word.
+  (`no_installer_runs`): a boot since the turn's last stamp, by the boot time KEPT at that stamp (`booted_since`, 60 s
+  slack; a told turn's too, on every OS, and when a process cannot be read); a kept process by id AND start time, and
+  the processes it started (created after it, and before a process that now holds its id: `procs::started_by`);
+  before an id was kept, no process from the installer's file nor `uninstall.exe`; a told turn by its installers'
+  names (`installer_suffixes`: its version's, at `failed`/`going_back` its way back's `last-good_<X>…` too). Anything
+  it cannot read is "not known": nothing said, still refusing. Never drop that look to free a till sooner: the hub
+  frees its devices on the word. ⚠ Every path that spawns an installer of a turn stamps it first
+  (`install::keep_installer_path`), or a boot before that spawn would pass for one after it.
 - ⚠ **The shell spawns every installer itself** (`install::spawn_installer`: the file kept on the turn before, the
-  process id and start time right after). Windows: the verified candidate file, `INSTALL_ARGS` (`/P /UPDATE /R`), then
-  the shell exits; never the plugin's `Update::install`, whose launcher gives no process id. macOS: the plugin replaces
+  process id and start time right after). Windows: the verified candidate file, held open sharing reads only from its
+  proof to its spawn (`pin_installer`), with `nsis_args` (`/P /UPDATE /R /ARGS <the shell's arguments>`, raw, escaped
+  as the plugin did), then the shell exits; never the plugin's `Update::install`, whose launcher gives no process id. macOS: the plugin replaces
   the app in this process, so the installer's identity is this process's, kept first. The crash loop's way back
   (`main.rs#start_guard_inner`) keeps its installer on the kept turn the same way.
 - ⚠ **The shell's own refusal is restored at the start from a kept `confirmed`, `installing`, `going_back` (or an
   ended turn that refused), before a bridge opens** (`setup`, `hold_now`), never from `failed`, and lifted only when
   the word is acknowledged.
 - ⚠ **The way back** (`take_way_back`, `main.rs#way_back_tick`): at `failed` when the till is free, after the notice;
-  at `going_back` once no earlier installer of it runs, again without the notice. Not asked when the kept installer
-  of the version before does not prove itself (row 44). Its yes is kept at `going_back` before it goes; a command in
-  flight puts it off, never gives it back. `turn_ended` or `stale`: never gone back under it.
+  at `going_back` once no earlier installer of it runs, again without the notice. *Not now* sets `way_back_after`.
+  Its yes is kept at `going_back` before it goes; a command in flight puts it off, never gives it back. `turn_ended`
+  or `stale`: never gone back under it. ⚠ A way back that cannot be made (row 44) is STILL asked, only to learn the
+  turn's state (#1418 mend 1): a yes keeps `going_back`, installs nothing and asks again at the next tick, so the
+  admin's End (`turn_ended`) reaches the shell; it is logged once (`update::Once`), not every tick.
 - ⚠ **`desktop:update` carries `by`** (`UpdateBy::of_message`; none or unknown is `admin`): `admin` installs with
   automatic updates off too (`on_check` → `Origin::Button`); `turn` only wakes a promise that waits.
 - ⚠ **`seq` lives in `turn-state.json`**, taken before every report, the start guard's too: never reset it (row 93).

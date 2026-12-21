@@ -588,8 +588,10 @@ fn decide_turn(app: &AppHandle) -> update::Next {
             &running,
             &refused,
             |h| {
-                let suffix = install::platform().and_then(|p| install::artifact_suffix(p, &h.version));
-                update::no_installer_runs(h, &install::procs::Here, uninstaller.as_deref(), suffix.as_deref())
+                // A told turn's installers by name: its version's, and at `failed` / `going_back` its
+                // way back's too (#1418 mend 1, ruling 5).
+                let suffixes = update::installer_suffixes(h, install::platform().and_then(install::artifact_tail));
+                update::no_installer_runs(h, &install::procs::Here, uninstaller.as_deref(), &suffixes)
             },
             update::now_unix(),
         )
@@ -630,9 +632,21 @@ fn way_back_tick(app: &AppHandle) {
             "update: the way back of turn {} to {back_to} did not start ({e}); the till stays refused until a person acts",
             h.turn
         )),
+        // Asked again at every tick until a person acts: said once (ruling 2).
+        update::WayBack::Cannot => {
+            if WAY_BACK_CANNOT.first(&h.turn) {
+                st.logger.warn(&format!(
+                    "update: the way back of turn {} to {back_to} has its yes and cannot be made; the till stays refused until a person acts (End, then Release)",
+                    h.turn
+                ));
+            }
+        }
         other => st.logger.info(&format!("update: the way back of turn {} to {back_to}: {other:?}", h.turn)),
     }
 }
+
+/// The way back that has its yes and cannot be made, logged once per turn.
+static WAY_BACK_CANNOT: update::Once = update::Once::new();
 
 /// B56 (#1287): the turn's reporter. It watches the till's window and reports again when it opens or
 /// closes (row 40), and says a kept word (`started`, the verdict, the turn given back) at once and
@@ -2514,17 +2528,16 @@ fn start_guard_inner() {
             // the spawn and its process right after, so the version gone back to knows when it ended.
             let turn_file = update::turn_path(&dir);
             let turn = update::read_turn(&turn_file).held.map(|h| h.turn);
-            if let (Some(turn), Some(k)) = (&turn, &to_run) {
-                let file = k.installer.display().to_string();
-                update::change_turn_at(&turn_file, |t| {
-                    if let Some(h) = t.held.as_mut().filter(|h| &h.turn == turn) {
-                        h.installer_paths.push(file);
-                    }
-                });
-            }
-            let started = match &to_run {
-                Some(k) => rollback::run_installer(&k.installer),
-                None => Err("installer_not_started: none was verified".into()),
+            // It also stamps the turn, so that a boot counts only from this spawn. ⚠ Not on disk: no
+            // installer under a kept turn (#1418 mend 1, ruling 1); the crash loop is reported instead.
+            let kept = match (&turn, &to_run) {
+                (Some(turn), Some(k)) => install::keep_installer_path(&turn_file, turn, &k.installer.display().to_string()),
+                _ => Ok(()),
+            };
+            let started = match (&to_run, kept) {
+                (Some(k), Ok(())) => rollback::run_installer(&k.installer),
+                (Some(_), Err(e)) => Err(format!("installer_not_started: {e}")),
+                (None, _) => Err("installer_not_started: none was verified".into()),
             };
             match started {
                 Ok(pid) => {

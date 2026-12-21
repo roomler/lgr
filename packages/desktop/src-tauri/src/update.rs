@@ -1481,8 +1481,13 @@ pub struct HeldTurn {
     /// acknowledgement to count a boot from, and never `installing` (section 4).
     #[serde(default)]
     pub told: bool,
-    /// When its step was kept (Unix seconds): "a boot since the acknowledgement was kept".
+    /// When it was last stamped (Unix seconds): its step kept, or the file of an installer of it
+    /// kept before a spawn. "A boot since the acknowledgement was kept" counts from here.
     pub since: i64,
+    /// The machine's boot time as read at that stamp (`Procs::boot_time`): a later boot is a boot
+    /// since (#1418 mend 1, ruling 6). `None` on a turn kept by a build before it.
+    #[serde(default)]
+    pub boot: Option<i64>,
     /// The installers this shell started for it (an install's, a way back's), kept right after each
     /// spawn.
     #[serde(default)]
@@ -1515,6 +1520,7 @@ impl HeldTurn {
             hub_ended: false,
             told: false,
             since: now,
+            boot: None,
             installers: Vec::new(),
             installer_paths: Vec::new(),
             ui: false,
@@ -1565,7 +1571,13 @@ impl HeldTurn {
             // (never `mine`: an ask whose `runs` is the hold's version ends it on the hub)
             return if no_installer(self) { Say(TurnWord::give_back(t)) } else { Nothing };
         }
-        match self.step {
+        // ⚠ A `confirmed` with an installer's file or process kept on it (one that did not start, the
+        // start guard's) is read as `installing`: its word waits for the look (#1418 mend 1, ruling 1).
+        let step = match self.step {
+            HeldStep::Confirmed if !self.installers.is_empty() || !self.installer_paths.is_empty() => HeldStep::Installing,
+            s => s,
+        };
+        match step {
             HeldStep::Asked => Say(TurnWord::give_back(t)),
             // No installer reached a kept `confirmed`: it starts one only once `installing`'s
             // acknowledgement is kept. At once.
@@ -1627,15 +1639,47 @@ pub trait Procs {
     fn runs_from(&self, paths: &[String], suffixes: &[String]) -> Result<bool, String>;
 }
 
+/// Two reads of one boot time (now − uptime, in whole seconds) differ by the clock's rounding and
+/// its small corrections; a boot since is later than the kept one by more than this.
+pub const BOOT_SLACK_SECS: i64 = 60;
+
+/// Whether the machine booted since `h` was last stamped (`since`, `boot`): every process of before
+/// is gone, and the shell starts an installer of a turn only right after a stamp, so none of it
+/// runs or can still start (section 6).
+///
+/// ⚠ By the boot time kept at the stamp itself, not by `now − uptime` against the moment of the
+/// stamp, which a boot just before it would pass by its rounding (#1418 mend 1, ruling 6). A turn
+/// kept by a build before mend 1 has no boot kept: by its moment, past the same slack.
+pub fn booted_since(h: &HeldTurn, boot_now: i64) -> bool {
+    match h.boot {
+        Some(kept) => boot_now > kept + BOOT_SLACK_SECS && boot_now > h.since,
+        None => boot_now > h.since + BOOT_SLACK_SECS,
+    }
+}
+
+/// The ends of the file names a told turn's installers run from (`_<version><tail>`, `tail` the
+/// platform's `install::artifact_tail`): its version's, and at `failed` or `going_back` its way back's
+/// too (`last-good_<X>…`), which a shell that lost its disk state may have started (ruling 5).
+pub fn installer_suffixes(h: &HeldTurn, tail: Option<&str>) -> Vec<String> {
+    let Some(tail) = tail else { return Vec::new() };
+    let back = h.back_to.as_deref().filter(|_| matches!(h.step, HeldStep::Failed | HeldStep::GoingBack));
+    std::iter::once(h.version.as_str()).chain(back).map(|v| format!("_{v}{tail}")).collect()
+}
+
 /// Section 6, "No installer of that turn runs or can still start".
 ///
+/// - The machine booted since the turn was last stamped (`booted_since`): on every OS, a told turn's
+///   too (#1418 mend 1, ruling 4), and when a kept process cannot be read.
 /// - With an installer's process kept: each has ended (gone, or its id now another process's), and
 ///   so has every process it started.
-/// - Before one was kept: the machine booted since the acknowledgement was kept, or no process runs
-///   from the installer's file nor from the app's uninstaller (`uninstaller`). A turn the hub told (no
-///   file kept) looks for any process whose file is named as that version's installer (`suffix`).
+/// - Before one was kept: no process runs from the installer's file nor from the app's uninstaller
+///   (`uninstaller`). A turn the hub told (no file kept) looks for any process whose file is named as
+///   one of its installers (`suffixes`, `installer_suffixes`).
 /// - Anything it cannot read counts as not known: it says nothing (the way out is the admin's End).
-pub fn no_installer_runs(h: &HeldTurn, procs: &dyn Procs, uninstaller: Option<&str>, suffix: Option<&str>) -> bool {
+pub fn no_installer_runs(h: &HeldTurn, procs: &dyn Procs, uninstaller: Option<&str>, suffixes: &[String]) -> bool {
+    if procs.boot_time().is_some_and(|boot| booted_since(h, boot)) {
+        return true;
+    }
     if !h.installers.is_empty() {
         return h.installers.iter().all(|run| {
             let gone = match procs.start_of(run.pid) {
@@ -1647,11 +1691,8 @@ pub fn no_installer_runs(h: &HeldTurn, procs: &dyn Procs, uninstaller: Option<&s
             gone && procs.children_run(run) == Ok(false)
         });
     }
-    if !h.told && procs.boot_time().is_some_and(|boot| boot > h.since) {
-        return true;
-    }
     let paths: Vec<String> = h.installer_paths.iter().cloned().chain(uninstaller.map(str::to_string)).collect();
-    let suffixes: Vec<String> = if h.told { suffix.map(|s| vec![s.to_string()]).unwrap_or_default() } else { Vec::new() };
+    let suffixes: Vec<String> = if h.told { suffixes.to_vec() } else { Vec::new() };
     procs.runs_from(&paths, &suffixes) == Ok(false)
 }
 
@@ -1777,10 +1818,11 @@ pub trait TurnTill {
     /// Section 4: the built wait for a command in flight, as a look that holds: from its true answer
     /// every new command for the till's devices is refused (`till_updating`, section 8).
     fn hold_when_idle(&self) -> bool;
-    /// Keep `held` on disk, replacing what was kept.
-    fn keep_turn(&self, held: HeldTurn);
-    /// Section 4: `installing` was acknowledged. Kept on disk BEFORE the installer starts.
-    fn acknowledged(&self, turn: &str);
+    /// Keep `held` on disk, replacing what was kept. `Err` when it is not on disk (`change_turn_at`).
+    fn keep_turn(&self, held: HeldTurn) -> Result<(), String>;
+    /// Section 4: `installing` was acknowledged. Kept on disk BEFORE the installer starts; `Err` when
+    /// it is not, and then no installer starts (#1418 mend 1, ruling 1).
+    fn acknowledged(&self, turn: &str) -> Result<(), String>;
     /// Start the installer (section 6: spawned by the shell, its process id and start time kept right
     /// after). On Windows a success never returns.
     fn install(&self, turn: &str) -> Result<(), String>;
@@ -1790,8 +1832,9 @@ pub trait TurnTill {
     fn pause(&self, secs: u64) -> bool;
     /// The way back can be made: the kept installer of `back_to` proves what it is (row 44).
     fn can_go_back(&self, back_to: &str) -> bool;
-    /// Section 3: the way back's yes, `going_back` kept on disk before the way back starts.
-    fn going_back(&self, turn: &str);
+    /// Section 3: the way back's yes, `going_back` kept on disk before the way back starts. `Err` when
+    /// it is not, and then the way back does not start.
+    fn going_back(&self, turn: &str) -> Result<(), String>;
     /// Start the way back's installer, as `install`. On Windows a success never returns.
     fn go_back(&self, turn: &str, back_to: &str) -> Result<(), String>;
     /// The hub ended the turn kept (section 6, "A kept turn the hub has ended").
@@ -1819,6 +1862,8 @@ fn waits(reason: &str, retry_after_secs: u64) -> TurnOutcome {
 
 /// `runs_version` (section 2, check 7): the till runs that version; never asked again for it.
 pub const RUNS_VERSION: &str = "runs_version";
+/// A step of the turn that could not be put on disk (`change_turn_at`): nothing acted on it.
+pub const TURN_NOT_KEPT: &str = "turn_not_kept";
 
 /// The turn, from the first question to the installer (sections 2 to 4).
 ///
@@ -1835,10 +1880,16 @@ pub fn take_turn(hub: &dyn TurnHub, till: &dyn TurnTill, version: &str) -> Resul
     // Set while a second question went unanswered (or `busy` 0): no new command begins until the
     // first question, asked again at once, has its answer (section 3).
     let mut refusing = false;
+    // A yes was had in this go: from here a 404 to the first question is no answer, never "no turn"
+    // (#1418 mend 1, ruling 3), as at the second question (`TurnHub::confirm`).
+    let mut had_yes = false;
     let mut rounds = 0;
     loop {
         rounds += 1;
-        let answer = hub.ask(&Question::ask(version, &runs, till.way_back(), till.window()));
+        let answer = match hub.ask(&Question::ask(version, &runs, till.way_back(), till.window())) {
+            Ok(TurnAnswer::NoTurn) if had_yes => Err("turn_route_gone".to_string()),
+            answer => answer,
+        };
         if answer.is_err() && refusing {
             if till.pause(NO_ANSWER_ASK_SECS) {
                 continue;
@@ -1856,24 +1907,36 @@ pub fn take_turn(hub: &dyn TurnHub, till: &dyn TurnTill, version: &str) -> Resul
                 return out;
             }
         };
+        had_yes = true;
         if refusing {
             // The first question's answer, after a second question with none: the refusal ends here.
             till.lift_sales();
         }
+        // ⚠ Counts every first question of this go, answered or not (#1418 mend 1, ruling 8).
         if rounds > ROUNDS_MAX {
-            till.keep_turn(HeldTurn::asked(&turn, version, now_unix()));
+            // Not kept: nothing to give back, and the next ask ends that yes by its name.
+            let _ = till.keep_turn(HeldTurn::asked(&turn, version, now_unix()));
             return Ok(waits("no_answer", NO_ANSWER_ASK_SECS));
         }
         if !till.notice(version) {
-            till.keep_turn(HeldTurn::asked(&turn, version, now_unix()));
+            let _ = till.keep_turn(HeldTurn::asked(&turn, version, now_unix()));
             return Ok(TurnOutcome::NotNow);
         }
         till.refuse_sales();
         refusing = true;
         match hub.confirm(&Question::confirm(version, &turn, till.window())) {
             Ok(TurnAnswer::Yes { turn: named }) if named == turn => {
-                // Section 3: the turn's name and version on disk now, before `installing`.
-                till.keep_turn(HeldTurn::confirmed(&turn, version, now_unix()));
+                // Section 3: the turn's name and version on disk now, before `installing`. ⚠ Fail
+                // closed (#1418 mend 1, ruling 1): a yes not on disk is a yes not heard. Nothing is
+                // said, the refusal holds, and the first question is asked again (it ends that yes
+                // by its name) after the wait of a question with no answer.
+                if till.keep_turn(HeldTurn::confirmed(&turn, version, now_unix())).is_err() {
+                    if till.pause(NO_ANSWER_ASK_SECS) {
+                        continue;
+                    }
+                    till.lift_sales();
+                    return Ok(waits(TURN_NOT_KEPT, NO_ANSWER_ASK_SECS));
+                }
                 return install_under(hub, till, &turn, version);
             }
             // Its seal may have landed: the first question, at once, ends that yes by its name.
@@ -1885,8 +1948,11 @@ pub fn take_turn(hub: &dyn TurnHub, till: &dyn TurnTill, version: &str) -> Resul
                 return Ok(waits(&reason, retry_after_secs));
             }
             Ok(TurnAnswer::TurnEnded { turn: ended, version: of, retry_after_secs }) => {
-                till.keep_turn(HeldTurn::ended_unknown(&ended, &of, now_unix()));
-                till.lift_sales();
+                // Kept, it refuses on its own (section 4) and this lifts nothing; not kept, the
+                // refusal holds in this run, and the next ask learns the turn again.
+                if till.keep_turn(HeldTurn::ended_unknown(&ended, &of, now_unix())).is_ok() {
+                    till.lift_sales();
+                }
                 return Ok(waits("turn_ended", retry_after_secs));
             }
             // A yes of another name, an answer a second question never has, no answer, any other
@@ -1902,12 +1968,13 @@ fn not_given(till: &dyn TurnTill, answer: Result<TurnAnswer, String>) -> Result<
         Ok(TurnAnswer::Yes { .. }) => unreachable!("a yes is taken by the caller"),
         Ok(TurnAnswer::No { reason, .. }) if reason == RUNS_VERSION => Err(RUNS_VERSION.into()),
         Ok(TurnAnswer::No { reason, retry_after_secs }) => Ok(waits(&reason, retry_after_secs)),
+        // Not kept: the next ask is answered the same, and keeps it then.
         Ok(TurnAnswer::OwnTurn { turn, version: of, step, legacy, back_to }) => {
-            till.keep_turn(HeldTurn::own_turn(&turn, &of, step, legacy, back_to, now_unix()));
+            let _ = till.keep_turn(HeldTurn::own_turn(&turn, &of, step, legacy, back_to, now_unix()));
             Ok(waits("own_turn", SAY_AGAIN_SECS))
         }
         Ok(TurnAnswer::TurnEnded { turn, version: of, retry_after_secs }) => {
-            till.keep_turn(HeldTurn::ended_unknown(&turn, &of, now_unix()));
+            let _ = till.keep_turn(HeldTurn::ended_unknown(&turn, &of, now_unix()));
             Ok(waits("turn_ended", retry_after_secs))
         }
         Ok(TurnAnswer::NoTurn) => Ok(TurnOutcome::NoTurn),
@@ -1929,7 +1996,12 @@ fn install_under(hub: &dyn TurnHub, till: &dyn TurnTill, turn: &str, version: &s
     if !acked {
         return Ok(waits("installing_not_acknowledged", SAY_AGAIN_SECS));
     }
-    till.acknowledged(turn);
+    // ⚠ Fail closed (#1418 mend 1, ruling 1): NO installer unless `installing` is on disk. Not on
+    // disk: nothing more is said here, the refusal holds (the kept `confirmed` refuses), and the
+    // turn's reporter looks again at its next tick (`confirmed`'s word, `give_back`: none started).
+    if till.acknowledged(turn).is_err() {
+        return Ok(waits(TURN_NOT_KEPT, SAY_AGAIN_SECS));
+    }
     match till.install(turn) {
         Ok(()) => Ok(TurnOutcome::Installed),
         Err(e) => {
@@ -1944,8 +2016,13 @@ fn install_under(hub: &dyn TurnHub, till: &dyn TurnTill, turn: &str, version: &s
 pub enum WayBack {
     /// Handed to the way back's installer.
     Gone,
-    /// Its kept installer cannot be run (row 44): not asked, nothing refused.
+    /// The yes, and its kept installer cannot be run (row 44): `going_back` kept, nothing installed,
+    /// the till refused until a person acts; asked again at the next tick, which is how the admin's
+    /// End reaches the shell (`turn_ended`).
     Cannot,
+    /// The yes, and `going_back` could not be put on disk: nothing installed, the refusal holds, and
+    /// the second question is asked again at the next tick.
+    NotKept(String),
     /// *Not now*.
     NotNow,
     /// The hub ended the turn: never gone back under.
@@ -1958,11 +2035,15 @@ pub enum WayBack {
 
 /// The way back's second question (section 3), for a turn kept at `failed` (after the notice) or at
 /// `going_back` (asked again, section 6), when the till is free.
+///
+/// ⚠ Asked also when the way back cannot be made (row 44, #1418 mend 1, ruling 2): only to learn the
+/// turn's state, so that the admin's End and Release reach the shell. `turn_ended` or `stale`: the
+/// turn is ended here as below; a yes installs nothing and is asked again at the next tick.
 pub fn take_way_back(hub: &dyn TurnHub, till: &dyn TurnTill, h: &HeldTurn, back_to: &str) -> WayBack {
-    if !till.can_go_back(back_to) {
-        return WayBack::Cannot;
-    }
+    let can = till.can_go_back(back_to);
     if h.step == HeldStep::Failed && !till.notice(&h.version) {
+        // *Not now*: asked again when the till is next free, not before this.
+        till.way_back_later(&h.turn, ASK_AGAIN_SECS);
         return WayBack::NotNow;
     }
     let mut first = true;
@@ -1999,7 +2080,13 @@ pub fn take_way_back(hub: &dyn TurnHub, till: &dyn TurnTill, h: &HeldTurn, back_
     }
     // The way back's yes: kept before it starts. From here the till refuses for it (section 4), and a
     // command in flight puts it off but never gives it back: its refusal lets no new one begin.
-    till.going_back(&h.turn);
+    // ⚠ Fail closed (ruling 1): not on disk, no way back; the refusal holds and it is asked again.
+    if let Err(e) = till.going_back(&h.turn) {
+        return WayBack::NotKept(e);
+    }
+    if !can {
+        return WayBack::Cannot;
+    }
     while !till.hold_when_idle() {
         if !till.pause(1) {
             return WayBack::Failed("stopping".into());
@@ -2156,33 +2243,75 @@ pub fn read_turn(path: &Path) -> TurnState {
 static TURN_LOCK: Mutex<()> = Mutex::new(());
 
 /// Change the turn's state at `path` and save it whole, one change at a time in this process.
-pub fn change_turn_at<R>(path: &Path, change: impl FnOnce(&mut TurnState) -> R) -> R {
+///
+/// Returns what `change` returned, and whether the state is now on disk as changed (`Ok`; a change
+/// that changed nothing is): written to a temporary file, flushed to the disk (`sync_all`), renamed
+/// over the file, and read back equal. ⚠ A step the turn rests on (`confirmed`, `installing`,
+/// `going_back`, an installer's file) is acted on only once it is `Ok` (#1418 mend 1, ruling 1).
+pub fn change_turn_at<R>(path: &Path, change: impl FnOnce(&mut TurnState) -> R) -> (R, Result<(), String>) {
     let _hold = TURN_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let before = read_turn(path);
     let mut state = before.clone();
     let out = change(&mut state);
-    if state != before {
-        if let Ok(text) = serde_json::to_string_pretty(&state) {
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, path).is_err() {
-                let _ = std::fs::remove_file(&tmp);
-            }
-        }
-    }
-    out
+    let saved = if state == before { Ok(()) } else { save_turn(path, &state) };
+    (out, saved)
 }
 
-/// `change_turn_at` on this app's file; without a local folder, on a fresh state kept nowhere.
+fn save_turn(path: &Path, state: &TurnState) -> Result<(), String> {
+    use std::io::Write;
+    let text = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    let written = std::fs::File::create(&tmp).and_then(|mut f| {
+        f.write_all(text.as_bytes())?;
+        f.sync_all()
+    });
+    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("turn state not saved: {e}"));
+    }
+    if &read_turn(path) != state {
+        return Err("turn state not saved: it reads back otherwise".into());
+    }
+    Ok(())
+}
+
+/// `change_turn_at` on this app's file, for a change whose saving nothing rests on (a look, the
+/// counter); without a local folder, on a fresh state kept nowhere.
 pub fn change_turn<R>(app: &tauri::AppHandle, change: impl FnOnce(&mut TurnState) -> R) -> R {
     match crate::paths::local_dir(app) {
-        Ok(dir) => change_turn_at(&turn_path(&dir), change),
+        Ok(dir) => change_turn_at(&turn_path(&dir), change).0,
         Err(_) => change(&mut TurnState::default()),
     }
 }
 
 /// The next report number, kept in `dir` (the start guard's report, before there is an app).
 pub fn next_seq_at(dir: &Path) -> u64 {
-    change_turn_at(&turn_path(dir), TurnState::next_seq)
+    change_turn_at(&turn_path(dir), TurnState::next_seq).0
+}
+
+/// Says `true` once for each new key in this process: a line that would otherwise be logged at
+/// every tick (the way back that cannot be made, ruling 2).
+pub struct Once(Mutex<Option<String>>);
+
+impl Once {
+    pub const fn new() -> Self {
+        Once(Mutex::new(None))
+    }
+
+    pub fn first(&self, key: &str) -> bool {
+        let mut last = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        if last.as_deref() == Some(key) {
+            return false;
+        }
+        *last = Some(key.to_string());
+        true
+    }
+}
+
+impl Default for Once {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Set while the turn is in hand in this process (a question, the notice, `installing`, the
@@ -3225,6 +3354,10 @@ mod turn_tests {
         idle: bool,
         installs: Result<(), String>,
         way_back_valid: bool,
+        /// Whether the disk takes a kept turn (`keep_turn`), and its steps (`acknowledged`,
+        /// `going_back`): `change_turn_at`'s `Ok`.
+        saves: bool,
+        saves_steps: bool,
         held: RefCell<Option<HeldTurn>>,
         /// New commands refused: the second question's refusal or the shell's own.
         refusing: RefCell<bool>,
@@ -3237,6 +3370,8 @@ mod turn_tests {
             idle: true,
             installs: Ok(()),
             way_back_valid: true,
+            saves: true,
+            saves_steps: true,
             held: RefCell::default(),
             refusing: RefCell::new(false),
             log: std::rc::Rc::default(),
@@ -3296,15 +3431,25 @@ mod turn_tests {
             }
             self.idle
         }
-        fn keep_turn(&self, held: HeldTurn) {
+        fn keep_turn(&self, held: HeldTurn) -> Result<(), String> {
+            if !self.saves {
+                self.note(format!("not kept {:?} {}", held.step, held.turn));
+                return Err(TURN_NOT_KEPT.into());
+            }
             self.note(format!("kept {:?} {}", held.step, held.turn));
             *self.held.borrow_mut() = Some(held);
+            Ok(())
         }
-        fn acknowledged(&self, turn: &str) {
+        fn acknowledged(&self, turn: &str) -> Result<(), String> {
+            if !self.saves_steps {
+                self.note(format!("not kept installing {turn}"));
+                return Err(TURN_NOT_KEPT.into());
+            }
             self.note(format!("acknowledged {turn}"));
             if let Some(h) = self.held.borrow_mut().as_mut() {
                 h.step = HeldStep::Installing;
             }
+            Ok(())
         }
         fn install(&self, turn: &str) -> Result<(), String> {
             self.note(format!("installer {turn}"));
@@ -3323,11 +3468,16 @@ mod turn_tests {
         fn can_go_back(&self, _: &str) -> bool {
             self.way_back_valid
         }
-        fn going_back(&self, turn: &str) {
+        fn going_back(&self, turn: &str) -> Result<(), String> {
+            if !self.saves_steps {
+                self.note(format!("not kept going_back {turn}"));
+                return Err(TURN_NOT_KEPT.into());
+            }
             self.note(format!("going_back {turn}"));
             if let Some(h) = self.held.borrow_mut().as_mut() {
                 h.step = HeldStep::GoingBack;
             }
+            Ok(())
         }
         fn go_back(&self, turn: &str, back_to: &str) -> Result<(), String> {
             self.note(format!("way back {turn} {back_to}"));
@@ -3789,31 +3939,99 @@ mod turn_tests {
         let with_run = HeldTurn { installers: vec![run.clone()], ..held(HeldStep::Installing) };
         let p = |running: Vec<(u32, String)>, children: bool| Procs1 { running, children, from: Ok(true), ..Default::default() };
         // Its kept process: by id AND start time (an id alone may be reused), and the processes it started.
-        assert!(!no_installer_runs(&with_run, &p(vec![(42, "100".into())], false), None, None), "it runs");
-        assert!(no_installer_runs(&with_run, &p(vec![], false), None, None), "gone");
-        assert!(no_installer_runs(&with_run, &p(vec![(42, "999".into())], false), None, None), "its id is another process's now");
-        assert!(!no_installer_runs(&with_run, &p(vec![], true), None, None), "a process it started still runs");
+        assert!(!no_installer_runs(&with_run, &p(vec![(42, "100".into())], false), None, &[]), "it runs");
+        assert!(no_installer_runs(&with_run, &p(vec![], false), None, &[]), "gone");
+        assert!(no_installer_runs(&with_run, &p(vec![(42, "999".into())], false), None, &[]), "its id is another process's now");
+        assert!(!no_installer_runs(&with_run, &p(vec![], true), None, &[]), "a process it started still runs");
         let denied = HeldTurn { installers: vec![InstallerRun { pid: 666, start: "1".into() }], ..held(HeldStep::Installing) };
-        assert!(!no_installer_runs(&denied, &p(vec![], false), None, None), "cannot tell: not known");
+        assert!(!no_installer_runs(&denied, &p(vec![], false), None, &[]), "cannot tell: not known");
         let unread = HeldTurn { installers: vec![InstallerRun { pid: 42, start: String::new() }], ..held(HeldStep::Installing) };
-        assert!(!no_installer_runs(&unread, &p(vec![(42, "100".into())], false), None, None), "its start never read: an id that runs is not known ended");
-        assert!(no_installer_runs(&unread, &p(vec![], false), None, None));
+        assert!(!no_installer_runs(&unread, &p(vec![(42, "100".into())], false), None, &[]), "its start never read: an id that runs is not known ended");
+        assert!(no_installer_runs(&unread, &p(vec![], false), None, &[]));
         // Before the id was kept: a boot since the acknowledgement was kept…
-        let window = HeldTurn { installer_paths: vec!["C:\\k\\candidate_1.2.3_x64-setup.exe".into()], ..held(HeldStep::Installing) };
+        let window = HeldTurn { installer_paths: vec!["C:\\k\\candidate_1.2.3_x64-setup.exe".into()], boot: Some(T0 - 3600), ..held(HeldStep::Installing) };
         let booted = Procs1 { boot: Some(T0 + 1), from: Ok(true), ..Default::default() };
-        assert!(no_installer_runs(&window, &booted, None, None));
-        let not_booted = Procs1 { boot: Some(T0 - 1), from: Ok(true), ..Default::default() };
-        assert!(!no_installer_runs(&window, &not_booted, None, None), "a process from its path runs");
+        assert!(no_installer_runs(&window, &booted, None, &[]));
+        let not_booted = Procs1 { boot: Some(T0 - 3600), from: Ok(true), ..Default::default() };
+        assert!(!no_installer_runs(&window, &not_booted, None, &[]), "a process from its path runs");
         // …or no process from the installer's path nor the app's uninstaller.
         let none = Procs1 { boot: Some(T0 - 1), from: Ok(false), ..Default::default() };
-        assert!(no_installer_runs(&window, &none, Some("C:\\app\\uninstall.exe"), None));
+        assert!(no_installer_runs(&window, &none, Some("C:\\app\\uninstall.exe"), &[]));
         assert_eq!(none.looked_from.borrow()[0].0, ["C:\\k\\candidate_1.2.3_x64-setup.exe", "C:\\app\\uninstall.exe"]);
         let blind = Procs1 { boot: Some(T0 - 1), from: Err("cannot read".into()), ..Default::default() };
-        assert!(!no_installer_runs(&window, &blind, None, None), "cannot read the paths: not known");
-        // A turn the hub told: no acknowledgement kept to count a boot from; the version's installer by name.
-        let told = HeldTurn::ended_unknown("T1", "1.2.3", T0 - 10);
-        assert!(!no_installer_runs(&told, &booted, Some("u"), Some("_1.2.3_x64-setup.exe")), "no boot rule for a told turn");
-        assert_eq!(booted.looked_from.borrow()[0], (vec!["u".to_string()], vec!["_1.2.3_x64-setup.exe".to_string()]));
+        assert!(!no_installer_runs(&window, &blind, None, &[]), "cannot read the paths: not known");
+        // A turn the hub told: the version's installer by name, wherever it lies.
+        let told = HeldTurn { boot: Some(T0 - 3600), ..HeldTurn::ended_unknown("T1", "1.2.3", T0 - 10) };
+        let sfx = vec!["_1.2.3_x64-setup.exe".to_string()];
+        assert!(!no_installer_runs(&told, &not_booted, Some("u"), &sfx), "a process of that name runs");
+        assert_eq!(not_booted.looked_from.borrow().last().cloned(), Some((vec!["u".to_string()], sfx.clone())));
+        // ⚠ A process it cannot read falls back to the boot rule (#1418 mend 1, ruling 6).
+        let denied_booted = Procs1 { boot: Some(T0 + 1), ..Default::default() };
+        assert!(!no_installer_runs(&HeldTurn { boot: Some(T0 - 3600), ..denied.clone() }, &p(vec![], false), None, &[]), "not booted: not known");
+        assert!(no_installer_runs(&HeldTurn { boot: Some(T0 - 3600), ..denied }, &denied_booted, None, &[]), "booted since: none of it runs");
+    }
+
+    /// #1418 mend 1, ruling 4: a turn learned from the hub (`own_turn`, `turn_ended`) may use the boot
+    /// rule too: a boot after it was kept proves no installer of it runs, on every OS (where the
+    /// processes' paths are not read, `runs_from` is `Err`, the boot alone decides).
+    #[test]
+    fn a_told_turn_is_proven_ended_by_a_boot_since_on_every_os() {
+        let blind = |boot| Procs1 { boot: Some(boot), from: Err("process paths are not read here".into()), ..Default::default() };
+        let sfx = vec!["_1.2.3_aarch64.app.tar.gz".to_string()];
+        for told in [
+            HeldTurn { boot: Some(T0 - 3600), ..HeldTurn::ended_unknown("T1", "1.2.3", T0) },
+            HeldTurn { boot: Some(T0 - 3600), ..HeldTurn::own_turn("T1", "1.2.3", HeldStep::Installing, false, None, T0) },
+        ] {
+            assert!(!no_installer_runs(&told, &blind(T0 - 3600), None, &sfx), "the same boot: not known");
+            assert!(no_installer_runs(&told, &blind(T0 + 5), None, &sfx), "a boot since it was kept");
+            // Its word follows, on the table's row.
+            assert_eq!(told.next("1.2.2", "", |h| no_installer_runs(h, &blind(T0 + 5), None, &sfx)), Next::Say(TurnWord::give_back("T1")));
+        }
+    }
+
+    /// #1418 mend 1, ruling 6: the boot time kept at the stamp itself decides, so that two reads of one
+    /// boot (now − uptime, rounded) never pass for a boot since, even when it is a moment before the
+    /// stamp.
+    #[test]
+    fn a_boot_since_is_read_against_the_boot_time_kept_at_the_stamp() {
+        // The machine booted a moment before the acknowledgement: now − uptime may read a second later.
+        let h = HeldTurn { boot: Some(T0 - 1), ..held(HeldStep::Installing) };
+        assert!(!booted_since(&h, T0 + 1), "the same boot, read again a second off");
+        assert!(!booted_since(&h, T0 - 1 + BOOT_SLACK_SECS));
+        assert!(booted_since(&h, T0 + BOOT_SLACK_SECS), "a later boot");
+        // A clock put forward does not pass for a boot unless the boot is after the stamp too.
+        let long_up = HeldTurn { boot: Some(T0 - 86_400), ..held(HeldStep::Installing) };
+        assert!(!booted_since(&long_up, T0 - 86_400 + 2 * BOOT_SLACK_SECS));
+        // A turn kept by a build before mend 1 (no boot kept): by its moment, past the slack.
+        let old = held(HeldStep::Installing);
+        assert!(!booted_since(&old, T0 + 1) && booted_since(&old, T0 + BOOT_SLACK_SECS + 1));
+        // Kept on disk with it.
+        let back: HeldTurn = serde_json::from_value(serde_json::json!(h)).unwrap();
+        assert_eq!(back.boot, Some(T0 - 1));
+        let before: HeldTurn = serde_json::from_value(serde_json::json!({ "turn": "T1", "version": "1.2.3", "step": "installing", "since": T0 })).unwrap();
+        assert_eq!(before.boot, None, "a state file from before mend 1 still loads");
+    }
+
+    /// #1418 mend 1, ruling 5: a told turn at `failed` or `going_back` (a shell that lost its disk
+    /// state) also looks for its way back's installer, the kept `last-good_<X>…`.
+    #[test]
+    fn a_told_way_back_also_looks_for_the_installer_of_the_version_it_goes_back_to() {
+        let tail = Some("_x64-setup.exe");
+        for step in [HeldStep::Failed, HeldStep::GoingBack] {
+            let told = HeldTurn::own_turn("T1", "1.2.3", step, false, Some("1.2.2".into()), T0);
+            let sfx = installer_suffixes(&told, tail);
+            assert_eq!(sfx, ["_1.2.3_x64-setup.exe", "_1.2.2_x64-setup.exe"], "{step:?}");
+            assert!("last-good_1.2.2_x64-setup.exe".ends_with(&sfx[1]));
+            // Its way back's installer runs: not known ended, nothing said.
+            let runs_x = Procs1 { from: Ok(true), ..Default::default() };
+            assert!(!no_installer_runs(&told, &runs_x, None, &sfx));
+            assert_eq!(runs_x.looked_from.borrow()[0].1, sfx);
+            assert_eq!(told.next("1.2.2", "", |h| no_installer_runs(h, &runs_x, None, &sfx)), Next::Nothing);
+        }
+        // At another step, its own version's only; no tail (no installer on this platform), none.
+        let installing = HeldTurn::own_turn("T1", "1.2.3", HeldStep::Installing, false, Some("1.2.2".into()), T0);
+        assert_eq!(installer_suffixes(&installing, tail), ["_1.2.3_x64-setup.exe"]);
+        assert!(installer_suffixes(&installing, None).is_empty());
     }
 
     // ── Section 3: the way back's second question ───────────────────────────────────────────────
@@ -3851,20 +4069,144 @@ mod turn_tests {
             let mut s = TurnState { held: t.held(), ..Default::default() };
             assert_eq!(s.decide("1.2.3", "", |_| true, T0), Next::Say(TurnWord::started("T1", "1.2.3")));
         }
-        // Its installer invalid (row 44): not asked at all, nothing refused; *Not now*: not asked.
-        let mut t = till();
-        t.way_back_valid = false;
-        let h = hub(yes(), yes(), Some(true));
-        assert_eq!(take_way_back(&h, &t, &failed, "1.2.2"), WayBack::Cannot);
+        // *Not now*: not asked, and not again before `retryAfterSec`'s default (#1418 mend 1, ruling 2).
         let mut t2 = till();
         t2.go = false;
+        let h = hub(yes(), yes(), Some(true));
         assert_eq!(take_way_back(&h, &t2, &failed, "1.2.2"), WayBack::NotNow);
         assert_eq!(h.count("confirm"), 0);
+        assert!(t2.did(&format!("later {ASK_AGAIN_SECS}")), "Not now sets way_back_after");
         // At `going_back` (asked again after a restart): no notice.
         let t = till();
         let going = HeldTurn { step: HeldStep::GoingBack, ..failed };
         assert_eq!(take_way_back(&hub(yes(), yes(), Some(true)), &t, &going, "1.2.2"), WayBack::Gone);
         assert!(!t.did("notice"));
+    }
+
+    /// #1418 mend 1, ruling 2: a way back that cannot be made (row 44) still asks its second question,
+    /// only to learn the turn's state, so that the admin's End and Release reach the shell.
+    #[test]
+    fn a_way_back_that_cannot_be_made_still_asks_to_learn_the_turns_state() {
+        let failed = HeldTurn::own_turn("T1", "1.2.3", HeldStep::Failed, false, Some("1.2.2".into()), T0);
+        let cannot = || {
+            let mut t = till();
+            t.way_back_valid = false;
+            *t.held.borrow_mut() = Some(failed.clone());
+            t
+        };
+        // `turn_ended` or `stale`: the turn ended here, never gone back under; its word once known.
+        for ended in [Ok(TurnAnswer::TurnEnded { turn: "T1".into(), version: "1.2.3".into(), retry_after_secs: 10 }), no("stale", 60)] {
+            let t = cannot();
+            let h = t.with_hub(hub(yes(), ended.clone(), Some(true)));
+            assert_eq!(take_way_back(&h, &t, &failed, "1.2.2"), WayBack::Ended, "{ended:?}");
+            assert_eq!(h.count("confirm"), 1, "{ended:?}: asked");
+            assert!(t.did("hub ended T1") && !t.did("way back T1 1.2.2"));
+            let mut s = TurnState { held: t.held(), ..Default::default() };
+            assert_eq!(s.decide("1.2.3", "", |_| true, T0), Next::Say(TurnWord::started("T1", "1.2.3")));
+        }
+        // A yes: `going_back` kept, nothing installed, still refused; asked again at the next tick
+        // (no notice at `going_back`), which is where the admin's End is learned.
+        let t = cannot();
+        let h = t.with_hub(scripted(vec![yes()], vec![yes(), yes(), Ok(TurnAnswer::TurnEnded { turn: "T1".into(), version: "1.2.3".into(), retry_after_secs: 10 })], Some(true)));
+        assert_eq!(take_way_back(&h, &t, &failed, "1.2.2"), WayBack::Cannot);
+        assert!(t.at("notice") < t.at("refuse") && t.at("refuse") < t.at("going_back T1"));
+        assert!(!t.did("held") && !t.did("way back T1 1.2.2") && *t.refusing.borrow(), "nothing installed, the till refused");
+        assert_eq!(t.step(), Some(HeldStep::GoingBack));
+        let going = t.held().unwrap();
+        assert!(going.refuses(), "restored at a start too");
+        let notices = t.log.borrow().iter().filter(|e| *e == "notice").count();
+        assert_eq!(take_way_back(&h, &t, &going, "1.2.2"), WayBack::Cannot);
+        assert_eq!(t.log.borrow().iter().filter(|e| *e == "notice").count(), notices, "no notice at `going_back`");
+        // The admin ends it: kept as ended, still refusing until its word, which waits for the look.
+        assert_eq!(take_way_back(&h, &t, &going, "1.2.2"), WayBack::Ended);
+        assert_eq!(h.count("confirm"), 3);
+        let mut s = TurnState { held: t.held(), ..Default::default() };
+        assert!(s.refuses());
+        assert_eq!(s.decide("1.2.3", "", |_| false, T0), Next::Nothing, "an installer of it may run: nothing, still refused");
+        assert_eq!(s.decide("1.2.3", "", |_| true, T0), Next::Say(TurnWord::started("T1", "1.2.3")));
+        let w = s.word_to_say().cloned().unwrap();
+        assert_eq!(s.heard(&w, &WordAck { step: WordStep::Started, turn: "T1".into(), ack: true, acted: false }), Heard::Done);
+        assert!(!s.refuses() && s.held.is_none(), "the refusal lifted with its word; the turn dropped");
+        // Logged once, not at every tick.
+        let once = Once::new();
+        assert!(once.first("T1") && !once.first("T1") && once.first("T2"));
+    }
+
+    /// #1418 mend 1, ruling 1: fail closed on the disk. No installer starts unless the step it rests on
+    /// is on disk; a yes not kept is a yes not heard.
+    #[test]
+    fn a_step_not_on_disk_starts_no_installer() {
+        // `confirmed` not kept: nothing said, the refusal held, the first question again after 10 s.
+        let mut t = till();
+        t.saves = false;
+        let h = t.with_hub(scripted(vec![yes(), no("turn_held", 60)], vec![yes()], Some(true)));
+        assert_eq!(take_turn(&h, &t, "1.2.3"), Ok(TurnOutcome::Waits { reason: "turn_held".into(), retry_after_secs: 60 }));
+        assert!(h.words.borrow().is_empty() && !t.did("held") && !t.did("installer T1"), "{:?}", t.log.borrow());
+        assert!(t.at("not kept Confirmed T1") < t.at(&format!("pause {NO_ANSWER_ASK_SECS}")) && t.at(&format!("pause {NO_ANSWER_ASK_SECS}")) < t.at("lift"));
+        assert!(!*t.refusing.borrow() && t.held().is_none());
+        // `installing` acknowledged and not kept: no installer, nothing more said, still refused; the
+        // kept `confirmed` gives the turn back at the reporter's next tick.
+        let mut t = till();
+        t.saves_steps = false;
+        let h = t.with_hub(hub(yes(), yes(), Some(true)));
+        assert_eq!(take_turn(&h, &t, "1.2.3"), Ok(TurnOutcome::Waits { reason: TURN_NOT_KEPT.into(), retry_after_secs: SAY_AGAIN_SECS }));
+        assert!(t.did("not kept installing T1") && !t.did("installer T1"));
+        assert_eq!(h.words.borrow().as_slice(), [TurnWord::installing("T1", "1.2.3")]);
+        assert!(*t.refusing.borrow() && !t.did("lift"), "still refusing");
+        assert_eq!(t.step(), Some(HeldStep::Confirmed));
+        let mut s = TurnState { held: t.held(), ..Default::default() };
+        assert!(s.refuses());
+        assert_eq!(s.decide("1.2.2", "", |_| false, T0), Next::Say(TurnWord::give_back("T1")));
+        // The way back's `going_back` not kept: no way back, the refusal held.
+        let failed = HeldTurn::own_turn("T1", "1.2.3", HeldStep::Failed, false, Some("1.2.2".into()), T0);
+        let mut t = till();
+        t.saves_steps = false;
+        *t.held.borrow_mut() = Some(failed.clone());
+        assert_eq!(take_way_back(&hub(yes(), yes(), Some(true)), &t, &failed, "1.2.2"), WayBack::NotKept(TURN_NOT_KEPT.into()));
+        assert!(!t.did("way back T1 1.2.2") && !t.did("held") && *t.refusing.borrow());
+        // The disk itself: a write that fails says so, and nothing reads as kept.
+        let gone = std::env::temp_dir().join(format!("lgr-b56-nodir-{}-{}", std::process::id(), now_unix())).join("turn-state.json");
+        let (_, saved) = change_turn_at(&gone, |s| s.held = Some(held(HeldStep::Confirmed)));
+        assert!(saved.is_err(), "{saved:?}");
+        assert!(read_turn(&gone).held.is_none());
+    }
+
+    /// #1418 mend 1, ruling 1: a `confirmed` with an installer kept on it is read as `installing`: no
+    /// `give_back` while that installer runs.
+    #[test]
+    fn a_confirmed_turn_with_a_kept_installer_says_nothing_while_it_runs() {
+        let run = InstallerRun { pid: 42, start: "100".into() };
+        let with_run = HeldTurn { installers: vec![run], ..held(HeldStep::Confirmed) };
+        let runs = Procs1 { running: vec![(42, "100".into())], ..Default::default() };
+        let look = |h: &HeldTurn| no_installer_runs(h, &runs, None, &[]);
+        assert_eq!(with_run.next("1.2.2", "", look), Next::Nothing, "its installer runs: no give_back");
+        assert_eq!(with_run.next("1.2.3", "", look), Next::Nothing, "nor started");
+        let mut s = TurnState { held: Some(with_run.clone()), ..Default::default() };
+        assert_eq!(s.decide("1.2.2", "", look, T0), Next::Nothing);
+        assert!(s.refuses() && s.word_to_say().is_none());
+        // Ended: the table's word.
+        let ended = Procs1::default();
+        assert_eq!(with_run.next("1.2.2", "", |h| no_installer_runs(h, &ended, None, &[])), Next::Say(TurnWord::give_back("T1")));
+        // Its file only (spawned, or the start guard's, before its id was kept): the same.
+        let with_path = HeldTurn { installer_paths: vec!["C:\\k\\candidate_1.2.3_x64-setup.exe".into()], ..held(HeldStep::Confirmed) };
+        assert_eq!(with_path.next("1.2.2", "", |_| false), Next::Nothing);
+        assert_eq!(with_path.next("1.2.2", "", |_| true), Next::Say(TurnWord::give_back("T1")));
+        // None kept: at once, as before.
+        assert_eq!(held(HeldStep::Confirmed).next("1.2.2", "", |_| false), Next::Say(TurnWord::give_back("T1")));
+    }
+
+    /// #1418 mend 1, ruling 3: after a yes in this go, a 404 to the first question asked again is no
+    /// answer (as at the second question), never "no turn, install as built".
+    #[test]
+    fn after_a_yes_a_404_to_the_first_question_is_no_answer() {
+        let t = till();
+        let h = t.with_hub(scripted(vec![yes(), Ok(TurnAnswer::NoTurn), no("turn_held", 60)], vec![Err("x".into())], Some(true)));
+        assert_eq!(take_turn(&h, &t, "1.2.3"), Ok(TurnOutcome::Waits { reason: "turn_held".into(), retry_after_secs: 60 }));
+        assert_eq!(h.count("ask"), 3, "the 404 is asked again");
+        assert!(t.at(&format!("pause {NO_ANSWER_ASK_SECS}")) < t.at("lift"), "still refused through the 404: {:?}", t.log.borrow());
+        assert!(h.words.borrow().is_empty() && !t.did("installer T1"));
+        // Before any yes, a 404 is the hub from before the turn: as built.
+        assert_eq!(take_turn(&hub(Ok(TurnAnswer::NoTurn), yes(), Some(true)), &till(), "1.2.3"), Ok(TurnOutcome::NoTurn));
     }
 
     // ── Sections 7 and 8, and what round 1 built ────────────────────────────────────────────────
@@ -3938,7 +4280,9 @@ mod turn_tests {
             t.held = Some(HeldTurn { installers: vec![InstallerRun { pid: 9, start: "x".into() }], ..held(HeldStep::Installing) });
             t.next_seq()
         });
-        assert_eq!(n, 3);
+        // A change that changes nothing is saved by definition.
+        assert_eq!(change_turn_at(&turn_path(&dir), |t| t.held.is_some()), (true, Ok(())));
+        assert_eq!(n, (3, Ok(())), "saved: flushed, renamed and read back");
         let again = read_turn(&turn_path(&dir));
         assert_eq!(again.seq, 3);
         assert_eq!(again.held.as_ref().map(|h| (h.step, h.installers.len())), Some((HeldStep::Installing, 1)));

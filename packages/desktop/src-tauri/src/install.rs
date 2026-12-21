@@ -675,6 +675,8 @@ pub struct HubHere<'a> {
 const QUESTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(crate::update::QUESTION_SECS);
 
 impl crate::update::TurnHub for HubHere<'_> {
+    /// A 404 is a hub from before the turn (`NoTurn`), except after a yes in the same go, where
+    /// `update::take_turn` reads it as no answer (#1418 mend 1, ruling 3).
     fn ask(&self, q: &crate::update::Question) -> Result<crate::update::TurnAnswer, String> {
         crate::enroll::turn_question(self.server_url, q, QUESTION_TIMEOUT)
             .map(|a| a.unwrap_or(crate::update::TurnAnswer::NoTurn))
@@ -723,12 +725,24 @@ impl<'a> TillHere<'a> {
         Self { app, version, way_back: true, handover: std::cell::RefCell::new(None), log: "update" }
     }
 
-    fn change_held(&self, turn: &str, change: impl FnOnce(&mut crate::update::HeldTurn)) {
-        crate::update::change_turn(self.app, |t| {
-            if let Some(h) = t.held.as_mut().filter(|h| h.turn == turn) {
+    /// Change the turn `turn` kept. `Err` when it is not kept, or the change is not on disk.
+    fn change_held(&self, turn: &str, change: impl FnOnce(&mut crate::update::HeldTurn)) -> Result<(), String> {
+        let dir = crate::paths::local_dir(self.app)?;
+        let (found, saved) = crate::update::change_turn_at(&crate::update::turn_path(&dir), |t| match t.held.as_mut().filter(|h| h.turn == turn) {
+            Some(h) => {
                 change(h);
+                true
             }
+            None => false,
         });
+        if !found {
+            return Err(format!("{}: turn {turn} is not kept", crate::update::TURN_NOT_KEPT));
+        }
+        saved.inspect_err(|e| self.warn(&format!("turn {turn}: {e}; nothing acts on it")))
+    }
+
+    fn warn(&self, msg: &str) {
+        self.app.state::<crate::AppState>().logger.warn(&format!("{}: {msg}", self.log));
     }
 
     fn info(&self, msg: &str) {
@@ -791,20 +805,30 @@ impl crate::update::TurnTill for TillHere<'_> {
         held
     }
 
-    fn keep_turn(&self, held: crate::update::HeldTurn) {
-        self.info(&format!("turn {} of {} kept at {:?}", held.turn, held.version, held.step));
-        crate::update::change_turn(self.app, |t| t.held = Some(held));
+    fn keep_turn(&self, mut held: crate::update::HeldTurn) -> Result<(), String> {
+        let (turn, version, step) = (held.turn.clone(), held.version.clone(), held.step);
+        // The boot it is stamped in: a later one proves no installer of it runs (section 6).
+        held.boot = procs::boot_time();
+        let dir = crate::paths::local_dir(self.app)?;
+        let (_, saved) = crate::update::change_turn_at(&crate::update::turn_path(&dir), |t| t.held = Some(held));
+        match &saved {
+            Ok(()) => self.info(&format!("turn {turn} of {version} kept at {step:?}")),
+            Err(e) => self.warn(&format!("turn {turn} of {version} at {step:?} is not kept ({e}); nothing acts on it")),
+        }
         // Its word, if it has one now, at once rather than at the next 15 seconds.
         crate::update::say_now();
+        saved
     }
 
-    fn acknowledged(&self, turn: &str) {
-        let now = crate::update::now_unix();
+    fn acknowledged(&self, turn: &str) -> Result<(), String> {
+        let (now, boot) = (crate::update::now_unix(), procs::boot_time());
         self.change_held(turn, |h| {
             h.step = crate::update::HeldStep::Installing;
             h.since = now;
-        });
+            h.boot = boot;
+        })?;
         self.info(&format!("installing is acknowledged for turn {turn}, and kept"));
+        Ok(())
     }
 
     fn install(&self, turn: &str) -> Result<(), String> {
@@ -813,7 +837,8 @@ impl crate::update::TurnTill for TillHere<'_> {
     }
 
     fn install_not_started(&self, turn: &str) {
-        self.change_held(turn, |h| {
+        // Not saved: the kept `installing` waits for the look, which finds none.
+        let _ = self.change_held(turn, |h| {
             h.step = crate::update::HeldStep::Confirmed;
             h.installers.clear();
         });
@@ -838,23 +863,27 @@ impl crate::update::TurnTill for TillHere<'_> {
         match way_back_installer(self.app, back_to) {
             Ok(_) => true,
             Err(e) => {
-                self.app
-                    .state::<crate::AppState>()
-                    .logger
-                    .warn(&format!("{}: the way back to {back_to} cannot be made ({e}); its second question is not asked", self.log));
+                // Once, not at every tick that asks the second question again (ruling 2).
+                if CANNOT_GO_BACK.first(&format!("{back_to} {e}")) {
+                    self.warn(&format!(
+                        "the way back to {back_to} cannot be made ({e}); its second question is asked only to learn the turn's state, and a yes installs nothing"
+                    ));
+                }
                 false
             }
         }
     }
 
-    fn going_back(&self, turn: &str) {
-        let now = crate::update::now_unix();
+    fn going_back(&self, turn: &str) -> Result<(), String> {
+        let (now, boot) = (crate::update::now_unix(), procs::boot_time());
         self.change_held(turn, |h| {
             h.step = crate::update::HeldStep::GoingBack;
             h.since = now;
+            h.boot = boot;
             h.way_back_after = None;
-        });
+        })?;
         self.info(&format!("the way back's yes for turn {turn}, kept"));
+        Ok(())
     }
 
     fn go_back(&self, turn: &str, back_to: &str) -> Result<(), String> {
@@ -874,16 +903,19 @@ impl crate::update::TurnTill for TillHere<'_> {
     }
 
     fn hub_ended(&self, turn: &str) {
-        self.change_held(turn, |h| h.hub_ended = true);
+        let _ = self.change_held(turn, |h| h.hub_ended = true);
         self.info(&format!("the hub ended turn {turn}: it is kept, and its word said once no installer of it runs"));
         crate::update::say_now();
     }
 
     fn way_back_later(&self, turn: &str, secs: u64) {
         let at = crate::update::now_unix() + secs as i64;
-        self.change_held(turn, |h| h.way_back_after = Some(at));
+        let _ = self.change_held(turn, |h| h.way_back_after = Some(at));
     }
 }
+
+/// The way back that cannot be made, logged once per version and reason (ruling 2).
+static CANNOT_GO_BACK: crate::update::Once = crate::update::Once::new();
 
 /// The kept installer of `back_to`, proven exactly as an update is, on the very file (row 44).
 fn way_back_installer(app: &tauri::AppHandle, back_to: &str) -> Result<(std::path::PathBuf, String), String> {
@@ -896,31 +928,90 @@ fn way_back_installer(app: &tauri::AppHandle, back_to: &str) -> Result<(std::pat
 
 /// The NSIS installer's flags for an update the shell starts: passive (`tauri.conf.json`'s
 /// `updater.windows.installMode`, as the plugin ran it), over the installed app, and the app started
-/// again once installed (`rollback::INSTALLER_ARGS`'s notes hold).
+/// again once installed (`rollback::INSTALLER_ARGS`'s notes hold). `nsis_args` adds `/ARGS`.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const INSTALL_ARGS: [&str; 3] = ["/P", "/UPDATE", "/R"];
+
+/// The installer's command line as the plugin built it (`tauri-plugin-updater` 2.13.1,
+/// `updater_parameters`, passive mode): `INSTALL_ARGS`, then `/ARGS` and the shell's own arguments,
+/// with which the installer starts the app again (#1418 mend 1, ruling 7). Each argument escaped as
+/// the plugin's `escape_nsis_current_exe_arg` does, so that NSIS reads none of them as its own.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn nsis_args(own: &[String]) -> Vec<String> {
+    INSTALL_ARGS.iter().map(|a| a.to_string()).chain(std::iter::once("/ARGS".to_string())).chain(own.iter().map(|a| nsis_escape(a))).collect()
+}
+
+/// The plugin's `escape_nsis_current_exe_arg`: quoted when it holds a space, a tab or a `/` (or is
+/// empty), a `"` inside it and the backslashes before it escaped as the C runtime reads them.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn nsis_escape(arg: &str) -> String {
+    let quote = arg.is_empty() || arg.chars().any(|c| c == ' ' || c == '\t' || c == '/');
+    let mut out = String::new();
+    if quote {
+        out.push('"');
+    }
+    let mut backslashes = 0usize;
+    for c in arg.chars() {
+        if c == '\\' {
+            backslashes += 1;
+        } else {
+            if c == '"' {
+                out.extend(std::iter::repeat_n('\\', backslashes + 1));
+            }
+            backslashes = 0;
+        }
+        out.push(c);
+    }
+    if quote {
+        out.extend(std::iter::repeat_n('\\', backslashes));
+        out.push('"');
+    }
+    out
+}
+
+/// Keep the file an installer of `turn` runs from, BEFORE its spawn (the window before its id), and
+/// stamp the turn: from here a boot since proves it ended (`update::booted_since`). `Err` when it is
+/// not on disk, and then no installer is spawned (#1418 mend 1, ruling 1).
+pub fn keep_installer_path(path: &std::path::Path, turn: &str, file: &str) -> Result<(), String> {
+    let (now, boot) = (crate::update::now_unix(), procs::boot_time());
+    let (found, saved) = crate::update::change_turn_at(path, |t| match t.held.as_mut().filter(|h| h.turn == turn) {
+        Some(h) => {
+            if !h.installer_paths.iter().any(|p| p == file) {
+                h.installer_paths.push(file.to_string());
+            }
+            h.since = now;
+            h.boot = boot;
+            true
+        }
+        None => false,
+    });
+    if !found {
+        return Err(format!("{}: turn {turn} is not kept", crate::update::TURN_NOT_KEPT));
+    }
+    saved
+}
 
 /// Section 6: the shell starts every installer itself. The file it runs from is kept on the turn
 /// BEFORE the spawn (the window before its id), its process id and start time right AFTER it.
 ///
-/// ⚠ Never elevated (`CreateProcess`, as `rollback::run_installer` notes).
+/// ⚠ Never elevated (`CreateProcess`, as `rollback::run_installer` notes). ⚠ No spawn unless the
+/// file is on disk (ruling 1).
 pub fn spawn_installer(dir: &std::path::Path, turn: Option<&str>, installer: &std::path::Path) -> Result<crate::update::InstallerRun, String> {
     let path = turn_path_of(dir);
-    let file = installer.display().to_string();
     if let Some(turn) = turn {
-        crate::update::change_turn_at(&path, |t| {
-            if let Some(h) = t.held.as_mut().filter(|h| h.turn == turn) {
-                if !h.installer_paths.contains(&file) {
-                    h.installer_paths.push(file.clone());
-                }
-            }
-        });
+        keep_installer_path(&path, turn, &installer.display().to_string()).map_err(|e| format!("installer_not_started: {e}"))?;
     }
-    let args: &[&str] = if cfg!(windows) { &INSTALL_ARGS } else { &[] };
-    let child = std::process::Command::new(installer)
-        .args(args)
-        .spawn()
-        .map_err(|e| format!("installer_not_started: {e}"))?;
+    let mut command = std::process::Command::new(installer);
+    #[cfg(windows)]
+    {
+        // ⚠ Raw: the plugin's own escaping, which Rust's quoting would undo (`nsis_escape`).
+        use std::os::windows::process::CommandExt;
+        let own: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+        for arg in nsis_args(&own) {
+            command.raw_arg(arg);
+        }
+    }
+    let child = command.spawn().map_err(|e| format!("installer_not_started: {e}"))?;
     let run = procs::identify(child.id());
     if let Some(turn) = turn {
         keep_installer(&path, turn, run.clone());
@@ -930,8 +1021,9 @@ pub fn spawn_installer(dir: &std::path::Path, turn: Option<&str>, installer: &st
 }
 
 /// Keep an installer's identity on the turn `turn` kept in the turn file at `path`.
+/// Not on disk: the file kept before the spawn still finds it (the window's look).
 pub fn keep_installer(path: &std::path::Path, turn: &str, run: crate::update::InstallerRun) {
-    crate::update::change_turn_at(path, |t| {
+    let _ = crate::update::change_turn_at(path, |t| {
         if let Some(h) = t.held.as_mut().filter(|h| h.turn == turn) {
             h.installers.push(run);
         }
@@ -1004,14 +1096,31 @@ fn start_installer(
         Some(k) => k,
         None => kept.store(Role::Candidate, version, bytes, &update.signature).map_err(|e| format!("installer_not_kept: {e}"))?,
     };
-    // ⚠ The very file about to run, proven again: what passed is what runs.
+    // ⚠ The very file about to run, proven again: what passed is what runs. Held open from before the
+    // proof until after the spawn, sharing reads only, so that nothing writes, renames or replaces it
+    // between the two (#1418 mend 1, ruling 7). The proof's reads and the loader's share reads.
+    let pinned = pin_installer(&file.installer)?;
     let signature = std::fs::read_to_string(&file.signature).map_err(|e| format!("installer_not_kept: {e}"))?;
     verify_installer_file(&file.installer, signature.trim(), version, &dir)?;
     let run = spawn_installer(&dir, turn, &file.installer)?;
+    drop(pinned);
     app.state::<crate::AppState>()
         .logger
         .info(&format!("{log}: installer started (pid {}), exiting for it", run.pid));
     std::process::exit(0);
+}
+
+/// The installer's file opened sharing reads only (ruling 7): while the handle lives, nothing can
+/// open it to write, rename or delete it; reading it, proving it and running it still can.
+#[cfg(windows)]
+fn pin_installer(path: &std::path::Path) -> Result<std::fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 0x1;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+        .map_err(|e| format!("installer_not_kept: {e}"))
 }
 
 #[cfg(not(windows))]
@@ -1066,6 +1175,15 @@ pub mod procs {
         }
         let exe = std::env::current_exe().ok()?;
         Some(exe.parent()?.join("uninstall.exe").display().to_string())
+    }
+
+    /// Whether a process whose parent id is a kept installer's counts as one it started (#1418 mend 1,
+    /// ruling 6), by creation times: created after the installer started, and, when that id is held
+    /// now (`holder`, its process's start), by the installer itself (the same start) or, reused, by a
+    /// process created after this child (a reused id's own children are created after it).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn started_by(child: u64, installer: u64, holder: Option<u64>) -> bool {
+        child >= installer && holder.is_none_or(|h| h == installer || child < h)
     }
 
     /// Whether `path` is one of `paths`, or its file name ends with one of `suffixes` (case aside,
@@ -1159,18 +1277,25 @@ pub mod procs {
             Ok(out)
         }
 
-        /// The processes `run` started, still running: found by their parent's id and started after
-        /// it (so a reused id's children are not its). A process one of them started after that one
-        /// exited is not found (the page's known limit). The shell itself, and a shell
-        /// started from the app's file, are not counted: the one instance once the old one exits.
+        /// The processes `run` started, still running: found by their parent's id, and counted only
+        /// as `super::started_by` says (after the installer's start, and before a process that holds
+        /// its id now, when one does: a reused id's children are not its). Its id that runs and
+        /// cannot be opened is not known (`Err`): the boot rule decides (`update::no_installer_runs`).
+        /// A process one of them started after that one exited is not found (the page's known
+        /// limit). The shell itself, and a shell started from the app's file, are not counted: the
+        /// one instance once the old one exits.
         pub fn children_run(pid: u32, start: &str) -> Result<bool, String> {
             let since: u64 = start.parse().map_err(|_| "start time unknown".to_string())?;
+            let holder = match open(pid)? {
+                Some(p) => Some(created(&p)?),
+                None => None,
+            };
             let me = std::process::id();
             let app = std::env::current_exe().map(|p| p.display().to_string().to_lowercase()).unwrap_or_default();
             let all = snapshot()?;
             for (child, _, _) in all.iter().filter(|(c, parent, _)| *parent == pid && *c != pid) {
                 let Some(p) = open(*child)? else { continue };
-                if created(&p)? < since {
+                if !super::started_by(created(&p)?, since, holder) {
                     continue;
                 }
                 if *child == me || image(&p).map(|i| i.to_lowercase() == app).unwrap_or(false) {
@@ -1250,13 +1375,14 @@ pub mod procs {
         Ok(false)
     }
 
+    /// The machine's boot time, in Unix seconds, kept at a turn's stamp (`update::booted_since`).
     #[cfg(windows)]
-    fn boot_time() -> Option<i64> {
+    pub fn boot_time() -> Option<i64> {
         win::boot_time()
     }
 
     #[cfg(not(windows))]
-    fn boot_time() -> Option<i64> {
+    pub fn boot_time() -> Option<i64> {
         unix::boot_time()
     }
 
@@ -1291,6 +1417,57 @@ mod tests {
         assert!(!procs::matches("C:\\Temp\\candidate_1.2.3_x64-setup.exe", &paths, &[]), "the same name elsewhere is not its file");
         assert!(procs::matches("C:\\Temp\\LGR Desktop_1.2.3_x64-setup.exe", &[], &suffixes));
         assert!(!procs::matches("C:\\Temp\\LGR Desktop_1.2.30_x64-setup.exe", &[], &suffixes), "another version");
+    }
+
+    /// #1418 mend 1, ruling 6: a process whose parent id is the installer's counts only when it was
+    /// created after the installer, and, while that id is held, by the installer itself or before the
+    /// process that reused it.
+    #[test]
+    fn a_child_counts_only_when_the_installer_itself_can_have_started_it() {
+        let installer = 1_000;
+        assert!(procs::started_by(1_500, installer, None), "the installer gone: its child, after its start");
+        assert!(!procs::started_by(900, installer, None), "before the installer: an earlier holder's");
+        assert!(procs::started_by(1_500, installer, Some(installer)), "the installer runs");
+        assert!(procs::started_by(1_500, installer, Some(2_000)), "reused later: created before the reuser, the installer's");
+        assert!(!procs::started_by(2_500, installer, Some(2_000)), "a reused id's own child");
+        assert!(!procs::started_by(1_500, installer, Some(500)), "held by a process older than the installer: never its");
+    }
+
+    /// #1418 mend 1, ruling 7: the installer's command line is the plugin's (2.13.1, passive):
+    /// `/P /UPDATE /R /ARGS` and the shell's own arguments, escaped as the plugin escapes them.
+    #[test]
+    fn the_installer_is_given_the_shells_own_arguments_as_the_plugin_gave_them() {
+        assert_eq!(nsis_args(&[]), ["/P", "/UPDATE", "/R", "/ARGS"]);
+        assert_eq!(nsis_args(&["--autostart".into()]), ["/P", "/UPDATE", "/R", "/ARGS", "--autostart"]);
+        assert_eq!(nsis_escape("lgr://open/x"), "\"lgr://open/x\"", "a `/` is quoted, so NSIS reads no switch in it");
+        assert_eq!(nsis_escape("a b"), "\"a b\"");
+        assert_eq!(nsis_escape(""), "\"\"");
+        assert_eq!(nsis_escape("say \"hi\""), "\"say \\\"hi\\\"\"");
+        assert_eq!(nsis_escape("C:\\dir\\"), "C:\\dir\\", "unquoted: backslashes as they are");
+        assert_eq!(nsis_escape("C:\\my dir\\"), "\"C:\\my dir\\\\\"", "quoted: a trailing backslash doubled");
+    }
+
+    /// #1418 mend 1, ruling 7: the candidate file held open from the proof to the spawn cannot be
+    /// written, renamed or deleted meanwhile, and can still be read, proven and run.
+    #[cfg(windows)]
+    #[test]
+    fn a_pinned_installer_cannot_be_swapped_and_still_runs() {
+        let dir = std::env::temp_dir().join(format!("lgr-b56-pin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("candidate_9.9.9_x64-setup.exe");
+        std::fs::copy("C:\\Windows\\System32\\whoami.exe", &exe).unwrap();
+        let free = authenticode(&exe).map(|a| a.status);
+        let pinned = pin_installer(&exe).unwrap();
+        assert_eq!(authenticode(&exe).map(|a| a.status), free, "the platform's proof reads it as before");
+        assert!(std::fs::OpenOptions::new().write(true).open(&exe).is_err(), "no write");
+        assert!(std::fs::rename(&exe, dir.join("other.exe")).is_err(), "no rename");
+        assert!(std::fs::remove_file(&exe).is_err(), "no delete");
+        assert!(!std::fs::read(&exe).unwrap().is_empty(), "the proof reads it");
+        let status = std::process::Command::new(&exe).stdout(std::process::Stdio::null()).status().unwrap();
+        assert!(status.success(), "and it runs");
+        drop(pinned);
+        assert!(std::fs::OpenOptions::new().write(true).open(&exe).is_ok(), "released after the spawn");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // A THROWAWAY key, generated for these tests and used for nothing else. Its private half was
