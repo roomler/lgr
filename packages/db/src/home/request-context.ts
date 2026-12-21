@@ -53,6 +53,17 @@ export function currentRequest(): RequestContext | null {
   return storage.getStore() ?? null
 }
 
+/**
+ * Run `fn` outside any request: what it starts, and every write it makes, belongs to no request, so a read-only route
+ * that set it going records none of its writes (`readOnlyWrites`), is not warned of them, and gives them no request time
+ * limit. For work a request only TRIGGERS and does not own: a listener told of something that happened inside it
+ * (#1476 mend 1: the printer's proof a device's answer sets, `desktop-v1.controller.ts#installPrinterProof`). Such work
+ * is still guarded by the org's home, below the request (`write-guard.ts`). `fn` is called synchronously.
+ */
+export function outsideRequest<T>(fn: () => T): T {
+  return storage.run(null, fn)
+}
+
 /** Run `fn` as if inside a request. For tests and for code that replays a request's work. */
 export function runInRequest<T>(ctx: RequestContext, fn: () => Promise<T>): Promise<T> {
   return storage.run(ctx, fn)
