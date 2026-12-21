@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestContact, createTestInvoice, createTestOrg, createTestUser } from '../helpers/factories'
+import { orgYearNow, createTestContact, createTestInvoice, createTestOrg, createTestUser } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
 import { createApiApp } from '../../../api/src/api.js'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
@@ -26,7 +26,7 @@ import { deliveriesFromCompanionNumbers } from 'migrations/migrations/0034-deliv
 
 const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
 const sign = (claims: object): Promise<string> => (signer as any).decorator.jwt.sign(claims)
-const YEAR = new Date().getFullYear()
+const YEAR = orgYearNow() // the org's year, never the server's (#1442)
 const del = (n: number) => `DEL-${YEAR}-${String(n).padStart(5, '0')}`
 const ppp = (n: number) => `PPP-${YEAR}-${String(n).padStart(5, '0')}`
 const cert = (n: number) => `CERT-${YEAR}-${String(n).padStart(5, '0')}`

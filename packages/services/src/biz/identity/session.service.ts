@@ -95,6 +95,12 @@ export interface Membership {
   role?: string
   /** B29: the membership is kept on its server (`keptOnServer`): listed, never landed in, never switched into. */
   keptOnServer?: true
+  /**
+   * #1447: the person is an Administrator there (their role is `all`, as `administratorFilter` reads it). A link that
+   * names an org for its admins (the grace mail's pay link) moves the tab into it only then. Read from the role, never
+   * from its display name.
+   */
+  administrator?: true
 }
 
 /**
@@ -103,6 +109,14 @@ export interface Membership {
  */
 export async function keptOnServer(member: Pick<IUser, 'roleId' | 'orgId'>): Promise<boolean> {
   return !member.roleId && !(await isHomeHere(member.orgId))
+}
+
+/** #1447: the memberships whose role is the Administrator (`all`), by user id. */
+export async function administratorMembers(users: readonly Pick<IUser, '_id' | 'roleId'>[]): Promise<Set<string>> {
+  const ids = users.map(u => u.roleId).filter(Boolean)
+  if (!ids.length) return new Set()
+  const all = new Set((await Role.find({ _id: { $in: ids }, all: true }, { _id: 1 }).lean().exec()).map(r => String(r._id)))
+  return new Set(users.filter(u => u.roleId && all.has(String(u.roleId))).map(u => String(u._id)))
 }
 
 /** The display of each membership's role (`roleDisplay`), by user id; empty without one (FR-27 P3-9: no legacy key). */
@@ -150,6 +164,7 @@ export async function membershipsOf(identityId: unknown): Promise<Membership[]> 
   const orgs = await Org.find({ _id: { $in: users.map(u => u.orgId) } }, { name: 1, slug: 1, 'settings.environment': 1 }).lean().exec()
   const byId = new Map(orgs.map(o => [String(o._id), o]))
   const roles = await roleDisplaysOf(users)
+  const admins = await administratorMembers(users)
   const kept = new Set<string>()
   for (const u of users) if (await keptOnServer(u)) kept.add(String(u._id))
   // B29: a membership its server keeps is listed and never entered here: no warehouse of that org is read.
@@ -171,6 +186,7 @@ export async function membershipsOf(identityId: unknown): Promise<Membership[]> 
           ...(warehouse ? { warehouse } : {}),
         },
         ...(isKept ? { keptOnServer: true as const } : {}),
+        ...(admins.has(String(user._id)) ? { administrator: true as const } : {}),
       }
     })
     .sort((a, b) => a.org.name.localeCompare(b.org.name))

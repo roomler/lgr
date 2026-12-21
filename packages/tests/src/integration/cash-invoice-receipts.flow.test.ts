@@ -4,7 +4,7 @@ import ExcelJS from 'exceljs'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { tillApp, tillWorld, forgetDevices, type TillWorld } from '../helpers/till-world'
 import { gate, until } from '../helpers/receipt-world'
-import { allowSalesWithoutPrinter, createTestAccount, createTestContact } from '../helpers/factories'
+import { orgYearNow, allowSalesWithoutPrinter, createTestAccount, createTestContact } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
 import { AuditLog, FiscalDevice, FiscalPresence, Invoice, Journal, JournalEntry, Org, OrgHome, POSSession, Product, Sequence, StockLevel, StockMovement } from 'db/models'
 import { deviceFromCounter, deviceFromDeadReceipt, setFiscalForwarding } from 'fiscal/fiscal-route'
@@ -1813,7 +1813,7 @@ describe('a payment recorded later (§2.2)', () => {
     expect(w.sim!.receipts).toHaveLength(1)
     expect((await raw(d.id)).amountPaid).toBe(20)
     expect(await receiptsOf(d.id)).toHaveLength(1)
-    const counter: any = await Sequence.findOne({ orgId: w.oid, prefix: 'CASH_SALE', year: new Date().getFullYear() }).lean().exec()
+    const counter: any = await Sequence.findOne({ orgId: w.oid, prefix: 'CASH_SALE', year: orgYearNow() }).lean().exec()
     expect(counter.lastNumber).toBe(1)
   })
 
@@ -1844,7 +1844,7 @@ describe('a payment recorded later (§2.2)', () => {
     expect(w.sim!.receipts).toHaveLength(1)
     expect((await raw(d.id)).amountPaid).toBe(20)
     expect(await receiptsOf(d.id)).toHaveLength(1)
-    const counter: any = await Sequence.findOne({ orgId: w.oid, prefix: 'CASH_SALE', year: new Date().getFullYear() }).lean().exec()
+    const counter: any = await Sequence.findOne({ orgId: w.oid, prefix: 'CASH_SALE', year: orgYearNow() }).lean().exec()
     expect(counter.lastNumber).toBe(1)
     // And the same amount is refused for what it is once the first is done: more than is due.
     const after = await pay(w, d.id, 20)

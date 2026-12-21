@@ -119,7 +119,7 @@ describe('doc-import engine', () => {
     const sl: any = await StockLevel.findOne({ orgId: org._id, productId: product._id, warehouseId: wh._id }).lean()
     expect(sl.quantity).toBe(-30) // 10 − 40, negatives allowed for migration
 
-    const seq = await getCurrentNumber(String(org._id), 'SALES_DOC', new Date().getFullYear())
+    const seq = await getCurrentNumber(String(org._id), 'SALES_DOC', 2026) // the year of the imported document's date, in any year (#1442)
     expect(seq).toBeGreaterThanOrEqual(2000725757)
   })
 

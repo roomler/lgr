@@ -6,6 +6,7 @@ import { whenAccessSettled } from 'ui-shared/access/live-grant'
 import { useAppStore } from 'ui-shared/stores/app.store'
 import { getI18n } from 'ui-shared/plugins'
 import { portalGuard } from './modules/portal/routes'
+import { followOrgLink } from './modules/portal/follow-org-link'
 import { tillRedirect } from './modules/invoicing/pos/till-rules'
 import { moduleOf } from './modules'
 import { routes } from './routes'
@@ -43,6 +44,10 @@ router.beforeEach(async (to, from, next) => {
     useAppStore() // registers how to ask `/auth/me` (`setAccessRefetch`)
     await whenAccessSettled()
   }
+  // #1447: a link that names its org (the grace mail's pay link) moves the tab into it first, an Administrator only.
+  const linked = await followOrgLink(to)
+  if (linked === false) return next(false)
+  if (linked) return next(linked)
 
   const module = moduleOf(to)
   if (!module) return portalGuard(to, next)

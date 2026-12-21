@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { allowSalesWithoutPrinter, createTestOrg, createTestUser, createTestContact } from '../helpers/factories'
+import { orgTodayNow, orgDayAfter, allowSalesWithoutPrinter, createTestOrg, createTestUser, createTestContact } from '../helpers/factories'
 import { invoiceController } from 'api/src/invoicing/controllers/invoice.controller'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { resolveDocPrefix } from 'services/biz/invoice-numbering.service'
@@ -86,7 +86,8 @@ async function world() {
   /** A sales invoice issued the ordinary way — the number the series is at. */
   async function issuedInvoice(): Promise<string> {
     const created = await call('POST', '', buildPayload({
-      contactId, issueDate: '2026-10-20', dueDate: '2026-11-19', currency: 'EUR', exchangeRate: 1, tags: [], lines,
+      // Today, as the conversion dates its invoice: one yearly series for both, at the turn of a year too (#1442).
+      contactId, issueDate: orgTodayNow(), dueDate: orgDayAfter(30), currency: 'EUR', exchangeRate: 1, tags: [], lines,
     }, DOCUMENT_CONFIGS.invoice))
     expect(created.status).toBe(200)
     const sent = await call('POST', `/${created.json.invoice.id}/send`, {})

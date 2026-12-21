@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestOrg, createTestUser, createTestWarehouse, createTestProduct, createTestStockLevel } from '../helpers/factories'
+import { orgYearNow, createTestOrg, createTestUser, createTestWarehouse, createTestProduct, createTestStockLevel } from '../helpers/factories'
 import ExcelJS from 'exceljs'
 import { applyOpeningStock, parseOpeningStock } from 'api/src/warehouse/lib/opening-stock'
 import { StockLevel, StockMovement } from 'db/models'
@@ -20,7 +20,7 @@ describe('opening stock import', () => {
 
     // Pre-seed an existing scan-numbered movement (reproduces the prod state that
     // collided with the old atomic `SM` counter). The import must skip past it.
-    const year = new Date().getFullYear()
+    const year = orgYearNow()
     await StockMovement.create({
       orgId: org._id, movementNumber: `SM-${year}-00001`, type: 'adjustment', status: 'completed',
       date: new Date(), toWarehouseId: wh._id, lines: [], totalAmount: 0, createdBy: user._id,

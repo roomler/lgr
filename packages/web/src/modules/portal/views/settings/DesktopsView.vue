@@ -97,6 +97,20 @@
         <v-btn v-if="rollout.turn?.silent || waitsForFirst(rollout)" v-cap="'desktops.manage'" variant="text" color="warning" data-testid="rollout-go-on" @click="rolloutAction(rollout, 'go-on')">
           {{ $t('desktops.rollout.goOn') }}
         </v-btn>
+        <!--
+          #1434 mend 2: "End this till's turn", the Administrator's only, once the turn has had no word for 15 minutes:
+          a shell that cannot say whether its installer still runs says nothing, and a till heard from is never silent.
+          The dialog says the till may still be installing; the server refuses it otherwise, and audits who and why.
+        -->
+        <v-btn
+          v-if="rollout.turn?.endable && isAdministrator"
+          variant="text"
+          color="error"
+          data-testid="rollout-end-turn"
+          @click="openEndTurn(rollout)"
+        >
+          {{ $t('desktops.rollout.endTurn') }}
+        </v-btn>
         <v-btn v-if="rollout.state === 'open'" v-cap="'desktops.manage'" variant="text" color="error" data-testid="rollout-stop" @click="rolloutAction(rollout, 'stop')">
           {{ $t('desktops.rollout.stop') }}
         </v-btn>
@@ -397,6 +411,33 @@
       </v-card>
     </v-dialog>
 
+    <v-dialog v-model="endTurnOpen" max-width="520">
+      <v-card data-testid="rollout-end-turn-dialog">
+        <v-card-title>{{ $t('desktops.rollout.endTurnTitle', { name: endTurnTarget ? tillName(endTurnTarget.desktopId) : '' }) }}</v-card-title>
+        <v-card-text>
+          <!-- Says what happens, as the revoke dialog does: the till may still be installing. -->
+          <v-alert type="warning" variant="tonal" density="comfortable" class="mb-3">
+            {{ $t('desktops.rollout.endTurnWarning') }}
+          </v-alert>
+          <v-text-field
+            v-model="endTurnReason"
+            :label="$t('desktops.rollout.endTurnReason')"
+            density="compact"
+            variant="outlined"
+            hide-details
+            data-testid="rollout-end-turn-reason"
+          />
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn @click="endTurnOpen = false">{{ $t('common.cancel') }}</v-btn>
+          <v-btn color="error" :disabled="!endTurnReason.trim()" :loading="saving" data-testid="rollout-end-turn-confirm" @click="handleEndTurn">
+            {{ $t('desktops.rollout.endTurn') }}
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
     <v-dialog v-model="revokeOpen" max-width="520">
       <v-card>
         <v-card-title>{{ $t('desktops.revokeTitle', { name: revokeTarget?.name }) }}</v-card-title>
@@ -440,6 +481,8 @@ import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { usePaginatedTable } from 'ui-shared/composables/usePaginatedTable'
 import { useListQueryState } from 'ui-shared/composables/useListQueryState'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
+import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
+import { grantOfViewer } from 'ui-shared/nav/page-registry'
 import { useAppStore } from '../../store/app.store'
 import { useDesktopStore, type Desktop, type DesktopUpdateRecovery, type MintedCode } from '../../store/desktop.store'
 
@@ -514,9 +557,13 @@ watch(items, () => { void loadTillStates(); void loadRollout() })
 // ── #1287: the shop's rollout, and how long a till has waited for a free moment ───────────────
 interface Rollout {
   version: string; state: 'open' | 'stopped'; stoppedBy: string | null; stopReason: string | null; firstTillId: string | null
-  turn: null | { desktopId: string; step: string; since: string; installingAt: string | null; refusing: boolean; legacy: boolean; silent: boolean }
+  turn: null | {
+    desktopId: string; step: string; since: string; installingAt: string | null; refusing: boolean; legacy: boolean; silent: boolean
+    /** #1434 mend 2: no word of the turn for 15 minutes: "End this till's turn", an Administrator's. */
+    endable?: boolean
+  }
   passed: string[]; failed: Array<{ desktopId: string; reason: string | null }>; skipped: string[]; waiting: Array<{ desktopId: string; since: string; reason: string }>
-  /** Tills gone on without whose printing stays refused until each is heard from again. */
+  /** Tills gone on without whose printing stays refused until each says a word naming that turn, or its devices are released. */
   silentRefused?: string[]
 }
 const offered = ref<string | null>(null)
@@ -563,6 +610,31 @@ async function releaseDevices(desktopId: string) {
     showSnackbar(t('desktops.rollout.done'), 'success', 3000)
   } catch (e: any) {
     if (e?.response?.status < 500) showSnackbar(e.response.data?.message ?? t('desktops.rollout.refused'), 'error', 6000)
+  }
+  await loadRollout()
+}
+/** #1434 mend 2: the Administrator (every capability): the only one who ends a till's turn. */
+const isAdministrator = computed(() => grantOfViewer(sessionViewer()).all === true)
+const endTurnTarget = ref<{ desktopId: string; version: string } | null>(null)
+const endTurnReason = ref('')
+function openEndTurn(r: Rollout) {
+  if (!r.turn) return
+  endTurnTarget.value = { desktopId: r.turn.desktopId, version: r.version }
+  endTurnReason.value = ''
+  endTurnOpen.value = true
+}
+async function handleEndTurn() {
+  if (!endTurnTarget.value || !endTurnReason.value.trim()) return
+  saving.value = true
+  try {
+    await httpClient.post(`${appStore.orgUrl()}/desktops/rollout/tills/${encodeURIComponent(endTurnTarget.value.desktopId)}/end-turn`, { reason: endTurnReason.value.trim() })
+    endTurnOpen.value = false
+    showSnackbar(t('desktops.rollout.done'), 'success', 3000)
+  } catch (e: any) {
+    // A 4xx is the server's to say: a word of the turn within 15 minutes, or a turn that moved on.
+    if (e?.response?.status < 500) showSnackbar(e.response.data?.message ?? t('desktops.rollout.refused'), 'error', 6000)
+  } finally {
+    saving.value = false
   }
   await loadRollout()
 }
@@ -656,9 +728,10 @@ const registerOpen = ref(false)
 const assignOpen = ref(false)
 const revokeOpen = ref(false)
 const rotateOpen = ref(false)
+const endTurnOpen = ref(false)
 
 const anyDialogOpen = computed(
-  () => registerOpen.value || assignOpen.value || revokeOpen.value || rotateOpen.value,
+  () => registerOpen.value || assignOpen.value || revokeOpen.value || rotateOpen.value || endTurnOpen.value,
 )
 
 watch([autoRefresh, anyDialogOpen], ([on, dialog]) => {

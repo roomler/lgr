@@ -21,7 +21,12 @@ import { replicate } from '../replication/declare.js'
  *   its `silentRefused` entries stay on the home it left, and the new home starts with none.
  */
 
-export type TurnStep = 'asked' | 'confirmed' | 'installing' | 'started' | 'going_back'
+/**
+ * #1434 mend 2: `failed` is a verdict that failed taken, its way back not yet confirmed (nothing refused); `going_back`
+ * is the way back's yes at its own second question (its printing refused, as an install's) until `started` under the
+ * version gone back to.
+ */
+export type TurnStep = 'asked' | 'confirmed' | 'installing' | 'started' | 'failed' | 'going_back'
 
 export interface IRolloutTurn {
   /** The turn's name: every word of the holder carries it (row 90). */
@@ -50,10 +55,13 @@ export interface IRolloutTurn {
   /** The version the till goes back to, after a verdict that failed (it keeps the turn until `started` under it). */
   backTo?: string
   /**
-   * B56 mend 3 (F4): when the verdict that failed was taken: a way back counts as an install, so at `going_back` the
-   * gate's 15 minutes and the holder's silence run from here, never from the install it goes back from.
+   * B56 mend 3 (F4): a way back counts as an install, so at `going_back` the gate's 15 minutes and the holder's silence
+   * run from here, never from the install it goes back from. #1434 mend 2: the way back's yes at its own second
+   * question (the verdict `failed` is `failedAt`).
    */
   wayBackAt?: Date
+  /** #1434 mend 2: when the verdict that failed was taken: at `failed` the gate and the silence run from here. */
+  failedAt?: Date
   /**
    * B56 mend 3 (F2): the version the till ran when it took the turn, the one it installs from. A holder heard from on it
    * within 90 seconds is not silent.
@@ -155,7 +163,7 @@ const turnSchema = new Schema<IRolloutTurn>(
     name: { type: String, required: true },
     desktopId: { type: Schema.Types.ObjectId, required: true },
     since: { type: Date, required: true },
-    step: { type: String, enum: ['asked', 'confirmed', 'installing', 'started', 'going_back'], required: true },
+    step: { type: String, enum: ['asked', 'confirmed', 'installing', 'started', 'failed', 'going_back'], required: true },
     lastWordAt: { type: Date, required: true },
     confirmedAt: Date,
     installingAt: Date,
@@ -167,6 +175,7 @@ const turnSchema = new Schema<IRolloutTurn>(
     legacyUntil: Date,
     backTo: String,
     wayBackAt: Date,
+    failedAt: Date,
     from: String,
     confirmId: String,
     sealed: Boolean,

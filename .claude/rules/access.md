@@ -161,6 +161,12 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   (adopted once, never read live). A tab reading localStorage directly would act in whichever
   org another tab switched to last, with a valid token: requests succeed, in the wrong org.
 
+- ⚠ **A link may name its org** (`?orgId=<id>`, #1447), on the pages `ui-shared/session/org-link.ts#ORG_LINK_PAGES`
+  lists (billing only: the grace mail's pay link). The router follows it before any page: it moves the tab into that
+  org only when `/auth/orgs` says `administrator` there (the role's `all`, never `role`, which is display only);
+  anyone else stays, and the page says so (`?orgLink=<reason>`). Never `?org=`: the old dev handoff's, which
+  `safeReturnPath` drops, so a sign-in would lose the link.
+
 - **Downloads go through the session, never a plain link** (`useSessionDownload.ts`): an
   `<a href="/api/…">` carries only the session cookie (`__Host-auth`), which names the org this
   browser entered LAST, in any tab.

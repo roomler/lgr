@@ -22,7 +22,12 @@ function schemaRejection(): any {
     code: { type: String, validate: { validator: (v: string) => /^\d{4}$/.test(v), message: 'an operator code is four digits' } },
   })
   const Model = mongoose.models.ServerErrorProbe || mongoose.model('ServerErrorProbe', schema)
-  return new Model({ status: 'zzz', quantity: 0, productId: 'nope', billingAddress: { street: 'x' }, code: '12' }).validateSync()
+  try {
+    return new Model({ status: 'zzz', quantity: 0, productId: 'nope', billingAddress: { street: 'x' }, code: '12' }).validateSync()
+  } finally {
+    // A probe leaves the registry with its test: a later file of the process reads every model there (#1443).
+    mongoose.deleteModel('ServerErrorProbe')
+  }
 }
 
 /** The driver's duplicate key, as `MongoServerError` carries it. */

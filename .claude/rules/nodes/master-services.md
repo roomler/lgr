@@ -154,7 +154,9 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 
 - ⚠ **Whose: orgs whose HOME is a server** (`org_homes.home` = a `ServerNode._id`, of ANY status: a revoked server
   keeps running on its licence), never the orgs on a node's `orgIds`, which outlive a move back to global. The mail
-  names only that home server. An air-gapped server has no `ServerNode`, so its orgs get nothing.
+  names only that home server. ⚠ A server linked once and air-gapped (offline for good) since KEEPS its `ServerNode`,
+  so its orgs are still mailed; only a server that never linked (a licence file from the start) has none, and its
+  orgs get nothing.
 
 - ⚠ **A timeout is not a refusal**: the day is given back only when every send got an HTTP status refusing it
   (`SendEmailResult.httpStatus`). A network error or the 60-second timeout settles the day `unclear` (not resent), and
@@ -169,6 +171,23 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   (`zoneOrBulgarian`), while the server's banner reads the server machine's zone: the two can disagree by a day at the
   edges. (3) `LicenceGrace.paidThrough` is what global SIGNED, recorded at signing: a licence the server never received
   still moves the date, and an org last signed before B38 has no row (no mail until it is signed again or is entitled).
+  (4) Paid again while the server stays offline: no mail goes, yet the server, which has not received the new licence,
+  still counts its grace down; the admins learn only from its banner that it must link to take the new licence.
+
+- ⚠ **An overtaken send is not sent twice** (#1447). The claim names its owner (`claim.by`, a random id): before each
+  send one conditional write, matched by it, refreshes `claim.at` and records the address (`$addToSet: claim.sent`);
+  no match, and the loop stops and settles nothing (the takeover does). So a live sender never goes stale however
+  slow its list, and a takeover (which keeps `claim.sent`) sends only to the addresses no claim recorded; it lists
+  them in `lastMail` as `earlierClaim` (and `unclear`: they may have gone). The record comes BEFORE the send: a
+  process killed between the two leaves that ONE admin without the day's mail, never with two, and a send stalled past
+  the 30 minutes has recorded its address, so the takeover skips it. Never move the record after the send.
+
+- ⚠ **The pay link names the org** (#1447): `/settings/billing?orgId=<id>` (`graceMailPayUrl`). Stripe acts on the
+  tab's current org, so without it an admin of several orgs paid for whichever the tab was in. The web app's router
+  follows it first (`web/src/modules/portal/follow-org-link.ts`, the decision in `ui-shared/session/org-link.ts`):
+  the tab moves into the org only for an Administrator of it (`/auth/orgs`' `administrator`, the role's `all`, never
+  its name); anyone else stays and the page says so (`?orgLink=<reason>`). Never `?org=`: that is the old dev
+  handoff's, which a return path drops, so a sign-in would lose it.
 
 - ⚠ **The org's `LicenceGrace` row (`_id` = the org's id) is the day's lock**: one conditional write claims the
   org-local day (`mailedDay` not that day, and no claim of that day younger than 30 minutes), so two processes, or one
@@ -177,7 +196,9 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   without mail (`lastMail.reason`).
 
 - ⚠ **The grace mail writes none of the org's data**: the org's home is a server. No `EmailLog` row (`log: false`); the
-  row's `lastMail` is the trace. `LicenceGrace` has no `orgId` path, so no bundle carries it.
+  row's `lastMail` is the trace. ⚠ `LicenceGrace` is class `N` (node-local): that is what keeps it out of a move's
+  bundle (`move-bundle.ts` takes `R` and `S`, and its `orgPath: '_id'` would name the org's row). A backup bundle
+  takes only models with an `orgId` path, of which it has none.
 
 ## Mail through lgrai.app (2026-10-25, FR-20.59/86, plan step P2-6)
 

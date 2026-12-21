@@ -2375,6 +2375,139 @@ Mend 1 of #1427 (the fresh review blocked; the coordinator's rulings):
   compare-and-set then a late read; the token's check bounded; the wait per `busy` path, out of tries, a deadline
   before the read.
 
+The second follow-ups of #1427's fresh review (#1434, the coordinator's rulings), before the shell's side (#1418)
+aligns to the protocol:
+
+- **A till's own turn answered by its name.** At `installing` and after, the ask answered `turn_held` with the asker
+  as the holder, for the same version too: a shell whose install aborted and which lost the turn's name was refused
+  for good (its printing refused, *Go on without it* `holder_not_silent` while it was heard on its old version,
+  *Release its devices* `nothing_refused`). Now its ask, of any version and before `runs_version`, is answered
+  `own_turn` with the turn's name, version and step, `retryAfterSec: 0`, and the shell ends it by its word
+  (`give_back`, `verdict: back`, `started`, its verdict). An own legacy hold ends at an ask that says `runs` (passed
+  when it runs that version); without `runs` it is answered `own_turn` with `legacy: true`, and its `give_back` now ends
+  it.
+- **The presence row read for a device registered here.** `holderElsewhere` and `receiptOpenOn` trusted a local
+  registration without reading the row: one left behind after another process took the bridge over gave the yes's
+  part, and counted the receipts, in a process that no longer held the device. Now the live row decides.
+- **The turn's protocol in one page**, `docs/architecture/the-turn-protocol.md`: every question, answer, code, word and
+  wait, and what a shell does on each. The design page's rows 39, 41 and 78 and its block step 2 agree with it (row 78
+  still had the shell give the turn back after a second question it got no answer to).
+- N1: a failed bounded step in the confirm (`MaxTimeMSExpired`, a network or server-selection error) is `busy`, no
+  longer a 500. N2: `device_moved` and `out_of_tries` whose end of the turn may not have landed wait 0. N5: a device
+  move refused after its write undoes all of it (the name, the start page, the devices moved off), not only the devices
+  moved on. N6: the device turn's read of the record is bounded (`REFUSAL_READ_MS`, 3 s, `maxTimeMS` too), and a read
+  that fails or runs past it prints nothing, in our own words (`DeviceRefusalUnreadError`, a `device_busy`).
+- Tests: `till-turn.flow` +8: review 2's V4 as tests (red before the fix), the legacy hold, the row of another
+  process, N1, N2, N5 and N6.
+
+Its fresh review blocked on the protocol page: the shell is built to it. Mend 1, as the coordinator ruled:
+
+- **F1, F2: the shell's word at its start, one rule.** The hub ends a turn on `give_back` or `verdict: back` at once,
+  so a shell that said either while its installer could still run would let a second till install. The page's
+  section 6 is now ONE rule for a kept turn name and an `own_turn` alike (step × the version it runs, row 42's case a
+  `give_back`), and the shell says `give_back` or `verdict: back` for a turn at `installing` only once it knows that no
+  installer of that turn runs or can still start (a lock the installer takes, or its process seen to end, by platform);
+  until then it says nothing, and the hub keeps refusing (a test holds that).
+- **F3:** an own legacy hold ends only at an ask whose `runs` is its version; any other ask is `own_turn` + `legacy`
+  (it ended at any ask with `runs` before, and the gate opened while that install could still run).
+- **F4:** the device move's undo restores the name and the start page only while they hold what the request wrote, and
+  puts a device back only while no other till carries it. **F5:** a primary stepping down, a write concern not met, a
+  client not connected answer `busy` in the confirm; the page says that any other HTTP answer to either question is no
+  answer. **F6:** a way back refuses the till's printing, as an install does (the verdict `failed` sets `refusing`).
+  **F7:** `REFUSAL_READ_MS` 10 s. **F8:** a test reads the record's `maxTimeMS`.
+- **The page:** the ask's checks in the hub's order (`no_turn` first on the cloud; the till's own unheard yes now ended
+  BEFORE the checks of the version, so `not_offered`, `runs_version`, `stopped` or `passed` no longer leave its printing
+  refused for 2 minutes); every `ack: false`; `installing` said once per turn, and said again answered `ack: true,
+  acted: false` with `installingAt` kept; `own_turn` carries `backTo`; the design page's line on a page that holds a
+  port no longer says a shell gives back an unheard yes.
+- Tests: `till-turn.flow` +9 (76 in all): PE, PG and PD of the review, P3, P7, F4, F5, F6, F8.
+
+Its second review blocked on the page again (the hub held). Mend 2, as the coordinator ruled:
+
+- **The way back asks the second question, as the design says** (ruling 1). Mend 1's F6 refused the till's printing
+  from the verdict `failed`, with no look at whether the till sold: a sale in hand at that verdict was cut, and a
+  second question then asked for the way back was answered `stale`. Now the verdict keeps the turn at a step of its
+  own, `failed` (`failedAt`), refusing nothing, the gate held. When the till is free its shell asks the second question
+  naming the turn; the hub makes an install's checks but the rollout's stop, and its sealed yes keeps `going_back`
+  (`wayBackAt`) and refuses from then. A `no` there ends nothing (`backToFailed`); a sealed `going_back` asked again is
+  yes again, nothing renewed (no `stale` there); `started` under the version before, or `verdict: back`, ends the turn
+  from `failed` too.
+- **A person's way out** (ruling 2): "End this till's turn" on the Desktops page, an Administrator's only, with a
+  dialog that says the till may still be installing and a reason kept in the audit log, once the turn has had no word
+  for 15 minutes (`till-turn-page.service.ts#endTillTurn`, `POST …/rollout/tills/:desktopId/end-turn`). The page says
+  how a shell knows its installer has ended: it spawns the installer itself and keeps its process id and start time
+  right after the spawn; between the kept acknowledgement and the kept id, a boot since, or no process from the
+  installer's path nor one it started.
+- Ruling 3: `verdict: back` from `started` only once no installer of a way back runs. Ruling 4: `own_turn` first, on
+  the cloud too, before `no_turn` (a shell's ask at its next report got `no_turn` and would install as built). Ruling
+  5: the page says the shell runs as a single instance, restores its own refusal at start from a kept step, that a way
+  back a person or an admin asks for is not built, and the known limits.
+- The Desktops page's part of `till-turn.service.ts` became `till-turn-page.service.ts` (the file neared 1 000
+  lines); the rule file's "The turn" became the part `.claude/rules/nodes/the-turn.md` (40 000 characters).
+- Tests: `till-turn.flow` +5 (81 in all): Q1 of review 2 as a test (red before the fix), a receipt open and an unsealed
+  way back's yes, the words at `failed`, "End this till's turn" (refused to a seller and a manager, refused before 15
+  minutes, audited, the next till's yes), `own_turn` first on the cloud.
+
+Its third review blocked on a race (F1) and the page. Mend 3, as the coordinator ruled:
+
+- **An undo never touches a sealed turn** (ruling 1). A way back's confirm whose seal landed but answered past its
+  deadline (`busy` 0) left its undo running; the till, asking again at once, was answered `yes` (the seal stood) and
+  went back, and then the late undo put the turn back at `failed`: the way back ran with nothing refused. Every undo of
+  the confirm (`ours` for an install, `backToFailed` for a way back, the catch's and a met unsealed yes's alike) now
+  matches only a yes of that confirm NOT sealed: a seal that landed stays, an install's until the till's ask ends it, a
+  way back's answered `yes` again. This reverses #1427 mend 1's "sealed or not" for the undo; the ask still ends an
+  unheard `confirmed`, sealed or not.
+- **End this till's turn keeps a refused till's devices refused** (`silentRefused`, as *Go on without it*; ruling 2):
+  the admin releases them with "Release the devices of …" after a look at the till. Dialog text in four languages.
+- A device move onto a till at `failed` is taken (`liveTurnOf`; ruling 4): nothing is refused there and the way back's
+  question reads the devices again. `started` said again at `started` is `acted: false` (ruling 5).
+- The page: the `installing` row with the turn's version running says `started` only once no installer runs; the
+  `going_back` row asks the second question again before it goes back; "A kept turn the hub has ended" (on `stale`, or
+  `own_turn` no more: drop it, lift the shell's refusal only once no installer runs); no new sale from the second
+  question to its answer; what the shell looks for before the installer's id is kept (its path and the app's
+  uninstaller path, a re-launched copy elsewhere not found); the known limit of a till that sells at `failed`.
+- Tests: `till-turn.flow` +5 (86 in all): review 3's Z1 and its install twin (red before the fix), a seal landing
+  between a second confirm's read and its undo, a move at `failed`, `started` said again; End's test proves the
+  refusal kept and released, and 404 for another org's till. #1425's late-seal test now holds the seal kept.
+
+Its fourth review blocked: after End, the shell's next ask got a NEW turn, whose `installing` (through mend 3's
+`heardInLaterTurn`) freed the refusal End had kept, while the ended turn's installer might still run. Mend 4, as the
+coordinator ruled:
+
+- **An ended turn is not replaced by a new one** (ruling 1, `till-turn.service.ts#endedTurnOf`). An ask, a second
+  question or a legacy manifest from a till with its own `silentRefused` entry (its turn ended by End or *Go on
+  without it* while it refused) is answered `turn_ended` naming that turn and its version (10 s), never a turn, on the
+  cloud never `no_turn`, until a word naming THAT turn (`acted: false`) or the admin's release frees it.
+  `heardInLaterTurn` is gone: a word of a later turn frees nothing. The page's section 6: the shell keeps the ended
+  turn and its installer's identity, asks no turn while it holds one, and says that turn's word once no installer of
+  it runs; sections 2, 3, 4, 5 and 9 say the same.
+- **A way back's sealed yes said again moves `wayBackAt` forward** (ruling 2, `$max`): the gate's 15 minutes and the
+  holder's silence run from the latest `yes` the till was told; the refusal is untouched.
+- The rule file says that "an undo never touches a sealed turn" is the confirm's own undo; `kept_yes_met` still ends an
+  install's sealed `confirmed` (ruling 3).
+- Tests: `till-turn.flow` +5 (91 in all): review 4's Y2b as a test (red before the fix), `started` and the admin's
+  release free it, a later turn's word frees nothing, the gate's clock moved by the repeat; mend 3's two tests of a
+  later turn rewritten to `turn_ended`.
+
+Its fifth review blocked: a way back's yes said again moved the gate's clock but not `lastWordAt`, so *End this till's
+turn* counted its 15 minutes from the first yes, and an Administrator could end a way back the till had been told to
+run a minute before. Mend 5:
+
+- **The repeated yes is a word of the turn** (F1, `till-turn-confirm.service.ts#confirmTurn`): at a sealed `going_back`
+  it moves `lastWordAt` with `wayBackAt` (`$max`), so End (`till-turn-page.service.ts#turnEndable`) counts from the
+  latest yes, and an End that read the turn before it gets `turn_changed` (its write matches the `lastWordAt` it read).
+- **The words** (F2): End's dialog (`desktops.rollout.endTurnWarning`) and the list of tills kept refused
+  (`rollout.silentRefused`) say the till gets no new turn until it reports how that install ended; `rollout.silent`
+  no longer says "heard from again"; en, bg, de, mk. The design page's row 41 names `turn_ended` and the kept refusal.
+- **The page** (F3, F4): section 6, a shell that lost its disk state and learns the turn from `turn_ended` says
+  `started` (it runs that version) or `give_back` (another), only once it knows no installer runs; section 5 and the
+  waits table count the repeated yes as a word; section 8 and the known limits: a till with a kept ended-turn refusal
+  is withheld on a legacy manifest (204), and since a shell from before the turn cannot name it, only the admin's
+  release frees its devices.
+- origin/master merged: `fiscal/device-turn.ts` keeps the bounded read (N6) inside #1448's `!opts.printsNothing` guard.
+- Tests: `till-turn.flow` +1 (92 in all): review 5's W1 (End at 15 min 5 s from the seal, 65 s after the repeated yes:
+  `turn_not_quiet`, the gate held; at 29 min 10 s: ended, the devices still refused); red with `lastWordAt` not moved.
+
 ## The ingress watches a held request's client (2026-12-20, FR-20.124, #1404)
 
 B49's known limit is closed: a held request whose client went is dropped during the hold, never sent, even when the
@@ -2629,16 +2762,101 @@ what was done:
   the API before not yet let go) is read as another's, its mark removed, and nobody opens it again until a person's
   Connect.
 
+**The follow-ups of review 3** (#1448, 2026-12-21). Review 3 of #1435 probed three windows; each is closed:
+- *A Disconnect or a deactivation while the reopen's open was in flight.* The route's close found no connection yet (a
+  printer is registered only once its open ends), let the hold go and removed the mark; the open then ended and wrote
+  `online` all the same (`b51-rv3-race`: open, `online`, deactivated). Now the reopen reads the device again, opens it
+  and writes `online` in the device's turn (`deviceTurn`, with the new `printsNothing`: queued with the prints, refused
+  by no till's update, no opener), and so do a person's Connect, Disconnect and deactivation (DELETE, and an edit that
+  deactivates, moves off TCP or changes the manufacturer). And the `online` write is one `updateInOrg` whose filter is
+  "still marked, active, over TCP, of a home org": when another process changed it, what was opened is closed and let go
+  (`gone`). `integration/fiscal-server-held.flow.test.ts`: the open delayed 800 ms and the route at 300 ms, for a
+  Disconnect and for DELETE (closed, not `online`, no mark, no row, no socket left open on the printer); the same with the
+  route's own write delayed 1 s, the window only the turn closes; a raw write by "another process" of each of the four
+  conditions during the open (`gone`, closed).
+- *The index check compared keys only.* `vatregisterentries` and `possessions` declare one key twice (plain and
+  unique-partial), so with `vat_row_frozen_unique` dropped the check listed nothing and the serve built a unique index
+  over the VAT register inside its 30 s. A declared index is now there only by its name, its key and each option that
+  changes what it enforces (`db/indexes/verify.ts#declaredIndexThere`), in the standby's check and in the verification;
+  and the serve reads the check again itself (`indexCheck`) before `markLost`, refusing on any, since the supervisor's
+  status may be 10 s old and the supervisor is not built yet. A refused serve writes nothing (it wrote `bridgeLostAt`
+  when it was refused in its later parts). `integration/declared-indexes.flow.test.ts`: a database every model's
+  declarations built lists nothing; the frozen-rows index dropped, rebuilt without `unique`, without its filter or with
+  another, under another name, its name over another key, a TTL index with another expiry and a sparse one built dense
+  are each listed. `integration/standby-start.flow.test.ts`: a real standby told to serve over an org without `slug_1`
+  refuses (`took`: `migrate`, `indexCheck`), and its change stream sees no write.
+- *A predecessor holding a device past the 20 s lost its mark.* The API before heartbeats its rows until its stop lets
+  them go, after its wait for a fiscal operation (up to 1710 s), so the reopen read its row as another's and removed the
+  mark. A holder of kind `server` is now waited for up to `SERVER_HOLDER_WAIT_MS` (1765 s) and the device opened once its
+  row goes; past that it keeps its mark. A person's holder after 20 s is theirs, as before.
+- *Operator visibility.* The verification's report carries `refuseHandover`, the declared indexes missing over
+  documents, in the control socket's `/status` (`indexes`) and `GET /api/admin/nodes/health`: a unique index that cannot
+  build sends every handover down the restart route, and both now say which. The verification itself matches as the
+  check does, so such an index is in its `failures` too.
+- The re-read test now changes each condition alone by a raw write (the mark, `isActive`, `connectionType`), adds a
+  Disconnect and an address change during the wait, and counts the printer's connections, so dropping any of them from
+  the read again fails it.
+- `docs/agents/code-graph.md` written again: its nodes row lacked `nodes/standby.md`.
+
+**Mend 1 of #1448** (2026-12-21, review 1 of #1450). The review blocked on the index check by name; four rulings more:
+- *An index is there under any name.* `declaredIndexThere` asks whether ANY index has the declared key, every option in
+  `ENFORCING` and a declared collation. MongoDB refuses the same key and options under another name (error 85,
+  `IndexOptionsConflict`) and builds nothing, so the name compared made the check list an index that enforces what is
+  declared and that no build would make: the serve refused for nothing, and again at each update (probe
+  `rv1-samekey-othername`, Org's `slug` rebuilt as `renamed_slug`).
+- *What is not there is said apart* (`declaredIndexGaps`): `wouldBuild`, its name free, the only case `createIndex`
+  builds, is what the standby's check and the serve refuse on (`missingDeclaredIndexes` returns it); a `conflict`, its
+  name held by an index of another key or other options, refuses nothing, since `createIndex` fails at once and builds
+  nothing (probe `rv1-samename`: the presence TTL at 3600 s, the frozen-rows index built plain, both refused under
+  their names). A conflict stays in the verification's `failures` ("needs an operator: drop it", with the index that
+  holds the name) and in its `conflicts`; the report's `refuseHandover` is now `wouldBuild`. Both in `/status` and
+  `GET /api/admin/nodes/health`.
+- *A Connect refused by the API before keeps the mark.* A holder of kind `server` answers 409 and the mark stays: the
+  Connect had removed it, so the reopen waiting for that API found the device `gone` once it let go, and nothing opened
+  the printer. A person's holder still removes it.
+- *The 409 `device_busy` path, tested*: a Connect, a Disconnect, DELETE and each edit that takes the turn (deactivate,
+  off TCP, another manufacturer) behind a print wait, answer 409 and change nothing (the mark, `isActive`, the status,
+  the type, the manufacturer, the connection, the presence row), and are done once the print ends; an edit of the name
+  takes no turn. The route's 30 s are shortened in the test (`setOpenCloseTurnWait`).
+- *A rule for the supervisor's block*: it asks the API before to stop within 20 s of this API's word, the one `DEAD_MS`
+  that `SERVER_HOLDER_WAIT_MS` counts for it (`nodes/standby.md`).
+- Tests: `integration/declared-indexes.flow.test.ts` (the two probes made real, each case of a conflict, the serve's
+  build changing nothing); `integration/standby-start.flow.test.ts`, a real standby with an operator's plain `slug_1`
+  passes its check and serves, the index left as it was; `integration/fiscal-server-held.flow.test.ts`, the Connect
+  during the wait for the API before, and the 409 path.
+
+**Mend 2 of #1448** (2026-12-21, review 2 of #1450). The review blocked on one case mend 1 left `wouldBuild`:
+- *An index that differs only in its expiry is a conflict.* With the declared name free, an index under another name of
+  the same key, `unique`, `sparse`, partial filter and collation, but another `expireAfterSeconds` (or one on one side
+  only), is refused by MongoDB 7.0 as "an equivalent index already exists with a different name and options" (error
+  85), which builds nothing (probe `rv2-options`). It was `wouldBuild`, so a presence TTL rebuilt by hand under another
+  name refused every handover for an index no build makes. `declaredIndexGap` now answers a `conflict` (`by: 'expiry'`,
+  `taken` that index) before `wouldBuild`; the verification's failure says "another index has its key and options but
+  another expiry". Every other option that differs makes MongoDB build a second index: still `wouldBuild`.
+- *What production would see.* Production's index list (171 collections, 759 indexes, mongod 7.0.30, read-only at
+  04:03Z) loaded into an in-memory 7.0 with one document a collection, then a global start's verification: this branch
+  and master both report no failure, no conflict and nothing to build, and the start built no index; a standby's
+  check of this branch lists nothing either. A control run (one index left out, the presence TTL loaded under another
+  name at 3600 s) showed both, and master's verification missed the second.
+- *The wait at the routes, said in `fiscal/devices.md`*: a Connect, Disconnect or deactivation behind a print waits
+  30 s, then 409; a Z or fiscal-memory report holds the turn up to `REPORT_MAX_MS` (≈ 990 s), so the 409 may come again
+  and again, and its words say a document is printing and to try again once it has finished.
+- Tests: `integration/declared-indexes.flow.test.ts`, each option difference against what MongoDB itself does (four
+  conflicts it refuses with 85, ten second indexes it builds), and the presence TTL under another name: no serve
+  refused, a conflict, the build changing nothing.
+
 ## The grace mail (2026-12-20, FR-20.55, B38, #1107)
 
 FR-20.55 asks, beside the banner, for a daily mail to the admins in the 30 days of grace. lgrai.app sends it, never a
 server: it signs a linked server's licence and holds the admins' addresses, so the mail goes while the server is
-offline too. An air-gapped server never registers, and has its banner only.
+offline too. A server that never linked (a licence file from the start) has its banner only; one linked once and
+air-gapped since keeps its `ServerNode`, and is mailed.
 - `services/biz/licence/grace-mail.service.ts#graceMailTick`, the scheduler `licence-grace-mail` (every pod, every
-  `LICENCE_GRACE_MAIL_INTERVAL_MS`, 30 minutes; 0 off, as `.env.test`; on global only). It takes every org of an
-  active `ServerNode`, and mails its active Administrators (`administratorFilter`) in the org's language (`en`, `bg`,
-  `de`, `mk`; any other reads English): the paid-through date, the days of grace left, the date new till sales and
-  sales documents stop and what keeps working, and a button to `/settings/billing`.
+  `LICENCE_GRACE_MAIL_INTERVAL_MS`, 30 minutes; 0 off, as `.env.test`; on global only). It takes every org whose
+  HOME is a `ServerNode` (`org_homes.home`, a node of any status: mend 1), and mails its active Administrators
+  (`administratorFilter`) in the org's language (`en`, `bg`, `de`, `mk`; any other reads English): the last paid
+  day, the days of grace left, the date new till sales and sales documents stop and what keeps working, and a button
+  to the org's billing (`/settings/billing?orgId=<id>` since #1447).
 - **The days are the banner's** (`grace-mail.ts#graceMailDue` runs `licenceStatus`): from the paid-through instant to
   the day before `restrictedFrom`, on the org's clock (`zoneOrBulgarian`), from 09:00. So a pilot paid through
   1 March (UTC) is mailed 2 March to 1 April in Sofia, 31 mails, the last saying it is the last day.
@@ -2652,7 +2870,8 @@ offline too. An air-gapped server never registers, and has its banner only.
   send of which the provider refused is given back for the next tick; a day with no admin or no mail key is settled
   without mail (`lastMail.reason`).
 - ⚠ **The grace mail writes none of the org's data**: the org's home is a server. No `EmailLog` row (`log: false`); the
-  row's `lastMail` is the trace. `LicenceGrace` has no `orgId` path, so no bundle carries it.
+  row's `lastMail` is the trace. `LicenceGrace` is class `N`, which keeps it out of a move's bundle (its
+  `orgPath: '_id'` would otherwise name the org's row); a backup bundle takes only models with an `orgId` path.
 - **Mend 1 (2026-12-21, the first review).** Whose: the orgs whose HOME is a server (`org_homes.home` is a
   `ServerNode._id`, any status), not every org on a node's `orgIds`: an org moved back to global, or never moved, was
   mailed, and a server that only listed the org was named. A send with no answer (a network error, the 60-second
@@ -2661,6 +2880,20 @@ offline too. An air-gapped server never registers, and has its banner only.
   claim, not the tick's start. The mail names the last paid day in the org's zone (`lastPaidDay`), never "paid
   through" the first day of grace. Known limits: the admins at Control (#1445), an org with no zone read as Sofia
   against the server machine's zone, and the paid-through date as recorded at signing.
+- **Follow-ups (2026-12-21, #1447, review 2).** *An overtaken send was sent twice*: the claim's time was stamped once,
+  and the loop never checked it still held the claim, so a sender stalled 30 minutes in one send (3 admins) was taken
+  over, and the takeover sent to all three again (6 mails). Now the claim names its owner (`claim.by`), and before each
+  send one write matched by it refreshes `claim.at` and records the address (`claim.sent`); a lost claim stops the
+  loop, and a takeover keeps `claim.sent` and skips those addresses (`lastMail` lists them `earlierClaim`). The record
+  comes before the send: a process killed between them costs that one admin the day's mail, never a duplicate. *The pay
+  link names the org*: `?orgId=`, which the web app's router follows before any page (`follow-org-link.ts`): an
+  Administrator of the org (`/auth/orgs` now says `administrator` per org, from the role's `all`) is moved into it,
+  anyone else stays and the billing page says the link was for another org. Not `?org=`, the old dev handoff's, which
+  a return path drops. *Docs*: a linked-then-air-gapped server is still mailed; `LicenceGrace` is kept out of bundles
+  by class `N`; known limit (4), paid again while the server stays offline. Tests: the probe's case (a send stalled
+  31 minutes, three admins: three mails), a sender killed mid-list (the takeover mails only the rest), a slow live
+  sender not taken over, a refused day given back whole, the link naming the org; `unit/org-link.test.ts`; the org
+  list's `administrator` (`identity-session.flow.test.ts`).
 
 ## A PIN set at a server goes up (2026-12-21, FR-20.40, B39, #1108)
 
