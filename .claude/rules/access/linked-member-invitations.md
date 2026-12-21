@@ -76,16 +76,21 @@ The B40 section stands here as it stood in [`access.md`](../access.md) until #14
   named `offerId` onto one afterwards: it may be another invitation of the membership, whose revoke would then be refused.
 - ⚠ **A member's renewal names the invitation it renews** (#1464 mend 1, F2): `replacesOfferId`, put in only by
   `messageOf`, read from the item renewed (`renewMemberItem`) or the spent one freed (`memberItemFree`, which deletes
-  it, so it hands the name to `proposeForMember`). The cloud (`strayToReplace`) revokes and replaces only the
-  membership's current, untaken, live row of the org holding that `offerId` (B29's stray); never another row. Mend 2:
-  read the result of that conditional update: a late revoke of the stray can land first, and the insert then meets the
-  revoked row under the id. Route 1 runs its insert round once more (`placeInvite`), never a loop; a second miss is
-  503 `proposal_busy` in our words (the server's worker retries a 5xx), never a raw 500.
+  it, so it hands the name to `proposeForMember`). ⚠ An item the cloud holds nothing of passes on its OWN
+  `replacesOfferId` instead (`renewedOf`): one refused with a code, or (#1484 mend 1) withdrawn with no `revoke` and no
+  `attempts`, never sent. So `attempts` must stay written before the post (`outbox-worker.ts#claim`) and never go down
+  on an item: "no attempt" that meant "sent, not recorded" would lose a live invitation. The cloud (`strayToReplace`)
+  revokes and replaces only the membership's current, untaken, live row of the org holding that `offerId` (B29's
+  stray); never another row. Mend 2: read the result of that conditional update: a late revoke of the stray can land
+  first, and the insert then meets the revoked row under the id. Route 1 runs its insert round once more
+  (`placeInvite`), never a loop; a second miss is 503 `proposal_busy` in our words (the server's worker retries a
+  5xx), never a raw 500.
 - ⚠ **A revoke names what the withdrawn invitation renews, too** (#1484): `outbox-revoke.ts#invitationOf` puts the item's
   `payload.replacesOfferId` beside its `offerId` (both or neither; never the waiting renewal's). When the cloud never
   held the named one, `revokeInvite` revokes the membership's current row only if `strayNamed` finds it (route 1's F2
   guards: a member's, of this org, holding that `offerId`, untaken) and the update conditional on `strayStill` matches;
-  a miss is answered from the rows as they then stand (the named one first: its message 1 may have replaced the stray).
+  with none revoked, found or not (mend 1), the NAMED row is tried once more (its message 1 may have landed in the
+  stray's place since the first look), then the answer is as before.
   Never widen it to another row, a used one or a plain invitation; never match by the cloud row's `_id` (one field
   suffices: design in `docs/architecture/nodes.md`, "One invitation of a membership, named on the wire").
 - ⚠ **Accepting it never makes a second membership**: the join comes back under the membership's own id and is
@@ -164,7 +169,8 @@ The B40 section stands here as it stood in [`access.md`](../access.md) until #14
   invitation of the membership shares, so one that timed out here but reaches the cloud after the renewal's proposal
   can still cancel the renewal (narrow: a renewal goes only after a revoke answered `revoked`). B29's own stays: a
   proposal that reaches the cloud after its revoke was answered `unknown_proposal` is recorded live (a renewal's too,
-  after its revoke revoked the stray it renews, #1484; the next invitation heals it). #1464 mend 2's rollback case (a
+  after its revoke revoked the stray it renews, #1484, or landed between route 1's update of the stray and its insert;
+  the next invitation heals it). #1464 mend 2's rollback case (a
   stray answered as the renewal's repeat by an older cloud) and mend 1's renewal whose message 1 never arrived are
   closed by #1484 for a server of #1484 (a server before it keeps them: its revoke names no `replacesOfferId`); a
   stray whose member's address changed on the server is not replaced: the renewal is refused `proposal_conflict` until

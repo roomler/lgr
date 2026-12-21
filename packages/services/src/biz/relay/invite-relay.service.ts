@@ -446,15 +446,16 @@ export async function revokeInvite(node: any, body: RevokeInviteBody, now = new 
   const current: any = await Invite.findOne({ proposalId: body.proposalId, orgId: body.orgId }, { _id: 1, offerId: 1 }).lean().exec()
   // Mend 1 (F1): a current row that names no invitation is legacy: revoked by the id alone, as before, while it names none.
   if (current && current.offerId == null) return (await revokeRow(body, { offerId: { $exists: false } })) ?? unknownProposal()
-  // #1484: the live row is the invitation the named one renews, which its server withdrew: a stray, revoked. Missed, the
-  // row changed meanwhile: the named invitation's own message 1 may have replaced it (and is revoked now), else (taken,
-  // or revoked) the rows are read again below as they now stand.
+  // #1484: the live row is the invitation the named one renews, which its server withdrew: a stray, revoked.
   const stray = await strayNamed(body)
-  if (stray) {
-    if ((await Invite.updateOne(strayStill(stray), { $set: { status: 'revoked' } }).exec()).matchedCount === 1) return { status: 200, body: { state: 'revoked' } }
-    const landed = await revokeRow(body, { offerId: body.offerId })
-    if (landed) return landed
-  }
+  if (stray && (await Invite.updateOne(strayStill(stray), { $set: { status: 'revoked' } }).exec()).matchedCount === 1) return { status: 200, body: { state: 'revoked' } }
+  // No stray revoked (mend 1, F2: none found, or the one found changed before its update): the named invitation's own
+  // message 1 may have landed since the first look, in the stray's place, so the NAMED row is tried once more in
+  // both cases. Two rows are read again from here, and no other: the named one (`revokeRow`), and `current`, by its `_id`,
+  // for whether it is spent now. The membership's row under the id is not looked up again: a message 1 whose insert
+  // comes after this try is B29's own case (recorded live, healed by the next invitation).
+  const landed = await revokeRow(body, { offerId: body.offerId })
+  if (landed) return landed
   if (current && !(await Invite.exists({ _id: current._id, ...SPENT_MEMBER_ROW(now) }).exec())) {
     return refuse(409, 'invite_not_current', 'The cloud holds another live invitation under this id than the one named: nothing was revoked.')
   }

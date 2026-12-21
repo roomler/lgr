@@ -1169,20 +1169,22 @@ renewed too, #1412), so the server mints the id itself.
 - **A renewal names the invitation it renews** (mend 1, F2): a member's message 1 that follows another invitation of the
   membership carries `replacesOfferId`, that one's `offerId`, beside its own. The server reads it where it renews: the
   item it renews (`renewMemberItem`), or the spent item it frees and deletes (`memberItemFree`, which hands it to
-  `proposeForMember`); for an item the cloud refused (`failed` with a code, so it recorded nothing of it), the one that
-  item renewed in turn. It exists for B29's race: a revoke answered `unknown_proposal` before its proposal arrived,
-  which the cloud then records live (R1), while the server holds it withdrawn. Without it the renewal X2 was refused
-  `already_invited` and a revoke of X2 `invite_not_current`, so R1 stayed live and the server had nothing to
-  withdraw. With it, the cloud replaces R1 by X2 (`invite-relay.service.ts#strayToReplace`): only the membership's
-  current row of the org (`proposalId` and `orgId`), a member's, holding the `offerId` named, and untaken (active or
-  expired, no use, no join). R1 is revoked (its server withdrew it) and replaced as a spent row is (`proposalId` moves to
-  `replacedProposalId`, its `offerId` kept), in one update conditional on all of that, and X2 is recorded live after
-  route 1's other checks. A name that is any other row (an older offer, another membership's, one accepted, one with no
-  `offerId`) changes nothing: the proposal is answered as without it. Optional, 24 hex; absent, as before. Mend 2: a
-  late revoke of R1 can land between its finding and that update, which then matches nothing; route 1 reads the update's
-  result and runs its insert round once more as the rows now stand (`placeInvite`): R1, revoked, is spent and replaced
-  as such, and X2 recorded. A round that meets a change again (or an insert whose repeat check answers nothing) is
-  answered 503 `proposal_busy`, in our words, which the server's worker sends again with its backoff; never a 500.
+  `proposeForMember`); for an item the cloud holds nothing of, the one that item renewed in turn (`renewedOf`): one the
+  cloud refused (`failed` with a code), or (#1484 mend 1, F1) one withdrawn before it was ever sent (no attempt and no
+  revoke: the server could not send, its token expired). It exists for B29's race: a revoke answered
+  `unknown_proposal` before its proposal arrived, which the cloud then records live (R1), while the server holds it
+  withdrawn. Without it the renewal X2 was refused `already_invited` and a revoke of X2 `invite_not_current`, so R1
+  stayed live and the server had nothing to withdraw. With it, the cloud replaces R1 by X2
+  (`invite-relay.service.ts#strayToReplace`): only the membership's current row of the org (`proposalId` and `orgId`),
+  a member's, holding the `offerId` named, and untaken (active or expired, no use, no join). R1 is revoked (its server
+  withdrew it) and replaced as a spent row is (`proposalId` moves to `replacedProposalId`, its `offerId` kept), in one
+  update conditional on all of that, and X2 is recorded live after route 1's other checks. A name that is any other
+  row (an older offer, another membership's, one accepted, one with no `offerId`) changes nothing: the proposal is
+  answered as without it. Optional, 24 hex; absent, as before. Mend 2: a late revoke of R1 can land between its
+  finding and that update, which then matches nothing; route 1 reads the update's result and runs its insert round
+  once more as the rows now stand (`placeInvite`): R1, revoked, is spent and replaced as such, and X2 recorded. A
+  round that meets a change again (or an insert whose repeat check answers nothing) is answered 503 `proposal_busy`,
+  in our words, which the server's worker sends again with its backoff; never a 500.
 - **Legacy is a row, not only a message** (mend 1, F1): a row with no `offerId` was recorded by a cloud before #1464,
   which drops the field, from a server of #1464 too (the order broken, or a cloud image rolled back). Such a row is
   matched by `proposalId` alone on both routes, whatever the message names, and is never given the named `offerId`
@@ -1199,15 +1201,23 @@ renewed too, #1412), so the server mints the id itself.
   and one update conditional on its being still that row and untaken, `strayStill`), and answers `revoked`. It is safe
   because a server names X1 so only once it withdrew X1 or X1 was spent there (`renewMemberItem`, `memberItemFree`);
   ids are never reused. A row used, another membership's, another org's, a plain invitation's or an older one is not
-  that row: the revoke is answered as before. An update that misses found the row changed: X2's own message 1 may have
-  replaced X1 meanwhile (route 1's F2), and X2 is revoked then; else (taken, revoked) as before, with the rows as they
-  stand. The row stays under the id (revoked, so spent): the next invitation replaces it as a spent one. A revoke
-  without `offerId` reads no `replacesOfferId`.
+  that row: the revoke is answered as before. When no stray was revoked (none found, or the one found changed before its
+  update), X2's own message 1 may have landed since the cloud first looked for X2, in X1's place (route 1's F2), so the
+  row named X2 is tried once more, and X2 is revoked then (mend 1, F2: whether or not a stray was found); else (X1
+  taken, revoked, or no stray) as before, by whether the current row found is spent now. The row stays under the id
+  (revoked, so spent): the next invitation replaces it as a spent one. A revoke without `offerId` reads no
+  `replacesOfferId`.
   - **One field, not two.** `replacesOfferId` is needed: in the first case X2 has no answer, so the server holds no
     cloud row id for it. The recorded answer's `inviteId` (the cloud row's `_id`) would add nothing for the second:
     the older cloud answers X2 from the membership's live row, and the server proposes X2 only once X1 is withdrawn and
     its revoke done (or X1 spent), so the only row it can answer X2 with is X1's stray, which `replacesOfferId` names
-    already; an older cloud's row with no `offerId` is legacy (F1), revoked by the id alone. And a row id on route 2
+    already; an older cloud's row with no `offerId` is legacy (F1), revoked by the id alone. One name also suffices
+    after a renewal that never left (mend 1, F1): X2 created while the server could not send, then withdrawn, owes no
+    revoke, so nothing told the cloud of X1, and X3 made after it would name X2, which the cloud never saw. X3 names X1
+    instead (`renewedOf`), through any number of such renewals. That "no attempt" means "never sent" is held by the
+    worker: each send takes the item first (`outbox-worker.ts#claim`, the one way to a post, from the route and the
+    rounds alike), `attempts` one more in one acknowledged update before the post, and nothing lowers it on an item; a
+    crash between the two leaves an attempt that never went, which owes a revoke naming X2 and X1. And a row id on route 2
     would let a revoke name any row of the cloud by a value the server shows its administrator; X1 names only an
     invitation that server minted and withdrew. Optional, 24 hex; a cloud before #1484 drops it (inert), a server before
     #1484 sends none (as before).
@@ -1219,7 +1229,8 @@ What the cloud answers, route 2 (`revokeInvite`), for a revoke that names `offer
 | The current row is X | Revoked as before (one conditional update naming X); `revoked` again once done; `already_accepted` once used. |
 | An older row is X (`replacedProposalId`, kept `offerId`) | `revoked`, already done: a row is replaced only once spent, or revoked with it (F2); the current row is untouched. |
 | No row is X, the current row names no `offerId` (F1) | As a revoke that names none: the current row revoked, `revoked`, or `already_accepted`. |
-| No row is X, the current row is a member's, untaken, and holds the revoke's `replacesOfferId` (#1484) | That row revoked (one update, conditional on its being still that row and untaken), `revoked`. Taken or changed meanwhile: as the rows then stand (X itself, if its message 1 replaced the row meanwhile). |
+| No row is X, the current row is a member's, untaken, and holds the revoke's `replacesOfferId` (#1484) | That row revoked (one update, conditional on its being still that row and untaken), `revoked`. Taken or changed meanwhile: as the rows below. |
+| No row was X at the first look, and X's own message 1 landed since, in the stray's place (#1484 mend 1, F2) | X is tried once more after the look for the stray, whether or not one was found: revoked, `revoked` (`already_accepted` once used). |
 | No row is X, the current row names another and is live | 409 `invite_not_current`, nothing revoked. The worker asks again with its backoff; it ends once that row is spent. |
 | No row is X, and nothing of the membership is live | `unknown_proposal`, as before (nothing to cancel; the server's renewal goes). |
 
@@ -1269,7 +1280,9 @@ A message that names no `offerId` is answered exactly as before #1464, on both r
   one's stays live until it expires or is accepted. A renewal whose own message 1 never reached the cloud, then
   withdrawn while such a stray is live, revokes the stray (#1484, above); the renewal's message 1, should it still
   arrive after that, is B29's own case again (recorded live, the server holding it withdrawn, healed by the next
-  invitation of the membership, F2).
+  invitation of the membership, F2). So is a revoke that lands inside route 1, between its update that takes the id from
+  the stray and its insert of the renewal: it finds nothing live, answers `unknown_proposal`, and the renewal is
+  recorded after it.
   Known limit (mend 2): a stray whose member's address changed on the server meanwhile is not replaced: the renewal goes
   to the new address, a row under the id at another address is not the same proposal, and route 1 refuses it
   `proposal_conflict` before it looks for a stray, until the stray expires (spent then, the next invitation of the

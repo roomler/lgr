@@ -2390,13 +2390,24 @@ ways to change a password answered `edit_on_lgrai` for someone the cloud had no 
   before. No `inviteId` on route 2: the first case has no answer to take it from, and in the second the only row the
   older cloud can answer X2 with is X1's, which `replacesOfferId` already names (design: `docs/architecture/nodes.md`,
   "One invitation of a membership, named on the wire").
+- Mend 1 (review of #1486). **F1: a renewal never sent passes on what it renews.** X1 a live stray, X2 made while the
+  server could not send (its token expired) and withdrawn: no attempt, so no revoke owed, and the next invitation X3
+  named X2, which the cloud never saw, so X1 was lost to every later revoke. Now an item withdrawn with no `revoke` and
+  no `attempts` passes on its own `replacesOfferId`, as a refused one does (`invite-proposal.service.ts#renewedOf`);
+  `attempts` is written before the message leaves (`outbox-worker.ts#claim`), so none means never sent. **F2: the named
+  row is tried again whether or not a stray was found.** X2's message 1 landing between the first look for X2 and the
+  look for the stray left no stray to find, and the retry sat inside that branch: the revoke was refused
+  `invite_not_current` or answered `unknown_proposal` with X2 live. Now `revokeInvite` tries X2 once more in both cases.
 - What stays: X2's message 1 arriving after that revoke is recorded live, B29's own case, healed by the next
-  invitation (F2). A server before #1484 names no `replacesOfferId` and keeps both limits; a cloud before #1484 drops
-  it (inert). No migration, no version gate.
+  invitation (F2); a revoke landing between route 1's update of the stray and its insert is that case too. A server
+  before #1484 names no `replacesOfferId` and keeps both limits; a cloud before #1484 drops it (inert). No migration,
+  no version gate.
 - Tests: `linked-invite.flow.test.ts`, five "#1484" tests in "#1464, the cloud" (the stray revoked; the rollback's
   repeat; the names that change nothing; a race with an acceptance, one wins; X2's message 1 landing mid-revoke), one
   in "#1464, the server" (the worker's revoke names both), and "#1484, across a cloud and a server" (both cases end to
-  end).
+  end). Mend 1: X2 landing at either read (two, "#1464, the cloud"); the attempt recorded before the post, and what each
+  withdrawn item passes on (two, "#1464, the server"); X3 after a never-sent X2, lost, delivered and answered by an older
+  cloud, two never-sent in a row, and one with no predecessor (five, "#1484, across a cloud and a server").
 - **For the release notes (owed; the coordinator posts them).** #1484: with a server release from this build,
   withdrawing a member's renewed invitation also withdraws, on lgrai.app, an earlier one that reached it only after it
   was withdrawn, so nobody can still accept that one; and after a rollback of lgrai.app such a withdrawal is no longer

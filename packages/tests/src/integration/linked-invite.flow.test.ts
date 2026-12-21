@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import { createHash, createHmac, randomBytes } from 'crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { config } from 'config'
@@ -26,7 +26,7 @@ import { issueRefreshToken } from 'services/biz/identity/refresh-token.service'
 import { identityClaims, identityStillValid } from 'services/biz/identity/session.service'
 import { applyIdentityChanges } from 'services/biz/identity/identity-feed.service'
 import { JOIN_WAIT_MS, applyAdminIdentityEdit, canOrgAdminManageCredentials, peopleSharedElsewhere } from 'services/biz/identity/identity.service'
-import { JOIN_GONE_MS, acceptanceGone, renewSpentItems, waitEnded } from 'services/biz/relay/invite-proposal.service'
+import { JOIN_GONE_MS, acceptanceGone, memberItemFree, renewSpentItems, waitEnded } from 'services/biz/relay/invite-proposal.service'
 import { getOrCreateUser, signInWithOAuth } from 'services/biz/oauth.service'
 import { confirmJoinByInvite, requestPasswordReset, resetPassword } from 'services/biz/identity/account.service'
 import { activatePerson } from 'services/biz/auth.service'
@@ -3559,6 +3559,42 @@ describe('#1464, the cloud: a revoke and a repeat name their invitation (offerId
     expect(await rowOf(two.body.inviteId)).toMatchObject({ status: 'revoked', proposalId: asId(m.id), offerId: asId(renewal.offerId) })
     expect(await Invite.countDocuments({ orgId: s.oid, status: 'active' })).toBe(0)
   })
+
+  /** #1484 mend 1 (F2): `landing` runs just before route 2's read that `isRead` knows, once: a request that lands there. */
+  const withAReadLanding = async <T>(isRead: (filter: any, fields: any) => boolean, landing: () => Promise<unknown>, f: () => Promise<T>): Promise<T> => {
+    const model: any = Invite
+    const original = model.findOne
+    let once = false
+    model.findOne = function (this: unknown, ...args: any[]) {
+      if (once || !isRead(args[0], args[1])) return original.apply(model, args)
+      once = true
+      return { lean: () => ({ exec: async () => { await landing(); return original.apply(model, args).lean().exec() } }) }
+    }
+    try {
+      return await f()
+    } finally {
+      model.findOne = original
+    }
+  }
+  /** Route 2's read of the membership's current row, and its look for the stray named. */
+  const READS: Array<[string, (filter: any, fields: any) => boolean]> = [
+    ['between the read of the current row and the look for the stray', filter => filter?.existingMember === true && filter?.offerId !== undefined],
+    ['just before the read of the current row', (filter, fields) => Object.keys(filter ?? {}).sort().join() === 'orgId,proposalId' && fields?.offerId === 1],
+  ]
+  for (const [when, isRead] of READS) {
+    it(`#1484 mend 1 (F2): the renewal's own message 1 that lands ${when}: no stray is found, and the renewal is revoked, nothing live`, async () => {
+      const s = await aLinkedServer()
+      const m = await aMember(s)
+      const { first, inviteId } = await aStray(s, m)
+      const renewal = m.offer({ replacesOfferId: first.offerId })
+      let two: any
+      const r = await withAReadLanding(isRead, async () => { two = await propose(s, renewal) }, () => revoke(s, renewing(m, renewal)))
+      expect([two?.status, two?.body?.state, r]).toEqual([200, 'recorded', REVOKED])
+      expect(await rowOf(inviteId)).toMatchObject({ status: 'revoked', replacedProposalId: asId(m.id), offerId: asId(first.offerId) })
+      expect(await rowOf(two.body.inviteId)).toMatchObject({ status: 'revoked', proposalId: asId(m.id), offerId: asId(renewal.offerId) })
+      expect(await Invite.countDocuments({ orgId: s.oid, status: 'active' })).toBe(0)
+    })
+  }
 })
 
 describe('#1464, the server: each message 1 names its invitation, and a revoke the one it withdraws', () => {
@@ -3665,6 +3701,51 @@ describe('#1464, the server: each message 1 names its invitation, and a revoke t
     })
     expect(await revokeOne()).toBe('done')
     expect(cloud.asked).toEqual([{ route: 'revoke', body: { proposalId: id, orgId: shop.orgId, byIid: String(shop.ana._id), offerId: x2, replacesOfferId: x1 } }])
+  })
+
+  it('#1484 mend 1 (F1): the attempt is on the item before message 1 leaves, from the route and from the worker', async () => {
+    const shop = await aShop()
+    const id = String(shop.member._id)
+    const cloud = aCloud()
+    const faked = globalThis.fetch
+    const asPosted: Array<[string, number]> = []
+    globalThis.fetch = (async (url: any, init: any) => {
+      if (String(url).endsWith('/api/node/v1/relay/invites')) {
+        const item = await itemOf(id)
+        asPosted.push([item.state, item.attempts])
+        if (asPosted.length === 1) throw new Error('The operation timed out.')
+      }
+      return faked(url, init)
+    }) as any
+    expect((await inviteMember(shop, { memberId: id })).status).toBe(202)
+    await Outbox.updateOne({ _id: id }, { $set: { nextAt: new Date() } })
+    await outboxTick()
+    expect([asPosted, (await itemOf(id)).state, cloud.asked.length]).toEqual([[['sending', 1], ['sending', 2]], 'sent', 1])
+  })
+
+  it('#1484 mend 1 (F1): an invitation after one withdrawn before it was ever sent names what that one renewed; after any that was sent, or whose revoke was asked, that one', async () => {
+    const shop = await aShop()
+    const id = String(shop.member._id)
+    const [x1, x2] = [hex(), hex()]
+    const now = new Date()
+    const refusedJoin = { joinId: hex(), iid: hex(), outcome: 'refused', reason: 'withdrawn', at: now, ackedAt: now }
+    const revoked = { state: 'done', byIid: String(shop.ana._id), attempts: 1, nextAt: now, doneAt: now, answer: { status: 200, state: 'revoked' } }
+    const cases: Array<[string, Record<string, unknown>, string | undefined, { replaces?: string }]> = [
+      ['never sent', { attempts: 0 }, x1, { replaces: x1 }],
+      ['never sent, renewing none', { attempts: 0 }, undefined, {}],
+      // Its join waited here, so it was withdrawn here alone and owes no revoke: the attempts alone say it was sent.
+      ['sent, no revoke', { attempts: 1, join: refusedJoin }, x1, { replaces: x2 }],
+      // Never sent in 45 days (failed), then renewed: its revoke was asked, and named what it renewed too.
+      ['no attempt, its revoke done', { attempts: 0, revoke: revoked }, x1, { replaces: x2 }],
+    ]
+    for (const [what, fields, renews, freed] of cases) {
+      await Outbox.create({
+        _id: id, orgId: shop.org._id, kind: 'invite', state: 'withdrawn', withdrawnAt: now, nextAt: now, ...fields,
+        payload: { proposalId: id, orgId: shop.orgId, inviterIid: String(shop.ana._id), targetEmail: 'lena@shop.test', existingMember: true, offerId: x2, ...(renews ? { replacesOfferId: renews } : {}) },
+      })
+      expect([what, await memberItemFree(shop.orgId, id)]).toEqual([what, freed])
+      expect(await itemOf(id)).toBeNull()
+    }
   })
 })
 
@@ -3807,9 +3888,10 @@ describe('#1484, across a cloud and a server', () => {
     await User.collection.insertOne({ ...held, email: lenaEmail, firstName: 'Lena', lastName: 'Local' } as any)
     mailsBeside(sides.cloud)
     const through = globalThis.fetch
-    const posts = { lose: true, strip: false, lost: [] as any[] }
+    const posts = { lose: true, strip: false, count: 0, lost: [] as any[] }
     globalThis.fetch = (async (url: any, init: any) => {
       if (String(url).endsWith('/api/node/v1/relay/invites')) {
+        posts.count++
         if (posts.lose) {
           posts.lost.push(JSON.parse(init.body))
           throw new Error('The operation timed out.')
@@ -3841,7 +3923,37 @@ describe('#1484, across a cloud and a server', () => {
       await sides.enter('server')
       return { x1: posts.lost[0].offerId as string, inviteId: recorded.inviteId as string }
     }
-    return { s, sides, posts, id, invite, withdraw, itemOf, aStray }
+    /** Invited while the server cannot send (its token expired), then withdrawn: message 1 never left, no revoke is owed. */
+    const neverSent = async () => {
+      const file = config.outbox.tokenFile
+      const token = readFileSync(file, 'utf8')
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(token), expiresAt: Math.floor(Date.now() / 1000) - 60 }))
+      const posted = posts.count
+      try {
+        expect((await invite()).status).toBe(202)
+        expect((await withdraw()).status).toBe(200)
+      } finally {
+        writeFileSync(file, token)
+      }
+      const item = await itemOf()
+      expect([item.state, item.attempts, item.revoke, posts.count - posted]).toEqual(['withdrawn', 0, undefined, 0])
+      return item.payload as { offerId: string; replacesOfferId?: string }
+    }
+    /** The item withdrawn, and its owed revoke taken by the worker's round. */
+    const withdrawByWorker = async () => {
+      expect((await withdraw()).status).toBe(200)
+      await Outbox.updateOne({ _id: id }, { $set: { 'revoke.nextAt': new Date() } })
+      expect(await revokeOne()).toBe('done')
+      return itemOf()
+    }
+    /** On the cloud: the stray revoked and unused, and no invitation of the org live but `live`. */
+    const onlyLive = async (stray: { x1: string; inviteId: string }, live: string[]) => {
+      await sides.enter('cloud')
+      expect(await Invite.findById(stray.inviteId).lean().exec()).toMatchObject({ status: 'revoked', useCount: 0, offerId: asId(stray.x1) })
+      expect((await Invite.find({ orgId: s.oid, status: 'active' }).lean().exec() as any[]).map(r => String(r.offerId))).toEqual(live)
+      await sides.enter('server')
+    }
+    return { s, sides, posts, id, invite, withdraw, itemOf, aStray, neverSent, withdrawByWorker, onlyLive }
   }
 
   it('B29\'s stray live, the renewal\'s own message 1 lost too, the renewal withdrawn: the worker\'s revoke names what it renews, and the cloud revokes the stray', async () => {
@@ -3879,5 +3991,73 @@ describe('#1484, across a cloud and a server', () => {
     await t.sides.enter('cloud')
     expect(await Invite.findById(stray.inviteId).lean().exec()).toMatchObject({ status: 'revoked', useCount: 0, offerId: asId(stray.x1) })
     expect(await Invite.countDocuments({ orgId: t.s.oid, status: 'active' })).toBe(0)
+  })
+
+  // Mend 1 (F1): X1 a live stray, X2 withdrawn before it was ever sent, so the cloud never saw it: X3 renews X1.
+
+  it('mend 1 (F1): after a renewal never sent, the next one\'s message 1 lost, then withdrawn: its revoke names the stray, which is revoked', async () => {
+    const t = await aServerAndCloud()
+    const stray = await t.aStray()
+    const x2 = await t.neverSent()
+    expect((await t.invite()).status).toBe(202)
+    const x3 = (await t.itemOf()).payload
+    expect([x2.replacesOfferId, x3.replacesOfferId, x3.offerId === x2.offerId, t.posts.lost.length]).toEqual([stray.x1, stray.x1, false, 2])
+    expect((await t.withdrawByWorker()).revoke?.answer?.state).toBe('revoked')
+    await t.onlyLive(stray, [])
+  })
+
+  it('mend 1 (F1): after a renewal never sent, the next one delivered replaces the stray, and is the one live', async () => {
+    const t = await aServerAndCloud()
+    const stray = await t.aStray()
+    await t.neverSent()
+    t.posts.lose = false
+    const res = await t.invite()
+    expect([res.status, ((await res.json()) as any).state]).toEqual([200, 'recorded'])
+    const x3 = (await t.itemOf()).payload
+    expect(x3.replacesOfferId).toBe(stray.x1)
+    await t.onlyLive(stray, [x3.offerId])
+    // Withdrawn in its turn, nothing is live.
+    expect((await t.withdraw()).status).toBe(200)
+    await t.onlyLive(stray, [])
+  })
+
+  it('mend 1 (F1): after a renewal never sent, the next one answered by an older cloud as a repeat of the stray, then withdrawn: the stray is revoked', async () => {
+    const t = await aServerAndCloud()
+    const stray = await t.aStray()
+    await t.neverSent()
+    t.posts.lose = false
+    t.posts.strip = true
+    const res = await t.invite()
+    const again: any = await res.json()
+    expect([res.status, again.state, again.inviteId]).toEqual([200, 'recorded', stray.inviteId])
+    t.posts.strip = false
+    expect((await t.withdraw()).status).toBe(200)
+    await t.onlyLive(stray, [])
+  })
+
+  it('mend 1 (F1): two renewals in a row never sent: the third still names the stray, and its withdrawal revokes it', async () => {
+    const t = await aServerAndCloud()
+    const stray = await t.aStray()
+    const x2 = await t.neverSent()
+    const x3 = await t.neverSent()
+    expect((await t.invite()).status).toBe(202)
+    const x4 = (await t.itemOf()).payload
+    expect([x2.replacesOfferId, x3.replacesOfferId, x4.replacesOfferId]).toEqual([stray.x1, stray.x1, stray.x1])
+    expect(new Set([stray.x1, x2.offerId, x3.offerId, x4.offerId]).size).toBe(4)
+    expect((await t.withdrawByWorker()).revoke?.answer?.state).toBe('revoked')
+    await t.onlyLive(stray, [])
+  })
+
+  it('mend 1 (F1): after a first invitation never sent, the next one names none, and is recorded and withdrawn as any', async () => {
+    const t = await aServerAndCloud()
+    const x1 = await t.neverSent()
+    expect('replacesOfferId' in x1).toBe(false)
+    t.posts.lose = false
+    expect((await t.invite()).status).toBe(200)
+    const x2 = (await t.itemOf()).payload
+    expect(['replacesOfferId' in x2, x2.offerId === x1.offerId]).toEqual([false, false])
+    expect((await t.withdraw()).status).toBe(200)
+    await t.sides.enter('cloud')
+    expect((await Invite.find({ orgId: t.s.oid }).lean().exec() as any[]).map(r => [r.status, String(r.offerId)])).toEqual([['revoked', x2.offerId]])
   })
 })
