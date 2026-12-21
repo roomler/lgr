@@ -1194,7 +1194,9 @@ shops*), before the org moves too.
   routes answers 404, and the master says so and keeps the PIN. The request carries the master's clock: lgrai.app
   compares every PIN and removal by its own clock, shifted by the offset it measures, and refuses a master more than
   five minutes off. The newest act wins: a removal on lgrai.app after the PIN was set removes it on the master too, and
-  a removal there removes the person's PIN for every org on that master (a master keeps one PIN per person).
+  a removal there removes the person's PIN for every org on that master (a master keeps one PIN per person). Every such
+  decision on lgrai.app reads the person's one register on that master, the rows of every org it holds; a removal names
+  the PIN it removes, and until lgrai.app answers it the master keeps a tombstone that the feed cannot write over.
 
 ## The mirror (FR-20.61–FR-20.66)
 

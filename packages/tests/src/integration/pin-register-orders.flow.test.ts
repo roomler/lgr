@@ -245,5 +245,5 @@ describe('B39 mend 3: one register per person per server, over every order', () 
     shift = 0
     console.log(`B39 mend 3: ${all.length} orders run, ${failures.length} broke an invariant`)
     expect(failures.slice(0, 20)).toEqual([])
-  }, 900_000)
+  }, process.env.LGR_PIN_ORDERS === 'all' ? 3_600_000 : 900_000)
 })

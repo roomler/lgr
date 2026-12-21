@@ -3035,3 +3035,37 @@ server ignored (P3). The coordinator's rulings:
   each caught (27 pass / 1 fail, the ruling's own test): only the org's own row removed (1), no shift by the offset (2),
   no `clock_skew` refusal (2), `removed` leaving the PIN (3), the capped push (5), no re-read (6), `forKey` without the
   org (7).
+
+### Mend 3 (2026-12-21): one register per person per server, proven over every order
+
+Three fresh reviews each blocked on a new ORDER of events in which a removed PIN worked at a till again (P1-P2, P3-P5,
+P6 and P9), and each mend patched the order found. The cause: lgrai.app keeps a PIN per ORG row, a server one per
+PERSON. The coordinator's rulings:
+- **One register per person per server** (P6: a PIN set here, removed on lgrai.app for the one org that had a row, was
+  taken through the other org, which had none). `personPinState` reads the person's rows of every org an ACTIVE server
+  of the org holds; a PIN from a server is taken only when newer than the newest live PIN and the newest removal of all
+  of them, a removal from a server or on the account page applies to all of them, and an act on the account page is the
+  register's newest (`max(now, newest + 1 ms)`). `orgsSharingAServerWith` counts active nodes only.
+- **A removal names the PIN it removes** (P9: a slow request kept the PIN 10 s later than the removal made while it was
+  on the way). The removal item carries `pinSetAt` and `pinClock`; lgrai.app removes every live row at or before the
+  later of the removal's shifted time and the PIN's (shifted, plus the 20 s deadline, when on the server's clock), and
+  every row that is that PIN (`OnpremCredential.srcSetAt`, the server's own `setAt` of a PIN it took), so a clock set
+  right in between changes nothing. The tombstone names it, and the PIN sent again or late is refused. The server: a
+  `removed` answer wins over an org that took it.
+- **A held-back item is not lost** (P7: a PIN set on lgrai.app a minute after a removal here waited for the daily full
+  pass). A feed pass that held an item back forgets its cursor as it ends, and so does a round answered `kept_newer`.
+- **Transit bias** (P8): the measured offset includes the one-way delay, at most the 20 s deadline; a known limit in the
+  rule part, not an NTP.
+- **The feed's window is closed by its write's filter, not a second read**: a PIN removed at a linked server stays a
+  tombstone (`LocalCredential.removedAt`, `holdUntil`) until its removal is answered, written with the queue entry in
+  one transaction and removed with it in one (`settleRemovals`); the feed's write matches only the row as read, so a
+  removal between its read and its write is not undone. `queuedRemovalsUntil` and its re-read are gone.
+- **Found by the order test, fixed**: a PIN set here and answered `kept_newer`, then the newer one removed on lgrai.app,
+  stayed at the till (a tombstone now takes away a PIN that yields); and a PIN set here, not yet judged, is no longer
+  replaced by one delivered within 5 min 20 s of it on another clock (the round decides first).
+- Tests: `pin-register-orders.flow.test.ts` plays every order of a set and a removal at each place, the up round (its
+  answer lost or not) and a feed pass, for one person in two orgs on one server, at 0 and plus or minus 2 minutes of
+  server clock with a 10 s transit, then asserts that the newest act wins at the till and on lgrai.app (480 orders by
+  default, 4 320 with `LGR_PIN_ORDERS=all`). `onprem-credentials.flow.test.ts`, "mend 3": the register (P6), active
+  nodes only, the named removal (P9, and with the clock set right in between), the held-back PIN on the next pass (P7),
+  `removePin`'s transaction, the feed's write filter.
