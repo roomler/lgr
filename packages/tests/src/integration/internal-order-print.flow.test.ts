@@ -239,11 +239,15 @@ describe('GET /invoicing/internal-orders/:id/export', () => {
     const foreign = await other.order({ orderNumber: 'ORDI-2026-00099' })
 
     expect((await w.exportOf(ordi._id, null)).status).toBe(401)
-    for (const id of [foreign._id, '0123456789abcdef01234567', 'not-an-id']) {
+    for (const id of [foreign._id, '0123456789abcdef01234567']) {
       const res = await w.exportOf(id)
       expect({ id: String(id), status: res.status }).toEqual({ id: String(id), status: 404 })
       expect(await res.json()).toEqual({ message: 'Incoming order not found' })
     }
+    // No id at all: the route table's own 404, before the handler (#1474).
+    const noId = await w.exportOf('not-an-id')
+    expect(noId.status).toBe(404)
+    expect((await noId.json()).code).toBe('no_such_record')
     // Another org's session on this org's address is stopped by the tenant guard, before the order is looked for.
     expect((await w.exportOf(ordi._id, other.token)).status).toBe(403)
   }, 120_000)

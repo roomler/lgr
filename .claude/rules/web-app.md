@@ -308,6 +308,12 @@ their next write or the backfill, whose config declares the parts, puts them bac
 - **Vuetify i18n**: `$vuetify.*` keys merged into i18n messages from `vuetify/lib/locale/`
 - **Views** make direct `httpClient` calls or use Pinia store actions — URLs must match controller prefixes exactly
 - **Organization interface** uses `id` (not `_id`): `appStore.currentOrg?.id`
+- ⚠ **The HTTP client never sends an address that names a missing value** (#1474): a path segment `undefined`,
+  `null`, `NaN` or `[object Object]` (`ui-shared/composables/missing-id.ts`, the request interceptor of
+  `useHttpClient`) is answered at once as a 404 `record_id_missing`, which a form shows as „not found" with Back
+  (`loadFailureOf`). A link built as a string from a missing id (`` `/invoicing/invoices/${row.id}/edit` ``) opens an
+  edit form whose `:id` is the text "undefined"; a link by name cannot, since vue-router refuses a missing param.
+  So build a link by name, or give none when its id is missing. `unit/missing-record-id.test.ts` holds the way.
 - Each module (`web/src/modules/<id>`) imports `ui-shell` for the shared app shell (top bar, app switcher, org selector, user menu)
 - Each module imports `ui-shared` for composables, Vuetify/i18n plugins
 - Each module declares its routes in its manifest; `web` composes them into the one router
