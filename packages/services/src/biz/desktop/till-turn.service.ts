@@ -481,8 +481,11 @@ async function ownTurn(r: IDesktopRollout | null | undefined, till: Till, runs: 
   const t = r?.turn
   if (!r || !t || !same(t.desktopId, till._id) || turnFree(t, now)) return null
   if (t.legacy && runs && runs === r.version) {
-    // #1476 mend 3 (ruling 2): its device's proof, kept as read, counts from this pass (a proof changed meanwhile: lost,
-    // and the caller reads again).
+    // #1476 mend 3 (ruling 2): its device's proof, kept as read, counts from this pass. A proof changed meanwhile: this
+    // pass is lost, and 'ended' is returned all the same. #1476 mend 4: inside `askTurn`'s loop the caller reads again;
+    // at its first call (`mineAt`) it does not, and the ask answers `runs_version`. So the pass only waits: for the
+    // till's next ask or counted report, which passes it by the proof as it is then; a hold at `started` also passes by
+    // itself `LEGACY_PASS_MS` (5 minutes) after its report. A pass is never lost.
     const proof = passProof(r, t.desktopId)
     await DesktopRollout.updateOne(
       { _id: r._id, orgId: r.orgId, 'turn.name': t.name, ...proof.only },

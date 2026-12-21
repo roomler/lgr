@@ -23,7 +23,7 @@ import { resetDesktopReleaseCache } from 'services/biz/desktop/release-download'
 import { setHubAnsweringSince } from 'services/biz/desktop/till-sells.service'
 import {
   TAKE_BACK_MS, LEGACY_HOLD_MS, LEGACY_PASS_MS, SILENT_AFTER_INSTALL_MS, HEARD_MS, YES_BUDGET_MS, BUSY_AGAIN_SEC, ASK_AGAIN_SEC, askTurn, busyWait,
-  deviceRefusedBy, legacyManifestTurn, markUpdateRequested, noteReportedVersion, printerProven, takeTurnWord,
+  deviceRefusedBy, dropDeviceProof, legacyManifestTurn, markUpdateRequested, noteReportedVersion, printerProven, takeTurnWord,
   tillRefusedBy, tillTurnForGate, turnFree, type TurnCtx,
 } from 'services/biz/desktop/till-turn.service'
 import { PROOF_EVERY_MS, healthyAnswer, provePrinterByDevice } from 'services/biz/desktop/till-turn-proof.service'
@@ -3000,5 +3000,98 @@ describe('#1476 mend 3: a waiting till is told when the proof lands; the stored 
     const r2 = await rollout(w2)
     expect(r2).toMatchObject({ printerAnswered: true, turn: null })
     expect(r2.passed.map((p: any) => String(p.desktopId))).toContain(d2.id)
+  })
+})
+
+// ── #1476 mend 4: the two guards of `passProof` no test caught ────────────────────────────────────
+
+/** D's legacy hold at `asked`, its own device's proof kept on the record (stored, not said: D has not passed). */
+const legacyAskedWithProof = (w: World, d: { id: string; deviceId: string }) => DesktopRollout.updateOne({ orgId: w.orgId, version: OFFER.version }, {
+  $set: {
+    turn: { name: `legacy-asked-${d.id}`, desktopId: d.id, legacy: true, step: 'asked', since: new Date(), legacyUntil: new Date(Date.now() + LEGACY_HOLD_MS), lastWordAt: new Date(), refusing: false, deviceIds: [] },
+    printerAnswered: false, printerProof: { by: 'device_status', desktopId: d.id, deviceId: d.deviceId, at: new Date() },
+  },
+  $inc: { rev: 1 },
+})
+
+/** The write that ends a legacy hold as passed (`ownTurn`, `noteReportedVersion`): the turn cleared, the pass pushed. */
+const legacyPassWrite = (args: any[]) => args[1]?.$set?.turn === null && !!args[1]?.$push?.passed
+
+/** D's device proof dropped between that write's read and the write itself (a `back` of D's, *Release again*). */
+const dropFirst = (w: World, d: { id: string }) => async (exec: () => Promise<any>) => {
+  await dropDeviceProof({ orgId: w.orgId, version: OFFER.version, 'printerProof.desktopId': d.id })
+  return exec()
+}
+
+describe('#1476 mend 4: a pass says only its own till\'s proof, and only the proof it read', () => {
+  it('P5: a device-less till that passes after A was gone on without never says A\'s proof: the flag stays false, the proof A\'s, C waits', async () => {
+    const w = await world()
+    const c = await deviceTillC(w)
+    await startA(w)
+    expect(await provePrinterByDevice(w.orgId, w.tillA.id, w.deviceId)).toEqual([])
+    expect(await rollout(w)).toMatchObject({ printerAnswered: false, printerProof: { by: 'device_status' } })
+    await goOnFrom(await rollout(w), Date.now() + SILENT_AFTER_INSTALL_MS + 60_000)
+    expect((await rollout(w)).turn ?? null).toBeNull()
+    // B, with no device, takes the turn and passes, its shell saying no printer answered.
+    const t = await yes(w, w.tillB)
+    await word(w, w.tillB, { step: 'installing', turn: t, version: OFFER.version })
+    await Desktop.updateOne({ _id: w.tillB.id }, { $set: { appVersion: OFFER.version } })
+    await word(w, w.tillB, { step: 'started', turn: t, version: OFFER.version })
+    expect(await word(w, w.tillB, { step: 'verdict', turn: t, version: OFFER.version, verdict: 'passed' })).toMatchObject({ acted: true })
+    const r = await rollout(w)
+    expect(r.passed.map((p: any) => String(p.desktopId))).toContain(w.tillB.id)
+    expect(r.printerAnswered).toBe(false)
+    expect(r.printerProof).toMatchObject({ by: 'device_status', deviceId: w.deviceId })
+    expect(String(r.printerProof.desktopId)).toBe(w.tillA.id)
+    expect(printerProven(r, Date.now())).toBe(false)
+    expect(await askOf(w, c)).toMatchObject({ answer: 'no', reason: 'printer_unproven', retryAfterSec: ASK_AGAIN_SEC })
+  })
+
+  it('P3, `ownTurn`: D\'s proof dropped between its ask\'s read and the pass\'s write: no pass that says a proof gone; its next ask passes it, the flag false', async () => {
+    const w = await world()
+    const c = await deviceTillC(w)
+    await passA(w)
+    const d = await deviceTillOnVersion(w, 'TILL-D')
+    await legacyAskedWithProof(w, d)
+    const ask = async () => askTurn(w.orgId, await w.row(d.id), { version: OFFER.version, runs: OFFER.version, wayBack: true }, w.ctx(d.id))
+    const { result, hooked } = await hookingUpdate(legacyPassWrite, dropFirst(w, d), ask)
+    expect(hooked).toBe(1)
+    // The pass is lost, and the ask answers as if it landed (#1476 mend 4: the next ask passes it).
+    expect(result).toMatchObject({ answer: 'no', reason: 'runs_version' })
+    const lost = await rollout(w)
+    expect(lost.passed.map((p: any) => String(p.desktopId))).not.toContain(d.id)
+    expect(lost.printerAnswered).toBe(false)
+    expect(lost.printerProof ?? null).toBeNull()
+    expect(lost.turn).toMatchObject({ legacy: true, step: 'asked' })
+    // The next ask passes D, and says no printer: none counts.
+    expect(await ask()).toMatchObject({ answer: 'no', reason: 'runs_version' })
+    const r = await rollout(w)
+    expect(r.passed.map((p: any) => String(p.desktopId))).toContain(d.id)
+    expect(r).toMatchObject({ printerAnswered: false, turn: null })
+    expect(printerProven(r, Date.now())).toBe(false)
+    expect(await askOf(w, c)).toMatchObject({ answer: 'no', reason: 'printer_unproven' })
+  })
+
+  it('P3, `noteReportedVersion`: D\'s proof dropped between the report\'s read and the pass\'s write: no pass that says a proof gone; its next report passes it, the flag false', async () => {
+    const w = await world()
+    const c = await deviceTillC(w)
+    await passA(w)
+    const d = await deviceTillOnVersion(w, 'TILL-D')
+    await legacyAskedWithProof(w, d)
+    const { result, hooked } = await hookingUpdate(legacyPassWrite, dropFirst(w, d), () => noteReportedVersion(w.orgId, d.id, OFFER.version, true))
+    expect(hooked).toBe(1)
+    expect(result).toEqual([])
+    const lost = await rollout(w)
+    expect(lost.passed.map((p: any) => String(p.desktopId))).not.toContain(d.id)
+    expect(lost.printerAnswered).toBe(false)
+    expect(lost.printerProof ?? null).toBeNull()
+    expect(lost.turn).toMatchObject({ legacy: true, step: 'asked' })
+    // Its next report passes it, and says no printer.
+    await noteReportedVersion(w.orgId, d.id, OFFER.version, true)
+    const r = await rollout(w)
+    expect(r.passed.map((p: any) => String(p.desktopId))).toContain(d.id)
+    expect(r).toMatchObject({ printerAnswered: false, turn: null })
+    expect(printerProven(r, Date.now())).toBe(false)
+    expect(await askOf(w, c)).toMatchObject({ answer: 'no', reason: 'printer_unproven' })
   })
 })
