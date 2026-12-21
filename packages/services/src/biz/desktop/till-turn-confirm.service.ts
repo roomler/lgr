@@ -1,0 +1,265 @@
+import { randomUUID } from 'node:crypto'
+import { Desktop, DesktopRollout, type IDesktopRollout } from 'db/models'
+import { HomeElsewhereError } from 'db/home/home'
+import { logger } from '../../logger/logger.js'
+import {
+  TRIES, YES_BUDGET_MS, busyNo, endTurn, no, same, turnFree, writeIf, type BusyPath, type Till, type TurnAnswer, type TurnCtx,
+} from './till-turn.service.js'
+
+/**
+ * #1287, "The turn" (FR-20 B56): the second question, the yes that refuses the till's printing from now on, and the
+ * one deadline it is answered within (#1425). The rest of the turn, and the record's rules, are in
+ * `till-turn.service.ts`; this part left it when it passed 1 000 lines (FR-32.26).
+ */
+
+/**
+ * #1425 (item 1): the second question is answered within this from its request's arrival, whatever it waits for: ONE
+ * deadline for the whole request (the record's read, the till's "does it sell", the server's trial, the parts, the
+ * writes, the till's devices read again, the seal), never restarted by a compare-and-set that lost. The shell waits 10
+ * seconds for its answer: 2 are left for the way to it. Past it the answer is `busy`, at once, and what the confirm
+ * began is ended and given back without being waited for.
+ */
+export const CONFIRM_ANSWER_MS = 8_000
+/** #1425: what the yes's budget leaves of the deadline for the write that seals it. */
+export const SEAL_MS = 1_000
+
+/** #1425: a step of the confirm did not answer before its deadline. Never shown to a person: the answer is `busy`. */
+export class TurnDeadlineError extends Error {
+  constructor() {
+    super('The turn\'s second question ran past its deadline')
+    this.name = 'TurnDeadlineError'
+  }
+}
+
+/**
+ * #1425: `p`, or `TurnDeadlineError` once `left()` milliseconds have passed, whichever comes first: the client's own
+ * bound on a step (a read waiting for a connection of the pool, a hop, a write), beside the server's `maxTimeMS`. The
+ * step itself goes on; what it answers after the deadline is answered to nobody.
+ */
+export function within<T>(p: Promise<T>, left: () => number): Promise<T> {
+  const ms = Math.floor(left())
+  if (ms <= 0) {
+    p.catch(() => /* past the deadline before it began: its outcome is read by nobody */ undefined)
+    return Promise.reject(new TurnDeadlineError())
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new TurnDeadlineError()), ms) })
+  p.catch(() => /* a step that fails after its deadline: answered to nobody */ undefined)
+  return Promise.race([p, late]).finally(() => clearTimeout(timer))
+}
+
+/** A server-side bound (`maxTimeMS`) of what is left: at least 1, since 0 means none. */
+const cut = (left: () => number): number => Math.max(1, Math.floor(left()))
+
+/** Work the answer does not wait for: a failure is logged, never thrown (a part left behind dies at its 15 s). */
+function fire(p: Promise<unknown>, what: string): void {
+  p.catch(err => logger.warn({ err }, `The turn: ${what} did not complete; what it held ends by itself`))
+}
+
+// ── The second question ────────────────────────────────────────────────────────────────────────
+
+export interface YesParts {
+  /**
+   * Each device's part of the yes, from the process that holds it: all given, or none kept. `name`: this confirm's own
+   * name for its parts. `left`: what is left of the confirm's budget (mend 3, F1), each read and hop bounded by it.
+   * `reason` when not: `receipt_open` (a holder said no), `busy` (no one could say in time, or another process held a
+   * device until just now, mend 3, F5).
+   */
+  give: (orgId: string, deviceIds: string[], name: string, left: () => number) => Promise<{ ok: boolean; given: string[]; reason?: 'receipt_open' | 'busy' }>
+  /** The parts given back: the yes not kept, or kept by the record from now on. */
+  takeBack: (orgId: string, deviceIds: string[], name: string) => Promise<void>
+}
+
+/** What the second question reads besides the first's: the parts, and the clock its budget is measured by (a test's own). */
+export interface ConfirmCtx extends TurnCtx {
+  parts: YesParts
+  /** A monotonic clock in milliseconds, for the budget (mend 3, F1); `performance.now()` by default. */
+  clock?: () => number
+  /** #1425: when the request arrived, by `clock`: the deadline (`CONFIRM_ANSWER_MS`) runs from it. Now by default. */
+  arrived?: number
+}
+
+/**
+ * #1425 (item 3): how long a part kept in the record refuses by itself: a part's life in its process,
+ * `fiscal/device-turn.ts#YES_PART_MS` (this package does not import the drivers; a test holds the two equal).
+ */
+export const RECORD_PART_MS = 15_000
+
+/**
+ * The turn's end on this confirm's own name: still at `asked`, or kept by this confirm, sealed or not (#1427 mend 1: a
+ * yes answered `busy` was never said; its seal lands before this end, which then takes it, or after, and matches nothing).
+ */
+const ours = (part?: string): Record<string, unknown> =>
+  part ? { $or: [{ 'turn.step': 'asked' }, { 'turn.step': 'confirmed', 'turn.confirmId': part }] } : { 'turn.step': 'asked' }
+
+/**
+ * The second question: the yes that refuses the till's printing from now on, or no, and the turn ends.
+ *
+ * Mend 3 (F1): the yes is valid only if the record kept it while every device's part was still alive. The time is
+ * noted before the first part, and the parts, their reads and hops and the record's write all run inside one budget
+ * (`YES_BUDGET_MS`), each bounded by what is left of it. The write keeps the yes under this confirm's name
+ * (`turn.confirmId`); if the budget is spent when it comes back, the turn is ended on that name, the parts are given
+ * back and the answer is `busy`. Otherwise a second write seals it (`turn.sealed`), and only then is yes said. A
+ * confirm that meets a yes already kept, sealed or not (repeated, or racing this one), ends it and says `busy` (#1427
+ * mend 1): a yes is said once, and a shell that did not hear it asks again from the first question.
+ *
+ * #1425 (item 1): the answer comes within ONE deadline from the request's arrival (`CONFIRM_ANSWER_MS`, inside the
+ * shell's 10 s), and every step obeys it, the steps before the parts included: each read, hop and write is bounded by
+ * the client (`within`, the hop's signal) as well as by the server (`maxTimeMS`), and a compare-and-set that lost
+ * restarts neither the deadline nor the yes's budget. Past it the answer is `busy` at once; the turn's end and the
+ * parts given back run on without the answer waiting (a part left behind dies at its 15 s by itself). Once the record
+ * refuses, the parts are given back without being waited for, whatever the answer.
+ *
+ * #1427 mend 1: every `busy` once the turn was read ends it, on its name at `asked` or on this confirm's own yes, sealed
+ * or not; only a deadline before the record was read, or an end that does not land, leaves it to the till's next ask
+ * (`retryAfterSec: 0`), which ends the till's own turn (`askTurn`).
+ *
+ * #1425 (item 3): before any process is asked for its part, the record keeps this confirm's part (`turn.parts`), which
+ * every process's door and device turn reads: a device held by no process when its holder is looked for is refused
+ * wherever its bridge comes back meanwhile. (Its process writes its presence row before it prints, and this writes the
+ * part before it reads that row: of the two, the later reader sees the other's write.)
+ *
+ * #1425 (item 5): after the record keeps the yes, the till's devices are read again: a device moved onto the till
+ * since its row was read is in no part, and the yes is not said (`busy`). The move refuses itself while the turn is
+ * live (`desktop.service.ts#updateDesktop`); of the two, the later reader sees the other.
+ */
+export async function confirmTurn(orgId: string, till: Till, input: { turn: string; version: string }, ctx: ConfirmCtx): Promise<TurnAnswer> {
+  const now = ctx.now ?? Date.now()
+  const clock = ctx.clock ?? (() => performance.now())
+  const arrived = ctx.arrived ?? clock()
+  const answerLeft = () => CONFIRM_ANSWER_MS - (clock() - arrived)
+  const bounded = <T>(p: Promise<T>): Promise<T> => within(p, answerLeft)
+  // The hops of "does it sell" to the devices' processes obey the deadline too.
+  const signal = AbortSignal.timeout(cut(answerLeft))
+  const busy = (path: BusyPath) => busyNo(path, { turn: input.turn })
+  const deviceIds = (till.fiscalDeviceIds ?? []).map(String)
+  /** The turn's end: waited for while the deadline allows, and left to run after it. */
+  const ending = async (p: Promise<unknown>): Promise<void> => {
+    fire(p, 'ending the turn')
+    await within(p, answerLeft).catch(() => /* past the deadline: it runs on, logged by `fire` */ undefined)
+  }
+  /** This confirm's parts, given back by its own name on every device, never waited for (`device-turn.ts#giveYesPart`). */
+  const giveBack = (part: string) => { if (deviceIds.length) fire(ctx.parts.takeBack(orgId, deviceIds, part), 'giving the parts of a yes back') }
+  // The yes's budget runs from the first part this confirm ever gave: a retry does not restart it.
+  let began: number | null = null
+  // The turn this confirm last read at `asked`, and its parts' name once it has one: what a deadline or a failure ends,
+  // a read after a compare-and-set that lost included (#1427 mend 1).
+  let held: { r: IDesktopRollout; name: string; part?: string } | null = null
+  try {
+    for (let i = 0; i < TRIES; i++) {
+      const r = await bounded(
+        DesktopRollout.findOne({ orgId, version: input.version, 'turn.name': input.turn }).maxTimeMS(cut(answerLeft)).lean<IDesktopRollout>().exec(),
+      )
+      const t = r?.turn
+      if (!r || !t || !same(t.desktopId, till._id)) return no('stale', { turn: input.turn })
+      if (turnFree(t, now)) return no('taken_back', { turn: input.turn })
+      if (t.step === 'confirmed') {
+        // #1427 mend 1: a yes already kept, sealed or not (a confirm repeated, or racing this one), is never said again:
+        // ended by its name, its parts given back, and the till asks again from the first question.
+        if (await bounded(endTurn(r, t.name, { 'turn.step': 'confirmed' }))) {
+          if (t.confirmId && t.deviceIds?.length) fire(ctx.parts.takeBack(orgId, t.deviceIds.map(String), t.confirmId), 'giving the parts of a yes back')
+          return busy('kept_yes_met')
+        }
+        continue
+      }
+      if (t.step !== 'asked' || t.legacy) return no('stale', { turn: input.turn })
+      held = { r, name: t.name }
+      if (r.state === 'stopped') {
+        await ending(endTurn(r, t.name))
+        return no('stopped', { turn: input.turn })
+      }
+      // A sale or a storno begun in the notice's seconds is seen here (row 39).
+      const sells = await bounded(ctx.sells(signal))
+      if (!sells || sells.sells) {
+        await ending(endTurn(r, t.name))
+        return no('sells', { why: sells?.why ?? [], turn: input.turn })
+      }
+      if ((await bounded(ctx.serverOnTrial())) !== false) {
+        await ending(endTurn(r, t.name))
+        return no('server_on_trial', { turn: input.turn })
+      }
+      // This confirm's own name for its parts: never given back by another confirm (`device-turn.ts#giveYesPart`).
+      const part = randomUUID()
+      held.part = part
+      if (deviceIds.length) {
+        // #1425 (item 3): kept where every process reads it, before any process is asked for its own.
+        const keptPart = await bounded(DesktopRollout.updateOne(
+          { _id: r._id, orgId: r.orgId, 'turn.name': t.name, 'turn.step': 'asked' },
+          { $push: { 'turn.parts': { name: part, deviceIds, until: new Date(Date.now() + RECORD_PART_MS) } } },
+        ).maxTimeMS(cut(answerLeft)).exec())
+        if (!keptPart.matchedCount) continue
+      }
+      if (began === null) began = clock()
+      const from = began
+      // What is left of the yes's budget, and of the deadline less the seal's share: whichever is shorter.
+      const left = () => Math.min(YES_BUDGET_MS - (clock() - from), answerLeft() - SEAL_MS)
+      const parts = await within(ctx.parts.give(orgId, deviceIds, part, left), left)
+      if (!parts.ok || left() <= 0) {
+        giveBack(part)
+        await ending(endTurn(r, t.name))
+        if (parts.ok) return busy('deadline')
+        return parts.reason === 'busy' ? busy('parts_held') : no(parts.reason ?? 'receipt_open', { turn: input.turn })
+      }
+      let kept: boolean | null
+      try {
+        kept = await within(writeIf(
+          r,
+          {
+            'turn.step': 'confirmed', 'turn.confirmedAt': new Date(now), 'turn.lastWordAt': new Date(now), 'turn.refusing': true, 'turn.deviceIds': deviceIds,
+            'turn.confirmId': part, 'turn.sealed': false,
+          },
+          // The turn refuses by its devices from now on: the part kept for the asking is done.
+          deviceIds.length ? { $pull: { 'turn.parts': { name: part } } } : {},
+          { 'turn.name': t.name, 'turn.step': 'asked' },
+          cut(left),
+        ), left)
+      } catch (e: unknown) {
+        if (e instanceof HomeElsewhereError) throw e
+        // Past its deadline, or lost on its way: whether it was kept cannot be said, so it is ended below if it was.
+        logger.warn({ err: e, turn: t.name }, 'The turn: the write that keeps the yes did not answer in time; the yes is ended')
+        kept = null
+      }
+      if (kept === false) {
+        // The record changed under the write: read again (another confirm of this turn may have kept its yes).
+        giveBack(part)
+        continue
+      }
+      if (!kept || left() <= 0) {
+        // Kept after the budget, or not known: a part may have run out before the record kept the yes. Ended on this
+        // confirm's own name, and the till asks again from the first question.
+        giveBack(part)
+        await ending(endTurn(r, t.name, ours(part)))
+        return busy('late_keep')
+      }
+      // #1425 (item 5): a device moved onto the till since its row was read is in no part: no yes.
+      const carried = await bounded(Desktop.findOne({ _id: till._id, orgId }, { fiscalDeviceIds: 1 }).maxTimeMS(cut(answerLeft)).lean().exec())
+      if (!carried || ((carried as { fiscalDeviceIds?: unknown[] }).fiscalDeviceIds ?? []).some(d => !deviceIds.includes(String(d)))) {
+        giveBack(part)
+        await ending(endTurn(r, t.name, ours(part)))
+        return busy('device_moved')
+      }
+      // Every part was alive when the record kept the yes: sealed, and said.
+      const sealed = await bounded(DesktopRollout.updateOne(
+        { _id: r._id, orgId: r.orgId, 'turn.name': t.name, 'turn.confirmId': part, 'turn.step': 'confirmed' },
+        { $set: { 'turn.sealed': true }, $inc: { rev: 1 } },
+      ).maxTimeMS(cut(answerLeft)).exec())
+      // The record refuses from now on (or the yes was ended): the parts are given back, not waited for.
+      giveBack(part)
+      return sealed.matchedCount ? { answer: 'yes', turn: t.name, version: r.version } : busy('ended_meanwhile')
+    }
+    if (held) await ending(endTurn(held.r, held.name, ours(held.part)))
+    return busy('out_of_tries')
+  } catch (e: unknown) {
+    if (held) {
+      if (held.part) giveBack(held.part)
+      // Every no ends the turn: on its name at `asked`, or this confirm's own yes, sealed or not (#1427 mend 1).
+      if (!(e instanceof HomeElsewhereError)) fire(endTurn(held.r, held.name, ours(held.part)), 'ending the turn after its deadline')
+    }
+    if (e instanceof TurnDeadlineError) {
+      logger.warn({ turn: input.turn }, 'The turn: the second question ran past its deadline; answered busy')
+      // Once the turn was read, a yes of this confirm may be kept or sealed and its end not landed: asked again at once.
+      return busy(held ? 'deadline' : 'before_read')
+    }
+    throw e
+  }
+}

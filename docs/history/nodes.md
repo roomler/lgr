@@ -2327,6 +2327,54 @@ Mend 3 (review 2's findings, the coordinator's rulings: fix the class, not the i
 - Known limit: the record is class N, so after an org moves home its stopped rollouts and the tills kept refused stay
   on the home it left.
 
+The follow-ups of the third review (#1425, the coordinator's rulings), before the shell's side ships in a desktop
+release:
+
+- **The confirm answers inside the shell's wait.** The yes's budget bounded the parts and the write, but the read
+  before them, "does it sell" (a 3 s hop per device held elsewhere), the parts' own reads and the parts given back
+  were not, and a compare-and-set that lost started the budget again: a shell that gave up at 10 s after the hub
+  sealed was refused for up to 2 minutes and told `turn_held` by itself. Now one deadline (`CONFIRM_ANSWER_MS`, 8 s
+  from the request's arrival, the window's word inside it) bounds every step, in the process (`within`) and on the
+  server (`maxTimeMS`); past it the answer is `busy` at once, and the turn's end and the parts given back run on
+  without it. The second question moved into `till-turn-confirm.service.ts`, the turn's service having passed 1 000
+  lines.
+- **A till's own turn on a re-ask.** A shell that timed out asks again from the first question: its own turn at
+  `confirmed`, sealed or not, of any version (and its own of another version at `asked`), is ended by name, its parts
+  given back, and a turn is given afresh through every check (mend 1 below; the first cut answered the same yes).
+- **`started` only from a sealed yes**, as `installing`.
+- **A device held by no process** is refused by the record while the confirm asks for the parts: the confirm keeps
+  its part in `turn.parts` before it asks any process, and every door and device turn reads it. A bridge that comes
+  back on another process in those seconds either wrote its presence row before the confirm looked (and that process
+  is asked for its part) or reads the part before it prints.
+- **No turn for the version the till runs** (`runs_version`), by the ask's own `runs` (mend 1).
+- **No device is moved onto a till in its turn** (409 `till_updating`, in our own words); the move looks again after
+  its write, and the confirm reads the till's devices again after its keeping write, so one of the two refuses.
+- A part's life in its own process runs on the monotonic clock.
+- Tests: `till-turn.flow` +12 (51 in all), the two the review asked for among them (a second confirm forced between
+  the first's keeping write and its seal; a later turn given back at `asked` frees a till gone on without).
+
+Mend 1 of #1427 (the fresh review blocked; the coordinator's rulings):
+
+- **A yes the shell did not hear is never trusted.** The first cut answered a re-ask of a sealed own turn the same yes,
+  and its confirm yes again, with no "does it sell": a till whose yes was lost and which then took a sale installed
+  over the sale in hand. Now the re-ask ends the till's own `confirmed` turn, sealed or not, of any version, and gives
+  a turn afresh through every check; a confirm that meets a kept yes ends it (`busy`). This also ends `turn_held` with
+  itself as the holder across versions.
+- **`busy` names its path** (`busyWait`): asked again at once (`retryAfterSec: 0`) only where the till's devices may
+  stay refused until it asks (a deadline once the turn was read, a late keep, a kept yes met), else after 10 s (a
+  device held elsewhere, a device moved, the yes ended meanwhile, out of tries, a deadline before the read), so a
+  shell never loops its notice. A `busy` ends the turn wherever the confirm read it: on its name
+  at `asked`, or on its own yes sealed or not, so a seal that lands after the deadline no longer leaves the turn
+  sealed and refusing while the shell is told `busy`; a lost compare-and-set followed by a late read no longer leaves
+  it at `asked`. A deadline before the record was read, or an end that does not land, is left to the till's next ask.
+- **`runs`** in the ask: `runs_version` only when it equals the version asked (the row's `appVersion` lags the shell
+  after a way back, and made the refusal permanent); `from` is taken from it too.
+- **The token's check inside the deadline**: the guard notes the arrival before it, and bounds the row's read on the
+  turn's route (`maxTimeMS`, `within`; 503 `busy` past it).
+- Tests: `till-turn.flow` +8 (59 in all): the review's R1, R4 and R7 as tests, red before the fix; a lost
+  compare-and-set then a late read; the token's check bounded; the wait per `busy` path, out of tries, a deadline
+  before the read.
+
 ## The ingress watches a held request's client (2026-12-20, FR-20.124, #1404)
 
 B49's known limit is closed: a held request whose client went is dropped during the hold, never sent, even when the

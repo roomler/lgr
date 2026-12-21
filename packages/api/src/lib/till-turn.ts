@@ -6,7 +6,8 @@ import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { fiscalForwarding } from 'fiscal/fiscal-route'
 import { receiptLeftOpen } from 'fiscal/receipt-left'
 import { DEAD_MS, POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
-import { deviceRefusedBy, tillRefusedBy, type YesParts } from 'services/biz/desktop/till-turn.service'
+import { deviceRefusedBy, tillRefusedBy } from 'services/biz/desktop/till-turn.service'
+import { within, type YesParts } from 'services/biz/desktop/till-turn-confirm.service'
 import { RegisterRefusal } from 'services/biz/cash-register/register.service'
 
 /**
@@ -20,11 +21,13 @@ import { RegisterRefusal } from 'services/biz/cash-register/register.service'
  *   a shop's server, by the till whose token its window's proxy stamps on it (`via: lan:<desktopId>`).
  * - **The yes** (`yesParts`): each device's part from the process that holds it, as a request that names a device is
  *   sent there (FR-24.50), given in the same step in which its turn shows no receipt open (`giveYesPart`). A device
- *   held by no process is given its part here: the record refuses it wherever its bridge comes back. A device whose
- *   row of another process went stale only just now gets no part here (mend 3, F5): that process may still print on
- *   it, and only its own look can say there is no receipt open.
- * - Every read and hop of the yes is bounded by what is left of the confirm's budget (`left`, mend 3, F1): a part is
- *   asked for only while the record can still keep the yes inside every part's life.
+ *   held by no process is given its part here, and the record already refuses it wherever its bridge comes back: the
+ *   confirm keeps its part there (`turn.parts`) before it asks anyone (#1425, item 3). A device whose row of another
+ *   process went stale only just now gets no part here (mend 3, F5): that process may still print on it, and only its
+ *   own look can say there is no receipt open.
+ * - Every read and hop of the yes is bounded by what is left of the confirm's budget (`left`, mend 3, F1), on the
+ *   server (`maxTimeMS`) and in this process (`within`, the hop's signal; #1425, item 1): a part is asked for only
+ *   while the record can still keep the yes inside every part's life.
  */
 
 setTurnRefusal(deviceId => deviceRefusedBy(deviceId))
@@ -74,18 +77,18 @@ const bound = (left: () => number) => Math.max(1, Math.min(ASK_MS, Math.floor(le
  */
 async function holderElsewhere(orgId: string, deviceId: string, left: () => number = () => ASK_MS): Promise<{ addr: string } | null | 'busy'> {
   if (isDeviceConnected(deviceId)) return null
-  const device = await FiscalDevice.findOne({ _id: deviceId, orgId }, { deviceNumber: 1 }).maxTimeMS(bound(left)).lean()
+  const device = await within(FiscalDevice.findOne({ _id: deviceId, orgId }, { deviceNumber: 1 }).maxTimeMS(bound(left)).lean().exec(), left)
   if (!device) return null
-  const row = await livePresence({ orgId, deviceNumber: String(device.deviceNumber) }, { maxTimeMS: bound(left) })
+  const row = await within(livePresence({ orgId, deviceNumber: String(device.deviceNumber) }, { maxTimeMS: bound(left) }), left)
   const forwarding = fiscalForwarding()
   const self = forwarding?.self?.() ?? null
   const mine = (r: { podId: string; podAddr?: string | null }) => r.podId === POD_ID || (!!self && r.podAddr === self)
   if (!row) {
     // No live row: granted here only when no other process's row went stale within `STALE_HOLDER_MS`.
-    const recent = await FiscalPresence.findOne(
+    const recent = await within(FiscalPresence.findOne(
       { orgId, deviceNumber: String(device.deviceNumber), heartbeatAt: { $gte: new Date(Date.now() - STALE_HOLDER_MS) } },
       { podId: 1, podAddr: 1 },
-    ).maxTimeMS(bound(left)).lean()
+    ).maxTimeMS(bound(left)).lean().exec(), left)
     return recent && !mine(recent) ? 'busy' : null
   }
   if (mine(row)) return null
@@ -139,8 +142,9 @@ export const yesParts: YesParts = {
     return { ok: true, given }
   },
   async takeBack(orgId, deviceIds, name) {
+    // #1425: this process's parts first, all in one synchronous step: the confirm does not wait for what follows.
+    for (const deviceId of deviceIds) takeYesPartBack(deviceId, name)
     for (const deviceId of deviceIds) {
-      takeYesPartBack(deviceId, name)
       const holder = await holderElsewhere(orgId, deviceId).catch(() => /* its part ages out by itself (YES_PART_MS) */ null)
       if (holder && holder !== 'busy') await hop(holder.addr, `${TURN_YES_BACK_PATH}/${encodeURIComponent(deviceId)}`, name)
     }

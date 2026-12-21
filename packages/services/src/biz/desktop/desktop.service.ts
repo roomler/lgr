@@ -18,7 +18,7 @@ import { endDesktopFamilies } from '../identity/refresh-scope.js'
 import { isUpgrade, meetsMinimum, parseVersion } from './version.js'
 import { marksOfAnotherVersion, seenNow, takeReport } from './till-sells.service.js'
 import { fingerprintWords } from './fingerprint-words.js'
-import { releaseSilentRefused } from './till-turn.service.js'
+import { liveTurnOf, releaseSilentRefused } from './till-turn.service.js'
 import {
   generateEnrollmentCode,
   generateEnrollmentKey,
@@ -547,8 +547,14 @@ function peekAssertionSub(assertion: unknown): string | null {
  * A refresh family scoped to a desktop is held to the same row (2026-12, `identity/refresh-scope.ts`):
  * the desktop, org and key epoch it began under are asked here on every refresh.
  */
-export async function loadActiveDesktop(claims: Pick<DesktopTokenClaims, 'desktopId' | 'orgId' | 'keyEpoch'>): Promise<IDesktop> {
-  const desktop = await Desktop.findById(claims.desktopId)
+export async function loadActiveDesktop(
+  claims: Pick<DesktopTokenClaims, 'desktopId' | 'orgId' | 'keyEpoch'>,
+  opts: { maxTimeMS?: number } = {},
+): Promise<IDesktop> {
+  const read = Desktop.findById(claims.desktopId)
+  // #1427 mend 1: the turn's route bounds this read by its deadline (`desktop-auth.service.ts`).
+  if (opts.maxTimeMS) read.maxTimeMS(opts.maxTimeMS)
+  const desktop = await read
   if (!desktop || desktop.status !== 'active') {
     throw new DesktopError(401, 'desktop_revoked', 'This desktop has been removed from the organization.')
   }
@@ -787,15 +793,37 @@ export async function updateDesktop(
     // ⚠ From now on the desktop's own reported name loses, including across re-enrollment.
     desktop.nameAdminSet = true
   }
-  const movedOff = input.fiscalDeviceIds === undefined
-    ? []
-    : (desktop.fiscalDeviceIds ?? []).map(String).filter(id => !input.fiscalDeviceIds!.includes(id))
+  const had = (desktop.fiscalDeviceIds ?? []).map(String)
+  const movedOff = input.fiscalDeviceIds === undefined ? [] : had.filter(id => !input.fiscalDeviceIds!.includes(id))
+  const movedOn = input.fiscalDeviceIds === undefined ? [] : [...new Set(input.fiscalDeviceIds.filter(id => !had.includes(id)))]
+  // #1425 (item 5): a till in its turn carries the devices its yes refuses, and no other: refused before anything is
+  // written. A turn's devices are fixed at its yes, so a device added meanwhile would print while the till installs.
+  if (movedOn.length && (await liveTurnOf(orgId, String(desktop._id)))) throw tillUpdating()
   if (input.fiscalDeviceIds !== undefined) desktop.fiscalDeviceIds = input.fiscalDeviceIds as any
   if (input.startPath !== undefined) desktop.startPath = input.startPath || undefined
   await desktop.save()
+  if (movedOn.length) {
+    // Read again after the write: a yes kept between the look above and the write has not seen the device (the yes
+    // reads the till's devices after it keeps its own write, `till-turn-confirm.service.ts#confirmTurn`, so one of the two
+    // sees the other). At `asked` the yes to come reads it; past it, the device is taken off again.
+    const live = await liveTurnOf(orgId, String(desktop._id))
+    if (live && live.step !== 'asked' && movedOn.some(id => !live.deviceIds.includes(id))) {
+      await Desktop.updateOne({ _id: desktop._id, orgId }, { $pull: { fiscalDeviceIds: { $in: movedOn } } })
+      throw tillUpdating()
+    }
+  }
   // #1287 (B56 mend 3, F3): a device moved off a till gone on without is refused for it no more.
   if (movedOff.length) await releaseSilentRefused(orgId, String(desktop._id), movedOff)
   return desktop
+}
+
+/** #1425 (item 5): the words of a device move refused while the till installs. */
+function tillUpdating(): DesktopError {
+  return new DesktopError(
+    409,
+    'till_updating',
+    'This till is installing an update, so a fiscal device cannot be added to it now. Add it once the update is done, in a few minutes.',
+  )
 }
 
 /**

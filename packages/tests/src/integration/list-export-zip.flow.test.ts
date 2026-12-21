@@ -47,6 +47,11 @@ async function world() {
     const d = await createTestInvoice(org._id, customer._id, { status: 'sent', ...extra })
     return String(d._id)
   }
+  async function print(id: string, query: string) {
+    return app.handle(new Request(`http://localhost/org/${orgId}/invoicing/export/${id}?${query}`, {
+      headers: { authorization: `Bearer ${token}` },
+    }))
+  }
   async function documents(body: Record<string, unknown>) {
     const res = await app.handle(new Request(`http://localhost/org/${orgId}/invoicing/export/documents`, {
       method: 'POST',
@@ -55,7 +60,7 @@ async function world() {
     }))
     return { status: res.status, json: await res.json().catch(() => null) }
   }
-  return { org, orgId, customer, supplier, doc, documents }
+  return { org, orgId, customer, supplier, doc, documents, print }
 }
 
 describe('POST invoicing/export/documents: the documents of a list\'s „Original / ZIP" (#1431)', () => {
@@ -117,4 +122,53 @@ describe('POST invoicing/export/documents: the documents of a list\'s „Origina
     expect(res.json).toMatchObject({ code: 'too_many_documents', max: 1000 })
     expect(res.json.message).toContain('More than 1000 documents')
   }, 120_000)
+})
+
+/** The pages of a PDF: its page objects. */
+function pdfPages(buf: Buffer): number {
+  return (buf.toString('latin1').match(/\/Type\s*\/Page(?!s)/g) ?? []).length
+}
+
+/** Every text cell of a workbook's first sheet. */
+async function sheetTexts(buf: Buffer): Promise<string[]> {
+  const { default: ExcelJS } = await import('exceljs')
+  const wb = new ExcelJS.Workbook()
+  await wb.xlsx.load(buf as unknown as ArrayBuffer)
+  const out: string[] = []
+  wb.worksheets[0].eachRow((row) => row.eachCell((cell) => { if (typeof cell.value === 'string') out.push(cell.value) }))
+  return out
+}
+
+describe('GET invoicing/export/:id?copy=original: the ORIGINAL page alone, for the ZIP (#1438)', () => {
+  it('an issued invoice prints the ORIGINAL and the copy; with copy=original the ORIGINAL alone', async () => {
+    const w = await world()
+    const id = await w.doc({ invoiceNumber: '0000000007' })
+    const both = await w.print(id, 'format=pdf&locale=en')
+    expect(both.status).toBe(200)
+    expect(pdfPages(Buffer.from(await both.arrayBuffer()))).toBe(2)
+    const original = await w.print(id, 'format=pdf&locale=en&copy=original')
+    expect(original.status).toBe(200)
+    expect(pdfPages(Buffer.from(await original.arrayBuffer()))).toBe(1)
+  }, 120_000)
+
+  // A merged cell answers its text once per cell it spans: a copy of the document is counted by its „Number:" label.
+  it('the sheet too: the ORIGINAL and no copy after it', async () => {
+    const w = await world()
+    const id = await w.doc({ invoiceNumber: '0000000008' })
+    const both = await sheetTexts(Buffer.from(await (await w.print(id, 'format=xlsx&locale=en')).arrayBuffer()))
+    const original = await sheetTexts(Buffer.from(await (await w.print(id, 'format=xlsx&locale=en&copy=original')).arrayBuffer()))
+    const numbers = (texts: string[]) => texts.filter((t) => t === 'Number:').length
+    expect(numbers(original)).toBeGreaterThan(0)
+    expect(numbers(both)).toBe(2 * numbers(original))
+    expect(original).toContain('ORIGINAL')
+  }, 60_000)
+
+  it('a proforma prints one ORIGINAL either way, and a copy that is not the original is 400', async () => {
+    const w = await world()
+    const id = await w.doc({ invoiceNumber: 'PRO-1', type: 'proforma' })
+    const sheet = await sheetTexts(Buffer.from(await (await w.print(id, 'format=xlsx&locale=en&copy=original')).arrayBuffer()))
+    const plain = await sheetTexts(Buffer.from(await (await w.print(id, 'format=xlsx&locale=en')).arrayBuffer()))
+    expect(sheet).toEqual(plain)
+    expect((await w.print(id, 'format=xlsx&copy=copy')).status).toBe(400)
+  }, 60_000)
 })

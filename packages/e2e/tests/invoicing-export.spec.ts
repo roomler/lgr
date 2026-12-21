@@ -188,7 +188,7 @@ for (const { name, path } of [
   { name: 'sales invoices', path: '/invoicing/invoices' },
   { name: 'cash sales', path: '/invoicing/cash-sales' },
 ]) {
-  test(`${name}: „Original / ZIP" is ticked, hides the mode and the columns, and downloads each document's print in one ZIP (#1431)`, async ({ page }) => {
+  test(`${name}: „Original / ZIP" is ticked, offers the Print dialog's columns, and downloads each document's ORIGINAL in one ZIP (#1431, #1438)`, async ({ page }) => {
     await loginForApp(page)
     await page.goto(path)
     await expect(page.locator('.v-data-table').first()).toBeVisible({ timeout: 15000 })
@@ -202,14 +202,24 @@ for (const { name, path } of [
     await openExportDialog(page, /^export$/i, { zip: true })
     const dialog = page.locator('.v-overlay--active')
     await expect(dialog.getByTestId('export-zip').getByRole('checkbox')).toBeChecked()
-    await expect(dialog.getByRole('radio', { name: /detailed/i })).toHaveCount(0)
-    await expect(dialog.getByTestId('export-columns')).toHaveCount(0)
+    // #1438: the Print dialog's choices — its modes (the last print's, detailed until one is made), the document's
+    // fields and the line items; not the list's contact group.
+    await expect(dialog.getByRole('radio', { name: /detailed/i })).toBeChecked()
+    await expect(dialog.getByTestId('export-header-columns')).toBeVisible()
+    await expect(dialog.getByTestId('line-column-qty')).toBeVisible()
+    await expect(dialog.getByTestId('export-contact-columns')).toHaveCount(0)
+    const status = dialog.getByTestId('export-header-column-status').getByRole('checkbox')
+    await status.uncheck()
     // Excel: a document's sheet needs no Chrome on the server, so the run is the same everywhere.
     await dialog.getByRole('radio', { name: /excel/i }).click()
 
     const listed = page.waitForResponse((r) => r.url().includes('/invoicing/export/documents') && r.request().method() === 'POST')
     let listAsked = false
-    page.on('request', (r) => { if (r.url().includes('/invoicing/export/list')) listAsked = true })
+    const prints: URL[] = []
+    page.on('request', (r) => {
+      if (r.url().includes('/invoicing/export/list')) listAsked = true
+      if (/\/invoicing\/export\/[0-9a-f]{24}\?/.test(r.url())) prints.push(new URL(r.url()))
+    })
     const downloaded = page.waitForEvent('download', { timeout: 60000 }).catch(() => null)
     await dialog.getByRole('button', { name: /^download$/i }).click()
     const answer = await listed
@@ -234,8 +244,53 @@ for (const { name, path } of [
     })
     expect(zipNames(bytes)).toEqual(docs.map((d) => `${d.invoiceNumber.replace(/[\\/:*?"<>|]/g, '_')}.xlsx`))
     expect(listAsked).toBe(false)
+    // Each print is the ORIGINAL alone, with the columns chosen: the status left out (#1438).
+    expect(prints.length).toBe(docs.length)
+    for (const url of prints) {
+      expect(url.searchParams.get('copy')).toBe('original')
+      expect(url.searchParams.get('mode')).toBe('detailed')
+      expect(url.searchParams.get('columns')?.split(',')).not.toContain('status')
+      expect(url.searchParams.get('columns')?.split(',')).toContain('number')
+    }
+
+    // Remembered: the Export opens again on the same choice.
+    await page.keyboard.press('Escape')
+    await openExportDialog(page, /^export$/i, { zip: true })
+    await expect(page.locator('.v-overlay--active').getByTestId('export-header-column-status').getByRole('checkbox')).not.toBeChecked()
   })
 }
+
+/** #1438 (owner, 2026-12-20): a list's own export opens on the columns this user chose last, per mode. */
+test('the list\'s own export remembers its columns and its mode per user (#1438)', async ({ page }) => {
+  await loginForApp(page)
+  await page.goto('/invoicing/proforma')
+  await expect(page.locator('.v-data-table').first()).toBeVisible({ timeout: 15000 })
+  await page.route('**/invoicing/export/list', (route) => route.fulfill({
+    status: 200, contentType: 'application/pdf', headers: { 'content-disposition': 'attachment; filename="x.pdf"' }, body: '%PDF-1.4\n',
+  }))
+  await openExportDialog(page)
+  let dialog = page.locator('.v-overlay--active')
+  await dialog.getByRole('radio', { name: /detailed/i }).click()
+  await dialog.getByTestId('export-header-column-paymentMethod').getByRole('checkbox').check()
+  await dialog.getByTestId('export-header-column-status').getByRole('checkbox').uncheck()
+  const asked = page.waitForRequest((r) => r.url().includes('/invoicing/export/list') && r.method() === 'POST')
+  await dialog.getByRole('button', { name: /^download$/i }).click()
+  const body = (await asked).postDataJSON()
+  expect(body.columns).toContain('paymentMethod')
+  expect(body.columns).not.toContain('status')
+
+  await page.reload()
+  await expect(page.locator('.v-data-table').first()).toBeVisible({ timeout: 15000 })
+  await openExportDialog(page)
+  dialog = page.locator('.v-overlay--active')
+  await expect(dialog.getByRole('radio', { name: /detailed/i })).toBeChecked()
+  await expect(dialog.getByTestId('export-header-column-paymentMethod').getByRole('checkbox')).toBeChecked()
+  await expect(dialog.getByTestId('export-header-column-status').getByRole('checkbox')).not.toBeChecked()
+  // Compact keeps its own choice: its defaults, never detailed's.
+  await dialog.getByRole('radio', { name: /compact/i }).click()
+  await expect(dialog.getByTestId('export-header-column-status').getByRole('checkbox')).not.toBeChecked()
+  await expect(dialog.getByTestId('export-header-column-number').getByRole('checkbox')).toBeChecked()
+})
 
 test.describe('Export — column picker', () => {
   test('unchecking columns reflects in POST body', async ({ page }) => {
