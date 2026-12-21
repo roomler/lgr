@@ -1,10 +1,16 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
+import { Elysia } from 'elysia'
+import jwt from '@elysiajs/jwt'
 import { captureRejection, expectRejection } from '../helpers/capture-rejection'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
+import { createTestOrg, createTestUser } from '../helpers/factories'
+import { createApiApp } from '../../../api/src/api.js'
+import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
+import { config } from 'config'
 import { register } from 'services/biz/auth.service'
-import { getAvailableApps, activateApp, deactivateApp } from 'services/biz/app-hub.service'
+import { getAvailableApps, activateApp, deactivateApp, UnknownAppError } from 'services/biz/app-hub.service'
 import { Org, OrgApp } from 'db/models'
-import { APP_IDS } from 'config/constants'
+import { APP_IDS, isAppId } from 'config/constants'
 import { ALL } from 'config/access'
 import { capsOfPermissions } from '../helpers/permission-caps'
 
@@ -209,6 +215,117 @@ describe('App Hub Flow', () => {
 
       const result = await activateApp(orgId, 'accounting', userId)
       expect(result.enabled).toBe(true)
+    })
+  })
+
+  /**
+   * #1477: `:appId` is any string in the address. An id the catalogue (`APP_IDS`) does not have is refused 404
+   * `unknown_app` in our words on every `apps/:appId` route, before anything is written; it used to store an `OrgApp`
+   * row for `not-an-id` (activate) and switch off a stored row of an app that is gone, `pos` (deactivate).
+   */
+  describe('an app id the catalogue does not have (#1477)', () => {
+    // `pos` and `trade` were apps once (rows of them can be stored); the rest never were.
+    const UNKNOWN = ['not-an-id', 'pos', 'trade', 'Accounting', 'accounting ', '__proto__', 'constructor', 'toString', 'undefined']
+    const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
+    let app: Elysia
+
+    beforeAll(() => {
+      app = new Elysia().onError(spaErrorHandler({}) as any).use(createApiApp()) as any
+    })
+
+    /** Every route of the table under `apps/:appId`: what this holds is held on each, a new one too. */
+    function appIdRoutes(): Array<{ method: string; path: string }> {
+      const seen = new Set<string>()
+      return ((createApiApp() as any).routes as Array<{ method: string; path: string }>).filter(r => {
+        const key = `${r.method} ${r.path}`
+        if (!r.path.includes('/apps/:appId') || r.method === 'ALL' || seen.has(key)) return false
+        seen.add(key)
+        return true
+      })
+    }
+
+    async function adminOf() {
+      const org = await createTestOrg()
+      const orgId = String(org._id)
+      const email = `admin-${orgId}@app-hub.test`
+      const user = await createTestUser(org._id, { role: 'admin', email } as any)
+      const token = await (signer as any).decorator.jwt.sign({ id: String(user._id), orgId, email, username: email, firstName: 'A', lastName: 'H' })
+      return { orgId, userId: String(user._id), token }
+    }
+
+    async function call(token: string, method: string, path: string) {
+      const res = await app.handle(new Request(`http://localhost${path}`, {
+        method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: '{}',
+      }))
+      let json: any = null
+      try { json = await res.json() } catch { /* not json */ }
+      return { status: res.status, json }
+    }
+
+    const stored = async () => JSON.stringify(await OrgApp.find({}).sort({ _id: 1 }).lean())
+
+    it('the catalogue says which ids are apps', () => {
+      for (const id of APP_IDS) expect({ id, app: isAppId(id) }).toEqual({ id, app: true })
+      for (const id of [...UNKNOWN, '', null, undefined, 7]) expect({ id, app: isAppId(id) }).toEqual({ id, app: false })
+    })
+
+    it('the table has the activate and deactivate routes, and no other under apps/:appId unheld', () => {
+      expect(appIdRoutes().map(r => `${r.method} ${r.path}`).sort()).toEqual([
+        'POST /api/org/:orgId/apps/:appId/activate',
+        'POST /api/org/:orgId/apps/:appId/deactivate',
+      ])
+    })
+
+    it('every apps/:appId route refuses an unknown id 404 `unknown_app`, and nothing is written', async () => {
+      const { orgId, userId, token } = await adminOf()
+      for (const id of APP_IDS) await activateApp(orgId, id, userId)
+      // A row an org stored while POS was an app, enabled, as production can hold.
+      await OrgApp.create({ orgId, appId: 'pos', enabled: true })
+      const before = await stored()
+
+      const wrong: string[] = []
+      for (const r of appIdRoutes()) {
+        for (const id of UNKNOWN) {
+          const { status, json } = await call(token, r.method, r.path.replace(':orgId', orgId).replace(':appId', encodeURIComponent(id)))
+          const want = { status: 404, json: { code: 'unknown_app', message: 'There is no such app.', param: 'appId' } }
+          if (JSON.stringify({ status, json }) !== JSON.stringify(want)) wrong.push(`${r.method} ${r.path} [${id}] → ${status} ${JSON.stringify(json)}`)
+        }
+      }
+      expect(wrong).toEqual([])
+      expect(await stored()).toBe(before)
+      expect(await OrgApp.countDocuments({ orgId, appId: 'pos', enabled: true })).toBe(1)
+      expect(await OrgApp.countDocuments({ appId: { $nin: [...APP_IDS, 'pos'] } })).toBe(0)
+    })
+
+    it('every app of the catalogue still deactivates and activates over its routes', async () => {
+      const { orgId, userId, token } = await adminOf()
+      expect(await OrgApp.countDocuments({ orgId })).toBe(0)
+      for (const id of APP_IDS) {
+        // The first activation stores the row; then off, then on again.
+        const on = await call(token, 'POST', `/api/org/${orgId}/apps/${id}/activate`)
+        expect({ id, status: on.status, app: on.json?.app?.id, enabled: on.json?.app?.enabled }).toEqual({ id, status: 200, app: id, enabled: true })
+        const off = await call(token, 'POST', `/api/org/${orgId}/apps/${id}/deactivate`)
+        expect({ id, status: off.status, enabled: off.json?.app?.enabled }).toEqual({ id, status: 200, enabled: false })
+        expect({ id, on: await isAppEnabled(orgId, id) }).toEqual({ id, on: false })
+        const again = await call(token, 'POST', `/api/org/${orgId}/apps/${id}/activate`)
+        expect({ id, status: again.status, enabled: again.json?.app?.enabled }).toEqual({ id, status: 200, enabled: true })
+        expect({ id, on: await isAppEnabled(orgId, id) }).toEqual({ id, on: true })
+        expect(String((await OrgApp.findOne({ orgId, appId: id }).lean())!.activatedBy)).toBe(userId)
+      }
+      expect(await OrgApp.countDocuments({ orgId })).toBe(APP_IDS.length)
+    })
+
+    it('the service refuses an unknown id before it reads or writes (a caller other than the route)', async () => {
+      const { orgId, userId } = await adminOf()
+      await OrgApp.create({ orgId, appId: 'pos', enabled: true })
+      const before = await stored()
+      for (const id of UNKNOWN) {
+        expectRejection(await captureRejection(activateApp(orgId, id as any, userId)), UnknownAppError)
+        expectRejection(await captureRejection(deactivateApp(orgId, id as any)), UnknownAppError)
+        // Asked of an org that does not exist, the app is still what is refused: the check is first.
+        expectRejection(await captureRejection(activateApp('000000000000000000000000', id as any, userId)), UnknownAppError)
+      }
+      expect(await stored()).toBe(before)
     })
   })
 })
