@@ -23,18 +23,22 @@ export interface ILicenceGrace {
   /** The date the last licence global signed for the org is paid through. */
   paidThrough?: Date
   signedAt?: Date
-  /** The org-local day (`YYYY-MM-DD`) the grace mail last went, or was settled without going (no admin, no mail key). */
+  /**
+   * The org-local day (`YYYY-MM-DD`) the grace mail last went, or was settled without going (no admin, no mail key) or
+   * without knowing (`unclear`: the provider never answered, so the mail may have gone and is not resent).
+   */
   mailedDay?: string
-  /** A mail being sent: its day and when it was claimed. A claim older than 30 minutes is taken over. */
+  /** A mail being sent: its day and the moment it was claimed. A claim older than 30 minutes is taken over. */
   claim?: { day: string; at: Date }
   lastMail?: {
     day: string
     at: Date
-    status: 'sent' | 'partial' | 'skipped'
+    status: 'sent' | 'partial' | 'skipped' | 'unclear'
     reason?: string
     daysLeft: number
     locale: string
-    recipients: Array<{ email: string; ok: boolean; error?: string }>
+    /** `httpStatus`: the provider's refusal; `unclear`: no answer (a network error, the timeout). */
+    recipients: Array<{ email: string; ok: boolean; error?: string; httpStatus?: number; unclear?: boolean }>
   }
   createdAt?: Date
   updatedAt?: Date
@@ -53,11 +57,11 @@ const licenceGraceSchema = new Schema<ILicenceGrace>(
         {
           day: { type: String, required: true },
           at: { type: Date, required: true },
-          status: { type: String, enum: ['sent', 'partial', 'skipped'], required: true },
+          status: { type: String, enum: ['sent', 'partial', 'skipped', 'unclear'], required: true },
           reason: String,
           daysLeft: { type: Number, required: true },
           locale: { type: String, required: true },
-          recipients: [{ email: { type: String, required: true }, ok: { type: Boolean, required: true }, error: String, _id: false }],
+          recipients: [{ email: { type: String, required: true }, ok: { type: Boolean, required: true }, error: String, httpStatus: Number, unclear: Boolean, _id: false }],
         },
         { _id: false },
       ),

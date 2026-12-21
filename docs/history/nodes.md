@@ -2535,3 +2535,11 @@ offline too. An air-gapped server never registers, and has its banner only.
   without mail (`lastMail.reason`).
 - ⚠ **The grace mail writes none of the org's data**: the org's home is a server. No `EmailLog` row (`log: false`); the
   row's `lastMail` is the trace. `LicenceGrace` has no `orgId` path, so no bundle carries it.
+- **Mend 1 (2026-12-21, the first review).** Whose: the orgs whose HOME is a server (`org_homes.home` is a
+  `ServerNode._id`, any status), not every org on a node's `orgIds`: an org moved back to global, or never moved, was
+  mailed, and a server that only listed the org was named. A send with no answer (a network error, the 60-second
+  timeout) settles the day `unclear` instead of giving it back (the mail may have gone); only an HTTP refusal gives
+  it back (`SendEmailResult.httpStatus`, new), and an error after a send never does. The claim's `at` is read at the
+  claim, not the tick's start. The mail names the last paid day in the org's zone (`lastPaidDay`), never "paid
+  through" the first day of grace. Known limits: the admins at Control (#1445), an org with no zone read as Sofia
+  against the server machine's zone, and the paid-through date as recorded at signing.

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test'
-import { GRACE_MAIL_HOUR, graceMailDue, graceMailLocale, renderGraceMail } from 'services/biz/licence/grace-mail'
+import { GRACE_MAIL_HOUR, graceMailDue, graceMailLocale, lastPaidDay, renderGraceMail } from 'services/biz/licence/grace-mail'
 
 /**
  * FR-20.55 (B38, #1107) — when the grace mail goes, by the licence's dates and the organization's clock, and what it
@@ -44,7 +44,7 @@ describe('B38: the language of the mail', () => {
 
   const render = (locale: 'en' | 'bg' | 'de' | 'mk', daysLeft: number, orgName = 'Shop') =>
     renderGraceMail({
-      locale, orgName, servers: ['Main server'], paidThrough: PAID, timezone: 'Europe/Sofia', payUrl: 'https://lgrai.app/settings/billing',
+      locale, orgName, server: 'Main server', paidThrough: PAID, timezone: 'Europe/Sofia', payUrl: 'https://lgrai.app/settings/billing',
       due: { day: '2026-03-12', daysLeft, restrictedFrom: '2026-04-02' },
     })
 
@@ -58,6 +58,22 @@ describe('B38: the language of the mail', () => {
     expect(en.html).toContain('(Main server)')
     expect(render('en', 1).subject).toBe('LGR: the server licence of Shop ends in 1 day')
     expect(render('en', 1).html).toContain('Today is the last day of grace.')
+  })
+
+  it('names the last PAID day in the org\'s zone, never the first day of grace (mend 1)', () => {
+    // Paid through 1 March 23:59:59.999 UTC: 2 March 01:59 in Sofia, which is already a day of grace.
+    expect(lastPaidDay(PAID, 'Europe/Sofia')).toBe('2026-03-01')
+    expect(lastPaidDay(PAID, 'Europe/London')).toBe('2026-03-01')
+    // West of UTC the grace starts on 1 March at 19:00: 1 March is a day of grace, the last paid day is 28 February.
+    expect(lastPaidDay(PAID, 'America/New_York')).toBe('2026-02-28')
+    const words = { en: 'The last paid day of the licence of Shop on its LGR server (Main server) was March 1, 2026.',
+      bg: 'Последният платен ден от лиценза на Shop за сървъра LGR (Main server) беше 1 март 2026', de: 'Der letzte bezahlte Tag der Lizenz von Shop für ihren LGR-Server (Main server) war der 1. März 2026.',
+      mk: 'Последниот платен ден од лиценцата на Shop за серверот LGR (Main server) беше 1 март 2026' }
+    for (const [locale, text] of Object.entries(words)) {
+      const html = render(locale as 'en', 21).html
+      expect(html).toContain(text)
+      expect(html).not.toMatch(/paid through|платен до|bis zum|платена до|2 March|2 март|2\. März/)
+    }
   })
 
   it('in each language, its own words', () => {

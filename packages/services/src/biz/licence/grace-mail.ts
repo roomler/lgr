@@ -67,7 +67,7 @@ const WORDS: Record<GraceMailLocale, Words> = {
   en: {
     inDays: ['1 day', '{n} days'],
     subject: 'LGR: the server licence of {org} ends in {days}',
-    paid: 'The licence of {org} on its LGR server ({servers}) was paid through {paid}. It is in its 30 days of grace: nothing is blocked yet.',
+    paid: 'The last paid day of the licence of {org} on its LGR server ({server}) was {paid}. It is in its 30 days of grace: nothing is blocked yet.',
     stop: 'Unless it is renewed on lgrai.app, the server stops new till sales and sales documents on {date}. Reading, exports, the SUPTO export, closing the day, credit notes and payments keep working.',
     left: ['Today is the last day of grace.', '{n} days of grace remain, today included.'],
     button: 'Renew the licence',
@@ -76,7 +76,7 @@ const WORDS: Record<GraceMailLocale, Words> = {
   bg: {
     inDays: ['1 ден', '{n} дни'],
     subject: 'LGR: лицензът на сървъра на {org} изтича след {days}',
-    paid: 'Лицензът на {org} за сървъра LGR ({servers}) беше платен до {paid}. Тече 30-дневният гратисен период: засега нищо не е спряно.',
+    paid: 'Последният платен ден от лиценза на {org} за сървъра LGR ({server}) беше {paid}. Тече 30-дневният гратисен период: засега нищо не е спряно.',
     stop: 'Ако не бъде подновен в lgrai.app, сървърът спира нови продажби на касата и търговски документи на {date}. Справките, експортите, експортът за СУПТО, приключването на деня, кредитните известия и плащанията продължават да работят.',
     left: ['Днес е последният ден от гратисния период.', 'Остават {n} дни гратисен период, днес включително.'],
     button: 'Подновете лиценза',
@@ -85,7 +85,7 @@ const WORDS: Record<GraceMailLocale, Words> = {
   de: {
     inDays: ['1 Tag', '{n} Tagen'],
     subject: 'LGR: Die Serverlizenz von {org} endet in {days}',
-    paid: 'Die Lizenz von {org} für ihren LGR-Server ({servers}) war bis zum {paid} bezahlt. Sie läuft in ihrer 30-tägigen Nachfrist: Noch ist nichts gesperrt.',
+    paid: 'Der letzte bezahlte Tag der Lizenz von {org} für ihren LGR-Server ({server}) war der {paid}. Sie läuft in ihrer 30-tägigen Nachfrist: Noch ist nichts gesperrt.',
     stop: 'Wird sie nicht auf lgrai.app verlängert, stoppt der Server am {date} neue Kassenverkäufe und Verkaufsbelege. Lesen, Exporte, der SUPTO-Export, Tagesabschluss, Gutschriften und Zahlungen funktionieren weiterhin.',
     left: ['Heute ist der letzte Tag der Nachfrist.', 'Es bleiben {n} Tage Nachfrist, heute eingeschlossen.'],
     button: 'Lizenz verlängern',
@@ -94,7 +94,7 @@ const WORDS: Record<GraceMailLocale, Words> = {
   mk: {
     inDays: ['1 ден', '{n} дена'],
     subject: 'LGR: лиценцата на серверот на {org} истекува за {days}',
-    paid: 'Лиценцата на {org} за серверот LGR ({servers}) беше платена до {paid}. Тече 30-дневниот грејс период: засега ништо не е запрено.',
+    paid: 'Последниот платен ден од лиценцата на {org} за серверот LGR ({server}) беше {paid}. Тече 30-дневниот грејс период: засега ништо не е запрено.',
     stop: 'Ако не се обнови на lgrai.app, серверот запира нови продажби на каса и продажни документи на {date}. Прегледите, извозите, извозот за СУПТО, затворањето на денот, кредитните ноти и плаќањата продолжуваат да работат.',
     left: ['Денес е последниот ден од грејс периодот.', 'Остануваат {n} дена грејс период, денес вклучително.'],
     button: 'Обновете ја лиценцата',
@@ -102,14 +102,24 @@ const WORDS: Record<GraceMailLocale, Words> = {
   },
 }
 
-/** A long date in the org's language: an instant on the org's clock, or an org-local `YYYY-MM-DD` as that day. */
-function longDate(value: Date | string, locale: GraceMailLocale, timeZone: string): string {
-  const day = typeof value === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(value) : null
-  const at = day ? new Date(Date.UTC(+day[1], +day[2] - 1, +day[3], 12)) : new Date(value)
+/**
+ * The last org-local day the licence was paid for whole: the day before the first day of grace (the day the instant
+ * after `paidThrough` falls on). Never the first day of grace itself: paid through 1 March 23:59:59.999 UTC is 2 March
+ * 01:59 in Sofia, a day that is already the grace's, so the mail says 1 March.
+ */
+export function lastPaidDay(paidThrough: Date, timezone: string): string {
+  const first = orgLocalParts(new Date(paidThrough.getTime() + 1), timezone).date
+  return new Date(Date.parse(`${first}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10)
+}
+
+/** An org-local `YYYY-MM-DD`, as that day, long, in the org's language. */
+function longDate(value: string, locale: GraceMailLocale): string {
+  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+  if (!day) return value
   try {
-    return new Intl.DateTimeFormat(locale, { dateStyle: 'long', timeZone: day ? 'UTC' : timeZone }).format(at)
+    return new Intl.DateTimeFormat(locale, { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(Date.UTC(+day[1], +day[2] - 1, +day[3], 12)))
   } catch {
-    return day ? String(value) : at.toISOString().slice(0, 10)
+    return value
   }
 }
 
@@ -126,8 +136,8 @@ export interface GraceMail {
 export function renderGraceMail(input: {
   locale: GraceMailLocale
   orgName: string
-  /** The linked servers that hold the org, by name. */
-  servers: string[]
+  /** The org's home server, by name. */
+  server: string
   paidThrough: Date
   due: GraceMailDue
   timezone: string
@@ -139,13 +149,13 @@ export function renderGraceMail(input: {
   const values: Record<string, string> = {
     days: (n === 1 ? w.inDays[0] : w.inDays[1]).replace('{n}', String(n)),
     org: input.orgName,
-    servers: input.servers.join(', '),
-    paid: longDate(input.paidThrough, input.locale, input.timezone),
-    date: longDate(input.due.restrictedFrom, input.locale, input.timezone),
+    server: input.server,
+    paid: longDate(lastPaidDay(input.paidThrough, input.timezone), input.locale),
+    date: longDate(input.due.restrictedFrom, input.locale),
     n: String(n),
   }
   // One pass, with a function: an org's name is text, never a placeholder or a replacement pattern.
-  const fill = (s: string) => s.replace(/\{(days|org|servers|paid|date|n)\}/g, (_, k: string) => values[k])
+  const fill = (s: string) => s.replace(/\{(days|org|server|paid|date|n)\}/g, (_, k: string) => values[k])
   const html = `<div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
 <p>${esc(fill(w.paid))}</p>
 <p><strong>${esc(fill(n === 1 ? w.left[0] : w.left[1]))}</strong></p>
