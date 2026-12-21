@@ -1,11 +1,17 @@
+import { hkdfSync } from 'node:crypto'
 import { config, nodeRole } from 'config'
+import { homeOf, isHomeHere } from 'db/home/home'
 import { Identity, LocalCredential, NodeState, OnpremCredential, Org, ServerNode, User, type OnpremCredentialKind } from 'db/models'
 import { logger } from '../../logger/logger.js'
-import { isSealPublicKey, openSealed, sealTo } from '../crypto/node-seal.js'
+import { signJws, verifyJws } from '../crypto/ed-jws.js'
+import { isSealPublicKey, openSealed, sealPublicKeyOf, sealTo } from '../crypto/node-seal.js'
+import { acceptedIdpKeys } from '../idp/idp-token.js'
+import { idpIssuerKey } from '../idp/idp.service.js'
 import { publishSealKey } from '../node/node-seal-key.js'
 import { fetchWithTimeout } from '../outbound-fetch.js'
 import { hasOwnCredential } from './account.service.js'
-import { pinRuleViolation } from './local-credentials.service.js'
+import { CREDENTIAL_UP_STATE, pinRuleViolation, type UpRemoval } from './local-credentials.service.js'
+import { redeemOnpremCode, type OnpremCodeRefusal } from './onprem-code.service.js'
 import { verifyPassword } from './session.service.js'
 
 /**
@@ -27,7 +33,10 @@ import { verifyPassword } from './session.service.js'
  *   and, through the identity feed, on the master (`dropDeadCredentials`).
  * - **One per person and kind on a master** (P1-5's model), so a person with credentials for two orgs
  *   on one master gets the newer. A credential the person set on the master itself wins when newer,
- *   and the feed never removes one.
+ *   and the feed never removes one until lgrai.app holds it.
+ * - **B39: a PIN set at a linked server goes UP** (`credentialUpPass`, below), sealed to lgrai.app's
+ *   seal key, so that lgrai.app keeps it as it keeps one set here and a replacement server receives
+ *   it. A local password never goes up: only this feed writes one on a server.
  */
 
 export class OnpremCredentialError extends Error {
@@ -41,6 +50,14 @@ export const isOnpremCredentialKind = (v: unknown): v is OnpremCredentialKind =>
 
 /** S-09's rule for a password, here too: a local password stands in for the global one. */
 export const LOCAL_PASSWORD_MIN = 12
+
+/** #1444: what a refused code says. */
+const CODE_REFUSALS: Record<OnpremCodeRefusal, string> = {
+  code_required: 'Ask for a code: we mail it to your address, and it proves that this is you.',
+  wrong_code: 'That code is not the one we mailed.',
+  code_spent: 'That code has expired or was used: ask for a new one.',
+  code_attempts: 'Too many wrong codes: ask for a new one.',
+}
 
 function requireGlobal(): void {
   if (nodeRole() !== 'global') throw new OnpremCredentialError(404, 'not_found', 'Not found.')
@@ -104,7 +121,12 @@ export async function onpremServersOf(identityId: string): Promise<OnpremOrgView
  *
  * - **Proven by the person's password** when they have one, which must be their own (rule 3: a
  *   password an admin set may be known to that admin, who would then hold the person's way into the
- *   master as well). A provider-only person proves it with a confirmed sign-in, as rule 3 says.
+ *   master as well).
+ * - ⚠ #1444: **a person with no password** (a provider-only one, whose confirmed sign-in is rule 3's
+ *   credential) **proves it with a code mailed to their PROVEN address** (`onprem-code.service.ts`),
+ *   never with a session alone: a stolen session then set a lasting way into the org's server. An
+ *   unproven address sets nothing (`confirm_current_address`). The code is redeemed last, after every
+ *   other check, so a refused PIN never spends it.
  * - ⚠ **A local password equal to the lgrai.app one is refused** (FR-20.40): a master never holds
  *   the global password, and a person who reused it would have put it there.
  */
@@ -114,10 +136,12 @@ export async function setOnpremCredential(input: {
   kind: OnpremCredentialKind
   secret: string
   currentPassword?: string
+  /** #1444: the code mailed to a person with no password. */
+  code?: string
 }): Promise<{ setAt: Date }> {
   requireGlobal()
   if (!OBJECT_ID.test(input.orgId)) throw new OnpremCredentialError(404, 'not_a_member', 'You are not a member of that organization.')
-  const identity = await Identity.findById(input.identityId).select('+password tokenVersion isActive passwordSetBy oauthProviders').exec()
+  const identity = await Identity.findById(input.identityId).select('+password email emailVerified tokenVersion isActive passwordSetBy oauthProviders').exec()
   if (!identity || identity.isActive === false) throw new OnpremCredentialError(401, 'not_a_person', 'Sign in again.')
   if (identity.password) {
     if (!(await verifyPassword(input.currentPassword ?? '', identity.password))) {
@@ -126,6 +150,9 @@ export async function setOnpremCredential(input: {
   }
   if (!hasOwnCredential(identity)) {
     throw new OnpremCredentialError(403, 'own_password_required', 'Choose a password of your own first: the one you have was set for you.')
+  }
+  if (!identity.password && identity.emailVerified !== true) {
+    throw new OnpremCredentialError(409, 'confirm_current_address', 'Confirm your address first: we send a link to it from your account page.')
   }
   const member: any = await User.findOne({ identityId: identity._id, orgId: input.orgId, isActive: true }, { operatorCode: 1 }).lean()
   if (!member) throw new OnpremCredentialError(404, 'not_a_member', 'You are not a member of that organization.')
@@ -146,6 +173,10 @@ export async function setOnpremCredential(input: {
     }
     const violation = pinRuleViolation(input.secret)
     if (violation) throw new OnpremCredentialError(422, 'pin_rule', violation)
+  }
+  if (!identity.password) {
+    const refused = await redeemOnpremCode({ _id: identity._id, email: identity.email, tokenVersion: identity.tokenVersion }, input.code)
+    if (refused) throw new OnpremCredentialError(refused === 'code_attempts' ? 429 : 403, refused, CODE_REFUSALS[refused])
   }
 
   const verifier = await Bun.password.hash(input.secret, { algorithm: 'argon2id' })
@@ -308,11 +339,18 @@ export async function applyCredentialChanges(
     }
     live.push(`${it.iid}|${it.kind}|${it.org}`)
     const setAt = new Date(it.setAt)
-    const held: any = await LocalCredential.findOne({ identityId: it.iid, kind: it.kind }, { setAt: 1, source: 1, forOrgId: 1, tvAtSet: 1 }).lean()
+    const held: any = await LocalCredential.findOne({ identityId: it.iid, kind: it.kind }).select('+verifier').lean()
     // Newest wins, and what is already here is left alone: the daily full pass must not reset a
     // failure streak by writing the same credential again.
     if (held && new Date(held.setAt).getTime() > setAt.getTime()) continue
-    if (held?.source === 'lgrai' && String(held.forOrgId) === it.org && new Date(held.setAt).getTime() === setAt.getTime() && held.tvAtSet === it.tv) continue
+    const same = !!held && new Date(held.setAt).getTime() === setAt.getTime() && held.tvAtSet === it.tv
+    if (same && held.source === 'lgrai' && String(held.forOrgId) === it.org) continue
+    // B39: the PIN set HERE that went up comes back: lgrai.app holds it now, so it is lgrai.app's (its removal there
+    // takes it away here), and its failure streak stays.
+    if (same && !held.source && held.verifier === verifier) {
+      applied += (await LocalCredential.updateOne({ _id: held._id, source: { $exists: false } }, { $set: { source: 'lgrai', forOrgId: it.org } }).exec()).modifiedCount
+      continue
+    }
     await LocalCredential.updateOne(
       { identityId: it.iid, kind: it.kind },
       { $set: { verifier, tvAtSet: it.tv, setAt, source: 'lgrai', forOrgId: it.org, failures: 0 }, $unset: { nextAttemptAt: 1 } },
@@ -392,4 +430,285 @@ export async function credentialFeedPass(
   }
   if (applied) logger.info({ applied }, 'Applied local credentials from lgrai.app')
   return applied
+}
+
+// ── A PIN set at a server goes up (B39, FR-20.40) ───────────────────────────────────────────
+
+/*
+ * A person sets a PIN where they stand: on their lgrai.app account, or at the linked server, signed in with their
+ * password (`local-credentials.service.ts#setPin`). One set at the server goes UP, so that lgrai.app keeps it as it keeps
+ * one set on the account page and the credential feed delivers it to every server of the org, a replacement one
+ * included: its owner then signs in there at a till with the line cut.
+ *
+ * - ⚠ **Sealed as the ones sent down are** (`crypto/node-seal.ts`), never the PIN and never a verifier in the clear
+ *   (criterion 23): to lgrai.app's seal key, which lgrai.app's IDENTITY key vouches for (`CLOUD_SEAL_TYPE`, a statement
+ *   the server verifies with the identity keys built into its package, never a key it learned over the network, so a
+ *   TLS-inspecting proxy, FR-20.53, cannot put its own in), and bound to the server that sends it and to every clear
+ *   field of its item (`upAad`, apart from the feed's `credentialAad`).
+ * - lgrai.app's seal key is derived from its identity key (`cloudSealKey`): every pod holds the same one, and a new
+ *   identity key makes a new one, which the next round's statement names.
+ * - ⚠ **Only a PIN.** A local password is lgrai.app's to set, and only its feed writes one on a server: lgrai.app refuses
+ *   a password sent up (`password_from_cloud`), and the server sends none.
+ * - lgrai.app takes it only from a server that is the org's HOME, for a person active there with an active membership,
+ *   at the person's current `tokenVersion`; newest wins against what it holds (a removal included). It writes the
+ *   person's credential (`OnpremCredential`, node state), never the org's data.
+ * - A PIN removed at the server goes up as a removal (`sealed: null`), or the feed would deliver it back.
+ * - ⚠ **The cloud's half is rolled before a server release carries this half.** A cloud without the routes answers 404:
+ *   the server says so (`cloud_too_old`, in its log and on the person's PIN card) and the PIN works on the server meanwhile.
+ */
+
+export const CLOUD_SEAL_TYPE = 'lgr-cloud-seal+jws'
+const UP_PAGE = 100
+const UP_ITEMS_MAX = 400
+/** Bun's argon2id is m=65536, t=2, p=1; a verifier far past that would make every sign-in at a till a denial of service. */
+const VERIFIER_SHAPE = /^\$argon2id\$v=19\$m=(\d{1,7}),t=(\d{1,2}),p=(\d{1,2})\$[A-Za-z0-9+/]+\$[A-Za-z0-9+/]+$/
+
+/** What a value sent up is bound to: the server that sends it, and every clear field of its item. */
+export const upAad = (nodeId: string, c: Omit<CredentialChange, 'sealed'>): string =>
+  `onprem-credential-up|${nodeId}|${c.iid}|${c.org}|${c.kind}|${c.tv}|${c.setAt}`
+
+let cloudKey: { kid: string; publicKey: string; privateKey: string } | undefined
+
+/** Global: its seal key, derived from its identity key. Null while it has none (Sign in with LGR is off too). */
+export function cloudSealKey(): { publicKey: string; privateKey: string } | null {
+  const issuer = idpIssuerKey()
+  if (!issuer.ok) return null
+  if (cloudKey?.kid === issuer.key.kid) return cloudKey
+  const ikm = issuer.key.privateKey.export({ format: 'der', type: 'pkcs8' }) as Buffer
+  const privateKey = Buffer.from(hkdfSync('sha256', ikm, 'lgr-cloud-seal', 'v1', 32)).toString('base64url')
+  const publicKey = sealPublicKeyOf(privateKey)
+  if (!publicKey) return null
+  cloudKey = { kid: issuer.key.kid, publicKey, privateKey }
+  return cloudKey
+}
+
+/** Global: its seal key, for this server, signed by its identity key. */
+export function cloudSealStatement(node: any, now = Date.now()): string {
+  requireGlobal()
+  const issuer = idpIssuerKey()
+  const key = cloudSealKey()
+  if (!issuer.ok || !key) throw new OnpremCredentialError(503, 'not_configured', 'lgrai.app cannot receive credentials now.')
+  return signJws(CLOUD_SEAL_TYPE, { v: 1, iss: 'lgrai.app', aud: String(node._id), seal: key.publicKey, iat: Math.floor(now / 1000) }, issuer.key)
+}
+
+/**
+ * The server: lgrai.app's seal key from its statement, when an identity key built into this package signed it for this
+ * server. Null otherwise. No clock is asked: a server's may be wrong, and an old statement names only a key that
+ * lgrai.app held.
+ */
+export function cloudSealOf(statement: unknown, nodeId: string, keys = acceptedIdpKeys()): string | null {
+  const v = verifyJws(statement, CLOUD_SEAL_TYPE, keys)
+  if (!v.ok) return null
+  const c = v.payload
+  return c?.v === 1 && c.iss === 'lgrai.app' && c.aud === nodeId && isSealPublicKey(c.seal) ? c.seal : null
+}
+
+export type UpOutcome = 'taken' | 'held' | 'kept_newer' | 'removed' | 'refused'
+export interface UpResult { outcome: UpOutcome; code?: string }
+
+/** Global: a page of PINs (and removals) a server sends up, one result per item in the order sent. */
+export async function receiveCredentials(node: any, items: readonly unknown[], now = new Date()): Promise<{ results: UpResult[] }> {
+  requireGlobal()
+  if (node.cloneAlarm?.at) {
+    throw new OnpremCredentialError(409, 'clone_alarm', 'Another machine is connected as this server: no credential is taken until an administrator registers the real one again.')
+  }
+  const key = cloudSealKey()
+  if (!key) throw new OnpremCredentialError(503, 'not_configured', 'lgrai.app cannot receive credentials now.')
+  const results: UpResult[] = []
+  for (const raw of items) results.push(await receiveOne(node, key, raw, now))
+  return { results }
+}
+
+async function receiveOne(node: any, key: { privateKey: string }, raw: unknown, now: Date): Promise<UpResult> {
+  const refuse = (code: string): UpResult => ({ outcome: 'refused', code })
+  if (!shapeOk(raw)) return refuse('malformed')
+  const it = raw
+  const nodeId = String(node._id)
+  // ⚠ Only a PIN: a local password is set here, and only the feed writes one on a server.
+  if (it.kind !== 'pin') return refuse('password_from_cloud')
+  if (!(node.orgIds ?? []).some((o: unknown) => String(o) === it.org) || (await homeOf(it.org, { fresh: true })).home !== nodeId) {
+    return refuse('org_not_on_node')
+  }
+  // A server's clock may run ahead: a PIN never wins by a date lgrai.app has not reached.
+  const at = new Date(Math.min(new Date(it.setAt).getTime(), now.getTime()))
+  const filter = { identityId: it.iid, orgId: it.org, kind: it.kind }
+  if (it.sealed === null) {
+    // The PIN set at `setAt` is gone, and so is anything older: a newer one, wherever it was set, still wins.
+    const r = await OnpremCredential.updateOne({ ...filter, removedAt: { $exists: false }, setAt: { $lte: at } }, { $set: { removedAt: at }, $unset: { verifier: 1 } }).exec()
+    return { outcome: r.modifiedCount ? 'removed' : 'kept_newer' }
+  }
+  const [person, member]: [any, unknown] = await Promise.all([
+    Identity.findById(it.iid, { tokenVersion: 1, isActive: 1 }).lean(),
+    User.exists({ identityId: it.iid, orgId: it.org, isActive: true }),
+  ])
+  if (!person || person.isActive === false) return refuse('person_unknown')
+  if (!member) return refuse('not_a_member')
+  // Set before a password change or a sign-out everywhere the server had not heard of yet: dead, so not kept.
+  if (it.tv !== (person.tokenVersion ?? 0)) return refuse('stale')
+  let verifier: unknown
+  try {
+    verifier = JSON.parse(openSealed(key.privateKey, it.sealed, upAad(nodeId, it)) ?? 'null')?.verifier
+  } catch {
+    verifier = undefined
+  }
+  if (typeof verifier !== 'string') return refuse('unopened')
+  const shape = VERIFIER_SHAPE.exec(verifier)
+  if (!shape || Number(shape[1]) > 262_144 || Number(shape[2]) > 10 || Number(shape[3]) > 8) return refuse('not_a_verifier')
+  const held: any = await OnpremCredential.findOne(filter, { setAt: 1, removedAt: 1, tvAtSet: 1 }).lean()
+  if (held) {
+    const last = Math.max(new Date(held.setAt).getTime(), held.removedAt ? new Date(held.removedAt).getTime() : 0)
+    if (last > at.getTime()) return { outcome: 'kept_newer' }
+    if (!held.removedAt && last === at.getTime() && held.tvAtSet === it.tv) return { outcome: 'held' }
+  }
+  try {
+    // As the account page keeps one: the verifier, the version it was set at, when.
+    await OnpremCredential.updateOne(
+      { ...filter, setAt: { $lte: at }, $or: [{ removedAt: { $exists: false } }, { removedAt: { $lte: at } }] },
+      { $set: { verifier, tvAtSet: it.tv, setAt: at }, $unset: { removedAt: 1 } },
+      { upsert: true },
+    ).exec()
+    return { outcome: 'taken' }
+  } catch (e: any) {
+    // A newer one landed between the read and the write.
+    if (e?.code === 11000) return { outcome: 'kept_newer' }
+    throw e
+  }
+}
+
+export type UpRound = 'idle' | 'nothing' | 'unreachable' | 'cloud_too_old' | 'bad_seal' | 'refused' | 'sent'
+
+/** The orgs whose home is here that the person is a member of: lgrai.app keeps a PIN per org. */
+async function orgsHereOf(identityId: unknown): Promise<string[]> {
+  const orgIds = (await User.distinct('orgId', { identityId }).exec()).map(String)
+  const here: string[] = []
+  for (const orgId of orgIds) if (await isHomeHere(orgId)) here.push(orgId)
+  return here.sort()
+}
+
+let saidTooOld = false
+
+/** What the round learnt of lgrai.app, for the person's PIN card (`local-credentials.service.ts#pinCloudOf`). */
+async function sayCloud(cloud: UpRound, extra: Record<string, unknown> = {}): Promise<void> {
+  await NodeState.updateOne({ _id: CREDENTIAL_UP_STATE }, { $set: { 'value.cloud': cloud, 'value.at': new Date(), ...extra } }, { upsert: true }).exec()
+}
+
+/**
+ * The server's round, after the credential feed's: every PIN set here that lgrai.app has not answered for (`upAt` is not
+ * its `setAt`; a PIN set before B39 too), and every removal here, sent up sealed. A PIN of a person whose version moved
+ * past it is dead and never sent. One that did not open there (lgrai.app's key changed in between) goes again next round.
+ */
+export async function credentialUpPass(
+  token: { server: string; token: string },
+  now: Date,
+  fetchImpl: typeof fetch = fetch,
+): Promise<UpRound> {
+  const nodeId = config.node.id
+  if (nodeRole() !== 'master' || !nodeId) return 'idle'
+  const state: any = (await NodeState.findById(CREDENTIAL_UP_STATE).lean())?.value ?? {}
+  const removals: UpRemoval[] = (Array.isArray(state.removals) ? state.removals : []).slice(0, UP_PAGE)
+  const pins: any[] = await LocalCredential.find({ kind: 'pin', source: { $exists: false }, $expr: { $ne: ['$upAt', '$setAt'] } })
+    .select('+verifier').sort({ setAt: 1 }).limit(UP_PAGE).lean()
+  if (!pins.length && !removals.length) return 'nothing'
+
+  // What goes up, in the clear but for the seal. A dead PIN (its person's version moved past it) is never sent, and
+  // neither is one with no org here; each is set aside, so that it never holds a live one out of the round's page.
+  type Sent = { pin?: any; removal?: UpRemoval }
+  const planned: Array<{ clear: Omit<CredentialChange, 'sealed'>; from: Sent }> = []
+  for (const pin of pins) {
+    const person: any = await Identity.findById(pin.identityId, { tokenVersion: 1, isActive: 1 }).lean()
+    const orgs = person ? await orgsHereOf(pin.identityId) : []
+    const dead = !person || person.isActive === false || pin.tvAtSet !== (person.tokenVersion ?? 0) ? 'stale' : !orgs.length ? 'no_org' : null
+    if (dead) {
+      await LocalCredential.updateOne({ _id: pin._id, setAt: pin.setAt, source: { $exists: false } }, { $set: { upAt: pin.setAt, upRefused: dead } }).exec()
+      continue
+    }
+    for (const org of orgs) {
+      planned.push({ clear: { iid: String(pin.identityId), org, kind: 'pin', tv: pin.tvAtSet ?? 0, setAt: new Date(pin.setAt).toISOString() }, from: { pin } })
+    }
+  }
+  for (const removal of removals) {
+    for (const org of await orgsHereOf(removal.iid)) planned.push({ clear: { iid: removal.iid, org, kind: 'pin', tv: 0, setAt: removal.setAt }, from: { removal } })
+  }
+  if (!planned.length) {
+    // A removal of a person with no org here any more has nothing to tell.
+    if (removals.length) await NodeState.updateOne({ _id: CREDENTIAL_UP_STATE }, { $pull: { 'value.removals': { $in: removals } } }).exec()
+    return 'nothing'
+  }
+  // What the route takes at once; a PIN or a removal cut from this round goes whole in the next.
+  const cut = new Set<unknown>(planned.slice(UP_ITEMS_MAX).map(p => p.from.pin ?? p.from.removal))
+  planned.length = Math.min(planned.length, UP_ITEMS_MAX)
+
+  const headers = { authorization: `Bearer ${token.token}`, 'content-type': 'application/json' }
+  const ask = (path: string, init: RequestInit = {}) =>
+    fetchWithTimeout(new URL(path, token.server), { ...init, headers }, { timeoutMs: 20_000, fetchImpl }).catch((err: unknown) => {
+      logger.info({ err: String((err as Error)?.message ?? err) }, 'lgrai.app could not be reached for the PINs set here; they wait')
+      return null
+    })
+  const tooOld = async (): Promise<UpRound> => {
+    if (!saidTooOld) logger.warn('lgrai.app does not keep a PIN set at a server yet (it has no route for one): each PIN set here works on this server only, until lgrai.app is updated')
+    saidTooOld = true
+    await sayCloud('cloud_too_old')
+    return 'cloud_too_old'
+  }
+
+  const sealRes = await ask('/api/node/v1/credential-seal')
+  if (!sealRes) return 'unreachable'
+  if (sealRes.status === 404) return tooOld()
+  if (!sealRes.ok) {
+    logger.warn({ status: sealRes.status }, 'lgrai.app did not give its seal key this round; PINs set here wait')
+    return 'unreachable'
+  }
+  const cloudSeal = cloudSealOf((await sealRes.json().catch(() => /* not JSON: no statement, so no key */ ({})))?.statement, nodeId)
+  if (!cloudSeal) {
+    logger.warn('lgrai.app\'s seal key is not signed by an identity key this server knows; no PIN goes up')
+    await sayCloud('bad_seal')
+    return 'bad_seal'
+  }
+
+  const from = planned.map(p => p.from)
+  const items: CredentialChange[] = planned.map(({ clear, from: f }) => ({
+    ...clear,
+    sealed: f.pin ? sealTo(cloudSeal, JSON.stringify({ verifier: f.pin.verifier }), upAad(nodeId, clear)) : null,
+  }))
+  const res = await ask('/api/node/v1/credentials', { method: 'POST', body: JSON.stringify({ items }) })
+  if (!res) return 'unreachable'
+  if (res.status === 404) return tooOld()
+  const body: any = await res.json().catch(() => /* not JSON: no results, said below */ ({}))
+  if (!res.ok || !Array.isArray(body?.results)) {
+    logger.warn({ status: res.status, code: body?.code }, 'lgrai.app refused the PINs set here this round')
+    await sayCloud('refused', { 'value.code': typeof body?.code === 'string' ? body.code : null })
+    return 'refused'
+  }
+  saidTooOld = false
+
+  // A PIN is answered for once every item of it has an answer that holds (one that did not open goes again).
+  const again = new Set<unknown>()
+  const refusedFor = new Map<unknown, string>()
+  const tookIt = new Set<unknown>()
+  const removalsAgain = new Set<UpRemoval>()
+  from.forEach((f, i) => {
+    const r = body.results[i]
+    const retry = !r || (r.outcome === 'refused' && r.code === 'unopened')
+    if (f.pin) {
+      if (retry) again.add(f.pin)
+      else if (r.outcome !== 'refused') tookIt.add(f.pin)
+      else if (!refusedFor.has(f.pin)) refusedFor.set(f.pin, String(r.code ?? 'refused'))
+    } else if (f.removal && retry) removalsAgain.add(f.removal)
+  })
+  for (const pin of new Set(from.map(f => f.pin).filter(Boolean))) {
+    if (again.has(pin) || cut.has(pin)) continue
+    // Refused only when no org of it took it.
+    const why = tookIt.has(pin) ? undefined : refusedFor.get(pin)
+    if (why) logger.warn({ identityId: String(pin.identityId), code: why }, 'lgrai.app refused a PIN set here; it works on this server only')
+    // Only the PIN as read: one set again during the round goes up next round.
+    await LocalCredential.updateOne(
+      { _id: pin._id, setAt: pin.setAt, source: { $exists: false } },
+      why ? { $set: { upAt: pin.setAt, upRefused: why } } : { $set: { upAt: pin.setAt }, $unset: { upRefused: 1 } },
+    ).exec()
+  }
+  // A removal of a person with no org here any more has nothing to tell: it goes too.
+  const answered = removals.filter(r => !removalsAgain.has(r) && !cut.has(r))
+  if (answered.length) await NodeState.updateOne({ _id: CREDENTIAL_UP_STATE }, { $pull: { 'value.removals': { $in: answered } } }).exec()
+  await sayCloud('sent')
+  return 'sent'
 }

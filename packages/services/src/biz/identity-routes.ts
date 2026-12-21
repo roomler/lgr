@@ -31,6 +31,8 @@ const IDENTITY_ROUTES = new Set<string>([
   'GET /api/auth/onprem',
   'PUT /api/auth/onprem/:org/:kind',
   'DELETE /api/auth/onprem/:org/:kind',
+  // #1444: the code that proves one for a person with no password, mailed to their own address.
+  'POST /api/auth/onprem/code',
 ])
 
 export function isIdentityRoute(method: unknown, route: unknown): boolean {

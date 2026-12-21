@@ -16,7 +16,7 @@ paths:
 
 # Rules and traps: Access: people, orgs, sessions, roles: A proof or a change of an address
 
-Part of [`access.md`](../access.md), the rule of its area: a proof or a change of a person's address (`addressTurns`), activation, reset and invitation codes, codes as credentials, restores of people, a proven address's credentials, a person's change of their own address, the reset-link, "Add now" and IdP code limits
+Part of [`access.md`](../access.md), the rule of its area: a proof or a change of a person's address (`addressTurns`), activation, reset and invitation codes, codes as credentials, restores of people, a proven address's credentials, a person's change of their own address, the reset-link, "Add now" and IdP code limits, the code an on-prem credential takes without a password
 The #1411 section stands here as it stood in [`access.md`](../access.md) until #1426 moved it whole, to keep that file under its size. Why each one exists: [`docs/history/access.md`](../../../docs/history/access.md).
 
 ## A mailed link that proves the address ends every credential set before it (#1411)
@@ -169,3 +169,15 @@ The #1411 section stands here as it stood in [`access.md`](../access.md) until #
   administrator only while the person works in ONE org, to `support@lgrai.app` for two or more (an administrator of
   one is refused `identity_shared`); its `details.orgs` is the person's own count (F-4). ⚠ An address in a
   `vue-i18n` message is written `support{'@'}lgrai.app`: a bare `@` starts a linked message.
+
+## An on-prem credential without a password takes a mailed code (#1444)
+
+- ⚠ **A person with no password proves an on-prem credential with a code mailed to their PROVEN address, never with a
+  session alone** (#1444, `identity/onprem-code.service.ts`): a provider-only person's stolen session otherwise set a
+  lasting way into the org's server. `POST /auth/onprem/code` mails it (409 `confirm_current_address` for an unproven
+  address, before anything is mailed; 409 `password_proves` for a person with a password, whose password proves it),
+  and `PUT /auth/onprem/:org/:kind { secret, code }` redeems it after every other check, so a refused PIN spends no
+  code. The code is B40's kind: 8 characters, an HMAC under `lgr-onprem-credential/1`, 15 minutes, five tries
+  (`code_attempts`), only the newest open, three a person in 15 minutes (`code_limit`), bound to the person, the
+  address and their `tokenVersion`; an `AuthToken` of purpose `onprem_credential`, in no answer and no log
+  (`log: false`). A new route that sets a credential of the person's from a session asks the password, or this code.

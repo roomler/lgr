@@ -243,6 +243,13 @@ export function credentialRefusal(code: string | null | undefined, hasOrgSession
     case 'pin_rule': return text('account.pin.rule')
     case 'password_rule': return text('account.onprem.passwordRule')
     case 'too_many_attempts': return text('account.onprem.tooMany')
+    // #1444: a person with no password proves it with a code mailed to their proven address.
+    case 'code_required': return text('account.onprem.codeRequired')
+    case 'wrong_code': return text('account.onprem.wrongCode')
+    case 'code_spent': return text('account.onprem.codeSpent')
+    case 'code_attempts': return text('account.onprem.codeAttempts')
+    case 'code_limit': return text('account.onprem.codeLimit')
+    case 'confirm_current_address': return { textKey: 'account.onprem.confirmAddress', resetLink: true }
     default: return text('account.onprem.failed')
   }
 }

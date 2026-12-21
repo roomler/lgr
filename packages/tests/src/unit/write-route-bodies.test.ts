@@ -26,6 +26,7 @@ const READS_NO_BODY: Record<string, string> = {
   'POST /api/auth/oauth-code/redeem': 'the code is in the query string',
   'POST /api/auth/logout': 'it ends the session the request carries',
   'POST /api/auth/invitations/:inviteId/mail': 'the invitation is in the path and the person in the session (#1411 mend 4)',
+  'POST /api/auth/onprem/code': 'the person is the session\'s, and the code goes to their own address (#1444)',
   'POST /api/auth/refresh': 'the refresh token is its cookie and the session its bearer',
   'POST /api/invite/:code/accept': 'the invite is the URL\'s code, the person the session',
   'POST /api/stripe/portal': 'it opens the billing portal of the session\'s org',

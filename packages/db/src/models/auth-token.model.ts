@@ -6,7 +6,8 @@ import { replicate } from '../replication/declare.js'
  * activation of a person who registered through a server's invitation and has no membership yet. B40
  * (mend 4): the one-time confirmation of a member's invitation, a short code mailed to the invited address at
  * the moment the person accepts it (`identity/member-confirmation.service.ts`). #1426: the code a person's change of their
- * own address mails to the NEW address (`identity/address-change.service.ts`).
+ * own address mails to the NEW address (`identity/address-change.service.ts`). #1444: the code a person with no password
+ * proves their address with before they set an on-prem credential (`identity/onprem-code.service.ts`).
  *
  * Global like `Identity` (no `tenantPlugin`, no `orgId`): it belongs to a person, not an org.
  *
@@ -16,7 +17,7 @@ import { replicate } from '../replication/declare.js'
  * password. Redemption is a conditional `findOneAndUpdate` on `usedAt: null` (the `OAuthHandoff`
  * pattern), so two simultaneous redeems of one link cannot both succeed.
  */
-export type AuthTokenPurpose = 'password_reset' | 'identity_activation' | 'member_confirmation' | 'email_change'
+export type AuthTokenPurpose = 'password_reset' | 'identity_activation' | 'member_confirmation' | 'email_change' | 'onprem_credential'
 
 export interface IAuthToken extends Document {
   _id: Types.ObjectId
@@ -40,6 +41,7 @@ export interface IAuthToken extends Document {
    * own session's version, this and the person's to be one (F3). ⚠ A version, not a session: any session of the person
    * at that version confirms (mend 2, N1). `oldCodeHash`: the HMAC of the code mailed to the current address, which the
    * confirmation needs as well (F4); every request has one since mend 2, and a token without it moves nothing.
+   * #1444: an `onprem_credential` keeps `tv` too, the person's version when it was mailed; a move of it ends the code.
    */
   tv?: number
   oldCodeHash?: string
@@ -48,7 +50,8 @@ export interface IAuthToken extends Document {
   proposalId?: Types.ObjectId
   /**
    * How many wrong codes were tried against it (at most five): B40, a `member_confirmation`; #1411 (mend 2), an
-   * `identity_activation`, which is spent at the fifth (`auth.service.ts#activatePerson`); #1426, an `email_change`.
+   * `identity_activation`, which is spent at the fifth (`auth.service.ts#activatePerson`); #1426, an `email_change`; #1444,
+   * an `onprem_credential`.
    */
   attempts?: number
   /** B40 (mend 5), `member_confirmation` only: its place among the invitation's codes; only the newest is tried. */
@@ -61,7 +64,7 @@ export interface IAuthToken extends Document {
 
 const authTokenSchema = new Schema<IAuthToken>(
   {
-    purpose: { type: String, enum: ['password_reset', 'identity_activation', 'member_confirmation', 'email_change'], required: true },
+    purpose: { type: String, enum: ['password_reset', 'identity_activation', 'member_confirmation', 'email_change', 'onprem_credential'], required: true },
     identityId: { type: Schema.Types.ObjectId, ref: 'Identity', required: true },
     tokenHash: { type: String, required: true, unique: true },
     expiresAt: { type: Date, required: true },

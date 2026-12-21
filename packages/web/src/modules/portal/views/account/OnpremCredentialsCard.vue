@@ -56,6 +56,22 @@
               :rules="[required]"
               class="mb-2"
             />
+            <template v-else>
+              <p class="text-body-2 mb-2">{{ $t('account.onprem.codeHint') }}</p>
+              <div class="d-flex align-start ga-2 mb-2">
+                <v-text-field
+                  v-model="code"
+                  :label="$t('account.onprem.code')"
+                  autocomplete="one-time-code"
+                  :rules="[required]"
+                  data-testid="onprem-code"
+                />
+                <v-btn variant="tonal" class="mt-2" :loading="mailing" data-testid="onprem-ask-code" @click="askCode">
+                  {{ $t('account.onprem.askCode') }}
+                </v-btn>
+              </div>
+              <v-alert v-if="codeSent" type="info" variant="tonal" density="compact" class="mb-2">{{ codeSent }}</v-alert>
+            </template>
             <v-text-field
               v-model="secret"
               :label="editing.kind === 'password' ? $t('account.onprem.newPassword') : $t('account.pin.newPin')"
@@ -114,6 +130,9 @@ import { asksCurrentPassword, credentialRefusal, type CredentialRefusal } from '
  * B29: whether it asks for the current password comes from that answer, in a session in an org and
  * in none alike (`join-view.ts#asksCurrentPassword`), and so does what it says beside a refusal
  * (`#credentialRefusal`).
+ *
+ * #1444: a person with no password (one who signs in with Google only) proves it with a code mailed to their
+ * proven address instead (`POST /auth/onprem/code`), never with the session alone.
  */
 
 type Kind = 'password' | 'pin'
@@ -136,6 +155,9 @@ const dialog = ref(false)
 const editing = ref<{ org: OrgRow; kind: Kind } | null>(null)
 const formRef = ref()
 const current = ref('')
+const code = ref('')
+const mailing = ref(false)
+const codeSent = ref('')
 const secret = ref('')
 const confirm = ref('')
 const busy = ref(false)
@@ -167,7 +189,7 @@ const refusal = (err: unknown): CredentialRefusal => credentialRefusal(refusalCo
 
 function open(org: OrgRow, kind: Kind) {
   editing.value = { org, kind }
-  current.value = secret.value = confirm.value = ''
+  current.value = secret.value = confirm.value = code.value = codeSent.value = ''
   error.value = cardError.value = done.value = ''
   errorResetLink.value = false
   dialog.value = true
@@ -182,8 +204,12 @@ async function save() {
   errorResetLink.value = false
   try {
     const { org, kind } = editing.value
-    await httpClient.put(`/auth/onprem/${org.orgId}/${kind}`, { secret: secret.value, ...(current.value ? { currentPassword: current.value } : {}) })
-    current.value = secret.value = confirm.value = ''
+    await httpClient.put(`/auth/onprem/${org.orgId}/${kind}`, {
+      secret: secret.value,
+      ...(current.value ? { currentPassword: current.value } : {}),
+      ...(code.value ? { code: code.value } : {}),
+    })
+    current.value = secret.value = confirm.value = code.value = codeSent.value = ''
     dialog.value = false
     done.value = t('account.onprem.saved')
     await load()
@@ -193,6 +219,23 @@ async function save() {
     errorResetLink.value = said.resetLink
   } finally {
     busy.value = false
+  }
+}
+
+/** #1444: the code that proves it, mailed to the person's own address. */
+async function askCode() {
+  mailing.value = true
+  error.value = codeSent.value = ''
+  errorResetLink.value = false
+  try {
+    const { data } = await httpClient.post('/auth/onprem/code')
+    codeSent.value = t('account.onprem.codeSent', { email: data?.sentTo ?? '' })
+  } catch (err) {
+    const said = refusal(err)
+    error.value = t(said.textKey)
+    errorResetLink.value = said.resetLink
+  } finally {
+    mailing.value = false
   }
 }
 

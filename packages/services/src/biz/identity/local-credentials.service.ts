@@ -16,8 +16,9 @@
  * - **Invalidated by the person's `tokenVersion`.** A password change or a sign-out everywhere bumps
  *   it, and the next sign-in at the till must then use the password and set a PIN again.
  */
-import { Identity, LocalCredential, User, type IIdentity, type IUser } from 'db/models'
+import { Identity, LocalCredential, NodeState, User, type IIdentity, type IUser } from 'db/models'
 import { nodeRole } from 'config'
+import { isLinkedMaster } from '../node/link.js'
 import { endPinFamiliesOf } from './refresh-scope.js'
 import { verifyPassword } from './session.service.js'
 
@@ -110,6 +111,11 @@ function decoy(): Promise<string> {
  *
  * Every till's PIN session of the person stops refreshing (2026-12): their PIN families end here, and
  * a family begun on the old PIN would be refused anyway (`hasPin` with its `pinSetAt`).
+ *
+ * B39 (FR-20.40): on a linked server it goes up to lgrai.app at the next round, sealed
+ * (`onprem-credentials.service.ts#credentialUpPass`): no `source` and no `upAt` is what says so. ⚠ Only a PIN is set
+ * here. A local PASSWORD on a linked server is lgrai.app's to set and its feed's to write; no route here sets one, and
+ * lgrai.app refuses one sent up (`password_from_cloud`).
  */
 export async function setPin(identityId: string, password: string, pin: string): Promise<void> {
   requireMaster()
@@ -131,17 +137,54 @@ export async function setPin(identityId: string, password: string, pin: string):
   await LocalCredential.updateOne(
     { identityId: identity._id, kind: 'pin' },
     // ⚠ Set HERE now, even over one lgrai.app delivered: the credential feed must never remove it.
-    { $set: { verifier, tvAtSet: identity.tokenVersion ?? 0, failures: 0, setAt: new Date() }, $unset: { nextAttemptAt: 1, source: 1, forOrgId: 1 } },
+    { $set: { verifier, tvAtSet: identity.tokenVersion ?? 0, failures: 0, setAt: new Date() }, $unset: { nextAttemptAt: 1, source: 1, forOrgId: 1, upAt: 1, upRefused: 1 } },
     { upsert: true },
   ).exec()
   await endPinFamiliesOf(identity._id)
 }
 
-/** Remove the person's PIN here. Their tills' PIN sessions stop refreshing, as `setPin` says. */
+/**
+ * Remove the person's PIN here. Their tills' PIN sessions stop refreshing, as `setPin` says. B39: on a linked server a
+ * PIN lgrai.app may hold (one that went up, or one it delivered) is removed there too, at the next round
+ * (`onprem-credentials.service.ts#credentialUpPass`), or its feed would deliver it back.
+ */
 export async function removePin(identityId: string): Promise<void> {
   requireMaster()
-  await LocalCredential.deleteOne({ identityId, kind: 'pin' }).exec()
+  const gone: any = await LocalCredential.findOneAndDelete({ identityId, kind: 'pin' }, { projection: { setAt: 1, source: 1, upAt: 1 } }).lean().exec()
+  if (gone && isLinkedMaster() && (gone.source === 'lgrai' || gone.upAt)) {
+    const removal: UpRemoval = { iid: String(identityId), setAt: new Date(gone.setAt).toISOString() }
+    await NodeState.updateOne(
+      { _id: CREDENTIAL_UP_STATE },
+      { $push: { 'value.removals': { $each: [removal], $slice: -UP_REMOVALS_KEPT } } },
+      { upsert: true },
+    ).exec()
+  }
   await endPinFamiliesOf(identityId)
+}
+
+// ── What lgrai.app holds of it (B39) ────────────────────────────────────────────────────────
+
+/** `NodeState` of the round that sends PINs set here up to lgrai.app: what it last learnt, and the removals to tell. */
+export const CREDENTIAL_UP_STATE = 'credential-up'
+const UP_REMOVALS_KEPT = 1000
+export interface UpRemoval { iid: string; setAt: string }
+
+/**
+ * Whether lgrai.app holds the person's PIN, so that a replacement server receives it (B39): `held`; `pending` until the
+ * next round; `cloud_too_old` while lgrai.app has no route for it (it works on this server only); `refused` when
+ * lgrai.app would not take it; `not_linked` on a server no lgrai.app links to. Null without a PIN.
+ */
+export type PinCloud = 'held' | 'pending' | 'cloud_too_old' | 'refused' | 'not_linked'
+
+export async function pinCloudOf(identityId: string): Promise<PinCloud | null> {
+  requireMaster()
+  const cred: any = await LocalCredential.findOne({ identityId, kind: 'pin' }, { setAt: 1, source: 1, upAt: 1, upRefused: 1 }).lean().exec()
+  if (!cred) return null
+  if (!isLinkedMaster()) return 'not_linked'
+  if (cred.source === 'lgrai') return 'held'
+  if (cred.upAt && new Date(cred.upAt).getTime() === new Date(cred.setAt).getTime()) return cred.upRefused ? 'refused' : 'held'
+  const state: any = (await NodeState.findById(CREDENTIAL_UP_STATE, { 'value.cloud': 1 }).lean().exec())?.value
+  return state?.cloud === 'cloud_too_old' ? 'cloud_too_old' : 'pending'
 }
 
 /**

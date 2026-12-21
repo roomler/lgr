@@ -11,6 +11,7 @@ import {
   setOnpremCredential,
 } from 'services/biz/identity/onprem-credentials.service'
 import { hasGlobalPassword } from 'services/biz/identity/account.service'
+import { OnpremCodeError, mailOnpremCode } from 'services/biz/identity/onprem-code.service'
 import { clearLoginFailures, loginRetryAfterSeconds, recordLoginFailure } from 'services/biz/login-throttle.service'
 
 /**
@@ -27,7 +28,7 @@ const NOT_FOUND = { message: 'Not found' }
 const NOT_A_PERSON = { code: 'not_a_person', message: 'Sign in again: this session names no person.' }
 
 function failed(status: any, e: unknown) {
-  if (e instanceof OnpremCredentialError) return status(e.statusCode, { code: e.code, message: e.message })
+  if (e instanceof OnpremCredentialError || e instanceof OnpremCodeError) return status(e.statusCode, { code: e.code, message: e.message })
   throw e
 }
 
@@ -43,8 +44,23 @@ export const onpremCredentialsController = new Elysia({ prefix: '/auth/onprem' }
     return { orgs: await onpremServersOf(caller.iid), hasPassword: await hasGlobalPassword(caller.iid) }
   })
   /**
+   * #1444: a person with no password (one who signs in only with a provider) proves the credential they set below with a
+   * code mailed to their proven address, never with the session alone (`onprem-code.service.ts`).
+   */
+  .post('/code', async ({ user, person, headers, status }: any) => {
+    if (!bearerPresent(headers.authorization)) return status(401, BEARER_REQUIRED)
+    const caller = callerOf(user, person)
+    if (!caller?.iid) return status(401, NOT_A_PERSON)
+    try {
+      return await mailOnpremCode(caller.iid)
+    } catch (e) {
+      return failed(status, e)
+    }
+  })
+  /**
    * Set or change one. The person's password proves it (and wrong ones count against the sign-in
-   * throttle, as a password change's do: a stolen session must not be a way to guess it).
+   * throttle, as a password change's do: a stolen session must not be a way to guess it); #1444, a
+   * person with none proves it with the mailed code (`code`).
    */
   .put(
     '/:org/:kind',
@@ -65,6 +81,7 @@ export const onpremCredentialsController = new Elysia({ prefix: '/auth/onprem' }
           kind: params.kind,
           secret: body.secret,
           currentPassword: body.currentPassword,
+          code: body.code,
         })
         await clearLoginFailures(attempt).catch(() => undefined)
         return { set: true, setAt }
@@ -77,6 +94,8 @@ export const onpremCredentialsController = new Elysia({ prefix: '/auth/onprem' }
       body: t.Object({
         secret: t.String({ minLength: 1, maxLength: 256 }),
         currentPassword: t.Optional(t.String({ maxLength: 256 })),
+        // #1444: the code mailed to a person with no password (`POST /code`).
+        code: t.Optional(t.String({ maxLength: 32 })),
       }),
     },
   )

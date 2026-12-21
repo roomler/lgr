@@ -777,3 +777,27 @@ The third review held; its fix-soon items landed before the merge.
   the confirmation's password hash is refused by the transaction's own filter.
 - Tests: `own-address-change.flow.test.ts` R1-R3, R4, R5 (a password change proved against the password the move
   replaced sets nothing), F-2/F-3, F-4, F-5.
+
+## An on-prem credential without a password takes a mailed code (2026-12-21, #1444)
+
+#1430's second review found it, and it predates #1430 (B29): `setOnpremCredential` checked the password only when the
+person had one, and `hasOwnCredential` passes a verified provider link, so a person who signs in only with Google set
+an on-prem password or PIN for an org's server with a session alone. A stolen session therefore left a lasting way into
+that org's server, until the person's version moved or their address turned. Built with B39 (#1108) in one change.
+- ⚠ **A person with no password proves an on-prem credential with a code mailed to their PROVEN address, never with a
+  session alone** (#1444, `identity/onprem-code.service.ts`): a provider-only person's stolen session otherwise set a
+  lasting way into the org's server. `POST /auth/onprem/code` mails it (409 `confirm_current_address` for an unproven
+  address, before anything is mailed; 409 `password_proves` for a person with a password, whose password proves it),
+  and `PUT /auth/onprem/:org/:kind { secret, code }` redeems it after every other check, so a refused PIN spends no
+  code. The code is B40's kind: 8 characters, an HMAC under `lgr-onprem-credential/1`, 15 minutes, five tries
+  (`code_attempts`), only the newest open, three a person in 15 minutes (`code_limit`), bound to the person, the
+  address and their `tokenVersion`; an `AuthToken` of purpose `onprem_credential`, in no answer and no log
+  (`log: false`). A new route that sets a credential of the person's from a session asks the password, or this code.
+- An "issued in the last ten minutes" rule was not used: it cannot be read from `iat`, because `/auth/switch` mints a
+  fresh token from a stolen one.
+- The account page's card asks for the code in place of the password when `GET /auth/onprem` says `hasPassword: false`
+  (`OnpremCredentialsCard.vue`, "Email me a code"); its refusals are `join-view.ts#credentialRefusal`'s, in en, bg, de
+  and mk. `POST /auth/onprem/code` is an identity route (`identity-routes.ts`), as the card's other calls are.
+- Tests: `onprem-credentials.flow.test.ts`, describe "#1444": a stolen session alone refused and the code that works
+  once; an unproven address that gets no code; the newest code only, five tries, three a quarter of an hour, and a move
+  of the version that ends it.

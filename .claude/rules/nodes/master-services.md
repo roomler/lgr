@@ -223,3 +223,32 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   there needs the same care: `identity-feed.flow` scans for hash and token shapes.
 
 - `NodeState` (`node_state`): a master's own small records by name. No `orgId`, so never bundled.
+
+## A PIN set at a server goes up (2026-12-21, FR-20.40, B39, #1108)
+
+- ⚠ **A PIN set at a linked server goes UP sealed, never as the PIN or a verifier in the clear** (criterion 23):
+  `onprem-credentials.service.ts#credentialUpPass`, run by the identity feed's tick before the credential feed, seals
+  each to lgrai.app's seal key (`cloudSealKey`, derived from its identity key) and binds it to the server and every
+  clear field of its item (`upAad`, apart from the feed's `credentialAad`). The server takes that key only from a
+  statement an identity key built into its package signed for it (`CLOUD_SEAL_TYPE`, `cloudSealOf`): a
+  TLS-inspecting proxy that answers with a key of its own gets `bad_seal`, and nothing goes up.
+- ⚠ **Only a PIN goes up.** A local password on a linked server is lgrai.app's to set, and only its feed writes one:
+  no route at the server sets one, the round sends none, and lgrai.app refuses one sent up (`password_from_cloud`).
+- lgrai.app keeps it as its account page keeps one (`OnpremCredential`, one per org of the person on the server: the
+  person's credential, node state, never the org's data), only from the org's HOME server (`org_not_on_node`), for an
+  active person with an active membership (`person_unknown`, `not_a_member`), at the person's current
+  `tokenVersion` (`stale`), and only an argon2id verifier within bounds (`not_a_verifier`). Newest wins against
+  what it holds, a removal included; a date ahead of lgrai.app's clock counts as now. The credential feed then
+  delivers it to every server of the org, so a replacement server receives it.
+- ⚠ **The cloud's half is rolled before a server release carries the server's half.** A cloud without
+  `GET /node/v1/credential-seal` and `POST /node/v1/credentials` answers 404: the server says so (`cloud_too_old`,
+  logged once, and on the person's PIN card through `GET /auth/local/pin`'s `cloud`), and the PIN works on the server
+  meanwhile. Neither route answers 404 of its own.
+- A PIN set at the server goes up until lgrai.app answers for it (`LocalCredential.upAt` is its `setAt`; a PIN set
+  before B39 has none, so it goes up once). One that did not open there goes again next round; one refused for good
+  keeps `upRefused`, and a dead one (its person's version moved) is set aside unsent. The feed's delivery of the same
+  PIN back (same `setAt`, version and verifier) makes it `source: 'lgrai'` and keeps its failure streak
+  (`applyCredentialChanges`). A PIN removed at the server goes up as a removal (`sealed: null`, kept in `NodeState`
+  `credential-up` until answered), or the daily full pass would deliver it back.
+- Known limit: a PIN lgrai.app refuses for good (a person it does not know, a membership it does not hold) stays on
+  its server until set again, and the card says `refused`.

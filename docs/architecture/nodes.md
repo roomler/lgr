@@ -1162,8 +1162,8 @@ When a shop's internet is down, its people sign in to their master with a local 
 till with their operator code and a PIN. They set both on their lgrai.app account (*Servers in your
 shops*), before the org moves too.
 - **Global keeps only an argon2id verifier** (`OnpremCredential`, node state: no backup carries
-  one). It is set with the person's own password, and a local password equal to the lgrai.app one
-  is refused. A PIN needs an operator code in that org. Removing one leaves a tombstone, so the
+  one). It is set with the person's own password (a person with none proves it with a code mailed
+  to their proven address, #1444), and a local password equal to the lgrai.app one is refused. A PIN needs an operator code in that org. Removing one leaves a tombstone, so the
   master hears of it.
 - **The master's seal key.** The master's API makes an X25519 key once and keeps it in
   `node_state`. It puts the public half in `state/seal-pub.json`, and the supervisor signs that into
@@ -1186,6 +1186,12 @@ shops*), before the org moves too.
   kind: the newer wins, and the feed never removes one set on the master itself.
 - **Ended** by a `tokenVersion` bump or a deactivation on lgrai.app: there at once, and on the master
   when the identity feed brings it (`dropDeadCredentials`).
+- **A PIN set at the master goes up** (B39). The master asks `GET /api/node/v1/credential-seal` for lgrai.app's seal
+  key, signed by lgrai.app's identity key, which it verifies with the keys built into its package, and sends each PIN
+  set there (and each removal) with `POST /api/node/v1/credentials`, sealed to that key. lgrai.app keeps it as one set
+  on the account page, for each org of the person whose home is that master, and the feed delivers it to every server
+  of the org, a replacement one included. Only a PIN: a local password is lgrai.app's to set. A cloud without the
+  routes answers 404, and the master says so and keeps the PIN.
 
 ## The mirror (FR-20.61–FR-20.66)
 

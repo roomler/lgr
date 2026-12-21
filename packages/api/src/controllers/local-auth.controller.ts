@@ -4,7 +4,7 @@ import { Org } from 'db/models'
 import { accessAnswerFor } from 'services/biz/access/live'
 import { orgWarehouseOf, roleDisplayOfMember } from 'services/biz/identity/session.service'
 import {
-  LocalCredentialError, hasPin, pinSignIn, removePin, setPin, PIN_MAX, PIN_MIN,
+  LocalCredentialError, hasPin, pinCloudOf, pinSignIn, removePin, setPin, PIN_MAX, PIN_MIN,
 } from 'services/biz/identity/local-credentials.service'
 import { pinScope } from 'services/biz/identity/refresh-scope'
 import { AuthService } from '../auth/auth.service.js'
@@ -23,7 +23,9 @@ import { PIN_SESSION_TTL_SECONDS, pinSession, tillOf } from '../auth/till.js'
  *   (`amr: ['pin']`, `pinScopeRefusal`).
  * - It begins a PIN family of refresh tokens (2026-12, `refresh-scope.ts`): the till keeps the session
  *   going, a PIN session at a time, at this till only, while the PIN it proved is the person's.
- * - The PIN itself is set by its person, signed in with the password (`PUT /pin`).
+ * - The PIN itself is set by its person, signed in with the password (`PUT /pin`). B39: on a linked server it goes up
+ *   to lgrai.app, sealed, at the next round, and `cloud` says whether lgrai.app holds it (`pinCloudOf`). A local
+ *   PASSWORD is never set here: on a linked server it is lgrai.app's, and only its feed writes one.
  */
 const NOT_FOUND = { code: 'not_found', message: 'Not found.' }
 
@@ -85,7 +87,9 @@ export const localAuthController = new Elysia({ prefix: '/auth/local' })
     if (nodeRole() !== 'master') return status(404, NOT_FOUND)
     if (!user) return status(401, { message: 'Unauthorized' })
     if (!user.iid) return { set: false }
-    return { set: await hasPin(user.iid) }
+    const set = await hasPin(user.iid)
+    // B39: whether lgrai.app holds it too, so that a replacement server receives it.
+    return { set, ...(set ? { cloud: await pinCloudOf(user.iid) } : {}) }
   }, { isSignIn: true })
   /** Set or change the signed-in person's PIN. The password proves it, and a PIN session may not. */
   .put('/pin', async ({ user, body, status }) => {
@@ -95,7 +99,7 @@ export const localAuthController = new Elysia({ prefix: '/auth/local' })
     if (!user.iid) return status(409, { code: 'not_a_person', message: 'Sign in again before setting a PIN.' })
     try {
       await setPin(user.iid, body.password, body.pin)
-      return { set: true }
+      return { set: true, cloud: await pinCloudOf(user.iid) }
     } catch (e) {
       if (!(e instanceof LocalCredentialError)) throw e
       return status(e.statusCode as any, { code: e.code, message: e.message })

@@ -5,6 +5,7 @@
       <p class="text-body-2 text-medium-emphasis mb-4">{{ $t('account.pin.description') }}</p>
       <v-alert v-if="isSet" type="success" variant="tonal" density="compact" class="mb-4" data-testid="till-pin-set">
         {{ $t('account.pin.isSet') }}
+        <div v-if="cloudKey" class="text-caption mt-1" data-testid="till-pin-cloud">{{ $t(cloudKey) }}</div>
       </v-alert>
       <v-form ref="formRef" @submit.prevent="save">
         <v-text-field
@@ -51,7 +52,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { refusalCode } from 'ui-shared/session/useOrgSession'
@@ -60,11 +61,15 @@ import { refusalCode } from 'ui-shared/session/useOrgSession'
  * The person's till PIN for this server (FR-20.40, plan step P1-5b). Shown on an on-prem master
  * only: everywhere else `/auth/local/pin` answers 404 and the card does not appear. Setting it
  * takes the password; a password change ends it (the account view remounts this card).
+ *
+ * B39: on a server linked to lgrai.app a PIN set here goes up to it, sealed, so that a replacement server receives it;
+ * the card says whether lgrai.app holds it (`cloud`, `local-credentials.service.ts#pinCloudOf`).
  */
 
 const { t } = useI18n()
 const available = ref(false)
 const isSet = ref(false)
+const cloud = ref<string | null>(null)
 const formRef = ref()
 const password = ref('')
 const pin = ref('')
@@ -72,6 +77,14 @@ const confirm = ref('')
 const busy = ref(false)
 const error = ref('')
 const done = ref('')
+
+const CLOUD_KEYS: Record<string, string> = {
+  held: 'account.pin.cloudHeld',
+  pending: 'account.pin.cloudPending',
+  cloud_too_old: 'account.pin.cloudTooOld',
+  refused: 'account.pin.cloudRefused',
+}
+const cloudKey = computed(() => (isSet.value && cloud.value ? CLOUD_KEYS[cloud.value] : undefined))
 
 const required = (v: string) => !!v || t('validation.required')
 const digits = (v: string) => /^\d{6,12}$/.test(v ?? '') || t('account.pin.rule')
@@ -82,6 +95,7 @@ async function load() {
     const { data } = await httpClient.get('/auth/local/pin')
     available.value = true
     isSet.value = !!data.set
+    cloud.value = typeof data.cloud === 'string' ? data.cloud : null
   } catch {
     available.value = false
   }
@@ -101,7 +115,8 @@ async function save() {
   busy.value = true
   error.value = done.value = ''
   try {
-    await httpClient.put('/auth/local/pin', { password: password.value, pin: pin.value })
+    const { data } = await httpClient.put('/auth/local/pin', { password: password.value, pin: pin.value })
+    cloud.value = typeof data?.cloud === 'string' ? data.cloud : null
     password.value = pin.value = confirm.value = ''
     formRef.value.resetValidation()
     isSet.value = true
