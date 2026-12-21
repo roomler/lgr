@@ -79,8 +79,8 @@ export interface MigrationContext {
    * B51: set with `since`: the filter of what was written since, to merge into the step's own: the time field the step
    * names (`updatedAt` when it names none) from `since` on, OR an `_id` built from `since` on. The second catches an
    * insert of the version before that stamped no time field (a raw driver insert): its `ObjectId` was stamped as the
-   * document was built. Both are indexed, so the database takes each by its index. An update that stamps nothing is
-   * caught by neither: see `runner.ts#WRITE_LAG_MS`.
+   * document was built (a string `_id` carries no time, and is not caught). Both are indexed, so the database takes each
+   * by its index. An update that stamps nothing is caught by neither: see `runner.ts#WRITE_LAG_MS`.
    */
   sinceFilter?: (field?: string) => Record<string, unknown>
 }

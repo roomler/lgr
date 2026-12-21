@@ -2127,6 +2127,7 @@
         "sellingPrice": "Продажна цена",
         "sentAt": "Изпратено на",
         "sequencePrefix": "Префикс на номера",
+        "serverHeldAt": "Държано от сървъра по TCP от",
         "sessionNumber": "Сесия №",
         "settings": "Настройки",
         "shippingAddress": "Адрес за доставка",

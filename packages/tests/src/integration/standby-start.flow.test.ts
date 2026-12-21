@@ -6,16 +6,20 @@
  * Proven on the database itself, by its change stream from before the start to after the stop: the standby writes
  * nothing (the database holds no marked step to run), builds no index and no collection, starts no scheduler (so takes
  * no lease), opens no device and accepts no bridge. And by what it answers: its status says standby, its version and a
- * check of itself that passed, and a step that waits and is not marked fails that check and is never run.
+ * check of itself that passed, and a step that waits and is not marked fails that check and is never run; so does a
+ * declared index missing over documents, which its serve would build with no bound (B51 mend 1).
  *
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { createServer, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { MongoMemoryReplSet } from 'mongodb-memory-server'
 import { mongoose } from 'db/connection'
+import { declaredIndexSpecs } from 'db/indexes/verify'
+import { Org } from 'db/models'
 import { checksumOf, COLLECTION } from 'migrations/runner'
 import { MIGRATIONS } from 'migrations/registry'
 import { startNode, startReplSet, type Node } from '../two-node/harness'
@@ -46,13 +50,27 @@ afterAll(async () => {
   rmSync(scratch, { recursive: true, force: true })
 })
 
-/** A database as the version before left it: its migrations recorded (but `missing`), and an org. */
-async function versionBefore(name: string, missing: string[] = []): Promise<void> {
+/**
+ * A database as the version before left it: its migrations recorded (but `missing`), and an org, with the indexes its
+ * model declares (as the version before built them), unless `indexes: false`: one this version's serve would build.
+ */
+async function versionBefore(name: string, missing: string[] = [], o: { indexes?: boolean } = {}): Promise<void> {
   const db = client.db(name)
   await db.collection(COLLECTION).insertMany(MIGRATIONS.filter(m => !missing.includes(m.id)).map(m => ({
     _id: m.id as any, description: m.description, appliedAt: new Date(), durationMs: 1, appVersion: '9.9.8', checksum: checksumOf(m),
   })))
   await db.collection('orgs').insertOne({ _id: new ObjectId(), name: 'Standby Shop', slug: 'standby-shop', createdAt: new Date(), updatedAt: new Date() })
+  if (o.indexes !== false) await db.collection('orgs').createIndexes(declaredIndexSpecs(Org) as any)
+}
+
+/** Each collection's index names, sorted. */
+async function indexesOf(name: string): Promise<Record<string, string[]>> {
+  const db = client.db(name)
+  const out: Record<string, string[]> = {}
+  for (const c of (await db.listCollections({}, { nameOnly: true }).toArray()).map(c => c.name).sort()) {
+    out[c] = (await db.collection(c).indexes()).map(i => String(i.name)).sort()
+  }
+  return out
 }
 
 /** Every change the database records from now until `stop()`: a write, a collection or an index made. */
@@ -112,6 +130,7 @@ describe('B51: an API started as a standby', () => {
   test('connected, it builds no index, starts no scheduler, takes no lease, accepts no bridge, and writes nothing; its status and its check say so', async () => {
     const name = 'standby'
     await versionBefore(name)
+    const indexesBefore = await indexesOf(name)
     const changes = await watch(name)
     const socket = join(scratch, 'a.sock')
     const node = await standby(name, socket)
@@ -150,6 +169,8 @@ describe('B51: an API started as a standby', () => {
       expect(status.standby.check.models.read).toBeGreaterThan(50)
       // The org the version before wrote, read through this version's model.
       expect(status.standby.check.models.found).toBeGreaterThanOrEqual(1)
+      // Every declared index of a collection that holds documents is there: its serve builds none (B51 mend 1).
+      expect(status.standby.check.indexes).toEqual({ missing: [] })
       expect(status.migrations.standby).toMatchObject({ applied: [], caughtUp: [], waiting: [] })
       expect(status.schedulers).toEqual([])
       expect(status.indexes).toBeNull()
@@ -166,9 +187,7 @@ describe('B51: an API started as a standby', () => {
     const db = client.db(name)
     const collections = (await db.listCollections({}, { nameOnly: true }).toArray()).map(c => c.name).sort()
     expect(collections).toEqual([COLLECTION, 'orgs'])
-    for (const c of collections) {
-      expect({ c, indexes: (await db.collection(c).indexes()).map(i => i.name) }).toEqual({ c, indexes: ['_id_'] })
-    }
+    expect(await indexesOf(name)).toEqual(indexesBefore)
     expect(await db.collection(COLLECTION).countDocuments()).toBe(MIGRATIONS.length)
   }, 240_000)
 
@@ -195,25 +214,80 @@ describe('B51: an API started as a standby', () => {
     expect(await changes.stop()).toEqual([])
     expect(await client.db(name).collection(COLLECTION).findOne({ _id: last as any })).toBeNull()
   }, 240_000)
+
+  test('a declared index missing over documents, which no marked step built, fails its check: its serve would build it with no bound (row 7)', async () => {
+    const name = 'standby-index'
+    // The version before kept its org, and never built the index this version declares on it.
+    await versionBefore(name, [], { indexes: false })
+    const changes = await watch(name)
+    const socket = join(scratch, 'e.sock')
+    const node = await standby(name, socket)
+    let stopped = false
+    try {
+      const status = await (await control(socket, '/status')).json() as any
+      expect(status.standby.check.ok).toBe(false)
+      expect(status.standby.check.migrations.waiting).toEqual([])
+      expect(status.standby.check.indexes.missing).toEqual([{ model: 'Org', index: 'slug_1' }])
+      expect(status.standby.check.problems.join(' ')).toContain('Org slug_1')
+      expect(status.standby.check.problems.join(' ')).toContain('switched to by a restart')
+      await stopThrough(socket, node)
+      stopped = true
+    } finally {
+      if (!stopped) await node.stop()
+    }
+    // Read only: the check built nothing.
+    expect(await changes.stop()).toEqual([])
+    expect((await client.db(name).collection('orgs').indexes()).map(i => i.name)).toEqual(['_id_'])
+  }, 240_000)
 })
 
 /**
- * B51 step 3 (the design's step 10, row 10): the supervisor's word to serve, on the control socket, to a real master
- * started as a standby.
+ * B51 step 3 (the design's step 10, rows 10 and 94): the supervisor's word to serve, on the control socket. A real master
+ * started as a standby, beside a printer on the shop's network that the API before it held over TCP (a listener on
+ * loopback, which a server that is not a production one may reach: `fiscal/tcp-target.ts`), and a printer of an org
+ * whose home is another server.
  */
 describe('B51: told to serve', () => {
-  test('it serves at its word, with no scheduler started and no device opened before it; then its schedulers', async () => {
+  let printer: Server
+  let port = 0
+  let accepted = 0
+  const sockets: Socket[] = []
+  beforeAll(async () => {
+    printer = createServer(s => { accepted++; sockets.push(s); s.on('error', () => undefined) })
+    await new Promise<void>(resolve => printer.listen(0, '127.0.0.1', resolve))
+    port = (printer.address() as any).port
+  })
+  afterAll(async () => {
+    for (const s of sockets) s.destroy()
+    await new Promise<void>(resolve => printer.close(() => resolve()))
+  })
+
+  test('it serves at its word, with no scheduler started and no device opened before it; then its schedulers, and the printer it held is opened again', async () => {
     const name = 'standby-serve'
     await versionBefore(name)
     const db = client.db(name)
+    const here = new ObjectId()
+    const away = new ObjectId()
+    await db.collection('org_homes').insertMany([
+      { orgId: here, home: NODE_ID, epoch: 1, state: 'active', since: new Date() },
+      { orgId: away, home: 'master-anotherserver01', epoch: 1, state: 'active', since: new Date() },
+    ])
+    const tcp = (orgId: InstanceType<typeof ObjectId>, deviceNumber: string) => ({
+      _id: new ObjectId(), orgId, deviceNumber, name: deviceNumber, manufacturer: 'datecs', connectionType: 'tcp', connectionParams: { ip: '127.0.0.1', tcpPort: port },
+      warehouseId: new ObjectId(), status: 'online', isActive: true, serverHeldAt: new Date(Date.now() - 86_400_000), createdAt: new Date(), updatedAt: new Date(),
+    })
+    const held = tcp(here, 'DT000001')
+    const theirs = tcp(away, 'DT000002')
+    await db.collection('fiscaldevices').insertMany([held, theirs])
     const socket = join(scratch, 'c.sock')
-    const node = await standby(name, socket)
+    const node = await standby(name, socket, { NODE_ENV: 'test', FISCAL_TCP_ALLOW_LOOPBACK: '1' })
     let stopped = false
     try {
       expect((await fetch(`${node.url}/api/auth/me`, { headers: FRONT })).status).toBe(503)
       await Bun.sleep(1500)
       const before = await (await control(socket, '/status')).json() as any
       expect(before.schedulers).toEqual([])
+      expect(accepted).toBe(0)
 
       const told = Date.now()
       const res = await control(socket, '/serve', { method: 'POST' })
@@ -225,20 +299,31 @@ describe('B51: told to serve', () => {
       expect(word).toMatchObject({ serving: true, version: VERSION, migrations: { applied: [], caughtUp: [] } })
       // Nothing started and nothing opened before the word: an API ended before it holds no device and runs no job.
       expect(word.atWord).toEqual({ schedulers: 0, devicesOpen: 0 })
+      // When it was told, the printer the server held is lost, so a sale waits for it; another home's is not touched.
+      const lost = await db.collection('fiscaldevices').findOne({ _id: held._id }) as any
+      expect(lost.bridgeLostAt.getTime()).toBeGreaterThanOrEqual(told - 1000)
+      expect((await db.collection('fiscaldevices').findOne({ _id: theirs._id }) as any).bridgeLostAt).toBeUndefined()
       // The indexes its standby built none of: built before the word.
       expect((await db.collection('fiscaldevices').indexes()).map(i => i.name)).toEqual(expect.arrayContaining(['orgId_1_deviceNumber_1']))
 
-      // After the word: it answers everything, its writers are given, its schedulers start.
+      // After the word: it answers everything, its writers are given, its schedulers start, the printer opens.
       expect((await fetch(`${node.url}/api/auth/me`, { headers: FRONT })).status).not.toBe(503)
       expect((await control(socket, '/migrations/release', { method: 'POST' })).status).toBe(200)
       let status: any
       for (let i = 0; i < 100; i++) {
         status = await (await control(socket, '/status')).json()
-        if (status.schedulers.length) break
+        const d = await db.collection('fiscaldevices').findOne({ _id: held._id }) as any
+        if (status.schedulers.length && d.lastCommunicationAt) break
         await Bun.sleep(100)
       }
       expect(status.standby).toBeUndefined()
       expect(status.schedulers.length).toBeGreaterThan(5)
+      // Another home's printer is never opened: given the time it would take, still the one connection.
+      await Bun.sleep(1500)
+      expect(accepted).toBe(1)
+      const opened = await db.collection('fiscaldevices').findOne({ _id: held._id }) as any
+      expect(opened.serverHeldAt).toBeInstanceOf(Date)
+      expect(opened.lastCommunicationAt.getTime()).toBeGreaterThanOrEqual(told)
       // Asked again: it serves.
       expect(await (await control(socket, '/serve', { method: 'POST' })).json()).toMatchObject({ serving: true })
       await stopThrough(socket, node)
@@ -252,6 +337,16 @@ describe('B51: told to serve', () => {
     const name = 'standby-serve-waits'
     const last = MIGRATIONS[MIGRATIONS.length - 1].id
     await versionBefore(name, [last])
+    // A printer the API before held over TCP, of an org whose home is here: a refused serve does not mark it lost.
+    const db = client.db(name)
+    const here = new ObjectId()
+    await db.collection('org_homes').insertOne({ orgId: here, home: NODE_ID, epoch: 1, state: 'active', since: new Date() })
+    const held = {
+      _id: new ObjectId(), orgId: here, deviceNumber: 'DT000003', name: 'DT000003', manufacturer: 'datecs', connectionType: 'tcp', connectionParams: { ip: '127.0.0.1', tcpPort: port },
+      warehouseId: new ObjectId(), status: 'online', isActive: true, serverHeldAt: new Date(Date.now() - 86_400_000), createdAt: new Date(), updatedAt: new Date(),
+    }
+    await db.collection('fiscaldevices').insertOne(held)
+    const connections = accepted
     const changes = await watch(name)
     const socket = join(scratch, 'd.sock')
     const node = await standby(name, socket)
@@ -273,15 +368,18 @@ describe('B51: told to serve', () => {
       if (!stopped) await node.stop()
     }
     expect(await changes.stop()).toEqual([])
+    expect((await db.collection('fiscaldevices').findOne({ _id: held._id }) as any).bridgeLostAt).toBeUndefined()
+    expect(accepted).toBe(connections)
   }, 240_000)
 
-  test('its order: the marked steps, the checks, the indexes, the writers, the word; only then what follows it', async () => {
+  test('its order: the marked steps, lost, the checks, the indexes, the writers, the word; only then what follows it', async () => {
     const said: string[] = []
     const log = { info: () => undefined, error: () => undefined }
     let following!: () => void
     const followed = new Promise<void>(resolve => { following = resolve })
     const steps = (fail?: string): ServeSteps => ({
-      migrate: async () => { said.push(`migrate ${isStandby()}`); return fail === 'waits' ? { applied: [], waiting: ['0099-x'] } : { applied: [], caughtUp: ['0098-y'] } },
+      markLost: async () => { said.push(`lost ${isStandby()}`) },
+      migrate: async () => { said.push('migrate'); return fail === 'waits' ? { applied: [], waiting: ['0099-x'] } : { applied: [], caughtUp: ['0098-y'] } },
       checks: async () => { said.push('checks'); if (fail === 'checks') throw new Error('the journal could not be read') },
       indexes: async () => { said.push('indexes') },
       handlers: () => { said.push(`handlers ${isStandby()}`) },
@@ -297,6 +395,8 @@ describe('B51: told to serve', () => {
         expect(isStandby()).toBe(true)
         expect(said).not.toContain('handlers true')
         expect(said.some(s => s.startsWith('after the word'))).toBe(false)
+        // A serve refused for a step that waits writes nothing: no device marked lost (B51 mend 1).
+        if (fail === 'waits') expect(said).toEqual(['migrate'])
       }
       startAs({ LGR_API_MODE: 'standby' })
       said.length = 0
@@ -306,11 +406,11 @@ describe('B51: told to serve', () => {
       const answer = await asked
       expect(answer).toMatchObject({ serving: true, atWord: { schedulers: 0, devicesOpen: 0 }, migrations: { applied: [], caughtUp: ['0098-y'] } })
       // The answer is out before anything follows the word.
-      expect(said).toEqual(['migrate true', 'checks', 'indexes', 'atWord', 'handlers true'])
+      expect(said).toEqual(['migrate', 'lost true', 'checks', 'indexes', 'atWord', 'handlers true'])
       await followed
       expect(said.at(-1)).toBe('after the word false')
       expect(await serve(steps(), log)).toMatchObject({ serving: true })
-      expect(said.filter(s => s.startsWith('migrate')).length).toBe(1)
+      expect(said.filter(s => s === 'migrate').length).toBe(1)
     } finally {
       startAs({})
     }

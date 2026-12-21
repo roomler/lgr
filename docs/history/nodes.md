@@ -2586,13 +2586,15 @@ Its rules:
   to an API that serves (`unified.ts#serving`). The handlers are read at each ask: the serve adds them to the same
   object.
 
-## An API told to serve (2026-12-20, FR-20.125, B51 step 3, #1282)
+## An API told to serve (2026-12-20, FR-20.125, B51 steps 3 and 4, #1282)
 
 **What the review of steps 1 and 2 found, and its rulings.**
 - *The lock.* A standby's run took the migrations' lock, which the version that serves takes at every start: a respawn
   of that API would have waited behind it. It takes a lock of its own now (`runner.ts#BESIDE_LOCK_ID`,
   `_migrations.__beside_lock__`), and a normal run of this version that runs a marked step takes that one too, after its
-  own. A version that does not know it lists it in `--status` as a step it does not know, only while a run holds it.
+  own. A version that does not know it lists it in `--status` as a step it does not know while a run holds it, and
+  after a run that was killed until its 10 minutes lapse (as first written: "only while a run holds it", corrected by
+  #1435's mend 1; cosmetic, nothing reads it).
 - *The finish mark.* A marked step applied long ago by a normal start ran again in every later standby, from its old
   `appliedAt`; and one a standby ran, whose handover was called off, was never filled by the restart that then switched
   to its version (the version before had written in the old shape meanwhile). A marked step is finished now only when
@@ -2610,18 +2612,32 @@ Its rules:
 - *`LGR_API_MODE=serve`* is the start as before; any other word this API does not know still stands by.
 
 **Step 3, "serve" on the control socket** (`front/standby.ts#serve`, `POST /serve`, `unified.ts`). In order: the
-marked steps once more (`runMarkedAgain`; a step that still waits and is not marked refuses the serve, 500, and the API stays a standby), the legal series' checks a normal start
-makes before it serves, the indexes (`connection.ts#buildFromNowOn`, then `indexes/verify.ts#buildDeclaredIndexes`: a
+marked steps once more (`runMarkedAgain`; a step that still waits and is not marked refuses the serve, 500, and the API
+stays a standby, having written nothing), each device the server held over TCP marked as lost (step 4; first built
+before the marked steps, moved after their check by mend 1), the legal series' checks a normal start makes before it
+serves, the indexes (`connection.ts#buildFromNowOn`, then `indexes/verify.ts#buildDeclaredIndexes`: a
 standby's connection built none, and Mongoose builds a model's indexes once, at its `init()`, so turning the
 connection's options back on afterwards builds nothing), the control socket's writers, and the word: its port answers
 everything and takes the bridges. Only after the word, on the next turn of the loop: the finish mark of the marked
 steps, the start-up tasks and the schedulers (their leases are taken by their first ticks; the API before gave them
-back at its stop, and one an ended API kept lapses, row 81). The answer says what the word found
+back at its stop, and one an ended API kept lapses, row 81), and the devices. The answer says what the word found
 started and opened (`atWord`: nothing). B46's leftover is done: `verifyIndexes({ settled: true })` runs once the
 supervisor's release has run what the start held (`start.ts#StartOptions.afterRelease`), and once at a release that
 found nothing held. `integration/standby-start.flow.test.ts` tells a real master that stands by to serve: it says that
-it serves in about 3.5 s (the indexes, on a database with none; on one the version before kept, a round trip a
-collection), with no scheduler started and no device open at its word; told with a step that waits, it stays a standby.
+it serves in about 3 s, with no scheduler started and no device open at its word; the printer it held is lost when it is
+told and opened after; another home's printer is not touched; told with a step that waits, it stays a standby.
+
+**Step 4, the devices the server holds over TCP** (`websocket/fiscal-server-holds.ts`, `controllers/fiscal-device.controller.ts`,
+row 94). `FiscalDevice.serverHeldAt`, a field of the node (`meta.generated.ts`), so a move never carries it: written by a
+Connect that opens a device over TCP; removed by a Disconnect, a Connect that fails (the printer off, an address
+refused, another holder), another holder that takes it (`heartbeatServerHolds`), a deactivation by its route or an
+edit, an edit off TCP, and an edit to another manufacturer while it is open (which now also frees its presence row).
+The stop lets the device go and keeps the mark. On a master, the API told to serve marks each such device as lost once
+no step waits (`markServerHeldLost`, `bridgeLostAt`), and `startTasksAndSchedulers` opens them (`reopenServerHeld`), so
+after the word at a serve, and at a plain start: each with the Connect route's checks and one more (it is active, which
+that route does not refuse), of the orgs whose home is here,
+once no live presence row of another process holds it (20 s at most); one held still at the end is another's, its mark
+removed; one that does not open keeps its mark and is not marked `error`. `integration/fiscal-server-held.flow.test.ts`.
 
 Its rules:
 - ⚠ **A marked step is finished only when an API carrying it begins to serve** (`finishedAt`, written after the word,
@@ -2629,13 +2645,92 @@ Its rules:
   `finishedAt` again from `ranFrom`, and none runs one with it. Never write the mark before the word: an API ended
   before it must leave the steps for the restart to fill what the version before wrote meanwhile.
 - ⚠ **A standby's run takes the marked steps' own lock** (`__beside_lock__`), never the migrations' lock, which the
-  version that serves takes at every start of its API.
-- ⚠ **A step is marked `BESIDE` only if every write path of the version before stamps the time field it reads by**, and
-  no write of it outside a transaction lasts longer than `WRITE_LAG_MS` from its stamp to its commit. Its author checks
-  each writer of the collection in the version before (a raw driver write stamps nothing; a `bulkWrite` stamps every
-  document at its start), and reads by `ctx.sinceFilter(field)`, which catches an insert that stamped nothing by its
-  `_id`. An update that stamps nothing is caught by neither: such a collection is not marked.
+  version that serves takes at every start of its API. The lock is in `_migrations` while a run holds it, and after a
+  run that was killed until its 10 minutes lapse: a version from before B51 lists it in `--status` meanwhile as a step
+  it does not know (cosmetic: nothing reads it).
+- ⚠ **A step is marked `BESIDE` only if every write path of the version before stamps the time field it reads by**
+  with the time of the write, and no write of it outside a transaction lasts longer than `WRITE_LAG_MS` from its stamp
+  to its commit. Its author checks each writer of the collection in the version before (a raw driver write stamps
+  nothing; a `bulkWrite` stamps every document at its start), and reads by `ctx.sinceFilter(field)`, which catches an
+  insert that stamped nothing by its `_id` only when that is an `ObjectId` built at the write (a string `_id` carries no
+  time). An update that stamps nothing is caught by neither, and so is a write that carries an older stamp (a document
+  replayed or replicated with the `updatedAt` or `_id` of where it was first written): such a collection is not marked.
+- ⚠ **A standby's check fails on a declared index its serve would have to build**: one missing from a collection that
+  holds documents, which no marked step built (`db/indexes/verify.ts#missingDeclaredIndexes`, the check's
+  `indexes.missing`). The serve's `buildDeclaredIndexes` is bounded only by that check: over a shop's documents one
+  build takes seconds to minutes, and the serve has 30 s (row 10). A new version's plain index on such a collection is
+  built by a marked step, or that version is switched to by a restart (row 7).
 - ⚠ **Nothing that writes, holds or opens runs before the serve's word, but what the serve itself needs**: no scheduler
   (no lease), no device opened, no bridge. A new part of the start that does goes after the word (`afterWord` in
-  `unified.ts`), and the answer's `atWord` must stay `{ schedulers: 0, devicesOpen: 0 }`.
+  `unified.ts`), and the answer's `atWord` must stay `{ schedulers: 0, devicesOpen: 0 }`. A serve that is refused writes
+  nothing of its own: the devices are marked lost (`markLost`) only after the marked steps' run found none waiting.
+- ⚠ **A device the server held over TCP is opened again only from its mark** (`serverHeldAt`), and every path that ends
+  the server's hold removes it: a start opens again only what a stop let go. A device that does not open keeps its mark
+  and is never marked `error`. The open may come 20 s after the list was read: each device is read again once held
+  (marked, active, over TCP, its org's home here, `reopenServerHeld`), and one changed meanwhile is let go (`gone`).
+  The reopen checks more than the Connect route, which does not refuse an inactive device.
 
+**The review of steps 3 and 4, and mend 1** (#1435). The review blocked the change on its first finding; each ruling and
+what was done:
+- *The reopen opened what had changed while it waited.* It read the marked devices once and opened each up to 20 s
+  later, so a device deactivated, disconnected, edited off TCP, or of an org that moved, during the wait was opened all
+  the same and written `online`. Once it holds a device it reads it again (`_id`, its org, marked, active, TCP, the home
+  scope) and opens it with its address as it is now; one gone is let go and said `gone`
+  (`websocket/fiscal-server-holds.ts#reopenServerHeld`). `integration/fiscal-server-held.flow.test.ts` deactivates one,
+  moves one off TCP and moves the other org while the reopen waits: none opened, none `online`, the fourth opened.
+- *The indexes at the serve had no bound.* `buildDeclaredIndexes` builds in the serve's 30 s every declared index the
+  standby's connection did not, and one over 600 000 documents takes seconds to minutes (the review's probe D). The
+  standby's check of itself now lists each declared index missing from a collection that holds documents
+  (`db/indexes/verify.ts#missingDeclaredIndexes`, read after its run of the marked steps, so an index one of them built is
+  there) and fails on any, so that version is switched to by a restart (row 7). `integration/standby-start.flow.test.ts`:
+  an org the version before kept without `slug_1` fails the check, read only; the database the version before left with
+  its indexes passes.
+- *A refused serve wrote.* `markLost` ran before the marked steps' check, so a serve refused for a step that waits had
+  marked the devices lost. It runs after that check now; the test of the refusal holds a marked printer of a home org,
+  and the change stream sees no write.
+- *The since-rule* says that the field is stamped with the time of the write, that `sinceFilter`'s `_id` half catches
+  only an `ObjectId` (the review's probe C: a string `_id` inserted with no time field is missed), and that a write
+  carrying an older stamp (replayed, replicated) is caught by neither.
+- *Tests that each guard is there.* `markServerHeldLost` with an inactive and a serial device marked; the reopen's
+  default wait, 20 s, timed against a row that lapses at 17 s and one that stays live; a Connect that opens a serial
+  device (its open stood in for) writes no mark.
+- The rule text said the Connect route checks that a device is active; it does not, the reopen does.
+- The section of these rules moved whole from `.claude/rules/nodes.md`, at the size limit, into its part
+  `.claude/rules/nodes/standby.md`, with the known limits: a standby's run killed mid-step leaves `__beside_lock__` until
+  its 10 minutes lapse, and a normal run of that version waits for it holding the migrations' lock, so a respawn of the
+  API that serves waits behind both; and a device another server process still holds after the 20 s (`kind: 'server'`,
+  the API before not yet let go) is read as another's, its mark removed, and nobody opens it again until a person's
+  Connect.
+
+## The grace mail (2026-12-20, FR-20.55, B38, #1107)
+
+FR-20.55 asks, beside the banner, for a daily mail to the admins in the 30 days of grace. lgrai.app sends it, never a
+server: it signs a linked server's licence and holds the admins' addresses, so the mail goes while the server is
+offline too. An air-gapped server never registers, and has its banner only.
+- `services/biz/licence/grace-mail.service.ts#graceMailTick`, the scheduler `licence-grace-mail` (every pod, every
+  `LICENCE_GRACE_MAIL_INTERVAL_MS`, 30 minutes; 0 off, as `.env.test`; on global only). It takes every org of an
+  active `ServerNode`, and mails its active Administrators (`administratorFilter`) in the org's language (`en`, `bg`,
+  `de`, `mk`; any other reads English): the paid-through date, the days of grace left, the date new till sales and
+  sales documents stop and what keeps working, and a button to `/settings/billing`.
+- **The days are the banner's** (`grace-mail.ts#graceMailDue` runs `licenceStatus`): from the paid-through instant to
+  the day before `restrictedFrom`, on the org's clock (`zoneOrBulgarian`), from 09:00. So a pilot paid through
+  1 March (UTC) is mailed 2 March to 1 April in Sofia, 31 mails, the last saying it is the last day.
+- **The date:** the later of what global last signed for the org (`LicenceGrace.paidThrough`, written by
+  `issueLicences` each time it signs) and what the org is entitled to now. Global signs nothing once the org stops
+  being entitled (a subscription past due or cancelled, a pilot revoked), and the server keeps the licence it holds:
+  the row is how global still knows the date. Entitled later (paid again while the server is offline): no mail.
+- ⚠ **The org's `LicenceGrace` row (`_id` = the org's id) is the day's lock**: one conditional write claims the
+  org-local day (`mailedDay` not that day, and no claim of that day younger than 30 minutes), so two processes, or one
+  after a restart, never mail a day twice. A claim a dead process left is taken over after 30 minutes; a day every
+  send of which the provider refused is given back for the next tick; a day with no admin or no mail key is settled
+  without mail (`lastMail.reason`).
+- ⚠ **The grace mail writes none of the org's data**: the org's home is a server. No `EmailLog` row (`log: false`); the
+  row's `lastMail` is the trace. `LicenceGrace` has no `orgId` path, so no bundle carries it.
+- **Mend 1 (2026-12-21, the first review).** Whose: the orgs whose HOME is a server (`org_homes.home` is a
+  `ServerNode._id`, any status), not every org on a node's `orgIds`: an org moved back to global, or never moved, was
+  mailed, and a server that only listed the org was named. A send with no answer (a network error, the 60-second
+  timeout) settles the day `unclear` instead of giving it back (the mail may have gone); only an HTTP refusal gives
+  it back (`SendEmailResult.httpStatus`, new), and an error after a send never does. The claim's `at` is read at the
+  claim, not the tick's start. The mail names the last paid day in the org's zone (`lastPaidDay`), never "paid
+  through" the first day of grace. Known limits: the admins at Control (#1445), an org with no zone read as Sofia
+  against the server machine's zone, and the paid-through date as recorded at signing.
