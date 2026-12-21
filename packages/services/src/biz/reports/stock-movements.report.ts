@@ -20,6 +20,7 @@ import {
   type ReportHandlerContext,
   type ReportResult,
 } from '../report-registry.types.js'
+import { periodRange, reportZone } from './report-zone.js'
 
 export const MOVEMENT_TYPE_OPTIONS = [
   'receipt', 'dispatch', 'transfer', 'adjustment', 'return', 'production_in', 'production_out',
@@ -29,8 +30,6 @@ export const MOVEMENT_STATUS_OPTIONS = ['draft', 'confirmed', 'completed', 'canc
 function oid(v: unknown) {
   return new StockMovement.base.Types.ObjectId(String(v))
 }
-function dayStart(d: string) { return new Date(`${d}T00:00:00.000`) }
-function dayEnd(d: string) { return new Date(`${d}T23:59:59.999`) }
 
 const LINE_COLUMNS: ReportColumn[] = [
   { key: 'date',           labelKey: 'reports.columns.date',      type: 'date', sortWith: ['movementNumber'] },
@@ -66,12 +65,10 @@ export async function runStockMovements(ctx: ReportHandlerContext): Promise<Repo
   const period = (ctx.params.period || {}) as { from?: string; to?: string }
 
   const match: Record<string, any> = { orgId: oid(ctx.orgId) }
-  if (period.from || period.to) {
-    match.date = {
-      ...(period.from ? { $gte: dayStart(period.from) } : {}),
-      ...(period.to ? { $lte: dayEnd(period.to) } : {}),
-    }
-  }
+  // #1452: the period's days are the org's, and so is the day a row names.
+  const zone = await reportZone(ctx)
+  const range = periodRange(period, zone)
+  if (range) match.date = range
 
   const types = (ctx.params.types as string[] | undefined)?.filter(t => MOVEMENT_TYPE_OPTIONS.includes(t))
   if (types?.length) match.type = { $in: types }
@@ -179,7 +176,7 @@ export async function runStockMovements(ctx: ReportHandlerContext): Promise<Repo
         $project: {
           _id: 0,
           movementId: { $toString: '$_id' },
-          date: { $dateToString: { format: '%Y-%m-%d', date: '$date' } },
+          date: { $dateToString: { format: '%Y-%m-%d', date: '$date', timezone: zone } },
           movementNumber: 1, type: 1, status: 1,
           fromWarehouse: 1, toWarehouse: 1, contactName: 1, contactId: 1,
           lineCount: 1,
@@ -197,7 +194,7 @@ export async function runStockMovements(ctx: ReportHandlerContext): Promise<Repo
           _id: 0,
           movementId: { $toString: '$_id' },
           productId: { $toString: '$lines.productId' },
-          date: { $dateToString: { format: '%Y-%m-%d', date: '$date' } },
+          date: { $dateToString: { format: '%Y-%m-%d', date: '$date', timezone: zone } },
           movementNumber: 1, type: 1, status: 1,
           sku: { $ifNull: ['$product.sku', ''] },
           productName: { $ifNull: ['$product.name', ''] },

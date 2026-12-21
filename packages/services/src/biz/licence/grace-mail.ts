@@ -62,6 +62,12 @@ interface Words {
   why: string
   /** #1445: the same, to the org's billing contact (no list of admins from its server yet). */
   whyBilling: string
+  /**
+   * #1455: how the server gets the renewed licence: over its link to lgrai.app. lgrai.app cannot tell a server that is
+   * offline that the org paid (it stops mailing, and the server's banner keeps counting down): the reader who pays is
+   * told here, where it is read, that the server must link to take it.
+   */
+  receive: string
 }
 
 /** The banner's words (`ui-shared/src/locales/*.json`, `licence.grace`), said as a mail. */
@@ -75,6 +81,7 @@ const WORDS: Record<GraceMailLocale, Words> = {
     button: 'Renew the licence',
     why: 'You receive this mail once a day during the grace, as an administrator of {org}.',
     whyBilling: 'You receive this mail once a day during the grace, as the billing contact of {org}.',
+    receive: 'The server receives the renewed licence over its link to lgrai.app: once you have paid, make sure it is online and linked, and the new licence arrives within minutes.',
   },
   bg: {
     inDays: ['1 ден', '{n} дни'],
@@ -85,6 +92,7 @@ const WORDS: Record<GraceMailLocale, Words> = {
     button: 'Подновете лиценза',
     why: 'Получавате това писмо веднъж дневно по време на гратисния период като администратор на {org}.',
     whyBilling: 'Получавате това писмо веднъж дневно по време на гратисния период като лице за контакт по плащанията на {org}.',
+    receive: 'Сървърът получава подновения лиценз чрез връзката си с lgrai.app: след плащането се уверете, че е онлайн и свързан, и новият лиценз пристига до минути.',
   },
   de: {
     inDays: ['1 Tag', '{n} Tagen'],
@@ -95,6 +103,7 @@ const WORDS: Record<GraceMailLocale, Words> = {
     button: 'Lizenz verlängern',
     why: 'Sie erhalten diese Nachricht während der Nachfrist einmal täglich als Administrator von {org}.',
     whyBilling: 'Sie erhalten diese Nachricht während der Nachfrist einmal täglich als Rechnungskontakt von {org}.',
+    receive: 'Der Server erhält die verlängerte Lizenz über seine Verbindung mit lgrai.app: Sorgen Sie nach der Zahlung dafür, dass er online und verbunden ist, dann trifft die neue Lizenz innerhalb von Minuten ein.',
   },
   mk: {
     inDays: ['1 ден', '{n} дена'],
@@ -105,6 +114,7 @@ const WORDS: Record<GraceMailLocale, Words> = {
     button: 'Обновете ја лиценцата',
     why: 'Ја добивате оваа порака еднаш дневно за време на грејс периодот како администратор на {org}.',
     whyBilling: 'Ја добивате оваа порака еднаш дневно за време на грејс периодот како контакт за плаќање на {org}.',
+    receive: 'Серверот ја добива обновената лиценца преку својата врска со lgrai.app: по плаќањето проверете дали е на интернет и поврзан, и новата лиценца пристигнува за неколку минути.',
   },
 }
 
@@ -168,6 +178,7 @@ export function renderGraceMail(input: {
 <p>${esc(fill(w.paid))}</p>
 <p><strong>${esc(fill(n === 1 ? w.left[0] : w.left[1]))}</strong></p>
 <p>${esc(fill(w.stop))}</p>
+<p>${esc(fill(w.receive))}</p>
 <p style="margin: 32px 0;">
   <a href="${esc(input.payUrl)}" style="background:#1976d2;color:#fff;padding:12px 24px;border-radius:6px;text-decoration:none;font-weight:bold;">${esc(w.button)}</a>
 </p>

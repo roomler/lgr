@@ -172,21 +172,29 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   edges. (3) `LicenceGrace.paidThrough` is what global SIGNED, recorded at signing: a licence the server never received
   still moves the date, and an org last signed before B38 has no row (no mail until it is signed again or is entitled).
   (4) Paid again while the server stays offline: no mail goes, yet the server, which has not received the new licence,
-  still counts its grace down; the admins learn only from its banner that it must link to take the new licence.
+  still counts its grace down. It cannot know the org paid (#1455): a server learns a licence only over its link or
+  from a licence file, and linked it receives the new one within minutes. So no "paid, link it" state: the banner's
+  words cover both (`licence.grace`: renewed on lgrai.app AND received by the server; "Renewed already? Link this
+  server"), as do `licence.restricted`, the till's 402 (`licenceRefusal`) and the mail's `receive` line. ⚠ Never
+  write "renew on lgrai.app" alone where a server's licence runs out: an admin who just paid is told to pay again.
 
 - ⚠ **An overtaken send is not sent twice** (#1447). The claim names its owner (`claim.by`, a random id): before each
   send one conditional write, matched by it, refreshes `claim.at` and records the address (`$addToSet: claim.sent`);
   no match, and the loop stops and settles nothing (the takeover does). So a live sender never goes stale however
   slow its list, and a takeover (which keeps `claim.sent`) sends only to the addresses no claim recorded; it lists
-  them in `lastMail` as `earlierClaim` (and `unclear`: they may have gone). The record comes BEFORE the send: a
+  them in `lastMail` as `earlierClaim` (and `unclear`: they may have gone). ⚠ Every write after the claim is matched
+  by it AND checks `matchedCount` (#1455): the final settle and the give-back too. A process taken over during its
+  LAST send finds nothing to match; it logs that and counts nothing, never "sent" of a day the row calls `unclear`.
+  The record comes BEFORE the send: a
   process killed between the two leaves that ONE admin without the day's mail, never with two, and a send stalled past
   the 30 minutes has recorded its address, so the takeover skips it. Never move the record after the send.
 
 - ⚠ **The pay link names the org** (#1447): `/settings/billing?orgId=<id>` (`graceMailPayUrl`). Stripe acts on the
   tab's current org, so without it an admin of several orgs paid for whichever the tab was in. The web app's router
   follows it first (`web/src/modules/portal/follow-org-link.ts`, the decision in `ui-shared/session/org-link.ts`):
-  the tab moves into the org only for an Administrator of it (`/auth/orgs`' `administrator`, the role's `all`, never
-  its name); anyone else stays and the page says so (`?orgLink=<reason>`). Never `?org=`: that is the old dev
+  the tab moves into the org only for an Administrator of it (`/auth/orgs`' `administrator`, the role's `all` in the
+  membership's OWN org (#1455), never its name); anyone else stays and the billing page says why, one warning per
+  reason (`?orgLink=<reason>`, `settings.orgLinkRefused.*`). Never `?org=`: that is the old dev
   handoff's, which a return path drops, so a sign-in would lose it.
 
 - ⚠ **Whose addresses, by the home server's link level** (#1445). Full: global's `User` rows (`administratorFilter`),

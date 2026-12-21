@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestContact, createTestInvoice, createTestProduct, createTestStockMovement, createTestWarehouse } from '../helpers/factories'
-import { StockMovement } from 'db/models'
+import { Org, StockMovement } from 'db/models'
 import { getContactLedger, withoutLedgerCosts } from 'services/biz/contact-ledger.service'
 
 beforeAll(async () => { await setupTestDB() })
@@ -228,6 +228,8 @@ describe('stock movements in the contact ledger', () => {
 
   it("a period's last day is whole, in the shop's time: what was booked during it is in", async () => {
     const f = await fixture()
+    // A shop in Sofia: a calendar date's day is the org's (#1452), and `createTestOrg`'s org is in Berlin.
+    await Org.updateOne({ _id: f.org._id }, { $set: { 'settings.timezone': 'Europe/Sofia' } }).exec()
     const within = (dateFrom?: string, dateTo?: string) => getContactLedger(f.orgId, f.customerId, { dateFrom, dateTo })
     // SM-OUT was booked at 09:30 on the 11th.
     expect(brief(await within('2026-03-11', '2026-03-11'))).toEqual(['— | stock_movement:transfer | Bolt | SM-OUT'])
@@ -247,6 +249,10 @@ describe('stock movements in the contact ledger', () => {
     await doc(f.org, f.customer, { invoiceNumber: 'CS-NEXT-DAY', type: 'cash_sale', status: 'paid', issueDate: at('03-11', '22:30:00') }, [line(null, 1, 5)])
     expect((await within('2026-03-11', '2026-03-11')).entries.map(e => e.documentNumber)).toEqual(['CS-LATE', 'CS-EVENING', ''])
     expect((await within('2026-03-12', '2026-03-12')).entries.map(e => e.documentNumber)).toEqual(['INV-B', 'CS-NEXT-DAY'])
+    // The org's own zone, never always Sofia's (#1452): in Berlin, an hour behind, 22:30 UTC is still 23:30 on the 11th.
+    await Org.updateOne({ _id: f.org._id }, { $set: { 'settings.timezone': 'Europe/Berlin' } }).exec()
+    expect((await within('2026-03-11', '2026-03-11')).entries.map(e => e.documentNumber)).toEqual(['CS-NEXT-DAY', 'CS-LATE', 'CS-EVENING', ''])
+    await Org.updateOne({ _id: f.org._id }, { $set: { 'settings.timezone': 'Europe/Sofia' } }).exec()
     // An instant, not a calendar date, bounds as it is.
     expect((await within('2026-03-11T21:00:00.000Z', '2026-03-11T22:00:00.000Z')).entries.map(e => e.documentNumber)).toEqual(['CS-LATE'])
   })
