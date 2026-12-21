@@ -169,6 +169,16 @@ describe('#1459: a post by hand', () => {
     expect(String((await w.entry(id)).fiscalPeriodId)).toBe(String(december))
     const posted = await w.call('POST', `/accounting/journal/${id}/post`)
     expect([posted.status, posted.json.journalEntry.status, await balanceOf(w.cash)]).toEqual([200, 'posted', 10])
+
+    // A draft that carries the closed November, named in its body, and is dated 6 December posts too: only its day counts.
+    const named = await w.call('POST', '/accounting/journal', {
+      date: '2026-12-06', fiscalPeriodId: w.november, description: 'Named into November', lines: [
+        { accountId: String(w.cash._id), debit: 5, credit: 0 },
+        { accountId: String(w.revenue._id), debit: 0, credit: 5 },
+      ],
+    })
+    expect(String((await w.entry(named.json.journalEntry.id)).fiscalPeriodId)).toBe(w.november)
+    expect((await w.call('POST', `/accounting/journal/${named.json.journalEntry.id}/post`)).status).toBe(200)
   })
 
   it('dated in a year typed by hand and closed, which has no periods, is refused naming the year', async () => {
@@ -330,7 +340,9 @@ describe('#1459: an automatic posting into a closed period waits as a draft, wit
     const w = await world()
     const movement = (n: number) => ({ id: new mongoose.Types.ObjectId().toString(), type: 'receipt', movementNumber: `MV-${n}`, toWarehouseId: String(w.main._id), createdBy: String(w.user._id) })
     await w.setPeriod(w.november, 'closed')
-    const original: any = await createMovementValuationEntry(w.orgId, movement(1), [{ productId: String(w.bolt._id), quantity: 2, unitCost: 5 }], new Date('2026-11-20T10:00:00.000Z'))
+    // 00:30 on 20 November in Sofia, 22:30 UTC on the 19th: the banner shows the org's day.
+    await Org.updateOne({ _id: w.org._id }, { $set: { 'settings.timezone': 'Europe/Sofia' } }).exec()
+    const original: any = await createMovementValuationEntry(w.orgId, movement(1), [{ productId: String(w.bolt._id), quantity: 2, unitCost: 5 }], new Date('2026-11-19T22:30:00.000Z'))
     expect([original.status, original.heldBack?.code]).toEqual(['draft', 'period_closed'])
 
     // Reverted in December, which is open: the reversal waits for its original.
