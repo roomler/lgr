@@ -6,6 +6,7 @@
  */
 
 import { Account } from 'db/models'
+import { localDayOf } from '../local-day.js'
 import {
   analyticTrialBalance,
   chronology,
@@ -169,7 +170,7 @@ export async function runAccountingChronology(ctx: ReportHandlerContext): Promis
 /** Журнал на документите. */
 export async function runAccountingDocuments(ctx: ReportHandlerContext): Promise<ReportResult> {
   const cap = rowCapFor(ctx.output)
-  const { rows, truncated } = await documentJournal(ctx.orgId, periodOf(ctx), ctx.params.docType, cap)
+  const { rows, truncated, timeZone } = await documentJournal(ctx.orgId, periodOf(ctx), ctx.params.docType, cap)
   return {
     columns: [
       { key: 'date', labelKey: 'reports.columns.date', type: 'date', sortWith: ['docNumber'] },
@@ -183,7 +184,8 @@ export async function runAccountingDocuments(ctx: ReportHandlerContext): Promise
       { key: 'currency', labelKey: 'reports.accountingBooks.columns.currency' },
     ],
     rows: rows.map(r => ({
-      date: r.date.toISOString().slice(0, 10),
+      // The org's day of the entry, as its period's (#1452): an entry's date can be a moment.
+      date: localDayOf(r.date, timeZone),
       docType: r.docType,
       docNumber: r.docNumber ?? '',
       partner: r.partner?.[0]?.name ?? '',

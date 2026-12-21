@@ -34,7 +34,8 @@ export const journalAnalysisController = new Elysia({ prefix: '/org/:orgId/accou
         $group: {
           _id: {
             accountId: '$lines.accountId',
-            month: { $dateToString: { format: '%Y-%m', date: '$date' } },
+            // The org's month (#1452): an entry of 00:20 on 1 January in Sofia is 22:20 UTC on the 31st.
+            month: { $dateToString: { format: '%Y-%m', date: '$date', timezone: zone } },
           },
           totalDebit: { $sum: '$lines.baseDebit' },
           totalCredit: { $sum: '$lines.baseCredit' },

@@ -4,6 +4,7 @@ import { getRepos } from '../context.js'
 import { logger } from '../logger/logger.js'
 import { fiscalRangeFilter } from '../utils/fiscal-range.js'
 import { isDuplicateKey } from './transaction.js'
+import { localDayOf, zoneOrBulgarian } from './local-day.js'
 
 const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -45,15 +46,29 @@ export function generateMonthlyPeriods(
   return periods
 }
 
-export async function ensureFiscalPeriod(orgId: string, date: Date, repos?: RepositoryRegistry): Promise<string> {
+/**
+ * The org's day of `at` (#1452), at noon of it on the server's clock: a fiscal period's dates are midnights, on the
+ * server's clock or typed in as UTC (`fiscal-range.ts`), and noon is inside the day either way. An entry's date is not always a calendar date: an invoice's entry takes its `issueDate`, a till sale's the moment it
+ * was rung, a payment's its time, a session's close `new Date()` (`auto-journal.service.ts`). Read on the server's
+ * clock (UTC), an entry of 00:20 on 1 January in Sofia (22:20 UTC on the 31st) went into December's period.
+ */
+function orgDayOnServerClock(at: Date, timeZone: string): Date {
+  const [y, m, d] = localDayOf(at, timeZone).split('-').map(Number)
+  return new Date(y, m - 1, d, 12)
+}
+
+export async function ensureFiscalPeriod(orgId: string, at: Date, repos?: RepositoryRegistry): Promise<string> {
   const r = repos ?? getRepos()
+
+  // 0. The period of the org's month, never the server's (#1452).
+  const org = await r.orgs.findById(orgId)
+  const date = orgDayOnServerClock(at, zoneOrBulgarian((org as any)?.settings?.timezone))
 
   // 1. Check if a fiscal period already exists for this date
   const existing = await r.fiscalPeriods.findOne({ orgId, ...fiscalRangeFilter(date) } as any)
   if (existing) return existing.id
 
   // 2. Look up org's fiscalYearStart setting
-  const org = await r.orgs.findById(orgId)
   if (!org) throw new Error(`Org ${orgId} not found`)
   const fiscalYearStart = (org as any).settings?.fiscalYearStart || 1
 

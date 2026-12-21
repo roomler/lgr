@@ -385,12 +385,13 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
   const op = OPERATIONS[operation]
   const groupByDocument = ctx.params.groupBy === 'document'
   const withBatches = ctx.params.withBatches === true
+  const zone = await reportZone(ctx)
 
   const pipeline = buildOperationLinesPipeline({
     orgId: ctx.orgId,
     operation,
     period: ctx.params.period,
-    timeZone: await reportZone(ctx),
+    timeZone: zone,
     warehouseId: ctx.params.warehouseId,
     docTypes: ctx.params.docTypes,
     // FR-34.42: the articles of the Products list's filters and the ones chosen (an old link's article or product group
@@ -434,7 +435,8 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
           // The pages the number and the contact open (the registry's `links`): a bill on the bill form.
           invoiceDirection: { $ifNull: ['$invoice.direction', null] },
           contactId: { $toString: '$contact._id' },
-          date: '$effectiveDate',
+          // The org's day (#1452): a moment, sent raw, printed the server's (UTC) day in the PDF and the sheet.
+          date: { $dateToString: { format: '%Y-%m-%d', date: '$effectiveDate', timezone: zone } },
           documentNumber: 1,
           docType: 1,
           contactName: {
