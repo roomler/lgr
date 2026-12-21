@@ -12,6 +12,9 @@
  * the form numbers its rows. The form asks the same before it sends, and marks each row on its line
  * (`web/.../document-form/line-checks.ts`), where a row left blank is a fault too, not dropped.
  *
+ * The same documents, on the same paths, refuse a line without an article where the org allows none
+ * (`typedLineRefusal`, below: `422 line_without_article`).
+ *
  * Import-pure: the API's services and the web app read the same rule.
  */
 
@@ -77,4 +80,50 @@ export function zeroLineRefusal(doc: ZeroLineDoc, lines: ReadonlyArray<any> | un
   const said = bad.map(b => zeroLineWords(b.line, b.problem)).join('; ')
   const message = source ? `${source}: ${said}. Correct ${source} first, then try again.` : `${said}. Correct the line or delete it.`
   return { code: ZERO_LINE_CODE, lines: bad, message }
+}
+
+/**
+ * #1485 (owner, 2026-12-21): "Line item without article should be a per org config". A line with no article (a
+ * description typed in, no `productId`) on the documents this rule holds for is the org's to allow:
+ * `settings.invoicing.allowTypedLines`. UNSET reads as allowed, what every org did before; `false` refuses such a line
+ * for every role, the Administrator's too (regal-pz and regal-sf, migration 0036). Where it is allowed, a typed line
+ * still needs a role with `sales-docs.manual-price` for any price but one it already carries
+ * (`services/biz/sales-lines#typedPriceRefusal`), and, like every line, a price that is not 0.
+ */
+export const TYPED_LINE_CODE = 'line_without_article'
+
+/** Whether an org lets a document of ours carry a line without an article. Unset (most orgs) is yes. */
+export function typedLinesAllowedOf(org: { settings?: { invoicing?: { allowTypedLines?: unknown } | null } | null } | null | undefined): boolean {
+  return org?.settings?.invoicing?.allowTypedLines !== false
+}
+
+/** The line's article as a request, a stored document or the form holds it (`productId`, or the older `product`). */
+export function lineHasArticle(line: { productId?: unknown; product?: unknown } | null | undefined): boolean {
+  const id = line?.productId ?? line?.product
+  return id !== undefined && id !== null && String(id) !== ''
+}
+
+export interface TypedLineRefusal {
+  code: typeof TYPED_LINE_CODE
+  lines: Array<{ line: number; problem: 'no_article' }>
+  message: string
+}
+
+/**
+ * Why `lines` may not stand on `doc` in an org that allows no typed line (`allowed: false`), or null: every line
+ * without an article, each by its number. The same documents as the zero rule (`refusesZeroLines`).
+ */
+export function typedLineRefusal(doc: ZeroLineDoc, lines: ReadonlyArray<any> | undefined, allowed: boolean, source?: string): TypedLineRefusal | null {
+  if (allowed || !refusesZeroLines(doc) || !Array.isArray(lines)) return null
+  const bad: Array<{ line: number; problem: 'no_article' }> = []
+  lines.forEach((l, i) => {
+    if (!lineHasArticle(l)) bad.push({ line: i + 1, problem: 'no_article' })
+  })
+  if (!bad.length) return null
+  const said = bad.map(b => `Line ${b.line}: no article chosen`).join('; ')
+  const rule = 'This organization takes only articles of its catalogue on a sales document'
+  const message = source
+    ? `${source}: ${said}. ${rule}: correct ${source} first, then try again.`
+    : `${said}. ${rule}: choose the article, or delete the line.`
+  return { code: TYPED_LINE_CODE, lines: bad, message }
 }

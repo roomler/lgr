@@ -352,3 +352,47 @@ describe('at the till: no price is typed there, so a figure none of its prices i
     expect(r.status).toBe(200)
   })
 })
+
+/**
+ * #1485 (owner, 2026-12-21): "Line item without article should be a per org config, and for pz and sf off (not allowed
+ * any more). For orgs where it is allowed, they should have a role with manual-price permission." The switch is
+ * `settings.invoicing.allowTypedLines`: unset or on, rule 1 holds for a typed line as before, and no line is at 0; off,
+ * a typed line is refused for every role before its price is asked.
+ */
+describe('#1485: a line without an article is the org\'s to allow', () => {
+  it('allowed (unset, then on): a typed figure is manual-price\'s, and no role saves one at 0', async () => {
+    for (const setting of [undefined, true]) {
+      if (setting !== undefined) await Org.updateOne({ _id: shop._id }, { $set: { 'settings.invoicing.allowTypedLines': setting } }).exec()
+      const contactId = await customer(shop)
+      const typed = (unitPrice: number) => invoiceBody(contactId, [{ productId: bolt, unitPrice: 10 }, { description: 'Delivery', unitPrice, unit: 'pcs' }])
+      const seller = await call(shopId, 'POST', '/invoices', tokens.seller, typed(15))
+      expect({ setting, status: seller.status, code: seller.json?.code, lines: seller.json?.lines }).toEqual({ setting, status: 403, code: 'price_not_offered', lines: [{ line: 2, unitPrice: 15 }] })
+      for (const role of ['seller', 'sales_consultant', 'admin']) {
+        const zero = await call(shopId, 'POST', '/invoices', tokens[role], typed(0))
+        expect({ setting, role, status: zero.status, code: zero.json?.code }).toEqual({ setting, role, status: 422, code: 'line_zero_value' })
+      }
+      for (const role of ['sales_consultant', 'admin']) {
+        const r = await call(shopId, 'POST', '/invoices', tokens[role], typed(15))
+        expect({ setting, role, status: r.status }).toEqual({ setting, role, status: 200 })
+      }
+    }
+    await Org.updateOne({ _id: shop._id }, { $unset: { 'settings.invoicing.allowTypedLines': 1 } }).exec()
+  })
+
+  it('off: refused for every role, the Administrator too, before its price is asked; article lines go through', async () => {
+    const off = await createTestOrg({ slug: 'lines-1485-off' } as any)
+    const offId = String(off._id)
+    await Org.updateOne({ _id: off._id }, { $set: { 'settings.invoicing.allowTypedLines': false } }).exec()
+    const article = String((await createTestProduct(off._id, { name: 'Bolt', sellingPrice: 10, unit: 'pcs', taxRate: 20 } as any))._id)
+    const contactId = await customer(off)
+    const before = await Invoice.countDocuments({ orgId: offId })
+    for (const role of ['seller', 'sales_consultant', 'admin']) {
+      const { token } = await member(off, role)
+      const r = await call(offId, 'POST', '/invoices', token, invoiceBody(contactId, [{ productId: article, unitPrice: 10 }, { description: 'Delivery', unitPrice: 15, unit: 'pcs' }]))
+      expect({ role, status: r.status, code: r.json?.code, lines: r.json?.lines }).toEqual({ role, status: 422, code: 'line_without_article', lines: [{ line: 2, problem: 'no_article' }] })
+      const ok = await call(offId, 'POST', '/invoices', token, invoiceBody(contactId, [{ productId: article, unitPrice: 10 }]))
+      expect({ role, status: ok.status }).toEqual({ role, status: 200 })
+    }
+    expect(await Invoice.countDocuments({ orgId: offId })).toBe(before + 3)
+  })
+})

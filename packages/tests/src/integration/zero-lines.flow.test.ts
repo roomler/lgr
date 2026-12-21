@@ -2,14 +2,15 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestContact, createTestInvoice, createTestOrg, createTestUser } from '../helpers/factories'
+import { createTestContact, createTestInvoice, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse } from '../helpers/factories'
 import { createApiApp } from '../../../api/src/api.js'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { config } from 'config'
-import { ZERO_LINE_CODE } from 'config/zero-lines'
-import { Delivery, Identity, Invoice } from 'db/models'
+import { TYPED_LINE_CODE, ZERO_LINE_CODE } from 'config/zero-lines'
+import { Delivery, Identity, Invoice, Org, StockMovement } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import { sessionFor } from 'services/biz/auth.service'
+import { createTransferMovements } from 'services/biz/stock-transfer.service'
 
 /**
  * #1485 (owner, 2026-12-21): a line of a document we issue with quantity 0 or unit price 0 is refused, on its create,
@@ -67,7 +68,7 @@ async function world() {
     return { status: res.status, json: await res.json().catch(() => null) as any }
   }
   const count = () => Invoice.countDocuments({ orgId }).exec()
-  return { org, orgId, contact, call, count }
+  return { org, orgId, contact, user, call, count }
 }
 
 const good = line('Bolt M8', 2, 10)
@@ -176,4 +177,149 @@ describe('#1485: a document we issue refuses a line at 0', () => {
     expect(res.json.message).toContain('Line 1')
     expect(await Delivery.countDocuments({ orgId: w.orgId }).exec()).toBe(0)
   })
+})
+
+/** A line stored on a document, as the form saves one (`productId` given: an article line). */
+const stored = (description: string, quantity: number, unitPrice: number, productId?: unknown) => ({
+  ...(productId ? { productId } : {}), description, quantity, unit: 'pcs', unitPrice, discount: 0, taxRate: 20,
+  taxAmount: +(quantity * unitPrice * 0.2).toFixed(2), lineTotal: +(quantity * unitPrice * 1.2).toFixed(2),
+})
+
+/** The first status entry the document import writes (`doc-import/persist#persistInvoiceDraft`). */
+const IMPORTED = [{ status: 'draft', changedAt: new Date(), reason: 'ocr_import' }]
+
+describe('#1485: what the rule leaves alone, and the doors it was missing', () => {
+  it('an invoice for a cash sale keeps the sale\'s lines, one at 0 too: drafted, saved and issued', async () => {
+    const w = await world()
+    const product = await createTestProduct(w.org._id, { name: 'Bolt', sellingPrice: 10, taxRate: 20 } as any)
+    const sale = await createTestInvoice(w.org._id, w.contact._id, {
+      type: 'cash_sale', invoiceNumber: 'CS-2026-00001', status: 'paid', paymentMethod: 'cash', issueDate: new Date('2026-06-15'),
+      lines: [stored('Bolt', 2, 10, product._id), stored('Gift', 1, 0, product._id)],
+      subtotal: 20, taxTotal: 4, total: 24, amountPaid: 24, amountDue: 0,
+    } as any)
+    const draft = await w.call('POST', `/invoices/${sale._id}/to-invoice`, { contactId: String(w.contact._id), issueDate: '2026-06-16', issue: false })
+    expect(draft.status).toBe(200)
+    const id = draft.json.invoice.id ?? draft.json.invoice._id
+    const held: any = await Invoice.findById(id).lean().exec()
+    expect(held.cashSaleRef?.cashSaleId).toBeTruthy()
+    expect(held.lines.map((l: any) => l.unitPrice)).toEqual([10, 0])
+    const saved = await w.call('PUT', `/invoices/${id}`, { notes: 'For the receipt', lines: held.lines })
+    expect({ status: saved.status, code: saved.json?.code }).toEqual({ status: 200, code: undefined })
+    const sent = await w.call('POST', `/invoices/${id}/send`, {})
+    expect({ status: sent.status, code: sent.json?.code }).toEqual({ status: 200, code: undefined })
+    expect(((await Invoice.findById(id).lean().exec()) as any).status).not.toBe('draft')
+  }, 60_000)
+
+  it('a cash sale refused for a line at 0 lets the transfers drawn up for it go', async () => {
+    const w = await world()
+    const product = await createTestProduct(w.org._id, { name: 'Bolt', sellingPrice: 10, taxRate: 20 } as any)
+    const till = await createTestWarehouse(w.org._id, { name: 'Till' } as any)
+    const depot = await createTestWarehouse(w.org._id, { name: 'Depot' } as any)
+    await createTestStockLevel(w.org._id, product._id, depot._id, { quantity: 20, availableQuantity: 20, avgCost: 4 } as any)
+    const [transfer] = await createTransferMovements(w.orgId, [{
+      productId: String(product._id), productName: 'Bolt', toWarehouseId: String(till._id), toWarehouseName: 'Till',
+      sources: [{ fromWarehouseId: String(depot._id), fromWarehouseName: 'Depot', available: 20, transferQuantity: 5 }],
+      totalTransfer: 5, deficit: 0,
+    } as any], String(w.user._id))
+    expect(((await StockMovement.findById(transfer).lean().exec()) as any).status).toBe('draft')
+    const lines = [{ ...stored('Bolt', 5, 10, String(product._id)), warehouseId: String(till._id) }, { ...stored('Gift', 1, 0, String(product._id)), warehouseId: String(till._id) }]
+    const res = await w.call('POST', '/invoices', body('cash_sale', 'outgoing', lines as any, { paymentMethod: 'cash', pendingTransferIds: [transfer] }))
+    expect({ status: res.status, code: res.json?.code }).toEqual({ status: 422, code: ZERO_LINE_CODE })
+    expect(((await StockMovement.findById(transfer).lean().exec()) as any).status).toBe('cancelled')
+    expect(await w.count()).toBe(0)
+  }, 60_000)
+
+  it('a proforma with a line at 0 is not converted into an invoice until it is corrected', async () => {
+    const w = await world()
+    const proforma = await createTestInvoice(w.org._id, w.contact._id, {
+      type: 'proforma', invoiceNumber: 'PRO-2026-00001', status: 'sent',
+      lines: [stored('Bolt', 2, 10), stored('Nut', 1, 0)],
+    } as any)
+    const res = await w.call('POST', `/invoices/${proforma._id}/convert`, { target: 'invoice' })
+    expect({ status: res.status, code: res.json?.code }).toEqual({ status: 422, code: ZERO_LINE_CODE })
+    expect(res.json.message).toContain('PRO-2026-00001: Line 2: unit price cannot be 0')
+    expect(await w.count()).toBe(1)
+  })
+
+  it('the import\'s issue of drafts asks a draft a person made, and leaves one the import wrote as it was printed', async () => {
+    const w = await world()
+    const made = await createTestInvoice(w.org._id, w.contact._id, {
+      invoiceNumber: 'DRAFT-INV-HAND-1', lines: [stored('Bolt', 2, 10), stored('Unpriced', 1, 0)],
+    } as any)
+    const imported = await createTestInvoice(w.org._id, w.contact._id, {
+      invoiceNumber: 'DRAFT-INV-OCR-1', statusHistory: IMPORTED, lines: [stored('Bolt', 2, 10), stored('Sample', 1, 0)],
+    } as any)
+    const res = await w.call('POST', '/doc-import/convert', { target: 'sales_invoice', ids: [String(made._id), String(imported._id)], adjustStock: false })
+    expect(res.status).toBe(200)
+    const [hand, ocr] = res.json.results
+    expect({ ok: hand.ok, code: hand.code, lines: hand.lines }).toEqual({ ok: false, code: ZERO_LINE_CODE, lines: [{ line: 2, problem: 'zero_price' }] })
+    expect(hand.error).toContain('Line 2: unit price cannot be 0')
+    expect(((await Invoice.findById(made._id).lean().exec()) as any).status).toBe('draft')
+    expect({ ok: ocr.ok, error: ocr.error }).toEqual({ ok: true, error: undefined })
+    expect(((await Invoice.findById(imported._id).lean().exec()) as any).status).not.toBe('draft')
+  }, 60_000)
+})
+
+describe('#1485: an org that allows no line without an article (settings.invoicing.allowTypedLines: false)', () => {
+  /** The world above, in an org that turned typed lines off; its user is the Administrator. */
+  async function offWorld() {
+    const w = await world()
+    await Org.updateOne({ _id: w.org._id }, { $set: { 'settings.invoicing.allowTypedLines': false } }).exec()
+    const product = await createTestProduct(w.org._id, { name: 'Bolt', sellingPrice: 10, taxRate: 20 } as any)
+    const article = { ...line('Bolt', 2, 10), productId: String(product._id) }
+    return { ...w, product, article }
+  }
+
+  it('a create with a typed line is refused, naming it, for the Administrator too; article lines go through', async () => {
+    const w = await offWorld()
+    const res = await w.call('POST', '/invoices', body('invoice', 'outgoing', [w.article as any, line('Delivery', 1, 15)], { contactId: String(w.contact._id) }))
+    expect(res.status).toBe(422)
+    expect(res.json.code).toBe(TYPED_LINE_CODE)
+    expect(res.json.lines).toEqual([{ line: 2, problem: 'no_article' }])
+    expect(res.json.message).toContain('Line 2: no article chosen')
+    expect(await w.count()).toBe(0)
+    for (const type of ['offer', 'proforma', 'cash_sale']) {
+      const extra: Record<string, unknown> = { contactId: String(w.contact._id), ...(type === 'cash_sale' ? { paymentMethod: 'cash' } : {}) }
+      const r = await w.call('POST', '/invoices', body(type, 'outgoing', [line('Service', 1, 15)], extra))
+      expect({ type, status: r.status, code: r.json?.code }).toEqual({ type, status: 422, code: TYPED_LINE_CODE })
+    }
+    const ok = await w.call('POST', '/invoices', body('invoice', 'outgoing', [w.article as any], { contactId: String(w.contact._id) }))
+    expect(ok.status).toBe(200)
+  }, 60_000)
+
+  it('a save that sends a typed line is refused; the issue of a draft holding one is refused', async () => {
+    const w = await offWorld()
+    const made = await w.call('POST', '/invoices', body('invoice', 'outgoing', [w.article as any], { contactId: String(w.contact._id) }))
+    const id = made.json.invoice._id
+    const saved = await w.call('PUT', `/invoices/${id}`, { lines: [w.article, line('Delivery', 1, 15)], subtotal: 35, total: 42 })
+    expect({ status: saved.status, code: saved.json?.code }).toEqual({ status: 422, code: TYPED_LINE_CODE })
+    expect(((await Invoice.findById(id).lean().exec()) as any).lines).toHaveLength(1)
+    // A draft saved before the switch went off.
+    const old = await createTestInvoice(w.org._id, w.contact._id, { invoiceNumber: 'DRAFT-INV-TYPED-1', lines: [stored('Service', 1, 50)] } as any)
+    const sent = await w.call('POST', `/invoices/${old._id}/send`, {})
+    expect({ status: sent.status, code: sent.json?.code }).toEqual({ status: 422, code: TYPED_LINE_CODE })
+    expect(((await Invoice.findById(old._id).lean().exec()) as any).status).toBe('draft')
+  }, 60_000)
+
+  it('an offer with a typed line is not converted; the import\'s issue refuses a hand-made draft and not an imported one', async () => {
+    const w = await offWorld()
+    const offer = await createTestInvoice(w.org._id, w.contact._id, { type: 'offer', invoiceNumber: 'OFR-2026-00009', status: 'sent', lines: [stored('Service', 1, 50)] } as any)
+    const conv = await w.call('POST', `/invoices/${offer._id}/convert`, { target: 'invoice' })
+    expect({ status: conv.status, code: conv.json?.code }).toEqual({ status: 422, code: TYPED_LINE_CODE })
+    expect(conv.json.message).toContain('OFR-2026-00009: Line 1: no article chosen')
+
+    const made = await createTestInvoice(w.org._id, w.contact._id, { invoiceNumber: 'DRAFT-INV-HAND-2', lines: [stored('Service', 1, 50)] } as any)
+    const imported = await createTestInvoice(w.org._id, w.contact._id, { invoiceNumber: 'DRAFT-INV-OCR-2', statusHistory: IMPORTED, lines: [stored('Service', 1, 50)] } as any)
+    const res = await w.call('POST', '/doc-import/convert', { target: 'sales_invoice', ids: [String(made._id), String(imported._id)], adjustStock: false })
+    expect(res.json.results.map((r: any) => [r.ok, r.code])).toEqual([[false, TYPED_LINE_CODE], [true, undefined]])
+  }, 60_000)
+
+  it('a supplier bill keeps its typed lines; the switch on again lets a typed line through', async () => {
+    const w = await offWorld()
+    const bill = await w.call('POST', '/invoices', body('invoice', 'incoming', [line('Freight', 1, 30)], { contactId: String(w.contact._id), supplierInvoiceNumber: 'SUP-9' }))
+    expect(bill.status).toBe(200)
+    await Org.updateOne({ _id: w.org._id }, { $set: { 'settings.invoicing.allowTypedLines': true } }).exec()
+    const on = await w.call('POST', '/invoices', body('invoice', 'outgoing', [line('Delivery', 1, 15)], { contactId: String(w.contact._id) }))
+    expect(on.status).toBe(200)
+  }, 60_000)
 })

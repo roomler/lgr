@@ -1415,6 +1415,11 @@
     "inventorySettings": "Inventory Settings",
     "costingMethodOrgHint": "Default costing method for new products",
     "allowNegativeStock": "Allow Negative Stock",
+    "typedLines": {
+      "title": "Sales documents",
+      "allow": "Allow lines without an article",
+      "hint": "On, a line of an invoice, an offer, a proforma, a credit or debit note or a cash sale may carry a description typed in, with no article; its price is then for a role with manual price. Off, every line must be an article of the catalogue, for every role."
+    },
     "subscription": "Subscription",
     "plan": "Plan",
     "validUntil": "Valid Until",
@@ -3155,6 +3160,8 @@
       "empty": "Empty line: choose an article or write a description, or delete the line",
       "zeroQuantity": "Quantity cannot be 0",
       "zeroPrice": "Unit price cannot be 0",
+      "noArticle": "No article chosen: this organization takes only articles of its catalogue. Choose the article, or delete the line",
+      "emptyArticle": "Empty line: choose an article, or delete the line",
       "blocked": "Correct or delete the lines marked in red: {lines}"
     },
     "transfer": {

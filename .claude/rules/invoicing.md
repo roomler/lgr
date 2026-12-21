@@ -129,14 +129,24 @@ asks for the same; a column the user sorts by wins. Under the number, in either 
 
 - ⚠ **A line with quantity 0 or unit price 0 is refused** on a sales invoice, an offer, a proforma, a cash sale and a
   credit or debit note we issue: `422 { code: 'line_zero_value', lines: [{ line, problem }], message }`, each line by
-  its number from 1. One rule, `config/zero-lines#zeroLineRefusal`, asked by `createDocument`, `updateDocument` (when
-  the body sends lines), `sendDocument` and `convertQuote`. A line below zero stays (an advance or a discount taken
-  off). Not asked: an incoming document, an invoice for a cash sale (`cashSaleRef`: the sale's lines), the till, the
-  importers' own writes (`doc-import/persist`), an org copy. A new path that writes lines of these types asks it too.
+  its number from 1. One rule, `config/zero-lines#zeroLineRefusal`, asked through `document/line-rules#lineRuleRefusal`
+  by `createDocument`, `updateDocument` (when the body sends lines), `sendDocument`, `convertQuote` and
+  `doc-import/persist#convertDraftInvoice` (`POST /doc-import/convert` issues any draft id) for a draft the import did
+  not write (`isImportedDocument`: its first status `ocr_import`). A line below zero stays (an advance or a discount
+  taken off). Not asked: an incoming document, an invoice for a cash sale (`cashSaleRef`: the sale's lines), the till,
+  the importers' own writes and their drafts, an org copy. A new path that writes lines of these types asks it too.
 - ⚠ **The form no longer drops a blank row** of such a document: a row with no article and no description is a fault on
   its row, as a line at 0 is (`document-form/line-checks.ts`), and nothing is sent until it is filled in or deleted.
   Only the last row while nothing is on it, the row for the next article, is left out. A bill still drops its blank
-  rows.
+  rows. A last row with a quantity or a price typed and no name is no entry row: it is marked too.
+- ⚠ **A line without an article is the org's to allow** (owner, 2026-12-21): `Org.settings.invoicing.allowTypedLines`,
+  Settings → Organization, „Sales documents". **Unset reads as allowed** (`config/zero-lines#typedLinesAllowedOf`; most
+  orgs never set it, so never read it as a plain boolean). `false` refuses, on the same documents and paths as the
+  zero rule, every line with no `productId`: `422 { code: 'line_without_article', lines: [{ line, problem: 'no_article' }] }`,
+  for every role, the Administrator too, before the price is asked; the form marks such a row `no_article`. Where it
+  is allowed, a typed line's figure is still `sales-docs.manual-price`'s (`typedPriceRefusal`), and never 0. Off on
+  regal-pz, regal-sf, test-regal-pz and test-regal-sf (migration `0036`). The test-org copy job does not carry
+  settings over: a copy keeps its own.
 - ⚠ **What a stored document holds is not rewritten.** A draft made from stock notes or an order with a line the price
   engine found no price for, a quote or a document saved before the rule, keeps its line, and is refused only when it
   is saved with its lines, issued or converted. `scripts/import-cash-register-sales*.ts` post `POST /invoices`: a day

@@ -1,6 +1,6 @@
 import { Invoice } from 'db/models'
 import { personName } from 'config/document-signers'
-import { zeroLineRefusal } from 'config/zero-lines'
+import { lineRuleRefusal } from './line-rules.js'
 import { getRepos } from '../../context.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { documentAmounts } from '../document-amounts.js'
@@ -220,12 +220,13 @@ export async function createDocument(req: CreateRequest, till: CashSaleTill): Pr
    * re-sent with the same body (`ui-shared/composables/idempotency#isOutcomeUnknown`).
    */
   const discardRequested = () => discardPendingTransfers(orgId, pendingTransferIds, { createdBy: user.id })
-  // #1485: a line at quantity 0 or unit price 0 is refused on a document we issue (`config/zero-lines`). A definitive
+  // #1485: a line at quantity 0 or unit price 0, or without an article where the org allows none, is refused on a
+  // document we issue (`./line-rules`). A definitive
   // answer, so the transfers drawn up for it go (#454).
-  const zeroLine = zeroLineRefusal({ type: body.type, direction: body.direction }, body.lines)
-  if (zeroLine) {
+  const lineRule = await lineRuleRefusal(orgId, { type: body.type, direction: body.direction }, body.lines)
+  if (lineRule) {
     await discardRequested()
-    return refuse(422, zeroLine)
+    return refuse(422, lineRule)
   }
   // #724 (FR-27 `sales-docs.manual-price`): a line price this session's role may not type is refused, before
   // anything is written or numbered. A definitive answer, so the transfers drawn up for it go (#454).

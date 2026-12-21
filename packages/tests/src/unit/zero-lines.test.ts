@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'bun:test'
-import { refusesZeroLines, zeroLineRefusal, zeroValueOf } from 'config/zero-lines'
+import { lineHasArticle, refusesZeroLines, typedLineRefusal, typedLinesAllowedOf, zeroLineRefusal, zeroValueOf } from 'config/zero-lines'
 // The form's own check, a PURE module reached by path as document-payload.test.ts does.
-import { formLineProblems, isEntryRow } from '../../../web/src/modules/invoicing/composables/document-form/line-checks'
+import { formLineProblems, isEntryRow, lineProblemKey } from '../../../web/src/modules/invoicing/composables/document-form/line-checks'
 
 /** #1485: a line at quantity 0 or unit price 0, and a blank row, on a document we issue. */
 
@@ -45,6 +45,16 @@ describe('the form\'s rows (#1485)', () => {
     expect(formLineProblems(invoice, lines).size).toBe(0)
   })
 
+  it('a last row with a quantity typed and no name is a fault, not dropped', () => {
+    for (const quantity of [3, 0, '']) {
+      const lines = [row({ description: 'Bolt', unitPrice: 10 }), row({ quantity })]
+      expect({ quantity, entry: isEntryRow(lines, 1) }).toEqual({ quantity, entry: false })
+      expect([...formLineProblems(invoice, lines)]).toEqual([[1, 'empty']])
+    }
+    expect(isEntryRow([row({ quantity: '1' })], 0)).toBe(true)
+    expect(isEntryRow([row({ quantity: undefined })], 0)).toBe(true)
+  })
+
   it('a blank row anywhere else is a fault, as is a last row with a price and no name', () => {
     const lines = [row({}), row({ description: 'Bolt', unitPrice: 10 }), row({ unitPrice: 4 })]
     expect([...formLineProblems(invoice, lines)]).toEqual([[0, 'empty'], [2, 'empty']])
@@ -59,5 +69,43 @@ describe('the form\'s rows (#1485)', () => {
     const lines = [row({}), row({ description: 'Sample' }), row({})]
     expect(formLineProblems({ type: 'invoice', direction: 'incoming' }, lines).size).toBe(0)
     expect([...formLineProblems({ type: 'cash_sale', direction: 'outgoing' }, lines, { blankRows: false })]).toEqual([[1, 'zero_price']])
+  })
+})
+
+describe('a line without an article, where the org allows none (#1485)', () => {
+  it('unset and on are allowed; only false is not', () => {
+    expect(typedLinesAllowedOf(null)).toBe(true)
+    expect(typedLinesAllowedOf({ settings: {} })).toBe(true)
+    expect(typedLinesAllowedOf({ settings: { invoicing: { allowTypedLines: true } } })).toBe(true)
+    expect(typedLinesAllowedOf({ settings: { invoicing: { allowTypedLines: false } } })).toBe(false)
+  })
+
+  it('a line has its article by productId, or the older product', () => {
+    expect(lineHasArticle({ productId: 'p1' })).toBe(true)
+    expect(lineHasArticle({ product: 'p1' })).toBe(true)
+    for (const productId of [undefined, null, '']) expect(lineHasArticle({ productId })).toBe(false)
+  })
+
+  it('names every typed line, only where the org allows none and on what we issue', () => {
+    const lines = [{ productId: 'p1', quantity: 1, unitPrice: 5 }, { description: 'Delivery', quantity: 1, unitPrice: 5 }]
+    const r = typedLineRefusal(invoice, lines, false)
+    expect(r?.code).toBe('line_without_article')
+    expect(r?.lines).toEqual([{ line: 2, problem: 'no_article' }])
+    expect(r?.message).toContain('Line 2: no article chosen')
+    expect(typedLineRefusal(invoice, lines, false, 'OFR-2026-00001')?.message).toContain('correct OFR-2026-00001 first')
+    expect(typedLineRefusal(invoice, lines, true)).toBeNull()
+    expect(typedLineRefusal({ type: 'invoice', direction: 'incoming' }, lines, false)).toBeNull()
+    expect(typedLineRefusal({ type: 'invoice', direction: 'outgoing', cashSaleRef: { cashSaleId: 'x' } }, lines, false)).toBeNull()
+  })
+
+  it('the form marks a typed row, and asks a blank one for an article only', () => {
+    const lines = [row({ productId: 'p1', description: 'Bolt', unitPrice: 10 }), row({ description: 'Delivery', unitPrice: 5 }), row({}), row({})]
+    expect([...formLineProblems(invoice, lines, { typedLines: false })]).toEqual([[1, 'no_article'], [2, 'empty']])
+    expect([...formLineProblems(invoice, lines, { typedLines: true })]).toEqual([[2, 'empty']])
+    expect([...formLineProblems(invoice, lines)]).toEqual([[2, 'empty']])
+    expect(formLineProblems({ type: 'invoice', direction: 'incoming' }, lines, { typedLines: false }).size).toBe(0)
+    expect(lineProblemKey('empty', { typedLines: false })).toBe('invoicing.lineRefusal.emptyArticle')
+    expect(lineProblemKey('empty')).toBe('invoicing.lineRefusal.empty')
+    expect(lineProblemKey('no_article')).toBe('invoicing.lineRefusal.noArticle')
   })
 })

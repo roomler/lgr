@@ -1,6 +1,6 @@
 import { kindOfDocument, writesKind } from 'config/access'
 import { QUOTE_CONVERTS_TO, isQuoteType, type QuoteType } from 'config/constants'
-import { zeroLineRefusal } from 'config/zero-lines'
+import { lineRuleRefusal } from './line-rules.js'
 import { Invoice } from 'db/models'
 import { getRepos } from '../../context.js'
 import { grantOf } from '../access/evaluate.js'
@@ -57,10 +57,11 @@ export async function convertQuote(orgId: string, id: string, user: any, request
     const feature = targetKind === 'sales' ? 'sales-docs' : targetKind
     return refuse(403, { code: 'capability_required', capabilities: [`${feature}.create`], message: 'The document this converts into is not one your role makes.' })
   }
-  // #1485: what it becomes takes no line at 0, so a quote saved before the rule with one says which, and is corrected
+  // #1485: what it becomes takes no line at 0 (nor one without an article, where the org allows none), so a quote saved
+  // before the rule with one says which, and is corrected
   // first (a quote is editable in every status). Asked before a number is drawn.
-  const zeroLine = zeroLineRefusal({ type: target, direction: quote.direction }, quote.lines, quote.invoiceNumber)
-  if (zeroLine) return refuse(422, zeroLine)
+  const lineRule = await lineRuleRefusal(orgId, { type: target, direction: quote.direction }, quote.lines, quote.invoiceNumber)
+  if (lineRule) return refuse(422, lineRule)
 
   // FR-22.3: a DRAFT, so a number of the draft series, as a draft made by hand takes (POST /). It took one
   // from the ISSUED series, and issuing it took another: the first was left on no document.

@@ -77,6 +77,10 @@ export interface OrgSaveForm {
   deliveryRequiredPaymentMethods: string[]
   /** What the org stored when the page loaded, or null when it never set them (the default stands, unsaved). */
   deliveryRequiredPaymentMethodsStored?: string[] | null
+  /** #1485: whether a sales document may carry a line without an article, as the page shows it (unset: yes). */
+  allowTypedLines?: boolean
+  /** What the org stored when the page loaded, or null when it never set it (the default, yes, stands unsaved). */
+  allowTypedLinesStored?: boolean | null
   digestEnabled: boolean
   digestHour: number
   digestLocale: string
@@ -122,6 +126,23 @@ function deliveryMethodsToSend(form: OrgSaveForm): boolean {
   return !sameSet(form.deliveryRequiredPaymentMethods, DEFAULT_DELIVERY_REQUIRED_METHODS)
 }
 
+/** #1485: the switch goes in the save once the org stored it or the form turned it off. */
+function typedLinesToSend(form: OrgSaveForm): boolean {
+  // A form that does not carry it (a caller built before #1485) sends nothing for it.
+  if (typeof form.allowTypedLines !== 'boolean') return false
+  if (typeof form.allowTypedLinesStored === 'boolean') return true
+  return form.allowTypedLines === false
+}
+
+/** The invoicing block of the save: only what the org stored or the person changed (#816), else none. */
+function invoicingPayload(form: OrgSaveForm): { invoicing?: { deliveryRequiredPaymentMethods?: string[]; allowTypedLines?: boolean } } {
+  const invoicing = {
+    ...(deliveryMethodsToSend(form) ? { deliveryRequiredPaymentMethods: [...form.deliveryRequiredPaymentMethods] } : {}),
+    ...(typedLinesToSend(form) ? { allowTypedLines: form.allowTypedLines } : {}),
+  }
+  return Object.keys(invoicing).length ? { invoicing } : {}
+}
+
 /** The body of the save. */
 export function orgSavePayload(form: OrgSaveForm) {
   return {
@@ -155,9 +176,9 @@ export function orgSavePayload(form: OrgSaveForm) {
         // the stored time stays, and the server's default stands where there is none.
         autoClose: { enabled: form.autoCloseEnabled, ...(AUTO_CLOSE_TIME.test(form.autoCloseTime ?? '') ? { time: form.autoCloseTime } : {}) },
       },
-      // FR-35 R6: sent whole once the org holds a list or the person changed the default; an untouched default is not
-      // written (#816: a save changes only what was changed).
-      ...(deliveryMethodsToSend(form) ? { invoicing: { deliveryRequiredPaymentMethods: [...form.deliveryRequiredPaymentMethods] } } : {}),
+      // FR-35 R6: the methods, sent whole once the org holds a list or the person changed the default; #1485: the
+      // typed-line switch, the same way. An untouched default is not written (#816: a save changes only what was changed).
+      ...invoicingPayload(form),
       // FR-11.1 (#21). The route writes each value sent to its own path, so the sections this page has no
       // switch for (Backups, the server's own) stay as they are stored.
       dailyDigest: {
