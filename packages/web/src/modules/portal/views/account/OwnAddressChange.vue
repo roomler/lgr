@@ -16,6 +16,22 @@
         {{ $t('account.email.needsPassword') }}
       </v-alert>
 
+      <!-- #1430 mend 2: an unproven current address, or a password the person did not choose, moves nothing from here.
+           The way on is the reset link to the current address: it proves the address and makes the password theirs. -->
+      <template v-else-if="blocked">
+        <v-alert type="warning" density="compact" variant="tonal" class="mb-3" data-testid="account-email-blocked">
+          {{ blocked === 'own_password_required' ? $t('account.email.ownPasswordFirst', { email }) : $t('account.email.confirmFirst', { email }) }}
+        </v-alert>
+        <v-alert v-if="proofSent" type="success" density="compact" variant="tonal" class="mb-3" data-testid="account-email-proof-sent">
+          {{ $t('account.email.proofSent', { email }) }}
+        </v-alert>
+        <v-alert v-if="error" type="error" density="compact" variant="tonal" class="mb-3">{{ error }}</v-alert>
+        <v-btn v-if="!proofSent" color="primary" variant="tonal" :loading="busy" class="mr-2" data-testid="account-email-send-proof" @click="sendProof">
+          {{ $t('account.email.sendProof', { email }) }}
+        </v-btn>
+        <v-btn variant="text" @click="close">{{ $t('common.cancel') }}</v-btn>
+      </template>
+
       <!-- Step 1: the new address, with the current password; a code goes to the new address. -->
       <v-form v-else-if="step === 'ask'" ref="askRef" @submit.prevent="ask">
         <v-text-field
@@ -43,15 +59,13 @@
         <v-btn variant="text" @click="close">{{ $t('common.cancel') }}</v-btn>
       </v-form>
 
-      <!-- Step 2: the code from the new mailbox (and, the current address proven, the one from it), with the password the
-           person chooses. -->
+      <!-- Step 2: the code from the new mailbox and the one from the current mailbox, with the password the person
+           chooses. -->
       <v-form v-else ref="confirmRef" @submit.prevent="confirm">
         <v-alert type="info" density="compact" variant="tonal" class="mb-3" data-testid="account-email-sent">
           {{ $t('account.email.codeSent', { email: sentTo }) }}
-          <template v-if="alsoSentTo">
-            <div class="mt-2">{{ $t('account.email.oldCodeSent', { email: alsoSentTo }) }}</div>
-            <div class="mt-2 text-medium-emphasis">{{ $t('account.email.oldMailboxLost', { email: alsoSentTo }) }}</div>
-          </template>
+          <div class="mt-2">{{ $t('account.email.oldCodeSent', { email: alsoSentTo }) }}</div>
+          <div class="mt-2 text-medium-emphasis">{{ $t('account.email.oldMailboxLost', { email: alsoSentTo }) }}</div>
         </v-alert>
         <v-text-field
           v-model="code"
@@ -63,7 +77,6 @@
           data-testid="account-email-code"
         />
         <v-text-field
-          v-if="alsoSentTo"
           v-model="oldCode"
           :label="$t('account.email.oldCode', { email: alsoSentTo })"
           autocomplete="off"
@@ -115,11 +128,14 @@ import { useAppStore } from '../../store/app.store'
  * #1426: the person changes their own address. Step 1 (`POST /auth/email`) proves their password and mails a code to the
  * new address; the answer is the same whether the address is free or someone else's (that mail says so). Step 2
  * (`POST /auth/email/confirm`) gives the code back with a new password: the address changes and is proven, every other
- * session, linked sign-in and server password ends, and this tab gets a fresh session. #1430 (mend 1, F4): while the
- * current address is proven, a second code goes to it, and the confirmation needs both (`alsoSentTo`).
+ * session, linked sign-in and server password ends, and this tab gets a fresh session. #1430 (mend 1, F4): a second code
+ * goes to the current address, and the confirmation needs both (`alsoSentTo`). #1430 (mend 2): so only a proven current
+ * address and a password of the person's own may ask; otherwise the card says why and offers the reset link to the
+ * current address (`POST /auth/password/forgot`, as the account page's own "Email me a link"), which proves it and
+ * makes the password theirs. The server refuses the same (`confirm_current_address`, `own_password_required`).
  */
 
-defineProps<{ hasPassword: boolean }>()
+const props = defineProps<{ hasPassword: boolean; email: string; emailVerified: boolean; passwordSetBy: string | null }>()
 const emit = defineEmits<{ changed: [] }>()
 
 const appStore = useAppStore()
@@ -143,6 +159,18 @@ const busy = ref(false)
 const error = ref('')
 /** The address the account moved to, once it did. */
 const done = ref('')
+/** #1430 mend 2: why this person cannot move their address from here yet, if they cannot. */
+type Blocked = '' | 'confirm_current_address' | 'own_password_required'
+const blocked = ref<Blocked>('')
+const proofSent = ref(false)
+
+/** What the server would refuse, read from the person as the page has them. */
+function blockedNow(): Blocked {
+  if (!props.hasPassword) return ''
+  if (props.emailVerified !== true) return 'confirm_current_address'
+  if (props.passwordSetBy !== 'self') return 'own_password_required'
+  return ''
+}
 
 const required = (v: string) => !!v || t('validation.required')
 const minLength = (v: string) => (v ?? '').length >= 12 || t('account.passwordRule')
@@ -160,11 +188,15 @@ function message(err: unknown): string {
 function open() {
   done.value = ''
   error.value = ''
+  proofSent.value = false
+  blocked.value = blockedNow()
   step.value = 'ask'
 }
 
 function close() {
   step.value = 'closed'
+  blocked.value = ''
+  proofSent.value = false
   newEmail.value = currentPassword.value = code.value = oldCode.value = newPassword.value = repeat.value = alsoSentTo.value = ''
   error.value = ''
 }
@@ -182,7 +214,9 @@ async function ask() {
     currentPassword.value = ''
     step.value = 'confirm'
   } catch (err) {
-    error.value = message(err)
+    const c = refusalCode(err)
+    if (c === 'confirm_current_address' || c === 'own_password_required') blocked.value = c
+    else error.value = message(err)
   } finally {
     busy.value = false
   }
@@ -194,7 +228,7 @@ async function confirm() {
   busy.value = true
   error.value = ''
   try {
-    const body = { code: code.value.trim(), newPassword: newPassword.value, ...(alsoSentTo.value ? { oldCode: oldCode.value.trim() } : {}) }
+    const body = { code: code.value.trim(), oldCode: oldCode.value.trim(), newPassword: newPassword.value }
     const { data } = await httpClient.post('/auth/email/confirm', body)
     // #1430 F8: the address changed, but this tab could not be given a session: it signs in again with the new address.
     if (data.signInAgain || !data.token) {
@@ -207,6 +241,20 @@ async function confirm() {
     close()
     done.value = moved
     emit('changed')
+  } catch (err) {
+    error.value = message(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+/** The reset link to the current address: opening it proves the address and makes the password the person's own. */
+async function sendProof() {
+  busy.value = true
+  error.value = ''
+  try {
+    await httpClient.post('/auth/password/forgot', { email: props.email })
+    proofSent.value = true
   } catch (err) {
     error.value = message(err)
   } finally {

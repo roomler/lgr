@@ -113,21 +113,33 @@ The #1411 section stands here as it stood in [`access.md`](../access.md) until #
   wrong one counts under the password change's own sign-in key (`#password`). A new route that writes one's own
   password, address or a credential that recovers the account asks the current password (the till PIN does; an on-prem
   credential does whenever the person has a password).
-- ⚠ **While the current address is proven, a stolen password does not move it** (#1430 F4): the request also mails a
-  code to the CURRENT address (it names the new one and says to reset the password if it was not them), and the
-  confirmation needs both (`oldCodeHash`). While it is unproven (most store staff), the new address's code alone moves
-  it. Known limit: a proven person who lost their old mailbox cannot move it themselves; an LGR operator does.
+- ⚠ **A stolen password does not move the address** (#1430 F4): the request also mails a code to the CURRENT address
+  (it names the new one and says to reset the password if it was not them), and the confirmation needs both
+  (`oldCodeHash`; a token without it moves nothing). Known limit: a proven person who lost their old mailbox cannot
+  move it themselves; an LGR operator does.
+- ⚠ **So only a proven current address and a password of the person's own may ask** (#1430 mend 2, B1, B2): else 409
+  `confirm_current_address` (unproven: most store staff) or 403 `own_password_required` (`passwordSetBy` not `self`),
+  before anything is mailed; the confirmation reads both again, in the transaction too. The account page says why and
+  offers the reset link to the current address (`POST /auth/password/forgot`), which proves it and makes the password
+  theirs; then the two codes apply. Never let the new address's code alone move an unproven address: whoever knew the
+  password (a thief, or the administrator who set it) moved the account to their mailbox for good, and every reset
+  with it. The users form still changes an unproven address of someone else's.
 - ⚠ **A new address that is someone else's is answered exactly as a free one, at the request and at every code after
   it** (#1430 F2): its token is written OPEN under the hash of a code drawn and dropped, never mailed, so a wrong code is
   counted and refused as for a free one; its mail says the address is taken and holds no code. Never write it spent,
   never answer `email_taken` at the request; the confirmation answers it only for an address taken after a code went.
-- ⚠ **A pending change is bound to the session's version** (#1430 F3): the token keeps the asking session's `tv`; the
-  confirmation needs its own session's `tv`, the token's and the person's `tokenVersion` to be one, the last read again
-  in the transaction (another pod's minute of `identityStillValid` cache honours an ended session). A session without
-  `tv` asks nothing (`session_ended`); a missing `tv` is never read as 0. `setOwnPassword` and every `addressTurns` (in
+- ⚠ **A pending change is bound to the person's version, not to a session** (#1430 F3; mend 2, N1): the token keeps the
+  asking session's `tv`; the confirmation needs its own session's `tv`, the token's and the person's `tokenVersion` to
+  be one, the last read again in the transaction. Another session of the person at that version confirms too (review
+  2's P4b); only a move of the version ends a request (and is read live: another pod's minute of `identityStillValid`
+  cache honours an ended session). A session without `tv` asks nothing (`session_ended`); a missing `tv` is never read
+  as 0. `setOwnPassword` and every `addressTurns` (in
   `endCredentialsOf`, any kind) end open `email_change` tokens: a reset ends a request a thief made.
 - ⚠ **The confirmation route never answers a failure after the change committed** (#1430 F8): the membership is read
-  before it, and after the commit a session it cannot give this browser answers 200 `signInAgain`.
+  before it, and after the commit a session it cannot give this browser answers 200 `signInAgain`. Both steps take an
+  org session only (mend 2, N2): they are no identity route, and the account page offers them only in an org.
+- The notice to the old address after the change sends the person to LGR support, never to the organisation's
+  administrator, who may not change a proven address (`credentials_are_theirs`; #1430 mend 2).
 - The codes are B40's kind: 8 characters, HMACs under a label of their own (`lgr-email-change/1`; the old address's
   apart), 15 minutes, five tries for the pair, only the newest open, bound to the person, the new address (`email`) and
   the address held when asked (`fromEmail`). A global `AuthToken`, so in no bundle; in no answer and no log

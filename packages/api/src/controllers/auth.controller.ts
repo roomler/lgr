@@ -468,13 +468,16 @@ export const authController = new Elysia({ prefix: '/auth' })
    * #1426: the person changes their own address, step 1: proving their password, they name the new address, and a code
    * goes to it (`address-change.service.ts#requestAddressChange`). The same answer for an address that is someone
    * else's: its mail says so. Wrong passwords count against the sign-in throttle under the password change's own key
-   * (`#password`), so a stolen session guesses no faster here. ⚠ Bearer only (rule 7), like the password.
+   * (`#password`), so a stolen session guesses no faster here. ⚠ Bearer only (rule 7), like the password. ⚠ An org
+   * session only (#1430 mend 2, N2): neither step is an identity route (`identity-routes.ts`), so the guard answers an
+   * identity-only token 401, and the account page offers the change only in an org (`join-view.ts#accountParts`).
    */
   .post(
     '/email',
-    async ({ body, user, person, headers, status }) => {
+    async ({ body, user, headers, status }) => {
       if (!bearerPresent(headers.authorization)) return status(401, BEARER_REQUIRED)
-      const caller = callerOf(user, person)
+      if (!user) return status(401, { message: 'Unauthorized' })
+      const caller = callerOf(user, null)
       if (!caller?.iid) return status(403, NOT_A_PERSON)
       const attempt = { orgSlug: '#password', username: caller.iid, ip: clientIp(headers) }
       // A throttle that cannot be read fails OPEN, as the sign-in's does.
@@ -505,21 +508,23 @@ export const authController = new Elysia({ prefix: '/auth' })
     },
   )
   /**
-   * #1426, step 2: the code mailed to the new address (and #1430 F4, the current address proven, the one mailed to it)
-   * comes back with the password the person chooses (`address-change.service.ts#confirmAddressChange`): the address
+   * #1426, step 2: the code mailed to the new address and (#1430 F4) the one mailed to the current address
+   * come back with the password the person chooses (`address-change.service.ts#confirmAddressChange`): the address
    * changes and is proven, and every other session, provider link and on-prem credential ends. This tab gets a fresh
    * session and refresh token on the person as the change left them, ending when the old one would have, as a password
-   * change gives one. ⚠ Bearer only (rule 7). ⚠ #1430 F8: the membership is read BEFORE the change, and after it
-   * commits only a success is answered: a session this tab cannot be given says to sign in again (`signInAgain`).
+   * change gives one. ⚠ Bearer only (rule 7), an org session only (N2, above). ⚠ #1430 F8: the membership is read
+   * BEFORE the change, and after it commits only a success is answered: a session this tab cannot be given says to sign
+   * in again (`signInAgain`).
    */
   .post(
     '/email/confirm',
-    async ({ jwt, body, user, person, headers, cookie, status }) => {
+    async ({ jwt, body, user, headers, cookie, status }) => {
       if (!bearerPresent(headers.authorization)) return status(401, BEARER_REQUIRED)
-      const caller = callerOf(user, person)
+      if (!user) return status(401, { message: 'Unauthorized' })
+      const caller = callerOf(user, null)
       if (!caller?.iid) return status(403, NOT_A_PERSON)
       const ownMember = (m: { identityId?: unknown; isActive?: boolean } | null) => !!m?.isActive && String(m.identityId) === caller.iid
-      if (user && !ownMember(await userDao.findById(user.id))) return status(401, { message: 'Unauthorized' })
+      if (!ownMember(await userDao.findById(user.id))) return status(401, { message: 'Unauthorized' })
       let identity: Awaited<ReturnType<typeof confirmAddressChange>>
       try {
         identity = await confirmAddressChange(caller.iid, body.code, body.newPassword, { tv: caller.tv, oldCode: body.oldCode })
@@ -531,18 +536,13 @@ export const authController = new Elysia({ prefix: '/auth' })
       const signInAgain = { ...changed, signInAgain: true, message: 'Your email address was changed. Sign in again with it.' }
       try {
         const exp = caller.exp ?? Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS
-        if (user) {
-          const member = await userDao.findById(user.id)
-          if (!member || !ownMember(member)) return signInAgain
-          const claims = await sessionFor(member, identity)
-          const token: string = await jwt.sign({ ...claims, exp })
-          setSessionCookie(cookie, token, Math.max(0, exp - Math.floor(Date.now() / 1000)))
-          await grantRefreshToken(cookie, claims, headers)
-          return { token, user: claims, ...changed }
-        }
-        const personClaims = identityClaims(identity)
-        await grantRefreshToken(cookie, personClaims, headers)
-        return { token: await jwt.sign({ ...personClaims, exp }), ...changed }
+        const member = await userDao.findById(user.id)
+        if (!member || !ownMember(member)) return signInAgain
+        const claims = await sessionFor(member, identity)
+        const token: string = await jwt.sign({ ...claims, exp })
+        setSessionCookie(cookie, token, Math.max(0, exp - Math.floor(Date.now() / 1000)))
+        await grantRefreshToken(cookie, claims, headers)
+        return { token, user: claims, ...changed }
       } catch (err) {
         logger.warn({ err }, 'An address changed, and its browser could not be signed in again')
         return signInAgain

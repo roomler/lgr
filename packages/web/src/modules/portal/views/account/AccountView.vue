@@ -76,7 +76,14 @@
             </v-btn>
           </v-form>
           <!-- #1426: the person's own address, changed by a code mailed to the new one. -->
-          <OwnAddressChange v-if="!person.manageOn" :has-password="!!person.hasPassword" @changed="afterAddressChange" />
+          <OwnAddressChange
+            v-if="!person.manageOn"
+            :has-password="!!person.hasPassword"
+            :email="person.email"
+            :email-verified="person.emailVerified === true"
+            :password-set-by="person.passwordSetBy ?? null"
+            @changed="afterAddressChange"
+          />
         </v-card-text>
       </v-card>
 

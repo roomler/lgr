@@ -90,6 +90,8 @@ export type IdentityRefusal =
   | 'email_change_limit'
   // #1430 (mend 1, F3): the session asking or confirming a change of address is not the person's current one
   | 'session_ended'
+  // #1430 (mend 2, B1): a person's own address moves only once the current one is proven
+  | 'confirm_current_address'
 
 const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   identity_exists: {
@@ -185,6 +187,11 @@ const REFUSALS: Record<IdentityRefusal, { status: number; message: string }> = {
   email_invalid: { status: 422, message: 'Enter the new email address.' },
   email_change_limit: { status: 429, message: 'Several codes were mailed recently. Use the latest one, or try again later.' },
   session_ended: { status: 401, message: 'Sign in again: this session has ended.' },
+  confirm_current_address: {
+    status: 409,
+    message:
+      'Confirm your current address first (we send a link to it from your account page), or ask your organisation’s administrator to change it.',
+  },
 }
 
 /** A refusal the HTTP layer answers with `status` and `{ code, message }`. */

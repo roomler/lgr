@@ -723,3 +723,32 @@ The first review of #1430 blocked on two findings; the coordinator ruled on each
   cannot give this browser says `signInAgain`, and the page signs in again.
 - Tests: `own-address-change.flow.test.ts` (P6, P1, P2, P3, F4 both ways, F5, F8), `credentials-are-theirs.flow.test.ts`
   (F6), `sign-in-with-lgr.flow.test.ts` (F7).
+
+### Mend 2: only a proven address, and a password of one's own, ask to move (2026-12-21, #1430)
+
+The second review of #1430 blocked on one rule, found twice; the coordinator ruled.
+
+- **B1, a stolen password moved an unproven address for good** (review 2's U1): for an unproven current address the new
+  mailbox's code alone sufficed, so whoever knew the password moved the account to their own mailbox, proved it, set
+  the only password and ended the person's sessions; the person's "Forgot password" then mailed nobody, and their
+  administrator was refused (`credentials_are_theirs`). **B2** (U2): the same for the administrator who SET that
+  password, of a person shared with another org. The request is now refused before anything is mailed while the current
+  address is unproven (409 `confirm_current_address`) or the password is not the person's own (403
+  `own_password_required`); the confirmation reads both again, in the transaction too, and a token without the old
+  address's code moves nothing. The account page says why and offers the reset link to the current address, which
+  proves it and makes the password theirs; then the two codes of mend 1's F4 apply to everyone. Mend 1's
+  "unproven: the new code alone" branch and its test are gone. The users form still changes an unproven address of
+  someone else's.
+- **F1**: the notice to the old address after a change told the person to ask their organisation's administrator, who
+  may not change a proven address. It names LGR support (en, bg, de, mk).
+- **Question 3, kept**: the confirmation asks a new password.
+- **N1**: a pending change is bound to the person's VERSION (`tv`), not to the session that asked: another session at
+  that version confirms it too (P4b). The words that said "the same session" were corrected.
+- **N2**: an identity-only token (two orgs, none picked) got 401 at both steps: they are not identity routes
+  (`identity-routes.ts`), and the account page shows the change only in an org (`join-view.ts#accountParts`). The
+  routes' dead identity-only branch (a person's token answered after the change) was removed rather than made
+  reachable.
+- The on-prem credential gap review 2 named (a provider-only person sets one with a session alone) is #1444, not fixed here.
+- Tests: `own-address-change.flow.test.ts` U1 (the reset then the two codes), U2 (shared and unproven, then proven with
+  a password set for the person; the identity-only token's 401), and a pending change without the old code or after
+  the password stopped being the person's own.

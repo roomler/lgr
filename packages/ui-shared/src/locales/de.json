@@ -6456,6 +6456,7 @@
       "confirmation_not_sent": "Der Code konnte gerade nicht gesendet werden. Versuchen Sie es gleich noch einmal.",
       "confirmation_password": "Wählen Sie ein neues Passwort mit mindestens 12 Zeichen. Mit der Bestätigung gehört dieses Konto nur Ihnen: Alle anderen Passwörter, verknüpften Anmeldungen und Sitzungen des Kontos enden.",
       "change_on_account": "Ändern Sie Ihre eigene E-Mail-Adresse und Ihr Passwort auf Ihrer Kontoseite: Eine neue Adresse wird mit einem an sie gesendeten Code bestätigt.",
+      "confirm_current_address": "Bestätigen Sie zuerst Ihre aktuelle Adresse (wir senden von Ihrer Kontoseite aus einen Link an sie), oder bitten Sie den Administrator Ihrer Organisation, sie zu ändern.",
       "invite_mail_limit": "An diese Person gingen kürzlich mehrere Einladungen. Versuchen Sie es später erneut.",
       "email_same": "Das ist bereits Ihre E-Mail-Adresse.",
       "email_invalid": "Geben Sie die neue E-Mail-Adresse ein.",
@@ -6543,6 +6544,10 @@
       "confirm": "Neue E-Mail bestätigen",
       "changed": "Ihre E-Mail-Adresse ist jetzt {email}. Überall sonst wurden Sie abgemeldet.",
       "needsPassword": "Um Ihre E-Mail-Adresse zu ändern, legen Sie zuerst über den Link unten ein Passwort fest.",
+      "confirmFirst": "Ihre aktuelle Adresse {email} ist noch nicht bestätigt und kann deshalb nicht von hier aus umgezogen werden. Bestätigen Sie sie zuerst: Wir senden einen Link an sie, und wenn Sie dort Ihr Passwort wählen, ist sie bestätigt. Melden Sie sich dann erneut an und ändern Sie Ihre Adresse hier. Oder bitten Sie den Administrator Ihrer Organisation, sie zu ändern.",
+      "ownPasswordFirst": "Ihr Passwort wurde für Sie festgelegt, nicht von Ihnen gewählt, deshalb kann die Adresse nicht von hier aus umgezogen werden. Wählen Sie zuerst ein eigenes: Ändern Sie Ihr Passwort unten, oder nutzen Sie den Link, den wir an {email} senden. Ändern Sie dann Ihre Adresse hier.",
+      "sendProof": "Link an {email} senden",
+      "proofSent": "Ein Link ist an {email} unterwegs. Er funktioniert einmal, eine Stunde lang: Öffnen Sie ihn und wählen Sie Ihr Passwort. Das bestätigt die Adresse und meldet Sie ab; melden Sie sich erneut an und ändern Sie Ihre Adresse hier.",
       "failed": "Die E-Mail-Adresse konnte nicht geändert werden.",
       "errors": {
         "confirmation_spent": "Dieser Code funktioniert nicht mehr: Er gilt 15 Minuten und einmal. Fordern Sie einen neuen an.",

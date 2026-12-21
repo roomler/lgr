@@ -37,8 +37,9 @@ export interface IAuthToken extends Document {
   fromEmail?: string
   /**
    * #1430 (mend 1), `email_change` only. `tv`: the `tokenVersion` of the session that asked; the confirmation needs its
-   * own session, this and the person's version to be one (F3). `oldCodeHash`: the HMAC of the code mailed to the
-   * current address when it was proven, which the confirmation needs as well (F4).
+   * own session's version, this and the person's to be one (F3). ⚠ A version, not a session: any session of the person
+   * at that version confirms (mend 2, N1). `oldCodeHash`: the HMAC of the code mailed to the current address, which the
+   * confirmation needs as well (F4); every request has one since mend 2, and a token without it moves nothing.
    */
   tv?: number
   oldCodeHash?: string
