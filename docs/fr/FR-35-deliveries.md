@@ -68,7 +68,7 @@ off the org's home (409 `org_home_elsewhere`). A refusal answers `{ code, messag
 | `POST /invoicing/delivery-certificates` | `{ invoiceId, deliveryIds: string[] (1..500), date? }` | `{ certificate, state }` |
 | `POST /invoicing/delivery-certificates/:id/storno` | `{ reason }` | `{ certificate, state }` |
 | `GET /invoicing/delivery-certificates/:id/print` | `format`, `locale` | the CERT over the union of its deliveries' lines (one row per document line, in its order; it names the document and each PPP), `x-document-number` = the CERT number |
-| `GET /invoices/:id/deliveries` | | `{ invoice: { _id, invoiceNumber, type, status, issueDate, paymentMethod }, inScope, deliveries: [Delivery + certificateNumber] (all, storno'd too, oldest first), certificates (all), lines: [{ lineId, index, productId?, name, unit, quantity, delivered, remaining }], deliveryStatus, deliveryCount, certificateCount, required (R6), legacy: { ppProtocolNumber, certificateNumber } }` |
+| `GET /invoices/:id/deliveries` | | 404 `not_found` for a document out of scope (R2: a supplier bill, a proforma, an offer, a cash sale), as for one of another org; else `{ invoice: { _id, invoiceNumber, type, status, issueDate, paymentMethod }, inScope, deliveries: [Delivery + certificateNumber] (all, storno'd too, oldest first), certificates (all), lines: [{ lineId, index, productId?, name, unit, quantity, delivered, remaining }], deliveryStatus, deliveryCount, certificateCount, required (R6), legacy: { ppProtocolNumber, certificateNumber } }` |
 
 **Documents.** `Delivery`: `_id, orgId, number (DEL), pppNumber, invoiceId, invoiceNumber, invoiceType, contactId?, date,
 lines: [{ lineId, productId?, name, unit, quantity }], receivedBy?, note?, status ('active'|'storno'), certificateId?
@@ -79,8 +79,20 @@ document line's `_id` as a string (its index when lines carry none).
 
 **On the document** (server-owned, not in any body): `deliveryStatus` (`none`|`partial`|`full`; unset = `none`),
 `deliveryCount`, `certificateCount` (active ones). `GET /invoices` filters `deliveryStatus=none,partial,full`
-(`none` takes unset) and `deliveryRequired=open` (required by R6 and not `full`). A document line saved again keeps
-its id where the line at its place is the same article, so its deliveries still point at it.
+(`none` takes unset) and `deliveryRequired=open` (required by R6 and not `full`).
+
+**An edit of the document's lines** (`PUT /invoices/:id` with `lines`, an issued in-scope document, delivered or not):
+each stored line's id stays on the edited line of the SAME article (a line without an article: the same text), the
+one at the same place first, else the first of that article not taken; a line of an article the document had not gets
+a new id (`config/deliveries#keepDeliveredLineIds`; the PUT body declares no line `_id`, so the form sends none). So a
+price or quantity edit, a line inserted or moved, leaves every delivery pointing at its line. The edit is refused,
+until the deliveries concerned are storno'd, when it would
+- remove a line with active deliveries: 422 `delivered_line_removed` `{ lineId, delivered }`;
+- bring a line below what its active deliveries handed over: 422 `below_delivered` `{ lineId, delivered, quantity }`.
+Each with a `message` naming the line. A delivery made or reversed while the edit was on its way: 409
+`document_changed` (open it again). After the save the document's `deliveryStatus` and counts are measured again, in a
+transaction. Two lines of one article are told apart by place only: removing the first of them reads as the second
+leaving and the first taking its quantity, refused when that is below what was delivered.
 
 **Org setting** `settings.invoicing.deliveryRequiredPaymentMethods`: `PUT /org/:orgId` with
 `{ settings: { invoicing: { deliveryRequiredPaymentMethods: [...] } } }`, keys of `config/deliveries#PAYMENT_METHOD_KEYS`
@@ -89,7 +101,9 @@ its id where the line at its place is the same article, so its deliveries still 
 
 **Refusals.** 404 `not_found` (a document, delivery or certificate not of this org, or no id); 422 `not_in_scope`,
 `not_issued` (a draft), `document_voided`, `no_lines`, `unknown_line` `{ lineId }`, `duplicate_line` `{ lineId }`,
-`invalid_quantity` `{ lineId }`, `over_delivered` `{ lineId, remaining, asked }`, `invalid_date`, `reason_required`,
+`invalid_quantity` `{ lineId }`, `over_delivered` `{ lineId, remaining, asked }`, `invalid_date` (not a real day;
+or after the org's today, or before 1 January of last year: then `{ earliest, latest }`, both `YYYY-MM-DD`; a date
+before the document's issue date is allowed, goods are handed over before their invoice), `reason_required`,
 `no_deliveries`, `unknown_delivery` `{ deliveryIds }`, `delivery_of_another_document` `{ deliveryId }`,
 `delivery_storno` `{ deliveryId }`; 409 `delivery_certified` `{ deliveryId, certificateNumber }`, `already_storno`.
 A body that breaks its schema is Elysia's 422.
@@ -97,16 +111,23 @@ A body that breaks its schema is Elysia's 422.
 **R5, as built: a storno of a delivery that an active certificate covers storno's that certificate too** (its reason
 is the delivery's number and the reason), and the answer carries it as `certificate`: the UI says so before it
 confirms. The certificate's other deliveries stay active, free for a new certificate. Voiding the document storno's
-every active delivery and certificate of it, with the reason „The document was voided".
+every active delivery and certificate of it, with the reason „The document was voided", in a transaction of its own
+after the void (the void itself has none). If that storno fails, the void stands and answers 409
+`deliveries_not_reversed` (a message saying to void it again); `POST /invoices/:id/void` of a voided document that
+still has an active delivery or certificate finishes the storno and answers `{ invoice }` (200). Nothing is delivered
+of a voided document meanwhile (`document_voided`).
 
 **The old print.** `GET /invoicing/export/:id?doc=certificate|ppprotocol` of an in-scope document reprints the number
-it already has (after R7, the migrated delivery's PPP and certificate's CERT) and issues none: 409
-`companion_by_delivery`. A proforma, an offer and a cash sale print as before.
+it already has and issues none (409 `companion_by_delivery` when it has none). When a delivery keeps that PPP (a
+certificate that CERT: after R7), the reprint IS that delivery's PPP (that certificate's CERT): its own lines and
+quantities, as its own print route prints them, never the document's lines as they are now. The PPP print shows no
+storno mark, here or on its own route. A proforma, an offer and a cash sale print as before.
 
 **R7, as built**: migration `0034-deliveries-from-companion-numbers` (on `AT_A_RESTART`). Each in-scope document with
 a `ppProtocolNumber` and/or `certificateNumber` and no delivery becomes one full delivery (every line of a quantity
 above zero) dated its issue date, with a new DEL, its PPP (a new one when it had a CERT only), and a certificate
-keeping its CERT when it had one; a voided document's are made storno'd. The same conversion runs before the first
+keeping its CERT when it had one; a voided document's are made storno'd; a draft is left alone (its numbers are
+taken over by its first delivery write once it is issued). The same conversion runs before the first
 delivery or certificate write on a document, so one printed before the migration ran is never delivered twice.
 
 **Audit**: `create` and `storno` entries of entity types `delivery` and `delivery_certificate` (module `invoicing`).

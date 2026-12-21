@@ -3,6 +3,7 @@ import { grantOf } from 'services/biz/access/evaluate'
 import { kindOfDocument, readsKind } from 'config/access'
 import { QTY_DECIMALS, roundPrice, roundTo } from 'config/price-precision'
 import { inDeliveryScope } from 'config/deliveries'
+import { legacyCompanionSource } from 'services/biz/deliveries/delivery-read.service'
 import { assertHomeIsHere, HomeElsewhereError } from 'db/home/home'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { Invoice, Org, Product } from 'db/models'
@@ -738,16 +739,21 @@ export const invoiceExportController = new Elysia({ prefix: '/org/:orgId/invoici
           return status(403, { message: 'Issuing a new companion document number requires write permission' })
         }
 
+        // FR-35 (R7): a number a delivery (a certificate) keeps prints as that delivery's PPP (that certificate's CERT):
+        // its own lines and quantities, never the document's lines as they are now.
+        const kept = existingNumber && inDeliveryScope(invoice) ? await legacyCompanionSource(orgId, id, kind, String(existingNumber), locale) : null
         let number: string
         try {
-          number = await ensureCompanionNumber(orgId, invoice, kind)
+          number = kept ? kept.number : await ensureCompanionNumber(orgId, invoice, kind)
         } catch (e) {
           if (e instanceof HomeElsewhereError) {
             return status(409, { code: 'org_home_elsewhere', message: 'This document has no companion number yet, and numbers are issued only on the server that is this organization\'s home.' })
           }
           throw e
         }
-        const data = await buildCompanionData(orgId, invoice, kind, locale, number)
+        const data = kept
+          ? await buildCompanionData(orgId, kept.invoice, kept.kind, locale, kept.number, kept.over)
+          : await buildCompanionData(orgId, invoice, kind, locale, number)
         const companionFilename = `${(invoice as any).invoiceNumber}-${kind}.${format}`
         set.headers['x-document-number'] = encodeURIComponent(number) // the number every reprint keeps: the page names the file by it
         if (format === 'xlsx') {

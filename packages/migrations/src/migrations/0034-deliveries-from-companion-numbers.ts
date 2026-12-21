@@ -13,7 +13,8 @@ type Db = MigrationContext['db']
  * every org of this node (`orgFilter`), each such document that has either number becomes ONE full delivery (every
  * line of a quantity above zero, its whole quantity, dated the document's issue date) with a new DEL number that keeps
  * the PPP number, a newly issued PPP when it had a CERT only, and a certificate over it that keeps the CERT number
- * when it had one. A voided document's are made storno'd: the numbers stay used, nothing is delivered.
+ * when it had one. A voided document's are made storno'd: the numbers stay used, nothing is delivered. A draft is left
+ * alone (a draft is never delivered).
  *
  * Each document is converted by `services/biz/deliveries/delivery.service#adoptLegacyCompanions`, in a transaction of
  * its own, the same code the first delivery write on a document runs (for one printed after this ran on an older
@@ -31,6 +32,8 @@ function candidates(db: Db, orgFilter: Record<string, unknown>) {
       ...orgFilter,
       direction: 'outgoing',
       type: { $in: IN_SCOPE },
+      // A draft delivered nothing: the numbers it carries are taken over by its first delivery once it is issued.
+      status: { $ne: 'draft' },
       $or: [{ ppProtocolNumber: { $nin: [null, ''] } }, { certificateNumber: { $nin: [null, ''] } }],
     },
     { projection: { _id: 1, orgId: 1, invoiceNumber: 1, ppProtocolNumber: 1, certificateNumber: 1 } },
