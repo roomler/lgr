@@ -300,6 +300,16 @@ pub struct Withdrawn {
     pub at: i64,
 }
 
+/// #1470: `Pending::installing` held for as long as this lives, and cleared on every way out, a
+/// panic's unwinding included: a till never answers `install_in_progress` until its shell restarts.
+struct Installing<'a>(&'a AtomicBool);
+
+impl Drop for Installing<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 /// lgr#976 — the update the shell is waiting to install, shared by the Install button and the
 /// background loop: how often it was put off, the install it promised, and whether an install is
 /// under way.
@@ -444,6 +454,17 @@ impl Pending {
                 req.handed_over = true;
             }
         });
+    }
+
+    /// One install at a time: `install` runs with `installing` set, and `None` when another holds it.
+    fn while_installing<R>(&self, install: impl FnOnce() -> R) -> Option<R> {
+        if self.installing.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        let held = Installing(&self.installing);
+        let out = install();
+        drop(held);
+        Some(out)
     }
 }
 
@@ -1215,17 +1236,16 @@ fn attempt(
             Ok(UpdateAction::Defer)
         }
         UpdateAction::Install => {
-            if pending.installing.swap(true, Ordering::SeqCst) {
+            // `installing` is clear again once this returns: reached on a failure, or with no turn,
+            // since a successful install exits (Windows) or restarts (macOS) inside it.
+            let Some(handed) = pending.while_installing(|| {
+                // ⚠ BEFORE the attempt. Written afterwards, a crash loop has nothing to roll back to.
+                change_state(app, |s| s.begin_attempt(running, candidate));
+                pending.handing_over(candidate);
+                hand_to_installer(app, candidate, origin)
+            }) else {
                 return Err(INSTALL_IN_PROGRESS.into());
-            }
-            // ⚠ BEFORE the attempt. Written afterwards, a crash loop has nothing to roll back to.
-            change_state(app, |s| s.begin_attempt(running, candidate));
-            pending.handing_over(candidate);
-
-            let handed = hand_to_installer(app, candidate, origin);
-            // Reached on a failure, or with no turn: a successful install exits (Windows) or
-            // restarts (macOS) inside it.
-            pending.installing.store(false, Ordering::SeqCst);
+            };
             match handed {
                 Ok(TurnOutcome::Installed) | Ok(TurnOutcome::NoTurn) => Ok(UpdateAction::Install),
                 // *Not now* puts the install off as a busy till does.
@@ -2807,6 +2827,23 @@ mod tests {
         p.promise("0.1.16", Origin::Auto, T0 + 1800);
         let r = p.request().unwrap();
         assert_eq!((r.version.as_str(), r.origin, r.requested_at), ("0.1.16", Origin::Auto, T0 + 1800));
+    }
+
+    /// #1470: one install at a time, and `installing` clear on every way out of it. 0.1.18's Install
+    /// button panicked inside the install, the flag stayed set, and every later press (and the IPC's
+    /// own retry) answered `install_in_progress` until the shell restarted.
+    #[test]
+    fn a_panic_in_the_install_leaves_installing_clear() {
+        let p = Pending::default();
+        assert_eq!(p.while_installing(|| p.while_installing(|| ())), Some(None), "a second install waits for the first");
+        assert_eq!(p.while_installing(|| 1), Some(1), "and the flag is clear after it");
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            p.while_installing(|| panic!("Cannot start a runtime from within a runtime"))
+        }));
+        assert!(panicked.is_err(), "the panic goes on to the caller");
+        assert!(!p.installing.load(Ordering::SeqCst), "a panic in the install path left `installing` set");
+        assert_eq!(p.while_installing(|| 2), Some(2), "the next press installs");
     }
 
     #[test]

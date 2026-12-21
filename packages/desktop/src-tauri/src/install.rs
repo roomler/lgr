@@ -577,7 +577,7 @@ pub fn install(
         .build()
         .map_err(|e| e.to_string())?;
 
-    let update = tauri::async_runtime::block_on(updater.check())
+    let update = wait_for(updater.check())
         .map_err(|e| format!("update_check_failed: {e}"))?
         .ok_or("no_update_offered")?;
     // ⚠ Install what was DECIDED on. If the hub moved on between the decision and now, the next
@@ -595,7 +595,7 @@ pub fn install(
             bytes
         }
         // The plugin verifies minisign here too; `verify_installer` repeats it with the version binding.
-        None => tauri::async_runtime::block_on(update.download(|_, _| {}, || {})).map_err(|e| format!("download_failed: {e}"))?,
+        None => wait_for(update.download(|_, _| {}, || {})).map_err(|e| format!("download_failed: {e}"))?,
     };
     let proven = verify_installer(&bytes, &update.signature, version, &scratch)?;
     logger.info(&format!("{log}: {version} verified (minisign + {proven})"));
@@ -650,6 +650,16 @@ pub fn install(
     }
     let (update, bytes, unkept) = till.handover.take().ok_or("install_in_progress")?;
     hand_over(app, None, update, bytes, unkept, version, log).map(|()| crate::update::TurnOutcome::Installed)
+}
+
+/// The one way this file waits for the updater plugin's futures: `block_on` on Tauri's runtime.
+///
+/// ⚠ #1470: never from a task of that runtime (a tokio worker: an `async` command's own body, a
+/// `#[tauri::command(async)]` plain `fn`'s), where it panics ("Cannot start a runtime from within a
+/// runtime"). Its callers run on a thread of their own (the update loop) or the blocking pool
+/// (`main.rs#install_update`, through `off_the_runtime`).
+pub(crate) fn wait_for<F: std::future::Future>(f: F) -> F::Output {
+    tauri::async_runtime::block_on(f)
 }
 
 /// B56: the bytes of `version` fetched before and kept (`candidate_<version>…`), if they are there.

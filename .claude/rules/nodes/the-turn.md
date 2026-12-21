@@ -257,4 +257,13 @@ Built to the page, section by section (`packages/desktop/src-tauri`): the state 
   The manifest is asked with `turn=1` (row 71).
 - ⚠ `shell_ready` keeps a candidate of a newer version fetched and waiting for its turn (fetch once and keep), and
   settles the kept installers only otherwise (`main.rs`, before `rollback::Kept::settle`, which is not B56's file).
+- ⚠ **A command that blocks runs in `spawn_blocking`; never `block_on` on a tokio worker** (#1470): an `async fn`
+  command's body, and a plain `fn` marked `#[tauri::command(async)]`, run inside the task Tauri spawns on its runtime,
+  where `tauri::async_runtime::block_on` panics ("Cannot start a runtime from within a runtime"). `install_update`
+  runs its body through `main.rs#off_the_runtime`, as `open_lgr` and `enroll_desktop` do, and `install.rs` waits for
+  the updater plugin only through `install::wait_for`. A command that only needs the main thread free is still
+  `spawn_blocking`, never `(async)` alone.
+- ⚠ **`installing` is held by a guard** (`update.rs#Pending::while_installing`, `Installing`): cleared on every way
+  out of the install, a panic's unwinding included, or every later press answers `install_in_progress` until the
+  shell restarts.
 

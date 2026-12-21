@@ -3154,3 +3154,31 @@ one text the shell is built to; align round 2):
   never asked again; End reached against a double that keeps `lastWordAt` by the hub's rule; the clock step) and
   `install::tests` +3 (any kept installer's name, the uptime's reading, `keep_installer`'s stamp and result);
   mutations for rulings 1 (two), 2, 3 and 5, each caught.
+
+## The Install button installs again (2026-12-21, FR-20 B56, #1470)
+
+Found by desktop 0.1.18's field run (lane `desk-rollback-win11`, #1469): a press of Install on the Overview answered
+`install_in_progress` within half a second, `update-state.json` read `attempting`, no installer started, and every
+later press answered the same until the shell restarted. *Update all* and automatic updates installed: they run on the
+update loop's own thread. B56 (#1418) had made `install_update` `#[tauri::command(async)]` so that the notice's 10
+seconds and *Not now* leave the main thread free; Tauri runs such a plain `fn` inside a task on its runtime, and the
+`block_on` on the way to the installer (the manifest's check, the download) panicked there, leaving the flag set.
+
+- ⚠ **A command that blocks runs in `spawn_blocking`; never `block_on` on a tokio worker** (#1470): an `async fn`
+  command's body, and a plain `fn` marked `#[tauri::command(async)]`, run inside the task Tauri spawns on its runtime,
+  where `tauri::async_runtime::block_on` panics ("Cannot start a runtime from within a runtime"). `install_update`
+  runs its body through `main.rs#off_the_runtime`, as `open_lgr` and `enroll_desktop` do, and `install.rs` waits for
+  the updater plugin only through `install::wait_for`. A command that only needs the main thread free is still
+  `spawn_blocking`, never `(async)` alone.
+- ⚠ **`installing` is held by a guard** (`update.rs#Pending::while_installing`, `Installing`): cleared on every way
+  out of the install, a panic's unwinding included, or every later press answers `install_in_progress` until the
+  shell restarts.
+- Every other command checked: `open_lgr`, `print_lgr`, `discover_servers`, `probe_server` and `enroll_desktop`
+  already ran their bodies in `spawn_blocking`; the sync commands run on the main thread, where nothing of theirs
+  calls `block_on`. The only `block_on`s are `install::wait_for`'s; every path into `try_install` (the button, the
+  update loop's promise and its own check) now reaches it off the runtime's workers.
+- Tests: `main.rs` `the_install_buttons_body_may_block_on_the_updater` (the body, run as Tauri runs an async command,
+  waits as `install::install` does; red with the body in the task itself) and
+  `a_panic_in_the_install_buttons_body_is_an_error`; `update.rs` `a_panic_in_the_install_leaves_installing_clear`
+  (red with the flag cleared after the install instead of by the guard). Mutations: each fix reverted alone, each
+  caught.

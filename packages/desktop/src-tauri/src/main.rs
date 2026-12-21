@@ -700,10 +700,32 @@ fn start_turn_reporter(app: &AppHandle) {
 /// `InstallRequest` that the background loop carries out once the till is free, with automatic
 /// updates on or off.
 ///
-/// ⚠ B56: off the main thread (`async`). The turn holds this call for the notice's 10 seconds, and
-/// *Not now* (`update_not_now`) and the notice's window both need the main thread meanwhile.
-#[tauri::command(async)]
-fn install_update(app: AppHandle, version: String) -> Result<String, String> {
+/// ⚠ B56: off the main thread. The turn holds this call for the notice's 10 seconds, and *Not now*
+/// (`update_not_now`) and the notice's window both need the main thread meanwhile.
+///
+/// ⚠ #1470: and on a BLOCKING thread (`off_the_runtime`), never in the async task itself. B56 made
+/// it `#[tauri::command(async)]`, which runs a plain `fn`'s body inside the task Tauri spawns on its
+/// runtime, a tokio worker; on the way to the installer `install::install` waits for the updater
+/// plugin with `block_on` (`install::wait_for`), which panics there ("Cannot start a runtime from
+/// within a runtime"). 0.1.18's Install button installed nothing, and every later press answered
+/// `install_in_progress`. A command that blocks runs in `spawn_blocking`, as `open_lgr` does.
+#[tauri::command]
+async fn install_update(app: AppHandle, version: String) -> Result<String, String> {
+    off_the_runtime("install_update", move || install_update_blocking(&app, &version)).await
+}
+
+/// #1470: `body` on the async runtime's blocking pool, where it may block and `block_on`, and its
+/// answer. A panic in it is an `Err` here, never a promise left unsettled.
+async fn off_the_runtime<T: Send + 'static>(
+    what: &'static str,
+    body: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(body)
+        .await
+        .map_err(|e| format!("{what} could not run: {e}"))?
+}
+
+fn install_update_blocking(app: &AppHandle, version: &str) -> Result<String, String> {
     let running = app.package_info().version.to_string();
     let state = app.state::<AppState>();
     // FR-14.28 — the bridge is what knows whether the till is in use: a command in flight, or one
@@ -715,7 +737,7 @@ fn install_update(app: AppHandle, version: String) -> Result<String, String> {
     let origin = update::Origin::Button;
     let p = origin.log_prefix();
 
-    match update::try_install(&app, &running, &version, till, in_flight, &state.pending, origin) {
+    match update::try_install(app, &running, version, till, in_flight, &state.pending, origin) {
         Ok(update::UpdateAction::Install) => Ok("installing".into()),
         // B56: waits for its turn: neither a deferral nor a failure, and the shell keeps asking.
         Ok(update::UpdateAction::Wait) => Ok("waits_for_turn".into()),
@@ -2646,6 +2668,26 @@ fn windows_message_box(msg: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1470: the Install button's body, run as Tauri runs an async command (a task on its runtime,
+    /// a tokio worker), may wait for the updater plugin as `install::install` does. On 0.1.18 the
+    /// body ran in the task itself and `block_on` panicked there: nothing installed.
+    #[test]
+    fn the_install_buttons_body_may_block_on_the_updater() {
+        let command = tauri::async_runtime::spawn(off_the_runtime("install_update", || {
+            Ok(install::wait_for(async { "installing" }))
+        }));
+        let answer = tauri::async_runtime::block_on(command).expect("the command's task panicked");
+        assert_eq!(answer, Ok("installing"));
+    }
+
+    /// #1470: a panic in the body is the command's `Err`, never an IPC promise left unsettled.
+    #[test]
+    fn a_panic_in_the_install_buttons_body_is_an_error() {
+        let command = tauri::async_runtime::spawn(off_the_runtime("install_update", || -> Result<(), String> { panic!("in the install") }));
+        let answer = tauri::async_runtime::block_on(command).expect("the command's task panicked");
+        assert!(answer.is_err_and(|e| e.starts_with("install_update could not run")));
+    }
 
     /// FR-14.19, #328 — the whole rule, as roomler tests `should_self_unenroll`.
     #[test]
