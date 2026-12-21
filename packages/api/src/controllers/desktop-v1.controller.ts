@@ -5,6 +5,7 @@ import {
   DesktopError,
   enrollDesktop,
   issueDesktopToken,
+  normalizeUpdateRecovery,
   reportSelf,
 } from 'services/biz/desktop/desktop.service'
 import { createAuditEntry } from 'services/biz/audit-log.service'
@@ -17,6 +18,7 @@ import {
   askTurn, legacyManifestTurn, markUpdateRequested, noteReportedVersion, takeTurnWord,
   type TurnCtx, type TurnOffer, type WordTaken,
 } from 'services/biz/desktop/till-turn.service'
+import { sameVersion, saysCrashLoop, takeCrashReport } from 'services/biz/desktop/till-turn-crash.service'
 import { healthyAnswer, provePrinterByDevice } from 'services/biz/desktop/till-turn-proof.service'
 import { onDesktopDeviceAnswered } from 'fiscal/fiscal-device.service'
 import { CONFIRM_ANSWER_MS, TurnDeadlineError, confirmTurn, within } from 'services/biz/desktop/till-turn-confirm.service'
@@ -513,9 +515,15 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
       // #1286: whether the till's window is open, and since when, kept by its own moment (row 93) whatever the
       // report's own order: a report says it as it stood when the report was made.
       if (window) await takeWindowWord(String(desktop.orgId), String(desktop._id), window)
+      // #1488: a crash loop of the version offered stops its rollout. Before the version's report below, which would
+      // pass a till that holds a legacy turn; and not acknowledged until the rollout has it, so the till says it again.
+      const crash = normalizeUpdateRecovery(report.updateRecovery)
+      const crashTaken = await takeCrashReport(String(desktop.orgId), desktop, crash, offerNow())
+      await tellTills(String(desktop.orgId), crashTaken.notify)
+      const crashedHere = saysCrashLoop(crash) && sameVersion(crash?.version, report.appVersion)
       // #1287: the version it names, installed by a shell from before the turn that holds it (row 71); a version of the
       // turn (its report counted) ends that turn here, and the tills that wait are told (mend 2, F4).
-      if (!older && report.appVersion) {
+      if (!older && report.appVersion && !crashedHere) {
         const told = await noteReportedVersion(String(desktop.orgId), String(desktop._id), report.appVersion, typeof report.seq === 'number').catch((e: unknown) => {
           if (!(e instanceof HomeElsewhereError)) throw e
           return []
@@ -533,7 +541,7 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
           fiscalDeviceIds: (desktop.fiscalDeviceIds ?? []).map(String),
           startPath: desktop.startPath ?? '',
         },
-        ...(recoveryReceived ? { updateRecovery: 'received' } : {}),
+        ...(recoveryReceived && crashTaken.taken ? { updateRecovery: 'received' } : {}),
         ...(turnTaken ? { turn: turnTaken } : {}),
       }
     },

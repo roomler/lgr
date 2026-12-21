@@ -1,7 +1,7 @@
 # The turn's protocol: what a till's shell says to its hub, and what it does on each answer
 
 **Status:** built, the hub's side (FR-20 B56, #1287: #1416, #1427, #1434; the printer proven by the hub's read of the
-device, #1476). **This page is the protocol**: the one
+device, #1476; a crash loop stops the rollout, #1488). **This page is the protocol**: the one
 text the shell (`packages/desktop/src-tauri`, #1418) aligns to. The design it serves is
 [Updates without a gap](updates-without-a-gap.md), "When a till installs", "One till at a time" and "The check after an
 update" (its verdict *Back*), and its rows of "What can go wrong" (36, 37, 39, 41, 42, 67, 71, 78, 84, 88, 89, 90). A
@@ -11,7 +11,7 @@ naming what changed here.
 The hub's code: `packages/services/src/biz/desktop/till-turn.service.ts` (the first question, the words, the
 printer's proof by the device),
 `till-turn-confirm.service.ts` (the second question, of an install and of a way back), `till-turn-page.service.ts` (the
-Desktops page's actions), `packages/api/src/controllers/desktop-v1.controller.ts` (the shell's routes),
+Desktops page's actions), `till-turn-crash.service.ts` (a reported crash loop), `packages/api/src/controllers/desktop-v1.controller.ts` (the shell's routes),
 `desktop-rollout.controller.ts` (the page's routes), `packages/api/src/lib/till-turn.ts` (the refusal and the parts of a
 yes).
 
@@ -301,6 +301,38 @@ The answer's `turn` field: `{ "step", "turn", "ack": true|false, "acted": true|f
     dropped (#1476 mend 1, above).
   - `give_back` (from `asked`, `confirmed` or `installing`, or an own legacy hold): the turn ends, and the refusal with
     it. At `started`, `failed` or `going_back`: `ack: true, acted: false`.
+
+### A crash loop is a verdict (#1488)
+
+A version that crash-loops may never get as far as a word of its turn. What the hub hears then is the shell's
+update-recovery report (`updateRecovery` on `PUT /api/desktop/v1/self`, lgr#999), which the start guard sends before the
+app starts and every shell since 0.1.16 has:
+
+| `kind` | What the till says | What the hub does when `version` is the one offered |
+|---|---|---|
+| `crash_loop` | it crash-looped, and nothing on the machine put the version before back (`reason`: `no_rollback_kept`, `kept_installer_invalid`, `rollback_failed`, `managed`, `unsupported_platform`) | the rollout STOPS (`stoppedBy: failure`, `stopReason: crash_loop_no_way_back`) |
+| `rolled_back` | it crash-looped, and the kept installer put the version before back | the rollout STOPS (`stopReason: crash_loop`), as at `verdict: back`; a shell from before the turn says only this |
+| `no_rollback_kept` | it was installed with no way back kept; it did not crash | nothing |
+
+- **Only the version offered now.** A crash loop of any other version stops nothing, so a late report never stops a newer
+  rollout. A server that cannot say what it offers stops the record that version has, and makes none.
+- **The till holds a turn or not**: the report names none, and is taken all the same.
+- **The turn stays the till's**, and so does the refusal of its printing: the report does not say that no installer of
+  the turn runs (section 6). They end by the till's word (`verdict: back` or `give_back` once another version runs there),
+  or by an Administrator's *End this till's turn* (section 5). Only a legacy hold of its own (section 8) ends here, as
+  failed; the version's report that carries a crash loop never passes the till, and a till that was in `passed` is taken out
+  of it, its device's proof with it.
+- **One crash loop stops a rollout once.** The hub keeps each it heard (`crashes`), by the till and the report's `at`, and
+  takes the same till's `verdict: back` for the same event, whichever comes first. So a report said again, or late, does
+  nothing to a rollout released since (*Release again*), and that `back` then only ends the turn. A report with another
+  `at` is another crash loop.
+- **A stop that stands keeps who, when and why.** The till is added to `failed`.
+- **Acknowledged when the rollout has it** (`updateRecovery: "received"`): not when the record changed under every try, nor
+  on a server that is not the org's home. The shell says it again until it is.
+- **The Desktops page** says which till is stuck on the version, why it had no way back and what a person can do: install
+  the version that worked before, or a newer one with the fix, by hand on that computer.
+
+No shell needs a change for it: 0.1.16 to 0.1.18 send all of this.
 
 ## 5. Waiting, taking back, and silence
 

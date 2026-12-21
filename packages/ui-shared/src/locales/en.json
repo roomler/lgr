@@ -6497,6 +6497,7 @@
       "crashLoop": "Crash loop on {version}: reinstall needed",
       "crashLoopManaged": "Crash loop on {version}, managed install: reinstall needed",
       "noRollbackKept": "No rollback kept for {version}",
+      "crashLoopAdvice": "Install the version that worked before ({fallback}), or a newer one with the fix, by hand on this computer.",
       "failedStarts": "Starts in a row that did not open the app: {count}",
       "skipped": "This desktop will not install {version} again. It takes the next newer version.",
       "reportedAt": "Reported {time}",
@@ -6540,6 +6541,12 @@
       "open": "Tills take it one at a time",
       "stopped": "Stopped",
       "stoppedByFailure": "Stopped: it failed on a till ({reason})",
+      "stopReason": {
+        "crash_loop": "the version keeps crashing at its start; the till went back by itself",
+        "crash_loop_no_way_back": "the version keeps crashing at its start, and the till has no way back"
+      },
+      "stuck": "{name} is stuck on version {version}: it keeps crashing at its start, and the till cannot go back by itself.",
+      "stuckAdvice": "What to do: on that computer, install the version that worked before ({fallback}), or a newer one with the fix, by hand. Once it runs, it reports how its update ended, and its turn, if it still holds one, ends. If nobody can get to it now, an Administrator can end its turn once it has said nothing of it for 15 minutes. Release this version again only if you want the other tills to take it.",
       "holder": "{name} holds the turn",
       "step": {
         "asked": "asked for its turn",

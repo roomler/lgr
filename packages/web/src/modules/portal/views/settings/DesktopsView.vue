@@ -58,7 +58,7 @@
         {{ $t('desktops.rollout.title', { version: rollout.version }) }}
         <v-chip size="small" variant="tonal" :color="rollout.state === 'stopped' ? 'error' : 'info'" data-testid="rollout-state">
           {{ rollout.state === 'stopped'
-            ? (rollout.stoppedBy === 'failure' ? $t('desktops.rollout.stoppedByFailure', { reason: rollout.stopReason ?? '—' }) : $t('desktops.rollout.stopped'))
+            ? (rollout.stoppedBy === 'failure' ? $t('desktops.rollout.stoppedByFailure', { reason: stopReasonText(rollout.stopReason) }) : $t('desktops.rollout.stopped'))
             : $t('desktops.rollout.open') }}
         </v-chip>
       </v-card-title>
@@ -69,6 +69,15 @@
         </div>
         <v-alert v-if="rollout.turn?.silent" type="warning" density="compact" variant="tonal" class="my-2" data-testid="rollout-silent">
           {{ $t('desktops.rollout.silent') }}
+        </v-alert>
+        <!--
+          #1488: a till that crash-loops on this version with no way back (its report, kept while it runs the version):
+          nothing on it can undo the update, so the page says what a person can.
+        -->
+        <v-alert v-for="s in rollout.stuck ?? []" :key="s.desktopId" type="error" density="compact" variant="tonal" class="my-2" data-testid="rollout-stuck">
+          <div>{{ $t('desktops.rollout.stuck', { name: s.name, version: rollout.version }) }}</div>
+          <div v-if="s.reason && te(`desktops.recovery.reason.${s.reason}`)">{{ $t(`desktops.recovery.reason.${s.reason}`) }}</div>
+          <div>{{ $t('desktops.rollout.stuckAdvice', { fallback: s.fallback || '—' }) }}</div>
         </v-alert>
         <div v-if="rollout.firstTillId" data-testid="rollout-first">{{ $t('desktops.rollout.first', { name: tillName(rollout.firstTillId) }) }}</div>
         <div>{{ $t('desktops.rollout.passed', { count: rollout.passed.length }) }}</div>
@@ -565,23 +574,30 @@ interface Rollout {
   passed: string[]; failed: Array<{ desktopId: string; reason: string | null }>; skipped: string[]; waiting: Array<{ desktopId: string; since: string; reason: string }>
   /** Tills gone on without whose printing stays refused until each says a word naming that turn, or its devices are released. */
   silentRefused?: string[]
+  /** #1488: tills that crash-loop on this version with no way back. */
+  stuck?: Array<{ desktopId: string; name: string; fallback: string | null; reason: string | null }>
 }
 const offered = ref<string | null>(null)
 const rollouts = ref<Rollout[]>([])
 /**
  * The rollout of the version offered, else the newest; and before it the rollout whose turn is held, when that is of
  * another version (mend 2, F1): the shop has one turn whatever its version, so a turn held is always shown. After them
- * every rollout that keeps a till's printing refused (mend 3, F3), whatever its version, so the admin sees why.
+ * every rollout that keeps a till's printing refused (mend 3, F3) or of a version a till is stuck on (#1488), whatever
+ * its version, so the admin sees why.
  */
 const shownRollouts = computed(() => {
   const main = rollouts.value.find(r => r.version === offered.value) ?? rollouts.value[0] ?? null
   const held = rollouts.value.find(r => r.turn) ?? null
-  const refusing = rollouts.value.filter(r => r.silentRefused?.length)
+  const refusing = rollouts.value.filter(r => r.silentRefused?.length || r.stuck?.length)
   return [held, main, ...refusing].filter((r, i, all): r is Rollout => !!r && all.indexOf(r) === i)
 })
 /** The first till named has neither passed nor been gone on without, and holds no turn: the others wait for it. */
 function waitsForFirst(r: Rollout): boolean {
   return !!r.firstTillId && !r.passed.includes(r.firstTillId) && !r.skipped.includes(r.firstTillId) && r.turn?.desktopId !== r.firstTillId
+}
+/** Why a till's failure stopped it, in words where the page has them; a reason it does not know yet, as it came. */
+function stopReasonText(reason: string | null): string {
+  return reason && te(`desktops.rollout.stopReason.${reason}`) ? t(`desktops.rollout.stopReason.${reason}`) : reason ?? '—'
 }
 async function loadRollout() {
   try {
@@ -690,6 +706,8 @@ function recoveryDetails(r: DesktopUpdateRecovery) {
   // A reason a newer desktop sends and this page does not know yet is left out, not shown raw.
   if (r.reason && te(`desktops.recovery.reason.${r.reason}`)) lines.push(t(`desktops.recovery.reason.${r.reason}`))
   if (r.failedStarts) lines.push(t('desktops.recovery.failedStarts', { count: r.failedStarts }))
+  // #1488: nothing on the machine undoes it, so a person does.
+  if (r.kind === 'crash_loop') lines.push(t('desktops.recovery.crashLoopAdvice', { fallback: r.fallback || '—' }))
   if (r.kind === 'rolled_back') lines.push(t('desktops.recovery.skipped', { version: r.version }))
   lines.push(t('desktops.recovery.reportedAt', { time: formatDateTime(r.reportedAt) }))
   return lines

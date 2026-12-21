@@ -134,13 +134,24 @@ export interface IRolloutTill {
   reason?: string
 }
 
+/**
+ * #1488: a crash loop of this version that a till said, kept so that one crash loop stops the rollout once. `at`: the
+ * moment its report names, by the till's clock; unset while only its `verdict: back` said it. `turn`: the turn it was
+ * in, when it held one; unset for a till that held none.
+ */
+export interface IRolloutCrash {
+  desktopId: Types.ObjectId
+  at?: Date
+  turn?: string
+}
+
 export interface IDesktopRollout extends Document {
   _id: Types.ObjectId
   orgId: Types.ObjectId
   version: string
   state: 'open' | 'stopped'
   stoppedAt?: Date
-  /** `failure`: a till's verdict; `admin`: *Stop*. */
+  /** `failure`: a till's verdict, or its report that the version crash-loops (#1488); `admin`: *Stop*. */
   stoppedBy?: 'failure' | 'admin'
   stopReason?: string
   /** The admin's first till: the others wait until it has passed, or *Go on without it*. */
@@ -149,6 +160,8 @@ export interface IDesktopRollout extends Document {
   yeses: IRolloutYes[]
   passed: IRolloutTill[]
   failed: IRolloutTill[]
+  /** #1488: the crash loops of this version heard (`till-turn-crash.service.ts`); kept through *Release again*. */
+  crashes: IRolloutCrash[]
   /** Tills an admin went on without (*Go on without it*): no longer waited for. */
   skipped: IRolloutTill[]
   /** Of those, the ones whose printing was refused: refused still, until each speaks again (row 41). */
@@ -245,6 +258,10 @@ const desktopRolloutSchema = new Schema<IDesktopRollout>(
     yeses: { type: [yesSchema], default: [] },
     passed: { type: [tillSchema], default: [] },
     failed: { type: [tillSchema], default: [] },
+    crashes: {
+      type: [new Schema<IRolloutCrash>({ desktopId: { type: Schema.Types.ObjectId, required: true }, at: Date, turn: String }, { _id: false })],
+      default: [],
+    },
     skipped: { type: [tillSchema], default: [] },
     silentRefused: { type: [silentSchema], default: [] },
     waiting: {

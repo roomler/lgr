@@ -117,7 +117,7 @@ export { Workstation, type IWorkstation } from './workstation.model.js'
 // Desktop clients (FR-14). Desktop, never Device: "device" means fiscal device everywhere else.
 export { Desktop, type IDesktop, type IDesktopUpdateRecovery, type ITillWord } from './desktop.model.js'
 // #1287, "The turn": the rollout of a desktop version in an org, and who holds the turn.
-export { DesktopRollout, type IDesktopRollout, type IRolloutTurn, type IRolloutYes, type TurnStep } from './desktop-rollout.model.js'
+export { DesktopRollout, type IDesktopRollout, type IRolloutCrash, type IRolloutTurn, type IRolloutYes, type TurnStep } from './desktop-rollout.model.js'
 export { LocalCredential, type ILocalCredential, type LocalCredentialKind } from './local-credential.model.js'
 export { OnpremCredential, type IOnpremCredential, type OnpremCredentialKind } from './onprem-credential.model.js'
 export {

@@ -4,6 +4,7 @@ import {
   LEGACY_HOLD_MS, dropDeviceProof, holderHeard, holderSilent, listed, recordOf, releaseSilentRefused, same, turnFree, turnRefuses, waitersOf,
   type HeardRow,
 } from './till-turn.service.js'
+import { sameVersion } from './till-turn-crash.service.js'
 
 /**
  * #1287, "The turn" (FR-20 B56): the Desktops page's side of the turn, the shop's rollout as an admin sees it and the
@@ -52,6 +53,11 @@ export interface RolloutView {
   passed: string[]
   failed: Array<{ desktopId: string; reason: string | null }>
   skipped: string[]
+  /**
+   * #1488: tills that run this version, crash-loop on it and have no way back (their report, as their row keeps it), and
+   * have not passed it since: a person puts another version on them by hand. `fallback`: the version that worked before.
+   */
+  stuck: Array<{ desktopId: string; name: string; fallback: string | null; reason: string | null }>
   /** Tills gone on without whose printing stays refused until each speaks again (N3). */
   silentRefused: string[]
   waiting: Array<{ desktopId: string; since: string; reason: string }>
@@ -67,11 +73,16 @@ async function holderRow(orgId: unknown, desktopId: unknown): Promise<HeardRow> 
 /**
  * The org's rollouts, the newest first: what the Desktops page shows. The record that keeps the org's turn is among
  * them whatever its age (F1): the page shows the turn held even when its version is no longer the one offered. So is
- * every record that keeps a till's printing refused after *Go on without it* (mend 3, F3), so the admin sees why.
+ * every record that keeps a till's printing refused after *Go on without it* (mend 3, F3), so the admin sees why, and
+ * every record of a version a till is stuck on (#1488).
  */
 export async function rolloutsOf(orgId: string, now = Date.now()): Promise<RolloutView[]> {
   const newest = await DesktopRollout.find({ orgId }).sort({ createdAt: -1 }).limit(3).lean<IDesktopRollout[]>()
-  const holding = await DesktopRollout.find({ orgId, $or: [{ 'turn.name': { $exists: true } }, { 'silentRefused.0': { $exists: true } }] }).lean<IDesktopRollout[]>()
+  const crashing = await Desktop.find({ orgId, status: 'active', 'updateRecovery.kind': 'crash_loop' }, { name: 1, updateRecovery: 1 }).lean()
+  const holding = await DesktopRollout.find({
+    orgId,
+    $or: [{ 'turn.name': { $exists: true } }, { 'silentRefused.0': { $exists: true } }, { version: { $in: crashing.map(d => d.updateRecovery!.version) } }],
+  }).lean<IDesktopRollout[]>()
   const rows = [...newest, ...holding.filter(h => !newest.some(n => same(n._id, h._id)))]
   const heard = new Map<string, HeardRow>()
   for (const r of rows) if (r.turn && !turnFree(r.turn, now)) heard.set(String(r._id), await holderRow(r.orgId, r.turn.desktopId))
@@ -94,6 +105,9 @@ export async function rolloutsOf(orgId: string, now = Date.now()): Promise<Rollo
       passed: r.passed.map(p => String(p.desktopId)),
       failed: r.failed.map(f => ({ desktopId: String(f.desktopId), reason: f.reason ?? null })),
       skipped: r.skipped.map(s => String(s.desktopId)),
+      stuck: crashing
+        .filter(d => sameVersion(d.updateRecovery!.version, r.version) && !listed(r.passed, d._id))
+        .map(d => ({ desktopId: String(d._id), name: d.name, fallback: d.updateRecovery!.fallback ?? null, reason: d.updateRecovery!.reason ?? null })),
       silentRefused: (r.silentRefused ?? []).map(s => String(s.desktopId)),
       waiting: r.waiting.map(w => ({ desktopId: String(w.desktopId), since: iso(w.since)!, reason: w.reason })),
     }

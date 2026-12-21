@@ -27,6 +27,7 @@ import {
   tillRefusedBy, tillTurnForGate, turnFree, type TurnCtx,
 } from 'services/biz/desktop/till-turn.service'
 import { PROOF_EVERY_MS, healthyAnswer, provePrinterByDevice } from 'services/biz/desktop/till-turn-proof.service'
+import { takeCrashReport } from 'services/biz/desktop/till-turn-crash.service'
 import {
   END_TURN_AFTER_MS, RolloutError, endTillTurn, goOnFrom, goOnWithout, releaseAgain, releaseTillDevices, rolloutsOf, stopRollout,
 } from 'services/biz/desktop/till-turn-page.service'
@@ -3093,5 +3094,239 @@ describe('#1476 mend 4: a pass says only its own till\'s proof, and only the pro
     expect(r).toMatchObject({ printerAnswered: false, turn: null })
     expect(printerProven(r, Date.now())).toBe(false)
     expect(await askOf(w, c)).toMatchObject({ answer: 'no', reason: 'printer_unproven' })
+  })
+})
+
+// ── #1488: a reported crash loop of the version offered stops its rollout ─────────────────────────
+
+/** When the till says it crash-looped, by its clock, in Unix seconds. */
+const CRASH_AT = Math.floor(Date.now() / 1000) - 60
+
+/** The start guard's report as 0.1.18 sends it (`enroll.rs#report_recovery`): no word of the turn. 0.1.17 sends no `seq`. */
+const crashReport = (over: Record<string, unknown> = {}, body: Record<string, unknown> = {}) => ({
+  appVersion: OFFER.version, clientTime: new Date().toISOString(), seq: 9,
+  updateRecovery: { kind: 'crash_loop', version: OFFER.version, fallback: '1.2.2', failedStarts: 3, reason: 'no_rollback_kept', at: CRASH_AT, ...over },
+  ...body,
+})
+/** A crash loop A's kept installer undid, said by the version it went back to. */
+const wentBackReport = (over: Record<string, unknown> = {}, body: Record<string, unknown> = {}) =>
+  crashReport({ kind: 'rolled_back', reason: '', ...over }, { appVersion: '0.2.0', ...body })
+const say = async (till: { token: string }, body: unknown): Promise<any> => {
+  const res = await v1('/self', till.token, { method: 'PUT', body: JSON.stringify(body) })
+  expect(res.status).toBe(200)
+  return res.json()
+}
+/** A shop with its own server, which offers 1.2.3. Built as the role before it, so one test may make several. */
+async function shop(home?: string): Promise<World> {
+  Object.assign(config.node, { role: saved.role, id: saved.id })
+  forgetAllHomes()
+  if (tmp) rmSync(tmp, { recursive: true, force: true })
+  const w = await world()
+  masterRelease()
+  await asMasterHome(w.org._id, home)
+  return w
+}
+/** Till A past `installing` of 1.2.3. */
+async function installingA(w: World): Promise<string> {
+  const t = await yes(w, w.tillA)
+  expect(await word(w, w.tillA, { step: 'installing', turn: t, version: OFFER.version })).toMatchObject({ ack: true })
+  return t
+}
+const askB = async (w: World): Promise<any> => askTurn(w.orgId, await w.row(w.tillB.id), { version: OFFER.version, wayBack: true }, w.ctx(w.tillB.id))
+/** What a stop is: whether, who, when and why. */
+const stopOf = (r: any) => ({ state: r.state, stoppedAt: r.stoppedAt, stoppedBy: r.stoppedBy, stopReason: r.stopReason })
+const ids = (list: any[]) => list.map(x => String(x.desktopId))
+
+describe('#1488: a reported crash loop of the version offered stops its rollout, whatever the till could do about it', () => {
+  it('no way back (`no_rollback_kept`): the report alone stops it, the reason named; the next till is refused, after the admin ends the turn too; the turn and the refusal stay the till\'s', async () => {
+    const w = await shop()
+    const t = await installingA(w)
+    expect(await say(w.tillA, crashReport())).toMatchObject({ updateRecovery: 'received' })
+    const r = await rollout(w)
+    expect(r).toMatchObject({ state: 'stopped', stoppedBy: 'failure', stopReason: 'crash_loop_no_way_back' })
+    expect(r.failed.map((f: any) => [String(f.desktopId), f.turn, f.reason])).toEqual([[w.tillA.id, t, 'crash_loop_no_way_back']])
+    // The report does not say that no installer runs: the turn, and the refusal of its printing, end by its word.
+    expect(r.turn).toMatchObject({ name: t, step: 'installing', refusing: true })
+    expect(await deviceRefusedBy(w.deviceId)).toBe(t)
+    expect(await askB(w)).toMatchObject({ answer: 'no', reason: 'stopped' })
+    // What the field run met: the turn ended by an Administrator, the version went to the next till.
+    await endTillTurn(w.orgId, w.tillA.id, Date.now() + END_TURN_AFTER_MS + 1000)
+    expect((await rollout(w)).turn).toBeNull()
+    expect(await askB(w)).toMatchObject({ answer: 'no', reason: 'stopped' })
+  })
+
+  it('every way a till says it: any reason, a till that went back by itself, a till that holds no turn, a version no till took yet', async () => {
+    for (const reason of ['kept_installer_invalid', 'rollback_failed', 'managed', 'unsupported_platform']) {
+      const w = await shop()
+      await installingA(w)
+      await say(w.tillA, crashReport({ reason }))
+      expect(await rollout(w)).toMatchObject({ state: 'stopped', stopReason: 'crash_loop_no_way_back' })
+    }
+    // Its kept installer put 0.2.0 back, and it says so with no word of a turn.
+    const w = await shop()
+    expect(await rollout(w)).toBeNull()
+    await say(w.tillA, wentBackReport())
+    expect(await rollout(w)).toMatchObject({ state: 'stopped', stoppedBy: 'failure', stopReason: 'crash_loop', turn: null })
+    expect(await askB(w)).toMatchObject({ answer: 'no', reason: 'stopped' })
+  })
+
+  it('a shell from before the turn: its hold ends as failed, never as passed by the same report, and the next till\'s manifest is withheld', async () => {
+    // 1.2.3 counts its reports (0.1.18) or does not (0.1.17): both would have passed the till.
+    for (const seq of [9, undefined]) {
+      const w = await shop()
+      const update = async (till: { token: string }) => (await v1('/update?platform=windows-x86_64&current=0.2.0', till.token)).status
+      expect(await update(w.tillA)).toBe(200)
+      expect(await update(w.tillB)).toBe(204)
+      expect((await rollout(w)).turn).toMatchObject({ legacy: true, step: 'asked' })
+      expect(await say(w.tillA, crashReport({}, { seq }))).toMatchObject({ updateRecovery: 'received' })
+      const r = await rollout(w)
+      expect(r).toMatchObject({ state: 'stopped', turn: null, passed: [] })
+      expect(ids(r.failed)).toEqual([w.tillA.id])
+      // The till that waits is told that the turn is free.
+      expect((await w.row(w.tillB.id)).updateRequestedBy).toBe('turn')
+      // Its next report of the version passes nobody.
+      await say(w.tillA, { appVersion: OFFER.version, clientTime: new Date().toISOString(), seq: 10 })
+      expect((await rollout(w)).passed).toEqual([])
+      expect(await update(w.tillB)).toBe(204)
+    }
+  })
+
+  it('another version\'s crash loop, and an install with no way back kept, stop nothing; the reports are taken', async () => {
+    const w = await shop()
+    const t = await installingA(w)
+    const before = await rollout(w)
+    expect(await say(w.tillB, crashReport({ version: '1.2.2', fallback: '1.2.1' }, { appVersion: '1.2.2' }))).toMatchObject({ updateRecovery: 'received' })
+    expect(await say(w.tillA, crashReport({ kind: 'no_rollback_kept', reason: 'not_served', failedStarts: 0 }))).toMatchObject({ updateRecovery: 'received' })
+    expect(await rollout(w)).toEqual(before)
+    expect(before).toMatchObject({ state: 'open', turn: { name: t } })
+    // No record is made for a version that is not offered.
+    expect(await DesktopRollout.countDocuments({ orgId: w.orgId })).toBe(1)
+  })
+
+  it('a crash loop of a version since replaced by a newer one touches neither rollout', async () => {
+    const w = await shop()
+    const newer = { version: '1.2.4', minVersion: null }
+    await DesktopRollout.create([{ orgId: w.org._id, version: '1.2.3' }, { orgId: w.org._id, version: '1.2.4' }])
+    const before = [await rollout(w), await rollout(w, '1.2.4')]
+    const report = { kind: 'crash_loop', version: '1.2.3', reason: 'no_rollback_kept', occurredAt: new Date(CRASH_AT * 1000), reportedAt: new Date() } as const
+    expect(await takeCrashReport(w.orgId, await w.row(w.tillA.id), report, newer)).toEqual({ taken: true, notify: [] })
+    expect([await rollout(w), await rollout(w, '1.2.4')]).toEqual(before)
+  })
+
+  it('a server that cannot say what it offers stops the record the version has, and makes none', async () => {
+    const w = await shop()
+    const report = { kind: 'crash_loop', version: '1.2.3', reason: 'no_rollback_kept', occurredAt: new Date(CRASH_AT * 1000), reportedAt: new Date() } as const
+    const a = await w.row(w.tillA.id)
+    expect(await takeCrashReport(w.orgId, a, report, null)).toMatchObject({ taken: true })
+    expect(await rollout(w)).toBeNull()
+    await DesktopRollout.create({ orgId: w.org._id, version: '1.2.3' })
+    expect(await takeCrashReport(w.orgId, a, report, null)).toMatchObject({ taken: true })
+    expect(await rollout(w)).toMatchObject({ state: 'stopped', stopReason: 'crash_loop_no_way_back' })
+  })
+
+  it('said again, it changes nothing: not a stop that stands, not a rollout released since; a new crash loop stops that one again', async () => {
+    const w = await shop()
+    await installingA(w)
+    await say(w.tillA, crashReport())
+    const first = await rollout(w)
+    expect(await say(w.tillA, crashReport())).toMatchObject({ updateRecovery: 'received' })
+    expect(await rollout(w)).toEqual(first)
+    await releaseAgain(w.orgId, OFFER.version)
+    const released = await rollout(w)
+    expect(await say(w.tillA, crashReport())).toMatchObject({ updateRecovery: 'received' })
+    expect(await rollout(w)).toEqual(released)
+    expect(released.state).toBe('open')
+    // Another crash loop of the same till: news.
+    await say(w.tillA, crashReport({ at: CRASH_AT + 30 }))
+    expect((await rollout(w)).state).toBe('stopped')
+  })
+
+  it('a stop that stands keeps who, when and why: an admin\'s, and another till\'s failure', async () => {
+    const w = await shop()
+    await installingA(w)
+    await stopRollout(w.orgId, OFFER.version, Date.now() - 60_000)
+    const admins = await rollout(w)
+    await say(w.tillA, crashReport())
+    const after = await rollout(w)
+    expect(stopOf(after)).toEqual(stopOf(admins))
+    expect(after).toMatchObject({ stoppedBy: 'admin', stopReason: 'admin' })
+    expect(ids(after.failed)).toEqual([w.tillA.id])
+
+    const w2 = await shop()
+    await say(w2.tillB, wentBackReport())
+    const failure = stopOf(await rollout(w2))
+    await say(w2.tillA, crashReport())
+    expect(stopOf(await rollout(w2))).toEqual(failure)
+  })
+
+  it('one crash loop said by the report and by `verdict: back`, in either order, stops a rollout once', async () => {
+    const back = (t: string) => ({ step: 'verdict', turn: t, version: OFFER.version, verdict: 'back', reason: 'crash_loop' })
+    // The word first, then its report, late, after *Release again*.
+    const w = await shop()
+    const t = await installingA(w)
+    expect(await word(w, w.tillA, back(t))).toMatchObject({ ack: true, acted: true })
+    await releaseAgain(w.orgId, OFFER.version)
+    expect(await say(w.tillA, wentBackReport())).toMatchObject({ updateRecovery: 'received' })
+    expect(await rollout(w)).toMatchObject({ state: 'open', failed: [] })
+    // The report first, then the word, after *Release again*: the turn ends, and nothing is stopped again.
+    const w2 = await shop()
+    const t2 = await installingA(w2)
+    await say(w2.tillA, crashReport())
+    await releaseAgain(w2.orgId, OFFER.version)
+    expect(await word(w2, w2.tillA, back(t2))).toMatchObject({ ack: true, acted: true })
+    expect(await rollout(w2)).toMatchObject({ state: 'open', turn: null, failed: [] })
+    expect(await deviceRefusedBy(w2.deviceId)).toBeNull()
+    // Both in one report, as 0.1.18 says them: stopped, the till named once, the turn ended.
+    const w3 = await shop()
+    const t3 = await installingA(w3)
+    expect(await say(w3.tillA, wentBackReport({}, { turn: back(t3) }))).toMatchObject({ updateRecovery: 'received', turn: { ack: true, acted: true } })
+    const r3 = await rollout(w3)
+    expect(r3).toMatchObject({ state: 'stopped', stopReason: 'crash_loop', turn: null })
+    expect(ids(r3.failed)).toEqual([w3.tillA.id])
+  })
+
+  it('a till counted as passed that then says the version crash-loops did not pass: its device\'s answer proves no printer for the next', async () => {
+    const w = await shop()
+    const c = await deviceTillC(w)
+    await passA(w)
+    await provePrinterByDevice(w.orgId, w.tillA.id, w.deviceId)
+    expect(await rollout(w)).toMatchObject({ printerAnswered: true })
+    await say(w.tillA, crashReport())
+    const r = await rollout(w)
+    expect(r).toMatchObject({ state: 'stopped', passed: [], printerAnswered: false })
+    expect(r.printerProof ?? null).toBeNull()
+    await releaseAgain(w.orgId, OFFER.version)
+    expect(await askOf(w, c)).toMatchObject({ answer: 'no', reason: 'printer_unproven' })
+  })
+
+  it('a report the rollout could not take is not acknowledged, so the till says it again: every write lost, or the org homed elsewhere', async () => {
+    const w = await shop()
+    await installingA(w)
+    const lost = await hookingUpdate(args => !!args[1]?.$set?.crashes, async () => ({ matchedCount: 0 }), () => say(w.tillA, crashReport()), 4)
+    expect(lost.result.updateRecovery).toBeUndefined()
+    expect((await rollout(w)).state).toBe('open')
+    expect(await say(w.tillA, crashReport())).toMatchObject({ updateRecovery: 'received' })
+    expect((await rollout(w)).state).toBe('stopped')
+
+    const w2 = await shop('node-another')
+    const res = await v1('/self', w2.tillA.token, { method: 'PUT', body: JSON.stringify(crashReport()) })
+    expect(await res.text()).not.toContain('received')
+    expect(await DesktopRollout.countDocuments({ orgId: w2.orgId })).toBe(0)
+  })
+
+  it('the page names the till stuck on it, the version that worked before and why there was no way back, until the till runs another version', async () => {
+    const w = await shop()
+    const t = await installingA(w)
+    await say(w.tillA, crashReport())
+    // Newer rollouts than the three the page asks for: the stuck till's is among them all the same.
+    await endTillTurn(w.orgId, w.tillA.id, Date.now() + END_TURN_AFTER_MS + 1000)
+    await releaseTillDevices(w.orgId, w.tillA.id)
+    for (const version of ['1.2.4', '1.2.5', '1.2.6']) await DesktopRollout.create({ orgId: w.org._id, version, createdAt: new Date(Date.now() + 1000) })
+    const stuck = async () => (await rolloutsOf(w.orgId)).filter(r => r.stuck.length).map(r => [r.version, r.stuck])
+    expect(await stuck()).toEqual([[OFFER.version, [{ desktopId: w.tillA.id, name: 'TILL-A', fallback: '1.2.2', reason: 'no_rollback_kept' }]]])
+    // 1.2.2 installed by hand: it says how its update ended, and is stuck no more; the version stays stopped.
+    await say(w.tillA, { appVersion: '1.2.2', clientTime: new Date().toISOString(), seq: 10, turn: { step: 'verdict', turn: t, version: OFFER.version, verdict: 'back', reason: 'crash_loop' } })
+    expect(await stuck()).toEqual([])
+    expect(await rollout(w)).toMatchObject({ state: 'stopped', stopReason: 'crash_loop_no_way_back' })
   })
 })

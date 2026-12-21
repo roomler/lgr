@@ -781,9 +781,13 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
           notify = await waitersOf(r.orgId, till._id)
         } else if (word.verdict === 'back') {
           // Already back on the version before: the rollout stops in this shop, and the turn ends here, its
-          // printing refused no more (the till runs the version it went back to).
-          set = { state: 'stopped', stoppedAt: new Date(now), stoppedBy: 'failure', stopReason: word.reason ?? word.verdict, turn: null }
-          more = { ...more, $push: { ...(more.$push as object), failed: { desktopId: till._id, turn: t.name, at: new Date(now), reason: word.reason ?? word.verdict } } }
+          // printing refused no more (the till runs the version it went back to). #1488: its report said this crash loop
+          // already, and stopped the rollout then: the turn ends, and a rollout released since is not stopped again.
+          set = { turn: null }
+          if (!r.crashes?.some(c => c.turn === t.name)) {
+            set = { ...set, state: 'stopped', stoppedAt: new Date(now), stoppedBy: 'failure', stopReason: word.reason ?? word.verdict }
+            more = { ...more, $push: { ...(more.$push as object), failed: { desktopId: till._id, turn: t.name, at: new Date(now), reason: word.reason ?? word.verdict }, crashes: { desktopId: till._id, turn: t.name } } }
+          }
           notify = await waitersOf(r.orgId, till._id)
           wentBack = true
         } else {
