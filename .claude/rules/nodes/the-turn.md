@@ -228,6 +228,10 @@ Built to the page, section by section (`packages/desktop/src-tauri`): the state 
   an ended turn is answered `acted: false`, and that answer frees the till. `started` of the turn's version from
   `confirmed`/`installing` moves it to `started` (its verdict at the UI follows); every other acknowledged word ends
   it. A word never acknowledged in a day is given up (`drop_stale`, logged).
+- ⚠ **Two reports carry the word, so its acknowledgement can come twice** (#1471): the turn's report and the self
+  report at the presence socket's start. An answer that acknowledges a word the turn no longer says (moved on, another
+  turn, or nothing kept) is `Heard::Already`: logged at info, and nothing done (no hold released, no `check_now`).
+  `Heard::Not` is only an answer that does not acknowledge the word. Never match it against the kept word alone.
 - ⚠ **A word that ends a turn waits until the shell KNOWS no installer of it runs or can still start**
   (`no_installer_runs`): a boot since the turn's last stamp (a told turn's too, on every OS, and when a process cannot
   be read); a kept process by id AND start time, and the processes it started (created after it, and before a process
