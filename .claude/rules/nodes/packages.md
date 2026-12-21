@@ -78,6 +78,23 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ `current.json` names a version only once every file is whole, at its listed size.
   `release-cache.ts` serves only listed release files at their recorded size, inside the
   directory. A part-file or a leftover is never served.
+- ⚠ **A master serves the way back by version** (#1471, B57 step 4): a till fetches the installer of the version it
+  runs from its hub before it installs another (`install.rs#keep_the_way_back`). Global names the published releases
+  before the offered one (`wayBack`, `DESKTOP_WAY_BACK_KEPT` = 2, from GitHub's list of releases: no draft, no
+  prerelease), and the supervisor keeps each one's Windows updater installer and `.sig` in its own version's
+  directory BEFORE it switches `current.json`, so no till is offered a version while its way back is not here.
+  `cachedFile` serves only a version `current.json` names (`version`, `previous`, `wayBack`). Global leaving `wayBack`
+  OUT (GitHub could not be asked) keeps the ways back kept; never send an empty list for an error, which drops them.
+  lgrai.app serves any published release by version from GitHub, so a draft or a throwaway build has no way back there
+  either.
+- ⚠ **Neither side waits long for the ways back** (#1471, mend 1). Global lists them within
+  `DESKTOP_WAY_BACK_BUDGET_MS` (8 s), every GitHub call cut at its end, and past it leaves `wayBack` OUT: with cold
+  caches they are GitHub calls one after another, and the supervisor's request gives up at 30 s (`https.rs#TIMEOUT`),
+  the release with it. The supervisor's switch waits for them `WAY_BACK_BEFORE_SWITCH` (3 min) at most; what is not kept
+  by then is fetched right after it and `current.json` is written again to name it once whole, a way back kept before
+  staying named throughout. Only `windows-x86_64` (`DESKTOP_WAY_BACK_TARGETS` / `WAY_BACK_TARGETS`): only its crash
+  loop re-runs a kept installer (`install.rs#rollback_tail`). The count and the targets are mirrored in TS and Rust:
+  change both together.
 
 ## The server packages (2026-10-25, FR-20.10, plan step P1-7)
 

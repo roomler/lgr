@@ -576,6 +576,7 @@
     "exportInReport": "Opens this list's report, which exports to Excel and PDF",
     "sessionCheckUnavailable": "The session could not be checked just now. You are still signed in: try again in a moment.",
     "queryTimeout": "This took too long and was stopped. Try again, or narrow what you asked for.",
+    "noSuchRecord": "Not found: this address names no record. The link it came from may have had none.",
     "apply": "Apply"
   },
   "export": {

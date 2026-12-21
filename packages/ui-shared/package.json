@@ -65,6 +65,7 @@
     "./composables/pick-cursor": "./src/composables/pick-cursor.ts",
     "./composables/price-lookups": "./src/composables/price-lookups.ts",
     "./composables/load-failure": "./src/composables/load-failure.ts",
+    "./composables/missing-id": "./src/composables/missing-id.ts",
     "./composables/useFormFeedback": "./src/composables/useFormFeedback.ts",
     "./components/ContactLedgerDialog": "./src/components/ContactLedgerDialog.vue",
     "./components/ContactLedgerDialog.vue": "./src/components/ContactLedgerDialog.vue",

@@ -3469,6 +3469,57 @@ seconds and *Not now* leave the main thread free; Tauri runs such a plain `fn` i
   guard, no `catch_unwind` in the loop or a `continue` past its wait, no `catch_unwind` around `attempt`, a panic
   that skips `Pending::failed`, the panic not logged, the raw panic text answered).
 
+## The desktop 0.1.18 field run's other findings (2026-12-21, #1471)
+
+The field run of desktop 0.1.18 (the turn on real tills, `FR-14-lgr-desktop-app-server-mode.md`, its 0.1.18 entry) left
+five findings beside the Install button (#1470).
+
+- **The way back from a master (item 2; B57 step 4).** A master served only the release it offered, so a till that
+  fetched the installer of the version it runs by version (`keep_the_way_back`) was answered 404 (`not_served`) and
+  installed with no way back. Global's `/api/node/v1/desktop-release` now names `wayBack`: the published releases
+  before the offered one (`DESKTOP_WAY_BACK_KEPT` = 2, from GitHub's list of releases, no draft, no prerelease, cached
+  ten minutes), and of each the updater installer and `.sig` of every target (`release-download.ts#desktopWayBacks`).
+  The supervisor keeps each in its own version's directory, with its own `release.json`, BEFORE it switches
+  `current.json`, which names them (`wayBack`); a way back that cannot be fetched is logged, does not hold the switch,
+  and stays named when it was kept whole before; `wayBack` left out (global could not ask GitHub) keeps those kept
+  (`desktop_releases.rs#keep_way_back`). The API serves a file of any version `current.json` names (`version`,
+  `previous`, `wayBack`) at its recorded size (`release-cache.ts#cachedFile`); `previous`, kept on disk "for a till
+  still downloading it", was never served before either. lgrai.app serves any published release by version from
+  GitHub (`openDesktopAsset`), so it never had this gap; a draft has no way back on either. The till's side is
+  unchanged: it fetches the same address.
+- **A sale with no receipt while its till held its turn (item 5).** The door refuses by the device a sale prints on
+  and by the window's till token (`assertTillNotUpdating`). With the holder's device offline (its bridge closed by its
+  installer), a sale from another till's window prints on no device: a real org refuses it before anything is written
+  (`fiscal_device_not_connected`, the printer gate), and only an org that sells with no connected printer (the test
+  org of the run) saves it without a receipt. Held by `till-turn.flow.test.ts` "#1471 (item 5)".
+- **`printer_unproven` across device tills (item 1).** As the protocol says, and left to B57: written into its plan
+  entry (`updates-without-a-gap.md`, "The check after an update, and the way back it starts"). Until B57, a release
+  offered to a shop with two device tills or more stalls after the first.
+- Tests: `desktop-release-master.flow.test.ts` +4 (the master serves the release before and each way back, bytes
+  unchanged, and nothing `current.json` does not name; a kept file at another size; global names the ways back;
+  global leaves them out when GitHub cannot list), `cargo test desktop_releases` +2 (kept whole and named, kept across
+  a failed look and a `wayBack` left out, the release before gains its way back's files; a way back named badly holds
+  nothing up), `till-turn.flow.test.ts` +1. Mutations: `cachedFile` serving only the current version, or every version
+  on disk; the prerelease filter dropped; an empty `wayBack` on an error; a failed look dropping a kept way back;
+  `wayBack` left out dropping them; the printer gate skipped. Each caught.
+- **Mend 1 (a fresh review held; the coordinator's six rulings).** Global's ways back have a budget,
+  `DESKTOP_WAY_BACK_BUDGET_MS` = 8 s: with cold caches they are GitHub calls one after another, a probe at 2 s a call
+  took 30 s, which is the supervisor's whole request limit (`https.rs#TIMEOUT`), and the release itself then went
+  unkept. Every call made for them carries the budget's signal; past it `wayBack` is left out, as for a GitHub error.
+  The signature's body after the storage redirect has its deadline too (`openReleaseAsset`'s `until: 'body'`), where it
+  had one only for the head. The supervisor's switch waits for the ways back `WAY_BACK_BEFORE_SWITCH` = 3 min at most
+  (one stalled download held it up to 15 minutes a file); what is not kept by then is fetched after the switch and
+  `current.json` is written again once it is whole, a way back kept before staying named throughout. Only the
+  `windows-x86_64` way back is listed and kept: `install.rs#rollback_tail` is Windows-only, and every way back of the
+  shell is gated on it. The supervisor caps the list at `WAY_BACK_KEPT` = 2 itself, and `cachedFile` stats the file
+  inside its `try` (a file pruned mid-check answers 404, not 500). Tests: `cargo test desktop_releases` +3 (the order:
+  the way back fetched while `current.json` still offers the old version; a stalled way back after the switch, named
+  once whole; two at most, Windows only), `desktop-release-master.flow.test.ts` +2 (the budget, a call in flight cut;
+  a stalled signature body). Mutations, each caught: `current.json` written before the ways back; no budget before the
+  switch; no rewrite after it; a deferred kept way back unnamed meanwhile; no cap; darwin kept; global without its
+  budget; the budget not cutting the call in flight; the signature read bounded to the head; every updater target
+  listed.
+
 ## The hub proves the printer from what the till's device answers (2026-12-21, FR-20 B56, #1476)
 
 Found by desktop 0.1.18's field run (#1471, item 1; the analysis #1473 wrote into B57's plan entry): the hub gave the
