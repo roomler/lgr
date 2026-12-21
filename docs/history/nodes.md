@@ -3274,7 +3274,7 @@ The fifth review blocked on three probes outside the order test's model. The coo
   P15, a removal answered `kept_newer` (and its cursor forgotten), one answered `removed` against a newer PIN at an old
   version; the mend 2 and mend 4 tests of an org on no server, and P12, now expect it removed and clamped. 47 pass.
   `pin-register-orders`: the three worlds as before (480, 240 and 96 orders, none broke an invariant) and the scope
-  test. Review 5's mutations, each red: `delivered` always true (MA: two-server orders 9, the scope test, P15), the
+  test; with `LGR_PIN_ORDERS=all`, 2 880, 2 880 and 576 runs, none broke one (2 229 s). Review 5's mutations, each red: `delivered` always true (MA: two-server orders 9, the scope test, P15), the
   PIN's org only (MB) and never (MC) (the scope test, the mend 4 flow test), a removal never `kept_newer` (MD: the
   removal test). Mend 5's own, each red in `onprem-credentials.flow`: the account removal `$in` the register's orgs,
   `removeOne` reading the register's rows only, the `future_set_at` refusal back, no clamp, the membership left out of
