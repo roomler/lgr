@@ -114,13 +114,23 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   `refreshDeliveryState(…, session)`, or that guarantee is gone. Numbers (DEL, PPP, CERT) are drawn inside the same
   session: a refused delivery draws none.
 - **A delivery names document lines by id** (`lineKeyOf`: `_id`, or the index). A PUT of lines makes new ids (the
-  body carries none), so `update-document.service` keeps the stored id of a line at the same place with the same
-  article (`keepDeliveredLineIds`) on a document with deliveries, and takes the status again after the save. A line
-  replaced or moved gets a new id: what was delivered of the old one counts against nothing.
+  body declares no line `_id`), so `update-document.service` (`delivery.service#linesForEdit`) keeps each stored id
+  on the edited line of the SAME article, the same place first, else the first of that article not taken
+  (`keepDeliveredLineIds`), and refuses (422 `delivered_line_removed`, `below_delivered`) an edit that removes a
+  delivered line or brings it below what was delivered (`deliveredLinesRefusal`). ⚠ For EVERY issued in-scope
+  document, delivered or not: an edit that read no delivery as a first one committed would orphan it. ⚠ The stored ids
+  are read from the model (`Invoice.findOne(…).lean()`), never from `r.invoices.findOne`: the repository's
+  `convertIds` drops every nested `_id`, and position-only matching orphaned a delivery on a price edit and on a line
+  inserted above. The write holds on the `deliveryCount` read before the deliveries (else 409 `document_changed`), and
+  the status is taken again after the save in a transaction (`refreshDeliveryStateNow`).
 - **R5 as built**: a storno of a delivery that an active certificate covers storno's that certificate too (same
   reason, prefixed with the delivery's number), answered as `certificate`; its other deliveries stay active and free
   for a new one. A void of the document (`POST /invoices/:id/void`, and `doc-delete.service#voidInvoice`) storno's
-  every active delivery and certificate (`stornoDeliveriesOfDocument`). Numbers are never reused.
+  every active delivery and certificate (`stornoDeliveriesOfDocument`). Numbers are never reused. ⚠ The void has no
+  transaction, so that storno runs after it in one of its own; when it fails the route answers 409
+  `deliveries_not_reversed`, and a void of a voided document with an active delivery finishes it
+  (`hasActiveDeliveries`). `GET /invoices/:id/deliveries` of an out-of-scope document is 404: it read any document of
+  the org, a supplier bill to a sales-only role among them.
 - **The three fields on the invoice are the server's**: the POST/PUT bodies do not declare them, so Elysia drops them
   (as `certificateNumber`). Not in `server-owned.ts`: that table is for the controllers that store a raw body, and
   `unit/server-owned.test.ts` holds it to them. Unset reads as `none` / 0, and the list filter
@@ -133,7 +143,10 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   delivery and certificate. Migration `0034-deliveries-from-companion-numbers` runs it over every printed document,
   and the first delivery or certificate write on a document runs it first, so a document printed before the
   migration ran is never delivered twice. A document with any delivery is left alone; index `one_migrated_delivery`
-  allows one. A voided document's are made storno'd. The two invoice fields stay (contract in a later release).
+  allows one. A voided document's are made storno'd; a draft's are not taken over (`not_issued`). The two invoice
+  fields stay (contract in a later release). The old `?doc=ppprotocol|certificate` reprint of a number a delivery or
+  certificate keeps prints THAT one (`delivery-read.service#legacyCompanionSource`), never the document's lines now.
+  A delivery or certificate `date` is a real day from 1 January of last year to the org's today (`dayOf`).
 - **Prints** (`GET …/deliveries/:id/print`, `…/delivery-certificates/:id/print`, `format=pdf|xlsx`) reuse
   `lib/companion-data#buildCompanionData` with `over`: the delivery's date, lines, note and `receivedBy` (printed
   after „Приел"); a certificate prints the union of its deliveries' lines in the document's order and names each

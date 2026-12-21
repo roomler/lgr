@@ -177,6 +177,22 @@ export async function deliveryPrintSource(orgId: string, id: string, locale: str
 }
 
 /**
+ * R7: the old print of a delivered document's companion (`GET invoicing/export/:id?doc=ppprotocol|certificate`) under
+ * the number the document carries. When a delivery keeps that PPP (or a certificate that CERT), the print is that
+ * delivery's (certificate's): its own lines and quantities, as `GET invoicing/deliveries/:id/print` prints them, never
+ * the document's lines as they are now. Null: no delivery or certificate keeps it (the document was not migrated yet),
+ * and the old print prints it as before.
+ */
+export async function legacyCompanionSource(orgId: string, invoiceId: unknown, kind: 'ppprotocol' | 'certificate', number: string, locale: string): Promise<CompanionPrintSource | null> {
+  if (kind === 'ppprotocol') {
+    const d: any = await Delivery.findOne({ orgId, invoiceId, pppNumber: number }, { _id: 1 }).lean().exec()
+    return d ? deliveryPrintSource(orgId, String(d._id), locale) : null
+  }
+  const c: any = await DeliveryCertificate.findOne({ orgId, invoiceId, number }, { _id: 1 }).lean().exec()
+  return c ? certificatePrintSource(orgId, String(c._id), locale) : null
+}
+
+/**
  * A certificate's CERT: the union of its deliveries' lines, one row per document line in the document's order, their
  * quantities added; it names the document and each delivery's protocol. Null: not this org's.
  */

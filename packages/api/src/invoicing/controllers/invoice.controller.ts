@@ -1,4 +1,4 @@
-import { stornoDeliveriesOfDocument } from 'services/biz/deliveries/delivery.service'
+import { hasActiveDeliveries, stornoAfterVoid } from 'services/biz/deliveries/delivery.service'
 import { FiscalRoute, deviceFromAuthorSession, deviceFromCounter, deviceFromDeadReceipt } from 'fiscal/fiscal-route'
 import { can, grantOf } from 'services/biz/access/evaluate'
 import { DOC_KINDS, kindOfDocument, partitionFilter, readableDirection, readsKind, writesKind } from 'config/access'
@@ -847,6 +847,11 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
     const invoice = await r.invoices.findOne({ id, orgId } as any)
     if (!invoice) return status(404, { message: 'Invoice not found' })
     if (isImmutableRegisterDocument(invoice as any)) return status(409, { ...REGISTER_DOCUMENT_IMMUTABLE })
+    // FR-35 (R5): a void whose storno of the deliveries did not complete (below) is finished by voiding it again.
+    if (invoice.status === 'voided' && await hasActiveDeliveries(orgId, id)) {
+      const left = await stornoAfterVoid(orgId, id, invoice.invoiceNumber, user.id)
+      return left ? status(409, left) : { invoice: await r.invoices.findByIdInOrg(id, orgId) }
+    }
     // FR-23 §2.7: the receipt stands, so the document it paid does.
     await finishInterruptedDocuments(orgId, user, id)
     const frozen = await freezeRefusal(orgId, id) ?? await freezeUnderNotes(orgId, invoice)
@@ -893,10 +898,12 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
     await releaseReceiptLinks(orgId, invoice, user.id)
     // FR-22.61: so does a voided invoice made from stock notes. Its notes can be invoiced again.
     await releaseDispatchLinks(orgId, invoice, user.id)
-    // FR-35 (R5): its deliveries and certificates are storno'd with it. Their numbers stay used.
-    await stornoDeliveriesOfDocument(orgId, id, user.id)
+    // FR-35 (R5): its deliveries and certificates are storno'd with it, after it (the void has no transaction); a failure
+    // leaves it voided, is said (409), and voiding it again finishes the storno (above). See `stornoAfterVoid`.
+    const notReversed = await stornoAfterVoid(orgId, id, invoice.invoiceNumber, user.id)
 
     createAuditEntry({ orgId, userId: user.id, action: 'void', module: 'invoicing', entityType: 'invoice', entityId: id, entityName: (invoice as any)?.invoiceNumber })
+    if (notReversed) return status(409, notReversed)
 
     return { invoice: updated }
   }, { isSignIn: true, fiscalDevice: deviceFromDeadReceipt })

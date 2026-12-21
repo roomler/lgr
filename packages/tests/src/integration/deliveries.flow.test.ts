@@ -8,9 +8,11 @@ import { createApiApp } from '../../../api/src/api.js'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { config } from 'config'
 import { mongoose } from 'db/connection'
-import { Delivery, DeliveryCertificate, Identity, Invoice, Org, OrgHome, Sequence, StockMovement } from 'db/models'
+import { Delivery, DeliveryCertificate, Identity, Invoice, Org, OrgHome, Role, Sequence, StockMovement, User } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import { sessionFor } from 'services/biz/auth.service'
+import { forgetMember, forgetRole } from 'services/biz/access/live'
+import { keepDeliveredLineIds } from 'config/deliveries'
 import { adoptLegacyCompanions } from 'services/biz/deliveries/delivery.service'
 import { deliveriesFromCompanionNumbers } from 'migrations/migrations/0034-deliveries-from-companion-numbers'
 
@@ -462,5 +464,194 @@ describe('R7: the migration', () => {
     expect(made.map((d: any) => [d.pppNumber, d.migrated])).toEqual([['PPP-2026-00021', true]])
     await run()
     expect(await Delivery.countDocuments({ orgId: w.orgId })).toBe(1)
+  }, 60_000)
+})
+
+describe('an edit of an issued sales document keeps what its deliveries handed over', () => {
+  const put = (w: any, id: unknown, lines: any[]) => w.call('PUT', `/invoices/${id}`, { lines })
+  const progress = async (w: any, id: unknown) => {
+    const r = await w.call('GET', `/invoices/${id}/deliveries`)
+    return { status: r.json?.deliveryStatus, lines: (r.json?.lines || []).map((l: any) => [l.name, l.quantity, l.delivered, l.remaining]) }
+  }
+
+  it('an edit of a delivered line\'s price keeps every line id, and what was delivered stays delivered', async () => {
+    const w = await world()
+    const inv = await w.invoice()
+    const before = await w.lineIds(inv._id)
+    await w.deliver(inv._id, [[before[0]!, 10]])
+
+    const edit = await put(w, inv._id, [{ ...line('Bolt M8', 10), unitPrice: 11 }, line('Nut M8', 4)])
+
+    expect(edit.status).toBe(200)
+    expect(await w.lineIds(inv._id)).toEqual(before)
+    expect(await progress(w, inv._id)).toEqual({ status: 'partial', lines: [['Bolt M8', 10, 10, 0], ['Nut M8', 4, 0, 4]] })
+    expect((await w.deliver(inv._id, [[before[0]!, 1]])).json.code).toBe('over_delivered')
+  }, 60_000)
+
+  it('a line inserted above leaves the delivered lines their ids: nothing is delivered twice', async () => {
+    const w = await world()
+    const inv = await w.invoice()
+    const [bolt, nut] = await w.lineIds(inv._id)
+    await w.deliver(inv._id, [[bolt!, 10]])
+
+    const edit = await put(w, inv._id, [line('Washer', 1), line('Bolt M8', 10), line('Nut M8', 4)])
+
+    expect(edit.status).toBe(200)
+    const after = await w.lineIds(inv._id)
+    expect(after.slice(1)).toEqual([bolt!, nut!])
+    expect([bolt, nut]).not.toContain(after[0])
+    expect(await progress(w, inv._id)).toEqual({ status: 'partial', lines: [['Washer', 1, 0, 1], ['Bolt M8', 10, 10, 0], ['Nut M8', 4, 0, 4]] })
+    expect((await w.deliver(inv._id, [[bolt!, 10]])).json.code).toBe('over_delivered')
+  }, 60_000)
+
+  it('an issued document not delivered yet keeps its line ids on an edit too, and its state is measured', async () => {
+    const w = await world()
+    const inv = await w.invoice()
+    const before = await w.lineIds(inv._id)
+
+    expect((await put(w, inv._id, [{ ...line('Bolt M8', 10), unitPrice: 12 }, line('Nut M8', 4)])).status).toBe(200)
+
+    expect(await w.lineIds(inv._id)).toEqual(before)
+    expect(await w.stored(inv._id)).toEqual({ status: 'none', deliveries: 0, certificates: 0 })
+  }, 60_000)
+
+  it('an edit may not remove a delivered line nor bring it below what was delivered, until the delivery is reversed', async () => {
+    const w = await world()
+    const inv = await w.invoice()
+    const [bolt, nut] = await w.lineIds(inv._id)
+    const made = await w.deliver(inv._id, [[bolt!, 6]])
+
+    const removed = await put(w, inv._id, [line('Nut M8', 4)])
+    expect([removed.status, removed.json?.code, removed.json?.lineId, removed.json?.delivered]).toEqual([422, 'delivered_line_removed', bolt, 6])
+    expect(removed.json.message).toContain('Bolt M8')
+    const below = await put(w, inv._id, [line('Bolt M8', 5), line('Nut M8', 4)])
+    expect([below.status, below.json?.code, below.json?.lineId, below.json?.delivered, below.json?.quantity]).toEqual([422, 'below_delivered', bolt, 6, 5])
+    expect(await w.lineIds(inv._id)).toEqual([bolt!, nut!])
+
+    const down = await put(w, inv._id, [line('Bolt M8', 6), line('Nut M8', 4)])
+    expect(down.status).toBe(200)
+    expect(await progress(w, inv._id)).toEqual({ status: 'partial', lines: [['Bolt M8', 6, 6, 0], ['Nut M8', 4, 0, 4]] })
+
+    expect((await w.call('POST', `/invoicing/deliveries/${made.json.delivery._id}/storno`, { reason: 'Wrong line' })).status).toBe(200)
+    expect((await put(w, inv._id, [line('Nut M8', 4)])).status).toBe(200)
+    expect(await w.stored(inv._id)).toEqual({ status: 'none', deliveries: 0, certificates: 0 })
+  }, 60_000)
+
+  it('of two lines of one article, the delivered one is not removed by keeping the other', async () => {
+    const w = await world()
+    const inv = await w.invoice({ lines: [line('Bolt M8', 10), line('Bolt M8', 2)] })
+    const [first, second] = await w.lineIds(inv._id)
+    await w.deliver(inv._id, [[first!, 10]])
+
+    const edit = await put(w, inv._id, [line('Bolt M8', 2)])
+
+    expect([edit.status, edit.json?.lineId, edit.json?.delivered]).toEqual([422, first, 10])
+    expect(await w.lineIds(inv._id)).toEqual([first!, second!])
+    // Removing the line that was not delivered is an edit like any other.
+    expect((await put(w, inv._id, [line('Bolt M8', 10)])).status).toBe(200)
+    expect(await progress(w, inv._id)).toEqual({ status: 'full', lines: [['Bolt M8', 10, 10, 0]] })
+  }, 60_000)
+
+  it('a line keeps a stored id only when that stored line is the same article', () => {
+    const stored = [{ _id: 'idA', productId: 'A' }, { _id: 'idB', productId: 'B' }, { _id: 'idA2', productId: 'A' }]
+    // An id sent for another article's line is dropped; each line finds its own article's.
+    expect(keepDeliveredLineIds([{ productId: 'B', _id: 'idA' }, { productId: 'A' }], stored as any).map(l => l._id)).toEqual(['idB', 'idA'])
+    // An id sent for a line of the same article is honoured, over the place.
+    expect(keepDeliveredLineIds([{ productId: 'A', _id: 'idA2' }, { productId: 'A', _id: 'idA' }], stored as any).map(l => l._id)).toEqual(['idA2', 'idA'])
+    // An article the document had not gets none; a stored id goes to one line at most.
+    expect(keepDeliveredLineIds([{ productId: 'C' }, { productId: 'B' }, { productId: 'B' }], stored as any).map(l => l._id)).toEqual([undefined, 'idB', undefined])
+  })
+})
+
+describe('what the review of FR-35 found', () => {
+  it('GET /invoices/:id/deliveries of a supplier bill or a proforma is not found, by any role', async () => {
+    const w = await world()
+    const bill = await w.invoice({ direction: 'incoming', type: 'invoice', invoiceNumber: 'BILL-SECRET-1', lines: [line('Secret supply', 7)] })
+    const proforma = await w.invoice({ type: 'proforma', invoiceNumber: `PRF-${Date.now()}` })
+    const sale = await w.invoice()
+    const reader = await member(w.org, 'member')
+    const role: any = await Role.create({ orgId: w.org._id, name: 'Sales reader', caps: ['sales-docs.view'], isBuiltin: false, edited: true, version: 1, legacy: { role: 'member', permissions: [] } } as any)
+    await User.updateOne({ _id: reader.user._id }, { $set: { roleId: role._id } }).exec()
+    forgetMember(reader.user._id)
+    forgetRole(role._id)
+
+    expect((await w.call('GET', `/invoices/${bill._id}`, undefined, reader.token)).status).toBe(404)
+    const viaBill = await w.call('GET', `/invoices/${bill._id}/deliveries`, undefined, reader.token)
+    expect([viaBill.status, JSON.stringify(viaBill.json ?? {}).includes('BILL-SECRET-1')]).toEqual([404, false])
+    expect((await w.call('GET', `/invoices/${proforma._id}/deliveries`, undefined, reader.token)).status).toBe(404)
+    expect((await w.call('GET', `/invoices/${bill._id}/deliveries`)).status).toBe(404)
+    expect((await w.call('GET', `/invoices/${proforma._id}/deliveries`)).status).toBe(404)
+    expect((await w.call('GET', `/invoices/${sale._id}/deliveries`, undefined, reader.token)).status).toBe(200)
+  }, 60_000)
+
+  it('a draft that carries old companion numbers is not taken over, by the service or the migration', async () => {
+    const w = await world()
+    const draft = await w.invoice({ status: 'draft', ppProtocolNumber: 'PPP-2026-00099' })
+
+    expect(await adoptLegacyCompanions(w.orgId, String(draft._id))).toBe('not_issued')
+    await deliveriesFromCompanionNumbers.up({ db: mongoose.connection.db!, log: () => {}, orgFilter: {} })
+    expect(await Delivery.countDocuments({ orgId: w.orgId })).toBe(0)
+    expect(await w.stored(draft._id)).toEqual({ status: null, deliveries: null, certificates: null })
+  }, 60_000)
+
+  it('a delivery or certificate date is a real day, not after the org\'s today, not before 1 January of last year', async () => {
+    const w = await world()
+    const inv = await w.invoice()
+    const [bolt] = await w.lineIds(inv._id)
+    const ahead = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10)
+
+    for (const date of [`${YEAR}-02-30`, ahead, `${YEAR - 2}-12-31`]) {
+      const r = await w.deliver(inv._id, [[bolt!, 1]], { date })
+      expect([date, r.status, r.json?.code]).toEqual([date, 422, 'invalid_date'])
+    }
+    const old = await w.deliver(inv._id, [[bolt!, 1]], { date: `${YEAR - 1}-01-01` })
+    expect(old.status).toBe(200)
+    const cert = await w.call('POST', '/invoicing/delivery-certificates', { invoiceId: String(inv._id), deliveryIds: [old.json.delivery._id], date: ahead })
+    expect([cert.status, cert.json?.code]).toEqual([422, 'invalid_date'])
+    expect(await w.drawn('CERTIFICATE')).toBe(0)
+  }, 60_000)
+
+  it('a void whose storno of the deliveries did not complete is finished by voiding the document again', async () => {
+    const w = await world()
+    const inv = await w.invoice()
+    const [bolt] = await w.lineIds(inv._id)
+    await w.deliver(inv._id, [[bolt!, 2]], { withCertificate: true })
+    // What a void leaves when its storno of the deliveries fails: the document voided, its deliveries standing.
+    await Invoice.updateOne({ _id: inv._id }, { $set: { status: 'voided', voidedAt: new Date() } }).exec()
+
+    const again = await w.call('POST', `/invoices/${inv._id}/void`)
+
+    expect([again.status, again.json?.invoice?.status]).toEqual([200, 'voided'])
+    expect(await Delivery.countDocuments({ orgId: w.orgId, status: 'active' })).toBe(0)
+    expect(await DeliveryCertificate.countDocuments({ orgId: w.orgId, status: 'active' })).toBe(0)
+    expect(await w.stored(inv._id)).toEqual({ status: 'none', deliveries: 0, certificates: 0 })
+    // With nothing left to reverse, a voided document is not voided twice.
+    expect((await w.call('POST', `/invoices/${inv._id}/void`)).status).toBe(400)
+  }, 60_000)
+
+  it('the old print of a migrated PPP prints its delivery\'s lines, not the document\'s as they are now', async () => {
+    const w = await world()
+    const old = await w.invoice({ ppProtocolNumber: 'PPP-2026-00042', certificateNumber: 'CERT-2026-00017' })
+    await deliveriesFromCompanionNumbers.up({ db: mongoose.connection.db!, log: () => {}, orgFilter: {} })
+    // The document's bolts go up after the handover: 37, of which the protocol handed over 10.
+    expect((await w.call('PUT', `/invoices/${old._id}`, { lines: [line('Bolt M8', 37), line('Nut M8', 4)] })).status).toBe(200)
+
+    const cells = async (doc: string) => {
+      const res = await app.handle(new Request(`http://localhost/api/org/${w.orgId}/invoicing/export/${old._id}?format=xlsx&doc=${doc}`, {
+        headers: { authorization: `Bearer ${w.admin.token}` },
+      }))
+      const { default: ExcelJS } = await import('exceljs')
+      const wb = new ExcelJS.Workbook()
+      await wb.xlsx.load(await res.arrayBuffer() as any)
+      const out: string[] = []
+      wb.eachSheet(s => s.eachRow(r => r.eachCell(c => { out.push(String(c.value)) })))
+      return { status: res.status, number: decodeURIComponent(res.headers.get('x-document-number') || ''), out }
+    }
+    for (const [doc, number] of [['ppprotocol', 'PPP-2026-00042'], ['certificate', 'CERT-2026-00017']] as const) {
+      const printed = await cells(doc)
+      expect([doc, printed.status, printed.number]).toEqual([doc, 200, number])
+      expect([doc, printed.out.includes('10'), printed.out.includes('37')]).toEqual([doc, true, false])
+    }
+    expect(await w.drawn('PP_PROTOCOL')).toBe(0)
   }, 60_000)
 })

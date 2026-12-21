@@ -110,19 +110,101 @@ export function deliveryProgress(
   return { lines: out, status }
 }
 
+/** What a line is: its article, or, a line with none, its text. Two lines are "the same line" only when this agrees. */
+function articleOf(l: Record<string, any> | null | undefined): string {
+  const p = l?.productId
+  if (p) return `p:${String(p?._id ?? p)}`
+  return `t:${String(l?.description ?? '').trim()}`
+}
+
 /**
- * A save of a document's lines makes new line ids (the body carries none), and a delivery names its lines by id. So a
- * document with deliveries keeps each line's id where the line at the same place is the same article (or, with none,
- * the same text): an edit of a price or a quantity leaves its deliveries pointing at it. A line moved, replaced or
- * removed gets a new id, and what was delivered of the old one no longer counts against any line.
+ * A save of a document's lines makes new line ids (the web form sends none), and a delivery names its lines by id. So
+ * an issued sales document keeps each stored line's id on the line of the edit that is the SAME article (or, a line
+ * with none, the same text), whatever its place:
+ *  1. a line that sends a stored line's id (`_id`) keeps it, when that stored line is the same article;
+ *  2. else the stored line at the same place, when it is the same article and not taken;
+ *  3. else the first stored line of that article not taken.
+ * Each stored id goes to one line at most. A sent id that names no stored line of the same article is dropped: a body
+ * never points a delivery at another article. A line inserted anywhere, or moved, leaves the others their ids; a line of
+ * an article the document had not gets a new id. Whether the edit may stand against what was delivered is
+ * `deliveredLinesRefusal`'s.
  */
 export function keepDeliveredLineIds<T extends Record<string, any>>(lines: T[], stored: ReadonlyArray<Record<string, any>> | null | undefined): T[] {
-  return lines.map((line, i) => {
-    const was = stored?.[i]
-    const id = was?._id ?? was?.id
-    if (!was || !id || line?._id) return line
-    const article = (l: any) => (l?.productId ? String(l.productId?._id ?? l.productId) : '')
-    const same = article(line) || article(was) ? article(line) === article(was) : String(line?.description ?? '') === String(was?.description ?? '')
-    return same ? { ...line, _id: id } : line
+  const was = (stored ?? []).map(s => ({ id: s?._id ?? s?.id, article: articleOf(s) }))
+  const taken = new Set<number>()
+  const assigned: Array<unknown> = lines.map(() => undefined)
+  const take = (i: number, j: number) => { taken.add(j); assigned[i] = was[j]!.id }
+  const fits = (i: number, j: number) => j >= 0 && j < was.length && !taken.has(j) && !!was[j]!.id && was[j]!.article === articleOf(lines[i])
+  // 1. an id the line sends.
+  lines.forEach((l, i) => {
+    const sent = l?._id ?? l?.id
+    if (!sent) return
+    const j = was.findIndex(w => w.id && String(w.id) === String(sent))
+    if (fits(i, j)) take(i, j)
   })
+  // 2. the same place.
+  lines.forEach((_, i) => { if (assigned[i] === undefined && fits(i, i)) take(i, i) })
+  // 3. the first of the same article.
+  lines.forEach((_, i) => {
+    if (assigned[i] !== undefined) return
+    const j = was.findIndex((_w, k) => fits(i, k))
+    if (j >= 0) take(i, j)
+  })
+  return lines.map((line, i) => {
+    const { _id: _sent, id: _sentId, ...rest } = (line ?? {}) as Record<string, any>
+    return (assigned[i] !== undefined ? { ...rest, _id: assigned[i] } : rest) as unknown as T
+  })
+}
+
+export interface DeliveredLinesRefusal {
+  code: 'delivered_line_removed' | 'below_delivered'
+  message: string
+  lineId: string
+  /** What the document's active deliveries handed over of that line. */
+  delivered: number
+  /** `below_delivered`: what the edited line says. */
+  quantity?: number
+}
+
+/**
+ * An edit of an issued sales document may not take back what its deliveries handed over: a line with active
+ * deliveries is neither removed nor brought below what they delivered of it, until those deliveries are reversed
+ * (storno). `lines` are the edit's, after `keepDeliveredLineIds`; `stored` the document's lines before it; a delivery
+ * line that names no stored line was orphaned already and is not this edit's.
+ */
+export function deliveredLinesRefusal(
+  lines: ReadonlyArray<Record<string, any>>,
+  stored: ReadonlyArray<Record<string, any>> | null | undefined,
+  deliveries: ReadonlyArray<{ status?: string; lines?: ReadonlyArray<{ lineId?: string; name?: string; quantity?: unknown }> }>,
+): DeliveredLinesRefusal | null {
+  const storedIds = new Set((stored ?? []).map(s => s?._id ?? s?.id).filter(Boolean).map(String))
+  const delivered = new Map<string, { quantity: number; name: string }>()
+  for (const d of deliveries) {
+    if (d.status && d.status !== 'active') continue
+    for (const l of d.lines ?? []) {
+      const key = String(l.lineId)
+      if (!storedIds.has(key)) continue
+      const was = delivered.get(key)
+      delivered.set(key, { quantity: qty((was?.quantity ?? 0) + qty(l.quantity)), name: was?.name || String(l.name ?? '') })
+    }
+  }
+  const byId = new Map(lines.filter(l => l?._id).map(l => [String(l._id), l]))
+  for (const [lineId, { quantity: done, name }] of delivered) {
+    if (!(done > 0)) continue
+    const line = byId.get(lineId)
+    if (!line) {
+      return {
+        code: 'delivered_line_removed', lineId, delivered: done,
+        message: `„${name}": ${done} of it is already delivered, so the line stays on the document. Reverse (storno) its deliveries first to remove it.`,
+      }
+    }
+    const quantity = deliverableQuantity(line)
+    if (quantity < done) {
+      return {
+        code: 'below_delivered', lineId, delivered: done, quantity,
+        message: `„${name}": ${done} is already delivered, so the line cannot say ${quantity}. Reverse (storno) the delivery first, or keep at least ${done}.`,
+      }
+    }
+  }
+  return null
 }

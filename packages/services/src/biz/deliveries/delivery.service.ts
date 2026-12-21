@@ -3,8 +3,8 @@ import { mongoose } from 'db/connection'
 
 const isValidObjectId = (id: unknown) => mongoose.isValidObjectId(id)
 import {
-  deliveryProgress, deliveryRequired, deliveryRequiredMethodsOf, inDeliveryScope, lineKeyOf,
-  type DeliveryLineProgress, type DeliveryStatus,
+  deliveredLinesRefusal, deliveryProgress, deliveryRequired, deliveryRequiredMethodsOf, inDeliveryScope, keepDeliveredLineIds, lineKeyOf,
+  type DeliveredLinesRefusal, type DeliveryLineProgress, type DeliveryStatus,
 } from 'config/deliveries'
 import { QTY_DECIMALS, roundTo } from 'config/price-precision'
 import { Delivery, DeliveryCertificate, Invoice, Org } from 'db/models'
@@ -12,6 +12,7 @@ import { getNextNumber } from '../sequence.service.js'
 import { resolveDefPrefix, sequenceDefFor, type SequenceGroup } from '../sequence-registry.js'
 import { numberYear, orgToday } from '../org-day.js'
 import { inTransaction, isDuplicateKey } from '../transaction.js'
+import { logger } from '../../logger/logger.js'
 
 /**
  * FR-35: deliveries of a sales document, each with its one handover protocol (PPP), and the certificates (CERT) over
@@ -57,12 +58,24 @@ async function allocate(orgId: string, group: SequenceGroup, day: Date, session?
   return `${await resolveDefPrefix(orgId, def)}-${year}-${raw.split('-').pop()}`
 }
 
-/** A day the body names (`YYYY-MM-DD`), as a document keeps one (00:00 UTC), or the org's today. */
+/**
+ * A day the body names (`YYYY-MM-DD`), as a document keeps one (00:00 UTC), or the org's today. It is never after the
+ * org's today (a protocol records a handover that happened) and never before 1 January of the previous year (its number
+ * is drawn in the year of its date). It may be before the document's issue date: goods are handed over before their
+ * invoice is issued (the tax event comes first, the invoice up to 5 days after it).
+ */
 async function dayOf(orgId: string, given: string | undefined): Promise<Date> {
-  if (given === undefined || given === '') return orgToday(orgId)
+  const today = await orgToday(orgId)
+  if (given === undefined || given === '') return today
   const day = String(given).slice(0, 10)
   const at = new Date(`${day}T00:00:00.000Z`)
-  if (!DAY.test(day) || Number.isNaN(at.getTime())) throw new DeliveryError(422, 'invalid_date', `"${String(given).slice(0, 32)}" is not a date (YYYY-MM-DD)`)
+  if (!DAY.test(day) || Number.isNaN(at.getTime()) || at.toISOString().slice(0, 10) !== day) {
+    throw new DeliveryError(422, 'invalid_date', `"${String(given).slice(0, 32)}" is not a date (YYYY-MM-DD)`)
+  }
+  const earliest = `${today.getUTCFullYear() - 1}-01-01`
+  const latest = today.toISOString().slice(0, 10)
+  if (day > latest) throw new DeliveryError(422, 'invalid_date', `${day} is after today (${latest}): a delivery is recorded once it is made`, { earliest, latest })
+  if (day < earliest) throw new DeliveryError(422, 'invalid_date', `${day} is before ${earliest}: a delivery is dated this year or last`, { earliest, latest })
   return at
 }
 
@@ -100,6 +113,43 @@ export async function refreshDeliveryState(orgId: string, invoiceId: unknown, se
   }
   if (doc) await Invoice.updateOne({ _id: invoiceId, orgId }, { $set: state }, { ...sess(session), timestamps: false }).exec()
   return state
+}
+
+export interface LinesForEdit {
+  /** The edit's lines, each stored line's id kept on the line of the same article (`keepDeliveredLineIds`). */
+  lines: any[]
+  /** Why the edit may not stand: it removes a delivered line or brings one below what was delivered. */
+  refusal: DeliveredLinesRefusal | null
+  /**
+   * What the edit's write must still find on the document: the delivery count read here, before the deliveries were.
+   * A delivery made or reversed since changes it, and the write finds nothing (409 `document_changed`).
+   */
+  guard: Record<string, unknown>
+}
+
+/**
+ * An edit of an issued sales document's lines (`updateDocument`): its stored line ids are read from the model (the
+ * repository's read drops every nested `_id`), kept on the edit's lines of the same article, and the edit is checked
+ * against what the document's active deliveries handed over. Run for every such edit, with or without deliveries: a
+ * first delivery made while the edit is on its way names ids the edit keeps.
+ */
+export async function linesForEdit(orgId: string, invoiceId: string, lines: any[]): Promise<LinesForEdit> {
+  const stored: any = await Invoice.findOne(
+    { _id: invoiceId, orgId },
+    { 'lines._id': 1, 'lines.productId': 1, 'lines.description': 1, deliveryCount: 1 },
+  ).lean().exec()
+  const active: any[] = await Delivery.find({ orgId, invoiceId, status: 'active' }, { lines: 1, status: 1 }).lean().exec()
+  const kept = keepDeliveredLineIds(lines, stored?.lines)
+  return {
+    lines: kept,
+    refusal: deliveredLinesRefusal(kept, stored?.lines, active),
+    guard: { deliveryCount: typeof stored?.deliveryCount === 'number' ? stored.deliveryCount : null },
+  }
+}
+
+/** After an edit of a sales document's lines: its delivery state measured again, in a transaction of its own. */
+export function refreshDeliveryStateNow(orgId: string, invoiceId: unknown): Promise<DeliveryState> {
+  return inTransaction(session => refreshDeliveryState(orgId, invoiceId, session))
 }
 
 export interface DeliveryLineInput {
@@ -288,10 +338,15 @@ export async function stornoCertificate(orgId: string, userId: string, id: strin
   })
 }
 
+/** Whether a document has an active delivery or certificate: a voided one with any is a void whose storno failed. */
+export async function hasActiveDeliveries(orgId: string, invoiceId: unknown): Promise<boolean> {
+  if (!isValidObjectId(invoiceId)) return false
+  return !!(await Delivery.exists({ orgId, invoiceId, status: 'active' }) || await DeliveryCertificate.exists({ orgId, invoiceId, status: 'active' }))
+}
+
 /** R5: a voided document's active deliveries and certificates are storno'd, all with one reason. */
 export async function stornoDeliveriesOfDocument(orgId: string, invoiceId: unknown, userId: unknown, reason = 'The document was voided'): Promise<{ deliveries: number; certificates: number }> {
-  const any = await Delivery.exists({ orgId, invoiceId, status: 'active' }) || await DeliveryCertificate.exists({ orgId, invoiceId, status: 'active' })
-  if (!any) return { deliveries: 0, certificates: 0 }
+  if (!(await hasActiveDeliveries(orgId, invoiceId))) return { deliveries: 0, certificates: 0 }
   return inTransaction(async (session) => {
     const at = new Date()
     const stamp = { stornoAt: at, ...(userId ? { stornoBy: userId } : {}), stornoReason: reason }
@@ -302,11 +357,31 @@ export async function stornoDeliveriesOfDocument(orgId: string, invoiceId: unkno
   })
 }
 
+/**
+ * R5 for `POST /invoices/:id/void`, which has no transaction (its stock, its order and its links are written one after
+ * another): the voided document's deliveries and certificates are storno'd after it, all or none, in a transaction of
+ * their own. Null when that is done; else the refusal the route answers (409 `deliveries_not_reversed`): the document is
+ * voided and its deliveries still stand, nothing more can be delivered of it (`document_voided`), and a void of it again
+ * finishes the storno.
+ */
+export async function stornoAfterVoid(orgId: string, invoiceId: string, invoiceNumber: string, userId: unknown): Promise<{ code: string; message: string } | null> {
+  try {
+    await stornoDeliveriesOfDocument(orgId, invoiceId, userId)
+    return null
+  } catch (e: any) {
+    logger.error({ orgId, documentId: invoiceId, err: e?.message }, 'deliveries: the voided document\'s deliveries were not reversed')
+    return { code: 'deliveries_not_reversed', message: `${invoiceNumber} is voided, but its deliveries were not reversed. Void it again to reverse them.` }
+  }
+}
+
 /** What `GET /invoices/:id/deliveries` answers: the document's deliveries, certificates and what remains of each line. */
 export async function deliveriesOfDocument(orgId: string, invoiceId: string): Promise<Record<string, unknown> | null> {
   if (!isValidObjectId(invoiceId)) return null
   const doc: any = await Invoice.findOne({ _id: invoiceId, orgId }).lean().exec()
-  if (!doc) return null
+  // Only a document that is delivered (R2) has deliveries to read. Any other (a supplier bill, a proforma) is not found
+  // here, as it is not for a role that reads sales documents only (`GET /invoices/:id` reads by its kind; this route's
+  // rule is the sales one).
+  if (!doc || !inDeliveryScope(doc)) return null
   const [deliveries, certificates, org]: [any[], any[], any] = await Promise.all([
     Delivery.find({ orgId, invoiceId: doc._id }).sort({ date: 1, number: 1 }).lean().exec(),
     DeliveryCertificate.find({ orgId, invoiceId: doc._id }).sort({ date: 1, number: 1 }).lean().exec(),
@@ -331,7 +406,7 @@ export async function deliveriesOfDocument(orgId: string, invoiceId: string): Pr
 
 // ── R7: the numbers a document carried before deliveries existed ──────────────────────────────────────────────────
 
-export type AdoptResult = 'adopted' | 'has_deliveries' | 'nothing_to_adopt' | 'not_in_scope' | 'not_found'
+export type AdoptResult = 'adopted' | 'has_deliveries' | 'nothing_to_adopt' | 'not_in_scope' | 'not_issued' | 'not_found'
 
 /**
  * R7, for one document: its `ppProtocolNumber` and/or `certificateNumber` become ONE full delivery (every deliverable
@@ -350,6 +425,8 @@ export async function adoptLegacyCompanions(orgId: string, invoiceId: string): P
     const doc: any = await Invoice.findOne({ _id: invoiceId, orgId }).session(session).lean().exec()
     if (!doc) return 'not_found'
     if (!inDeliveryScope(doc)) return 'not_in_scope'
+    // A draft delivered nothing (a draft is never delivered): numbers it carries are left to its issue.
+    if (doc.status === 'draft') return 'not_issued'
     const ppp = typeof doc.ppProtocolNumber === 'string' ? doc.ppProtocolNumber.trim() : ''
     const cert = typeof doc.certificateNumber === 'string' ? doc.certificateNumber.trim() : ''
     if (!ppp && !cert) return 'nothing_to_adopt'
