@@ -4,7 +4,7 @@ import { normalizeEmail } from '../identity/email.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { ROLE_LABEL } from './invite-relay.service.js'
 import { CLOUD_UNREACHABLE } from './outbox-invite.js'
-import { sendNow } from './outbox-worker.js'
+import { revokeOne, sendNow } from './outbox-worker.js'
 
 /**
  * FR-20.42 (B29, the server's half): on a LINKED server an invitation is an outbox item of kind
@@ -34,9 +34,10 @@ const WORDS = {
   cloud_unreachable: 'This server cannot reach lgrai.app now. Try again when it can.',
   invite_refused: 'lgrai.app refused this invitation, so there is nothing to withdraw.',
   already_accepted: 'The person accepted this invitation and is a member of this organization now, so there is nothing to withdraw.',
+  renewal: 'The new invitation waits until lgrai.app confirms that the one before it is withdrawn, then goes. lgrai.app then emails it.',
 } as const
 
-export function refusal(status: number, code: Exclude<keyof typeof WORDS, 'waiting'>): RouteAnswer {
+export function refusal(status: number, code: Exclude<keyof typeof WORDS, 'waiting' | 'renewal'>): RouteAnswer {
   return { status, body: { code, message: WORDS[code] } }
 }
 
@@ -170,33 +171,123 @@ export async function memberItemFree(orgId: string, memberId: string, now = new 
   return (await Outbox.deleteOne({ _id: memberId, kind: 'invite', orgId, ...spent }).exec()).deletedCount === 1
 }
 
-/** One `invite` item, sent at once: message 1 as the cloud takes it, and what the administrator is told. */
-async function queue(req: Pick<InvitationRequest, 'orgId' | 'inviter' | 'expiresInHours'>, proposalId: string, targetEmail: string, assignRoleId: string | undefined, extra: { existingMember?: true; memberIid?: string } = {}): Promise<RouteAnswer> {
+type Extra = { existingMember?: true; memberIid?: string }
+
+/** Message 1 as the cloud takes it: the worker posts it as it stands. */
+async function messageOf(req: Pick<InvitationRequest, 'orgId' | 'inviter' | 'expiresInHours'>, proposalId: string, targetEmail: string, assignRoleId: string | undefined, extra: Extra): Promise<Record<string, unknown>> {
   const hours = req.expiresInHours
   const role = assignRoleId ? await Role.findOne({ _id: assignRoleId, orgId: req.orgId }, { name: 1 }).lean<{ name?: string }>().exec() : null
   const roleLabel = fitRoleLabel(role?.name)
+  return {
+    proposalId, orgId: req.orgId, inviterIid: req.inviter.iid, targetEmail,
+    ...(assignRoleId ? { assignRoleId } : {}),
+    ...(roleLabel ? { roleLabel } : {}),
+    ...(hours !== undefined ? { expiresInHours: hours } : {}),
+    ...extra,
+  }
+}
+
+/** One `invite` item, sent at once: message 1 as the cloud takes it, and what the administrator is told. */
+async function queue(req: Pick<InvitationRequest, 'orgId' | 'inviter' | 'expiresInHours'>, proposalId: string, targetEmail: string, assignRoleId: string | undefined, extra: Extra = {}): Promise<RouteAnswer> {
   await Outbox.create({
     _id: proposalId,
     orgId: req.orgId,
     kind: 'invite',
-    // Message 1 as the cloud takes it: the worker posts it as it stands.
-    payload: {
-      proposalId, orgId: req.orgId, inviterIid: req.inviter.iid, targetEmail,
-      ...(assignRoleId ? { assignRoleId } : {}),
-      ...(roleLabel ? { roleLabel } : {}),
-      ...(hours !== undefined ? { expiresInHours: hours } : {}),
-      ...extra,
-    },
+    payload: await messageOf(req, proposalId, targetEmail, assignRoleId, extra),
     state: 'queued',
     // The route's own attempt goes first; the worker takes the item after a minute should that never happen.
     nextAt: new Date(Date.now() + 60_000),
   })
   createAuditEntry({ orgId: req.orgId, userId: req.inviter.id, action: 'create', module: 'admin', entityType: 'invite', entityId: proposalId, entityName: targetEmail })
+  return sentAndAnswered(proposalId, targetEmail, extra.existingMember === true)
+}
 
-  // Sent at once, through the worker's own sender, for a few seconds at most.
+/** The item sent at once, through the worker's own sender, for a few seconds at most, and what the administrator is told. */
+async function sentAndAnswered(proposalId: string, targetEmail: string, member: boolean): Promise<RouteAnswer> {
   const outcome = await sendNow(proposalId)
   const item = await Outbox.findById(proposalId, { state: 1, answer: 1, lastError: 1 }).lean<{ state: string; answer?: Record<string, unknown>; lastError?: string }>().exec()
-  return answerOf(proposalId, targetEmail, item, outcome === 'no_token', extra.existingMember === true)
+  return answerOf(proposalId, targetEmail, item, outcome === 'no_token', member)
+}
+
+// ── #1412: a member's invitation the cloud may still hold, renewed ─────────────────────────────────
+
+/** The reason a renewal waits, on the route's answer (`settings.inviteResult.waitReasons.revoke_first`). */
+export const REVOKE_FIRST = 'revoke_first'
+
+/**
+ * #1412: the filter that still matches a member's item that stands only because the cloud may hold its invitation live,
+ * or null: withdrawn while its revoke is owed or was never answered (`given_up`), or never answered for good (`failed`
+ * with no answer: the cloud may have recorded it). Such an item can be renewed ({@link renewMemberItem}); any other that
+ * stands (waiting, live, accepted) cannot.
+ */
+function renewableItem(item: any): Record<string, unknown> | null {
+  if (item.join) return null
+  const noJoin = { join: { $exists: false } }
+  if (item.state === 'withdrawn' && (item.revoke?.state === 'owed' || item.revoke?.state === 'given_up')) return { ...noJoin, state: 'withdrawn', 'revoke.state': item.revoke.state }
+  if (item.state === 'failed' && !item.answer) return { ...noJoin, state: 'failed', answer: { $exists: false } }
+  return null
+}
+
+/**
+ * #1412: a member's invitation renewed while the cloud may still hold the one before it. The two share one id (the
+ * membership's: the join comes back to it), and a revoke names that id, so the order is what keeps them apart: the
+ * revoke of the old one goes FIRST, and the new one is proposed only once the cloud said nothing live is left under the
+ * id ({@link renewSpent}). The owed revoke still goes, and can never reach the
+ * cloud after the new proposal, so it never cancels it; the cloud then lets the new proposal take the id of its spent
+ * row (`invite-relay.service.ts#SPENT_MEMBER_ROW`).
+ *
+ * The request is kept on the item (`renewal`: message 1 of the new invitation, as the route made it), and a later one
+ * replaces it. A revoke never answered is asked again (`revoke.armedAt`: its 45 days count from now); an item never
+ * answered is withdrawn now, its revoke owed. Tried at once; otherwise the outbox's ticks finish it
+ * (`outbox-worker.ts#outboxTick`: the revoke, then {@link renewSpentItems}, then the send). Null when the item
+ * is not one of these (the route answers `member_invited`).
+ */
+export async function renewMemberItem(req: Omit<InvitationRequest, 'assignRoleId' | 'targetEmail'>, member: HeldMember, opts: { now?: Date; fetchImpl?: typeof fetch } = {}): Promise<RouteAnswer | null> {
+  const now = opts.now ?? new Date()
+  const refused = memberRequestRefusal(req)
+  if (refused) return refused
+  const item: any = await Outbox.findOne({ _id: member.id, kind: 'invite', orgId: req.orgId }).lean().exec()
+  if (!item) return null
+  const filter = renewableItem(item)
+  if (!filter) return null
+  const extra: Extra = { existingMember: true, ...(member.iid ? { memberIid: member.iid } : {}) }
+  const renewal = { payload: await messageOf(req, member.id, member.address, member.roleId, extra), by: req.inviter.id, at: now }
+  const armed = { state: 'owed', byIid: req.inviter.iid, attempts: 0, nextAt: now, armedAt: now }
+  const set = item.state === 'failed'
+    ? { state: 'withdrawn', withdrawnAt: now, withdrawnBy: req.inviter.id, revoke: armed, renewal }
+    : item.revoke.state === 'given_up' ? { revoke: armed, renewal } : { renewal }
+  const written = await Outbox.updateOne({ _id: member.id, kind: 'invite', orgId: req.orgId, ...filter }, { $set: set, $unset: { leaseUntil: 1 } }).exec()
+  // Moved on meanwhile (a round took it, the cloud answered it): the route answers as for any item that stands.
+  if (!written.matchedCount) return null
+  createAuditEntry({ orgId: req.orgId, userId: req.inviter.id, action: 'create', module: 'admin', entityType: 'invite', entityId: member.id, entityName: member.address })
+  // The revoke, at once when it is due: when the cloud confirms, the new invitation is proposed and sent in this request.
+  if ((await revokeOne(now, opts.fetchImpl, member.id)) === 'done' && (await renewSpent(member.id, now))) {
+    return sentAndAnswered(member.id, member.address, true)
+  }
+  return { status: 202, body: { state: 'waiting', code: 'waiting', message: WORDS.renewal, id: member.id, targetEmail: member.address, reason: REVOKE_FIRST } }
+}
+
+/**
+ * #1412: the renewal an item keeps ({@link renewMemberItem}) takes its place once the item is spent ({@link spentItem}:
+ * its revoke done, or its join refused and that refusal taken): the item becomes the new invitation, queued, under the
+ * same id, in one conditional replace of the item as read. True when it did.
+ */
+export async function renewSpent(id: string, now = new Date()): Promise<boolean> {
+  const item: any = await Outbox.findOne({ _id: id, kind: 'invite', renewal: { $exists: true } }).lean().exec()
+  if (!item) return false
+  const spent = spentItem(item, now)
+  if (!spent) return false
+  const fresh = { _id: id, orgId: item.orgId, kind: 'invite', payload: item.renewal.payload, state: 'queued', attempts: 0, nextAt: now, createdAt: now, updatedAt: now }
+  const r = await Outbox.replaceOne({ _id: id, kind: 'invite', ...spent, 'renewal.at': item.renewal.at }, fresh, { timestamps: false }).exec()
+  return r.modifiedCount === 1
+}
+
+/** #1412: the items whose renewal waits, each put in place once spent (the outbox's tick). */
+export async function renewSpentItems(now = new Date()): Promise<number> {
+  const waiting: any[] = await Outbox.find({ kind: 'invite', renewal: { $exists: true } }, { _id: 1 }).limit(50).lean().exec()
+  let renewed = 0
+  for (const w of waiting) if (await renewSpent(String(w._id), now)) renewed++
+  return renewed
 }
 
 /**

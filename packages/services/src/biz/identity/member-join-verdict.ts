@@ -78,7 +78,8 @@ export interface HeldMemberFacts {
  * the one the invitation went to, and the member's person must be one the cloud never knew. Otherwise whoever holds
  * an old address would take a known person's membership (`member_changed`). A person here who holds memberships of
  * other organisations keeps them, and with them the address, which the cloud's person cannot then take
- * (`member_shared`).
+ * (`member_shared`): one join alone never adopts such a person. #1412: the round adopts them only with ALL their
+ * memberships at once, each by its own organisation's accepted invitation (`member-join-take.service.ts#decideTogether`).
  */
 export function adoptionRefusal(joinAddress: string | undefined, m: HeldMemberFacts | undefined, addressProven?: boolean): JoinRefusal | null {
   if (!m || m.personKnown) return 'member_changed'
@@ -88,14 +89,19 @@ export function adoptionRefusal(joinAddress: string | undefined, m: HeldMemberFa
   return null
 }
 
-/** Why a join waits: never sent. */
-export type JoinWait = 'not_linked' | 'not_home' | 'address_governed' | 'address_untold' | 'address_member'
+/**
+ * Why a join waits: never sent. `member_others` (#1412) is never this function's: the round gives it to a member's join
+ * whose local person holds memberships of other organisations here, until every one of them has its join
+ * (`member-join-take.service.ts#decideTogether`).
+ */
+export type JoinWait = 'not_linked' | 'not_home' | 'address_governed' | 'address_untold' | 'address_member' | 'member_others'
 
 /**
  * The waits a person can end, which the invite item records: another person here has the address, or another
  * membership of the org has it. The join goes on once that address is changed, or the invitation is withdrawn.
+ * #1412: or the member's other organisations here have not all accepted their own invitations yet (`member_others`).
  */
-export const RECORDED_WAITS: readonly JoinWait[] = ['address_untold', 'address_member']
+export const RECORDED_WAITS: readonly JoinWait[] = ['address_untold', 'address_member', 'member_others']
 
 export type JoinVerdict =
   | { verdict: 'take' }

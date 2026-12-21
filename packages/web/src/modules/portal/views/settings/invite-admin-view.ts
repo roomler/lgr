@@ -93,8 +93,12 @@ export function linkedInviteBody(form: LinkedInviteForm): LinkedInviteBody | nul
   }
 }
 
-/** Why an invitation waits, as the routes name it (`WAIT_REASONS` in `services/biz/relay/invite-items.service.ts`). */
-export const WAIT_REASONS = ['cloud_unreachable', 'cloud_too_old', 'rate_limited', 'not_home', 'clone_alarm'] as const
+/**
+ * Why an invitation waits, as the routes name it (`WAIT_REASONS` in `services/biz/relay/invite-items.service.ts`; #1412:
+ * `revoke_first`, a member's renewal waiting for lgrai.app to confirm the withdrawal before it, `REVOKE_FIRST` in
+ * `invite-proposal.service.ts`).
+ */
+export const WAIT_REASONS = ['cloud_unreachable', 'cloud_too_old', 'rate_limited', 'not_home', 'clone_alarm', 'revoke_first'] as const
 
 /** A reason's words, or null for none or for one this page does not know. */
 export function waitReasonKey(reason: unknown): string | null {
@@ -153,7 +157,7 @@ export const LISTED_STATES = ['waiting', 'active', 'expired', 'refused', 'not_se
 export const JOIN_REFUSALS = ['address_held', 'member_id_taken', 'already_member', 'withdrawn', 'member_changed', 'member_shared', 'address_unproven'] as const
 
 /** Why a join waits for a person to end it (`RECORDED_WAITS` in `services/biz/identity/member-join-verdict.ts`). */
-export const JOIN_WAITS = ['address_untold', 'address_member'] as const
+export const JOIN_WAITS = ['address_untold', 'address_member', 'member_others'] as const
 
 const known = (list: readonly string[], v: unknown): v is string => typeof v === 'string' && list.includes(v)
 
@@ -176,6 +180,10 @@ export interface ListedInvite {
   joinedAt?: string
   withoutRole?: boolean
   waitingSince?: string
+  /** #1412: a withdrawn member's invitation whose renewal waits for lgrai.app to confirm the withdrawal. */
+  renewal?: boolean
+  /** #1412: the member's other organisations still to accept (`member_others`): those the viewer may see by name, and how many more. */
+  waitsFor?: { orgs?: string[]; others?: number }
 }
 
 /**
@@ -212,6 +220,19 @@ const STATE_COLORS: Record<string, string> = {
   joined: 'success', join_refused: 'error', join_waiting: 'warning',
 }
 
+/**
+ * #1412: the organisations a member's join waits for: by name those the viewer belongs to, and how many others (the
+ * server names no organisation the viewer is not a member of).
+ */
+function waitsForDetails(w: ListedInvite['waitsFor']): RowDetail[] {
+  const orgs = Array.isArray(w?.orgs) ? w.orgs.filter(o => typeof o === 'string' && o) : []
+  const others = typeof w?.others === 'number' && Number.isInteger(w.others) && w.others > 0 ? w.others : 0
+  return [
+    ...(orgs.length ? [{ key: 'settings.inviteResult.waitsForOrgs', params: { orgs: orgs.join(', ') } }] : []),
+    ...(others ? [{ key: 'settings.inviteResult.waitsForOthers', params: { count: String(others) } }] : []),
+  ]
+}
+
 /** The lines that belong to a state. `when` formats a moment the page's way. */
 function detailsOf(row: ListedInvite, state: string, when: (iso: string) => string): RowDetail[] {
   switch (state) {
@@ -234,6 +255,8 @@ function detailsOf(row: ListedInvite, state: string, when: (iso: string) => stri
         ...(row.withdrawnAt ? [{ key: 'settings.inviteResult.withdrawnOn', params: { date: when(row.withdrawnAt) } }] : []),
         // The cloud may hold it, and this server still has to tell it so (the revoke is owed).
         ...(row.revoke === 'owed' ? [{ key: 'settings.inviteResult.revokeOwed' }] : []),
+        // #1412: a new invitation goes once lgrai.app confirms this one is withdrawn.
+        ...(row.renewal === true ? [{ key: 'settings.inviteResult.renewalWaits' }] : []),
       ]
     case 'joined':
       return [
@@ -246,6 +269,7 @@ function detailsOf(row: ListedInvite, state: string, when: (iso: string) => stri
     case 'join_waiting':
       return [
         ...(known(JOIN_WAITS, row.reason) ? [{ key: `settings.inviteResult.joinWaits.${row.reason}` }] : []),
+        ...(row.reason === 'member_others' ? waitsForDetails(row.waitsFor) : []),
         ...(row.waitingSince ? [{ key: 'settings.inviteResult.waitingSince', params: { date: when(row.waitingSince) } }] : []),
       ]
     default:

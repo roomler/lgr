@@ -96,16 +96,23 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   or whose withdrawal the cloud confirmed (`invite-proposal.service.ts#spentItem`), and only after the re-invitation
   passed its checks (`memberRequestRefusal`); the cloud lets a new proposal take the
   id of a spent row (`invite-relay.service.ts#SPENT_MEMBER_ROW`, the old row keeps `replacedProposalId`), never of a
-  live one: one live invitation per membership.
+  live one: one live invitation per membership. #1412: one the cloud may still hold (withdrawn with its revoke `owed` or
+  `given_up`, or `failed` unanswered) is renewed too (`renewMemberItem`): the item keeps the new invitation (`renewal`),
+  the revoke goes (asked again, `revoke.armedAt`), and `renewSpent` puts the new one in its place only once the item is
+  spent (`outboxTick`: revokes, renewals, then the send). ⚠ Never propose a member's id again before its revoke is done:
+  the revoke names that id, and reaching the cloud after the new proposal it would cancel it.
 - ⚠ **Accepting it never makes a second membership**: the join comes back under the membership's own id and is
   ADOPTED (`member-join-verdict.ts`), never taken: a person holding another membership of the org is refused
   `already_member`, and the cloud's copy is linked in place (`apply.ts#linkHeld`), its `{identityId, orgId}` index
   holding one per person. An item whose membership is gone is refused `member_changed`, never taken.
 - ⚠ **The adoption moves one membership, and only as invited** (`adoptionRefusal`): its person is local (nothing here
   says the cloud knows them: `member-join-take.service.ts#cloudKnowsPerson`), still at the address invited, which is
-  the join's (both normalised), else `member_changed`; a person who holds another membership here, in any org, is
-  `member_shared`, never moved with it. The local person and their local credentials go only with their last
-  membership. A duplicate key in its transaction is a refusal, never a failure every round repeats. A replayed join
+  the join's (both normalised), else `member_changed`. A person who holds memberships of other orgs here (any org) is
+  adopted only with ALL of them at once (#1412, `member-join-take.service.ts#decideTogether`): each membership has its
+  own invitation's join in the SAME round, all of one cloud person, then one transaction moves them all and the local
+  person goes; until then each waits `member_others` (recorded; the list's `waitsFor` names only the orgs the viewer
+  is an active member of, FR-27's visibility, and counts the rest); joins of different people are all `member_shared`.
+  ⚠ Never move one membership of a shared local person alone: the address stays theirs for the others. A duplicate key in its transaction is a refusal, never a failure every round repeats. A replayed join
   (`present`) gives back no role the join gave or the adoption kept (`givenByJoin`): an administrator took it.
 - ⚠ A new join refusal code reaches the cloud first: one it does not know refuses the whole acknowledgement (`ackProblem`).
 - ⚠ **A join recorded for a person makes them shared** (mend 5): `activeMembershipsElsewhere` counts their node joins
@@ -129,7 +136,9 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   address, removes EVERY provider link (the person's and their home-here memberships': one is linked again at their
   next provider sign-in), moves `tokenVersion`, and `identity.service.ts#endCredentialsOf` revokes every refresh
   family, tombstones every `OnpremCredential`, sets the legacy password copies and ends every open reset, activation
-  and confirmation token. The confirming browser gets a fresh session in the answer (`token`). So the order in which
+  and confirmation token. The confirming browser gets a fresh session in the answer (`token`). ⚠ The code is used
+  only inside that transaction, before the reset (`member-join.service.ts#spendProof`, #1412; the address's proof
+  likewise): `redeemMemberConfirmation` checks it and never uses it, so a record that gives way burns no code. So the order in which
   anyone set a credential before it never matters; never add a check that chases one credential instead. Everyone sets
   a password there, a Google-only person too: the session token does not say which provider signed it in.
 - ⚠ **A provider's FIRST proof of an address ends what was set before it, for every account** (mend 6, pre-account
@@ -150,7 +159,9 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   refuse a member's invitation (`invite_invalid`).
 - ⚠ Known limits: the invited address is the one the server held for the member, never proven to be theirs, so
   whoever reads that mailbox takes the membership (N3); a person-activation link mailed before mend 4's deploy carries
-  no address and answers "bad link" (N5).
+  no address and answers "bad link" (N5). #1412: a shared person's joins must all be listed together, so every org
+  accepts within 30 days of the first acceptance (`JOIN_WAIT_MS`), within one call's 100 joins; a membership of an org
+  not homed on the server can have no join, so such a person waits for good.
 
 ## Each browser tab keeps its own org (the SPAs, Phase 3)
 

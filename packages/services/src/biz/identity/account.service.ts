@@ -11,7 +11,7 @@ import { allocateOperatorCode } from '../sequence.service.js'
 import { defaultOrgSettings, provisionNewOrg } from '../auth.service.js'
 import { IdentityError, provenByMail } from './identity.service.js'
 import { inTransaction } from '../transaction.js'
-import { acceptNodeInvite, assertNotMember, isOwnWaitingJoin, settleJoin, type NodeJoinAnswer } from './member-join.service.js'
+import { acceptNodeInvite, assertNotMember, isOwnWaitingJoin, settleJoin, spendProof, type NodeJoinAnswer } from './member-join.service.js'
 import { mailAddressConfirmation, mailMemberConfirmation, redeemMemberConfirmation, type ConfirmationMailed } from './member-confirmation.service.js'
 import { normalizeEmail } from './email.js'
 import { forgetIdentity, forgetMembership, verifyPassword } from './session.service.js'
@@ -436,7 +436,16 @@ async function confirmAddressByInvite(
   }
   const passwordHash = await Bun.password.hash(newPassword)
   const proof = await redeemMemberConfirmation(identity, invite, given)
-  const proven = await inTransaction(session => provenByMail(identity._id, proof.targetEmail, passwordHash, session, { now: proof.at }))
+  // #1412: the code is used in the proof's own transaction, and only with it: a proof that gives way leaves it open.
+  const notProven = new Error('not proven')
+  const proven = await inTransaction(async session => {
+    if (!(await spendProof(proof, session, proof.at))) return false
+    if (!(await provenByMail(identity._id, proof.targetEmail, passwordHash, session, { now: proof.at }))) throw notProven
+    return true
+  }).catch((e: unknown) => {
+    if (e === notProven) return false
+    throw e
+  })
   if (!proven) throw new IdentityError('confirmation_spent')
   forgetIdentity(identity._id)
   const joined = await joinOrgByInvite(identity._id, code)

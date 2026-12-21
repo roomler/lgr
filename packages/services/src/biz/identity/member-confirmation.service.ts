@@ -20,7 +20,7 @@ import { assertNotMember, homeServerTakesJoins, type MemberProof } from './membe
  *
  * The code (an `AuthToken` of purpose `member_confirmation`, only its HMAC stored, keyed by the server's secret: mend 5,
  * a database read alone, a backup say, cannot test a guess of 40 bits):
- * - lasts 15 minutes and is used once (a conditional update on `usedAt: null`);
+ * - lasts 15 minutes and is used once (a conditional update on `usedAt: null`, in the transaction of its record, #1412);
  * - takes at most five tries, counted before the comparison, and only the newest code of the invitation is tried at all
  *   (mend 5: its `seq` is the invitation's `confirmationSeq`, which each mail moves, so two acceptances at once never
  *   leave two codes open);
@@ -192,9 +192,10 @@ async function mailConfirmation(
  * The code came back. One try is counted first (never past five), then the code is compared, then its bounds are read
  * again: the address it went to is still the person's and the invitation's, the invitation still names the membership
  * it named (a member's invitation; an address's code, #1411 mend 3, names none, and redeems no member's invitation) and
- * still waits (`inviteDao.validate`). Then it is used, by the one update that passes on `usedAt: null`.
- * Answers the proof the acceptance records (`acceptNodeInvite`), whose own conditional update checks the invitation's
- * state once more.
+ * still waits (`inviteDao.validate`). It is used later, by the one update that passes on `usedAt: null`, in the
+ * transaction that records what it proves (#1412: `acceptNodeInvite`, or the address's proof), never here: a credential
+ * that changes at that moment no longer burns it. Answers the proof that transaction records, whose own conditional
+ * update checks the invitation's state once more.
  */
 export async function redeemMemberConfirmation(
   identity: Pick<IIdentity, '_id' | 'email'>,
@@ -229,9 +230,9 @@ export async function redeemMemberConfirmation(
     await AuthToken.updateOne({ _id: token._id, usedAt: null }, { $set: { usedAt: now } }).exec()
     throw new IdentityError('confirmation_spent')
   }
-  const used = await AuthToken.findOneAndUpdate({ _id: token._id, usedAt: null }, { $set: { usedAt: now } }).exec()
-  if (!used) throw new IdentityError('confirmation_spent')
-  return { proposalId: invite.proposalId, targetEmail: invite.targetEmail!, at: now }
+  // #1412: the code is NOT used here: the transaction that records what it proves uses it (`member-join.service.ts#spendProof`),
+  // so a record that gives way (a credential changed at that moment) leaves it open for the next try.
+  return { proposalId: invite.proposalId, targetEmail: invite.targetEmail!, at: now, tokenId: token._id }
 }
 
 // ── The mail ────────────────────────────────────────────────────────────────────────────────

@@ -1,4 +1,4 @@
-import { Identity, Invite, MirrorState, ServerNode, User, type IIdentity, type IInvite, type IOrg } from 'db/models'
+import { AuthToken, Identity, Invite, MirrorState, ServerNode, User, type IIdentity, type IInvite, type IOrg } from 'db/models'
 import { mongoose } from 'db/connection'
 import type { ClientSession } from 'mongoose'
 import { homeOf } from 'db/home/home'
@@ -70,6 +70,22 @@ export interface MemberProof {
   proposalId: unknown
   targetEmail: string
   at: Date
+  /**
+   * #1412: the code's token, checked and still open. It is marked used only in the transaction that records what the code
+   * proves (`acceptNodeInvite`, or the address's proof), never before it: a record that gives way (a credential changed at
+   * that moment) leaves the code open, so the person tries it again.
+   */
+  tokenId: unknown
+}
+
+/**
+ * #1412: the code of a proof is used, inside the transaction that records what it proves; false when it was used or
+ * ended meanwhile (another confirmation recorded it, or a turn of the address ended it), and then nothing is recorded.
+ */
+export async function spendProof(proof: MemberProof, session: ClientSession, now: Date): Promise<boolean> {
+  if (!proof.tokenId) return false
+  const r = await AuthToken.updateOne({ _id: proof.tokenId, purpose: 'member_confirmation', usedAt: null }, { $set: { usedAt: now } }, { session }).exec()
+  return r.matchedCount === 1
 }
 
 /** B40 (mend 6): what the confirmation of a member's invitation sets on the person: the new password they chose (a hash). */
@@ -116,10 +132,11 @@ export async function acceptNodeInvite(
   proof?: MemberProof,
   reset?: MemberReset,
 ): Promise<NodeJoinAnswer> {
-  if (invite.existingMember === true && (!proof || !reset?.passwordHash)) throw new IdentityError('confirmation_spent')
+  if (invite.existingMember === true && (!proof?.tokenId || !reset?.passwordHash)) throw new IdentityError('confirmation_spent')
   if (!(await homeServerTakesJoins(org._id))) throw new IdentityError('home_unavailable')
   await assertNotMember(identity, org._id)
   const changed = new Error('the person changed')
+  const spent = new Error('the code was used')
   let claimed: unknown
   try {
     claimed = await inTransaction(async session => {
@@ -132,6 +149,10 @@ export async function acceptNodeInvite(
         { session },
       ).lean().exec()
       if (!row) return null
+      // #1412: the code is used here, with the record, and before the reset ends every open code of the person: a record
+      // that gives way below leaves it open (this transaction writes nothing), so a credential changed at this moment
+      // never burns it.
+      if (proof && !(await spendProof(proof, session, now))) throw spent
       // The person as the acceptance read them. The write always changes the row (one millisecond past its
       // `updatedAt` at the least, or the reset of a member's confirmation), so that it meets an admin's edit of the same
       // person.
@@ -149,11 +170,16 @@ export async function acceptNodeInvite(
       return row
     }, { attempts: 1 })
   } catch (err) {
-    if (err !== changed) throw err
+    if (err !== changed && err !== spent) throw err
+    // A turn of the address ends the code too: that is said first.
     const person: any = await Identity.findById(identity._id, { email: 1 }).lean().exec()
-    throw new IdentityError(person?.email === identity.email ? 'own_password_required' : 'invite_for_other_email')
+    if (person?.email !== identity.email) throw new IdentityError('invite_for_other_email')
+    throw new IdentityError(err === spent ? 'confirmation_spent' : 'own_password_required')
   }
   if (!claimed) {
+    // #1412: a code is used only by the record that won; the other confirmation is refused as its code was, never handed
+    // a session for a record it did not make.
+    if (proof) throw new IdentityError('confirmation_spent')
     // Two at once: the other request's update won. When that was this person's, the answer is the same.
     const row = await Invite.findById(invite._id, { origin: 1, join: 1 }).lean().exec()
     if (row && isOwnWaitingJoin(row, identity._id)) return { joined: 'pending', org }

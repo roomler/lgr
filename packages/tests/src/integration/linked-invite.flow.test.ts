@@ -18,8 +18,9 @@ import { sessionFor } from 'services/biz/auth.service'
 import { BSON, chainHash } from 'services/biz/replication/pages'
 import { applyPage } from 'services/biz/replication/apply'
 import { acknowledgementOf, applyMemberJoins, forgetJoinRound, memberJoinsTick } from 'services/biz/identity/member-join-take.service'
+import { giveUp, outboxTick, revokeOne } from 'services/biz/relay/outbox-worker'
 import { acceptNodeInvite, type MemberJoinItem } from 'services/biz/identity/member-join.service'
-import { mailMemberConfirmation } from 'services/biz/identity/member-confirmation.service'
+import { mailMemberConfirmation, redeemMemberConfirmation } from 'services/biz/identity/member-confirmation.service'
 import { moveBackTick } from 'services/biz/move/move-back.service'
 import { issueRefreshToken } from 'services/biz/identity/refresh-token.service'
 import { identityClaims, identityStillValid } from 'services/biz/identity/session.service'
@@ -1131,13 +1132,14 @@ describe('B40, the server: an administrator invites a member it made before B29'
     expect(await Outbox.findById(String(shop.member._id)).lean().exec()).toMatchObject({ state: 'queued' })
   })
 
-  it('a spent invitation is renewed (its join refused and the refusal taken, its expiry passed, its withdrawal confirmed); a live, accepted or unconfirmed one stands', async () => {
+  it('a spent invitation is renewed (its join refused and the refusal taken, its expiry passed, its withdrawal confirmed); a live or accepted one stands; one the cloud may hold waits for its revoke (#1412)', async () => {
     const shop = await aShop()
     cloudTooOld()
     const id = String(shop.member._id)
     const again = async () => {
       const r = await inviteMember(shop, { memberId: id })
-      return r.status === 202 ? 'proposed' : r.body?.code
+      // #1412: one the cloud may still hold is renewed once its revoke is done (lgrai.app is out of reach here).
+      return r.status === 202 ? (r.body?.reason === 'revoke_first' ? 'renewal waits' : 'proposed') : r.body?.code
     }
     const item = (set: Record<string, unknown>, unset: Record<string, 1> = {}) => Outbox.updateOne({ _id: id }, { $set: set, ...(Object.keys(unset).length ? { $unset: unset } : {}) })
     const recorded = (hours: number) => ({ state: 'sent', attempts: 1, answer: { status: 200, state: 'recorded', inviteId: hex(), expiresAt: new Date(Date.now() + hours * 3600_000), mail: 'sent' } })
@@ -1150,11 +1152,11 @@ describe('B40, the server: an administrator invites a member it made before B29'
       ['its join refused here, the refusal taken', { join: { outcome: 'refused', at: new Date(), reason: 'address_unproven', joinId: hex(), iid: hex(), ackedAt: new Date() } }, {}, 'proposed'],
       ['past its expiry, accepted before it', { ...recorded(-1), join: { outcome: 'waiting', at: new Date(), reason: 'address_untold', joinId: hex(), iid: hex() } }, {}, 'member_invited'],
       ['past its expiry, no join', recorded(-1), { join: 1 }, 'proposed'],
-      ['withdrawn, its revoke owed', { state: 'withdrawn', attempts: 1, revoke: { state: 'owed', byIid: hex(), attempts: 0, nextAt: new Date() } }, {}, 'member_invited'],
-      ['withdrawn, its revoke never answered', { state: 'withdrawn', attempts: 1, revoke: { state: 'given_up', byIid: hex(), attempts: 9, nextAt: new Date() } }, {}, 'member_invited'],
+      ['withdrawn, its revoke owed', { state: 'withdrawn', attempts: 1, revoke: { state: 'owed', byIid: hex(), attempts: 0, nextAt: new Date() } }, {}, 'renewal waits'],
+      ['withdrawn, its revoke never answered', { state: 'withdrawn', attempts: 1, revoke: { state: 'given_up', byIid: hex(), attempts: 9, nextAt: new Date() } }, {}, 'renewal waits'],
       ['withdrawn, its revoke done', { state: 'withdrawn', attempts: 1, revoke: { state: 'done', byIid: hex(), attempts: 1, nextAt: new Date() } }, {}, 'proposed'],
       ['withdrawn, never sent', { state: 'withdrawn', attempts: 0 }, { revoke: 1 }, 'proposed'],
-      ['unanswered for good (the cloud may hold it)', { state: 'failed', attempts: 3 }, { answer: 1 }, 'member_invited'],
+      ['unanswered for good (the cloud may hold it)', { state: 'failed', attempts: 3 }, { answer: 1 }, 'renewal waits'],
     ]
     expect(await again()).toBe('proposed')
     for (const [why, set, unset, expected] of cases) {
@@ -1321,7 +1323,7 @@ describe('B40, the server: the join adopts the membership it named', () => {
     expect((await Outbox.findById(String(shop.member._id)).lean().exec() as any).join).toMatchObject({ outcome: 'refused', reason: 'member_changed' })
   })
 
-  it('refuses (member_shared) a person here who holds another membership, of an organisation living here or not: it stays theirs, with their credentials', async () => {
+  it('never adopts alone a person here who holds another membership, of an organisation living here or not: the join waits (member_others, #1412), and it stays theirs, with their credentials', async () => {
     for (const homed of [true, false]) {
       const shop = await aShop()
       const second = await createTestOrg({ slug: `two-${randomBytes(3).toString('hex')}` } as any)
@@ -1331,8 +1333,11 @@ describe('B40, the server: the join adopts the membership it named', () => {
       await User.collection.insertOne(elsewhere as any)
       await heldItem(shop)
       const start = await snapshot()
-      expect({ homed, applied: (await applyMemberJoins([joinOf(shop, { iid: hex(), email: shop.lena.email })]))[0] }).toMatchObject({ homed, applied: { verdict: 'refuse', reason: 'member_shared' } })
+      const [applied] = await applyMemberJoins([joinOf(shop, { iid: hex(), email: shop.lena.email })])
+      expect({ homed, applied }).toMatchObject({ homed, applied: { verdict: 'wait', why: 'member_others' } })
+      expect(acknowledgementOf([applied])).toEqual([])
       expect(await snapshot()).toBe(start)
+      expect((await Outbox.findById(String(shop.member._id)).lean().exec() as any).join).toMatchObject({ outcome: 'waiting', reason: 'member_others' })
       expect((await User.findById(elsewhere._id).lean().exec() as any).identityId).toEqual(shop.lena._id)
       expect(await LocalCredential.countDocuments({ identityId: shop.lena._id })).toBe(1)
       // Homed here at last, so that the clean-up may delete what the test wrote of it.
@@ -1562,18 +1567,16 @@ describe('B40 mend 4, the server: a refusal and a re-invitation', () => {
   it('frees a refused member\'s item only once the cloud took the refusal: a lost acknowledgement, a re-invitation and the next round adopt nothing', async () => {
     const shop = await aShop()
     await heldItem(shop)
-    // Lena holds another membership here: the join is refused member_shared.
-    const other = await createTestOrg()
-    await homeNewOrg(String(other._id))
-    const second: any = await createTestUser(other._id, { identityId: shop.lena._id, email: shop.lena.email, username: 'lena2' } as any)
+    // Lena's address here moved off the one invited: the join is refused member_changed.
+    await Identity.updateOne({ _id: shop.lena._id }, { $set: { email: `moved-${shop.lena.email}` } })
     const join = joinOf(shop, { iid: hex(), email: shop.lena.email })
     const cloud = aCloudListing(join)
     expect(await memberJoinsTick(new Date(), cloud.fetchImpl)).toBe('unacknowledged')
     const refused: any = (await Outbox.findById(String(shop.member._id)).lean().exec() as any).join
-    expect(refused).toMatchObject({ outcome: 'refused', reason: 'member_shared', joinId: join.joinId })
+    expect(refused).toMatchObject({ outcome: 'refused', reason: 'member_changed', joinId: join.joinId })
     expect(refused.ackedAt).toBeUndefined()
-    // The administrator ends the other membership and invites Lena again: the item stands, as the cloud still holds the join.
-    await User.deleteOne({ _id: second._id })
+    // Her address is put back and the administrator invites Lena again: the item stands, as the cloud still holds the join.
+    await Identity.updateOne({ _id: shop.lena._id }, { $set: { email: shop.lena.email } })
     const again = await inviteMember(shop, { memberId: String(shop.member._id) })
     expect([again.status, again.body?.code]).toEqual([409, 'member_invited'])
     expect((await Outbox.findById(String(shop.member._id)).lean().exec() as any).join).toEqual(refused)
@@ -1582,7 +1585,7 @@ describe('B40 mend 4, the server: a refusal and a re-invitation', () => {
     const shared = await snapshot()
     expect(await memberJoinsTick(new Date(), cloud.fetchImpl)).toBe('unacknowledged')
     expect(await snapshot()).toBe(shared)
-    expect(cloud.state.acks.map(b => b.items)).toEqual([[{ joinId: join.joinId, outcome: 'refused', reason: 'member_shared' }], [{ joinId: join.joinId, outcome: 'refused', reason: 'member_shared' }]])
+    expect(cloud.state.acks.map(b => b.items)).toEqual([[{ joinId: join.joinId, outcome: 'refused', reason: 'member_changed' }], [{ joinId: join.joinId, outcome: 'refused', reason: 'member_changed' }]])
     expect(await User.findById(shop.member._id).lean().exec()).toMatchObject({ identityId: shop.lena._id })
     // The cloud takes it: the refusal is taken, and only now is the member invited again.
     forgetJoinRound()
@@ -1613,6 +1616,256 @@ describe('B40 mend 4, the server: a refusal and a re-invitation', () => {
     // A good one renews it.
     expect((await inviteMember(shop, { memberId: id, expiresInHours: 24 })).status).toBe(202)
     expect(await Outbox.findById(id).lean().exec()).toMatchObject({ state: 'queued' })
+  })
+})
+
+// ── #1412: the person of several organisations, and the invitation the cloud may still hold ─────────
+
+describe('B40 follow-ups (#1412), the server: a local person of several organisations is adopted in all of them at once, or in none', () => {
+  /**
+   * The shop, and a second organisation homed on the same server where Lena (the same local person) is a member too,
+   * with its own administrator Bea and its own member's item at Lena's address.
+   */
+  async function twoShops() {
+    const shop = await aShop()
+    const two = await createTestOrg({ name: 'Shop Two', slug: `two-${randomBytes(3).toString('hex')}` } as any)
+    await homeNewOrg(String(two._id))
+    const bea: any = await Identity.create({ email: `bea-${randomBytes(3).toString('hex')}@two.test`, firstName: 'Bea', lastName: 'Two', isActive: true })
+    const beaAdmin: any = await createTestUser(two._id, { role: 'admin', identityId: bea._id, email: bea.email } as any)
+    const twoRole = await builtinRoleIdOf(two._id, 'member')
+    const second: any = await createTestUser(two._id, { identityId: shop.lena._id, email: shop.lena.email, username: 'lena', roleId: twoRole, operatorCode: '0003' } as any)
+    await heldItem(shop)
+    await Outbox.create({
+      _id: String(second._id), orgId: two._id, kind: 'invite', state: 'sent', nextAt: new Date(), attempts: 1,
+      payload: { proposalId: String(second._id), orgId: String(two._id), inviterIid: String(bea._id), targetEmail: shop.lena.email, existingMember: true },
+    })
+    const joinTwo = (person: { iid: string; email: string }, over: Partial<MemberJoinItem> = {}) =>
+      joinOf(shop, person, { orgId: String(two._id), userId: String(second._id), assignRoleId: twoRole, inviterUserId: String(beaAdmin._id), ...over })
+    return { shop, two, second, bea, beaAdmin, joinTwo }
+  }
+  const joinOn = (id: unknown) => Outbox.findById(String(id)).lean().exec().then((i: any) => i?.join)
+
+  it('both organisations accept: the person is adopted in both in one round, and the local person goes with their credentials', async () => {
+    const { shop, second, joinTwo } = await twoShops()
+    const iid = hex()
+    const applied = await applyMemberJoins([joinOf(shop, { iid, email: shop.lena.email }), joinTwo({ iid, email: shop.lena.email })])
+    expect(applied.map(a => [a.verdict, (a as any).operatorCode])).toEqual([['adopt', '0007'], ['adopt', '0003']])
+    expect(acknowledgementOf(applied).map(a => a.outcome)).toEqual(['joined', 'joined'])
+    for (const id of [shop.member._id, second._id]) {
+      expect(await User.findById(id).lean().exec()).toMatchObject({ identityId: asId(iid), email: shop.lena.email, username: 'lena', isActive: true })
+      expect(await joinOn(id)).toMatchObject({ outcome: 'joined', iid })
+    }
+    expect(await User.findById(second._id).lean().exec()).toMatchObject({ operatorCode: '0003' })
+    expect(await Identity.exists({ _id: shop.lena._id })).toBeNull()
+    expect(await LocalCredential.countDocuments({ identityId: shop.lena._id })).toBe(0)
+    expect(await User.countDocuments({ identityId: shop.lena._id })).toBe(0)
+    // Each organisation's audit trail names its own membership's change.
+    expect(await auditedChanges(shop.org._id, shop.member._id)).toEqual([{ field: 'identityId', oldValue: String(shop.lena._id), newValue: iid }])
+    expect(await auditedChanges(second.orgId, second._id)).toEqual([{ field: 'identityId', oldValue: String(shop.lena._id), newValue: iid }])
+    // The acknowledgements lost: the next round finds both present.
+    expect((await applyMemberJoins([joinOf(shop, { iid, email: shop.lena.email }, { joinId: applied[0].joinId }), joinTwo({ iid, email: shop.lena.email }, { joinId: applied[1].joinId })])).map(a => a.verdict)).toEqual(['present', 'present'])
+  })
+
+  it('one accepts: nothing changes, the join waits (member_others), and the list names the other organisation only to who belongs to it', async () => {
+    const { shop, two, second, bea, beaAdmin, joinTwo } = await twoShops()
+    const iid = hex()
+    const start = await snapshot()
+    const first = joinOf(shop, { iid, email: shop.lena.email })
+    for (let round = 0; round < 2; round++) {
+      const [applied] = await applyMemberJoins([first])
+      expect(applied).toMatchObject({ verdict: 'wait', why: 'member_others' })
+      expect(acknowledgementOf([applied])).toEqual([])
+    }
+    expect(await snapshot()).toBe(start)
+    expect(await joinOn(shop.member._id)).toMatchObject({ outcome: 'waiting', reason: 'member_others', iid, joinId: first.joinId })
+    // Ana, the shop's administrator, is no member of Shop Two: she is told that one other organisation is to accept, not its name.
+    const listAs = async (orgId: string, member: any, person: any) => ((await (await call(shop.app, 'GET', `/api/org/${orgId}/invite`, await bearerOf(member, person))).json()) as any).items as any[]
+    const [asAna] = await listAs(shop.orgId, shop.admin, shop.ana)
+    expect(asAna).toMatchObject({ state: 'join_waiting', reason: 'member_others', waitsFor: { orgs: [], others: 1 } })
+    expect(JSON.stringify(asAna)).not.toContain('Shop Two')
+    // An administrator of the shop who is a member of Shop Two as well sees its name.
+    const both: any = await createTestUser(shop.org._id, { role: 'admin', identityId: bea._id, email: bea.email, username: 'bea' } as any)
+    expect((await listAs(shop.orgId, both, bea)).find(i => i.id === String(shop.member._id))).toMatchObject({ waitsFor: { orgs: ['Shop Two'], others: 0 } })
+    // Shop Two's own list: its item has no join yet, so it is just live.
+    expect((await listAs(String(two._id), beaAdmin, bea)).find(i => i.id === String(second._id))?.state).toBe('active')
+    // Shop Two's acceptance arrives in a later round: both are adopted then.
+    const applied = await applyMemberJoins([first, joinTwo({ iid, email: shop.lena.email })])
+    expect(applied.map(a => a.verdict)).toEqual(['adopt', 'adopt'])
+    expect(await User.countDocuments({ identityId: asId(iid) })).toBe(2)
+  })
+
+  it('one withdraws: its join is refused (withdrawn), the other waits on, and nothing changes; invited and accepted again, both are adopted', async () => {
+    const { shop, second, joinTwo } = await twoShops()
+    const iid = hex()
+    const start = await snapshot()
+    const first = joinOf(shop, { iid, email: shop.lena.email })
+    expect((await applyMemberJoins([first]))[0]).toMatchObject({ verdict: 'wait', why: 'member_others' })
+    // Shop Two's administrator withdraws its invitation; Lena had accepted it already on lgrai.app.
+    await Outbox.updateOne({ _id: String(second._id) }, { $set: { state: 'withdrawn', withdrawnAt: new Date() } })
+    const secondJoin = joinTwo({ iid, email: shop.lena.email })
+    const applied = await applyMemberJoins([first, secondJoin])
+    expect(applied).toMatchObject([{ verdict: 'wait', why: 'member_others' }, { verdict: 'refuse', reason: 'withdrawn' }])
+    expect(await snapshot()).toBe(start)
+    expect(await joinOn(shop.member._id)).toMatchObject({ outcome: 'waiting', reason: 'member_others' })
+    // The cloud took the refusal; Shop Two invites her again (a new item) and she accepts again: both are adopted.
+    await Outbox.deleteOne({ _id: String(second._id) })
+    await Outbox.create({
+      _id: String(second._id), orgId: second.orgId, kind: 'invite', state: 'sent', nextAt: new Date(), attempts: 1,
+      payload: { proposalId: String(second._id), orgId: String(second.orgId), inviterIid: hex(), targetEmail: shop.lena.email, existingMember: true },
+    })
+    expect((await applyMemberJoins([first, joinTwo({ iid, email: shop.lena.email })])).map(a => a.verdict)).toEqual(['adopt', 'adopt'])
+  })
+
+  it('different people of lgrai.app accept the two: both are refused (member_shared), and nothing changes', async () => {
+    const { shop, second, joinTwo } = await twoShops()
+    const start = await snapshot()
+    const applied = await applyMemberJoins([joinOf(shop, { iid: hex(), email: shop.lena.email }), joinTwo({ iid: hex(), email: shop.lena.email })])
+    expect(applied).toMatchObject([{ verdict: 'refuse', reason: 'member_shared' }, { verdict: 'refuse', reason: 'member_shared' }])
+    expect(acknowledgementOf(applied).map(a => [a.outcome, a.reason])).toEqual([['refused', 'member_shared'], ['refused', 'member_shared']])
+    expect(await snapshot()).toBe(start)
+    for (const id of [shop.member._id, second._id]) expect(await joinOn(id)).toMatchObject({ outcome: 'refused', reason: 'member_shared' })
+  })
+
+  it('a membership of the person made meanwhile ends the adoption with nothing written, and the next round decides again', async () => {
+    const { shop, joinTwo } = await twoShops()
+    const iid = hex()
+    const third = await createTestOrg({ slug: `three-${randomBytes(3).toString('hex')}` } as any)
+    await homeNewOrg(String(third._id))
+    // After the round read the person's memberships, a third one is made.
+    const find = User.find
+    let made = false
+    ;(User as any).find = function (this: unknown, ...args: unknown[]) {
+      const query = (find as any).apply(this, args)
+      if (!made && (args[0] as any)?.identityId && !('orgId' in (args[0] as any))) {
+        made = true
+        return { lean: () => ({ exec: async () => {
+          const read = await query.lean().exec()
+          await User.collection.insertOne({ _id: new mongoose.Types.ObjectId(), orgId: third._id, identityId: shop.lena._id, email: shop.lena.email, username: 'lena3', isActive: true } as any)
+          return read
+        } }) }
+      }
+      return query
+    }
+    const start = await snapshot()
+    let applied: Awaited<ReturnType<typeof applyMemberJoins>>
+    try {
+      applied = await applyMemberJoins([joinOf(shop, { iid, email: shop.lena.email }), joinTwo({ iid, email: shop.lena.email })])
+    } finally {
+      ;(User as any).find = find
+    }
+    expect(applied.map(a => [a.verdict, (a as any).why ?? (a as any).reason, (a as any).detail])).toEqual([
+      ['wait', 'failed', 'the member\'s memberships changed meanwhile'], ['wait', 'failed', 'the member\'s memberships changed meanwhile'],
+    ])
+    expect(await User.countDocuments({ identityId: shop.lena._id })).toBe(3)
+    expect(await Identity.exists({ _id: shop.lena._id })).not.toBeNull()
+    expect(JSON.parse(await snapshot()).users.length).toBe(JSON.parse(start).users.length + 1)
+    // The next round sees the third membership, which has no join: both wait.
+    expect((await applyMemberJoins([joinOf(shop, { iid, email: shop.lena.email }), joinTwo({ iid, email: shop.lena.email })])).map(a => (a as any).why)).toEqual(['member_others', 'member_others'])
+  })
+})
+
+describe('B40 follow-ups (#1412), the server: a member\'s invitation the cloud may still hold is renewed, its revoke first', () => {
+  /** The cloud's relay routes, faked: what the server posted, in order, and how the revoke is answered. */
+  function aRelay() {
+    const state = { revoke: 'revoked' as 'revoked' | 'down', calls: [] as string[] }
+    globalThis.fetch = (async (url: any, init: any = {}) => {
+      const u = new URL(String(url))
+      if (u.origin !== 'https://lgrai.test') return realFetch(url, init)
+      const body = JSON.parse(init.body ?? '{}')
+      const json = (status: number, b: unknown) => new Response(JSON.stringify(b), { status, headers: { 'content-type': 'application/json' } })
+      if (u.pathname === '/api/node/v1/relay/invites/revoke') {
+        state.calls.push(`revoke:${body.proposalId}`)
+        return state.revoke === 'down' ? new Response('down', { status: 503 }) : json(200, { state: 'revoked' })
+      }
+      if (u.pathname === '/api/node/v1/relay/invites') {
+        state.calls.push(`invite:${body.proposalId}:${body.existingMember === true ? 'member' : 'plain'}:${body.expiresInHours ?? ''}`)
+        return json(200, { state: 'recorded', inviteId: hex(), expiresAt: new Date(Date.now() + 86_400_000), mail: 'sent' })
+      }
+      return new Response('not found', { status: 404 })
+    }) as any
+    return state
+  }
+  const itemOf = (id: string) => Outbox.findById(id).lean().exec() as Promise<any>
+
+  const renewable: Array<[string, () => Record<string, unknown>, Record<string, 1>]> = [
+    ['withdrawn, its revoke owed', () => ({ state: 'withdrawn', withdrawnAt: new Date(), attempts: 1, revoke: { state: 'owed', byIid: hex(), attempts: 2, nextAt: new Date() } }), { answer: 1 }],
+    // Given up 50 days ago: asked again, and its 45 days count from now.
+    ['withdrawn, its revoke never answered', () => ({ state: 'withdrawn', withdrawnAt: new Date(Date.now() - 50 * 86_400_000), attempts: 1, revoke: { state: 'given_up', byIid: hex(), attempts: 9, nextAt: new Date() } }), { answer: 1 }],
+    ['never answered for good', () => ({ state: 'failed', attempts: 3 }), { answer: 1 }],
+  ]
+  for (const [why, setOf, unset] of renewable) {
+    it(`${why}: the new one waits for the revoke, then goes, and the revoke never follows it`, async () => {
+      const set = setOf()
+      const shop = await aShop()
+      const id = String(shop.member._id)
+      cloudTooOld()
+      expect((await inviteMember(shop, { memberId: id })).status).toBe(202)
+      await Outbox.updateOne({ _id: id }, { $set: set, $unset: unset })
+      // lgrai.app is down: the renewal is kept, the revoke owed, and nothing new is proposed.
+      const relay = aRelay()
+      relay.revoke = 'down'
+      const r = await inviteMember(shop, { memberId: id, expiresInHours: 48 })
+      expect({ why, answer: [r.status, r.body?.state, r.body?.reason] }).toEqual({ why, answer: [202, 'waiting', 'revoke_first'] })
+      const kept = await itemOf(id)
+      expect({ why, kept: [kept.state, kept.revoke.state, kept.renewal.payload.existingMember, kept.renewal.payload.expiresInHours] }).toEqual({ why, kept: ['withdrawn', 'owed', true, 48] })
+      expect(relay.calls.every(c => c.startsWith('revoke:'))).toBe(true)
+      // The outbox's tick while the revoke is owed proposes nothing either.
+      await Outbox.updateOne({ _id: id }, { $set: { 'revoke.nextAt': new Date() } })
+      await outboxTick()
+      expect({ why, calls: relay.calls.filter(c => !c.startsWith('revoke:')) }).toEqual({ why, calls: [] })
+      expect((await itemOf(id)).state).toBe('withdrawn')
+      // Not given up at once, whatever the withdrawal's age.
+      await giveUp()
+      expect((await itemOf(id)).revoke.state).toBe('owed')
+      // The list says so.
+      const list = ((await (await call(shop.app, 'GET', `/api/org/${shop.orgId}/invite`, await bearerOf(shop.admin, shop.ana))).json()) as any).items as any[]
+      expect(list[0]).toMatchObject({ state: 'withdrawn', revoke: 'owed', renewal: true })
+      // lgrai.app answers: the revoke goes first, then the new invitation, and nothing after it.
+      relay.revoke = 'revoked'
+      relay.calls.length = 0
+      await Outbox.updateOne({ _id: id }, { $set: { 'revoke.nextAt': new Date() } })
+      await outboxTick()
+      expect({ why, calls: relay.calls }).toEqual({ why, calls: [`revoke:${id}`, `invite:${id}:member:48`] })
+      const renewed = await itemOf(id)
+      expect({ why, renewed: [renewed.state, renewed.revoke, renewed.renewal, renewed.withdrawnAt, renewed.payload.expiresInHours] }).toEqual({ why, renewed: ['sent', undefined, undefined, undefined, 48] })
+      expect(await revokeOne()).toBe('idle')
+      await outboxTick()
+      expect(relay.calls).toHaveLength(2)
+    })
+  }
+
+  it('renewed in the request when lgrai.app answers at once: the revoke, then the invitation, recorded', async () => {
+    const shop = await aShop()
+    const id = String(shop.member._id)
+    cloudTooOld()
+    expect((await inviteMember(shop, { memberId: id })).status).toBe(202)
+    await Outbox.updateOne({ _id: id }, { $set: { state: 'failed', attempts: 2 } })
+    const relay = aRelay()
+    const r = await inviteMember(shop, { memberId: id })
+    expect([r.status, r.body?.state, r.body?.id]).toEqual([200, 'recorded', id])
+    expect(r.body).not.toHaveProperty('link')
+    expect(relay.calls).toEqual([`revoke:${id}`, `invite:${id}:member:`])
+    expect((await itemOf(id)).state).toBe('sent')
+  })
+
+  it('a renewal is withdrawn in its turn, and a live or accepted invitation is still member_invited', async () => {
+    const shop = await aShop()
+    const id = String(shop.member._id)
+    cloudTooOld()
+    expect((await inviteMember(shop, { memberId: id })).status).toBe(202)
+    await Outbox.updateOne({ _id: id }, { $set: { state: 'withdrawn', attempts: 1, revoke: { state: 'owed', byIid: hex(), attempts: 1, nextAt: new Date(Date.now() + 3_600_000) } } })
+    expect((await inviteMember(shop, { memberId: id })).body?.reason).toBe('revoke_first')
+    const withdraw = await call(shop.app, 'DELETE', `/api/org/${shop.orgId}/invite/${id}`, await bearerOf(shop.admin, shop.ana))
+    expect(withdraw.status).toBe(200)
+    expect(await itemOf(id)).toMatchObject({ state: 'withdrawn', revoke: { state: 'owed' } })
+    expect((await itemOf(id)).renewal).toBeUndefined()
+    for (const set of [
+      { state: 'sent', revoke: null, answer: { status: 200, state: 'recorded', inviteId: hex(), expiresAt: new Date(Date.now() + 86_400_000), mail: 'sent' } },
+      { state: 'withdrawn', revoke: { state: 'owed', byIid: hex(), attempts: 1, nextAt: new Date() }, join: { outcome: 'waiting', at: new Date(), reason: 'member_others', joinId: hex(), iid: hex() } },
+    ]) {
+      await Outbox.updateOne({ _id: id }, { $set: set })
+      expect((await inviteMember(shop, { memberId: id })).body?.code).toBe('member_invited')
+    }
   })
 })
 
@@ -1917,27 +2170,45 @@ describe('B40 mend 5: a person whose member join is recorded is shared, and thei
     expect((await c.edit({ password: `again-${crypto.randomUUID()}` })).status).toBe(403)
   })
 
-  it('a credential that changed between the confirmation\'s read and its record records nothing (an administrator\'s edit at that moment)', async () => {
+  it('a credential that changed between the confirmation\'s read and its record records nothing (an administrator\'s edit at that moment), and burns no code (#1412)', async () => {
     const c = await cast()
     await ownPasswordUnproven(c.s, c.lenaEmail, c.given)
     const read: any = await Identity.findById(c.lena._id).exec()
     const invite: any = await Invite.findById(c.row._id).exec()
     const org: any = await Org.findById(c.s.oid).exec()
-    const proof = { proposalId: invite.proposalId, targetEmail: invite.targetEmail, at: new Date() }
+    /** A code mailed to the member's address and given back by `who`: the proof the confirmation records, its code still open. */
+    const proofOf = async (who: any) => {
+      await mailMemberConfirmation(who, (await Invite.findById(c.row._id).exec())!, org)
+      return redeemMemberConfirmation(who, (await Invite.findById(c.row._id).exec())!, codesTo(c.sent, c.lenaEmail).at(-1)!)
+    }
+    const proof = await proofOf(read)
+    const usedAt = async (p: { tokenId: unknown }) => ((await AuthToken.findById(p.tokenId).lean().exec()) as any)?.usedAt ?? null
+    expect(await usedAt(proof)).toBeNull()
     // Ana's new password lands after the confirmation read Lena, before it records the join.
     expect((await c.edit({ password: `ana-chose-${crypto.randomUUID()}` })).status).toBe(200)
     expect((await captureRejection(acceptNodeInvite(read, invite, org, proof.at, proof, { passwordHash: Bun.password.hashSync(NEW_PW) })))?.code).toBe('own_password_required')
     expect(await Invite.findById(c.row._id).lean().exec()).toMatchObject({ status: 'active', useCount: 0 })
     expect((await Invite.findById(c.row._id).lean().exec() as any).join).toBeUndefined()
-    // Her address, the same.
+    // #1412: the code is used only with the record, so it is still open, and Lena's next try with it records the join.
+    expect(await usedAt(proof)).toBeNull()
+    const again: any = await Identity.findById(c.lena._id).exec()
+    expect((await acceptNodeInvite(again, invite, org, proof.at, proof, { passwordHash: Bun.password.hashSync(NEW_PW) })).joined).toBe('pending')
+    expect(await usedAt(proof)).toBeInstanceOf(Date)
+    // Once used, it records nothing again.
+    await Invite.updateOne({ _id: c.row._id }, { $set: { status: 'active', useCount: 0 }, $unset: { join: 1 } })
+    expect((await captureRejection(acceptNodeInvite(await Identity.findById(c.lena._id).exec() as any, invite, org, proof.at, proof, { passwordHash: Bun.password.hashSync(NEW_PW) })))?.code).toBe('confirmation_spent')
+    expect((await Invite.findById(c.row._id).lean().exec() as any).join).toBeUndefined()
+    // Her address, the same (the confirmation's reset made the account Lena's, so the administrator's edit is written
+    // here as the feed would write it).
     const reread: any = await Identity.findById(c.lena._id).exec()
-    expect((await c.edit({ email: `ana-box-${randomBytes(3).toString('hex')}@mail.test` })).status).toBe(200)
-    expect((await captureRejection(acceptNodeInvite(reread, invite, org, proof.at, proof, { passwordHash: Bun.password.hashSync(NEW_PW) })))?.code).toBe('invite_for_other_email')
+    const second = await proofOf(reread)
+    await Identity.updateOne({ _id: c.lena._id }, { $set: { email: `ana-box-${randomBytes(3).toString('hex')}@mail.test` } })
+    expect((await captureRejection(acceptNodeInvite(reread, invite, org, second.at, second, { passwordHash: Bun.password.hashSync(NEW_PW) })))?.code).toBe('invite_for_other_email')
     expect((await Invite.findById(c.row._id).lean().exec() as any).join).toBeUndefined()
     // Unchanged since it was read, it records the join, and the person's row is written with it.
     await Identity.updateOne({ _id: c.lena._id }, { $set: { email: c.lenaEmail } })
     const back: any = await Identity.findById(c.lena._id).exec()
-    expect((await acceptNodeInvite(back, invite, org, proof.at, proof, { passwordHash: Bun.password.hashSync(NEW_PW) })).joined).toBe('pending')
+    expect((await acceptNodeInvite(back, invite, org, second.at, second, { passwordHash: Bun.password.hashSync(NEW_PW) })).joined).toBe('pending')
     expect((await Invite.findById(c.row._id).lean().exec() as any).join).toMatchObject({ identityId: c.lena._id, state: 'accepted' })
     expect((await Identity.findById(c.lena._id).lean().exec() as any).updatedAt.getTime()).toBeGreaterThan(back.updatedAt.getTime())
   })

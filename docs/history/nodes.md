@@ -2238,6 +2238,52 @@ ways to change a password answered `edit_on_lgrai` for someone the cloud had no 
 - Tests: `linked-invite.flow.test.ts`, the B40 describes, among them the journey across a cloud and a server in one
   test (`twoSides`: each side's database waits in memory while the other acts).
 
+## B40's limits taken up: a person of several organisations, a renewal under a revoke, the code used with its record (2026-12-21, #1412)
+
+- **A local person with memberships of several organisations on one server** (each org's invitation was refused
+  `member_shared` before) is adopted in all of them at once (`member-join-take.service.ts#decideTogether`): the round
+  takes every such join whose verdict would adopt but for the person's other memberships, groups them by the local
+  person, and adopts only when EVERY membership the person holds on the server has its own invitation's join in that
+  round, all accepted by the same person of lgrai.app; then one transaction (`adopt`, now over a group) moves them all
+  and the local person goes with their credentials. Until then each join waits `member_others`, recorded on its item and
+  decided again in every round (the cloud lists an accepted join until it is taken or its 30 days end); joins of
+  different people are all refused `member_shared`, so its words changed (four languages, both on the server's
+  invitation list and on the newcomer's page). Fail-closed as before: no organisation's membership moves alone, and no
+  inviter's consent stands for another's. A withdrawn invitation refuses its own join (`withdrawn`); the others wait on
+  until that organisation invites the member again and the invitation is accepted. A membership made meanwhile ends
+  the transaction (`the member's memberships changed meanwhile`), and the next round decides again.
+- The server's invitation list says what such a join waits for (`invite-items.service.ts#waitsForOf`): the other
+  organisations still to accept, by name only where the viewer is an active member (FR-27: a person sees only the
+  orgs they belong to, `/auth/orgs`), the rest as a count. An administrator of one tenant learns no other tenant's
+  name from a member they share, only that the member's other memberships must agree, without which the wait cannot be
+  understood.
+- **A member's invitation the cloud may still hold is renewable** (`invite-proposal.service.ts#renewMemberItem`):
+  withdrawn while its revoke is owed or was never answered, or never answered itself. Old and new share the id (the
+  membership's) and a revoke names that id, so order keeps them apart: the item keeps the new invitation (`renewal`),
+  the revoke goes first (one never answered is asked again, its 45 days counted from `revoke.armedAt`), and only once
+  the cloud says nothing live is left does the new invitation take the item's place (`renewSpent`, in `outboxTick`
+  after the revokes, and at once in the request when lgrai.app answers). The owed revoke can never follow the new
+  proposal, so it never cancels it. The route answers 202 `revoke_first` meanwhile; the list marks the withdrawn row
+  (`renewal`); withdrawing again drops the renewal.
+- **The confirmation code is used with its record** (`member-join.service.ts#spendProof`): `redeemMemberConfirmation`
+  checks it (tries, expiry, bounds) and no longer uses it; `acceptNodeInvite` uses it inside its transaction, after the
+  claim and before the reset ends every open code, and the address's proof (`confirmAddressByInvite`) inside
+  `provenByMail`'s. A credential changed at that moment aborts the record and leaves the code open for the next try.
+  A confirmation that lost the claim to another is refused `confirmation_spent`, never handed a session.
+- Release order: either. The adoption together and the renewal are the server's (a server release): the new wait
+  (`member_others`) is never sent, no join refusal is new, and the renewal only puts message 2 before message 1, which
+  every cloud since B40 mend 3 takes (a revoked row is spent). The code used with its record is the cloud's alone
+  (deploy on merge), as are the newcomer page's new words for `member_shared`.
+- Tests: `linked-invite.flow.test.ts`, the describes "B40 follow-ups (#1412)" and the changed B40 ones (the shared
+  person now waits; a refusal that stays refused is now `member_changed`; the credential race keeps its code);
+  `unit/invite-admin-view.test.ts` (the waits, the names and counts, the renewal's lines).
+- **For the release notes (owed; the coordinator posts them).** Since #1407 (B40 mend 6), on lgrai.app, an account
+  whose address was never verified (an administrator's "Add user", a registration not yet activated, a migrated
+  person) loses at its FIRST provider sign-in (Google) the password set before it, its sessions and refresh tokens,
+  and the credentials it held on a linked server (`identity.service.ts#provenByProvider`). Such a person signs in with
+  the provider from then on, and sets a password by "Forgot password"; on a linked server they set their local password
+  or PIN again once it is reset. A person who verified their address by mail keeps everything when they add Google.
+
 ## The turn (2026-12-20, B56, #1287), the hub's side
 
 The tills of a shop install one at a time, and never on a till that sells. The hub keeps a rollout's record for each
