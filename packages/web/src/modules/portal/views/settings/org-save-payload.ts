@@ -16,6 +16,7 @@
  *
  * Import-pure: `unit/org-save-payload.test.ts` holds it.
  */
+import { DEFAULT_DELIVERY_REQUIRED_METHODS } from 'config/deliveries'
 
 export interface VatRateRow {
   name: string
@@ -74,6 +75,8 @@ export interface OrgSaveForm {
    * default, bank transfer). Sent whole: the list replaces the stored one, and `[]` names none.
    */
   deliveryRequiredPaymentMethods: string[]
+  /** What the org stored when the page loaded, or null when it never set them (the default stands, unsaved). */
+  deliveryRequiredPaymentMethodsStored?: string[] | null
   digestEnabled: boolean
   digestHour: number
   digestLocale: string
@@ -109,6 +112,14 @@ export function taxConfigPayload(vatEnabled: boolean, rows: ReadonlyArray<VatRat
   }
 }
 
+const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every(m => b.includes(m))
+
+/** FR-35 R6: the payment methods requiring delivery go in the save once the org stored a list or the form left the default. */
+function deliveryMethodsToSend(form: OrgSaveForm): boolean {
+  if (form.deliveryRequiredPaymentMethodsStored) return true
+  return !sameSet(form.deliveryRequiredPaymentMethods, DEFAULT_DELIVERY_REQUIRED_METHODS)
+}
+
 /** The body of the save. */
 export function orgSavePayload(form: OrgSaveForm) {
   return {
@@ -142,7 +153,9 @@ export function orgSavePayload(form: OrgSaveForm) {
         // the stored time stays, and the server's default stands where there is none.
         autoClose: { enabled: form.autoCloseEnabled, ...(AUTO_CLOSE_TIME.test(form.autoCloseTime ?? '') ? { time: form.autoCloseTime } : {}) },
       },
-      invoicing: { deliveryRequiredPaymentMethods: [...form.deliveryRequiredPaymentMethods] },
+      // FR-35 R6: sent whole once the org holds a list or the person changed the default; an untouched default is not
+      // written (#816: a save changes only what was changed).
+      ...(deliveryMethodsToSend(form) ? { invoicing: { deliveryRequiredPaymentMethods: [...form.deliveryRequiredPaymentMethods] } } : {}),
       // FR-11.1 (#21). The route writes each value sent to its own path, so the sections this page has no
       // switch for (Backups, the server's own) stay as they are stored.
       dailyDigest: {

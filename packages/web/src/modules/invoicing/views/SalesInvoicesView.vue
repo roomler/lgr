@@ -189,11 +189,15 @@
     <v-dialog v-model="voidDialog" max-width="440">
       <v-card data-testid="void-dialog">
         <v-card-title>{{ $t('invoicing.void') }}</v-card-title>
-        <v-card-text>{{ $t('invoicing.voidConfirm', { number: voidTarget?.number || '' }) }}</v-card-text>
+        <v-card-text>
+          {{ $t('invoicing.voidConfirm', { number: voidTarget?.number || '' }) }}
+          <!-- FR-35: voided, but its deliveries were not all reversed: the server's words, and a void again finishes it. -->
+          <v-alert v-if="voidUnfinished" type="warning" variant="tonal" density="compact" class="mt-3" data-testid="void-unfinished">{{ voidUnfinished }}</v-alert>
+        </v-card-text>
         <v-card-actions>
           <v-spacer />
           <v-btn @click="voidDialog = false">{{ $t('common.cancel') }}</v-btn>
-          <v-btn color="error" :loading="loading" @click="doVoid">{{ $t('invoicing.void') }}</v-btn>
+          <v-btn color="error" :loading="loading" data-testid="void-confirm" @click="doVoid">{{ voidUnfinished ? $t('orders.deliveries.voidRetry') : $t('invoicing.void') }}</v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -610,14 +614,23 @@ function openPaymentDialog(item: Invoice) {
   paymentDialog.value = true
 }
 
-async function voidInvoice(item: Invoice) {
+/** True once done; false when refused, and the dialog stays open on a void to finish (`voidUnfinished`). */
+async function voidInvoice(item: Invoice): Promise<boolean> {
   loading.value = true
   try {
     await voidDocument(item._id)
     showSuccess(t(VOIDED_KEY[item.type] || VOIDED_KEY.invoice))
     await refresh()
+    return true
   } catch (e: any) {
+    // FR-35: 409 `deliveries_not_reversed`: the document is voided, its deliveries' storno failed; voiding again finishes it.
+    if (e?.response?.status === 409 && e.response.data?.code === 'deliveries_not_reversed') {
+      voidUnfinished.value = receiptRefusalMessage(t, e, t('common.operationFailed'))
+      void refresh()
+      return false
+    }
     showError(receiptRefusalMessage(t, e, t('common.operationFailed')))
+    return true
   } finally {
     loading.value = false
   }
@@ -625,12 +638,14 @@ async function voidInvoice(item: Invoice) {
 
 const voidDialog = ref(false)
 const voidTarget = ref<Invoice | null>(null)
+const voidUnfinished = ref('')
 function confirmVoid(item: Invoice) {
   voidTarget.value = item
+  voidUnfinished.value = ''
   voidDialog.value = true
 }
 async function doVoid() {
-  if (voidTarget.value) await voidInvoice(voidTarget.value)
+  if (voidTarget.value && !(await voidInvoice(voidTarget.value))) return
   voidDialog.value = false
 }
 

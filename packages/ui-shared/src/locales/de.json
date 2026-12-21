@@ -287,7 +287,10 @@
         "none": "Nicht geliefert",
         "partial": "Teilweise geliefert",
         "full": "Vollständig geliefert"
-      }
+      },
+      "documentChanged": "Die Lieferungen des Belegs haben sich geändert, während Sie ihn bearbeitet haben.",
+      "reloadDocument": "Beleg neu laden",
+      "voidRetry": "Erneut stornieren"
     }
   },
   "auth": {

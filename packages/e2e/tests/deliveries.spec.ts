@@ -113,7 +113,9 @@ test.describe('deliveries of a sales invoice (FR-35)', () => {
     await panel.getByTestId('certificate-add').click()
     await expect(panel.getByTestId(`certificate-pick-${first.number}`).locator('input')).toBeChecked()
     await expect(panel.getByTestId(`certificate-pick-${second.number}`).locator('input')).toBeChecked()
+    const certified = page.waitForResponse((r) => r.url().endsWith('/invoicing/delivery-certificates') && r.request().method() === 'POST')
     await panel.getByTestId('certificate-pick-confirm').click()
+    expect((await certified).status()).toBeLessThan(300)
     state = await deliveriesOf(session, inv.id)
     expect(state.certificateCount).toBe(1)
     const cert = state.certificates[0]

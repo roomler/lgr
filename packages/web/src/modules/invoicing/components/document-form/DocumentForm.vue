@@ -119,6 +119,18 @@
     <!-- No row of buttons here: what a document offers (save, issue, print, e-mail, the stock receipt…) is
          ONE list, `barActions`, that the shell draws under the title and again at the foot of the form. -->
 
+    <!-- FR-35: a save refused because a delivery changed the document meanwhile (409 `document_changed`): the refusal
+         above says it in the server's words; this reads the document as it is now (the edits are dropped). -->
+    <v-alert v-if="doc.documentChanged.value" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="document-changed">
+      <div class="d-flex align-center flex-wrap ga-2">
+        <span>{{ $t('orders.deliveries.documentChanged') }}</span>
+        <v-spacer />
+        <v-btn size="small" variant="outlined" prepend-icon="mdi-refresh" data-testid="document-changed-reload" @click="reloadChanged">
+          {{ $t('orders.deliveries.reloadDocument') }}
+        </v-btn>
+      </div>
+    </v-alert>
+
     <!-- FR-22 §5.2: asked to be issued, and not issued — the draft says why. -->
     <v-alert
       v-if="issueError && isDraftDoc"
@@ -825,6 +837,11 @@ const deliveriesOpen = ref(false)
 /** What the Print dialog chose of the deliveries (`PrintDeliveryOption`), read when it confirms. */
 const printDelivery = ref<PrintDeliveryChoice>({ create: false, quantities: null, withCertificate: false, reprintDeliveries: [], reprintCertificates: [] })
 const deliveryRequiredOf = useDeliveryRequired()
+
+async function reloadChanged() {
+  doc.documentChanged.value = false
+  await doc.loadDocument()
+}
 
 function onPrintConfirm(o: PrintChoice) {
   return doc.onPrintDialogConfirm(deliveryScoped.value ? { ...o, delivery: { ...printDelivery.value } } : o)

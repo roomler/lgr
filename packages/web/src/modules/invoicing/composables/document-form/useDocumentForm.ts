@@ -52,7 +52,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     reorderCol, selectAllCols, selectNoCols, resetColDefaults, isColActive, lineChoice, codeOf, uomOptions, withProductUpdate,
     onWithProductUpdateChange, foreignBillCurrency, productUpdateOffered, grCategories, grColumnsVisible,
     docTaxRate, docWarehouseId, form, selectedContact, paymentMethods, notesModel, markSaved, rules, orgUrl,
-    printNote, companionNote, companionNumbers, deliveryState, isDirtyNow,
+    printNote, companionNote, companionNumbers, deliveryState, documentChanged, isDirtyNow,
   } = state
   const totals = useFormTotals(state)
   const { subtotal, discountTotal, taxTotal, documentTotal, taxBase, computeLineTotal, computeLineSubtotal, fmtCurrency, fmtAmount, fmtPrice } = totals
@@ -415,7 +415,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     lastPriceEnabled, useLastPrice, lastPriceLoading, onUseLastPriceChange, onContactChange, onContactCreated, onContactUpdated,
     onContactSearch, contactPickerOpen, onContactPicked, onRelatedInvoiceSearch,
     // export
-    showExportDialog, printNote, companionNote, companionNumbers, deliveryState, exportLoading, onExportSingle,
+    showExportDialog, printNote, companionNote, companionNumbers, deliveryState, documentChanged, exportLoading, onExportSingle,
     // FR-22.20: one click, the user's last settings; the options one click further
     lastPrint, onPrint, onPrintOptions,
     // the Print dialog: what it was opened to finish, and its answer („Издай и печатай" asks it first)

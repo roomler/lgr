@@ -109,6 +109,12 @@ describe('the body of the save', () => {
     expect(orgSavePayload(form({ deliveryRequiredPaymentMethods: [] })).settings.invoicing).toEqual({ deliveryRequiredPaymentMethods: [] })
   })
 
+  it('writes no list for an org that never set one and left the default (#816: a save changes only what was changed)', () => {
+    expect(orgSavePayload(form({ deliveryRequiredPaymentMethods: ['bank_transfer'] })).settings.invoicing).toBeUndefined()
+    expect(orgSavePayload(form({ deliveryRequiredPaymentMethods: ['bank_transfer'], deliveryRequiredPaymentMethodsStored: ['bank_transfer'] })).settings.invoicing)
+      .toEqual({ deliveryRequiredPaymentMethods: ['bank_transfer'] })
+  })
+
   it('sends the automatic close\'s time only when it is one (FR-9.11): a cleared field never fails the whole save', () => {
     expect(orgSavePayload(form({ autoCloseEnabled: true, autoCloseTime: '22:15' })).settings.cashRegister.autoClose).toEqual({ enabled: true, time: '22:15' })
     for (const cleared of ['', '7:5', '24:00', undefined as unknown as string]) {

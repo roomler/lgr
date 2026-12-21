@@ -1435,6 +1435,13 @@ screens make of it.
 - **Settings → Organization**: the payment methods requiring delivery (multi-select over
   `config/deliveries#PAYMENT_METHOD_KEYS`, sent whole; empty is none). The tab's org takes the saved list at once.
 - The sequences page names the `delivery` group.
+- **The server's review round** (merged the same day): a save refused 409 `document_changed` (a delivery changed the
+  document while it was edited) says so in the server's words and offers „Презареди документа" (`documentChanged`,
+  `DocumentForm`); a void answered 409 `deliveries_not_reversed` keeps its dialog open with the server's words and
+  „Анулирай отново" (the void went through, voiding again finishes the reversal); a new delivery's date is bounded as
+  the server bounds it, 1 January of last year to the org's today. `GET /invoices/:id/deliveries` of a document out of
+  scope is 404 since: every caller asks it of an in-scope document only. A save of Settings → Organization writes the
+  methods only once the org holds a list or the person left the default (#816).
 - Tests: `e2e/tests/deliveries.spec.ts` (§6: a partial delivery from the Print dialog, the rest and a CERT over both
   from the form's button, the list's badge and dialog, a storno that takes the CERT); `companion-documents.spec.ts`
   (a proforma's boxes as before; an invoice's old print 409 `companion_by_delivery`, the list's badge);

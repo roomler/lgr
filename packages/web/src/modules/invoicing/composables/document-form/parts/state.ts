@@ -325,6 +325,8 @@ export function useFormState(config: DocumentTypeConfig) {
    * button, its Print dialog). Null until a stored document is read.
    */
   const deliveryState = ref<DeliveryState | null>(null)
+  /** FR-35: a save was refused because a delivery changed the document meanwhile (409 `document_changed`): offer a reload. */
+  const documentChanged = ref(false)
 
   /** Bumped when the form takes a fresh clean state, so `isDirtyNow` reads it again. */
   const cleanTick = ref(0)
@@ -362,7 +364,7 @@ export function useFormState(config: DocumentTypeConfig) {
     docTaxRate, docWarehouseId, userDefaultWarehouseId, userDefaultWhKey, loadUserDefaultWarehouse,
     emptyLine, form, selectedContact, paymentMethods, payMethodMemory, rememberedPaymentMethod, notesModel,
     markSaved, markLoaded, tryRestore, rules, orgUrl,
-    printNote, companionNote, companionNumbers, deliveryState, isDirtyNow, noteLoaded,
+    printNote, companionNote, companionNumbers, deliveryState, documentChanged, isDirtyNow, noteLoaded,
   }
 }
 

@@ -23,7 +23,7 @@
             <DeliveryLinesEditor v-model="quantities" :lines="info.lines" />
             <v-row dense class="mt-3">
               <v-col cols="12" sm="4">
-                <DateField v-model="date" :label="$t('orders.deliveries.date')" />
+                <DateField v-model="date" :label="$t('orders.deliveries.date')" :min="earliest" :max="latest" data-testid="delivery-date" />
               </v-col>
               <v-col cols="12" sm="8">
                 <v-text-field v-model="receivedBy" :label="$t('orders.deliveries.receivedBy')" :maxlength="200" density="compact" hide-details="auto" data-testid="delivery-received-by" />
@@ -71,6 +71,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import DateField from 'ui-shared/components/DateField.vue'
+import { useOrgDay } from 'ui-shared/composables/useOrgDay'
 import { createDelivery, getDocumentDeliveries, type Delivery, type DeliveryCertificate, type DeliveryState, type DocumentDeliveries } from '../../api/deliveries'
 import { allRemaining, chosenLines, deliveryRefusal, overRemaining, useDeliveryPrints } from '../../composables/deliveries'
 import SalesDocumentPicker from './SalesDocumentPicker.vue'
@@ -101,6 +102,11 @@ const note = ref('')
 const withCertificate = ref(false)
 const printAfter = ref(true)
 const saving = ref(false)
+
+/** The dates the server takes (`invalid_date` otherwise): from 1 January of last year to the org's today. */
+const orgDay = useOrgDay()
+const latest = computed(() => orgDay.today())
+const earliest = computed(() => `${Number(latest.value.slice(0, 4)) - 1}-01-01`)
 
 const deliverable = computed(() => !!info.value?.inScope && !['draft', 'voided', 'cancelled'].includes(info.value.invoice.status))
 const anyRemaining = computed(() => !!info.value?.lines.some(l => l.remaining > 0))

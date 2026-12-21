@@ -567,6 +567,7 @@ const form = reactive({
   autoCloseEnabled: false,
   autoCloseTime: '21:00',
   deliveryRequiredPaymentMethods: [...DEFAULT_DELIVERY_REQUIRED_METHODS] as string[],
+  deliveryRequiredPaymentMethodsStored: null as string[] | null,
   subscription: null as any,
   // FR-11 (#21) — daily digest.
   digestEnabled: false,
@@ -665,10 +666,14 @@ async function save() {
   try {
     // #816: what the page shows, a change sent as a change (`org-save-payload.ts`). No module list and no payroll
     // block: the page has no control for either, and the route keeps what a save does not name.
-    await store.saveOrganization(orgSavePayload(form))
+    const payload = orgSavePayload(form)
+    await store.saveOrganization(payload)
     // FR-35 R6: the sales lists and forms read the methods from the tab's org; they follow the save at once.
     const current = appStore.currentOrg
-    if (current) current.settings = { ...current.settings, invoicing: { ...current.settings?.invoicing, deliveryRequiredPaymentMethods: [...form.deliveryRequiredPaymentMethods] } }
+    if (payload.settings.invoicing) {
+      form.deliveryRequiredPaymentMethodsStored = [...form.deliveryRequiredPaymentMethods]
+      if (current) current.settings = { ...current.settings, invoicing: { ...current.settings?.invoicing, deliveryRequiredPaymentMethods: [...form.deliveryRequiredPaymentMethods] } }
+    }
     showSuccess(t('common.savedSuccessfully'))
   } catch (e: any) {
     showError(e?.response?.data?.message || t('common.operationFailed'))
@@ -707,6 +712,8 @@ onMounted(async () => {
     form.autoCloseEnabled = org.settings?.cashRegister?.autoClose?.enabled === true
     form.autoCloseTime = org.settings?.cashRegister?.autoClose?.time || '21:00'
     form.deliveryRequiredPaymentMethods = deliveryRequiredMethodsOf(org)
+    form.deliveryRequiredPaymentMethodsStored = Array.isArray(org.settings?.invoicing?.deliveryRequiredPaymentMethods)
+      ? [...org.settings.invoicing.deliveryRequiredPaymentMethods] : null
     form.subscription = org.subscription || null
 
     // FR-11 (#21) — daily digest. Sections default ON: a digest nobody tuned should be the

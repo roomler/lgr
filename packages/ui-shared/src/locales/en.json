@@ -287,7 +287,10 @@
         "none": "Not delivered",
         "partial": "Partly delivered",
         "full": "Fully delivered"
-      }
+      },
+      "documentChanged": "The document's deliveries changed while you edited it.",
+      "reloadDocument": "Reload the document",
+      "voidRetry": "Void again"
     }
   },
   "auth": {
