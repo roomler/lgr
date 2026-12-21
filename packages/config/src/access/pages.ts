@@ -60,6 +60,9 @@ export const PAGE_ACCESS: Readonly<Record<string, PageAccess>> = {
   '/orders/customer-orders': p('orders.view'),
   '/orders/supplier-orders': p('orders.view', 'orders.browse'),
   '/orders/reservations': p('orders.view'),
+  // FR-35: the deliveries are the sales documents' paperwork, read as they are (`invoicing/deliveries` in routes.ts). The
+  // owner, 2026-12-20: a Seller, who reads no order, opening the app for its Deliveries is fine.
+  '/orders/deliveries': p('sales-docs.view'),
   // ── New documents ──
   '/invoicing/invoices/new': p('sales-docs.create'),
   '/invoicing/invoices/new?type=credit_note': p('sales-docs.create'),

@@ -7,6 +7,8 @@ const LISTS = [
   { name: 'orders.customer', page: '/orders/customer-orders' },
   { name: 'orders.supplier', page: '/orders/supplier-orders' },
   { name: 'orders.reservations', page: '/orders/reservations' },
+  // FR-35: a Seller reads the sales documents but no order (the owner, 2026-12-20: the app for its Deliveries is fine).
+  { name: 'orders.deliveries', page: '/orders/deliveries' },
 ] as const
 
 /**
@@ -39,7 +41,8 @@ export const manifest: ModuleManifest = {
         { labelKey: 'nav.reservations', icon: 'mdi-lock-clock', to: '/reservations' },
       ],
     },
-    // FR-35: Deliveries joins the menu with its list, once its API is in; until then its route holds a placeholder.
+    // FR-35: the deliveries of the sales documents, each with its handover protocol (PPP), and their certificates.
+    { labelKey: 'nav.deliveries', icon: 'mdi-truck-delivery-outline', to: '/deliveries' },
   ]),
   routes: [
     { path: '', redirect: () => ordersLanding(sessionViewer()) },
@@ -62,7 +65,10 @@ export const manifest: ModuleManifest = {
     { path: 'reservations/new', name: 'orders.reservations.new', redirect: (to) => ({ name: 'orders.reservations', query: { ...to.query, new: '1' } }) },
     { path: 'reservations/:id', name: 'orders.reservations.detail', component: () => import('./views/ReservationDetailView.vue') },
 
-    // ── Deliveries (FR-35): a placeholder until its list is built ──
+    // ── Deliveries (FR-35) ──
     { path: 'deliveries', name: 'orders.deliveries', component: () => import('./views/DeliveriesView.vue') },
+    // A new delivery is made in a dialog on the list (`?new=1`, optionally `&for=<document id>`), as a reservation is.
+    { path: 'deliveries/new', name: 'orders.deliveries.new', redirect: (to) => ({ name: 'orders.deliveries', query: { ...to.query, new: '1' } }) },
+    { path: 'deliveries/:id', name: 'orders.deliveries.detail', component: () => import('./views/DeliveryDetailView.vue') },
   ],
 }

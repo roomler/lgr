@@ -43,10 +43,11 @@ describe('the invoicing menu (§2.1)', () => {
     expect(entries(invoicing.menu!, seller)).toEqual(['/invoices', '/proforma', '/offer', '/cash-sales/new', '/cash-sales', '/cash-register/sessions', '/contacts', '/configuration/devices'])
   })
 
-  // FR-35 (#1437): the Orders group lives in the Orders & Deliveries app now, and the Seller is offered none of it.
-  it('the Sales Consultant: the same, and the Orders group in Orders & Deliveries', () => {
-    expect(entries(orders.menu!, consultant)).toEqual(['/customer-orders', '/supplier-orders', '/reservations'])
-    expect(entries(orders.menu!, seller)).toEqual([])
+  // FR-35 (#1437): the Orders group lives in the Orders & Deliveries app now, and the Seller is offered none of it; the
+  // Deliveries, the sales documents' paperwork, both (the owner, 2026-12-20: a Seller in the app for them is fine).
+  it('the Sales Consultant: the same, and the Orders group in Orders & Deliveries; the Seller its Deliveries only', () => {
+    expect(entries(orders.menu!, consultant)).toEqual(['/customer-orders', '/supplier-orders', '/reservations', '/deliveries'])
+    expect(entries(orders.menu!, seller)).toEqual(['/deliveries'])
     const shown = entries(invoicing.menu!, consultant)
     expect(shown).toEqual(expect.arrayContaining(['/invoices', '/contacts']))
     expect(shown).not.toContain('/bills')

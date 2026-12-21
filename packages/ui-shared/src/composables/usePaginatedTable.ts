@@ -51,6 +51,11 @@ export interface UsePaginatedTableOptions {
    * answer (FR-25 R3: the product group review queue's summary). Never called for an answer a newer request replaced.
    */
   onAnswer?: (data: any) => void
+  /**
+   * The number the endpoint gives its first page. Every list route takes 0 (`paginateQuery`); FR-35's deliveries list
+   * (`GET /invoicing/deliveries`) takes 1. The grid and the address bar keep their own numbering either way.
+   */
+  firstPage?: 0 | 1
 }
 
 export function usePaginatedTable(options: UsePaginatedTableOptions) {
@@ -124,7 +129,7 @@ export function usePaginatedTable(options: UsePaginatedTableOptions) {
     // Vuetify uses -1 for "All": the server takes size 0 for "All", up to its ceiling (FR-30.8).
     const wireSize = pagination.value.size === ALL_ROWS ? 0 : pagination.value.size
     const params: Record<string, any> = {
-      page: pagination.value.page,
+      page: pagination.value.page + (options.firstPage ?? 0),
       size: wireSize,
       sortBy: pagination.value.sortBy,
       sortOrder: pagination.value.sortOrder,

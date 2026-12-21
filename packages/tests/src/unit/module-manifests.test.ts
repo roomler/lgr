@@ -874,9 +874,9 @@ describe('the Orders & Deliveries app (FR-35, #1437)', () => {
   const role = (r: Role): PageViewer => ({ grant: templateGrant(r) })
   const set = (...permissions: string[]): PageViewer => ({ grant: capsOfPermissions(...permissions) })
 
-  it('holds the Orders menu, whole, and Invoicing holds it no more', () => {
-    expect(orders.menu!.map(g => g.labelKey)).toEqual(['nav.orders'])
-    expect(menuPaths(orders.menu)).toEqual(['/customer-orders', '/supplier-orders', '/reservations'])
+  it('holds the Orders menu, whole, and the Deliveries; Invoicing holds the Orders no more', () => {
+    expect(orders.menu!.map(g => g.labelKey)).toEqual(['nav.orders', 'nav.deliveries'])
+    expect(menuPaths(orders.menu)).toEqual(['/customer-orders', '/supplier-orders', '/reservations', '/deliveries'])
     expect(invoicing.menu!.map(g => g.labelKey)).not.toContain('nav.orders')
   })
 
