@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test'
 import { createServer, type Server, type Socket } from 'node:net'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
@@ -10,6 +10,7 @@ import { fiscalDeviceController } from '../../../api/src/controllers/fiscal-devi
 import {
   heartbeatServerHolds, markServerHeldLost, releaseAllServerDevices, reopenServerHeld,
 } from '../../../api/src/websocket/fiscal-server-holds'
+import * as deviceService from 'fiscal/fiscal-device.service'
 import { disconnectAll, isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { FiscalDevice, FiscalPresence, OrgHome } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
@@ -108,6 +109,21 @@ describe('B51: the mark that the server holds a device over TCP', () => {
     expect(await marked(id)).toBe(false)
   })
 
+  test('a Connect that opens a device not over TCP does not mark it: only a TCP device is the server\'s to open again', async () => {
+    const { orgId, warehouseId, tok } = await shop()
+    const id = await device(orgId, warehouseId, { connectionType: 'serial', connectionParams: { port: 'COM3' } })
+    // The suite has no serial port: the open itself is stood in for, the route's own write is what is read.
+    const opened = spyOn(deviceService, 'connectDevice').mockImplementation(async () => ({}) as any)
+    try {
+      expect((await call('POST', dev(orgId, id, '/connect'), tok)).status).toBe(200)
+      expect(opened).toHaveBeenCalledTimes(1)
+    } finally {
+      opened.mockRestore()
+    }
+    expect((await stored(id)).status).toBe('online')
+    expect(await marked(id)).toBe(false)
+  })
+
   test('a Connect that fails removes it: a printer that is off, an address refused, another holder', async () => {
     const { orgId, warehouseId, tok } = await shop()
     const off = await device(orgId, warehouseId, { connectionParams: { ip: '127.0.0.1', tcpPort: offPort }, serverHeldAt: new Date() })
@@ -178,13 +194,15 @@ describe('B51: the API that serves next opens each device the server held over T
     const away = await shop()
     const held = await device(here.orgId, here.warehouseId, { serverHeldAt: new Date() })
     const notHeld = await device(here.orgId, here.warehouseId)
+    // Marked, but no longer the server's to open: a sale on either must not wait for it.
+    const inactive = await device(here.orgId, here.warehouseId, { serverHeldAt: new Date(), isActive: false })
+    const serial = await device(here.orgId, here.warehouseId, { serverHeldAt: new Date(), connectionType: 'serial', connectionParams: { port: 'COM3' } })
     const elsewhere = await device(away.orgId, away.warehouseId, { serverHeldAt: new Date() })
     await OrgHome.create({ orgId: away.orgId, home: 'master-elsewhere0000001', epoch: 1, state: 'active' } as any)
     forgetAllHomes()
     expect(await markServerHeldLost()).toBe(1)
     expect((await stored(held)).bridgeLostAt).toBeInstanceOf(Date)
-    expect((await stored(notHeld)).bridgeLostAt).toBeUndefined()
-    expect((await stored(elsewhere)).bridgeLostAt).toBeUndefined()
+    for (const id of [notHeld, inactive, serial, elsewhere]) expect({ id, lost: (await stored(id)).bridgeLostAt }).toEqual({ id, lost: undefined })
   })
 
   test('at a start, once the row a process that ended left has lapsed: opened, marked online, the mark kept', async () => {
@@ -201,6 +219,56 @@ describe('B51: the API that serves next opens each device the server held over T
     const after = await stored(id)
     expect(after.status).toBe('online')
     expect(after.serverHeldAt).toBeInstanceOf(Date)
+  }, 30_000)
+
+  test('with no wait given, 20 s at most: a row that lapses within them is waited for, one still live after them is another\'s', async () => {
+    const { orgId, warehouseId } = await shop()
+    const lapses = await device(orgId, warehouseId, { serverHeldAt: new Date() })
+    const live = await device(orgId, warehouseId, { serverHeldAt: new Date() })
+    const [l, v] = [await stored(lapses), await stored(live)]
+    // The API before it ended 3 s ago: its row lapses 17 s from now. Another holder keeps its row live.
+    await FiscalPresence.create({ orgId, deviceNumber: l.deviceNumber, deviceId: lapses, kind: 'server', label: 'the server', podId: 'ended#1', connId: 'ended', connectedAt: new Date(), heartbeatAt: new Date(Date.now() - 3_000) } as any)
+    await FiscalPresence.create({ orgId, deviceNumber: v.deviceNumber, deviceId: live, kind: 'server', label: 'another server', podId: 'elsewhere#1', connId: 'theirs', connectedAt: new Date(), heartbeatAt: new Date(Date.now() + 60_000) } as any)
+    const started = Date.now()
+    const out = await reopenServerHeld({ pollMs: 250 })
+    const took = Date.now() - started
+    expect(new Map(out.map(o => [o.deviceNumber, o.outcome]))).toEqual(new Map([[l.deviceNumber, 'opened'], [v.deviceNumber, 'held-elsewhere']]))
+    expect(took).toBeGreaterThanOrEqual(19_500)
+    expect(took).toBeLessThan(23_000)
+  }, 40_000)
+
+  test('read again once held: one deactivated, moved off TCP, or of an org moved away while it waited is not opened, and nothing writes it online', async () => {
+    const here = await shop()
+    const away = await shop()
+    const deactivated = await device(here.orgId, here.warehouseId, { serverHeldAt: new Date() })
+    const offTcp = await device(here.orgId, here.warehouseId, { serverHeldAt: new Date() })
+    const moved = await device(away.orgId, away.warehouseId, { serverHeldAt: new Date() })
+    const kept = await device(here.orgId, here.warehouseId, { serverHeldAt: new Date() })
+    // Each held by another process while the reopen starts: it waits.
+    for (const id of [deactivated, offTcp, moved, kept]) {
+      const d = await stored(id)
+      await FiscalPresence.create({ orgId: d.orgId, deviceNumber: d.deviceNumber, deviceId: id, kind: 'server', label: 'another server', podId: 'elsewhere#1', connId: `theirs-${id}`, connectedAt: new Date(), heartbeatAt: new Date(Date.now() + 60_000) } as any)
+    }
+    const reopening = reopenServerHeld({ waitMs: 10_000, pollMs: 100 })
+    await Bun.sleep(400)
+    // Meanwhile: a person deactivates one, moves one off TCP, and the other org moves to another home.
+    expect((await call('DELETE', dev(here.orgId, deactivated), here.tok)).status).toBe(200)
+    expect((await call('PUT', dev(here.orgId, offTcp), here.tok, { connectionType: 'serial', connectionParams: { port: 'COM3' } })).status).toBe(200)
+    await OrgHome.create({ orgId: away.orgId, home: 'master-elsewhere0000001', epoch: 1, state: 'active' } as any)
+    forgetAllHomes()
+    // Then the other holder lets go of all four.
+    await FiscalPresence.deleteMany({ connId: /^theirs-/ })
+    const out = await reopening
+    const by = new Map(out.map(o => [o.deviceNumber, o.outcome]))
+    for (const id of [deactivated, offTcp, moved]) {
+      const d = await stored(id)
+      expect({ id, outcome: by.get(d.deviceNumber), status: d.status, open: isDeviceConnected(id) }).toEqual({ id, outcome: 'gone', status: 'offline', open: false })
+    }
+    expect(by.get((await stored(kept)).deviceNumber)).toBe('opened')
+    expect(accepted).toBe(1)
+    // Its hold let go; the mark as each write left it: the moved org's is its new home's to read.
+    expect(await FiscalPresence.countDocuments({ deviceId: { $in: [deactivated, offTcp, moved] } })).toBe(0)
+    expect([await marked(deactivated), await marked(offTcp), await marked(moved)]).toEqual([false, false, true])
   }, 30_000)
 
   test('one that does not open is not marked error and keeps its mark; one another holder has is left to it, its mark removed', async () => {

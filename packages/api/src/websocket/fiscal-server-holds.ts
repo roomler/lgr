@@ -92,13 +92,19 @@ export async function markServerHeldLost(now = new Date()): Promise<number> {
 }
 
 /** What became of each device {@link reopenServerHeld} found marked. */
-export type ReopenOutcome = 'opened' | 'held-elsewhere' | 'not-tcp' | 'inactive' | 'refused' | 'failed'
+export type ReopenOutcome = 'opened' | 'held-elsewhere' | 'not-tcp' | 'inactive' | 'gone' | 'refused' | 'failed'
 
 /**
- * B51: open again each device the server held over TCP, as a person's Connect opens it and with that route's own checks:
- * the device is active and still TCP (else its mark is removed), no other holder has it (`holdServerDevice`; one still held when `waitMs` ends is another's: left to it,
- * its mark removed), and its address is one the server may reach (`connectDevice` asks `resolveFiscalTcpTarget`).
+ * B51: open again each device the server held over TCP, as a person's Connect opens it, with that route's checks and one
+ * more: the device is active (which the route does not refuse) and still TCP (else its mark is removed), no other holder
+ * has it (`holdServerDevice`; one still held when `waitMs` ends is another's: left to it, its mark removed), and its
+ * address is one the server may reach (`connectDevice` asks `resolveFiscalTcpTarget`).
  * A presence row an ended process left lapses within `DEAD_MS`, so the wait is that long at most.
+ *
+ * ⚠ The list is read once, and a device may be opened up to `waitMs` later: once held, each is READ AGAIN, and opened only
+ * if it is still marked, active, over TCP and of an org whose home is here, with its address as it is now. One a person
+ * deactivated, disconnected or moved off TCP, or whose org moved, meanwhile is `gone`: its hold let go, its mark left as
+ * that write left it (B51 mend 1).
  *
  * ⚠ A device that does not open is NOT marked `error`, which would refuse every sale on it: its mark stays, the next
  * start tries again, and until then it waits for a person's Connect, as after any restart before B51. Never throws.
@@ -148,8 +154,24 @@ export async function reopenServerHeld(o: { waitMs?: number; pollMs?: number } =
           }
           continue
         }
+        // Read again, held: what the wait may have changed (a deactivation, a Disconnect, an edit off TCP, a move). The
+        // org and the home scope under `$and`: the scope is an `orgId` condition, which a spread would put in its place.
+        let now: any
         try {
-          await connectDevice(String(d._id), d.manufacturer, buildConnectionConfig(d.connectionType, d.connectionParams || {}))
+          now = await FiscalDevice.findOne({
+            _id: d._id, serverHeldAt: { $exists: true }, isActive: true, connectionType: 'tcp', $and: [{ orgId: d.orgId }, await homeScope()],
+          }).lean().exec()
+        } catch (e) {
+          await releaseServerDevice(orgId, deviceNumber)
+          throw e
+        }
+        if (!now) {
+          await releaseServerDevice(orgId, deviceNumber)
+          said(d, 'gone')
+          continue
+        }
+        try {
+          await connectDevice(String(now._id), now.manufacturer, buildConnectionConfig(now.connectionType, now.connectionParams || {}))
         } catch (e: any) {
           await releaseServerDevice(orgId, deviceNumber)
           said(d, e instanceof FiscalTargetError ? 'refused' : 'failed', { error: e?.message })

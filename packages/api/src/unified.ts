@@ -303,7 +303,8 @@ if (config.front.controlSocket && config.front.secret) {
         ...((await (await import('services/biz/node/master-health')).masterHealth().catch(() => null)) ?? {}),
         // B51: a standby's word, since when, its version and its check of itself, which the supervisor reads before it
         // tells it to serve. Only on a standby: an API that serves, one told to serve included, says what it said before.
-        ...(isStandby() ? { standby: await standbyStatus({ migrations: migrationsNow }) } : {}),
+        // B51 mend 1: and each declared index its serve would build, which has no bound there: none, or a restart.
+        ...(isStandby() ? { standby: await standbyStatus({ migrations: migrationsNow, indexes: async () => (await import('db/indexes/verify')).missingDeclaredIndexes() }) } : {}),
       }
     },
     // B44: the supervisor's ask each second while the API stops: the count in memory, nothing else.
@@ -313,13 +314,14 @@ if (config.front.controlSocket && config.front.secret) {
     setup: async () => (await import('services/biz/node/setup-facts')).setupFacts(),
     // B51 step 3: the supervisor's word to serve (`front/standby.ts#serve`), in the handover's hold. Every part named here.
     serve: async () => ({ ...(await serve({
-      // Row 94: when it is told, the devices the server held over TCP are lost until it opens them after its word.
+      migrate: async () => (config.migrations.auto ? (await import('migrations/start')).runMarkedAgain() : null),
+      // Row 94: once no step waits (a refused serve writes nothing), the devices the server held over TCP are lost until
+      // it opens them after its word.
       markLost: async () => {
         if (config.node.role !== 'master') return
         await (await import('./websocket/fiscal-server-holds.js')).markServerHeldLost()
           .catch((e: unknown) => logger.warn({ err: e instanceof Error ? e.message : String(e) }, 'The fiscal devices the server held could not be marked as lost'))
       },
-      migrate: async () => (config.migrations.auto ? (await import('migrations/start')).runMarkedAgain() : null),
       checks: legalSeriesChecks,
       // Its standby built no index, and Mongoose builds a model's once: built now, before it serves.
       indexes: async () => {
