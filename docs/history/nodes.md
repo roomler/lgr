@@ -3169,10 +3169,16 @@ seconds and *Not now* leave the main thread free; Tauri runs such a plain `fn` i
   where `tauri::async_runtime::block_on` panics ("Cannot start a runtime from within a runtime"). `install_update`
   runs its body through `main.rs#off_the_runtime`, as `open_lgr` and `enroll_desktop` do, and `install.rs` waits for
   the updater plugin only through `install::wait_for`. A command that only needs the main thread free is still
-  `spawn_blocking`, never `(async)` alone.
+  `spawn_blocking`, never `(async)` alone (`main.rs#every_async_command_runs_its_body_off_the_runtime` pins it). A panic
+  in such a body is logged at ERROR with the command's name and answered `shell_fault: <command>`, which the Overview
+  says in words (`shell.overview.updateFault`), never the runtime's "task N panicked".
 - ⚠ **`installing` is held by a guard** (`update.rs#Pending::while_installing`, `Installing`): cleared on every way
   out of the install, a panic's unwinding included, or every later press answers `install_in_progress` until the
   shell restarts.
+- ⚠ **A panic inside the install is a failed attempt** (`update.rs#attempt_settled`, `INSTALL_PANICKED`): caught
+  around `attempt` in `try_install` and answered `install_panicked: <message>`, through `Pending::failed` like any
+  failure (counted, backed off, withdrawn after `MAX_REQUEST_FAILURES`) and with `handed_over` cleared, so the next
+  start counts no `install_did_not_take`. Not a final error.
 - ⚠ **A panic in a tick of the update loop never ends it** (#1470, `main.rs#tick_loop`): each tick (the hub's
   request, the way back, the promise, the check and its install) runs under `catch_unwind`, the panic is logged as an
   error with the step it was at, and the next tick runs. Ended, the loop's thread took automatic updates, the kept
@@ -3186,4 +3192,13 @@ seconds and *Not now* leave the main thread free; Tauri runs such a plain `fn` i
   `a_panic_in_the_install_buttons_body_is_an_error`; `update.rs` `a_panic_in_the_install_leaves_installing_clear`
   (red with the flag cleared after the install instead of by the guard);
   `a_panic_in_a_tick_of_the_update_loop_is_said_and_the_next_tick_runs` (red with the tick outside `catch_unwind`:
-  the loop's thread ended). Mutations: each fix reverted alone, each caught.
+  the loop's thread ended; its `wait` counted, so a `continue` past the wait after a panic is caught).
+- After review (the review put the 0.1.18 shape back and the suite stayed green): `install_update` is pinned to
+  `off_the_runtime` by a source test (no `tauri::test` mock app: the commands take the concrete `AppHandle` and the
+  shell's state); a panic inside the install is a failed attempt of the promise
+  (`update.rs` `a_panic_in_the_install_is_a_failure_of_the_promise`: the promise waits, not attempts, next); a panic in
+  a command's body is logged at ERROR and said in words on the Overview
+  (`a_panic_in_the_install_buttons_body_is_said_and_answered_in_words`, `desktop-ui` `OverviewView.vue#errorWords`).
+- Mutations: each fix reverted alone, each caught (the body called in the async task, no `spawn_blocking`, no
+  guard, no `catch_unwind` in the loop or a `continue` past its wait, no `catch_unwind` around `attempt`, a panic
+  that skips `Pending::failed`, the panic not logged, the raw panic text answered).

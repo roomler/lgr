@@ -711,18 +711,39 @@ fn start_turn_reporter(app: &AppHandle) {
 /// `install_in_progress`. A command that blocks runs in `spawn_blocking`, as `open_lgr` does.
 #[tauri::command]
 async fn install_update(app: AppHandle, version: String) -> Result<String, String> {
-    off_the_runtime("install_update", move || install_update_blocking(&app, &version)).await
+    let log = app.clone();
+    off_the_runtime(
+        "install_update",
+        move || install_update_blocking(&app, &version),
+        move |m| log.state::<AppState>().logger.error(m),
+    )
+    .await
 }
 
+/// #1470: what a command answers when its body stopped on a fault (a panic): `shell_fault: <command>`.
+/// The Overview says it in words (`shell.overview.updateFault`); the till's log has the panic.
+const SHELL_FAULT: &str = "shell_fault";
+
 /// #1470: `body` on the async runtime's blocking pool, where it may block and `block_on`, and its
-/// answer. A panic in it is an `Err` here, never a promise left unsettled.
+/// answer. A panic in it is said at ERROR through `said` (the till's log) with the command's name and
+/// the panic's message, and answered `shell_fault: <what>`: never a promise left unsettled, never the
+/// runtime's "task N panicked" on the screen.
 async fn off_the_runtime<T: Send + 'static>(
     what: &'static str,
     body: impl FnOnce() -> Result<T, String> + Send + 'static,
+    said: impl FnOnce(&str) + Send,
 ) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(body)
-        .await
-        .map_err(|e| format!("{what} could not run: {e}"))?
+    match tauri::async_runtime::spawn_blocking(body).await {
+        Ok(answer) => answer,
+        Err(e) => {
+            let why = match e {
+                tauri::Error::JoinError(j) if j.is_panic() => format!("a panic: {}", update::panic_words(j.into_panic().as_ref())),
+                other => other.to_string(),
+            };
+            said(&format!("{what}: stopped on a fault inside the shell, {why}"));
+            Err(format!("{SHELL_FAULT}: {what}"))
+        }
+    }
 }
 
 fn install_update_blocking(app: &AppHandle, version: &str) -> Result<String, String> {
@@ -846,15 +867,6 @@ fn start_auto_update(app: &AppHandle) {
     });
 }
 
-/// A panic's message, as `panic!` gave it.
-fn panic_words(panic: &(dyn std::any::Any + Send)) -> String {
-    panic
-        .downcast_ref::<&str>()
-        .map(|s| s.to_string())
-        .or_else(|| panic.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "a panic with no message".into())
-}
-
 /// The step a tick of the update loop is at, for the log of a panic in it.
 type TickStep = std::cell::Cell<&'static str>;
 
@@ -871,7 +883,7 @@ fn tick_loop(
     while !stop.load(std::sync::atomic::Ordering::SeqCst) {
         let step = TickStep::new("the tick's start");
         if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tick(&step))) {
-            said(&format!("a panic at {}: {}", step.get(), panic_words(panic.as_ref())));
+            said(&format!("a panic at {}: {}", step.get(), update::panic_words(panic.as_ref())));
         }
         wait();
     }
@@ -2715,22 +2727,76 @@ mod tests {
     /// body ran in the task itself and `block_on` panicked there: nothing installed.
     #[test]
     fn the_install_buttons_body_may_block_on_the_updater() {
-        let command = tauri::async_runtime::spawn(off_the_runtime("install_update", || {
-            Ok(install::wait_for(async { "installing" }))
-        }));
+        let command = tauri::async_runtime::spawn(off_the_runtime(
+            "install_update",
+            || Ok(install::wait_for(async { "installing" })),
+            |m| panic!("nothing is said: {m}"),
+        ));
         let answer = tauri::async_runtime::block_on(command).expect("the command's task panicked");
         assert_eq!(answer, Ok("installing"));
     }
 
-    /// #1470: a panic in a tick of the update loop is said with its step, and the next tick runs. Before,
-    /// it ended the loop's thread: no automatic update, no kept promise, no way back until a restart.
+    /// #1470: a panic in the body is said in the till's log with the command's name, and the command
+    /// answers `shell_fault`, never an IPC promise left unsettled nor the runtime's "task N panicked".
+    #[test]
+    fn a_panic_in_the_install_buttons_body_is_said_and_answered_in_words() {
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = heard.clone();
+        let command = tauri::async_runtime::spawn(off_the_runtime(
+            "install_update",
+            || -> Result<(), String> { panic!("in the install") },
+            move |m| log.lock().unwrap().push(m.to_string()),
+        ));
+        let answer = tauri::async_runtime::block_on(command).expect("the command's task panicked");
+        assert_eq!(answer, Err("shell_fault: install_update".to_string()));
+        assert_eq!(*heard.lock().unwrap(), ["install_update: stopped on a fault inside the shell, a panic: in the install"]);
+    }
+
+    /// #1470: the command the Overview's Install button calls runs its body through `off_the_runtime`,
+    /// and every `async fn` command runs its body off the runtime's workers. No `tauri::test` mock app
+    /// here: the commands take the concrete `AppHandle` (Wry), and `install_update`'s body needs the
+    /// shell's state. So the source is pinned: the 0.1.18 shape (the body called in the async task) fails.
+    #[test]
+    fn every_async_command_runs_its_body_off_the_runtime() {
+        let src = include_str!("main.rs");
+        let lines: Vec<&str> = src.lines().collect();
+        let no_space = |s: &[&str]| s.concat().chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        let mut seen = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            let line = line.trim();
+            assert!(!line.starts_with("#[tauri::command(async)]"), "line {}: a plain fn run inside the async task", i + 1);
+            if line != "#[tauri::command]" || !lines[i + 1].starts_with("async fn ") {
+                continue;
+            }
+            let end = (i + 1..lines.len()).find(|&j| lines[j].trim_end() == "}").expect("the command's end");
+            let body = no_space(&lines[i + 1..=end]);
+            let name = lines[i + 1]["async fn ".len()..].split('(').next().unwrap().to_string();
+            assert!(body.contains("spawn_blocking(") || body.contains("off_the_runtime("), "`{name}` runs its body in the async task");
+            seen.push(name);
+        }
+        for name in ["open_lgr", "print_lgr", "install_update", "discover_servers", "probe_server", "enroll_desktop"] {
+            assert!(seen.iter().any(|s| s == name), "{name} is not an async command any more: {seen:?}");
+        }
+        let start = lines.iter().position(|l| l.starts_with("async fn install_update(")).expect("install_update");
+        let end = (start..lines.len()).find(|&j| lines[j].trim_end() == "}").unwrap();
+        let body = no_space(&lines[start..=end]);
+        assert!(
+            body.contains("off_the_runtime(\"install_update\",move||install_update_blocking(&app,&version),"),
+            "install_update calls its blocking body only through off_the_runtime: {body}"
+        );
+        assert_eq!(body.matches("install_update_blocking(").count(), 1, "{body}");
+    }
+
+    /// #1470: a panic in a tick of the update loop is said with its step, and the next tick runs after
+    /// its wait. Before, it ended the loop's thread: no automatic update, no kept promise, no way back
+    /// until a restart.
     #[test]
     fn a_panic_in_a_tick_of_the_update_loop_is_said_and_the_next_tick_runs() {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let (st, heard) = (stop.clone(), said.clone());
         let looped = std::thread::spawn(move || {
-            let mut ticks = 0;
+            let (mut ticks, mut waits) = (0, 0);
             tick_loop(
                 &st,
                 |step| {
@@ -2741,22 +2807,15 @@ mod tests {
                     }
                     st.store(true, std::sync::atomic::Ordering::SeqCst);
                 },
-                || {},
+                || waits += 1,
                 |e| heard.lock().unwrap().push(e.to_string()),
             );
-            ticks
+            (ticks, waits)
         });
-        let ticks = looped.join().expect("a panic in a tick ended the update loop");
+        let (ticks, waits) = looped.join().expect("a panic in a tick ended the update loop");
         assert_eq!(ticks, 2, "the tick after the panic ran");
+        assert_eq!(waits, 2, "a panicked tick waits too: never a tight loop of panics");
         assert_eq!(*said.lock().unwrap(), ["a panic at the way back: in the way back"]);
-    }
-
-    /// #1470: a panic in the body is the command's `Err`, never an IPC promise left unsettled.
-    #[test]
-    fn a_panic_in_the_install_buttons_body_is_an_error() {
-        let command = tauri::async_runtime::spawn(off_the_runtime("install_update", || -> Result<(), String> { panic!("in the install") }));
-        let answer = tauri::async_runtime::block_on(command).expect("the command's task panicked");
-        assert!(answer.is_err_and(|e| e.starts_with("install_update could not run")));
     }
 
     /// FR-14.19, #328 — the whole rule, as roomler tests `should_self_unenroll`.

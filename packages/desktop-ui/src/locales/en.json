@@ -81,7 +81,9 @@
       },
       "autoUpdateOn": "Automatic updates are on.",
       "autoUpdateOff": "Automatic updates are off. Updates install only when you press Install.",
-      "updateWaitsForTurn": "Waiting for its turn to install: another till of the shop is updating, or this till is in use. It installs by itself when its turn comes."
+      "updateWaitsForTurn": "Waiting for its turn to install: another till of the shop is updating, or this till is in use. It installs by itself when its turn comes.",
+      "updateFault": "The update stopped on a fault inside LGR Desktop; the till's log has the details.",
+      "updateFaultShort": "a fault inside LGR Desktop"
     },
     "registration": {
       "label": "Registration",
