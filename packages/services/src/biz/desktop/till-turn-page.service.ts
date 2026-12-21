@@ -1,7 +1,8 @@
 import { Desktop, DesktopRollout, type IDesktopRollout, type IRolloutTurn } from 'db/models'
 import { mongoose } from 'db/connection'
 import {
-  LEGACY_HOLD_MS, holderHeard, holderSilent, listed, recordOf, releaseSilentRefused, same, turnFree, turnRefuses, waitersOf, type HeardRow,
+  LEGACY_HOLD_MS, dropDeviceProof, holderHeard, holderSilent, listed, recordOf, releaseSilentRefused, same, turnFree, turnRefuses, waitersOf,
+  type HeardRow,
 } from './till-turn.service.js'
 
 /**
@@ -118,9 +119,14 @@ export async function stopRollout(orgId: string, version: string, now = Date.now
   await DesktopRollout.updateOne({ orgId, version }, { $set: { state: 'stopped', stoppedAt: new Date(now), stoppedBy: 'admin', stopReason: 'admin' }, $inc: { rev: 1 } })
 }
 
-/** *Release again*: the version may be taken again; the tills that failed it may ask again. Returns the tills to tell. */
+/**
+ * *Release again*: the version may be taken again; the tills that failed it may ask again. Returns the tills to tell.
+ * #1476 mend 1 (ruling 1): first, a device's proof of a till that is not in `passed` is dropped (`dropDeviceProof`), so
+ * the next device till waits `printer_unproven` again: a till that failed or went back proved no printer under it.
+ */
 export async function releaseAgain(orgId: string, version: string): Promise<string[]> {
   await existing(orgId, version)
+  await dropDeviceProof({ orgId, version, $expr: { $not: { $in: ['$printerProof.desktopId', { $ifNull: ['$passed.desktopId', []] }] } } })
   await DesktopRollout.updateOne(
     { orgId, version },
     { $set: { state: 'open', failed: [] }, $unset: { stoppedAt: '', stoppedBy: '', stopReason: '' }, $inc: { rev: 1 } },

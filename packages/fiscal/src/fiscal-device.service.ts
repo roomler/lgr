@@ -209,11 +209,15 @@ export function lastFiscalized(deviceId: string): boolean | undefined {
 }
 
 /**
- * Get status of a connected fiscal device.
+ * Get status of a connected fiscal device (the Devices page's status read, `GET …/fiscal-devices/:id/status`).
+ *
+ * #1476 mend 1 (ruling 2): read through the counted view (`getPrinter`), as every other command, so its answer is the
+ * device reached (`noteAnswered`) and, through a till's own bridge, a printer that answered on that till
+ * (`onDesktopDeviceAnswered`): an admin's status press after a till's `started` proves the printer under its version, by
+ * the same rule (`healthyAnswer`: `connected`, no `errors`). It used to read the printer itself and prove nothing.
  */
 export async function getDeviceStatus(deviceId: string): Promise<FiscalDeviceStatus> {
-  const printer = activeConnections.get(deviceId)
-  if (!printer) {
+  if (!activeConnections.has(deviceId)) {
     return {
       connected: false,
       paperPresent: false,
@@ -221,7 +225,7 @@ export async function getDeviceStatus(deviceId: string): Promise<FiscalDeviceSta
       errors: ['Device not connected'],
     }
   }
-  return printer.getStatus()
+  return getPrinter(deviceId).getStatus()
 }
 
 /**

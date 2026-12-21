@@ -21,6 +21,7 @@ import { onDesktopDeviceAnswered } from 'fiscal/fiscal-device.service'
 import { CONFIRM_ANSWER_MS, TurnDeadlineError, confirmTurn, within } from 'services/biz/desktop/till-turn-confirm.service'
 import { serverOnTrial } from 'services/biz/node/server-status'
 import { HomeElsewhereError } from 'db/home/home'
+import { outsideRequest } from 'db/home/request-context'
 import { tillSellsHere } from '../lib/till-receipts.js'
 import { yesParts } from '../lib/till-turn.js'
 import { requestDesktopUpdate } from '../websocket/desktop.js'
@@ -192,18 +193,23 @@ let printerProofInstalled = false
  * #1476: what a till's device answers through that till's own bridge, held in this process, proves the printer for
  * that till's turn (`provePrinterByDevice`), and the device tills that wait for it are told. Off the answer's path:
  * never awaited by it, and what fails is logged and tried again by a later answer. Once per process.
+ *
+ * Mend 1 (ruling 3): and outside the request whose command the device answered (`outsideRequest`). The answer comes in
+ * that request's async context, so the proof's write was the request's: a read-only route (the device
+ * page's `GET …/payment-names`, its status read) recorded a `DesktopRollout` write and warned "a read-only route
+ * wrote". The proof is the hub's own, set going by the answer, not the route's.
  */
 export function installPrinterProof(): void {
   if (printerProofInstalled) return
   printerProofInstalled = true
   onDesktopDeviceAnswered((deviceId, holder, method, result) => {
     if (!healthyAnswer(method, result)) return
-    provePrinterByDevice(holder.orgId, holder.desktopId, deviceId)
+    void outsideRequest(() => provePrinterByDevice(holder.orgId, holder.desktopId, deviceId)
       .then(told => tellTills(holder.orgId, told))
       .catch((e: unknown) => {
         if (e instanceof HomeElsewhereError) return
         logger.warn({ err: e, deviceId, desktopId: holder.desktopId }, 'The turn: a printer that answered could not be noted for its till; a later answer tries again')
-      })
+      }))
   })
 }
 installPrinterProof()

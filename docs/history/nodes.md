@@ -3580,3 +3580,28 @@ the known limits).
   status healthy; a device's proof over the shell's; the shell's verdict naming no proof; the bridge naming no till;
   the counted view telling no listener; no throttle; the waiting tills not told; no proof at `started`; the proof
   naming no waiter; waiters of any reason told.
+- **Mend 1** (a fresh review blocked; the coordinator's rulings):
+  - **A proof from a till that went back is dropped** (ruling 1, the review's RVP1 and RVP2). A `device_status` proof
+    written at `started` outlived its till's `verdict: back` / `failed` and *Release again*, so the next device till got
+    `yes` on a failed till's answer. `takeTurnWord` now drops a `device_status` proof from that till, unless it is in
+    `passed`, after a `back`, a `failed`, or a `started` under the version gone back to (`dropDeviceProof`, its own
+    write after the word's, moving `rev`), and `releaseAgain` drops every `device_status` proof whose till is not in
+    `passed` first. The shell's proof is never touched.
+  - **The Devices page's status read proves too** (ruling 2, RVP5): `getDeviceStatus` read the printer outside the
+    counted view, so an admin's status press never lifted the hold the protocol page said it lifts. It now reads
+    through `getPrinter`, with the same rule (`healthyAnswer`) and the same till's own bridge.
+  - **The proof is no request's** (ruling 3, RVP4): the listener ran it in the async context of the request whose
+    command the device answered, so `GET …/payment-names` recorded a `DesktopRollout.findOneAndUpdate` in
+    `readOnlyWrites` and warned. It runs in `outsideRequest` now (`db/home/request-context.ts`, new: there was no
+    detached-task helper), still with its own `.catch`.
+  - The throttle stamped before the eligibility check stays, as documented (ruling 4).
+  - Tests (`integration/till-turn.flow`, `#1476 mend 1`, 5, each red before the mend): RVP1 (`back` → the proof gone,
+    and after *Release again* C waits `printer_unproven`; the control without A's answer); RVP2 (`failed` drops it, a
+    proof left at `failed` goes with `started` under the version gone back to); *Release again* drops a left device
+    proof of a till not in `passed`, keeps one of a till that passed (through another till's `back` too) and the
+    shell's, and a till in `passed` that goes back keeps its proof; RVP5 (the status read, by the service and by the
+    route, proves; out of paper does not); RVP4 (`GET …/payment-names` proves, and records no `DesktopRollout` write).
+  - Mutations, each alone from a byte copy and restored, each caught: no drop after the word; `back`, `failed`, and
+    `started` gone back each not dropping; the drop naming no till; the drop ignoring `passed`; the drop taking the
+    shell's proof; *Release again* dropping nothing; *Release again* dropping a passed till's proof; the status read
+    around the counted view; the proof run inside the request; `outsideRequest` keeping the request's context.

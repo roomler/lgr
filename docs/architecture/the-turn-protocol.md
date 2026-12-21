@@ -256,21 +256,31 @@ The answer's `turn` field: `{ "step", "turn", "ack": true|false, "acted": true|f
   its device's next answer under the version taken as the proof, at the first sale, status read or time sync after
   its `started`. The tills that wait `printer_unproven` are then told at once (`desktop:update`, `by: "turn"`,
   section 7), and ask again. A device that is off, unplugged or out of paper keeps them waiting with the words they
-  had; *Go on without it* does not lift it (section 5); a till without a device never waits for it.
+  had; *Go on without it* does not lift it (section 5); a till without a device never waits for it. The Devices page's
+  status read (`GET …/fiscal/device/:id/status`) is one of the commands that count: it goes through the counted
+  printer too (#1476 mend 1).
+
+  **A device's proof goes with a till that goes back** (#1476 mend 1). A `device_status` proof from a till is dropped
+  when that till says `verdict: back` or `verdict: failed`, or `started` under the version it went back to, unless that
+  till is in the version's `passed`; and *Release again* drops every `device_status` proof whose till is not in
+  `passed`. The next till with a device then waits `printer_unproven` again, until a printer answers under the version
+  on a till that did not go back. A `shell` proof is never dropped: it comes only with a `passed`.
 - What each acts on:
   - `started` from `installing` (or a sealed `confirmed`, or `asked` at start): the refusal ends. Said from a yes kept
     but never sealed: `ack: true, acted: false`. Said again at `started` (its answer lost): `ack: true, acted: false`,
     nothing renewed (#1434 mend 3).
-  - `started` at `failed` or `going_back` under a version other than the turn's: the turn that failed ends. Under the
-    turn's own version there: `ack: true, acted: false`.
+  - `started` at `failed` or `going_back` under a version other than the turn's: the turn that failed ends, and a
+    device's proof from that till left on the record is dropped (#1476 mend 1, above). Under the turn's own version
+    there: `ack: true, acted: false`.
   - `verdict: passed` (from `started`) ends the turn, with or without `printerAnswered`; without it the next till with
     a device waits (`printer_unproven`) until a printer answered under the version: the hub's own read of the till's
     device (#1476), "A printer answered under the version", below.
   - `verdict: failed` (from `started`): the rollout of that version stops in this shop, and the till keeps the turn at
-    `failed` (#1434 mend 2): nothing is refused yet. Its way back asks its own second question when the till is free
+    `failed` (#1434 mend 2): nothing is refused yet. A device's proof from that till is dropped (#1476 mend 1, above). Its way back asks its own second question when the till is free
     (section 3), whose yes refuses its printing (`going_back`) until `started` under the version it went back to.
   - `verdict: back` (from `installing`, `started`, `failed` or `going_back`): it is kept, the rollout of that version
-    STOPS in this shop, and the turn ENDS at once (its printing is refused no more).
+    STOPS in this shop, and the turn ENDS at once (its printing is refused no more). A device's proof from that till is
+    dropped (#1476 mend 1, above).
   - `give_back` (from `asked`, `confirmed` or `installing`, or an own legacy hold): the turn ends, and the refusal with
     it. At `started`, `failed` or `going_back`: `ack: true, acted: false`.
 
@@ -437,7 +447,8 @@ minutes); a turn's notice never replaces an admin's request still being delivere
 **Refusals of the first question** (`reason`): `not_offered`, `stopped`, `passed` (this till passed this version),
 `turn_held` (+`holder`: another till holds a turn, of this version or another), `first_till`, `below_min_first`,
 `way_back_needed`, `printer_unproven` (a till with a device, after another took the version, until a printer answered
-under it: section 4, "A printer answered under the version"; #1476), `server_on_trial`, `sells` (+`why`), `cloud_at_start`, `home_elsewhere`, `busy`
+under it, and again once a device's proof from a till that went back is dropped: section 4, "A printer answered under
+the version"; #1476 and its mend 1), `server_on_trial`, `sells` (+`why`), `cloud_at_start`, `home_elsewhere`, `busy`
 (out of tries, 10), `runs_version`, `own_turn` (+`turn`, `version`, `step`, `legacy`?, `backTo`? at `failed` and
 `going_back`; 0), `turn_ended` (+`turn`, `version`: a turn of its own the hub ended while it refused; #1434 mend 4); on
 the cloud, `no_turn` (an answer of its own, not a refusal).

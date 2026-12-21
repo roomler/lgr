@@ -184,6 +184,13 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
   `printerAnswered` from the bridge's registration, its presence row or the device row's `status` /
   `lastCommunicationAt` (a registration writes both without the device answering), and never write a `device_status`
   proof over a `shell` one.
+  - ⚠ **A device's proof goes with a till that goes back** (#1476 mend 1, `dropDeviceProof`). It is written at
+    `started`, before the verdict, so a till that then says `back` or `failed` (or `started` under the version it went
+    back to) leaves it behind: before the mend, *Release again* gave the next device till `yes` on a failed till's
+    answer. `takeTurnWord` drops a `device_status` proof FROM that till unless it is in `passed`, in its own write after
+    the word's (the proof moves no `rev`, so one that landed between the word's read and write goes too), and
+    `releaseAgain` drops every `device_status` proof whose till is not in `passed` first. Never drop a `shell` proof,
+    and never let a new way to end a turn as failed or gone back skip the drop.
 - `till-turn.service.ts` stays under 1 000 lines: the Desktops page's actions are `till-turn-page.service.ts` (mend 2).
 
 ## The turn, the shell's side (B56, #1287; #1418)

@@ -667,6 +667,8 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
     let more: Record<string, unknown> = {}
     let only: Record<string, unknown> = {}
     let notify: string[] | undefined
+    // #1476 mend 1 (ruling 1): a till that goes back takes its device's proof of the version with it.
+    let wentBack = false
     switch (word.step) {
       case 'installing':
         if (!ofVersion || freeNow) return answer(false, false)
@@ -685,6 +687,7 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
           // no hub's yes, a crash loop's at its start; the shell says it once no installer of a way back runs).
           set = { turn: null }
           notify = await waitersOf(r.orgId, till._id)
+          wentBack = true
           break
         }
         if (!ofVersion) return answer(true, false)
@@ -714,6 +717,7 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
           set = { state: 'stopped', stoppedAt: new Date(now), stoppedBy: 'failure', stopReason: word.reason ?? word.verdict, turn: null }
           more = { ...more, $push: { ...(more.$push as object), failed: { desktopId: till._id, turn: t.name, at: new Date(now), reason: word.reason ?? word.verdict } } }
           notify = await waitersOf(r.orgId, till._id)
+          wentBack = true
         } else {
           // Failed: the rollout stops in this shop, and the till keeps the turn through its way back.
           set = {
@@ -725,6 +729,7 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
             'turn.refusing': false,
           }
           more = { ...more, $push: { ...(more.$push as object), failed: { desktopId: till._id, turn: t.name, at: new Date(now), reason: word.reason ?? word.verdict } } }
+          wentBack = true
         }
         break
       case 'give_back':
@@ -737,6 +742,7 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
     // #1434 mend 4 (ruling 1): a word of a later turn frees no refusal kept for an earlier one (mend 3's F3 is gone): only
     // a word naming that turn, or an admin's release, does, and no later turn is given while one is kept (`endedTurnOf`).
     if (await writeIf(r, set ?? {}, more, { 'turn.name': t.name, ...only })) {
+      if (wentBack) await dropDeviceProof({ _id: r._id, orgId: r.orgId, 'printerProof.desktopId': till._id, 'passed.desktopId': { $ne: till._id } })
       return answer(true, true, notify)
     }
   }
@@ -803,6 +809,25 @@ export async function provePrinterByDevice(orgId: string, desktopId: string, dev
   if (!r) return []
   logger.info({ orgId, desktopId, deviceId, version: till.appVersion }, 'The turn: a printer answered under the version on the till that took it; the device tills that wait may go')
   return (r.waiting ?? []).filter(w => w.reason === 'printer_unproven' && !same(w.desktopId, till._id)).map(w => String(w.desktopId))
+}
+
+/**
+ * #1476 mend 1 (ruling 1): a device's proof (`device_status`) of a till that did not pass the version, taken back on the
+ * records `filter` names, so the hold `printer_unproven` stands again: a device that answered under a version its till
+ * then failed or went back from proves nothing of that version, and *Release again* must not give the next device till
+ * its turn on it. The shell's proof (`shell`) is never touched: it is written only with a `passed`.
+ *
+ * Its own write, after the word's: the device's proof moves no `rev` (`provePrinterByDevice`), so a proof that landed
+ * between the word's read and its write is taken back too, and once the turn left `started` none of that till is
+ * written again. It moves `rev`, so an ask that read the proof loses its compare-and-set. *Release again* drops the
+ * same (`till-turn-page.service.ts#releaseAgain`), so a proof left by a process that stopped between the two writes is
+ * gone before the version is taken again.
+ */
+export async function dropDeviceProof(filter: Record<string, unknown>): Promise<void> {
+  await DesktopRollout.updateMany(
+    { ...filter, 'printerProof.by': 'device_status' },
+    { $set: { printerAnswered: false }, $unset: { printerProof: '' }, $inc: { rev: 1 } },
+  )
 }
 
 /** A verdict of an earlier turn, kept under the version it names, never over a later one (row 90). */
