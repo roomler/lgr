@@ -1125,6 +1125,7 @@
       "postings": {
         "owed": "{count} Buchungssätze werden von Belegen geschuldet und sind noch nicht gebucht. Sie werden von selbst erneut versucht.",
         "failed": "{count} Buchungssätze konnten nach allen Versuchen nicht gebucht werden.",
+        "held": "{count} automatische Buchungssätze warten als Entwürfe: ihre Buchungsperiode ist abgeschlossen. Buchen Sie sie, sobald sie wieder offen ist, oder datieren Sie sie in eine offene.",
         "show": "Anzeigen",
         "hide": "Ausblenden",
         "retry": "Erneut versuchen",
@@ -1134,7 +1135,11 @@
           "state": "Status",
           "attempts": "Versuche",
           "lastError": "Letzter Fehler",
-          "createdAt": "Geschuldet seit"
+          "createdAt": "Geschuldet seit",
+          "entry": "Buchungssatz",
+          "date": "Datum",
+          "description": "Beschreibung",
+          "reason": "Warum er wartet"
         },
         "events": {
           "invoice_posted": "Ausgestellter Beleg",
@@ -2710,6 +2715,7 @@
         "gone": "Entfallen",
         "grossPay": "Bruttolohn",
         "groupId": "Lieferantengruppe",
+        "heldBack": "Als Entwurf zurückgehalten",
         "healthSecurityType": "Art der Krankenversicherung",
         "home": "Server",
         "hoursPerDay": "Stunden pro Tag",
@@ -5220,6 +5226,7 @@
       "run": "Ausführen",
       "notFound": "Diesen Bericht gibt es nicht, oder Sie haben keinen Zugriff darauf.",
       "truncated": "Es werden die ersten {cap} Zeilen angezeigt. Grenzen Sie den Zeitraum oder die Filter ein.",
+      "periodCrossesOpening": "Der Zeitraum überschreitet die Eröffnungsbilanz {year}: lesen Sie {previous} und {year} getrennt. Eine Summen- und Saldenliste gilt für ein Geschäftsjahr.",
       "noTimeFootnote": "{n} Zeile(n) wurden als Tagessumme importiert und haben keine Uhrzeit.",
       "chooseRequired": "Wählen Sie {params}, um diesen Bericht auszuführen.",
       "searchResults": "In den Ergebnissen suchen",

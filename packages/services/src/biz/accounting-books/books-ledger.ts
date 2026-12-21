@@ -24,7 +24,9 @@ import { Account, AccountingAnalytic, BOOKS_IMPORT, IMPORTED_OPENING, JournalEnt
 import { getRepos } from '../../context.js'
 import { localDayEnd, localDayOf, localDayStart } from '../local-day.js'
 import { orgTimeZone } from '../org-day.js'
+import { openingStart, startsAt, type OpeningStart } from './opening.js'
 import { ledgerCurrencyOn } from './registry.js'
+import { ReportRefusal } from '../report-registry.types.js'
 
 type ObjectId = mongoose.Types.ObjectId
 
@@ -45,20 +47,78 @@ const calendarStart = (iso: string) => new Date(`${iso}T00:00:00.000Z`)
  * (`auto-journal.service.ts`). Bounded on the UTC day, an entry of 00:20 on 1 January in Sofia (22:20 UTC on the 31st)
  * fell in December. A calendar-dated entry (an imported one, 00:00 UTC of its day) stays in its own day in a zone at or
  * east of UTC, every org's here; west of UTC it lands a day early, a known limit.
- *
- * `opening` is where an imported opening of the period's first day is looked up: it keeps a calendar date, after
- * 00:00 of that day in a zone east of UTC.
  */
 interface Days {
   zone: string
   from: Date
   to: Date
-  opening: Date
 }
 
 async function daysOf(orgId: unknown, period: BooksPeriod): Promise<Days> {
   const zone = await orgTimeZone(orgId)
-  return { zone, from: localDayStart(period.from, zone), to: localDayEnd(period.to, zone), opening: calendarStart(period.from) }
+  return { zone, from: localDayStart(period.from, zone), to: localDayEnd(period.to, zone) }
+}
+
+/**
+ * A books period that crosses an imported opening with entries booked before it (#1459): 422, in our words. A trial
+ * balance is drawn inside one financial year, and the opening restates the year before, so no reading of such a period
+ * holds both: from its first day it counts the old year's days twice (as turnover and inside the opening), and from
+ * the opening it drops them unsaid. The accountant reads the two years apart.
+ */
+export class PeriodCrossesOpeningError extends ReportRefusal {
+  constructor(readonly opening: string) {
+    const year = Number(opening.slice(0, 4))
+    super({
+      statusCode: 422,
+      body: {
+        code: 'period_crosses_opening',
+        message: `The period crosses the opening of ${year}: read ${year - 1} and ${year} apart.`,
+        year,
+        opening,
+      },
+    })
+    this.name = 'PeriodCrossesOpeningError'
+  }
+}
+
+/**
+ * What a balance of the period reads (#1459): its days, from the imported opening it starts at.
+ *
+ * ⚠ **One rule for every book here: a period that crosses an imported opening is refused when anything is booked in
+ * it before the opening** (`PeriodCrossesOpeningError`, 422), and otherwise starts at the opening. Nothing is dropped
+ * unsaid: an opening restates what the year before ended with, so the period's days before it are either empty or in
+ * the opening column already, and counted again as turnover they would be there twice. With nothing booked before it
+ * (the first year of books, its period beginning in the year before) the opening is the opening column and the
+ * turnover what moved from its day on. Never the opening as a movement: it is no turnover (`turnoverOnly`), and the
+ * PlusMinus books this reading is proven against show it in the opening column.
+ *
+ * So `from` is 00:00 of the opening's day when it falls after the period's first day, and `first` that day. A period
+ * that holds no opening reads from its own first day, starting at the last opening before it.
+ */
+interface Reading extends Days {
+  /** The day the reading starts: the period's first, or the day of the opening it holds. */
+  first: string
+  opening: OpeningStart | null
+}
+
+async function readingOf(orgId: ObjectId, period: BooksPeriod): Promise<Reading> {
+  const days = await daysOf(orgId, period)
+  // The last opening on or before the period's last day: an opening keeps a calendar date.
+  const opening = await openingStart(String(orgId), calendarStart(period.to), days.zone)
+  const crosses = !!opening && opening.day > period.from
+  if (crosses) await refuseBookedBefore(orgId, days.from, opening)
+  const first = crosses ? opening.day : period.from
+  return { ...days, from: first === period.from ? days.from : localDayStart(first, days.zone), first, opening }
+}
+
+/**
+ * Refused when anything of the books is posted from `from` to the opening: in the org's own books, which the reading
+ * adds up (in a share of split books the opening is the home's, the entries its own). An entry of the opening's own day
+ * before its instant is the new year's (`OpeningStart.from`), and the opening itself is no entry booked before it.
+ */
+async function refuseBookedBefore(orgId: ObjectId, from: Date, opening: OpeningStart): Promise<void> {
+  const before = await JournalEntry.exists({ orgId, ...POSTED_BOOKS, date: { $gte: from, $lt: opening.from }, $nor: [IMPORTED_OPENING] })
+  if (before) throw new PeriodCrossesOpeningError(opening.day)
 }
 
 /** Sums of doubles carry noise past anything booked: the file's amounts have at most ten decimals. */
@@ -73,19 +133,17 @@ interface Amounts {
  * Which amounts a reading adds up. An org that keeps its own books has no booked currency of its own:
  * its lines can be in anything, so its reports are in base, as every statement of it is (FR-25 D2).
  */
-async function amountsFor(orgId: ObjectId, period: BooksPeriod, days: Days): Promise<Amounts> {
-  const org: any = await Org.findById(orgId, { 'settings.baseCurrency': 1, 'settings.accounting.books.mode': 1, 'settings.accounting.books.split.homeOrgId': 1 }).lean()
+async function amountsFor(orgId: ObjectId, period: BooksPeriod, reading: Reading): Promise<Amounts> {
+  const org: any = await Org.findById(orgId, { 'settings.baseCurrency': 1, 'settings.accounting.books.mode': 1 }).lean()
   const books = org?.settings?.accounting?.books
   if (books?.mode !== 'books') return { asBooked: false, currency: org?.settings?.baseCurrency ?? 'EUR' }
 
-  // What the opening column adds up starts here, not at the period. In a split the home's opening is
-  // the group's (FR-25 R7), so each share reads the same amounts and the shares add up.
-  const openingOrg = books.split?.homeOrgId ? oid(books.split.homeOrgId) : orgId
-  const opening: any = await JournalEntry.findOne({ orgId: openingOrg, ...POSTED_BOOKS, ...IMPORTED_OPENING, date: { $lte: days.opening } }, { date: 1 }).sort({ date: -1 }).lean()
-  const first: any = opening ?? await JournalEntry.findOne({ orgId, ...POSTED_BOOKS }, { date: 1 }).sort({ date: 1 }).lean()
+  // What the opening column adds up starts at the opening the reading starts from, not at the period. In a split the
+  // home's opening is the group's (FR-25 R7), so each share reads the same amounts and the shares add up.
+  const first: any = reading.opening ? null : await JournalEntry.findOne({ orgId, ...POSTED_BOOKS }, { date: 1 }).sort({ date: 1 }).lean()
 
   const currency = ledgerCurrencyOn(period.to)
-  const start = first?.date ? localDayOf(first.date, days.zone) : period.from
+  const start = reading.opening ? reading.opening.day : first?.date ? localDayOf(first.date, reading.zone) : period.from
   return ledgerCurrencyOn(start) === currency ? { asBooked: true, currency } : { asBooked: false, currency: 'EUR' }
 }
 
@@ -99,15 +157,15 @@ interface Cell {
 const NO_CELL: Cell = { debit: 0, credit: 0 }
 
 /** The two readings every report here is made of: what stands before the period, and what moved in it. */
-function windows(orgId: string, days: Days, amounts: Amounts, only?: string[]) {
+function windows(orgId: string, reading: Reading, amounts: Amounts, only?: string[]) {
   const shared = { orgId, asBooked: amounts.asBooked, ...(only ? { only } : {}) }
   return {
-    before: { ...shared, before: days.from, openingAt: days.opening },
-    within: { ...shared, from: days.from, to: days.to, turnoverOnly: true },
+    before: { ...shared, before: reading.from, startsAt: startsAt(reading.opening) },
+    within: { ...shared, from: reading.from, to: reading.to, turnoverOnly: true },
   }
 }
 
-async function readAccounts(orgId: string, days: Days, amounts: Amounts, only?: string[]) {
+async function readAccounts(orgId: string, days: Reading, amounts: Amounts, only?: string[]) {
   const r = getRepos().journalEntries
   const { before, within } = windows(orgId, days, amounts, only)
   const [opening, turnover] = await Promise.all([r.sumPostedLines(before), r.sumPostedLines(within)])
@@ -115,7 +173,7 @@ async function readAccounts(orgId: string, days: Days, amounts: Amounts, only?: 
   return { opening: byId(opening), turnover: byId(turnover) }
 }
 
-async function readAnalytics(orgId: string, days: Days, amounts: Amounts, only?: string[]) {
+async function readAnalytics(orgId: string, days: Reading, amounts: Amounts, only?: string[]) {
   const r = getRepos().journalEntries
   const { before, within } = windows(orgId, days, amounts, only)
   const [opening, turnover] = await Promise.all([r.sumPostedAnalytics(before), r.sumPostedAnalytics(within)])
@@ -156,9 +214,9 @@ export interface TrialBalanceRow extends BalanceColumns {
 /** Оборотна ведомост, синтетична: the accounts that hold or moved anything, by code. */
 export async function trialBalance(orgId: string, period: BooksPeriod): Promise<{ currency: string; rows: TrialBalanceRow[] }> {
   const org = oid(orgId)
-  const days = await daysOf(org, period)
-  const amounts = await amountsFor(org, period, days)
-  const { opening, turnover } = await readAccounts(orgId, days, amounts)
+  const reading = await readingOf(org, period)
+  const amounts = await amountsFor(org, period, reading)
+  const { opening, turnover } = await readAccounts(orgId, reading, amounts)
   const ids = [...new Set([...opening.keys(), ...turnover.keys()])]
   const accounts: any[] = await Account.find({ orgId: org, _id: { $in: ids } }, { code: 1, name: 1 }).lean()
 
@@ -189,9 +247,9 @@ export interface AnalyticBalanceRow extends BalanceColumns {
 export async function analyticTrialBalance(orgId: string, period: BooksPeriod, root?: string): Promise<{ currency: string; rows: AnalyticBalanceRow[] }> {
   const org = oid(orgId)
   const analytics: any[] = await AccountingAnalytic.find({ orgId: org, ...(root ? { root } : {}) }, { path: 1, unit: 1 }).lean()
-  const days = await daysOf(org, period)
-  const amounts = await amountsFor(org, period, days)
-  const { opening, turnover } = await readAnalytics(orgId, days, amounts, root ? analytics.map(a => String(a._id)) : undefined)
+  const reading = await readingOf(org, period)
+  const amounts = await amountsFor(org, period, reading)
+  const { opening, turnover } = await readAnalytics(orgId, reading, amounts, root ? analytics.map(a => String(a._id)) : undefined)
 
   const rows: AnalyticBalanceRow[] = []
   for (const analytic of analytics) {
@@ -231,11 +289,12 @@ export interface MainBookAccount extends TrialBalanceRow {
 export async function mainBook(orgId: string, period: BooksPeriod): Promise<{ currency: string; accounts: MainBookAccount[] }> {
   const org = oid(orgId)
   const { currency, rows } = await trialBalance(orgId, period)
-  const days = await daysOf(org, period)
-  const { asBooked } = await amountsFor(org, period, days)
+  const reading = await readingOf(org, period)
+  const { asBooked } = await amountsFor(org, period, reading)
 
+  // The turnover's own window, from the opening the period holds (`readingOf`), so the counters add up to it.
   const pairs = await JournalEntry.aggregate([
-    { $match: { orgId: org, ...POSTED_BOOKS, date: { $gte: days.from, $lte: days.to }, $nor: [IMPORTED_OPENING], 'lines.opNo': { $exists: true } } },
+    { $match: { orgId: org, ...POSTED_BOOKS, date: { $gte: reading.from, $lte: reading.to }, $nor: [IMPORTED_OPENING], 'lines.opNo': { $exists: true } } },
     { $project: { 'lines.opNo': 1, 'lines.side': 1, 'lines.accountId': 1, 'lines.debit': 1, 'lines.baseDebit': 1 } },
     { $unwind: '$lines' },
     { $match: { 'lines.opNo': { $ne: null } } },
@@ -294,7 +353,7 @@ export interface ChronologyRow {
  */
 export async function chronology(orgId: string, accountId: ObjectId, period: BooksPeriod, cap: number) {
   const org = oid(orgId)
-  const days = await daysOf(org, period)
+  const days = await readingOf(org, period)
   const amounts = await amountsFor(org, period, days)
   const id = String(accountId)
   const { opening, turnover } = await readAccounts(orgId, days, amounts, [id])
@@ -358,9 +417,13 @@ export async function chronology(orgId: string, accountId: ObjectId, period: Boo
   }
 }
 
-/** Журнал на документите: one row a document, with what the document itself says it is for. */
+/**
+ * Журнал на документите: one row a document, with what the document itself says it is for. Its period is every day of
+ * it, and refused across an imported opening as every book is (`readingOf`): one book of a year, one period.
+ */
 export async function documentJournal(orgId: string, period: BooksPeriod, docType: string | undefined, cap: number) {
   const org = oid(orgId)
+  await readingOf(org, period)
   const days = await daysOf(org, period)
   const rows = await JournalEntry.aggregate([
     { $match: { orgId: org, ...POSTED_BOOKS, date: { $gte: days.from, $lte: days.to }, docType: docType ?? { $exists: true } } },

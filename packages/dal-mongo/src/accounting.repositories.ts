@@ -44,8 +44,20 @@ export class MongoJournalEntryRepository extends MongoRepository<IJournalEntry> 
       .exec() as any
   }
 
+  async importedOpening(orgId: string, at?: Date, opts?: SessionOptions): Promise<{ id: string; date: Date } | null> {
+    const opening = await this.lastOpening(new Types.ObjectId(orgId), at, opts)
+    return opening ? { id: String(opening._id), date: opening.date } : null
+  }
+
+  /** Where a balance at `at` starts: the caller's (`startsAt`), or the last opening at or before `at`, from its instant. */
+  private async startOf(org: Types.ObjectId, at: Date | undefined, startsAt: JournalLineTotalsQuery['startsAt'], opts?: SessionOptions) {
+    if (startsAt !== undefined) return startsAt ? { _id: new Types.ObjectId(startsAt.openingId), from: startsAt.from } : null
+    const opening = await this.lastOpening(org, at, opts)
+    return opening ? { _id: opening._id, from: opening.date } : null
+  }
+
   /** The one place that decides which entries a statement reads. */
-  private async postedIn({ orgId, fiscalPeriodIds, from, to, before, openingAt, turnoverOnly }: JournalLineTotalsQuery, opts?: SessionOptions) {
+  private async postedIn({ orgId, fiscalPeriodIds, from, to, before, startsAt, turnoverOnly }: JournalLineTotalsQuery, opts?: SessionOptions) {
     // ⚠ `orgId` is cast by hand: an aggregation is not cast against the schema, so as a string it
     // matches nothing and the statement comes back empty.
     const org = new Types.ObjectId(orgId)
@@ -53,15 +65,17 @@ export class MongoJournalEntryRepository extends MongoRepository<IJournalEntry> 
     if (fiscalPeriodIds) match.fiscalPeriodId = { $in: ids(fiscalPeriodIds) }
 
     if (before) {
-      // An opening after `before` (its calendar date, east of UTC: `openingAt`) is the reading alone: the range is empty.
-      const opening = await this.lastOpening(org, openingAt ?? before, opts)
-      if (opening) match.$or = [{ _id: opening._id }, { date: { $gte: opening.date, $lt: before } }]
+      // An opening of the period's own first day (its calendar date, after 00:00 there east of UTC) is the reading
+      // alone: the range is empty.
+      const start = await this.startOf(org, before, startsAt, opts)
+      if (start) match.$or = [{ _id: start._id }, { date: { $gte: start.from, $lt: before } }]
       else match.date = { $lt: before }
     } else if (from || fiscalPeriodIds) {
       if (from || to) match.date = { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) }
     } else {
-      const since = (await this.lastOpening(org, to, opts))?.date
-      if (since || to) match.date = { ...(since ? { $gte: since } : {}), ...(to ? { $lte: to } : {}) }
+      const start = await this.startOf(org, to, startsAt, opts)
+      if (start) match.$or = [{ _id: start._id }, { date: { $gte: start.from, ...(to ? { $lte: to } : {}) } }]
+      else if (to) match.date = { $lte: to }
     }
 
     if (turnoverOnly) match.$nor = [IMPORTED_OPENING]

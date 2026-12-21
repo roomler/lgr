@@ -3,7 +3,8 @@ import { getRepos } from '../context.js'
 import { eventBus } from '../events/event-bus.js'
 import { logger } from '../logger/logger.js'
 import { createAuditEntry } from './audit-log.service.js'
-import { voidJournalEntry } from './accounting.service.js'
+import { PeriodClosedError, voidJournalEntry } from './accounting.service.js'
+import { createReversalEntry } from './auto-journal.service.js'
 import { notBeingVoided } from './invoice-payment.js'
 import { inTransaction } from './transaction.js'
 import { enqueuePosting } from './postings/posting.service.js'
@@ -103,13 +104,33 @@ function statusFor(total: number, paid: number): string {
   return paid >= total ? 'paid' : 'partially_paid'
 }
 
-/** Void the ledger entry an automatic payment posted, whatever state it reached. */
+/**
+ * Take back the ledger entry an automatic payment posted, whatever state it reached.
+ *
+ * ⚠ #1459: a posted entry in a closed period is not voided (`voidJournalEntry` refuses it: it would change books someone
+ * closed). It is undone by a reversal dated today instead (`createReversalEntry`), posted, or held as a draft if today's
+ * period is closed too. Once per entry: its posting key is the entry's, so a second retire finds the first reversal.
+ */
 async function retireJournalEntry(entryId: string): Promise<void> {
   const r = getRepos()
   const je: any = await r.journalEntries.findById(entryId)
   if (!je || je.status === 'voided') return
-  if (je.status === 'posted') await voidJournalEntry(entryId)
-  else await r.journalEntries.update(entryId, { status: 'voided' } as any)
+  if (je.status !== 'posted') {
+    await r.journalEntries.update(entryId, { status: 'voided' } as any)
+    return
+  }
+  try {
+    await voidJournalEntry(entryId)
+  } catch (e) {
+    if (!(e instanceof PeriodClosedError)) throw e
+    await createReversalEntry(je.orgId, je, {
+      date: new Date(),
+      description: `Reversal of ${je.entryNumber}: the payment is withdrawn, and its period is closed`,
+      sourceModule: je.sourceModule ?? 'invoicing',
+      sourceId: je.sourceId,
+      createdBy: je.createdBy,
+    }, r, { postingKey: `retired:${entryId}` })
+  }
 }
 
 async function retireAll(payments: any[]): Promise<void> {

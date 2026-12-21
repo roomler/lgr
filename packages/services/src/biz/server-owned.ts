@@ -73,6 +73,20 @@ export const SERVER_OWNED = {
 
 export type OwnedModel = keyof typeof SERVER_OWNED
 
+/**
+ * The fields only the server sets on a model whose controller DECLARES every field a body may carry (Elysia drops the
+ * rest), so it needs no guard: listed so that a body schema that ever names one is caught (`unit/server-owned.test.ts`),
+ * with the controller that stores the body.
+ */
+export const DECLARED_SERVER_OWNED = {
+  // `POST /:id/post` and `/void` set the status and the stamps; the postings make the key and the hash. #1459: an
+  // automatic posting held as a draft says why (`heldBack`), and posting it clears that.
+  JournalEntry: {
+    controller: 'api/src/accounting/controllers/journal.controller.ts',
+    fields: ['status', 'createdBy', 'postedBy', 'postedAt', 'postingKey', 'postingHash', 'heldBack'],
+  },
+} as const satisfies Record<string, { controller: string; fields: readonly string[] }>
+
 const isEmpty = (v: unknown) => v === undefined || v === null || v === ''
 
 /** Whether a body's value says what the server already holds. A body is JSON: ids and dates arrive as strings. */

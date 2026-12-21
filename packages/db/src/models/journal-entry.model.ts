@@ -185,8 +185,26 @@ export interface IJournalEntry extends Document {
    * that would book the same leaves it; one that would book otherwise reverses it and posts anew.
    */
   postingHash?: string
+  /**
+   * #1459: an automatic posting that would have gone into a closed or locked fiscal period or year waits here as a
+   * draft instead, with why (`auto-journal.service.ts#createPostingEntry`): the document it is for is not refused for
+   * it. The journal's banner lists these (`GET /journal/postings`, `held`); posting one by hand clears it.
+   */
+  heldBack?: IJournalEntryHold
   createdAt: Date
   updatedAt: Date
+}
+
+/** Why an automatic posting waits as a draft (#1459). */
+export interface IJournalEntryHold {
+  /** `period_closed`: its period or year is closed. `original_held`: it reverses an entry that is held itself. */
+  code: 'period_closed' | 'original_held'
+  /** In our words, for the accountant. */
+  reason: string
+  /** When it was held. */
+  at: Date
+  /** `original_held`: the entry it reverses, which is posted first (`postJournalEntry`). */
+  originalId?: Types.ObjectId
 }
 
 const journalEntryLineSchema = new Schema<IJournalEntryLine>(
@@ -298,6 +316,15 @@ const journalEntrySchema = new Schema<IJournalEntry>(
     importHash: String,
     postingKey: String,
     postingHash: String,
+    heldBack: {
+      type: new Schema({
+        code: { type: String, required: true, enum: ['period_closed', 'original_held'] },
+        reason: { type: String, required: true },
+        at: { type: Date, required: true },
+        originalId: { type: Schema.Types.ObjectId, ref: 'JournalEntry' },
+      }, { _id: false }),
+      default: undefined,
+    },
   },
   { timestamps: true },
 )

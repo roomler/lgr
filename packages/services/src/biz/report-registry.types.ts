@@ -371,10 +371,11 @@ export class ReportParamError extends Error {
 
 /**
  * A run a handler refuses for what it asks, not for the report (FR-34.6: a supplier dimension for a caller without
- * `bills.view`). The run and export routes answer it as it is: its status and its body.
+ * `bills.view`; #1459: a books period across an imported opening, 422). The run and export routes answer it as it is:
+ * its status and its body.
  */
 export class ReportRefusal extends Error {
-  constructor(readonly refusal: { statusCode: 403; body: { code: string; message: string; [k: string]: unknown } }) {
+  constructor(readonly refusal: { statusCode: 403 | 422; body: { code: string; message: string; [k: string]: unknown } }) {
     super(refusal.body.message)
     this.name = 'ReportRefusal'
   }
