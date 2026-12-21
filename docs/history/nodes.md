@@ -2951,6 +2951,125 @@ air-gapped since keeps its `ServerNode`, and is mailed.
   `unit/follow-org-link`. Mutations: each match check removed, the role's org ignored, the mail's line, the banner's
   old words and the 402's old words each turn their test red.
 
+## The turn, the shell's side (2026-12-20, FR-20 B56, #1287)
+
+The shell asks the hub for its turn (#1416's route) before it installs, so a shop's tills install one at a time and
+never on a till that sells.
+- Fetch once and keep: the manifest asked with `turn=1`; the bytes kept as the candidate and, at a later attempt,
+  verified again rather than downloaded (`install.rs#kept_fetch`).
+- The first question, the notice over the till's window (10 seconds, *Not now*, the shell's own window brought
+  forward, `desktop-ui` `App.vue`), the second question; the installer only on the acknowledgement of `installing`
+  within 50 seconds (`update.rs#take_turn`).
+- No install after a yes: the till carries commands again and keeps `give_back`; any `no` at the second question
+  ends the turn (#1416 review 1, F5).
+- The built wait as a look that holds (`bridge.rs#hold_when_idle`, `begin_command`): new commands answered
+  `till_updating` until the install ends or is called off.
+- `turn-state.json`: the report counter `seq` (every report, the start guard's too), the kept words (`started` at the
+  new version's start, `verdict passed` at its UI, `back` and `started` of the version a crash loop went back to,
+  `give_back`), said at once and every 15 seconds until acknowledged (`main.rs#start_turn_reporter`), and since when
+  a version waits (`updateWait`).
+- The window of `lgr-web`, open and since when, on the heartbeat, every report and both questions, and a report when
+  it opens or closes; `desktop:update` starts the check now.
+- Tests: `update::turn_tests` on doubles of the hub and the till, the bridge's hold, the heartbeat's window, the report's
+  body; eight mutations, each caught.
+
+**Align with #1416's mend 2** (the hub's protocol changed; the coordinator's rulings on the shell's questions):
+- A no at confirm ends the turn, and `turn_held` (any version) waits as `UpdateAction::Wait`: already so, unchanged.
+  A shell of the turn asks the manifest with `turn=1`, so the 204 of a turn held is never its answer.
+- After *Go on without it*: `handing_over` is written before `installing` is said, so a shell that dies after its
+  acknowledgement says `give_back` at its next start and its devices are freed; a kept word is forgotten on its
+  acknowledgement, `acted: false` too (no deadlock).
+- A crash loop's way back says `verdict: back` and then `started` with `backTo` (ruling 2), also when the new version
+  crash-looped before it said `started` (`at_start` reads the start guard's `refused`), and at the start, not at the
+  UI, when it had said it.
+- `desktop:update`'s `by` (ruling 6): `admin` (or none) installs with automatic updates off too, as a press of
+  Install; `turn` only wakes a promise that waits.
+- `passed` without `printerAnswered`, a legacy turn ended at its first counted report, and `till_updating` as text: no
+  change in the shell.
+- Tests: four more `turn_tests` and the socket's `by`; mutations for the go-on (`acted` read, the handover after the
+  word), the way back (`give_back` instead of `back`, the order swapped, no `backTo`, at the UI only) and `by` (admin
+  follows the switch, no `by` read as `turn`, the promise not made the person's, a turn's notice over an admin's
+  request, a turn's notice that checks), each caught.
+- Left: `rollback.rs#Kept::settle` still discards, at the next start, a version fetched in a run (`rollback.rs` is
+  B57's, B59's, B60's and B61's).
+
+**Aligned to the protocol page at `1b0fdc81c`** (#1434's five mends, `docs/architecture/the-turn-protocol.md`, the
+one text the shell is built to; align round 2):
+- The shell keeps a TURN, not a queue of words (`HeldTurn` in `turn-state.json`): its name, version and step
+  (`confirmed` before `installing`, `installing` once acknowledged and before the installer, `started`, `failed`,
+  `going_back`), the installers it started, and whether the hub ended it. Section 6's table (`HeldTurn::next`) gives
+  its word, for a kept turn at the start and for one the hub tells (`own_turn`, `turn_ended`) alike, and no turn is
+  asked while one is kept.
+- The ask says `runs`; `own_turn` and `turn_ended` are kept as told; `runs_version` withdraws the promise.
+- From the second question to its answer no new fiscal command begins (`BridgeState::hold_now`). No answer, `busy` 0
+  or any other HTTP answer asks the first question again at once (an install's) or the second again (a way back's),
+  refusing until an answer.
+- `installing` once per turn, never after a restart or for a told turn; a turn not installed after its yes stays at
+  `confirmed` and says `give_back`. The shell's own refusal is restored at its start from a kept `confirmed`,
+  `installing` or `going_back`, and lifted only on its word's acknowledgement.
+- The shell starts every installer itself (Windows: the verified candidate, `/P /UPDATE /R`, then exits, in place of
+  the plugin's launcher, which gives no process id; macOS: this process, which the plugin replaces in place), and keeps
+  the installer's file before the spawn and its process id and start time after it, the crash loop's way back too. A
+  word that ends a turn waits until the shell KNOWS no installer of it runs (`no_installer_runs`, `install::procs`:
+  the process by id and start time and the ones it started; before an id, a boot since, or no process from the
+  installer's file nor `uninstall.exe`).
+- The way back after `failed` asks its own second question when the till is free (`take_way_back`), keeps
+  `going_back` before it goes, and never goes back under a turn the hub ended.
+- A crash loop's way back says only `verdict: back` (the page no longer has `started` after it). `by`, `seq`, the
+  window and `till_updating` as built in round 1.
+- The question's wait is the page's 10 s; a first question with no answer is asked again after 10 s.
+- `shell_ready` keeps a newer candidate waiting for its turn instead of settling it (`main.rs`, B57's note), so fetch
+  once holds across starts.
+- Tests: `turn_tests` rewritten by section (32), `bridge` `hold_now`; mutations: `installing` said twice, a new turn
+  asked while an ended one is held, the word (and so the refusal's end) decided before the installer is known ended,
+  no refusal during the second question, each caught.
+
+**Mend 1 after review** (#1418, the coordinator's eight rulings):
+- Fail closed on the disk (ruling 1): `change_turn_at` says whether the state is on disk (written to a temporary file,
+  `sync_all`, renamed, read back equal); `keep_turn`, `acknowledged` and `going_back` return a result, and no
+  installer starts unless its step (and, before a spawn, its file) is on disk: a `confirmed` not kept is a yes not
+  heard (the first question again after 10 s, still refusing), an `installing` not kept starts nothing and leaves the
+  kept `confirmed` refusing. A `confirmed` with an installer's file or process kept on it is read as `installing`: its
+  word waits for the look.
+- A way back that cannot be made (row 44, ruling 2) still asks its second question, only to learn the turn's state:
+  `turn_ended` or `stale` end the turn here (its word once no installer runs, then dropped), a yes keeps `going_back`,
+  installs nothing and asks again at the next tick, so the admin's End and Release reach the shell. *Not now* on its
+  notice sets `way_back_after`; "cannot be made" is logged once.
+- After a yes in one go, a 404 to the first question is no answer (ruling 3), never "no turn".
+- The boot rule (rulings 4, 6): the boot time is kept at each stamp of the turn (its step kept, an installer's file
+  kept before a spawn, the start guard's too) and a boot since is a later boot past 60 s; it holds for a told turn and
+  on every OS, and decides when a kept process cannot be read. A child of a kept installer counts only when created
+  after it, and before a process that now holds its id.
+- A told turn at `failed` / `going_back` also looks for its way back's installer, `last-good_<X>…` (ruling 5).
+- The installer is given `/P /UPDATE /R /ARGS <the shell's arguments>`, escaped as the plugin did, and the candidate
+  file is held open sharing reads only from its proof to its spawn (ruling 7).
+- Tests: `turn_tests` +7 (the disk, a kept installer under `confirmed`, the way back that cannot be made, the 404,
+  the told boot, the kept boot, the way back's installer) and `install::tests` +3 (the child's window, the arguments,
+  the pinned file on Windows); mutations for rulings 1 (three), 2 (two), 3, 4, 5 and 6, each caught.
+
+**Mend 2 after review** (2026-12-21, #1418, review 2 held it; the coordinator's five rulings):
+- A way back that cannot run never asks its second question (ruling 1). Mend 1's repeat sent a yes every tick, and
+  each yes moved the hub's `lastWordAt`, from which End counts its 15 minutes: End was refused (`turn_not_quiet`) for
+  good, so neither End nor Release could free the till. Now a kept installer that cannot be made skips the notice and
+  the second question at `failed` and `going_back`, and a yes that then did not start (`Failed`) or was not kept
+  (`NotKept`) marks the turn stuck (`way_back_stuck`, on disk and in the process). Such a turn asks the FIRST question
+  every 60 s (`learn_turn`) with the version it runs, which can never be a yes and moves nothing: `own_turn` = still
+  held, nothing said; `turn_ended`, `runs_version` or `not_offered` = ended here through `hub_ended`. The `Failed`
+  error is logged once. This replaces mend 1's ruling 2.
+- A boot is proven by the uptime (ruling 2): each stamp keeps `uptime` (`GetTickCount64`, `/proc/uptime`, macOS
+  `CLOCK_MONOTONIC`), and a boot since is an uptime now below it. Mend 1's boot time was `now − uptime`, which a
+  step of the wall clock moved; no wall-clock rule is kept beside it.
+- A turn of step `unknown` (or `failed`/`going_back` told without `backTo`) looks for any `last-good_*` and
+  `candidate_*` installer by name (ruling 3, `procs::name_matches`).
+- The macOS install fails closed: `keep_installer` returns a result and stamps the turn (its uptime), and the
+  in-process install does not start when it is not on disk; on Windows an installer's id not kept after its spawn is
+  logged once (ruling 4).
+- `NotKept` at `failed` sets `way_back_after` (ruling 5).
+- Tests: `turn_tests` +4, -2 (the way back that cannot run learns from the first question; a yes that cannot act is
+  never asked again; End reached against a double that keeps `lastWordAt` by the hub's rule; the clock step) and
+  `install::tests` +3 (any kept installer's name, the uptime's reading, `keep_installer`'s stamp and result);
+  mutations for rulings 1 (two), 2, 3 and 5, each caught.
+
 ## A PIN set at a server goes up (2026-12-21, FR-20.40, B39, #1108)
 
 FR-20.40 lets a person set their till PIN where they stand: on their lgrai.app account, or at the linked server signed
