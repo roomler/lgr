@@ -23,6 +23,7 @@ function form(over: Partial<OrgSaveForm> = {}): OrgSaveForm {
     vatEnabled: true, vatRates: vatRowsOf(ROWS, 20),
     defaultCostingMethod: 'wac', allowNegativeStock: false,
     cashRegister: {}, requireConnectedDevice: true, autoCloseEnabled: false, autoCloseTime: '21:00',
+    deliveryRequiredPaymentMethods: ['bank_transfer'],
     digestEnabled: false, digestHour: 7, digestLocale: '', digestRecipients: [], digestSections: {},
     ...over,
   }
@@ -101,6 +102,11 @@ describe('the body of the save', () => {
     expect(orgSavePayload(form({ representative: '  Ivan Petrov ', placeOfIssue: '   ', activityCode: ' 47.52' }))).toMatchObject({
       representative: 'Ivan Petrov', placeOfIssue: '', activityCode: '47.52',
     })
+  })
+
+  it('sends the payment methods that require delivery whole, and none as an empty list (FR-35 R6)', () => {
+    expect(orgSavePayload(form({ deliveryRequiredPaymentMethods: ['bank_transfer', 'card'] })).settings.invoicing).toEqual({ deliveryRequiredPaymentMethods: ['bank_transfer', 'card'] })
+    expect(orgSavePayload(form({ deliveryRequiredPaymentMethods: [] })).settings.invoicing).toEqual({ deliveryRequiredPaymentMethods: [] })
   })
 
   it('sends the automatic close\'s time only when it is one (FR-9.11): a cleared field never fails the whole save', () => {

@@ -69,6 +69,11 @@ export interface OrgSaveForm {
   /** FR-9.11 (#1349): the close of a session somebody forgot, at `autoCloseTime` (`HH:MM`) of the org's day. */
   autoCloseEnabled: boolean
   autoCloseTime: string
+  /**
+   * FR-35 R6: the payment methods whose documents must be delivered, as the page shows them (the org's, else the
+   * default, bank transfer). Sent whole: the list replaces the stored one, and `[]` names none.
+   */
+  deliveryRequiredPaymentMethods: string[]
   digestEnabled: boolean
   digestHour: number
   digestLocale: string
@@ -137,6 +142,7 @@ export function orgSavePayload(form: OrgSaveForm) {
         // the stored time stays, and the server's default stands where there is none.
         autoClose: { enabled: form.autoCloseEnabled, ...(AUTO_CLOSE_TIME.test(form.autoCloseTime ?? '') ? { time: form.autoCloseTime } : {}) },
       },
+      invoicing: { deliveryRequiredPaymentMethods: [...form.deliveryRequiredPaymentMethods] },
       // FR-11.1 (#21). The route writes each value sent to its own path, so the sections this page has no
       // switch for (Backups, the server's own) stay as they are stored.
       dailyDigest: {
