@@ -302,8 +302,9 @@ fn shell_ready(app: AppHandle, route: Option<String>) {
     // record a crash-looping version as the one to roll back TO.
     let running = app.package_info().version.to_string();
     update::change_state(&app, |s| s.mark_started(&running));
-    // B56: the version reached its UI: the verdict of the install under a turn that brought it.
-    update::change_turn(&app, |t| t.at_ui(&running, update::now_unix()));
+    // B56: the version reached its UI: the check of the turn that brought it (B57's is the printer's),
+    // and its verdict follows once `started` is acknowledged (the protocol's section 6).
+    update::change_turn(&app, |t| t.at_ui(&running));
     update::say_now();
 
     // lgr#999 — and the installer it was installed from is the way back from now on.
@@ -315,7 +316,17 @@ fn shell_ready(app: AppHandle, route: Option<String>) {
     }
     let (Some(tail), Ok(dir)) = (install::rollback_tail(), paths::local_dir(&app)) else { return };
     let logger = &app.state::<AppState>().logger;
-    match rollback::Kept::new(dir, tail).settle(&running) {
+    let kept = rollback::Kept::new(dir, tail);
+    // ⚠ B56 (fetch once and keep): a newer version fetched and kept, which waits for its turn, is no
+    // installer of this one. It stays the candidate; only an install of it, or a crash loop's refusal
+    // of it, settles it.
+    if let Some(c) = kept.find(rollback::Role::Candidate) {
+        if update::is_upgrade(&running, &c.version) && !update::load_state(&app).refuses(&c.version) {
+            logger.info(&format!("update: {} is kept, fetched and waiting for its turn", c.version));
+            return;
+        }
+    }
+    match kept.settle(&running) {
         rollback::Settled::Nothing => {}
         rollback::Settled::Promoted(v) => {
             logger.info(&format!("update: {v} reached the UI; its installer is kept as the way back from the next update"))
@@ -526,8 +537,12 @@ fn report_extras(app: &AppHandle) -> update::ReportExtras {
     let now = update::now_unix();
     let logger = &app.state::<AppState>().logger;
     update::change_turn(app, |t| {
-        for w in t.drop_stale(now) {
-            logger.warn(&format!("update: the hub never acknowledged {:?} of turn {}; it is no longer said", w.step, w.turn));
+        // The protocol's section 5: a word never acknowledged may be given up after a day.
+        if let Some(w) = t.drop_stale(now) {
+            logger.warn(&format!("update: the hub never acknowledged {:?} of turn {} in a day; it is no longer said", w.step, w.turn));
+            if !t.refuses() {
+                app.state::<AppState>().bridge.release_hold();
+            }
         }
         update::ReportExtras {
             seq: t.next_seq(),
@@ -539,14 +554,83 @@ fn report_extras(app: &AppHandle) -> update::ReportExtras {
 }
 
 /// B56: the hub's answer to the word a report carried. A word is forgotten only when the hub
-/// acknowledges that very word; until then it is said again every 15 seconds.
+/// acknowledges that very word; until then it is said again every 15 seconds. Its acknowledgement
+/// lifts the shell's own refusal (the protocol's section 4) and, once the turn's last word is had,
+/// lets the till ask for a turn again (section 6).
 fn heard_word(app: &AppHandle, said: Option<&update::TurnWord>, answer: Option<&update::WordAck>) {
     let (Some(word), Some(ack)) = (said, answer) else { return };
     let logger = &app.state::<AppState>().logger;
-    if update::change_turn(app, |t| t.heard(ack)) {
-        logger.info(&format!("presence: the hub has {:?} of turn {} (acted: {})", word.step, word.turn, ack.acted));
-    } else {
+    let (heard, refuses) = update::change_turn(app, |t| (t.heard(word, ack), t.refuses()));
+    if heard == update::Heard::Not {
         logger.warn(&format!("presence: the hub did not acknowledge {:?} of turn {}; it is said again", word.step, word.turn));
+        return;
+    }
+    logger.info(&format!("presence: the hub has {:?} of turn {} (acted: {})", word.step, word.turn, ack.acted));
+    if !refuses {
+        app.state::<AppState>().bridge.release_hold();
+    }
+    if heard == update::Heard::Done {
+        logger.info(&format!("update: turn {} is over here; the till may ask for a turn again", word.turn));
+        update::check_now(update::UpdateBy::Turn);
+    } else {
+        update::say_now();
+    }
+}
+
+/// B56 (the protocol's section 6): what the shell does now for the turn it keeps, by its step, the
+/// version it runs, and whether it KNOWS that no installer of the turn runs or can still start.
+fn decide_turn(app: &AppHandle) -> update::Next {
+    let running = app.package_info().version.to_string();
+    let refused = update::load_state(app).refused;
+    let uninstaller = install::procs::uninstaller();
+    update::change_turn(app, |t| {
+        t.decide(
+            &running,
+            &refused,
+            |h| {
+                let suffix = install::platform().and_then(|p| install::artifact_suffix(p, &h.version));
+                update::no_installer_runs(h, &install::procs::Here, uninstaller.as_deref(), suffix.as_deref())
+            },
+            update::now_unix(),
+        )
+    })
+}
+
+/// B56 (the protocol's section 3): a turn kept at `failed`, or at `going_back` once no earlier
+/// installer of its way back runs, asks the way back's second question when the till is free.
+fn way_back_tick(app: &AppHandle) {
+    if update::TURN_IN_HAND.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let Some(h) = update::change_turn(app, |t| t.held.clone()) else { return };
+    if h.word.is_some() || h.hub_ended || !matches!(h.step, update::HeldStep::Failed | update::HeldStep::GoingBack) {
+        return;
+    }
+    if h.way_back_after.is_some_and(|at| update::now_unix() < at) {
+        return;
+    }
+    let st = app.state::<AppState>();
+    // Free: no sale or storno in hand, as the shell can see one (its devices' commands).
+    if st.bridge.till_state() != update::TillState::Idle || st.bridge.is_busy() {
+        return;
+    }
+    if decide_turn(app) != update::Next::WayBack {
+        return;
+    }
+    let back_to = h.back_to.clone().unwrap_or_else(|| update::load_state(app).last_known_good);
+    let Ok(dir) = paths::local_dir(app) else { return };
+    let _in_hand = update::InHand::take();
+    let server = settings::load(app).server_url;
+    let running = app.package_info().version.to_string();
+    let till = install::TillHere::for_way_back(app, &h.version);
+    let hub = install::HubHere { server_url: &server, version: &running, dir };
+    let out = update::take_way_back(&hub, &till, &h, &back_to);
+    match out {
+        update::WayBack::Failed(e) => st.logger.error(&format!(
+            "update: the way back of turn {} to {back_to} did not start ({e}); the till stays refused until a person acts",
+            h.turn
+        )),
+        other => st.logger.info(&format!("update: the way back of turn {} to {back_to}: {other:?}", h.turn)),
     }
 }
 
@@ -560,13 +644,18 @@ fn start_turn_reporter(app: &AppHandle) {
         let mut said: Option<std::time::Instant> = None;
         while !stop.load(std::sync::atomic::Ordering::SeqCst) {
             let window_moved = presence::set_window(handle.get_webview_window(web::WEB_LABEL).is_some());
-            let kept = update::change_turn(&handle, |t| t.word_to_say().is_some());
+            let kept = update::change_turn(&handle, |t| t.held.is_some());
             let now = update::take_say_now();
-            let due = kept && (now || update::say_due(said.map(|t| t.elapsed().as_secs())));
-            if stored_registered() && (window_moved || due) {
-                if kept {
-                    said = Some(std::time::Instant::now());
-                }
+            // ⚠ Not while the turn is in hand (a question, the notice, `installing`): a `confirmed`
+            // kept a moment ago is not given back before its `installing` is said.
+            let in_hand = update::TURN_IN_HAND.load(std::sync::atomic::Ordering::SeqCst);
+            let due = kept && !in_hand && (now || update::say_due(said.map(|t| t.elapsed().as_secs())));
+            // Section 6: the word decided, or looked for again (nothing until it is known).
+            let word = due && matches!(decide_turn(&handle), update::Next::Say(_));
+            if due {
+                said = Some(std::time::Instant::now());
+            }
+            if stored_registered() && (window_moved || word) {
                 let url = settings::load(&handle).server_url;
                 let version = handle.package_info().version.to_string();
                 let extras = report_extras(&handle);
@@ -666,6 +755,7 @@ fn start_auto_update(app: &AppHandle) {
                 handle.state::<AppState>().pending.ask_now(by);
             }
             if stored_registered() {
+                way_back_tick(&handle);
                 keep_promise(&handle, enabled, started.elapsed().as_secs());
                 let due = update::checks_now(asked)
                     || update::auto_check_due(enabled, started.elapsed().as_secs(), last.map(|t| t.elapsed().as_secs()));
@@ -742,8 +832,8 @@ fn keep_promise(app: &AppHandle, auto_enabled: bool, secs_since_start: u64) {
     let till = st.bridge.till_state();
     let in_flight = st.bridge.is_busy();
     let (p, v) = (req.origin.log_prefix(), req.version.as_str());
-    let word_kept = update::change_turn(app, |t| t.word_to_say().is_some());
-    match update::request_step(&req, now, secs_since_start, till, in_flight, auto_enabled, word_kept) {
+    let turn_kept = update::change_turn(app, |t| t.held.is_some());
+    match update::request_step(&req, now, secs_since_start, till, in_flight, auto_enabled, turn_kept) {
         update::RequestStep::Wait => {}
         update::RequestStep::Withdraw(reason) => {
             st.pending.withdraw(v, reason, now);
@@ -2102,12 +2192,25 @@ fn main() {
             // FR-14.28 / lgr#999 — the crash-loop count is the start guard's, at the top of `main()`
             // (`start_guard`), and cleared at `shell_ready`.
 
-            // B56 (#1287): the words an install under a turn left to say: `started`, the turn given
-            // back when the install did not take, or `back` and then `started` of this version when a
-            // crash loop rolled the new one back (`refused`, set by the start guard above).
+            // B56 (#1287, the protocol's section 4): a turn kept at `confirmed`, `installing` or
+            // `going_back` (or one the hub ended while it refused) restores the shell's own refusal,
+            // BEFORE a bridge opens, until its word is acknowledged. Its word is the turn's reporter's
+            // (section 6), said once the shell knows that no installer of it runs.
             let running = handle.package_info().version.to_string();
-            let refused = update::load_state(&handle).refused;
-            update::change_turn(&handle, |t| t.at_start(&running, &refused, update::now_unix()));
+            let kept = update::change_turn(&handle, |t| {
+                t.at_start(&running);
+                t.held.as_ref().map(|h| (h.turn.clone(), h.step, t.refuses()))
+            });
+            if let Some((turn, step, refuses)) = kept {
+                let st = handle.state::<AppState>();
+                if refuses {
+                    st.bridge.hold_now();
+                }
+                st.logger.info(&format!(
+                    "update: turn {turn} is kept at {step:?}{}",
+                    if refuses { "; new fiscal commands are refused until its word is acknowledged" } else { "" }
+                ));
+            }
 
             start_registered_services(&handle);
             start_auto_update(&handle);
@@ -2407,12 +2510,27 @@ fn start_guard_inner() {
             logger.error(&format!(
                 "update: {running} crash-looped ({starts} starts in a row without the UI); going back to {fallback} with its kept installer (lgr#999)"
             ));
+            // B56 (the protocol's section 6): a turn kept here keeps this installer too, its file before
+            // the spawn and its process right after, so the version gone back to knows when it ended.
+            let turn_file = update::turn_path(&dir);
+            let turn = update::read_turn(&turn_file).held.map(|h| h.turn);
+            if let (Some(turn), Some(k)) = (&turn, &to_run) {
+                let file = k.installer.display().to_string();
+                update::change_turn_at(&turn_file, |t| {
+                    if let Some(h) = t.held.as_mut().filter(|h| &h.turn == turn) {
+                        h.installer_paths.push(file);
+                    }
+                });
+            }
             let started = match &to_run {
                 Some(k) => rollback::run_installer(&k.installer),
                 None => Err("installer_not_started: none was verified".into()),
             };
             match started {
                 Ok(pid) => {
+                    if let Some(turn) = &turn {
+                        install::keep_installer(&turn_file, turn, install::procs::identify(pid));
+                    }
                     logger.warn(&format!(
                         "update: the installer of {fallback} is running (pid {pid}, {}); exiting for it",
                         rollback::INSTALLER_ARGS.join(" ")

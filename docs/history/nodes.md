@@ -2936,3 +2936,34 @@ never on a till that sells.
   request, a turn's notice that checks), each caught.
 - Left: `rollback.rs#Kept::settle` still discards, at the next start, a version fetched in a run (`rollback.rs` is
   B57's, B59's, B60's and B61's).
+
+**Aligned to the protocol page at `1b0fdc81c`** (#1434's five mends, `docs/architecture/the-turn-protocol.md`, the
+one text the shell is built to; align round 2):
+- The shell keeps a TURN, not a queue of words (`HeldTurn` in `turn-state.json`): its name, version and step
+  (`confirmed` before `installing`, `installing` once acknowledged and before the installer, `started`, `failed`,
+  `going_back`), the installers it started, and whether the hub ended it. Section 6's table (`HeldTurn::next`) gives
+  its word, for a kept turn at the start and for one the hub tells (`own_turn`, `turn_ended`) alike, and no turn is
+  asked while one is kept.
+- The ask says `runs`; `own_turn` and `turn_ended` are kept as told; `runs_version` withdraws the promise.
+- From the second question to its answer no new fiscal command begins (`BridgeState::hold_now`). No answer, `busy` 0
+  or any other HTTP answer asks the first question again at once (an install's) or the second again (a way back's),
+  refusing until an answer.
+- `installing` once per turn, never after a restart or for a told turn; a turn not installed after its yes stays at
+  `confirmed` and says `give_back`. The shell's own refusal is restored at its start from a kept `confirmed`,
+  `installing` or `going_back`, and lifted only on its word's acknowledgement.
+- The shell starts every installer itself (Windows: the verified candidate, `/P /UPDATE /R`, then exits, in place of
+  the plugin's launcher, which gives no process id; macOS: this process, which the plugin replaces in place), and keeps
+  the installer's file before the spawn and its process id and start time after it, the crash loop's way back too. A
+  word that ends a turn waits until the shell KNOWS no installer of it runs (`no_installer_runs`, `install::procs`:
+  the process by id and start time and the ones it started; before an id, a boot since, or no process from the
+  installer's file nor `uninstall.exe`).
+- The way back after `failed` asks its own second question when the till is free (`take_way_back`), keeps
+  `going_back` before it goes, and never goes back under a turn the hub ended.
+- A crash loop's way back says only `verdict: back` (the page no longer has `started` after it). `by`, `seq`, the
+  window and `till_updating` as built in round 1.
+- The question's wait is the page's 10 s; a first question with no answer is asked again after 10 s.
+- `shell_ready` keeps a newer candidate waiting for its turn instead of settling it (`main.rs`, B57's note), so fetch
+  once holds across starts.
+- Tests: `turn_tests` rewritten by section (32), `bridge` `hold_now`; mutations: `installing` said twice, a new turn
+  asked while an ended one is held, the word (and so the refusal's end) decided before the installer is known ended,
+  no refusal during the second question, each caught.

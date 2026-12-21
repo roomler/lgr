@@ -519,6 +519,11 @@ pub fn install(
         return Err("managed".into());
     }
 
+    // B56 (the protocol's section 6): no new turn while one is kept, so nothing is fetched for one.
+    if crate::update::change_turn(app, |t| t.held.is_some()) {
+        return Ok(crate::update::TurnOutcome::Waits { reason: "turn_kept".into(), retry_after_secs: crate::update::SAY_AGAIN_SECS });
+    }
+
     let token = crate::enroll::mint_token(server_url).map_err(|e| e.to_string())?;
     // B56: `turn=1` says this shell asks for its turn before it installs. Without it the hub takes it
     // for a shell from before the turn, and this very request would take the turn for it (row 71).
@@ -627,7 +632,10 @@ pub fn install(
         handover: std::cell::RefCell::new(Some((update, bytes, unkept))),
         log,
     };
+    // The turn's reporter decides no word while the turn is in hand here (`update::TURN_IN_HAND`).
+    let in_hand = crate::update::InHand::take();
     let outcome = crate::update::take_turn(&HubHere { server_url, version: &running, dir: scratch.clone() }, &till, version)?;
+    drop(in_hand);
     if outcome != crate::update::TurnOutcome::NoTurn {
         return Ok(outcome);
     }
@@ -641,7 +649,7 @@ pub fn install(
         return Err(crate::update::FISCAL_COMMAND_IN_FLIGHT.into());
     }
     let (update, bytes, unkept) = till.handover.take().ok_or("install_in_progress")?;
-    hand_over(app, update, bytes, unkept, version, log).map(|()| crate::update::TurnOutcome::Installed)
+    hand_over(app, None, update, bytes, unkept, version, log).map(|()| crate::update::TurnOutcome::Installed)
 }
 
 /// B56: the bytes of `version` fetched before and kept (`candidate_<version>…`), if they are there.
@@ -655,15 +663,16 @@ fn kept_fetch(dir: &std::path::Path, target: &str, version: &str) -> Option<Vec<
 }
 
 /// The hub, as the turn asks it: `POST /turn`, and a word on `PUT /self`.
-struct HubHere<'a> {
-    server_url: &'a str,
-    version: &'a str,
+pub struct HubHere<'a> {
+    pub server_url: &'a str,
+    pub version: &'a str,
     /// Where the report counter is kept.
-    dir: std::path::PathBuf,
+    pub dir: std::path::PathBuf,
 }
 
-/// The questions' own deadline: the notice waits on them, and a till waits on the notice.
-const QUESTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+/// The waits table: the shell waits 10 seconds for an answer to a question (its credential minted
+/// before, on its own deadline).
+const QUESTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(crate::update::QUESTION_SECS);
 
 impl crate::update::TurnHub for HubHere<'_> {
     fn ask(&self, q: &crate::update::Question) -> Result<crate::update::TurnAnswer, String> {
@@ -700,17 +709,40 @@ impl crate::update::TurnHub for HubHere<'_> {
 type Handover = (tauri_plugin_updater::Update, Vec<u8>, Option<crate::update::RecoveryReport>);
 
 /// The till, as the turn uses it.
-struct TillHere<'a> {
-    app: &'a tauri::AppHandle,
-    version: &'a str,
+pub struct TillHere<'a> {
+    pub app: &'a tauri::AppHandle,
+    pub version: &'a str,
     way_back: bool,
     handover: std::cell::RefCell<Option<Handover>>,
-    log: &'static str,
+    pub log: &'static str,
+}
+
+impl<'a> TillHere<'a> {
+    /// The till for a way back (section 3): nothing to hand over but the kept installer.
+    pub fn for_way_back(app: &'a tauri::AppHandle, version: &'a str) -> Self {
+        Self { app, version, way_back: true, handover: std::cell::RefCell::new(None), log: "update" }
+    }
+
+    fn change_held(&self, turn: &str, change: impl FnOnce(&mut crate::update::HeldTurn)) {
+        crate::update::change_turn(self.app, |t| {
+            if let Some(h) = t.held.as_mut().filter(|h| h.turn == turn) {
+                change(h);
+            }
+        });
+    }
+
+    fn info(&self, msg: &str) {
+        self.app.state::<crate::AppState>().logger.info(&format!("{}: {msg}", self.log));
+    }
 }
 
 impl crate::update::TurnTill for TillHere<'_> {
-    fn word_kept(&self) -> bool {
-        crate::update::change_turn(self.app, |t| t.word_to_say().is_some())
+    fn held(&self) -> Option<crate::update::HeldTurn> {
+        crate::update::change_turn(self.app, |t| t.held.clone())
+    }
+
+    fn runs(&self) -> String {
+        self.app.package_info().version.to_string()
     }
 
     fn window(&self) -> Option<crate::update::WindowWord> {
@@ -733,50 +765,192 @@ impl crate::update::TurnTill for TillHere<'_> {
         }
         let go = crate::update::NOTICE.wait(crate::update::NOTICE_SECS);
         let _ = self.app.emit_to("main", "shell:update-notice-end", go);
-        let st = self.app.state::<crate::AppState>();
-        st.logger.info(&format!("{}: the notice for {version} {}", self.log, if go { "ran out: asking again" } else { "was put off: Not now" }));
+        self.info(&format!("the notice for {version} {}", if go { "ran out: asking again" } else { "was put off: Not now" }));
         go
+    }
+
+    fn refuse_sales(&self) {
+        self.app.state::<crate::AppState>().bridge.hold_now();
+        self.info("the second question is asked: no new fiscal command begins until its answer");
+    }
+
+    fn lift_sales(&self) {
+        // ⚠ Never while the turn kept refuses (section 4): that refusal ends only with its word.
+        if crate::update::change_turn(self.app, |t| t.refuses()) {
+            return;
+        }
+        self.app.state::<crate::AppState>().bridge.release_hold();
+        self.info("the till carries fiscal commands again");
     }
 
     fn hold_when_idle(&self) -> bool {
         let held = self.app.state::<crate::AppState>().bridge.hold_when_idle(crate::bridge::EXIT_WAIT);
         if held {
-            self.app.state::<crate::AppState>().logger.info(&format!("{}: the till is updating: new fiscal commands are refused", self.log));
+            self.info("the till is updating: new fiscal commands are refused");
         }
         held
     }
 
-    fn release(&self) {
-        self.app.state::<crate::AppState>().bridge.release_hold();
-        self.app.state::<crate::AppState>().logger.info(&format!("{}: the till carries fiscal commands again", self.log));
-    }
-
-    fn keep(&self, word: crate::update::TurnWord) {
-        self.app.state::<crate::AppState>().logger.info(&format!("{}: kept until the hub has it: {:?} of turn {}", self.log, word.step, word.turn));
-        let now = crate::update::now_unix();
-        crate::update::change_turn(self.app, |t| t.keep(word, now));
-        // Said at once, then every 15 seconds until acknowledged (`main.rs`, the turn's reporter).
+    fn keep_turn(&self, held: crate::update::HeldTurn) {
+        self.info(&format!("turn {} of {} kept at {:?}", held.turn, held.version, held.step));
+        crate::update::change_turn(self.app, |t| t.held = Some(held));
+        // Its word, if it has one now, at once rather than at the next 15 seconds.
         crate::update::say_now();
     }
 
-    fn handing_over(&self, turn: &str, version: &str) {
-        let held = crate::update::Held { turn: turn.to_string(), version: version.to_string() };
-        crate::update::change_turn(self.app, |t| t.installing = Some(held));
+    fn acknowledged(&self, turn: &str) {
+        let now = crate::update::now_unix();
+        self.change_held(turn, |h| {
+            h.step = crate::update::HeldStep::Installing;
+            h.since = now;
+        });
+        self.info(&format!("installing is acknowledged for turn {turn}, and kept"));
     }
 
-    fn handover_failed(&self) {
-        crate::update::change_turn(self.app, |t| t.installing = None);
-    }
-
-    fn install(&self) -> Result<(), String> {
+    fn install(&self, turn: &str) -> Result<(), String> {
         let (update, bytes, unkept) = self.handover.borrow_mut().take().ok_or("install_in_progress")?;
-        hand_over(self.app, update, bytes, unkept, self.version, self.log)
+        hand_over(self.app, Some(turn), update, bytes, unkept, self.version, self.log)
+    }
+
+    fn install_not_started(&self, turn: &str) {
+        self.change_held(turn, |h| {
+            h.step = crate::update::HeldStep::Confirmed;
+            h.installers.clear();
+        });
+        crate::update::say_now();
+    }
+
+    fn pause(&self, secs: u64) -> bool {
+        let stop = self.app.state::<crate::AppState>().stop.clone();
+        for _ in 0..secs.max(1) * 10 {
+            if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                return false;
+            }
+            if secs == 0 {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        !stop.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn can_go_back(&self, back_to: &str) -> bool {
+        match way_back_installer(self.app, back_to) {
+            Ok(_) => true,
+            Err(e) => {
+                self.app
+                    .state::<crate::AppState>()
+                    .logger
+                    .warn(&format!("{}: the way back to {back_to} cannot be made ({e}); its second question is not asked", self.log));
+                false
+            }
+        }
+    }
+
+    fn going_back(&self, turn: &str) {
+        let now = crate::update::now_unix();
+        self.change_held(turn, |h| {
+            h.step = crate::update::HeldStep::GoingBack;
+            h.since = now;
+            h.way_back_after = None;
+        });
+        self.info(&format!("the way back's yes for turn {turn}, kept"));
+    }
+
+    fn go_back(&self, turn: &str, back_to: &str) -> Result<(), String> {
+        let (installer, _) = way_back_installer(self.app, back_to)?;
+        crate::RESTARTING.store(true, std::sync::atomic::Ordering::SeqCst);
+        let dir = crate::paths::local_dir(self.app)?;
+        match spawn_installer(&dir, Some(turn), &installer) {
+            Ok(run) => {
+                self.info(&format!("the installer of {back_to} runs (pid {}) for turn {turn}: exiting for it", run.pid));
+                std::process::exit(0);
+            }
+            Err(e) => {
+                crate::RESTARTING.store(false, std::sync::atomic::Ordering::SeqCst);
+                Err(e)
+            }
+        }
+    }
+
+    fn hub_ended(&self, turn: &str) {
+        self.change_held(turn, |h| h.hub_ended = true);
+        self.info(&format!("the hub ended turn {turn}: it is kept, and its word said once no installer of it runs"));
+        crate::update::say_now();
+    }
+
+    fn way_back_later(&self, turn: &str, secs: u64) {
+        let at = crate::update::now_unix() + secs as i64;
+        self.change_held(turn, |h| h.way_back_after = Some(at));
     }
 }
 
+/// The kept installer of `back_to`, proven exactly as an update is, on the very file (row 44).
+fn way_back_installer(app: &tauri::AppHandle, back_to: &str) -> Result<(std::path::PathBuf, String), String> {
+    let tail = rollback_tail().ok_or("no_way_back_here")?;
+    let dir = crate::paths::local_dir(app)?;
+    let kept = crate::rollback::Kept::new(dir.clone(), tail);
+    let k = crate::rollback::verified_for_rollback(&kept, back_to, &Pinned { scratch: dir }).map_err(|e| format!("{e:?}"))?;
+    Ok((k.installer, k.version))
+}
+
+/// The NSIS installer's flags for an update the shell starts: passive (`tauri.conf.json`'s
+/// `updater.windows.installMode`, as the plugin ran it), over the installed app, and the app started
+/// again once installed (`rollback::INSTALLER_ARGS`'s notes hold).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const INSTALL_ARGS: [&str; 3] = ["/P", "/UPDATE", "/R"];
+
+/// Section 6: the shell starts every installer itself. The file it runs from is kept on the turn
+/// BEFORE the spawn (the window before its id), its process id and start time right AFTER it.
+///
+/// ⚠ Never elevated (`CreateProcess`, as `rollback::run_installer` notes).
+pub fn spawn_installer(dir: &std::path::Path, turn: Option<&str>, installer: &std::path::Path) -> Result<crate::update::InstallerRun, String> {
+    let path = turn_path_of(dir);
+    let file = installer.display().to_string();
+    if let Some(turn) = turn {
+        crate::update::change_turn_at(&path, |t| {
+            if let Some(h) = t.held.as_mut().filter(|h| h.turn == turn) {
+                if !h.installer_paths.contains(&file) {
+                    h.installer_paths.push(file.clone());
+                }
+            }
+        });
+    }
+    let args: &[&str] = if cfg!(windows) { &INSTALL_ARGS } else { &[] };
+    let child = std::process::Command::new(installer)
+        .args(args)
+        .spawn()
+        .map_err(|e| format!("installer_not_started: {e}"))?;
+    let run = procs::identify(child.id());
+    if let Some(turn) = turn {
+        keep_installer(&path, turn, run.clone());
+    }
+    drop(child);
+    Ok(run)
+}
+
+/// Keep an installer's identity on the turn `turn` kept in the turn file at `path`.
+pub fn keep_installer(path: &std::path::Path, turn: &str, run: crate::update::InstallerRun) {
+    crate::update::change_turn_at(path, |t| {
+        if let Some(h) = t.held.as_mut().filter(|h| h.turn == turn) {
+            h.installers.push(run);
+        }
+    });
+}
+
+fn turn_path_of(dir: &std::path::Path) -> std::path::PathBuf {
+    crate::update::turn_path(dir)
+}
+
 /// The installer, with what an install owes the hub written first. On Windows a success never returns.
+///
+/// B56 (section 6): the shell starts the installer itself, never through the plugin's launcher, which
+/// exits without saying the installer's process id. On Windows the verified candidate file is spawned
+/// (`spawn_installer`) and the shell exits for it; on macOS the plugin replaces the app in place in
+/// THIS process, so the installer's identity is this process's, kept before it starts.
 fn hand_over(
     app: &tauri::AppHandle,
+    turn: Option<&str>,
     update: tauri_plugin_updater::Update,
     bytes: Vec<u8>,
     unkept: Option<crate::update::RecoveryReport>,
@@ -784,15 +958,16 @@ fn hand_over(
     log: &str,
 ) -> Result<(), String> {
     // lgr#999 — an update installed without the way back says so, once: written BEFORE the
-    // install, because on Windows the plugin exits this process from inside it. The newest report
-    // is the one the hub needs; if the install fails, nothing was installed without a net, and
-    // whatever was owed before is owed again.
+    // install, because on Windows this process exits for it. The newest report is the one the hub
+    // needs; if the install fails, nothing was installed without a net, and whatever was owed before
+    // is owed again.
     let before = unkept.as_ref().map(|r| crate::update::change_state(app, |s| s.report.replace(r.clone())));
 
-    // ⚠ Before the install: on Windows the plugin exits the process from inside it, and an ephemeral
-    // desktop restarting into its update must not unregister on the way (`should_unregister`).
+    // ⚠ Before the install: on Windows this process exits for it, and an ephemeral desktop
+    // restarting into its update must not unregister on the way (`should_unregister`).
     crate::RESTARTING.store(true, std::sync::atomic::Ordering::SeqCst);
-    update.install(bytes).map_err(|e| {
+    let started = start_installer(app, turn, &update, &bytes, version, log);
+    if let Err(e) = started {
         crate::RESTARTING.store(false, std::sync::atomic::Ordering::SeqCst);
         if let (Some(ours), Some(before)) = (unkept, before) {
             crate::update::change_state(app, |s| {
@@ -801,15 +976,300 @@ fn hand_over(
                 }
             });
         }
-        format!("install_failed: {e}")
-    })?;
+        return Err(e);
+    }
 
-    // Only reached where the plugin does not exit for us (macOS). The new bundle is in place; the
+    // Only reached where the installer is this process (macOS). The new bundle is in place; the
     // running process is still the old one until it restarts.
     app.state::<crate::AppState>()
         .logger
         .info(&format!("{log}: {version} installed, restarting into it"));
     app.restart()
+}
+
+#[cfg(windows)]
+fn start_installer(
+    app: &tauri::AppHandle,
+    turn: Option<&str>,
+    update: &tauri_plugin_updater::Update,
+    bytes: &[u8],
+    version: &str,
+    log: &str,
+) -> Result<(), String> {
+    use crate::rollback::{Kept, Role};
+    let dir = crate::paths::local_dir(app)?;
+    let tail = rollback_tail().ok_or("updater_unsupported_platform")?;
+    let kept = Kept::new(dir.clone(), tail);
+    let file = match kept.find(Role::Candidate).filter(|k| crate::update::same_version(&k.version, version)) {
+        Some(k) => k,
+        None => kept.store(Role::Candidate, version, bytes, &update.signature).map_err(|e| format!("installer_not_kept: {e}"))?,
+    };
+    // ⚠ The very file about to run, proven again: what passed is what runs.
+    let signature = std::fs::read_to_string(&file.signature).map_err(|e| format!("installer_not_kept: {e}"))?;
+    verify_installer_file(&file.installer, signature.trim(), version, &dir)?;
+    let run = spawn_installer(&dir, turn, &file.installer)?;
+    app.state::<crate::AppState>()
+        .logger
+        .info(&format!("{log}: installer started (pid {}), exiting for it", run.pid));
+    std::process::exit(0);
+}
+
+#[cfg(not(windows))]
+fn start_installer(
+    app: &tauri::AppHandle,
+    turn: Option<&str>,
+    update: &tauri_plugin_updater::Update,
+    bytes: &[u8],
+    _version: &str,
+    _log: &str,
+) -> Result<(), String> {
+    // The installer is this process: its identity kept before it starts (section 6, by platform).
+    if let (Some(turn), Ok(dir)) = (turn, crate::paths::local_dir(app)) {
+        keep_installer(&crate::update::turn_path(&dir), turn, procs::identify(std::process::id()));
+    }
+    update.install(bytes).map_err(|e| format!("install_failed: {e}"))
+}
+
+/// Section 6, "No installer of that turn runs or can still start", by platform: a process by its id
+/// and start time, the processes it started, the machine's boot, and the processes' paths.
+pub mod procs {
+    use crate::update::InstallerRun;
+
+    /// The process `pid` with its start time, read right after its spawn. ⚠ A start time that cannot
+    /// be read is kept empty, which `update::no_installer_runs` never counts as ended while the id runs.
+    pub fn identify(pid: u32) -> InstallerRun {
+        InstallerRun { pid, start: start_of(pid).ok().flatten().unwrap_or_default() }
+    }
+
+    /// `update::Procs` on this machine.
+    pub struct Here;
+
+    impl crate::update::Procs for Here {
+        fn start_of(&self, pid: u32) -> Result<Option<String>, String> {
+            start_of(pid)
+        }
+        fn children_run(&self, run: &InstallerRun) -> Result<bool, String> {
+            children_run(run)
+        }
+        fn boot_time(&self) -> Option<i64> {
+            boot_time()
+        }
+        fn runs_from(&self, paths: &[String], suffixes: &[String]) -> Result<bool, String> {
+            runs_from(paths, suffixes)
+        }
+    }
+
+    /// The app's uninstaller, which an NSIS update runs: `uninstall.exe` beside the app on Windows.
+    pub fn uninstaller() -> Option<String> {
+        if !cfg!(windows) {
+            return None;
+        }
+        let exe = std::env::current_exe().ok()?;
+        Some(exe.parent()?.join("uninstall.exe").display().to_string())
+    }
+
+    /// Whether `path` is one of `paths`, or its file name ends with one of `suffixes` (case aside,
+    /// as Windows names files).
+    pub fn matches(path: &str, paths: &[String], suffixes: &[String]) -> bool {
+        let p = path.to_lowercase();
+        let name = p.rsplit(['\\', '/']).next().unwrap_or(&p).to_string();
+        paths.iter().any(|x| x.to_lowercase() == p) || suffixes.iter().any(|s| name.ends_with(&s.to_lowercase()))
+    }
+
+    #[cfg(windows)]
+    mod win {
+        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, FILETIME, INVALID_HANDLE_VALUE, STILL_ACTIVE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+
+        /// An open process, closed on drop.
+        struct Process(windows_sys::Win32::Foundation::HANDLE);
+
+        impl Drop for Process {
+            fn drop(&mut self) {
+                // SAFETY: a handle this struct opened, closed once.
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+
+        /// `Ok(None)`: no such process (or one that has exited); `Err`: it cannot be opened.
+        fn open(pid: u32) -> Result<Option<Process>, String> {
+            // SAFETY: plain call; a null handle is checked.
+            let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            if h.is_null() {
+                let err = unsafe { GetLastError() };
+                return if err == ERROR_INVALID_PARAMETER { Ok(None) } else { Err(format!("OpenProcess({pid}): {err}")) };
+            }
+            let p = Process(h);
+            let mut code = 0u32;
+            // SAFETY: `p.0` is open; `code` outlives the call.
+            if unsafe { GetExitCodeProcess(p.0, &mut code) } == 0 {
+                return Err(format!("GetExitCodeProcess({pid})"));
+            }
+            Ok((code == STILL_ACTIVE as u32).then_some(p))
+        }
+
+        fn created(p: &Process) -> Result<u64, String> {
+            let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+            let (mut c, mut e, mut k, mut u) = (zero, zero, zero, zero);
+            // SAFETY: `p.0` is open; the four FILETIMEs outlive the call.
+            if unsafe { GetProcessTimes(p.0, &mut c, &mut e, &mut k, &mut u) } == 0 {
+                return Err("GetProcessTimes".into());
+            }
+            Ok(((c.dwHighDateTime as u64) << 32) | c.dwLowDateTime as u64)
+        }
+
+        fn image(p: &Process) -> Result<String, String> {
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            // SAFETY: `buf` holds `len` u16s and outlives the call.
+            if unsafe { QueryFullProcessImageNameW(p.0, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) } == 0 {
+                return Err("QueryFullProcessImageNameW".into());
+            }
+            Ok(String::from_utf16_lossy(&buf[..len as usize]))
+        }
+
+        pub fn start_of(pid: u32) -> Result<Option<String>, String> {
+            match open(pid)? {
+                None => Ok(None),
+                Some(p) => created(&p).map(|c| Some(c.to_string())),
+            }
+        }
+
+        /// Every process now: (id, parent id, file name).
+        fn snapshot() -> Result<Vec<(u32, u32, String)>, String> {
+            // SAFETY: plain call; checked against INVALID_HANDLE_VALUE.
+            let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+            if snap == INVALID_HANDLE_VALUE {
+                return Err("CreateToolhelp32Snapshot".into());
+            }
+            let snap = Process(snap);
+            // SAFETY: a zeroed PROCESSENTRY32W is valid; `dwSize` set as the API requires.
+            let mut e: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+            e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut out = Vec::new();
+            // SAFETY: `snap.0` is a snapshot handle; `e` outlives each call.
+            let mut more = unsafe { Process32FirstW(snap.0, &mut e) } != 0;
+            while more {
+                let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
+                out.push((e.th32ProcessID, e.th32ParentProcessID, String::from_utf16_lossy(&e.szExeFile[..n])));
+                more = unsafe { Process32NextW(snap.0, &mut e) } != 0;
+            }
+            Ok(out)
+        }
+
+        /// The processes `run` started, still running: found by their parent's id and started after
+        /// it (so a reused id's children are not its). A process one of them started after that one
+        /// exited is not found (the page's known limit). The shell itself, and a shell
+        /// started from the app's file, are not counted: the one instance once the old one exits.
+        pub fn children_run(pid: u32, start: &str) -> Result<bool, String> {
+            let since: u64 = start.parse().map_err(|_| "start time unknown".to_string())?;
+            let me = std::process::id();
+            let app = std::env::current_exe().map(|p| p.display().to_string().to_lowercase()).unwrap_or_default();
+            let all = snapshot()?;
+            for (child, _, _) in all.iter().filter(|(c, parent, _)| *parent == pid && *c != pid) {
+                let Some(p) = open(*child)? else { continue };
+                if created(&p)? < since {
+                    continue;
+                }
+                if *child == me || image(&p).map(|i| i.to_lowercase() == app).unwrap_or(false) {
+                    continue;
+                }
+                return Ok(true);
+            }
+            Ok(false)
+        }
+
+        pub fn runs_from(paths: &[String], suffixes: &[String]) -> Result<bool, String> {
+            let names: Vec<String> = paths.iter().filter_map(|p| p.rsplit(['\\', '/']).next()).map(str::to_lowercase).collect();
+            for (pid, _, exe) in snapshot()? {
+                let exe = exe.to_lowercase();
+                let candidate = names.contains(&exe) || suffixes.iter().any(|s| exe.ends_with(&s.to_lowercase()));
+                if !candidate || pid == std::process::id() {
+                    continue;
+                }
+                // ⚠ A file of that name: its full path decides, and one that cannot be read is not known.
+                let Some(p) = open(pid)? else { continue };
+                if super::matches(&image(&p)?, paths, suffixes) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+
+        pub fn boot_time() -> Option<i64> {
+            // SAFETY: plain call.
+            let up = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() } / 1000;
+            Some(crate::update::now_unix() - up as i64)
+        }
+    }
+
+    /// Off Windows: `ps` and the system's boot time. macOS's installer is the shell's own process (the
+    /// plugin replaces the app in place), so its id and start time are all there is to read; Linux
+    /// is offered no manifest today.
+    #[cfg_attr(windows, allow(dead_code))]
+    mod unix {
+        pub fn start_of(pid: u32) -> Result<Option<String>, String> {
+            let out = std::process::Command::new("ps")
+                .args(["-o", "lstart=", "-p", &pid.to_string()])
+                .output()
+                .map_err(|e| format!("ps: {e}"))?;
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            Ok((!text.is_empty()).then_some(text))
+        }
+
+        pub fn boot_time() -> Option<i64> {
+            if let Ok(stat) = std::fs::read_to_string("/proc/stat") {
+                return stat.lines().find_map(|l| l.strip_prefix("btime ")).and_then(|v| v.trim().parse().ok());
+            }
+            let out = std::process::Command::new("sysctl").args(["-n", "kern.boottime"]).output().ok()?;
+            let text = String::from_utf8_lossy(&out.stdout).to_string();
+            text.split("sec =").nth(1)?.split(',').next()?.trim().parse().ok()
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn start_of(pid: u32) -> Result<Option<String>, String> {
+        win::start_of(pid)
+    }
+
+    #[cfg(not(windows))]
+    pub fn start_of(pid: u32) -> Result<Option<String>, String> {
+        unix::start_of(pid)
+    }
+
+    #[cfg(windows)]
+    fn children_run(run: &InstallerRun) -> Result<bool, String> {
+        win::children_run(run.pid, &run.start)
+    }
+
+    /// Off Windows the installer is the shell of before, which starts none of its own.
+    #[cfg(not(windows))]
+    fn children_run(_: &InstallerRun) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    #[cfg(windows)]
+    fn boot_time() -> Option<i64> {
+        win::boot_time()
+    }
+
+    #[cfg(not(windows))]
+    fn boot_time() -> Option<i64> {
+        unix::boot_time()
+    }
+
+    #[cfg(windows)]
+    fn runs_from(paths: &[String], suffixes: &[String]) -> Result<bool, String> {
+        win::runs_from(paths, suffixes)
+    }
+
+    /// Off Windows the paths are not read: "not known" (section 6), and the boot or the kept process
+    /// decides.
+    #[cfg(not(windows))]
+    fn runs_from(_: &[String], _: &[String]) -> Result<bool, String> {
+        Err("process paths are not read here".into())
+    }
 }
 
 fn update_is_upgrade(current: &str, candidate: &str) -> bool {

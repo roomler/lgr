@@ -245,6 +245,14 @@ impl BridgeState {
         }
     }
 
+    /// B56 (the turn's protocol, section 3): from the second question until its answer no new
+    /// command begins; one already in flight runs on (a sale in hand is the hub's `sells`). Also the
+    /// shell's own refusal restored at its start, before a bridge opens (section 4).
+    pub fn hold_now(&self) {
+        let _gate = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+        self.held.store(true, Ordering::SeqCst);
+    }
+
     /// The install ended or was called off: the till carries commands again.
     pub fn release_hold(&self) {
         self.held.store(false, Ordering::SeqCst);
@@ -1440,6 +1448,21 @@ mod tests {
         assert!(!s.is_busy(), "and nothing counted in flight");
         s.release_hold();
         assert!(s.begin_command(), "the install called off: commands again");
+    }
+
+    /// B56 (the protocol's section 3): from the second question no new command begins, while one in
+    /// flight runs on; its yes's built wait then holds once that one ends.
+    #[test]
+    fn the_second_questions_refusal_lets_the_command_in_flight_end_and_begins_none() {
+        let s = BridgeState::default();
+        assert!(s.begin_command(), "a command in flight");
+        s.hold_now();
+        assert!(s.held() && s.is_busy());
+        assert!(!s.begin_command(), "no new one");
+        s.inflight.fetch_sub(1, Ordering::SeqCst);
+        assert!(s.hold_when_idle(EXIT_WAIT), "the yes: the built wait finds it ended");
+        s.release_hold();
+        assert!(s.begin_command());
     }
 
     #[test]

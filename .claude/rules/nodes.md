@@ -43,7 +43,7 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
 | [`nodes/mirror.md`](nodes/mirror.md) | mirror capture, pages, chain hash, the apply, dead letters, bulk pacing, the mirror's files and blobs, reconciling lgrai.app's copy, kept sales | `packages/services/src/biz/replication/**`, `packages/db/src/replication/**`, `packages/db/src/models/{repl,mirror-state,mirror-blob,mirror-dead-letter,node-instance}.model.ts`, … (7 in all) |
 | [`nodes/homes-moves.md`](nodes/homes-moves.md) | moving an org to its master and back, home holds (higher_epoch, home_claimed), node alarms, SUPTO version, org addresses and the tunnel, a master's status page and Прил. 32 declaration, re-pointing desktops, read-only where the org is not written | `packages/services/src/biz/move/**`, `packages/services/src/biz/home/**`, `packages/services/src/biz/home-gate.ts`, … (23 in all) |
 | [`nodes/recovery.md`](nodes/recovery.md) | promoting lgrai.app's copy of a lost server, legal series frozen and locked, a master whose database went back (journal and legal marks, clone on the LAN), re-seeding from lgrai.app's copy, a fenced server's export, the audited import and number clashes | `packages/services/src/biz/home/**`, `packages/services/src/biz/move/**`, `packages/services/src/biz/sequence.service.ts`, … (15 in all) |
-| [`nodes/the-turn.md`](nodes/the-turn.md) | the turn (B56): one till of a shop installs at a time, its two questions, the holder's words, the refusal of its printing, the way back's own second question, the Desktops page's actions on it (Go on without it, release its devices, End this till's turn) | `packages/services/src/biz/desktop/till-turn*.ts`, `packages/api/src/lib/till-turn.ts`, `packages/fiscal/src/device-turn.ts`, … (9 in all) |
+| [`nodes/the-turn.md`](nodes/the-turn.md) | the turn (B56): one till of a shop installs at a time, its two questions, the holder's words, the refusal of its printing, the way back's own second question, the Desktops page's actions on it (Go on without it, release its devices, End this till's turn), and the shell's side | `packages/services/src/biz/desktop/till-turn*.ts`, `packages/api/src/lib/till-turn.ts`, `packages/fiscal/src/device-turn.ts`, … (12 in all) |
 | [`nodes/standby.md`](nodes/standby.md) | an API that stands by beside the one that serves (B51): the three kinds of migration step, what a standby writes, its check of itself (no step waiting, no index to build), the serve's word and its order, the marked steps' lock and finish, the devices the server held over TCP | `packages/api/src/front/standby.ts`, `packages/api/src/unified.ts`, `packages/migrations/src/{runner,registry,start,types}.ts`, … (9 in all) |
 
 ## A unique index a migration builds (B46, FR-20.123)
@@ -227,44 +227,6 @@ aligns to, whole: [`docs/architecture/the-turn-protocol.md`](../../docs/architec
 
 - ⚠ Lifting a blackhole closes the connections that went silent, or a client's pooled connection
   hangs its next request: a blackholed TCP connection is dead to its client.
-
-## The turn, the shell's side (B56, #1287)
-
-- ⚠ **The installer starts only on the hub's acknowledgement of `installing`**, of that very word and turn
-  (`update.rs#take_turn`, `TurnWord::acknowledged_by`), within 50 seconds (row 89). Anything else after a yes gives
-  the turn back as a kept word and releases the bridge: never install on "no answer".
-- ⚠ **Any `no` at the second question ends the turn** (`sells`, `server_on_trial` and `receipt_open` too): the shell
-  never confirms a turn again, and asks after `retryAfterSec`.
-- ⚠ **The built wait is a look that holds** (`bridge.rs#hold_when_idle`): the look, the hold and a command's start
-  (`begin_command`) share the bridge's `gate`, so no command begins between the wait's true answer and the installer;
-  each is answered `till_updating`. `wait_until_idle` stays the quit's wait and the as-built path's.
-- ⚠ **A kept word (`started`, the verdict, `give_back`) is forgotten only on its own acknowledgement**
-  (`TurnState::heard`), said again every 15 seconds, and the turn is asked again only once none is kept
-  (`request_step`'s `word_kept`). A word never acknowledged in a day is dropped, logged. ⚠ **`acted` is never read:**
-  after *Go on without it* every word of the turn passed on is answered `ack: true, acted: false`, and that answer is
-  what frees the till's devices (#1416 mend 2); waiting for `acted: true` would keep the word and block every later
-  turn.
-- ⚠ **`handing_over` is written BEFORE `installing` is said** (`take_turn`): from its acknowledgement the hub refuses
-  the till's printing until `started`, `give_back` or a verdict of that turn, and *Go on without it* does not lift it.
-  A shell that dies before its installer must find the handover at its start (`TurnState::at_start`: `give_back`).
-  On every way out, the word is kept first, then the handover forgotten, then the bridge released.
-- ⚠ **A crash loop's way back says `back`, then `started` of the version gone back to** (`at_start` with the start
-  guard's `refused`, or with `verdict_due` of another version; `started_back` carries `backTo`), never `give_back`:
-  `back` is acted on from `installing` too, stops the rollout in the shop and ends the turn; `give_back` would leave
-  the rollout going, and the next till would install the version that crash-looped here.
-- ⚠ **`desktop:update` carries `by`** (`UpdateBy::of_message`; none, or a word this build does not know, is `admin`).
-  `admin` checks now and installs what it finds with automatic updates off too, as a press of Install
-  (`on_check` → `Origin::Button`; `Pending::ask_now` makes a waiting promise the person's). `turn` only wakes a
-  promise that waits (`checks_now` is false for it). `check_now` keeps the stronger of two requests not yet taken.
-- ⚠ **The report counter `seq` lives in `turn-state.json`** beside `update-state.json`, taken before every report, the
-  start guard's too: never reset it (row 93).
-- ⚠ **The manifest is asked with `turn=1`** (`install.rs`): without it the hub takes the shell for one from before
-  the turn, and that request takes the turn (row 71).
-- ⚠ **"Waits for its turn" is `UpdateAction::Wait`** (`Pending::waits`): neither a deferral nor a failure, it counts
-  neither. A hub with no turn (`POST /turn` 404, or `no_turn`) is answered by the install as built.
-- ⚠ `shell_ready` settles the kept installers once a run, so a reload of the shell's page keeps a fetched candidate.
-  The next START discards it (`rollback.rs#Kept::settle`, a candidate not of the running version): fetch once holds
-  within a run only, until a block that owns `rollback.rs` (B57, B59, B60, B61) keeps an upgrade's candidate.
 
 ## The synthetic field-test org (FR-20.112/113, plan step T-2)
 

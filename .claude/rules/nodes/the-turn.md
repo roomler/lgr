@@ -9,6 +9,9 @@ paths:
   - "packages/fiscal/src/device-turn.ts"
   - "packages/db/src/models/desktop-rollout.model.ts"
   - "docs/architecture/the-turn-protocol.md"
+  - "packages/desktop/src-tauri/src/update.rs"
+  - "packages/desktop/src-tauri/src/install.rs"
+  - "packages/desktop/src-tauri/src/bridge.rs"
 ---
 
 # Rules and traps: Nodes: masters, the supervisor, the mirror, desktops: The turn
@@ -172,3 +175,56 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
   earlier, to another role, or without the dialog that says so: the shell that cannot know whether its installer runs
   says nothing.
 - `till-turn.service.ts` stays under 1 000 lines: the Desktops page's actions are `till-turn-page.service.ts` (mend 2).
+
+## The turn, the shell's side (B56, #1287; #1418)
+
+Built to the page, section by section (`packages/desktop/src-tauri`): the state machine is `update.rs` (`take_turn`,
+`take_way_back`, `HeldTurn::next`, `TurnState`), its glue and the process looks `install.rs` (`TillHere`, `HubHere`,
+`procs`), the refusal `bridge.rs`, the reporter and the start `main.rs`.
+
+- ⚠ **No turn is asked while one is kept** (`TurnState::held`, `turn-state.json`), ended or not: `take_turn`,
+  `install::install` and `request_step`'s `turn_kept` all wait. A kept turn's word comes first; once its last word is
+  acknowledged it is dropped and the till asks again (`heard_word` → `check_now(Turn)`). Never ask "to see whether
+  it ended": every row's word is the same ended or not, and a yes would be a second turn.
+- ⚠ **The ask carries `runs`** (`Question::ask`). `own_turn` is kept as told (`HeldTurn::own_turn`, `told`), and
+  `turn_ended` with nothing kept as `HeldStep::Unknown` (`hub_ended`, `told`). `runs_version` is a final error.
+- ⚠ **From the second question until its answer no new command begins** (`TurnTill::refuse_sales` →
+  `BridgeState::hold_now`; a command in flight runs on). No answer, any other HTTP answer, a yes of another name, or
+  `busy` 0: the FIRST question again at once, still refusing, then every 10 s until it has an answer
+  (`TurnTill::pause`). Every other `no` lifts it and ends the turn (never confirmed again). `lift_sales` never lifts
+  while the kept turn refuses (`TurnState::refuses`).
+- ⚠ **The yes is kept at `confirmed` before `installing`, and `installing`'s acknowledgement at `installing` before the
+  installer** (`TillHere::keep_turn`, `acknowledged`). `installing` is said ONCE, in `install_under`, by the shell that
+  heard the yes: never from `HeldTurn::next`, never after a restart or for a told turn. A turn that is not installed
+  after its yes stays at `confirmed`, whose word is `give_back`.
+- ⚠ **The turn's reporter decides no word while the turn is in hand** (`update::TURN_IN_HAND`, `InHand`): a kept
+  `confirmed` would otherwise be given back between its yes and `installing`. Process-local on purpose.
+- ⚠ **Section 6's table is `HeldTurn::next`, one rule for a start and for `own_turn`**; a word, once decided, is
+  kept on the turn (`word`) and said every 15 s until that very word is acknowledged. `acted` is never read: a word of
+  an ended turn is answered `acted: false`, and that answer frees the till. `started` of the turn's version from
+  `confirmed`/`installing` moves it to `started` (its verdict at the UI follows); every other acknowledged word ends
+  it. A word never acknowledged in a day is given up (`drop_stale`, logged).
+- ⚠ **A word that ends a turn waits until the shell KNOWS no installer of it runs or can still start**
+  (`no_installer_runs`): a kept process by id AND start time, and the processes it started; before an id was kept,
+  a boot since the kept acknowledgement or no process from the installer's file nor `uninstall.exe`; a told turn by
+  the version's installer name. Anything it cannot read is "not known": nothing said, still refusing. Never drop that
+  look to free a till sooner: the hub frees its devices on the word.
+- ⚠ **The shell spawns every installer itself** (`install::spawn_installer`: the file kept on the turn before, the
+  process id and start time right after). Windows: the verified candidate file, `INSTALL_ARGS` (`/P /UPDATE /R`), then
+  the shell exits; never the plugin's `Update::install`, whose launcher gives no process id. macOS: the plugin replaces
+  the app in this process, so the installer's identity is this process's, kept first. The crash loop's way back
+  (`main.rs#start_guard_inner`) keeps its installer on the kept turn the same way.
+- ⚠ **The shell's own refusal is restored at the start from a kept `confirmed`, `installing`, `going_back` (or an
+  ended turn that refused), before a bridge opens** (`setup`, `hold_now`), never from `failed`, and lifted only when
+  the word is acknowledged.
+- ⚠ **The way back** (`take_way_back`, `main.rs#way_back_tick`): at `failed` when the till is free, after the notice;
+  at `going_back` once no earlier installer of it runs, again without the notice. Not asked when the kept installer
+  of the version before does not prove itself (row 44). Its yes is kept at `going_back` before it goes; a command in
+  flight puts it off, never gives it back. `turn_ended` or `stale`: never gone back under it.
+- ⚠ **`desktop:update` carries `by`** (`UpdateBy::of_message`; none or unknown is `admin`): `admin` installs with
+  automatic updates off too (`on_check` → `Origin::Button`); `turn` only wakes a promise that waits.
+- ⚠ **`seq` lives in `turn-state.json`**, taken before every report, the start guard's too: never reset it (row 93).
+  The manifest is asked with `turn=1` (row 71).
+- ⚠ `shell_ready` keeps a candidate of a newer version fetched and waiting for its turn (fetch once and keep), and
+  settles the kept installers only otherwise (`main.rs`, before `rollback::Kept::settle`, which is not B56's file).
+
