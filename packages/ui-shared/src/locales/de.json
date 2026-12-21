@@ -5775,7 +5775,23 @@
     "revoked": "widerrufen",
     "forbidden": "Diese Seite ist für Systemadministratoren.",
     "none": "Keine Organisation hat einen Server oder eine Pilotlizenz.",
-    "saved": "Gespeichert"
+    "saved": "Gespeichert",
+    "graceMail": "Nachfrist-Mail",
+    "graceList": "{n} Administratoren vom Server, {date}",
+    "graceListStale": "älter als {days} Tage",
+    "graceNoList": "noch keine Administratoren vom Server",
+    "graceLast": "zuletzt: {day}, {status}",
+    "graceStatus": {
+      "sent": "gesendet",
+      "partial": "teilweise gesendet",
+      "skipped": "nicht gesendet",
+      "unclear": "unklar, evtl. gesendet"
+    },
+    "graceSource": {
+      "users": "an die Benutzer hier",
+      "server_list": "an die Administratoren des Servers",
+      "billing_contact": "an den Rechnungskontakt"
+    }
   },
   "licence": {
     "evaluation": "Dieser Server hat noch keine Lizenz für diese Organisation und läuft in einer 30-tägigen Testphase. Neue Kassenverkäufe und Verkaufsbelege werden am {date} gestoppt, wenn er nicht mit lgrai.app verbunden wird oder eine Lizenzdatei erhält.",

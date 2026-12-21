@@ -1,11 +1,15 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
+import { Elysia } from 'elysia'
 import { config } from 'config'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser } from '../helpers/factories'
-import { EmailLog, LicenceGrace, OrgHome, OrgLicence, ServerNode } from 'db/models'
+import { createApiApp } from '../../../api/src/api.js'
+import { EmailLog, Identity, Invite, LicenceGrace, OrgHome, OrgLicence, ServerNode, User } from 'db/models'
+import { mongoose } from 'db/connection'
 import { forgetAllHomes } from 'db/home/home'
 import { issueLicences } from 'services/biz/licence/licence-issue.service'
-import { GRACE_MAIL_STALE_CLAIM_MS, graceMailTick } from 'services/biz/licence/grace-mail.service'
+import { GRACE_MAIL_STALE_CLAIM_MS, graceMailTick, type BillingContact } from 'services/biz/licence/grace-mail.service'
+import { GRACE_LIST_STALE_DAYS, graceMailViews, recordHomeFacts } from 'services/biz/licence/grace-admins'
 
 /**
  * FR-20.55 (B38, #1107) — in the 30 days of grace after a linked server's licence is paid through, lgrai.app mails the
@@ -20,7 +24,7 @@ const DAY = 86_400_000
 const NODE = 'master-aaaaaaaaaaaaaaaa'
 const OTHER_NODE = 'master-bbbbbbbbbbbbbbbb'
 const realFetch = globalThis.fetch
-const saved = { key: config.email.sendgridApiKey, role: config.node.role }
+const saved = { key: config.email.sendgridApiKey, role: config.node.role, sysAdmins: config.backup.sysAdmins }
 
 beforeAll(async () => { await setupTestDB() }, 60_000)
 afterAll(async () => { await teardownTestDB() }, 60_000)
@@ -28,6 +32,7 @@ afterEach(async () => {
   globalThis.fetch = realFetch
   ;(config.email as any).sendgridApiKey = saved.key
   ;(config.node as any).role = saved.role
+  ;(config.backup as any).sysAdmins = saved.sysAdmins
   forgetAllHomes()
   await clearCollections()
 }, 30_000)
@@ -62,7 +67,7 @@ function fakeSendGrid(status: () => number = () => 202): Mail[] {
  * An org on a linked server, homed there, with two admins, a manager and a switched-off admin. Its pilot ran until
  * `until` (the whole of that UTC day), and global signed the server's licence for it, as the uplink does.
  */
-async function linkedOrg(opts: { locale?: string; timezone?: string; until: string; name?: string; node?: string; home?: string | null; thirdAdmin?: boolean }) {
+async function linkedOrg(opts: { locale?: string; timezone?: string; until: string; name?: string; node?: string; home?: string | null; thirdAdmin?: boolean; level?: 'control' | 'full' }) {
   ;(config.node as any).role = 'global'
   const org = await createTestOrg({ name: opts.name ?? 'Shop Ltd', settings: { locale: opts.locale ?? 'bg', timezone: opts.timezone ?? 'Europe/Sofia' } } as any)
   const orgId = String(org._id)
@@ -75,7 +80,8 @@ async function linkedOrg(opts: { locale?: string; timezone?: string; until: stri
   if (opts.thirdAdmin) await createTestUser(org._id as any, { role: 'admin', email: `third-${tag}@shop.test` } as any)
   const node = opts.node ?? NODE
   if (!(await ServerNode.exists({ _id: node }))) {
-    await ServerNode.create({ _id: node, name: `Server ${node.slice(-4)}`, installationId: `inst-${node}`, publicKey: 'AAAA', orgIds: [org._id], enrolledAt: new Date() })
+    // #1445: Full unless a test says otherwise: at Full the mail reads global's `User` rows, as B38 built it.
+    await ServerNode.create({ _id: node, name: `Server ${node.slice(-4)}`, installationId: `inst-${node}`, publicKey: 'AAAA', orgIds: [org._id], enrolledAt: new Date(), linkLevel: opts.level ?? 'full' })
   } else {
     await ServerNode.updateOne({ _id: node }, { $push: { orgIds: org._id } })
   }
@@ -349,7 +355,7 @@ describe('B38 mend 1: only orgs whose HOME is a linked server, and the mail name
 
   it('homed on B but listed on A: one mail a day, naming B only', async () => {
     const sent = fakeSendGrid()
-    await ServerNode.create({ _id: BEE, name: 'Server bbbb', installationId: `inst-${BEE}`, publicKey: 'BBBB', orgIds: [], enrolledAt: new Date() })
+    await ServerNode.create({ _id: BEE, name: 'Server bbbb', installationId: `inst-${BEE}`, publicKey: 'BBBB', orgIds: [], enrolledAt: new Date(), linkLevel: 'full' })
     const { tag } = await linkedOrg({ until: '2026-03-01', node: NODE, home: BEE })
     expect((await graceMailTick(sofia('2026-03-10'))).sent).toBe(1)
     expect(sent.map(m => m.to).sort()).toEqual([`owner-${tag}@shop.test`, `second-${tag}@shop.test`])
@@ -478,3 +484,226 @@ describe('#1447: an overtaken send is not sent twice, and the pay link names the
     for (const m of sent) expect(m.html).toContain(`href="${config.email.appUrl}/settings/billing?orgId=${orgId}"`)
   })
 })
+
+describe('#1445: at Control the admins are the ones the home server sends; with none yet, the billing contact', () => {
+  /** An identity of lgrai.app (global's own record of a person, with the address). */
+  const identity = async (email: string, isActive = true) => String((await Identity.create({ email, firstName: 'A', lastName: 'B', isActive }))._id)
+  const oid = (id: unknown) => new mongoose.Types.ObjectId(String(id))
+  /**
+   * Mend 1: a person of the org as global knows them, with an identity of lgrai.app. `moved`: global's own `User` row
+   * of the org (`linkedOrg` made it before the move) names the identity, as the move's copy does. `joined`: a person
+   * who joined on the server by an invitation global recorded (B29), with no `User` row here at all. `refused`: a join
+   * the server refused, which sanctions nothing. Raw writes: the org's home is its server, global writes none of its
+   * rows (and an invitation's join is written by global's own routes, which are not under test here).
+   */
+  const admin = async (orgId: string, email: string, how: 'moved' | 'joined' | 'refused', isActive = true) => {
+    const id = await identity(email, isActive)
+    if (how === 'moved') {
+      expect((await User.collection.updateOne({ orgId: oid(orgId), email }, { $set: { identityId: oid(id) } })).matchedCount).toBe(1)
+    } else {
+      await Invite.collection.insertOne({
+        code: `join-${email}`, orgId: oid(orgId), inviterId: new mongoose.Types.ObjectId(), targetEmail: email, status: 'exhausted', useCount: 1, maxUses: 1,
+        origin: 'node', nodeId: NODE, proposalId: new mongoose.Types.ObjectId(),
+        join: how === 'joined'
+          ? { identityId: oid(id), acceptedAt: new Date(), state: 'joined', joinedAt: new Date() }
+          : { identityId: oid(id), acceptedAt: new Date(), state: 'refused', reason: 'username_taken' },
+      } as any)
+    }
+    return id
+  }
+  /** A billing lookup that answers `email`, and counts its calls. */
+  const billingSays = (email: string | null) => {
+    const asked: string[] = []
+    const fn: BillingContact = async orgId => { asked.push(orgId); return email }
+    return Object.assign(fn, { asked })
+  }
+  const noBilling = billingSays(null)
+
+  it('Control with a list: the server\'s admins through Identity, never global\'s stale User rows; an ex-admin not mailed, a new admin mailed', async () => {
+    const sent = fakeSendGrid()
+    const { orgId, tag } = await linkedOrg({ until: '2026-03-01', level: 'control' })
+    await revokePilot(orgId)
+    // Global's User rows say owner and second are the admins (as old as the move). On the server owner is no longer
+    // one, `fresh` became one (no User row here at all), and `off` is one whose identity lgrai.app switched off.
+    const owner = await admin(orgId, `owner-${tag}@shop.test`, 'moved')
+    const second = await admin(orgId, `second-${tag}@shop.test`, 'moved')
+    const fresh = await admin(orgId, `fresh-${tag}@shop.test`, 'joined')
+    const off = await admin(orgId, `off-${tag}@shop.test`, 'joined', false)
+    expect(await recordHomeFacts(NODE, [{ orgId, identityIds: [second, fresh, off] }])).toBe(1)
+    const billing = billingSays('billing@shop.test')
+
+    expect((await graceMailTick(sofia('2026-03-10'), undefined, undefined, billing)).sent).toBe(1)
+    expect(sent.map(m => m.to).sort()).toEqual([`fresh-${tag}@shop.test`, `second-${tag}@shop.test`])
+    expect(billing.asked).toEqual([])
+    const row: any = await LicenceGrace.findById(orgId).lean()
+    expect(row.lastMail).toMatchObject({ day: '2026-03-10', status: 'sent', source: 'server_list' })
+    expect(new Date(row.lastMail.listAt).getTime()).toBe(new Date(row.fromHome.at).getTime())
+    // The mail says they are its administrators.
+    expect(sent[0].html).toContain('като администратор на')
+
+    // The next day the server says owner is an admin again, and second is not: the mail follows the server.
+    await recordHomeFacts(NODE, [{ orgId, identityIds: [owner] }])
+    const before = sent.length
+    await graceMailTick(sofia('2026-03-11'), undefined, undefined, billing)
+    expect(sent.slice(before).map(m => m.to)).toEqual([`owner-${tag}@shop.test`])
+  })
+
+  it('Control with no list yet (a server before #1445): the org\'s billing contact, and the mail says why it came', async () => {
+    const sent = fakeSendGrid()
+    const { orgId, tag } = await linkedOrg({ until: '2026-03-01', level: 'control' })
+    await revokePilot(orgId)
+    const billing = billingSays('billing@shop.test')
+    expect((await graceMailTick(sofia('2026-03-10'), undefined, undefined, billing)).sent).toBe(1)
+    // Never global's stale User admins.
+    expect(sent.map(m => m.to)).toEqual(['billing@shop.test'])
+    expect(sent.some(m => m.to.includes(tag))).toBe(false)
+    expect(billing.asked).toEqual([orgId])
+    expect(sent[0].html).toContain('като лице за контакт по плащанията на')
+    const row: any = await LicenceGrace.findById(orgId).lean()
+    expect(row.lastMail).toMatchObject({ status: 'sent', source: 'billing_contact' })
+    expect(row.lastMail.listAt).toBeUndefined()
+  })
+
+  it('Control, a list naming nobody lgrai.app can mail: the billing contact too', async () => {
+    const sent = fakeSendGrid()
+    const { orgId } = await linkedOrg({ until: '2026-03-01', level: 'control' })
+    await revokePilot(orgId)
+    const off = await admin(orgId, 'off@shop.test', 'joined', false)
+    await recordHomeFacts(NODE, [{ orgId, identityIds: [off] }])
+    await graceMailTick(sofia('2026-03-10'), undefined, undefined, billingSays('billing@shop.test'))
+    expect(sent.map(m => m.to)).toEqual(['billing@shop.test'])
+    expect(((await LicenceGrace.findById(orgId).lean()) as any).lastMail.source).toBe('billing_contact')
+  })
+
+  it('Control, no list and no billing contact (a pilot with no Stripe customer): settled no_administrators; a failed lookup gives the day back', async () => {
+    const sent = fakeSendGrid()
+    const { orgId } = await linkedOrg({ until: '2026-03-01', level: 'control' })
+    await revokePilot(orgId)
+    // The lookup fails (Stripe down, its deadline): nothing went, the day is given back for the next tick.
+    const failing: BillingContact = async () => { throw new Error('Stripe did not answer within 10 s') }
+    expect((await graceMailTick(sofia('2026-03-10'), undefined, undefined, failing)).sent).toBe(0)
+    const given: any = await LicenceGrace.findById(orgId).lean()
+    expect(given.mailedDay).toBeUndefined()
+    expect(given.claim).toBeUndefined()
+    // It answers: none.
+    await graceMailTick(sofia('2026-03-10', 11), undefined, undefined, noBilling)
+    expect(sent.length).toBe(0)
+    const row: any = await LicenceGrace.findById(orgId).lean()
+    expect(row.mailedDay).toBe('2026-03-10')
+    expect(row.lastMail).toMatchObject({ status: 'skipped', reason: 'no_administrators', source: 'billing_contact' })
+  })
+
+  it('Full is unchanged: global\'s User rows, which the mirror keeps current, even with a list from the server', async () => {
+    const sent = fakeSendGrid()
+    const { orgId, tag } = await linkedOrg({ until: '2026-03-01', level: 'full' })
+    await revokePilot(orgId)
+    await recordHomeFacts(NODE, [{ orgId, identityIds: [await admin(orgId, `fresh-${tag}@shop.test`, 'joined')] }])
+    const billing = billingSays('billing@shop.test')
+    await graceMailTick(sofia('2026-03-10'), undefined, undefined, billing)
+    expect(sent.map(m => m.to).sort()).toEqual([`owner-${tag}@shop.test`, `second-${tag}@shop.test`])
+    expect(billing.asked).toEqual([])
+    expect(((await LicenceGrace.findById(orgId).lean()) as any).lastMail.source).toBe('users')
+    // Mend 1: the licences page knows it is Full, and says no "no admins from its server yet" (none is awaited).
+    expect((await graceMailViews([orgId])).get(orgId)).toMatchObject({ full: true, lastMail: { source: 'users' } })
+  })
+
+  it('mend 1: only the org\'s own people: a stranger the server names is dropped and never mailed; an admin who joined by invitation (B29) and one moved with the org are kept', async () => {
+    const sent = fakeSendGrid()
+    const { orgId, tag } = await linkedOrg({ until: '2026-03-01', level: 'control' })
+    await revokePilot(orgId)
+    const moved = await admin(orgId, `owner-${tag}@shop.test`, 'moved')
+    const joined = await admin(orgId, `joined-${tag}@shop.test`, 'joined')
+    // An identity of lgrai.app with no membership of the org: the server names it, global never sanctioned it.
+    const stranger = await identity(`stranger-${tag}@elsewhere.test`)
+    // People of ANOTHER org, sanctioned there (its `User` row, a join of it): not this org's.
+    const otherOrg = String((await createTestOrg())._id)
+    await createTestUser(otherOrg as any, { role: 'admin', email: `owner-other-${tag}@shop.test` } as any)
+    const elsewhere = await admin(otherOrg, `owner-other-${tag}@shop.test`, 'moved')
+    const elsewhereJoined = await admin(otherOrg, `joined-other-${tag}@shop.test`, 'joined')
+    // A join the server refused sanctions nothing.
+    const refused = await admin(orgId, `refused-${tag}@shop.test`, 'refused')
+    expect(await recordHomeFacts(NODE, [{ orgId, identityIds: [moved, joined, stranger, elsewhere, elsewhereJoined, refused] }])).toBe(1)
+    const row: any = await LicenceGrace.findById(orgId).lean()
+    expect(row.fromHome.identityIds.map(String).sort()).toEqual([moved, joined].sort())
+    const billing = billingSays('billing@shop.test')
+    await graceMailTick(sofia('2026-03-10'), undefined, undefined, billing)
+    const mine = (from: number) => sent.slice(from).map(m => m.to).sort()
+    expect(mine(0)).toEqual([`joined-${tag}@shop.test`, `owner-${tag}@shop.test`])
+    expect(billing.asked.includes(orgId)).toBe(false)
+
+    // A list that keeps nobody (the server names only a stranger): the billing contact, as no list.
+    expect(await recordHomeFacts(NODE, [{ orgId, identityIds: [stranger] }])).toBe(1)
+    expect(((await LicenceGrace.findById(orgId).lean()) as any).fromHome.identityIds).toEqual([])
+    const before = sent.length
+    await graceMailTick(sofia('2026-03-11'), undefined, undefined, billing)
+    expect(mine(before)).toEqual(['billing@shop.test'])
+    expect(((await LicenceGrace.findById(orgId).lean()) as any).lastMail.source).toBe('billing_contact')
+    // Never the stranger, nor the other org's people, nor a refused joiner.
+    const never = [`stranger-${tag}@elsewhere.test`, `owner-other-${tag}@shop.test`, `joined-other-${tag}@shop.test`, `refused-${tag}@shop.test`]
+    expect(sent.filter(m => never.includes(m.to))).toEqual([])
+  })
+
+  it('the language, the zone and the name are the server\'s, not global\'s copy as old as the move', async () => {
+    const sent = fakeSendGrid()
+    // Global's copy: English, London, the old name. The server: German, Berlin, the new name.
+    const { orgId, tag } = await linkedOrg({ until: '2026-03-01', level: 'control', locale: 'en', timezone: 'Europe/London', name: 'Old Shop Ltd' })
+    await revokePilot(orgId)
+    await recordHomeFacts(NODE, [{ orgId, identityIds: [await admin(orgId, `owner-${tag}@shop.test`, 'moved')], name: 'Neuer Laden GmbH', locale: 'de', timezone: 'Europe/Berlin' }])
+    // 08:30 UTC on 10 March: 09:30 in Berlin (due), 08:30 in London (not yet). The mail goes: the zone is Berlin's.
+    expect((await graceMailTick(new Date('2026-03-10T08:30:00Z'))).sent).toBe(1)
+    expect(sent[0].subject).toContain('LGR: Die Serverlizenz von Neuer Laden GmbH endet in ')
+    expect(sent[0].html).not.toContain('Old Shop Ltd')
+    expect(((await LicenceGrace.findById(orgId).lean()) as any).lastMail.locale).toBe('de')
+  })
+
+  it('a list from a server that is no longer the org\'s home is not read: the billing contact', async () => {
+    const sent = fakeSendGrid()
+    const { orgId, tag } = await linkedOrg({ until: '2026-03-01', level: 'control' })
+    await revokePilot(orgId)
+    await recordHomeFacts(NODE, [{ orgId, identityIds: [await admin(orgId, `owner-${tag}@shop.test`, 'moved')], locale: 'de' }])
+    // The org moved to another server, which has not sent its list yet.
+    const BEE = 'master-bbbbbbbbbbbbbbbb'
+    await ServerNode.create({ _id: BEE, name: 'Server bbbb', installationId: `inst-${BEE}`, publicKey: 'BBBB', orgIds: [orgId], enrolledAt: new Date() })
+    await OrgHome.updateOne({ orgId }, { $set: { home: BEE, epoch: 2 } })
+    forgetAllHomes()
+    await graceMailTick(sofia('2026-03-10'), undefined, undefined, billingSays('billing@shop.test'))
+    expect(sent.map(m => m.to)).toEqual(['billing@shop.test'])
+    // Nor its language: global's copy (bg).
+    expect(((await LicenceGrace.findById(orgId).lean()) as any).lastMail).toMatchObject({ source: 'billing_contact', locale: 'bg' })
+  })
+
+  it(`a list older than ${GRACE_LIST_STALE_DAYS} days still counts, and the operator's licences page flags it`, async () => {
+    const sent = fakeSendGrid()
+    const { orgId, tag } = await linkedOrg({ until: '2026-03-01', level: 'control' })
+    await revokePilot(orgId)
+    const now = sofia('2026-03-10')
+    await recordHomeFacts(NODE, [{ orgId, identityIds: [await admin(orgId, `owner-${tag}@shop.test`, 'moved')] }], new Date(now.getTime() - (GRACE_LIST_STALE_DAYS + 1) * DAY))
+    await graceMailTick(now, undefined, undefined, billingSays('billing@shop.test'))
+    expect(sent.map(m => m.to)).toEqual([`owner-${tag}@shop.test`])
+
+    // The operator (a sys-admin, in an org of lgrai.app's own) reads the licences page.
+    const ops = await createTestOrg({ slug: `ops-${tag}` } as any)
+    const op = await createTestUser(ops._id as any, { role: 'admin', email: `ops-${tag}@lgr.test` } as any)
+    ;(config.backup as any).sysAdmins = [`ops-${tag}@lgr.test`]
+    const jwt = (new Elysia().use((await import('@elysiajs/jwt')).default({ name: 'jwt', secret: config.jwt.secret })) as any).decorator.jwt
+    const token = await jwt.sign({ id: String(op._id), email: op.email, username: op.username, role: op.role, orgId: String(ops._id), permissions: [], operatorCode: op.operatorCode })
+    const app = new Elysia().use(createApiApp())
+    const read = async () => {
+      const res = await app.handle(new Request('http://localhost/api/admin/licences', { headers: { authorization: `Bearer ${token}` } }))
+      expect(res.status).toBe(200)
+      return res.json() as Promise<any>
+    }
+    const page = await read()
+    expect(page.graceListStaleDays).toBe(GRACE_LIST_STALE_DAYS)
+    const mine = page.orgs.find((o: any) => o.id === orgId)
+    expect(mine.graceMail.list).toMatchObject({ admins: 1, stale: true })
+    expect(mine.graceMail.full).toBe(false)
+    expect(mine.graceMail.lastMail).toMatchObject({ day: '2026-03-10', status: 'sent', source: 'server_list' })
+    // Never the ids or the addresses themselves.
+    expect(JSON.stringify(mine.graceMail)).not.toContain('@')
+    // A fresh list is not flagged.
+    await recordHomeFacts(NODE, [{ orgId, identityIds: [] }])
+    expect((await read()).orgs.find((o: any) => o.id === orgId).graceMail.list).toMatchObject({ admins: 0, stale: false })
+  })
+})
+

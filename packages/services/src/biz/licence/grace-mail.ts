@@ -60,6 +60,8 @@ interface Words {
   left: [string, string]
   button: string
   why: string
+  /** #1445: the same, to the org's billing contact (no list of admins from its server yet). */
+  whyBilling: string
 }
 
 /** The banner's words (`ui-shared/src/locales/*.json`, `licence.grace`), said as a mail. */
@@ -72,6 +74,7 @@ const WORDS: Record<GraceMailLocale, Words> = {
     left: ['Today is the last day of grace.', '{n} days of grace remain, today included.'],
     button: 'Renew the licence',
     why: 'You receive this mail once a day during the grace, as an administrator of {org}.',
+    whyBilling: 'You receive this mail once a day during the grace, as the billing contact of {org}.',
   },
   bg: {
     inDays: ['1 ден', '{n} дни'],
@@ -81,6 +84,7 @@ const WORDS: Record<GraceMailLocale, Words> = {
     left: ['Днес е последният ден от гратисния период.', 'Остават {n} дни гратисен период, днес включително.'],
     button: 'Подновете лиценза',
     why: 'Получавате това писмо веднъж дневно по време на гратисния период като администратор на {org}.',
+    whyBilling: 'Получавате това писмо веднъж дневно по време на гратисния период като лице за контакт по плащанията на {org}.',
   },
   de: {
     inDays: ['1 Tag', '{n} Tagen'],
@@ -90,6 +94,7 @@ const WORDS: Record<GraceMailLocale, Words> = {
     left: ['Heute ist der letzte Tag der Nachfrist.', 'Es bleiben {n} Tage Nachfrist, heute eingeschlossen.'],
     button: 'Lizenz verlängern',
     why: 'Sie erhalten diese Nachricht während der Nachfrist einmal täglich als Administrator von {org}.',
+    whyBilling: 'Sie erhalten diese Nachricht während der Nachfrist einmal täglich als Rechnungskontakt von {org}.',
   },
   mk: {
     inDays: ['1 ден', '{n} дена'],
@@ -99,6 +104,7 @@ const WORDS: Record<GraceMailLocale, Words> = {
     left: ['Денес е последниот ден од грејс периодот.', 'Остануваат {n} дена грејс период, денес вклучително.'],
     button: 'Обновете ја лиценцата',
     why: 'Ја добивате оваа порака еднаш дневно за време на грејс периодот како администратор на {org}.',
+    whyBilling: 'Ја добивате оваа порака еднаш дневно за време на грејс периодот како контакт за плаќање на {org}.',
   },
 }
 
@@ -143,6 +149,8 @@ export function renderGraceMail(input: {
   timezone: string
   /** Where an admin pays: lgrai.app's billing page. */
   payUrl: string
+  /** #1445: to the org's billing contact, not its admins: the last line says so. */
+  toBilling?: boolean
 }): GraceMail {
   const w = WORDS[input.locale]
   const n = input.due.daysLeft
@@ -163,7 +171,7 @@ export function renderGraceMail(input: {
 <p style="margin: 32px 0;">
   <a href="${esc(input.payUrl)}" style="background:#1976d2;color:#fff;padding:12px 24px;border-radius:6px;text-decoration:none;font-weight:bold;">${esc(w.button)}</a>
 </p>
-<p style="color:#666;font-size:13px;">${esc(fill(w.why))}</p>
+<p style="color:#666;font-size:13px;">${esc(fill(input.toBilling ? w.whyBilling : w.why))}</p>
 </div>`
   return { subject: fill(w.subject), html }
 }

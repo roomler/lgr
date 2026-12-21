@@ -14,6 +14,12 @@ import { replicate } from '../replication/declare.js'
  *   or one after a restart, never send a day twice (`grace-mail.service.ts`). The claim names its owner (`by`) and
  *   records each address before it is sent (`sent`, #1447): a takeover sends only to the rest.
  *
+ * - **What the org's home said** (`fromHome`, #1445): the identity ids of the org's active Administrators, and the org's
+ *   name, language and time zone, as its home server sends them over its uplink (`grace-admins.ts#recordHomeFacts`),
+ *   with the moment received and the server that sent them. At link level Control global's `User`, `Role` and `Org`
+ *   rows of the org are as old as the move: this is what the grace mail reads there instead. Identity ids only, never
+ *   a name or an address of a person: the addresses are global's own (`Identity`).
+ *
  * ⚠ No `orgId` and no `tenantPlugin`: it is global's node state about the org, never the org's data, and it is written
  * while the org's home is a server, which is exactly when it matters. Class `N` (node-local) is what keeps it out of an
  * org's bundles: a move's bundle takes only the classes `R` and `S` (`move-bundle.ts`), which `orgPath: '_id'` would
@@ -37,11 +43,24 @@ export interface ILicenceGrace {
    * addresses recorded, each before its send: a takeover never sends to them again (#1447).
    */
   claim?: { day: string; at: Date; by?: string; sent?: string[] }
+  /**
+   * #1445: what the org's home server last said of it over its uplink: the identity ids of its active Administrators
+   * (at most {@link GRACE_HOME_MAX_ADMINS}, each an existing `Identity`), and the org's name, language and time zone.
+   * `nodeId`: the server that said it, read only while that server is still the org's home. `at`: when received.
+   */
+  fromHome?: { nodeId: string; at: Date; identityIds: Types.ObjectId[]; name?: string; locale?: string; timezone?: string }
   lastMail?: {
     day: string
     at: Date
     status: 'sent' | 'partial' | 'skipped' | 'unclear'
     reason?: string
+    /**
+     * #1445: whose addresses: global's `User` rows (link level Full), the home server's list resolved through
+     * `Identity` (any other level), or the org's billing contact (no list from its home yet). Absent before #1445.
+     */
+    source?: GraceMailSource
+    /** #1445: when the server's list the mail used was received (`fromHome.at`), for `source: 'server_list'`. */
+    listAt?: Date
     daysLeft: number
     locale: string
     /**
@@ -54,6 +73,13 @@ export interface ILicenceGrace {
   updatedAt?: Date
 }
 
+/** #1445: where the grace mail took its addresses from (`lastMail.source`). */
+export const GRACE_MAIL_SOURCES = ['users', 'server_list', 'billing_contact'] as const
+export type GraceMailSource = (typeof GRACE_MAIL_SOURCES)[number]
+
+/** #1445: the most identity ids a home server's list keeps for one org. */
+export const GRACE_HOME_MAX_ADMINS = 50
+
 const licenceGraceSchema = new Schema<ILicenceGrace>(
   {
     _id: { type: Schema.Types.ObjectId, ref: 'Org', required: true },
@@ -65,6 +91,20 @@ const licenceGraceSchema = new Schema<ILicenceGrace>(
       type: new Schema({ day: { type: String, required: true }, at: { type: Date, required: true }, by: String, sent: { type: [String], default: undefined } }, { _id: false }),
       default: undefined,
     },
+    fromHome: {
+      type: new Schema(
+        {
+          nodeId: { type: String, required: true },
+          at: { type: Date, required: true },
+          identityIds: { type: [{ type: Schema.Types.ObjectId, ref: 'Identity' }], default: undefined },
+          name: String,
+          locale: String,
+          timezone: String,
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     lastMail: {
       type: new Schema(
         {
@@ -72,6 +112,8 @@ const licenceGraceSchema = new Schema<ILicenceGrace>(
           at: { type: Date, required: true },
           status: { type: String, enum: ['sent', 'partial', 'skipped', 'unclear'], required: true },
           reason: String,
+          source: { type: String, enum: GRACE_MAIL_SOURCES },
+          listAt: Date,
           daysLeft: { type: Number, required: true },
           locale: { type: String, required: true },
           recipients: [{ email: { type: String, required: true }, ok: { type: Boolean, required: true }, error: String, httpStatus: Number, unclear: Boolean, earlierClaim: Boolean, _id: false }],
