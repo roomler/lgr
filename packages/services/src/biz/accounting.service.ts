@@ -62,7 +62,7 @@ export async function ensureFiscalPeriod(orgId: string, at: Date, repos?: Reposi
 
   // 0. The period of the org's month, never the server's (#1452).
   const org = await r.orgs.findById(orgId)
-  const date = orgDayOnServerClock(at, zoneOrBulgarian((org as any)?.settings?.timezone))
+  const date = orgDayOnServerClock(at, zoneOrBulgarian(org?.settings?.timezone))
 
   // 1. Check if a fiscal period already exists for this date
   const existing = await r.fiscalPeriods.findOne({ orgId, ...fiscalRangeFilter(date) } as any)

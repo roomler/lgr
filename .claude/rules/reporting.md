@@ -463,4 +463,13 @@ sale (`cashSaleRef`), so the column read only the latter and stood empty.
   never on the server's clock** (`` new Date(`${day}T00:00:00.000`) ``, `getFullYear()`, `toISOString().slice(0, 10)`):
   the server runs in UTC. That window holds both ways a document keeps its date: a moment (a till's sale, a movement's
   booking, `createdAt`) on the day the shop's clock showed, a calendar date (00:00 UTC of its day) on its own day in a
-  zone at or east of UTC, every org's here.
+  zone at or east of UTC, every org's here. The accountant's books too (`accounting-books/books-ledger.ts#daysOf`), one
+  rule for every accounting report: a journal entry's `date` is not always a calendar date (an invoice's entry takes
+  its `issueDate`, a till sale's the moment it was rung, a payment's its time, a session's close `new Date()`:
+  `auto-journal.service.ts`), and an entry's fiscal period is the org's month (`ensureFiscalPeriod`).
+- ⚠ **A row's day goes out as the org's day, `YYYY-MM-DD` (`dayIn`, `$dateToString` with `timezone`), never as a
+  raw moment**: the PDF (`report.pdf.ts#day`) and the sheet (`toExcelDate`) format a moment on the server's clock, so
+  a till's sale of 00:20 on 1 January in Sofia printed 31.12. The screen shows a `YYYY-MM-DD` as that day.
+- **Known limit, west of UTC** (#1457): 00:00 UTC of a day is the evening before there, so a calendar-dated document
+  or imported entry falls on the day before. No org runs there; before one does, a bound has to read a calendar date
+  as its own day.

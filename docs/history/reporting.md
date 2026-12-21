@@ -595,8 +595,20 @@ calendar, UTC in production, so from 00:00 Sofia time (22:00 UTC, 21:00 in summe
   cash-register registers, the order sheet, stock movements, sales history (its date and time columns too),
   warehouse operations and profitability (its day of a sale, `$dateToString` in the zone) bound and name their days so;
   the contact and article ledgers bound a calendar date in the org's zone (`timeZone` option, else `orgTimeZone`), the
-  contact ledger's was always Sofia's and the article ledger's the UTC day. The accountant's books keep their UTC
-  bounds: a journal entry's `date` is a calendar date.
+  contact ledger's was always Sofia's and the article ledger's the UTC day.
+- **The books** (mend 1, the review of #1454): they kept the UTC day on the belief that a journal entry's `date` is a
+  calendar date. It is not always one: an invoice's entry takes its `issueDate`, a till sale's the moment it was rung
+  (`auto-journal.service.ts:193`), a payment's its time (`:255`), a session's close `new Date()` (`:606`). So the
+  trial balance, the analytic one, the main book, the chronology and the document journal bound the org's days in its
+  zone (`books-ledger.ts#daysOf`), as the profit and loss, the balance sheet and the journal analysis (its month too,
+  `$dateToString` in the zone) do; the chronology and the document journal name the org's day of an entry. An imported
+  opening keeps 00:00 UTC of its day, after 00:00 of it in Sofia, so the opening column looks it up at that instant
+  (`JournalLineTotalsQuery.openingAt`): looked up at the zone's start, a year's opening went missing from it. And
+  `ensureFiscalPeriod` takes the org's day of the entry (noon of it on the server's clock), never the server's: an entry
+  of 00:20 on 1 January in Sofia went into December's period.
+- **What an export prints** (mend 1): warehouse operations, the contact ledger and the product ledger sent a row's raw
+  moment, which the PDF and the sheet format on the server's clock: the 00:20 sale printed 31.12. They send the org's
+  day, `YYYY-MM-DD`, as the other handlers do; the screen shows it as the same day.
 - **The digest**: its reported day was already the org's (`orgLocalParts`), but its windows were the server's day, the
   „≤3 h skew" it recorded; now the org's day in its zone (`dayStart(date, zone)`).
 - **The other defaults**: the dashboard's year to date, and the accounting profit and loss's, journal analysis's and
@@ -608,10 +620,27 @@ calendar, UTC in production, so from 00:00 Sofia time (22:00 UTC, 21:00 in summe
   never on the server's clock** (`` new Date(`${day}T00:00:00.000`) ``, `getFullYear()`, `toISOString().slice(0, 10)`):
   the server runs in UTC. That window holds both ways a document keeps its date: a moment (a till's sale, a movement's
   booking, `createdAt`) on the day the shop's clock showed, a calendar date (00:00 UTC of its day) on its own day in a
-  zone at or east of UTC, every org's here.
+  zone at or east of UTC, every org's here. The accountant's books too (`accounting-books/books-ledger.ts#daysOf`), one
+  rule for every accounting report: a journal entry's `date` is not always a calendar date (an invoice's entry takes
+  its `issueDate`, a till sale's the moment it was rung, a payment's its time, a session's close `new Date()`:
+  `auto-journal.service.ts`), and an entry's fiscal period is the org's month (`ensureFiscalPeriod`).
+- ⚠ **A row's day goes out as the org's day, `YYYY-MM-DD` (`dayIn`, `$dateToString` with `timezone`), never as a
+  raw moment**: the PDF (`report.pdf.ts#day`) and the sheet (`toExcelDate`) format a moment on the server's clock, so
+  a till's sale of 00:20 on 1 January in Sofia printed 31.12. The screen shows a `YYYY-MM-DD` as that day.
+- **Known limit, west of UTC** (#1457): 00:00 UTC of a day is the evening before there, so a calendar-dated document
+  or imported entry falls on the day before. No org runs there; before one does, a bound has to read a calendar date
+  as its own day.
 - Not changed: the SUPTO page resolves its preset in the browser (`web/.../types/report.ts#resolvePeriod`), the one
   report page that does; a browser outside the org's zone picks other days.
 - Tests: `unit/report-registry` (the presets at 23:30 UTC on 31 December in Sofia, Berlin and New York, at 00:30
   on 1 June in Sofia, an unknown zone), `integration/report-org-day.flow` (a Sofia org at 23:30 UTC and a Tokyo org at
   15:30 UTC through the handlers: today, this month, this year, last month, the till's sale and the movement of the
-  new year's first minutes; and the routes at the real clock, which under the clock preload are the turn).
+  new year's first minutes; and the routes at the real clock, which under the clock preload are the turn). Mend 1 adds,
+  in that file and with the process in UTC: the sales history (window, day, time), warehouse operations, the product
+  and contact ledgers, the order sheet, the digest's windows and profitability's supplier of the sale's day at the
+  fixed moments; the year so far of the dashboard, the profit and loss, the journal analysis and the balance sheet and
+  the report's and the SUPTO file's names on a fixed clock (`setSystemTime`); the books' entry of 00:20 Sofia time
+  (its fiscal period, the profit and loss, trial balance, main book, chronology, a 1 January opening); and the day
+  the three exports print, in the sheet and the PDF. Nineteen mutations, each back to the server's clock, each fail it.
+  `integration/fiscal-period-auto-create` takes a moment late on 31 October as the org's day: 23:59 Sofia time is
+  October's, 00:00 on 1 November there (22:00 UTC) November's.
