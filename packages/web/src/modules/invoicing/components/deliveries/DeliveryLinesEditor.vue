@@ -32,6 +32,8 @@
               v-if="line.remaining > 0"
               :model-value="modelValue[line.lineId] ?? 0"
               :decimals="QTY_DECIMALS"
+              :min-decimals="0"
+              min="0"
               density="compact"
               variant="underlined"
               hide-details="auto"
