@@ -8,7 +8,7 @@ import {
   importJournalMonth,
   importOpening,
 } from 'services/biz/accounting-books/import.service'
-import { analyticTrialBalance, mainBook, trialBalance } from 'services/biz/accounting-books/books-ledger'
+import { analyticTrialBalance, mainBook, PeriodCrossesOpeningError, trialBalance } from 'services/biz/accounting-books/books-ledger'
 
 /**
  * FR-25 §5: a legal entity's books from PlusMinus. Driven by `scripts/import-accounting-books.ts`,
@@ -180,17 +180,27 @@ export const booksImportController = new Elysia({ prefix: '/org/:orgId/accountin
  */
 const Period = t.Object({ from: Day, to: Day, root: t.Optional(t.String()) })
 
+/** #1459: a period across an imported opening with entries before it is refused in our words (422), as in the reports. */
+async function book<T>(read: () => Promise<T>, status: any) {
+  try {
+    return await read()
+  } catch (e) {
+    if (e instanceof PeriodCrossesOpeningError) return status(422, e.refusal.body)
+    throw e
+  }
+}
+
 export const booksLedgerController = new Elysia({ prefix: '/org/:orgId/accounting/books' })
   .use(AppAuthService)
   .get('/trial-balance', async ({ params: { orgId }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
-    return trialBalance(orgId, query)
+    return book(() => trialBalance(orgId, query), status)
   }, { isSignIn: true, query: Period })
   .get('/analytic-trial-balance', async ({ params: { orgId }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
-    return analyticTrialBalance(orgId, query, query.root)
+    return book(() => analyticTrialBalance(orgId, query, query.root), status)
   }, { isSignIn: true, query: Period })
   .get('/main-book', async ({ params: { orgId }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
-    return mainBook(orgId, query)
+    return book(() => mainBook(orgId, query), status)
   }, { isSignIn: true, query: Period })

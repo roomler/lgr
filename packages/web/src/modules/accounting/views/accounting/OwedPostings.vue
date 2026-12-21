@@ -2,7 +2,8 @@
   <!--
     FR-29.17 (D-5): the journal entries this organization's documents still owe. A banner with the counts, shown only
     when there are any; "Show" lists them with the document each is for and "Try again". #1459: and the automatic
-    postings held as drafts because their period is closed, each with why.
+    postings held as drafts, each with why (its period closed, or it reverses an entry held itself), in the order they
+    are posted, each with "Post": a reversal comes after its original.
   -->
   <div v-if="owed || failed || held" class="mb-4" data-testid="owed-postings">
     <v-alert
@@ -67,14 +68,28 @@
           <th>{{ $t('accounting.journalEntry.postings.columns.date') }}</th>
           <th>{{ $t('accounting.journalEntry.postings.columns.description') }}</th>
           <th>{{ $t('accounting.journalEntry.postings.columns.reason') }}</th>
+          <th />
         </tr>
       </thead>
       <tbody>
         <tr v-for="e in heldEntries" :key="e.id">
           <td>{{ e.entryNumber }}</td>
-          <td>{{ e.date?.split('T')[0] }}</td>
+          <!-- The org's day, as every report reads the entry (#1452): never the UTC day of its moment. -->
+          <td>{{ e.day }}</td>
           <td>{{ e.description }}</td>
           <td class="text-medium-emphasis">{{ e.reason }}</td>
+          <td class="text-end">
+            <v-btn
+              v-cap="'journal.post'"
+              size="x-small"
+              variant="text"
+              :loading="posting === e.id"
+              :data-testid="`held-post-${e.id}`"
+              @click="post(e)"
+            >
+              {{ $t('accounting.post') }}
+            </v-btn>
+          </td>
         </tr>
       </tbody>
     </v-table>
@@ -101,7 +116,8 @@ interface OwedPosting {
 interface HeldEntry {
   id: string
   entryNumber: string
-  date?: string
+  /** The entry's day in the org's zone. */
+  day: string
   description: string
   reason: string
 }
@@ -118,6 +134,7 @@ const held = ref(0)
 const heldEntries = ref<HeldEntry[]>([])
 const open = ref(false)
 const retrying = ref<string | null>(null)
+const posting = ref<string | null>(null)
 
 const url = () => `/org/${appStore.currentOrg?.id}/accounting/journal/postings`
 
@@ -160,6 +177,21 @@ async function retry(p: OwedPosting) {
     showError(e?.response?.data?.message || t('common.operationFailed'))
   } finally {
     retrying.value = null
+    await load()
+  }
+}
+
+/** A held entry posted from the banner: refused while its period is closed, or before its original, in our words. */
+async function post(e: HeldEntry) {
+  posting.value = e.id
+  try {
+    await httpClient.post(`/org/${appStore.currentOrg?.id}/accounting/journal/${e.id}/post`)
+    showSuccess(t('accounting.journalEntry.postings.outcomes.done'))
+    emit('posted')
+  } catch (err: any) {
+    showError(err?.response?.data?.message || t('common.operationFailed'))
+  } finally {
+    posting.value = null
     await load()
   }
 }

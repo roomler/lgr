@@ -149,6 +149,12 @@
       {{ $t('reports.runner.chooseRequired', { params: missingRequired.map(p => $t(p.labelKey)).join(', ') }) }}
     </v-alert>
 
+    <!-- #1459: a books period across an imported opening, with entries before it, is refused: said here as what to do,
+         never as an error. -->
+    <v-alert v-if="crossesOpening" type="info" variant="tonal" density="compact" class="mb-3" data-testid="report-crosses-opening">
+      {{ $t('reports.runner.periodCrossesOpening', { year: crossesOpening, previous: crossesOpening - 1 }) }}
+    </v-alert>
+
     <!-- FR-6.15: an explicit "narrow it down", never a silent truncation -->
     <v-alert v-if="result?.meta?.truncated" type="info" variant="tonal" density="compact" class="mb-3">
       {{ $t('reports.runner.truncated', { cap: result.meta.cap }) }}
@@ -356,6 +362,14 @@ const { showError, showSuccess } = useSnackbar()
 
 const loading = ref(false)
 const result = ref<ReportRunResult | null>(null)
+/** #1459: the year of the imported opening a books period crosses, when the run was refused for it. */
+const crossesOpening = ref<number | null>(null)
+
+/** The year of a refusal for a period across an opening (422 `period_crosses_opening`), or null. */
+function openingYearOf(e: any): number | null {
+  const data = e?.response?.data
+  return e?.response?.status === 422 && data?.code === 'period_crosses_opening' && Number.isFinite(data.year) ? Number(data.year) : null
+}
 
 /** Flat param values; a `period` param's value is a `PeriodValue` object. */
 const values = ref<Record<string, any>>({})
@@ -673,8 +687,10 @@ async function run() {
       locale: appStore.locale,
     })
     result.value = data
+    crossesOpening.value = null
   } catch (e: any) {
-    showError(e?.response?.data?.message || t('common.operationFailed'))
+    crossesOpening.value = openingYearOf(e)
+    if (!crossesOpening.value) showError(e?.response?.data?.message || t('common.operationFailed'))
     result.value = null
   } finally {
     loading.value = false
@@ -750,7 +766,9 @@ async function doExport() {
   } catch (e: any) {
     // Server errors arrive as a Blob of JSON under responseType:'blob' — decode in place.
     await decodeBlobError(e).catch(() => {})
-    showError(e?.response?.data?.message || t('common.operationFailed'))
+    crossesOpening.value = openingYearOf(e)
+    if (crossesOpening.value) exportDialog.value = false
+    else showError(e?.response?.data?.message || t('common.operationFailed'))
   } finally {
     exportLoading.value = false
   }

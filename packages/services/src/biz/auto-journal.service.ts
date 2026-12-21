@@ -62,7 +62,7 @@ function isPostingKeyTaken(e: unknown): boolean {
  */
 async function heldIfClosed(repos: RepositoryRegistry, orgId: string, data: Record<string, unknown>): Promise<Record<string, unknown>> {
   if (data.status !== 'posted') return data
-  const reason = await closedPeriodReason(orgId, data.date as Date, data.fiscalPeriodId, repos)
+  const reason = await closedPeriodReason(orgId, data.date as Date, repos)
   if (!reason) return data
   logger.warn({ orgId, sourceModule: data.sourceModule, sourceId: data.sourceId, reason }, 'Automatic posting held as a draft: its period is closed')
   const { postedBy: _by, postedAt: _at, ...rest } = data
@@ -458,15 +458,21 @@ export async function createMovementValuationEntry(
 }
 
 /**
- * A reverted movement's entry undone (owner, 2026-12-07, `movement-revert.service`): the original entry's lines with
- * debit and credit swapped, in its journal, and posted if it is posted. Undoing what the original posted, line for
- * line, is the one way the two net to nothing whatever the original's type: a reversal's own type would value it
- * from scratch, and a return out to a supplier is valued as goods coming in. Null when there is nothing to undo.
+ * An entry undone by its mirror (#1459): its lines with debit and credit swapped, in its journal, dated `date`. Undoing
+ * what the original posted, line for line, is the one way the two net to nothing whatever the original's type. Null when
+ * there is nothing to undo.
+ *
+ * What it is in follows the original:
+ * - posted: posted, or held as a draft if `date`'s period is closed (`heldIfClosed`);
+ * - held itself (`heldBack`): held too, naming it (`original_held`), so the banner lists it and it is posted after it
+ *   (`postJournalEntry` refuses it before). A plain draft would be lost: nothing lists it, and the original, once posted,
+ *   stands undone by nothing;
+ * - a plain draft: a plain draft, posted by hand with it.
  */
-export async function createMovementReversalEntry(
+export async function createReversalEntry(
   orgId: string,
-  reversal: { id: string; movementNumber: string; date?: Date; createdBy: string },
   entry: IJournalEntry,
+  reversal: { date: Date; description: string; sourceModule: string; sourceId?: string; createdBy: string },
   r?: RepositoryRegistry,
   opts: PostingOptions = {},
 ): Promise<IJournalEntry | null> {
@@ -482,26 +488,60 @@ export async function createMovementReversalEntry(
     l.contactId,
   ))
   const { lines: balanced, totalDebit, totalCredit } = balanceLines(swapped)
-  const date = reversal.date ?? new Date()
+  const { date } = reversal
   const posted = entry.status === 'posted'
+  const held = !posted && entry.heldBack
+    ? {
+        heldBack: {
+          code: 'original_held',
+          reason: `It reverses ${entry.entryNumber}, which is held itself: post ${entry.entryNumber} first, then this one.`,
+          at: new Date(),
+          originalId: entry.id,
+        },
+      }
+    : {}
+  return createPostingEntry(repos, orgId, {
+    orgId,
+    ...(entry.journalId ? { journalId: entry.journalId } : {}),
+    entryNumber: await nextJournalEntryNumber(orgId, date),
+    date,
+    fiscalPeriodId: await ensureFiscalPeriod(orgId, date, repos),
+    description: reversal.description,
+    type: 'standard',
+    status: posted ? 'posted' : 'draft',
+    lines: balanced,
+    totalDebit,
+    totalCredit,
+    sourceModule: reversal.sourceModule,
+    ...(reversal.sourceId ? { sourceId: reversal.sourceId } : {}),
+    createdBy: reversal.createdBy,
+    ...(posted ? { postedBy: reversal.createdBy, postedAt: new Date() } : {}),
+    ...held,
+  }, opts)
+}
+
+/**
+ * A reverted movement's entry undone (owner, 2026-12-07, `movement-revert.service`): `createReversalEntry`, dated the
+ * reversal's day. A reversal's own type would value it from scratch, and a return out to a supplier is valued as goods
+ * coming in. Null when there is nothing to undo.
+ */
+export async function createMovementReversalEntry(
+  orgId: string,
+  reversal: { id: string; movementNumber: string; date?: Date; createdBy: string },
+  entry: IJournalEntry,
+  r?: RepositoryRegistry,
+  opts: PostingOptions = {},
+): Promise<IJournalEntry | null> {
+  const repos = r ?? getRepos()
   try {
-    const je: IJournalEntry = await createPostingEntry(repos, orgId, {
-      orgId,
-      ...(entry.journalId ? { journalId: entry.journalId } : {}),
-      entryNumber: await nextJournalEntryNumber(orgId, date),
-      date,
-      fiscalPeriodId: await ensureFiscalPeriod(orgId, date, repos),
+    const je = await createReversalEntry(orgId, entry, {
+      date: reversal.date ?? new Date(),
       description: `Reversal of ${entry.entryNumber}: ${reversal.movementNumber}`,
-      type: 'standard',
-      status: posted ? 'posted' : 'draft',
-      lines: balanced,
-      totalDebit,
-      totalCredit,
       sourceModule: 'warehouse',
       sourceId: reversal.id,
       createdBy: reversal.createdBy,
-      ...(posted ? { postedBy: reversal.createdBy, postedAt: new Date() } : {}),
-    }, opts)
+    }, repos, opts)
+    if (!je) return null
     await repos.stockMovements.update(reversal.id, { journalEntryId: je.id })
     return je
   } catch (err) {

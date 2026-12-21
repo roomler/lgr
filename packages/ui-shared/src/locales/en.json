@@ -5226,6 +5226,7 @@
       "run": "Run",
       "notFound": "This report does not exist, or you have no access to it.",
       "truncated": "Showing the first {cap} rows. Narrow the period or filters to see the rest.",
+      "periodCrossesOpening": "The period crosses the opening of {year}: read {previous} and {year} apart. A trial balance is drawn inside one financial year.",
       "noTimeFootnote": "{n} row(s) were imported as a whole-day aggregate and carry no time of day.",
       "chooseRequired": "Choose {params} to run this report.",
       "searchResults": "Search the results",

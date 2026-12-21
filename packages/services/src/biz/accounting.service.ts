@@ -130,35 +130,35 @@ export class PeriodClosedError extends JournalEntryRefusedError {
 }
 
 /**
- * Why nothing may be posted on `at` (#1459), or null when it may: the fiscal period the entry names, the period of its
- * day in the org's zone, or the fiscal year of either, is closed or locked. Both periods are read: an entry's date can
- * be edited after its period was set, and the reports read it by its day (#1452).
+ * The reversal of a held entry is held until its original is posted (#1459, `auto-journal.service.ts#holdOf`): posted
+ * first, it would undo in the books what is not in them yet.
+ */
+export class OriginalHeldError extends JournalEntryRefusedError {
+  readonly code = 'original_held'
+}
+
+/**
+ * Why nothing may be posted, or voided, on `at` (#1459), or null when it may: the fiscal period of its DAY in the org's
+ * zone, or the fiscal year of that day, is closed or locked. Only the day is read, never the period an entry carries:
+ * the reports read an entry by its day (#1452), and a draft's date can be edited after its period was set.
  *
  * ⚠ Until #1459 only the books import and the shadow sales refused a closed period: a post by hand and every automatic
  * posting went into one, and changed books someone had closed.
  */
-export async function closedPeriodReason(orgId: string, at: Date | string, fiscalPeriodId?: unknown, repos?: RepositoryRegistry): Promise<string | null> {
+export async function closedPeriodReason(orgId: string, at: Date | string, repos?: RepositoryRegistry): Promise<string | null> {
   const r = repos ?? getRepos()
   const org = await r.orgs.findById(orgId)
   const date = orgDayOnServerClock(new Date(at), zoneOrBulgarian(org?.settings?.timezone))
-  const named = fiscalPeriodId ? await r.fiscalPeriods.findByIdInOrg(String(fiscalPeriodId), orgId) : null
-  const ofDay = await r.fiscalPeriods.findOne({ orgId, ...fiscalRangeFilter(date) })
-  const periods = [named, ofDay].filter((p, i, all): p is IFiscalPeriod => !!p && all.findIndex(q => q?.id === p.id) === i)
+  const period = await r.fiscalPeriods.findOne({ orgId, ...fiscalRangeFilter(date) })
+  // A year typed by hand has no periods until a booking makes them (`ensureFiscalPeriod`): a draft made with a period
+  // named in its body, dated in such a year, has none for its day, and the year's own dates say it holds the day.
+  const year = period
+    ? await r.fiscalYears.findByIdInOrg(String(period.fiscalYearId), orgId)
+    : await r.fiscalYears.findOne({ orgId, ...fiscalRangeFilter(date) })
 
-  const yearIds = [...new Set(periods.map(p => String(p.fiscalYearId)))]
-  const years = (await Promise.all(yearIds.map(id => r.fiscalYears.findByIdInOrg(id, orgId)))).filter((y): y is IFiscalYear => !!y)
-  // A year closed before it had periods holds none for the day: its own dates say it holds it.
-  if (!ofDay) {
-    const yearOfDay = await r.fiscalYears.findOne({ orgId, ...fiscalRangeFilter(date) })
-    if (yearOfDay && !years.some(y => y.id === yearOfDay.id)) years.push(yearOfDay)
-  }
-
-  const year = years.find(y => y.status !== 'open')
-  if (year) return `The fiscal year ${year.name} is ${year.status}: nothing is posted into it until it is open again.`
-  const period = periods.find(p => p.status !== 'open')
-  if (!period) return null
-  const itsYear = years.find(y => y.id === String(period.fiscalYearId))
-  return `The fiscal period ${period.name}${itsYear ? ` of ${itsYear.name}` : ''} is ${period.status}: nothing is posted into it until it is open again.`
+  if (year && year.status !== 'open') return `The fiscal year ${year.name} is ${year.status}: nothing is posted into it until it is open again.`
+  if (!period || period.status === 'open') return null
+  return `The fiscal period ${period.name}${year ? ` of ${year.name}` : ''} is ${period.status}: nothing is posted into it until it is open again.`
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100 || 0
@@ -210,8 +210,15 @@ export async function postJournalEntry(entryId: string, userId: string, repos?: 
   }
 
   // #1459: never into a closed or locked period or year.
-  const closed = await closedPeriodReason(entry.orgId, entry.date, entry.fiscalPeriodId, r)
+  const closed = await closedPeriodReason(entry.orgId, entry.date, r)
   if (closed) throw new PeriodClosedError(closed)
+  // #1459: a reversal held for its original waits until the original is posted.
+  if (entry.heldBack?.code === 'original_held') {
+    const original = entry.heldBack.originalId ? await r.journalEntries.findByIdInOrg(String(entry.heldBack.originalId), entry.orgId) : null
+    if (original?.status !== 'posted') {
+      throw new OriginalHeldError(`This entry reverses ${original?.entryNumber ?? 'an entry'}, which is not posted: post ${original?.entryNumber ?? 'it'} first.`)
+    }
+  }
 
   // Claimed before the balances move: of two posts at once, one moves them and the other is refused. An automatic
   // posting held as a draft (`heldBack`) is held no more.
@@ -233,6 +240,10 @@ export async function voidJournalEntry(entryId: string, repos?: RepositoryRegist
   const entry = await r.journalEntries.findById(entryId)
   if (!entry) throw new Error('Journal entry not found')
   if (entry.status !== 'posted') throw new JournalEntryRefusedError('Only posted entries can be voided')
+  // #1459: voiding takes an entry out of the books it is in, so a closed period refuses it as it refuses a post. A
+  // reversal dated into an open period undoes it there (`auto-journal.service.ts#createReversalEntry`).
+  const closed = await closedPeriodReason(entry.orgId, entry.date, r)
+  if (closed) throw new PeriodClosedError(closed)
 
   const effects = balanceEffects(entry, await accountsOf(entry, r))
 

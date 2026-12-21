@@ -5226,6 +5226,7 @@
       "run": "Ausführen",
       "notFound": "Diesen Bericht gibt es nicht, oder Sie haben keinen Zugriff darauf.",
       "truncated": "Es werden die ersten {cap} Zeilen angezeigt. Grenzen Sie den Zeitraum oder die Filter ein.",
+      "periodCrossesOpening": "Der Zeitraum überschreitet die Eröffnungsbilanz {year}: lesen Sie {previous} und {year} getrennt. Eine Summen- und Saldenliste gilt für ein Geschäftsjahr.",
       "noTimeFootnote": "{n} Zeile(n) wurden als Tagessumme importiert und haben keine Uhrzeit.",
       "chooseRequired": "Wählen Sie {params}, um diesen Bericht auszuführen.",
       "searchResults": "In den Ergebnissen suchen",

@@ -26,6 +26,7 @@ import { localDayEnd, localDayOf, localDayStart } from '../local-day.js'
 import { orgTimeZone } from '../org-day.js'
 import { openingStart, startsAt, type OpeningStart } from './opening.js'
 import { ledgerCurrencyOn } from './registry.js'
+import { ReportRefusal } from '../report-registry.types.js'
 
 type ObjectId = mongoose.Types.ObjectId
 
@@ -59,14 +60,37 @@ async function daysOf(orgId: unknown, period: BooksPeriod): Promise<Days> {
 }
 
 /**
+ * A books period that crosses an imported opening with entries booked before it (#1459): 422, in our words. A trial
+ * balance is drawn inside one financial year, and the opening restates the year before, so no reading of such a period
+ * holds both: from its first day it counts the old year's days twice (as turnover and inside the opening), and from
+ * the opening it drops them unsaid. The accountant reads the two years apart.
+ */
+export class PeriodCrossesOpeningError extends ReportRefusal {
+  constructor(readonly opening: string) {
+    const year = Number(opening.slice(0, 4))
+    super({
+      statusCode: 422,
+      body: {
+        code: 'period_crosses_opening',
+        message: `The period crosses the opening of ${year}: read ${year - 1} and ${year} apart.`,
+        year,
+        opening,
+      },
+    })
+    this.name = 'PeriodCrossesOpeningError'
+  }
+}
+
+/**
  * What a balance of the period reads (#1459): its days, from the imported opening it starts at.
  *
- * ⚠ **One rule for every book here: a period that holds an imported opening starts at it.** The opening is the opening
- * column, and the turnover is what moved from its day on. An opening restates what the year before ended with, the
- * period's days before it included, so those days are in the opening column already: counted again as turnover they
- * would be there twice, and left out with the opening the column was empty and the closing wrong (a period across
- * 31 December - 1 January, a full year whose books start in July). Never the opening as a movement: it is no turnover
- * (`turnoverOnly`), and the PlusMinus books this reading is proven against show it in the opening column.
+ * ⚠ **One rule for every book here: a period that crosses an imported opening is refused when anything is booked in
+ * it before the opening** (`PeriodCrossesOpeningError`, 422), and otherwise starts at the opening. Nothing is dropped
+ * unsaid: an opening restates what the year before ended with, so the period's days before it are either empty or in
+ * the opening column already, and counted again as turnover they would be there twice. With nothing booked before it
+ * (the first year of books, its period beginning in the year before) the opening is the opening column and the
+ * turnover what moved from its day on. Never the opening as a movement: it is no turnover (`turnoverOnly`), and the
+ * PlusMinus books this reading is proven against show it in the opening column.
  *
  * So `from` is 00:00 of the opening's day when it falls after the period's first day, and `first` that day. A period
  * that holds no opening reads from its own first day, starting at the last opening before it.
@@ -81,8 +105,20 @@ async function readingOf(orgId: ObjectId, period: BooksPeriod): Promise<Reading>
   const days = await daysOf(orgId, period)
   // The last opening on or before the period's last day: an opening keeps a calendar date.
   const opening = await openingStart(String(orgId), calendarStart(period.to), days.zone)
-  const first = opening && opening.day > period.from ? opening.day : period.from
+  const crosses = !!opening && opening.day > period.from
+  if (crosses) await refuseBookedBefore(orgId, days.from, opening)
+  const first = crosses ? opening.day : period.from
   return { ...days, from: first === period.from ? days.from : localDayStart(first, days.zone), first, opening }
+}
+
+/**
+ * Refused when anything of the books is posted from `from` to the opening: in the org's own books, which the reading
+ * adds up (in a share of split books the opening is the home's, the entries its own). An entry of the opening's own day
+ * before its instant is the new year's (`OpeningStart.from`), and the opening itself is no entry booked before it.
+ */
+async function refuseBookedBefore(orgId: ObjectId, from: Date, opening: OpeningStart): Promise<void> {
+  const before = await JournalEntry.exists({ orgId, ...POSTED_BOOKS, date: { $gte: from, $lt: opening.from }, $nor: [IMPORTED_OPENING] })
+  if (before) throw new PeriodCrossesOpeningError(opening.day)
 }
 
 /** Sums of doubles carry noise past anything booked: the file's amounts have at most ten decimals. */
@@ -381,9 +417,13 @@ export async function chronology(orgId: string, accountId: ObjectId, period: Boo
   }
 }
 
-/** Журнал на документите: one row a document, with what the document itself says it is for. */
+/**
+ * Журнал на документите: one row a document, with what the document itself says it is for. Its period is every day of
+ * it, and refused across an imported opening as every book is (`readingOf`): one book of a year, one period.
+ */
 export async function documentJournal(orgId: string, period: BooksPeriod, docType: string | undefined, cap: number) {
   const org = oid(orgId)
+  await readingOf(org, period)
   const days = await daysOf(org, period)
   const rows = await JournalEntry.aggregate([
     { $match: { orgId: org, ...POSTED_BOOKS, date: { $gte: days.from, $lte: days.to }, docType: docType ?? { $exists: true } } },

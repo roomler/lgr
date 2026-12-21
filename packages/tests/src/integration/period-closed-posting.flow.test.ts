@@ -10,7 +10,8 @@ import { ensureFiscalPeriod } from 'services/biz/accounting.service'
 import {
   createMovementReversalEntry, createMovementValuationEntry, createPaymentJournalEntry, createPOSSessionJournalEntry,
 } from 'services/biz/auto-journal.service'
-import { drainPostings } from 'services/biz/postings/posting.service'
+import { drainPostings, postingHealth } from 'services/biz/postings/posting.service'
+import { retireAutomaticPayments } from 'services/biz/cash-settlement.service'
 import { config } from 'config'
 import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
 import { mongoose } from 'db/connection'
@@ -26,6 +27,11 @@ import { Account, FiscalPeriod, FiscalYear, Journal, JournalEntry, Org, PostingJ
  * - **Automatically** (`auto-journal.service.ts`: an issued invoice, a payment, a movement's valuation and its reversal,
  *   a till's close): the document stands, and its entry waits as a DRAFT with why (`heldBack`), which the journal's
  *   banner lists (`GET /journal/postings`, `held`). Posted by hand once the period is open again, it is held no more.
+ * - **Only the period of the entry's DAY counts** (review 1 of #1461): a draft whose date moves goes to that day's
+ *   period, and posts there.
+ * - **The reversal of a held entry is held too**, naming it, listed after it, and posted after it.
+ * - **A void into a closed period is refused** (409 `period_closed`); the automatic retire of a counter payment undoes
+ *   a closed period's entry by a reversal dated today instead (held if today's period is closed).
  *
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
@@ -149,8 +155,95 @@ describe('#1459: a post by hand', () => {
     const id = await handDraft(w, '2026-12-05')
     await w.setPeriod(w.november, 'closed')
     expect((await w.call('PUT', `/accounting/journal/${id}`, { date: '2026-11-25' })).status).toBe(200)
+    expect(String((await w.entry(id)).fiscalPeriodId)).toBe(w.november)
     const refused = await w.call('POST', `/accounting/journal/${id}/post`)
     expect([refused.status, refused.json.code]).toEqual([409, 'period_closed'])
+  })
+
+  it('of a draft made in a closed November and moved to 5 December posts: its period follows its day (P1)', async () => {
+    const w = await world()
+    await w.setPeriod(w.november, 'closed')
+    const id = await handDraft(w, '2026-11-20')
+    expect((await w.call('PUT', `/accounting/journal/${id}`, { date: '2026-12-05' })).status).toBe(200)
+    const december = await ensureFiscalPeriod(w.orgId, new Date('2026-12-05T00:00:00.000Z'))
+    expect(String((await w.entry(id)).fiscalPeriodId)).toBe(String(december))
+    const posted = await w.call('POST', `/accounting/journal/${id}/post`)
+    expect([posted.status, posted.json.journalEntry.status, await balanceOf(w.cash)]).toEqual([200, 'posted', 10])
+  })
+
+  it('dated in a year typed by hand and closed, which has no periods, is refused naming the year', async () => {
+    const w = await world()
+    await FiscalYear.create({ orgId: w.org._id, name: 'FY 2024', startDate: new Date('2024-01-01T00:00:00.000Z'), endDate: new Date('2024-12-31T00:00:00.000Z'), status: 'closed' })
+    // A period named in the body: none is made for the draft's day, so the year's own dates are what hold it.
+    const made = await w.call('POST', '/accounting/journal', {
+      date: '2024-06-10', fiscalPeriodId: w.november, description: 'Typed into a closed year', lines: [
+        { accountId: String(w.cash._id), debit: 10, credit: 0 },
+        { accountId: String(w.revenue._id), debit: 0, credit: 10 },
+      ],
+    })
+    expect(made.status).toBe(200)
+    expect(await FiscalPeriod.countDocuments({ orgId: w.org._id, startDate: { $lte: new Date('2024-06-10T12:00:00.000Z') }, endDate: { $gte: new Date('2024-06-10T00:00:00.000Z') } })).toBe(0)
+    const refused = await w.call('POST', `/accounting/journal/${made.json.journalEntry.id}/post`)
+    expect([refused.status, refused.json]).toEqual([409, { code: 'period_closed', message: 'The fiscal year FY 2024 is closed: nothing is posted into it until it is open again.' }])
+  })
+})
+
+describe('#1459: a void into a closed period', () => {
+  /** A posted entry of `date`, made by hand. */
+  async function postedOn(w: World, date: string) {
+    const id = await handDraft(w, date)
+    expect((await w.call('POST', `/accounting/journal/${id}/post`)).status).toBe(200)
+    return id
+  }
+
+  it('by hand is refused (409 period_closed), moving nothing; reopened, it voids', async () => {
+    const w = await world()
+    const id = await postedOn(w, '2026-11-20')
+    await w.setPeriod(w.november, 'closed')
+    const refused = await w.call('POST', `/accounting/journal/${id}/void`)
+    expect([refused.status, refused.json]).toEqual([409, { code: 'period_closed', message: 'The fiscal period November of FY 2026 is closed: nothing is posted into it until it is open again.' }])
+    expect([(await w.entry(id)).status, await balanceOf(w.cash)]).toEqual(['posted', 10])
+    await w.setYear(w.november, 'locked')
+    await w.setPeriod(w.november, 'open')
+    expect((await w.call('POST', `/accounting/journal/${id}/void`)).status).toBe(409)
+    await w.setYear(w.november, 'open')
+    const voided = await w.call('POST', `/accounting/journal/${id}/void`)
+    expect([voided.status, (await w.entry(id)).status, await balanceOf(w.cash)]).toEqual([200, 'voided', 0])
+  })
+
+  it("the automatic retire of a counter payment undoes a closed period's entry by a reversal dated today, once; held if today's period is closed; voids it in an open one", async () => {
+    const w = await world()
+    const invoice = { id: new mongoose.Types.ObjectId().toString(), direction: 'outgoing', type: 'invoice', invoiceNumber: 'INV-9', contactId: String(w.customer._id), currency: 'EUR', exchangeRate: 1, createdBy: String(w.user._id) }
+    const pay = (date: string) => createPaymentJournalEntry(w.orgId, invoice, { amount: 12, method: 'cash', date: new Date(date) }, { receivableAccountId: String(w.receivable._id) }, { journalId: String(w.cashJ._id) }, true) as Promise<any>
+    const reversalsOf = (id: unknown) => JournalEntry.find({ orgId: w.org._id, postingKey: `retired:${id}` }).lean().exec() as Promise<any[]>
+
+    // Its period closed: the entry stands, a reversal dated today undoes it, posted.
+    const closedOne = await pay('2026-11-20T10:00:00.000Z')
+    const closedToo = await pay('2026-11-21T10:00:00.000Z')
+    await w.setPeriod(w.november, 'closed')
+    const before = Date.now()
+    await retireAutomaticPayments([{ journalEntryId: closedOne.id }])
+    await retireAutomaticPayments([{ journalEntryId: closedOne.id }])
+    const [reversal, ...more] = await reversalsOf(closedOne.id)
+    expect(more).toEqual([])
+    expect((await w.entry(closedOne.id)).status).toBe('posted')
+    expect([reversal.status, reversal.heldBack, reversal.date.getTime() >= before - 1000, String(reversal.sourceId)]).toEqual(['posted', undefined, true, invoice.id])
+    expect(reversal.lines.map((l: any) => [String(l.accountId), l.debit, l.credit])).toEqual([
+      [String(w.cash._id), 0, 12], [String(w.receivable._id), 12, 0],
+    ])
+
+    // Today's period closed too: the reversal waits as a draft, with why.
+    const todays = await ensureFiscalPeriod(w.orgId, new Date())
+    await w.setPeriod(String(todays), 'closed')
+    await retireAutomaticPayments([{ journalEntryId: closedToo.id }])
+    const [held] = await reversalsOf(closedToo.id)
+    expect([held.status, held.heldBack?.code, (await w.entry(closedToo.id)).status]).toEqual(['draft', 'period_closed', 'posted'])
+
+    // Its period open: voided, as before, and no reversal.
+    await w.setPeriod(w.november, 'open')
+    const openOne = await pay('2026-11-22T10:00:00.000Z')
+    await retireAutomaticPayments([{ journalEntryId: openOne.id }])
+    expect([(await w.entry(openOne.id)).status, (await reversalsOf(openOne.id)).length]).toEqual(['voided', 0])
   })
 })
 
@@ -229,5 +322,41 @@ describe('#1459: an automatic posting into a closed period waits as a draft, wit
 
     // The banner names each one held: the payment, the valuation, the reversal and the till's close.
     expect((await w.call('GET', '/accounting/journal/postings')).json.held).toBe(4)
+    // And the node's health counts them: their jobs are done, so neither owed nor failed has them.
+    expect(await postingHealth()).toMatchObject({ owed: 0, failed: 0, held: 4 })
+  })
+
+  it("the reversal of a held entry is held too, naming it, listed after it, posted after it: a closed November's valuation reverted in an open December is not lost", async () => {
+    const w = await world()
+    const movement = (n: number) => ({ id: new mongoose.Types.ObjectId().toString(), type: 'receipt', movementNumber: `MV-${n}`, toWarehouseId: String(w.main._id), createdBy: String(w.user._id) })
+    await w.setPeriod(w.november, 'closed')
+    const original: any = await createMovementValuationEntry(w.orgId, movement(1), [{ productId: String(w.bolt._id), quantity: 2, unitCost: 5 }], new Date('2026-11-20T10:00:00.000Z'))
+    expect([original.status, original.heldBack?.code]).toEqual(['draft', 'period_closed'])
+
+    // Reverted in December, which is open: the reversal waits for its original.
+    const reversal: any = await createMovementReversalEntry(w.orgId, { ...movement(2), date: new Date('2026-12-05T10:00:00.000Z') }, original)
+    const stored = await w.entry(reversal.id)
+    expect([stored.status, stored.heldBack?.code, String(stored.heldBack?.originalId), stored.heldBack?.reason]).toEqual([
+      'draft', 'original_held', String(original.id),
+      `It reverses ${original.entryNumber}, which is held itself: post ${original.entryNumber} first, then this one.`,
+    ])
+    const banner = async () => (await w.call('GET', '/accounting/journal/postings')).json
+    // Listed after it, each on the org's day.
+    expect((await banner()).heldEntries.map((e: any) => [e.id, e.code, e.day])).toEqual([
+      [String(original.id), 'period_closed', '2026-11-20'], [String(reversal.id), 'original_held', '2026-12-05'],
+    ])
+
+    // Posted before its original: refused in our words.
+    const early = await w.call('POST', `/accounting/journal/${reversal.id}/post`)
+    expect([early.status, early.json]).toEqual([409, {
+      code: 'original_held', message: `This entry reverses ${original.entryNumber}, which is not posted: post ${original.entryNumber} first.`,
+    }])
+
+    // November reopened: the original posts from the banner, and the banner lists its reversal next.
+    await w.setPeriod(w.november, 'open')
+    expect((await w.call('POST', `/accounting/journal/${original.id}/post`)).status).toBe(200)
+    expect((await banner()).heldEntries.map((e: any) => e.id)).toEqual([String(reversal.id)])
+    const posted = await w.call('POST', `/accounting/journal/${reversal.id}/post`)
+    expect([posted.status, (await w.entry(reversal.id)).heldBack, (await banner()).held]).toEqual([200, undefined, 0])
   })
 })

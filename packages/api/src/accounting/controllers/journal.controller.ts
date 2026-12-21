@@ -1,7 +1,7 @@
 import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { getRepos } from 'services/context'
-import { ensureFiscalPeriod, JournalEntryRefusedError, PeriodClosedError, postJournalEntry, voidJournalEntry } from 'services/biz/accounting.service'
+import { ensureFiscalPeriod, JournalEntryRefusedError, OriginalHeldError, PeriodClosedError, postJournalEntry, voidJournalEntry } from 'services/biz/accounting.service'
 import { nextJournalEntryNumber } from 'services/biz/journal-number'
 import { dateLeavesNumberYear } from 'services/biz/number-year-lock'
 import { createAuditEntry, diffChanges } from 'services/biz/audit-log.service'
@@ -301,10 +301,14 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
         }
       }
 
+      // #1459: a draft whose date moves goes to the new day's period, as one made on that day would.
+      const fiscalPeriodId = body.date ? await ensureFiscalPeriod(orgId, new Date(body.date)) : undefined
+
       // The draft, LGR's own, at the moment of the write: a post or an import between the checks and here changes nothing.
       const updated = await r.journalEntries.updateInOrg(id, orgId, {
         ...body,
         ...headerUpdate.set,
+        ...(fiscalPeriodId ? { fiscalPeriodId } : {}),
         ...(body.lines ? { lines: body.lines.map(storedLine), totalDebit, totalCredit } : {}),
       } as any, { status: 'draft', sourceModule: { $ne: BOOKS_SOURCE_MODULE } }, { unset: headerUpdate.unset })
       if (!updated) return status(409, { message: 'The entry changed meanwhile: it is no longer a draft of LGR\'s own.' })
@@ -361,8 +365,9 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
     try {
       updated = await postJournalEntry(id, user.id)
     } catch (err) {
-      // #1459: a closed or locked period or year is no bad request: the entry is fine, the books are closed.
-      if (err instanceof PeriodClosedError) return status(409, { code: err.code, message: err.message })
+      // #1459: a closed or locked period or year is no bad request: the entry is fine, the books are closed. Nor is a
+      // reversal whose original is held: it is posted after it.
+      if (err instanceof PeriodClosedError || err instanceof OriginalHeldError) return status(409, { code: err.code, message: err.message })
       if (err instanceof JournalEntryRefusedError) return status(400, { message: err.message })
       throw err
     }
@@ -385,6 +390,8 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
     try {
       updated = await voidJournalEntry(id)
     } catch (err) {
+      // #1459: voiding takes the entry out of books someone closed.
+      if (err instanceof PeriodClosedError) return status(409, { code: err.code, message: err.message })
       if (err instanceof JournalEntryRefusedError) return status(400, { message: err.message })
       throw err
     }
