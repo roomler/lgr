@@ -456,3 +456,11 @@ sale (`cashSaleRef`), so the column read only the latter and stood empty.
 - ⚠ **The runner's screen search reads a row as it is formatted AND by `reportRowSearchText`**, the export's rule, so
   whatever the file keeps, the screen keeps too. A new column type needs its words in `reportCellWords`, or a search
   for what the screen prints finds it on screen and not in the file.
+
+## A report's today, this month and this year are the org's days, bounded in its zone (2026-12-21, #1452)
+
+- ⚠ **A report's period is the org's days, and a handler bounds them in the org's zone (`reports/report-zone.ts`),
+  never on the server's clock** (`` new Date(`${day}T00:00:00.000`) ``, `getFullYear()`, `toISOString().slice(0, 10)`):
+  the server runs in UTC. That window holds both ways a document keeps its date: a moment (a till's sale, a movement's
+  booking, `createdAt`) on the day the shop's clock showed, a calendar date (00:00 UTC of its day) on its own day in a
+  zone at or east of UTC, every org's here.

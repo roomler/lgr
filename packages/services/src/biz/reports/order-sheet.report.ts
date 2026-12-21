@@ -20,6 +20,7 @@ import {
   type ReportHandlerContext,
   type ReportResult,
 } from '../report-registry.types.js'
+import { periodRange, reportZone } from './report-zone.js'
 
 export const ORDER_STATUS_OPTIONS = [
   'draft', 'sent', 'partially_received', 'received', 'completed', 'cancelled',
@@ -28,8 +29,6 @@ export const ORDER_STATUS_OPTIONS = [
 function oid(v: unknown) {
   return new Order.base.Types.ObjectId(String(v))
 }
-function dayStart(d: string) { return new Date(`${d}T00:00:00.000`) }
-function dayEnd(d: string) { return new Date(`${d}T23:59:59.999`) }
 
 const COLUMNS: ReportColumn[] = [
   { key: 'date',         labelKey: 'reports.columns.date',        type: 'date', sortWith: ['orderNumber'] },
@@ -52,12 +51,10 @@ export async function runOrderSheet(ctx: ReportHandlerContext): Promise<ReportRe
   const onlyOutstanding = ctx.params.onlyOutstanding === true
 
   const match: Record<string, any> = { orgId: oid(ctx.orgId) }
-  if (period.from || period.to) {
-    match.issueDate = {
-      ...(period.from ? { $gte: dayStart(period.from) } : {}),
-      ...(period.to ? { $lte: dayEnd(period.to) } : {}),
-    }
-  }
+  // #1452: the period's days are the org's, and so is the day a row names.
+  const zone = await reportZone(ctx)
+  const range = periodRange(period, zone)
+  if (range) match.issueDate = range
 
   const statuses = (ctx.params.statuses as string[] | undefined)?.filter(s => ORDER_STATUS_OPTIONS.includes(s))
   // Cancelled orders are noise in a "what is coming" report unless explicitly asked for.
@@ -121,7 +118,7 @@ export async function runOrderSheet(ctx: ReportHandlerContext): Promise<ReportRe
         // The supplier's form (the registry's `links`).
         supplierId: { $toString: '$supplierGroups.supplierId' },
         productId: { $toString: '$line.productId' },
-        date: { $dateToString: { format: '%Y-%m-%d', date: '$issueDate' } },
+        date: { $dateToString: { format: '%Y-%m-%d', date: '$issueDate', timezone: zone } },
         orderNumber: 1,
         status: 1,
         currency: 1,

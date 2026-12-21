@@ -46,6 +46,8 @@ export async function runContactLedger(ctx: ReportHandlerContext): Promise<Repor
   const read = await getContactLedger(ctx.orgId, contactId, {
     dateFrom: period.from,
     dateTo: period.to,
+    // #1452: the period's days are the org's.
+    timeZone: ctx.timeZone,
     documentTypes: ctx.params.docTypes as string[] | undefined,
     // As the ledger's own route reads it: no incoming document without the purchases side (FR-26.6)…
     outgoingOnly: ctx.sees ? !ctx.sees.bills : false,

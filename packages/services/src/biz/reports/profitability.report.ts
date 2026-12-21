@@ -44,6 +44,8 @@ import {
   type ReportResult,
 } from '../report-registry.types.js'
 import { buildOperationLinesPipeline } from './warehouse-operations.report.js'
+import { reportZone } from './report-zone.js'
+import { localDayEnd, localDayStart } from '../local-day.js'
 import { NOT_A_DOCUMENT } from '../sale-counting.js'
 import { billEvidenceFilter, draftClaimBillIds, receiptEvidenceFilter } from '../product-suppliers.service.js'
 import { SUPPLIER_FILTER_REFUSAL } from '../product-list-query.js'
@@ -110,10 +112,6 @@ export function parseGroupBy(value: unknown): ProfitDimension[] {
   return list as ProfitDimension[]
 }
 
-/** The calendar day of a sale, in the zone the period's days are read in (the server's, as `dayStart`). */
-const SERVER_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-function dayStart(d: string) { return new Date(`${d}T00:00:00.000`) }
-function dayEnd(d: string) { return new Date(`${d}T23:59:59.999`) }
 
 /**
  * Per document, before its lines are unwound: the invoices issued for it when it is a cash sale (FR-23), as claims
@@ -308,10 +306,13 @@ export async function runProfitability(ctx: ReportHandlerContext): Promise<Repor
   const ownMatch = contactMatch('effectiveContactId', chosenContacts)
   if (ownMatch) perDocument.push({ $match: { $or: [ownMatch, { '_csClaims.0': { $exists: true } }] } })
 
+  // #1452: the org's zone: the period's days are its days, and so is the day of a sale (the supplier's, below).
+  const zone = await reportZone(ctx)
   const pipeline = buildOperationLinesPipeline({
     orgId: ctx.orgId,
     operation: 'sales',
     period: ctx.params.period,
+    timeZone: zone,
     warehouseId: ctx.params.warehouseId,
     docTypes: ctx.params.docTypes,
     productIds: chosenProducts,
@@ -328,7 +329,7 @@ export async function runProfitability(ctx: ReportHandlerContext): Promise<Repor
       _id: {
         p: needs.product || needs.supplier ? '$lines.productId' : null,
         c: needs.client ? { $ifNull: ['$_shares.c', null] } : null,
-        d: needs.supplier ? { $dateToString: { date: '$effectiveDate', format: '%Y-%m-%d', timezone: SERVER_ZONE } } : null,
+        d: needs.supplier ? { $dateToString: { date: '$effectiveDate', format: '%Y-%m-%d', timezone: zone } } : null,
       },
       quantity: { $sum: { $multiply: ['$signedQty', f] } },
       revenue: { $sum: { $multiply: ['$signedValue', f] } },
@@ -348,12 +349,12 @@ export async function runProfitability(ctx: ReportHandlerContext): Promise<Repor
   if (needs.supplier && groups.length) {
     const days = groups.map(g => g._id.d as string).filter(Boolean).sort()
     const pids = [...new Set(groups.map(g => idStr(g._id.p)).filter((p): p is string => !!p))].map(oid)
-    const deliveries = await deliveriesOf(ctx.orgId, pids, dayStart(days[0]), dayEnd(days[days.length - 1]))
+    const deliveries = await deliveriesOf(ctx.orgId, pids, localDayStart(days[0], zone), localDayEnd(days[days.length - 1], zone))
     const missing = new Set<string>()
     for (const g of groups) {
       const p = idStr(g._id.p)
       if (!p) continue
-      const s = lastBefore(deliveries.get(p), dayEnd(g._id.d).getTime())
+      const s = lastBefore(deliveries.get(p), localDayEnd(g._id.d, zone).getTime())
       supplierOf.set(`${p}|${g._id.d}`, s ?? null)
       if (!s) missing.add(p)
     }

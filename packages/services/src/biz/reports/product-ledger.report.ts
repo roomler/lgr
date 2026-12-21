@@ -43,6 +43,8 @@ export async function runProductLedger(ctx: ReportHandlerContext): Promise<Repor
     contactId: ctx.params.contactId ? String(ctx.params.contactId) : undefined,
     dateFrom: period.from,
     dateTo: period.to,
+    // #1452: the period's days are the org's.
+    timeZone: ctx.timeZone,
     eventTypes: ctx.params.eventTypes as string[] | undefined,
     // As the ledger's own route reads it: a movement names no bill without the purchases side (#493)…
     withoutBills: ctx.sees ? !ctx.sees.bills : false,

@@ -578,3 +578,40 @@ the ORIGINAL page only (not the unmarked copy), and the column choice should be 
 - Tests: `integration/list-export-zip.flow` (`copy=original`: PDF pages 2 → 1, the sheet's copy, a proforma, the 400),
   `e2e/invoicing-export.spec` (the ZIP's columns and `copy=original` in every print, both remembered).
 
+## A report's today, this month and this year are the org's days, bounded in its zone (2026-12-21, #1452)
+
+Found by #1449 (the suite at a faked 2026-12-31 23:30 UTC): `resolvePeriod` worked the presets out on the server's
+calendar, UTC in production, so from 00:00 Sofia time (22:00 UTC, 21:00 in summer) to 00:00 UTC a Sofia org's
+„today" showed yesterday, „this month" on the 1st the month before, „this year" on 1 January the year before.
+
+- **The presets**: `resolvePeriod(value, timeZone, now)` takes the org's zone and counts today from its clock
+  (`localDayOf`); `validateParams(entry, raw, { timeZone, now })` passes it; the run and export routes read the org's
+  zone once (`orgTimeZone`) and pass it to both, and to the handler as `ctx.timeZone`. A zone the runtime does not know,
+  or none given, reads as Bulgarian time, as `orgTimeZone` reads an org that names none.
+- **The days a handler bounds**: every handler bounded `from`/`to` on the server's clock (`` new Date(`${d}T00:00`) ``), so
+  the period's org days met the server's day: a till's sale rung at 00:20 on 1 January in Sofia (22:20 UTC on the 31st)
+  was outside „today". `reports/report-zone.ts`: `reportZone(ctx)` (the route's zone, else the org's), `periodBounds` /
+  `periodRange` (00:00 of `from` to the last millisecond of `to`, in that zone) and `dayIn`. The sales, purchase and
+  cash-register registers, the order sheet, stock movements, sales history (its date and time columns too),
+  warehouse operations and profitability (its day of a sale, `$dateToString` in the zone) bound and name their days so;
+  the contact and article ledgers bound a calendar date in the org's zone (`timeZone` option, else `orgTimeZone`), the
+  contact ledger's was always Sofia's and the article ledger's the UTC day. The accountant's books keep their UTC
+  bounds: a journal entry's `date` is a calendar date.
+- **The digest**: its reported day was already the org's (`orgLocalParts`), but its windows were the server's day, the
+  „≤3 h skew" it recorded; now the org's day in its zone (`dayStart(date, zone)`).
+- **The other defaults**: the dashboard's year to date, and the accounting profit and loss's, journal analysis's and
+  balance sheet's defaults, were `new Date(new Date().getFullYear(), 0, 1)` to now: now the org's year so far
+  (`utils/report-day.ts#yearSoFar`); an explicit date there is the org's day in its zone (`reportDayStart`/`End`
+  take it). A report's file is named by the org's today; a SUPTO file by its Bulgarian days (its name printed the UTC
+  date of 00:00 Sofia time, the day before).
+- ⚠ **A report's period is the org's days, and a handler bounds them in the org's zone (`reports/report-zone.ts`),
+  never on the server's clock** (`` new Date(`${day}T00:00:00.000`) ``, `getFullYear()`, `toISOString().slice(0, 10)`):
+  the server runs in UTC. That window holds both ways a document keeps its date: a moment (a till's sale, a movement's
+  booking, `createdAt`) on the day the shop's clock showed, a calendar date (00:00 UTC of its day) on its own day in a
+  zone at or east of UTC, every org's here.
+- Not changed: the SUPTO page resolves its preset in the browser (`web/.../types/report.ts#resolvePeriod`), the one
+  report page that does; a browser outside the org's zone picks other days.
+- Tests: `unit/report-registry` (the presets at 23:30 UTC on 31 December in Sofia, Berlin and New York, at 00:30
+  on 1 June in Sofia, an unknown zone), `integration/report-org-day.flow` (a Sofia org at 23:30 UTC and a Tokyo org at
+  15:30 UTC through the handlers: today, this month, this year, last month, the till's sale and the movement of the
+  new year's first minutes; and the routes at the real clock, which under the clock preload are the turn).

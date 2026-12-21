@@ -1,7 +1,8 @@
 import { Elysia } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { JournalEntry, POSTED_BOOKS } from 'db/models'
-import { reportDayEnd, reportDayStart } from 'services/utils/report-day'
+import { reportDayEnd, reportDayStart, yearSoFar } from 'services/utils/report-day'
+import { orgTimeZone } from 'services/biz/org-day'
 
 /**
  * Journal Analysis endpoint — server-side aggregation for pivot tables.
@@ -10,9 +11,12 @@ import { reportDayEnd, reportDayStart } from 'services/utils/report-day'
 export const journalAnalysisController = new Elysia({ prefix: '/org/:orgId/accounting/reports' })
   .use(AppAuthService)
   .get('/journal-analysis', async ({ params: { orgId }, query, status }) => {
-    const from = reportDayStart(query.dateFrom)
-    const to = reportDayEnd(query.dateTo)
+    // #1452: a date is the org's day, in its zone, and the default the org's year so far.
+    const zone = await orgTimeZone(orgId)
+    const from = reportDayStart(query.dateFrom, zone)
+    const to = reportDayEnd(query.dateTo, zone)
     if (from === null || to === null) return status(422, { message: `Invalid date: ${from === null ? query.dateFrom : query.dateTo}` })
+    const year = yearSoFar(zone)
 
     const data = await JournalEntry.aggregate([
       {
@@ -20,7 +24,7 @@ export const journalAnalysisController = new Elysia({ prefix: '/org/:orgId/accou
           // ⚠ Cast by hand: an aggregation is not cast against the schema, so as a string this
           // matches nothing and the report comes back empty for everyone.
           orgId: new JournalEntry.base.Types.ObjectId(orgId),
-          date: { $gte: from ?? new Date(new Date().getFullYear(), 0, 1), $lte: to ?? new Date() },
+          date: { $gte: from ?? year.start, $lte: to ?? year.end },
           status: { $in: ['posted', 'draft'] },
           ledger: POSTED_BOOKS.ledger,
         },

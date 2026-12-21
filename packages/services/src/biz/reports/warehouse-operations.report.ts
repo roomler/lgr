@@ -41,6 +41,7 @@ import {
   type ReportResult,
   type ReportColumn,
 } from '../report-registry.types.js'
+import { periodBounds, reportZone } from './report-zone.js'
 
 /** Movement statuses that count as real stock activity. Drafts never do. */
 const LIVE_STATUSES = ['confirmed', 'completed']
@@ -132,10 +133,6 @@ function oid(v: unknown) {
   return new StockMovement.base.Types.ObjectId(String(v))
 }
 
-/** Local calendar day → the instant boundaries the movement/invoice dates are compared to. */
-function dayStart(d: string) { return new Date(`${d}T00:00:00.000`) }
-function dayEnd(d: string) { return new Date(`${d}T23:59:59.999`) }
-
 const PRODUCT_COLUMNS: ReportColumn[] = [
   { key: 'sku', labelKey: 'reports.columns.sku', nowrap: true },
   { key: 'name', labelKey: 'reports.columns.product' },
@@ -173,6 +170,8 @@ export interface OperationLinesOptions {
   orgId: string
   operation: OperationKey
   period?: { from?: string; to?: string }
+  /** #1452: the org's zone, whose days the period's are (`reportZone`): a day spans its instants there. */
+  timeZone: string
   warehouseId?: string
   /** The document types kept (the row's `docType`, as the caller is shown it); absent or empty: all. */
   docTypes?: string[]
@@ -201,6 +200,7 @@ export function buildOperationLinesPipeline(o: OperationLinesOptions): any[] {
   const operation = o.operation
   const op = OPERATIONS[operation]
   const period = o.period || {}
+  const bounds = periodBounds(period, o.timeZone)
   const orgObjectId = oid(o.orgId)
 
   // ── Stage 1: what could possibly qualify ──────────────────────────────────
@@ -231,10 +231,10 @@ export function buildOperationLinesPipeline(o: OperationLinesOptions): any[] {
    * between issuing a document and booking its movement.
    */
   const SLACK_DAYS = 45
-  if (period.from || period.to) {
+  if (bounds.from || bounds.to) {
     const dateClause: Record<string, Date> = {}
-    if (period.from) dateClause.$gte = new Date(dayStart(period.from).getTime() - SLACK_DAYS * 86400000)
-    if (period.to) dateClause.$lte = new Date(dayEnd(period.to).getTime() + SLACK_DAYS * 86400000)
+    if (bounds.from) dateClause.$gte = new Date(bounds.from.getTime() - SLACK_DAYS * 86400000)
+    if (bounds.to) dateClause.$lte = new Date(bounds.to.getTime() + SLACK_DAYS * 86400000)
     match.date = dateClause
   }
 
@@ -283,8 +283,8 @@ export function buildOperationLinesPipeline(o: OperationLinesOptions): any[] {
 
   // ── Stage 2: the real period filter, on the effective date ────────────────
   const effective: Record<string, Date> = {}
-  if (period.from) effective.$gte = dayStart(period.from)
-  if (period.to) effective.$lte = dayEnd(period.to)
+  if (bounds.from) effective.$gte = bounds.from
+  if (bounds.to) effective.$lte = bounds.to
   if (Object.keys(effective).length) pipeline.push({ $match: { effectiveDate: effective } })
 
   if (docTypes) pipeline.push({ $match: { docType: { $in: docTypes } } })
@@ -390,6 +390,7 @@ export async function runWarehouseOperations(ctx: ReportHandlerContext): Promise
     orgId: ctx.orgId,
     operation,
     period: ctx.params.period,
+    timeZone: await reportZone(ctx),
     warehouseId: ctx.params.warehouseId,
     docTypes: ctx.params.docTypes,
     // FR-34.42: the articles of the Products list's filters and the ones chosen (an old link's article or product group
