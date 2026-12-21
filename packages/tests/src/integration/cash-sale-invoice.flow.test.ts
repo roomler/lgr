@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import {
+import { orgTodayNow,
   allowSalesWithoutPrinter, createTestOrg, createTestUser, createTestContact, createTestWarehouse, createTestProduct, createTestStockLevel,
 } from '../helpers/factories'
 import { invoiceController } from 'api/src/invoicing/controllers/invoice.controller'
@@ -180,7 +180,8 @@ describe('an invoice for a cash sale', () => {
     const cs = await w.cashSale([[w.bolt, 1, 10]])
     const first = await w.toInvoice(cs._id, { contactId: String(w.customer._id) })
     const draft = await w.call('POST', '', {
-      type: 'invoice', direction: 'outgoing', contactId: String(w.customer._id), issueDate: '2026-10-22', currency: 'EUR',
+      // Today, as the cash sale's invoice is: one yearly series for both, at the turn of a year too (#1442).
+      type: 'invoice', direction: 'outgoing', contactId: String(w.customer._id), issueDate: orgTodayNow(), currency: 'EUR',
       lines: [{ productId: String(w.nut._id), warehouseId: String(w.warehouse._id), description: 'Гайка М8', quantity: 1, unitPrice: 5, taxRate: 20 }],
       subtotal: 5, taxTotal: 1, total: 6, paymentMethod: 'bank_transfer',
     })

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse } from '../helpers/factories'
+import { orgYearNow, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse } from '../helpers/factories'
 import { movementController } from 'api/src/warehouse/controllers/movement.controller'
 import { inventoryCountController } from 'api/src/warehouse/controllers/inventory-count.controller'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
@@ -36,7 +36,7 @@ afterAll(async () => { await teardownTestDB() }, 60_000)
 afterEach(async () => { await clearCollections() }, 30_000)
 
 const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
-const year = new Date().getFullYear()
+const year = orgYearNow()
 const numbered = (n: number) => `SM-${year}-${String(n).padStart(5, '0')}`
 const firstNumbers = (count: number) => Array.from({ length: count }, (_, i) => numbered(i + 1))
 

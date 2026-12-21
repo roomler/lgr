@@ -35,6 +35,7 @@ import { mongoose } from 'db/connection'
 const { Types } = mongoose
 import { DEFAULT_ROLE_PERMISSIONS, MODULES } from 'config/constants'
 import { rolesFromSets } from 'migrations/migrations/0015-roles-from-sets'
+import { localDayOf } from 'services/biz/local-day'
 
 const objectId = () => new Types.ObjectId()
 let warehouseCounter = 0
@@ -56,6 +57,30 @@ let bankAccountCounter = 0
  * stays inside Number.MAX_SAFE_INTEGER (~1.8e15 against 9e15).
  */
 let uniqueCounter = 0
+
+/** The time zone of an org `createTestOrg` makes, unless a test names another. */
+export const TEST_ORG_TIME_ZONE = 'Europe/Berlin'
+
+/**
+ * The year a yearly number series draws from now, for an org in `zone` (#1442): the year of its day, as the service
+ * reads it (`orgYear`, #1402). Never `new Date().getFullYear()`, the server's year: on 31 December from 22:00 UTC
+ * (Sofia) or 23:00 UTC (Berlin) the org is already in the next year. `createTestOrg`'s org is in Berlin; an org made
+ * without a zone (`Org.create`, a seed) is in Bulgarian time.
+ */
+export function orgYearNow(zone: string = TEST_ORG_TIME_ZONE): number {
+  return Number(localDayOf(new Date(), zone).slice(0, 4))
+}
+
+/** Today, `YYYY-MM-DD`, for an org in `zone`: a date whose year is `orgYearNow(zone)`, for a document a test numbers by it. */
+export function orgTodayNow(zone: string = TEST_ORG_TIME_ZONE): string {
+  return localDayOf(new Date(), zone)
+}
+
+/** The org's day `days` after today (`orgTodayNow`), `YYYY-MM-DD`: a due date or a validity after a document of today. */
+export function orgDayAfter(days: number, zone: string = TEST_ORG_TIME_ZONE): string {
+  return new Date(Date.parse(`${orgTodayNow(zone)}T00:00:00.000Z`) + days * 86_400_000).toISOString().slice(0, 10)
+}
+
 const uniqueTs = () => Date.now() * 1000 + (++uniqueCounter % 1000)
 
 export async function createTestOrg(overrides: Partial<IOrg> = {}): Promise<IOrg> {
@@ -67,7 +92,7 @@ export async function createTestOrg(overrides: Partial<IOrg> = {}): Promise<IOrg
       baseCurrency: 'EUR',
       fiscalYearStart: 1,
       dateFormat: 'DD.MM.YYYY',
-      timezone: 'Europe/Berlin',
+      timezone: TEST_ORG_TIME_ZONE,
       locale: 'en',
       taxConfig: {
         vatEnabled: true,

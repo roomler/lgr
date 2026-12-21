@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestContact, createTestInvoice, createTestOrg, createTestUser } from '../helpers/factories'
+import { orgTodayNow, orgYearNow, createTestContact, createTestInvoice, createTestOrg, createTestUser } from '../helpers/factories'
 import { createApiApp } from '../../../api/src/api.js'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
 import { config } from 'config'
@@ -25,7 +25,7 @@ import { sessionFor } from 'services/biz/auth.service'
 
 const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
 const sign = (claims: object): Promise<string> => (signer as any).decorator.jwt.sign(claims)
-const YEAR = new Date().getFullYear()
+const YEAR = orgYearNow()
 
 let app: Elysia
 let passwordHash: string
@@ -177,7 +177,8 @@ describe('nothing but a first print gives a document a companion number', () => 
   it('a new document starts without one, even when its body names one (a copy of a printed document)', async () => {
     const w = await world()
     const res = await w.call('POST', '/invoices', {
-      type: 'invoice', direction: 'outgoing', contactId: String(w.contact._id), issueDate: new Date().toISOString().slice(0, 10), currency: 'EUR',
+      // The org's today, never the UTC date: from 22:00 UTC on 31 December that is the year before (#1442).
+      type: 'invoice', direction: 'outgoing', contactId: String(w.contact._id), issueDate: orgTodayNow(), currency: 'EUR',
       lines: [{ description: 'Service', quantity: 1, unit: 'pcs', unitPrice: 10, taxRate: 20 }],
       subtotal: 10, taxTotal: 2, total: 12,
       certificateNumber: cert(7), ppProtocolNumber: ppp(7),

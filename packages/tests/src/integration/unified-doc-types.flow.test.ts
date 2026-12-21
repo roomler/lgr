@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import {
+import { orgYearNow,
   createTestOrg,
   createTestUser,
   createTestContact,
@@ -40,7 +40,7 @@ describe('Unified document types (FR-01)', () => {
     it('outgoing invoice + CN + DN interleave in one INV series', async () => {
       const org = await createTestOrg()
       const orgId = String(org._id)
-      const year = new Date().getFullYear()
+      const year = orgYearNow()
 
       const inv = await getNextInvoiceNumber(orgId, 'outgoing', 'invoice')
       const cn = await getNextInvoiceNumber(orgId, 'outgoing', 'credit_note')
@@ -54,7 +54,7 @@ describe('Unified document types (FR-01)', () => {
     it('drafts of all three sales types share the DRF-INV series', async () => {
       const org = await createTestOrg()
       const orgId = String(org._id)
-      const year = new Date().getFullYear()
+      const year = orgYearNow()
 
       const d1 = await getNextDraftInvoiceNumber(orgId, 'outgoing', 'invoice')
       const d2 = await getNextDraftInvoiceNumber(orgId, 'outgoing', 'credit_note')
@@ -68,7 +68,7 @@ describe('Unified document types (FR-01)', () => {
     it('incoming notes draw from the BILL / DRF-BILL series', async () => {
       const org = await createTestOrg()
       const orgId = String(org._id)
-      const year = new Date().getFullYear()
+      const year = orgYearNow()
 
       expect(await getNextInvoiceNumber(orgId, 'incoming', 'invoice')).toBe(`BILL-${year}-00001`)
       expect(await getNextInvoiceNumber(orgId, 'incoming', 'credit_note')).toBe(`BILL-${year}-00002`)
@@ -79,7 +79,7 @@ describe('Unified document types (FR-01)', () => {
       const org = await createTestOrg()
       const user = await createTestUser(org._id)
       const contact = await createTestContact(org._id)
-      const year = new Date().getFullYear()
+      const year = orgYearNow()
 
       await Invoice.create({
         orgId: org._id,

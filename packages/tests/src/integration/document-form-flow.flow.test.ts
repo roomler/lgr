@@ -3,7 +3,7 @@ import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { captureRejection } from '../helpers/capture-rejection'
-import {
+import { orgYearNow, orgTodayNow, orgDayAfter,
   allowSalesWithoutPrinter, createTestOrg, createTestUser, createTestContact, createTestProduct, createTestWarehouse, createTestStockLevel,
 } from '../helpers/factories'
 import { invoiceController } from 'api/src/invoicing/controllers/invoice.controller'
@@ -58,7 +58,9 @@ async function tokenFor(u: { id: string; orgId: string }) {
   })
 }
 
-const YEAR = new Date().getFullYear()
+const YEAR = orgYearNow()
+const TODAY = orgTodayNow()
+const IN_30_DAYS = orgDayAfter(30)
 
 /** The routes behind an axios-shaped client: a refusal rejects with `{ response: { status, data } }`, as axios does. */
 function clientFor(token: string): IssueClient {
@@ -96,7 +98,8 @@ async function world() {
   /** A document as its form sends it: `quantity` of the stocked article, from the store. */
   async function draft(configKey: keyof typeof DOCUMENT_CONFIGS, quantity: number, extra: Record<string, any> = {}): Promise<string> {
     const { data } = await client.post(`${orgUrl}/invoices`, buildPayload({
-      contactId, issueDate: '2026-10-26', dueDate: '2026-11-25', validUntil: '2026-11-25', paymentMethod: 'bank_transfer',
+      // Today and 30 days on: every document of a test in the org's year, whose series a preview or a later year reads (#1442).
+      contactId, issueDate: TODAY, dueDate: IN_30_DAYS, validUntil: IN_30_DAYS, paymentMethod: 'bank_transfer',
       currency: 'EUR', exchangeRate: 1, notes: '', terms: '', tags: [],
       lines: [{
         productId: String(product._id), description: product.name, quantity, unit: 'pcs',

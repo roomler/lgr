@@ -9,7 +9,7 @@ import zlib from 'node:zlib'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestContact } from '../helpers/factories'
+import { orgYearNow, createTestContact } from '../helpers/factories'
 import { captureRejection } from '../helpers/capture-rejection'
 import { LOCAL_PASSWORD, type Shop, copying, db, member, orgDir, recorded, shop, shopWithCopy, socket, sockets, verifiedCopy } from '../helpers/move-fixtures'
 import { config } from 'config'
@@ -1194,7 +1194,7 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       const series = (await legalSeriesOf(orgId)).map(s => ({ ...s, last: s.prefix === 'SALES_DOC' ? 900 : s.last }))
       await recordLastNumbers(orgId, { id: String(m.ana.user._id) }, series)
       expect(await lockOf()).toBeUndefined()
-      expect(await getNextNumber(orgId, 'SALES_DOC')).toBe(`SALES_DOC-${new Date().getFullYear()}-00901`)
+      expect(await getNextNumber(orgId, 'SALES_DOC')).toBe(`SALES_DOC-${orgYearNow()}-00901`)
     }, 90_000)
 
     // K9: both ids name the downloads' folder and files here, and the move's address on lgrai.app.
@@ -1472,7 +1472,7 @@ describe("the master's side (FR-20.79 steps 3–6)", () => {
       const series = (await legalSeriesOf(orgId)).map(s => ({ ...s, last: s.prefix === 'SALES_DOC' ? 900 : s.last }))
       await recordLastNumbers(orgId, { id: String(m.ana.user._id) }, series)
       expect(await frozen()).toBeUndefined()
-      expect(await getNextNumber(orgId, 'SALES_DOC')).toBe(`SALES_DOC-${new Date().getFullYear()}-00901`)
+      expect(await getNextNumber(orgId, 'SALES_DOC')).toBe(`SALES_DOC-${orgYearNow()}-00901`)
     }, 90_000)
 
     // R3: a file the move back left behind is on this server only. A take-over deletes no file from its disk.

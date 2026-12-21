@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { forgetDevices, reconnect, tillApp, tillWorld, type TillWorld } from '../helpers/till-world'
 import { draftOf, gate, pay, send, until } from '../helpers/receipt-world'
-import { createTestAccount, createTestContact, createTestFiscalDevice } from '../helpers/factories'
+import { orgYearNow, createTestAccount, createTestContact, createTestFiscalDevice } from '../helpers/factories'
 import { AUTO_CLOSE_TURN_WAIT_MS, autoCloseTick, closeMomentInWindow, lastCloseMoment } from 'api/src/invoicing/lib/session-auto-close'
 import {
   closeSession, autoClosable, CLOSE_INTERRUPTED_ERROR, CLOSE_LEASE_MS, CLOSE_NOT_RECORDED_ERROR, CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR, CLOSE_NOT_RECORDED_Z_ON_DEVICE_ERROR,
@@ -706,7 +706,7 @@ describe('an owed Z prints once, when its device is back, before its next receip
 })
 
 describe('every door that prints gives way to an owed Z, with nothing written or drawn (FR-9.12, second review)', () => {
-  const YEAR = new Date().getFullYear()
+  const YEAR = orgYearNow('Europe/Sofia') // this file's world is a Sofia org (#1442)
   /** What a refused document must leave as it was: the documents, and every number and УНП counter. */
   async function footprint(w: TillWorld) {
     return {
@@ -1150,7 +1150,7 @@ describe('the automatic close after the third review (FR-9.11, FR-9.12)', () => 
   })
 
   it('a keyless storno whose turn meets the owed Z leaves no gap in CS: the next storno takes the next number', async () => {
-    const YEAR = new Date().getFullYear()
+    const YEAR = orgYearNow('Europe/Sofia') // this file's world is a Sofia org (#1442)
     const w = await world()
     await pastTheWorldsLook()
     const sold = await w.sell(2, { method: 'card' })

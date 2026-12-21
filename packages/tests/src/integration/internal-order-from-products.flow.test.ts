@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestOrg, createTestUser, createTestContact, createTestProduct, createTestStockLevel, createTestWarehouse, createTestPerson } from '../helpers/factories'
+import { orgYearNow, createTestOrg, createTestUser, createTestContact, createTestProduct, createTestStockLevel, createTestWarehouse, createTestPerson } from '../helpers/factories'
 import { tokenize } from 'services/biz/auth.service'
 import { internalOrderController } from 'api/src/invoicing/controllers/internal-order.controller'
 import { orderController } from 'api/src/invoicing/controllers/order.controller'
@@ -34,7 +34,7 @@ afterAll(async () => { await teardownTestDB() }, 60_000)
 afterEach(async () => { await clearCollections() }, 30_000)
 
 const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
-const year = new Date().getFullYear()
+const year = orgYearNow()
 const READ_ONLY = { role: 'member', permissions: ['invoicing.read', 'inventory.read'] }
 
 async function world() {
@@ -96,7 +96,8 @@ describe('the create: one draft customer order (FR-28.18)', () => {
     expect(res.json.skipped).toEqual([])
     const order = res.json.order
     expect(order.status).toBe('draft')
-    expect(order.orderNumber).toMatch(new RegExp(`^DRF-ORDI-${year}-\\d{5}$`))
+    // The year of its issue date, 2026, in any year (#1402, #1442).
+    expect(order.orderNumber).toMatch(/^DRF-ORDI-2026-\d{5}$/)
     expect(order.contactId).toBe(String(w.client._id))
     expect(order.priority).toBe('high')
     expect(order.warehouseId).toBe(String(w.main._id))

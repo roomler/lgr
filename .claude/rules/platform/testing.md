@@ -21,7 +21,10 @@ Every section stands here as it stood in `CLAUDE.md` until #1197, which keeps on
   every later clear of the file empty everything.
 - ⚠ A document's "today" is the org's day (`orgToday`, Sofia by default), never `new Date().toISOString().slice(0, 10)`,
   the UTC date: from 22:00 to 24:00 UTC they differ, and a test comparing them fails every run then (#1442). A UTC date
-  a test only SENDS is fine (the day before, in Sofia). Run files at another moment with the preload
+  a test only SENDS is fine (the day before, in Sofia). The same for a yearly series: its year is the document's date's
+  in the org's zone, never `new Date().getFullYear()` (`helpers/factories.ts#orgYearNow`, `orgTodayNow`, `orgDayAfter`;
+  `createTestOrg`'s org is in Berlin, an org made without a zone in Sofia), and a document dated `'2026-…'` numbers in
+  2026 in any year. Run files at another moment with the preload
   `src/clock-at.ts`: `TZ=UTC LGR_TEST_CLOCK_AT=23:30 bun run test --preload ./packages/tests/src/clock-at.ts <files>`,
   and the same at `12:00`: what fails only at 23:30 is a date (its header says what it cannot move).
 - ⚠ A model a test compiles for itself (a probe) leaves Mongoose's registry in its teardown (`mongoose.deleteModel`):

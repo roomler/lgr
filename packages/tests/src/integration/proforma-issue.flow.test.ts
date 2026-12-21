@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { allowSalesWithoutPrinter, createTestOrg, createTestUser, createTestContact, createTestProduct, createTestWarehouse, createTestStockLevel } from '../helpers/factories'
+import { orgYearNow, orgTodayNow, orgDayAfter, allowSalesWithoutPrinter, createTestOrg, createTestUser, createTestContact, createTestProduct, createTestWarehouse, createTestStockLevel } from '../helpers/factories'
 import { invoiceController } from 'api/src/invoicing/controllers/invoice.controller'
 import { emailRequestBlock } from 'api/src/invoicing/lib/email-guards'
 import { spaErrorHandler } from '../../../api/src/spa-fallback.js'
@@ -59,7 +59,9 @@ async function tokenFor(u: { id: string; orgId: string }) {
   })
 }
 
-const YEAR = new Date().getFullYear()
+const YEAR = orgYearNow()
+const TODAY = orgTodayNow()
+const IN_30_DAYS = orgDayAfter(30)
 
 async function world() {
   const org = await createTestOrg()
@@ -86,7 +88,8 @@ async function world() {
   async function proforma(extra: Record<string, any> = {}): Promise<string> {
     const res = await call('POST', '', {
       ...buildPayload({
-        contactId, issueDate: '2026-10-26', validUntil: '2026-11-25', paymentMethod: 'card', currency: 'EUR',
+        // Today and 30 days on: every document of a test in the org's year, whose series a preview or a later year reads (#1442).
+        contactId, issueDate: TODAY, validUntil: IN_30_DAYS, paymentMethod: 'card', currency: 'EUR',
         exchangeRate: 1, notes: 'Доставка до обекта', terms: '', tags: ['ремонт'], placeOfTransaction: 'Пловдив',
         lines: [{
           productId: String(product._id), description: product.name, quantity: 5, unit: 'pcs',
@@ -180,7 +183,7 @@ describe('converting a proforma carries the deal over (FR-22.22)', () => {
       type: 'invoice', status: 'draft', paymentMethod: 'card', placeOfTransaction: 'Пловдив',
       notes: 'Доставка до обекта', tags: ['ремонт'],
     })
-    expect(new Date(inv.dueDate).toISOString().slice(0, 10)).toBe('2026-11-25')
+    expect(new Date(inv.dueDate).toISOString().slice(0, 10)).toBe(IN_30_DAYS)
     expect((await w.load(id)).status).toBe('converted')
     // Converting moved nothing: the invoice dispatches when it is issued.
     expect(await w.stock()).toBe(100)
