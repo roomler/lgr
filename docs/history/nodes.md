@@ -3282,3 +3282,24 @@ The fifth review blocked on three probes outside the order test's model. The coo
 - Note: a removal clamped at lgrai.app's now plus 5 minutes dates the person's next act after it, so for up to those
   5 minutes a PIN set at a server yields to a set on the account page made after the removal (the fourth review's P12
   probe now answers `kept_newer` for its server PIN, where mend 4 answered `taken`).
+
+### Mend 6 (2026-12-21): a server removes only for a person tied to it; one Remove per kind; a removal wins over every row
+
+The sixth review blocked on a cross-tenant removal (rv6): mend 5's removal takes every live row of the person in every
+org, and `receiveOne` sent a removal to `removeOne` before any check of the person, so any server removed a stranger's
+PIN everywhere by naming them. The coordinator's rulings:
+- **A server removes only for a person tied to it** (ruling 1): a membership, in ANY state, of an org the server holds
+  (`User.exists` in `receiveOne`, before `removeOne`), else `not_a_member`, the answer an unknown person gets. An ended
+  membership counts, so a person whose membership just ended still removes at the till, on every server.
+- **The account card** (ruling 2): one Remove per kind, below the orgs, not one per org; its text says before ("removing
+  one takes it off every server of every organization above, and off lgrai.app") and after ("Every server of every
+  organization drops it within a minute") that it acts on every server, in en, bg, de and mk. A Remove beside one org
+  read as that org's alone.
+- **"A removal wins" reads `every`** (ruling 3): the register's `removed` is the newest `removedAt` of every row of the
+  person, as the removal itself takes every row; a removal on the account page whose rows were all of orgs no server
+  holds left a PIN sent up from before it taken.
+- **The upsert's duplicate key answers as the judging does** (ruling 4): it answered `kept_newer` whatever landed. Now a
+  removal at or after the PIN is `removed`, a newer row is `kept_newer` only by `feedDeliversLive`, a row the feed
+  delivers dead (set at an older version, newer in time) is replaced as read (`taken`; before, the PIN yielded to
+  nothing), and anything else is `raced`, which the server sends again next round. Known limit: the person and their
+  memberships are read once per item, a window of milliseconds.

@@ -317,19 +317,28 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   ⚠ **A removal takes EVERY live row of the person and kind**, an org no server holds today included (mend 5, ruling 1,
   P13b; `every`): from a server (`removeOne`, up to its bound plus the PIN it names) and on the account page
   (`removeFromRegister`, no org filter). Such a row is still the person's PIN, and its org comes back to a server (a
-  move, a server registered again), whose feed delivered the removed PIN back to the till. Removing more is never a
-  security fault. A set on the account page writes its org's row, dated after the person's newest act of any row
+  move, a server registered again), whose feed delivered the removed PIN back to the till. ⚠ **So only a server the
+  person is TIED to removes** (mend 6, ruling 1, rv6): one holding an org of which they hold a membership in ANY state
+  (`receiveOne`: `User.exists` before `removeOne`, else `not_a_member`, the same answer). Without it any server removed
+  a stranger's PIN in every org by naming them; an ended membership counts, so the person still removes at the till as
+  it ends. "A removal wins" reads `removedAt` over `every` as well (`register.removed`, mend 6, ruling 3): a removal
+  whose rows are all of orgs no server holds still beats an older PIN sent up. A set on the account page writes its org's row, dated after the person's newest act of any row
   (`max(now, newest + 1 ms)`). ⚠ Never read the register as "the org and the orgs sharing a server
   with it": mend 3 did, and the fourth review's P11 (S1 {A, B}, S2 {B, C}) removed for A left C's row, which S2's feed
   delivered back. Patching one order at a time is what four reviews blocked on: a test plays every order
   (`pin-register-orders.flow.test.ts`, below). A set is per org, a removal per person: a removal at one server's till
-  removes the person's PIN on every server. ⚠ `kept_newer` (for a PIN or a removal) counts only a newer row the
+  removes the person's PIN on every server, and so the account card has ONE Remove per kind, below the orgs, saying before
+  and after that it acts on every server (mend 6, ruling 2; a Remove beside an org read as that org's). ⚠ `kept_newer` (for a PIN or a removal) counts only a newer row the
   sending server's feed DELIVERS LIVE: ONE predicate, `feedDeliversLive`, which the feed (`credentialChangesFor`) seals
   by too (the server holds the org, the person is active with an active membership of it, `tvAtSet` is their
   `tokenVersion`). Change it there, never copy it. The answer promises that the feed brings that PIN and the server's
   own yields to it: counted for another server's org (mend 4, found by the order test), the server's PIN stayed there
   with no row on lgrai.app and outlived the person's removal; counted for a row the feed delivers DEAD (an ended
-  membership, a moved version: mend 5, ruling 3, P15), the server's PIN yielded to nothing and was lost.
+  membership, a moved version: mend 5, ruling 3, P15), the server's PIN yielded to nothing and was lost. ⚠ The upsert's
+  duplicate key (the org's row is newer, or a write landed since the read) answers the same way (mend 6, ruling 4): a
+  removal at or after the PIN `removed`, a newer row `kept_newer` only by `feedDeliversLive`, a dead row is replaced as
+  read, and anything else `raced`, which the server sends again next round. Known limit: the person and their
+  memberships are read once per item, so a change in the milliseconds before the write is judged as read.
 - ⚠ **The newest act wins, and a removal wins a tie.** A removal goes up with the time it was made at the server
   (`UpRemoval.at`; mend 2), and its `removedAt` is never before the `setAt` of the PIN it removed: a PIN item at or
   before a `removedAt` is refused (`removed`; the upsert's filter is `removedAt: { $lt: at }`), so the PIN sent again

@@ -1195,7 +1195,8 @@ shops*), before the org moves too.
   compares every PIN and removal by its own clock, shifted by the offset it measures, and refuses a master more than
   five minutes off. The newest act wins: a removal on lgrai.app after the PIN was set removes it on the master too, and
   a removal there removes the person's PIN for every org on every master (a master keeps one PIN per person, and a
-  person may sit in orgs on several). Every such decision on lgrai.app reads the person's one register: their rows of
+  person may sit in orgs on several); so lgrai.app takes a removal only from a master that holds an org of which the
+  person has a membership, ended ones included, and the account page offers one Remove per kind, for every server. Every such decision on lgrai.app reads the person's one register: their rows of
   every org a master holds or is home of, whatever the topology. A removal takes every live row of the person, an org
   on no master today included (it may come back to one), is dated no later than lgrai.app's now plus five minutes
   (clamped, never refused), and names the PIN it removes; until lgrai.app answers it the master keeps a tombstone that
