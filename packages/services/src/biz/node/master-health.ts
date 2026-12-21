@@ -11,16 +11,20 @@
  * - `orgAdmins` (#1445): for each org whose home is this server, the identity ids of its active Administrators, and the
  *   org's name, language and time zone: what lgrai.app's grace mail reads at link level Control, where its own copy of
  *   the org's people and settings is as old as the move. The supervisor sends it when it changes, and once an hour.
+ *   ⚠ It fails alone: a failure to read it leaves the field out (lgrai.app then keeps the last list it heard), never
+ *   the backup, fencing and outbox figures, which raise the alarms.
  */
 import { nodeRole } from 'config'
 import { BackupRun, GRACE_HOME_MAX_ADMINS, Org, OrgHome, Outbox, Role, User } from 'db/models'
 import { thisNode } from 'db/home/home'
+import { logger } from '../../logger/logger.js'
 
 export interface MasterHealth {
   lastBackupAt: string | null
   fenced: number
   outboxQueued: number
-  orgAdmins: OrgAdmins[]
+  /** Absent when it could not be read this time (it fails alone): the supervisor then sends none. */
+  orgAdmins?: OrgAdmins[]
 }
 
 /**
@@ -43,19 +47,23 @@ export const ORG_ADMINS_MAX_ORGS = 100
 export async function masterHealth(): Promise<MasterHealth | null> {
   if (nodeRole() !== 'master') return null
   const homes: any[] = await OrgHome.find({ home: thisNode() }, { orgId: 1, state: 1 }).lean()
-  const [last, outboxQueued, orgAdmins]: [any, number, OrgAdmins[]] = await Promise.all([
+  const [last, outboxQueued, orgAdmins]: [any, number, OrgAdmins[] | undefined] = await Promise.all([
     homes.length
       ? BackupRun.findOne({ orgId: { $in: homes.map(h => h.orgId) }, status: 'completed', completedAt: { $exists: true } }, { completedAt: 1 }).sort({ completedAt: -1 }).lean()
       : null,
     Outbox.countDocuments({ state: { $in: ['queued', 'sending'] } }),
     // A fenced org's home is lgrai.app now (a promotion): this server is not its home, and says nothing of it.
-    orgAdminsOf(homes.filter(h => h.state !== 'fenced').map(h => h.orgId)),
+    // It fails alone (#1456 mend 1): no field, so lgrai.app keeps the last list, and the figures above still go.
+    orgAdminsOf(homes.filter(h => h.state !== 'fenced').map(h => h.orgId)).catch((err: unknown) => {
+      logger.warn({ err: String(err) }, 'The org admins could not be read for the health frame; it goes without them')
+      return undefined
+    }),
   ])
   return {
     lastBackupAt: last?.completedAt ? new Date(last.completedAt).toISOString() : null,
     fenced: homes.filter(h => h.state === 'fenced').length,
     outboxQueued,
-    orgAdmins,
+    ...(orgAdmins ? { orgAdmins } : {}),
   }
 }
 

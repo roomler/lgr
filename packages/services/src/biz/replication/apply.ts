@@ -49,6 +49,7 @@ import { DEAD_MAX, dueForResend, recordSetAside, resolveWritten, type SetAside }
 import { ISSUED_SALE_FIELDS, issuedSale } from './issued-sales.js'
 import { namedBySale, STORES, storesNamedBySales } from './named-by-sales.js'
 import { mirrorPipeline } from './project.js'
+import { sanctioningJoin } from './sanctioned.js'
 import { PAGE_DOCS, chainHash, decodeDoc, decodePage, idKey, metaOf, type Page, type PageRow } from './pages.js'
 
 type ClientSession = mongo.ClientSession
@@ -270,13 +271,9 @@ async function membership(db: Db, session: ClientSession, orgId: ObjectId, doc: 
   if (doc.identityId != null && !(current?.identityId != null && String(current.identityId) === String(doc.identityId))) {
     const join = await db.collection<any>('invites').findOne(
       {
-        orgId, proposalId: doc._id, 'join.identityId': doc.identityId,
-        $and: [
-          { $or: [{ 'join.state': { $in: ['accepted', 'joined'] } }, { 'join.state': 'ended', 'join.reason': { $in: ['not_taken', 'home_changed'] } }] },
-          // B40 (mend 6, review 5 D): a member's join sanctions the link only with the proof of the invited mailbox, as
-          // `linkHeld` asks at the acknowledgement.
-          { $or: [{ existingMember: { $ne: true } }, { 'join.addressProvenAt': { $type: 'date' } }] },
-        ],
+        // The join states that sanction (B29; B40 mend 6: a member's join only with the proof of the invited mailbox),
+        // one rule with the grace mail's list from the home (#1445): `sanctioned.ts#sanctioningJoin`.
+        orgId, proposalId: doc._id, 'join.identityId': doc.identityId, ...sanctioningJoin(),
       },
       { session, projection: { _id: 1 } },
     )

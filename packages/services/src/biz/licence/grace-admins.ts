@@ -1,5 +1,7 @@
 import { mongoose } from 'db/connection'
 import { GRACE_HOME_MAX_ADMINS, Identity, LicenceGrace, OrgHome, ServerNode } from 'db/models'
+import { logger } from '../../logger/logger.js'
+import { personOfOrg, sanctionedPeople } from '../replication/sanctioned.js'
 
 /**
  * #1445 (FR-20.55, B38 follow-up): what an org's home server says of the org over its uplink, kept for the grace mail.
@@ -15,6 +17,12 @@ import { GRACE_HOME_MAX_ADMINS, Identity, LicenceGrace, OrgHome, ServerNode } fr
  * ⚠ **Only what it may say:** an org that is on the node's `orgIds` AND whose home (`org_homes.home`) is this node; ids
  * that are ObjectIds of existing identities, at most {@link GRACE_HOME_MAX_ADMINS}; the name, language and time zone
  * only in their shapes. Anything else in an entry (an address, a name of a person) is never read, so never kept.
+ *
+ * ⚠ **Only the org's own people** (mend 1 of #1456): an id is kept only when global sanctions that person as one of
+ * the org's, by the rule the mirror's apply reads (`replication/sanctioned.ts`, FR-20.63): global's own `User` row of
+ * the org names them (the move's copy), or a join global recorded does (B29). A server cannot make global mail a
+ * stranger by naming any identity: anyone else is dropped (logged as a count, never the ids), and a list that keeps
+ * nobody sends the mail to the billing contact, as no list does.
  */
 
 /** The most orgs one frame is read for: a server homes a handful. */
@@ -84,14 +92,20 @@ export async function recordHomeFacts(nodeId: string, list: unknown, at = new Da
   const kept = ids.filter(id => homed.has(id)).map(id => entries.get(id)!)
   if (!kept.length) return 0
   const named = [...new Set(kept.flatMap(e => e.identityIds))]
-  const known = new Set(named.length
-    ? (await Identity.find({ _id: { $in: named } }, { _id: 1 }).lean()).map((i: any) => String(i._id))
-    : [])
+  const [known, people] = named.length
+    ? await Promise.all([
+      Identity.find({ _id: { $in: named } }, { _id: 1 }).lean().then(rows => new Set(rows.map((i: any) => String(i._id)))),
+      sanctionedPeople(kept.map(e => new mongoose.Types.ObjectId(e.orgId)), named.map(id => new mongoose.Types.ObjectId(id))),
+    ])
+    : [new Set<string>(), new Set<string>()]
   for (const e of kept) {
+    const ofOrg = e.identityIds.filter(id => known.has(id) && people.has(personOfOrg(e.orgId, id)))
+    const dropped = e.identityIds.length - ofOrg.length
+    if (dropped) logger.warn({ nodeId, orgId: e.orgId, dropped, kept: ofOrg.length }, 'A server named admins of its org that global does not know as its people; they are not kept')
     const fromHome = {
       nodeId,
       at,
-      identityIds: e.identityIds.filter(id => known.has(id)).map(id => new mongoose.Types.ObjectId(id)),
+      identityIds: ofOrg.map(id => new mongoose.Types.ObjectId(id)),
       ...(e.name ? { name: e.name } : {}),
       ...(e.locale ? { locale: e.locale } : {}),
       ...(e.timezone ? { timezone: e.timezone } : {}),
@@ -123,6 +137,8 @@ export function graceListStale(at: Date | string, now = new Date()): boolean {
 
 /** #1445: the operator's view of one org's grace mail (`/admin/licences`). */
 export interface GraceMailView {
+  /** Its home server is linked at Full: the mail reads global's `User` rows, never a list (none is awaited). */
+  full: boolean
   /** The admins its home server last sent: how many, when, and whether that is older than the flag's days. */
   list: { at: Date; admins: number; stale: boolean } | null
   /** The last day's mail: its day, how it went, and whose addresses it took. */
@@ -146,6 +162,10 @@ export async function graceMailViews(orgIds: readonly unknown[], now = new Date(
     OrgHome.find({ orgId: { $in: orgIds } }, { orgId: 1, home: 1 }).lean<Array<{ orgId: unknown; home: string }>>(),
   ])
   const homeOf = new Map(homes.map(h => [String(h.orgId), String(h.home)]))
+  const servers = [...new Set([...homeOf.values()].filter(h => h !== 'global'))]
+  const fullServers = new Set(servers.length
+    ? (await ServerNode.find({ _id: { $in: servers }, linkLevel: 'full' }, { _id: 1 }).lean()).map((n: any) => String(n._id))
+    : [])
   const out = new Map<string, GraceMailView>()
   for (const row of rows) {
     const home = homeOf.get(String(row._id))
@@ -153,7 +173,7 @@ export async function graceMailViews(orgIds: readonly unknown[], now = new Date(
     const list = told ? { at: told.at, admins: told.identityIds.length, stale: graceListStale(told.at, now) } : null
     const m = row.lastMail
     const lastMail = m ? { day: m.day, status: m.status, reason: m.reason ?? null, source: m.source ?? null, listAt: m.listAt ?? null } : null
-    if (list || lastMail) out.set(String(row._id), { list, lastMail })
+    if (list || lastMail) out.set(String(row._id), { full: !!home && fullServers.has(home), list, lastMail })
   }
   return out
 }

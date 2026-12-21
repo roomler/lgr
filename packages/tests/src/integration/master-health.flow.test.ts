@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser } from '../helpers/factories'
 import { config } from 'config'
-import { BackupRun, Identity, OrgHome, Outbox, User } from 'db/models'
+import { BackupRun, Identity, OrgHome, Outbox, Role, User } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import { masterHealth } from 'services/biz/node/master-health'
 
@@ -98,7 +98,7 @@ describe('a master\'s account of its orgs (P3-8)', () => {
     ;(config.node as any).role = 'master'
     ;(config.node as any).id = NODE
 
-    const { orgAdmins } = (await masterHealth())!
+    const orgAdmins = (await masterHealth())!.orgAdmins!
     expect(orgAdmins).toEqual([
       { orgId: String(here._id), identityIds: [owner, second].sort(), name: 'Магазин ООД', locale: 'bg', timezone: 'Europe/Sofia' },
       { orgId: String(other._id), identityIds: [berlin], name: 'Laden GmbH', locale: 'de', timezone: 'Europe/Berlin' },
@@ -109,9 +109,36 @@ describe('a master\'s account of its orgs (P3-8)', () => {
     for (const e of orgAdmins) for (const id of e.identityIds) expect(id).toMatch(/^[0-9a-f]{24}$/)
     // Past 50 admins an org, the first 50 by id.
     for (let i = 0; i < 52; i++) await person(other, 'admin', `many-${i}@mh.test`)
-    const capped = (await masterHealth())!.orgAdmins.find(o => o.orgId === String(other._id))!
+    const capped = (await masterHealth())!.orgAdmins!.find(o => o.orgId === String(other._id))!
     expect(capped.identityIds.length).toBe(50)
   }, 60_000)
+
+  it('#1456 mend 1: the admins fail alone: the backup, fencing and outbox figures still go, and the frame has no list (global keeps the last)', async () => {
+    ;(config.node as any).role = 'master'
+    ;(config.node as any).id = NODE
+    const here = await createTestOrg({ slug: 'mh-alone' } as any)
+    const fenced = await createTestOrg({ slug: 'mh-alone-fenced' } as any)
+    await OrgHome.collection.insertMany([
+      { orgId: here._id, home: NODE, epoch: 1, state: 'active', since: new Date() },
+      { orgId: fenced._id, home: NODE, epoch: 1, state: 'fenced', since: new Date() },
+    ] as any[])
+    const at = new Date('2026-12-20T02:00:00Z')
+    await BackupRun.collection.insertOne({ orgId: here._id, status: 'completed', completedAt: at, startedAt: at } as any)
+    await Outbox.collection.insertOne({ _id: 'q1', orgId: here._id, kind: 'mail', payload: {}, state: 'queued', nextAt: new Date() } as any)
+    forgetAllHomes()
+    // The roles cannot be read this time (the database refused the query).
+    const realFind = Role.find
+    ;(Role as any).find = () => { throw new Error('roles unreadable') }
+    try {
+      const h = await masterHealth()
+      expect(h).toEqual({ lastBackupAt: at.toISOString(), fenced: 1, outboxQueued: 1 })
+      expect(h && 'orgAdmins' in h).toBe(false)
+    } finally {
+      ;(Role as any).find = realFind
+    }
+    // Readable again: the list is back.
+    expect((await masterHealth())!.orgAdmins).toEqual([expect.objectContaining({ orgId: String(here._id), identityIds: [] })])
+  })
 
   it('on lgrai.app, nothing: it is not a master', async () => {
     ;(config.node as any).role = 'global'

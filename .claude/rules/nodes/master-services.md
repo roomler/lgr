@@ -206,9 +206,26 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   on the org's `LicenceGrace` row, never in `ServerNode.health` (`sanitizeHealth` drops it). A field added to an entry
   needs the same care: `master-health.flow`, `node-uplink.flow` and `uplink.rs` scan for `@` and names.
 
+- ⚠ **Only the org's own people are mailed** (#1456 mend 1). A server names identity ids; global keeps one only when it
+  sanctions that person as one of the org's, by the SAME rule as the mirror's apply (`apply.ts#membership`, FR-20.63),
+  shared in `replication/sanctioned.ts`: global's own `User {orgId, identityId}` (the move's copy), or a join it
+  recorded (`Invite {orgId, 'join.identityId'}` in a sanctioning state, `sanctioningJoin`: B29). Anyone else is dropped,
+  logged as a count, never the ids; a list that keeps nobody goes to the billing contact, as no list does. Without this
+  a server could make lgrai.app mail ANY person it knows an identity id of. Change the rule there, never a copy here.
+- **Why the server's org NAME is taken here, when B29 takes none of a server's words** (`invite-relay.service.ts`:
+  "no word of its own" in an invitation, whose reader is a stranger to the org). The grace mail's readers are bounded
+  to the org's own people (above) or its billing contact, who know the org by the name it gave itself on its home, and
+  global's `Org` row is as old as the move: the newer name is the truer one, and it can mislead no outsider. It is kept
+  only in its shape (trimmed, 200 characters) and escaped in the mail, like the language and zone.
+
 - The supervisor sends `orgAdmins` in a session's first health frame, then when it changes and once an hour
   (`uplink.rs#OrgAdminsSent`). A frame without it (an older server, or the API not answering within 2 s) leaves the
-  last list as it was; a cloud before #1445 ignores the field.
+  last list as it was; a cloud before #1445 ignores the field. ⚠ **It fails alone** (mend 1): `masterHealth` catches
+  `orgAdminsOf`'s failure and leaves the field out, so the frame keeps `lastBackupAt`, `fenced` and `outboxQueued`,
+  which raise the alarms (`master-health.flow`).
+- The licences page (`LicencesView.vue`) names the last mail's status in the operator's language
+  (`adminLicences.graceStatus`), and never says "no admins from its server yet" of an org at Full
+  (`GraceMailView.full`): none is awaited there.
 
 - ⚠ **The org's `LicenceGrace` row (`_id` = the org's id) is the day's lock**: one conditional write claims the
   org-local day (`mailedDay` not that day, and no claim of that day younger than 30 minutes), so two processes, or one

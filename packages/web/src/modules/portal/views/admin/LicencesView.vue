@@ -37,9 +37,10 @@
               {{ $t('adminLicences.graceList', { n: item.graceMail.list.admins, date: day(item.graceMail.list.at) }) }}
               <v-chip v-if="item.graceMail.list.stale" size="x-small" color="warning" variant="tonal" class="ml-1" data-test="grace-list-stale">{{ $t('adminLicences.graceListStale', { days: graceListStaleDays }) }}</v-chip>
             </div>
-            <div v-else-if="item.graceMail.lastMail" class="text-medium-emphasis">{{ $t('adminLicences.graceNoList') }}</div>
+            <!-- At Full the mail reads global's own rows: no list is awaited, so none is missed. -->
+            <div v-else-if="item.graceMail.lastMail && !item.graceMail.full" class="text-medium-emphasis" data-test="grace-no-list">{{ $t('adminLicences.graceNoList') }}</div>
             <div v-if="item.graceMail.lastMail" class="text-caption text-medium-emphasis">
-              {{ $t('adminLicences.graceLast', { day: item.graceMail.lastMail.day, status: item.graceMail.lastMail.status }) }}<template v-if="item.graceMail.lastMail.source">, {{ $t(`adminLicences.graceSource.${item.graceMail.lastMail.source}`) }}</template>
+              {{ $t('adminLicences.graceLast', { day: item.graceMail.lastMail.day, status: $t(`adminLicences.graceStatus.${item.graceMail.lastMail.status}`) }) }}<template v-if="item.graceMail.lastMail.source">, {{ $t(`adminLicences.graceSource.${item.graceMail.lastMail.source}`) }}</template>
             </div>
           </template>
           <span v-else>—</span>

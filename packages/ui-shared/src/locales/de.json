@@ -5781,6 +5781,12 @@
     "graceListStale": "älter als {days} Tage",
     "graceNoList": "noch keine Administratoren vom Server",
     "graceLast": "zuletzt: {day}, {status}",
+    "graceStatus": {
+      "sent": "gesendet",
+      "partial": "teilweise gesendet",
+      "skipped": "nicht gesendet",
+      "unclear": "unklar, evtl. gesendet"
+    },
     "graceSource": {
       "users": "an die Benutzer hier",
       "server_list": "an die Administratoren des Servers",

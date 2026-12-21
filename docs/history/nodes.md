@@ -2783,3 +2783,17 @@ air-gapped since keeps its `ServerNode`, and is mailed.
   a list from a former home, a stale list on the licences page), `node-uplink.flow` (what is kept and what is not, a
   frame without the list, the older cloud), `master-health.flow` (ids only, the cap), `uplink.rs` (the frame's
   entries, the hourly gate, a session's first frame).
+- **Mend 1 of #1456 (2026-12-21, a fresh review held).** (1) A server could name any identity id and global kept it
+  if the identity existed, so lgrai.app would mail a stranger in the org's name. Now `recordHomeFacts` keeps an id only
+  when global sanctions that person as the org's by the mirror's own rule (`apply.ts#membership`, FR-20.63), moved into
+  `replication/sanctioned.ts` and read by both: global's `User {orgId, identityId}`, or a join it recorded in a
+  sanctioning state (`sanctioningJoin`, B29; B40's proof of the mailbox). Anyone else is dropped and logged as a count;
+  a list that keeps nobody goes to the billing contact. The rule part says why the server's org name is still taken
+  (its readers are the org's own people), beside B29's "no word of its own". (2) Tests for an org homed on the node but
+  not on its `orgIds` (dropped) and a revoked node (keeps nothing). (3) `masterHealth` catches `orgAdminsOf` alone: the
+  frame keeps the backup, fencing and outbox figures and leaves the list out. (4) The licences page translates the last
+  mail's status (4 languages) and says no "no admins from its server yet" of a Full org (`GraceMailView.full`). Tests:
+  `licence-grace-mail.flow` (a stranger and another org's people dropped and never mailed, a B29-joined and a moved
+  admin kept, a refused join not; a list keeping nobody to the billing contact), `node-uplink.flow` (the unlisted org,
+  the revoked node), `master-health.flow` (it fails alone). Mutations: the sanction filter, the `listed` filter and the
+  `.catch` each removed turn their test red.

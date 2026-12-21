@@ -5781,6 +5781,12 @@
     "graceListStale": "по-стар от {days} дни",
     "graceNoList": "още няма администратори от сървъра",
     "graceLast": "последно: {day}, {status}",
+    "graceStatus": {
+      "sent": "изпратено",
+      "partial": "изпратено частично",
+      "skipped": "неизпратено",
+      "unclear": "неясно, може да е изпратено"
+    },
     "graceSource": {
       "users": "до потребителите тук",
       "server_list": "до администраторите от сървъра",
