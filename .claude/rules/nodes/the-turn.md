@@ -266,4 +266,8 @@ Built to the page, section by section (`packages/desktop/src-tauri`): the state 
 - ⚠ **`installing` is held by a guard** (`update.rs#Pending::while_installing`, `Installing`): cleared on every way
   out of the install, a panic's unwinding included, or every later press answers `install_in_progress` until the
   shell restarts.
+- ⚠ **A panic in a tick of the update loop never ends it** (#1470, `main.rs#tick_loop`): each tick (the hub's
+  request, the way back, the promise, the check and its install) runs under `catch_unwind`, the panic is logged as an
+  error with the step it was at, and the next tick runs. Ended, the loop's thread took automatic updates, the kept
+  promises and the way back with it until the shell restarted.
 

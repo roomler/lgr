@@ -781,7 +781,9 @@ fn start_auto_update(app: &AppHandle) {
         let mut last: Option<std::time::Instant> = None;
         let mut logged_enabled: Option<bool> = None;
         restore_promise(&handle);
-        while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+        let logger = handle.clone();
+        let tick = |step: &TickStep| {
+            step.set("the setting");
             let enabled = settings::load(&handle).auto_update;
             if logged_enabled != Some(enabled) {
                 logged_enabled = Some(enabled);
@@ -796,13 +798,17 @@ fn start_auto_update(app: &AppHandle) {
             // and an admin's request also checks now and installs what it finds, automatic updates on
             // or off (ruling 6). ⚠ Before `keep_promise`: an admin's request makes a promise the
             // person's, which automatic updates switched off do not withdraw.
+            step.set("the hub's request");
             let asked = update::take_check_now();
             if let Some(by) = asked {
                 handle.state::<AppState>().pending.ask_now(by);
             }
             if stored_registered() {
+                step.set("the way back");
                 way_back_tick(&handle);
+                step.set("the promise");
                 keep_promise(&handle, enabled, started.elapsed().as_secs());
+                step.set("the check");
                 let due = update::checks_now(asked)
                     || update::auto_check_due(enabled, started.elapsed().as_secs(), last.map(|t| t.elapsed().as_secs()));
                 // ⚠ Not while a promise is open: it owns the retries, and a check of the same offer would
@@ -820,8 +826,10 @@ fn start_auto_update(app: &AppHandle) {
                     }
                 }
             }
-            // Short ticks so Quit is not held up and a changed setting is seen within seconds; and
-            // B56's `desktop:update` within one of them (put back for the loop's top to take).
+        };
+        // Short ticks so Quit is not held up and a changed setting is seen within seconds; and
+        // B56's `desktop:update` within one of them (put back for the loop's top to take).
+        let wait = || {
             for _ in 0..15 {
                 if stop.load(std::sync::atomic::Ordering::SeqCst) {
                     break;
@@ -832,8 +840,41 @@ fn start_auto_update(app: &AppHandle) {
                 }
                 std::thread::sleep(std::time::Duration::from_secs(1));
             }
-        }
+        };
+        let said = |e: &str| logger.state::<AppState>().logger.error(&format!("auto-update: {e}; the next tick runs"));
+        tick_loop(&stop, tick, wait, said);
     });
+}
+
+/// A panic's message, as `panic!` gave it.
+fn panic_words(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic with no message".into())
+}
+
+/// The step a tick of the update loop is at, for the log of a panic in it.
+type TickStep = std::cell::Cell<&'static str>;
+
+/// #1470: the update loop, `tick` then `wait` until `stop`, each tick under `catch_unwind`. ⚠ A panic
+/// in a tick (the way back, the promise, the check, an install) is said through `said` with the step
+/// it was at, and the loop goes on to its next tick: it never ends automatic updates, the kept
+/// promises or the way back until the shell restarts.
+fn tick_loop(
+    stop: &std::sync::atomic::AtomicBool,
+    mut tick: impl FnMut(&TickStep),
+    mut wait: impl FnMut(),
+    said: impl Fn(&str),
+) {
+    while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+        let step = TickStep::new("the tick's start");
+        if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tick(&step))) {
+            said(&format!("a panic at {}: {}", step.get(), panic_words(panic.as_ref())));
+        }
+        wait();
+    }
 }
 
 /// lgr#976 — a promise the previous run saved is this run's to keep, or to close.
@@ -2679,6 +2720,35 @@ mod tests {
         }));
         let answer = tauri::async_runtime::block_on(command).expect("the command's task panicked");
         assert_eq!(answer, Ok("installing"));
+    }
+
+    /// #1470: a panic in a tick of the update loop is said with its step, and the next tick runs. Before,
+    /// it ended the loop's thread: no automatic update, no kept promise, no way back until a restart.
+    #[test]
+    fn a_panic_in_a_tick_of_the_update_loop_is_said_and_the_next_tick_runs() {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let (st, heard) = (stop.clone(), said.clone());
+        let looped = std::thread::spawn(move || {
+            let mut ticks = 0;
+            tick_loop(
+                &st,
+                |step| {
+                    ticks += 1;
+                    step.set("the way back");
+                    if ticks == 1 {
+                        panic!("in the way back");
+                    }
+                    st.store(true, std::sync::atomic::Ordering::SeqCst);
+                },
+                || {},
+                |e| heard.lock().unwrap().push(e.to_string()),
+            );
+            ticks
+        });
+        let ticks = looped.join().expect("a panic in a tick ended the update loop");
+        assert_eq!(ticks, 2, "the tick after the panic ran");
+        assert_eq!(*said.lock().unwrap(), ["a panic at the way back: in the way back"]);
     }
 
     /// #1470: a panic in the body is the command's `Err`, never an IPC promise left unsettled.

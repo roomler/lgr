@@ -3173,6 +3173,10 @@ seconds and *Not now* leave the main thread free; Tauri runs such a plain `fn` i
 - ⚠ **`installing` is held by a guard** (`update.rs#Pending::while_installing`, `Installing`): cleared on every way
   out of the install, a panic's unwinding included, or every later press answers `install_in_progress` until the
   shell restarts.
+- ⚠ **A panic in a tick of the update loop never ends it** (#1470, `main.rs#tick_loop`): each tick (the hub's
+  request, the way back, the promise, the check and its install) runs under `catch_unwind`, the panic is logged as an
+  error with the step it was at, and the next tick runs. Ended, the loop's thread took automatic updates, the kept
+  promises and the way back with it until the shell restarted.
 - Every other command checked: `open_lgr`, `print_lgr`, `discover_servers`, `probe_server` and `enroll_desktop`
   already ran their bodies in `spawn_blocking`; the sync commands run on the main thread, where nothing of theirs
   calls `block_on`. The only `block_on`s are `install::wait_for`'s; every path into `try_install` (the button, the
@@ -3180,5 +3184,6 @@ seconds and *Not now* leave the main thread free; Tauri runs such a plain `fn` i
 - Tests: `main.rs` `the_install_buttons_body_may_block_on_the_updater` (the body, run as Tauri runs an async command,
   waits as `install::install` does; red with the body in the task itself) and
   `a_panic_in_the_install_buttons_body_is_an_error`; `update.rs` `a_panic_in_the_install_leaves_installing_clear`
-  (red with the flag cleared after the install instead of by the guard). Mutations: each fix reverted alone, each
-  caught.
+  (red with the flag cleared after the install instead of by the guard);
+  `a_panic_in_a_tick_of_the_update_loop_is_said_and_the_next_tick_runs` (red with the tick outside `catch_unwind`:
+  the loop's thread ended). Mutations: each fix reverted alone, each caught.
