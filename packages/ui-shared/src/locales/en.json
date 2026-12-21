@@ -1598,6 +1598,14 @@
       "autoCloseTime": "Closes at",
       "autoCloseTimeHint": "Time of day in the organization's time zone ({zone})",
       "autoCloseTimeInvalid": "A time of day, HH:MM"
+    },
+    "orgLinkRefused": {
+      "notMember": "The link you followed is for an organization you are not a member of.",
+      "notAdministrator": "The link you followed is for another organization, where you are not an Administrator: only its Administrators open its billing from a link.",
+      "keptOnServer": "The link you followed is for another organization, whose own server keeps your membership, so it does not open here.",
+      "busy": "The link you followed is for another organization, and this tab did not switch to it: a sale in progress or a connected fiscal printer holds it. Finish the sale or disconnect the printer and follow the link again, or open it in a new tab.",
+      "failed": "The link you followed is for another organization, and the switch to it failed. Follow the link again.",
+      "stayed": "This tab stayed in {org}: this page is its billing, and pays for it only."
     }
   },
   "admin": {
@@ -5795,8 +5803,8 @@
   },
   "licence": {
     "evaluation": "This server has no licence for this organization yet and runs on a 30-day evaluation. New till sales and sales documents stop on {date} unless it is linked to lgrai.app or given a licence file.",
-    "grace": "This server's licence ran out on {paid}. New till sales and sales documents stop on {date} unless it is renewed on lgrai.app.",
-    "restricted": "This server's licence has run out: since {date} no new sales are rung up at the till and no new sales documents are issued. A till session still opens, to take payments on existing documents. Reading, exports, closing the day, credit notes and payments still work. An administrator renews it on lgrai.app.",
+    "grace": "This server's licence ran out on {paid}. New till sales and sales documents stop on {date} unless the licence is renewed on lgrai.app and this server receives it: over its link to lgrai.app, or as a licence file. Renewed already? Link this server to lgrai.app, and the new licence arrives within minutes.",
+    "restricted": "This server's licence has run out: since {date} no new sales are rung up at the till and no new sales documents are issued. A till session still opens, to take payments on existing documents. Reading, exports, closing the day, credit notes and payments still work. An administrator renews it on lgrai.app, and this server receives the new licence over its link to lgrai.app (within minutes), or as a licence file.",
     "restrictedEvaluation": "This server holds no licence for this organization and its 30-day evaluation has ended: since {date} no new sales are rung up at the till and no new sales documents are issued. A till session still opens, to take payments on existing documents. Reading, exports, closing the day, credit notes and payments still work.",
     "problem": "A licence file is there and was not used: {why}.",
     "problems": {

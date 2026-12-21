@@ -111,12 +111,17 @@ export async function keptOnServer(member: Pick<IUser, 'roleId' | 'orgId'>): Pro
   return !member.roleId && !(await isHomeHere(member.orgId))
 }
 
-/** #1447: the memberships whose role is the Administrator (`all`), by user id. */
-export async function administratorMembers(users: readonly Pick<IUser, '_id' | 'roleId'>[]): Promise<Set<string>> {
+/**
+ * #1447: the memberships whose role is the Administrator (`all`), by user id. The role counts only in the membership's
+ * own org (#1455), as `administratorFilter` reads it (`Role {orgId, all}`): a `roleId` naming another org's
+ * Administrator role (a copy, a restore, a hand-made row) makes nobody an Administrator here.
+ */
+export async function administratorMembers(users: readonly Pick<IUser, '_id' | 'roleId' | 'orgId'>[]): Promise<Set<string>> {
   const ids = users.map(u => u.roleId).filter(Boolean)
   if (!ids.length) return new Set()
-  const all = new Set((await Role.find({ _id: { $in: ids }, all: true }, { _id: 1 }).lean().exec()).map(r => String(r._id)))
-  return new Set(users.filter(u => u.roleId && all.has(String(u.roleId))).map(u => String(u._id)))
+  const roles = await Role.find({ _id: { $in: ids }, all: true }, { _id: 1, orgId: 1 }).lean().exec()
+  const all = new Set(roles.map(r => `${String(r._id)}:${String(r.orgId)}`))
+  return new Set(users.filter(u => u.roleId && all.has(`${String(u.roleId)}:${String(u.orgId)}`)).map(u => String(u._id)))
 }
 
 /** The display of each membership's role (`roleDisplay`), by user id; empty without one (FR-27 P3-9: no legacy key). */
