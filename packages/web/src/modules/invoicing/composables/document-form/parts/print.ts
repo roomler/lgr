@@ -7,11 +7,13 @@ import { ref } from 'vue'
 import { useInvoicingExport, lineColumnsParam, type CompanionDoc } from 'ui-shared/composables/useInvoicingExport'
 import { documentColumns } from 'ui-shared/composables/useExportColumns'
 import { readPrintSettings, writePrintSettings, type PrintSettings } from '../../print-settings'
-import type { PrintChoice } from '../types'
+import { createDelivery, getDocumentDeliveries, printCertificate, printDelivery } from '../../../api/deliveries'
+import { allRemaining, chosenLines, deliveryRefusal } from '../../deliveries'
+import type { PrintChoice, PrintDeliveryChoice } from '../types'
 import type { FormState } from './state'
 
 export function useFormPrint(s: FormState) {
-  const { t, route, appStore, showSuccess, showError, invoiceNumber, printNote, companionNumbers, selectedCols } = s
+  const { t, route, appStore, showSuccess, showError, invoiceNumber, printNote, companionNumbers, deliveryState, selectedCols } = s
 
   // ── export ──
   const showExportDialog = ref(false)
@@ -48,6 +50,7 @@ export function useFormPrint(s: FormState) {
         // A companion's number, given by its first print and kept by every later one: the dialog shows it from now on.
         if (job.doc && printed.documentNumber) companionNumbers.value = { ...companionNumbers.value, [job.doc]: printed.documentNumber }
       }
+      if (o.delivery) await printDeliveries(id, o.delivery, o.format)
       showExportDialog.value = false
       showSuccess(t('export.success'))
       // What the user printed with is where the next print starts.
@@ -56,9 +59,29 @@ export function useFormPrint(s: FormState) {
       writePrintSettings(settings)
       return true
     } catch (e: any) {
-      showError(e?.response?.data?.message || t('export.failed'))
+      showError(deliveryRefusal(e, t('export.failed')))
       return false
     }
+  }
+
+  /**
+   * FR-35, after the document itself: a new delivery with its PPP (and a CERT over it when asked), made now, against
+   * what remains now, and printed; then the existing PPPs and CERTs chosen to print again. A refusal (an over-delivery
+   * since the dialog opened, a document out of reach) is thrown in the server's words.
+   */
+  async function printDeliveries(id: string, choice: PrintDeliveryChoice, format: 'xlsx' | 'pdf') {
+    if (choice.create) {
+      const fresh = await getDocumentDeliveries(id)
+      const lines = chosenLines(fresh.lines, choice.quantities ?? allRemaining(fresh.lines))
+      if (lines.length) {
+        const made = await createDelivery({ invoiceId: id, lines, ...(choice.withCertificate ? { withCertificate: true } : {}) })
+        deliveryState.value = made.state
+        await printDelivery(made.delivery, appStore.locale, format)
+        if (made.certificate) await printCertificate(made.certificate, appStore.locale, format)
+      }
+    }
+    for (const d of choice.reprintDeliveries) await printDelivery({ _id: d }, appStore.locale, format)
+    for (const c of choice.reprintCertificates) await printCertificate({ _id: c }, appStore.locale, format)
   }
 
   return { showExportDialog, exportLoading, lastPrint, onExportSingle }

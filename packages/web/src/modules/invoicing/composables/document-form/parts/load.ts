@@ -20,7 +20,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
     config, t, route, showSuccess, feedback, baseCurrency, defaultVatRate, isEdit, warehouses,
     invoiceStatus, invoiceNumber, invoiceData, peekedNumber, docTaxRate, userDefaultWarehouseId, loadUserDefaultWarehouse,
     form, emptyLine, rememberedPaymentMethod, markLoaded, tryRestore, grColumnsVisible, printNote, companionNote,
-    companionNumbers, noteLoaded,
+    companionNumbers, deliveryState, noteLoaded,
   } = s
   const { filledFormLines, syncDocLevelFromLines, onDocWarehouseChange, seedPlaceOfDeal } = lines
   const { seedUnseededLines, fetchGRCategories } = gr
@@ -190,6 +190,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
         printNote.value = inv.printNote || ''
         companionNote.value = inv.companionNote || ''
         companionNumbers.value = { certificate: inv.certificateNumber || '', ppprotocol: inv.ppProtocolNumber || '' }
+        deliveryState.value = { deliveryStatus: inv.deliveryStatus || 'none', deliveryCount: inv.deliveryCount || 0, certificateCount: inv.certificateCount || 0 }
         form.terms = inv.terms || ''
         form.footer = inv.footer || ''
         form.reason = inv.reason || ''

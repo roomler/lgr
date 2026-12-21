@@ -88,6 +88,12 @@
             </v-col>
           </v-row>
         </template>
+        <!-- What prints alongside, when the caller draws it itself (FR-35: an invoice's deliveries, in place of its
+             companion boxes). The caller keeps its own state and reads it when the dialog confirms. -->
+        <template v-if="$slots.companions && !zipped">
+          <v-divider class="my-2" />
+          <slot name="companions" />
+        </template>
 
         <!-- How far a ZIP is: its documents are printed one by one. -->
         <div v-if="progress" class="mb-2" data-testid="export-progress">
