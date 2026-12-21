@@ -88,8 +88,10 @@ export const localAuthController = new Elysia({ prefix: '/auth/local' })
     if (!user) return status(401, { message: 'Unauthorized' })
     if (!user.iid) return { set: false }
     const set = await hasPin(user.iid)
-    // B39: whether lgrai.app holds it too, so that a replacement server receives it.
-    return { set, ...(set ? { cloud: await pinCloudOf(user.iid) } : {}) }
+    // B39: whether lgrai.app holds it too, so that a replacement server receives it. Mend 2 (ruling 3): with none here,
+    // whether lgrai.app answered that the person removed it there, after it was set here.
+    const cloud = await pinCloudOf(user.iid)
+    return { set, ...(set || cloud === 'removed_on_lgrai' ? { cloud } : {}) }
   }, { isSignIn: true })
   /** Set or change the signed-in person's PIN. The password proves it, and a PIN session may not. */
   .put('/pin', async ({ user, body, status }) => {

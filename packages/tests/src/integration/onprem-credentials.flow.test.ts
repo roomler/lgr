@@ -18,7 +18,8 @@ import { ephemeralSigningKey, signJws } from 'services/biz/crypto/ed-jws'
 import { generateSealKey, openSealed, sealTo } from 'services/biz/crypto/node-seal'
 import { masterSealKey } from 'services/biz/node/node-seal-key'
 import {
-  CLOUD_SEAL_TYPE, cloudSealKey, cloudSealOf, cloudSealStatement, credentialAad, credentialFeedPass, credentialUpPass, receiveCredentials, setOnpremCredential, upAad,
+  CLOUD_SEAL_TYPE, cloudSealKey, cloudSealOf, cloudSealStatement, credentialAad, credentialFeedPass, credentialUpPass, receiveCredentials, removeOnpremCredential,
+  setOnpremCredential, upAad,
 } from 'services/biz/identity/onprem-credentials.service'
 import { applyIdentityChanges } from 'services/biz/identity/identity-feed.service'
 import { hasPin, pinCloudOf, pinSignIn, forgetDesktopStreaks, removePin, setPin } from 'services/biz/identity/local-credentials.service'
@@ -352,10 +353,12 @@ describe('B39: a PIN set at a linked server goes up to lgrai.app (FR-20.40)', ()
     const token = { server: 'https://lgrai.test', token: await s.token({ seal: key.publicKey }) }
     const sent: string[] = []
     const up = (fetchImpl = cloudIn(s.app, sent)) => credentialUpPass(token, new Date(), fetchImpl)
+    /** Mend 2: the round, by a server clock of its own. */
+    const upBy = (clock: Date) => credentialUpPass(token, clock, cloudIn(s.app, sent))
     const down = () => credentialFeedPass(token, new Date(), cloudIn(s.app, []))
     const iid = String(s.identity._id)
     await setPin(iid, GLOBAL_PW, SERVER_PIN)
-    return { ...s, iid, key, token, sent, up, down }
+    return { ...s, iid, key, token, sent, up, upBy, down }
   }
 
   it('goes up sealed to lgrai.app, never as the PIN or a verifier in the clear; lgrai.app keeps it as its account page does', async () => {
@@ -444,7 +447,7 @@ describe('B39: a PIN set at a linked server goes up to lgrai.app (FR-20.40)', ()
 
     // The old server is no longer the shop's home: what it sends up now is refused, and lgrai.app keeps what it holds.
     const A: any = await ServerNode.findById(m.nodeId).lean()
-    const r = await asGlobal(() => receiveCredentials(A, [{ ...firstRound[0], sealed: null }]))
+    const r = await asGlobal(() => receiveCredentials(A, [{ ...firstRound[0], sealed: null }], new Date().toISOString()))
     expect(r.results).toEqual([{ outcome: 'refused', code: 'org_not_on_node' }])
     expect(await OnpremCredential.countDocuments({ identityId: m.iid, kind: 'pin', removedAt: { $exists: false } })).toBe(1)
   })
@@ -460,7 +463,7 @@ describe('B39: a PIN set at a linked server goes up to lgrai.app (FR-20.40)', ()
     // Sent up anyway, sealed as a PIN is: lgrai.app refuses it.
     const clear = { iid: m.iid, org: m.orgId, kind: 'password', tv: 0, setAt: new Date().toISOString() }
     const sealed = sealTo(cloudSealKey()!.publicKey, JSON.stringify({ verifier }), upAad(m.nodeId, clear as any))
-    const res = await asGlobal(async () => call(m.app, 'POST', '/api/node/v1/credentials', m.token.token, { items: [{ ...clear, sealed }] }))
+    const res = await asGlobal(async () => call(m.app, 'POST', '/api/node/v1/credentials', m.token.token, { now: new Date().toISOString(), items: [{ ...clear, sealed }] }))
     expect(res.status).toBe(200)
     expect((await res.json()).results).toEqual([{ outcome: 'refused', code: 'password_from_cloud' }])
     expect(await OnpremCredential.countDocuments({ identityId: m.iid, kind: 'password' })).toBe(0)
@@ -477,7 +480,7 @@ describe('B39: a PIN set at a linked server goes up to lgrai.app (FR-20.40)', ()
     const verifier = ((await LocalCredential.findOne({ identityId: m.iid, kind: 'pin' }).select('+verifier').lean()) as any).verifier as string
     const clear = { iid: m.iid, org: m.orgId, kind: 'pin', tv: 0, setAt: new Date().toISOString() }
     const cloud = cloudSealKey()!.publicKey
-    const send = (items: unknown[]) => asGlobal(async () => (await (await call(m.app, 'POST', '/api/node/v1/credentials', m.token.token, { items })).json()))
+    const send = (items: unknown[]) => asGlobal(async () => (await (await call(m.app, 'POST', '/api/node/v1/credentials', m.token.token, { now: new Date().toISOString(), items })).json()))
     const refused = (code: string) => ({ outcome: 'refused', code })
     expect((await send([
       { ...clear, sealed: JSON.stringify({ verifier }) },
@@ -499,7 +502,7 @@ describe('B39: a PIN set at a linked server goes up to lgrai.app (FR-20.40)', ()
     // Not on a server: the routes are lgrai.app's. A server in clone alarm is refused whole.
     expect((await call(m.app, 'GET', '/api/node/v1/credential-seal', m.token.token)).status).toBe(404)
     await ServerNode.updateOne({ _id: m.nodeId }, { $set: { cloneAlarm: { at: new Date(), channel: 'interactive', bootNonces: ['a', 'b'] } } })
-    const clone = await asGlobal(async () => call(m.app, 'POST', '/api/node/v1/credentials', m.token.token, { items: [] }))
+    const clone = await asGlobal(async () => call(m.app, 'POST', '/api/node/v1/credentials', m.token.token, { now: new Date().toISOString(), items: [] }))
     expect([clone.status, (await clone.json()).code]).toEqual([409, 'clone_alarm'])
     await ServerNode.updateOne({ _id: m.nodeId }, { $unset: { cloneAlarm: 1 } })
 
@@ -561,9 +564,9 @@ describe('B39: a PIN set at a linked server goes up to lgrai.app (FR-20.40)', ()
     const clear = { iid: m.iid, org: m.orgId, kind: 'pin' as const, tv: 0, setAt: new Date(Date.now() - 60_000).toISOString() }
     const r = await asGlobal(async () => {
       const item = { ...clear, sealed: sealTo(cloudSealKey()!.publicKey, JSON.stringify({ verifier }), upAad(m.nodeId, clear)) }
-      const first = (await receiveCredentials(node, [item])).results[0]
-      const removal = (await receiveCredentials(node, [{ ...clear, sealed: null }])).results[0]
-      const replay = (await receiveCredentials(node, [item])).results[0]
+      const first = (await receiveCredentials(node, [item], new Date().toISOString())).results[0]
+      const removal = (await receiveCredentials(node, [{ ...clear, sealed: null }], new Date().toISOString())).results[0]
+      const replay = (await receiveCredentials(node, [item], new Date().toISOString())).results[0]
       return [first.outcome, removal.outcome, replay]
     })
     expect(r).toEqual(['taken', 'removed', { outcome: 'refused', code: 'removed' }])
@@ -665,7 +668,8 @@ describe('B39: a PIN set at a linked server goes up to lgrai.app (FR-20.40)', ()
     expect(await m.down()).toBe(1)
     expect([(await localPin(m.iid)).source, (await localPin(m.iid)).failures]).toEqual(['lgrai', 2])
 
-    // A little behind: lgrai.app keeps it at the server's own time, which it answers.
+    // A little behind: lgrai.app keeps it at the server's own time, shifted by the clocks' offset it measures (mend 2,
+    // ruling 2: here only the time the request took), and answers that time, which the server adopts.
     await setPin(m.iid, GLOBAL_PW, PIN)
     const behind = new Date(Date.now() - 2 * 60_000)
     await LocalCredential.updateOne({ identityId: m.iid, kind: 'pin' }, { $set: { setAt: behind } })
@@ -673,7 +677,8 @@ describe('B39: a PIN set at a linked server goes up to lgrai.app (FR-20.40)', ()
     await asGlobal(() => OnpremCredential.updateOne({ identityId: m.iid, kind: 'pin' }, { $set: { setAt: new Date(behind.getTime() - 60_000) } }))
     expect(await m.up()).toBe('sent')
     const behindKept: any = await OnpremCredential.findOne({ identityId: m.iid, kind: 'pin' }).lean()
-    expect([behindKept.setAt.getTime(), (await localPin(m.iid)).setAt.getTime(), (await localPin(m.iid)).upAt.getTime()]).toEqual([behind.getTime(), behind.getTime(), behind.getTime()])
+    expect(behindKept.setAt.getTime() - behind.getTime()).toBeWithin(0, 2000)
+    expect([(await localPin(m.iid)).setAt.getTime(), (await localPin(m.iid)).upAt.getTime()]).toEqual([behindKept.setAt.getTime(), behindKept.setAt.getTime()])
   })
 
   it('ruling 6: lgrai.app holds a newer PIN of the person: the card says so, and the feed then brings that one', async () => {
@@ -688,6 +693,158 @@ describe('B39: a PIN set at a linked server goes up to lgrai.app (FR-20.40)', ()
     expect(await m.down()).toBe(1)
     expect(await pinCloudOf(m.iid)).toBe('held')
     expect((await pinSignIn({ orgId: m.orgId, operatorCode: '0007', pin: PIN })).identity.email).toBe(m.identity.email)
+  })
+
+  // ── Mend 2 ──────────────────────────────────────────────────────────────────────────────────
+
+  /** A second org of the person, on the same server and homed there. */
+  const aSecondOrgOnTheServer = async (m: Awaited<ReturnType<typeof aLinkedServerWithAPin>>) => {
+    const org2: any = await asGlobal(async () => {
+      const org = await createTestOrg({ slug: `shop2-${randomBytes(3).toString('hex')}` } as any)
+      await createTestUser(org._id, { role: 'admin', identityId: m.identity._id, email: m.identity.email, operatorCode: '0008' } as any)
+      return org
+    })
+    await ServerNode.updateOne({ _id: m.nodeId }, { $addToSet: { orgIds: org2._id } })
+    await homeNewOrg(String(org2._id))
+    return String(org2._id)
+  }
+  const fullPassNext = () => NodeState.updateOne({ _id: 'credential-feed' }, { $set: { 'value.fullAt': null } })
+  const tillRefuses = async (orgId: string, operatorCode: string, pin: string) => ((await captureRejection(pinSignIn({ orgId, operatorCode, pin }))) as any)?.code
+
+  it('mend 2, ruling 1: one PIN per person per server: removed on lgrai.app for one org, it comes back through no other', async () => {
+    const m = await aLinkedServerWithAPin()
+    const org2Id = await aSecondOrgOnTheServer(m)
+    // A third org of the person on no server of these: its PIN is not this server's, and stays.
+    const org3: any = await asGlobal(async () => {
+      const org = await createTestOrg({ slug: `shop3-${randomBytes(3).toString('hex')}` } as any)
+      await createTestUser(org._id, { role: 'admin', identityId: m.identity._id, email: m.identity.email, operatorCode: '0009' } as any)
+      return org
+    })
+    await asGlobal(async () => OnpremCredential.create({ identityId: m.identity._id, orgId: org3._id, kind: 'pin', verifier: await Bun.password.hash(PIN, { algorithm: 'argon2id' }), tvAtSet: 0, setAt: new Date() }))
+    expect(await m.up()).toBe('sent')
+    expect(await OnpremCredential.countDocuments({ identityId: m.iid, orgId: { $in: [m.orgId, org2Id] }, removedAt: { $exists: false } })).toBe(2)
+    expect(await m.down()).toBe(1)
+    const adopted = await localPin(m.iid)
+    // Removed on the account page for the org the server keeps it for, then for the other: both ways round.
+    const removeFor = String(adopted.forOrgId)
+    expect(await asGlobal(() => removeOnpremCredential(m.iid, removeFor, 'pin'))).toBe(true)
+    expect(await OnpremCredential.countDocuments({ identityId: m.iid, orgId: { $in: [m.orgId, org2Id] }, removedAt: { $exists: false } })).toBe(0)
+    expect(await OnpremCredential.countDocuments({ identityId: m.iid, orgId: org3._id, removedAt: { $exists: false } })).toBe(1)
+    await m.down()
+    expect(await hasPin(m.iid)).toBe(false)
+    // The daily full pass: no other org's row brings it back, and it signs in at neither org's till.
+    await fullPassNext()
+    await m.down()
+    expect(await localPin(m.iid)).toBeNull()
+    expect(await tillRefuses(m.orgId, '0007', SERVER_PIN)).toBe('pin_not_set')
+    expect(await tillRefuses(org2Id, '0008', SERVER_PIN)).toBe('pin_not_set')
+  })
+
+  it('mend 2, ruling 2: lgrai.app measures the clocks\' offset; a server a little behind keeps its newer PIN, one far off either way is refused', async () => {
+    const m = await aLinkedServerWithAPin()
+    const behind = (ms: number) => new Date(Date.now() - ms)
+    // Set on lgrai.app a minute ago; the PIN set here now, by a server clock two minutes behind.
+    await asGlobal(async () => OnpremCredential.create({ identityId: m.identity._id, orgId: m.orgId, kind: 'pin', verifier: await Bun.password.hash(PIN, { algorithm: 'argon2id' }), tvAtSet: 0, setAt: behind(60_000) }))
+    await LocalCredential.updateOne({ identityId: m.iid, kind: 'pin' }, { $set: { setAt: behind(120_000) } })
+    expect(await m.upBy(behind(120_000))).toBe('sent')
+    const kept: any = await OnpremCredential.findOne({ identityId: m.iid, orgId: m.orgId, kind: 'pin' }).select('+verifier').lean()
+    expect(await Bun.password.verify(SERVER_PIN, kept.verifier)).toBe(true)
+    expect(kept.setAt.getTime()).toBeGreaterThan(Date.now() - 60_000)
+    expect(kept.setAt.getTime()).toBeLessThanOrEqual(Date.now())
+    // The server adopts lgrai.app's time for it (ahead of its own clock), so the feed brings back the very PIN.
+    expect([(await localPin(m.iid)).setAt.getTime(), (await localPin(m.iid)).upAt.getTime()]).toEqual([kept.setAt.getTime(), kept.setAt.getTime()])
+    expect(await pinCloudOf(m.iid)).toBe('held')
+    await m.down()
+    expect((await pinSignIn({ orgId: m.orgId, operatorCode: '0007', pin: SERVER_PIN })).identity.email).toBe(m.identity.email)
+
+    // Ten minutes behind: the round is refused whole, the card says so, and the PIN works here meanwhile.
+    await setPin(m.iid, GLOBAL_PW, PIN)
+    const heldBefore: any = await OnpremCredential.findOne({ identityId: m.iid, orgId: m.orgId, kind: 'pin' }).lean()
+    expect(await m.upBy(behind(10 * 60_000))).toBe('refused')
+    expect(await pinCloudOf(m.iid)).toBe('clock_behind')
+    expect(await (await call(m.app, 'GET', '/api/auth/local/pin', m.session)).json()).toEqual({ set: true, cloud: 'clock_behind' })
+    expect((await localPin(m.iid)).upAt).toBeUndefined()
+    expect(((await OnpremCredential.findOne({ identityId: m.iid, orgId: m.orgId, kind: 'pin' }).lean()) as any).setAt.getTime()).toBe(heldBefore.setAt.getTime())
+    expect((await pinSignIn({ orgId: m.orgId, operatorCode: '0007', pin: PIN })).identity.email).toBe(m.identity.email)
+    // Ten minutes ahead: refused as well, the other way.
+    expect(await m.upBy(new Date(Date.now() + 10 * 60_000))).toBe('refused')
+    expect(await pinCloudOf(m.iid)).toBe('clock_ahead')
+    // The clock set right: it goes up by itself.
+    expect(await m.up()).toBe('sent')
+    expect(await pinCloudOf(m.iid)).toBe('held')
+  })
+
+  it('mend 2, ruling 3: the newest act wins: a removal on lgrai.app after the PIN set here removes it here too, and says where', async () => {
+    const m = await aLinkedServerWithAPin()
+    // A PIN lgrai.app delivered ten minutes ago, then one set here; then the person removes theirs on lgrai.app.
+    await LocalCredential.deleteMany({ identityId: m.iid })
+    await asGlobal(async () => OnpremCredential.create({ identityId: m.identity._id, orgId: m.orgId, kind: 'pin', verifier: await Bun.password.hash(PIN, { algorithm: 'argon2id' }), tvAtSet: 0, setAt: new Date(Date.now() - 600_000) }))
+    expect(await m.down()).toBe(1)
+    expect((await localPin(m.iid)).source).toBe('lgrai')
+    await setPin(m.iid, GLOBAL_PW, SERVER_PIN)
+    await new Promise(r => setTimeout(r, 20))
+    expect(await asGlobal(() => removeOnpremCredential(m.iid, m.orgId, 'pin'))).toBe(true)
+    expect(await m.up()).toBe('sent')
+    expect(await localPin(m.iid)).toBeNull()
+    expect(await hasPin(m.iid)).toBe(false)
+    expect(await pinCloudOf(m.iid)).toBe('removed_on_lgrai')
+    expect(await (await call(m.app, 'GET', '/api/auth/local/pin', m.session)).json()).toEqual({ set: false, cloud: 'removed_on_lgrai' })
+    expect(await tillRefuses(m.orgId, '0007', SERVER_PIN)).toBe('pin_not_set')
+    await fullPassNext()
+    await m.down()
+    expect(await localPin(m.iid)).toBeNull()
+
+    // A PIN set here after that removal is the newest act: it goes up and is held, and the card no longer says removed.
+    await new Promise(r => setTimeout(r, 20))
+    await setPin(m.iid, GLOBAL_PW, PIN)
+    expect(await pinCloudOf(m.iid)).toBe('pending')
+    expect(await m.up()).toBe('sent')
+    expect(await pinCloudOf(m.iid)).toBe('held')
+    expect(await OnpremCredential.countDocuments({ identityId: m.iid, kind: 'pin', removedAt: { $exists: false } })).toBe(1)
+  })
+
+  it('mend 2, ruling 5: the removal queue keeps one entry per person, the newest, and no cap drops one', async () => {
+    const m = await aLinkedServerWithAPin()
+    const others = Array.from({ length: 1000 }, (_, i) => ({ iid: i.toString(16).padStart(24, 'f'), setAt: new Date(Date.now() - 60_000).toISOString() }))
+    await NodeState.updateOne({ _id: 'credential-up' }, { $set: { 'value.removals': others } }, { upsert: true })
+    await removePin(m.iid)
+    await new Promise(r => setTimeout(r, 5))
+    await setPin(m.iid, GLOBAL_PW, PIN)
+    const newest = (await localPin(m.iid)).setAt.toISOString()
+    await removePin(m.iid)
+    const queued = ((await NodeState.findById('credential-up').lean()) as any).value.removals as any[]
+    expect(queued).toHaveLength(1001)
+    expect(queued[0]).toEqual(others[0])
+    const mine = queued.filter(r => r.iid === m.iid)
+    expect(mine.map(r => r.setAt)).toEqual([newest])
+    expect(Number.isFinite(new Date(mine[0].at).getTime())).toBe(true)
+  })
+
+  it('mend 2, ruling 6: a removal made while the feed applies its page is not undone by that page', async () => {
+    const m = await aLinkedServerWithAPin()
+    expect(await m.up()).toBe('sent')
+    expect(await m.down()).toBe(1)
+    await fullPassNext()
+    // The removal lands after the page read the removal queue, before the person's item is applied.
+    const findById = Identity.findById
+    let armed = true
+    ;(Identity as any).findById = function (this: unknown, id: unknown, ...rest: unknown[]) {
+      const q: any = (findById as any).call(this, id, ...rest)
+      if (armed && String(id) === m.iid) {
+        armed = false
+        const lean = q.lean.bind(q)
+        q.lean = (...a: unknown[]) => removePin(m.iid).then(() => lean(...a))
+      }
+      return q
+    }
+    try {
+      await m.down()
+    } finally {
+      ;(Identity as any).findById = findById
+    }
+    expect(armed).toBe(false)
+    expect(await localPin(m.iid)).toBeNull()
+    expect(await hasPin(m.iid)).toBe(false)
   })
 })
 
@@ -760,6 +917,19 @@ describe('#1444: a person with no password proves an on-prem credential with a c
 
     const s = await aShopWithAServer()
     expect(await answer(await call(s.app, 'POST', '/api/auth/onprem/code', s.session, { org: s.orgId, kind: 'pin' }))).toEqual([409, 'password_proves'])
+  })
+
+  it('mend 2, ruling 7: a code mailed for one org is refused for another org of the person, on the same server', async () => {
+    const g = await aGoogleOnlyPerson()
+    const orgB = await createTestOrg({ slug: `b-${randomBytes(3).toString('hex')}` } as any)
+    await createTestUser(orgB._id, { role: 'admin', identityId: g.identity._id, email: g.identity.email, operatorCode: '0009' } as any)
+    await ServerNode.updateOne({ _id: g.nodeId }, { $addToSet: { orgIds: orgB._id } })
+    expect((await g.askCode('pin', g.orgId)).status).toBe(200)
+    const code = mailbox.confirmationCode(g.identity.email)!
+    const forB = await call(g.app, 'PUT', `/api/auth/onprem/${String(orgB._id)}/pin`, g.session, { secret: PIN, code })
+    expect(await answer(forB)).toEqual([403, 'code_spent'])
+    expect(await OnpremCredential.countDocuments({ identityId: g.identity._id, orgId: orgB._id })).toBe(0)
+    expect((await g.put('pin', { secret: PIN, code })).status).toBe(200)
   })
 
   it('only the newest code works, five tries each, three a quarter of an hour, and a move of the version ends it', async () => {

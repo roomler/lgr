@@ -16,6 +16,7 @@
  * - **Invalidated by the person's `tokenVersion`.** A password change or a sign-out everywhere bumps
  *   it, and the next sign-in at the till must then use the password and set a PIN again.
  */
+import { mongoose } from 'db/connection'
 import { Identity, LocalCredential, NodeState, User, type IIdentity, type IUser } from 'db/models'
 import { nodeRole } from 'config'
 import { isLinkedMaster } from '../node/link.js'
@@ -140,6 +141,8 @@ export async function setPin(identityId: string, password: string, pin: string):
     { $set: { verifier, tvAtSet: identity.tokenVersion ?? 0, failures: 0, setAt: new Date() }, $unset: { nextAttemptAt: 1, source: 1, forOrgId: 1, upAt: 1, upRefused: 1 } },
     { upsert: true },
   ).exec()
+  // Mend 2 (ruling 3): a PIN set here again is no longer one lgrai.app removed.
+  await forgetRemovedThere(identity._id)
   await endPinFamiliesOf(identity._id)
 }
 
@@ -151,46 +154,92 @@ export async function setPin(identityId: string, password: string, pin: string):
  * ⚠ Mend 1 (ruling 1a): ALWAYS while linked, not only for a PIN lgrai.app is known to hold. One whose answer was lost on
  * the way (lgrai.app took it, `upAt` never came) would otherwise come back with the next feed pass. A removal of a PIN
  * lgrai.app never held costs it nothing (`kept_newer`).
+ *
+ * ⚠ Mend 2 (ruling 4): the PIN is deleted and its removal queued in ONE transaction: a removal deleted here and never
+ * queued would come back with the feed's next full pass.
  */
 export async function removePin(identityId: string): Promise<void> {
   requireMaster()
-  const gone: any = await LocalCredential.findOneAndDelete({ identityId, kind: 'pin' }, { projection: { setAt: 1 } }).lean().exec()
-  if (gone && isLinkedMaster()) {
-    const removal: UpRemoval = { iid: String(identityId), setAt: new Date(gone.setAt).toISOString() }
-    await NodeState.updateOne(
-      { _id: CREDENTIAL_UP_STATE },
-      { $push: { 'value.removals': { $each: [removal], $slice: -UP_REMOVALS_KEPT } } },
-      { upsert: true },
-    ).exec()
+  const linked = isLinkedMaster()
+  const session = await mongoose.startSession()
+  try {
+    await session.withTransaction(async () => {
+      const gone: any = await LocalCredential.findOneAndDelete({ identityId, kind: 'pin' }, { projection: { setAt: 1 }, session }).lean().exec()
+      if (gone && linked) await queueRemoval({ iid: String(identityId), setAt: new Date(gone.setAt).toISOString(), at: new Date().toISOString() }, session)
+    })
+  } finally {
+    await session.endSession()
   }
+  await forgetRemovedThere(identityId)
   await endPinFamiliesOf(identityId)
+}
+
+/**
+ * Mend 2 (ruling 5): the removal queue keeps ONE entry per person, the one of the newest PIN (`setAt`; a tie goes to the
+ * later removal), and no cap drops one: it holds at most one entry per person of this server. In one update, so that two
+ * removals at once never leave two entries, nor none.
+ */
+export async function queueRemoval(removal: UpRemoval, session?: mongoose.ClientSession): Promise<void> {
+  const rs = { $ifNull: ['$value.removals', []] }
+  await NodeState.updateOne(
+    { _id: CREDENTIAL_UP_STATE },
+    [{
+      $set: {
+        'value.removals': {
+          $cond: [
+            { $anyElementTrue: [{ $map: { input: rs, as: 'r', in: { $and: [{ $eq: ['$$r.iid', removal.iid] }, { $gt: ['$$r.setAt', removal.setAt] }] } } }] },
+            rs,
+            { $concatArrays: [{ $filter: { input: rs, as: 'r', cond: { $ne: ['$$r.iid', removal.iid] } } }, [{ $literal: removal }]] },
+          ],
+        },
+      },
+    }],
+    { upsert: true, session },
+  ).exec()
+}
+
+/** Mend 2 (ruling 3): the person's PIN set here was removed on lgrai.app by a newer act, which the PIN card says. */
+export async function sayRemovedThere(identityId: unknown, setAt: Date): Promise<void> {
+  await NodeState.updateOne({ _id: CREDENTIAL_UP_STATE }, { $set: { [`value.removedThere.${String(identityId)}`]: setAt } }, { upsert: true }).exec()
+}
+
+async function forgetRemovedThere(identityId: unknown): Promise<void> {
+  await NodeState.updateOne({ _id: CREDENTIAL_UP_STATE }, { $unset: { [`value.removedThere.${String(identityId)}`]: 1 } }).exec()
 }
 
 // ── What lgrai.app holds of it (B39) ────────────────────────────────────────────────────────
 
 /** `NodeState` of the round that sends PINs set here up to lgrai.app: what it last learnt, and the removals to tell. */
 export const CREDENTIAL_UP_STATE = 'credential-up'
-const UP_REMOVALS_KEPT = 1000
-export interface UpRemoval { iid: string; setAt: string }
+/**
+ * A removal to tell lgrai.app: `setAt`, the PIN's (what the feed's skip compares, `applyCredentialChanges`); `at`, when it
+ * was removed here, by this server's clock: what goes up (mend 2, ruling 2: lgrai.app shifts it by the clocks' offset, and
+ * the newest act wins). An entry queued before mend 2 has no `at`, and its `setAt` stands in.
+ */
+export interface UpRemoval { iid: string; setAt: string; at?: string }
 
 /**
  * Whether lgrai.app holds the person's PIN, so that a replacement server receives it (B39): `held`; `pending` until the
  * next round; `cloud_too_old` while lgrai.app has no route for it (it works on this server only); `refused` when
  * lgrai.app would not take it; `not_linked` on a server no lgrai.app links to. Null without a PIN. Mend 1:
  * `cloud_newer` when lgrai.app holds a newer PIN of the person (ruling 6: the feed brings it, and it replaces this one);
- * `clock_ahead` when this server's clock was too far ahead of lgrai.app's for it to take the PIN (ruling 3).
+ * `clock_ahead` when this server's clock was too far ahead of lgrai.app's for it to take the PIN (ruling 3). Mend 2:
+ * `clock_ahead` / `clock_behind` while lgrai.app refuses this server's rounds, its clock more than five minutes off
+ * (ruling 2, `clock_skew`); `removed_on_lgrai`, with no PIN here, when lgrai.app answered that the person removed it there
+ * after this one was set, so that the server removed it too (ruling 3: the newest act wins).
  */
-export type PinCloud = 'held' | 'pending' | 'cloud_too_old' | 'refused' | 'cloud_newer' | 'clock_ahead' | 'not_linked'
-const SAID_FOR: Record<string, PinCloud> = { kept_newer: 'cloud_newer', future_set_at: 'clock_ahead' }
+export type PinCloud = 'held' | 'pending' | 'cloud_too_old' | 'refused' | 'cloud_newer' | 'clock_ahead' | 'clock_behind' | 'removed_on_lgrai' | 'not_linked'
+const SAID_FOR: Record<string, PinCloud> = { kept_newer: 'cloud_newer', future_set_at: 'clock_ahead', removed: 'removed_on_lgrai' }
 
 export async function pinCloudOf(identityId: string): Promise<PinCloud | null> {
   requireMaster()
   const cred: any = await LocalCredential.findOne({ identityId, kind: 'pin' }, { setAt: 1, source: 1, upAt: 1, upRefused: 1 }).lean().exec()
-  if (!cred) return null
+  const state: any = (await NodeState.findById(CREDENTIAL_UP_STATE, { 'value.cloud': 1, 'value.code': 1, 'value.skew': 1, [`value.removedThere.${String(identityId)}`]: 1 }).lean().exec())?.value
+  if (!cred) return state?.removedThere?.[String(identityId)] && isLinkedMaster() ? SAID_FOR.removed! : null
   if (!isLinkedMaster()) return 'not_linked'
   if (cred.source === 'lgrai') return 'held'
   if (cred.upAt && new Date(cred.upAt).getTime() === new Date(cred.setAt).getTime()) return cred.upRefused ? SAID_FOR[cred.upRefused] ?? 'refused' : 'held'
-  const state: any = (await NodeState.findById(CREDENTIAL_UP_STATE, { 'value.cloud': 1 }).lean().exec())?.value
+  if (state?.cloud === 'refused' && state.code === 'clock_skew') return state.skew === 'ahead' ? 'clock_ahead' : 'clock_behind'
   return state?.cloud === 'cloud_too_old' ? 'cloud_too_old' : 'pending'
 }
 

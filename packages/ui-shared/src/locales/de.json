@@ -6679,6 +6679,8 @@
       "cloudRefused": "lgrai.app hat sie nicht angenommen: Sie funktioniert nur auf diesem Server. Legen Sie sie in lgrai.app in Ihrem Konto fest.",
       "cloudNewer": "lgrai.app hält eine neuere PIN von Ihnen, die nach dieser festgelegt wurde: Dieser Server übernimmt sie, sobald er lgrai.app das nächste Mal erreicht, und die hier festgelegte PIN funktioniert dann nicht mehr.",
       "cloudClockAhead": "Die Uhr dieses Servers geht gegenüber lgrai.app vor, daher hat lgrai.app die PIN nicht angenommen: Sie funktioniert nur auf diesem Server. Lassen Sie die Uhr richtig stellen und legen Sie die PIN dann erneut fest.",
+      "cloudClockBehind": "Die Uhr dieses Servers geht gegenüber lgrai.app um mehr als fünf Minuten nach, daher nimmt lgrai.app keine hier festgelegte PIN an: Diese funktioniert nur auf diesem Server. Lassen Sie die Uhr richtig stellen: Die PIN wird dann von selbst übertragen.",
+      "cloudRemoved": "Sie haben Ihre PIN in lgrai.app entfernt, nachdem Sie sie hier festgelegt hatten, daher wurde sie auch hier entfernt. Legen Sie eine neue hier oder in lgrai.app in Ihrem Konto fest.",
       "newPin": "Neue PIN",
       "confirmPin": "PIN wiederholen",
       "rule": "6 bis 12 Ziffern, keine wiederholte Ziffer und keine Folge wie 123456.",

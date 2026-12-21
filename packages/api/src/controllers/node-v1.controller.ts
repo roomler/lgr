@@ -407,20 +407,22 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
   /**
    * B39 (FR-20.40): PINs set at this server (and removed there), each sealed to lgrai.app's seal key, kept as the account
    * page keeps one; one result per item, in the order sent. ⚠ Only a PIN: a password is refused (`password_from_cloud`),
-   * so `kind` is any word here, to reach that refusal. ⚠ Never 404 of its own, as above.
+   * so `kind` is any word here, to reach that refusal. ⚠ Never 404 of its own, as above. Mend 2 (ruling 2): `now` is the
+   * server's clock as it sent them; more than five minutes off lgrai.app's, 409 `clock_skew` with `skew` (`ahead`/`behind`).
    */
   .post(
     '/credentials',
     async ({ node, body, status }: any) => {
       try {
-        return await receiveCredentials(node, body.items)
+        return await receiveCredentials(node, body.items, body.now)
       } catch (e) {
-        if (e instanceof OnpremCredentialError) return status(e.statusCode, { code: e.code, message: e.message })
+        if (e instanceof OnpremCredentialError) return status(e.statusCode, { code: e.code, message: e.message, ...e.extra })
         throw e
       }
     },
     {
       body: t.Object({
+        now: t.String({ maxLength: 40 }),
         items: t.Array(t.Object({
           iid: t.String({ pattern: '^[0-9a-f]{24}$' }),
           org: t.String({ pattern: '^[0-9a-f]{24}$' }),

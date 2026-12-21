@@ -7,6 +7,9 @@
         {{ $t('account.pin.isSet') }}
         <div v-if="cloudKey" class="text-caption mt-1" data-testid="till-pin-cloud">{{ $t(cloudKey) }}</div>
       </v-alert>
+      <v-alert v-else-if="cloud === 'removed_on_lgrai'" type="info" variant="tonal" density="compact" class="mb-4" data-testid="till-pin-removed-on-lgrai">
+        {{ $t('account.pin.cloudRemoved') }}
+      </v-alert>
       <v-form ref="formRef" @submit.prevent="save">
         <v-text-field
           v-model="password"
@@ -86,6 +89,9 @@ const CLOUD_KEYS: Record<string, string> = {
   // Mend 1: lgrai.app holds a newer PIN (ruling 6), or this server's clock was too far ahead (ruling 3).
   cloud_newer: 'account.pin.cloudNewer',
   clock_ahead: 'account.pin.cloudClockAhead',
+  // Mend 2: lgrai.app refuses this server's rounds while its clock is more than five minutes off, either way (ruling 2).
+  // With no PIN here, `removed_on_lgrai` (ruling 3) is said by its own alert above.
+  clock_behind: 'account.pin.cloudClockBehind',
 }
 const cloudKey = computed(() => (isSet.value && cloud.value ? CLOUD_KEYS[cloud.value] : undefined))
 
@@ -137,6 +143,7 @@ async function remove() {
   try {
     await httpClient.delete('/auth/local/pin')
     isSet.value = false
+    cloud.value = null
     done.value = t('account.pin.removed')
   } catch (err) {
     error.value = message(err)

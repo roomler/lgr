@@ -10,8 +10,9 @@ import { idpIssuerKey } from '../idp/idp.service.js'
 import { publishSealKey } from '../node/node-seal-key.js'
 import { fetchWithTimeout } from '../outbound-fetch.js'
 import { hasOwnCredential } from './account.service.js'
-import { CREDENTIAL_UP_STATE, pinRuleViolation, type UpRemoval } from './local-credentials.service.js'
+import { CREDENTIAL_UP_STATE, pinRuleViolation, sayRemovedThere, type UpRemoval } from './local-credentials.service.js'
 import { redeemOnpremCode, type OnpremCodeRefusal } from './onprem-code.service.js'
+import { endPinFamiliesOf } from './refresh-scope.js'
 import { verifyPassword } from './session.service.js'
 
 /**
@@ -40,7 +41,8 @@ import { verifyPassword } from './session.service.js'
  */
 
 export class OnpremCredentialError extends Error {
-  constructor(readonly statusCode: number, readonly code: string, message: string) {
+  /** `extra`: what the answer carries besides the code and message (mend 2: `clock_skew`'s `skew`). */
+  constructor(readonly statusCode: number, readonly code: string, message: string, readonly extra: Record<string, unknown> = {}) {
     super(message)
   }
 }
@@ -189,15 +191,28 @@ export async function setOnpremCredential(input: {
   return { setAt }
 }
 
-/** Remove it. The tombstone tells the master, which removes its copy. */
+/**
+ * Remove it. The tombstone tells the master, which removes its copy.
+ *
+ * ⚠ Mend 2 (ruling 1): **one per person and kind on a server.** A server keeps ONE PIN of a person (and one local
+ * password), whichever of its orgs delivered it, so the person's row of every org that shares a server with this one goes
+ * too: otherwise the feed's daily full pass delivers the removed PIN back to that server through another org's row.
+ */
 export async function removeOnpremCredential(identityId: string, orgId: string, kind: OnpremCredentialKind): Promise<boolean> {
   requireGlobal()
   if (!OBJECT_ID.test(orgId)) return false
-  const r = await OnpremCredential.updateOne(
-    { identityId, orgId, kind, removedAt: { $exists: false } },
+  const orgIds = await orgsSharingAServerWith(orgId)
+  const r = await OnpremCredential.updateMany(
+    { identityId, orgId: { $in: orgIds }, kind, removedAt: { $exists: false } },
     { $set: { removedAt: new Date() }, $unset: { verifier: 1 } },
   ).exec()
   return r.modifiedCount > 0
+}
+
+/** Global: the org, and every org a server of it holds too (what that server's credential feed delivers, `credentialChangesFor`). */
+async function orgsSharingAServerWith(orgId: string): Promise<string[]> {
+  const nodes: any[] = await ServerNode.find({ orgIds: orgId }, { orgIds: 1 }).lean()
+  return [...new Set([orgId, ...nodes.flatMap(n => (n.orgIds ?? []).map(String))])]
 }
 
 // ── The credential feed ─────────────────────────────────────────────────────────────────────
@@ -316,13 +331,7 @@ export async function applyCredentialChanges(
   const live: string[] = []
   // Mend 1 (ruling 1c): a PIN removed here whose removal has not gone up yet. lgrai.app still delivers it (the daily full
   // pass too) while the removal cannot go up, and it must not come back: the newest removal of each person, by `setAt`.
-  const upState: { value?: { removals?: unknown } } | null = await NodeState.findById(CREDENTIAL_UP_STATE, { 'value.removals': 1 }).lean()
-  const queued = upState?.value?.removals
-  const removedUntil = new Map<string, number>()
-  for (const r of Array.isArray(queued) ? (queued as UpRemoval[]) : []) {
-    const t = new Date(r?.setAt).getTime()
-    if (typeof r?.iid === 'string' && Number.isFinite(t) && t > (removedUntil.get(r.iid) ?? -Infinity)) removedUntil.set(r.iid, t)
-  }
+  const removedUntil = await queuedRemovalsUntil()
   for (const raw of items) {
     if (!shapeOk(raw)) continue
     const it = raw
@@ -350,6 +359,9 @@ export async function applyCredentialChanges(
     live.push(`${it.iid}|${it.kind}|${it.org}`)
     const setAt = new Date(it.setAt)
     const held: any = await LocalCredential.findOne({ identityId: it.iid, kind: it.kind }).select('+verifier').lean()
+    // ⚠ Mend 2 (ruling 6): none held, which a removal here since the page began may be: the queue is read again before the
+    // PIN is created, so that a removal made while this page was applied is not undone by it.
+    if (!held && it.kind === 'pin' && setAt.getTime() <= ((await queuedRemovalsUntil(it.iid)).get(it.iid) ?? -Infinity)) continue
     // Newest wins, and what is already here is left alone: the daily full pass must not reset a
     // failure streak by writing the same credential again.
     if (held && new Date(held.setAt).getTime() > setAt.getTime()) continue
@@ -371,6 +383,26 @@ export async function applyCredentialChanges(
     applied++
   }
   return { applied, unopened, live }
+}
+
+/**
+ * The master: of each person with a removal waiting to go up (of one person, with `iid`), the latest `setAt` a delivered PIN
+ * may have and still be the one removed. The removed PIN's own `setAt`, or its removal's time here plus the clocks' most
+ * allowed offset (mend 2, ruling 2): lgrai.app may hold a PIN whose answer was lost at its own time, up to
+ * `UP_CLOCK_SKEW_MS` past this server's. A PIN set on lgrai.app within that while after the removal waits until the
+ * removal has gone up (the same tick, while lgrai.app answers); lgrai.app then decides which act is newer.
+ */
+async function queuedRemovalsUntil(iid?: string): Promise<Map<string, number>> {
+  const upState: { value?: { removals?: unknown } } | null = await NodeState.findById(CREDENTIAL_UP_STATE, { 'value.removals': 1 }).lean()
+  const queued = upState?.value?.removals
+  const until = new Map<string, number>()
+  for (const r of Array.isArray(queued) ? (queued as UpRemoval[]) : []) {
+    if (typeof r?.iid !== 'string' || (iid && r.iid !== iid)) continue
+    const t = Math.max(new Date(r.setAt).getTime(), new Date(r.at ?? Number.NaN).getTime() + UP_CLOCK_SKEW_MS)
+    const bound = Number.isFinite(t) ? t : new Date(r.setAt).getTime()
+    if (Number.isFinite(bound) && bound > (until.get(r.iid) ?? -Infinity)) until.set(r.iid, bound)
+  }
+  return until
 }
 
 /**
@@ -520,25 +552,37 @@ export type UpOutcome = 'taken' | 'held' | 'kept_newer' | 'removed' | 'refused'
 export interface UpResult { outcome: UpOutcome; code?: string; at?: string }
 
 /**
- * How far past lgrai.app's clock a PIN's `setAt` may be: within it lgrai.app keeps the PIN at its own now and answers
- * that `at`; past it the server's clock is wrong, and lgrai.app refuses it (`future_set_at`), which the PIN card says.
+ * Mend 2 (ruling 2): how far a server's clock may be from lgrai.app's, either way. The up request carries the server's
+ * `now`; within this, lgrai.app shifts each item's `setAt` by the offset it measures (never past its own now), so that a
+ * PIN or a removal is compared by lgrai.app's clock alone; past it, it refuses the round whole (`clock_skew`, with `skew`
+ * `ahead` or `behind`), and the PIN card says so. An item still past lgrai.app's now by more than this once shifted (a
+ * clock that jumped) is refused alone (`future_set_at`).
  */
-export const UP_CLOCK_AHEAD_MS = 5 * 60_000
+export const UP_CLOCK_SKEW_MS = 5 * 60_000
 
-/** Global: a page of PINs (and removals) a server sends up, one result per item in the order sent. */
-export async function receiveCredentials(node: any, items: readonly unknown[], now = new Date()): Promise<{ results: UpResult[] }> {
+/**
+ * Global: a page of PINs (and removals) a server sends up, one result per item in the order sent. `sentAt`: the server's
+ * `now` as it sent them (mend 2, ruling 2).
+ */
+export async function receiveCredentials(node: any, items: readonly unknown[], sentAt: unknown, now = new Date()): Promise<{ results: UpResult[] }> {
   requireGlobal()
   if (node.cloneAlarm?.at) {
     throw new OnpremCredentialError(409, 'clone_alarm', 'Another machine is connected as this server: no credential is taken until an administrator registers the real one again.')
   }
+  const theirs = typeof sentAt === 'string' ? new Date(sentAt).getTime() : Number.NaN
+  if (!Number.isFinite(theirs)) throw new OnpremCredentialError(422, 'malformed', 'The server\'s time is missing.')
+  const offset = now.getTime() - theirs
+  if (Math.abs(offset) > UP_CLOCK_SKEW_MS) {
+    throw new OnpremCredentialError(409, 'clock_skew', 'This server\'s clock is more than five minutes off lgrai.app\'s: no PIN set there is taken until it is set right.', { skew: offset < 0 ? 'ahead' : 'behind' })
+  }
   const key = cloudSealKey()
   if (!key) throw new OnpremCredentialError(503, 'not_configured', 'lgrai.app cannot receive credentials now.')
   const results: UpResult[] = []
-  for (const raw of items) results.push(await receiveOne(node, key, raw, now))
+  for (const raw of items) results.push(await receiveOne(node, key, raw, now, offset))
   return { results }
 }
 
-async function receiveOne(node: any, key: { privateKey: string }, raw: unknown, now: Date): Promise<UpResult> {
+async function receiveOne(node: any, key: { privateKey: string }, raw: unknown, now: Date, offset: number): Promise<UpResult> {
   const refuse = (code: string): UpResult => ({ outcome: 'refused', code })
   if (!shapeOk(raw)) return refuse('malformed')
   const it = raw
@@ -548,18 +592,19 @@ async function receiveOne(node: any, key: { privateKey: string }, raw: unknown, 
   if (!(node.orgIds ?? []).some((o: unknown) => String(o) === it.org) || (await homeOf(it.org, { fresh: true })).home !== nodeId) {
     return refuse('org_not_on_node')
   }
-  // A server's clock may run ahead: a PIN never wins by a date lgrai.app has not reached. A little ahead, it is kept at
-  // lgrai.app's now, which the answer's `at` gives back; far ahead, the server's clock is wrong, and it is refused.
-  const setAtMs = new Date(it.setAt).getTime()
-  const at = new Date(Math.min(setAtMs, now.getTime()))
+  // Mend 2 (ruling 2): by lgrai.app's clock, the server's shifted by the offset measured for this request, and never past
+  // lgrai.app's now: a PIN never wins by a date lgrai.app has not reached. The answer's `at` gives it back.
+  const shifted = new Date(it.setAt).getTime() + offset
+  const at = new Date(Math.min(shifted, now.getTime()))
   const filter = { identityId: it.iid, orgId: it.org, kind: it.kind }
   if (it.sealed === null) {
-    // The PIN set at `setAt` is gone, and so is anything older: a newer one, wherever it was set, still wins. Its
-    // `removedAt` is that `setAt`, which a replay of the PIN removed then never passes (a removal wins a tie, below).
+    // A removal's `setAt` is when it was made at the server (one queued before mend 2: the removed PIN's): every PIN set
+    // before it is gone, and a newer one, wherever it was set, still wins. Its `removedAt` is that time, which a replay of
+    // a PIN removed then never passes (a removal wins a tie, below).
     const r = await OnpremCredential.updateOne({ ...filter, removedAt: { $exists: false }, setAt: { $lte: at } }, { $set: { removedAt: at }, $unset: { verifier: 1 } }).exec()
     return { outcome: r.modifiedCount ? 'removed' : 'kept_newer' }
   }
-  if (setAtMs > now.getTime() + UP_CLOCK_AHEAD_MS) return refuse('future_set_at')
+  if (shifted > now.getTime() + UP_CLOCK_SKEW_MS) return refuse('future_set_at')
   const [person, member]: [any, unknown] = await Promise.all([
     Identity.findById(it.iid, { tokenVersion: 1, isActive: 1 }).lean(),
     User.exists({ identityId: it.iid, orgId: it.org, isActive: true }),
@@ -579,8 +624,9 @@ async function receiveOne(node: any, key: { privateKey: string }, raw: unknown, 
   if (!shape || Number(shape[1]) > 262_144 || Number(shape[2]) > 10 || Number(shape[3]) > 8) return refuse('not_a_verifier')
   const held: any = await OnpremCredential.findOne(filter, { setAt: 1, removedAt: 1, tvAtSet: 1 }).lean()
   if (held) {
-    // ⚠ A removal wins a tie: a removal's `removedAt` is the `setAt` of the PIN it removed, so the PIN itself sent again
-    // (an answer that was lost, a replay) never brings it back (mend 1, ruling 1b).
+    // ⚠ A removal wins a tie: a removal's `removedAt` is never before the `setAt` of the PIN it removed, so the PIN itself
+    // sent again (an answer that was lost, a replay) never brings it back (mend 1, ruling 1b). Mend 2 (ruling 3): the
+    // server deletes its PIN on this answer, as the newest act, the removal, says.
     if (held.removedAt && new Date(held.removedAt).getTime() >= at.getTime()) return refuse('removed')
     if (new Date(held.setAt).getTime() > at.getTime()) return { outcome: 'kept_newer' }
     if (!held.removedAt && new Date(held.setAt).getTime() === at.getTime() && held.tvAtSet === it.tv) return { outcome: 'held', at: at.toISOString() }
@@ -604,13 +650,14 @@ async function receiveOne(node: any, key: { privateKey: string }, raw: unknown, 
 export type UpRound = 'idle' | 'nothing' | 'unreachable' | 'cloud_too_old' | 'bad_seal' | 'refused' | 'sent'
 
 /**
- * The `setAt` a PIN set here takes from lgrai.app's answer (`at`): only one lgrai.app could have kept it at, its `setAt`
- * or up to `UP_CLOCK_AHEAD_MS` before it. Anything else (an answer changed on the way) leaves the PIN's own.
+ * The `setAt` a PIN set here takes from lgrai.app's answer (`at`): only one lgrai.app could have kept it at, within
+ * `UP_CLOCK_SKEW_MS` of its `setAt` either way (mend 2, ruling 2). Anything else (an answer changed on the way) leaves the
+ * PIN's own.
  */
 function cloudAtOf(at: unknown, setAt: Date): Date {
   const mine = new Date(setAt)
   const t = typeof at === 'string' ? new Date(at).getTime() : NaN
-  return Number.isFinite(t) && t <= mine.getTime() && t >= mine.getTime() - UP_CLOCK_AHEAD_MS ? new Date(t) : mine
+  return Number.isFinite(t) && Math.abs(t - mine.getTime()) <= UP_CLOCK_SKEW_MS ? new Date(t) : mine
 }
 
 /** The orgs whose home is here that the person is a member of: lgrai.app keeps a PIN per org. */
@@ -646,6 +693,7 @@ export async function credentialUpPass(
 ): Promise<UpRound> {
   const nodeId = config.node.id
   if (nodeRole() !== 'master' || !nodeId) return 'idle'
+  const started = Date.now()
   const state: any = (await NodeState.findById(CREDENTIAL_UP_STATE).lean())?.value ?? {}
   const removals: UpRemoval[] = (Array.isArray(state.removals) ? state.removals : []).slice(0, UP_PAGE)
   const pins: any[] = await LocalCredential.find({ kind: 'pin', source: { $exists: false }, $expr: { $ne: ['$upAt', '$setAt'] } })
@@ -669,7 +717,9 @@ export async function credentialUpPass(
     }
   }
   for (const removal of removals) {
-    for (const org of await orgsHereOf(removal.iid)) planned.push({ clear: { iid: removal.iid, org, kind: 'pin', tv: 0, setAt: removal.setAt }, from: { removal } })
+    // Mend 2 (ruling 2): when it was removed here, which lgrai.app shifts by the clocks' offset (one queued before: its PIN's).
+    const at = removal.at ?? removal.setAt
+    for (const org of await orgsHereOf(removal.iid)) planned.push({ clear: { iid: removal.iid, org, kind: 'pin', tv: 0, setAt: at }, from: { removal } })
   }
   if (!planned.length) {
     // A removal of a person with no org here any more has nothing to tell.
@@ -712,13 +762,18 @@ export async function credentialUpPass(
     ...clear,
     sealed: f.pin ? sealTo(cloudSeal, JSON.stringify({ verifier: f.pin.verifier }), upAad(nodeId, clear)) : null,
   }))
-  const res = await ask('/api/node/v1/credentials', { method: 'POST', body: JSON.stringify({ items }) })
+  // Mend 2 (ruling 2): this server's clock as the request leaves, from which lgrai.app measures the clocks' offset.
+  const sentAt = new Date(now.getTime() + (Date.now() - started)).toISOString()
+  const res = await ask('/api/node/v1/credentials', { method: 'POST', body: JSON.stringify({ now: sentAt, items }) })
   if (!res) return 'unreachable'
   if (res.status === 404) return tooOld()
   const body: any = await res.json().catch(() => /* not JSON: no results, said below */ ({}))
   if (!res.ok || !Array.isArray(body?.results)) {
-    logger.warn({ status: res.status, code: body?.code }, 'lgrai.app refused the PINs set here this round')
-    await sayCloud('refused', { 'value.code': typeof body?.code === 'string' ? body.code : null })
+    const code = typeof body?.code === 'string' ? body.code : null
+    const skew = code === 'clock_skew' && (body?.skew === 'ahead' || body?.skew === 'behind') ? body.skew : null
+    if (skew) logger.warn({ skew }, 'this server\'s clock is more than five minutes off lgrai.app\'s: no PIN set here goes up until it is set right')
+    else logger.warn({ status: res.status, code }, 'lgrai.app refused the PINs set here this round')
+    await sayCloud('refused', { 'value.code': code, 'value.skew': skew })
     return 'refused'
   }
   saidTooOld = false
@@ -728,6 +783,7 @@ export async function credentialUpPass(
   const refusedFor = new Map<unknown, string>()
   const tookAt = new Map<unknown, Date>()
   const keptNewer = new Set<unknown>()
+  const removedThere = new Set<unknown>()
   const removalsAgain = new Set<UpRemoval>()
   from.forEach((f, i) => {
     const r = body.results[i]
@@ -736,6 +792,7 @@ export async function credentialUpPass(
       if (retry) again.add(f.pin)
       else if (r.outcome === 'taken' || r.outcome === 'held') { if (!tookAt.has(f.pin)) tookAt.set(f.pin, cloudAtOf(r.at, f.pin.setAt)) }
       else if (r.outcome === 'kept_newer') keptNewer.add(f.pin)
+      else if (r.outcome === 'refused' && r.code === 'removed') removedThere.add(f.pin)
       else if (!refusedFor.has(f.pin)) refusedFor.set(f.pin, String(r.code ?? 'refused'))
     } else if (f.removal && retry) removalsAgain.add(f.removal)
   })
@@ -743,6 +800,17 @@ export async function credentialUpPass(
     if (again.has(pin) || cut.has(pin)) continue
     // Held when an org of it took it; otherwise, lgrai.app holds a newer one (the card says so), or it was refused.
     const at = tookAt.get(pin)
+    // ⚠ Mend 2 (ruling 3): the newest act wins. lgrai.app answers `removed` when the person removed their PIN there after
+    // this one was set: the PIN goes here too (only as read: one set again meanwhile stays), and the card says where.
+    if (!at && removedThere.has(pin)) {
+      const gone = await LocalCredential.deleteOne({ _id: pin._id, setAt: pin.setAt, source: { $exists: false } }).exec()
+      if (gone.deletedCount) {
+        logger.info({ identityId: String(pin.identityId) }, 'a PIN set here was removed on lgrai.app after it was set; it is removed here too')
+        await sayRemovedThere(pin.identityId, pin.setAt)
+        await endPinFamiliesOf(pin.identityId)
+      }
+      continue
+    }
     const why = at ? undefined : keptNewer.has(pin) ? 'kept_newer' : refusedFor.get(pin)
     if (why && why !== 'kept_newer') logger.warn({ identityId: String(pin.identityId), code: why }, 'lgrai.app refused a PIN set here; it works on this server only')
     // Only the PIN as read: one set again during the round goes up next round. One taken is kept at lgrai.app's `at`.
