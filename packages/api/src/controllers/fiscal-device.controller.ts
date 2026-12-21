@@ -12,6 +12,7 @@ import {
   isDeviceConnected,
   lastFiscalized,
 } from 'fiscal/fiscal-device.service'
+import { noteDeviceState } from 'fiscal/device-reach'
 import { fiscalCapabilities } from 'fiscal/capabilities'
 import { can } from 'services/biz/access/evaluate'
 import { onDevice, printDeviceReport, type DeviceReportRequest, type DeviceRow, type Status } from 'fiscal/device-command'
@@ -446,11 +447,9 @@ export const fiscalDeviceController = new Elysia({ prefix: '/org/:orgId/fiscal/d
     if (!device) return httpStatus(404, { message: 'Fiscal device not found' })
 
     const deviceStatus = await getDeviceStatus(id)
-    if (deviceStatus.connected) {
-      await r.fiscalDevices.updateInOrg(id, orgId, { status: 'online', lastCommunicationAt: new Date() } as any)
-    } else {
-      await r.fiscalDevices.updateInOrg(id, orgId, { status: 'offline' } as any)
-    }
+    // #1481: what the read found is the device's reach, kept outside the request (no write of this read), home-guarded
+    // by its org, and skipped quietly off the org's home: a mirror answers the read all the same.
+    await noteDeviceState(orgId, id, deviceStatus.connected)
 
     return { deviceStatus }
   }, { isSignIn: true, fiscalDevice: deviceFromParams })

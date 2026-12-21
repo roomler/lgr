@@ -1354,3 +1354,23 @@ and a Tremol NAK were said as "the device refused" (now `z_not_run`, still a per
 
 - ⚠ **A close that only waits puts the session back as its claim found it** (`release()` with no failure): `zNotRun`
   and the failure it names stay.
+
+## A read that reaches a fiscal device writes nothing of its own (2026-12-21, #1481)
+
+Found while mending #1478: two GETs that reach a device wrote inside the read. `GET …/fiscal/device/:id/payment-names`
+(and any read through the counted printer) logged "[home] a read-only route wrote … → FiscalDevice.updateOne":
+`noteAnswered`'s `lastCommunicationAt`. `GET …/fiscal/device/:id/status` wrote `status` and `lastCommunicationAt`
+through its own `updateInOrg`, awaited, so off the org's home the read itself failed (a 500), and neither route was in
+`GET_WRITERS`.
+
+- **Both are the device's reach, not the reader's write**, so both run in `outsideRequest`
+  (`db/home/request-context.ts`, added identically to #1478's): `noteAnswered`'s write (not awaited, its own `.catch`)
+  and the status read's, now `device-reach.ts#noteDeviceState` (awaited, so the row is current when the page reads it
+  again, never thrown). `GET_WRITERS` was the other way; the rule file prefers fewer of them, and the reader writes
+  nothing it owns.
+- **Each write names its org**: `noteAnswered` knew only the device's id and wrote `{ _id }`, which the home guard
+  resolved from the data once some org was away. It now reads the device's org once (cached, its own time limit) and
+  writes `{ _id, orgId }`.
+- **Off the org's home** the write guard refuses it, and that is said at debug: the read answers.
+- Tests: `integration/reads-that-write-device.flow.test.ts` (each GET records no write and keeps the reach at home, both
+  answer off home and write nothing, the reach write names its org, `noteAnswered` writes outside the request).

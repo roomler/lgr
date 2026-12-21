@@ -257,6 +257,13 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   sale answers 409 `fiscal_device_unreached` when none of the warehouse's active devices was reached within 2 h
   AND none answers a status read now. A keyed retry is a sale that already opened and is never refused. The same
   holds at the counter receipt and, since #467, for a back-office cash sale that joins its author's session and prints.
+  - ⚠ **The device's reach is no request's write** (#1481). An answer arrives in the async context of the request that
+    sent the command, a read as often as not (`GET …/payment-names`, the status read): `noteAnswered` writes
+    `lastCommunicationAt`, and the status read its `status` (`device-reach.ts#noteDeviceState`), in `outsideRequest`,
+    so no read-only route records the write (`readOnlyWrites`) or is warned of it. Each write names the device's org
+    (`{ _id, orgId }`), so the home guard below the request still checks that org; off its home it is refused and
+    skipped quietly (debug, never thrown), and the read answers all the same. Not `GET_WRITERS`: the reader writes
+    nothing of its own. A new write of the device's state from a command's answer goes the same way.
 
 - `lastCommunicationAt` is kept by every command a device answers (`getPrinter`'s counted view →
   `noteAnswered`, at most one write a minute per device). ⚠ It used to be written only when a bridge

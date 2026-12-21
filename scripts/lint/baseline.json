@@ -79,7 +79,7 @@
   },
   "packages/api/src/controllers/fiscal-device.controller.ts": {
     "lgr/catch-drops-error": 1,
-    "lgr/no-as-any": 35
+    "lgr/no-as-any": 33
   },
   "packages/api/src/controllers/idp.controller.ts": {
     "lgr/no-as-any": 1
