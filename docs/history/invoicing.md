@@ -1446,3 +1446,83 @@ screens make of it.
   from the form's button, the list's badge and dialog, a storno that takes the CERT); `companion-documents.spec.ts`
   (a proforma's boxes as before; an invoice's old print 409 `companion_by_delivery`, the list's badge);
   `unit/org-save-payload`, `access-apps`, `seller-roles`, `module-manifests`, `document-form-actions`.
+
+## A document we issue takes no line at 0 (2026-12-21, #1485)
+
+Owner, 2026-12-21: a line with quantity 0 or unit price 0 is refused on sales invoices, offers, proformas, cash sales,
+credit and debit notes; a completely blank row is an error too, said on its row, and blocks the save until it is fixed
+or deleted; a supplier's documents keep working as before.
+
+- ⚠ **A line with quantity 0 or unit price 0 is refused** on a sales invoice, an offer, a proforma, a cash sale and a
+  credit or debit note we issue: `422 { code: 'line_zero_value', lines: [{ line, problem }], message }`, each line by
+  its number from 1. One rule, `config/zero-lines#lineRefusal`, asked through `document/line-rules#lineRuleRefusal`
+  by `createDocument`, `updateDocument` (when the body sends lines), `sendDocument`, `convertQuote` and
+  `doc-import/persist#convertDraftInvoice` (`POST /doc-import/convert` issues any draft id) for a draft the import did
+  not write (`isImportedDocument`: its first status `ocr_import`). A line below zero stays (an advance or a discount
+  taken off). Not asked: an incoming document, an invoice for a cash sale (`cashSaleRef`: the sale's lines), the till,
+  the importers' own writes and their drafts, an org copy. A new path that writes lines of these types asks it too.
+- ⚠ **The form no longer drops a blank row** of such a document: a row with no article and no description is a fault on
+  its row, as a line at 0 is (`document-form/line-checks.ts`), and nothing is sent until it is filled in or deleted.
+  Only the last row while nothing is on it, the row for the next article, is left out. A bill still drops its blank
+  rows. A last row with a quantity or a price typed and no name is no entry row: it is marked too.
+- ⚠ **A line without an article is the org's to allow** (owner, 2026-12-21): `Org.settings.invoicing.allowTypedLines`,
+  Settings → Organization, „Sales documents". **Unset reads as allowed** (`config/zero-lines#typedLinesAllowedOf`; most
+  orgs never set it, so never read it as a plain boolean). `false` refuses, on the same documents and paths as the
+  zero rule, every line with no `productId`, or one that is no article of the org (a made-up, another org's or a
+  malformed id; a deactivated article is one): `422 { code: 'line_without_article', lines: [{ line, problem: 'no_article' }] }`,
+  for every role, the Administrator too, before the price is asked; the form marks such a row `no_article`. Where it
+  is allowed, a typed line's figure is still `sales-docs.manual-price`'s (`typedPriceRefusal`), and never 0. Off on
+  regal-pz, regal-sf, test-regal-pz and test-regal-sf (migration `0036`). The test-org copy job does not carry
+  settings over: a copy keeps its own.
+- ⚠ **The invoice routes take an older `lines[].product` beside `productId`, and the model stores `productId` only.**
+  `createDocument` and `updateDocument` put a `product` that is an id into an empty `productId` first
+  (`line-rules#articlesAsStored`), so the line is stored with its article and moves its stock; the rule reads
+  `productId` alone (`lineArticleId`). Counted as an article and then dropped, it let a typed line past the switch.
+- ⚠ **One answer lists every fault of every line** (a line with two is named twice). Its code is `line_without_article`
+  when any line has no article, else `line_zero_value`: read `lines[].problem`, never the code, to say what is wrong.
+- ⚠ **A correction may carry its invoice's own lines as they were** (owner, 2026-12-21): a credit or debit note's
+  (`relatedInvoiceId`), and those of a number clash's re-issue (`stockSource.detectedBy: 'number_clash'`, whose marker
+  names the invoice; no client writes it): `correctedInvoiceOf`. A line is the invoice's own by the same article (or
+  both without one) and the same description, not by its quantity or price (`isOriginalLine`). It needs no article, and
+  may be at 0 only where the invoice's line was: a price or quantity set to 0 on the note is refused, as is an added line.
+  Only an issued invoice lends its lines: a draft, voided or cancelled one lends none (`document-checks#isCorrectable`,
+  what `validateRelatedInvoiceRef` asks too).
+- ⚠ **What a stored document holds is not rewritten.** A draft made from stock notes or an order with a line the price
+  engine found no price for, a quote or a document saved before the rule, keeps its line, and is refused only when it
+  is saved with its lines, issued or converted. `scripts/import-cash-register-sales*.ts` post `POST /invoices`: a day
+  with an aggregated row at 0 is refused whole. `scripts/import-cash-register-sales-api.ts` posts a row it matched to no
+  article with no `productId`: where the switch is off, a day with one unmatched row is refused whole.
+- **The form** (`parts/line-checks.ts`): the rows are marked from the first save, issue or conversion asked for, and
+  then as the person edits; the top of the form names the rows and goes with the last one. A row's words are
+  `invoicing.lineRefusal.{empty,emptyArticle,noArticle,zeroQuantity,zeroPrice}` in the four catalogs; the cash sale's
+  terminal says them under its cart line. A delivery (FR-35) carries no price, and already refused a quantity of 0
+  (`invalid_quantity`). The top message is said again only when the rows it names change: said at every edit, it put
+  the message line back up at every keystroke after the person closed it. A note's form reads the invoice it corrects
+  only when a row would be marked without it. A refusal the server gives of its own (an article that is not the org's,
+  the switch turned off since the page was opened) is marked on the rows it names (`refusedByServer`), on a save, an
+  issue and a conversion, until the row changes; the server counts the lines it was sent, so blank rows are passed over.
+  An issue that went through the transfer dialog or the stock-note question is shown the same way
+  (`parts/issue.ts#dialogAnswers`): the draft is read again and its rows marked, and the transfer dialog closes, since no
+  transfer answers it. A stored quantity of 0 is loaded as 0 (`load.ts#mapLoadedLine`); it was shown as 1.
+- **A related invoice that is no id** (`relatedInvoiceId: 'x'`) answers `422 Related invoice not found`; it was a 500. A
+  save asks after the related invoice before the lines, so a note of an invoice voided since is told that.
+- **The correction exemption** (owner, 2026-12-21: "A credit or debit note for an issued invoice may carry that
+  invoice's own lines as they were (a typed line, a 0-price line), so a legally needed correction is never blocked.
+  Lines added to the note that the invoice did not have still follow both rules."). The number clash's two drafts
+  (`number-clash.service#prepareClashCorrection`) copy an issued invoice's lines, so its credit note passes as any note
+  and its re-issue by the same rule.
+- **The typed-line switch** (owner, 2026-12-21: "Line item without article should be a per org config, and for pz and
+  sf off (not allowed any more). For orgs where it is allowed, they should have a role with manual-price permission."):
+  no default in the model, the route's body takes `settings.invoicing.allowTypedLines`, the page sends it once stored or
+  turned off (`org-save-payload.ts`, #816). Migration `0036-regal-sales-lines-need-an-article` writes `false` by its
+  dotted path on the four orgs where it is unset, on this node's orgs only, with an audit row each. The product field
+  of a line is the article search itself, so it is not hidden: what is typed and not picked is refused on its row.
+- Tests: `integration/zero-lines.flow` (each type, a bill, a line below zero, a save, an issue, a conversion, a
+  delivery, an invoice for a cash sale with a line at 0 drafted, saved and issued, the transfers of a refused cash
+  sale cancelled, a proforma's conversion, `/doc-import/convert` of a hand-made and of an imported draft, the switch
+  off on create, save, issue, conversion and the import's issue, made-up articles, one answer for both faults, a credit
+  and a debit note with the invoice's own lines, a number clash's two drafts issued, the older `product`,
+  a voided invoice, another customer's, a `stockSource` a client sends), `unit/document-form-refused-lines` (the whole form:
+  a refusal marked straight and through each dialog), `integration/sales-line-rules.flow` (the switch
+  unset, on and off, per role), `integration/regal-sales-lines-need-an-article.migration`, `unit/zero-lines` (the rule
+  and the form's rows), `unit/org-save-payload`, `unit/document-form-parts`.

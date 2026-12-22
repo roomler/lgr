@@ -190,6 +190,16 @@ describe('what a save writes', () => {
     expect(stored.taxConfig.vatRates).toHaveLength(3)
   })
 
+  it('the typed-line switch (#1485) is stored by its own path, beside the delivery methods; a save without it keeps it', async () => {
+    const { put, settings, plant } = await scene()
+    await plant({ 'settings.invoicing.deliveryRequiredPaymentMethods': ['card'] })
+    expect((await put({ settings: { invoicing: { allowTypedLines: false } } })).status).toBe(200)
+    expect((await settings()).invoicing).toEqual({ deliveryRequiredPaymentMethods: ['card'], allowTypedLines: false })
+    expect((await put({ settings: { cashRegister: { allowNegativeStock: true } } })).status).toBe(200)
+    expect((await settings()).invoicing.allowTypedLines).toBe(false)
+    expect((await put({ settings: { invoicing: { allowTypedLines: 'no' } } })).status).toBe(422)
+  })
+
   it('a list sent replaces the stored list', async () => {
     const { put, settings } = await scene()
     const person = new Types.ObjectId()

@@ -12,6 +12,8 @@ import { createInvoiceStockMovement, unbookableStockLines, unbookableStockMessag
 import { createAuditEntry } from '../audit-log.service.js'
 import { ensureSequenceAtLeast } from '../sequence.service.js'
 import { numberYear } from '../org-day.js'
+import { isImportedDocument } from '../cash-register/imported-document.js'
+import { lineRuleRefusal } from '../document/line-rules.js'
 import { syncOrderForInvoice } from '../reservation.service.js'
 import { syncCashSettlement } from '../cash-settlement.service.js'
 import { RegisterRefusal, insertRegisterDocument, runSaleSteps } from '../cash-register/register.service.js'
@@ -273,7 +275,7 @@ export async function convertDraftInvoice(
    * history series (`<prefix>H-<number>`), since a supplier's or a receipt's number is no number of ours.
    */
   opts?: { adjustStock?: boolean; history?: boolean },
-): Promise<{ ok: boolean; invoiceNumber?: string; direction?: string; error?: string }> {
+): Promise<{ ok: boolean; invoiceNumber?: string; direction?: string; error?: string; code?: string; lines?: Array<{ line: number; problem: string }> }> {
   const history = opts?.history === true
   if (history) opts = { ...opts, adjustStock: false }
   const r = getRepos()
@@ -286,6 +288,14 @@ export async function convertDraftInvoice(
   if (!invoice.contactId && (invoice.tags || []).includes('needs-contact')) {
     const side = invoice.direction === 'incoming' ? 'supplier' : 'customer'
     return { ok: false, error: `several contacts match the ${side}'s name: choose the ${side}, then issue it` }
+  }
+  // #1485: a draft a person made (the form, stock notes, an order) is issued here as `/send` issues it: no line at 0 on
+  // a document we issue, and none without an article where the org allows none (`document/line-rules`). A draft the
+  // import wrote (its first status says so, `isImportedDocument`) carries another system's lines as they were printed,
+  // and is not asked, as the import itself is not.
+  if (!isImportedDocument(invoice)) {
+    const lineRule = await lineRuleRefusal(orgId, invoice, invoice.lines)
+    if (lineRule) return { ok: false, code: lineRule.code, lines: lineRule.lines, error: lineRule.message }
   }
 
   /**

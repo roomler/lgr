@@ -148,6 +148,8 @@ export const orgController = new Elysia({ prefix: '/org/:orgId' })
           // stored one, `[]` names none; never sent, the org reads the default (`config/deliveries`).
           invoicing: t.Optional(t.Object({
             deliveryRequiredPaymentMethods: t.Optional(t.Array(t.Union(PAYMENT_METHOD_KEYS.map(k => t.Literal(k))), { maxItems: PAYMENT_METHOD_KEYS.length })),
+            // #1485: a line without an article on a sales document; unset is allowed (`config/zero-lines`).
+            allowTypedLines: t.Optional(t.Boolean()),
           })),
           payroll: t.Optional(t.Object({
             payFrequency: t.Optional(t.String()),

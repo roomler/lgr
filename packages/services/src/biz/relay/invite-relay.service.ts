@@ -224,12 +224,25 @@ const UNTAKEN = { status: { $in: ['active', 'expired'] }, useCount: { $lt: 1 }, 
  * with no `offerId` finds nothing, and the proposal is answered as before.
  */
 async function strayToReplace(body: ProposeInviteBody): Promise<any> {
-  if (body.existingMember !== true || body.replacesOfferId === undefined || body.replacesOfferId === body.offerId) return null
+  return body.existingMember === true ? strayNamed(body) : null
+}
+
+/**
+ * #1464 mend 1 (F2), and #1484 for route 2: the row a message names as the invitation it renews (`replacesOfferId`), when
+ * that row is the membership's current one of THIS org (`proposalId` and `orgId`), a member's, holding that `offerId`,
+ * and untaken. The server names an invitation so only once it withdrew it or it was spent there, so the cloud holding
+ * it live is a stray. A name equal to the message's own invitation names nothing.
+ */
+async function strayNamed(body: { proposalId: string; orgId: string; offerId?: string; replacesOfferId?: string }): Promise<any> {
+  if (body.replacesOfferId === undefined || body.replacesOfferId === body.offerId) return null
   return Invite.findOne(
     { proposalId: body.proposalId, orgId: body.orgId, existingMember: true, offerId: body.replacesOfferId, ...UNTAKEN },
     { _id: 1, proposalId: 1, offerId: 1 },
   ).lean().exec()
 }
+
+/** The condition of an update of a stray ({@link strayNamed}): still that row, under the id, and still untaken. */
+const strayStill = (stray: any) => ({ _id: stray._id, proposalId: stray.proposalId, offerId: stray.offerId, ...UNTAKEN })
 
 /**
  * A proposal global already recorded under this id: the first answer when it is the same server, org
@@ -301,7 +314,7 @@ async function placeInvite(node: any, body: ProposeInviteBody, fields: Record<st
   const stray = replaced ? null : await strayToReplace(body)
   if (stray) {
     const taken = await Invite.updateOne(
-      { _id: stray._id, proposalId: stray.proposalId, offerId: stray.offerId, ...UNTAKEN },
+      strayStill(stray),
       { $unset: { proposalId: 1 }, $set: { replacedProposalId: stray.proposalId, status: 'revoked' } },
     ).exec()
     if (taken.matchedCount === 0) return { again: true, replaced: false }
@@ -392,6 +405,12 @@ export interface RevokeInviteBody {
   byIid: string
   /** #1464: the invitation it withdraws (its message 1's `offerId`). Absent from a server before #1464. */
   offerId?: string
+  /**
+   * #1484, read only beside `offerId`: the invitation the one withdrawn renews (its message 1's `replacesOfferId`). When
+   * the cloud never held the one named and holds THAT one live and untaken as the membership's current row, it is a
+   * stray its server withdrew, and is revoked ({@link strayNamed}). Absent from a server before #1484: as before.
+   */
+  replacesOfferId?: string
 }
 
 /**
@@ -406,6 +425,13 @@ export interface RevokeInviteBody {
  * nothing of the membership is live (nothing to cancel), else refused `invite_not_current` and nothing changes.
  * A revoke that names none (a server before #1464, or an item it queued) is handled as before. Mend 1 (F1): so is a named
  * one while the membership's current row names none (a cloud before #1464 recorded it, from a server of #1464 too).
+ *
+ * #1484: a named one the cloud never held, whose `replacesOfferId` is the membership's current row, live and untaken,
+ * revokes THAT row: the invitation the withdrawn one renews, which its server withdrew before it renewed it. Two ways
+ * there: B29's stray (its revoke answered `unknown_proposal`, then the late proposal recorded) while the renewal's own
+ * message 1 never arrived; and, after a cloud rollback, the stray an older cloud answered the renewal with as a repeat
+ * (it reads `proposalId` alone). In one update conditional on the row being still that one and untaken; one taken
+ * meanwhile, or any other row, is answered as before.
  */
 export async function revokeInvite(node: any, body: RevokeInviteBody, now = new Date()): Promise<InviteRelayAnswer> {
   const tenancy = await tenancyRefusal(node, body.orgId)
@@ -420,6 +446,16 @@ export async function revokeInvite(node: any, body: RevokeInviteBody, now = new 
   const current: any = await Invite.findOne({ proposalId: body.proposalId, orgId: body.orgId }, { _id: 1, offerId: 1 }).lean().exec()
   // Mend 1 (F1): a current row that names no invitation is legacy: revoked by the id alone, as before, while it names none.
   if (current && current.offerId == null) return (await revokeRow(body, { offerId: { $exists: false } })) ?? unknownProposal()
+  // #1484: the live row is the invitation the named one renews, which its server withdrew: a stray, revoked.
+  const stray = await strayNamed(body)
+  if (stray && (await Invite.updateOne(strayStill(stray), { $set: { status: 'revoked' } }).exec()).matchedCount === 1) return { status: 200, body: { state: 'revoked' } }
+  // No stray revoked (mend 1, F2: none found, or the one found changed before its update): the named invitation's own
+  // message 1 may have landed since the first look, in the stray's place, so the NAMED row is tried once more in
+  // both cases. Two rows are read again from here, and no other: the named one (`revokeRow`), and `current`, by its `_id`,
+  // for whether it is spent now. The membership's row under the id is not looked up again: a message 1 whose insert
+  // comes after this try is B29's own case (recorded live, healed by the next invitation).
+  const landed = await revokeRow(body, { offerId: body.offerId })
+  if (landed) return landed
   if (current && !(await Invite.exists({ _id: current._id, ...SPENT_MEMBER_ROW(now) }).exec())) {
     return refuse(409, 'invite_not_current', 'The cloud holds another live invitation under this id than the one named: nothing was revoked.')
   }

@@ -289,6 +289,21 @@
         </v-card-text>
       </v-card>
 
+      <!-- #1485 (owner, 2026-12-21): a line without an article on a sales document is the org's to allow. Unset is on. -->
+      <v-card class="mb-4">
+        <v-card-title>{{ $t('settings.typedLines.title') }}</v-card-title>
+        <v-card-text>
+          <v-switch
+            v-model="form.allowTypedLines"
+            :label="$t('settings.typedLines.allow')"
+            :hint="$t('settings.typedLines.hint')"
+            persistent-hint
+            color="primary"
+            data-testid="allow-typed-lines"
+          />
+        </v-card-text>
+      </v-card>
+
       <!-- Daily digest (FR-11 #21) -->
       <v-card class="mb-4">
         <v-card-title class="d-flex align-center">
@@ -430,6 +445,7 @@ import { sessionViewer } from 'ui-shared/composables/useStorageIdentity'
 import { grantOfViewer } from 'ui-shared/nav/page-registry'
 import { can } from 'config/access'
 import { DEFAULT_DELIVERY_REQUIRED_METHODS, PAYMENT_METHOD_KEYS, deliveryRequiredMethodsOf } from 'config/deliveries'
+import { typedLinesAllowedOf } from 'config/zero-lines'
 import { paymentMethodKey } from 'ui-shared/composables/usePaymentMethods'
 import { resizeImage, ImageResizeError, LOGO_MAX_WIDTH, LOGO_MAX_HEIGHT } from 'ui-shared/composables/useImageResize'
 import {
@@ -568,6 +584,8 @@ const form = reactive({
   autoCloseTime: '21:00',
   deliveryRequiredPaymentMethods: [...DEFAULT_DELIVERY_REQUIRED_METHODS] as string[],
   deliveryRequiredPaymentMethodsStored: null as string[] | null,
+  allowTypedLines: true,
+  allowTypedLinesStored: null as boolean | null,
   subscription: null as any,
   // FR-11 (#21) — daily digest.
   digestEnabled: false,
@@ -670,9 +688,12 @@ async function save() {
     await store.saveOrganization(payload)
     // FR-35 R6: the sales lists and forms read the methods from the tab's org; they follow the save at once.
     const current = appStore.currentOrg
-    if (payload.settings.invoicing) {
-      form.deliveryRequiredPaymentMethodsStored = [...form.deliveryRequiredPaymentMethods]
-      if (current) current.settings = { ...current.settings, invoicing: { ...current.settings?.invoicing, deliveryRequiredPaymentMethods: [...form.deliveryRequiredPaymentMethods] } }
+    const invoicing = payload.settings.invoicing
+    if (invoicing) {
+      if (invoicing.deliveryRequiredPaymentMethods) form.deliveryRequiredPaymentMethodsStored = [...form.deliveryRequiredPaymentMethods]
+      // #1485: the sales forms read the typed-line switch from the tab's org too.
+      if (typeof invoicing.allowTypedLines === 'boolean') form.allowTypedLinesStored = invoicing.allowTypedLines
+      if (current) current.settings = { ...current.settings, invoicing: { ...current.settings?.invoicing, ...invoicing } }
     }
     showSuccess(t('common.savedSuccessfully'))
   } catch (e: any) {
@@ -714,6 +735,9 @@ onMounted(async () => {
     form.deliveryRequiredPaymentMethods = deliveryRequiredMethodsOf(org)
     form.deliveryRequiredPaymentMethodsStored = Array.isArray(org.settings?.invoicing?.deliveryRequiredPaymentMethods)
       ? [...org.settings.invoicing.deliveryRequiredPaymentMethods] : null
+    // #1485: unset is allowed (`config/zero-lines#typedLinesAllowedOf`).
+    form.allowTypedLines = typedLinesAllowedOf(org)
+    form.allowTypedLinesStored = typeof org.settings?.invoicing?.allowTypedLines === 'boolean' ? org.settings.invoicing.allowTypedLines : null
     form.subscription = org.subscription || null
 
     // FR-11 (#21) — daily digest. Sections default ON: a digest nobody tuned should be the

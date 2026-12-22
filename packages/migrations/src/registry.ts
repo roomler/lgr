@@ -36,6 +36,7 @@ import { issueDateIsADay } from './migrations/0032-issue-date-is-a-day.js'
 import { bulgarianOrgsKeepSofiaTime } from './migrations/0033-bulgarian-orgs-keep-sofia-time.js'
 import { deliveriesFromCompanionNumbers } from './migrations/0034-deliveries-from-companion-numbers.js'
 import { movementReversalNamesItsOriginal } from './migrations/0035-movement-reversal-names-its-original.js'
+import { regalSalesLinesNeedAnArticle } from './migrations/0036-regal-sales-lines-need-an-article.js'
 import FINGERPRINTS from './fingerprints.json' with { type: 'json' }
 
 /**
@@ -90,6 +91,7 @@ export const RELEASED: Migration[] = [
   bulgarianOrgsKeepSofiaTime,
   deliveriesFromCompanionNumbers,
   movementReversalNamesItsOriginal,
+  regalSalesLinesNeedAnArticle,
 ]
 
 /**
@@ -184,6 +186,8 @@ export const AT_A_RESTART: ReadonlySet<string> = new Set([
   '0034-deliveries-from-companion-numbers',
   // #1467: it reads the movements by no time index, and the version before writes reversal entries that name nothing.
   '0035-movement-reversal-names-its-original',
+  // #1485: four orgs by their slug, written once; nothing the version before reads.
+  '0036-regal-sales-lines-need-an-article',
 ])
 
 /**

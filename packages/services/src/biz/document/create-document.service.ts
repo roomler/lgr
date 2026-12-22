@@ -1,5 +1,6 @@
 import { Invoice } from 'db/models'
 import { personName } from 'config/document-signers'
+import { articlesAsStored, lineRuleRefusal } from './line-rules.js'
 import { getRepos } from '../../context.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { documentAmounts } from '../document-amounts.js'
@@ -154,6 +155,7 @@ export async function createDocument(req: CreateRequest, till: CashSaleTill): Pr
 
   // Sanitize empty string IDs to undefined
   if (!body.contactId) body.contactId = undefined
+  articlesAsStored(body.lines)
 
   // #171: only `POST /:id/to-invoice` makes an invoice for a cash sale — the link carries
   // the rules that keep the sale from counting twice, so a plain create never sets it.
@@ -219,6 +221,14 @@ export async function createDocument(req: CreateRequest, till: CashSaleTill): Pr
    * re-sent with the same body (`ui-shared/composables/idempotency#isOutcomeUnknown`).
    */
   const discardRequested = () => discardPendingTransfers(orgId, pendingTransferIds, { createdBy: user.id })
+  // #1485: a line at quantity 0 or unit price 0, or without an article where the org allows none, is refused on a
+  // document we issue (`./line-rules`), but for a note's lines as its invoice has them. A definitive answer, so the
+  // transfers drawn up for it go (#454).
+  const lineRule = await lineRuleRefusal(orgId, { type: body.type, direction: body.direction, relatedInvoiceId: body.relatedInvoiceId }, body.lines)
+  if (lineRule) {
+    await discardRequested()
+    return refuse(422, lineRule)
+  }
   // #724 (FR-27 `sales-docs.manual-price`): a line price this session's role may not type is refused, before
   // anything is written or numbered. A definitive answer, so the transfers drawn up for it go (#454).
   const typed = await typedPriceRefusal(orgId, user, { direction: body.direction, contactId: body.contactId, relatedInvoiceId: body.relatedInvoiceId, lines: body.lines })
