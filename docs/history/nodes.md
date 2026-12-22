@@ -3883,9 +3883,10 @@ From the reviews of #1505 and #1515.
 Four things of B56's two-till field run. **The app:** the shell's restart opened its window only by `openLgrOnLaunch`,
 which says nothing of an update, so a till stood on the Overview until someone pressed *Open LGR*. The shell now keeps
 whether the window is open with the version that says so (`window-state.json`, `reopen.rs`), and a start under another
-version opens it again. **The printer:** #1476 lifted `printer_unproven` from a status the hub reads, but the hub read
-none: the Eltrade's identity read goes around the counted printer, and other drivers are asked nothing. The hub now asks
-(`till-printer-ask.ts`), and the Desktops page names the till whose printer is waited for. **The ten minutes** are
-FR-14.28's `BUSY_WINDOW_SECS`, kept by the design ("What stays as built"); both pages say until when. **The log:** the
-"not acknowledged" after "the hub has Started" was the 0.1.18 source of the staged build, mended by #1471 since; "it
-installs anyway", said before the hub was asked, now says that the hub decides.
+version opens it again (on the "unreachable" page with its retries while the server does not answer). **The printer:**
+#1476 lifted `printer_unproven` from a status the hub reads, but the hub read none: the Eltrade's identity read goes
+around the counted printer, and other drivers are asked nothing. The hub now asks (`till-printer-ask.ts`), and the
+Desktops page names the till whose printer is waited for. **The ten minutes** are FR-14.28's `BUSY_WINDOW_SECS`, kept by
+the design ("What stays as built"); both pages say until when. **The log:** the "not acknowledged" after "the hub has
+Started" was the 0.1.18 source of the staged build, mended by #1471 since; "it installs anyway", said before the hub was
+asked, now says that the hub decides.

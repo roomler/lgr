@@ -347,8 +347,15 @@ static UI_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 
 /// #1526: keep whether the app's window is open, for the start an update makes (`reopen.rs`).
 /// ⚠ Not while an installer or a restart ends this process: its windows close on the way.
+/// ⚠ One writer at a time, and never "open" once the app is told to stop: the reporter may have looked
+/// at `stop` right before a quit set it, and its word would land after the quit's.
 fn keep_window(app: &AppHandle, open: bool) {
     use std::sync::atomic::Ordering::SeqCst;
+    static KEEPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = KEEPING.lock().unwrap_or_else(|e| e.into_inner());
+    if open && app.state::<AppState>().stop.load(SeqCst) {
+        return;
+    }
     if !UI_UP.load(SeqCst) || RESTARTING.load(SeqCst) {
         return;
     }
@@ -2114,9 +2121,11 @@ fn prepare_exit(app: &AppHandle) {
 }
 
 fn quit(app: &AppHandle) {
-    // #1526: a person closed the app; an update made while it is shut opens no window.
-    keep_window(app, false);
     prepare_exit(app);
+    // #1526: a person closed the app; an update made while it is shut opens no window. ⚠ After
+    // `prepare_exit`: its wait is up to 10 s with the window still open, and until it sets `stop` the
+    // reporter keeps "open" again.
+    keep_window(app, false);
     app.state::<AppState>().logger.info("quitting");
     app.exit(0);
 }
@@ -2902,7 +2911,10 @@ mod tests {
         assert!(main.contains("if reopened || (at_start.open_lgr_on_launch && requested_view.is_none()) {\n                // Direct"), "the start opens it");
         assert!(body("shown_before_update").contains("stored_registered() && reopen::after_update("), "never on a till with no pairing");
         assert!(body("keep_window").contains("if !UI_UP.load(SeqCst) || RESTARTING.load(SeqCst) {\n        return;"), "an update's own closing is no word");
-        assert!(body("quit").contains("keep_window(app, false);"), "a person closed it");
+        assert!(body("keep_window").contains("KEEPING.lock()") && body("keep_window").contains("if open && app.state::<AppState>().stop.load(SeqCst) {\n        return;"), "no 'open' after a quit's word");
+        let quit = body("quit");
+        let closed = quit.find("\n    keep_window(app, false);").expect("a person closed it");
+        assert!(quit.find("\n    prepare_exit(app);").is_some_and(|n| n < closed), "after the reporter is told to stop, or it keeps 'open' again");
         assert!(body("start_turn_reporter").contains("keep_window(&handle, open);"));
         let guard = body("start_guard_inner");
         let hand = guard.find("reopen::hand_back(").expect("the crash loop's way back");

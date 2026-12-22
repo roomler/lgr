@@ -245,7 +245,8 @@ Built to the page, section by section (`packages/desktop/src-tauri`): the state 
 
 - ⚠ **`window-state.json` is written only once the UI is up, and never while an installer or a restart ends the shell**
   (#1526, `main.rs#keep_window`, `reopen.rs`): a start under another version than the one kept is the start an update
-  made. A new way out that a person takes keeps "closed" (`quit`); a new way back before the UI calls `hand_back`.
+  made. A new way out that a person takes keeps "closed", after `prepare_exit` (`quit`); a new way back before
+  the UI calls `hand_back`.
 - ⚠ **No turn is asked while one is kept** (`TurnState::held`, `turn-state.json`), ended or not: `take_turn`,
   `install::install` and `request_step`'s `turn_kept` all wait. A kept turn's word comes first; once its last word is
   acknowledged it is dropped and the till asks again (`heard_word` → `check_now(Turn)`). Never ask "to see whether

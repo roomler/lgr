@@ -8,7 +8,8 @@
 //!
 //! ⚠ The same version starting again is a reboot, a quit or a crash: `openLgrOnLaunch` alone rules
 //! there. ⚠ And never for another server than the one the window showed: a till whose pairing changed
-//! starts on the shell's own page. A server that does not answer leaves it there too (`web::open`).
+//! starts on the shell's own page. A server that does not answer is no reason to stay there: the window
+//! opens on the "unreachable" page, which tries again until the server answers (`web::open`).
 
 use std::path::{Path, PathBuf};
 

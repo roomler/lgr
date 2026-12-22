@@ -3,6 +3,7 @@ import { getDeviceStatus, type PrinterHolder } from 'fiscal/fiscal-device.servic
 import { fiscalInFlight } from 'fiscal/in-flight'
 import { printerAsk } from 'services/biz/desktop/till-turn-proof.service'
 import { logger } from 'services/logger'
+import { isStopping } from '../front/graceful-stop.js'
 
 /**
  * #1526 (2): after an update the hub asks the till's device for its status itself, so that the next device till does not
@@ -29,6 +30,8 @@ export async function askPrinterOnce(orgId: string, desktopId: string, deviceId:
   if (want === 'proven') return 'over'
   if (want === 'not_updated') return first ? 'later' : 'over'
   if (!first && want !== 'waited') return 'later'
+  // The process stops: it waits for what is in flight (`fiscalInFlight`), so nothing new is begun, and nothing is left to ask.
+  if (isStopping()) return 'over'
   // ⚠ Never while a sale or another fiscal command runs: neither beside one, nor in line behind one. Nothing is awaited
   // between this look and taking the device's turn; a sale that comes meanwhile takes its turn after the one read.
   if (!held() || deviceTurnTaken(deviceId) || fiscalInFlight() > 0) return 'later'

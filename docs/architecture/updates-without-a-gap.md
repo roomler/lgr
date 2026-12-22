@@ -1040,7 +1040,8 @@ the server a till is registered to: the shop's own server, or the cloud for a sh
   keeps the till in use (`updateWait.busySecs`). The 10 minutes are unchanged.
 - #1526: a till that showed the app when its update began shows it again at the start the update makes, the way back
   included (`packages/desktop/src-tauri/src/reopen.rs`); one on the Overview, or paired with another server since,
-  stays on the Overview.
+  stays on the Overview. When the server does not answer at that start, the window opens on the "unreachable" page,
+  which tries again until it does.
 - Nothing installs by itself at the shell's start: the first 5 minutes belong to the start. An
   Install a person pressed, and the way back after a crash loop, do install then.
 - Right before the installer runs, the shell waits up to 10 seconds for a command in flight. One
