@@ -6563,6 +6563,7 @@
       "title": "Rollout of version {version}",
       "offered": "Offered to the tills: {version}",
       "open": "Tills take it one at a time",
+      "openCloud": "Each till installs it by itself",
       "onOffer": "On offer to the tills",
       "behind": "Tills that do not run it yet: {count}. Each installs it by itself. Stop holds it back, until Release again, from those that have not begun to install it.",
       "stopped": "Stopped",

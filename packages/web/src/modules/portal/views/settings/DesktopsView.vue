@@ -60,7 +60,7 @@
         <v-chip size="small" variant="tonal" :color="rollout.state === 'stopped' ? 'error' : 'info'" data-testid="rollout-state">
           {{ rollout.state === 'stopped'
             ? (rollout.stoppedBy === 'failure' ? $t('desktops.rollout.stoppedByFailure', { reason: stopReasonText(rollout.stopReason) }) : $t('desktops.rollout.stopped'))
-            : $t(rollout.behind === undefined ? 'desktops.rollout.open' : 'desktops.rollout.onOffer') }}
+            : $t(rollout.behind !== undefined ? 'desktops.rollout.onOffer' : onCloud ? 'desktops.rollout.openCloud' : 'desktops.rollout.open') }}
         </v-chip>
       </v-card-title>
       <v-card-text>
@@ -81,8 +81,9 @@
           <div>{{ $t('desktops.rollout.stuckAdvice', { fallback: s.fallback || '—' }) }}</div>
         </v-alert>
         <div v-if="rollout.firstTillId" data-testid="rollout-first">{{ $t('desktops.rollout.first', { name: tillName(rollout.firstTillId) }) }}</div>
-        <div v-if="rollout.behind === undefined">{{ $t('desktops.rollout.passed', { count: rollout.passed.length }) }}</div>
-        <div v-else data-testid="rollout-behind">{{ $t('desktops.rollout.behind', { count: rollout.behind }) }}</div>
+        <!-- #1507: on the cloud a till installs without a turn, so none is counted however many updated: a 0 says nothing there. -->
+        <div v-if="rollout.behind === undefined && (!onCloud || rollout.passed.length)">{{ $t('desktops.rollout.passed', { count: rollout.passed.length }) }}</div>
+        <div v-if="rollout.behind !== undefined" data-testid="rollout-behind">{{ $t('desktops.rollout.behind', { count: rollout.behind }) }}</div>
         <div v-if="rollout.failed.length">{{ $t('desktops.rollout.failed', { names: rollout.failed.map(f => tillName(f.desktopId)).join(', ') }) }}</div>
         <div v-if="rollout.waiting.length">{{ $t('desktops.rollout.waiting', { names: rollout.waiting.map(w => tillName(w.desktopId)).join(', ') }) }}</div>
         <div v-if="rollout.silentRefused?.length" class="text-warning" data-testid="rollout-silent-refused">
@@ -584,6 +585,8 @@ interface Rollout {
   stuck?: Array<{ desktopId: string; name: string; fallback: string | null; reason: string | null }>
 }
 const offered = ref<string | null>(null)
+/** #1507: on the cloud each till installs by itself; on an org's own server they go one at a time. */
+const onCloud = ref(false)
 const rollouts = ref<Rollout[]>([])
 /**
  * The rollout of the version offered, else the newest; and before it the rollout whose turn is held, when that is of
@@ -609,6 +612,7 @@ async function loadRollout() {
   try {
     const { data } = await httpClient.get(`${appStore.orgUrl()}/desktops/rollout`)
     offered.value = data?.offered ?? null
+    onCloud.value = data?.cloud === true
     rollouts.value = data?.rollouts ?? []
   } catch { /* the rows stand without it; the next refresh asks again */ }
 }

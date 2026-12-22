@@ -101,12 +101,12 @@ describe('#1506: the version on offer has its card, and its Stop, before anythin
   it('no card where there is nothing to stop: no version on offer, no active till, every till on it or on a newer one; one that says no version counts', async () => {
     const w = await cloud(V, '1.3.0')
     await w.till('1.2.2', 'revoked')
-    expect((await w.call('')).body).toEqual({ offered: V, rollouts: [] })
+    expect((await w.call('')).body).toEqual({ offered: V, cloud: true, rollouts: [] })
     await w.till(undefined)
     expect((await w.call('')).body.rollouts).toMatchObject([{ version: V, behind: 1 }])
     config.desktop.releaseVersion = ''
-    expect((await w.call('')).body).toEqual({ offered: null, rollouts: [] })
-    expect((await (await cloud()).call('')).body).toEqual({ offered: V, rollouts: [] })
+    expect((await w.call('')).body).toEqual({ offered: null, cloud: true, rollouts: [] })
+    expect((await (await cloud()).call('')).body).toEqual({ offered: V, cloud: true, rollouts: [] })
   })
 
   it('a record is shown in the card\'s place, however many newer ones there are; an earlier version\'s stays beside the card', async () => {
@@ -122,10 +122,10 @@ describe('#1506: the version on offer has its card, and its Stop, before anythin
 
   it('an org\'s own server keeps its page as it is; a server that is not the org\'s home shows no card, and its Stop is refused, nothing written', async () => {
     const w = await cloud('1.2.2')
-    expect(await rolloutPage(w.orgId, V, false)).toEqual({ offered: V, rollouts: [] })
+    expect(await rolloutPage(w.orgId, V, false)).toEqual({ offered: V, cloud: false, rollouts: [] })
     await OrgHome.collection.insertOne({ orgId: w.org._id, home: 'node-of-the-shop', epoch: 1, state: 'active', since: new Date() } as any)
     forgetAllHomes()
-    expect(await rolloutPage(w.orgId, V, true)).toEqual({ offered: V, rollouts: [] })
+    expect(await rolloutPage(w.orgId, V, true)).toEqual({ offered: V, cloud: true, rollouts: [] })
     expect((await w.call(`/${V}/stop`, {})).status).toBe(409)
     expect(await DesktopRollout.countDocuments()).toBe(0)
   })
@@ -216,7 +216,7 @@ describe('#1494: Stop and Release again act on the rollout as it is', () => {
   it('the page has words, in every language, for each refusal it can get and for the card', async () => {
     for (const lang of ['bg', 'en', 'de', 'mk']) {
       const words = (await import(`../../../ui-shared/src/locales/${lang}.json`)).default.desktops.rollout
-      for (const text of [words.refusal.rollout_changed, words.refusal.rollout_not_found, words.alreadyStopped, words.onOffer, words.behind]) expect(text).toMatch(/\S+ \S+/)
+      for (const text of [words.refusal.rollout_changed, words.refusal.rollout_not_found, words.alreadyStopped, words.onOffer, words.openCloud, words.behind]) expect(text).toMatch(/\S+ \S+/)
       expect(words.behind).toContain('{count}')
     }
   })
@@ -244,5 +244,46 @@ describe('#1494: Stop and Release again act on the rollout as it is', () => {
     expect((await release(w2)).status).toBe(200)
     await crash(w2, w2.tills[0], zoneOff)
     expect((await record(w2)).state).toBe('open')
+  })
+
+  it('#1507: a report 25 hours before the record is no moment: after a release it is a new crash loop, and stops again', async () => {
+    const w = await cloud('1.2.2')
+    const made = await DesktopRollout.create({ orgId: w.org._id, version: V })
+    const at = new Date(made.createdAt.getTime() - 25 * 60 * 60_000)
+    await crash(w, w.tills[0], at)
+    expect((await record(w)).crashes[0].at).toBeUndefined()
+    expect((await w.call(`/${V}/release`, { rev: (await record(w)).rev })).status).toBe(200)
+    await crash(w, w.tills[0], at)
+    expect((await record(w)).state).toBe('stopped')
+  })
+
+  it('#1507: Stop and Release again touch their own org\'s record only, whichever was made first', async () => {
+    const orgs = [await cloud('1.2.2'), await cloud('1.2.2')]
+    for (const w of orgs) await DesktopRollout.create({ orgId: w.org._id, version: V })
+    for (const [mine, other] of [[orgs[0], orgs[1]], [orgs[1], orgs[0]]]) {
+      const before = await record(other)
+      expect((await mine.call(`/${V}/stop`, {})).body).toEqual({ ok: true, stopped: true })
+      expect(await record(other)).toEqual(before)
+      expect([await readStop(mine.orgId, V), await readStop(other.orgId, V)]).toEqual(['stopped', 'open'])
+
+      // Both stopped, at the same `rev`: the release of one leaves the other stopped.
+      expect((await other.call(`/${V}/stop`, {})).status).toBe(200)
+      const stopped = await record(other)
+      expect((await record(mine)).rev).toBe(stopped.rev)
+      expect((await mine.call(`/${V}/release`, { rev: stopped.rev })).status).toBe(200)
+      expect(await record(other)).toEqual(stopped)
+      expect([await readStop(mine.orgId, V), await readStop(other.orgId, V)]).toEqual(['open', 'stopped'])
+      expect((await other.call(`/${V}/release`, { rev: stopped.rev })).status).toBe(200)
+    }
+  })
+
+  it('#1507: a first till named changes the rollout: Release again from a page read before it is refused', async () => {
+    const w = await cloud('1.2.2')
+    await w.call(`/${V}/stop`, {})
+    const { rev } = await record(w)
+    expect((await w.call(`/${V}/first`, { desktopId: String(w.tills[0]._id) })).status).toBe(200)
+    expect((await record(w)).rev).toBe(rev + 1)
+    expect(await w.call(`/${V}/release`, { rev })).toMatchObject({ status: 409, body: { code: 'rollout_changed' } })
+    expect((await record(w)).state).toBe('stopped')
   })
 })

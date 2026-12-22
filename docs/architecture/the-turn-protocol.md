@@ -232,6 +232,11 @@ The answer's `turn` field: `{ "step", "turn", "ack": true|false, "acted": true|f
     clock of the write);
   - `installing` while the turn is at `confirmed` not sealed, at `asked` not asked at its start, or at `started`,
     `failed` or `going_back`;
+  - `installing` of a version whose rollout was stopped after the yes (#1507), on the cloud and on an org's own server:
+    the turn ends with this answer, so the hub refuses nothing of the till from then, and the tills that wait are told. The
+    shell does as at every `ack: false`: no installer, and its `give_back` (`ack: true, acted: false`) ends its own
+    refusal. Its next ask is answered `stopped`. An `installing` acknowledged before the stop stays so: said again it is
+    `ack: true, acted: false`, and an install that may be running is never told to stop;
   - any word, `installing` or another, when the record changed under every try (4), or on a server that is not the
     org's home (`home_elsewhere`): say it again on the next report.
   A report answered without a `turn` field (a 503 `report_not_kept`, or any answer but 200) did not acknowledge its
@@ -384,10 +389,12 @@ No shell needs a change for it: 0.1.16 to 0.1.18 send all of this.
   an earlier turn from then, as above. It lifts no `printer_unproven` either (#1476 mend 2): the till whose turn ended
   did not pass, so its device's proof counts for no other till.
 - **Stop** (the Desktops page; not the shell's): no till takes the version in this shop until *Release again*, or until a
-  newer version is offered. The till that holds the turn keeps it to its end. Of the version offered, *Stop* needs no
-  record and makes it (#1506). So on the cloud, where a till that installs makes none, the page shows a card of the
-  version offered before anything failed, as long as an active till does not run it, or a newer one, yet; showing it
-  writes nothing. With no version offered, or every active till on it, there is nothing to stop and no such card; once
+  newer version is offered. A till whose `installing` was acknowledged keeps the turn to its end; one that has its yes and
+  has not said `installing` yet installs nothing (`stopped` at its second question; `ack: false` to its `installing`,
+  section 4, #1507). Of the version offered, *Stop* needs no record and makes it (#1506). So on the cloud, where a till
+  that installs under `no_turn` or from its manifest makes none (only an ask at the shell's start does, which no shell
+  makes yet), the page shows a card of the version offered before anything failed, as long as an active till does not run
+  it, or a newer one, yet; showing it writes nothing. With no version offered, or every active till on it, there is nothing to stop and no such card; once
   there is a record its card stays, whatever the tills run. A stop on the cloud reaches no till past its `no_turn` or its
   manifest: with no turn held, that install is under way.
 - **Release again** (the same page): the version may be taken again, and the tills that failed it may ask again. It
@@ -625,6 +632,9 @@ again (#1434 mend 3).
 - **The record is the home's** (class N): after an org moves home its stopped rollouts and its refusals kept for a till
   gone on without stay on the home it left. A till still registered on the home it left is held back by a rollout stopped
   there, and *Release again* is refused there, until a newer version is offered (#1501 on the cloud, as on a server).
+- **A stop on an org's own server does not bind lgrai.app** (#1507): the record is never replicated, while the till's row is
+  mirrored there. A till told that its org moved, and not yet pointed at the org's server, still asks lgrai.app, and can get
+  from it a version stopped on the server. It ends once the till is pointed at the server, or lgrai.app offers another version.
 - **The printer's proof by the device needs a command after `started`** (#1476). The hub reads only what the device
   answers through its counted printer; the Eltrade's identity read right after a bridge registers goes around it,
   and a till's new shell refuses every command until its `started` is acknowledged. So a device till that, after its

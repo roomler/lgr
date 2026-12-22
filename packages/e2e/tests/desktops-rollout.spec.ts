@@ -31,7 +31,7 @@ const rollout = (over: Record<string, unknown> = {}) => ({
 })
 
 /** The page's reads answered here; every rollout action the page sends, kept, and answered by `act` where a test has one. */
-async function stub(page: Page, state: { rollout: Record<string, unknown>; offered?: string; more?: Record<string, unknown>[]; act?: () => { status?: number; json: unknown } }) {
+async function stub(page: Page, state: { rollout: Record<string, unknown>; offered?: string; cloud?: boolean; more?: Record<string, unknown>[]; act?: () => { status?: number; json: unknown } }) {
   const sent: string[] = []
   await page.route(/\/api\/org\/[^/]+\/desktops(\?.*)?$/, route => route.fulfill({
     json: { desktops: [desktop(TILL_A, 'TILL-A', null), desktop(TILL_B, 'TILL-B', 1), desktop(TILL_C, 'TILL-C', 3)], total: 3, page: 0, size: 25 },
@@ -39,7 +39,7 @@ async function stub(page: Page, state: { rollout: Record<string, unknown>; offer
   await page.route(/\/desktops\/till-states$/, route => route.fulfill({ json: { tills: [] } }))
   await page.route(/\/desktops\/rollout(\/.*)?$/, async route => {
     const req: Request = route.request()
-    if (req.method() === 'GET') return route.fulfill({ json: { offered: state.offered ?? '1.2.3', rollouts: [state.rollout, ...(state.more ?? [])] } })
+    if (req.method() === 'GET') return route.fulfill({ json: { offered: state.offered ?? '1.2.3', ...(state.cloud === undefined ? {} : { cloud: state.cloud }), rollouts: [state.rollout, ...(state.more ?? [])] } })
     sent.push(`${req.method()} ${new URL(req.url()).pathname.replace(/^.*\/desktops\/rollout/, '')} ${req.postData() ?? ''}`)
     return route.fulfill(state.act?.() ?? { json: { ok: true } })
   })
@@ -106,6 +106,24 @@ test.describe('the Desktops page: the rollout of a version', () => {
     await expect(card.getByTestId('rollout-state')).toHaveText(/Stopped/)
     await expect(card.getByTestId('rollout-behind')).toHaveCount(0)
     await expect(card.getByTestId('rollout-release')).toBeVisible()
+  })
+
+  test('an open rollout says on the cloud that each till installs by itself, on an org\'s own server that they go one at a time (#1507)', async ({ page }) => {
+    await loginAsAdmin(page)
+    const state: Parameters<typeof stub>[1] = { rollout: rollout({ turn: null, firstTillId: null, waiting: [] }), cloud: true }
+    await stub(page, state)
+    const says = page.getByTestId('desktops-rollout').getByTestId('rollout-state')
+    await page.goto('/settings/desktops', { waitUntil: 'networkidle' })
+    await expect(says).toHaveText(/Each till installs it by itself/)
+    await expect(page.getByTestId('desktops-rollout')).not.toContainText('Passed')
+    await page.getByTestId('desktops-rollout').screenshot({ path: test.info().outputPath('cloud-card.png') })
+    // An own server, and a server from before this answer (it says nothing of the cloud).
+    for (const cloud of [false, undefined]) {
+      state.cloud = cloud
+      await page.reload({ waitUntil: 'networkidle' })
+      await expect(says).toHaveText(/Tills take it one at a time/)
+      await expect(page.getByTestId('desktops-rollout')).toContainText('Passed: 0')
+    }
   })
 
   test('Release again sends the rollout as the page read it; refused on another, it says so and reads again (#1494)', async ({ page }) => {

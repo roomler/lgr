@@ -169,6 +169,7 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
 - ⚠ **A till's failure writes a stop only through `stopFor`**: a stop that stands keeps who, when and why. An admin's
   *Stop* too (`state: 'open'` in its filter, #1494), and *Release again* wins only on the `rev` the page read: a new word
   of the page that clears what a till did sends the `rev` too. The page's card with no record (#1506) writes nothing.
+  A yes given before the stop gets no `ack: true` to its `installing` (#1507); one acknowledged before it always does.
 - ⚠ **A stop holds on the cloud too** (#1501, `till-turn-stop.ts#readStop`): `no_turn` and the cloud's manifest without
   `turn=1` both let a till install, so each reads the org's record first (`stopped`, 204). A new way for the cloud to hand
   out a version reads it too. Unread is `busy` or 503, never the version. An ask with `runs` = `version` stays `no_turn`:

@@ -123,7 +123,7 @@ export async function rolloutsOf(orgId: string, now = Date.now(), offered: strin
 
 /**
  * #1506: the card of the version on offer before the org has a record of it, on the cloud: a till that installs there
- * makes none, and an admin must be able to *Stop* the version before anything failed. A read: only *Stop* (or a first
+ * makes none (but an ask at the shell's start, which no shell makes yet), and an admin must be able to *Stop* the version before anything failed. A read: only *Stop* (or a first
  * till named, or a crash report) makes the record. None where there is nothing to stop: no active till, or each runs the
  * version, or a newer one, already. A till whose version cannot be read counts as one that does not. None either where
  * this server is not the org's home: its *Stop* would be refused.
@@ -143,13 +143,16 @@ async function offeredCard(orgId: string, version: string): Promise<RolloutView 
   }
 }
 
-/** What the Desktops page reads: the version on offer, the org's rollouts, and on the cloud the card above (#1506). */
-export async function rolloutPage(orgId: string, offered: string | null, cloud: boolean): Promise<{ offered: string | null; rollouts: RolloutView[] }> {
+/**
+ * What the Desktops page reads: the version on offer, the org's rollouts, and on the cloud the card above (#1506).
+ * `cloud` (#1507): each till installs by itself there, so the page does not say that they go one at a time.
+ */
+export async function rolloutPage(orgId: string, offered: string | null, cloud: boolean): Promise<{ offered: string | null; cloud: boolean; rollouts: RolloutView[] }> {
   // An org's own server makes the record at a till's first ask: its page stays as it is.
-  if (!cloud || !offered) return { offered, rollouts: await rolloutsOf(orgId) }
+  if (!cloud || !offered) return { offered, cloud, rollouts: await rolloutsOf(orgId) }
   const rollouts = await rolloutsOf(orgId, Date.now(), offered)
   const card = rollouts.some(r => r.version === offered) ? null : await offeredCard(orgId, offered)
-  return { offered, rollouts: card ? [card, ...rollouts] : rollouts }
+  return { offered, cloud, rollouts: card ? [card, ...rollouts] : rollouts }
 }
 
 export class RolloutError extends Error {
@@ -166,7 +169,8 @@ async function existing(orgId: string, version: string): Promise<IDesktopRollout
 }
 
 /**
- * *Stop*: no till takes the version in this shop until *Release again*. The holder keeps its turn to its end.
+ * *Stop*: no till takes the version in this shop until *Release again*. A holder whose install began keeps its turn to its
+ * end; one not there yet is told at its next word (`stopped`, or `installing` not acknowledged: #1507).
  *
  * #1506: the version on offer (`offered`) needs no record: *Stop* makes it, as a crash report or a first till named does
  * (`recordOf`: of several at the same moment one makes it, and all write on it). #1494: a stop that stands is not
