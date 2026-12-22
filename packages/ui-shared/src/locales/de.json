@@ -2090,6 +2090,11 @@
     "inventorySettings": "Bestandseinstellungen",
     "costingMethodOrgHint": "Standard-Bewertungsmethode für neue Produkte",
     "allowNegativeStock": "Negativbestand erlauben",
+    "typedLines": {
+      "title": "Verkaufsbelege",
+      "allow": "Zeilen ohne Artikel erlauben",
+      "hint": "Ein: eine Zeile einer Rechnung, eines Angebots, einer Proforma, einer Gut- oder Lastschrift oder eines Barverkaufs darf eine eingegebene Beschreibung ohne Artikel tragen; ihr Preis ist dann Sache einer Rolle mit manuellem Preis. Aus: jede Zeile muss ein Artikel des Katalogs sein, für jede Rolle."
+    },
     "subscription": "Abonnement",
     "plan": "Plan",
     "validUntil": "Gültig bis",
@@ -3826,7 +3831,13 @@
       "notIssued": "sie betrifft vielleicht Ware, die ein Warenausgang schon geliefert hat, und die Frage blieb unbeantwortet"
     },
     "lineRefusal": {
-      "short": "Nicht genug Bestand: {available} verfügbar, {requested} benötigt"
+      "short": "Nicht genug Bestand: {available} verfügbar, {requested} benötigt",
+      "empty": "Leere Zeile: Artikel wählen oder Beschreibung eingeben, oder die Zeile löschen",
+      "zeroQuantity": "Die Menge darf nicht 0 sein",
+      "zeroPrice": "Der Einzelpreis darf nicht 0 sein",
+      "noArticle": "Kein Artikel gewählt: diese Organisation nimmt nur Artikel ihres Katalogs. Artikel wählen oder die Zeile löschen",
+      "emptyArticle": "Leere Zeile: Artikel wählen oder die Zeile löschen",
+      "blocked": "Korrigieren oder löschen Sie die rot markierten Zeilen: {lines}"
     },
     "transfer": {
       "covered": "Gedeckt",

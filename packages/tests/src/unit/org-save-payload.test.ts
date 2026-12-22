@@ -115,6 +115,17 @@ describe('the body of the save', () => {
       .toEqual({ deliveryRequiredPaymentMethods: ['bank_transfer'] })
   })
 
+  it('sends the typed-line switch once it was stored or turned off, beside the delivery methods (#1485)', () => {
+    // A form built before #1485, and the default left as it is on an org that never set it: nothing.
+    expect(orgSavePayload(form()).settings.invoicing).toBeUndefined()
+    expect(orgSavePayload(form({ allowTypedLines: true, allowTypedLinesStored: null })).settings.invoicing).toBeUndefined()
+    // Turned off, or stored either way: sent.
+    expect(orgSavePayload(form({ allowTypedLines: false, allowTypedLinesStored: null })).settings.invoicing).toEqual({ allowTypedLines: false })
+    expect(orgSavePayload(form({ allowTypedLines: true, allowTypedLinesStored: false })).settings.invoicing).toEqual({ allowTypedLines: true })
+    expect(orgSavePayload(form({ allowTypedLines: false, allowTypedLinesStored: false, deliveryRequiredPaymentMethods: ['card'] })).settings.invoicing)
+      .toEqual({ deliveryRequiredPaymentMethods: ['card'], allowTypedLines: false })
+  })
+
   it('sends the automatic close\'s time only when it is one (FR-9.11): a cleared field never fails the whole save', () => {
     expect(orgSavePayload(form({ autoCloseEnabled: true, autoCloseTime: '22:15' })).settings.cashRegister.autoClose).toEqual({ enabled: true, time: '22:15' })
     for (const cleared of ['', '7:5', '24:00', undefined as unknown as string]) {

@@ -7,14 +7,17 @@ import { ref, computed, watch } from 'vue'
 import { printDeliveryReceipt as printDeliveryReceiptOf } from '../../../api/documents'
 import { createIdempotentAction } from 'ui-shared/composables/idempotency'
 import { receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
-import { useDocumentIssue } from '../../useDocumentIssue'
+import { isLineRefusal } from 'config/zero-lines'
+import { useDocumentIssue, type IssueOutcome } from '../../useDocumentIssue'
 import { shortageMatches, shortageQuantity, type LineShortage } from '../../document-issue'
 import type { FormState } from './state'
 import type { FormLoad } from './load'
+import type { FormLineChecks } from './line-checks'
 
-export function useFormIssue(s: FormState, load: FormLoad) {
+export function useFormIssue(s: FormState, load: FormLoad, checks: FormLineChecks) {
   const { config, t, route, showSuccess, showError, form, invoiceData } = s
   const { loadDocument } = load
+  const { refusedByServer } = checks
 
   // ── issue (FR-22.17 / .18) ──
   // FR-22.61b: an invoice the question linked to its stock note is another document than the form holds: read again.
@@ -42,6 +45,30 @@ export function useFormIssue(s: FormState, load: FormLoad) {
     return hit ? t('invoicing.lineRefusal.short', { available: hit.shortage.available, requested: hit.shortage.requested }) : ''
   }
   const receiptTakesPayment = issuer.lastReceiptTakesPayment
+
+  // ── a refused issue, on the form ──
+  /** The draft as stored, with the reason on it; one about its lines (#1485) is said on them, in place of the server's words. */
+  async function showRefusedIssue() {
+    await loadDocument()
+    if (refusedByServer(issuer.lastRefusal.value)) issueError.value = ''
+  }
+  /**
+   * An answer to a dialog in front of `/send` (the transfers, the stock notes), which issues the document itself: refused
+   * for its lines, the form shows it as it does when no dialog was asked.
+   */
+  function dialogAnswer<A extends unknown[]>(issue: (...args: A) => Promise<IssueOutcome>) {
+    return async (...args: A): Promise<void> => {
+      const outcome = await issue(...args)
+      if (outcome === 'failed' && isLineRefusal(issuer.lastRefusal.value)) await showRefusedIssue()
+    }
+  }
+  const dialogAnswers = {
+    confirmTransfers: dialogAnswer(issuer.confirmTransfers),
+    // #1240: the org allows negative stock: issue without the transfer the dialog offered.
+    issueWithoutTransfers: dialogAnswer(issuer.issueWithoutTransfers),
+    issueDespiteOverlap: dialogAnswer(issuer.issueDespiteOverlap),
+    overlapLinked: dialogAnswer(issuer.overlapLinked),
+  }
 
   // ── a payment on the document (FR-23) ──
   const paymentDialog = ref(false)
@@ -84,7 +111,7 @@ export function useFormIssue(s: FormState, load: FormLoad) {
   return {
     issuer, issuing, issuingWithPrint, issueError, receiptError, lineRefusalOf, receiptTakesPayment,
     paymentDialog, payableDoc, onPaymentRecorded, deliveryReceiptDue, receiptInDoubt, paymentReceipts,
-    printingReceipt, printDeliveryReceipt,
+    printingReceipt, printDeliveryReceipt, showRefusedIssue, dialogAnswers,
   }
 }
 

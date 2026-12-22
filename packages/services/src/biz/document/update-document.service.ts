@@ -1,6 +1,7 @@
 import { inDeliveryScope } from 'config/deliveries'
 import { linesForEdit, refreshDeliveryStateNow } from '../deliveries/delivery.service.js'
 import { cashSaleLineAmounts } from 'config/line-amounts'
+import { articlesAsStored, lineRuleRefusal } from './line-rules.js'
 import { Invoice } from 'db/models'
 import { getRepos } from '../../context.js'
 import { grantOf } from '../access/evaluate.js'
@@ -58,6 +59,7 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
 
   // Sanitize empty string IDs to undefined
   if (!body.contactId) body.contactId = undefined
+  articlesAsStored(body.lines)
 
   const existing: any = await r.invoices.findOne({ id, orgId })
   if (!existing) return refuse(404, { message: 'Invoice not found' })
@@ -79,6 +81,25 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
   // FR-26.6: the order links it has are kept; without `orders` none is added or changed.
   const unlinked = orderLinkRefusal(user, body, existing)
   if (unlinked) return refuse(403, unlinked)
+  // Credit/debit notes must keep a valid related-invoice reference. Validate the
+  // EFFECTIVE values (body wins, existing fills the gaps) so a partial PUT can't
+  // silently clear or corrupt the link. Before the lines (#1485): a note of an invoice voided since is told that, not
+  // that the lines it took from it name no article.
+  const relErr = await validateRelatedInvoiceRef(orgId, {
+    type: existing.type,
+    direction: existing.direction,
+    contactId: body.contactId !== undefined ? body.contactId : existing.contactId,
+    relatedInvoiceId: body.relatedInvoiceId !== undefined ? body.relatedInvoiceId : existing.relatedInvoiceId,
+  })
+  if (relErr) return refuse(422, { message: relErr })
+
+  // #1485: a line at quantity 0 or unit price 0, or without an article where the org allows none, is refused on a
+  // document we issue (`./line-rules`); an invoice for a cash sale keeps the sale's lines, and a note may carry its
+  // invoice's as they were. A save that sends no lines changes none, and is not asked.
+  const lineRule = await lineRuleRefusal(orgId, {
+    ...existing, relatedInvoiceId: body.relatedInvoiceId !== undefined ? body.relatedInvoiceId : existing.relatedInvoiceId,
+  }, body.lines)
+  if (lineRule) return refuse(422, lineRule)
   // #724: a line price this session's role may not type is refused (FR-27 `sales-docs.manual-price`; the
   // document's own lines are not this save's figures), and an outgoing article line's unit is its article's.
   if (Array.isArray(body.lines)) {
@@ -147,17 +168,6 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
     )
     if (refErr) return refuse(422, { message: refErr })
   }
-
-  // Credit/debit notes must keep a valid related-invoice reference. Validate the
-  // EFFECTIVE values (body wins, existing fills the gaps) so a partial PUT can't
-  // silently clear or corrupt the link.
-  const relErr = await validateRelatedInvoiceRef(orgId, {
-    type: existing.type,
-    direction: existing.direction,
-    contactId: body.contactId !== undefined ? body.contactId : existing.contactId,
-    relatedInvoiceId: body.relatedInvoiceId !== undefined ? body.relatedInvoiceId : existing.relatedInvoiceId,
-  })
-  if (relErr) return refuse(422, { message: relErr })
 
   // A document keeps the party it was made out to, whatever became of the contact since; a party the edit brings in
   // may not be a deactivated contact (`inactive-contact.ts`).

@@ -106,6 +106,9 @@ export async function validateReservationLineRefs(
   return null
 }
 
+/** Whether an invoice stands to be corrected by a note: issued, and neither voided nor cancelled. */
+export const isCorrectable = (invoice: { status?: string }): boolean => !['draft', 'voided', 'cancelled'].includes(String(invoice.status))
+
 /**
  * Credit/debit notes must reference the issued invoice they correct (FR-01). Validates the
  * effective (post-update) type/direction/contact/relatedInvoiceId combination and returns an
@@ -119,8 +122,8 @@ export async function validateRelatedInvoiceRef(
   const kind = doc.type === 'credit_note' ? 'credit' : 'debit'
   if (!doc.relatedInvoiceId) return `Related invoice is required for ${kind} notes`
 
-  const r = getRepos()
-  const related: any = await r.invoices.findOne({ id: doc.relatedInvoiceId, orgId })
+  // An id that is none at all (a client's own text) is an invoice not found, as one of another org is.
+  const related: any = await getRepos().invoices.findByIdInOrg(String(doc.relatedInvoiceId), orgId)
   if (!related) return 'Related invoice not found'
   if (related.type !== 'invoice') {
     return `Related document ${related.invoiceNumber} is not an invoice — ${kind} notes must reference an invoice`
@@ -128,7 +131,7 @@ export async function validateRelatedInvoiceRef(
   if (doc.direction && related.direction !== doc.direction) {
     return `Related invoice ${related.invoiceNumber} is a ${related.direction === 'incoming' ? 'purchase' : 'sales'} document — pick one from the same side`
   }
-  if (['draft', 'voided', 'cancelled'].includes(related.status)) {
+  if (!isCorrectable(related)) {
     return `Related invoice ${related.invoiceNumber} is ${related.status} — only issued invoices can be corrected`
   }
   if (doc.contactId && related.contactId && String(related.contactId) !== String(doc.contactId)) {

@@ -45,6 +45,7 @@
     "./report-filters": "./src/report-filters.ts",
     "./document-lookup": "./src/document-lookup.ts",
     "./document-party": "./src/document-party.ts",
+    "./zero-lines": "./src/zero-lines.ts",
     "./audit-search": "./src/audit-search.ts",
     "./audit-kinds": "./src/audit-kinds.ts",
     "./audit-changes": "./src/audit-changes.ts",

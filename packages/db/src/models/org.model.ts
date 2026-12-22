@@ -168,6 +168,14 @@ export interface IOrg extends Document {
        * `['bank_transfer']` (`config/deliveries#deliveryRequiredMethodsOf`); an empty list names none.
        */
       deliveryRequiredPaymentMethods?: string[]
+      /**
+       * #1485 (owner, 2026-12-21): whether a sales document (an invoice, an offer, a proforma, a credit or a debit
+       * note, a cash sale) may carry a line without an article, a description typed in. UNSET reads as YES, what every
+       * org did before (`config/zero-lines#typedLinesAllowedOf`); `false` refuses such a line for every role, the
+       * Administrator's too (regal-pz and regal-sf, migration 0036). Where it is allowed, a typed line's price is still
+       * `sales-docs.manual-price`'s to give.
+       */
+      allowTypedLines?: boolean
     }
     /**
      * FR-27 (#529): which model decided access, as last switched (`legacy`, `shadow`, `roles`). Read by nothing since
@@ -366,6 +374,8 @@ const orgSchema = new Schema<IOrg>(
       // org that never chose, where unset means the default (`['bank_transfer']`).
       invoicing: {
         deliveryRequiredPaymentMethods: { type: [String], default: undefined },
+        // #1485. No default: unset is "allowed", so no org needs a backfill and a lean read sees what was chosen.
+        allowTypedLines: Boolean,
       },
       // FR-27: unset is `legacy`.
       access: {

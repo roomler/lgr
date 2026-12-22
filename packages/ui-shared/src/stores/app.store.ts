@@ -63,7 +63,7 @@ export interface OrgClientSettings {
   taxConfig?: { vatEnabled?: boolean; defaultVatRate?: number; vatRates?: { name: string; rate: number }[]; taxIdLabel?: string }
   cashRegister?: { requireConnectedDevice?: boolean }
   /** FR-35 R6: the payment methods whose documents must be delivered; unset reads `['bank_transfer']` (`config/deliveries`). */
-  invoicing?: { deliveryRequiredPaymentMethods?: string[] }
+  invoicing?: { deliveryRequiredPaymentMethods?: string[]; /** #1485: unset is allowed (`config/zero-lines`). */ allowTypedLines?: boolean }
   timezone?: string
 }
 
