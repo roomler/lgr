@@ -186,6 +186,8 @@
                   <span v-if="r.analyzed === false" class="text-grey">{{ r.hasText ? $t('files.review.notAnalyzedText') : $t('files.review.notAnalyzed') }}</span>
                   <v-chip v-if="r.duplicate" size="x-small" color="orange" label class="mr-1 mb-1">{{ $t('files.review.duplicate') }}</v-chip>
                   <v-chip v-if="r.draftSource === 'parsed'" size="x-small" color="primary" label class="mr-1 mb-1" :title="$t('files.review.parsedHint')">{{ $t('files.review.parsed') }}</v-chip>
+                  <DocReadFrom :from="r.readFrom" class="mr-1 mb-1" />
+                  <DocArithmetic :mismatches="r.arithmetic" />
                   <div v-for="(w, i) in r.warnings" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ w }}</div>
                 </td>
               </tr>
@@ -439,6 +441,8 @@ import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { reportError } from 'ui-shared/composables/report-error'
 import { downloadAsSession } from 'ui-shared/composables/useSessionDownload'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
+import DocArithmetic from 'ui-shared/components/doc-import/DocArithmetic.vue'
+import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
 import { useAppStore } from '../store/app.store'
 
@@ -605,7 +609,7 @@ const reviewCounts = computed(() => ({
   // that carry no analysis yet and for ones already booked — not only the commit candidates.
   pending: analyzeResults.value.filter((r) => r.analyzed === false && r.status !== 'committed').length,
   done: analyzeResults.value.filter((r) => r.status === 'committed').length,
-  warn: analyzeResults.value.filter((r) => (r.warnings?.length || 0) > 0 || r.unmatched > 0).length,
+  warn: analyzeResults.value.filter((r) => (r.warnings?.length || 0) > 0 || (r.arithmetic?.length || 0) > 0 || r.unmatched > 0).length,
   dup: analyzeResults.value.filter((r) => r.duplicate).length,
   err: analyzeResults.value.filter((r) => r.error).length,
 }))
@@ -688,12 +692,13 @@ async function processSelected() {
 function openReview(results: any[]) {
   analyzeResults.value = results
   // Pre-select only what is genuinely clean. The server withholds its recommendation from any
-  // document carrying a blocking warning, however well its lines matched.
+  // document carrying a blocking warning, or figures that do not add up, however well its lines matched.
   commitSel.clear()
   expandedDocs.clear()
   analyzeResults.value.forEach((r) => { if (r.recommended) commitSel.add(r.docFileId) })
-  // Anything needing attention opens already expanded — that is the point of the review step.
-  analyzeResults.value.forEach((r) => { if (r.hasBlocking || r.unmatched) expandedDocs.add(r.docFileId) })
+  // Anything needing attention opens already expanded — that is the point of the review step. A scan does
+  // too: its quantities and prices are what a person has to compare before the commit (#1530).
+  analyzeResults.value.forEach((r) => { if (r.hasBlocking || r.unmatched || r.readFrom === 'scan' || r.readFrom === 'unknown') expandedDocs.add(r.docFileId) })
   reviewOpen.value = true
 }
 

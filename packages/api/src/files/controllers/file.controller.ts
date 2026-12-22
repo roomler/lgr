@@ -378,10 +378,11 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const task = await startJob(orgId, user!.id, 'files-analyze', { docFileId: id })
       void (async () => {
         try {
-          const { target, analyzed } = await analyzeDocFile(orgId, user!.id, id)
+          const { target, analyzed, readFrom } = await analyzeDocFile(orgId, user!.id, id)
           await completeJob(task.id, {
             target, docKind: analyzed.docKind, direction: (analyzed as any).direction, uncertain: (analyzed as any).uncertain,
             duplicate: analyzed.duplicate, validation: (analyzed as any).validation,
+            arithmetic: analyzed.arithmetic ?? [], readFrom,
             lines: analyzed.diagnostics?.perLine || [], warnings: analyzed.diagnostics?.warnings || [],
             error: (analyzed as any).error, mapped: analyzed.mapped, extraMovements: (analyzed as any).extraMovements,
           })

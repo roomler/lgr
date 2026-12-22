@@ -4996,6 +4996,20 @@
     "emptyHint": "Number sequences appear here once you create your first document."
   },
   "docImport": {
+    "readFrom": {
+      "scan": "Read from a scan",
+      "scanHint": "The text was recognised from an image, so a digit may be wrong. Compare the quantities and prices with the document.",
+      "unknown": "May be a scan",
+      "unknownHint": "This document was read before LGR recorded whether it is a scan. Compare the quantities and prices with the document.",
+      "native": "Text from the file"
+    },
+    "arithmetic": {
+      "title": "The figures do not add up",
+      "line": "Line {line}, {text}: {quantity} × {price} = {expected}, but the document says {stated} (difference {difference})",
+      "net": "The lines add up to {expected}, but the net total is {stated} (difference {difference})",
+      "vat": "The VAT comes to {expected}, but the document says {stated} (difference {difference})",
+      "total": "Net plus VAT is {expected}, but the total is {stated} (difference {difference})"
+    },
     "importBtn": "Import",
     "importFile": "Import from file",
     "titleBatch": "Import documents",

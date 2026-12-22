@@ -2,7 +2,8 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestProduct, createTestWarehouse, createTestUser } from '../helpers/factories'
 import { DocFile, Invoice, StockLevel } from 'db/models'
-import { analyzeDocFilesBatch, commitDocFilesBatch, storedAnalyses } from 'services/biz/files/doc-pipeline.service'
+import { analyzeDocFile, analyzeDocFilesBatch, commitDocFilesBatch, storedAnalyses } from 'services/biz/files/doc-pipeline.service'
+import { config } from 'config'
 import ExcelJS from 'exceljs'
 import { uploadPath, useTempUploadDir } from '../helpers/upload-path'
 import { join } from 'path'
@@ -429,5 +430,73 @@ describe('Files — batch analyze + commit', () => {
     // The warning survives a plain read-back of the stored review, not just this return value.
     const [back] = await storedAnalyses(orgId, { docFileIds: [String(inside._id)] })
     expect((back as any).warnings.join(' ')).toContain('VERIFY before committing')
+  })
+})
+
+/**
+ * #1530: a document the model reads. The sidecar is a stub on a port of its own: its `/extract` says whether
+ * the text came from a scan, its `/draft` answers with what the "model" read.
+ */
+describe('a review says what does not add up, and what was read from a scan (#1530)', () => {
+  const serverUrl = config.ocr.serverUrl
+  let stub: ReturnType<typeof Bun.serve>
+  let method: 'native' | 'tesseract' = 'tesseract'
+  let line: Record<string, unknown> = {}
+  beforeAll(() => {
+    stub = Bun.serve({
+      port: 0, hostname: '127.0.0.1',
+      fetch: (req) => req.url.endsWith('/extract')
+        ? Response.json({ text: 'ФАКТУРА 3000709001 10.10.2026 БОЛТ', method, pages: 1 })
+        : Response.json({
+            extraction: { document_number: '3000709001', issue_date: '2026-10-10', currency: 'EUR', supplier: {}, customer: { name: 'Клиент ЕООД' }, line_items: [line], net_total: 42, vat_total: 8.4, gross_total: 50.4 },
+            validation: { status: 'valid', checks: [] }, model: 'stub', engine: 'stub',
+          }),
+    })
+    config.ocr.serverUrl = `http://127.0.0.1:${stub.port}`
+  })
+  afterAll(() => { config.ocr.serverUrl = serverUrl; stub.stop(true) })
+
+  async function invoicePdf() {
+    const org = await createTestOrg(), user = await createTestUser(org._id as any)
+    await createTestWarehouse(org._id as any)
+    await createTestProduct(org._id as any, { name: 'БОЛТ' } as any)
+    const doc = await makeInvoiceDoc(org, user, '3000709001', '2026-10-10', [['БОЛТ', 1]])
+    await DocFile.updateOne({ _id: doc._id }, { $unset: { extractedText: 1 } })
+    return { orgId: String(org._id), userId: String(user._id), id: String(doc._id) }
+  }
+
+  it('withholds a document whose line does not add up, names the figure, and still commits it when asked', async () => {
+    method = 'native'
+    line = { description: 'БОЛТ', quantity: 21, unit_price: 3.5, vat_rate: 20, total: 42 }
+    const { orgId, userId, id } = await invoicePdf()
+    const [r]: any[] = await analyzeDocFilesBatch(orgId, userId, [id])
+    expect(r).toMatchObject({ matched: 1, total: 1, recommended: false, hasBlocking: true, committable: true, readFrom: 'text' })
+    expect(r.arithmetic).toEqual([{ figure: 'line', line: 1, text: 'БОЛТ', quantity: 21, unitPrice: 3.5, expected: 73.5, stated: 42 }])
+    expect(r.lines[0].severity).toBe('error')
+    const [again]: any[] = await storedAnalyses(orgId, { docFileIds: [id] })
+    expect(again).toMatchObject({ recommended: false, arithmetic: r.arithmetic })
+    const [done] = await commitDocFilesBatch(orgId, userId, [id])
+    expect(done).toMatchObject({ ok: true })
+  })
+
+  it('marks a scan, in the batch and alone, and still recommends it when it adds up', async () => {
+    method = 'tesseract'
+    line = { description: 'БОЛТ', quantity: 12, unit_price: 3.5, vat_rate: 20, total: 42 }
+    const { orgId, userId, id } = await invoicePdf()
+    const [r]: any[] = await analyzeDocFilesBatch(orgId, userId, [id])
+    expect(r).toMatchObject({ readFrom: 'scan', recommended: true, arithmetic: [] })
+    expect(r.lines[0]).toMatchObject({ quantity: 12, unitPrice: 3.5 })
+    expect((await storedAnalyses(orgId, { docFileIds: [id] }))[0]).toMatchObject({ readFrom: 'scan' })
+    expect((await analyzeDocFile(orgId, userId, id)).readFrom).toBe('scan')
+  })
+
+  it('says so when a document was read before that was recorded', async () => {
+    method = 'native'
+    const { orgId, userId, id } = await invoicePdf()
+    await analyzeDocFilesBatch(orgId, userId, [id])
+    await DocFile.updateOne({ _id: id }, { $unset: { extractMethod: 1, 'analysis.arithmetic': 1 } })
+    expect((await storedAnalyses(orgId, { docFileIds: [id] }))[0]).toMatchObject({ readFrom: 'unknown', recommended: true, arithmetic: [] })
+    await DocFile.updateOne({ _id: id }, { $set: { 'analysis.mapped.taxTotal': 3.4 } })
+    expect((await storedAnalyses(orgId, { docFileIds: [id] }))[0]).toMatchObject({ recommended: false, arithmetic: [{ figure: 'vat', expected: 8.4, stated: 3.4 }, { figure: 'total' }] })
   })
 })

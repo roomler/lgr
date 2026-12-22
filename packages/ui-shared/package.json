@@ -224,6 +224,8 @@
     "./session/switch-guards": "./src/session/switch-guards.ts",
     "./session/useOrgSession": "./src/session/useOrgSession.ts",
     "./composables/useOAuthProviders": "./src/composables/useOAuthProviders.ts",
+    "./components/doc-import/DocArithmetic.vue": "./src/components/doc-import/DocArithmetic.vue",
+    "./components/doc-import/DocReadFrom.vue": "./src/components/doc-import/DocReadFrom.vue",
     "./components/DocImportDialog": "./src/components/DocImportDialog.vue",
     "./components/DocImportDialog.vue": "./src/components/DocImportDialog.vue",
     "./composables/useDocImport": "./src/composables/useDocImport.ts",

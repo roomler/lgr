@@ -1,5 +1,8 @@
 <template>
-  <div v-if="rows.length" class="mb-3">
+  <div v-if="rows.length || doc.arithmetic?.length || doc.readFrom === 'scan'" class="mb-3">
+    <DocReadFrom :from="doc.readFrom" class="mb-1" />
+    <div v-if="doc.readFrom === 'scan'" class="text-body-2 text-warning mb-1">{{ $t('docImport.readFrom.scanHint') }}</div>
+    <DocArithmetic :mismatches="doc.arithmetic" class="text-body-2 mb-1" />
     <div v-for="(r, i) in rows" :key="i" class="text-body-2 mb-1" :class="r.severity === 'error' ? 'text-error' : 'text-warning'">
       <v-icon :icon="r.severity === 'error' ? 'mdi-close-circle-outline' : 'mdi-alert-outline'" size="x-small" class="mr-1" />
       {{ r.text }}
@@ -15,8 +18,13 @@
  */
 import { computed } from 'vue'
 import type { AnalyzedDoc } from '../../composables/useDocImport'
+import DocArithmetic from './DocArithmetic.vue'
+import DocReadFrom from './DocReadFrom.vue'
 
 const props = defineProps<{ doc: AnalyzedDoc }>()
+
+/** The reader's own arithmetic: `doc.arithmetic` says it, with an allowance for rounding. */
+const ARITHMETIC = /^(line_\d+_arithmetic|lines_sum_net|totals_net_vat_gross)$/
 
 const rows = computed(() => {
   const out: Array<{ text: string; severity: 'warning' | 'error' }> = []
@@ -24,7 +32,7 @@ const rows = computed(() => {
   if (d.duplicate) out.push({ text: `${d.duplicate.reason} (${d.duplicate.number})`, severity: 'warning' })
   for (const w of d.diagnostics?.warnings || []) out.push({ text: w, severity: 'warning' })
   for (const c of d.validation?.checks || []) {
-    if (c.status === 'fail') out.push({ text: `${c.check}: ${c.details}`, severity: 'error' })
+    if (c.status === 'fail' && !(d.arithmetic && ARITHMETIC.test(c.check))) out.push({ text: `${c.check}: ${c.details}`, severity: 'error' })
   }
   return out
 })

@@ -24,6 +24,20 @@ export interface ExtractedFile {
   error?: string
 }
 
+/** #1530: a scan, the PDF's own text layer, or read before that was recorded. */
+export type ReadFrom = 'scan' | 'text' | 'unknown'
+
+/** A figure that does not fit the others (`doc-import/arithmetic.ts`): `expected` from them, `stated` by the document. */
+export interface ArithmeticMismatch {
+  figure: 'line' | 'net' | 'vat' | 'total'
+  expected: number
+  stated: number
+  line?: number
+  text?: string
+  quantity?: number
+  unitPrice?: number
+}
+
 export interface LineDiagnostic {
   sourceText: string
   matched: boolean
@@ -39,6 +53,9 @@ export interface AnalyzedDoc {
   direction?: 'outgoing' | 'incoming'
   uncertain?: boolean
   validation?: { status: 'valid' | 'needs_review'; checks: any[] }
+  arithmetic?: ArithmeticMismatch[]
+  /** Set by the dialog, from the extraction step. */
+  readFrom?: ReadFrom
   duplicate?: { id: string; number: string; status?: string; reason: string }
   mapped?: any
   /** A correction books two movements from one document: the second ones (`doc-import/types.ts`). Sent back as read. */

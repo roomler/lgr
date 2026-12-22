@@ -112,12 +112,19 @@
           <v-alert v-else-if="current._analysis?.duplicate" type="warning" density="compact" variant="tonal" class="mb-2">
             {{ $t('files.reconcile.duplicate') }}
           </v-alert>
+          <v-alert v-if="current._analysis?.readFrom === 'scan' || current._analysis?.readFrom === 'unknown'" type="warning" density="compact" variant="tonal" class="mb-1">
+            <DocReadFrom :from="current._analysis.readFrom" class="mr-1" />
+            {{ $t(`docImport.readFrom.${current._analysis.readFrom}Hint`) }}
+          </v-alert>
+          <v-alert v-if="current._analysis?.arithmetic?.length" type="error" density="compact" variant="tonal" class="mb-1">
+            <DocArithmetic :mismatches="current._analysis.arithmetic" />
+          </v-alert>
           <v-alert v-for="(w, i) in (current._analysis?.warnings || [])" :key="i" type="warning" density="compact" variant="tonal" class="mb-1">{{ w }}</v-alert>
           <v-alert v-if="current._analysis?.error" type="error" density="compact" variant="tonal" class="mb-2">{{ current._analysis.error }}</v-alert>
 
           <v-table density="compact" class="mt-2">
             <thead><tr>
-              <th>#</th><th>{{ $t('files.reconcile.source') }}</th><th>{{ $t('files.reconcile.matched') }}</th><th class="text-right">{{ $t('files.reconcile.qty') }}</th>
+              <th>#</th><th>{{ $t('files.reconcile.source') }}</th><th>{{ $t('files.reconcile.matched') }}</th><th class="text-right">{{ $t('files.reconcile.qty') }}</th><th class="text-right">{{ $t('files.col.price') }}</th>
             </tr></thead>
             <tbody>
               <tr v-for="(l, i) in analysisLines" :key="i">
@@ -129,6 +136,7 @@
                   <span class="text-caption ml-1">{{ l.product }}</span>
                 </td>
                 <td class="text-right">{{ l.qty }}</td>
+                <td class="text-right">{{ l.price == null ? '—' : formatPrice(l.price, null, { grouping: false }) }}</td>
               </tr>
             </tbody>
           </v-table>
@@ -197,6 +205,9 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
+import { formatPrice } from 'ui-shared/format'
+import DocArithmetic from 'ui-shared/components/doc-import/DocArithmetic.vue'
+import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
 import { useAppStore } from '../store/app.store'
 
@@ -240,16 +251,19 @@ function canReconcile(item: any) {
 }
 
 /** A line of the analysed document, as the review table shows it. */
-interface AnalysisLine { source: string; matched: boolean; product: string; qty: number }
+interface AnalysisLine { source: string; matched: boolean; product: string; qty: number; price: number | null }
 const analysisLines = computed((): AnalysisLine[] => {
   const a = current.value?._analysis
   if (!a?.mapped?.lines) return []
   const per = a.lines || []
-  return a.mapped.lines.map((l: any, i: number) => ({
+  // Both halves of a split document: a correction books its outgoing lines as a second movement.
+  const lines = [...a.mapped.lines, ...(a.extraMovements || []).flatMap((m: any) => m?.lines || [])]
+  return lines.map((l: any, i: number) => ({
     source: l.sourceText || per[i]?.sourceText || l.productName,
     matched: per[i]?.matched ?? !!l.productId,
     product: l.productName || (per[i]?.candidateNew?.name ? `${t('files.reconcile.willCreate')}: ${per[i].candidateNew.name}` : '—'),
     qty: l.quantity,
+    price: l.unitPrice ?? l.unitCost ?? null,
   }))
 })
 const unmatchedCount = computed(() => analysisLines.value.filter((l: any) => !l.matched).length)

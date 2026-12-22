@@ -215,6 +215,7 @@ export async function storeDocument(
     // re-analyzed to exactly what it said before, the dedupe called it a duplicate, and the change
     // was invisible (stokrazp 3000619311: two line items renamed, 8000 units on the wrong products).
     existing.extractedText = undefined
+    existing.extractMethod = undefined
     existing.analysis = undefined
     existing.compareSummary = undefined
     // committedIds / markers / committedChecksum are deliberately KEPT: they record what this
@@ -484,7 +485,7 @@ export async function ocrDocument(orgId: string, userId: string, docFileId: stri
   const newType = refines ? kind : doc.docType
   await assignDateAfterOcr(orgId, docFileId, docDate, newType as DocType)
   const fresh = await DocFile.findOne({ orgId, _id: docFileId })
-  if (fresh) { fresh.extractedText = text.slice(0, 200000); fresh.status = 'extracted'; await fresh.save() }
+  if (fresh) { fresh.extractedText = text.slice(0, 200000); fresh.extractMethod = ext.method; fresh.status = 'extracted'; await fresh.save() }
   createAuditEntry({ orgId, userId, action: 'ocr', module: 'files', entityType: 'DocFile', entityId: docFileId, entityName: doc.originalName, changes: [{ field: 'docType', oldValue: doc.docType, newValue: newType }, { field: 'docDate', oldValue: doc.docDate, newValue: docDate }, { field: 'chars', oldValue: null, newValue: text.length }] })
   return { docFile: fresh || doc, skipped: false, method: ext.method, chars: text.length, docKind: kind, docDate }
 }

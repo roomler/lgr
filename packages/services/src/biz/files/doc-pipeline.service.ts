@@ -3,6 +3,7 @@ import { createAuditEntry } from '../audit-log.service.js'
 import { analyzeDocuments, profileForKind, type AnalyzeContext } from '../doc-import/analyze.js'
 import { commitDocuments } from '../doc-import/commit.js'
 import { applyDeliveredPrices } from '../doc-import/persist-movement.js'
+import { judgeStored } from '../doc-import/arithmetic.js'
 import { parseSpreadsheet } from '../doc-import/xlsx.js'
 import { mapWithConcurrency } from '../doc-import/ocr-client.js'
 import type { ImportTarget, DocKind } from '../doc-import/types.js'
@@ -138,7 +139,12 @@ async function buildAnalyzeItem(orgId: string, userId: string, doc: any): Promis
     item.deterministic = true   // the spreadsheet parsers never call the model either
   } else {
     let text = doc.extractedText
-    if (!text) { text = (await ocrDocument(orgId, userId, String(doc._id))).docFile.extractedText }
+    if (!text) {
+      const read = (await ocrDocument(orgId, userId, String(doc._id))).docFile
+      text = read.extractedText
+      // `ocrDocument` writes its own copy of the row; the review reads this one.
+      doc.extractMethod = read.extractMethod
+    }
     item.text = text
     item.profile = profileForKind(doc.docType as DocKind)
     // The filename prefix is authoritative for these PlusMinus exports; pass it as a fallback so a
@@ -159,12 +165,31 @@ async function buildAnalyzeItem(orgId: string, userId: string, doc: any): Promis
 function analysisRecord(target: ImportTarget, a: any, draftSource?: 'parsed' | 'llm') {
   return {
     target, draftSource, docKind: a.docKind, direction: a.direction, uncertain: a.uncertain,
-    duplicate: a.duplicate, validation: a.validation,
+    duplicate: a.duplicate, validation: a.validation, arithmetic: a.arithmetic,
     mapped: a.mapped, extraMovements: a.extraMovements, nothingToMove: a.nothingToMove,
     // A price-only разписка's whole payload. Dropping it here would make the commit a no-op again.
     priceOnly: a.priceOnly,
     diagnostics: a.diagnostics, error: a.error,
   }
+}
+
+/**
+ * #1530: where a document's text came from. `unknown`: it was read before that was recorded, so nobody
+ * can say it was not a scan. That is said only where it helps: not of a booked document, nor of one the layout
+ * parser took, which checked every figure against the document's own. A spreadsheet has no text to misread.
+ */
+export function readFrom(
+  doc: { originalName: string; extractMethod?: string; extractedText?: string; status?: string },
+  draftSource?: 'parsed' | 'llm',
+): 'scan' | 'text' | 'unknown' | null {
+  if (isXlsx(doc.originalName) || (!doc.extractMethod && !doc.extractedText)) return null
+  if (doc.extractMethod) return doc.extractMethod === 'tesseract' ? 'scan' : 'text'
+  return draftSource === 'parsed' || doc.status === 'committed' || doc.status === 'superseded' ? null : 'unknown'
+}
+
+/** The figures that do not add up: as judged by the analysis, or now, for one made before #1530. */
+export function arithmeticOf(doc: { extractedText?: string }, a: any) {
+  return (a?.arithmetic ?? (a ? judgeStored(a, doc.extractedText) : [])) as ReturnType<typeof judgeStored>
 }
 
 /**
@@ -202,10 +227,11 @@ function docSummary(doc: any, target: ImportTarget | null, a: any) {
   }
   /** A warning that quotes this line's text belongs to this line. */
   const BLOCKING = /VERIFY before committing/i
+  const arithmetic = arithmeticOf(doc, a)
   const lines = perLine.map((d: any, i: number) => {
     const m = mappedFor(d, i) || {}
     const mine = warnings.filter(w => d.sourceText && w.includes(`"${d.sourceText}"`))
-    const severity = mine.some(w => BLOCKING.test(w)) ? 'error' : (mine.length || !d.matched) ? 'warning' : 'ok'
+    const severity = (mine.some(w => BLOCKING.test(w)) || arithmetic.some(m => m.line === i + 1)) ? 'error' : (mine.length || !d.matched) ? 'warning' : 'ok'
     return {
       index: i,
       sourceText: d.sourceText,
@@ -219,21 +245,22 @@ function docSummary(doc: any, target: ImportTarget | null, a: any) {
       messages: mine,
     }
   })
-  const hasBlocking = !!error || warnings.some(w => BLOCKING.test(w)) || lines.some(l => l.severity === 'error')
+  const hasBlocking = !!error || arithmetic.length > 0 || warnings.some(w => BLOCKING.test(w)) || lines.some(l => l.severity === 'error')
   return {
     docFileId: String(doc._id), docNumber: doc.docNumber, docType: doc.docType, originalName: doc.originalName,
     docDate: doc.docDate, target, status: doc.status, version: doc.version, docKind: a?.docKind, direction: a?.direction,
     draftSource: a?.draftSource,
     matched, total: perLine.length, unmatched: perLine.length - matched,
     warnings, duplicate, committed: alreadyCommitted, uncertain: !!a?.uncertain, error,
-    lines, hasBlocking,
+    lines, hasBlocking, arithmetic, readFrom: readFrom(doc, a?.draftSource),
     // Booked, but from DIFFERENT bytes than the ones on disk now. Not a duplicate to shrug at — a
     // correction waiting to be applied, which only `reconcile` can do (commit would double-book).
     staleBooking: isStaleBooking(doc),
     committable: !!a?.mapped && !error && !alreadyCommitted,
     reconcilable: isStaleBooking(doc) && target === 'movement',
     // Pre-select only what is genuinely clean. Matching every line is not enough on its own: a
-    // document can match perfectly and still carry a "VERIFY before committing" quantity warning.
+    // document can match perfectly and still carry a "VERIFY before committing" quantity warning, or
+    // figures that do not add up (#1530).
     recommended: !!a?.mapped && !error && !duplicate && !alreadyCommitted && !hasBlocking
       && perLine.length > 0 && matched === perLine.length,
   }
@@ -258,7 +285,7 @@ export async function analyzeDocFile(orgId: string, userId: string, docFileId: s
   doc.status = 'analyzed'
   await doc.save()
   createAuditEntry({ orgId, userId, action: 'analyze', module: 'files', entityType: 'DocFile', entityId: docFileId, entityName: doc.originalName, changes: [{ field: 'target', oldValue: null, newValue: target }, { field: 'docKind', oldValue: null, newValue: analyzed.docKind }, { field: 'lines', oldValue: null, newValue: (analyzed.diagnostics?.perLine || []).length }] })
-  return { target, analyzed }
+  return { target, analyzed, readFrom: readFrom(doc, item.draft || item.deterministic ? 'parsed' : 'llm') }
 }
 
 /**
@@ -370,7 +397,7 @@ export async function analyzeDocFilesBatch(
   //
   // It only ever ADDS a warning. See `till-overlap.ts` for why it must not suppress the dispatch.
   const fresh: any[] = await DocFile.find({ orgId, _id: { $in: docs.map((d: any) => d._id) } } as any)
-    .select('docDate docType status version analysis committedIds committedTarget uploadedAt originalName docNumber extractedText')
+    .select('docDate docType status version analysis committedIds committedTarget uploadedAt originalName docNumber extractedText extractMethod')
     .lean()
   const tills = await tillDaysFor(orgId, fresh)
   for (const [i, r] of results.entries()) {

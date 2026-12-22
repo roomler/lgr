@@ -101,8 +101,9 @@
                     size="small"
                   />
                   {{ e.filename }}
-                  <v-chip v-if="e.method" size="x-small" class="ml-2" :color="e.method === 'native' ? 'info' : 'warning'">
-                    {{ e.method }}
+                  <DocReadFrom v-if="e.method === 'tesseract'" from="scan" class="ml-2" />
+                  <v-chip v-else-if="e.method" size="x-small" class="ml-2" color="info">
+                    {{ e.method === 'native' ? $t('docImport.readFrom.native') : e.method }}
                   </v-chip>
                   <span v-if="e.error" class="text-error text-caption ml-2">{{ e.error }}</span>
                   <span v-else class="text-caption text-medium-emphasis ml-2">
@@ -241,7 +242,7 @@
                       {{ $t('docImport.duplicate') }}
                     </v-chip>
                     <v-chip
-                      v-else-if="item.doc.validation?.status === 'needs_review' || item.doc.diagnostics.warnings.length"
+                      v-else-if="item.doc.arithmetic?.length || item.doc.validation?.status === 'needs_review' || item.doc.diagnostics.warnings.length"
                       size="x-small"
                       color="warning"
                       variant="tonal"
@@ -252,6 +253,7 @@
                     <v-chip v-else size="x-small" color="success" variant="tonal" prepend-icon="mdi-check">
                       {{ $t('docImport.ready') }}
                     </v-chip>
+                    <DocReadFrom :from="item.doc.readFrom" class="ml-1" />
                   </template>
                 </template>
                 <template #[`item.direction`]="{ item }">
@@ -372,6 +374,7 @@ import { useDocImport, MAX_IMPORT_FILES, type AnalyzedDoc, type ImportTarget } f
 import ProductPickerDialog from './ProductPickerDialog.vue'
 import DocWarnings from './doc-import/DocImportWarnings.vue'
 import LineReview from './doc-import/DocImportLines.vue'
+import DocReadFrom from './doc-import/DocReadFrom.vue'
 
 const props = withDefaults(defineProps<{
   modelValue: boolean
@@ -576,8 +579,13 @@ async function doAnalyze() {
       // The single-document flow must not invent a counterparty behind the user's back.
       { createMissingContact: props.mode === 'batch' },
     )
-    // Preselect everything that can be committed; duplicates and errors stay unchecked.
-    selectedIds.value = docs.filter(d => !d.error && !d.duplicate).map(d => d.fileId)
+    // The extraction step knows which texts came from an image; the analysis is given only the text.
+    const scans = new Set(extractedOk.value.filter(e => e.method === 'tesseract').map(e => e.fileId))
+    for (const d of docs) if (scans.has(d.fileId)) d.readFrom = 'scan'
+    // Preselect everything that can be committed; duplicates, errors and a document whose figures do not
+    // add up stay unchecked. That one, and a scan, open with their lines in sight (#1530).
+    selectedIds.value = docs.filter(d => !d.error && !d.duplicate && !d.arithmetic?.length).map(d => d.fileId)
+    expanded.value = docs.filter(d => d.mapped && (d.readFrom === 'scan' || d.arithmetic?.length)).map(d => d.fileId)
     setAllFields(true)
   } catch {
     step.value = 1

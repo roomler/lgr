@@ -235,6 +235,8 @@ export interface AnalyzedDoc {
   /** Direction/identity could not be established from the org's ЕИК — needs review. */
   uncertain?: boolean
   validation?: ValidationResult
+  /** #1530: the figures that do not add up (`arithmetic.ts`). Empty: they do. */
+  arithmetic?: import('./arithmetic.js').ArithmeticMismatch[]
   duplicate?: DuplicateHit
   mapped?: MappedInvoice | MappedMovement
   /**
