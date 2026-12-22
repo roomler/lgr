@@ -220,7 +220,7 @@ export interface HeldEntry {
   /** The entry's day in the org's zone, as every report reads it (#1452): what the banner shows. */
   day: string
   description: string
-  code: 'period_closed' | 'original_held'
+  code: 'period_closed' | 'original_held' | 'unbalanced'
   reason: string
   heldAt: Date
 }

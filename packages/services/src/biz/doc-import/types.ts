@@ -62,6 +62,8 @@ export interface DocumentExtraction {
   net_total?: number | null
   vat_total?: number | null
   gross_total?: number | null
+  /** A discount on the whole document, in percent, where its source states one (#1535). */
+  discount_percent?: number | null
   payment_terms?: string | null
   notes?: string | null
   // ── stock-note extras (absent on invoices) ──

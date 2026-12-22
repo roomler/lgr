@@ -16,6 +16,7 @@ import { Order, Org } from 'db/models'
 import { amountInWordsLocale, upsertAmountInWords } from 'config/amount-in-words'
 import { normalizeUomBg } from '../uom.utils.js'
 import { clean, detectDirection, num } from './detect.js'
+import { documentDiscount, spreadDiscount, vatOfLines } from './document-discount.js'
 import { matchContact, matchLines, partyAddressEntry, type ContactMatch, type ProductMatch } from './matching.js'
 import { parseNoteReference } from './detect.js'
 import {
@@ -188,21 +189,36 @@ export async function mapInvoiceExtraction(
   const lines: MappedInvoiceLine[] = []
   const perLine: LineDiagnostic[] = []
 
+  // #1535: a document without VAT, by its own figures, whose lines the reader left without a rate: they take 0 %, not 20.
+  const stated = (v: unknown) => (v != null ? num(v) : null)
+  const [docNet, docVat, docGross] = [stated(ext.net_total), stated(ext.vat_total), stated(ext.gross_total)]
+  const noVat = !docVat && docGross !== null && (docNet !== null ? Math.abs(docGross - docNet) < 0.005 : docVat === 0)
+  // The document's line value is NET, on the PDFs and in the PlusMinus API alike.
+  const figures = items.map(({ li }) => ({
+    net: li.total != null ? num(li.total) : +(num(li.quantity) * num(li.unit_price)).toFixed(2),
+    rate: li.vat_rate != null ? num(li.vat_rate) : noVat ? 0 : 20,
+  }))
+  const discount = documentDiscount({ lines: figures, net: docNet, vat: noVat ? 0 : docVat, gross: docGross, percent: ext.discount_percent, text: rawText })
+  if (discount) {
+    const nets = spreadDiscount(figures, discount.percent, docNet ?? +(docGross! - docVat!).toFixed(2))
+    figures.forEach((f, i) => { f.net = nets[i]! })
+    warnings.push(`the document's discount of ${+discount.percent.toFixed(2)} % is spread over its lines${discount.stated ? '' : ': it states none, but its lines are above its total by exactly that'}`)
+  }
+  const vats = discount ? vatOfLines(figures, noVat ? 0 : docVat) : figures.map(f => +((f.net * f.rate) / 100).toFixed(2))
+
   items.forEach(({ li, desc }, i) => {
     const match: ProductMatch | null = matches[i]
     const matchedBy = match?.matchedBy ?? null
     const qty = num(li.quantity)
     let price = num(li.unit_price)
-    const taxRate = li.vat_rate != null ? num(li.vat_rate) : 20
-    // The document's line value is NET, on the PDFs and in the PlusMinus API alike.
-    const net = li.total != null ? num(li.total) : +(qty * price).toFixed(2)
+    const { net, rate: taxRate } = figures[i]!
     // Legacy PDFs display the unit price rounded to 4 decimals but the line value is
     // exact (3000 × 0.0213 ≠ 64.00). Derive a price that reproduces it so
     // qty × unitPrice recomputations (form totals, payload) agree with the document.
-    if (li.total != null && qty > 0 && Math.abs(qty * price - net) > 0.001) {
+    if ((discount ? qty !== 0 : li.total != null && qty > 0) && Math.abs(qty * price - net) > 0.001) {
       price = +(net / qty).toFixed(6)
     }
-    const taxAmount = +((net * taxRate) / 100).toFixed(2)
+    const taxAmount = vats[i]!
     // ⚠ `lineTotal` is GROSS, as on every document LGR makes (#598): the net plus its VAT. It was the
     // net until migration 0023, and every reader takes it as gross. The net is `lineTotal − taxAmount`.
     const lineTotal = +(net + taxAmount).toFixed(2)
@@ -217,11 +233,13 @@ export async function mapInvoiceExtraction(
       // rounding residue so the parts' nets still sum to the document's line value.
       const parts = splitAcrossAllocations(orderLine, qty, opts.warehouseId)
       let remainingNet = net
+      let remainingTax = taxAmount
       parts.forEach((part, idx) => {
         const isLast = idx === parts.length - 1
         const partNet = isLast ? +remainingNet.toFixed(2) : +(part.quantity * price).toFixed(2)
         remainingNet -= partNet
-        const partTax = +((partNet * taxRate) / 100).toFixed(2)
+        const partTax = isLast ? +remainingTax.toFixed(2) : +((partNet * taxRate) / 100).toFixed(2)
+        remainingTax -= partTax
         lines.push({
           productId: match!.productId, description: displayDesc, quantity: part.quantity,
           unit, unitPrice: price, discount: 0, taxRate,

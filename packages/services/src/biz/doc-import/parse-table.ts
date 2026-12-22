@@ -19,6 +19,7 @@
  * not sum to the printed footer, it returns `null` and the caller falls back to the sidecar. It is
  * a fast path, never a second opinion.
  */
+import { spreadDiscount } from './document-discount.js'
 import type { DocKind, DocumentExtraction, DraftResult, ExtractedLineItem, Party, ValidationCheck } from './types.js'
 import { bgDateToIso } from './parse-text.js'
 
@@ -436,15 +437,9 @@ function settle(lines: ParsedTableLine[], footer: number | null, noTotals: boole
     const scaled = out.map(l => ({ ...l, total: l.total === null ? null : +(l.total * (1 - footerPercent / 100)).toFixed(2) }))
     const scaledSum = +scaled.reduce((s, l) => s + (l.total ?? 0), 0).toFixed(2)
     if (Math.abs(scaledSum - footer) <= slack + 0.005 * out.length) {
-      // Rounding each line to the cent leaves the set a cent or two off the document's own total.
-      // Put the residue on the largest line — it distorts that line least, and the invoice then
-      // bills exactly what the paper does, which a reconciliation will compare it against.
-      let residue = +(footer - scaledSum).toFixed(2)
-      const biggest = scaled.reduce((a, b) => (Math.abs(b.total ?? 0) > Math.abs(a.total ?? 0) ? b : a), scaled[0])
-      if (residue && biggest?.total !== null && biggest?.total !== undefined) {
-        biggest.total = +(biggest.total + residue).toFixed(2)
-        residue = 0
-      }
+      // To the cent, a cent of rounding on the largest line: the invoice then bills exactly what the paper does.
+      const nets = spreadDiscount(out.map(l => ({ net: l.total })), footerPercent, footer)
+      scaled.forEach((l, i) => { l.total = nets[i]! })
       out = scaled.map(l => ({
         ...l,
         unitPrice: l.quantity && l.total ? +(l.total / l.quantity).toFixed(6) : l.unitPrice,

@@ -1,3 +1,5 @@
+import { balanceProblem, baseTotals, settleRounding } from 'services/biz/journal-balance'
+import { roundMoney } from 'config/pos-totals'
 import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { getRepos } from 'services/context'
@@ -40,6 +42,26 @@ function storedLine<L extends LineInput>(line: L) {
     baseCredit: line.baseCredit ?? Math.round(line.credit * exchangeRate * 100) / 100,
   }
 }
+
+/**
+ * #1535: a body's lines as they are stored, with the totals they add up to, or why they are refused. The totals are read
+ * from the lines, never from the body: totals that agreed over lines that did not let an entry through unbalanced. What
+ * converting line by line leaves in the base currency goes onto the largest line.
+ */
+function storedLines<L extends LineInput>(lines: L[]) {
+  const stored = settleRounding(lines.map(storedLine))
+  const problem = balanceProblem(stored)
+  if (problem) return { problem }
+  const oneCurrency = new Set(stored.map(l => l.currency)).size <= 1
+  const base = baseTotals(stored)
+  return {
+    lines: stored,
+    totalDebit: oneCurrency ? roundMoney(stored.reduce((sum, l) => sum + l.debit, 0)) : base.totalDebit,
+    totalCredit: oneCurrency ? roundMoney(stored.reduce((sum, l) => sum + l.credit, 0)) : base.totalCredit,
+  }
+}
+
+const unbalanced = (problem: string) => ({ code: 'entry_unbalanced', message: `Total debit must equal total credit. ${problem}` })
 
 // ── FR-25a §3.6: the document header ──────────────────────────────────────────────────────────────
 
@@ -175,15 +197,9 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
       const problems = headerProblems(mergedHeader({}, headerUpdate))
       if (problems.length) return status(422, headerRefusal(problems))
 
-      // Compute totalDebit and totalCredit from lines if not provided
-      const totalDebit = body.totalDebit ?? body.lines.reduce((sum, l) => sum + (l.debit || 0), 0)
-      const totalCredit = body.totalCredit ?? body.lines.reduce((sum, l) => sum + (l.credit || 0), 0)
-
-      if (Math.abs(totalDebit - totalCredit) > 0.01) {
-        return status(400, { message: 'Total debit must equal total credit' })
-      }
-
-      const lines = body.lines.map(storedLine)
+      const read = storedLines(body.lines)
+      if (read.problem !== undefined) return status(400, unbalanced(read.problem))
+      const { lines, totalDebit, totalCredit } = read
 
       // The fiscal period of its day in the org's zone — creates FY + periods if needed. #1459: a draft may be made in a
       // closed period: it moves nothing and no report reads it, and the accountant prepares a correction before
@@ -308,25 +324,20 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
       const problems = headerProblems(mergedHeader(existing as any, headerUpdate))
       if (problems.length) return status(422, headerRefusal(problems))
 
-      // New lines bring new totals: posting checks the totals, so stale ones would let it through unbalanced.
-      const totalDebit = body.totalDebit ?? body.lines?.reduce((sum, l) => sum + (l.debit || 0), 0)
-      const totalCredit = body.totalCredit ?? body.lines?.reduce((sum, l) => sum + (l.credit || 0), 0)
-
-      if (totalDebit !== undefined && totalCredit !== undefined) {
-        if (Math.abs(totalDebit - totalCredit) > 0.01) {
-          return status(400, { message: 'Total debit must equal total credit' })
-        }
-      }
+      // New lines bring new totals, and totals alone change nothing: they are what the stored lines add up to.
+      const read = body.lines ? storedLines(body.lines) : undefined
+      if (read?.problem !== undefined) return status(400, unbalanced(read.problem))
+      const { totalDebit: _debit, totalCredit: _credit, ...fields } = body
 
       // #1459: a draft whose date moves goes to the new day's period, as one made on that day would.
       const fiscalPeriodId = body.date ? await ensureFiscalPeriod(orgId, new Date(body.date)) : undefined
 
       // The draft, LGR's own, at the moment of the write: a post or an import between the checks and here changes nothing.
       const updated = await r.journalEntries.updateInOrg(id, orgId, {
-        ...body,
+        ...fields,
         ...headerUpdate.set,
         ...(fiscalPeriodId ? { fiscalPeriodId } : {}),
-        ...(body.lines ? { lines: body.lines.map(storedLine), totalDebit, totalCredit } : {}),
+        ...(read ? { lines: read.lines, totalDebit: read.totalDebit, totalCredit: read.totalCredit } : {}),
       } as any, { status: 'draft', sourceModule: { $ne: BOOKS_SOURCE_MODULE } }, { unset: headerUpdate.unset })
       if (!updated) return status(409, { message: 'The entry changed meanwhile: it is no longer a draft of LGR\'s own.' })
 

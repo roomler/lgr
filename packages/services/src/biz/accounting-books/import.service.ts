@@ -20,6 +20,7 @@
  * the opening included. Every org keeps the whole chart and the whole analytic tree, and a store makes
  * a partner's Contact only when one of its own entries names the partner.
  */
+import { balanceProblem, baseTotals, settleRounding } from '../journal-balance.js'
 import { mongoose } from 'db/connection'
 import { hasRepresentative } from 'config/contact-representative'
 import {
@@ -577,13 +578,6 @@ function linesOf(doc: ImportDocument, accounts: Map<string, mongoose.Types.Objec
 
 const round2 = (n: number) => Math.round(n * 100) / 100 || 0
 
-function totalsOf(lines: readonly IJournalEntryLine[]) {
-  return {
-    totalDebit: round2(lines.reduce((sum, l) => sum + l.baseDebit, 0)),
-    totalCredit: round2(lines.reduce((sum, l) => sum + l.baseCredit, 0)),
-  }
-}
-
 /** The two sides as booked. Each operation is on both, so this holds by construction, and is counted. */
 const entryBalances = (doc: ImportDocument, lines: readonly IJournalEntryLine[]) =>
   lines.length === doc.ops.length * 2
@@ -665,8 +659,13 @@ export async function importOpening(orgId: string, body: OpeningBody, by: Import
   const existing: any = await JournalEntry.findOne({ orgId: org.id, importKey }, { importHash: 1 }).lean()
   const outcome = !existing ? 'new' : existing.importHash === importHash ? 'unchanged' : 'changed'
 
+  // #1535: every balance is rounded to the cent, so the file can be a cent apart: it goes onto the largest line. The hash is
+  // of the lines as read, so a stored opening is not written again for it. Past a cent the file is short of an account.
+  const booked = settleRounding(lines, { bound: 0.01 })
+  const problem = balanceProblem(booked)
   if (!dryRun && outcome !== 'unchanged') {
-    const fields = { date: dayOf(iso), docDate: dayOf(iso), fiscalPeriodId: oid(period.id), lines, ...totalsOf(lines), importHash, importBatchId: new mongoose.Types.ObjectId() }
+    if (problem) throw new BooksImportError(422, 'opening_unbalanced', `The opening of ${body.year} does not balance. ${problem} Nothing was imported: read the file again, an account is missing or misread.`)
+    const fields = { date: dayOf(iso), docDate: dayOf(iso), fiscalPeriodId: oid(period.id), lines: booked, ...baseTotals(booked), importHash, importBatchId: new mongoose.Types.ObjectId() }
     if (existing) {
       await JournalEntry.updateOne({ _id: existing._id, orgId: org.id }, { $set: fields })
     } else {
@@ -691,7 +690,7 @@ export async function importOpening(orgId: string, body: OpeningBody, by: Import
     await audit(org.id, by, `opening ${body.year}`, { outcome, lines: lines.length })
   }
 
-  const balanced = Math.abs(lines.reduce((sum, l) => sum + l.debit - l.credit, 0)) < 0.015
+  const balanced = !problem
   return {
     dryRun,
     year: body.year,
@@ -898,6 +897,7 @@ export async function importJournalMonth(orgId: string, body: JournalBody, by: I
     const branchOrgId = oid(plan.branchOrgId ?? org.id)
     const lines = linesOf(doc, accounts, { currency, branchOrgId, analytics })
     if (entryBalances(doc, lines)) answer.balanced++
+    else if (!dryRun) throw new BooksImportError(422, 'entry_unbalanced', `${plan.description}: ${balanceProblem(lines) ?? 'an operation has one side only.'} Nothing of ${body.month} was imported.`)
     answer.settles += lines.filter(l => l.settles?.length).length
 
     const importHash = importHashOf(plan, { branchOrgId: String(branchOrgId), contactIds: lines.map(l => l.contactId && String(l.contactId)) })
@@ -916,7 +916,7 @@ export async function importJournalMonth(orgId: string, body: JournalBody, by: I
       fiscalPeriodId: period.id ? oid(period.id) : undefined,
       description: plan.description,
       lines,
-      ...totalsOf(lines),
+      ...baseTotals(lines),
       reference: doc.docType ? [doc.docType, doc.docNumber].filter(Boolean).join(' ') : undefined,
       docType: doc.docType,
       docNumber: doc.docNumber,

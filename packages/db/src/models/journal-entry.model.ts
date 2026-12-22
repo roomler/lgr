@@ -205,8 +205,8 @@ export interface IJournalEntry extends Document {
 
 /** Why an automatic posting waits as a draft (#1459). */
 export interface IJournalEntryHold {
-  /** `period_closed`: its period or year is closed. `original_held`: it reverses an entry that is held itself. */
-  code: 'period_closed' | 'original_held'
+  /** `period_closed`: its period or year is closed. `original_held`: it reverses an entry that is held itself. `unbalanced`: its debits and credits differ (#1535). */
+  code: 'period_closed' | 'original_held' | 'unbalanced'
   /** In our words, for the accountant. */
   reason: string
   /** When it was held. */
@@ -326,7 +326,7 @@ const journalEntrySchema = new Schema<IJournalEntry>(
     postingHash: String,
     heldBack: {
       type: new Schema({
-        code: { type: String, required: true, enum: ['period_closed', 'original_held'] },
+        code: { type: String, required: true, enum: ['period_closed', 'original_held', 'unbalanced'] },
         reason: { type: String, required: true },
         at: { type: Date, required: true },
         originalId: { type: Schema.Types.ObjectId, ref: 'JournalEntry' },

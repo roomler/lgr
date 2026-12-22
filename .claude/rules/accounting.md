@@ -501,3 +501,17 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
   `0035-movement-reversal-names-its-original` links it from the movements (the reversal movement's `journalEntryId`;
   its `reversalOf` movement's `journalEntryId` or `stock.movement.confirmed:<id>` entry), never from a description. A
   withdrawn payment's is linked by its key. So every reversal LGR made is linked.
+
+## A posted entry balances, and a document's discount reaches its lines (2026-12-22, #1535)
+
+- ⚠ **No entry whose debits and credits differ is posted, in its currency or the base one, on any path.** One rule,
+  `services/biz/journal-balance` (`balanceProblem`, `settleRounding`): an automatic posting that does not balance waits as
+  a draft (`heldBack.code: 'unbalanced'`, with the two sums; on the journal's banner), its document stands; by hand it is
+  refused (400), read from the LINES, never from the totals a body states; a books opening past a cent is refused whole
+  (422 `opening_unbalanced`). A new writer of a posted entry asks it: `unit/journal-balance.test.ts` lists them.
+- ⚠ **Only a difference rounding explains is settled, onto the revenue or expense line**, never the counterparty (it owes
+  the total) or the VAT: a cent a document line and one more; half a cent a figure on a till's close; half a cent a line
+  rounded into the base currency. A wider bound hides a wrong figure.
+- ⚠ **A discount is spread over an imported document's lines only where the document gives it**
+  (`doc-import/document-discount.ts`): stated, or a whole percent the figures show, and only when its own net, VAT and total
+  agree. Any other gap stays: it is as likely a line read wrong, and spread away nothing would show it.
