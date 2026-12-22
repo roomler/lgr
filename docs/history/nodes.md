@@ -3793,3 +3793,29 @@ unchanged, and offering it is a separate decision (lgr-deploy's `promote-server.
   package public; the job is run again then. The .deb, .msi and update bundles do not depend on it.
 - **Not in it:** what merged after `8cf8207d9`: the supervisor's ways back for tills (#1471, #1473) and the server
   half of the invitations' names (#1464, #1484). They wait for the next server release.
+
+## A reported crash loop stops the rollout (2026-12-22, FR-14, FR-20, #1488)
+
+Found by desktop 0.1.18's third field run (#1487, turn step (e)): a version that crash-looped on a till with no way back
+left its rollout open and its turn held; after *End this till's turn* the next till would have taken it.
+
+- **The cause was the hub's.** The shell sent all of it (`updateRecovery: { kind: 'crash_loop', version, reason, at }`,
+  `enroll.rs#report_recovery`, since 0.1.16), and `reportSelf` kept it on the desktop's row for the page and told the
+  rollout nothing: a rollout stopped only on a word of the turn, which a version that dies at its start never says.
+- **Two more ways the same gap showed.** A shell from before the turn (0.1.17) that went back by itself says `rolled_back`
+  and no `verdict: back`; and one that installed a version that crash-loops was written as PASSED by the crash report itself
+  (`noteReportedVersion`: a report of the version ends a legacy hold as passed).
+- **Now** `till-turn-crash.service.ts#takeCrashReport` stops the offered version's rollout on either kind
+  (`crash_loop_no_way_back`, `crash_loop`), once for each crash loop (`DesktopRollout.crashes`). The turn and the refusal
+  stay the till's until its word or an admin's. No desktop release is needed.
+- **The page** names the till stuck on the version, why it had no way back, and what to do (`stuck` on the rollout's view).
+- A crash loop acknowledged before this release stopped nothing, and is not said again: its till shows on the page (its
+  row keeps the report), and an admin stops that rollout by hand.
+- Tests: `integration/till-turn.flow`, `#1488`; `e2e/desktops-rollout.spec.ts`.
+- **Mend 1** (a fresh review): a `rolled_back` report was matched to any undated `back` of its till, however old, so a
+  crash loop after *Release again* could be swallowed and the next till told yes. Now (`till-turn-crashes.ts`) a `back`
+  and a report, of either kind, are one event only while the stop they made stands; on an open rollout only the same `at`
+  is known, and the rest stops. A stop that stands keeps who, when and why under the holder's `back` and `failed` too; a
+  report with no usable `at` counts once per release (all of a till's were one event); the 10 newest of each till are
+  kept; the page has words for the shell's own reason, `rolled_back`. A till that recovers on the same version stays
+  "stuck" on the page: a known limit in the protocol.

@@ -1,7 +1,7 @@
 # The turn's protocol: what a till's shell says to its hub, and what it does on each answer
 
 **Status:** built, the hub's side (FR-20 B56, #1287: #1416, #1427, #1434; the printer proven by the hub's read of the
-device, #1476). **This page is the protocol**: the one
+device, #1476; a crash loop stops the rollout, #1488). **This page is the protocol**: the one
 text the shell (`packages/desktop/src-tauri`, #1418) aligns to. The design it serves is
 [Updates without a gap](updates-without-a-gap.md), "When a till installs", "One till at a time" and "The check after an
 update" (its verdict *Back*), and its rows of "What can go wrong" (36, 37, 39, 41, 42, 67, 71, 78, 84, 88, 89, 90). A
@@ -11,7 +11,7 @@ naming what changed here.
 The hub's code: `packages/services/src/biz/desktop/till-turn.service.ts` (the first question, the words, the
 printer's proof by the device),
 `till-turn-confirm.service.ts` (the second question, of an install and of a way back), `till-turn-page.service.ts` (the
-Desktops page's actions), `packages/api/src/controllers/desktop-v1.controller.ts` (the shell's routes),
+Desktops page's actions), `till-turn-crash.service.ts` (a reported crash loop), `packages/api/src/controllers/desktop-v1.controller.ts` (the shell's routes),
 `desktop-rollout.controller.ts` (the page's routes), `packages/api/src/lib/till-turn.ts` (the refusal and the parts of a
 yes).
 
@@ -293,7 +293,8 @@ The answer's `turn` field: `{ "step", "turn", "ack": true|false, "acted": true|f
   - `verdict: passed` (from `started`) ends the turn, with or without `printerAnswered`; without it the next till with
     a device waits (`printer_unproven`) until a printer answered under the version: the hub's own read of the till's
     device (#1476), "A printer answered under the version", below.
-  - `verdict: failed` (from `started`): the rollout of that version stops in this shop, and the till keeps the turn at
+  - `verdict: failed` (from `started`): the rollout of that version stops in this shop (one stopped already keeps who,
+    when and why, here and at `back`: #1488 mend 1), and the till keeps the turn at
     `failed` (#1434 mend 2): nothing is refused yet. A device's proof from that till is dropped (#1476 mend 1, above). Its way back asks its own second question when the till is free
     (section 3), whose yes refuses its printing (`going_back`) until `started` under the version it went back to.
   - `verdict: back` (from `installing`, `started`, `failed` or `going_back`): it is kept, the rollout of that version
@@ -301,6 +302,46 @@ The answer's `turn` field: `{ "step", "turn", "ack": true|false, "acted": true|f
     dropped (#1476 mend 1, above).
   - `give_back` (from `asked`, `confirmed` or `installing`, or an own legacy hold): the turn ends, and the refusal with
     it. At `started`, `failed` or `going_back`: `ack: true, acted: false`.
+
+### A crash loop is a verdict (#1488)
+
+A version that crash-loops may never get as far as a word of its turn. What the hub hears then is the shell's
+update-recovery report (`updateRecovery` on `PUT /api/desktop/v1/self`, lgr#999), which the start guard sends before the
+app starts and every shell since 0.1.16 has:
+
+| `kind` | What the till says | What the hub does when `version` is the one offered |
+|---|---|---|
+| `crash_loop` | it crash-looped, and nothing on the machine put the version before back (`reason`: `no_rollback_kept`, `kept_installer_invalid`, `rollback_failed`, `managed`, `unsupported_platform`) | the rollout STOPS (`stoppedBy: failure`, `stopReason: crash_loop_no_way_back`) |
+| `rolled_back` | it crash-looped, and the kept installer put the version before back | the rollout STOPS (`stopReason: crash_loop`), as at `verdict: back`; a shell from before the turn says only this |
+| `no_rollback_kept` | it was installed with no way back kept; it did not crash | nothing |
+
+- **Only the version offered now.** A crash loop of any other version stops nothing, so a late report never stops a newer
+  rollout. A server that cannot say what it offers stops the record that version has, and makes none.
+- **The till holds a turn or not**: the report names none, and is taken all the same.
+- **The turn stays the till's**, and so does the refusal of its printing: the report does not say that no installer of
+  the turn runs (section 6). They end by the till's word (`verdict: back` or `give_back` once another version runs there),
+  or by an Administrator's *End this till's turn* (section 5). Only a legacy hold of its own (section 8) ends here, as
+  failed; the version's report that carries a crash loop never passes the till, and a till that was in `passed` is taken out
+  of it, its device's proof with it.
+- **One crash loop stops a rollout once, inside one release.** The hub keeps those it heard (`crashes`, the 10 newest of
+  each till), by the till and the report's `at`. **The same report said again** (the same `at`) does nothing, to a rollout
+  released since (*Release again*) either; one with another `at` is another crash loop. A till's `verdict: back` and its
+  report, of either `kind`, are one event, whichever comes first, only while the stop they made stands. A stopped version
+  gives its till no newer turn and no hold, so none comes between them.
+- **What cannot be told from news stops** (#1488 mend 1). After a release, a report of a crash loop whose `back` came
+  before it, or a `back` whose report came before it, looks the same as a new crash loop: it stops the rollout again
+  (and that `back` ends its turn). A second stop costs an admin one click; a crash loop taken for an old one costs the
+  next till.
+- **A report with no usable `at`** (absent, not a number, 0 or less, or more than a day ahead of the hub's clock) counts
+  once per release: said again it changes nothing while the rollout is stopped, and it stops a released one.
+- **A stop that stands keeps who, when and why**, under a report and under the holder's own `verdict: back` or `failed`
+  too (mend 1). What the till did is recorded all the same: it is added to `failed`, and its verdict is kept.
+- **Acknowledged when the rollout has it** (`updateRecovery: "received"`): not when the record changed under every try, nor
+  on a server that is not the org's home. The shell says it again until it is.
+- **The Desktops page** says which till is stuck on the version, why it had no way back and what a person can do: install
+  the version that worked before, or a newer one with the fix, by hand on that computer.
+
+No shell needs a change for it: 0.1.16 to 0.1.18 send all of this.
 
 ## 5. Waiting, taking back, and silence
 
@@ -528,6 +569,16 @@ again (#1434 mend 3).
 
 ## Known limits
 
+- **A till that recovers on the version it crash-looped on stays "stuck" on the Desktops page** (#1488), when its turn was a
+  legacy hold or was ended by an admin, until it runs another version: nothing the hub receives says that the start guard
+  counted a start as good (the shell's own page came up). The shell says that only as `verdict: passed` of a turn it
+  holds. Its window's word, its page's word, its reports and its presence do not say it: the till's window may open at
+  launch, before the shell's page, so all of them can come from a start that then dies. The card only advises, and holds
+  nothing back.
+- **On the cloud a stopped rollout withholds the version only from a till that asks at its shell's start** (section 2,
+  `no_turn`): 0.1.18 never does, and a shell from before the turn is served the manifest whatever. So a stop there, by an
+  admin, a verdict or a crash loop (#1488), shows on the Desktops page and holds back none of these tills; a shop's own
+  server withholds it from all.
 - **An own legacy hold ended at an ask whose `runs` is its version tells no waiting till that the turn is free**: the
   ask answers only its asker, and the others ask again on their `retryAfterSec`.
 - **The token's check on the turn's route reads only `MaxTimeMSExpired` and its deadline as `busy`**: a network error

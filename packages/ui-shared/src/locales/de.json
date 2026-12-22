@@ -6508,6 +6508,7 @@
       "crashLoop": "{version} stürzt beim Start ab: Neuinstallation nötig",
       "crashLoopManaged": "{version} stürzt beim Start ab, verwaltete Installation: Neuinstallation nötig",
       "noRollbackKept": "Kein Rückweg von {version} aufbewahrt",
+      "crashLoopAdvice": "Installieren Sie auf diesem Rechner von Hand die Version, die vorher lief ({fallback}), oder eine neuere, in der der Fehler behoben ist.",
       "failedStarts": "Starts in Folge, die die App nicht geöffnet haben: {count}",
       "skipped": "Dieser Desktop installiert {version} nicht noch einmal. Er nimmt die nächste neuere Version.",
       "reportedAt": "Gemeldet {time}",
@@ -6551,6 +6552,13 @@
       "open": "Die Kassen übernehmen sie nacheinander",
       "stopped": "Angehalten",
       "stoppedByFailure": "Angehalten: auf einer Kasse fehlgeschlagen ({reason})",
+      "stopReason": {
+        "crash_loop": "die Version stürzt bei jedem Start ab; die Kasse ist selbst zur vorherigen zurückgekehrt",
+        "crash_loop_no_way_back": "die Version stürzt bei jedem Start ab, und die Kasse hat keinen Rückweg",
+        "rolled_back": "die Kasse ist zur vorherigen Version zurückgekehrt"
+      },
+      "stuck": "{name} hängt auf Version {version} fest: sie stürzt bei jedem Start ab, und die Kasse kann nicht selbst zur vorherigen zurückkehren.",
+      "stuckAdvice": "Was zu tun ist: Installieren Sie auf diesem Rechner von Hand die Version, die vorher lief ({fallback}), oder eine neuere, in der der Fehler behoben ist. Sobald sie läuft, meldet die Kasse, wie ihr Update ausgegangen ist, und ihre Reihe endet, falls sie noch an der Reihe ist. Kommt jetzt niemand an die Kasse, kann ein Administrator ihre Reihe beenden, nachdem sie 15 Minuten nichts dazu gesagt hat. Geben Sie diese Version nur dann erneut frei, wenn die anderen Kassen sie übernehmen sollen.",
       "holder": "{name} ist an der Reihe",
       "step": {
         "asked": "hat um ihre Reihe gebeten",

@@ -158,6 +158,15 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
 - ⚠ A verdict `back` (the shell already went back, a crash loop's way back included) is acted on from `installing`,
   `started`, `failed` and `going_back`: kept, the rollout stopped, the turn ENDED. `failed` (only from `started`) keeps
   the turn at `failed`, then `going_back`, until `started` under the version gone back to (at either step).
+- ⚠ **A reported crash loop of the version offered stops its rollout** (#1488, `till-turn-crash.service.ts`): the
+  `updateRecovery` report (`crash_loop`, `rolled_back`), never only a word of the turn, which a version that dies at its
+  start never says. In `PUT /self` it is taken BEFORE `noteReportedVersion`, which would pass a legacy holder by the very
+  report that says it crash-loops, and `received` is answered only once the record has it. It never ends a turn (but a
+  legacy hold) nor lifts a refusal: it does not say that no installer runs. One crash loop stops a rollout once
+  (`crashes`, `till-turn-crashes.ts`): on an OPEN rollout only the same till's same `at` is known, everything else is news
+  and stops (a `back` and a report are one event only while their stop stands): where two events cannot be told apart,
+  stop. A new way for a till to say a crash loop goes through that list. Another version's stops nothing.
+- ⚠ **A till's failure writes a stop only through `stopFor`**: a stop that stands keeps who, when and why.
 - ⚠ **`desktop:update` says who asked** (`by`, the row's `updateRequestedBy`): `admin` (*Update now*/*Update all*,
   installs even where automatic updates are off) or `turn` (the turn is free). A turn's notice never overwrites an
   admin's request still being delivered (`markUpdateRequested`); a new sender says `by`, and absent reads `admin`.

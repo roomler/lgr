@@ -83,6 +83,34 @@ test.describe('the Desktops page: the rollout of a version', () => {
     await expect.poll(() => sent.find(s => s.includes('/first'))).toContain(TILL_C)
   })
 
+  test('a till stuck on a crash-looping version with no way back is said, with what to do, whatever version is offered (#1488)', async ({ page }) => {
+    await loginAsAdmin(page)
+    const offered = rollout({ version: '1.2.4', turn: null, firstTillId: null, waiting: [] })
+    const old = rollout({
+      state: 'stopped', stoppedBy: 'failure', stopReason: 'crash_loop_no_way_back', turn: null, firstTillId: null, waiting: [],
+      failed: [{ desktopId: TILL_A, reason: 'crash_loop_no_way_back' }],
+      stuck: [{ desktopId: TILL_A, name: 'TILL-A', fallback: '1.2.2', reason: 'no_rollback_kept' }],
+    })
+    await stub(page, { rollout: offered, offered: '1.2.4', more: [old] })
+    await page.goto('/settings/desktops', { waitUntil: 'networkidle' })
+
+    const card = page.locator('[data-testid="desktops-rollout"][data-version="1.2.3"]')
+    await expect(card.getByTestId('rollout-state')).toContainText('no way back')
+    await expect(card.getByTestId('rollout-stuck')).toContainText('TILL-A is stuck on version 1.2.3')
+    await expect(card.getByTestId('rollout-stuck')).toContainText('No installer of the previous version was kept')
+    await expect(card.getByTestId('rollout-stuck')).toContainText('install the version that worked before (1.2.2)')
+    await expect(page.locator('[data-version="1.2.4"]').getByTestId('rollout-stuck')).toHaveCount(0)
+  })
+
+  test('a stop by a till that went back by itself is said in words, never as the shell\'s code (#1488)', async ({ page }) => {
+    await loginAsAdmin(page)
+    // The reason every shell of the turn gives with its `verdict: back`.
+    await stub(page, { rollout: rollout({ state: 'stopped', stoppedBy: 'failure', stopReason: 'rolled_back', turn: null, firstTillId: null, waiting: [], failed: [{ desktopId: TILL_A, reason: 'rolled_back' }] }) })
+    await page.goto('/settings/desktops', { waitUntil: 'networkidle' })
+    await expect(page.getByTestId('rollout-state')).toContainText('the till went back to the version before')
+    await expect(page.getByTestId('rollout-state')).not.toContainText('rolled_back')
+  })
+
   test('a till that has waited a day for a free moment is marked; after three days it is listed with the advice', async ({ page }) => {
     await loginAsAdmin(page)
     await stub(page, { rollout: rollout() })
