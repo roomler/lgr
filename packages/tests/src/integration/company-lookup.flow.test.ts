@@ -1,6 +1,12 @@
-import { describe, it, expect, beforeAll, afterAll } from 'bun:test'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test'
+import { Elysia } from 'elysia'
+import jwt from '@elysiajs/jwt'
+import { config } from 'config'
 import { setupTestDB, teardownTestDB } from '../setup'
-import { lookupCompany, lookupBulgaria, lookupEU } from 'services/biz/company-lookup.service'
+import { createTestOrg, createTestUser } from '../helpers/factories'
+import { createApiApp } from '../../../api/src/api.js'
+import { sessionFor } from 'services/biz/auth.service'
+import { lookupCompany, lookupBulgaria, lookupEU, resetLookupFetch } from 'services/biz/company-lookup.service'
 
 // verifyvat.com burst limit: 2 requests per 10 seconds
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms))
@@ -13,56 +19,131 @@ afterAll(async () => {
   await teardownTestDB()
 })
 
-/**
- * These hit eik.bg live, and as of 2026-08 that site serves a data-less placeholder page
- * ("Информацията за ЕИК … се обновява") for a number it has nothing on, and the EIKs below are made up — so nothing can assert
- * a real company name or address.
- *
- * What IS worth asserting, and what these tests now cover, is the adapter's contract when
- * the registry has nothing: it must report `isValid: false` rather than manufacture an
- * answer. It used to read the page <title> — literally "ЕИК 123456786 | EIK.bg" — and hand
- * back "ЕИК 123456786" as the company name, which callers then wrote into contact records
- * as though it were a real firm.
- */
-describe('Company Lookup Service — Bulgaria (eik.bg)', () => {
-  /** Shape check that holds whether or not the registry is currently serving data. */
-  function expectHonestResult(result: Awaited<ReturnType<typeof lookupBulgaria>>, eik: string) {
-    // Never a name derived from the number we asked about.
-    expect(result.companyName || '').not.toMatch(new RegExp(`^ЕИК\\s*${eik}$`, 'i'))
-    if (!result.isValid) {
-      // No data must read as no data — not an empty-but-valid record.
-      expect(result.companyName).toBeFalsy()
-      return
+/** The two sources, as they answered on 2026-12-22, with a made-up company in them. */
+const EIK = '999000106'
+const ADDRESS = { street: 'р-н Средец, ул. Тестова, № 18, ап. 2', city: 'София', postalCode: '1124', country: 'BG' }
+
+const eikBgPage = (seat = '<dt>Седалище и адрес на управление</dt><dd class="">\n   <span class="">БЪЛГАРИЯ, гр. София, р-н Средец, п.к. 1124, ул. Тестова, № 18, ап. 2</span>\n <p class="registration-note">Към 27.10.2022</p></dd>') => `<html><head>
+  <title>Тест &amp; Ко ООД | ЕИК ${EIK}</title></head><body>
+  <a href="https://eik.bg/adresi-s-nay-mnogo-firmi" >Адреси с най-много фирми</a>
+  <a href="https://eik.bg/aop" >Обществени поръчки</a>
+  <h1>Тест &amp; Ко ООД</h1>
+  <dl><div class="key-value-row"><dt>Правна форма</dt><dd><div>ООД</div></dd></div>
+  <div class="key-value-row">${seat}</div></dl></body></html>`
+
+const p = (text: string) => `<div class='record-container record-container--preview'><p class='field-text'>${text}</p></div>`
+const SEAT = 'Държава: БЪЛГАРИЯ<br/>Област: София (столица), Община: Столична<br />Населено място: гр. София, п.к. 1124<br />р-н Средец<br/>бул./ул. ул. Тестова № 18, ап. 2 Адрес на електронна поща: <a href="mailto:a@b.test">a@b.test</a>'
+const deed = (o: { name?: string; form?: string; seat?: string } = {}) => ({
+  uic: EIK,
+  companyName: o.name ?? 'Тест',
+  sections: [{ subDeeds: [{ groups: [{ fields: [
+    { nameCode: 'CR_F_3_L', htmlData: p(o.form ?? 'Дружество с ограничена отговорност') },
+    { nameCode: 'CR_F_5_L', htmlData: p(o.seat ?? SEAT) },
+  ] }] }] }],
+})
+
+const saved = config.companyLookup.verifyVatToken
+let asked: string[] = []
+/** The double at the lookup's seam: `answer` for the Bulgarian source, the EU check never confirming. */
+function sources(answer: () => Response) {
+  resetLookupFetch(async (url) => {
+    asked.push(url)
+    return url === config.companyLookup.verifyVatUrl ? Response.json({ success: false }) : answer()
+  })
+}
+
+describe('Company lookup: a Bulgarian company, from eik.bg or the Commercial Register (#1497)', () => {
+  beforeEach(() => {
+    asked = []
+    ;(config.companyLookup as { verifyVatToken: string }).verifyVatToken = 'test-key'
+  })
+  afterEach(() => {
+    resetLookupFetch()
+    ;(config.companyLookup as { verifyVatToken: string }).verifyVatToken = saved
+  })
+
+  it("eik.bg: the seat comes from its own row, never from the menu", async () => {
+    sources(() => new Response(eikBgPage()))
+    expect(await lookupCompany(EIK)).toEqual({ companyName: 'Тест & Ко ООД', taxNumber: EIK, vatNumber: `BG${EIK}`, address: ADDRESS, isValid: true })
+    expect(asked).toEqual([`https://eik.bg/eik/${EIK}`])
+  })
+
+  it('eik.bg: a layout it does not know gives the name and no address', async () => {
+    sources(() => new Response(eikBgPage('<b>Адрес: другаде</b>')))
+    const r = await lookupCompany(EIK)
+    expect([r.isValid, r.companyName, r.address]).toEqual([true, 'Тест & Ко ООД', undefined])
+  })
+
+  it('eik.bg: the placeholder of a number it has no data on is "not found", never a company of that name', async () => {
+    sources(() => new Response(`<title>ЕИК ${EIK} | EIK.bg</title><h1>ЕИК ${EIK}</h1>`))
+    expect(await lookupCompany(EIK)).toEqual({ companyName: '', taxNumber: '', vatNumber: '', isValid: false })
+  })
+
+  it('eik.bg: over its limit, or a page that is not the company, says the source could not answer', async () => {
+    for (const answer of [() => new Response('', { status: 429 }), () => new Response('<title>Вход</title><h1>Достигнат лимит</h1>'), () => { throw new TypeError('fetch failed') }]) {
+      sources(answer)
+      const r = await lookupCompany(EIK)
+      expect([r.isValid, r.companyName, r.unavailable, r.reason]).toEqual([false, '', true, 'eik_bg_unavailable'])
     }
-    expect(result.taxNumber).toBe(eik)
-    expect(result.vatNumber).toContain('BG')
-    expect(result.companyName).toBeTruthy()
-    if (result.address) expect(result.address.country).toBe('BG')
-  }
-
-  it('never invents a company name when the registry has no data', async () => {
-    expectHonestResult(await lookupBulgaria('999000106'), '999000106')
   })
 
-  it('never invents a company name for an EIK with a placeholder page', async () => {
-    expectHonestResult(await lookupBulgaria('123456786'), '123456786')
+  it('the register: name with its legal form, and the seat without its contacts; the EU check is not asked', async () => {
+    sources(() => Response.json(deed()))
+    expect(await lookupCompany(`BG${EIK}`, 'registryagency.bg')).toEqual({
+      companyName: 'Тест ООД', taxNumber: EIK, vatNumber: `BG${EIK}`, isValid: true,
+      address: { street: 'р-н Средец, ул. Тестова № 18, ап. 2', city: 'София', postalCode: '1124', country: 'BG' },
+    })
+    expect(asked).toEqual([`https://portal.registryagency.bg/CR/api/Deeds/${EIK}`])
   })
 
-  it('routes a bare EIK to the Bulgarian adapter', async () => {
-    const result = await lookupCompany('999000106')
-    expectHonestResult(result, '999000106')
+  it('the register: a village, a phone after the street, a trader, a name that carries its form', async () => {
+    const read = async (o: Parameters<typeof deed>[0]) => {
+      sources(() => Response.json(deed(o)))
+      return lookupCompany(EIK, 'registryagency.bg')
+    }
+    const village = await read({ seat: 'Държава: БЪЛГАРИЯ<br/>Област: Пловдив, Община: Родопи<br />Населено място: с. Марково, п.к. 4108<br/>бул./ул. Ангел Кънчев № 25 Телефон: 8325174; 8325109, Факс: 8326036' })
+    expect(village.address).toEqual({ street: 'Ангел Кънчев № 25', city: 'Марково', postalCode: '4108', country: 'BG' })
+    expect((await read({ form: 'Едноличен търговец', name: 'Иван Тестов' })).companyName).toBe('ЕТ Иван Тестов')
+    expect((await read({ form: 'Еднолично акционерно дружество\n' })).companyName).toBe('Тест ЕАД')
+    expect((await read({ name: 'Тест ООД' })).companyName).toBe('Тест ООД')
+    expect((await read({ form: 'Кооперация' })).companyName).toBe('Тест')
   })
 
-  it('routes a BG-prefixed VAT number to the Bulgarian adapter', async () => {
-    const result = await lookupCompany('BG123456786')
-    expectHonestResult(result, '123456786')
+  it('the register: an empty answer is "not found"; a 429, another record or a page is "could not answer"', async () => {
+    sources(() => new Response(''))
+    expect(await lookupCompany(EIK, 'registryagency.bg')).toEqual({ companyName: '', taxNumber: '', vatNumber: '', isValid: false })
+    for (const answer of [() => new Response('', { status: 429 }), () => Response.json({ ...deed(), uic: '1' }), () => new Response('<html>')]) {
+      sources(answer)
+      const r = await lookupCompany(EIK, 'registryagency.bg')
+      expect([r.isValid, r.unavailable, r.reason]).toEqual([false, true, 'registry_unavailable'])
+    }
   })
 
-  it('rejects malformed input without calling out', async () => {
-    for (const bad of ['', 'abc', '123', '12345678901234']) {
-      const result = await lookupBulgaria(bad)
-      expect(result.isValid).toBe(false)
-      expect(result.companyName).toBeFalsy()
+  it('a malformed number is refused without a call', async () => {
+    sources(() => new Response(eikBgPage()))
+    for (const bad of ['', 'abc', '123', '12345678901234']) expect((await lookupBulgaria(bad)).isValid).toBe(false)
+    expect(asked).toEqual([])
+  })
+
+  it('the route: takes the source, answers eik.bg without one, refuses another, and says which source is out', async () => {
+    const org = await createTestOrg()
+    const user = await createTestUser(org._id, { role: 'admin' })
+    const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret })).decorator.jwt
+    const token = await signer.sign({ ...(await sessionFor(user)), exp: Math.floor(Date.now() / 1000) + 3600 })
+    const app = new Elysia().use(createApiApp())
+    const get = (query: string) => app.handle(new Request(`http://localhost/api/org/${org._id}/invoicing/contact/lookup/${EIK}${query}`, { headers: { authorization: `Bearer ${token}` } }))
+
+    sources(() => Response.json(deed()))
+    const found = await get('?source=registryagency.bg')
+    expect([found.status, (await found.json()).company.companyName]).toEqual([200, 'Тест ООД'])
+    sources(() => new Response(eikBgPage()))
+    expect((await (await get('')).json()).company.address).toEqual(ADDRESS)
+    expect((await get('?source=elsewhere')).status).toBe(422)
+    sources(() => new Response('', { status: 429 }))
+    for (const [source, reason] of [['registryagency.bg', 'registry_unavailable'], ['eik.bg', 'eik_bg_unavailable']]) {
+      const r = await get(`?source=${source}`)
+      const body = await r.json()
+      expect([r.status, body.code, body.reason]).toEqual([503, 'lookup_unavailable', reason])
     }
   })
 })

@@ -98,6 +98,9 @@
                   </template>
                 </v-text-field>
               </v-col>
+              <v-col cols="12" md="4">
+                <CompanyLookupSourceSelect v-model="lookupSource" />
+              </v-col>
               <!-- FR-25a: the МОЛ, the person legally responsible for the company. The importers write it here
                    since #746 (before, a notes line `МОЛ: <name>`). -->
               <v-col cols="12" md="4">
@@ -185,6 +188,8 @@ import {
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import TagInput from 'ui-shared/components/TagInput.vue'
 import AddressBankEditor from 'ui-shared/components/AddressBankEditor.vue'
+import CompanyLookupSourceSelect from 'ui-shared/components/CompanyLookupSourceSelect.vue'
+import { useCompanyLookupSource } from 'ui-shared/composables/useCompanyLookupSource'
 import EntityFormShell from 'ui-shared/components/EntityFormShell.vue'
 import EntityNotesPanel from 'ui-shared/components/EntityNotesPanel.vue'
 import ContactLedgerDialog from 'ui-shared/components/ContactLedgerDialog.vue'
@@ -283,6 +288,7 @@ const { markSaved, markLoaded, tryRestore } = usePendingChanges({
 })
 
 const lookingUp = ref(false)
+const lookupSource = useCompanyLookupSource()
 
 const rules = {
   required: (v: string) => !!v || t('validation.required'),
@@ -387,7 +393,7 @@ async function doLookup(value: string) {
   if (!value?.trim()) return
   lookingUp.value = true
   try {
-    const { company: info } = await lookupCompany(value.trim())
+    const { company: info } = await lookupCompany(value.trim(), lookupSource.value)
     // Always fill taxNumber/vatNumber when returned
     if (info.taxNumber) form.taxNumber = info.taxNumber
     if (info.vatNumber) form.vatNumber = info.vatNumber

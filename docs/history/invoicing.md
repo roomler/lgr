@@ -1526,3 +1526,19 @@ or deleted; a supplier's documents keep working as before.
   a refusal marked straight and through each dialog), `integration/sales-line-rules.flow` (the switch
   unset, on and off, per role), `integration/regal-sales-lines-need-an-article.migration`, `unit/zero-lines` (the rule
   and the form's rows), `unit/org-save-payload`, `unit/document-form-parts`.
+
+## A company is looked up in eik.bg or the Commercial Register (2026-12-22, #1497)
+
+- eik.bg changed its page, and a loose fallback of the address pattern matched its menu: `//eik.bg/aop" >Обществени
+  поръчки` became a client's street and city. The seat is now read only from its own row
+  (`company-lookup-bg.ts#parseEikBgPage`); a layout it does not know gives no address, and a page that is not the
+  number's (a limit, a sign-in) is "could not answer", never a company.
+- **The second source**: `https://portal.registryagency.bg/CR/api/Deeds/<EIK>`, the JSON the register's own page
+  reads. Field `CR_F_3_L` is the legal form (added to the name as its short form), `CR_F_5_L` the seat. ⚠ It answers a
+  number it does not hold with a 200 and an empty body, and refuses with a 429 after about five calls in a row. It holds
+  traders only: a school or a municipality is not in it.
+- **The choice** (`config/company-lookup-sources`, `CompanyLookupSourceSelect`) stands beside the tax and VAT numbers on
+  the contact page and in the contact dialog, eik.bg first, and the last choice is kept per person and org. The route
+  takes `?source=`; without it (an older client) it asks eik.bg. A source that could not answer is a 503 with the
+  reason `eik_bg_unavailable` or `registry_unavailable`, and the form names the other one. An EU number ignores it.
+- The tests answer for both sources (`integration/company-lookup.flow`): before, every run called eik.bg live.

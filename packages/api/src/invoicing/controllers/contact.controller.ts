@@ -11,6 +11,7 @@ import { upsertTags } from 'services/biz/tag.service'
 import { pickerContacts } from 'services/biz/contact-picker.service'
 import { contactUsage } from 'services/biz/contact-usage.service'
 import { Invoice, StockMovement } from 'db/models'
+import { COMPANY_LOOKUP_SOURCES } from 'config/company-lookup-sources'
 import { cleanContactAliases, MAX_CONTACT_ALIASES, MAX_CONTACT_ALIAS_LENGTH } from 'config/contact-aliases'
 import { QUOTE_TYPES } from 'config/constants'
 import { listProjection } from 'config/list-rows'
@@ -46,6 +47,12 @@ const representativeField = t.Optional(t.String({ maxLength: MAX_REPRESENTATIVE_
 
 /** The МОЛ as it is stored: trimmed; undefined when the body does not carry it. */
 const trimmedRepresentative = (v: string | undefined) => (typeof v === 'string' ? v.trim() : undefined)
+
+/** #1497: a Bulgarian source that could not answer, for a client that shows the API's own message. */
+const BG_SOURCE_UNAVAILABLE = {
+  eik_bg_unavailable: 'eik.bg did not answer about this number; its monthly limit may be used up. Look it up in the Commercial Register instead.',
+  registry_unavailable: 'The Commercial Register is not answering right now. Try again in a minute, or look the number up in eik.bg.',
+} as const
 
 /** The statuses in which a document still owes. */
 const OWING_STATUSES = ['sent', 'partially_paid', 'overdue', 'received'] as const
@@ -327,7 +334,7 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
       }),
     },
   )
-  .get('/lookup/:vatNumber', async ({ params: { orgId, vatNumber }, user, status }) => {
+  .get('/lookup/:vatNumber', async ({ params: { orgId, vatNumber }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
     // B37: a server with no key of its own asks the cloud for an EU number, over its link. A Bulgarian
     // number stays here, as does every number on the cloud.
@@ -337,13 +344,21 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
       if (!r.company.isValid) return status(404, { message: 'Company not found' })
       return { company: r.company }
     }
-    const company = await lookupCompany(vatNumber)
+    const company = await lookupCompany(vatNumber, query.source)
+    // #1497: a Bulgarian source over its limit, or down, is not "not found": the other one may answer.
+    if (!company.isValid && company.reason) {
+      return status(503, { code: 'lookup_unavailable', reason: company.reason, message: BG_SOURCE_UNAVAILABLE[company.reason] })
+    }
     if (!company.isValid && company.unavailable) {
       return status(503, { code: 'lookup_unavailable', message: 'EU VAT numbers cannot be checked on this server. A Bulgarian EIK still can be.' })
     }
     if (!company.isValid) return status(404, { message: 'Company not found' })
     return { company }
-  }, { isSignIn: true })
+  }, {
+    isSignIn: true,
+    // Where a Bulgarian number is looked up; without it (an older client), eik.bg as before.
+    query: t.Object({ source: t.Optional(t.Union(COMPANY_LOOKUP_SOURCES.map(s => t.Literal(s)))) }),
+  })
   .delete('/:id', async ({ params: { orgId, id }, query, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
     const r = getRepos()

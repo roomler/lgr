@@ -154,7 +154,7 @@ test.describe('A new contact from the offer, proforma and bill forms', () => {
       const dialog = page.locator('.v-dialog').filter({ hasText: /create new contact/i })
       await expect(dialog).toBeVisible()
       // It starts on the form's side: the bill page makes a supplier.
-      await expect(dialog.locator('.v-select__selection-text')).toHaveText(form.side === 'supplier' ? /^supplier$/i : /^customer$/i)
+      await expect(dialog.locator('.v-select').filter({ hasText: /type/i }).locator('.v-select__selection-text')).toHaveText(form.side === 'supplier' ? /^supplier$/i : /^customer$/i)
 
       const name = `E2E ${form.name} party ${stamp}`
       await dialog.getByLabel(/company name/i).fill(name)
