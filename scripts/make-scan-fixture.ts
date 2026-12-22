@@ -1,10 +1,11 @@
 #!/usr/bin/env bun
 /**
- * The clean scan of `packages/tests/src/fixtures/pdf-reading/` (FR-20 B33): the invoice of `PRINTED`
+ * The clean scans of `packages/tests/src/fixtures/pdf-reading/` (FR-20 B33): the invoice of `PRINTED`
  * (`packages/tests/src/helpers/scan-reading.ts`), an A4 page at 300 dpi as one picture in a PDF, so
  * nothing in it is text and the reader must see it.
  *
- *   bun scripts/make-scan-fixture.ts <out.pdf>
+ *   bun scripts/make-scan-fixture.ts <out.pdf>              # invoice-scan-clean.pdf: its table is ruled, as most are
+ *   bun scripts/make-scan-fixture.ts <out.pdf> --no-rules   # invoice-scan-no-rules.pdf: the same page, no lines drawn
  *
  * ⚠ The committed file is the fixture: the letters are this machine's Arial, so another machine draws
  * another picture. Never draw it again to make a reading pass.
@@ -15,8 +16,9 @@ import { join } from 'node:path'
 import { PRINTED as p } from '../packages/tests/src/helpers/scan-reading.ts'
 
 const out = process.argv[2]
+const rule = process.argv.includes('--no-rules') ? 'transparent' : '#333'
 if (!out) {
-  console.error('usage: bun scripts/make-scan-fixture.ts <out.pdf>')
+  console.error('usage: bun scripts/make-scan-fixture.ts <out.pdf> [--no-rules]')
   process.exit(2)
 }
 
@@ -24,7 +26,7 @@ const cells = (tag: string, values: string[]) => `<tr>${values.map(v => `<${tag}
 const html = `<!doctype html><meta charset="utf-8"><style>
   body { margin: 0; padding: 72px 57px; width: 680px; font: 14.5px Arial, sans-serif; color: #000; background: #fff }
   h1 { font-size: 25px; margin: 0 0 20px } .parties { display: flex; justify-content: space-between; margin: 18px 0 26px; line-height: 1.2 }
-  table { width: 100%; border-collapse: collapse; margin-bottom: 26px } th, td { border: 1px solid #333; padding: 6px; text-align: left }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 26px } th, td { border: 1px solid ${rule}; padding: 6px; text-align: left }
   :is(th, td):nth-child(n + 5) { text-align: right } p { margin: 0 0 16px }
 </style>
 <h1>ФАКТУРА № ${p.number}</h1>

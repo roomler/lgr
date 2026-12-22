@@ -79,10 +79,13 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 
 - ⚠ **A bump of `packages/server/pdf-tools.lock.json` follows the cloud's reader** (`Dockerfile.ocr`), then
   `bun scripts/fetch-pdf-tools.ts --update-lock`. A fixture of `fixtures/pdf-reading/` that then reads
-  differently is a finding about the build: never adjust the fixture or its text.
+  differently is a finding about the build: never adjust the fixture or its text. A text layer is held to the
+  character, a scan to the facts on the paper (`helpers/scan-reading.ts`), each number as it is written.
+- ⚠ **No line of a RULED table is read from a scan, on the cloud either**, however clean the scan: the header and
+  the totals are right, the lines are wrong figures (found 2026-12-22). The person who books checks them.
 - ⚠ **A library is pinned with what loads it, and with its licence.** The fetch reads every import table and
   refuses a DLL that neither `tools/bin/` nor a clean Windows has: the build machine has more. A part under
-  the GPL or the LGPL names its `source`, which ships in `licences/pdf-tools/source/`.
+  the GPL, the LGPL or the MPL names its `source`, which ships in `licences/pdf-tools/source/`.
 
 ## Desktop updates through the master (2026-10-25, FR-20.56, plan step P2-7)
 

@@ -88,7 +88,7 @@ The MSI:
   restarts 5 seconds after every crash, and starts it;
 - registers **LGR Server Update** (`LGRServerUpdate`), the update helper, as LocalSystem;
 - carries poppler and tesseract (with Bulgarian), which the server reads PDFs with, offline, as separate
-  programs: their licences, and the source of the GPL and LGPL parts, are in the version's
+  programs: their licences, and the source of the GPL, LGPL and MPL parts, are in the version's
   `licences\pdf-tools\`;
 - opens the firewall for the version's `lgr-server.exe` on the Domain, Private and Public
   profiles, from the local subnet only (Windows marks a new network Public);
