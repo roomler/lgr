@@ -16,7 +16,7 @@ import type { CompanyLookupSource } from 'config/company-lookup-sources'
 const source = defineModel<CompanyLookupSource>({ required: true })
 const { t } = useI18n()
 const items = computed<Array<{ title: string; value: CompanyLookupSource }>>(() => [
-  { title: 'eik.bg', value: 'eik.bg' },
   { title: t('invoicing.commercialRegister'), value: 'registryagency.bg' },
+  { title: 'eik.bg', value: 'eik.bg' },
 ])
 </script>

@@ -64,25 +64,25 @@ describe('Company lookup: a Bulgarian company, from eik.bg or the Commercial Reg
 
   it("eik.bg: the seat comes from its own row, never from the menu", async () => {
     sources(() => new Response(eikBgPage()))
-    expect(await lookupCompany(EIK)).toEqual({ companyName: 'Тест & Ко ООД', taxNumber: EIK, vatNumber: `BG${EIK}`, address: ADDRESS, isValid: true })
+    expect(await lookupCompany(EIK, 'eik.bg')).toEqual({ companyName: 'Тест & Ко ООД', taxNumber: EIK, vatNumber: `BG${EIK}`, address: ADDRESS, isValid: true })
     expect(asked).toEqual([`https://eik.bg/eik/${EIK}`])
   })
 
   it('eik.bg: a layout it does not know gives the name and no address', async () => {
     sources(() => new Response(eikBgPage('<b>Адрес: другаде</b>')))
-    const r = await lookupCompany(EIK)
+    const r = await lookupCompany(EIK, 'eik.bg')
     expect([r.isValid, r.companyName, r.address]).toEqual([true, 'Тест & Ко ООД', undefined])
   })
 
   it('eik.bg: the placeholder of a number it has no data on is "not found", never a company of that name', async () => {
     sources(() => new Response(`<title>ЕИК ${EIK} | EIK.bg</title><h1>ЕИК ${EIK}</h1>`))
-    expect(await lookupCompany(EIK)).toEqual({ companyName: '', taxNumber: '', vatNumber: '', isValid: false })
+    expect(await lookupCompany(EIK, 'eik.bg')).toEqual({ companyName: '', taxNumber: '', vatNumber: '', isValid: false })
   })
 
   it('eik.bg: over its limit, or a page that is not the company, says the source could not answer', async () => {
     for (const answer of [() => new Response('', { status: 429 }), () => new Response('<title>Вход</title><h1>Достигнат лимит</h1>'), () => { throw new TypeError('fetch failed') }]) {
       sources(answer)
-      const r = await lookupCompany(EIK)
+      const r = await lookupCompany(EIK, 'eik.bg')
       expect([r.isValid, r.companyName, r.unavailable, r.reason]).toEqual([false, '', true, 'eik_bg_unavailable'])
     }
   })
@@ -111,7 +111,7 @@ describe('Company lookup: a Bulgarian company, from eik.bg or the Commercial Reg
 
   it('the register: an empty answer is "not found"; a 429, another record or a page is "could not answer"', async () => {
     sources(() => new Response(''))
-    expect(await lookupCompany(EIK, 'registryagency.bg')).toEqual({ companyName: '', taxNumber: '', vatNumber: '', isValid: false })
+    expect(await lookupCompany(EIK, 'registryagency.bg')).toEqual({ companyName: '', taxNumber: '', vatNumber: '', isValid: false, reason: 'not_in_registry' })
     for (const answer of [() => new Response('', { status: 429 }), () => Response.json({ ...deed(), uic: '1' }), () => new Response('<html>')]) {
       sources(answer)
       const r = await lookupCompany(EIK, 'registryagency.bg')
@@ -125,7 +125,7 @@ describe('Company lookup: a Bulgarian company, from eik.bg or the Commercial Reg
     expect(asked).toEqual([])
   })
 
-  it('the route: takes the source, answers eik.bg without one, refuses another, and says which source is out', async () => {
+  it('the route: takes the source, asks the register without one, refuses another, and says which source is out', async () => {
     const org = await createTestOrg()
     const user = await createTestUser(org._id, { role: 'admin' })
     const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret })).decorator.jwt
@@ -134,10 +134,16 @@ describe('Company lookup: a Bulgarian company, from eik.bg or the Commercial Reg
     const get = (query: string) => app.handle(new Request(`http://localhost/api/org/${org._id}/invoicing/contact/lookup/${EIK}${query}`, { headers: { authorization: `Bearer ${token}` } }))
 
     sources(() => Response.json(deed()))
-    const found = await get('?source=registryagency.bg')
-    expect([found.status, (await found.json()).company.companyName]).toEqual([200, 'Тест ООД'])
+    for (const query of ['?source=registryagency.bg', '']) {
+      const found = await get(query)
+      expect([found.status, (await found.json()).company.companyName]).toEqual([200, 'Тест ООД'])
+    }
+    expect(asked).toEqual(Array(2).fill(`https://portal.registryagency.bg/CR/api/Deeds/${EIK}`))
+    sources(() => new Response(''))
+    const missing = await get('')
+    expect([missing.status, (await missing.json()).reason]).toEqual([404, 'not_in_registry'])
     sources(() => new Response(eikBgPage()))
-    expect((await (await get('')).json()).company.address).toEqual(ADDRESS)
+    expect((await (await get('?source=eik.bg')).json()).company.address).toEqual(ADDRESS)
     expect((await get('?source=elsewhere')).status).toBe(422)
     sources(() => new Response('', { status: 429 }))
     for (const [source, reason] of [['registryagency.bg', 'registry_unavailable'], ['eik.bg', 'eik_bg_unavailable']]) {

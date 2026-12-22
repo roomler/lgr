@@ -198,25 +198,25 @@ test.describe('Company Lookup', () => {
 
     await loginForApp(page)
     await page.goto('/invoicing/contacts/new')
-    await expect(sourceIn(page.locator('body'))).toContainText('eik.bg')
+    await expect(sourceIn(page.locator('body'))).toContainText('Commercial Register')
     await page.getByLabel(/tax number/i).fill('123456786')
     await page.locator(magnifier).click()
     await expect(page.getByLabel(/company name/i)).toHaveValue('ТЕСТ ЕООД')
 
     await openSelect(page, /look up an eik in/i)
-    await page.getByRole('option', { name: /commercial register/i }).click()
+    await page.getByRole('option', { name: 'eik.bg' }).click()
     await page.locator(magnifier).click()
-    await expect.poll(() => lookups).toEqual(['eik.bg', 'registryagency.bg'])
+    await expect.poll(() => lookups).toEqual(['registryagency.bg', 'eik.bg'])
 
     // The choice holds in the dialog a document opens.
     await page.goto('/invoicing/invoices/new')
     await page.getByTestId('create-contact-btn').click()
     const dialog = page.getByTestId('contact-dialog')
-    await expect(sourceIn(dialog)).toContainText('Commercial Register')
+    await expect(sourceIn(dialog)).toContainText('eik.bg')
     await dialog.getByLabel(/tax number/i).fill('123456786')
     await dialog.locator(magnifier).click()
     await expect(dialog.getByLabel(/company name/i)).toHaveValue('ТЕСТ ЕООД')
-    expect(lookups).toEqual(['eik.bg', 'registryagency.bg', 'registryagency.bg'])
+    expect(lookups).toEqual(['registryagency.bg', 'eik.bg', 'eik.bg'])
   })
 
   test('a source that is out says so and names the other one (#1497)', async ({ page }) => {
