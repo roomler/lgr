@@ -127,6 +127,15 @@ test.describe('the Desktops page: the rollout of a version', () => {
     await expect(page.getByText(/restart LGR Desktop/i)).toBeVisible()
   })
 
+  test('a till that waits for a stopped version is not said to wait for a free moment (#1501)', async ({ page }) => {
+    await loginAsAdmin(page)
+    const state = { rollout: rollout({ state: 'stopped', stoppedBy: 'admin', stopReason: 'admin', turn: null, firstTillId: null, waiting: [] }) }
+    await stub(page, state)
+    await page.goto('/settings/desktops', { waitUntil: 'networkidle' })
+    await expect(page.getByTestId('rollout-release')).toBeVisible()
+    await expect(page.getByTestId(`update-wait-${TILL_C}`)).toHaveCount(0)
+  })
+
   test('a turn held of a version no longer offered is shown in a card of its own, and its actions name that version (mend 2)', async ({ page }) => {
     await loginAsAdmin(page)
     // The hub offers 1.2.4 now; TILL-A still holds its turn of 1.2.3, silent past its install.

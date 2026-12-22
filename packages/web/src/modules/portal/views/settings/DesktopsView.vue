@@ -663,6 +663,8 @@ async function makeFirst(item: Desktop) {
 const DAY_MS = 24 * 60 * 60 * 1000
 /** Whole days a fetched version has waited for a free moment on this till: 1 marks it, 3 lists it with the crash loops. */
 function waitDays(item: Desktop): number {
+  // #1501: a version whose rollout is stopped waits for *Release again*, not for a free moment: no restart installs it.
+  if (rollouts.value.some(r => r.state === 'stopped' && r.version === item.updateWait?.version)) return 0
   const since = item.updateWait?.since ? Date.parse(item.updateWait.since) : NaN
   return Number.isFinite(since) ? Math.floor((Date.now() - since) / DAY_MS) : 0
 }

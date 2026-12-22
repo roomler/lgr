@@ -6,6 +6,7 @@ import { logger } from '../../logger/logger.js'
 import { isUpgrade, meetsMinimum } from './version'
 import type { TillSells, TillSellsReason } from './till-sells.service'
 import { keepCrash, sameEvent, stopFor } from './till-turn-crashes'
+import { isStopped, readStop } from './till-turn-stop'
 
 /**
  * #1287, "The turn" (FR-20 B56, `docs/architecture/updates-without-a-gap.md`, "When a till installs" and "One till at a
@@ -39,7 +40,8 @@ import { keepCrash, sameEvent, stopFor } from './till-turn-crashes'
  *   by its request, holds it from the last request answered with the version until the till reports it, 20 minutes at
  *   most, and answers 204 while another till holds the turn (row 71).
  * - **The cloud** gives a till registered there its turn only when its shell asks at its start; a shell that cannot
- *   install at its start is answered as by a hub from before the turn (`no_turn`), and installs as built (row 40).
+ *   install at its start is answered as by a hub from before the turn (`no_turn`), and installs as built (row 40), but
+ *   while the rollout is stopped (#1501: `stopped`, and 204 to the manifest of a shell from before the turn).
  *
  * ⚠ Everything here is the hub's own: the turn's name is a random id, never a moment of the till's clock.
  */
@@ -551,7 +553,18 @@ export async function askTurn(orgId: string, till: Till, input: AskInput, ctx: T
   const ended = await endedTurnOf(orgId, till)
   if (ended) return ended
   // The cloud: only at the shell's start, before its window opens (row 40).
-  if (ctx.cloud && !input.atStart) return input.startInstall ? no('cloud_at_start') : { answer: 'no_turn' }
+  if (ctx.cloud && !input.atStart) {
+    if (input.startInstall) return no('cloud_at_start')
+    // #1501: `no_turn` lets it install, so never of a stopped version. ⚠ But for the version it runs: a shell whose way
+    // back cannot run asks with that one to learn whether its turn still stands, and reads `no_turn`, never `stopped`, as
+    // "no" (0.1.18, `update.rs#learn_turn`); refused, it would hold on to a turn that is gone.
+    const stop = input.runs === input.version ? 'open' : await readStop(orgId, input.version)
+    if (stop === 'unread') return busyNo('before_read')
+    if (stop === 'open') return { answer: 'no_turn' }
+    // As below: an own yes it did not hear ends before the refusal.
+    if (mineAt && !own) await endedOwn(orgId, mineAt, till, input.version, ctx)
+    return no('stopped')
+  }
   // #1434 mend 1 (P3): its own yes it did not hear (or its turn of another version at `asked`) ended before any check,
   // so an answer `not_offered`, `runs_version`, `stopped` or `passed` never leaves its printing refused for 2 minutes.
   if (mineAt && !own) await endedOwn(orgId, mineAt, till, input.version, ctx)
@@ -561,7 +574,7 @@ export async function askTurn(orgId: string, till: Till, input: AskInput, ctx: T
   if (input.runs && input.runs === input.version) return no('runs_version')
   let r = await recordOf(orgId, input.version)
   for (let i = 0; i < TRIES; i++) {
-    if (r.state === 'stopped') return no('stopped')
+    if (isStopped(r)) return no('stopped')
     if (listed(r.passed, till._id)) return no('passed')
     const t = r.turn
     if (t && !turnFree(t, now)) {
@@ -865,7 +878,7 @@ export async function legacyManifestTurn(orgId: string, till: Till, offer: TurnO
   if (await endedTurnOf(orgId, till)) return 'withhold'
   let r = await recordOf(orgId, offer.version)
   for (let i = 0; i < TRIES; i++) {
-    if (r.state === 'stopped') return 'withhold'
+    if (isStopped(r)) return 'withhold'
     const t = r.turn
     if (t && !turnFree(t, now)) {
       if (same(t.desktopId, till._id) && t.legacy && t.step === 'asked') {

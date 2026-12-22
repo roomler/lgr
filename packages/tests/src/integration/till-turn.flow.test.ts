@@ -29,6 +29,7 @@ import {
 import { PROOF_EVERY_MS, healthyAnswer, provePrinterByDevice } from 'services/biz/desktop/till-turn-proof.service'
 import { CRASH_LOOP, CRASH_LOOP_STUCK, takeCrashReport } from 'services/biz/desktop/till-turn-crash.service'
 import { CRASHES_KEPT } from 'services/biz/desktop/till-turn-crashes'
+import { STOP_READ_MS, readStop } from 'services/biz/desktop/till-turn-stop'
 import {
   END_TURN_AFTER_MS, RolloutError, endTillTurn, goOnFrom, goOnWithout, releaseAgain, releaseTillDevices, rolloutsOf, stopRollout,
 } from 'services/biz/desktop/till-turn-page.service'
@@ -510,6 +511,133 @@ describe('the cloud (row 40)', () => {
     expect(await ask({ startInstall: true })).toMatchObject({ answer: 'no', reason: 'cloud_at_start' })
     expect(await ask({ startInstall: true, atStart: true })).toMatchObject({ answer: 'yes' })
   })
+})
+
+describe('#1501: on the cloud a stopped rollout holds its version back from every till of the org', () => {
+  const realFetch = globalThis.fetch
+  afterEach(() => { globalThis.fetch = realFetch })
+  /** lgrai.app offering 1.2.3 (the release's two files answered here), a shop with its record of the version, and another. */
+  async function cloud() {
+    config.desktop.releaseVersion = '1.2.3'
+    const setup = 'LGR.Desktop_1.2.3_x64-setup.exe'
+    const signature = 'dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkK'
+    const assets = [{ id: 1, name: setup, size: 10 }, { id: 2, name: `${setup}.sig`, size: signature.length }]
+    globalThis.fetch = (async (input: any) => (/\.sig$|\/assets\//.test(String(input))
+      ? new Response(signature)
+      : Response.json({ tag_name: 'desktop-v1.2.3', draft: false, prerelease: false, assets }))) as unknown as typeof fetch
+    const w = await world()
+    await DesktopRollout.create({ orgId: w.org._id, version: '1.2.3' })
+    const ask = async (till: { token: string }, more: Record<string, unknown> = {}) => {
+      const res = await v1('/turn', till.token, { method: 'POST', body: JSON.stringify({ step: 'ask', version: '1.2.3', runs: '0.2.0', wayBack: true, atStart: false, startInstall: false, ...more }) })
+      expect(res.status).toBe(200)
+      return await res.json() as any
+    }
+    const manifest = (till: { token: string }, extra = '') => v1(`/update?platform=windows-x86_64&current=0.2.0${extra}`, till.token)
+    return { w, ask, manifest }
+  }
+  /** `run` with every read of a rollout's `state` alone (`readStop`'s) made by `read`. */
+  async function readingStop<T>(read: () => Promise<any>, run: () => Promise<T>): Promise<T> {
+    const original = DesktopRollout.findOne
+    let seen = 0
+    ;(DesktopRollout as any).findOne = function (...args: any[]) {
+      const q = (original as any).apply(DesktopRollout, args)
+      if (args[1]?.state === 1) { seen++; q.exec = read }
+      return q
+    }
+    try {
+      const result = await run()
+      expect(seen).toBeGreaterThan(0)
+      return result
+    } finally {
+      ;(DesktopRollout as any).findOne = original
+    }
+  }
+
+  it('an ask not at the start, an ask at it, and the manifest of a shell from before the turn; *Release again* gives it back', async () => {
+    const { w, ask, manifest } = await cloud()
+    for (const till of [w.tillA, w.tillB]) {
+      expect(await ask(till)).toMatchObject({ answer: 'no_turn' })
+      const served = await manifest(till)
+      expect(served.status).toBe(200)
+      expect((await served.json()).version).toBe('1.2.3')
+    }
+    await stopRollout(w.orgId, '1.2.3')
+    for (const till of [w.tillA, w.tillB]) {
+      expect(await ask(till)).toMatchObject({ answer: 'no', reason: 'stopped', retryAfterSec: ASK_AGAIN_SEC })
+      expect(await ask(till, { atStart: true, startInstall: true })).toMatchObject({ answer: 'no', reason: 'stopped' })
+      expect((await manifest(till)).status).toBe(204)
+      // A shell of the turn is told at its ask, which it makes before it installs.
+      expect((await manifest(till, '&turn=1')).status).toBe(200)
+    }
+    await releaseAgain(w.orgId, '1.2.3')
+    for (const till of [w.tillA, w.tillB]) {
+      expect(await ask(till)).toMatchObject({ answer: 'no_turn' })
+      expect((await manifest(till)).status).toBe(200)
+    }
+  })
+
+  it('a crash loop of one till holds the next back; a newer version offered is open; another org is untouched', async () => {
+    const { w, ask, manifest } = await cloud()
+    const report = { kind: 'crash_loop', version: '1.2.3', reason: 'no_rollback_kept', occurredAt: new Date(), reportedAt: new Date() } as const
+    await takeCrashReport(w.orgId, await w.row(w.tillA.id), report, OFFER)
+    expect(await ask(w.tillB)).toMatchObject({ answer: 'no', reason: 'stopped' })
+    expect((await manifest(w.tillB)).status).toBe(204)
+    const other = await world()
+    expect(await ask(other.tillA)).toMatchObject({ answer: 'no_turn' })
+    expect((await manifest(other.tillA)).status).toBe(200)
+    // The cloud read it alone: no record is made for an org that has none.
+    expect(await DesktopRollout.countDocuments({ orgId: other.orgId })).toBe(0)
+    config.desktop.releaseVersion = '1.2.4'
+    expect(await ask(w.tillB, { version: '1.2.4' })).toMatchObject({ answer: 'no_turn' })
+    // The version fetched before the offer changed is still the stopped one.
+    expect(await ask(w.tillB)).toMatchObject({ answer: 'no', reason: 'stopped' })
+    expect(await readStop(w.orgId, '1.2.4')).toBe('open')
+  })
+
+  it('its own turn, its own hold and a turn the hub ended keep their places before it; an own yes it did not hear ends', async () => {
+    const { w, ask } = await cloud()
+    const t = await yes(w, w.tillA)
+    await stopRollout(w.orgId, '1.2.3')
+    expect(await deviceRefusedBy(w.deviceId)).toBe(t)
+    expect(await ask(w.tillA)).toMatchObject({ answer: 'no', reason: 'stopped' })
+    expect(await deviceRefusedBy(w.deviceId)).toBeNull()
+
+    await releaseAgain(w.orgId, '1.2.3')
+    const t2 = await yes(w, w.tillA)
+    await word(w, w.tillA, { step: 'installing', turn: t2, version: '1.2.3' })
+    await stopRollout(w.orgId, '1.2.3')
+    expect(await ask(w.tillA)).toMatchObject({ answer: 'no', reason: 'own_turn', turn: t2 })
+    await endTillTurn(w.orgId, w.tillA.id, Date.now() + END_TURN_AFTER_MS + 1000)
+    expect(await ask(w.tillA)).toMatchObject({ answer: 'no', reason: 'turn_ended', turn: t2 })
+
+    await DesktopRollout.updateOne({ orgId: w.orgId }, { $set: { turn: { name: 'h', desktopId: w.tillB.id, step: 'asked', legacy: true, since: new Date(), lastWordAt: new Date(), legacyUntil: new Date(Date.now() + 60_000), refusing: false, deviceIds: [] } } })
+    expect(await ask(w.tillB)).toMatchObject({ answer: 'no', reason: 'own_turn', legacy: true, turn: 'h' })
+  })
+
+  it('an ask of the version the till runs is answered `no_turn` though it is stopped: 0.1.18 asks so to learn that its turn is gone', async () => {
+    const { w, ask } = await cloud()
+    await stopRollout(w.orgId, '1.2.3')
+    expect(await ask(w.tillA, { runs: '1.2.3', wayBack: false })).toMatchObject({ answer: 'no_turn' })
+  })
+
+  it('a record that cannot be read, or not in time: never the version and never a 500; asked again in 10 s, a 503 to the manifest, and the till sells', async () => {
+    const { w, ask, manifest } = await cloud()
+    const failing = () => Promise.reject(Object.assign(new Error('connection 7 to 192.0.2.10:27017 closed'), { name: 'MongoNetworkError' }))
+    await readingStop(failing, async () => {
+      expect(await ask(w.tillA)).toMatchObject({ answer: 'no', reason: 'busy', retryAfterSec: BUSY_AGAIN_SEC })
+      const res = await manifest(w.tillA)
+      expect(res.status).toBe(503)
+      expect(res.headers.get('retry-after')).toBe(String(BUSY_AGAIN_SEC))
+      expect((await w.sell({ 'x-desktop-token': w.tillA.token })).status).toBe(200)
+    })
+    const never = () => new Promise(() => { /* a read that never comes back */ })
+    const began = performance.now()
+    expect(await readingStop(never, () => readStop(w.orgId, '1.2.3', 50))).toBe('unread')
+    expect(performance.now() - began).toBeLessThan(STOP_READ_MS)
+    // Inside the 10 seconds a shell waits for its question.
+    expect(STOP_READ_MS).toBeLessThan(5_000)
+    expect(await ask(w.tillA)).toMatchObject({ answer: 'no_turn' })
+  }, 20_000)
 })
 
 describe('the Desktops page\'s routes', () => {
