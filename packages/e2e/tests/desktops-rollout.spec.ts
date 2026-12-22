@@ -115,12 +115,14 @@ test.describe('the Desktops page: the rollout of a version', () => {
     const says = page.getByTestId('desktops-rollout').getByTestId('rollout-state')
     await page.goto('/settings/desktops', { waitUntil: 'networkidle' })
     await expect(says).toHaveText(/Each till installs it by itself/)
+    await expect(page.getByTestId('desktops-rollout')).not.toContainText('Passed')
     await page.getByTestId('desktops-rollout').screenshot({ path: test.info().outputPath('cloud-card.png') })
     // An own server, and a server from before this answer (it says nothing of the cloud).
     for (const cloud of [false, undefined]) {
       state.cloud = cloud
       await page.reload({ waitUntil: 'networkidle' })
       await expect(says).toHaveText(/Tills take it one at a time/)
+      await expect(page.getByTestId('desktops-rollout')).toContainText('Passed: 0')
     }
   })
 

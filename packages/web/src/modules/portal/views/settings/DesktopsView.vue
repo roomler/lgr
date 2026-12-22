@@ -81,8 +81,9 @@
           <div>{{ $t('desktops.rollout.stuckAdvice', { fallback: s.fallback || '—' }) }}</div>
         </v-alert>
         <div v-if="rollout.firstTillId" data-testid="rollout-first">{{ $t('desktops.rollout.first', { name: tillName(rollout.firstTillId) }) }}</div>
-        <div v-if="rollout.behind === undefined">{{ $t('desktops.rollout.passed', { count: rollout.passed.length }) }}</div>
-        <div v-else data-testid="rollout-behind">{{ $t('desktops.rollout.behind', { count: rollout.behind }) }}</div>
+        <!-- #1507: on the cloud a till installs without a turn, so none is counted however many updated: a 0 says nothing there. -->
+        <div v-if="rollout.behind === undefined && (!onCloud || rollout.passed.length)">{{ $t('desktops.rollout.passed', { count: rollout.passed.length }) }}</div>
+        <div v-if="rollout.behind !== undefined" data-testid="rollout-behind">{{ $t('desktops.rollout.behind', { count: rollout.behind }) }}</div>
         <div v-if="rollout.failed.length">{{ $t('desktops.rollout.failed', { names: rollout.failed.map(f => tillName(f.desktopId)).join(', ') }) }}</div>
         <div v-if="rollout.waiting.length">{{ $t('desktops.rollout.waiting', { names: rollout.waiting.map(w => tillName(w.desktopId)).join(', ') }) }}</div>
         <div v-if="rollout.silentRefused?.length" class="text-warning" data-testid="rollout-silent-refused">
