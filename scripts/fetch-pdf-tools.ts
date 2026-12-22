@@ -8,7 +8,7 @@
  *   tools/bin/                     the four programs and every library they load
  *   tools/bin/tessdata/            bul.traineddata, where tesseract looks beside itself
  *   licences/pdf-tools/<part>/     each part's own licence text
- *   licences/pdf-tools/source/     the source of each part under the GPL or the LGPL, with the recipe it was built by
+ *   licences/pdf-tools/source/     the source of each part under the GPL, the LGPL or the MPL, with the recipe it was built by
  *   licences/pdf-tools/README.txt  what each part is, its licence, and where it came from
  *
  *   bun scripts/fetch-pdf-tools.ts --out <home>      # into a home
@@ -41,7 +41,7 @@ export interface PdfToolsPackage {
   /** The licence texts, by their path in the package. */
   licences: string[]
   upstream: string
-  /** Under the GPL or the LGPL: the source, which ships too. `licences`: texts only it carries. */
+  /** Under the GPL, the LGPL or the MPL: the source, which ships too. `licences`: texts only it carries. */
   source?: { url: string; sha256: string; licences?: string[] }
 }
 export interface PdfToolsLock { tree: string; packages: PdfToolsPackage[] }
@@ -98,8 +98,9 @@ export function toolsNotice(lock: PdfToolsLock): string {
     'its own licence, whose text is in the directory of its name here.',
     '',
     'poppler is free software under the GNU General Public License, version 3, and libiconv under the',
-    'GNU Lesser General Public License, version 2.1. Their source, with the recipe and the patches they',
-    'were built by, is in source/ here: you may change it, rebuild it and replace the files in tools/.',
+    'GNU Lesser General Public License, version 2.1. libpsl holds the Public Suffix List, which is under the',
+    'Mozilla Public License, version 2.0 (https://mozilla.org/MPL/2.0/). Their source, with the recipe and the',
+    'patches they were built by, is in source/ here: you may change it, rebuild it and replace the files in tools/.',
     '',
     'Portions of this software are copyright (c) The FreeType Project (www.freetype.org). All rights reserved.',
     'This software is based in part on the work of the Independent JPEG Group.',

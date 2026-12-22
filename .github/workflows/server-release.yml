@@ -69,6 +69,7 @@ on:
       - 'packages/services/src/biz/doc-import/local-extract.ts'
       - 'packages/tests/src/integration/local-extract.flow.test.ts'
       - 'packages/tests/src/fixtures/pdf-reading/**'
+      - 'packages/tests/src/helpers/scan-reading.ts'
       - 'packages/ocr-server/src/extract.ts'
       - 'Dockerfile.ocr'
       - 'scripts/build-server.ts'
@@ -307,8 +308,8 @@ jobs:
       - name: Assemble the home
         run: bun scripts/assemble-server-home.ts --target windows-x64 --version ${{ env.VERSION }} --server-bin packages/server/target/release/lgr-server.exe --package dist/lgr-server --crt "${{ steps.crt.outputs.dir }}" --out dist/home
 
-      # FR-20.88 (B33): the server's own PDF reader on the home's tools: a text layer and a scan, read as
-      # the cloud reads them. On PATH too, for the sidecar's code, which the test runs beside it.
+      # FR-20.88 (B33): the server's own PDF reader on the home's tools: a text layer read as
+      # the cloud reads it, a scan to every fact on the paper. On PATH too, for the sidecar's code, which the test runs beside it.
       - name: The server's PDF reader reads as the cloud's does
         shell: pwsh
         run: |
@@ -558,7 +559,7 @@ jobs:
       # ⚠ The hash and the name written by hand: Git Bash's sha256sum prints `hash *name` (binary
       # mode), and up to server-v0.1.6 that `*` went into the published file, so `sha256sum -c` on it
       # looked for a file named `*lgr-server-...msi`.
-      # FR-20.88 (B33): the source of what is under the GPL or the LGPL, an asset of the release too.
+      # FR-20.88 (B33): the source of what is under the GPL, the LGPL or the MPL, an asset of the release too.
       - name: The source of the PDF tools
         shell: pwsh
         run: |
@@ -585,18 +586,32 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: The cloud's reader
         run: docker build -q -f Dockerfile.ocr -t lgr-ocr .
-      - name: It reads the fixtures as they are committed
+      - name: It reads the text layer as committed, and every fact of the scan
         run: |
           set -euo pipefail
           docker run --rm lgr-ocr sh -c 'pdftotext -v 2>&1 | head -1; tesseract --version 2>&1 | head -2; find /usr/share/tesseract-ocr -name bul.traineddata -exec sha256sum {} +'
           mkdir -p reading
-          for n in invoice-text invoice-scan; do
-            docker run --rm -v "$PWD/packages/tests/src/fixtures/pdf-reading:/fixtures:ro" -e "PDF=/fixtures/$n.pdf" lgr-ocr \
-              bun -e 'const { extractPdf } = await import("/app/src/extract.ts"); process.stdout.write(extractPdf(process.env.PDF).text)' > "reading/$n.txt"
-          done
-          diff -r --exclude='*.pdf' packages/tests/src/fixtures/pdf-reading reading
+          chmod 777 reading
+          # ⚠ A text layer to the character, a scan to every fact on the paper (scan-reading.ts, the rule the servers' test holds).
+          docker run --rm -v "$PWD/packages/tests/src:/tests:ro" -v "$PWD/reading:/reading" lgr-ocr bun -e '
+            const { extractPdf } = await import("/app/src/extract.ts")
+            const { PRINTED, scanDifferences } = await import("/tests/helpers/scan-reading.ts")
+            const at = "/tests/fixtures/pdf-reading/"
+            const read = {}
+            for (const n of ["invoice-text", "invoice-scan-clean", "invoice-scan"]) {
+              read[n] = extractPdf(at + n + ".pdf").text
+              await Bun.write("/reading/" + n + ".txt", read[n])
+              console.log("== " + n + "\n" + read[n])
+            }
+            const wrong = [
+              ...(read["invoice-text"] === await Bun.file(at + "invoice-text.txt").text() ? [] : ["the text layer is not read as committed"]),
+              ...scanDifferences(PRINTED, read["invoice-scan-clean"]),
+              ...scanDifferences(PRINTED, read["invoice-scan"], { withoutTable: true }).map(d => "askew: " + d),
+            ]
+            for (const w of wrong) console.log("WRONG " + w)
+            process.exit(wrong.length ? 1 : 0)'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: failure()
+        if: always()
         with:
           name: cloud-reading
           path: reading/

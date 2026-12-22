@@ -60,14 +60,14 @@ describe('the PDF tools of a Windows server', () => {
     }
   })
 
-  it('ships each part with its licence text, and the source of each part under the GPL or the LGPL', () => {
+  it('ships each part with its licence text, and the source of each part under the GPL, the LGPL or the MPL', () => {
     const lock = readPdfToolsLock()
     const notice = toolsNotice(lock)
     for (const p of lock.packages) {
       expect({ name: p.name, texts: p.licences.length > 0 }).toEqual({ name: p.name, texts: true })
-      expect({ name: p.name, source: !!p.source }).toEqual({ name: p.name, source: /GPL/.test(p.licence) })
+      expect({ name: p.name, source: !!p.source }).toEqual({ name: p.name, source: /GPL|MPL/.test(p.licence) })
       expect(notice).toContain(`${p.name} ${p.version}  (${p.licence})`)
     }
-    expect(lock.packages.filter(p => p.source).map(p => p.name)).toEqual(['poppler', 'libiconv'])
+    expect(lock.packages.filter(p => p.source).map(p => p.name)).toEqual(['poppler', 'libiconv', 'libpsl'])
   })
 })
