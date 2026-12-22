@@ -560,6 +560,10 @@ again (#1434 mend 3).
 
 ## Known limits
 
+- **On the cloud a stopped rollout withholds the version only from a till that asks at its shell's start** (section 2,
+  `no_turn`): 0.1.18 never does, and a shell from before the turn is served the manifest whatever. So a stop there, by an
+  admin, a verdict or a crash loop (#1488), shows on the Desktops page and holds back none of these tills; a shop's own
+  server withholds it from all.
 - **An own legacy hold ended at an ask whose `runs` is its version tells no waiting till that the turn is free**: the
   ask answers only its asker, and the others ask again on their `retryAfterSec`.
 - **The token's check on the turn's route reads only `MaxTimeMSExpired` and its deadline as `busy`**: a network error
