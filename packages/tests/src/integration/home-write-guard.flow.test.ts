@@ -188,8 +188,8 @@ const RAW_WRITE_SITES: Record<string, { count: number; why: string }> = {
     why: 'the re-seed\'s flip (FR-20.71), in its transaction: the mirror_state row whose chain it ends',
   },
   'services/src/biz/replication/reconcile.ts': {
-    count: 3,
-    why: 'the reconcile on global (FR-20.70): the mirror_state row that follows it (where the master stood, and when the copy got there)',
+    count: 5,
+    why: 'the reconcile on global (FR-20.70): the mirror_state row that follows it (where the master stood, and when the copy got there), and the ask of an administrator and its start (B32)',
   },
   'services/src/biz/replication/dead-letters.ts': {
     count: 3,

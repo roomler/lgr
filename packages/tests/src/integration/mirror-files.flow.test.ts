@@ -685,11 +685,15 @@ describe('an administrator asks for a reconcile of the copy (B32)', () => {
     expect(await AuditLog.countDocuments({ orgId: m.oid, action: 'copy_reconcile' })).toBe(0)
 
     // The server finds it, starts it, and it is shown running.
-    const api = async (method: string, p: string, body?: unknown) => {
-      const r = await app.handle(new Request(`http://localhost/api/node/v1${p}`, { method, headers: { authorization: `Bearer ${m.token}`, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) }))
+    const api = async (method: string, p: string, body?: unknown, token = m.token) => {
+      const r = await app.handle(new Request(`http://localhost/api/node/v1${p}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) }))
       return { status: r.status, body: await r.json() as any }
     }
+    // Another organization's server is told nothing of it, and cannot start it.
+    const other = await linkedMaster()
     const { asks } = (await api('GET', '/reconcile/asked')).body
+    expect((await api('GET', '/reconcile/asked', undefined, other.token)).body.asks).toEqual([])
+    expect((await api('POST', '/reconcile/start', { orgId: m.orgId, ask: asks[0].id, journalEpoch: 1 }, other.token)).status).toBe(404)
     expect(asks.map((a: any) => a.orgId)).toEqual([m.orgId])
     expect((await api('POST', '/reconcile/start', { orgId: m.orgId, ask: 'another', journalEpoch: 1 })).status).toBe(409)
     expect((await api('POST', '/reconcile/start', { orgId: m.orgId, ask: asks[0].id, journalEpoch: 1 })).status).toBe(200)

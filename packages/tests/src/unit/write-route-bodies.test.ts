@@ -74,6 +74,7 @@ const READS_NO_BODY: Record<string, string> = {
   'POST /api/org/:orgId/desktops/:id/update': ACTION,
   'POST /api/org/:orgId/desktops/update-all': 'it updates every desktop of the org the URL names',
   'POST /api/org/:orgId/desktops/enrollment-codes': 'it mints a code for the org the URL names',
+  'POST /api/org/:orgId/nodes/mirror/reconcile': 'it asks for a reconcile of the copy of the org the URL names',
   'POST /api/org/:orgId/nodes/enrollment-codes': 'it mints a code for the org the URL names',
   'PUT /api/node/v1/moves/:id/fenced-export': 'the export\'s bytes, streamed and checked by the move itself',
   'POST /api/org/:orgId/moves/promote/preflight': 'it reads the state of the org the URL names',

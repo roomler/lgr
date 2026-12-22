@@ -8,7 +8,7 @@
 /** The actions: every one the live trail holds, and every one the code writes. */
 export const AUDIT_ACTIONS = [
   'adopt', 'analyze', 'approve', 'auto_close', 'auto_close_left', 'auto_create', 'billed', 'bulk_price_adjust', 'calculate', 'cancel', 'close', 'close_interrupted',
-  'commit', 'compare', 'complete', 'confirm', 'convert', 'correct_receipt_number', 'create', 'deactivate', 'delete', 'email', 'execute',
+  'commit', 'compare', 'complete', 'confirm', 'convert', 'copy_reconcile', 'correct_receipt_number', 'create', 'deactivate', 'delete', 'email', 'execute',
   'export', 'file', 'foreign_receipt', 'generate', 'generate_external', 'import', 'in_use', 'invoiced', 'issue_overlap_acknowledged', 'login', 'logout',
   'mismatch', 'note', 'ocr', 'overwrite', 'post', 'preempt', 'print_session_report', 'program_operator', 'program_payment_name',
   'receive', 'receive_overlap_acknowledged', 'reconcile', 'record_payment', 'release', 'release_reservation', 'retry', 'reveal',
