@@ -20,7 +20,8 @@ commit.
 
 ## Book it, never just start it
 
-1. A clean checkout of `lgr-deploy`'s `master` on the build host. A gate's table is refused from any other.
+1. A clean git checkout of `lgr-deploy`'s `master` on the build host. Each run records its commit, whether the tree was
+   clean, and what it was given; a gate's table is refused when a lane ran from anything else, an exported tree too.
 2. `vmtest/lib/queue.sh list` first: what runs, what waits, who holds the host.
 3. Book with the command on **stdin**, one line of plain words, never as arguments (a gate finds live runs by their
    command lines): `queue.sh book --label <name> <<<'env LGR_VMTEST_LIVE=1 LGR_VMTEST_SERVER_TAG=server-v<N> LGR_VMTEST_OUT=<folder> ./vmtest/lgr-vmtest.sh run --lane <lane>'`.
@@ -54,14 +55,16 @@ commit.
 3. Red again: one ticket for the condition, a comment on it when it comes back, closed by the first green run. The
    harness touches only tickets it opened.
 4. Shipping with it takes an open ticket and an entry in `expected-failures.txt`, merged **before** the gate's run:
-   the entries are read at the commit the run was made from.
+   the entries are read at the commit the run recorded, not in the checkout that writes the table.
 5. Never loosen a check, or turn a FAIL into NA, to get a green table.
 
 ## A server release's gate
 
 Its commands, what the table must hold and what each refusal means: `docs/PROMOTE-SERVER-RELEASE.md` in
-`lgr-deploy`. In short: every lane of `SERVER_GATE_LANES` run on the published tag into one folder
-(`<YYYYMMDD-HHMMSS>/<lane>`), the two rollback lanes with their version-before and gap switches; `--table` where the
+`lgr-deploy`. In short: every lane of `SERVER_GATE_LANES` run on the release's own files into one folder
+(`<YYYYMMDD-HHMMSS>/<lane>`), all from one commit, the two rollback lanes with their version-before and gap switches.
+Each lane **whole** (no `--check`, no `--only`) and **once**: never a second time into its folder or that gate. After a
+red cell the whole gate runs again in a new folder. Then `--table` where the
 key is; `--attach` where the token is; the promotion's dry run; then the promotion. Never read or copy the key.
 Nothing skips the gate. The desktop's gate is `.github/workflows/desktop-promote.yml` in this repository.
 
