@@ -26,11 +26,15 @@ class ChromePort extends EventTarget {
   onFrame: ((cmd: number) => boolean | void) | null = null
   /** Runs once the device has done the command, before its answer is on the line. */
   onDone: ((cmd: number) => void) | null = null
+  /** The line only fails: a new error for every read. */
+  stuck = false
+  /** The errors the page was told. */
+  told = 0
   private isOpen = false
   private lost = false
   private current: ReadableStream<Uint8Array> | null = null
-  private bytes: Uint8Array[] = []
-  private error: DOMException | null = null
+  /** What came in, in its order: what follows an error is only for the stream after it. */
+  private line: (Uint8Array | DOMException)[] = []
   private look: (() => void) | null = null
   writable: WritableStream<Uint8Array> | null = null
 
@@ -41,20 +45,21 @@ class ChromePort extends EventTarget {
     return this.current ??= new ReadableStream<Uint8Array>({
       pull: (c) => new Promise<void>((resolve) => {
         const look = () => {
-          if (this.bytes.length) c.enqueue(this.bytes.shift()!)
-          else if (this.error) {
-            const e = this.error
-            this.error = null
+          const next = this.line.shift()
+          if (!next) return
+          if (next instanceof DOMException) {
+            if (this.stuck) this.line.unshift(BREAK())
             this.current = null
-            c.error(e)
-          } else return
+            this.told++
+            c.error(next)
+          } else c.enqueue(next)
           this.look = null
           resolve()
         }
         this.look = look
         look()
       }),
-      cancel: () => { this.look = null; this.current = null; this.bytes = []; this.error = null },
+      cancel: () => { this.look = null; this.current = null; this.line = [] },
     }, { highWaterMark: 0 })
   }
 
@@ -69,7 +74,7 @@ class ChromePort extends EventTarget {
         if (this.onFrame?.(cmd) === false) return
         const answer = await this.sim.exchange(frame).catch(() => null)
         this.onDone?.(cmd)
-        if (answer) { this.bytes.push(new Uint8Array(answer)); this.look?.() }
+        if (answer) { this.line.push(new Uint8Array(answer)); this.look?.() }
       },
     })
   }
@@ -78,15 +83,14 @@ class ChromePort extends EventTarget {
     if (this.current?.locked || this.writable?.locked) throw new TypeError('Cannot close a locked port')
     this.isOpen = false
     this.current = null
-    this.bytes = []
-    this.error = null
+    this.line = []
   }
 
   async setSignals() {}
   getInfo() { return {} }
 
   /** The line fails: at once for a read that waits, else for the next one. */
-  fail(e: DOMException) { this.error = e; this.look?.() }
+  fail(e: DOMException) { this.line.push(e); this.look?.() }
   lose() { this.fail(lineError('The device has been lost.', 'NetworkError')); this.lost = true }
 }
 
@@ -255,6 +259,21 @@ describe('#1523: a printer that is away answers as before', () => {
     await sell()
     expect(sim.receipts).toHaveLength(1)
     expect(bridge.status.value).toBe('connected')
+  })
+
+  it('off all night, the line only failing: asked now and then, not in a tight loop, and a command does not wait for that', async () => {
+    port.stuck = true
+    port.fail(BREAK())
+    await Bun.sleep(1_000)
+    expect(port.told).toBeGreaterThan(3)
+    expect(port.told).toBeLessThan(12)
+
+    port.stuck = false
+    ;(port as any).line = []
+    const started = Date.now()
+    await sell()
+    expect(Date.now() - started).toBeLessThan(300) // the next look of its own is 800 ms or more away
+    expect(sim.receipts).toHaveLength(1)
   })
 
   it('unplugged: at once, and nothing is opened again', async () => {
