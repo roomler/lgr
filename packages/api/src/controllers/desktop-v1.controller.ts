@@ -15,9 +15,10 @@ import { cachedRelease } from 'services/biz/desktop/release-cache'
 import { currentLan } from 'services/biz/desktop/desktop.service'
 import { takeWindowWord } from 'services/biz/desktop/till-sells.service'
 import {
-  askTurn, legacyManifestTurn, markUpdateRequested, noteReportedVersion, takeTurnWord,
+  BUSY_AGAIN_SEC, askTurn, legacyManifestTurn, markUpdateRequested, noteReportedVersion, takeTurnWord,
   type TurnCtx, type TurnOffer, type WordTaken,
 } from 'services/biz/desktop/till-turn.service'
+import { readStop } from 'services/biz/desktop/till-turn-stop'
 import { sameVersion, saysCrashLoop, takeCrashReport } from 'services/biz/desktop/till-turn-crash.service'
 import { healthyAnswer, provePrinterByDevice } from 'services/biz/desktop/till-turn-proof.service'
 import { onDesktopDeviceAnswered } from 'fiscal/fiscal-device.service'
@@ -407,6 +408,20 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
         set.status = 204
         return ''
       }
+      // #1501: a shell from before the turn never asks, so a stopped rollout is told it here, as on an org's own server:
+      // nothing to install. A record that cannot be read is no 204 (that shell drops its wait until its next check, hours
+      // later): 503, a failed check to it, tried again. A shell of the turn (`turn=1`) is told at its ask.
+      if (query.turn !== '1') {
+        const stop = await readStop(String(desktop.orgId), release.version)
+        if (stop === 'stopped') {
+          set.status = 204
+          return ''
+        }
+        if (stop === 'unread') {
+          set.headers['retry-after'] = String(BUSY_AGAIN_SEC)
+          return status(503, { code: 'busy', message: 'The update could not be looked up just now. Try again.' })
+        }
+      }
       try {
         const manifest = await updaterManifest(release.version, query.platform)
         if (!manifest) {
@@ -592,7 +607,7 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
    *
    * - `ask`: the version is fetched and verified, and the till is free. Yes names the turn; no says why, and when to
    *   ask again (or at once on `desktop:update`). `no_turn`: this hub gives no turn to this shell (the cloud, a shell
-   *   that cannot install at its start): it installs under the rules as built.
+   *   that cannot install at its start): it installs under the rules as built. Never while the rollout is stopped (#1501).
    * - `confirm`: after the notice's 10 seconds. Yes refuses the till's printing from now until `started`, or until the
    *   turn comes back; no ends the turn with nothing installed.
    *
