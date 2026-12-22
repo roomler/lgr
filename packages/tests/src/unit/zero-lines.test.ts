@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test'
-import { correctedInvoiceOf, isOriginalLine, lineHasArticle, lineProblemsOf, lineRefusal, refusesZeroLines, typedLinesAllowedOf, zeroValuesOf } from 'config/zero-lines'
+import { correctedInvoiceOf, isLineRefusal, isOriginalLine, lineHasArticle, lineProblemsOf, lineRefusal, refusesZeroLines, typedLinesAllowedOf, zeroValuesOf } from 'config/zero-lines'
 // The form's own check, a PURE module reached by path as document-payload.test.ts does.
 import { formLineProblems, isEntryRow, lineProblemKey, refusedRows } from '../../../web/src/modules/invoicing/composables/document-form/line-checks'
 
@@ -82,10 +82,14 @@ describe('a line without an article, where the org allows none (#1485)', () => {
     expect(typedLinesAllowedOf({ settings: { invoicing: { allowTypedLines: false } } })).toBe(false)
   })
 
-  it('a line has its article by productId, or the older product', () => {
+  it('a line has its article by productId alone, the field a document stores', () => {
     expect(lineHasArticle({ productId: 'p1' })).toBe(true)
-    expect(lineHasArticle({ product: 'p1' })).toBe(true)
-    expect(lineHasArticle({ productId: '', product: 'p1' })).toBe(true)
+    expect(lineHasArticle({ productId: { _id: 'p1' } })).toBe(true)
+    // The routes' older `product` is put into `productId` before the rule is asked; left alone it is not stored.
+    for (const line of [{ product: 'p1' }, { productId: '', product: 'p1' }]) {
+      expect(lineHasArticle(line)).toBe(false)
+      expect(lineProblemsOf({ ...line, quantity: 1, unitPrice: 5 }, { typedLines: false })).toEqual(['no_article'])
+    }
     for (const productId of [undefined, null, '']) expect(lineHasArticle({ productId })).toBe(false)
   })
 
@@ -133,6 +137,7 @@ describe('every fault in one answer (#1485)', () => {
     for (const other of [undefined, { code: 'contact_required' }, { code: 'price_not_offered', lines: [{ line: 1 }] }, { code: 'line_zero_value', lines: [{ line: 9, problem: 'zero_price' }] }]) {
       expect(refusedRows(other, lines)).toBeNull()
     }
+    expect([{ code: 'line_zero_value' }, { code: 'line_without_article' }, { code: 'contact_required' }, {}, null].map(isLineRefusal)).toEqual([true, true, false, false, false])
   })
 })
 

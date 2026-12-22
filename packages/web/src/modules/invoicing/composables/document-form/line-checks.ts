@@ -15,7 +15,7 @@
  *
  * Pure (no Vue): `parts/line-checks.ts` puts it on the form, and `unit/zero-lines.test.ts` reads it.
  */
-import { TYPED_LINE_CODE, ZERO_LINE_CODE, lineProblemsOf, refusesZeroLines, type LineProblem, type ZeroLineDoc } from 'config/zero-lines'
+import { isLineRefusal, lineProblemsOf, refusesZeroLines, type LineProblem, type ZeroLineDoc } from 'config/zero-lines'
 
 /** What is wrong with a row of the form. */
 export type FormLineProblem = LineProblem | 'empty'
@@ -71,7 +71,7 @@ export function formLineProblems(
  * the lines. The server counts the lines it was sent, so a row with nothing on it, which is not sent, is passed over.
  */
 export function refusedRows(data: any, lines: ReadonlyArray<FormLineLike>): Map<number, FormLineProblem> | null {
-  if ((data?.code !== TYPED_LINE_CODE && data?.code !== ZERO_LINE_CODE) || !Array.isArray(data.lines)) return null
+  if (!isLineRefusal(data) || !Array.isArray(data.lines)) return null
   const sent = lines.flatMap((l, i) => (named(l) ? [i] : []))
   const out = new Map<number, FormLineProblem>()
   for (const { line, problem } of data.lines) {

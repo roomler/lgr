@@ -5,6 +5,7 @@ import { createIdempotentAction } from 'ui-shared/composables/idempotency'
 import { receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { contactRequiredKey, missingParty } from 'config/document-party'
+import { isLineRefusal } from 'config/zero-lines'
 import {
   confirmsPaymentOnIssue,
   dispatchOverlapOf,
@@ -297,6 +298,12 @@ export function useDocumentIssue(opts: UseDocumentIssueOptions = {}) {
         pending = null
         transfer.open.value = false
         return ask(overlap, { _id: id, type }, then)
+      }
+      // #1485: no transfer answers a refusal of the lines (the server discarded the ones drawn up): the dialog goes,
+      // and the lines it covered are what the person corrects.
+      if (isLineRefusal(e?.response?.data)) {
+        pending = null
+        transfer.open.value = false
       }
       return failed(e)
     } finally {

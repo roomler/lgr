@@ -73,11 +73,14 @@ export function typedLinesAllowedOf(org: { settings?: { invoicing?: { allowTyped
   return org?.settings?.invoicing?.allowTypedLines !== false
 }
 
-type LineArticle = { productId?: unknown; product?: unknown } | null | undefined
+type LineArticle = { productId?: unknown } | null | undefined
 
-/** The id of the line's article as a request, a stored document or the form holds it (`productId`, or the older `product`), or ''. */
+/**
+ * The id of the line's article, or ''. `productId` alone, the field a document stores: a request's older `product` is
+ * put into it before the rule is asked (`document/line-rules#articlesAsStored`), and counts for nothing here.
+ */
 export function lineArticleId(line: LineArticle): string {
-  const id = line?.productId || line?.product
+  const id = line?.productId
   return id ? String((id as { _id?: unknown })._id ?? id) : ''
 }
 
@@ -149,6 +152,11 @@ const PROBLEM_WORDS: Record<LineProblem, string> = {
   no_article: 'no article chosen',
   zero_quantity: 'quantity cannot be 0',
   zero_price: 'unit price cannot be 0',
+}
+
+/** Whether an answer of the server is this rule's refusal of the lines, by its code. */
+export function isLineRefusal(data: { code?: unknown } | null | undefined): boolean {
+  return data?.code === TYPED_LINE_CODE || data?.code === ZERO_LINE_CODE
 }
 
 export interface LineRefusal {

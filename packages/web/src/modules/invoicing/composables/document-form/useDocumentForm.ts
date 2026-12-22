@@ -135,7 +135,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
 
   // #1485: no line at 0 and no blank row on a document we issue, marked on its row; saving, issuing and converting ask.
   const lineChecks = useFormLineChecks(state)
-  const { lineProblemOf, linesFit, refusedByServer } = lineChecks
+  const { lineProblemOf, linesFit } = lineChecks
   const {
     buildPayload, validate, partyChosen, leaveToList, saveIfNeeded, onSave, onSaveParty, submitCreate, onSaveAndReceive, receiving,
     receiptOverlap, onConvert, converting, convertingTo,
@@ -143,8 +143,8 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
   const {
     issuer, issuing, issuingWithPrint, issueError, receiptError, lineRefusalOf: issueRefusalOf, receiptTakesPayment, paymentDialog,
     payableDoc, onPaymentRecorded, deliveryReceiptDue, receiptInDoubt, paymentReceipts, printingReceipt,
-    printDeliveryReceipt,
-  } = useFormIssue(state, load)
+    printDeliveryReceipt, showRefusedIssue, dialogAnswers,
+  } = useFormIssue(state, load, lineChecks)
   /** What a row is marked with: a line at 0 or a blank row first (#1485), else why the last issue was refused (FR-31.8). */
   const lineRefusalOf = (line: any): string => lineProblemOf(line) || issueRefusalOf(line)
 
@@ -337,11 +337,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
       })
       // Refused: the draft as stored, with the reason on it. ('transfer': the dialog is open, and
       // confirming it issues — and prints — the document.)
-      if (outcome === 'failed') {
-        await loadDocument()
-        // #1485: refused for its lines: said on them and at the top, in place of the server's words.
-        if (refusedByServer(issuer.lastRefusal.value)) issueError.value = ''
-      }
+      if (outcome === 'failed') await showRefusedIssue()
     } finally {
       issuing.value = false
       issuingWithPrint.value = false
@@ -451,16 +447,13 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     receiptError, receiptTakesPayment, deliveryReceiptDue, receiptInDoubt, paymentReceipts, printingReceipt,
     printDeliveryReceipt, paymentDialog, payableDoc, onPaymentRecorded,
     transfer: issuer.transfer,
-    confirmTransfers: issuer.confirmTransfers,
-    // #1240: the org allows negative stock: issue without the transfer the dialog offered.
-    issueWithoutTransfers: issuer.issueWithoutTransfers,
+    // The dialogs' answers issue the document too (`parts/issue.ts`): the transfers', and the stock notes' question.
+    ...dialogAnswers,
     // Owner, 2026-11-12: the payment method an outgoing invoice is issued with, confirmed first.
     paymentConfirm: issuer.paymentConfirm,
     answerPayment: issuer.answerPayment,
     // FR-22.61b: the question before an invoice dispatches goods a stock note already delivered, and its answers.
     dispatchOverlap: issuer.dispatchOverlap,
-    issueDespiteOverlap: issuer.issueDespiteOverlap,
-    overlapLinked: issuer.overlapLinked,
     // FR-22.27: place of deal
     showPlaceOfDeal,
     // FR-22.21 / FR-22.22

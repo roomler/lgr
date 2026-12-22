@@ -148,6 +148,10 @@ asks for the same; a column the user sorts by wins. Under the number, in either 
   is allowed, a typed line's figure is still `sales-docs.manual-price`'s (`typedPriceRefusal`), and never 0. Off on
   regal-pz, regal-sf, test-regal-pz and test-regal-sf (migration `0036`). The test-org copy job does not carry
   settings over: a copy keeps its own.
+- ⚠ **The invoice routes take an older `lines[].product` beside `productId`, and the model stores `productId` only.**
+  `createDocument` and `updateDocument` put a `product` that is an id into an empty `productId` first
+  (`line-rules#articlesAsStored`), so the line is stored with its article and moves its stock; the rule reads
+  `productId` alone (`lineArticleId`). Counted as an article and then dropped, it let a typed line past the switch.
 - ⚠ **One answer lists every fault of every line** (a line with two is named twice). Its code is `line_without_article`
   when any line has no article, else `line_zero_value`: read `lines[].problem`, never the code, to say what is wrong.
 - ⚠ **A correction may carry its invoice's own lines as they were** (owner, 2026-12-21): a credit or debit note's
@@ -155,6 +159,8 @@ asks for the same; a column the user sorts by wins. Under the number, in either 
   names the invoice; no client writes it): `correctedInvoiceOf`. A line is the invoice's own by the same article (or
   both without one) and the same description, not by its quantity or price (`isOriginalLine`). It needs no article, and
   may be at 0 only where the invoice's line was: a price or quantity set to 0 on the note is refused, as is an added line.
+  Only an issued invoice lends its lines: a draft, voided or cancelled one lends none (`document-checks#isCorrectable`,
+  what `validateRelatedInvoiceRef` asks too).
 - ⚠ **What a stored document holds is not rewritten.** A draft made from stock notes or an order with a line the price
   engine found no price for, a quote or a document saved before the rule, keeps its line, and is refused only when it
   is saved with its lines, issued or converted. `scripts/import-cash-register-sales*.ts` post `POST /invoices`: a day

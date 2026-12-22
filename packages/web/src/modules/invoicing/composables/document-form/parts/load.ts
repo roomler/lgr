@@ -101,7 +101,8 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
     return {
       productId: l.productId || undefined,
       description: l.description || '',
-      quantity: l.quantity || 1,
+      // A stored 0 is shown as the 0 it is (#1485): shown as 1, the row the server refuses for it looked right.
+      quantity: l.quantity ?? 1,
       unit: l.unit || 'pcs',
       unitPrice: l.unitPrice || 0,
       discount: l.discount || 0,

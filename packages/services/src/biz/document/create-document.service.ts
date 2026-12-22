@@ -1,6 +1,6 @@
 import { Invoice } from 'db/models'
 import { personName } from 'config/document-signers'
-import { lineRuleRefusal } from './line-rules.js'
+import { articlesAsStored, lineRuleRefusal } from './line-rules.js'
 import { getRepos } from '../../context.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { documentAmounts } from '../document-amounts.js'
@@ -155,6 +155,7 @@ export async function createDocument(req: CreateRequest, till: CashSaleTill): Pr
 
   // Sanitize empty string IDs to undefined
   if (!body.contactId) body.contactId = undefined
+  articlesAsStored(body.lines)
 
   // #171: only `POST /:id/to-invoice` makes an invoice for a cash sale — the link carries
   // the rules that keep the sale from counting twice, so a plain create never sets it.

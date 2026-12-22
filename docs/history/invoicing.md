@@ -1474,6 +1474,10 @@ or deleted; a supplier's documents keep working as before.
   is allowed, a typed line's figure is still `sales-docs.manual-price`'s (`typedPriceRefusal`), and never 0. Off on
   regal-pz, regal-sf, test-regal-pz and test-regal-sf (migration `0036`). The test-org copy job does not carry
   settings over: a copy keeps its own.
+- ⚠ **The invoice routes take an older `lines[].product` beside `productId`, and the model stores `productId` only.**
+  `createDocument` and `updateDocument` put a `product` that is an id into an empty `productId` first
+  (`line-rules#articlesAsStored`), so the line is stored with its article and moves its stock; the rule reads
+  `productId` alone (`lineArticleId`). Counted as an article and then dropped, it let a typed line past the switch.
 - ⚠ **One answer lists every fault of every line** (a line with two is named twice). Its code is `line_without_article`
   when any line has no article, else `line_zero_value`: read `lines[].problem`, never the code, to say what is wrong.
 - ⚠ **A correction may carry its invoice's own lines as they were** (owner, 2026-12-21): a credit or debit note's
@@ -1481,6 +1485,8 @@ or deleted; a supplier's documents keep working as before.
   names the invoice; no client writes it): `correctedInvoiceOf`. A line is the invoice's own by the same article (or
   both without one) and the same description, not by its quantity or price (`isOriginalLine`). It needs no article, and
   may be at 0 only where the invoice's line was: a price or quantity set to 0 on the note is refused, as is an added line.
+  Only an issued invoice lends its lines: a draft, voided or cancelled one lends none (`document-checks#isCorrectable`,
+  what `validateRelatedInvoiceRef` asks too).
 - ⚠ **What a stored document holds is not rewritten.** A draft made from stock notes or an order with a line the price
   engine found no price for, a quote or a document saved before the rule, keeps its line, and is refused only when it
   is saved with its lines, issued or converted. `scripts/import-cash-register-sales*.ts` post `POST /invoices`: a day
@@ -1495,6 +1501,11 @@ or deleted; a supplier's documents keep working as before.
   only when a row would be marked without it. A refusal the server gives of its own (an article that is not the org's,
   the switch turned off since the page was opened) is marked on the rows it names (`refusedByServer`), on a save, an
   issue and a conversion, until the row changes; the server counts the lines it was sent, so blank rows are passed over.
+  An issue that went through the transfer dialog or the stock-note question is shown the same way
+  (`parts/issue.ts#dialogAnswers`): the draft is read again and its rows marked, and the transfer dialog closes, since no
+  transfer answers it. A stored quantity of 0 is loaded as 0 (`load.ts#mapLoadedLine`); it was shown as 1.
+- **A related invoice that is no id** (`relatedInvoiceId: 'x'`) answers `422 Related invoice not found`; it was a 500. A
+  save asks after the related invoice before the lines, so a note of an invoice voided since is told that.
 - **The correction exemption** (owner, 2026-12-21: "A credit or debit note for an issued invoice may carry that
   invoice's own lines as they were (a typed line, a 0-price line), so a legally needed correction is never blocked.
   Lines added to the note that the invoice did not have still follow both rules."). The number clash's two drafts
@@ -1510,6 +1521,8 @@ or deleted; a supplier's documents keep working as before.
   delivery, an invoice for a cash sale with a line at 0 drafted, saved and issued, the transfers of a refused cash
   sale cancelled, a proforma's conversion, `/doc-import/convert` of a hand-made and of an imported draft, the switch
   off on create, save, issue, conversion and the import's issue, made-up articles, one answer for both faults, a credit
-  and a debit note with the invoice's own lines, a number clash's two drafts issued), `integration/sales-line-rules.flow` (the switch
+  and a debit note with the invoice's own lines, a number clash's two drafts issued, the older `product`,
+  a voided invoice, another customer's, a `stockSource` a client sends), `unit/document-form-refused-lines` (the whole form:
+  a refusal marked straight and through each dialog), `integration/sales-line-rules.flow` (the switch
   unset, on and off, per role), `integration/regal-sales-lines-need-an-article.migration`, `unit/zero-lines` (the rule
   and the form's rows), `unit/org-save-payload`, `unit/document-form-parts`.
