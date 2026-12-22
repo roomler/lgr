@@ -21,7 +21,7 @@ import { logger } from '../../logger/logger.js'
  *   its issue books (`stockKindOf`), booked, no reversal, no import's marker, one per warehouse. Anything else (a void's
  *   reversal, an invoice for a till sale, a document of the PlusMinus import, one that booked nothing) is a story this
  *   does not retell: such a document's edit changes the document alone, as before.
- * - **A received bill that had no goods to book books its first ones** (#1510, `awaitsItsFirstGoods`): received with a
+ * - **A received bill that has booked no goods books them** (#1510, `awaitsItsFirstGoods`): received with a
  *   line of text, its article was put on the line afterwards, and neither the stock nor its print ever came.
  * - **Refused before the document is written** (`documentStockRefusal`): lines the booking would refuse (a product line
  *   without a warehouse, an external warehouse, an imported line without an article) and, where the org does not allow
@@ -67,17 +67,14 @@ async function bookedBy(orgId: string, doc: IInvoice, kind: Plan['kind']): Promi
 }
 
 /**
- * #1510: a bill LGR received whose lines held nothing it could book (text, a service, no warehouse), or whose receipts an
- * edit reverted: the goods an edit puts on it now are its first, and are booked. Not a bill whose goods were on it and
- * moved nothing (received before the stock baseline), nor goods an unclaimed receipt already brought in
- * (`receiptsOverlapping`, what Receive asks about): booked here they would be in stock twice.
+ * #1510: a bill LGR received (`issue.completedAt`) with no movement standing: its lines held nothing to book then (text, a
+ * service, no warehouse), or an edit reverted its receipts. The goods on it now are booked by its next save, also when
+ * they were put on it by a save that booked nothing. Not a migrated bill, which LGR never received, nor goods an
+ * unclaimed receipt already brought in (`receiptsOverlapping`, what Receive asks about): they would be in stock twice.
  */
 async function awaitsItsFirstGoods(orgId: string, before: IInvoice, after: IInvoice): Promise<boolean> {
   if (!isSupplierBill(after) || !(before as { issue?: { completedAt?: Date | null } }).issue?.completedAt) return false
   if (await StockMovement.exists({ orgId, invoiceId: before.id, reversedBy: null }).exec()) return false
-  const reverted = await StockMovement.exists({ orgId, invoiceId: before.id }).exec()
-  const had = await documentStockLines(before)
-  if (!had || (!reverted && !had.refusal && had.byWarehouse.size)) return false
   const overlap = await receiptsOverlapping(orgId, { ...after, status: 'draft' })
   if (overlap) logger.warn({ orgId, documentId: after.id, receipts: overlap.receipts.length }, 'document-stock: a receipt already brought these goods in, the bill books none')
   return !overlap
