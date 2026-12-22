@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'bun:test'
-import { createHttpClient, setRefusalTranslator } from 'ui-shared/composables/useHttpClient'
+import { createHttpClient, saysLost, setRefusalTranslator } from 'ui-shared/composables/useHttpClient'
+import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 
 /**
  * A write the server refuses for where the org lives is said in the reader's language, by the
@@ -45,5 +46,35 @@ describe('setRefusalTranslator', () => {
     expect(await refused('org_home_elsewhere')).toBe('new shell')
     stopNew()
     expect(await refused('org_home_elsewhere')).toBe('the server said')
+  })
+})
+
+/** What the shell's message line says after a call failed so. */
+async function toldAfter(response: { status: number; data?: any } | undefined, config: object = {}): Promise<string | null> {
+  const { snackbar, hideSnackbar } = useSnackbar()
+  snackbar.queue = []
+  hideSnackbar()
+  const adapter = (c: any) => Promise.reject(Object.assign(new Error('Network Error'), {
+    config: c, ...(response ? { response: { headers: {}, data: {}, ...response, config: c } } : {}),
+  }))
+  await createHttpClient('/api').post('/x', {}, { adapter, ...config } as any).then(() => null, () => null)
+  const said = snackbar.visible ? snackbar.message : null
+  hideSnackbar()
+  return said
+}
+
+describe('a call whose screen says a lost answer itself (#1496)', () => {
+  const GENERIC = 'Something went wrong. Try again.'
+
+  it('is not contradicted by the shell when no answer came, or a proxy gave up', async () => {
+    expect(await toldAfter(undefined, saysLost({}))).toBeNull()
+    for (const status of [502, 504]) expect(await toldAfter({ status }, saysLost({}))).toBeNull()
+  })
+
+  it('has every other failure said, and every other call says a lost answer as before', async () => {
+    expect(await toldAfter({ status: 500 }, saysLost({}))).toBe(GENERIC)
+    expect(await toldAfter({ status: 500, data: { message: 'the printer jammed' } }, saysLost({}))).toBe('the printer jammed')
+    expect(await toldAfter(undefined)).toBe(GENERIC)
+    expect(await toldAfter({ status: 504 })).toBe(GENERIC)
   })
 })
