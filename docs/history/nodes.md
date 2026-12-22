@@ -3763,3 +3763,33 @@ the known limits).
     always saying the flag (8 tests); the verdict `passed` not saying it; `proofOfFreed` saying nothing; `ownTurn`'s and
     `noteReportedVersion`'s passes not saying it; the proof not writing a run-out legacy pass; `printerProven` reading
     the flag for a device proof (2); a drop leaving the flag (2).
+
+## Server 0.1.17 released (2026-12-22)
+
+`server-v0.1.17` on `8cf8207d9` (B39, #1451), published 2026-12-22 00:58Z as a prerelease, the first server release
+since 0.1.14 and since the repository moved to the roomler organization. **Not on offer**: `SERVER_RELEASE_VERSION` is
+unchanged, and offering it is a separate decision (lgr-deploy's `promote-server.yml`).
+
+- **The gate** (2026-12-21 14:20Z to 2026-12-22 00:55Z, on the signed files of rehearsal run 50817084361): no lane red.
+
+  | Lanes | From | Result |
+  |---|---|---|
+  | update, rollback, restarts on Ubuntu and Windows 11 | 0.1.12 | 6 of 6 green |
+  | the same six | 0.1.14 | 6 of 6 green |
+  | Ubuntu, Windows 11, Windows 10, compose, k3s, Ubuntu and Windows at 4 GB | 0.1.14 | 7 of 7 green |
+  | refused machines: no AVX and 2 GB, on Ubuntu and Windows | 0.1.14 | 4 of 4 green |
+  | shops with tills on desktop 0.1.17: Ubuntu, Windows 11, a LAN without multicast, Windows 10 | - | 4 of 4 green |
+
+- **The jump over the migrations:** one start took 0016 to 0035 (21 steps) from 0.1.12 and 0025 to 0035 (11) from 0.1.14.
+  The contract steps were held for the confirmation, 6 and 1 of them, and ran after it.
+- **Not run, each for a platform reason:** on Windows the ARP watch, the cloned disk, the night restart and the update
+  that waits (#1062); the night restart in a container; finding a moved master on a LAN without multicast. The harness
+  does not list the steps that are not held, so the jump is proved by the start being confirmed.
+- **The release** adopted the rehearsal ("Nothing is rebuilt"): its 24 files equal the ones the lanes ran byte for byte,
+  the 7 `.asc` verify with roomler's key alone, and the build provenance verifies on the 4 packages. SUPTO 7.
+- **Open: the container image is private.** `ghcr.io/roomler/lgr-server` is new in the organization and started
+  private, so `image-publish` went red at its last step, "The image can be pulled without a
+  login", after the push. Compose and k3s masters cannot pull 0.1.17 until an owner of the organization makes the
+  package public; the job is run again then. The .deb, .msi and update bundles do not depend on it.
+- **Not in it:** what merged after `8cf8207d9`: the supervisor's ways back for tills (#1471, #1473) and the server
+  half of the invitations' names (#1464, #1484). They wait for the next server release.
