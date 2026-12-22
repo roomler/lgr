@@ -32,17 +32,19 @@ export const CRASH_LOOP = 'crash_loop'
 export const CRASH_LOOP_STUCK = 'crash_loop_no_way_back'
 
 /** A till's clock may be a zone or a day off. Beyond that its `at` names no moment, and may be the same at every crash. */
-const AT_AHEAD_MS = 24 * 60 * 60_000
+const AT_OFF_MS = 24 * 60 * 60_000
 
 const ms = (d: Date | string | null | undefined): number => (d == null ? 0 : new Date(d).getTime())
 
 /**
  * The moment the till gave its report, or null where it is no moment: absent, not a number or <= 0 (left out by
- * `normalizeUpdateRecovery`), or more than a day ahead of the hub's clock.
+ * `normalizeUpdateRecovery`), more than a day ahead of the hub's clock, or more than a day before the rollout's record
+ * was made (#1494: a till with a dead clock battery starts at the same old date each time, so two crash loops could
+ * carry one second).
  */
-function occurredOf(report: IDesktopUpdateRecovery, now: number): Date | null {
+function occurredOf(report: IDesktopUpdateRecovery, r: Pick<IDesktopRollout, 'createdAt'>, now: number): Date | null {
   const at = ms(report.occurredAt)
-  return at > 0 && at <= now + AT_AHEAD_MS ? new Date(at) : null
+  return at > 0 && at >= ms(r.createdAt) - AT_OFF_MS && at <= now + AT_OFF_MS ? new Date(at) : null
 }
 
 export function sameVersion(a: unknown, b: unknown): boolean {
@@ -70,7 +72,7 @@ export async function takeCrashReport(
     const r = offer ? await recordOf(orgId, version) : await DesktopRollout.findOne({ orgId, version }).lean<IDesktopRollout>()
     if (!r) return { taken: true, notify: [] }
     const crashes = r.crashes ?? []
-    const at = occurredOf(report, now)
+    const at = occurredOf(report, r, now)
     if (at && crashes.some(c => same(c.desktopId, till._id) && c.at && ms(c.at) === at.getTime())) return { taken: true, notify: [] }
     const mine = r.turn && same(r.turn.desktopId, till._id) ? r.turn : null
     // Heard already in this release with no moment (its `verdict: back`, or a report without one): this one only dates it.

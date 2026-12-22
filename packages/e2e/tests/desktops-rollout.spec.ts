@@ -24,14 +24,14 @@ function desktop(id: string, name: string, waitDays: number | null) {
 }
 
 const rollout = (over: Record<string, unknown> = {}) => ({
-  version: '1.2.3', state: 'open', stoppedBy: null, stopReason: null, stoppedAt: null, firstTillId: TILL_B,
+  version: '1.2.3', rev: 4, state: 'open', stoppedBy: null, stopReason: null, stoppedAt: null, firstTillId: TILL_B,
   turn: { desktopId: TILL_A, step: 'installing', since: new Date().toISOString(), installingAt: new Date(Date.now() - 20 * 60_000).toISOString(), refusing: true, legacy: false, silent: true },
   passed: [], failed: [], skipped: [], waiting: [{ desktopId: TILL_C, since: new Date().toISOString(), reason: 'turn_held' }],
   ...over,
 })
 
-/** The page's reads answered here; every rollout action the page sends, kept. */
-async function stub(page: Page, state: { rollout: Record<string, unknown>; offered?: string; more?: Record<string, unknown>[] }) {
+/** The page's reads answered here; every rollout action the page sends, kept, and answered by `act` where a test has one. */
+async function stub(page: Page, state: { rollout: Record<string, unknown>; offered?: string; more?: Record<string, unknown>[]; act?: () => { status?: number; json: unknown } }) {
   const sent: string[] = []
   await page.route(/\/api\/org\/[^/]+\/desktops(\?.*)?$/, route => route.fulfill({
     json: { desktops: [desktop(TILL_A, 'TILL-A', null), desktop(TILL_B, 'TILL-B', 1), desktop(TILL_C, 'TILL-C', 3)], total: 3, page: 0, size: 25 },
@@ -41,7 +41,7 @@ async function stub(page: Page, state: { rollout: Record<string, unknown>; offer
     const req: Request = route.request()
     if (req.method() === 'GET') return route.fulfill({ json: { offered: state.offered ?? '1.2.3', rollouts: [state.rollout, ...(state.more ?? [])] } })
     sent.push(`${req.method()} ${new URL(req.url()).pathname.replace(/^.*\/desktops\/rollout/, '')} ${req.postData() ?? ''}`)
-    return route.fulfill({ json: { ok: true } })
+    return route.fulfill(state.act?.() ?? { json: { ok: true } })
   })
   return sent
 }
@@ -81,6 +81,66 @@ test.describe('the Desktops page: the rollout of a version', () => {
     await row.locator('button').first().click()
     await page.getByRole('menuitem', { name: /first till/i }).or(page.locator('.v-list-item', { hasText: /first till/i })).first().click()
     await expect.poll(() => sent.find(s => s.includes('/first'))).toContain(TILL_C)
+  })
+
+  test('the version on offer has its card and its Stop before anything failed (#1506)', async ({ page }) => {
+    await loginAsAdmin(page)
+    // As the cloud answers it while the org has no record of the version: no `rev`, and how many tills do not run it.
+    const state: Parameters<typeof stub>[1] = { rollout: rollout({ rev: null, behind: 2, turn: null, firstTillId: null, waiting: [] }) }
+    state.act = () => {
+      state.rollout = rollout({ rev: 1, state: 'stopped', stoppedBy: 'admin', stopReason: 'admin', turn: null, firstTillId: null, waiting: [] })
+      return { json: { ok: true, stopped: true } }
+    }
+    const sent = await stub(page, state)
+    await page.goto('/settings/desktops', { waitUntil: 'networkidle' })
+
+    const card = page.getByTestId('desktops-rollout')
+    await expect(card).toHaveCount(1)
+    await expect(card).toContainText('1.2.3')
+    await expect(card.getByTestId('rollout-state')).toHaveText(/On offer to the tills/)
+    await expect(card.getByTestId('rollout-behind')).toContainText('do not run it yet: 2')
+    await expect(card).not.toContainText('Passed')
+    await card.getByTestId('rollout-stop').click()
+    await expect.poll(() => sent).toEqual(['POST /1.2.3/stop {}'])
+    // Read again: the stopped rollout stands in its place.
+    await expect(card.getByTestId('rollout-state')).toHaveText(/Stopped/)
+    await expect(card.getByTestId('rollout-behind')).toHaveCount(0)
+    await expect(card.getByTestId('rollout-release')).toBeVisible()
+  })
+
+  test('Release again sends the rollout as the page read it; refused on another, it says so and reads again (#1494)', async ({ page }) => {
+    await loginAsAdmin(page)
+    const stopped = { state: 'stopped', stoppedBy: 'admin', stopReason: 'admin', turn: null, firstTillId: null, waiting: [] }
+    const state: Parameters<typeof stub>[1] = { rollout: rollout(stopped) }
+    state.act = () => {
+      // A till's crash loop recorded since the page read it.
+      state.rollout = rollout({ ...stopped, rev: 5, failed: [{ desktopId: TILL_A, reason: 'crash_loop' }] })
+      return { status: 409, json: { code: 'rollout_changed', message: 'as the server says it' } }
+    }
+    const sent = await stub(page, state)
+    await page.goto('/settings/desktops', { waitUntil: 'networkidle' })
+
+    const card = page.getByTestId('desktops-rollout')
+    await expect(card).not.toContainText('Failed on')
+    await card.getByTestId('rollout-release').click()
+    await expect(page.getByText(/the rollout has changed since this page read it/)).toBeVisible()
+    await expect(card).toContainText('Failed on: TILL-A')
+    await card.getByTestId('rollout-release').click()
+    await expect.poll(() => sent).toEqual(['POST /1.2.3/release {"rev":4}', 'POST /1.2.3/release {"rev":5}'])
+  })
+
+  test('a Stop that finds the rollout stopped already says so, and shows why (#1494)', async ({ page }) => {
+    await loginAsAdmin(page)
+    const state: Parameters<typeof stub>[1] = { rollout: rollout({ turn: null, firstTillId: null, waiting: [] }) }
+    state.act = () => {
+      state.rollout = rollout({ rev: 5, state: 'stopped', stoppedBy: 'failure', stopReason: 'crash_loop', turn: null, firstTillId: null, waiting: [] })
+      return { json: { ok: true, stopped: false } }
+    }
+    await stub(page, state)
+    await page.goto('/settings/desktops', { waitUntil: 'networkidle' })
+    await page.getByTestId('rollout-stop').click()
+    await expect(page.getByText(/It was stopped already/)).toBeVisible()
+    await expect(page.getByTestId('rollout-state')).toContainText('keeps crashing at its start')
   })
 
   test('a till stuck on a crash-looping version with no way back is said, with what to do, whatever version is offered (#1488)', async ({ page }) => {

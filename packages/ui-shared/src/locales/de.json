@@ -6563,6 +6563,8 @@
       "title": "Verteilung von Version {version}",
       "offered": "Den Kassen angeboten: {version}",
       "open": "Die Kassen übernehmen sie nacheinander",
+      "onOffer": "Wird den Kassen angeboten",
+      "behind": "Kassen, auf denen sie noch nicht läuft: {count}. Jede installiert sie selbst. „Anhalten“ hält sie bis „Erneut freigeben“ von den Kassen zurück, die noch nicht mit der Installation begonnen haben.",
       "stopped": "Angehalten",
       "stoppedByFailure": "Angehalten: auf einer Kasse fehlgeschlagen ({reason})",
       "stopReason": {
@@ -6589,6 +6591,11 @@
       "endTurnWarning": "Diese Kasse hat seit 15 Minuten nichts zu ihrer Reihe gesagt, installiert aber vielleicht noch. Wird ihre Reihe beendet, kommt die nächste Kasse an die Reihe, auch während diese installiert. Ihre Fiskalgeräte bleiben, wenn sie jetzt gesperrt sind, gesperrt, und die Kasse kommt nicht wieder an die Reihe, bis sie meldet, wie diese Installation ausgegangen ist, oder bis Sie ihre Geräte freigeben, nachdem Sie an der Kasse selbst nachgesehen haben.",
       "endTurnReason": "Grund (wird im Audit-Log festgehalten)",
       "refused": "Nicht ausgeführt: sehen Sie sich die Verteilung erneut an.",
+      "alreadyStopped": "Sie war bereits angehalten, und das bleibt so: der Grund steht unten.",
+      "refusal": {
+        "rollout_changed": "Nichts wurde freigegeben: die Verteilung hat sich geändert, seit diese Seite sie gelesen hat. Sehen Sie sie sich erneut an, bevor Sie sie freigeben.",
+        "rollout_not_found": "Diese Version wird nicht mehr angeboten, und es gibt hier keine Verteilung davon. Sehen Sie sich die Verteilung erneut an."
+      },
       "first": "Erste Kasse: {name}",
       "passed": "Bestanden: {count}",
       "failed": "Fehlgeschlagen auf: {names}",
