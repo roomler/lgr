@@ -576,7 +576,6 @@ function linesOf(doc: ImportDocument, accounts: Map<string, mongoose.Types.Objec
   return lines
 }
 
-
 /** The two sides as booked. Each operation is on both, so this holds by construction, and is counted. */
 const entryBalances = (doc: ImportDocument, lines: readonly IJournalEntryLine[]) =>
   lines.length === doc.ops.length * 2

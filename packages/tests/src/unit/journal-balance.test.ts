@@ -64,6 +64,9 @@ describe('a discount on the whole document (#1535)', () => {
     // 76.67 less 7 %: 71.30. The 20 % base is 61.99, the 9 % one 9.31.
     const nets = spreadDiscount(lines, 7, 71.3)
     expect(nets).toEqual([30.99, 31, 9.31, null])
+    // Rounding three lines at 20 % leaves a cent: it stays in their base (28.64), off the larger line at 9 %.
+    const mixed = [10.05, 10.05, 10.05].map(net => ({ net, rate: 20 }))
+    expect(spreadDiscount([...mixed, { net: 100, rate: 9 }], 5, 123.64)).toEqual([9.54, 9.55, 9.55, 95])
     expect(vatOfLines([{ net: 30.99, rate: 20 }, { net: 31, rate: 20 }, { net: 9.31, rate: 9 }], 13.24)).toEqual([6.2, 6.2, 0.84])
   })
 
