@@ -524,6 +524,30 @@ describe('a review says what does not add up, and what was read from a scan (#15
     line = { description: 'БОЛТ', quantity: 12, unit_price: 3.5, vat_rate: 20, total: 42 }
   })
 
+  it('one document that cannot be judged fails neither the review nor the batch, and is still confirmed', async () => {
+    method = 'native'
+    const good = { description: 'БОЛТ', quantity: 12, unit_price: 3.5, vat_rate: 20, total: 42 }
+    line = good
+    const { orgId, userId, id } = await invoicePdf()
+    const other: any = await DocFile.findById(id).lean()
+    const { _id, ...copy } = other
+    const second = String((await DocFile.create({ ...copy, docNumber: '3000709009', originalName: 'invoicem_3000709009.pdf' } as any))._id)
+    await analyzeDocFilesBatch(orgId, userId, [id, second])
+    // Analysed before #1530, its checks not as this code expects them, and without a text.
+    await DocFile.updateOne({ _id: id }, { $set: { 'analysis.validation.checks': [null], extractedText: null }, $unset: { 'analysis.arithmetic': 1 } })
+    for (const rows of [await storedAnalyses(orgId, { docFileIds: [id, second] }), await analyzeDocFilesBatch(orgId, userId, [id, second])] as any[][]) {
+      expect(rows).toHaveLength(2)
+      expect(rows.find(r => r.docFileId === id)).toMatchObject({ arithmetic: [{ figure: 'unchecked' }], recommended: false, committable: true })
+      expect(rows.find(r => r.docFileId === second)).toMatchObject({ arithmetic: [], recommended: true })
+    }
+    expect((await commitDocFilesBatch(orgId, userId, [id]))[0]).toMatchObject({ ok: true })
+    // A model that answers with a word where a number belongs.
+    line = { ...good, quantity: 'две' }
+    const words = await invoicePdf()
+    expect((await analyzeDocFilesBatch(words.orgId, words.userId, [words.id]))[0]).toMatchObject({ arithmetic: [{ figure: 'unchecked' }], recommended: false, committable: true })
+    line = good
+  })
+
   it('says so when a document was read before that was recorded', async () => {
     method = 'native'
     const { orgId, userId, id } = await invoicePdf()
