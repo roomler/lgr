@@ -20,6 +20,8 @@ export interface IFiscalDevice extends TenantEntity {
   workstationId?: string
   status: string
   lastCommunicationAt?: Date
+  /** #869: when the device's bridge was last lost (`fiscal/bridge-hold.ts`). */
+  bridgeLostAt?: Date
   /** B51 (row 94): the server holds it over TCP, since a person's Connect opened it then (`db/models/fiscal-device.model.ts`). */
   serverHeldAt?: Date
   firmwareVersion?: string

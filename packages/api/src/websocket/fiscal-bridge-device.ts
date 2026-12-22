@@ -212,6 +212,19 @@ export async function markOnline(deviceId: string, orgId: string, deviceNumber: 
   }
 }
 
+/**
+ * #1520: mark a device whose bridge a stop is about to close as lost now, so that a request on the process after it
+ * waits for it (#869, `fiscal/bridge-hold.ts`). While the bridge is still held the mark says nothing: a hold looks for
+ * a holder first. A write that fails is logged and never holds up the stop.
+ */
+export async function markLost(deviceId: string, orgId: string, deviceNumber: string): Promise<void> {
+  try {
+    await writeDevice(deviceId, orgId, { bridgeLostAt: new Date() })
+  } catch (e) {
+    logger.warn({ deviceNumber, deviceId, orgId, error: (e as Error)?.message }, 'Fiscal bridge: its device could not be marked lost before the stop')
+  }
+}
+
 /** What a device row's write sets, in the repository's own shape. */
 type DeviceWrite = Parameters<ReturnType<typeof getRepos>['fiscalDevices']['updateInOrg']>[2]
 
