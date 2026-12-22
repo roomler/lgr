@@ -1543,3 +1543,15 @@ or deleted; a supplier's documents keep working as before.
   reason `not_in_registry`, which sends the person to eik.bg. A source that could not answer is a 503 with the
   reason `eik_bg_unavailable` or `registry_unavailable`, and the form names the other one. An EU number ignores it.
 - The tests answer for both sources (`integration/company-lookup.flow`): before, every run called eik.bg live.
+
+## One company is one contact (2026-12-22, #1502)
+
+- Owner: a new contact whose EIK or VAT number is already on file is prevented, and a dialog says which contact holds it.
+  `POST /invoicing/contact` answers 409 `contact_exists` with that contact; no screen or script gets past it.
+- **The same number** (`biz/contact-duplicate.service.ts#companyNumbers`): any spelling, with or without BG, in any of the
+  three fields. Not the same: a placeholder (999999999), a branch (13 digits) and its company, a foreign number whose
+  digits equal an EIK. A deactivated contact counts, and the dialog says it is deactivated.
+- **The dialog** (`ContactExistsDialog`) opens the contact in a new tab; from a document it can be taken at once.
+- **A document import** has no dialog: where it would create one, it takes the contact on file, and a supplier that now
+  buys becomes "both", with an audit entry (`doc-import/matching.ts#matchContact`).
+- An edit is not checked, and the pairs already on file stay (55 numbers in regal-pz, 3 in regal-sf that day).

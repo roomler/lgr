@@ -93,6 +93,8 @@
         <v-btn color="primary" variant="flat" :loading="saving" :disabled="loadingContact" data-testid="contact-dialog-save" @click="save">{{ $t('common.save') }}</v-btn>
       </v-card-actions>
     </v-card>
+
+    <ContactExistsDialog v-model="onFile" @use="useOnFile" can-use :using="usingOnFile" />
   </v-dialog>
 </template>
 
@@ -113,6 +115,8 @@ import { httpClient } from '../composables/useHttpClient'
 import { useSnackbar } from '../composables/useSnackbar'
 import { buildContactPayload, contactDialogForm, isValidOptionalEmail } from '../composables/contact-payload'
 import AddressBankEditor from './AddressBankEditor.vue'
+import ContactExistsDialog from './ContactExistsDialog.vue'
+import { contactOnFileOf, type ContactOnFile } from '../composables/contact-on-file'
 import CompanyLookupSourceSelect from './CompanyLookupSourceSelect.vue'
 import { useCompanyLookupSource } from '../composables/useCompanyLookupSource'
 
@@ -126,7 +130,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  /** The route's answer to the create. */
+  /** The route's answer to the create, or the contact on file the person took instead of it. */
   created: [contact: Contact]
   /** The route's answer to the edit: the contact as stored now. */
   updated: [contact: Contact]
@@ -141,6 +145,9 @@ const mode = ref<'create' | 'edit'>('create')
 const editingId = ref('')
 const formRef = ref()
 const saving = ref(false)
+/** The contact that already holds the number typed (#1502): the save was refused over it. */
+const onFile = ref<ContactOnFile | null>(null)
+const usingOnFile = ref(false)
 const lookingUp = ref(false)
 const lookupSource = useCompanyLookupSource()
 const loadingContact = ref(false)
@@ -223,9 +230,27 @@ async function save() {
     }
     open.value = false
   } catch (e: any) {
-    showError(e?.response?.data?.message || t('common.operationFailed'))
+    onFile.value = contactOnFileOf(e)
+    if (!onFile.value) showError(e?.response?.data?.message || t('common.operationFailed'))
   } finally {
     saving.value = false
+  }
+}
+
+/** The contact on file goes on the document, as a created one would. */
+async function useOnFile() {
+  const id = onFile.value?._id
+  if (!id) return
+  usingOnFile.value = true
+  try {
+    const { data } = await httpClient.get(`${props.orgUrl}/invoicing/contact/${encodeURIComponent(id)}`)
+    onFile.value = null
+    open.value = false
+    emit('created', data.contact)
+  } catch (e: any) {
+    showError(e?.response?.data?.message || t('common.operationFailed'))
+  } finally {
+    usingOnFile.value = false
   }
 }
 

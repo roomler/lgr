@@ -24,6 +24,8 @@
  */
 import { Contact, Product, SupplierProductAlias, normalizeAlias } from 'db/models'
 import { buildSearchFilter } from '../search.utils.js'
+import { recordAuditEntry } from '../audit-log.service.js'
+import { contactHoldingNumber } from '../contact-duplicate.service.js'
 import { clean, digits } from './detect.js'
 import type { MatchedBy, Party } from './types.js'
 import { ocrMatchLines } from './ocr-client.js'
@@ -151,6 +153,8 @@ export async function matchContact(
      */
     enrich?: boolean
     onRefused?: (reason: string) => void
+    /** Who imports, for the audit of a contact this changes; without it the entry is the import's own. */
+    userId?: string
   } = {},
 ): Promise<ContactMatch | null> {
   const eik = clean(party?.company_id)
@@ -192,6 +196,26 @@ export async function matchContact(
     }
   }
   if (!name || opts.create === false) return null
+
+  // #1502: the company is on file, only not on this side (a supplier who now buys), or its number is written another
+  // way. It serves both sides from now on; a second contact of one company is never made.
+  const onFile = await contactHoldingNumber(orgId, { taxId: eik, vatNumber: vat })
+  if (onFile) {
+    const k = onFile.contact
+    const id = String(k._id)
+    if (k.type !== type && k.type !== 'both') {
+      await Contact.updateOne({ _id: k._id, orgId }, { $set: { type: 'both' } })
+      await recordAuditEntry({
+        orgId, ...(opts.userId ? { userId: opts.userId } : { actor: { kind: 'system' as const, name: 'doc-import' } }), action: 'update', module: 'invoicing', entityType: 'contact', entityId: id,
+        entityName: k.companyName, changes: [{ field: 'type', oldValue: k.type, newValue: 'both' }],
+      })
+    }
+    const own = (k.addresses ?? []).find(a => a.isDefault) ?? k.addresses?.[0]
+    return {
+      contactId: id, name: k.companyName || name, created: false,
+      address: own?.street ? { ...own, street: own.street } : address ? partyAddressEntry(address, city) : undefined,
+    }
+  }
 
   const created: any = await Contact.create({
     orgId, type, companyName: name,
@@ -261,6 +285,7 @@ export async function matchSupplierByName(orgId: string, partner: string): Promi
 export async function settleMappedContact(
   orgId: string,
   mapped: { contactId?: string; contactName?: string; contactFill?: ContactFill; newContact?: NewContact },
+  userId?: string,
 ): Promise<void> {
   const { contactFill, newContact } = mapped
   delete mapped.contactFill
@@ -278,7 +303,7 @@ export async function settleMappedContact(
   }
   if (!newContact?.name) return
   const party: Party = { name: newContact.name, company_id: newContact.eik, vat_id: newContact.vat, address: newContact.address, city: newContact.city } as Party
-  const m = await matchContact(orgId, party, newContact.type, { create: true })
+  const m = await matchContact(orgId, party, newContact.type, { create: true, ...(userId ? { userId } : {}) })
   if (!m) return
   mapped.contactId = m.contactId
   mapped.contactName = m.name

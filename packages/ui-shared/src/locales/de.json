@@ -3448,6 +3448,13 @@
     "companyFound": "Unternehmensdaten gefunden",
     "vatConfirmed": "USt-IdNr. bestätigt",
     "companyNotFound": "Unternehmen nicht gefunden",
+    "contactExists": {
+      "title": "Dieses Unternehmen ist bereits in Ihren Kontakten",
+      "text": "Es wurde kein neuer Kontakt angelegt. Die Nummer {number} gehört zu:",
+      "inactive": "Dieser Kontakt ist deaktiviert. Öffnen Sie ihn und aktivieren Sie ihn, um ihn wieder zu verwenden.",
+      "open": "Kontakt öffnen",
+      "use": "Diesen Kontakt verwenden"
+    },
     "eikLookupSource": "EIK suchen in",
     "commercialRegister": "Handelsregister (registryagency.bg)",
     "vatLookupUnavailable": {

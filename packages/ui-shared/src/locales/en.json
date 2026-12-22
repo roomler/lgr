@@ -2773,6 +2773,13 @@
     "companyFound": "Company info found",
     "vatConfirmed": "VAT number confirmed",
     "companyNotFound": "Company not found",
+    "contactExists": {
+      "title": "This company is already in your contacts",
+      "text": "No new contact was created. The number {number} belongs to:",
+      "inactive": "This contact is deactivated. Open it and make it active to use it again.",
+      "open": "Open the contact",
+      "use": "Use this contact"
+    },
     "eikLookupSource": "Look up an EIK in",
     "commercialRegister": "Commercial Register (registryagency.bg)",
     "vatLookupUnavailable": {
