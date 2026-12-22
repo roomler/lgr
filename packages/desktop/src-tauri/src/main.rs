@@ -2890,6 +2890,25 @@ mod tests {
     }
 
     /// FR-14.19, #328 — the whole rule, as roomler tests `should_self_unenroll`.
+    /// #1526: `reopen.rs` holds the rule; this holds where the shell asks it, in the source (no app here).
+    #[test]
+    fn a_start_an_update_made_opens_the_app_and_each_way_out_keeps_its_word() {
+        let src = include_str!("main.rs").replace("\r\n", "\n");
+        let body = |name: &str| {
+            let at = src.find(&format!("\nfn {name}(")).expect(name);
+            src[at..at + src[at..].find("\n}\n").expect(name)].to_string()
+        };
+        let main = body("main");
+        assert!(main.contains("if reopened || (at_start.open_lgr_on_launch && requested_view.is_none()) {\n                // Direct"), "the start opens it");
+        assert!(body("shown_before_update").contains("stored_registered() && reopen::after_update("), "never on a till with no pairing");
+        assert!(body("keep_window").contains("if !UI_UP.load(SeqCst) || RESTARTING.load(SeqCst) {\n        return;"), "an update's own closing is no word");
+        assert!(body("quit").contains("keep_window(app, false);"), "a person closed it");
+        assert!(body("start_turn_reporter").contains("keep_window(&handle, open);"));
+        let guard = body("start_guard_inner");
+        let hand = guard.find("reopen::hand_back(").expect("the crash loop's way back");
+        assert!(guard[hand..].find("std::process::exit(0)").is_some_and(|n| n < 120), "handed back right before it exits for the installer");
+    }
+
     #[test]
     fn an_ephemeral_desktop_leaves_only_on_a_real_shutdown() {
         // (ephemeral, registered, started, restarting) → unregister?

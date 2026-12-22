@@ -198,6 +198,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { formatDateTime } from 'ui-shared/format'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import ShellFrame from '../components/ShellFrame.vue'
 import ShellBanners from '../components/ShellBanners.vue'
@@ -221,7 +222,7 @@ const updateRequest = computed(() => status.value?.update.request ?? null)
 /** #1526: until when the last fiscal command keeps the till in use, on this machine's clock. */
 const busyUntil = computed(() => {
   const secs = status.value?.update.busySecs
-  return secs ? new Date(Date.now() + secs * 1000).toLocaleTimeString(locale.value, { hour: '2-digit', minute: '2-digit' }) : null
+  return secs ? formatDateTime(new Date(Date.now() + secs * 1000), { lang: locale.value }) : null
 })
 const updateWithdrawn = computed(() => status.value?.update.withdrawn ?? null)
 
