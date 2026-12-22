@@ -84,7 +84,8 @@ describe('a role without costs', () => {
     expect(sent.lines[0]).toMatchObject({ quantity: 6, unitPrice: null })
     expect(row.arithmetic[0].stated).toBe(42.77)                                                // the stored one is not touched
     expect(withoutStockFigures({ ...row, docKind: 'invoice' })).toEqual({ ...row, docKind: 'invoice' })
-    expect(withoutStockFigures({ docKind: 'unknown', target: 'movement', arithmetic: [] })).toEqual({ docKind: 'unknown', target: 'movement', arithmetic: [] })
+    const by = (arithmetic: ArithmeticMismatch[]) => withoutStockFigures({ docKind: 'unknown', target: 'movement', arithmetic }).arithmetic
+    expect([by([net]), by([]), by([{ figure: 'unchecked' }])]).toEqual([[{ figure: 'withheld' }], [], [{ figure: 'unchecked' }]])
   })
 })
 

@@ -292,5 +292,5 @@ export function sumExplained(doc: DocumentText, sum: number, net: number, tolera
 
 /** An advance taken off after the VAT: „Общо 120.00, приспаднат аванс 50.00, за плащане 70.00". */
 export function advanceExplains(doc: DocumentText, off: number, tolerance: number): boolean {
-  return off > 0 && named(doc.rows, ADVANCE).some(t => t.decimals === 2 && Math.abs(t.n - off) <= tolerance)
+  return named(doc.rows, ADVANCE).some(t => t.decimals === 2 && Math.abs(t.n - off) <= tolerance)
 }
