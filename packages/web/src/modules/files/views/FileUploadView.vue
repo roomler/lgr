@@ -207,6 +207,7 @@ import { useDisplay } from 'vuetify'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { formatPrice } from 'ui-shared/format'
+import { useAccess } from 'ui-shared/access/useAccess'
 import DocArithmetic from 'ui-shared/components/doc-import/DocArithmetic.vue'
 import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
@@ -252,6 +253,8 @@ function canReconcile(item: any) {
 }
 
 const { xs } = useDisplay()
+/** A stock document's price is a cost: shown to a role that sees costs (FR-27.11.D). */
+const seesCosts = computed(() => useAccess().can('products.costs'))
 
 /** A line of the analysed document, as the review table shows it. */
 interface AnalysisLine { source: string; matched: boolean; product: string; qty: number; price: number | null }
@@ -266,7 +269,7 @@ const analysisLines = computed((): AnalysisLine[] => {
     matched: per[i]?.matched ?? !!l.productId,
     product: l.productName || (per[i]?.candidateNew?.name ? `${t('files.reconcile.willCreate')}: ${per[i].candidateNew.name}` : '—'),
     qty: l.quantity,
-    price: l.unitPrice ?? l.unitCost ?? null,
+    price: l.unitPrice ?? (seesCosts.value ? l.unitCost : null) ?? null,
   }))
 })
 const unmatchedCount = computed(() => analysisLines.value.filter((l: any) => !l.matched).length)

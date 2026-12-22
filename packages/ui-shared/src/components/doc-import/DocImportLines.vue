@@ -26,12 +26,12 @@
           </div>
           <!-- A phone has no room for the columns, and these are what is checked before the import (#1530). -->
           <div v-if="xs" class="text-caption font-weight-medium">
-            {{ $t('common.qty') }} {{ l.quantity }} · {{ $t('invoicing.unitPrice') }} {{ formatPrice(l.unitPrice ?? l.unitCost, null, { grouping: false }) }}
+            {{ $t('common.qty') }} {{ l.quantity }} · {{ $t('invoicing.unitPrice') }} {{ price(l) }}
           </div>
         </td>
         <td v-if="!xs" class="text-body-2 text-right">{{ l.quantity }}</td>
         <!-- A unit price to four decimals, an amount to two (FR-31 D-5), as the document they go into shows them. -->
-        <td v-if="!xs" class="text-body-2 text-right">{{ formatPrice(l.unitPrice ?? l.unitCost, null, { grouping: false }) }}</td>
+        <td v-if="!xs" class="text-body-2 text-right">{{ price(l) }}</td>
         <td v-if="!xs" class="text-body-2 text-right">{{ formatNumber(l.lineTotal, { decimals: 2, grouping: false }) }}</td>
         <td>
           <v-chip v-if="diag(i).matched" size="x-small" variant="tonal" :color="matchColor(diag(i).matchedBy)">
@@ -58,6 +58,7 @@
  */
 import { computed } from 'vue'
 import { useDisplay } from 'vuetify'
+import { useAccess } from '../../access/useAccess'
 import { formatNumber, formatPrice } from '../../format/format'
 import type { AnalyzedDoc, LineDiagnostic } from '../../composables/useDocImport'
 
@@ -65,6 +66,12 @@ const props = defineProps<{ doc: AnalyzedDoc }>()
 defineEmits<{ pick: [payload: { doc: AnalyzedDoc; index: number }] }>()
 
 const { xs } = useDisplay()
+/** A stock document's price is a cost: shown to a role that sees costs (FR-27.11.D). */
+const seesCosts = computed(() => useAccess().can('products.costs'))
+function price(l: any): string {
+  const n = l.unitPrice ?? (seesCosts.value ? l.unitCost : null)
+  return n == null ? '—' : formatPrice(n, null, { grouping: false })
+}
 const lines = computed<any[]>(() => props.doc.mapped?.lines || [])
 const EMPTY: LineDiagnostic = { sourceText: '', matched: false, matchedBy: null }
 const diag = (i: number): LineDiagnostic => props.doc.diagnostics?.perLine?.[i] || EMPTY

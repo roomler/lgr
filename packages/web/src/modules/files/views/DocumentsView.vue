@@ -209,7 +209,7 @@
                 <td v-if="xs" colspan="4" class="py-1">
                   <div v-for="l in r.lines" :key="l.index" class="text-caption mb-1" :class="l.severity === 'error' ? 'text-error' : ''">
                     {{ l.index + 1 }}. {{ l.sourceText }}
-                    <div class="font-weight-medium">{{ $t('files.col.qty') }} {{ l.quantity ?? '—' }} · {{ $t('files.col.price') }} {{ l.unitPrice == null ? '—' : formatPrice(l.unitPrice, null, { grouping: false }) }}</div>
+                    <div class="font-weight-medium">{{ $t('files.col.qty') }} {{ l.quantity ?? '—' }} · {{ $t('files.col.price') }} {{ linePrice(r, l) }}</div>
                     <div v-if="!l.matched" class="text-warning">{{ l.willCreate ? $t('files.review.willCreate') : $t('docImport.unmatchedN', { n: 1 }) }}</div>
                     <div v-for="(m, i) in l.messages" :key="i" :class="l.severity === 'error' ? 'text-error' : 'text-warning'">{{ m }}</div>
                   </div>
@@ -236,7 +236,7 @@
                         </td>
                         <td class="text-caption text-end">{{ l.quantity ?? '—' }}</td>
                         <!-- A unit price: four decimals, as the document import's own review shows it (`DocImportLines`). -->
-                        <td class="text-caption text-end">{{ l.unitPrice == null ? '—' : formatPrice(l.unitPrice, null, { grouping: false }) }}</td>
+                        <td class="text-caption text-end">{{ linePrice(r, l) }}</td>
                         <td class="text-caption">
                           <div v-for="(m, i) in l.messages" :key="i" :class="l.severity === 'error' ? 'text-error' : 'text-warning'">{{ m }}</div>
                         </td>
@@ -464,6 +464,7 @@ import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { reportError } from 'ui-shared/composables/report-error'
 import { downloadAsSession } from 'ui-shared/composables/useSessionDownload'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
+import { useAccess } from 'ui-shared/access/useAccess'
 import DocArithmetic from 'ui-shared/components/doc-import/DocArithmetic.vue'
 import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
@@ -488,6 +489,12 @@ const statusFilter = ref<string | null>(null)
 const selected = reactive(new Set<string>())
 /** A phone: the review drops its secondary columns and stacks the rest. */
 const { xs } = useDisplay()
+/** A stock document's price is a cost: shown to a role that sees costs (FR-27.11.D). */
+const seesCosts = computed(() => useAccess().can('products.costs'))
+function linePrice(r: any, l: any): string {
+  if (l.unitPrice == null || (r.target === 'movement' && !seesCosts.value)) return '—'
+  return formatPrice(l.unitPrice, null, { grouping: false })
+}
 const expandedDocs = reactive(new Set<string>())
 const busy = ref(false)
 const progress = ref(0)
