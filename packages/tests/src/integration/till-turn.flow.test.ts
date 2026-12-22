@@ -31,7 +31,7 @@ import { CRASH_LOOP, CRASH_LOOP_STUCK, takeCrashReport } from 'services/biz/desk
 import { CRASHES_KEPT } from 'services/biz/desktop/till-turn-crashes'
 import { STOP_READ_MS, readStop } from 'services/biz/desktop/till-turn-stop'
 import {
-  END_TURN_AFTER_MS, RolloutError, endTillTurn, goOnFrom, goOnWithout, releaseAgain, releaseTillDevices, rolloutsOf, stopRollout,
+  END_TURN_AFTER_MS, RolloutError, endTillTurn, goOnFrom, goOnWithout, releaseAgain as releaseAsRead, releaseTillDevices, rolloutsOf, stopRollout,
 } from 'services/biz/desktop/till-turn-page.service'
 import { CONFIRM_ANSWER_MS, RECORD_PART_MS, boundedStepFailed, confirmTurn, type ConfirmCtx, type YesParts } from 'services/biz/desktop/till-turn-confirm.service'
 import { POD_ID } from 'services/biz/fiscal-presence.service'
@@ -181,6 +181,8 @@ async function yes(w: World, till: { id: string }, version = OFFER.version, now 
 
 const word = async (w: World, till: { id: string }, body: any, now = Date.now()) => takeTurnWord(w.orgId, await w.row(till.id), body, now)
 const rollout = (w: World, version = OFFER.version): Promise<any> => DesktopRollout.findOne({ orgId: w.orgId, version }).lean()
+/** *Release again* from a page that has just read the rollout (#1494: a stale one is `rollout-stop-button.flow.test.ts`). */
+const releaseAgain = async (orgId: string, version: string) => releaseAsRead(orgId, version, (await DesktopRollout.findOne({ orgId, version }).lean())?.rev)
 
 describe('the turn: one write that one till wins, taken back, stopped', () => {
   it('two tills that ask at the same instant: one wins, the other waits (row 47), and the record is one', async () => {
@@ -656,7 +658,7 @@ describe('the Desktops page\'s routes', () => {
     expect((await call('/1.2.3/stop', w.sellerToken)).status).toBe(403)
     expect((await call('/1.2.3/stop', w.adminToken)).status).toBe(200)
     expect((await rollout(w)).state).toBe('stopped')
-    expect((await call('/1.2.3/release', w.adminToken)).status).toBe(200)
+    expect((await call('/1.2.3/release', w.adminToken, 'POST', { rev: (await rollout(w)).rev })).status).toBe(200)
     expect((await rollout(w)).state).toBe('open')
     // Go on without it, while the holder was heard from within 15 minutes of its install: refused (mend 2, F2).
     expect((await w.sell()).status).toBe(409)
@@ -3376,7 +3378,7 @@ describe('#1488: a reported crash loop of the version offered stops its rollout,
   it('a stop that stands keeps who, when and why: an admin\'s, and another till\'s failure', async () => {
     const w = await shop()
     await installingA(w)
-    await stopRollout(w.orgId, OFFER.version, Date.now() - 60_000)
+    await stopRollout(w.orgId, OFFER.version, null, Date.now() - 60_000)
     const admins = await rollout(w)
     await say(w.tillA, crashReport())
     const after = await rollout(w)
@@ -3480,7 +3482,7 @@ describe('#1488: a reported crash loop of the version offered stops its rollout,
 
   it('mend 1: the holder\'s `back` or `failed` never takes a stop that stands: an admin\'s, or another till\'s crash report', async () => {
     const failed = (t: string) => ({ step: 'verdict', turn: t, version: OFFER.version, verdict: 'failed', reason: 'page_check', backTo: '0.2.0' })
-    const admins = (w: World) => stopRollout(w.orgId, OFFER.version, Date.now() - 60_000)
+    const admins = (w: World) => stopRollout(w.orgId, OFFER.version, null, Date.now() - 60_000)
     const tillB = (w: World) => say(w.tillB, wentBackReport())
     for (const [stop, verdict] of [[admins, back], [admins, failed], [tillB, back], [tillB, failed]] as const) {
       const w = await shop()

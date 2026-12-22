@@ -1,10 +1,12 @@
 import { Desktop, DesktopRollout, type IDesktopRollout, type IRolloutTurn } from 'db/models'
 import { mongoose } from 'db/connection'
+import { isHomeHere } from 'db/home/home'
 import {
-  LEGACY_HOLD_MS, dropDeviceProof, holderHeard, holderSilent, listed, recordOf, releaseSilentRefused, same, turnFree, turnRefuses, waitersOf,
+  LEGACY_HOLD_MS, holderHeard, holderSilent, listed, recordOf, releaseSilentRefused, same, turnFree, turnRefuses, waitersOf, writeIf,
   type HeardRow,
 } from './till-turn.service.js'
 import { sameVersion } from './till-turn-crash.service.js'
+import { compareVersions, parseVersion } from './version.js'
 
 /**
  * #1287, "The turn" (FR-20 B56): the Desktops page's side of the turn, the shop's rollout as an admin sees it and the
@@ -38,6 +40,10 @@ export function turnEndable(t: IRolloutTurn | null | undefined, now: number): bo
 
 export interface RolloutView {
   version: string
+  /** #1494: the record as read. *Release again* sends it back, and wins only on it. Null: no record yet (`offeredCard`). */
+  rev: number | null
+  /** #1506: only on the card of a version with no record yet: how many of the org's active tills do not run it. */
+  behind?: number
   state: 'open' | 'stopped'
   stoppedBy: string | null
   stopReason: string | null
@@ -74,14 +80,14 @@ async function holderRow(orgId: unknown, desktopId: unknown): Promise<HeardRow> 
  * The org's rollouts, the newest first: what the Desktops page shows. The record that keeps the org's turn is among
  * them whatever its age (F1): the page shows the turn held even when its version is no longer the one offered. So is
  * every record that keeps a till's printing refused after *Go on without it* (mend 3, F3), so the admin sees why, and
- * every record of a version a till is stuck on (#1488).
+ * every record of a version a till is stuck on (#1488), and the record of `offered`, where the caller names one (#1506).
  */
-export async function rolloutsOf(orgId: string, now = Date.now()): Promise<RolloutView[]> {
+export async function rolloutsOf(orgId: string, now = Date.now(), offered: string | null = null): Promise<RolloutView[]> {
   const newest = await DesktopRollout.find({ orgId }).sort({ createdAt: -1 }).limit(3).lean<IDesktopRollout[]>()
   const crashing = await Desktop.find({ orgId, status: 'active', 'updateRecovery.kind': 'crash_loop' }, { name: 1, updateRecovery: 1 }).lean()
   const holding = await DesktopRollout.find({
     orgId,
-    $or: [{ 'turn.name': { $exists: true } }, { 'silentRefused.0': { $exists: true } }, { version: { $in: crashing.map(d => d.updateRecovery!.version) } }],
+    $or: [{ 'turn.name': { $exists: true } }, { 'silentRefused.0': { $exists: true } }, { version: { $in: [...crashing.map(d => d.updateRecovery!.version), ...(offered ? [offered] : [])] } }],
   }).lean<IDesktopRollout[]>()
   const rows = [...newest, ...holding.filter(h => !newest.some(n => same(n._id, h._id)))]
   const heard = new Map<string, HeardRow>()
@@ -90,6 +96,7 @@ export async function rolloutsOf(orgId: string, now = Date.now()): Promise<Rollo
     const t = r.turn && !turnFree(r.turn, now) ? r.turn : null
     return {
       version: r.version,
+      rev: r.rev,
       state: r.state,
       stoppedBy: r.stoppedBy ?? null,
       stopReason: r.stopReason ?? null,
@@ -114,6 +121,37 @@ export async function rolloutsOf(orgId: string, now = Date.now()): Promise<Rollo
   })
 }
 
+/**
+ * #1506: the card of the version on offer before the org has a record of it, on the cloud: a till that installs there
+ * makes none, and an admin must be able to *Stop* the version before anything failed. A read: only *Stop* (or a first
+ * till named, or a crash report) makes the record. None where there is nothing to stop: no active till, or each runs the
+ * version, or a newer one, already. A till whose version cannot be read counts as one that does not. None either where
+ * this server is not the org's home: its *Stop* would be refused.
+ */
+async function offeredCard(orgId: string, version: string): Promise<RolloutView | null> {
+  const offered = parseVersion(version)
+  if (!offered || !(await isHomeHere(orgId))) return null
+  const tills = await Desktop.find({ orgId, status: 'active' }, { appVersion: 1 }).lean()
+  const behind = tills.filter(d => {
+    const runs = parseVersion(d.appVersion)
+    return !runs || compareVersions(runs, offered) < 0
+  }).length
+  if (!behind) return null
+  return {
+    version, rev: null, behind, state: 'open', stoppedBy: null, stopReason: null, stoppedAt: null, firstTillId: null, turn: null,
+    passed: [], failed: [], skipped: [], stuck: [], silentRefused: [], waiting: [],
+  }
+}
+
+/** What the Desktops page reads: the version on offer, the org's rollouts, and on the cloud the card above (#1506). */
+export async function rolloutPage(orgId: string, offered: string | null, cloud: boolean): Promise<{ offered: string | null; rollouts: RolloutView[] }> {
+  // An org's own server makes the record at a till's first ask: its page stays as it is.
+  if (!cloud || !offered) return { offered, rollouts: await rolloutsOf(orgId) }
+  const rollouts = await rolloutsOf(orgId, Date.now(), offered)
+  const card = rollouts.some(r => r.version === offered) ? null : await offeredCard(orgId, offered)
+  return { offered, rollouts: card ? [card, ...rollouts] : rollouts }
+}
+
 export class RolloutError extends Error {
   constructor(readonly statusCode: number, readonly code: string, message: string) {
     super(message)
@@ -123,28 +161,49 @@ export class RolloutError extends Error {
 
 async function existing(orgId: string, version: string): Promise<IDesktopRollout> {
   const r = await DesktopRollout.findOne({ orgId, version }).lean<IDesktopRollout>()
-  if (!r) throw new RolloutError(404, 'rollout_not_found', `No till of this organization has taken version ${version} yet.`)
+  if (!r) throw new RolloutError(404, 'rollout_not_found', `There is no rollout of version ${version} in this organization. Look at the rollout again.`)
   return r
 }
 
-/** *Stop*: no till takes the version in this shop until *Release again*. The holder keeps its turn to its end. */
-export async function stopRollout(orgId: string, version: string, now = Date.now()): Promise<void> {
-  await existing(orgId, version)
-  await DesktopRollout.updateOne({ orgId, version }, { $set: { state: 'stopped', stoppedAt: new Date(now), stoppedBy: 'admin', stopReason: 'admin' }, $inc: { rev: 1 } })
+/**
+ * *Stop*: no till takes the version in this shop until *Release again*. The holder keeps its turn to its end.
+ *
+ * #1506: the version on offer (`offered`) needs no record: *Stop* makes it, as a crash report or a first till named does
+ * (`recordOf`: of several at the same moment one makes it, and all write on it). #1494: a stop that stands is not
+ * touched, so an admin's *Stop* from a page not read again never takes the who, when and why of a till's failure.
+ * Returns whether this one stopped it.
+ */
+export async function stopRollout(orgId: string, version: string, offered: string | null = null, now = Date.now()): Promise<boolean> {
+  if (version === offered) await recordOf(orgId, version)
+  else await existing(orgId, version)
+  const res = await DesktopRollout.updateOne(
+    { orgId, version, state: 'open' },
+    { $set: { state: 'stopped', stoppedAt: new Date(now), stoppedBy: 'admin', stopReason: 'admin' }, $inc: { rev: 1 } },
+  )
+  return res.matchedCount > 0
 }
 
 /**
  * *Release again*: the version may be taken again; the tills that failed it may ask again. Returns the tills to tell.
- * #1476 mend 1 (ruling 1): first, a device's proof of a till that is not in `passed` is dropped (`dropDeviceProof`), so
- * the next device till waits `printer_unproven` again: a till that failed or went back proved no printer under it.
+ * #1476 mend 1 (ruling 1): a device's proof of a till that is not in `passed` is dropped with it (as `dropDeviceProof`
+ * does), so the next device till waits `printer_unproven` again: a till that failed or went back proved no printer under it.
+ *
+ * #1494: `seen` is the `rev` the admin's page read, and the one write wins only on it: a till's crash loop recorded since,
+ * under the stop that stood, is never cleared unread (409 `rollout_changed`). A page from before it sends none, and is
+ * refused too (409 `rollout_page_outdated`): what it showed cannot be known.
  */
-export async function releaseAgain(orgId: string, version: string): Promise<string[]> {
-  await existing(orgId, version)
-  await dropDeviceProof({ orgId, version, $expr: { $not: { $in: ['$printerProof.desktopId', { $ifNull: ['$passed.desktopId', []] }] } } })
-  await DesktopRollout.updateOne(
-    { orgId, version },
-    { $set: { state: 'open', failed: [] }, $unset: { stoppedAt: '', stoppedBy: '', stopReason: '' }, $inc: { rev: 1 } },
+export async function releaseAgain(orgId: string, version: string, seen: number | undefined): Promise<string[]> {
+  const r = await existing(orgId, version)
+  if (seen === undefined) {
+    throw new RolloutError(409, 'rollout_page_outdated', 'Nothing was released: this page is from before an update of LGR. Reload it, look at the rollout, and release it again.')
+  }
+  const unproven = r.printerProof?.by === 'device_status' && !listed(r.passed, r.printerProof.desktopId)
+  const released = r.rev === seen && await writeIf(
+    r,
+    { state: 'open', failed: [], ...(unproven ? { printerAnswered: false } : {}) },
+    { $unset: { stoppedAt: '', stoppedBy: '', stopReason: '', ...(unproven ? { printerProof: '' } : {}) } },
   )
+  if (!released) throw new RolloutError(409, 'rollout_changed', 'Nothing was released: the rollout has changed since this page read it. Look at it again.')
   return waitersOf(orgId)
 }
 

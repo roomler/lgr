@@ -6563,6 +6563,8 @@
       "title": "Rollout of version {version}",
       "offered": "Offered to the tills: {version}",
       "open": "Tills take it one at a time",
+      "onOffer": "On offer to the tills",
+      "behind": "Tills that do not run it yet: {count}. Each installs it by itself. Stop holds it back, until Release again, from those that have not begun to install it.",
       "stopped": "Stopped",
       "stoppedByFailure": "Stopped: it failed on a till ({reason})",
       "stopReason": {
@@ -6589,6 +6591,11 @@
       "endTurnWarning": "This till has said nothing of its turn for 15 minutes, but it may still be installing. Ending its turn lets the next till take the turn, even while this one installs. Its fiscal devices, if refused now, stay refused, and the till gets no new turn, until it reports how that install ended, or until you release its devices after looking at the till itself.",
       "endTurnReason": "Why (kept in the audit log)",
       "refused": "Not done: look at the rollout again.",
+      "alreadyStopped": "It was stopped already, and that stop stands: see why below.",
+      "refusal": {
+        "rollout_changed": "Nothing was released: the rollout has changed since this page read it. Look at it again before you release it.",
+        "rollout_not_found": "This version is no longer the one on offer, and there is no rollout of it here. Look at the rollout again."
+      },
       "first": "First till: {name}",
       "passed": "Passed: {count}",
       "failed": "Failed on: {names}",

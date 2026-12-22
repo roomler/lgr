@@ -3848,3 +3848,19 @@ Desktops page and held nothing back: an ask not at the shell's start was answere
 - **The Desktops page** no longer says that a till waits for a free moment, nor advises a restart, when the version it
   waits for is stopped.
 - Tests: `integration/till-turn.flow`, `#1501`; `e2e/desktops-rollout.spec.ts`.
+
+## Stop before anything failed, and a word on the rollout as it was read (2026-12-22, FR-20, #1506, #1494)
+
+Asked by the owner on 2026-12-22. On lgrai.app the Desktops page had a card, and so a *Stop*, only once a record of the
+rollout existed, and a cloud till that installs makes none: a version could not be held back beforehand.
+
+- **The card of the version offered** (`till-turn-page.service.ts#rolloutPage`, `offeredCard`): on the cloud, with no record
+  and an active till that does not run the version yet. A read: *Stop* makes the record (`stopRollout`, through `recordOf`,
+  so a crash report or a first till at the same moment make one record between them). None where every active till runs
+  the version, none on an org's own server, and none where this server is not the org's home.
+- **An admin's *Stop* leaves a stop that stands** (`state: 'open'` in its filter; answered `stopped: false`, not audited).
+- ***Release again* carries the `rev` the page read** and is one compare-and-set: 409 `rollout_changed` on another, 409
+  `rollout_page_outdated` with none. The drop of a device's proof that counts for nobody is in that same write.
+- **An `at` more than a day before the record was made is no moment** (`till-turn-crash.service.ts#occurredOf`).
+- No desktop release and no migration is needed.
+- Tests: `integration/rollout-stop-button.flow`; `e2e/desktops-rollout.spec.ts`.

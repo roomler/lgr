@@ -1,7 +1,7 @@
 # The turn's protocol: what a till's shell says to its hub, and what it does on each answer
 
 **Status:** built, the hub's side (FR-20 B56, #1287: #1416, #1427, #1434; the printer proven by the hub's read of the
-device, #1476; a crash loop stops the rollout, #1488; a stop holds the version back on the cloud too, #1501). **This page is the protocol**: the one
+device, #1476; a crash loop stops the rollout, #1488; a stop holds the version back on the cloud too, #1501, and before anything failed, #1506). **This page is the protocol**: the one
 text the shell (`packages/desktop/src-tauri`, #1418) aligns to. The design it serves is
 [Updates without a gap](updates-without-a-gap.md), "When a till installs", "One till at a time" and "The check after an
 update" (its verdict *Back*), and its rows of "What can go wrong" (36, 37, 39, 41, 42, 67, 71, 78, 84, 88, 89, 90). A
@@ -315,8 +315,8 @@ The answer's `turn` field: `{ "step", "turn", "ack": true|false, "acted": true|f
 ### A crash loop is a verdict (#1488)
 
 A version that crash-loops may never get as far as a word of its turn. What the hub hears then is the shell's
-update-recovery report (`updateRecovery` on `PUT /api/desktop/v1/self`, lgr#999), which the start guard sends before the
-app starts and every shell since 0.1.16 has:
+update-recovery report (`updateRecovery` on `PUT /api/desktop/v1/self`, lgr#999), which every shell since 0.1.16 has. A
+`crash_loop` is sent by the start guard, before the app starts; a `rolled_back` later, by the version put back, once it runs:
 
 | `kind` | What the till says | What the hub does when `version` is the one offered |
 |---|---|---|
@@ -341,10 +341,13 @@ app starts and every shell since 0.1.16 has:
   before it, or a `back` whose report came before it, looks the same as a new crash loop: it stops the rollout again
   (and that `back` ends its turn). A second stop costs an admin one click; a crash loop taken for an old one costs the
   next till.
-- **A report with no usable `at`** (absent, not a number, 0 or less, or more than a day ahead of the hub's clock) counts
-  once per release: said again it changes nothing while the rollout is stopped, and it stops a released one.
+- **A report with no usable `at`** (absent, not a number, 0 or less, more than a day ahead of the hub's clock, or more than
+  a day before the rollout's record was made) counts once per release: said again it changes nothing while the rollout is
+  stopped, and it stops a released one. The last is a till with a dead clock battery (#1494): it starts at the same old
+  date each time, so two crash loops could name one second.
 - **A stop that stands keeps who, when and why**, under a report and under the holder's own `verdict: back` or `failed`
-  too (mend 1). What the till did is recorded all the same: it is added to `failed`, and its verdict is kept.
+  too (mend 1), and under an admin's *Stop* from a page not read again (#1494). What the till did is recorded all the
+  same: it is added to `failed`, and its verdict is kept.
 - **Acknowledged when the rollout has it** (`updateRecovery: "received"`): not when the record changed under every try, nor
   on a server that is not the org's home. The shell says it again until it is.
 - **The Desktops page** says which till is stuck on the version, why it had no way back and what a person can do: install
@@ -380,6 +383,17 @@ No shell needs a change for it: 0.1.16 to 0.1.18 send all of this.
   after a look at the till. Until then the till gets no new turn (`turn_ended`, #1434 mend 4). Its words are words of
   an earlier turn from then, as above. It lifts no `printer_unproven` either (#1476 mend 2): the till whose turn ended
   did not pass, so its device's proof counts for no other till.
+- **Stop** (the Desktops page; not the shell's): no till takes the version in this shop until *Release again*, or until a
+  newer version is offered. The till that holds the turn keeps it to its end. Of the version offered, *Stop* needs no
+  record and makes it (#1506). So on the cloud, where a till that installs makes none, the page shows a card of the
+  version offered before anything failed, as long as an active till does not run it, or a newer one, yet; showing it
+  writes nothing. With no version offered, or every active till on it, there is nothing to stop and no such card; once
+  there is a record its card stays, whatever the tills run. A stop on the cloud reaches no till past its `no_turn` or its
+  manifest: with no turn held, that install is under way.
+- **Release again** (the same page): the version may be taken again, and the tills that failed it may ask again. It
+  carries the record's `rev` as the page read it (#1494) and wins only on that: a crash loop recorded since, under the stop
+  that stood, is never cleared unread. Another `rev` is refused (409 `rollout_changed`) and the page reads the rollout
+  again; none, from a page open since before #1494, is refused too (409 `rollout_page_outdated`), with the words to reload.
 - **A kept word never acknowledged** may be given up after a day: the turn it named is long over. But a till gone on
   without while refused prints again only as said above, so keep such a word as long as you can.
 
@@ -590,10 +604,6 @@ again (#1434 mend 3).
   holds. Its window's word, its page's word, its reports and its presence do not say it: the till's window may open at
   launch, before the shell's page, so all of them can come from a start that then dies. The card only advises, and holds
   nothing back.
-- **On the cloud an admin can stop only a rollout that has a record** (#1501): an ask answered `no_turn` and a manifest
-  served there make none, so until a till reports a crash loop, or an admin names a first till, the Desktops page has no
-  card of the version and no *Stop*. And a stop there reaches no till past its `no_turn` or its manifest: with no turn
-  held, that install is under way.
 - **An own legacy hold ended at an ask whose `runs` is its version tells no waiting till that the turn is free**: the
   ask answers only its asker, and the others ask again on their `retryAfterSec`.
 - **The token's check on the turn's route reads only `MaxTimeMSExpired` and its deadline as `busy`**: a network error

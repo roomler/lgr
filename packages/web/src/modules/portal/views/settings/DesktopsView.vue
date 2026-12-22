@@ -45,6 +45,7 @@
       that sells. Who holds the turn and where it is, the first till, which passed, failed and wait; *Go on without
       it* for a till silent since its install, *Stop*, and *Release again* after a stop or a failure. The shop has one
       turn whatever its version (mend 2, F1): a turn held of a version no longer offered is shown in a card of its own.
+      On the cloud the version offered has its card, with *Stop*, before the shop has a rollout of it (#1506, `behind`).
     -->
     <v-card
       v-for="rollout in shownRollouts"
@@ -59,7 +60,7 @@
         <v-chip size="small" variant="tonal" :color="rollout.state === 'stopped' ? 'error' : 'info'" data-testid="rollout-state">
           {{ rollout.state === 'stopped'
             ? (rollout.stoppedBy === 'failure' ? $t('desktops.rollout.stoppedByFailure', { reason: stopReasonText(rollout.stopReason) }) : $t('desktops.rollout.stopped'))
-            : $t('desktops.rollout.open') }}
+            : $t(rollout.behind === undefined ? 'desktops.rollout.open' : 'desktops.rollout.onOffer') }}
         </v-chip>
       </v-card-title>
       <v-card-text>
@@ -80,7 +81,8 @@
           <div>{{ $t('desktops.rollout.stuckAdvice', { fallback: s.fallback || '—' }) }}</div>
         </v-alert>
         <div v-if="rollout.firstTillId" data-testid="rollout-first">{{ $t('desktops.rollout.first', { name: tillName(rollout.firstTillId) }) }}</div>
-        <div>{{ $t('desktops.rollout.passed', { count: rollout.passed.length }) }}</div>
+        <div v-if="rollout.behind === undefined">{{ $t('desktops.rollout.passed', { count: rollout.passed.length }) }}</div>
+        <div v-else data-testid="rollout-behind">{{ $t('desktops.rollout.behind', { count: rollout.behind }) }}</div>
         <div v-if="rollout.failed.length">{{ $t('desktops.rollout.failed', { names: rollout.failed.map(f => tillName(f.desktopId)).join(', ') }) }}</div>
         <div v-if="rollout.waiting.length">{{ $t('desktops.rollout.waiting', { names: rollout.waiting.map(w => tillName(w.desktopId)).join(', ') }) }}</div>
         <div v-if="rollout.silentRefused?.length" class="text-warning" data-testid="rollout-silent-refused">
@@ -565,6 +567,10 @@ watch(items, () => { void loadTillStates(); void loadRollout() })
 
 // ── #1287: the shop's rollout, and how long a till has waited for a free moment ───────────────
 interface Rollout {
+  /** #1494: the record as this page read it, sent back by *Release again*. Null: no record yet (#1506). */
+  rev: number | null
+  /** #1506: only where the version offered has no record yet: how many active tills do not run it. */
+  behind?: number
   version: string; state: 'open' | 'stopped'; stoppedBy: string | null; stopReason: string | null; firstTillId: string | null
   turn: null | {
     desktopId: string; step: string; since: string; installingAt: string | null; refusing: boolean; legacy: boolean; silent: boolean
@@ -609,13 +615,20 @@ async function loadRollout() {
 function tillName(id: string) {
   return (items.value as Desktop[]).find(d => d.id === id)?.name ?? id
 }
+/** A refusal in the reader's language where the page has words for its code, else as the server said it. */
+function refusalText(data: { code?: string; message?: string } | undefined): string {
+  const key = `desktops.rollout.refusal.${data?.code}`
+  return data?.code && te(key) ? t(key) : data?.message ?? t('desktops.rollout.refused')
+}
 async function rolloutAction(r: Rollout, action: 'go-on' | 'stop' | 'release') {
   try {
-    await httpClient.post(`${appStore.orgUrl()}/desktops/rollout/${encodeURIComponent(r.version)}/${action}`, {})
-    showSnackbar(t('desktops.rollout.done'), 'success', 3000)
+    const { data } = await httpClient.post(`${appStore.orgUrl()}/desktops/rollout/${encodeURIComponent(r.version)}/${action}`, action === 'release' ? { rev: r.rev } : {})
+    // #1494: it was stopped before this *Stop*, by a till's failure say: that stop stands, and the card read below says why.
+    if (data?.stopped === false) showSnackbar(t('desktops.rollout.alreadyStopped'), 'info', 6000)
+    else showSnackbar(t('desktops.rollout.done'), 'success', 3000)
   } catch (e: any) {
-    // A 4xx is the caller's to say: *Go on without it* refused for a holder heard from, or a turn that moved on.
-    if (e?.response?.status < 500) showSnackbar(e.response.data?.message ?? t('desktops.rollout.refused'), 'error', 6000)
+    // A 4xx is the caller's to say: *Go on without it* refused for a holder heard from, or a rollout that moved on.
+    if (e?.response?.status < 500) showSnackbar(refusalText(e.response.data), 'error', 6000)
   }
   await loadRollout()
 }
