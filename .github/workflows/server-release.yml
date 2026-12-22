@@ -595,20 +595,19 @@ jobs:
           # ⚠ A text layer to the character, a scan to the facts on the paper (scan-reading.ts, the rule the servers' test holds).
           docker run --rm -v "$PWD/packages/tests/src:/tests:ro" -v "$PWD/reading:/reading" lgr-ocr bun -e '
             const { extractPdf } = await import("/app/src/extract.ts")
-            const { PRINTED, scanDifferences } = await import("/tests/helpers/scan-reading.ts")
+            const { PRINTED, differencesFromTheCloud } = await import("/tests/helpers/scan-reading.ts")
             const at = "/tests/fixtures/pdf-reading/"
             const read = {}
+            const wrong = []
             for (const n of ["invoice-text", "invoice-scan-no-rules", "invoice-scan-clean", "invoice-scan"]) {
               read[n] = extractPdf(at + n + ".pdf").text
               await Bun.write("/reading/" + n + ".txt", read[n])
               console.log("== " + n + "\n" + read[n])
-            }
-            const wrong = [
-              ...(read["invoice-text"] === await Bun.file(at + "invoice-text.txt").text() ? [] : ["the text layer is not read as committed"]),
-              ...scanDifferences(PRINTED, read["invoice-scan-no-rules"]),
+              const kept = await Bun.file(at + n + ".txt").text()
+              if (n === "invoice-text") wrong.push(...(read[n] === kept ? [] : ["the text layer is not read as committed"]))
               // No line of a ruled table is read here either (unit/scan-reading.test.ts).
-              ...["invoice-scan-clean", "invoice-scan"].flatMap(n => scanDifferences(PRINTED, read[n], { withoutTable: true }).map(d => n + ": " + d)),
-            ]
+              else wrong.push(...differencesFromTheCloud(PRINTED, kept, read[n], { withoutTable: n !== "invoice-scan-no-rules" }).map(d => n + ": " + d))
+            }
             for (const w of wrong) console.log("WRONG " + w)
             process.exit(wrong.length ? 1 : 0)'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

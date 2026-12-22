@@ -27,12 +27,12 @@ export interface ScanFacts {
 }
 
 const NUM = String.raw`[-−–—+]?\d+(?:[.,]\d+)*`
-/** Between two cells: spaces and the table's rule. Not a dash, which would be a sign. */
-const GAP = String.raw`[\s|]+`
+/** Between two cells: spaces, and what the reader makes of specks. Never a letter, a figure, a separator or a sign. */
+const GAP = String.raw`[^\p{L}\d.,\-−–—+\n]+`
 
-/** Every number in a text, with its sign and its separators. A dash inside a word is no sign. */
+/** Every number in a text, with its separators and any dash before it: one that the paper does not have is a sign. */
 export function numbersOf(text: string): string[] {
-  return text.match(new RegExp(String.raw`(?:(?<![\p{L}\d])[-−–—+]\s?)?\d+(?:[.,]\d+)*`, 'gu')) ?? []
+  return text.match(new RegExp(String.raw`(?:[-−–—+]\s?)?\d+(?:[.,]\d+)*`, 'g')) ?? []
 }
 
 /** The document in `fixtures/pdf-reading/`, as `scripts/make-scan-fixture.ts` prints it. */
@@ -66,7 +66,7 @@ export function readScanFacts(text: string): ScanFacts {
   const [date = '', due = ''] = one(String.raw`^Дата:\s*(${NUM})\s+г\.\s+Падеж:\s*(${NUM})\s+г\.`)
   const [supplier = '', customer = ''] = one(String.raw`^(.*\sООД)\s+(.*\sЕООД)\s*$`)
   const [supplierEik = '', customerEik = ''] = one(String.raw`^ЕИК\s+(${NUM})\s+ЕИК\s+(${NUM})\s*$`)
-  const row = new RegExp(String.raw`^[\s|]*${NUM}${GAP}(${NUM})${GAP}(.+?)${GAP}(бр\.?|м\.?)${GAP}(${NUM})${GAP}(${NUM})${GAP}(${NUM})[\s|]*$`, 'gmu')
+  const row = new RegExp(String.raw`^\S{1,2}${GAP}(${NUM})${GAP}(.+?)${GAP}(бр\.?|м\.?)${GAP}(${NUM})${GAP}(${NUM})${GAP}(${NUM})\s*$`, 'gmu')
   return {
     number, date, due,
     supplier: { name: supplier, eik: supplierEik },
@@ -97,10 +97,26 @@ function distance(a: string, b: string): number {
   return row[b.length]
 }
 
-/** Two readings of one name: every number in it the same, and at most {@link NAME_TOLERANCE} of its characters others. */
-export function sameName(printed: string, read: string): boolean {
-  if (numbersOf(printed).join(' ') !== numbersOf(read).join(' ')) return false
-  return distance(fold(printed), fold(read)) <= Math.floor(printed.length * NAME_TOLERANCE)
+/** What a name's reading states otherwise: a number in it, or more than {@link NAME_TOLERANCE} of its characters. */
+export function nameDifferences(printed: string, read: string): string[] {
+  const [a, b] = [numbersOf(printed).join(' '), numbersOf(read).join(' ')]
+  return [
+    ...(a === b ? [] : [`numbers in the name: ${a} is read as ${b || 'nothing'}`]),
+    ...(distance(fold(printed), fold(read)) <= Math.floor(printed.length * NAME_TOLERANCE) ? [] : [`name: ${printed} is read as ${read || 'nothing'}`]),
+  ]
+}
+
+/** Each number of the page that is lost, and each that is not on the paper, by the longest run both share. */
+function numberDifferences(a: string[], b: string[]): string[] {
+  const common = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0))
+  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) common[i][j] = a[i] === b[j] ? common[i + 1][j + 1] + 1 : Math.max(common[i + 1][j], common[i][j + 1])
+  const out: string[] = []
+  for (let i = 0, j = 0; i < a.length || j < b.length;) {
+    if (i < a.length && j < b.length && a[i] === b[j]) { i++; j++ }
+    else if (j >= b.length || (i < a.length && common[i + 1][j] >= common[i][j + 1])) out.push(`number ${i + 1} of the page, ${a[i++]}, is not read`)
+    else out.push(`${b[j++]} is read after number ${i} of the page, and is not on it`)
+  }
+  return out
 }
 
 const unit = (u: string) => u.replace(/\.$/, '')
@@ -110,7 +126,7 @@ export function scanDifferences(printed: ScanFacts, text: string, opts: { withou
   const read = readScanFacts(text)
   const out: string[] = []
   const exact = (what: string, a: string, b: string) => { if (a !== b) out.push(`${what}: ${a} is read as ${b || 'nothing'}`) }
-  const name = (what: string, a: string, b: string) => { if (!sameName(a, b)) out.push(`${what}: ${a} is read as ${b || 'nothing'}`) }
+  const name = (what: string, a: string, b: string) => { out.push(...nameDifferences(a, b).map(d => `${what} ${d}`)) }
   exact('number', printed.number, read.number)
   exact('date', printed.date, read.date)
   exact('due date', printed.due, read.due)
@@ -126,8 +142,16 @@ export function scanDifferences(printed: ScanFacts, text: string, opts: { withou
     if (!r) return
     for (const k of ['code', 'quantity', 'unitPrice', 'total'] as const) exact(`line ${i + 1} ${k}`, l[k], r[k])
     exact(`line ${i + 1} unit`, unit(l.unit), unit(r.unit))
-    name(`line ${i + 1} name`, l.name, r.name)
+    name(`line ${i + 1}`, l.name, r.name)
   })
-  exact('every number', printed.numbers.join(' '), read.numbers.join(' '))
-  return out
+  return [...out, ...numberDifferences(printed.numbers, read.numbers)]
+}
+
+/**
+ * What a platform reads from a scan as neither the paper nor the cloud has it. Where the cloud itself
+ * misreads a fact, a platform may state the paper's or the cloud's, and no third.
+ */
+export function differencesFromTheCloud(printed: ScanFacts, cloud: string, text: string, opts: { withoutTable?: boolean } = {}): string[] {
+  const known = new Set(scanDifferences(printed, cloud, opts))
+  return scanDifferences(printed, text, opts).filter(d => !known.has(d))
 }

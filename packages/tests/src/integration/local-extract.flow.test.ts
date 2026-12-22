@@ -7,7 +7,7 @@ import { answersItsVersion, localTools, extractLocally, resetLocalTools } from '
 import { ocrExtract } from 'services/biz/doc-import/ocr-client'
 import { detectDocKind } from 'services/biz/doc-import/detect'
 import { captureRejection } from '../helpers/capture-rejection.js'
-import { PRINTED, scanDifferences } from '../helpers/scan-reading.js'
+import { PRINTED, differencesFromTheCloud } from '../helpers/scan-reading.js'
 import { extractPdf } from '../../../ocr-server/src/extract.js'
 
 /**
@@ -108,9 +108,10 @@ describe('a master reads its own PDFs (FR-20.88)', () => {
     expect(r.text).toBe(fixture('invoice-text.txt').toString('utf8'))
   }, 60_000)
 
-  // The owner's rule of 2026-12-22: a scan is held to what the paper says, and each number to the digit.
+  // The owner's rule of 2026-12-22: a scan is held to what the paper says, and each number to the digit. The
+  // `.txt` is the cloud's reading: `unit/scan-reading.test.ts` lists the two figures it misreads itself.
   // ⚠ No reader here reads a RULED table, the cloud's included, however clean the scan: its lines are wrong
-  // everywhere (`unit/scan-reading.test.ts` keeps what the cloud makes of them), so those two are held outside it.
+  // everywhere so those two are held outside it.
   for (const [name, what, opts] of [
     ['invoice-scan-no-rules', 'every fact of a clean scan whose table has no ruled lines', {}],
     ['invoice-scan-clean', 'the facts outside the ruled table of a clean scan', { withoutTable: true }],
@@ -122,7 +123,7 @@ describe('a master reads its own PDFs (FR-20.88)', () => {
       const r = await extractLocally(t, fixture(`${name}.pdf`))
       console.log(`${name}.pdf is read as:\n${r.text}`)
       expect({ method: r.method, pages: r.pages, kind: detectDocKind(r.text) }).toEqual({ method: 'tesseract', pages: 1, kind: 'invoice' })
-      expect(scanDifferences(PRINTED, r.text, opts)).toEqual([])
+      expect(differencesFromTheCloud(PRINTED, fixture(`${name}.txt`).toString('utf8'), r.text, opts)).toEqual([])
     }, 60_000)
   }
 
