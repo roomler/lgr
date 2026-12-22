@@ -41,6 +41,7 @@ const adapter = async (config: any) => {
   const ok = (data: unknown) => ({ data, status: 200, statusText: 'OK', headers: {}, config })
   if (url.includes('/pricing/resolve')) return ok({ finalPrice: TODAY, steps: [{ type: 'base', label: 'Selling price', price: TODAY }] })
   if (url.endsWith('/invoices/inv1')) return ok({ invoice: INVOICE })
+  if (url.endsWith('/invoices/inv2')) return ok({ invoice: { ...INVOICE, _id: 'inv2', roundsLines: true } })
   if (url.includes('/invoices')) return ok({ invoices: [], total: 0, page: 1, size: 20, totalPages: 0 })
   if (url.includes('/contacts/c9') || url.includes('/contact/c9')) return ok({ contact: INVOICE.contactId })
   if (url.includes('/contact')) return ok({ contacts: [], total: 0, page: 1, size: 20, totalPages: 0 })
@@ -116,6 +117,16 @@ describe('a note keeps the price the document it corrects charged (#1339)', () =
     await pricing.applyDocPrice(null)
     await settle()
     expect([form.lines[0].unitPrice, form.lines[0].pricePinned, form.lines[0].priceExplanation]).toEqual([1, false, undefined])
+  })
+
+  it('a note rounds its lines as the invoice it corrects does, and as the org does with no invoice (#1537)', async () => {
+    const { form } = noteForm([])
+    form.sourceRoundsLines = null
+    for (const [id, rule] of [['inv2', true], ['inv1', false], ['inv2', true], ['', null]] as const) {
+      form.relatedInvoiceId = id
+      await settle()
+      expect([id, form.sourceRoundsLines]).toEqual([id, rule])
+    }
   })
 
   it('a line copied from the invoice says what it charged, and the payload still carries only the line\'s own fields', async () => {
