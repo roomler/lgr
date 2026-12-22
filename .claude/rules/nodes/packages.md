@@ -11,6 +11,8 @@ paths:
   - "packages/tests/src/integration/server-image.flow.test.ts"
   - "scripts/build-server.ts"
   - "scripts/check-package.ts"
+  - "scripts/fetch-pdf-tools.ts"
+  - "packages/server/pdf-tools.lock.json"
   - "scripts/lib/server-package.ts"
 ---
 
@@ -72,6 +74,15 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   (`config/api.env` first, then the container's own environment, read only in the image). `0` is how an
   operator whose host grants the namespace keeps the sandbox, so never fold it into "unset"; an empty
   value is unset. `chromeArgs()` turns the sandbox off for `1` only, and as root whatever is set.
+
+## A Windows server's PDF tools (FR-20.88, B33)
+
+- ⚠ **A bump of `packages/server/pdf-tools.lock.json` follows the cloud's reader** (`Dockerfile.ocr`), then
+  `bun scripts/fetch-pdf-tools.ts --update-lock`. A fixture of `fixtures/pdf-reading/` that then reads
+  differently is a finding about the build: never adjust the fixture or its text.
+- ⚠ **A library is pinned with what loads it, and with its licence.** The fetch reads every import table and
+  refuses a DLL that neither `tools/bin/` nor a clean Windows has: the build machine has more. A part under
+  the GPL or the LGPL names its `source`, which ships in `licences/pdf-tools/source/`.
 
 ## Desktop updates through the master (2026-10-25, FR-20.56, plan step P2-7)
 

@@ -87,6 +87,9 @@ The MSI:
 - registers the service **LGR Server** (`LGRServer`), automatic, as `NT SERVICE\LGRServer`, with
   restarts 5 seconds after every crash, and starts it;
 - registers **LGR Server Update** (`LGRServerUpdate`), the update helper, as LocalSystem;
+- carries poppler and tesseract (with Bulgarian), which the server reads PDFs with, offline, as separate
+  programs: their licences, and the source of the GPL and LGPL parts, are in the version's
+  `licences\pdf-tools\`;
 - opens the firewall for the version's `lgr-server.exe` on the Domain, Private and Public
   profiles, from the local subnet only (Windows marks a new network Public);
 - refuses to downgrade. A newer MSI installs its version beside the running one and switches to it.

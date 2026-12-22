@@ -1053,9 +1053,10 @@ A master's package carries no OCR sidecar and none of the model credentials, so 
   itself, offline, with the sidecar's own algorithm (the text layer from 40 non-space characters,
   otherwise every page at 300 dpi through `tesseract -l bul --psm 6`), and only the draft and the
   line matching go through lgrai.app. The deterministic parser reads most PlusMinus documents from
-  that text alone. The .deb depends on poppler-utils, tesseract-ocr and tesseract-ocr-bul; a master
-  without them (the Windows package, until it carries them) relays extraction as above.
-  `LGR_PDF_TOOLS_DIR` names a directory of them instead of `PATH`.
+  that text alone. The .deb depends on poppler-utils, tesseract-ocr and tesseract-ocr-bul; the Windows
+  package carries them in `tools/` (B33: `scripts/fetch-pdf-tools.ts`, pinned by
+  `packages/server/pdf-tools.lock.json`), which the supervisor names in `LGR_PDF_TOOLS_DIR`. A master
+  without them relays extraction as above.
 
 ## A VAT number through lgrai.app (FR-20.59, FR-20.86, B37)
 
@@ -1891,8 +1892,6 @@ a server linked at Full). lgrai.app runs the move (`services/biz/move/move.servi
 What FR-20 names and the code does not have, as of 2026-12-06:
 - relayed through lgrai.app besides mail, documents and VAT numbers: invitations to an on-prem org
   (plan A.6.8), off-site backups, reference data;
-- reading documents without the internet on Windows: the package carrying poppler and tesseract
-  (P2-6c did Linux, where the .deb depends on the distribution's);
 - setting a local credential on the master itself, right after a Sign in with LGR, and sending it up
   for a replacement master (FR-20.40);
 - moving `mongod` to another release: the routine that keeps such an update able to go back is

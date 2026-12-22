@@ -1,0 +1,195 @@
+#!/usr/bin/env bun
+/**
+ * What a Windows server reads a PDF with (FR-20.88, FR-20 B33): poppler's `pdftotext`, `pdftoppm` and
+ * `pdfinfo`, and tesseract with its Bulgarian data, the programs the cloud's reader runs
+ * (`Dockerfile.ocr`) and the .deb depends on. Downloaded, checked against
+ * `packages/server/pdf-tools.lock.json`, and laid out in a home:
+ *
+ *   tools/bin/                     the four programs and every library they load
+ *   tools/bin/tessdata/            bul.traineddata, where tesseract looks beside itself
+ *   licences/pdf-tools/<part>/     each part's own licence text
+ *   licences/pdf-tools/source/     the source of each part under the GPL or the LGPL, with the recipe it was built by
+ *   licences/pdf-tools/README.txt  what each part is, its licence, and where it came from
+ *
+ *   bun scripts/fetch-pdf-tools.ts --out <home>      # into a home
+ *   bun scripts/fetch-pdf-tools.ts --update-lock     # after a bump: the tree's new digest
+ *
+ * ⚠ Separate programs, called and never linked: poppler is under the GPL (taken here under version 3,
+ * which its Apache-licensed libraries need).
+ * ⚠ A library is pinned with what loads it. {@link missingImports} reads every import table, because a
+ * build machine has DLLs a shop's clean Windows does not, and a program that starts there proves nothing.
+ */
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { basename, join, resolve } from 'node:path'
+import { treeDigest } from './fetch-pdf-browser.ts'
+import { archive, unpack } from './fetch-server-runtime.ts'
+
+export const PDF_TOOLS_LOCK = join(resolve(import.meta.dir, '..'), 'packages', 'server', 'pdf-tools.lock.json')
+export const PDF_PROGRAMS = ['pdftotext.exe', 'pdftoppm.exe', 'pdfinfo.exe', 'tesseract.exe']
+
+export interface PdfToolsPackage {
+  name: string
+  version: string
+  /** SPDX: the licence it ships under here. */
+  licence: string
+  url: string
+  sha256: string
+  /** What goes into `tools/bin/`, by its path in the package. */
+  files: string[]
+  tessdata?: string
+  /** The licence texts, by their path in the package. */
+  licences: string[]
+  upstream: string
+  /** Under the GPL or the LGPL: the source, which ships too. `licences`: texts only it carries. */
+  source?: { url: string; sha256: string; licences?: string[] }
+}
+export interface PdfToolsLock { tree: string; packages: PdfToolsPackage[] }
+
+export function readPdfToolsLock(): PdfToolsLock {
+  return JSON.parse(readFileSync(PDF_TOOLS_LOCK, 'utf8'))
+}
+
+/** The DLLs a Windows program or library names in its import and delay-import tables (64-bit PE). */
+export function importsOf(pe: Buffer): string[] {
+  const header = pe.readUInt32LE(0x3c)
+  const optional = header + 24
+  if (pe.toString('latin1', header, header + 4) !== 'PE\0\0' || pe.readUInt16LE(optional) !== 0x20b) throw new Error('not a 64-bit Windows program')
+  const sections = optional + pe.readUInt16LE(header + 20)
+  const count = pe.readUInt16LE(header + 6)
+  const at = (rva: number): number => {
+    for (let i = 0; i < count; i++) {
+      const s = sections + 40 * i
+      const va = pe.readUInt32LE(s + 12)
+      if (rva >= va && rva < va + pe.readUInt32LE(s + 16)) return rva - va + pe.readUInt32LE(s + 20)
+    }
+    throw new Error(`address ${rva} is in no section`)
+  }
+  const names: string[] = []
+  // [data directory, size of a descriptor, where its DLL name stands]
+  for (const [dir, size, name] of [[1, 20, 12], [13, 32, 4]]) {
+    const rva = pe.readUInt32LE(optional + 112 + 8 * dir)
+    if (!rva) continue
+    for (let d = at(rva); pe.readUInt32LE(d + name); d += size) {
+      const n = at(pe.readUInt32LE(d + name))
+      names.push(pe.toString('latin1', n, pe.indexOf(0, n)))
+    }
+  }
+  return names
+}
+
+/** What every Windows 10 and Server 2019 has of its own. The C++ runtime (msvcp140, vcruntime140) is not in it. */
+const WINDOWS = /^(kernel32|user32|gdi32|advapi32|shell32|ole32|oleaut32|ws2_32|wsock32|crypt32|bcrypt|secur32|iphlpapi|normaliz|wldap32|dnsapi|xmllite|ntdll|ucrtbase|api-ms-win-[a-z0-9-]+)\.dll$/i
+
+/** Every import in `dir` that neither `dir` nor Windows has, as `<file> needs <dll>`. */
+export function missingImports(dir: string): string[] {
+  const files = readdirSync(dir).filter(f => /\.(exe|dll)$/i.test(f))
+  const here = new Set(files.map(f => f.toLowerCase()))
+  return files.flatMap(f => importsOf(readFileSync(join(dir, f)))
+    .filter(d => !here.has(d.toLowerCase()) && !WINDOWS.test(d))
+    .map(d => `${f} needs ${d}`))
+}
+
+/** What the licences ask to be said, and where each part came from. */
+export function toolsNotice(lock: PdfToolsLock): string {
+  return [
+    'The programs this server reads PDF files with, in tools/. LGR runs them as separate programs and',
+    'is linked with none of them. Each part is unmodified from the package named below and ships under',
+    'its own licence, whose text is in the directory of its name here.',
+    '',
+    'poppler is free software under the GNU General Public License, version 3, and libiconv under the',
+    'GNU Lesser General Public License, version 2.1. Their source, with the recipe and the patches they',
+    'were built by, is in source/ here: you may change it, rebuild it and replace the files in tools/.',
+    '',
+    'Portions of this software are copyright (c) The FreeType Project (www.freetype.org). All rights reserved.',
+    'This software is based in part on the work of the Independent JPEG Group.',
+    'This product includes software developed by the OpenSSL Project for use in the OpenSSL Toolkit (https://www.openssl.org/).',
+    '',
+    ...lock.packages.flatMap(p => [`${p.name} ${p.version}  (${p.licence})`, `  files:   ${p.files.map(f => basename(f)).join(', ')}${p.tessdata ? `, tessdata/${basename(p.tessdata)}` : ''}`, `  package: ${p.url}`, `           sha256 ${p.sha256}`, `  from:    ${p.upstream}`]),
+    '',
+  ].join('\n')
+}
+
+/** The names in a tar. */
+function members(tar: string): string[] {
+  // ⚠ Windows' own bsdtar by its full path, as `unpack` takes it: Git's GNU tar reads `C:` as a host.
+  const exe = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar'
+  const r = Bun.spawnSync([exe, '-tf', tar], { stdout: 'pipe', stderr: 'pipe' })
+  if (r.exitCode !== 0) throw new Error(`${tar}: ${r.stderr.toString()}`)
+  return r.stdout.toString().split(/\r?\n/)
+}
+
+/** The tools and their licences into `home`; refused unless `tools/` is the tree the lock pins. */
+export async function fetchPdfTools(home: string, cache = join(homedir(), '.cache', 'lgr-pdf-tools'), pinned = true): Promise<string> {
+  const lock = readPdfToolsLock()
+  const bin = join(home, 'tools', 'bin')
+  const licences = join(home, 'licences', 'pdf-tools')
+  for (const d of [join(home, 'tools'), licences]) rmSync(d, { recursive: true, force: true })
+  mkdirSync(join(bin, 'tessdata'), { recursive: true })
+  mkdirSync(join(licences, 'source'), { recursive: true })
+  const work = mkdtempSync(join(tmpdir(), 'lgr-pdf-tools-'))
+  try {
+    for (const p of lock.packages) {
+      const dir = join(work, p.name)
+      mkdirSync(dir)
+      // A .conda is a zip of two zstd tars: `pkg-*`, what it installs, and `info-*`, its licences and recipe.
+      const build = basename(p.url, '.conda')
+      const parts = { pkg: `pkg-${build}.tar.zst`, info: `info-${build}.tar.zst` }
+      unpack(await archive(p, cache), Object.values(parts), dir)
+      const wanted = [...p.files, ...p.licences, ...(p.tessdata ? [p.tessdata] : [])]
+      // Which of the two carries the licence texts differs from build to build.
+      for (const part of ['pkg', 'info'] as const) {
+        const tar = join(dir, `${part}.tar`)
+        writeFileSync(tar, Bun.zstdDecompressSync(readFileSync(join(dir, parts[part]))))
+        const has = new Set(members(tar))
+        const here = wanted.filter(m => has.has(m))
+        if (here.length) unpack(tar, here, dir)
+      }
+      for (const m of wanted) if (!existsSync(join(dir, m))) throw new Error(`${basename(p.url)} has no ${m}`)
+      for (const f of p.files) cpSync(join(dir, f), join(bin, basename(f)))
+      if (p.tessdata) cpSync(join(dir, p.tessdata), join(bin, 'tessdata', basename(p.tessdata)))
+      const texts = p.licences.map(l => join(dir, l))
+      if (p.source) {
+        const source = await archive(p.source, cache)
+        cpSync(source, join(licences, 'source', basename(new URL(p.source.url).pathname)))
+        cpSync(join(dir, parts.info), join(licences, 'source', `${build}-recipe.tar.zst`))
+        if (p.source.licences) {
+          unpack(source, p.source.licences, dir)
+          texts.push(...p.source.licences.map(l => join(dir, l)))
+        }
+      }
+      mkdirSync(join(licences, p.name))
+      for (const t of texts) cpSync(t, join(licences, p.name, basename(t)))
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+  writeFileSync(join(licences, 'README.txt'), toolsNotice(lock))
+  const missing = missingImports(bin)
+  if (missing.length) throw new Error(`the PDF tools would not start on a clean Windows: ${missing.join(', ')}`)
+  const got = await treeDigest(join(home, 'tools'))
+  if (pinned && got.digest !== lock.tree) throw new Error(`the PDF tools are ${got.digest}, the lock says ${lock.tree}: refusing them`)
+  console.log(`  pdf tools ${join(home, 'tools')}: ${got.files} files, ${(got.bytes / 1e6).toFixed(1)} MB`)
+  return got.digest
+}
+
+if (import.meta.main) {
+  const args = process.argv.slice(2)
+  const arg = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined)
+  const out = arg('--out')
+  if (args.includes('--update-lock')) {
+    const home = mkdtempSync(join(tmpdir(), 'lgr-pdf-tools-home-'))
+    try {
+      const digest = await fetchPdfTools(home, arg('--cache'), false)
+      writeFileSync(PDF_TOOLS_LOCK, readFileSync(PDF_TOOLS_LOCK, 'utf8').replace(/"tree": "[^"]*"/, `"tree": "${digest}"`))
+      console.log(digest)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  } else if (out) {
+    await fetchPdfTools(resolve(out), arg('--cache'))
+  } else {
+    console.error('usage: bun scripts/fetch-pdf-tools.ts --out <home> | --update-lock  [--cache <dir>]')
+    process.exit(2)
+  }
+}

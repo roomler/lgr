@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { config } from 'config'
@@ -91,6 +91,34 @@ describe('a master reads its own PDFs (FR-20.88)', () => {
     const r = await extractLocally(t, tinyPdf(TEXT), { forceOcr: true })
     expect(r).toMatchObject({ method: 'tesseract', pages: 1 })
     expect(r.text.replace(/\s+/g, ' ')).toMatch(/2000615345/)
+  })
+
+  // FR-20 B33: the texts are what the cloud's own image reads (the release workflow's `cloud-reading` job holds
+  // them to it). ⚠ One that reads differently is a finding about the tools: never adjust a fixture to it.
+  for (const [name, method] of [['invoice-text', 'native'], ['invoice-scan', 'tesseract']] as const) {
+    it(`reads ${name}.pdf as the cloud reads it`, async () => {
+      const t = await localTools()
+      if (!t) return
+      const at = join(import.meta.dir, '..', 'fixtures', 'pdf-reading', name)
+      const r = await extractLocally(t, readFileSync(`${at}.pdf`))
+      expect({ method: r.method, pages: r.pages }).toEqual({ method, pages: 1 })
+      expect(r.text).toBe(readFileSync(`${at}.txt`, 'utf8'))
+    }, 60_000)
+  }
+
+  it('programs that start and say nothing are no tools (a library missing on Windows)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lgr-mute-'))
+    const named = process.env.LGR_PDF_TOOLS_DIR
+    try {
+      // Not programs at all: what the system says of them is an error, never a version.
+      for (const n of ['pdftotext', 'pdftoppm', 'pdfinfo', 'tesseract']) writeFileSync(join(dir, process.platform === 'win32' ? `${n}.exe` : n), '', { mode: 0o755 })
+      process.env.LGR_PDF_TOOLS_DIR = dir
+      expect(await localTools()).toBeNull()
+    } finally {
+      if (named === undefined) delete process.env.LGR_PDF_TOOLS_DIR
+      else process.env.LGR_PDF_TOOLS_DIR = named
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('no tools: the reader answers null, so the master relays', async () => {

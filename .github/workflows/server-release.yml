@@ -65,6 +65,12 @@ on:
       - 'scripts/assemble-server-home.ts'
       - 'scripts/fetch-server-runtime.ts'
       - 'scripts/fetch-pdf-browser.ts'
+      - 'scripts/fetch-pdf-tools.ts'
+      - 'packages/services/src/biz/doc-import/local-extract.ts'
+      - 'packages/tests/src/integration/local-extract.flow.test.ts'
+      - 'packages/tests/src/fixtures/pdf-reading/**'
+      - 'packages/ocr-server/src/extract.ts'
+      - 'Dockerfile.ocr'
       - 'scripts/build-server.ts'
       - 'scripts/lib/server-package.ts'
       - '.github/workflows/server-release.yml'
@@ -300,6 +306,20 @@ jobs:
 
       - name: Assemble the home
         run: bun scripts/assemble-server-home.ts --target windows-x64 --version ${{ env.VERSION }} --server-bin packages/server/target/release/lgr-server.exe --package dist/lgr-server --crt "${{ steps.crt.outputs.dir }}" --out dist/home
+
+      # FR-20.88 (B33): the server's own PDF reader on the home's tools: a text layer and a scan, read as
+      # the cloud reads them. On PATH too, for the sidecar's code, which the test runs beside it.
+      - name: The server's PDF reader reads as the cloud's does
+        shell: pwsh
+        run: |
+          $tools = (Resolve-Path dist/home/tools).Path
+          $env:LGR_PDF_TOOLS_DIR = $tools
+          $env:PATH = "$tools\bin;$env:PATH"
+          $env:LGR_EXPECT_LOCAL_TOOLS = '1'
+          "{0:N1} MB in tools, {1:N1} MB in licences\pdf-tools" -f ((Get-ChildItem -Recurse -File $tools | Measure-Object Length -Sum).Sum / 1MB), ((Get-ChildItem -Recurse -File dist/home/licences/pdf-tools | Measure-Object Length -Sum).Sum / 1MB)
+          Set-Location packages/tests
+          bun test src/integration/local-extract.flow.test.ts
+          exit $LASTEXITCODE
 
       # FR-20.20 (plan step P1-8): the UPDATE BUNDLE a master installs by itself into versions/<v>/:
       # the same home the MSI carries (its lgr-server.exe already signed), under one top-level
@@ -538,15 +558,49 @@ jobs:
       # ⚠ The hash and the name written by hand: Git Bash's sha256sum prints `hash *name` (binary
       # mode), and up to server-v0.1.6 that `*` went into the published file, so `sha256sum -c` on it
       # looked for a file named `*lgr-server-...msi`.
+      # FR-20.88 (B33): the source of what is under the GPL or the LGPL, an asset of the release too.
+      - name: The source of the PDF tools
+        shell: pwsh
+        run: |
+          & "$env:SystemRoot\System32\tar.exe" -c --zstd -f "out\lgr-server-$env:VERSION-pdf-tools-source.tar.zst" -C dist\home\licences\pdf-tools README.txt source
+          if ($LASTEXITCODE) { throw 'tar failed' }
+
       - name: Checksum
         shell: bash
-        run: cd out && for f in *.msi *.zip; do printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$f" > "$f.sha256"; done
+        run: cd out && for f in *.msi *.zip *.tar.zst; do printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$f" > "$f.sha256"; done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows
           path: out/
           if-no-files-found: error
           retention-days: 14
+
+  # FR-20.88 (B33): the cloud's own reader, built as it is deployed, reads the fixtures as the committed
+  # texts say, which the Windows and the Linux server are held to.
+  cloud-reading:
+    needs: adopt
+    if: ${{ !cancelled() && needs.adopt.outputs.run == '' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: The cloud's reader
+        run: docker build -q -f Dockerfile.ocr -t lgr-ocr .
+      - name: It reads the fixtures as they are committed
+        run: |
+          set -euo pipefail
+          docker run --rm lgr-ocr sh -c 'pdftotext -v 2>&1 | head -1; tesseract --version 2>&1 | head -2; find /usr/share/tesseract-ocr -name bul.traineddata -exec sha256sum {} +'
+          mkdir -p reading
+          for n in invoice-text invoice-scan; do
+            docker run --rm -v "$PWD/packages/tests/src/fixtures/pdf-reading:/fixtures:ro" -e "PDF=/fixtures/$n.pdf" lgr-ocr \
+              bun -e 'const { extractPdf } = await import("/app/src/extract.ts"); process.stdout.write(extractPdf(process.env.PDF).text)' > "reading/$n.txt"
+          done
+          diff -r --exclude='*.pdf' packages/tests/src/fixtures/pdf-reading reading
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: cloud-reading
+          path: reading/
+          retention-days: 3
 
   # FR-20 plan step P1-2: the supervisor's own tests, on Windows. `ci.yml` runs them on Linux, and the
   # crate has a Windows side that nothing else runs under test: the service manager, the pipe, the
@@ -1159,13 +1213,13 @@ jobs:
   # or what a rehearsal's sign job signed (`adopt`). Build provenance is made HERE, by the run that
   # built the bytes, so a tag that publishes a rehearsal's artifacts attests nothing it did not build.
   sign:
-    needs: [package, windows, windows-test, linux, linux-test, linux-apparmor, image]
+    needs: [package, windows, windows-test, cloud-reading, linux, linux-test, linux-apparmor, image]
     # Every build passed, spelled out for the reason `linux-test` gives: with the implicit check a
     # skipped `adopt` would skip signing on every dispatch.
     if: >-
       ${{ !cancelled() && needs.package.outputs.sign == 'true' &&
           needs.package.result == 'success' && needs.windows.result == 'success' &&
-          needs.windows-test.result == 'success' &&
+          needs.windows-test.result == 'success' && needs.cloud-reading.result == 'success' &&
           needs.linux.result == 'success' && needs.linux-test.result == 'success' &&
           needs.linux-apparmor.result == 'success' && needs.image.result == 'success' }}
     runs-on: ubuntu-24.04

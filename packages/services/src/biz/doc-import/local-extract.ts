@@ -1,16 +1,15 @@
 /**
  * FR-20.88 (plan step P2-6c): a master reads its own PDFs. Extracting text is poppler and
  * tesseract, nothing that needs a model, so a master runs it itself and only the steps that do
- * (the draft, the line matching) go through lgrai.app (`ocr-client.ts`). With the tools missing
- * (a Windows package before it carries them), extraction still goes through lgrai.app, as P2-6b
- * made it.
+ * (the draft, the line matching) go through lgrai.app (`ocr-client.ts`). With the tools missing,
+ * extraction still goes through lgrai.app, as P2-6b made it.
  *
  * ⚠ The same algorithm as the sidecar's (`packages/ocr-server/src/extract.ts`), on purpose: the
  * native text layer when it holds at least 40 non-space characters, otherwise every page
  * rasterised at 300 dpi and read by `tesseract -l bul --psm 6`. A master and lgrai.app reading the
  * same PDF differently would import it differently. The cross-check test runs both.
  *
- * Where the tools are: `LGR_PDF_TOOLS_DIR` (the supervisor names the package's own `tools/`), else
+ * Where the tools are: `LGR_PDF_TOOLS_DIR` (the supervisor names the Windows package's own `tools/`, FR-20 B33), else
  * `PATH` (a Linux master: the .deb depends on poppler-utils, tesseract-ocr and tesseract-ocr-bul).
  */
 import { execFile } from 'node:child_process'
@@ -34,7 +33,8 @@ function run(file: string, args: string[], timeout = TOOL_TIMEOUT_MS): Promise<s
   return new Promise((resolve, reject) => {
     execFile(file, args, { encoding: 'utf-8', maxBuffer: BIG, timeout, windowsHide: true }, (err, stdout, stderr) => {
       if (err) reject(Object.assign(err, { stderr }))
-      else resolve(stdout)
+      // On Windows both write CRLF: the same text as on Linux and on the cloud, or it would parse differently.
+      else resolve(process.platform === 'win32' ? stdout.replaceAll('\r\n', '\n') : stdout)
     })
   })
 }
@@ -60,10 +60,11 @@ export async function localTools(): Promise<LocalTools | null> {
   const tools: LocalTools = { pdftotext: tool(dir, 'pdftotext'), pdftoppm: tool(dir, 'pdftoppm'), pdfinfo: tool(dir, 'pdfinfo'), tesseract: tool(dir, 'tesseract') }
   let found: LocalTools | null = null
   try {
-    // poppler prints its version on stderr and may exit non-zero for -v: answering at all is enough.
+    // poppler prints its version on stderr and may exit non-zero for -v. No version is no answer: on
+    // Windows a program whose library is missing starts, says nothing and exits.
     for (const t of [tools.pdftotext, tools.pdftoppm, tools.pdfinfo]) {
       await run(t, ['-v'], 10_000).catch((e: any) => {
-        if (e?.code === 'ENOENT') throw e
+        if (!/version/i.test(String(e?.stderr))) throw e
       })
     }
     const langs = await run(tools.tesseract, ['--list-langs'], 10_000)
