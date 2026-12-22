@@ -1554,4 +1554,5 @@ or deleted; a supplier's documents keep working as before.
 - **The dialog** (`ContactExistsDialog`) opens the contact in a new tab; from a document it can be taken at once.
 - **A document import** has no dialog: where it would create one, it takes the contact on file, and a supplier that now
   buys becomes "both", with an audit entry (`doc-import/matching.ts#matchContact`).
-- An edit is not checked, and the pairs already on file stay (55 numbers in regal-pz, 3 in regal-sf that day).
+- **An edit** (#1508) is refused the same way when it gives the contact a number it did not have and another contact holds.
+  A save that changes no number is never asked, so the pairs already on file stay, and stay editable (55 numbers in regal-pz, 3 in regal-sf that day).

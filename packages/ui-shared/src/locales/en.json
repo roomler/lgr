@@ -2776,6 +2776,7 @@
     "contactExists": {
       "title": "This company is already in your contacts",
       "text": "No new contact was created. The number {number} belongs to:",
+      "textEdit": "Your changes were not saved. The number {number} belongs to:",
       "inactive": "This contact is deactivated. Open it and make it active to use it again.",
       "open": "Open the contact",
       "use": "Use this contact"

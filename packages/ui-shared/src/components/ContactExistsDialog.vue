@@ -3,7 +3,7 @@
     <v-card v-if="contact">
       <v-card-title class="text-wrap">{{ $t('invoicing.contactExists.title') }}</v-card-title>
       <v-card-text>
-        <p class="text-body-1 mb-3">{{ $t('invoicing.contactExists.text', { number: contact.number }) }}</p>
+        <p class="text-body-1 mb-3">{{ $t(edited ? 'invoicing.contactExists.textEdit' : 'invoicing.contactExists.text', { number: contact.number }) }}</p>
         <v-sheet border rounded class="pa-3" data-testid="contact-exists-card">
           <div class="d-flex align-center flex-wrap ga-2">
             <span class="text-subtitle-1 font-weight-bold">{{ contact.name }}</span>
@@ -33,7 +33,7 @@
 
 <script setup lang="ts">
 /**
- * A new contact was refused: the company is on file (#1502; owner, 2026-12-22). Says exactly which contact holds the ЕИК
+ * A new contact, or an edit that changed a number, was refused: the company is on file (#1502; owner, 2026-12-22). Says exactly which contact holds the ЕИК
  * or VAT number, and opens it; from a document (`canUse`) it can be taken at once. A deactivated contact cannot go on a
  * document, so it is only opened, to be made active again.
  */
@@ -41,7 +41,7 @@ import { computed } from 'vue'
 import type { ContactOnFile } from '../composables/contact-on-file'
 
 const contact = defineModel<ContactOnFile | null>({ required: true })
-defineProps<{ canUse?: boolean; using?: boolean }>()
+defineProps<{ canUse?: boolean; using?: boolean; /** The refused save was an edit (#1508). */ edited?: boolean }>()
 const emit = defineEmits<{ use: [] }>()
 
 const eik = computed(() => contact.value?.taxNumber || contact.value?.taxId || '')

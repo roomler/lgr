@@ -2,7 +2,7 @@ import { Contact } from 'db/models'
 
 /**
  * The contact on file that already holds a new contact's ЕИК or VAT number (#1502; owner, 2026-12-22): one company is
- * one contact. A create asks this first (`contact.controller.ts`), and so does a document import before it makes a
+ * one contact. A create asks this first, and an edit that changes a number (#1508) (`contact.controller.ts`), and so does a document import before it makes a
  * contact of its own (`doc-import/matching.ts`).
  */
 
@@ -52,9 +52,14 @@ export interface ContactOnFile {
   addresses?: Array<{ street?: string; city?: string; postalCode?: string; country?: string; isDefault?: boolean }>
 }
 
-/** The org's contact that holds one of these numbers, with the number: one in use before a deactivated one, then the oldest. */
-export async function contactHoldingNumber(orgId: string, numbers: CompanyNumbers): Promise<{ contact: ContactOnFile; number: string } | null> {
-  const wanted = companyNumbers(numbers)
+/**
+ * The org's contact that holds one of these numbers, with the number: one in use before a deactivated one, then the
+ * oldest. An edit gives `had`, the contact as stored: only a number it did not have is asked about, so the contact never
+ * finds itself, and one of a pair already on file can still be edited.
+ */
+export async function contactHoldingNumber(orgId: string, numbers: CompanyNumbers, had?: CompanyNumbers): Promise<{ contact: ContactOnFile; number: string } | null> {
+  const before = had ? companyNumbers(had) : []
+  const wanted = companyNumbers(numbers).filter(n => !before.includes(n))
   if (!wanted.length) return null
   // Stored as typed ("204 856 684"), so the database is asked for the digits with anything between them, and the rule
   // above decides among what it finds.

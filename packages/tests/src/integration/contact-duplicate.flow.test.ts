@@ -34,6 +34,7 @@ describe('a contact of a company already on file', () => {
   let orgId: string
   let userId: string
   let post: (body: Record<string, unknown>) => Promise<{ status: number; body: any }>
+  let put: (id: unknown, body: Record<string, unknown>) => Promise<{ status: number; body: any }>
 
   beforeAll(async () => {
     await setupTestDB()
@@ -50,12 +51,14 @@ describe('a contact of a company already on file', () => {
     const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret })).decorator.jwt
     const token = await signer.sign({ ...(await sessionFor(user)), exp: Math.floor(Date.now() / 1000) + 3600 })
     const app = new Elysia().use(createApiApp())
-    post = async (body) => {
-      const r = await app.handle(new Request(`http://localhost/api/org/${orgId}/invoicing/contact`, {
-        method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
+    const send = async (method: string, path: string, body: Record<string, unknown>) => {
+      const r = await app.handle(new Request(`http://localhost/api/org/${orgId}/invoicing/contact${path}`, {
+        method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
       }))
       return { status: r.status, body: await r.json() }
     }
+    post = body => send('POST', '', body)
+    put = (id, body) => send('PUT', `/${id}`, body)
   })
   const count = () => Contact.countDocuments({ orgId })
 
@@ -96,6 +99,31 @@ describe('a contact of a company already on file', () => {
       const r = await post({ type: 'customer', companyName: 'Друга', ...body })
       expect([JSON.stringify(body), r.status]).toEqual([JSON.stringify(body), 200])
     }
+  })
+
+  it('an edit that takes the number of another contact is refused and changes nothing', async () => {
+    const held = await Contact.create({ orgId, type: 'customer', companyName: 'Първа', taxNumber: EIK })
+    const other = await Contact.create({ orgId, type: 'customer', companyName: 'Втора', taxNumber: '204856691', phone: '1' })
+    for (const body of [{ taxNumber: EIK }, { taxId: '204 856 684' }, { vatNumber: `BG${EIK}`, phone: '2' }]) {
+      const r = await put(other._id, body)
+      expect([r.status, r.body.code, r.body.number, r.body.contact._id, r.body.contact.name]).toEqual([409, 'contact_exists', EIK, String(held._id), 'Първа'])
+    }
+    expect(await Contact.findById(other._id).lean()).toMatchObject({ taxNumber: '204856691', phone: '1' })
+  })
+
+  it('an edit that changes no number is saved, a pair already on file included', async () => {
+    const a = await Contact.create({ orgId, type: 'customer', companyName: 'Двойник А', taxNumber: EIK })
+    const b = await Contact.create({ orgId, type: 'customer', companyName: 'Двойник Б', taxId: EIK, taxNumber: EIK })
+    // Another field, the same number written another way or in another field, a number nobody holds, and none at all.
+    for (const [id, body] of [
+      [a._id, { phone: '5' }], [a._id, { taxNumber: '204 856 684', vatNumber: `BG${EIK}` }], [b._id, { companyName: 'Двойник Б2', taxId: EIK, taxNumber: EIK, vatNumber: '' }],
+      [b._id, { taxId: '', taxNumber: '204856691' }], [b._id, { taxId: '', taxNumber: '' }],
+    ] as const) {
+      const r = await put(id, body)
+      expect([JSON.stringify(body), r.status]).toEqual([JSON.stringify(body), 200])
+    }
+    // Given up, the number is the other's: taking it back is a change.
+    expect((await put(b._id, { taxNumber: EIK })).status).toBe(409)
   })
 
   it('a document import takes the supplier on file for its customer and marks it both, and creates none', async () => {

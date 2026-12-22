@@ -94,7 +94,7 @@
       </v-card-actions>
     </v-card>
 
-    <ContactExistsDialog v-model="onFile" @use="useOnFile" can-use :using="usingOnFile" />
+    <ContactExistsDialog v-model="onFile" @use="useOnFile" :can-use="mode === 'create'" :edited="mode === 'edit'" :using="usingOnFile" />
   </v-dialog>
 </template>
 

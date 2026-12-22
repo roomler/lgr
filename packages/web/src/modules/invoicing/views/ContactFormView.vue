@@ -171,7 +171,7 @@
       <EntityNotesPanel :org-url="orgUrl()" entity-type="contact" :entity-id="isEdit ? (route.params.id as string) : undefined" />
     </template>
 
-    <ContactExistsDialog v-model="onFile" />
+    <ContactExistsDialog v-model="onFile" :edited="isEdit" />
     <ContactLedgerDialog v-model="invoicesDialog" :contact-id="route.params.id as string" :org-url="orgUrl()" :selectable="false" />
     <ContactUnpaidDialog v-model="balanceDialog" :contact-id="route.params.id as string" :base-currency="baseCurrency" />
     <ContactMovementsDialog v-model="movementsDialog" :contact-id="route.params.id as string" />
