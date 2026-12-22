@@ -8,10 +8,11 @@ import type { IDesktopRollout, IRolloutCrash } from 'db/models'
  *
  * - **On an OPEN rollout nothing heard before is the event said now**, but a report said again (the same till, the same
  *   `at`). A crash loop heard leaves the rollout stopped and only *Release again* opens it, so everything kept is of an
- *   earlier release. This is the bound: a `back` and a report are one event only inside one release.
+ *   earlier release. This is the bound: a `back` and a report are one event only inside one release. ⚠ The callers stop
+ *   an open rollout whatever `sameEvent` says: it decides only which entry of the record the event is, never whether to stop.
  * - **On a stopped one** a `back` and a report of the same till are one, whichever comes first and whatever the report's
  *   kind, unless the till holds another turn (or hold) now than the one kept. No stopped version gives a turn, so none
- *   came between them inside the release. Nothing hangs on it but the record: the stop stands either way.
+ *   came between them inside the release. The stop stands either way.
  */
 
 /**

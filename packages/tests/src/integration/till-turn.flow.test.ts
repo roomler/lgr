@@ -3294,7 +3294,8 @@ describe('#1488: a reported crash loop of the version offered stops its rollout,
     // T1 went back with no report; released; T2 crash-looped, its turn ended by an Administrator before its shell spoke.
     // Till B: it has no device, so nothing but the stop holds its second turn.
     const w = await shop()
-    await word(w, w.tillB, back(await installing(w, w.tillB)))
+    const t1 = await installing(w, w.tillB)
+    await word(w, w.tillB, back(t1))
     await releaseAgain(w.orgId, OFFER.version)
     const t2 = await installing(w, w.tillB)
     await endTillTurn(w.orgId, w.tillB.id, Date.now() + END_TURN_AFTER_MS + 1000)
@@ -3303,6 +3304,8 @@ describe('#1488: a reported crash loop of the version offered stops its rollout,
     expect(r).toMatchObject({ state: 'stopped', stoppedBy: 'failure', stopReason: 'crash_loop' })
     expect(ids(r.failed)).toEqual([w.tillB.id])
     expect(await askOf(w, w.tillA)).toMatchObject({ answer: 'no', reason: 'stopped' })
+    // An event of its own on the record: T1's stays without a moment.
+    expect(r.crashes.map((c: any) => [c.turn ?? null, c.at?.getTime() ?? null])).toEqual([[t1, null], [null, CRASH_AT * 1000]])
     // No turn since: installed by hand, or the report of T1's own crash loop, late. It cannot be told which: it stops.
     for (const report of [wentBackReport(), crashReport()]) {
       const w2 = await shop()
