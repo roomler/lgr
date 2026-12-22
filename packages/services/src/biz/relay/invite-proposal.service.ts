@@ -241,13 +241,18 @@ export async function memberItemFree(orgId: string, memberId: string, now = new 
 
 /**
  * #1464 mend 1 (F2): the invitation a member's next one renews, the one before it as the cloud may hold it: the item's
- * own (`payload.offerId`), or, when the cloud refused the item (`failed` with a code: it recorded nothing of it), the one
- * that item renewed in turn. Named on the message as `replacesOfferId`: should the cloud still hold that one live (B29's
- * race: its revoke answered `unknown_proposal` before the proposal arrived), the new one replaces it there.
+ * own (`payload.offerId`), or, when the cloud holds nothing of the item, the one that item renewed in turn: the cloud
+ * refused it (`failed` with a code), or (#1484 mend 1) it was withdrawn before it was ever sent (no attempt, so no
+ * revoke owed). Named on the message as `replacesOfferId`: should the cloud still hold that one live (B29's race: its
+ * revoke answered `unknown_proposal` before the proposal arrived), the new one replaces it there.
+ *
+ * ⚠ "No attempt" means "never sent" only because every send takes the item first (`outbox-worker.ts#claim`: `sending`
+ * and `attempts` one more, in one acknowledged update, before the post), and nothing lowers `attempts` on an item.
  */
 function renewedOf(item: any): string | undefined {
   const refused = item.state === 'failed' && typeof item.answer?.code === 'string'
-  const named = refused ? item.payload?.replacesOfferId : invitationOf(item).offerId
+  const neverSent = item.state === 'withdrawn' && !item.revoke && !(item.attempts > 0)
+  const named = refused || neverSent ? item.payload?.replacesOfferId : invitationOf(item).offerId
   return typeof named === 'string' ? named : undefined
 }
 
