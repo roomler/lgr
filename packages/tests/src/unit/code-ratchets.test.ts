@@ -91,7 +91,6 @@ const LARGE_FILES: Record<string, number> = {
   'services/src/biz/cash-register/payment-receipt.service.ts': 1061,
   'services/src/biz/receipt-bill.service.ts': 1025,
   'services/src/biz/doc-import/parse-table.ts': 1014,
-  'services/src/biz/accounting-books/import.service.ts': 1002,
 }
 
 /** Lines as `wc -l` counts them in a file that ends with a newline, and the last line too when it does not. */
