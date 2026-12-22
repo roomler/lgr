@@ -122,13 +122,13 @@
           <v-alert v-for="(w, i) in (current._analysis?.warnings || [])" :key="i" type="warning" density="compact" variant="tonal" class="mb-1">{{ w }}</v-alert>
           <v-alert v-if="current._analysis?.error" type="error" density="compact" variant="tonal" class="mb-2">{{ current._analysis.error }}</v-alert>
 
-          <v-table density="compact" class="mt-2">
+          <v-table density="compact" class="mt-2" :class="{ 'phone-lines': xs }">
             <thead><tr>
-              <th>#</th><th>{{ $t('files.reconcile.source') }}</th><th>{{ $t('files.reconcile.matched') }}</th><th class="text-right">{{ $t('files.reconcile.qty') }}</th><th class="text-right">{{ $t('files.col.price') }}</th>
+              <th v-if="!xs">#</th><th>{{ $t('files.reconcile.source') }}</th><th>{{ $t('files.reconcile.matched') }}</th><th class="text-right">{{ $t('files.reconcile.qty') }}</th><th class="text-right">{{ $t('files.col.price') }}</th>
             </tr></thead>
             <tbody>
               <tr v-for="(l, i) in analysisLines" :key="i">
-                <td>{{ i + 1 }}</td>
+                <td v-if="!xs">{{ i + 1 }}</td>
                 <td class="text-caption">{{ l.source }}</td>
                 <td>
                   <v-icon v-if="l.matched" color="success" size="small">mdi-check</v-icon>
@@ -203,6 +203,7 @@
 import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
+import { useDisplay } from 'vuetify'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { formatPrice } from 'ui-shared/format'
@@ -249,6 +250,8 @@ function canReconcile(item: any) {
   // (a change uploaded earlier that was never applied — which is how 3000619311 went unnoticed).
   return MOVEMENT_TYPES.has(item.docType) && (item.staleBooking || String(item.outcome || '').startsWith('overwrote'))
 }
+
+const { xs } = useDisplay()
 
 /** A line of the analysed document, as the review table shows it. */
 interface AnalysisLine { source: string; matched: boolean; product: string; qty: number; price: number | null }
@@ -394,3 +397,10 @@ async function doUpload() {
   }
 }
 </script>
+
+<style scoped>
+.phone-lines :deep(td),
+.phone-lines :deep(th) {
+  padding-inline: 4px !important;
+}
+</style>

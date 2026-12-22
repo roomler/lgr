@@ -36,6 +36,13 @@ Why each one exists, and what was built around it: [`docs/history/files.md`](../
 
 ## Document Import (2026-08-21)
 
+⚠ **Whether a document adds up is judged once, on the server** (`doc-import/arithmetic.ts`, #1530): each line,
+the net, the VAT, the total, from what the commit would book. A mismatch keeps the document out of the
+pre-selection and is named; it never stops a commit. Its allowances are what rounding alone can produce, and
+`unit/doc-import-arithmetic.test.ts` holds them on 3000 correct invoices: widen one only with a case there. The
+extraction has no discount field, so a discount is taken from the document's own text. `DocFile.extractMethod`
+says whether the text came from a scan; a document read before 2026-12-22 has none, and the review says so.
+
 ⚠ **`store_operations` is the one docType that does not determine its own target** (2026-10-02).
 „Складови операции" is a GENERIC report and its `Операция:` filter decides the meaning — and both
 variants are live: `Доставки` (Тип на док. СТ) is a delivery, stock IN, a movement; **`Продажби`

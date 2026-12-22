@@ -160,8 +160,8 @@
                 <v-checkbox-btn :model-value="allReviewSelected" :indeterminate="someReviewSelected" density="compact" @update:model-value="toggleAllReview" />
               </th>
               <th style="width:36px"></th>
-              <th>{{ $t('files.col.type') }}</th><th>{{ $t('files.col.number') }}</th><th>{{ $t('files.col.kind') }}</th>
-              <th class="text-center">{{ $t('files.col.matched') }}</th><th>{{ $t('files.review.warnings') }}</th>
+              <th v-if="!xs">{{ $t('files.col.type') }}</th><th>{{ $t('files.col.number') }}</th><th v-if="!xs">{{ $t('files.col.kind') }}</th>
+              <th class="text-center">{{ $t('files.col.matched') }}</th><th v-if="!xs">{{ $t('files.review.warnings') }}</th>
             </tr></thead>
             <tbody>
               <template v-for="r in analyzeResults" :key="r.docFileId">
@@ -172,14 +172,28 @@
                 <td>
                   <v-btn v-if="(r.lines || []).length" :icon="expandedDocs.has(r.docFileId) ? 'mdi-chevron-up' : 'mdi-chevron-down'" size="x-small" variant="text" @click="toggleExpand(r.docFileId)" />
                 </td>
-                <td><v-chip size="x-small" label>{{ r.docType }}</v-chip></td>
+                <td v-if="!xs"><v-chip size="x-small" label>{{ r.docType }}</v-chip></td>
                 <td class="text-caption">{{ r.docNumber }}<span v-if="r.reused" class="text-grey"> · {{ $t('files.review.reused') }}</span></td>
-                <td class="text-caption">{{ r.docKind }}<span v-if="r.direction" class="text-grey"> / {{ r.direction }}</span></td>
+                <td v-if="!xs" class="text-caption">{{ r.docKind }}<span v-if="r.direction" class="text-grey"> / {{ r.direction }}</span></td>
                 <td class="text-center">
                   <span v-if="r.analyzed === false" class="text-grey">—</span>
                   <span v-else :class="r.unmatched ? 'text-error font-weight-medium' : 'text-success'">{{ r.matched }}/{{ r.total }}</span>
                 </td>
-                <td class="text-caption">
+                <td v-if="!xs" class="text-caption">
+                  <div v-if="r.error" class="text-error">{{ r.error }}</div>
+                  <v-chip size="x-small" :color="statusColor(r.status)" label class="mr-1 mb-1">{{ r.status }}</v-chip>
+                  <v-chip v-if="(r.booked || []).length" size="x-small" color="success" variant="outlined" label class="mr-1 mb-1">{{ (r.booked || []).join(', ') }}</v-chip>
+                  <span v-if="r.analyzed === false" class="text-grey">{{ r.hasText ? $t('files.review.notAnalyzedText') : $t('files.review.notAnalyzed') }}</span>
+                  <v-chip v-if="r.duplicate" size="x-small" color="orange" label class="mr-1 mb-1">{{ $t('files.review.duplicate') }}</v-chip>
+                  <v-chip v-if="r.draftSource === 'parsed'" size="x-small" color="primary" label class="mr-1 mb-1" :title="$t('files.review.parsedHint')">{{ $t('files.review.parsed') }}</v-chip>
+                  <DocReadFrom :from="r.readFrom" class="mr-1 mb-1" />
+                  <DocArithmetic :mismatches="r.arithmetic" />
+                  <div v-for="(w, i) in r.warnings" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ w }}</div>
+                </td>
+              </tr>
+              <!-- A phone has no room for that column: what a person must see before the commit goes under the row. -->
+              <tr v-if="xs && (r.error || r.arithmetic?.length || r.warnings?.length || r.readFrom)">
+                <td colspan="4" class="text-caption py-1">
                   <div v-if="r.error" class="text-error">{{ r.error }}</div>
                   <v-chip size="x-small" :color="statusColor(r.status)" label class="mr-1 mb-1">{{ r.status }}</v-chip>
                   <v-chip v-if="(r.booked || []).length" size="x-small" color="success" variant="outlined" label class="mr-1 mb-1">{{ (r.booked || []).join(', ') }}</v-chip>
@@ -192,7 +206,15 @@
                 </td>
               </tr>
               <tr v-if="expandedDocs.has(r.docFileId)">
-                <td colspan="6" class="pa-0">
+                <td v-if="xs" colspan="4" class="py-1">
+                  <div v-for="l in r.lines" :key="l.index" class="text-caption mb-1" :class="l.severity === 'error' ? 'text-error' : ''">
+                    {{ l.index + 1 }}. {{ l.sourceText }}
+                    <div class="font-weight-medium">{{ $t('files.col.qty') }} {{ l.quantity ?? '—' }} · {{ $t('files.col.price') }} {{ l.unitPrice == null ? '—' : formatPrice(l.unitPrice, null, { grouping: false }) }}</div>
+                    <div v-if="!l.matched" class="text-warning">{{ l.willCreate ? $t('files.review.willCreate') : $t('docImport.unmatchedN', { n: 1 }) }}</div>
+                    <div v-for="(m, i) in l.messages" :key="i" :class="l.severity === 'error' ? 'text-error' : 'text-warning'">{{ m }}</div>
+                  </div>
+                </td>
+                <td v-else colspan="7" class="pa-0">
                   <v-table density="compact" class="bg-grey-lighten-5">
                     <thead><tr>
                       <th style="width:44px">#</th>
@@ -437,6 +459,7 @@ import { formatDateTime, formatPrice } from 'ui-shared/format'
 import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
+import { useDisplay } from 'vuetify'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { reportError } from 'ui-shared/composables/report-error'
 import { downloadAsSession } from 'ui-shared/composables/useSessionDownload'
@@ -463,6 +486,8 @@ const docDate = ref('')
 const statusFilter = ref<string | null>(null)
 
 const selected = reactive(new Set<string>())
+/** A phone: the review drops its secondary columns and stacks the rest. */
+const { xs } = useDisplay()
 const expandedDocs = reactive(new Set<string>())
 const busy = ref(false)
 const progress = ref(0)

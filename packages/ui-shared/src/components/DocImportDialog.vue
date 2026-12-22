@@ -270,8 +270,10 @@
                 <template #expanded-row="{ columns, item }">
                   <tr>
                     <td :colspan="columns.length" class="pa-3">
-                      <DocWarnings :doc="item.doc" />
-                      <LineReview :doc="item.doc" @pick="openPicker" />
+                      <div class="doc-review">
+                        <DocWarnings :doc="item.doc" />
+                        <LineReview :doc="item.doc" @pick="openPicker" />
+                      </div>
                     </td>
                   </tr>
                 </template>
@@ -720,5 +722,11 @@ watch(() => props.modelValue, (open) => {
 .text-mono :deep(textarea) {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
+}
+/* On a phone the list scrolls sideways; what is read before the import stays inside the screen. */
+@media (max-width: 599px) {
+  .doc-review {
+    max-width: calc(100vw - 150px);
+  }
 }
 </style>

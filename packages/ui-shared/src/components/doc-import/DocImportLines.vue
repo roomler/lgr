@@ -4,9 +4,9 @@
       <tr>
         <th style="width: 32px" />
         <th>{{ $t('docImport.description') }}</th>
-        <th class="text-right" style="width: 90px">{{ $t('common.qty') }}</th>
-        <th class="text-right" style="width: 110px">{{ $t('invoicing.unitPrice') }}</th>
-        <th class="text-right" style="width: 110px">{{ $t('invoicing.lineTotal') }}</th>
+        <th v-if="!xs" class="text-right" style="width: 90px">{{ $t('common.qty') }}</th>
+        <th v-if="!xs" class="text-right" style="width: 110px">{{ $t('invoicing.unitPrice') }}</th>
+        <th v-if="!xs" class="text-right" style="width: 110px">{{ $t('invoicing.lineTotal') }}</th>
         <th style="width: 140px">{{ $t('docImport.product') }}</th>
       </tr>
     </thead>
@@ -24,11 +24,15 @@
           <div v-if="l.sourceText && l.sourceText !== l.description" class="text-caption text-medium-emphasis">
             {{ l.sourceText }}
           </div>
+          <!-- A phone has no room for the columns, and these are what is checked before the import (#1530). -->
+          <div v-if="xs" class="text-caption font-weight-medium">
+            {{ $t('common.qty') }} {{ l.quantity }} · {{ $t('invoicing.unitPrice') }} {{ formatPrice(l.unitPrice ?? l.unitCost, null, { grouping: false }) }}
+          </div>
         </td>
-        <td class="text-body-2 text-right">{{ l.quantity }}</td>
+        <td v-if="!xs" class="text-body-2 text-right">{{ l.quantity }}</td>
         <!-- A unit price to four decimals, an amount to two (FR-31 D-5), as the document they go into shows them. -->
-        <td class="text-body-2 text-right">{{ formatPrice(l.unitPrice, null, { grouping: false }) }}</td>
-        <td class="text-body-2 text-right">{{ formatNumber(l.lineTotal, { decimals: 2, grouping: false }) }}</td>
+        <td v-if="!xs" class="text-body-2 text-right">{{ formatPrice(l.unitPrice ?? l.unitCost, null, { grouping: false }) }}</td>
+        <td v-if="!xs" class="text-body-2 text-right">{{ formatNumber(l.lineTotal, { decimals: 2, grouping: false }) }}</td>
         <td>
           <v-chip v-if="diag(i).matched" size="x-small" variant="tonal" :color="matchColor(diag(i).matchedBy)">
             {{ diag(i).matchedBy ? $t('docImport.matchedBy.' + diag(i).matchedBy) : $t('docImport.matchedBy.manual') }}
@@ -53,12 +57,14 @@
  * distinction has to be visible before committing.
  */
 import { computed } from 'vue'
+import { useDisplay } from 'vuetify'
 import { formatNumber, formatPrice } from '../../format/format'
 import type { AnalyzedDoc, LineDiagnostic } from '../../composables/useDocImport'
 
 const props = defineProps<{ doc: AnalyzedDoc }>()
 defineEmits<{ pick: [payload: { doc: AnalyzedDoc; index: number }] }>()
 
+const { xs } = useDisplay()
 const lines = computed<any[]>(() => props.doc.mapped?.lines || [])
 const EMPTY: LineDiagnostic = { sourceText: '', matched: false, matchedBy: null }
 const diag = (i: number): LineDiagnostic => props.doc.diagnostics?.perLine?.[i] || EMPTY

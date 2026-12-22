@@ -1,5 +1,5 @@
 <template>
-  <v-chip v-if="from === 'scan' || from === 'unknown'" size="x-small" color="warning" label prepend-icon="mdi-scanner" :title="$t(`docImport.readFrom.${from}Hint`)">
+  <v-chip v-if="from === 'scan' || from === 'unknown'" size="x-small" color="warning" label prepend-icon="mdi-text-recognition" :title="$t(`docImport.readFrom.${from}Hint`)">
     {{ $t(`docImport.readFrom.${from}`) }}
   </v-chip>
 </template>
