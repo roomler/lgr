@@ -84,6 +84,10 @@ describe('the figures of a stock document that does not add up (#1530)', () => {
     })
   }
 
+  it('the analysis of one document says it was read from a scan', async () => {
+    expect((await job(`/files/${docFileId}/analyze`, 'admin', {}, '/files/task')).readFrom).toBe('scan')
+  })
+
   it('it is held back from the selection for both, and both may still confirm it', async () => {
     for (const who of ['admin', 'clerk']) {
       const [row] = (await call('POST', '/files/analysis', who, { docFileIds: [docFileId] })).results

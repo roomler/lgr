@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestProduct, createTestWarehouse, createTestUser } from '../helpers/factories'
 import { DocFile, Invoice, StockLevel } from 'db/models'
-import { analyzeDocFile, analyzeDocFilesBatch, commitDocFilesBatch, storedAnalyses } from 'services/biz/files/doc-pipeline.service'
+import { analyzeDocFile, analyzeDocFilesBatch, commitDocFilesBatch, readFrom, storedAnalyses } from 'services/biz/files/doc-pipeline.service'
 import { config } from 'config'
 import ExcelJS from 'exceljs'
 import { uploadPath, useTempUploadDir } from '../helpers/upload-path'
@@ -412,6 +412,7 @@ describe('Files — batch analyze + commit', () => {
     const inside = await makeInvoiceDoc(org, user, 'INSIDE-1', '2026-10-01', [['Гайка М8', 6], ['Болт М6', 6]])
     const outside = await makeInvoiceDoc(org, user, 'OUTSIDE-1', '2026-10-01', [['Гайка М8', 99]])
 
+    await DocFile.updateOne({ _id: inside._id }, { $set: { extractMethod: 'tesseract' } })
     const rows = await analyzeDocFilesBatch(orgId, uid, [String(tillDoc._id), String(inside._id), String(outside._id)])
     const row = (n: string) => rows.find((r: any) => r.docNumber === n)!
 
@@ -422,6 +423,8 @@ describe('Files — batch analyze + commit', () => {
     // was suppressed on their behalf.
     expect(flagged.recommended).toBe(false)
     expect(flagged.committable).toBe(true)
+    // Its row is built a second time, from a row read back with named fields (#1530).
+    expect(flagged.readFrom).toBe('scan')
 
     // The invoice asking for more than the till sold is a different sale and must stay clean.
     const clean: any = row('OUTSIDE-1')
@@ -522,6 +525,17 @@ describe('a review says what does not add up, and what was read from a scan (#15
     await commitDocFilesBatch(orgId, userId, [id])
     expect((await storedAnalyses(orgId, { docFileIds: [id] }) as any[])[0]).toMatchObject({ status: 'committed', arithmetic: [], hasBlocking: false })
     line = { description: 'БОЛТ', quantity: 12, unit_price: 3.5, vat_rate: 20, total: 42 }
+  })
+
+  it('„may be a scan" is said only of a document a person still has to compare', () => {
+    const old = { originalName: 'a.pdf', extractedText: 'ФАКТУРА' }
+    expect(readFrom({ ...old, status: 'analyzed' }, 'llm')).toBe('unknown')
+    expect(readFrom({ ...old, status: 'analyzed' }, 'parsed')).toBeNull()      // the layout parser checked every figure
+    expect(readFrom({ ...old, status: 'committed' }, 'llm')).toBeNull()
+    expect(readFrom({ ...old, status: 'superseded' }, 'llm')).toBeNull()
+    expect(readFrom({ ...old, originalName: 'a.xlsx' }, 'llm')).toBeNull()
+    expect(readFrom({ originalName: 'a.pdf', status: 'uploaded' })).toBeNull()
+    expect(readFrom({ ...old, status: 'committed', extractMethod: 'tesseract' }, 'parsed')).toBe('scan')
   })
 
   it('one document that cannot be judged fails neither the review nor the batch, and is still confirmed', async () => {
