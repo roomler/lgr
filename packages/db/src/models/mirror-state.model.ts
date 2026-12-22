@@ -47,6 +47,12 @@ export interface IMirrorFilesSweep {
   strays: number
   /** File rows with a path and no content: no file here is theirs. */
   hashless: number
+  /**
+   * Ids a row gives for a file whose own row is gone, and that no record here knows, and a few of them: such a file may
+   * be one of those that would go, or one that never came. Read it before `remove` is set.
+   */
+  unknownIds: number
+  unknownSample: string[]
 }
 
 export interface IMirrorState {
@@ -141,7 +147,7 @@ const mirrorStateSchema = new Schema<IMirrorState>(
       type: new Schema(
         {
           at: Date, mode: String, held: { type: [String], default: [] }, detail: String, files: Number, bytes: Number,
-          unnamed: Number, unnamedBytes: Number, oldest: Date, due: Number, dueBytes: Number, removed: Number, removedBytes: Number, strays: Number, hashless: Number,
+          unnamed: Number, unnamedBytes: Number, oldest: Date, due: Number, dueBytes: Number, removed: Number, removedBytes: Number, strays: Number, hashless: Number, unknownIds: Number, unknownSample: { type: [String], default: undefined },
         },
         { _id: false },
       ),

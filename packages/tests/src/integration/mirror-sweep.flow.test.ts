@@ -158,6 +158,44 @@ describe('the sweep of the mirror\'s files (B32)', () => {
     expect(on(id, s)).toBe(false)
   })
 
+  it('an id is not forgotten while the row that gives it is set aside', async () => {
+    const { orgId, id } = await mirrored()
+    const s = await held(orgId, 'attached, set aside, repaired')
+    const f = await fileRow(orgId, s)
+    const d = await coll('docfiles').insertOne({ orgId, docType: 'invoice', docNumber: String(++n), currentPath: `${id}/docs/d`, currentChecksum: s })
+    await sweepOrgFiles(id, T0, REMOVE)
+    // The invoice that attaches it is set aside; the file's own row goes, and a pass sees neither.
+    await MirrorDeadLetter.collection.insertOne({ orgId, nodeId: NODE, coll: 'invoices', docId: oid(), status: 'open', reason: 'write_error' } as any)
+    await coll('files').deleteOne({ _id: f })
+    expect((await sweepOrgFiles(id, later(DAY), REMOVE))!.held).toEqual(['documents_set_aside'])
+    await MirrorDeadLetter.collection.deleteMany({ orgId })
+    await coll('invoices').insertOne({ orgId, attachments: [f] })
+    await coll('docfiles').deleteOne({ _id: d.insertedId })
+    await sweepOrgFiles(id, later(2 * DAY), REMOVE)
+    const r = (await sweepOrgFiles(id, later(2 * DAY + DUE), REMOVE))!
+    expect([r.held, r.unnamed, r.unknownIds, on(id, s)]).toEqual([[], 0, 0, true])
+  })
+
+  it('an id no record knows is reported, with a few of them', async () => {
+    const { orgId, id } = await mirrored()
+    const s = await held(orgId, 'its row went before the record came')
+    await coll('docfiles').insertOne({ orgId, docType: 'invoice', docNumber: String(++n), currentPath: `${id}/docs/d`, currentChecksum: s })
+    const ids = Array.from({ length: 7 }, oid)
+    await coll('invoices').insertOne({ orgId, attachments: ids })
+    const r = (await sweepOrgFiles(id, T0))!
+    expect([r.unknownIds, r.unknownSample.length, r.unknownSample.every(x => ids.some(i => String(i) === x)), r.held]).toEqual([7, 5, true, []])
+    expect((await mirrorSweepStatus(id))!.unknownIds).toBe(7)
+    await coll('invoices').deleteMany({ orgId })
+    expect((await sweepOrgFiles(id, later(DAY)))!.unknownIds).toBe(0)
+  })
+
+  it('a page looks an id up among the files on their way out by an index, not through every file', async () => {
+    const { orgId } = await mirrored()
+    await MirrorBlob.createIndexes()
+    const plan = JSON.stringify(await coll('mirror_blobs').find({ orgId, namedBy: { $in: [oid(), oid()] }, unnamedSince: { $exists: true } }).explain('queryPlanner'))
+    expect(plan).toContain('orgId_1_namedBy_1')
+  })
+
   it('a file the server is asked for keeps who named it, before any pass saw it', async () => {
     const { orgId, id } = await mirrored()
     await ServerNode.collection.insertOne({ _id: NODE, status: 'active', linkLevel: 'full', orgIds: [orgId] } as any)

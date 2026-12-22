@@ -145,7 +145,7 @@ export async function sweepOrgFiles(orgId: string, now = new Date(), removes = c
   const blobs: any[] = await MirrorBlob.find({ orgId }).lean()
   const report: IMirrorFilesSweep = {
     at: now, mode: removes ? 'remove' : 'report', held: await holdsOf(orgId), files: blobs.filter(b => b.state === 'ok').length, bytes: bytes(blobs),
-    unnamed: 0, unnamedBytes: 0, due: 0, dueBytes: 0, removed: 0, removedBytes: 0, strays: 0, hashless: 0,
+    unnamed: 0, unnamedBytes: 0, due: 0, dueBytes: 0, removed: 0, removedBytes: 0, strays: 0, hashless: 0, unknownIds: 0, unknownSample: [],
   }
   if (home.state !== 'active' && !report.held.includes('moving')) report.held.push('moving')
   try {
@@ -157,6 +157,7 @@ export async function sweepOrgFiles(orgId: string, now = new Date(), removes = c
     const unnamed = blobs.filter(b => !isNamed(names, b))
     const gone = new Set(unnamed.map(b => b.sha256))
     const ops: any[] = []
+    const known = new Set(blobs.flatMap(b => (b.namedBy ?? []).map(String)))
     // As this pass read it: a page that named the file since (`filesNamed`) wrote the record, and the next pass decides.
     const asRead = (b: any) => ({ _id: b._id, orgId, updatedAt: b.updatedAt ?? null })
     for (const b of blobs) {
@@ -165,12 +166,15 @@ export async function sweepOrgFiles(orgId: string, now = new Date(), removes = c
         continue
       }
       const was = (b.namedBy ?? []).map(String).sort()
-      // ⚠ With every id some row still gives though its own row is gone: once forgotten, nothing says that id means this file.
-      const by = [...new Set([...(names.contents.get(b.sha256) ?? []), ...was.filter((id: string) => names.dangling.has(id))])].sort()
+      // ⚠ Never an id dropped: a row that gives it may be set aside now and back later, and nothing else says what it means.
+      const by = [...new Set([...(names.contents.get(b.sha256) ?? []), ...was])].sort()
+      for (const id of by) known.add(id)
       if (by.length && by.join() !== was.join()) ops.push({ updateOne: { filter: asRead(b), update: { $set: { namedBy: by.map(oid) } } } })
       if (b.unnamedSince) ops.push({ updateOne: { filter: { _id: b._id, orgId }, update: { $unset: { unnamedSince: '' } } } })
     }
     if (ops.length) await MirrorBlob.bulkWrite(ops, { ordered: false })
+    const unknown = [...names.dangling].map(String).filter(id => !known.has(id))
+    Object.assign(report, { unknownIds: unknown.length, unknownSample: unknown.slice(0, 5) })
     // Only what an EARLIER pass marked, thirty days ago or more.
     const due = unnamed.filter(b => b.unnamedSince && new Date(b.unnamedSince) <= cutoff)
     const marks = unnamed.map(b => +new Date(b.unnamedSince ?? now))

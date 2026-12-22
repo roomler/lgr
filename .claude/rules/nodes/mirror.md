@@ -202,8 +202,11 @@ row's path is the master's to choose.
 - ⚠ **A pass cannot tell that a file was named and unnamed since the one before**, so the page that names it ends its
   way out and records who named it (`apply.ts#filesNamed`). A new way for documents to reach the copy does the same.
 
-- ⚠ `MirrorBlob.namedBy` keeps an id that another row still gives though its own row is gone (`names.dangling`):
-  dropped, an invoice's attachment no longer keeps its file.
+- ⚠ `MirrorBlob.namedBy` never loses an id: the row that gives it (an invoice's attachment) may be set aside while a
+  pass looks, and once dropped nothing says which file the id means.
+
+- ⚠ **Before `remove` is set, read `unknownIds`** in each org's report: ids a row gives for a file whose own row is
+  gone and that no record knows. Such a file may be among those that would go.
 
 - ⚠ A content it cannot read holds the whole org (`held: unreadable`, with the row in `detail`): repair the row on the
   org's server, never the check. A file row without a content holds nothing and is counted (`hashless`): the mirror

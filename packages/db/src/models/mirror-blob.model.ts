@@ -44,7 +44,7 @@ export interface IMirrorBlob {
    * finds it named again, the page that names it, or the master's next ask takes this away, and the grace starts over.
    */
   unnamedSince?: Date
-  /** The rows (`File`, `DocFile`, `ArchiveUnit`) that named it when a pass last found it named: what a row holding only an id means by it. */
+  /** Every row (`File`, `DocFile`, `ArchiveUnit`) ever seen to name it: what a row holding only an id means by it. */
   namedBy?: Types.ObjectId[]
   updatedAt: Date
 }
@@ -69,6 +69,8 @@ const mirrorBlobSchema = new Schema<IMirrorBlob>(
 )
 mirrorBlobSchema.index({ orgId: 1, sha256: 1 }, { unique: true })
 mirrorBlobSchema.index({ orgId: 1, state: 1 })
+// A page that gives a file's id looks for it among the files on their way out only (`filesNamed`).
+mirrorBlobSchema.index({ orgId: 1, namedBy: 1 }, { partialFilterExpression: { unnamedSince: { $exists: true } } })
 
 replicate(mirrorBlobSchema, { class: 'N' })
 
