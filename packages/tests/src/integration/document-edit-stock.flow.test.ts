@@ -182,7 +182,16 @@ describe('a bill received before its line had an article (#1510)', () => {
     expect((await w.stock()).quantity).toBe(2)
   })
 
-  it('books nothing for goods a receipt already brought in, nor for a bill whose goods never moved', async () => {
+  it('books on a plain save when an earlier save put the goods on it and booked nothing', async () => {
+    const w = await tillWorld(app, { device: false, stock: 0 })
+    const d = await received(w, [text(w)])
+    await Invoice.updateOne({ _id: d.id }, { $set: { 'lines.0.productId': w.product._id } }).exec()
+    expect((await put(w, d.id, [line(w, 3)])).status).toBe(200)
+    expect(await movementsOf(d.id)).toHaveLength(1)
+    expect((await w.stock()).quantity).toBe(3)
+  })
+
+  it('books nothing for goods a receipt already brought in, nor for a migrated bill', async () => {
     const w = await tillWorld(app, { device: false, stock: 0 })
     const d = await received(w, [text(w)])
     const bill = await raw(d.id)
@@ -195,6 +204,7 @@ describe('a bill received before its line had an article (#1510)', () => {
 
     const old = await received(w, [line(w, 4)])
     await StockMovement.deleteMany({ invoiceId: old.id }).exec()
+    await Invoice.updateOne({ _id: old.id }, { $unset: { issue: 1 } }).exec()
     expect((await put(w, old.id, [line(w, 5)])).status).toBe(200)
     expect(await movementsOf(old.id)).toHaveLength(0)
   })
