@@ -178,7 +178,7 @@ try {
     const out: Record<string, Record<string, string>> = {}
     for (const e of Object.values(REPLICATION_META)) {
       if ((e.class !== 'R' && e.class !== 'S') || !e.orgPath) continue
-      const docs = await db.collection(e.collection).find(e.orgPath === '_id' ? { _id: orgId } : { orgId }, { promoteValues: false }).toArray()
+      const docs = await db.collection(e.collection).find(e.orgPath === '_id' ? { _id: orgId } : { orgId }, { promoteValues: false }).sort({ _id: 1 }).toArray() // by id: a row put back later stands elsewhere on the copy
       if (docs.length) out[e.collection] = Object.fromEntries(docs.map((d: any) => [idKey(d._id), createHash('sha256').update(BSON.serialize(homePart(d, e))).digest('hex')]))
     }
     return out
@@ -192,6 +192,10 @@ try {
       const head = await headOf()
       return head > 0 && (await mirrorAt()) >= head && (await equal())
     }, ms, 1500)
+    if (!ok) {
+      const [a, b] = [await digest(mdb), await digest(mongoose.connection.db)]
+      for (const c of new Set([...Object.keys(a), ...Object.keys(b)])) for (const id of new Set([...Object.keys(a[c] ?? {}), ...Object.keys(b[c] ?? {})])) if (a[c]?.[id] !== b[c]?.[id]) console.log(`INFO  differs: ${c} ${id} (${!a[c]?.[id] ? 'only on the copy' : !b[c]?.[id] ? 'only on the server' : 'other content'})`)
+    }
     check(label, !!ok, `journal head ${await headOf()}, mirror ${await mirrorAt()}, contacts master ${await mdb.collection('contacts').countDocuments({ orgId })} / mirror ${await mongoose.connection.db!.collection('contacts').countDocuments({ orgId })}`)
     return !!ok
   }
