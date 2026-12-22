@@ -102,6 +102,9 @@ default, the kill switch); `bun run migrate` runs it by hand.
 - **Idempotent** (AC 8: every registered migration is re-run on a seeded DB in
   `migrations.flow.test.ts` and must change nothing), **expand-then-contract** across a release, and scoped
   by `ctx.orgFilter` (every org today; P0b-3 narrows it to the orgs whose home is this node).
+- ⚠ **A step that makes NEW rows with a number leaves the test copies out** (`environment: 'dev'` orgs that the
+  nightly sync fills): it would make the copy's own rows under the shop's numbers, and the shop's then never sync
+  (#1517: 293 deliveries and certificates of `0034`). The sync brings the migrated rows.
 - The backup FR-20.19 asks for comes from whoever runs it (the master supervisor, the nightly backup on
   global), not from server start.
 - **The lock** (`__lock__`, owner `host:pid:uuid`) lapses after 10 min. A start waits for it for up to 15 min.
