@@ -53,6 +53,7 @@ import { registerOpeningFloat } from './opening-float.js'
 import { budgetClaims, fitsBudget, printedByRate } from './refund-budget.js'
 import { asPlanRead, stornoLine, type StornoPlan } from './storno-lines.js'
 import { deviceTotals } from './receipt-lines.js'
+import { movementLineValue } from '../line-rounding.js'
 import { PENDING_NUMBER, isPendingNumber } from './pending-number.js'
 import { datedAsItPrints, isMoneyDocument, numberDayOf } from './dated-as-it-prints.js'
 import { givesWayToOwedZ, notStarted, numberInTurn } from './owed-z-sale.js'
@@ -151,7 +152,7 @@ export interface TillSaleInput {
   customerId?: string
   lines: TillLine[]
   /** The server's own totals (`validateTotals`), never the client's. */
-  totals: { subtotal: number; discountTotal: number; taxTotal: number; total: number; changeDue: number }
+  totals: { subtotal: number; discountTotal: number; taxTotal: number; total: number; changeDue: number; roundsLines?: boolean }
   /** What the customer handed over, per method. */
   payments: { method: string; amount: number; reference?: string }[]
   /** The device the receipt prints on, which says how, in the sale's turn (`decideSaleMode`). */
@@ -184,7 +185,7 @@ export async function tillSaleDocument(input: TillSaleInput): Promise<Record<str
     ...(input.customerId ? { customerId: oid(input.customerId) } : {}),
     // #573: each line's VAT and net are the server's, from its terms. They are what the sale's total is
     // shared out by per rate, on the receipt and in the VAT it books, and the request's could be anything.
-    lines: input.lines.map(l => ({ ...l, ...tillLineAmounts(l), productId: oid(l.productId) })),
+    lines: input.lines.map(l => ({ ...l, ...tillLineAmounts(l, totals.roundsLines), productId: oid(l.productId) })),
     subtotal: totals.subtotal,
     discountTotal: totals.discountTotal,
     taxTotal: totals.taxTotal,
@@ -210,7 +211,7 @@ export async function tillSaleDocument(input: TillSaleInput): Promise<Record<str
   delete doc.createdAt
   delete doc.updatedAt
   // #554: the VAT its device takes out, which the drawer's journal entry books. A copied row keeps what it had.
-  Object.assign(doc, deviceTotals(doc))
+  Object.assign(doc, deviceTotals(doc), totals.roundsLines ? { roundsLines: true } : {}) // #1537
   doc.statusHistory = [{ status: 'paid', changedAt: now, changedBy: oid(user.id), reason: 'cash_register_sale' }]
   if (user.operatorCode) doc.register.operatorCode = user.operatorCode
   return doc
@@ -1099,7 +1100,7 @@ export function stornoDocument(input: StornoInput): Record<string, any> {
     issueDate: now,
     dueDate: now,
     currency: original.currency,
-    exchangeRate: original.exchangeRate,
+    exchangeRate: original.exchangeRate, ...(original.roundsLines ? { roundsLines: true } : {}), // #1537: by its sale's rule
     lines: part ? plan.lines.map(p => stornoLine(original, p)) : (original.lines || []).map(({ _id, cashSaleLineId, ...l }: any) => l),
     subtotal: part ? plan.subtotal : original.subtotal,
     discountTotal: part ? plan.discountTotal : original.discountTotal || 0,
@@ -1312,11 +1313,11 @@ export async function returnStornoStock(userId: string, storno: any, original: a
   let first: string | undefined
   for (const d of dispatches) {
     const lines: ReturnedLine[] = storno.register?.storno?.partial
-      ? await partReturned(orgId, d, storno)
+      ? await partReturned(orgId, d, storno, original.roundsLines === true)
       : await Promise.all((d.lines || []).map(async (l: any) => {
         const price = Number(l.unitCost) || 0
         return {
-          productId: l.productId, quantity: l.quantity, unitCost: price, totalCost: price * l.quantity,
+          productId: l.productId, quantity: l.quantity, unitCost: price, totalCost: movementLineValue(l.quantity, price, original.roundsLines === true),
           resolvedUnitCost: await returnedUnitCost(orgId, String(l.productId), String(d.fromWarehouseId), [l], r),
         }
       }))
@@ -1345,7 +1346,7 @@ export async function returnStornoStock(userId: string, storno: any, original: a
  * lines of one product are one cost, weighted, because which of them a part returns is not something the shelf knows.
  * Its price is its own line's, which is the sale's.
  */
-async function partReturned(orgId: string, dispatch: any, storno: any): Promise<ReturnedLine[]> {
+async function partReturned(orgId: string, dispatch: any, storno: any, rounds: boolean): Promise<ReturnedLine[]> {
   const out: ReturnedLine[] = []
   for (const l of storno.lines || []) {
     if (!l.productId || (l.warehouseId && String(l.warehouseId) !== String(dispatch.fromWarehouseId))) continue
@@ -1354,7 +1355,7 @@ async function partReturned(orgId: string, dispatch: any, storno: any): Promise<
     if (!(quantity > 0)) continue
     const price = Number(l.unitPrice) || 0
     out.push({
-      productId: l.productId, quantity: l.quantity, unitCost: price, totalCost: price * l.quantity,
+      productId: l.productId, quantity: l.quantity, unitCost: price, totalCost: movementLineValue(l.quantity, price, rounds),
       resolvedUnitCost: await returnedUnitCost(orgId, String(l.productId), String(dispatch.fromWarehouseId), left, getRepos()),
     })
   }

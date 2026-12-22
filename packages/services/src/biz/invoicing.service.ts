@@ -8,6 +8,7 @@ import { confirmMovement, MovementClaimedError, unclaimedMovement } from './ware
 import { loadAllocationSupply } from './reservation.service.js'
 import { restoreCostLayers } from './costing.service.js'
 import { createNumberedMovement } from './movement-number.js'
+import { movementLineValue, movementTotal, orgRoundsLines } from './line-rounding.js'
 import { externalWarehouseIds } from './external-warehouses.js'
 import { logger } from '../logger/logger.js'
 
@@ -619,6 +620,7 @@ export async function createInvoiceStockMovement(invoice: IInvoice, userId: stri
   // columns off it. What the goods are worth is `resolvedUnitCost`, which stock, the layers and the valuation entry read.
   const comesBackAt = movementType === 'return' && stockSide === 'to' ? await returnCostOf(invoice, r) : null
 
+  const rounds = await orgRoundsLines(orgId) // #1537
   const booked: IStockMovement[] = []
   // Its reads (`comesBackAt`) are outside the session, so they may run at once.
   for (const [warehouseId, lines] of byWarehouse) {
@@ -626,10 +628,10 @@ export async function createInvoiceStockMovement(invoice: IInvoice, userId: stri
       productId: l.productId!,
       quantity: l.quantity,
       unitCost: l.unitPrice,
-      totalCost: l.quantity * l.unitPrice,
+      totalCost: movementLineValue(l.quantity, l.unitPrice, rounds),
       ...(comesBackAt ? { resolvedUnitCost: await comesBackAt(String(l.productId), warehouseId) } : {}),
     })))
-    const totalAmount = movementLines.reduce((s, l) => s + l.totalCost, 0)
+    const totalAmount = movementTotal(movementLines, rounds)
 
     const movement = await createNumberedMovement(r, orgId, {
       type: movementType,
@@ -719,6 +721,7 @@ export async function reverseInvoiceStockMovement(invoice: IInvoice, userId: str
     await validateStockAvailability(orgId, productLines, r)
   }
 
+  const rounds = await orgRoundsLines(orgId) // #1537
   for (const [warehouseId, lines] of byWarehouse) {
     const movementLines = await Promise.all(lines.map(async l => {
       // #276: a receipt's unitCost is folded into avgCost and becomes a layer. At the document's
@@ -734,9 +737,9 @@ export async function reverseInvoiceStockMovement(invoice: IInvoice, userId: str
           if (level) unitCost = Number((level as any).avgCost) || 0
         }
       }
-      return { productId: l.productId!, quantity: l.quantity, unitCost, totalCost: l.quantity * unitCost }
+      return { productId: l.productId!, quantity: l.quantity, unitCost, totalCost: movementLineValue(l.quantity, unitCost, rounds) }
     }))
-    const totalAmount = movementLines.reduce((s, l) => s + l.totalCost, 0)
+    const totalAmount = movementTotal(movementLines, rounds)
 
     const movement = await createNumberedMovement(r, orgId, {
       type: reverseType,

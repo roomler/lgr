@@ -14,6 +14,7 @@ import { confirmMovement, MovementClaimedError, MovementNotDraftError, unclaimed
 import { DocFile, Invoice, StockMovement } from 'db/models'
 import { createMovementWithProductUpdates, updateMovementWithProductUpdates, GRValidationError } from 'services/biz/movement-with-update.service'
 import { createNumberedMovement, withMovementNumber } from 'services/biz/movement-number'
+import { withMovementAmounts } from 'services/biz/line-rounding'
 import { MovementRevertError, revertMovement } from 'services/biz/movement-revert.service'
 import { editBookedMovement, MovementEditError, type BookedMovementEdit } from 'services/biz/movement-edit.service'
 import { changeMovementParty, MovementPartyError } from 'services/biz/movement-party-change'
@@ -330,7 +331,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
 
       // A number the caller chose is saved or refused as it is. Otherwise the org's next one, and when another
       // movement took that at the same moment, the one after it (`createNumberedMovement`).
-      const draft = { ...body, status: 'draft', createdBy: user.id, ...(requestId ? { requestId } : {}) }
+      const draft = { ...await withMovementAmounts(orgId, body), status: 'draft', createdBy: user.id, ...(requestId ? { requestId } : {}) }
       let movement
       try {
         movement = body.movementNumber
@@ -403,12 +404,13 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       if (first) return first
       const misfit = movementWarehouseRefusal({ ...body, ...await movementExternalSides(orgId, body) })
       if (misfit) return status(422, misfit)
+      const amounts = await withMovementAmounts(orgId, body)
       // The product updates and the movement are one transaction, so a number another movement took at the same
       // moment undoes both, and both are written again under the next number.
       const write = async (movementNumber: string) => ({
         movementNumber,
         ...await createMovementWithProductUpdates(
-          { ...body, orgId, movementNumber, createdBy: user.id, ...(requestId ? { requestId } : {}) } as any,
+          { ...amounts, orgId, movementNumber, createdBy: user.id, ...(requestId ? { requestId } : {}) } as any,
           (body.productUpdates || []) as any,
         ),
       })
@@ -608,6 +610,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       // The version the page loaded: a booked movement's only (`movement-edit.service`), never written onto a draft.
       const revision = body.revision
       delete body.revision
+      Object.assign(body, await withMovementAmounts(orgId, body)) // #1537
 
       if (booked) {
         if (Array.isArray(productUpdates) && productUpdates.length > 0) {

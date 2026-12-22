@@ -94,6 +94,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
           // The user may have picked another invoice while this one loaded.
           if (form.relatedInvoiceId !== newId) return
           const note = noteFromInvoice(invoice)
+          form.sourceRoundsLines = note.sourceRoundsLines
           if (note.lines.length) {
             form.lines = note.lines as Line[]
             // The doc-level tax-rate / warehouse controls show what the copied lines carry.
@@ -129,6 +130,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
     try {
       const { invoice } = await getDocument(id)
       const note = noteFromInvoice(invoice)
+      form.sourceRoundsLines = note.sourceRoundsLines
       form.contactId = note.contactId
       await ensureSelectedContactLoaded(invoice.contactId)
       if (note.currency) form.currency = note.currency

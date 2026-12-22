@@ -1,6 +1,7 @@
 import { inDeliveryScope } from 'config/deliveries'
 import { linesForEdit, refreshDeliveryStateNow } from '../deliveries/delivery.service.js'
 import { cashSaleLineAmounts } from 'config/line-amounts'
+import { documentRoundsLines } from 'config/line-rounding'
 import { articlesAsStored, lineRuleRefusal } from './line-rules.js'
 import { Invoice } from 'db/models'
 import { getRepos } from '../../context.js'
@@ -126,8 +127,9 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
   // FR-27.11.C.4: a role shown a redacted trail does not overwrite the stored one on a line it did not reprice.
   if (Array.isArray(body.lines)) body.lines = keepStoredTrails(grantOf(user), body.lines, existing.lines)
   if (existing.type === 'cash_sale' && body.lines && originOf(existing) !== 'import') {
-    body.lines = body.lines.map((l: any) => ({ ...l, ...cashSaleLineAmounts(l) }))
+    body.lines = body.lines.map((l: any) => ({ ...l, ...cashSaleLineAmounts(l, documentRoundsLines(existing)) }))
   }
+  delete body.roundsLines // #1537: a document keeps the rule it was made with.
   if (!existing.cashSaleRef?.cashSaleId) Object.assign(body, editedAmounts(existing, body))
   // FR-23 §2.7: a printed receipt cannot change, so what it printed cannot either. Anything else
   // on the document stays editable, as on every other.

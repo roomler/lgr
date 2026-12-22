@@ -1556,3 +1556,16 @@ or deleted; a supplier's documents keep working as before.
   buys becomes "both", with an audit entry (`doc-import/matching.ts#matchContact`).
 - **An edit** (#1508) is refused the same way when it gives the contact a number it did not have and another contact holds.
   A save that changes no number is never asked, so the pairs already on file stay, and stay editable (55 numbers in regal-pz, 3 in regal-sf that day).
+
+## Each line to the cent before the sum, per org (2026-12-22, #1537)
+
+- Owner: "rounding per line item needs to be config per org, default=on for pz and sf": quantity × price to two decimals,
+  the net the sum of the rounded lines, the VAT computed on it and rounded. Three lines of 1 × 1.2143 at 20 % were 4.37
+  and are 4.36 (3.63 and 0.73).
+- **The switch** is in Settings → Organization („Закръглявай всеки ред до два знака"). Migration 0037 turns it on for
+  regal-pz, regal-sf and their test copies; every other org starts with it off.
+- **It covers** (owner's choice) invoices, offers, proformas and notes; cash sales and the till; bills and their notes;
+  stock notes. Not an order's estimate. An imported document keeps its paper's figures.
+- **No stored document moved**: each carries its own rule (`Invoice.roundsLines`), so an older draft edited later still
+  adds up as before, and a full credit of an older invoice equals it.
+- The arithmetic is one function (`config/pos-totals#lineNet`), which the forms, the till, the server and the prints read.

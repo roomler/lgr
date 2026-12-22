@@ -126,6 +126,12 @@ describe('the body of the save', () => {
       .toEqual({ deliveryRequiredPaymentMethods: ['card'], allowTypedLines: false })
   })
 
+  it('sends the line-rounding switch once it was stored or turned on (#1537)', () => {
+    expect(orgSavePayload(form({ roundLines: false, roundLinesStored: null })).settings.invoicing).toBeUndefined()
+    expect(orgSavePayload(form({ roundLines: true, roundLinesStored: null })).settings.invoicing).toEqual({ roundLines: true })
+    expect(orgSavePayload(form({ roundLines: false, roundLinesStored: true })).settings.invoicing).toEqual({ roundLines: false })
+  })
+
   it('sends the automatic close\'s time only when it is one (FR-9.11): a cleared field never fails the whole save', () => {
     expect(orgSavePayload(form({ autoCloseEnabled: true, autoCloseTime: '22:15' })).settings.cashRegister.autoClose).toEqual({ enabled: true, time: '22:15' })
     for (const cleared of ['', '7:5', '24:00', undefined as unknown as string]) {

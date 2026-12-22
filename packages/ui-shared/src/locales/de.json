@@ -2090,6 +2090,10 @@
     "inventorySettings": "Bestandseinstellungen",
     "costingMethodOrgHint": "Standard-Bewertungsmethode für neue Produkte",
     "allowNegativeStock": "Negativbestand erlauben",
+    "roundLines": {
+      "label": "Jede Zeile auf zwei Dezimalstellen runden",
+      "hint": "Ein: Menge × Preis jeder Zeile wird auf den Cent gerundet, die Nettosumme ist die Summe der gerundeten Zeilen, und die MwSt. wird auf diese Summe berechnet und gerundet. Aus: nur die Summen werden gerundet. Gilt für neue Rechnungen, Angebote, Proformas, Gut- und Lastschriften, Barverkäufe, Eingangsrechnungen und Lagerbelege; ein gespeicherter Beleg behält seine Beträge."
+    },
     "typedLines": {
       "title": "Verkaufsbelege",
       "allow": "Zeilen ohne Artikel erlauben",

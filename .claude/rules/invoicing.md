@@ -102,6 +102,22 @@ asks for the same; a column the user sorts by wins. Under the number, in either 
 - The rule is `config/money-sign` (`moneySign`, `shownAmount`; `services/biz/money-sign` re-exports it): a credit note
   shows a minus on both sides, a debit note none, like an invoice. A new screen or print of a document's amounts asks it.
 
+## Where the org rounds its lines, each is to the cent before the sum (2026-12-22, #1537)
+
+- **The org's switch** is `Org.settings.invoicing.roundLines` (`config/line-rounding#lineRoundingOf`, unset is NO; on
+  at regal-pz, regal-sf and their test copies by migration 0037). **A document keeps the rule it was made with** in
+  `Invoice.roundsLines`, which the server sets and no body does. ⚠ Read the document's flag on a stored document and the
+  org's switch only as one is made; an edit never changes the flag.
+- ⚠ **Every caller of `lineAmounts`, `withLineAmounts`, `invoiceTotalsOf`, `computePosTotals` or `tillLineAmounts` says
+  which rule** (`rounds`, false when left out), and never as a bare callback (`lines.map(withLineAmounts)` passes the
+  index as the rule). A projection that feeds `documentLineFigures` or `lineAmounts` selects `roundsLines`.
+- ⚠ **Only the line's NET is rounded.** Its VAT and gross stay at full precision over that net, as below, and the
+  document's VAT is rounded once. Rounding a line's gross too breaks the money per rate, the receipt and the storno.
+- **A document made from another takes its rule**: a note its invoice's, a converted quote, a sale's invoice and a
+  storno their source's. A link to a draft takes the draft's; one made from an order or a stock note, the org's.
+- **The total a client sends tells its rule** (`ruleOfTotal`): a screen open since before the switch keeps the total its
+  person read. A stock note keeps no flag, so its stored total tells it the same way.
+
 ## A line keeps its full precision; only a display rounds it (2026-12-18, #1368)
 
 - ⚠ **A line's `taxAmount` and `lineTotal` are stored at full precision, never to the cent.** Every place LGR computes
