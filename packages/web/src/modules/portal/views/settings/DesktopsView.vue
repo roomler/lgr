@@ -60,7 +60,7 @@
         <v-chip size="small" variant="tonal" :color="rollout.state === 'stopped' ? 'error' : 'info'" data-testid="rollout-state">
           {{ rollout.state === 'stopped'
             ? (rollout.stoppedBy === 'failure' ? $t('desktops.rollout.stoppedByFailure', { reason: stopReasonText(rollout.stopReason) }) : $t('desktops.rollout.stopped'))
-            : $t(rollout.behind === undefined ? 'desktops.rollout.open' : 'desktops.rollout.onOffer') }}
+            : $t(rollout.behind !== undefined ? 'desktops.rollout.onOffer' : onCloud ? 'desktops.rollout.openCloud' : 'desktops.rollout.open') }}
         </v-chip>
       </v-card-title>
       <v-card-text>
@@ -584,6 +584,8 @@ interface Rollout {
   stuck?: Array<{ desktopId: string; name: string; fallback: string | null; reason: string | null }>
 }
 const offered = ref<string | null>(null)
+/** #1507: on the cloud each till installs by itself; on an org's own server they go one at a time. */
+const onCloud = ref(false)
 const rollouts = ref<Rollout[]>([])
 /**
  * The rollout of the version offered, else the newest; and before it the rollout whose turn is held, when that is of
@@ -609,6 +611,7 @@ async function loadRollout() {
   try {
     const { data } = await httpClient.get(`${appStore.orgUrl()}/desktops/rollout`)
     offered.value = data?.offered ?? null
+    onCloud.value = data?.cloud === true
     rollouts.value = data?.rollouts ?? []
   } catch { /* the rows stand without it; the next refresh asks again */ }
 }

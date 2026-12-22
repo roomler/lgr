@@ -523,7 +523,9 @@ describe('#1501: on the cloud a stopped rollout holds its version back from ever
     config.desktop.releaseVersion = '1.2.3'
     const setup = 'LGR.Desktop_1.2.3_x64-setup.exe'
     const signature = 'dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkK'
-    const assets = [{ id: 1, name: setup, size: 10 }, { id: 2, name: `${setup}.sig`, size: signature.length }]
+    const assets = [setup, 'LGR.Desktop_aarch64.app.tar.gz', 'LGR.Desktop_x64.app.tar.gz'].flatMap((name, i) => [
+      { id: 2 * i + 1, name, size: 10 }, { id: 2 * i + 2, name: `${name}.sig`, size: signature.length },
+    ])
     globalThis.fetch = (async (input: any) => (/\.sig$|\/assets\//.test(String(input))
       ? new Response(signature)
       : Response.json({ tag_name: 'desktop-v1.2.3', draft: false, prerelease: false, assets }))) as unknown as typeof fetch
@@ -534,16 +536,16 @@ describe('#1501: on the cloud a stopped rollout holds its version back from ever
       expect(res.status).toBe(200)
       return await res.json() as any
     }
-    const manifest = (till: { token: string }, extra = '') => v1(`/update?platform=windows-x86_64&current=0.2.0${extra}`, till.token)
+    const manifest = (till: { token: string }, extra = '', query = 'platform=windows-x86_64&current=0.2.0') => v1(`/update?${query}${extra}`, till.token)
     return { w, ask, manifest }
   }
   /** `run` with every read of a rollout's `state` alone (`readStop`'s) made by `read`. */
-  async function readingStop<T>(read: () => Promise<any>, run: () => Promise<T>): Promise<T> {
+  async function readingStop<T>(read: (q: any) => Promise<any>, run: () => Promise<T>): Promise<T> {
     const original = DesktopRollout.findOne
     let seen = 0
     ;(DesktopRollout as any).findOne = function (...args: any[]) {
       const q = (original as any).apply(DesktopRollout, args)
-      if (args[1]?.state === 1) { seen++; q.exec = read }
+      if (args[1]?.state === 1) { seen++; q.exec = () => read(q) }
       return q
     }
     try {
@@ -640,6 +642,116 @@ describe('#1501: on the cloud a stopped rollout holds its version back from ever
     expect(STOP_READ_MS).toBeLessThan(5_000)
     expect(await ask(w.tillA)).toMatchObject({ answer: 'no_turn' })
   }, 20_000)
+
+  it('#1507: the ask and the manifest each wait 3 s for that read, and the database is told the same limit', async () => {
+    const { w, ask, manifest } = await cloud()
+    const limits: unknown[] = []
+    const timed = async (run: () => Promise<any>) => {
+      const began = performance.now()
+      const answer = await run()
+      return { answer, took: performance.now() - began }
+    }
+    const [asked, got] = await readingStop(
+      q => { limits.push(q.getOptions().maxTimeMS); return new Promise(() => { /* a read that never comes back */ }) },
+      () => Promise.all([timed(() => ask(w.tillA)), timed(() => manifest(w.tillB))]),
+    )
+    expect(asked.answer).toMatchObject({ answer: 'no', reason: 'busy' })
+    expect(got.answer.status).toBe(503)
+    for (const { took } of [asked, got]) {
+      expect(took).toBeGreaterThan(2_900)
+      // Inside the 10 seconds a shell waits for its question.
+      expect(took).toBeLessThan(8_000)
+    }
+    expect(limits).toEqual([3_000, 3_000])
+  }, 20_000)
+
+  it('#1507: an ask without `runs`, a manifest request without `current`, and every platform are held back too', async () => {
+    const { w, ask, manifest } = await cloud()
+    // The till's row says the version already: only the shell's own word (`runs`, `current`) says what it runs.
+    await Desktop.updateOne({ _id: w.tillA.id }, { $set: { appVersion: '1.2.3' } })
+    const requests = ['windows-x86_64', 'darwin-aarch64', 'darwin-x86_64'].flatMap(p => [`platform=${p}`, `platform=${p}&current=0.2.0`])
+    for (const [stopped, answer, status] of [[false, { answer: 'no_turn' }, 200], [true, { answer: 'no', reason: 'stopped' }, 204]] as const) {
+      if (stopped) await stopRollout(w.orgId, '1.2.3')
+      for (const till of [w.tillA, w.tillB]) {
+        expect(await ask(till, { runs: undefined })).toMatchObject(answer)
+        for (const query of requests) expect([query, (await manifest(till, '', query)).status]).toEqual([query, status])
+      }
+    }
+  })
+})
+
+describe('#1507: a yes given before a stop installs nothing after it', () => {
+  const say = async (till: { token: string }, body: Record<string, unknown>) =>
+    (await (await v1('/self', till.token, { method: 'PUT', body: JSON.stringify({ appVersion: '0.2.0', seq: Date.now(), turn: body }) })).json() as any).turn
+
+  it('on the cloud, at the shell\'s start: `installing` is not acknowledged, the turn is free, and the till sells', async () => {
+    const w = await world()
+    config.desktop.releaseVersion = '1.2.3'
+    const ask = async () => (await v1('/turn', w.tillA.token, { method: 'POST', body: JSON.stringify({ step: 'ask', version: '1.2.3', runs: '0.2.0', wayBack: true, atStart: true, startInstall: true }) })).json() as any
+    const { turn } = await ask()
+    await stopRollout(w.orgId, '1.2.3')
+    expect(await say(w.tillA, { step: 'installing', turn, version: '1.2.3' })).toEqual({ step: 'installing', turn, ack: false, acted: false })
+    expect(await rollout(w)).toMatchObject({ state: 'stopped', turn: null })
+    expect((await w.sell({ 'x-desktop-token': w.tillA.token })).status).toBe(200)
+    // What every shell says then: heard, so it lets the turn go, and its next ask is told why.
+    expect(await say(w.tillA, { step: 'give_back', turn })).toEqual({ step: 'give_back', turn, ack: true, acted: false })
+    expect(await ask()).toMatchObject({ answer: 'no', reason: 'stopped' })
+    await releaseAgain(w.orgId, '1.2.3')
+    const again = await ask()
+    expect(await say(w.tillA, { step: 'installing', turn: again.turn, version: '1.2.3' })).toMatchObject({ ack: true, acted: true })
+  })
+
+  it('on an org\'s own server, after the second question\'s yes: the same, and the till\'s printing is refused no more', async () => {
+    const w = await world()
+    masterRelease()
+    await asMasterHome(w.org._id)
+    const t = await yes(w, w.tillA)
+    expect((await w.sell()).status).toBe(409)
+    await stopRollout(w.orgId, '1.2.3')
+    expect(await say(w.tillA, { step: 'installing', turn: t, version: '1.2.3' })).toMatchObject({ ack: false, acted: false })
+    expect(await deviceRefusedBy(w.deviceId)).toBeNull()
+    expect((await rollout(w)).silentRefused ?? []).toEqual([])
+    expect((await word(w, w.tillA, { step: 'give_back', turn: t }))).toMatchObject({ ack: true, acted: false })
+  })
+
+  it('the tills that wait for the turn are told it is free', async () => {
+    const w = await world()
+    const t = await yes(w, w.tillA)
+    expect(await askTurn(w.orgId, await w.row(w.tillB.id), { version: '1.2.3', wayBack: true }, w.ctx(w.tillB.id))).toMatchObject({ reason: 'turn_held' })
+    await stopRollout(w.orgId, '1.2.3')
+    expect((await word(w, w.tillA, { step: 'installing', turn: t, version: '1.2.3' })).notify).toEqual([w.tillB.id])
+  })
+
+  it('a stop between the word\'s read and its write is seen; an install acknowledged before the stop is never told to stop', async () => {
+    const w = await world()
+    const t = await yes(w, w.tillA)
+    const original = DesktopRollout.updateOne
+    let raced = false
+    ;(DesktopRollout as any).updateOne = async function (...args: any[]) {
+      if (!raced && args[1]?.$set?.['turn.step'] === 'installing') {
+        raced = true
+        ;(DesktopRollout as any).updateOne = original
+        await stopRollout(w.orgId, '1.2.3')
+      }
+      return (original as any).apply(DesktopRollout, args)
+    }
+    try {
+      expect(await word(w, w.tillA, { step: 'installing', turn: t, version: '1.2.3' })).toMatchObject({ ack: false, acted: false })
+    } finally {
+      ;(DesktopRollout as any).updateOne = original
+    }
+    expect(raced).toBe(true)
+    expect((await rollout(w)).turn).toBeNull()
+
+    await releaseAgain(w.orgId, '1.2.3')
+    const t2 = await yes(w, w.tillA)
+    expect(await word(w, w.tillA, { step: 'installing', turn: t2, version: '1.2.3' })).toMatchObject({ ack: true, acted: true })
+    await stopRollout(w.orgId, '1.2.3')
+    // Said again, its answer lost: that installer may run.
+    expect(await word(w, w.tillA, { step: 'installing', turn: t2, version: '1.2.3' })).toMatchObject({ ack: true, acted: false })
+    expect((await rollout(w)).turn).toMatchObject({ name: t2, step: 'installing' })
+    expect(await word(w, w.tillA, { step: 'started', turn: t2, version: '1.2.3' })).toMatchObject({ ack: true, acted: true })
+  })
 })
 
 describe('the Desktops page\'s routes', () => {
@@ -681,6 +793,15 @@ describe('the Desktops page\'s routes', () => {
     expect((await call('/1.2.3/first', w.adminToken, 'POST', { desktopId: w.tillB.id })).status).toBe(200)
     expect(String((await rollout(w)).firstTillId)).toBe(w.tillB.id)
     expect((await call('/9.9.9/stop', w.adminToken)).status).toBe(404)
+  })
+
+  it('#1507: an org\'s own server shows no card for an offer without a record, and says that it is not the cloud', async () => {
+    const w = await world()
+    masterRelease()
+    await asMasterHome(w.org._id)
+    const read = async () => (await app.handle(new Request(`http://localhost/api/org/${w.orgId}/desktops/rollout`, { headers: { authorization: `Bearer ${w.adminToken}` } }))).json() as any
+    // Two active tills run 0.2.0: on the cloud this is the card (`rollout-stop-button.flow.test.ts`).
+    expect(await read()).toEqual({ offered: '1.2.3', cloud: false, rollouts: [] })
   })
 })
 

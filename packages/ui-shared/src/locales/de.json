@@ -6563,6 +6563,7 @@
       "title": "Verteilung von Version {version}",
       "offered": "Den Kassen angeboten: {version}",
       "open": "Die Kassen übernehmen sie nacheinander",
+      "openCloud": "Jede Kasse installiert sie selbst",
       "onOffer": "Wird den Kassen angeboten",
       "behind": "Kassen, auf denen sie noch nicht läuft: {count}. Jede installiert sie selbst. „Anhalten“ hält sie bis „Erneut freigeben“ von den Kassen zurück, die noch nicht mit der Installation begonnen haben.",
       "stopped": "Angehalten",

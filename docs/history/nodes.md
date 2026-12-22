@@ -3864,3 +3864,16 @@ rollout existed, and a cloud till that installs makes none: a version could not 
 - **An `at` more than a day before the record was made is no moment** (`till-turn-crash.service.ts#occurredOf`).
 - No desktop release and no migration is needed.
 - Tests: `integration/rollout-stop-button.flow`; `e2e/desktops-rollout.spec.ts`.
+
+## A yes given before a stop installs nothing after it (2026-12-22, FR-20, #1507)
+
+From the reviews of #1505 and #1515.
+
+- **`installing` reads the rollout's state** (`till-turn.service.ts#takeTurnWord`), on the cloud and on an org's own server:
+  stopped after the yes, it is answered `ack: false` and the turn ends in the same write. Every shell of the turn installs
+  only on `ack: true` (`update.rs#install_under`), so no desktop release is needed. An install acknowledged before the
+  stop goes on.
+- **The Desktops page reads `cloud`** with the rollouts (`rolloutPage`): an open rollout there says "Each till installs it
+  by itself", not that they go one at a time.
+- A stop on an org's own server does not bind lgrai.app: named in the protocol's "Known limits", not built.
+- Tests: `integration/till-turn.flow`, `integration/rollout-stop-button.flow`, `e2e/desktops-rollout.spec.ts`.

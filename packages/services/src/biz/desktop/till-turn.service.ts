@@ -757,6 +757,15 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
         if (t.step === 'installing') return answer(true, false)
         // Mend 3 (F1): from `confirmed` only once its yes is sealed, the only yes a shell is ever told.
         if (!((t.step === 'confirmed' && t.sealed) || (t.step === 'asked' && t.atStart))) return answer(false, false)
+        // #1507: the rollout was stopped after the yes (one given at the shell's start has no second question to be told
+        // at). Not acknowledged, so no installer starts (every shell of the turn, 0.1.18's `install_under`), and the turn
+        // ends here: nothing stays refused, and its `give_back` is of an earlier turn. A *Stop* between the read and the
+        // write moves `rev`, so it is read again. An install acknowledged before the stop is answered above, as ever.
+        if (isStopped(r)) {
+          const told = await waitersOf(r.orgId, till._id)
+          if (await writeIf(r, { turn: null }, {}, { 'turn.name': t.name, 'turn.step': t.step })) return answer(false, false, told)
+          continue
+        }
         // A till with a device has taken the version: the next one with a device waits for a printer that answered.
         set = { 'turn.step': 'installing', 'turn.installingAt': new Date(now), 'turn.lastWordAt': new Date(now), ...(t.deviceIds.length ? { deviceTillTook: true } : {}) }
         // N1: written only while the turn is not taken back, by the clock read again for the write.
