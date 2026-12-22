@@ -1021,6 +1021,18 @@ invoice issued for a till sale, that sale's own). The door is `api/src/invoicing
 - ⚠ **`handleClose` unregisters the printer before its first await**, when its socket is the registered one. Before
   #869 that came after a database read, and a sale in between was handed a driver whose socket had closed. The later
   unregister asks again after its read, so a bridge that registered meanwhile keeps its printer.
+- ⚠ **A break on the serial line is not the end of the port, and a line that failed is never answered by sending again
+  what may have printed** (#1523). A printer switched on after the page opened its port puts a break on the line. The
+  browser then errors the stream it gave out and `port.readable` is a new one, and Chrome says so only to a read that
+  waits, so the day's first command met a dead reader and its sale was saved with no receipt. `fiscalSerialLine.ts`
+  keeps a read waiting between commands and takes the new stream when the break comes; nothing else takes a reader of the
+  port. Under a command the page fails it with `Serial line error: …` and the driver asks again only `STATE_READS`
+  (`eltrade-transport.ts`: 4Ah, 5Ah, 61h, 3Eh, 71h). Never add a command that prints, sells, moves cash or sets: after
+  a power cycle the device may not know the SEQ, so a repeat can be a second receipt.
+  Found on 4 of a live shop's 259 till sales, each a morning's first, each `Eltrade "read status" (4Ah): Break received`:
+  the driver did ask three times, but every time through the reader that had failed. LGR Desktop never had it: its Rust
+  transport reads through `serialport`, which on Windows sets `fAbortOnError` off and raises no break. The till's red chip also
+  opens the port again while its own tab still holds it, which used to fail with "already open".
 - ⚠ **A close of ours is recorded by the socket's own close event, which Bun fires INSIDE `ws.close()`** (#1520):
   whoever needs the record written awaits `handleClose`, which gives a second caller the first one's promise. The stop
   marks each device lost, then frees its presence row, then closes. A stand-in socket fires no such event: a test of a

@@ -130,6 +130,53 @@ describe('#1520: the stop has marked every bridge\'s device lost before it goes 
     expect(justLost(row.bridgeLostAt)).toBe(true)
   })
 
+  /** The stop's own order, told by the database: what `FiscalPresence` and the device rows say as each write arrives. */
+  it('the mark is written first, and only then is the presence freed', async () => {
+    const w = await tillWorld()
+    await handleMessage(fakeWs(), registration(w, await signerOf(config.jwt.secret).sign(await tokenize(w.user) as any)))
+    const markedAtRelease: boolean[] = []
+    const release = FiscalPresence.deleteOne
+    ;(FiscalPresence as any).deleteOne = function (this: any, ...args: any[]) {
+      const query = (release as any).apply(this, args)
+      const exec = query.exec.bind(query)
+      query.exec = async () => { markedAtRelease.push(justLost((await stored(w)).bridgeLostAt)); return exec() }
+      return query
+    }
+    try {
+      await closeAllBridges()
+    } finally {
+      ;(FiscalPresence as any).deleteOne = release
+    }
+
+    expect(markedAtRelease[0]).toBe(true)
+  })
+
+  it('all bridges are closed at once: one whose device is slow to be marked holds back no other', async () => {
+    const [a, b] = [await tillWorld(), await tillWorld()]
+    const closed: string[] = []
+    const token = async (w: Till) => signerOf(config.jwt.secret).sign(await tokenize(w.user) as any)
+    await handleMessage(fakeWs(() => { closed.push('a') }), registration(a, await token(a)))
+    await handleMessage(fakeWs(() => { closed.push('b') }), registration(b, await token(b)))
+
+    // The first one's mark waits until the second is closed. One after the other, that never comes.
+    const until = async (done: () => boolean) => { for (let i = 0; i < 150 && !done(); i++) await Bun.sleep(10); return done() }
+    let otherClosedMeanwhile: boolean | undefined
+    const devices = getRepos().fiscalDevices as any
+    const update = devices.updateInOrg
+    devices.updateInOrg = async function (this: any, ...args: any[]) {
+      if (JSON.stringify(args).includes(a.deviceId) && otherClosedMeanwhile === undefined) otherClosedMeanwhile = await until(() => closed.includes('b'))
+      return update.apply(this, args)
+    }
+    try {
+      expect(await closeAllBridges()).toBe(2)
+    } finally {
+      devices.updateInOrg = update
+    }
+
+    expect(otherClosedMeanwhile).toBe(true)
+    expect(closed).toEqual(['b', 'a'])
+  })
+
   it('a bridge that dropped by itself just before the stop is recorded too', async () => {
     const w = await tillWorld()
     const ws = fakeWs()

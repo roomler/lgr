@@ -60,6 +60,7 @@ import {
   parseDeviceDateTime,
 } from './zoned-time.js'
 import { logger } from 'services/logger'
+import { goesOutAgain, isFatalTransportError, unanswered } from './eltrade-transport.js'
 import { stagedPrint } from './print-stage.js'
 import type { AbandonOutcome } from 'services/biz/cash-register/print-verdict'
 
@@ -191,10 +192,6 @@ const CLOCK_TOLERANCE_MS = 5_000
  */
 const MAX_CLOCK_ROLLBACK_MS = 5 * 60_000
 
-const NOT_RESPONDING_HINT =
-  'Check that the Eltrade is switched on, at its main menu (not inside a sub-menu), and on the port that was picked.'
-const GARBLED_HINT =
-  'Repeated NAKs or unreadable answers usually mean a speed mismatch — the device and the POS baud selector must both be 115200.'
 const REFUND_ABOVE_CASH_HINT =
   '. A device refuses a cash refund above the cash it holds (Н-18 чл. 31 ал. 3): an X-report shows how much that is.'
 
@@ -456,11 +453,6 @@ interface ReceiptState {
   lastPaidCode: string | null
 }
 
-/** Transport failures where a retransmit cannot help. */
-function isFatalTransportError(message: string): boolean {
-  return /disconnected|not connected|failed to send|bridge command timeout/i.test(message)
-}
-
 export class EltradeFiscalPrinter implements IFiscalPrinter {
   private readonly exchangeFn: EltradeExchange
   private readonly openFn?: () => Promise<void>
@@ -593,7 +585,8 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
           throw new EltradeError(`Eltrade ${cmdLabel(cmd)}: ${message}`, /timeout/i.test(message) ? 'timeout' : 'unreachable', cmd)
         }
         problem = message
-        logger.warn({ deviceId: this.deviceId, cmd: cmdLabel(cmd), attempt, error: message }, 'Eltrade exchange failed — resending with the same SEQ')
+        logger.warn({ deviceId: this.deviceId, cmd: cmdLabel(cmd), attempt, error: message }, 'Eltrade exchange failed')
+        if (!(await goesOutAgain(message, cmd, attempt, MAX_ATTEMPTS))) break
         continue
       }
 
@@ -623,10 +616,8 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
       logger.warn({ deviceId: this.deviceId, cmd: cmdLabel(cmd), attempt, problem }, 'Eltrade: resending with the same SEQ')
     }
 
-    if (/timeout|no valid answer \(nothing/i.test(problem) || !problem) {
-      throw new EltradeError(`Eltrade ${cmdLabel(cmd)}: no response from the device (timeout). ${NOT_RESPONDING_HINT}`, 'timeout', cmd)
-    }
-    throw new EltradeError(`Eltrade ${cmdLabel(cmd)}: ${problem}. ${GARBLED_HINT}`, 'protocol', cmd)
+    const { kind, message } = unanswered(problem)
+    throw new EltradeError(`Eltrade ${cmdLabel(cmd)}: ${message}`, kind, cmd)
   }
 
   private assertExecuted(cmd: number, status: EltradeStatus, opts: RequestOptions): void {
