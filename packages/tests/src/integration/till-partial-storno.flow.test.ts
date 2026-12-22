@@ -954,7 +954,7 @@ describe('what counts a partial storno: at its own amount', () => {
     expect(built.total).toBe(46.9)
     expect(built.byMethod.cash).toBe(46.9)
 
-    const today = new Date().toISOString().slice(0, 10)
+    const today = localDayOf(new Date())
     const params = validateParams(reportById('sales-history')!, { period: { from: today, to: today } } as any)
     const history: any = await reportById('sales-history')!.handler({ orgId: w.orgId, params } as any)
     expect(history.rows.map((r: any) => r.total).sort((a: number, b: number) => a - b)).toEqual([-12, 58.9])
