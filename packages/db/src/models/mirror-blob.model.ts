@@ -40,8 +40,8 @@ export interface IMirrorBlob {
   retryAt?: Date
   completedAt?: Date
   /**
-   * B32 (`mirror-sweep.ts`): since when no row of the org names this content, as a pass first found it. A pass, or
-   * the master's next ask, that finds it named again takes this away, and the grace starts over.
+   * B32 (`mirror-sweep.ts`): since when no row of the org names this content, as a pass first found it. A pass that
+   * finds it named again, the page that names it, or the master's next ask takes this away, and the grace starts over.
    */
   unnamedSince?: Date
   /** The rows (`File`, `DocFile`, `ArchiveUnit`) that named it when a pass last found it named: what a row holding only an id means by it. */

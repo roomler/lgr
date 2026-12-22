@@ -6226,8 +6226,22 @@
         "unnamed": "{count} Dateien auf lgrai.app ({mb} MB) gehören zu keinem Datensatz mehr.",
         "report": "lgrai.app zählt sie vorerst nur: Keine wird entfernt.",
         "remove": "Jede wird {days} Tage nach der ersten Feststellung entfernt, es sei denn, ein Datensatz verweist wieder auf sie.",
-        "held": "Zurzeit wird keine entfernt: Die Kopie wird gerade geändert oder konnte nicht vollständig gelesen werden.",
-        "removed": "Zuletzt wurden am {when} {count} solche Dateien ({mb} MB) entfernt."
+        "held": "Bei der letzten Prüfung am {when} konnte keine Datei entfernt werden.",
+        "removed": "Zuletzt wurden am {when} {count} solche Dateien ({mb} MB) entfernt.",
+        "why": {
+          "not_mirrored": "Die Organisation liegt auf lgrai.app.",
+          "moving": "Die Organisation zieht gerade um.",
+          "no_copy": "Der Server hat lgrai.app noch keine Kopie gesendet.",
+          "pages_refused": "lgrai.app lehnt ab, was der Server sendet.",
+          "went_back": "Der Server meldet, dass seine Datenbank auf einen früheren Stand zurückgesetzt wurde.",
+          "reconciling": "Die Kopie wird abgeglichen, oder ein Abgleich ist angefordert.",
+          "documents_set_aside": "Dokumente des Servers konnten hier nicht geschrieben werden.",
+          "restoring": "Eine Sicherung wird wiederhergestellt.",
+          "backing_up": "Eine Sicherung wird erstellt.",
+          "no_rows": "Kein Datensatz auf lgrai.app verweist auf eine Datei, die Kopie ist also nicht vollständig.",
+          "changed_meanwhile": "Die Kopie hat sich während der Prüfung geändert.",
+          "unreadable": "Die Datensätze oder die Dateien konnten nicht vollständig gelesen werden."
+        }
       }
     },
     "deadLetters": {

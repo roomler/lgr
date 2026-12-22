@@ -15,6 +15,7 @@ import { mongoose } from 'db/connection'
 import { AuditLog, GlobalAuditEntry, MirrorBlob, MirrorState, OrgHome, OrgMove, ServerNode } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
 import { enrollNode, issueNodeToken, mintNodeEnrollmentCode, revokeNodeForOrg } from 'services/biz/node/node.service'
+import { askReconcile } from 'services/biz/replication/reconcile'
 import { forgetLink } from 'services/biz/replication/engine'
 import { BLOB_CHUNK, BLOB_MAGIC, decodeBlobChunk, encodeBlobChunk } from 'services/biz/replication/blob-frame'
 import { blobFor, forgetFoundBlobs, readBlobAsk } from 'services/biz/replication/blob-source'
@@ -675,6 +676,11 @@ describe('an administrator asks for a reconcile of the copy (B32)', () => {
     await ServerNode.updateOne({ _id: m.stub.nodeId }, { $set: { linkLevel: 'control' } })
     expect(await post()).toEqual([409, 'not_full'])
     await ServerNode.updateOne({ _id: m.stub.nodeId }, { $set: { linkLevel: 'full' } })
+    await ServerNode.collection.updateOne({ _id: m.stub.nodeId } as any, { $set: { cloneAlarm: { at: new Date() } } })
+    expect(await post()).toEqual([409, 'clone_alarm'])
+    await ServerNode.collection.updateOne({ _id: m.stub.nodeId } as any, { $unset: { cloneAlarm: '' }, $set: { orgState: [{ orgId: m.oid, at: new Date(), wentBack: { at: new Date(), reason: 'mirror_ahead' } }] } })
+    expect(await post()).toEqual([409, 'went_back'])
+    await ServerNode.collection.updateOne({ _id: m.stub.nodeId } as any, { $unset: { orgState: '' } })
     expect(await GlobalAuditEntry.countDocuments({ orgId: m.oid, action: 'copy_reconcile' })).toBe(0)
 
     const ok = await call(m.bearer, 'POST', path)
@@ -696,9 +702,34 @@ describe('an administrator asks for a reconcile of the copy (B32)', () => {
     expect((await api('POST', '/reconcile/start', { orgId: m.orgId, ask: asks[0].id, journalEpoch: 1 }, other.token)).status).toBe(404)
     expect(asks.map((a: any) => a.orgId)).toEqual([m.orgId])
     expect((await api('POST', '/reconcile/start', { orgId: m.orgId, ask: 'another', journalEpoch: 1 })).status).toBe(409)
+    // At another epoch the server lost the record of its changes: that reconcile is on its way.
+    expect(await api('POST', '/reconcile/start', { orgId: m.orgId, ask: asks[0].id, journalEpoch: 2 })).toMatchObject({ status: 409, body: { code: 'reconciling' } })
     expect((await api('POST', '/reconcile/start', { orgId: m.orgId, ask: asks[0].id, journalEpoch: 1 })).status).toBe(200)
     expect((await call(m.bearer, 'GET', `/org/${m.orgId}/nodes/mirror`)).body.mirror.reconcile).toMatchObject({ byHand: true, doneAt: null })
+    // The end of another ask ends nothing.
+    expect((await api('POST', '/reconcile/done', { orgId: m.orgId, ask: 'another', journalEpoch: 1, head: 3, asked: 9 })).body).toMatchObject({ done: false, stale: true })
+    expect((await call(m.bearer, 'GET', `/org/${m.orgId}/nodes/mirror`)).body.mirror.reconcile.doneAt).toBeNull()
     expect((await api('POST', '/reconcile/done', { orgId: m.orgId, ask: asks[0].id, journalEpoch: 1, head: 3, asked: 9 })).body.done).toBe(true)
     expect((await call(m.bearer, 'GET', `/org/${m.orgId}/nodes/mirror`)).body.mirror.ask).toMatchObject({ can: true, why: null, askedAt: null })
+  })
+
+  it('of two asks at once, one is taken', async () => {
+    const m = await linkedMaster()
+    await MirrorState.collection.insertOne({ orgId: m.oid, nodeId: m.stub.nodeId, journalEpoch: 1, watermark: 3, chainHash: 'c'.repeat(64), refused: 0, alarms: [] } as any)
+    // Both have read that nothing stands in the way before either writes.
+    const raw = mongoose.connection.db!.collection('mirror_state')
+    const proto = Object.getPrototypeOf(raw)
+    const real = proto.updateOne
+    let waiting: Array<() => void> = []
+    const spy = spyOn(proto, 'updateOne').mockImplementation(async function (this: any, f: any, u: any, o: any) {
+      if (u?.$set?.reconcileAsked) await new Promise<void>(r => { waiting.push(r); if (waiting.length === 2) waiting.forEach(w => w()) })
+      return real.call(this, f, u, o)
+    } as any)
+    try {
+      const r = await Promise.all([1, 2].map(() => askReconcile(m.orgId, { id: String(new mongoose.Types.ObjectId()) })))
+      expect(r.map(x => (x.ok ? 'ok' : x.reason)).sort()).toEqual(['asked', 'ok'])
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

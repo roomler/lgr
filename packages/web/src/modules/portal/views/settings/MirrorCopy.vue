@@ -19,11 +19,15 @@
       <span v-else-if="mirror.ask.why && te(`servers.reconcile.why.${mirror.ask.why}`)" class="text-medium-emphasis" data-test="mirror-reconcile-why">{{ $t(`servers.reconcile.why.${mirror.ask.why}`) }}</span>
     </div>
     <!-- B32: the files no record names any more, which lgrai.app counts, and removes only once it is told to. -->
-    <div v-if="mirror.sweep && (mirror.sweep.unnamed || mirror.sweep.lastRemoved)" class="text-body-2 mt-3" data-test="mirror-sweep">
+    <div v-if="mirror.sweep && (mirror.sweep.unnamed || mirror.sweep.lastRemoved || mirror.sweep.held.length)" class="text-body-2 mt-3" data-test="mirror-sweep">
       <template v-if="mirror.sweep.unnamed">
         {{ $t('servers.reconcile.sweep.unnamed', { count: mirror.sweep.unnamed, mb: megabytes(mirror.sweep.unnamedBytes) }) }}
-        {{ $t(`servers.reconcile.sweep.${mirror.sweep.mode === 'report' ? 'report' : mirror.sweep.held.length ? 'held' : 'remove'}`, { days: mirror.sweep.graceDays }) }}
+        <template v-if="mirror.sweep.mode === 'report' || !mirror.sweep.held.length">{{ $t(`servers.reconcile.sweep.${mirror.sweep.mode}`, { days: mirror.sweep.graceDays }) }}</template>
       </template>
+      <div v-if="mirror.sweep.held.length" data-test="mirror-sweep-held">
+        {{ $t('servers.reconcile.sweep.held', { when: fmtDate(mirror.sweep.at) }) }}
+        {{ mirror.sweep.held.map(h => $t(`servers.reconcile.sweep.why.${h}`)).join(' ') }}
+      </div>
       <div v-if="mirror.sweep.lastRemoved">{{ $t('servers.reconcile.sweep.removed', { count: mirror.sweep.lastRemoved.files, mb: megabytes(mirror.sweep.lastRemoved.bytes), when: fmtDate(mirror.sweep.lastRemoved.at) }) }}</div>
     </div>
   </div>

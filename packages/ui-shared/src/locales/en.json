@@ -6226,8 +6226,22 @@
         "unnamed": "{count} files on lgrai.app ({mb} MB) belong to no record any more.",
         "report": "lgrai.app only counts them for now: none is removed.",
         "remove": "Each is removed {days} days after lgrai.app first found it so, unless a record names it again.",
-        "held": "None is removed at the moment: the copy is being changed, or could not be read whole.",
-        "removed": "{count} such files ({mb} MB) were last removed on {when}."
+        "held": "At the last check, on {when}, no file could be removed.",
+        "removed": "{count} such files ({mb} MB) were last removed on {when}.",
+        "why": {
+          "not_mirrored": "The organization lives on lgrai.app.",
+          "moving": "The organization is being moved.",
+          "no_copy": "The server has not sent lgrai.app a copy yet.",
+          "pages_refused": "lgrai.app refuses what the server sends.",
+          "went_back": "The server says its database went back in time.",
+          "reconciling": "The copy is being reconciled, or a reconcile is asked for.",
+          "documents_set_aside": "Documents from the server could not be written here.",
+          "restoring": "A backup is being restored.",
+          "backing_up": "A backup is being made.",
+          "no_rows": "No record on lgrai.app names any file, so the copy is not whole.",
+          "changed_meanwhile": "The copy changed during the check.",
+          "unreadable": "The records or the files could not be read whole."
+        }
       }
     },
     "deadLetters": {

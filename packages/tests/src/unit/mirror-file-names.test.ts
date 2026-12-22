@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'bun:test'
 import * as models from 'db/models'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { capturedCollections } from 'services/biz/replication/capture'
 import { isContentName, leavesOf, namePlaces } from 'services/biz/replication/mirror-file-names'
 
@@ -27,6 +29,14 @@ const NOT_A_FILE: Record<string, string[]> = {
     'Org.settings.dailyDigest.locale', 'PayrollRun.filed', 'PayrollRun.fileVersion', 'TaxReturn.declarant.filer', 'TaxReturn.filedBy',
   ],
 }
+
+it('every reason the sweep holds for has its words on the Servers card, in every language', () => {
+  for (const l of ['en', 'bg', 'de', 'mk']) {
+    const { why } = JSON.parse(readFileSync(join(import.meta.dir, `../../../ui-shared/src/locales/${l}.json`), 'utf8')).servers.reconcile.sweep
+    expect(Object.keys(why).sort(), l).toEqual([...models.MIRROR_SWEEP_HOLDS].sort())
+    expect(Object.values(why).every(w => typeof w === 'string' && w.trim())).toBe(true)
+  }
+})
 
 describe('every field that can name a file (B32)', () => {
   const read = () => {

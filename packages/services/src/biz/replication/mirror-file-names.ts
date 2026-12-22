@@ -10,8 +10,10 @@
  * `unit/mirror-file-names.test.ts` holds every field of every model whose name could mean a file against what
  * is found here, so a new one is either read or said, with its reason, not to name a file.
  *
- * ⚠ It answers whole or not at all: a value that cannot be read as what its field holds, a file row that does
- * not say its content, or a database error throws, and the sweep removes nothing.
+ * ⚠ It answers whole or not at all: a value that cannot be read as what its field holds, or a database error,
+ * throws, and the sweep removes nothing. A file row without a content is only counted (`hashless`): the mirror asks
+ * for, stores, serves and gives back a file by its content alone (`referencedBlobs`, `placements`,
+ * `mirroredBlobFile`), so no file is here for such a row.
  */
 import type { mongo } from 'mongoose'
 import { mongoose } from 'db/connection'
@@ -97,11 +99,24 @@ function valuesAt(doc: any, path: string): unknown[] {
   return at.flatMap(v => (Array.isArray(v) ? v : [v])).filter(v => v !== undefined && v !== null && v !== '')
 }
 
+/** What one document names: contents (only what reads as a SHA-256), and the ids of file rows. For the page that writes it. */
+export function namesOf(coll: string, doc: any): { contents: string[]; ids: string[]; isRow: boolean } {
+  const { content, refs, rows } = namePlaces()
+  const all = (fields: NameField[]) => fields.filter(f => f.coll === coll).flatMap(f => valuesAt(doc, f.path))
+  return {
+    contents: all(content).map(v => String(v).trim().toLowerCase()).filter(v => SHA256_HEX.test(v)),
+    ids: all(refs).map(String).filter(v => /^[0-9a-f]{24}$/.test(v)),
+    isRow: rows.some(r => r.coll === coll),
+  }
+}
+
 export interface FileNames {
   /** Every content a row names, with the file rows that do. */
   contents: Map<string, Set<string>>
   /** Ids some row gives as a file's, of rows the copy does not hold: what they name cannot be told. */
   dangling: Set<string>
+  /** File rows with a path and no content: no file of the mirror is theirs. */
+  hashless: number
 }
 
 /** Every file the rows of `orgId` name on this copy now; within `session`, as its transaction sees them. */
@@ -109,6 +124,7 @@ export async function readFileNames(db: Db, orgId: ObjectId, session?: mongo.Cli
   const { content, refs, rows } = namePlaces()
   const contents = new Map<string, Set<string>>()
   const held = new Map<string, Set<string>>(rows.map(r => [r.model, new Set()]))
+  let hashless = 0
   const given = new Map<string, Set<string>>(rows.map(r => [r.model, new Set()]))
   for (const coll of new Set([...content, ...refs, ...rows].map(f => f.coll))) {
     const sums = content.filter(f => f.coll === coll)
@@ -131,12 +147,12 @@ export async function readFileNames(db: Db, orgId: ObjectId, session?: mongo.Cli
       }
       if (row) {
         held.get(row.model)!.add(id)
-        if (valuesAt(doc, row.path).length && !valuesAt(doc, row.content).length) throw new NamesUnreadable(`${row.model} ${id} names a file and does not say its content`)
+        if (valuesAt(doc, row.path).length && !valuesAt(doc, row.content).length) hashless++
       }
       for (const f of ids) for (const v of valuesAt(doc, f.path)) given.get(f.to)!.add(String(v))
     }
   }
   const dangling = new Set<string>()
   for (const [model, ids] of given) for (const id of ids) if (!held.get(model)!.has(id)) dangling.add(id)
-  return { contents, dangling }
+  return { contents, dangling, hashless }
 }

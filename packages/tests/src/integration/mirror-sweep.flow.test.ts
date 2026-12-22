@@ -9,7 +9,8 @@ import { config } from 'config'
 import { mongoose } from 'db/connection'
 import { BackupRun, MirrorBlob, MirrorDeadLetter, MirrorState, OrgHome, OrgMove, RestoreRun, ServerNode } from 'db/models'
 import { forgetAllHomes } from 'db/home/home'
-import { blobPath, wantBlobs } from 'services/biz/replication/mirror-blobs'
+import * as blobs from 'services/biz/replication/mirror-blobs'
+import { blobPath, partPath, wantBlobs } from 'services/biz/replication/mirror-blobs'
 import * as fileNames from 'services/biz/replication/mirror-file-names'
 import { SWEEP_GRACE_MS, mirrorSweepStatus, mirrorSweepTick, sweepOrgFiles } from 'services/biz/replication/mirror-sweep'
 
@@ -137,6 +138,168 @@ describe('the sweep of the mirror\'s files (B32)', () => {
     expect(shas.every(s => on(id, s))).toBe(true)
   })
 
+  it('an id a row still holds keeps its file, though another row named the same bytes until it went too', async () => {
+    const { orgId, id } = await mirrored()
+    const s = await held(orgId, 'the same bytes, twice')
+    const f = await fileRow(orgId, s)
+    const d = await coll('docfiles').insertOne({ orgId, docType: 'invoice', docNumber: String(++n), currentPath: `${id}/docs/d`, currentChecksum: s })
+    await coll('invoices').insertOne({ orgId, attachments: [f] })
+    await sweepOrgFiles(id, T0, REMOVE)
+    await coll('files').deleteOne({ _id: f })
+    await sweepOrgFiles(id, later(DAY), REMOVE)
+    await coll('docfiles').deleteOne({ _id: d.insertedId })
+    await sweepOrgFiles(id, later(2 * DAY), REMOVE)
+    const r = (await sweepOrgFiles(id, later(2 * DAY + DUE), REMOVE))!
+    expect([r.held, r.unnamed, on(id, s)]).toEqual([[], 0, true])
+    // The attachment gone too, nothing keeps it.
+    await coll('invoices').deleteMany({ orgId })
+    await sweepOrgFiles(id, later(3 * DUE), REMOVE)
+    await sweepOrgFiles(id, later(4 * DUE), REMOVE)
+    expect(on(id, s)).toBe(false)
+  })
+
+  it('a file the server is asked for keeps who named it, before any pass saw it', async () => {
+    const { orgId, id } = await mirrored()
+    await ServerNode.collection.insertOne({ _id: NODE, status: 'active', linkLevel: 'full', orgIds: [orgId] } as any)
+    const asked = await fileRow(orgId, sha('still on the server'))
+    const here = await fileRow(orgId, sha('here from before the move'))
+    const old = join(root, id, 'files', `${String(here)}.pdf`)
+    mkdirSync(dirname(old), { recursive: true })
+    writeFileSync(old, 'here from before the move')
+    expect(await wantBlobs(NODE, id)).toMatchObject({ t: 'blob-want', adopted: 1, want: [{ sha256: sha('still on the server') }] })
+    for (const [s, row] of [['still on the server', asked], ['here from before the move', here]] as const) {
+      expect((await MirrorBlob.findOne({ orgId, sha256: sha(s) }).lean())!.namedBy!.map(String), s).toEqual([String(row)])
+    }
+  })
+
+  it('a file row that does not say its content is counted, and holds nothing', async () => {
+    const { orgId, id } = await mirrored()
+    const s = await held(orgId, 'nobody')
+    const row = await fileRow(orgId, undefined)
+    await coll('invoices').insertOne({ orgId, attachments: [row] })
+    await sweepOrgFiles(id, T0, REMOVE)
+    expect(await sweepOrgFiles(id, later(DUE), REMOVE)).toMatchObject({ held: [], hashless: 1, removed: 1 })
+    expect(on(id, s)).toBe(false)
+    expect((await mirrorSweepStatus(id))!.hashless).toBe(1)
+    // The mirror neither asks for a file by such a row nor serves one.
+    expect((await blobs.referencedBlobs(id)).size).toBe(1)
+    expect(await blobs.mirroredBlobFile(id, undefined, [`${id}/files/${String(row)}.pdf`])).toBeNull()
+  })
+
+  /** Runs `between` after the pass counted, before the removal decides. */
+  async function between(fn: () => Promise<unknown>, pass: () => Promise<unknown>) {
+    const real = fileNames.readFileNames
+    let once = false
+    const spy = spyOn(fileNames, 'readFileNames').mockImplementation(async (db, org, session) => {
+      const r = await real(db, org, session)
+      if (!session && !once) {
+        once = true
+        await fn()
+      }
+      return r
+    })
+    try {
+      await pass()
+    } finally {
+      spy.mockRestore()
+    }
+    expect(once).toBe(true)
+  }
+
+  it('a grace that starts over between the count and the delete stops the delete', async () => {
+    const { orgId, id } = await mirrored()
+    const s = await held(orgId, 'named and unnamed again')
+    await sweepOrgFiles(id, T0, REMOVE)
+    await between(() => MirrorBlob.updateOne({ orgId, sha256: s }, { $set: { unnamedSince: later(DUE) } }), () => sweepOrgFiles(id, later(DUE), REMOVE))
+    expect(on(id, s)).toBe(true)
+    expect(await MirrorBlob.countDocuments({ orgId, sha256: s })).toBe(1)
+  })
+
+  it('a file a page names and unnames while a pass reads is not marked by that pass', async () => {
+    const { orgId, id } = await mirrored()
+    const s = await held(orgId, 'in and out')
+    await between(() => coll('mirror_blobs').updateOne({ orgId, sha256: s }, { $set: { updatedAt: new Date(Date.now() + 5000) } }), () => sweepOrgFiles(id, T0, REMOVE))
+    expect((await MirrorBlob.findOne({ orgId, sha256: s }).lean())!.unnamedSince).toBeUndefined()
+    await sweepOrgFiles(id, later(DAY), REMOVE)
+    expect((await MirrorBlob.findOne({ orgId, sha256: s }).lean())!.unnamedSince).toEqual(later(DAY))
+  })
+
+  it('an org that comes home to lgrai.app between the count and the delete keeps its files', async () => {
+    const { orgId, id } = await mirrored()
+    const s = await held(orgId, 'home again')
+    await sweepOrgFiles(id, T0, REMOVE)
+    await between(() => OrgHome.collection.updateOne({ orgId }, { $set: { home: 'global' } }), async () => {
+      expect(await sweepOrgFiles(id, later(DUE), REMOVE)).toMatchObject({ removed: 0, held: ['changed_meanwhile'], detail: 'not_mirrored' })
+    })
+    expect(on(id, s)).toBe(true)
+  })
+
+  it('what had arrived of an unfinished file goes with it', async () => {
+    const { orgId, id } = await mirrored()
+    const s = sha('half of it')
+    writeFileSync(partPath(id, s), 'half')
+    await MirrorBlob.create({ orgId, sha256: s, size: 10, state: 'partial', offset: 4, source: 'master' })
+    await sweepOrgFiles(id, T0, REMOVE)
+    expect(await sweepOrgFiles(id, later(DUE), REMOVE)).toMatchObject({ removed: 1, removedBytes: 4, strays: 0 })
+    expect(existsSync(partPath(id, s))).toBe(false)
+  })
+
+  it('a file taken from lgrai.app\'s own copy while its removal runs is there when its record says so', async () => {
+    // In this process the two take turns; another process (a deploy's old pod) has no turn to take.
+    for (const sameProcess of [true, false]) {
+      const { orgId, id } = await mirrored()
+      await ServerNode.collection.updateOne({ _id: NODE } as any, { $set: { status: 'active', linkLevel: 'full', orgIds: [orgId] } }, { upsert: true })
+      const s = await held(orgId, `taken ${sameProcess}`)
+      await sweepOrgFiles(id, T0, REMOVE)
+      const order: string[] = []
+      const real = { serially: blobs.serially, updateOne: MirrorBlob.updateOne.bind(MirrorBlob) }
+      let removal: Promise<unknown> = Promise.resolve()
+      let copied = () => {}
+      const copy = new Promise<void>(r => { copied = r })
+      // The adoption stands between its copy and its record until the removal is done, or cannot begin.
+      const upsert = spyOn(MirrorBlob, 'updateOne').mockImplementation(((f: any, u: any, o: any) => {
+        if (u?.$set?.source !== 'local') return real.updateOne(f, u, o)
+        return (async () => {
+          copied()
+          await Promise.race([removal, Bun.sleep(700)])
+          const r = await real.updateOne(f, u, o)
+          order.push('adopted')
+          return r
+        })()
+      }) as any)
+      let want: Promise<unknown> = Promise.resolve()
+      let calls = 0
+      // The first is the sweep's; the spy also stands before the adoption's own.
+      const turn = spyOn(blobs, 'serially').mockImplementation((async (key: string, fn: () => Promise<unknown>) => {
+        if (++calls > 1) return real.serially(key, fn)
+        const row = await fileRow(orgId, s)
+        const old = join(root, id, 'files', `${String(row)}.pdf`)
+        mkdirSync(dirname(old), { recursive: true })
+        writeFileSync(old, `taken ${sameProcess}`)
+        removal = copy.then(() => (sameProcess ? real.serially(key, fn) : fn())).then(r => { order.push('removal'); return r })
+        want = wantBlobs(NODE, id)
+        return removal
+      }) as any)
+      try {
+        await sweepOrgFiles(id, later(DUE), REMOVE)
+        await want
+      } finally {
+        turn.mockRestore()
+        upsert.mockRestore()
+      }
+      expect(order).toEqual(sameProcess ? ['adopted', 'removal'] : ['removal', 'adopted'])
+      expect([(await MirrorBlob.findOne({ orgId, sha256: s }).lean())?.state, on(id, s)]).toEqual(['ok', true])
+    }
+  }, 30_000)
+
+  it('only the exact word `remove` switches the removal on', () => {
+    const says = (v: string) => {
+      const r = Bun.spawnSync([process.execPath, '-e', "import { config } from 'config'; console.log('=' + config.mirror.sweepRemoves)"], { cwd: join(import.meta.dir, '../..'), env: { ...process.env, MIRROR_FILES_SWEEP: v } })
+      return r.stdout.toString().match(/=(true|false)/)?.[1]
+    }
+    expect(['remove', 'report', 'REMOVE', 'true', '1', 'removed', 'remove '].map(v => [v, says(v)])).toEqual([['remove', 'true'], ['report', 'false'], ['REMOVE', 'false'], ['true', 'false'], ['1', 'false'], ['removed', 'false'], ['remove ', 'false']])
+  }, 60_000)
+
   it('named again, by a pass or by the server\'s next ask, the grace starts over', async () => {
     const { orgId, id } = await mirrored()
     const s = await held(orgId, 'back and forth')
@@ -211,13 +374,13 @@ describe('the sweep of the mirror\'s files (B32)', () => {
       ['reconciling', ({ orgId }) => MirrorState.collection.updateOne({ orgId }, { $set: { reconcile: { journalEpoch: 1, since: T0, deleted: 0, kept: [] } } })],
       ['reconciling', ({ orgId }) => MirrorState.collection.updateOne({ orgId }, { $set: { reconcileRequired: { journalEpoch: 2, since: T0 } } })],
       ['reconciling', ({ orgId }) => MirrorState.collection.updateOne({ orgId }, { $set: { reconcileAsked: { id: 'x', by: oid(), at: new Date() } } })],
+      ['went_back', ({ orgId }) => ServerNode.collection.updateOne({ _id: NODE } as any, { $set: { orgState: [{ orgId: oid(), at: T0 }, { orgId, at: T0, wentBack: { at: T0, reason: 'mirror_ahead' } }] } }, { upsert: true })],
       ['pages_refused', ({ orgId }) => MirrorState.collection.updateOne({ orgId }, { $set: { refused: 1 } })],
       ['no_copy', ({ orgId }) => MirrorState.collection.updateOne({ orgId }, { $set: { chainHash: '' } })],
       ['documents_set_aside', ({ orgId }) => MirrorDeadLetter.collection.insertOne({ orgId, nodeId: NODE, coll: 'files', docId: oid(), status: 'open', reason: 'write_error' } as any)],
       ['restoring', ({ orgId }) => RestoreRun.collection.insertOne({ orgId, status: 'running' } as any)],
       ['backing_up', ({ orgId }) => BackupRun.collection.insertOne({ orgId, status: 'running' } as any)],
       ['no_rows', ({ orgId }) => coll('files').deleteMany({ orgId })],
-      ['unreadable', ({ orgId }) => fileRow(orgId, undefined)],
       ['unreadable', ({ orgId }) => fileRow(orgId, 'not a hash')],
     ]
     for (const [i, [why, hold]] of holds.entries()) {

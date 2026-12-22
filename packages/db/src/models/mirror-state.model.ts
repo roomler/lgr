@@ -16,13 +16,20 @@ export interface IMirrorAlarm {
   detail?: string
 }
 
+/** B32: why no file of an org's mirror may be removed. Each has its words on the Servers card (`servers.reconcile.sweep.why`). */
+export const MIRROR_SWEEP_HOLDS = [
+  'not_mirrored', 'moving', 'no_copy', 'pages_refused', 'went_back', 'reconciling', 'documents_set_aside', 'restoring', 'backing_up', 'no_rows',
+  'changed_meanwhile', 'unreadable',
+] as const
+export type MirrorSweepHold = (typeof MIRROR_SWEEP_HOLDS)[number]
+
 /** B32: what the last pass over the org's mirrored files found, and did (`mirror-sweep.ts`). */
 export interface IMirrorFilesSweep {
   at: Date
   /** `report` removes nothing and says what it would. */
   mode: 'report' | 'remove'
   /** Why nothing may be removed now: empty when nothing stands in the way. */
-  held: string[]
+  held: MirrorSweepHold[]
   detail?: string
   /** The files held for the org, and their bytes. */
   files: number
@@ -38,6 +45,8 @@ export interface IMirrorFilesSweep {
   removedBytes: number
   /** Files in the org's store that no record knows: counted, never removed. */
   strays: number
+  /** File rows with a path and no content: no file here is theirs. */
+  hashless: number
 }
 
 export interface IMirrorState {
@@ -132,7 +141,7 @@ const mirrorStateSchema = new Schema<IMirrorState>(
       type: new Schema(
         {
           at: Date, mode: String, held: { type: [String], default: [] }, detail: String, files: Number, bytes: Number,
-          unnamed: Number, unnamedBytes: Number, oldest: Date, due: Number, dueBytes: Number, removed: Number, removedBytes: Number, strays: Number,
+          unnamed: Number, unnamedBytes: Number, oldest: Date, due: Number, dueBytes: Number, removed: Number, removedBytes: Number, strays: Number, hashless: Number,
         },
         { _id: false },
       ),

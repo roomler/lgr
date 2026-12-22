@@ -199,5 +199,12 @@ row's path is the master's to choose.
 - ⚠ **The removal's transaction writes `mirror_state` first**, the row every page writes: without that write a page
   naming the file again could commit beside the removal. It reads the holds and every name again inside.
 
-- ⚠ A row it cannot read, or a file row without its content, holds the whole org (`held: unreadable`, with the row in
-  `detail`): repair the row on the org's server, never the check.
+- ⚠ **A pass cannot tell that a file was named and unnamed since the one before**, so the page that names it ends its
+  way out and records who named it (`apply.ts#filesNamed`). A new way for documents to reach the copy does the same.
+
+- ⚠ `MirrorBlob.namedBy` keeps an id that another row still gives though its own row is gone (`names.dangling`):
+  dropped, an invoice's attachment no longer keeps its file.
+
+- ⚠ A content it cannot read holds the whole org (`held: unreadable`, with the row in `detail`): repair the row on the
+  org's server, never the check. A file row without a content holds nothing and is counted (`hashless`): the mirror
+  asks for and serves files by content only.

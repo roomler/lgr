@@ -142,6 +142,9 @@ export function askStands(st: any, now = new Date()): boolean {
   return !!st?.reconcileAsked && now.getTime() - new Date(st.reconcileAsked.at).getTime() < ASK_LAPSES_MS
 }
 
+/** Whether the server `node` said its database went back, for `orgId` (`ServerNode.orgState`). */
+export const saidWentBack = (node: any, orgId: string): boolean => (node?.orgState ?? []).some((s: any) => String(s.orgId) === orgId && s.wentBack)
+
 const reconcileRuns = (st: any) => !!st?.reconcileRequired || (!!st?.reconcile && !st.reconcile.doneAt)
 
 /** Global: why no reconcile of `orgId` may start now, or null. `asked` tells an ask under way from none. */
@@ -158,7 +161,7 @@ async function whyNot(orgId: string, now: Date): Promise<AskRefusal | null> {
   const st: any = await db.collection<any>(MIRROR).findOne({ orgId: org })
   if (!st?.chainHash) return 'no_copy'
   // ⚠ A server that went back is seeded again from the copy, never the copy made equal to it.
-  if (st.refused || (node.orgState ?? []).some((s: any) => String(s.orgId) === orgId && s.wentBack)) return 'went_back'
+  if (st.refused || saidWentBack(node, orgId)) return 'went_back'
   if (reconcileRuns(st)) return 'reconciling'
   return askStands(st, now) ? 'asked' : null
 }

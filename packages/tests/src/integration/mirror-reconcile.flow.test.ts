@@ -417,6 +417,32 @@ describe('the reconcile after lost history (FR-20.70)', () => {
   }, 60_000)
 })
 
+describe('a page that names a file (B32)', () => {
+  it('ends the file\'s way out, and keeps who named it; one of another org, or that it does not name, stays as it was', async () => {
+    const orgId = await homedOrg()
+    const other = new mongoose.Types.ObjectId() as any
+    const [byContent, byId, unnamed] = ['1', '2', '3'].map(c => c.repeat(64)) as [string, string, string]
+    const gone = new mongoose.Types.ObjectId() as any
+    const customer = await createTestContact(orgId as any, { companyName: 'C' })
+    const inv = await createTestInvoice(orgId as any, customer._id as any, { status: 'draft' } as any)
+    await master.collection('invoices').updateOne({ _id: inv._id as any }, { $set: { attachments: [gone] } })
+    const row = await master.collection<any>('files').insertOne({ orgId, originalName: 'a.pdf', storagePath: `${String(orgId)}/files/a.pdf`, storageProvider: 'local', mimeType: 'application/pdf', size: 1, sha256: byContent, module: 'files' })
+    const since = new Date('2026-12-01T00:00:00Z')
+    const blob = (o: unknown, sha256: string, namedBy?: unknown[]) => ({ orgId: o, sha256, state: 'ok', size: 1, offset: 1, unnamedSince: since, updatedAt: since, ...(namedBy ? { namedBy } : {}) })
+    await mirror.collection<any>('mirror_blobs').insertMany([blob(orgId, byContent), blob(orgId, byId, [gone]), blob(orgId, unnamed), blob(other, byContent)])
+    await enableOrgs(master as any, [orgId])
+    await sync(orgId)
+    const at = async (o: unknown, sha256: string) => {
+      const b: any = await mirror.collection<any>('mirror_blobs').findOne({ orgId: o as any, sha256 })
+      return [b.unnamedSince ?? null, (b.namedBy ?? []).map(String), +b.updatedAt === +since]
+    }
+    expect(await at(orgId, byContent)).toEqual([null, [String(row.insertedId)], false])
+    expect(await at(orgId, byId)).toEqual([null, [String(gone)], false])
+    expect(await at(orgId, unnamed)).toEqual([since, [], true])
+    expect(await at(other, byContent)).toEqual([since, [], true])
+  }, 60_000)
+})
+
 describe('a reconcile asked for by hand (B32)', () => {
   /** The administrator's ask as `askReconcile` writes it, here on the mirror's database. */
   const ask = async (orgId: ObjectId, id = 'ask-1', at = new Date()) => {
