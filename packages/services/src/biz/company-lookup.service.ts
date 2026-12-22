@@ -1,6 +1,8 @@
 import { config } from 'config'
+import type { CompanyLookupSource } from 'config/company-lookup-sources'
 import { logger } from '../logger/logger.js'
 import { fetchWithTimeout } from './outbound-fetch.js'
+import { parseEikBgPage, parseRegisterDeed } from './company-lookup-bg.js'
 
 type LookupFetch = (url: string, init?: RequestInit) => Promise<Response>
 
@@ -26,8 +28,6 @@ export interface CompanyInfo {
     postalCode: string
     country: string
   }
-  founders?: string[]
-  owners?: string[]
   isValid: boolean
   /**
    * The EU check could not run here (no VerifyVAT key: an on-prem server has none, FR-20 D-12), or
@@ -35,6 +35,8 @@ export interface CompanyInfo {
    * Not found is then unknown, and the route says so rather than "Company not found".
    */
   unavailable?: boolean
+  /** Which Bulgarian source could not answer (#1497): the form says so and names the other one. */
+  reason?: 'eik_bg_unavailable' | 'registry_unavailable'
 }
 
 const EMPTY: CompanyInfo = { companyName: '', taxNumber: '', vatNumber: '', isValid: false }
@@ -73,110 +75,43 @@ export function takesEuCheck(value: string): boolean {
   return !!detected && detected.prefix !== 'BG'
 }
 
-// ----- Bulgaria adapter: eik.bg -----
-export async function lookupBulgaria(eik: string): Promise<CompanyInfo> {
+// ----- Bulgaria: eik.bg, or the Commercial Register (#1497) -----
+
+const EIK_BG_URL = 'https://eik.bg/eik'
+const REGISTER_URL = 'https://portal.registryagency.bg/CR/api/Deeds'
+
+/**
+ * One Bulgarian number, asked of one source. `unavailable` when the source did not answer about it: a limit (the
+ * register refuses with a 429 after about five calls in a row), a failure of its own, a page that is not the number's.
+ */
+export async function lookupBulgaria(eik: string, source: CompanyLookupSource = 'eik.bg'): Promise<CompanyInfo> {
   const cleaned = eik.replace(/\D/g, '')
-  if (!cleaned || cleaned.length < 9 || cleaned.length > 13) return { ...EMPTY }
+  if (cleaned.length < 9 || cleaned.length > 13) return { ...EMPTY }
+  const register = source === 'registryagency.bg'
+  const unavailable: CompanyInfo = { ...EMPTY, unavailable: true, reason: register ? 'registry_unavailable' : 'eik_bg_unavailable' }
 
   try {
-    const resp = await lookupFetch(`https://eik.bg/eik/${cleaned}`, {
-      headers: { 'Accept': 'text/html,application/xhtml+xml', 'User-Agent': 'LGR-ERP/1.0' },
+    const resp = await lookupFetch(`${register ? REGISTER_URL : EIK_BG_URL}/${cleaned}`, {
+      headers: { 'Accept': register ? 'application/json' : 'text/html,application/xhtml+xml', 'User-Agent': 'LGR-ERP/1.0' },
     })
-    if (!resp.ok) return { ...EMPTY }
-
-    const html = await resp.text()
-
-    // Extract company name from <h1> or title-like element
-    const nameMatch = html.match(/<h1[^>]*class="[^"]*name[^"]*"[^>]*>([^<]+)</)
-      || html.match(/<h1[^>]*>([^<]+)</)
-      || html.match(/<title>([^<]+?)[\s–-]+eik\.bg/i)
-    const rawName = nameMatch ? nameMatch[1].trim() : ''
-
-    // eik.bg serves a placeholder page for records it has no data for ("Информацията за
-    // ЕИК … се обновява"), whose <h1>/<title> is just the number we asked about. Taking
-    // that as the company name manufactures a plausible-looking answer out of nothing —
-    // the caller then writes "ЕИК 123456786" into a contact as if it were a real firm.
-    // No data must read as no data.
-    const isPlaceholderName = !rawName
-      || new RegExp(`^ЕИК\\s*${cleaned}$`, 'i').test(rawName)
-      || rawName.replace(/\D/g, '') === cleaned
-    const companyName = isPlaceholderName ? '' : rawName
-
-    // Extract address from address-related sections
-    // eik.bg format: <strong>Седалище адрес:</strong> БЪЛГАРИЯ, София, гр. София, ПК 1000, ул. ТЕСТОВА, № 1
-    const addrMatch = html.match(/Седалище\s+адрес:<\/strong>\s*([^<]+)/i)
-      || html.match(/(?:Адрес|Седалище)[^:]*:<\/strong>\s*([^<]+)/i)
-      || html.match(/(?:Адрес|Седалище)[^:]*:\s*([^<]+)/i)
-      || html.match(/<span[^>]*class="[^"]*address[^"]*"[^>]*>([^<]+)</)
-    const rawAddr = addrMatch ? addrMatch[1].trim() : ''
-
-    // Extract founders/owners
-    const founders: string[] = []
-    const foundersSection = html.match(/(?:Управител|Съдружници?|Представляващ)[^:]*:?\s*([^<]+)/gi)
-    if (foundersSection) {
-      for (const match of foundersSection) {
-        const name = match.replace(/^[^:]+:\s*/, '').trim()
-        if (name) founders.push(name)
-      }
+    if (resp.status === 404) return { ...EMPTY }
+    if (!resp.ok) {
+      logger.warn({ source, status: resp.status }, 'A company lookup was refused')
+      return unavailable
     }
-
-    // Parse address parts (Bulgarian addresses)
-    // Format: "БЪЛГАРИЯ, София, гр. София, ПК 1000, ул. ТЕСТОВА, № 1"
-    let address: CompanyInfo['address']
-    if (rawAddr) {
-      const parts = rawAddr.split(/[,;]/).map(s => s.trim()).filter(Boolean)
-
-      // Extract postal code (ПК NNNN pattern)
-      let postalCode = ''
-      const pcIdx = parts.findIndex(p => /^ПК\s*\d+$/i.test(p))
-      if (pcIdx >= 0) {
-        postalCode = parts[pcIdx].replace(/^ПК\s*/i, '').trim()
-        parts.splice(pcIdx, 1)
-      }
-
-      // Extract city (starts with "гр." or "с.")
-      let city = ''
-      const cityIdx = parts.findIndex(p => /^(?:гр\.|с\.)\s/i.test(p))
-      if (cityIdx >= 0) {
-        city = parts[cityIdx].replace(/^(?:гр\.|с\.)\s*/i, '').trim()
-        parts.splice(cityIdx, 1)
-      }
-
-      // Remove country name if first part is БЪЛГАРИЯ/Bulgaria
-      if (parts.length && /^БЪЛГАРИЯ|^Bulgaria/i.test(parts[0])) {
-        parts.shift()
-      }
-
-      // Remove oblast/region (second part before city, if not a street)
-      // Remaining parts after country/city/postal removal are street components
-      const streetParts = parts.filter(p => !city || p !== city)
-      const street = streetParts.join(', ')
-
-      // Fallback city from remaining parts if not found via "гр."
-      if (!city && streetParts.length > 0) {
-        city = streetParts[0]
-      }
-
-      address = {
-        city,
-        street,
-        postalCode,
-        country: 'BG',
-      }
+    const body = await resp.text()
+    // The register answers a number it does not hold with a 200 and nothing in it.
+    if (register && !body.trim()) return { ...EMPTY }
+    const company = register ? parseRegisterDeed(JSON.parse(body), cleaned) : parseEikBgPage(body, cleaned)
+    if (!company) {
+      logger.warn({ source }, 'A company lookup answered something other than the company')
+      return unavailable
     }
-
-    return {
-      companyName,
-      taxNumber: cleaned,
-      vatNumber: `BG${cleaned}`,
-      address,
-      founders,
-      owners: founders,
-      isValid: !!companyName,
-    }
+    if (!company.companyName) return { ...EMPTY }
+    return { ...company, taxNumber: cleaned, vatNumber: `BG${cleaned}`, isValid: true }
   } catch (err) {
-    logger.error({ err }, 'eik.bg lookup failed')
-    return { ...EMPTY }
+    logger.error({ err, source }, 'A company lookup failed')
+    return unavailable
   }
 }
 
@@ -280,33 +215,32 @@ export async function lookupEU(vatNumber: string): Promise<CompanyInfo> {
 }
 
 // ----- Main entry point -----
-export async function lookupCompany(vatOrTaxNumber: string): Promise<CompanyInfo> {
+
+/**
+ * A Bulgarian number by the source the person chose. The register's answer is final. What eik.bg does not have is
+ * asked of the EU check too, as before; when neither could say, the answer is eik.bg's "unavailable", so the person
+ * is sent to the other source.
+ */
+async function lookupBulgarianCompany(eik: string, source: CompanyLookupSource): Promise<CompanyInfo> {
+  const bg = await lookupBulgaria(eik, source)
+  if (bg.isValid || source === 'registryagency.bg') return bg
+  const eu = await lookupEU(`BG${eik}`)
+  if (eu.isValid) return eu
+  return bg.unavailable || eu.unavailable ? { ...EMPTY, unavailable: true, reason: 'eik_bg_unavailable' } : { ...EMPTY }
+}
+
+/** `source` is where a Bulgarian number is looked up; an EU number has one source and ignores it. */
+export async function lookupCompany(vatOrTaxNumber: string, source: CompanyLookupSource = 'eik.bg'): Promise<CompanyInfo> {
   const value = vatOrTaxNumber.trim()
   if (!value) return { ...EMPTY }
 
   const detected = detectCountryPrefix(value)
+  if (detected?.prefix === 'BG') return lookupBulgarianCompany(detected.number.replace(/\D/g, ''), source)
+  if (detected) return lookupEU(value)
 
-  // If BG prefix, try Bulgaria adapter first
-  if (detected?.prefix === 'BG') {
-    const bgResult = await lookupBulgaria(detected.number)
-    if (bgResult.isValid) return bgResult
-    // Fallback to EU adapter
-    return lookupEU(value)
-  }
+  // No prefix: a Bulgarian EIK (digits only).
+  if (/^\d{9,13}$/.test(value)) return lookupBulgarianCompany(value, source)
 
-  // If any EU prefix, use EU adapter
-  if (detected) {
-    return lookupEU(value)
-  }
-
-  // No prefix — assume Bulgarian EIK (pure digits)
-  if (/^\d{9,13}$/.test(value)) {
-    const bgResult = await lookupBulgaria(value)
-    if (bgResult.isValid) return bgResult
-    // Also try as BG VAT
-    return lookupEU(`BG${value}`)
-  }
-
-  // Unknown format — try EU adapter as-is
+  // Unknown format: the EU check as it is.
   return lookupEU(value)
 }

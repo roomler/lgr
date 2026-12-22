@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test'
 import { loginForApp } from './helpers/login'
 import { stubCompanyLookup } from './helpers/company-lookup'
+import { openSelect } from './helpers/vuetify'
 
 test.describe('Company Lookup', () => {
   test('should show tax number and VAT number fields on contact form', async ({ page }) => {
@@ -180,5 +181,53 @@ test.describe('Company Lookup', () => {
     await expect(cityInput).toBeVisible({ timeout: 3000 })
     const cityValue = await cityInput.inputValue()
     expect(cityValue.length).toBeGreaterThan(0)
+  })
+
+  test('the source of a Bulgarian company is chosen on the form, kept, and used by the contact dialog (#1497)', async ({ page }) => {
+    await stubCompanyLookup(page, {
+      companyName: 'ТЕСТ ЕООД', taxNumber: '123456786',
+      address: { street: 'ул. Тестова 1', city: 'София', postalCode: '1000', country: 'BG' },
+    })
+    const lookups: Array<string | null> = []
+    page.on('request', (r) => {
+      const url = new URL(r.url())
+      if (url.pathname.includes('/invoicing/contact/lookup/')) lookups.push(url.searchParams.get('source'))
+    })
+    const sourceIn = (scope: ReturnType<typeof page.locator>) => scope.getByTestId('company-lookup-source')
+    const magnifier = '.v-input:has(label:text-matches("Tax Number", "i")) button.v-btn'
+
+    await loginForApp(page)
+    await page.goto('/invoicing/contacts/new')
+    await expect(sourceIn(page.locator('body'))).toContainText('eik.bg')
+    await page.getByLabel(/tax number/i).fill('123456786')
+    await page.locator(magnifier).click()
+    await expect(page.getByLabel(/company name/i)).toHaveValue('ТЕСТ ЕООД')
+
+    await openSelect(page, /look up an eik in/i)
+    await page.getByRole('option', { name: /commercial register/i }).click()
+    await page.locator(magnifier).click()
+    await expect.poll(() => lookups).toEqual(['eik.bg', 'registryagency.bg'])
+
+    // The choice holds in the dialog a document opens.
+    await page.goto('/invoicing/invoices/new')
+    await page.getByTestId('create-contact-btn').click()
+    const dialog = page.getByTestId('contact-dialog')
+    await expect(sourceIn(dialog)).toContainText('Commercial Register')
+    await dialog.getByLabel(/tax number/i).fill('123456786')
+    await dialog.locator(magnifier).click()
+    await expect(dialog.getByLabel(/company name/i)).toHaveValue('ТЕСТ ЕООД')
+    expect(lookups).toEqual(['eik.bg', 'registryagency.bg', 'registryagency.bg'])
+  })
+
+  test('a source that is out says so and names the other one (#1497)', async ({ page }) => {
+    await page.route('**/invoicing/contact/lookup/**', route => route.fulfill({
+      status: 503, contentType: 'application/json',
+      body: JSON.stringify({ code: 'lookup_unavailable', reason: 'eik_bg_unavailable', message: 'out' }),
+    }))
+    await loginForApp(page)
+    await page.goto('/invoicing/contacts/new')
+    await page.getByLabel(/tax number/i).fill('123456786')
+    await page.locator('.v-input:has(label:text-matches("Tax Number", "i")) button.v-btn').click()
+    await expect(page.locator('.v-snackbar').filter({ hasText: /choose the commercial register/i })).toBeVisible()
   })
 })

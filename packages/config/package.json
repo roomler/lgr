@@ -32,6 +32,7 @@
     "./warehouse-colors": "./src/warehouse-colors.ts",
     "./movement-notes": "./src/movement-notes.ts",
     "./contact-aliases": "./src/contact-aliases.ts",
+    "./company-lookup-sources": "./src/company-lookup-sources.ts",
     "./contact-representative": "./src/contact-representative.ts",
     "./party-identity": "./src/party-identity.ts",
     "./journal-header": "./src/journal-header.ts",

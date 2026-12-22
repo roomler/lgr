@@ -57,21 +57,24 @@
               </v-col>
             </v-row>
             <v-row dense>
-              <v-col cols="12" md="4">
+              <v-col cols="12" sm="6" md="3">
                 <v-text-field v-model="contact.taxNumber" :label="$t('invoicing.taxNumber')">
                   <template #append-inner>
                     <v-btn icon="mdi-magnify" size="x-small" variant="text" :loading="lookingUp" :title="$t('invoicing.lookupCompany')" @click="doLookup(contact.taxNumber)" />
                   </template>
                 </v-text-field>
               </v-col>
-              <v-col cols="12" md="4">
+              <v-col cols="12" sm="6" md="3">
                 <v-text-field v-model="contact.vatNumber" :label="$t('invoicing.vatNumber')">
                   <template #append-inner>
                     <v-btn icon="mdi-magnify" size="x-small" variant="text" :loading="lookingUp" :title="$t('invoicing.lookupCompany')" @click="doLookup(contact.vatNumber)" />
                   </template>
                 </v-text-field>
               </v-col>
-              <v-col cols="12" md="4">
+              <v-col cols="12" sm="6" md="3">
+                <CompanyLookupSourceSelect v-model="lookupSource" />
+              </v-col>
+              <v-col cols="12" sm="6" md="3">
                 <v-text-field v-model="contact.website" :label="$t('invoicing.website')" />
               </v-col>
             </v-row>
@@ -110,6 +113,8 @@ import { httpClient } from '../composables/useHttpClient'
 import { useSnackbar } from '../composables/useSnackbar'
 import { buildContactPayload, contactDialogForm, isValidOptionalEmail } from '../composables/contact-payload'
 import AddressBankEditor from './AddressBankEditor.vue'
+import CompanyLookupSourceSelect from './CompanyLookupSourceSelect.vue'
+import { useCompanyLookupSource } from '../composables/useCompanyLookupSource'
 
 interface Contact { _id: string; companyName?: string; [key: string]: any }
 
@@ -137,6 +142,7 @@ const editingId = ref('')
 const formRef = ref()
 const saving = ref(false)
 const lookingUp = ref(false)
+const lookupSource = useCompanyLookupSource()
 const loadingContact = ref(false)
 const contact = ref(contactDialogForm(null, props.newContactType || 'customer'))
 
@@ -176,7 +182,7 @@ async function doLookup(value: string) {
   if (!value?.trim()) return
   lookingUp.value = true
   try {
-    const { data } = await httpClient.get(`${props.orgUrl}/invoicing/contact/lookup/${encodeURIComponent(value.trim())}`)
+    const { data } = await httpClient.get(`${props.orgUrl}/invoicing/contact/lookup/${encodeURIComponent(value.trim())}`, { params: { source: lookupSource.value } })
     const info = data.company || data
     if (info.taxNumber) contact.value.taxNumber = info.taxNumber
     if (info.vatNumber) contact.value.vatNumber = info.vatNumber
