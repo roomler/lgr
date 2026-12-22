@@ -2,6 +2,7 @@ import { cashSaleLineAmounts } from 'config/line-amounts'
 import { computePosTotals } from 'config/pos-totals'
 import { POSSession } from 'db/models'
 import { getRepos } from 'services/context'
+import { newSaleRounds, posLines } from 'services/biz/line-rounding'
 import { deviceTotals } from 'services/biz/cash-register/receipt-lines'
 import {
   RegisterRefusal, insertRegisterDocument, originOf, runSaleSteps, settleKeyedDocument, type RegisterContext,
@@ -76,16 +77,14 @@ async function createCashSale(sale: CashSaleRequest) {
   // #573: each line's VAT and gross are the server's, from its terms, as the cash-sale form computes
   // them. They are what the total is shared out by per rate, on a joined sale's receipt and in the
   // VAT it books, and the request's could be anything. An imported day keeps its file's.
-  const saleLines = origin === 'import' ? lines : lines.map((l: any) => ({ ...l, ...cashSaleLineAmounts(l) }))
+  const rounds = origin !== 'import' && await newSaleRounds(orgId, body) // #1537
+  const saleLines = origin === 'import' ? lines : lines.map((l: any) => ({ ...l, ...cashSaleLineAmounts(l, rounds) }))
   // FR-21.30: a cash sale entered here is totalled as the till totals one — the same function,
   // the same tolerance — and stored with the server's figures, so a joined sale's receipt
   // and its document agree to the cent. An imported day keeps the totals of its file.
   const pos = origin === 'import'
     ? null
-    : computePosTotals(saleLines.map((l: any) => ({
-        quantity: Number(l.quantity) || 0, unitPrice: Number(l.unitPrice) || 0,
-        taxRate: Number(l.taxRate) || 0, discount: Number(l.discount) || 0,
-      })))
+    : computePosTotals(posLines(saleLines), rounds)
   if (pos && Math.abs(pos.total - Number(body.total)) > 0.02) {
     await discardRequested()
     return refuse(422, {
@@ -138,6 +137,7 @@ async function createCashSale(sale: CashSaleRequest) {
   const fields = {
     ...body,
     lines: saleLines,
+    ...(rounds ? { roundsLines: true } : {}),
     dueDate,
     orgId,
     direction: 'outgoing',

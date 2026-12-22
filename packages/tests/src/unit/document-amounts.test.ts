@@ -55,7 +55,7 @@ describe('editedAmounts', () => {
     const sent = [l(1, 5), l(2, 10)]
     const out = editedAmounts(stored, { lines: sent })
     expect(Object.keys(out)).toEqual(['lines'])
-    expect(out.lines).toEqual(sent.map(withLineAmounts))
+    expect(out.lines).toEqual(sent.map(l => withLineAmounts(l)))
   })
 
   it('a different quantity, price, discount or rate are not', () => {

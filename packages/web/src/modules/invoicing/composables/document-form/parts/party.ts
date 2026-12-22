@@ -4,6 +4,7 @@
  * invoices), and what a new document starts as: a copy (`?copyOf=`), a note opened from its invoice
  * (`?relatedInvoiceId=`), or an article (`?productId=`).
  */
+import { documentRoundsLines } from 'config/line-rounding'
 import { ref, watch } from 'vue'
 import { getDocument, listDocuments, type DocumentContact, type DocumentListParams } from '../../../api/documents'
 import { getContact, listContacts } from '../../../api/contacts'
@@ -84,6 +85,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
     watch(
       () => form.relatedInvoiceId,
       async (newId) => {
+        if (!newId && !isEdit.value) form.sourceRoundsLines = null // #1537: no invoice to follow, so the org's rule
         if (!newId || isEdit.value) return
         if (newId === prefilledFrom) {
           prefilledFrom = ''
@@ -94,6 +96,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
           // The user may have picked another invoice while this one loaded.
           if (form.relatedInvoiceId !== newId) return
           const note = noteFromInvoice(invoice)
+          form.sourceRoundsLines = note.sourceRoundsLines
           if (note.lines.length) {
             form.lines = note.lines as Line[]
             // The doc-level tax-rate / warehouse controls show what the copied lines carry.
@@ -129,6 +132,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
     try {
       const { invoice } = await getDocument(id)
       const note = noteFromInvoice(invoice)
+      form.sourceRoundsLines = note.sourceRoundsLines
       form.contactId = note.contactId
       await ensureSelectedContactLoaded(invoice.contactId)
       if (note.currency) form.currency = note.currency
@@ -175,6 +179,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
       if (config.showRelatedInvoice && copy.relatedInvoiceId) {
         prefilledFrom = copy.relatedInvoiceId
         form.relatedInvoiceId = copy.relatedInvoiceId
+        form.sourceRoundsLines = documentRoundsLines(source) // #1537: the copied note's rule is its invoice's
         await ensureSelectedRelatedInvoiceLoaded(copy.relatedInvoiceId)
       }
       syncDocLevelFromLines()

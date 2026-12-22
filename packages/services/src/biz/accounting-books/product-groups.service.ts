@@ -180,6 +180,7 @@ interface InvoiceRow {
   type: string
   issueDate: Date
   exchangeRate?: number
+  roundsLines?: boolean
   tags?: string[]
   statusHistory?: { reason?: string }[]
   lines?: { productId?: unknown; quantity?: number; unitPrice?: number; discount?: number }[]
@@ -340,7 +341,7 @@ export async function eachSalesDocument(org: mongoose.Types.ObjectId, period: Le
   const inPeriod = inPeriodOf(period)
   const cursor = Invoice.find({
     orgId: org, direction: 'outgoing', type: { $in: [...SALES_DOCUMENT_TYPES, ...TILL_TYPES] }, status: { $nin: NOT_A_DOCUMENT }, issueDate: rangeOf(period.from, period.to, 1),
-  }).select('type issueDate exchangeRate lines.productId lines.quantity lines.unitPrice lines.discount').lean<InvoiceRow[]>().cursor()
+  }).select('type issueDate exchangeRate roundsLines lines.productId lines.quantity lines.unitPrice lines.discount').lean<InvoiceRow[]>().cursor()
   for await (const d of cursor) {
     const day = sofiaDay(d.issueDate)
     if (!inPeriod(day)) continue
@@ -351,7 +352,7 @@ export async function eachSalesDocument(org: mongoose.Types.ObjectId, period: Le
       lines: (d.lines ?? []).map(l => {
         const productId = products.productOf(l.productId)
         // Unit prices are net; `lineTotal` is not to be summed for money (it is gross on a cash sale).
-        const value = lineAmounts({ quantity: l.quantity, unitPrice: l.unitPrice, discount: l.discount }, true).taxable * rate
+        const value = lineAmounts({ quantity: l.quantity, unitPrice: l.unitPrice, discount: l.discount }, true, d.roundsLines).taxable * rate
         return { ...(productId ? { productId } : {}), ...(productId && products.isService(productId) ? { service: true } : {}), value }
       }),
     })

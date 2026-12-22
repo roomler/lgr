@@ -20,6 +20,7 @@ import type { DocumentTypeConfig } from './types'
 import { MAX_PRICE_TIERS } from 'config/constants'
 import { computePosTotals, deviceTotals, fullPrecision, roundMoney } from 'config/pos-totals'
 import { cashSaleLineAmounts, lineAmounts } from 'config/line-amounts'
+import { documentRoundsLines } from 'config/line-rounding'
 import { buildProductUpdates as buildGRProductUpdates, type GRBase, type GRTier } from 'ui-shared/composables/gr-product-update'
 
 /**
@@ -146,10 +147,12 @@ export function filledLines(lines: LineInput[] | undefined): LineInput[] {
 /** Aggregate totals. Subtotal/discount/tax are unrounded (the payload rounds them; the
  *  UI formats them); `total` is the sum of the ROUNDED components so the displayed trio
  *  is always self-consistent (586.29 + 117.26 must show 703.55, not round2(703.5447) =
- *  703.54 — components-first rounding, as on Bulgarian fiscal documents). */
+ *  703.54 — components-first rounding, as on Bulgarian fiscal documents). `rounds`: each line's net is to the
+ *  cent before it is summed (#1537, `config/line-rounding`). */
 export function computeTotals(
   lines: LineInput[] | undefined,
   config: DocumentTypeConfig,
+  rounds = false,
 ): DocumentTotals {
   const hasDiscount = config.line.hasDiscount
   // FR-21.30: a cash sale is a cash-register document, totalled as the till, the server's check and
@@ -159,12 +162,12 @@ export function computeTotals(
     const filled = filledLines(lines)
     const t = computePosTotals(filled.map((l) => ({
       quantity: num(l.quantity), unitPrice: num(l.unitPrice), taxRate: num(l.taxRate), discount: hasDiscount ? num(l.discount) : 0,
-    })))
+    })), rounds)
     // #554: the VAT and net the server stores, out of the gross per rate the saved lines give the device. So the
     // form, its „Словом" note and the stored document say the same.
     const stored = deviceTotals({
       total: t.total, discountTotal: t.discountTotal,
-      lines: filled.map((l) => ({ taxRate: num(l.taxRate), lineTotal: savedLineAmounts(l, config).lineTotal })),
+      lines: filled.map((l) => ({ taxRate: num(l.taxRate), lineTotal: savedLineAmounts(l, config, rounds).lineTotal })),
     })
     return { subtotal: stored?.subtotal ?? t.subtotal, discountTotal: t.discountTotal, taxTotal: stored?.taxTotal ?? t.taxTotal, total: t.total }
   }
@@ -172,11 +175,12 @@ export function computeTotals(
   let discountTotal = 0
   let taxTotal = 0
   for (const l of filledLines(lines)) {
-    const a = lineAmounts(l, hasDiscount)
+    const a = lineAmounts(l, hasDiscount, rounds)
     subtotal += a.net
     discountTotal += a.discountAmount
     taxTotal += a.taxAmount
   }
+  if (rounds) taxTotal = fullPrecision(taxTotal)
   return { subtotal, discountTotal, taxTotal, total: round2(subtotal) - round2(discountTotal) + round2(taxTotal) }
 }
 
@@ -185,9 +189,9 @@ export function computeTotals(
  * precision, and only a display rounds it). A cash sale's are the server's own (`cashSaleLineAmounts`, #573), so the
  * form shows and sends what is stored: its discount comes off where a line has one (owner, 2026-12-13).
  */
-function savedLineAmounts(l: LineInput, config: DocumentTypeConfig): { taxAmount: number; lineTotal: number } {
-  if (config.docType === 'cash_sale') return cashSaleLineAmounts(l)
-  const a = lineAmounts(l, config.line.hasDiscount)
+function savedLineAmounts(l: LineInput, config: DocumentTypeConfig, rounds: boolean): { taxAmount: number; lineTotal: number } {
+  if (config.docType === 'cash_sale') return cashSaleLineAmounts(l, rounds)
+  const a = lineAmounts(l, config.line.hasDiscount, rounds)
   return { taxAmount: fullPrecision(a.taxAmount), lineTotal: fullPrecision(a.total) }
 }
 
@@ -195,10 +199,11 @@ function savedLineAmounts(l: LineInput, config: DocumentTypeConfig): { taxAmount
 export function buildPayloadLines(
   lines: LineInput[] | undefined,
   config: DocumentTypeConfig,
+  rounds = false,
 ): Record<string, any>[] {
   const { hasDiscount, hasAccountId, unitFallback } = config.line
   return filledLines(lines).map((l) => {
-    const a = savedLineAmounts(l, config)
+    const a = savedLineAmounts(l, config, rounds)
     const out: Record<string, any> = {
       productId: l.productId || undefined,
       description: l.description,
@@ -269,7 +274,7 @@ function contactIdOf(contact: unknown): string {
  * The currency is the invoice's: a note corrects amounts in the currency they were charged in,
  * and starting from the org's base currency put a USD invoice's note in EUR.
  */
-export function noteFromInvoice(invoice: any): Required<Pick<DocumentFormState, 'contactId' | 'relatedInvoiceId' | 'currency' | 'exchangeRate' | 'paymentMethod' | 'lines'>> {
+export function noteFromInvoice(invoice: any): Required<Pick<DocumentFormState, 'contactId' | 'relatedInvoiceId' | 'currency' | 'exchangeRate' | 'paymentMethod' | 'lines'>> & { sourceRoundsLines: boolean } {
   return {
     contactId: contactIdOf(invoice?.contactId),
     relatedInvoiceId: String(invoice?._id ?? ''),
@@ -277,6 +282,8 @@ export function noteFromInvoice(invoice: any): Required<Pick<DocumentFormState, 
     exchangeRate: num(invoice?.exchangeRate) || 1,
     paymentMethod: invoice?.paymentMethod || '',
     lines: linesFromRelatedInvoice(invoice?.lines),
+    // #1537: a note is reckoned by its invoice's rule, so a full credit equals the invoice.
+    sourceRoundsLines: documentRoundsLines(invoice),
   }
 }
 
@@ -348,9 +355,10 @@ export function buildProductUpdates(lines: LineInput[] | undefined): Record<stri
 export function buildPayload(
   state: DocumentFormState,
   config: DocumentTypeConfig,
+  rounds = false,
 ): Record<string, any> {
   const pc = config.payload
-  const totals = computeTotals(state.lines, config)
+  const totals = computeTotals(state.lines, config, rounds)
   const subtotal = round2(totals.subtotal)
   const total = round2(totals.total)
   const exchangeRate = pc.exchangeRateFallback
@@ -396,7 +404,7 @@ export function buildPayload(
   p.exchangeRate = exchangeRate
 
   // lines + totals
-  p.lines = buildPayloadLines(state.lines, config)
+  p.lines = buildPayloadLines(state.lines, config, rounds)
   p.subtotal = subtotal
   if (config.totals.emitDiscountTotal) p.discountTotal = round2(totals.discountTotal)
   if (config.totals.emitTaxTotal) p.taxTotal = round2(totals.taxTotal)

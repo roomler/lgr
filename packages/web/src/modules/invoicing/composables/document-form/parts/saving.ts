@@ -33,7 +33,7 @@ export function useFormSaving(s: FormState, totalsPart: FormTotals, lines: FormL
 
   // ── persistence ──
   function buildPayload(): Record<string, any> {
-    const p = buildPayloadPure(form as unknown as DocumentFormState, config)
+    const p = buildPayloadPure(form as unknown as DocumentFormState, config, s.roundsLines.value)
     // A purchase bill with the switch on carries what its lines change on their products, and only
     // that: a bill saved untouched updates no product and takes the plain save path.
     if (grColumnsVisible.value) {

@@ -269,6 +269,12 @@ export interface IInvoice extends Document {
   vatKind?: string
   /** The register's document type, `01`, `03`, `09` … (§7.1). */
   vatDocTypeCode?: string
+  /**
+   * #1537: each line's net is rounded to the cent before the lines are summed (`config/line-rounding`). Set by the
+   * server as the document is made, and kept: absent on every document from before, on an imported one, and where the
+   * org does not round.
+   */
+  roundsLines?: boolean
   subtotal: number
   discountTotal: number
   taxTotal: number
@@ -536,6 +542,7 @@ const invoiceSchema = new Schema<IInvoice>(
         cashSaleLineId: Schema.Types.Mixed,
       },
     ],
+    roundsLines: Boolean,
     subtotal: { type: Number, default: 0 },
     discountTotal: { type: Number, default: 0 },
     taxTotal: { type: Number, default: 0 },

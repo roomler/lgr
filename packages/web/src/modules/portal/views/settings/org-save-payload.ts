@@ -81,6 +81,10 @@ export interface OrgSaveForm {
   allowTypedLines?: boolean
   /** What the org stored when the page loaded, or null when it never set it (the default, yes, stands unsaved). */
   allowTypedLinesStored?: boolean | null
+  /** #1537: whether a new document rounds each line to the cent before the sum, as the page shows it (unset: no). */
+  roundLines?: boolean
+  /** What the org stored when the page loaded, or null when it never set it. */
+  roundLinesStored?: boolean | null
   digestEnabled: boolean
   digestHour: number
   digestLocale: string
@@ -134,11 +138,16 @@ function typedLinesToSend(form: OrgSaveForm): boolean {
   return form.allowTypedLines === false
 }
 
+/** #1537: the switch goes in the save once the org stored it or the form turned it on. */
+const roundLinesToSend = (form: OrgSaveForm): boolean =>
+  typeof form.roundLines === 'boolean' && (typeof form.roundLinesStored === 'boolean' || form.roundLines)
+
 /** The invoicing block of the save: only what the org stored or the person changed (#816), else none. */
-function invoicingPayload(form: OrgSaveForm): { invoicing?: { deliveryRequiredPaymentMethods?: string[]; allowTypedLines?: boolean } } {
+function invoicingPayload(form: OrgSaveForm): { invoicing?: { deliveryRequiredPaymentMethods?: string[]; allowTypedLines?: boolean; roundLines?: boolean } } {
   const invoicing = {
     ...(deliveryMethodsToSend(form) ? { deliveryRequiredPaymentMethods: [...form.deliveryRequiredPaymentMethods] } : {}),
     ...(typedLinesToSend(form) ? { allowTypedLines: form.allowTypedLines } : {}),
+    ...(roundLinesToSend(form) ? { roundLines: form.roundLines } : {}),
   }
   return Object.keys(invoicing).length ? { invoicing } : {}
 }
