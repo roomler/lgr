@@ -577,6 +577,12 @@ async function startTasksAndSchedulers(): Promise<void> {
       name: 'mirror-reconcile-tick', where: 'one', intervalMs: config.node.role === 'master' ? 60_000 : 0, immediate: true,
       ...lazy(() => import('services/biz/replication/reconcile'), m => m.mirrorReconcileTick()),
     },
+    // B32 (#1101) — on lgrai.app: the mirrored files no row of their org names any more, counted, and removed
+    // after thirty days only where `MIRROR_FILES_SWEEP=remove`.
+    {
+      name: 'mirror-sweep', where: 'one', intervalMs: config.node.role === 'global' ? config.mirror.sweepIntervalMs : 0, immediate: true,
+      ...lazy(() => import('services/biz/replication/mirror-sweep'), m => m.mirrorSweepTick()),
+    },
     // FR-20.84 (P3-6e) — the audited import of a fenced export a person asked for: one batch a tick,
     // under a lease, so a crash or another pod repeats nothing.
     {

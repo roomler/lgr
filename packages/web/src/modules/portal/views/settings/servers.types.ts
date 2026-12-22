@@ -27,3 +27,24 @@ export interface ServerRow {
     nightRestart?: { since?: string; waiting?: string; blockedNights?: number; alarm?: boolean }
   } | null
 }
+
+/** FR-20.69 (P3-3): an org's files and records on lgrai.app while one of its servers is its home. */
+export interface MirrorFiles {
+  home: string
+  files: boolean
+  referenced: number
+  held: number
+  arriving: number
+  waiting: number
+  missingOnMaster: number
+  failing: number
+  complete: boolean
+  /** FR-20.70 (P3-7f): the last reconcile of the copy, after the server lost the record of its changes. */
+  reconcile: { since: string; doneAt: string | null; deleted: number; kept: Array<{ number: string; at: string }>; asked: number | null; byHand?: boolean } | null
+  /** B32: whether an administrator can ask for one now, why not, and an ask the server has not started. */
+  ask?: { can: boolean; why: string | null; askedAt: string | null; lapsed: boolean }
+  /** B32: what the last pass over the files no record names found. */
+  sweep?: { mode: 'report' | 'remove'; held: string[]; unnamed: number; unnamedBytes: number; graceDays: number; lastRemoved: { at: string; files: number; bytes: number } | null } | null
+  /** FR-20.65 (P3-2c): the server's documents lgrai.app set aside instead of writing. */
+  deadLetters: { open: number; items: Array<{ coll: string; id: string; reason: string; detail: string | null; at: string; attempts: number }> }
+}

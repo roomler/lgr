@@ -1684,6 +1684,7 @@
         "confirm": "Confirmed",
         "convert": "Converted",
         "correct_receipt_number": "Receipt number corrected",
+        "copy_reconcile": "Reconcile of lgrai.app's copy asked for",
         "create": "Created",
         "deactivate": "Deactivated",
         "delete": "Deleted",
@@ -6205,7 +6206,29 @@
     "reconcile": {
       "running": "{name} lost the record of its changes on {since}. lgrai.app's copy of its records is being made equal to it again: what it deleted meanwhile is removed here too.",
       "done": "lgrai.app's copy of the records was made equal to {name}'s again on {when}, after the server lost the record of its changes. {count} documents it no longer had were removed here.",
-      "kept": "{count} issued sales lgrai.app holds are no longer on the server, and were kept here: {numbers}. A server that loses an issued sale went back in time: check it before it issues more."
+      "kept": "{count} issued sales lgrai.app holds are no longer on the server, and were kept here: {numbers}. A server that loses an issued sale went back in time: check it before it issues more.",
+      "runningByHand": "lgrai.app's copy of the records is being made equal to {name}'s, as asked for: what {name} holds is sent again, and what it no longer has is removed here. Running since {since}.",
+      "doneByHand": "lgrai.app's copy of the records was made equal to {name}'s on {when}, as asked for. {count} documents it no longer had were removed here.",
+      "ask": "Reconcile the copy",
+      "hint": "If lgrai.app shows something other than the server, {name} sends all its records again and lgrai.app's copy is made equal to them. Nothing on {name} changes, and an issued sale is never removed.",
+      "asked": "Asked for on {when}. {name} starts it within a few minutes once it is connected.",
+      "lapsed": "Asked for on {when}, but {name} did not start it: it was not connected, or its version is too old. You can ask again.",
+      "started": "The reconcile is asked for",
+      "why": {
+        "moving": "The copy cannot be reconciled while the organization is being moved.",
+        "not_registered": "The copy cannot be reconciled: the server is not registered for this organization.",
+        "clone_alarm": "The copy cannot be reconciled while two machines answer as this server.",
+        "not_full": "The copy cannot be reconciled: the server is not linked at Full.",
+        "no_copy": "There is no copy to reconcile yet.",
+        "went_back": "The copy cannot be reconciled: lgrai.app refuses what the server sends, or the server's database went back in time."
+      },
+      "sweep": {
+        "unnamed": "{count} files on lgrai.app ({mb} MB) belong to no record any more.",
+        "report": "lgrai.app only counts them for now: none is removed.",
+        "remove": "Each is removed {days} days after lgrai.app first found it so, unless a record names it again.",
+        "held": "None is removed at the moment: the copy is being changed, or could not be read whole.",
+        "removed": "{count} such files ({mb} MB) were last removed on {when}."
+      }
     },
     "deadLetters": {
       "intro": "{count} documents from the server could not be written to lgrai.app's copy. lgrai.app asks the server for them again, less often each time: once what stops them is resolved, they arrive by themselves. Until then a move back waits.",

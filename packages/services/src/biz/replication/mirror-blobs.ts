@@ -16,7 +16,8 @@
  * - **Read by content only** (`mirroredBlobFile`): global never opens a mirrored org's file where its
  *   row says. The row's path is the master's to choose.
  *
- * Files land at `<UPLOAD_DIR>/<orgId>/blobs/`, a directory no writer of the org's own uses.
+ * Files land at `<UPLOAD_DIR>/<orgId>/blobs/`, a directory no writer of the org's own uses. One that no row
+ * names any more goes only through `mirror-sweep.ts`.
  */
 import { createHash } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
@@ -89,13 +90,13 @@ export function blobPath(orgId: string, sha256: string): string {
   return join(blobDir(orgId), sha256)
 }
 
-const partPath = (orgId: string, sha256: string) => `${blobPath(orgId, sha256)}.part`
-const sizeOf = async (path: string) => (await stat(path).catch(() => null))?.size ?? null
+export const partPath = (orgId: string, sha256: string) => `${blobPath(orgId, sha256)}.part`
+export const sizeOf = async (path: string) => (await stat(path).catch(() => null))?.size ?? null
 
 const locks = new Map<string, Promise<unknown>>()
 
 /** One writer per file in this process; across processes the conditional updates decide. */
-async function serially<T>(key: string, fn: () => Promise<T>): Promise<T> {
+export async function serially<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const before = locks.get(key) ?? Promise.resolve()
   const run = before.catch(() => {}).then(fn)
   const tail = run.catch(() => {})
@@ -249,6 +250,9 @@ export async function wantBlobs(nodeId: string, orgId: string, now = new Date())
 
   const referenced = await referencedBlobs(orgId)
   const held = new Map((await MirrorBlob.find({ orgId }).lean()).map((r: any) => [r.sha256, r]))
+  // B32: a content a row names again is no longer on its way out: its grace starts over (`mirror-sweep.ts`).
+  const back = [...held.values()].filter((r: any) => r.unnamedSince && referenced.has(r.sha256)).map((r: any) => r._id)
+  if (back.length) await MirrorBlob.updateMany({ _id: { $in: back }, orgId }, { $unset: { unnamedSince: '' } })
   const budget = { ...ADOPT_PER_ASK }
   const want: WantItem[] = []
   const created: Array<{ sha256: string; size?: number }> = []

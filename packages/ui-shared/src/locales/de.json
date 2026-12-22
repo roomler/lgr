@@ -2359,6 +2359,7 @@
         "confirm": "Bestätigt",
         "convert": "Umgewandelt",
         "correct_receipt_number": "Bonnummer korrigiert",
+        "copy_reconcile": "Abgleich der Kopie auf lgrai.app angefordert",
         "create": "Erstellt",
         "deactivate": "Deaktiviert",
         "delete": "Gelöscht",
@@ -6205,7 +6206,29 @@
     "reconcile": {
       "running": "{name} hat am {since} die Aufzeichnung seiner Änderungen verloren. Die Kopie der Datensätze auf lgrai.app wird wieder mit ihm abgeglichen: was er inzwischen gelöscht hat, wird auch hier entfernt.",
       "done": "Die Kopie der Datensätze auf lgrai.app wurde am {when} wieder mit {name} abgeglichen, nachdem der Server die Aufzeichnung seiner Änderungen verloren hatte. {count} Dokumente, die er nicht mehr hatte, wurden hier entfernt.",
-      "kept": "{count} ausgestellte Verkäufe auf lgrai.app sind auf dem Server nicht mehr vorhanden und wurden hier behalten: {numbers}. Ein Server, der einen ausgestellten Verkauf verliert, ist in der Zeit zurückgegangen: prüfen Sie ihn, bevor er weitere ausstellt."
+      "kept": "{count} ausgestellte Verkäufe auf lgrai.app sind auf dem Server nicht mehr vorhanden und wurden hier behalten: {numbers}. Ein Server, der einen ausgestellten Verkauf verliert, ist in der Zeit zurückgegangen: prüfen Sie ihn, bevor er weitere ausstellt.",
+      "runningByHand": "Die Kopie der Daten auf lgrai.app wird wie angefordert an {name} angeglichen: Was {name} enthält, wird erneut gesendet, und was dort nicht mehr vorhanden ist, wird hier entfernt. Läuft seit {since}.",
+      "doneByHand": "Die Kopie der Daten auf lgrai.app wurde am {when} wie angefordert an {name} angeglichen. {count} Dokumente, die es dort nicht mehr gab, wurden hier entfernt.",
+      "ask": "Kopie abgleichen",
+      "hint": "Wenn lgrai.app etwas anderes zeigt als der Server, sendet {name} alle Daten erneut, und die Kopie auf lgrai.app wird daran angeglichen. Auf {name} ändert sich nichts, und ein ausgestellter Verkauf wird nie entfernt.",
+      "asked": "Angefordert am {when}. {name} beginnt innerhalb weniger Minuten, sobald der Server verbunden ist.",
+      "lapsed": "Angefordert am {when}, aber {name} hat nicht begonnen: Der Server war nicht verbunden, oder seine Version ist zu alt. Sie können es erneut anfordern.",
+      "started": "Der Abgleich ist angefordert",
+      "why": {
+        "moving": "Die Kopie kann nicht abgeglichen werden, während die Organisation umzieht.",
+        "not_registered": "Die Kopie kann nicht abgeglichen werden: Der Server ist für diese Organisation nicht registriert.",
+        "clone_alarm": "Die Kopie kann nicht abgeglichen werden, solange zwei Rechner als dieser Server antworten.",
+        "not_full": "Die Kopie kann nicht abgeglichen werden: Der Server ist nicht mit der Stufe „Voll“ verbunden.",
+        "no_copy": "Es gibt noch keine Kopie zum Abgleichen.",
+        "went_back": "Die Kopie kann nicht abgeglichen werden: lgrai.app lehnt ab, was der Server sendet, oder die Datenbank des Servers wurde auf einen früheren Stand zurückgesetzt."
+      },
+      "sweep": {
+        "unnamed": "{count} Dateien auf lgrai.app ({mb} MB) gehören zu keinem Datensatz mehr.",
+        "report": "lgrai.app zählt sie vorerst nur: Keine wird entfernt.",
+        "remove": "Jede wird {days} Tage nach der ersten Feststellung entfernt, es sei denn, ein Datensatz verweist wieder auf sie.",
+        "held": "Zurzeit wird keine entfernt: Die Kopie wird gerade geändert oder konnte nicht vollständig gelesen werden.",
+        "removed": "Zuletzt wurden am {when} {count} solche Dateien ({mb} MB) entfernt."
+      }
     },
     "deadLetters": {
       "intro": "{count} Dokumente des Servers konnten nicht in die Kopie auf lgrai.app geschrieben werden. lgrai.app fordert sie beim Server erneut an, jedes Mal seltener: Sobald die Ursache behoben ist, kommen sie von selbst. Bis dahin wartet ein Umzug zurück.",

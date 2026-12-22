@@ -153,7 +153,7 @@ export { IdpCode, type IIdpCode } from './idp-code.model.js'
 // A master's own records about itself (the identity feed's cursor, FR-20.43).
 export { NodeState, type INodeState } from './node-state.model.js'
 export { ReplJournal, ReplOrg, ReplEngine, type IReplJournal, type IReplOrg, type IReplEngine } from './repl.model.js'
-export { MirrorState, type IMirrorState, type IMirrorAlarm } from './mirror-state.model.js'
+export { MirrorState, type IMirrorState, type IMirrorAlarm, type IMirrorFilesSweep } from './mirror-state.model.js'
 export { MirrorDeadLetter, type IMirrorDeadLetter } from './mirror-dead-letter.model.js'
 export { MirrorBlob, MIRROR_BLOB_STATES, type IMirrorBlob, type MirrorBlobState } from './mirror-blob.model.js'
 export { NodeInstance, type INodeInstance } from './node-instance.model.js'

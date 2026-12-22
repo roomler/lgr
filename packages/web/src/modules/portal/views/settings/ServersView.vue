@@ -180,14 +180,8 @@
           </div>
           <div v-if="mirror.missingOnMaster" class="text-body-2 text-warning mt-1">{{ $t('servers.files.missing', { count: mirror.missingOnMaster }) }}</div>
           <div v-if="mirror.failing" class="text-caption text-medium-emphasis mt-1">{{ $t('servers.files.failing', { count: mirror.failing }) }}</div>
-          <!-- FR-20.70 (P3-7f): the copy made equal to the server again, after it lost the record of its changes. -->
-          <div v-if="mirror.reconcile" class="text-body-2 mt-3" data-test="mirror-reconcile">
-            <template v-if="mirror.reconcile.doneAt">{{ $t('servers.reconcile.done', { name: nodeName(mirror.home), when: fmtDate(mirror.reconcile.doneAt), count: mirror.reconcile.deleted }) }}</template>
-            <template v-else>{{ $t('servers.reconcile.running', { name: nodeName(mirror.home), since: fmtDate(mirror.reconcile.since) }) }}</template>
-            <div v-if="mirror.reconcile.kept.length" class="text-warning mt-1" data-test="mirror-reconcile-kept">
-              {{ $t('servers.reconcile.kept', { count: mirror.reconcile.kept.length, numbers: mirror.reconcile.kept.slice(0, 10).map(k => k.number).join(', ') }) }}
-            </div>
-          </div>
+          <!-- FR-20.70, B32: the copy made equal to the server again, by itself or asked for, and the files no record names. -->
+          <MirrorCopy :mirror="mirror" :name="nodeName(mirror.home)" :url="`${base()}/mirror`" @read="m => (mirror = m)" />
           <!-- FR-20.65 (P3-2c): documents of the server lgrai.app could not write into its copy. -->
           <div v-if="mirror.deadLetters?.open" class="text-body-2 text-warning mt-3" data-test="mirror-dead-letters">
             {{ $t('servers.deadLetters.intro', { count: mirror.deadLetters.open }) }}
@@ -571,7 +565,8 @@ import { announceHomeChanged } from 'ui-shared/composables/useHomeChanged'
 import { useAppStore } from '../../store/app.store'
 import LastNumbersCard from './LastNumbersCard.vue'
 import MoveBackWaiting from './MoveBackWaiting.vue'
-import type { ServerRow } from './servers.types'
+import MirrorCopy from './MirrorCopy.vue'
+import type { MirrorFiles, ServerRow } from './servers.types'
 import { updateAlarmed, updateLine } from './update-line'
 
 /**
@@ -639,21 +634,6 @@ async function setRelay(item: any, kind: (typeof RELAY_KINDS)[number], on: boole
  * FR-20.69 (P3-3): the org's files on lgrai.app's mirror while one of its servers is its home, and
  * the org's choice to keep them there too or its records only.
  */
-interface MirrorFiles {
-  home: string
-  files: boolean
-  referenced: number
-  held: number
-  arriving: number
-  waiting: number
-  missingOnMaster: number
-  failing: number
-  complete: boolean
-  /** FR-20.70 (P3-7f): the last reconcile of the copy, after the server lost the record of its changes. */
-  reconcile: { since: string; doneAt: string | null; deleted: number; kept: Array<{ number: string; at: string }>; asked: number | null } | null
-  /** FR-20.65 (P3-2c): the server's documents lgrai.app set aside instead of writing. */
-  deadLetters: { open: number; items: Array<{ coll: string; id: string; reason: string; detail: string | null; at: string; attempts: number }> }
-}
 const mirror = ref<MirrorFiles | null>(null)
 const mirrorBusy = ref(false)
 async function loadMirror() {
