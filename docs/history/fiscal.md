@@ -1027,8 +1027,8 @@ invoice issued for a till sale, that sale's own). The door is `api/src/invoicing
   waits, so the day's first command met a dead reader and its sale was saved with no receipt. `fiscalSerialLine.ts`
   keeps a read waiting between commands and takes the new stream when the break comes; nothing else takes a reader of the
   port. Under a command the page fails it with `Serial line error: …` and the driver asks again only `STATE_READS`
-  (4Ah, 5Ah, 61h, 3Eh, 71h). Never add a command that prints, sells, moves cash or sets: after a power cycle the device
-  may not know the SEQ, so a repeat can be a second receipt.
+  (`eltrade-transport.ts`: 4Ah, 5Ah, 61h, 3Eh, 71h). Never add a command that prints, sells, moves cash or sets: after
+  a power cycle the device may not know the SEQ, so a repeat can be a second receipt.
   Found on 4 of a live shop's 259 till sales, each a morning's first, each `Eltrade "read status" (4Ah): Break received`:
   the driver did ask three times, but every time through the reader that had failed. LGR Desktop never had it: its Rust
   transport reads through `serialport`, which on Windows sets `fAbortOnError` off and raises no break. The till's red chip also

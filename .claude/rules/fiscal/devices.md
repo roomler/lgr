@@ -382,8 +382,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   waits, so the day's first command met a dead reader and its sale was saved with no receipt. `fiscalSerialLine.ts`
   keeps a read waiting between commands and takes the new stream when the break comes; nothing else takes a reader of the
   port. Under a command the page fails it with `Serial line error: …` and the driver asks again only `STATE_READS`
-  (4Ah, 5Ah, 61h, 3Eh, 71h). Never add a command that prints, sells, moves cash or sets: after a power cycle the device
-  may not know the SEQ, so a repeat can be a second receipt.
+  (`eltrade-transport.ts`: 4Ah, 5Ah, 61h, 3Eh, 71h). Never add a command that prints, sells, moves cash or sets: after
+  a power cycle the device may not know the SEQ, so a repeat can be a second receipt.
 - ⚠ **A close of ours is recorded by the socket's own close event, which Bun fires INSIDE `ws.close()`** (#1520):
   whoever needs the record written awaits `handleClose`, which gives a second caller the first one's promise. The stop
   marks each device lost, then frees its presence row, then closes. A stand-in socket fires no such event: a test of a

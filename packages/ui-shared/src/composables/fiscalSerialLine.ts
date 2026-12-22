@@ -12,7 +12,7 @@
  *
  * ⚠ **This never sends or repeats a command.** A break while one is on the wire fails that command with
  * `SerialLineError`: its bytes have left, and only the driver on the server knows whether it was a question
- * (`eltrade.ts`, `STATE_READS`) or something that may have printed.
+ * (`eltrade-transport.ts`, `STATE_READS`) or something that may have printed.
  */
 
 export interface SerialPortLike {
