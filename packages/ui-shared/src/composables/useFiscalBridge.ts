@@ -17,6 +17,7 @@
 
 import { ref } from 'vue'
 import { IslResponseCollector } from './fiscalIslResponse'
+import { SerialLine, SerialLineError } from './fiscalSerialLine'
 import { getOrg } from '../session/session'
 import { freshToken } from '../session/refresh'
 import { registerSwitchGuard } from '../session/switch-guards'
@@ -93,7 +94,8 @@ const isSupported = typeof navigator !== 'undefined' && 'serial' in navigator
 let relayQueue: Promise<void> = Promise.resolve()
 
 let serialPort: any = null
-let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
+/** What reads the port. ⚠ Nothing else takes a reader of it: the line keeps its own through a break (#1523). */
+let line: SerialLine | null = null
 let writer: WritableStreamDefaultWriter<Uint8Array> | null = null
 let ws: WebSocket | null = null
 
@@ -133,7 +135,7 @@ let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 let stopped = false
 
 function scheduleReconnect(immediately: boolean): void {
-  if (reconnectTimer || stopped || evicted || !serialPort || !reader || !writer || !lastDeviceNumber) return
+  if (reconnectTimer || stopped || evicted || !serialPort || !line || !writer || !lastDeviceNumber) return
   const delay = immediately ? 0 : RECONNECT_DELAYS_MS[Math.min(reconnectAttempt, RECONNECT_DELAYS_MS.length - 1)]
   reconnectAttempt++
   status.value = 'reconnecting'
@@ -210,10 +212,7 @@ async function resume(currentOrgId: string): Promise<boolean> {
   try {
     selectedBaudRate.value = r.baudRate || selectedBaudRate.value
     serialPort = candidates[0]
-    await serialPort.open({ baudRate: selectedBaudRate.value, dataBits: 8, parity: 'none', stopBits: 1 })
-    try { await serialPort.setSignals({ dataTerminalReady: true, requestToSend: true }) } catch { /* some ports don't support setSignals */ }
-    reader = serialPort.readable.getReader()
-    writer = serialPort.writable.getWriter()
+    await openPort()
     serialPort.addEventListener('disconnect', handlePortDisconnect)
   } catch (e: any) {
     serialPort = null
@@ -225,6 +224,29 @@ async function resume(currentOrgId: string): Promise<boolean> {
     return false
   }
   return connect(r.orgId, r.deviceNumber, r.warehouseId)
+}
+
+/** Open `serialPort` and take both its ends. */
+async function openPort(): Promise<void> {
+  await serialPort.open({ baudRate: selectedBaudRate.value, dataBits: 8, parity: 'none', stopBits: 1 })
+  // DTR + RTS: an STM32 CDC ACM (Tremol M20) needs them.
+  try { await serialPort.setSignals({ dataTerminalReady: true, requestToSend: true }) } catch { /* some ports don't support setSignals */ }
+  line?.detach()
+  line = new SerialLine(serialPort)
+  writer = serialPort.writable.getWriter()
+}
+
+/** Close `serialPort` with both its ends. */
+async function letPortGo(): Promise<void> {
+  try {
+    serialPort.removeEventListener('disconnect', handlePortDisconnect)
+    await line?.close()
+    writer?.releaseLock()
+    await serialPort.close()
+  } catch { /* A port already closed throws here, and what asked for it goes on. */ }
+  line = null
+  writer = null
+  serialPort = null
 }
 
 // Listen for device reconnect (USB plugged back in / powered on)
@@ -253,10 +275,7 @@ if (isSupported) {
       }
 
       serialPort = targetPort
-      await serialPort.open({ baudRate: selectedBaudRate.value, dataBits: 8, parity: 'none', stopBits: 1 })
-      try { await serialPort.setSignals({ dataTerminalReady: true, requestToSend: true }) } catch { /* some ports don't support setSignals */ }
-      reader = serialPort.readable.getReader()
-      writer = serialPort.writable.getWriter()
+      await openPort()
       serialPort.addEventListener('disconnect', handlePortDisconnect)
 
       // Re-establish WebSocket bridge
@@ -274,7 +293,7 @@ if (isSupported) {
       }
       // Clean up partial state
       if (serialPort) {
-        try { if (reader) { reader.releaseLock(); reader = null } } catch { /* already released: the close goes on */ }
+        if (line) { await line.close(); line = null }
         try { if (writer) { writer.releaseLock(); writer = null } } catch { /* already released: the close goes on */ }
         try { await serialPort.close() } catch { /* already closed: the close goes on */ }
         serialPort = null
@@ -299,17 +318,12 @@ async function requestPort(): Promise<boolean> {
     // No vendor filter. The list used to allow only a few USB-serial chips (STM32, FTDI,
     // CP210x, CH340, PL2303); a device on any other chip — an Eltrade A3, a Bluetooth SPP
     // link, a native COM port — was simply missing from the picker, with no hint why.
-    serialPort = await (navigator as any).serial.requestPort()
+    const picked = await (navigator as any).serial.requestPort()
+    // The red chip asks for the port again while this tab still has it open, and a port opens once.
+    if (serialPort && line) await letPortGo()
+    serialPort = picked
 
-    await serialPort.open({ baudRate: selectedBaudRate.value, dataBits: 8, parity: 'none', stopBits: 1 })
-
-    // Assert DTR + RTS signals — required by STM32 CDC ACM (Tremol M20)
-    try {
-      await serialPort.setSignals({ dataTerminalReady: true, requestToSend: true })
-    } catch { /* some ports don't support setSignals */ }
-
-    reader = serialPort.readable.getReader()
-    writer = serialPort.writable.getWriter()
+    await openPort()
 
     // Listen for device disconnect (USB unplugged / powered off)
     serialPort.addEventListener('disconnect', handlePortDisconnect)
@@ -337,7 +351,7 @@ async function requestPort(): Promise<boolean> {
  * Connect to LGR's fiscal bridge WebSocket and start relaying commands.
  */
 async function connect(orgId: string, devNumber: string, warehouseId?: string, opts: { reconnecting?: boolean } = {}): Promise<boolean> {
-  if (!serialPort || !reader || !writer) {
+  if (!serialPort || !line || !writer) {
     errorMessage.value = 'Serial port not open. Call requestPort() first.'
     status.value = 'error'
     return false
@@ -438,7 +452,7 @@ async function connect(orgId: string, devNumber: string, warehouseId?: string, o
       if (portDisconnecting || evicted) return
       // FR-24.40: the port is still open, so only the socket went (a deploy, a network blip): come
       // back by itself, no picker. 1012 is the server restarting (FR-24.44): at once.
-      if (!stopped && serialPort && reader && writer) {
+      if (!stopped && serialPort && line && writer) {
         scheduleReconnect(event?.code === 1012)
         return
       }
@@ -478,22 +492,31 @@ async function connect(orgId: string, devNumber: string, warehouseId?: string, o
 }
 
 /**
- * After a read timeout: reader.cancel() has closed the readable stream, so reopen the port to
+ * After a read timeout: line.cancel() has closed the readable stream, so reopen the port to
  * get fresh streams. Leaves the bridge in 'error' if the port will not come back.
  */
 async function reopenSerialPort(): Promise<void> {
   try {
-    if (reader) { try { reader.releaseLock() } catch { /* already released: the reopen goes on */ } }
+    if (line) await line.close()
     if (writer) { try { writer.releaseLock() } catch { /* already released: the reopen goes on */ } }
     await serialPort.close()
-    await serialPort.open({ baudRate: selectedBaudRate.value, dataBits: 8, parity: 'none', stopBits: 1 })
-    try { await serialPort.setSignals({ dataTerminalReady: true, requestToSend: true }) } catch { /* some ports don't support setSignals */ }
-    reader = serialPort.readable.getReader()
-    writer = serialPort.writable.getWriter()
+    await openPort()
   } catch {
     status.value = 'error'
     errorMessage.value = 'Serial port recovery failed after timeout'
   }
+}
+
+/** The line failed several times in a row, so the till says the printer is in error; the port is still open. */
+let lineDown = false
+
+/** The device answered: a line that was only failing is well again, and the till stops saying otherwise. */
+function lineAnswered(): void {
+  if (!lineDown) return
+  lineDown = false
+  if (status.value !== 'error') return
+  status.value = 'connected'
+  errorMessage.value = ''
 }
 
 /**
@@ -507,7 +530,7 @@ async function reopenSerialPort(): Promise<void> {
  */
 async function relayIslCommand(commandId: string, frameBase64: string, timeoutMs?: number) {
   if (!ws) return
-  if (!reader || !writer) {
+  if (!line || !writer) {
     // Answer instead of dropping the command — otherwise the server waits out its full timeout.
     ws.send(JSON.stringify({ type: 'fiscal:response:error', commandId, error: 'Serial port not open — device disconnected' }))
     return
@@ -515,26 +538,28 @@ async function relayIslCommand(commandId: string, frameBase64: string, timeoutMs
   const budget = timeoutMs && timeoutMs > 0 ? timeoutMs : ISL_DEFAULT_BUDGET_MS
   const long = budget > ISL_LONG_COMMAND_MS
   const deadline = Date.now() + budget
+  const reading = line
+  let timer: ReturnType<typeof setTimeout> | undefined
 
   try {
     const frame = Uint8Array.from(atob(frameBase64), c => c.charCodeAt(0))
     const collector = new IslResponseCollector(frame[2])
+    reading.begin()
     await writer.write(frame)
 
     let timedOut = false
-    let timer: ReturnType<typeof setTimeout> | undefined
     const arm = (ms: number) => {
       clearTimeout(timer)
       timer = setTimeout(() => {
         timedOut = true
-        if (reader) reader.cancel().catch((e: unknown) => console.warn('[fiscal bridge] cancel after a timeout failed', e))
+        reading.cancel().catch((e: unknown) => console.warn('[fiscal bridge] cancel after a timeout failed', e))
       }, Math.max(1, Math.min(ms, deadline - Date.now())))
     }
     arm(long ? budget : ISL_FIRST_BYTE_MS)
 
     let state: 'more' | 'frame' | 'nak' = 'more'
     while (true) {
-      const { value, done } = await reader!.read()
+      const { value, done } = await reading.read()
       if (done || timedOut) break
       if (value && value.length) {
         state = collector.push(value)
@@ -570,12 +595,19 @@ async function relayIslCommand(commandId: string, frameBase64: string, timeoutMs
       commandId,
       frame: btoa(String.fromCharCode(...collector.bytes())),
     }))
+    lineAnswered()
   } catch (e: any) {
     if (ws) {
       ws.send(JSON.stringify({ type: 'fiscal:response:error', commandId, error: e.message }))
     }
+    // #1523: the line is open again, so the printer is held as before. One that only fails is said, as a dead one is.
+    if (e instanceof SerialLineError && !reading.failing) return
+    lineDown = e instanceof SerialLineError
     status.value = 'error'
     errorMessage.value = `Serial error: ${e.message}`
+  } finally {
+    clearTimeout(timer) // ⚠ Left running, it would cancel the read of a later command.
+    reading.end()
   }
 }
 
@@ -586,21 +618,24 @@ async function relayIslCommand(commandId: string, frameBase64: string, timeoutMs
  */
 async function relayCommand(commandId: string, frameBase64: string, protocol?: string, timeoutMs?: number) {
   if (protocol === 'isl') return relayIslCommand(commandId, frameBase64, timeoutMs)
-  if (!reader || !writer || !ws) return
+  if (!line || !writer || !ws) return
+  const reading = line
+  let readTimeout: ReturnType<typeof setTimeout> | undefined
 
   try {
     const frame = Uint8Array.from(atob(frameBase64), c => c.charCodeAt(0))
+    reading.begin()
     await writer.write(frame)
 
     const chunks: Uint8Array[] = []
     let timedOut = false
-    const readTimeout = setTimeout(() => {
+    readTimeout = setTimeout(() => {
       timedOut = true
-      if (reader) reader.cancel().catch((e: unknown) => console.warn('[fiscal bridge] cancel after a timeout failed', e))
+      reading.cancel().catch((e: unknown) => console.warn('[fiscal bridge] cancel after a timeout failed', e))
     }, 30000)
 
     while (true) {
-      const { value, done } = await reader!.read()
+      const { value, done } = await reading.read()
       if (done || timedOut) break
       if (value) {
         chunks.push(value)
@@ -638,6 +673,7 @@ async function relayCommand(commandId: string, frameBase64: string, protocol?: s
       commandId,
       frame: btoa(String.fromCharCode(...response)),
     }))
+    lineAnswered()
   } catch (e: any) {
     if (ws) {
       ws.send(JSON.stringify({
@@ -646,8 +682,14 @@ async function relayCommand(commandId: string, frameBase64: string, protocol?: s
         error: e.message,
       }))
     }
+    // #1523: the line is open again, so the printer is held as before. One that only fails is said, as a dead one is.
+    if (e instanceof SerialLineError && !reading.failing) return
+    lineDown = e instanceof SerialLineError
     status.value = 'error'
     errorMessage.value = `Serial error: ${e.message}`
+  } finally {
+    clearTimeout(readTimeout) // ⚠ Left running, it would cancel the read of a later command.
+    reading.end()
   }
 }
 
@@ -657,7 +699,8 @@ async function relayCommand(commandId: string, frameBase64: string, protocol?: s
  */
 function handlePortDisconnect() {
   cancelReconnect()
-  reader = null
+  line?.detach()
+  line = null
   writer = null
   serialPort = null
   portDisconnecting = true
@@ -676,12 +719,7 @@ async function disconnect() {
   stopped = true
   cancelReconnect()
   forget()
-  try {
-    if (serialPort) serialPort.removeEventListener('disconnect', handlePortDisconnect)
-    if (reader) { reader.releaseLock(); reader = null }
-    if (writer) { writer.releaseLock(); writer = null }
-    if (serialPort) { await serialPort.close(); serialPort = null }
-  } catch { /* Teardown: a port or a reader already closed throws here, and the teardown goes on. */ }
+  if (serialPort) await letPortGo()
   try {
     if (ws) { ws.close(); ws = null }
   } catch { /* Teardown: a socket already closed throws here, and the teardown goes on. */ }

@@ -195,6 +195,8 @@ const NOT_RESPONDING_HINT =
   'Check that the Eltrade is switched on, at its main menu (not inside a sub-menu), and on the port that was picked.'
 const GARBLED_HINT =
   'Repeated NAKs or unreadable answers usually mean a speed mismatch — the device and the POS baud selector must both be 115200.'
+const LINE_HINT =
+  'The connection to the printer was disturbed. Check that the printer is switched on and its cable is in, then try again.'
 const REFUND_ABOVE_CASH_HINT =
   '. A device refuses a cash refund above the cash it holds (Н-18 чл. 31 ал. 3): an X-report shows how much that is.'
 
@@ -461,6 +463,32 @@ function isFatalTransportError(message: string): boolean {
   return /disconnected|not connected|failed to send|bridge command timeout/i.test(message)
 }
 
+/**
+ * The line failed while the command was on it (#1523): a break, a framing or parity error, an overrun. The till's
+ * page has opened its reader again (`fiscalSerialLine.ts`), and nobody knows whether the device got the frame. The
+ * bare words are the browser's own, which a page from before #1523 sends.
+ */
+function isLineError(message: string): boolean {
+  return /^(serial line error|break received|framing error|parity error|buffer overrun)/i.test(message)
+}
+
+/**
+ * The only commands asked again after a line error: each reads the device and changes and prints nothing, so a
+ * device that already did one, or lost its memory of the SEQ to the power cycle that broke the line, only answers.
+ * ⚠ Never add one that opens, sells, pays, closes, voids, moves cash, prints or sets. 33h, 46h and 55h stay out
+ * though some of their forms read.
+ */
+const STATE_READS: ReadonlySet<number> = new Set([
+  ELTRADE_CMD.GET_STATUS,
+  ELTRADE_CMD.DIAGNOSTIC_INFO,
+  ELTRADE_CMD.GET_TAX_RATES,
+  ELTRADE_CMD.GET_DATE_TIME,
+  ELTRADE_CMD.LAST_DOCUMENT_NUMBER,
+])
+
+/** How long a failed line is left to settle before the question goes out again, longer each time. */
+const LINE_SETTLE_MS = 300
+
 export class EltradeFiscalPrinter implements IFiscalPrinter {
   private readonly exchangeFn: EltradeExchange
   private readonly openFn?: () => Promise<void>
@@ -593,6 +621,13 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
           throw new EltradeError(`Eltrade ${cmdLabel(cmd)}: ${message}`, /timeout/i.test(message) ? 'timeout' : 'unreachable', cmd)
         }
         problem = message
+        if (isLineError(message)) {
+          logger.warn({ deviceId: this.deviceId, cmd: cmdLabel(cmd), attempt, error: message }, 'Eltrade: the serial line failed under a command')
+          // ⚠ #1523: it may have printed, and after a power cycle the device no longer knows the SEQ. Never sent again.
+          if (!STATE_READS.has(cmd)) break
+          if (attempt < MAX_ATTEMPTS) await new Promise(r => setTimeout(r, LINE_SETTLE_MS * attempt))
+          continue
+        }
         logger.warn({ deviceId: this.deviceId, cmd: cmdLabel(cmd), attempt, error: message }, 'Eltrade exchange failed — resending with the same SEQ')
         continue
       }
@@ -626,7 +661,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
     if (/timeout|no valid answer \(nothing/i.test(problem) || !problem) {
       throw new EltradeError(`Eltrade ${cmdLabel(cmd)}: no response from the device (timeout). ${NOT_RESPONDING_HINT}`, 'timeout', cmd)
     }
-    throw new EltradeError(`Eltrade ${cmdLabel(cmd)}: ${problem}. ${GARBLED_HINT}`, 'protocol', cmd)
+    throw new EltradeError(`Eltrade ${cmdLabel(cmd)}: ${problem}. ${isLineError(problem) ? LINE_HINT : GARBLED_HINT}`, 'protocol', cmd)
   }
 
   private assertExecuted(cmd: number, status: EltradeStatus, opts: RequestOptions): void {
