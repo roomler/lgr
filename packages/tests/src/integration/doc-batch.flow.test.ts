@@ -490,6 +490,40 @@ describe('a review says what does not add up, and what was read from a scan (#15
     expect((await analyzeDocFile(orgId, userId, id)).readFrom).toBe('scan')
   })
 
+  it('shows a stock document’s own price, never our average cost, and none where it was not kept', async () => {
+    const org = await createTestOrg(), user = await createTestUser(org._id as any)
+    const wh = await createTestWarehouse(org._id as any, { isDefault: true } as any)
+    const known = await createTestProduct(org._id as any, { name: 'Гайка М8' } as any)
+    await StockLevel.create({ orgId: org._id, productId: known._id, warehouseId: wh._id, quantity: 10, avgCost: 0.77 } as any)
+    const orgId = String(org._id), userId = String(user._id)
+    // A scanned разписка the model reads, and a spreadsheet.
+    const kept = line
+    line = { description: 'Гайка М8', quantity: 10, unit_price: 4.2, total: 42 }
+    const scan = await makeInvoiceDoc(org, user, '3000709002', '2026-10-10', [['Гайка М8', 1]])
+    await DocFile.updateOne({ _id: scan._id }, { $set: { docType: 'goods_receipt', extractedText: 'СТОКОВА РАЗПИСКА', extractMethod: 'tesseract' } })
+    const sheet = await makeDoc(org, user, await storeOperationsBook([['Гайка М8', 10]], '24.07.2026 - 24.07.2026'), '20260724_950009', '2026-07-24')
+    const byId = (rs: any[], d: any) => rs.find(r => r.docFileId === String(d._id))
+    const results = await analyzeDocFilesBatch(orgId, userId, [String(scan._id), String(sheet._id)])
+    line = kept
+    expect(byId(results, scan).lines[0]).toMatchObject({ matched: true, quantity: 10, unitPrice: 4.2 })
+    expect(byId(results, sheet).lines[0]).toMatchObject({ matched: true, unitPrice: 1 })   // the sheet's own
+    const stored: any = await DocFile.findById(scan._id).lean()
+    expect(stored.analysis.mapped.lines[0]).toMatchObject({ unitCost: 0.77, printedPrice: 4.2 })   // what is booked does not change
+    // Analysed before the price was kept.
+    await DocFile.updateOne({ _id: scan._id }, { $unset: { 'analysis.mapped.lines.0.printedPrice': 1 } })
+    expect((await storedAnalyses(orgId, { docFileIds: [String(scan._id)] }) as any[])[0].lines[0].unitPrice).toBeNull()
+  })
+
+  it('says nothing of the figures of a document already booked', async () => {
+    line = { description: 'БОЛТ', quantity: 21, unit_price: 3.5, vat_rate: 20, total: 42 }
+    const { orgId, userId, id } = await invoicePdf()
+    await analyzeDocFilesBatch(orgId, userId, [id])
+    expect((await storedAnalyses(orgId, { docFileIds: [id] }) as any[])[0].arithmetic).toHaveLength(1)
+    await commitDocFilesBatch(orgId, userId, [id])
+    expect((await storedAnalyses(orgId, { docFileIds: [id] }) as any[])[0]).toMatchObject({ status: 'committed', arithmetic: [], hasBlocking: false })
+    line = { description: 'БОЛТ', quantity: 12, unit_price: 3.5, vat_rate: 20, total: 42 }
+  })
+
   it('says so when a document was read before that was recorded', async () => {
     method = 'native'
     const { orgId, userId, id } = await invoicePdf()

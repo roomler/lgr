@@ -66,10 +66,11 @@ const props = defineProps<{ doc: AnalyzedDoc }>()
 defineEmits<{ pick: [payload: { doc: AnalyzedDoc; index: number }] }>()
 
 const { xs } = useDisplay()
-/** A stock document's price is a cost: shown to a role that sees costs (FR-27.11.D). */
+/** A stock document's printed price is a cost: shown to a role that sees costs (FR-27.11.D). `unitCost` is our
+ *  own average, never shown as the document's (#1530). */
 const seesCosts = computed(() => useAccess().can('products.costs'))
 function price(l: any): string {
-  const n = l.unitPrice ?? (seesCosts.value ? l.unitCost : null)
+  const n = l.unitPrice ?? (seesCosts.value ? l.printedPrice : null)
   return n == null ? '—' : formatPrice(n, null, { grouping: false })
 }
 const lines = computed<any[]>(() => props.doc.mapped?.lines || [])

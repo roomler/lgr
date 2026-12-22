@@ -162,6 +162,8 @@ export interface MappedMovementLine {
   productName: string
   quantity: number
   unitCost: number
+  /** #1530: the price the document prints, for the review only. `unitCost` of a known product is OUR average cost. */
+  printedPrice?: number
   /** Staged product-master edits (goods receipts with price columns). */
   productUpdate?: Record<string, any>
   priceTiers?: Array<{ name: string; percent: number; finalPrice: number; manualOverride: boolean; contactIds?: string[]; tags?: string[] }>

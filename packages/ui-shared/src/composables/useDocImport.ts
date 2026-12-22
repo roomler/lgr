@@ -27,15 +27,20 @@ export interface ExtractedFile {
 /** #1530: a scan, the PDF's own text layer, or read before that was recorded. */
 export type ReadFrom = 'scan' | 'text' | 'unknown'
 
+/** What to compare with the paper: the prices too, only where the screen shows the document's own. */
+export const readFromHint = (from: ReadFrom, prices: boolean) => `docImport.readFrom.${from}Hint${prices ? '' : 'Quantities'}`
+
 /** A figure that does not fit the others (`doc-import/arithmetic.ts`): `expected` from them, `stated` by the document. */
 export interface ArithmeticMismatch {
-  figure: 'line' | 'net' | 'vat' | 'total'
+  figure: 'line' | 'net' | 'vat' | 'total' | 'noVat'
   expected: number
   stated: number
   line?: number
   text?: string
   quantity?: number
   unitPrice?: number
+  /** `noVat` only: the rate the lines were read at. */
+  rate?: number
 }
 
 export interface LineDiagnostic {

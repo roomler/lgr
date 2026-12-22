@@ -40,7 +40,11 @@ Why each one exists, and what was built around it: [`docs/history/files.md`](../
 the net, the VAT, the total, from what the commit would book. A mismatch keeps the document out of the
 pre-selection and is named; it never stops a commit. Its allowances are what rounding alone can produce, and
 `unit/doc-import-arithmetic.test.ts` holds them on 3000 correct invoices: widen one only with a case there. The
-extraction has no discount field, so a discount is taken from the document's own text. `DocFile.extractMethod`
+extraction has no field for a discount, a price with VAT or per hundred, transport or an advance: those come from the
+document's own text (`arithmetic-text.ts`), and only a number at its PLACE explains a line (under its heading, after
+its word, with its percent sign), never any number left on the row: the 10 of М10 hid misread prices. A document that
+charges no VAT keeps a flag of its own (`noVat`), because its lines are stored with 20 %. The review shows a stock
+document's `printedPrice`, never `unitCost`, which is our average cost. `DocFile.extractMethod`
 says whether the text came from a scan; a document read before 2026-12-22 has none, and the review says so.
 
 ⚠ **`store_operations` is the one docType that does not determine its own target** (2026-10-02).

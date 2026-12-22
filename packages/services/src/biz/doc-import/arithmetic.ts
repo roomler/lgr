@@ -7,16 +7,17 @@
  * what rounding alone can produce, never less:
  *   - a printed price is rounded, and the quantity multiplies that error (3000 × 0.0213 prints 64.00);
  *   - VAT is rounded per line by one supplier and once per document by another;
- *   - a discount has no field in the extraction, so a difference the document's own text states as a
- *     discount is explained by it.
+ *   - a discount, a price with VAT or per hundred, transport and an advance have no field in the extraction, so a
+ *     difference the document's own text states is explained by it (`arithmetic-text.ts`).
  *
  * Pure: no database, no model. The text is optional; without it no discount can be explained.
  */
-import type { DocumentExtraction, DraftResult, MappedInvoice, ValidationResult } from './types.js'
+import { advanceExplains, halfDigit, lineExplained, readText, sumExplained, type DocumentText } from './arithmetic-text.js'
+import type { DocumentExtraction, DraftResult, MappedInvoice, MappedInvoiceLine, ValidationResult } from './types.js'
 
 /** One figure that does not fit. `expected` is what the other figures give, `stated` what the document says. */
 export interface ArithmeticMismatch {
-  figure: 'line' | 'net' | 'vat' | 'total'
+  figure: 'line' | 'net' | 'vat' | 'total' | 'noVat'
   expected: number
   stated: number
   /** A line only: its 1-based place among the document's lines, its wording, and what was multiplied. */
@@ -24,72 +25,33 @@ export interface ArithmeticMismatch {
   text?: string
   quantity?: number
   unitPrice?: number
+  /** `noVat` only: the document charges none, and this is the rate its lines were read at. */
+  rate?: number
 }
 
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100
 const EPS = 1e-6
 
-/** Half of the last digit a price is printed to. JSON drops trailing zeros, so never finer than two decimals imply. */
-function halfDigit(price: number): number {
-  const [mantissa, exp] = String(price).split('e-')
-  const decimals = (mantissa.split('.')[1]?.length ?? 0) + Number(exp ?? 0)
-  return 0.5 * 10 ** -Math.max(2, decimals)
-}
-
-const DISCOUNT_WORD = /отстъпк|отст\.|отст\s*%|т\.?\s?о\.?\s*%|попуст|discount|rabat/i
-
-/** Every number on a row, as printed and with thousands separated by a space joined („1 234.50"). */
-function rowNumbers(row: string): number[][] {
-  const read = (s: string) => (s.match(/\d+(?:[.,]\d+)*/g) ?? []).map((token) => {
-    const at = Math.max(token.lastIndexOf('.'), token.lastIndexOf(','))
-    return at < 0 ? Number(token) : Number(`${token.slice(0, at).replace(/[.,]/g, '')}.${token.slice(at + 1)}`)
-  })
-  return [read(row), read(row.replace(/(\d)[ \u00a0](?=\d{3}(?!\d))/g, '$1'))]
-}
-
-const near = (a: number, b: number) => Math.abs(a - b) < 0.0005
-
-/** Does the line's own row print a discount, as a percent or an amount, that turns `gross` into `stated`? */
-function lineDiscounted(rows: string[], gross: number, stated: number, known: number[], place: number, tolerance: number): boolean {
-  return rows.some(row => rowNumbers(row).some((numbers) => {
-    if (!numbers.some(n => near(n, Math.abs(stated)))) return false
-    // The figures already accounted for are taken out once each: a quantity of 10 is not a 10% discount.
-    const left = [...numbers]
-    for (const k of new RegExp(`^\\s*${place}\\s`).test(row) ? [...known, place] : known) {
-      const at = left.findIndex(n => near(n, Math.abs(k)))
-      if (at >= 0) left.splice(at, 1)
-    }
-    return left.some(x => x > 0 && (
-      (x < 100 && Math.abs(Math.abs(gross) * (1 - x / 100) - Math.abs(stated)) <= tolerance)
-      || Math.abs(Math.abs(gross) - x - Math.abs(stated)) <= tolerance))
-  }))
-}
-
-/** The same for the whole document: a row that names a discount and prints its amount or its percent. */
-function documentDiscounted(rows: string[], sum: number, net: number, tolerance: number): boolean {
-  if (Math.abs(sum) <= Math.abs(net)) return false
-  const off = Math.abs(sum) - Math.abs(net)
-  return rows.some(row => DISCOUNT_WORD.test(row) && rowNumbers(row).some(numbers => numbers.some(x => x > 0 && (
-    Math.abs(x - off) <= tolerance || (x < 100 && Math.abs((Math.abs(sum) * x) / 100 - off) <= tolerance)))))
-}
-
-function lineMismatches(ext: DocumentExtraction, unsigned: boolean, rows: string[]): ArithmeticMismatch[] {
+function lineMismatches(ext: DocumentExtraction, unsigned: boolean, doc: DocumentText): ArithmeticMismatch[] {
   const out: ArithmeticMismatch[] = []
-  const statesDiscount = rows.some(r => DISCOUNT_WORD.test(r))
   const lines = (ext.line_items ?? []).filter(l => String(l.description ?? '').trim())
+  let priced = 0, withVat = 0
   lines.forEach((l, i) => {
     if (l.quantity == null || l.unit_price == null || l.total == null) return
-    const quantity = Number(l.quantity), unitPrice = Number(l.unit_price)
+    const quantity = Number(l.quantity), unitPrice = Number(l.unit_price), vatRate = Number(l.vat_rate ?? 20)
     const gross = unsigned ? Math.abs(quantity * unitPrice) : quantity * unitPrice
     const stated = unsigned ? Math.abs(Number(l.total)) : Number(l.total)
     // The line's own value is rounded to a cent, and so may be the price it was discounted from.
     const tolerance = 0.01 + Math.abs(quantity) * halfDigit(unitPrice) + EPS
+    priced++
     if (Math.abs(gross - stated) <= tolerance) return
-    if (statesDiscount && gross * stated > 0
-      && lineDiscounted(rows, gross, stated, [quantity, unitPrice, stated], i + 1, tolerance)) return
-    out.push({ figure: 'line', line: i + 1, text: String(l.description).trim(), quantity, unitPrice, expected: round2(gross), stated })
+    if (vatRate > 0 && Math.abs(gross / (1 + vatRate / 100) - stated) <= tolerance) withVat++
+    const description = String(l.description).trim()
+    if (gross * stated > 0 && lineExplained(doc, { description, quantity, unitPrice, stated, vatRate }, tolerance)) return
+    out.push({ figure: 'line', line: i + 1, text: description, quantity, unitPrice, expected: round2(gross), stated })
   })
-  return out
+  // Every line off by exactly its VAT: the prices are with VAT and the values without. No misread digit does that thrice.
+  return withVat >= 3 && withVat === priced ? [] : out
 }
 
 /** How far the lines may be from the net they add up to: the allowance the layout parser gives (`footerSlack`). */
@@ -103,23 +65,31 @@ function sumTolerance(ext: DocumentExtraction | undefined, count: number, derive
 }
 
 /** An invoice, a bill, a note or a cash sale: from what `persistInvoiceDraft` would store. */
-export function judgeInvoice(mapped: MappedInvoice, draft?: DraftResult, text = ''): ArithmeticMismatch[] {
+export function judgeInvoice(mapped: MappedInvoice, draft?: DraftResult, text = '', netOf = (l: MappedInvoiceLine) => l.lineTotal - l.taxAmount): ArithmeticMismatch[] {
   const ext = draft?.extraction
-  const rows = text.split('\n')
+  const doc = readText(text)
   const unsigned = mapped.type === 'credit_note' || mapped.type === 'debit_note'
-  const out = ext ? lineMismatches(ext, unsigned, rows) : []
+  const out = ext ? lineMismatches(ext, unsigned, doc) : []
   if (!mapped.lines.length) return out
 
   const count = mapped.lines.length
-  const sum = mapped.lines.reduce((s, l) => s + (l.lineTotal - l.taxAmount), 0)
+  const sum = mapped.lines.reduce((s, l) => s + netOf(l), 0)
   const lineVat = mapped.lines.reduce((s, l) => s + l.taxAmount, 0)
   const rates = [...new Set(mapped.lines.map(l => l.taxRate))]
   const highest = Math.max(...rates) / 100
   const netTolerance = sumTolerance(ext, count, draft?.engine === 'deterministic')
   const gap = Math.abs(sum - mapped.subtotal)
-  const discounted = gap > netTolerance && documentDiscounted(rows, sum, mapped.subtotal, 0.01 + 0.005 * count + EPS)
+  const discounted = gap > netTolerance && sumExplained(doc, sum, mapped.subtotal, 0.01 + 0.005 * count + EPS)
   const netHolds = gap <= netTolerance || discounted
   if (!netHolds) out.push({ figure: 'net', expected: round2(sum), stated: mapped.subtotal })
+
+  // A supplier not registered for VAT: the document charges none (its total is its net), and the lines were read at a
+  // rate it does not state. The figures are right; what the commit would book is not, so it is said in its own words.
+  // A VAT the document does print is a VAT it charges, whatever its total says.
+  const readVat = mapped.taxTotal === 0 ? lineVat : ext && ext.vat_total == null ? mapped.taxTotal : 0
+  if (readVat > 0.01 && highest > 0 && mapped.subtotal > 0 && Math.abs(mapped.total - mapped.subtotal) <= 0.015 + EPS) {
+    return [...out, { figure: 'noVat', expected: round2(readVat), stated: 0, rate: Math.max(...rates) }]
+  }
 
   // The VAT, from the lines when they add up to the net, else from the net itself: one wrong line is
   // one finding, not two. With several rates and a wrong net there is nothing to compare against.
@@ -134,7 +104,7 @@ export function judgeInvoice(mapped: MappedInvoice, draft?: DraftResult, text = 
 
   // Three figures, each rounded to its cent.
   const total = mapped.subtotal + mapped.taxTotal
-  if (Math.abs(total - mapped.total) > 0.015 + EPS) out.push({ figure: 'total', expected: round2(total), stated: mapped.total })
+  if (Math.abs(total - mapped.total) > 0.015 + EPS && !advanceExplains(doc, total - mapped.total, 0.015 + EPS)) out.push({ figure: 'total', expected: round2(total), stated: mapped.total })
   return out
 }
 
@@ -151,7 +121,7 @@ export function judgeStockNote(draft: DraftResult, text = ''): ArithmeticMismatc
   const sum = lines.reduce((s, l) => s + Number(l.total), 0)
   const net = Number(ext.net_total)
   const tolerance = sumTolerance(ext, lines.length, false)
-  if (Math.abs(Math.abs(sum) - Math.abs(net)) <= tolerance || documentDiscounted(text.split('\n'), sum, net, tolerance)) return []
+  if (Math.abs(Math.abs(sum) - Math.abs(net)) <= tolerance || sumExplained(readText(text), sum, net, tolerance)) return []
   return [{ figure: 'net', expected: round2(sum), stated: net }]
 }
 
@@ -165,7 +135,7 @@ export function judgeStored(a: { draftSource?: string; mapped?: unknown; validat
   const mapped = a.mapped as MappedInvoice | undefined
   if (a.draftSource === 'parsed' || !mapped?.lines || mapped.subtotal == null || mapped.taxTotal == null) return []
   const out: ArithmeticMismatch[] = []
-  const rows = text.split('\n')
+  const doc = readText(text)
   const unsigned = mapped.type === 'credit_note' || mapped.type === 'debit_note'
   for (const c of a.validation?.checks ?? []) {
     const line = Number(/^line_(\d+)_arithmetic$/.exec(c.check)?.[1])
@@ -173,8 +143,14 @@ export function judgeStored(a: { draftSource?: string; mapped?: unknown; validat
     if (!m) continue
     const [quantity, unit_price, total] = m.slice(1).map(Number)
     const description = a.diagnostics?.perLine?.[line - 1]?.sourceText || `#${line}`
-    const [hit] = lineMismatches({ supplier: {}, customer: {}, line_items: [{ description, quantity, unit_price, total }] }, unsigned, rows)
+    const [hit] = lineMismatches({ supplier: {}, customer: {}, line_items: [{ description, quantity, unit_price, total }] }, unsigned, doc)
     if (hit) out.push({ ...hit, line })
   }
-  return [...out, ...judgeInvoice(mapped, undefined, text)]
+  // Until #918 a stored `lineTotal` was the NET. Which one a mapping holds, its own VAT says, line by line; where the
+  // lines do not agree on one, their sum cannot be compared with anything.
+  const taxed = mapped.lines.filter(l => l.taxRate > 0 && l.taxAmount)
+  const vatOf = (base: number, l: MappedInvoiceLine) => Math.abs((base * l.taxRate) / 100 - l.taxAmount) <= 0.0051
+  const grossForm = taxed.every(l => vatOf(l.lineTotal - l.taxAmount, l))
+  if (!grossForm && !taxed.every(l => vatOf(l.lineTotal, l))) return out
+  return [...out, ...judgeInvoice(mapped, undefined, text, grossForm ? undefined : l => l.lineTotal)]
 }

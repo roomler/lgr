@@ -24,6 +24,7 @@ function sentence(m: ArithmeticMismatch): string {
     text: m.text ?? '',
     quantity: m.quantity ?? '',
     price: m.unitPrice == null ? '' : formatPrice(m.unitPrice, null, { grouping: false }),
+    rate: m.rate ?? '',
     expected: money(m.expected),
     stated: money(m.stated),
     difference: money(Math.abs(m.stated - m.expected)),

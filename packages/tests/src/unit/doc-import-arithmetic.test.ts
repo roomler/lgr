@@ -88,6 +88,123 @@ describe('a correct document is not flagged', () => {
   })
 })
 
+type Row = [quantity: number, unit_price: number, total: number]
+/** One line, `Болт М10`, under a head and over a foot: is it flagged? */
+const flagged = (head: string, row: string, [quantity, unit_price, total]: Row, description = 'Болт М10', vat_rate?: number, foot = '') =>
+  judge([{ description, quantity, unit_price, total, vat_rate }], {}, `${head}\n${row}\n${foot}`).length > 0
+
+describe('a right line whose text says why (#1530, the review)', () => {
+  const right: Array<[string, string, string, Row, string?]> = [
+    ['PlusMinus’s own „ТО"', 'No Име Кол. Цена ТО Стойност', '1 Болт М10 10 10.00 10 90.00', [10, 10, 90]],
+    ['„ТО %" before the price', 'No Име Кол. ТО % Цена Стойност', '1 Болт М10 10 15 10.00 85.00', [10, 10, 85]],
+    ['„Рабат"', 'Име Кол Ед. цена Рабат Стойност', 'Болт М10 4 25.00 12.5 87.50', [4, 25, 87.5]],
+    ['„Намал."', 'Име Кол Цена Намал. ДДС% Стойност', 'Болт М10 4 25.00 20 20 80.00', [4, 25, 80]],
+    ['a head over two rows', 'Име          Кол   Цена            Стойност\n                          Отст.%', 'Болт М10      10   10.00    10     90.00', [10, 10, 90]],
+    ['two discounts, one after the other', 'Име Кол Цена ТО Отст.% Стойност', 'Болт М10 10 10.00 10 5 85.50', [10, 10, 85.5]],
+    ['the discount as an amount per piece', 'Име Кол Цена Отстъпка Стойност', 'Болт М10 10 10.00 1.50 85.00', [10, 10, 85]],
+    ['a discounted price', 'Име Кол Цена Цена с отст. Стойност', 'Болт М10 7 10.00 8.33 58.31', [7, 10, 58.31]],
+    ['„Цена с ТО"', 'Име Кол Цена Цена с ТО Стойност', 'Болт М10 7 10.00 8.33 58.31', [7, 10, 58.31]],
+    ['the percent sign on the row', 'Име', 'Болт М10 10 бр 10.00 10% 90.00', [10, 10, 90]],
+    ['a row over two text lines, the figures under the name', 'Име Кол Цена Отст.% Стойност', 'Болт М10\n10 10.00 10 90.00', [10, 10, 90]],
+    ['a name that goes on under its figures', 'Име Кол Цена Отст.% Стойност', 'Болт М10 10 10.00 10 90.00\nпоцинкован клас 8.8', [10, 10, 90], 'Болт М10 поцинкован клас 8.8'],
+    ['the discount on a row under the line', 'Име Кол Цена Стойност', 'Болт М10 10 10.00 90.00\n  отстъпка 10%', [10, 10, 90]],
+    ['a price per hundred, by its head', 'Име Кол Цена за 100 бр Стойност', 'Болт М10 250 4.00 10.00', [250, 4, 10]],
+    ['a price per hundred, on the row', 'Име Кол Цена Стойност', 'Болт М10 250 4.00/100 10.00', [250, 4, 10]],
+    ['a price per pack', 'Име Кол Цена Стойност', 'Болт М10 оп. 50 200 5.00 20.00', [200, 5, 20], 'Болт М10 оп. 50'],
+    ['a price with VAT', 'Име Кол Цена с ДДС Стойност без ДДС', 'Болт М10 5 12.00 50.00', [5, 12, 50]],
+    ['both prices, the one with VAT read', 'Име Кол Цена Цена с ДДС Стойност', 'Болт М10 5 10.00 12.00 50.00', [5, 12, 50]],
+  ]
+  for (const [name, head, row, figures, description] of right) {
+    it(name, () => expect(flagged(head, row, figures, description)).toBe(false))
+  }
+
+  it('prices with VAT on every line of three, though no head says so', () => {
+    const line = (quantity: number, unit_price: number, total: number) => ({ description: 'Болт', quantity, unit_price, total })
+    expect(judge([line(5, 12, 50), line(1, 2.4, 2), line(3, 6, 15)])).toEqual([])
+    expect(judge([line(5, 12, 50), line(1, 2.4, 2), line(3, 6, 18)])).toHaveLength(2)
+  })
+
+  it('transport below the lines, an advance before the VAT and after it', () => {
+    const one = [{ description: 'Болт', quantity: 10, unit_price: 10, total: 100 }]
+    expect(judge(one, { net_total: 115, vat_total: 23, gross_total: 138 }, 'Транспорт 15.00')).toEqual([])
+    expect(judge(one, { net_total: 105, vat_total: 21, gross_total: 126 }, 'Рабат 10% 10.00\nДоставка 15.00')).toEqual([])
+    expect(judge(one, { net_total: 60, vat_total: 12, gross_total: 72 }, 'Приспаднат аванс 40.00')).toEqual([])
+    expect(judge(one, { net_total: 100, vat_total: 20, gross_total: 70 }, 'Приспаднат аванс 50.00')).toEqual([])
+    // The same gaps with another amount after the word, or a date.
+    expect(judge(one, { net_total: 115, vat_total: 23, gross_total: 138 }, 'Транспорт 12.00')).toHaveLength(1)
+    expect(judge(one, { net_total: 115, vat_total: 23, gross_total: 138 }, 'Дата на доставка: 15.12.2026')).toHaveLength(1)
+    expect(judge(one, { net_total: 100, vat_total: 20, gross_total: 70 }, 'Аванс 0.00')).toHaveLength(1)
+  })
+})
+
+describe('a stray number hides nothing (#1530, the review)', () => {
+  const wrong: Array<[string, string, string, Row, string?]> = [
+    ['the 10 of М10, the word elsewhere', 'Име Кол Цена Стойност', 'Болт М10 10 10.00 90.00', [10, 10, 90]],
+    ['the 10 of М10 under a discount head', 'Име Кол Цена Отст.% Стойност', 'Болт М10 10 10.00 0.00 90.00', [10, 10, 90]],
+    ['the 10 of М10 the reader left out', 'Име Кол Цена Отст.% Стойност', 'Болт М10 10 10.00 90.00', [10, 10, 90], 'Болт'],
+    ['the number of the line', 'No Име Кол Цена Отст.% Стойност', '20 Болт М10 10 10.00 80.00', [10, 10, 80]],
+    ['the VAT rate', 'Име Кол Цена Отст.% ДДС% Стойност', 'Болт М10 10 10.00 20 80.00', [10, 10, 80]],
+    ['the VAT rate with its sign', 'Име Кол Цена Стойност', 'Болт М10 10 10.00 20% 80.00', [10, 10, 80]],
+    ['a number out of the discount’s place', 'Име Кол Цена Отст.% Стойност Код', 'Болт М10 10 10.00 90.00 10', [10, 10, 90]],
+    ['a quantity the text does not print', 'Име Кол Цена Отст.% Стойност', 'Болт М10 9 10.00 10 90.00', [10, 10, 90]],
+    ['a hundredfold price nobody states', 'Име Кол Цена Стойност', 'Болт М10 250 4.00 10.00', [250, 4, 10]],
+    ['a quantity read 6 for 5 beside both prices', 'Име Кол Цена Цена с ДДС Стойност', 'Болт М10 6 10.00 12.00 50.00', [6, 10, 50]],
+  ]
+  for (const [name, head, row, figures, description] of wrong) {
+    it(name, () => expect(flagged(head, row, figures, description, undefined, 'Отстъпка 0.00')).toBe(true))
+  }
+
+  it('4000 lines under a discount head: every right one passes, every misread digit is seen', () => {
+    const rnd = seeded(1532)
+    const pick = <T>(xs: T[]) => xs[Math.floor(rnd() * xs.length)]
+    let misread = 0
+    for (let n = 0; n < 4000; n++) {
+      const size = pick([6, 8, 10, 12, 16, 20]), q = pick([1, 5, 10, 12, 100, 250]), p = r2(0.05 + rnd() * pick([1, 20, 300]))
+      const off = pick([0, 0, 5, 10, 12.5, 20, 33.33]), v = r2(q * p * (1 - off / 100))
+      const head = 'No Име Кол. Цена ТО ДДС% Стойност', name = `Болт М${size} DIN 933`
+      const row = (price: number) => `${1 + Math.floor(rnd() * 30)} ${name} ${q} бр ${price.toFixed(2)} ${off || ''} 20 ${v.toFixed(2)}`
+      expect({ n, flagged: flagged(head, row(p), [q, p, v], name, 20) }).toEqual({ n, flagged: false })
+      // One digit of the price read as another, in the text as in the draft: what a scan does.
+      const digits = p.toFixed(2).split(''), at = pick(digits.flatMap((d, i) => (d === '.' ? [] : [i])))
+      digits[at] = String((Number(digits[at]) + 1 + Math.floor(rnd() * 9)) % 10)
+      const bad = Number(digits.join(''))
+      // Within the rounding of a printed price, with the discount or without it: nothing on the paper is wrong then.
+      if ([1, 1 - off / 100].some(f => Math.abs(q * bad * f - v) <= 0.02 + q * 0.005 + (off === 33.33 ? q * bad * 0.00005 : 0))) continue
+      misread++
+      expect({ n, q, p, bad, off, v, flagged: flagged(head, row(bad), [q, bad, v], name, 20) }).toMatchObject({ n, flagged: true })
+    }
+    expect(misread).toBeGreaterThan(3000)
+  })
+})
+
+describe('a document that charges no VAT, and one read before #918', () => {
+  const lines = [{ description: 'Болт', quantity: 10, unit_price: 10, total: 100 }]
+  const noVat = [{ figure: 'noVat', expected: 20, stated: 0, rate: 20 }]
+
+  it('keeps the flag, in its own words: the lines would be stored with VAT', () => {
+    expect(judge(lines, { net_total: 100, vat_total: 0, gross_total: 100 })).toEqual(noVat as any)
+    expect(judge(lines, { net_total: 100, gross_total: 100 })).toEqual(noVat as any)
+    expect(judge([{ ...lines[0], vat_rate: 0 }], { net_total: 100, vat_total: 0, gross_total: 100 })).toEqual([])
+    // A VAT that is printed, or that the total holds, is charged: a figure is misread.
+    expect(judge(lines, { net_total: 100, vat_total: 0, gross_total: 120 }).map(m => m.figure)).toEqual(['vat', 'total'])
+    expect(judge(lines, { net_total: 100, vat_total: 20, gross_total: 100 }).map(m => m.figure)).toEqual(['total'])
+  })
+
+  it('a stored mapping whose lineTotal is the net is judged by its net, and one that is neither by nothing', () => {
+    const m = mappedOf(draftOf([...lines, { description: 'Гайка', quantity: 1, unit_price: 50, total: 50, vat_rate: 9 }], { net_total: 150, vat_total: 24.5, gross_total: 174.5 }))
+    const before918 = { ...m, lines: m.lines.map(l => ({ ...l, lineTotal: r2(l.lineTotal - l.taxAmount) })) }
+    expect(judgeStored({ mapped: m })).toEqual([])
+    expect(judgeStored({ mapped: before918 })).toEqual([])
+    expect(judgeStored({ mapped: { ...before918, subtotal: 190 } }).map(x => x.figure)).toContain('net')
+    expect(judgeStored({ mapped: { ...m, subtotal: 190, lines: [m.lines[0], before918.lines[1]] } })).toEqual([])
+  })
+
+  it('a credit note with a line of the other sign stays flagged: its lines would be stored without their signs', () => {
+    const note = [{ description: 'Болт', quantity: -10, unit_price: 10, total: -100 }, { description: 'Гайка', quantity: 1, unit_price: 20, total: 20 }]
+    expect(judge(note, { net_total: -80, vat_total: -16, gross_total: -96 }, '', 'credit_note').map(m => m.figure)).toEqual(['net'])
+  })
+})
+
 describe('a figure that does not fit is named, with its size', () => {
   const good = { description: 'Болт', quantity: 12, unit_price: 3.5, total: 42 }
 

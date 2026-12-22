@@ -187,8 +187,10 @@ export function readFrom(
   return draftSource === 'parsed' || doc.status === 'committed' || doc.status === 'superseded' ? null : 'unknown'
 }
 
-/** The figures that do not add up: as judged by the analysis, or now, for one made before #1530. */
-export function arithmeticOf(doc: { extractedText?: string }, a: any) {
+/** The figures that do not add up: as judged by the analysis, or now, for one made before #1530. A booked
+ *  document has nothing left to decide, so nothing is said of it; one booked from other bytes has. */
+export function arithmeticOf(doc: { extractedText?: string; status?: string }, a: any) {
+  if ((doc.status === 'committed' || doc.status === 'superseded') && !isStaleBooking(doc)) return []
   return (a?.arithmetic ?? (a ? judgeStored(a, doc.extractedText) : [])) as ReturnType<typeof judgeStored>
 }
 
@@ -240,7 +242,8 @@ function docSummary(doc: any, target: ImportTarget | null, a: any) {
       productName: m.productName || m.description || d.candidateNew?.name || null,
       willCreate: !d.matched && !!d.candidateNew,
       quantity: m.quantity ?? null,
-      unitPrice: m.unitPrice ?? m.unitCost ?? null,
+      // The document's own price, to compare with the paper. Never `unitCost`: that is our average cost (#1530).
+      unitPrice: m.unitPrice ?? m.printedPrice ?? null,
       severity,
       messages: mine,
     }

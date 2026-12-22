@@ -186,13 +186,13 @@
                   <span v-if="r.analyzed === false" class="text-grey">{{ r.hasText ? $t('files.review.notAnalyzedText') : $t('files.review.notAnalyzed') }}</span>
                   <v-chip v-if="r.duplicate" size="x-small" color="orange" label class="mr-1 mb-1">{{ $t('files.review.duplicate') }}</v-chip>
                   <v-chip v-if="r.draftSource === 'parsed'" size="x-small" color="primary" label class="mr-1 mb-1" :title="$t('files.review.parsedHint')">{{ $t('files.review.parsed') }}</v-chip>
-                  <DocReadFrom :from="r.readFrom" class="mr-1 mb-1" />
+                  <DocReadFrom :from="r.readFrom" :prices="showsPrices(r)" class="mr-1 mb-1" />
                   <DocArithmetic :mismatches="r.arithmetic" />
                   <div v-for="(w, i) in r.warnings" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ w }}</div>
                 </td>
               </tr>
               <!-- A phone has no room for that column: what a person must see before the commit goes under the row. -->
-              <tr v-if="xs && (r.error || r.arithmetic?.length || r.warnings?.length || r.readFrom)">
+              <tr v-if="xs">
                 <td colspan="4" class="text-caption py-1">
                   <div v-if="r.error" class="text-error">{{ r.error }}</div>
                   <v-chip size="x-small" :color="statusColor(r.status)" label class="mr-1 mb-1">{{ r.status }}</v-chip>
@@ -200,7 +200,7 @@
                   <span v-if="r.analyzed === false" class="text-grey">{{ r.hasText ? $t('files.review.notAnalyzedText') : $t('files.review.notAnalyzed') }}</span>
                   <v-chip v-if="r.duplicate" size="x-small" color="orange" label class="mr-1 mb-1">{{ $t('files.review.duplicate') }}</v-chip>
                   <v-chip v-if="r.draftSource === 'parsed'" size="x-small" color="primary" label class="mr-1 mb-1" :title="$t('files.review.parsedHint')">{{ $t('files.review.parsed') }}</v-chip>
-                  <DocReadFrom :from="r.readFrom" class="mr-1 mb-1" />
+                  <DocReadFrom :from="r.readFrom" :prices="showsPrices(r)" class="mr-1 mb-1" />
                   <DocArithmetic :mismatches="r.arithmetic" />
                   <div v-for="(w, i) in r.warnings" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ w }}</div>
                 </td>
@@ -495,6 +495,7 @@ function linePrice(r: any, l: any): string {
   if (l.unitPrice == null || (r.target === 'movement' && !seesCosts.value)) return '—'
   return formatPrice(l.unitPrice, null, { grouping: false })
 }
+const showsPrices = (r: any) => (r.lines || []).some((l: any) => linePrice(r, l) !== '—')
 const expandedDocs = reactive(new Set<string>())
 const busy = ref(false)
 const progress = ref(0)

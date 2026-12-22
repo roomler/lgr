@@ -4999,12 +4999,15 @@
     "readFrom": {
       "scan": "Aus einem Scan gelesen",
       "scanHint": "Der Text wurde aus einem Bild erkannt, eine Ziffer kann falsch sein. Vergleichen Sie Mengen und Preise mit dem Dokument.",
+      "scanHintQuantities": "Der Text wurde aus einem Bild erkannt, eine Ziffer kann falsch sein. Vergleichen Sie die Mengen mit dem Dokument.",
       "unknown": "Möglicherweise ein Scan",
       "unknownHint": "Das Dokument wurde gelesen, bevor LGR festhielt, ob es ein Scan ist. Vergleichen Sie Mengen und Preise mit dem Dokument.",
+      "unknownHintQuantities": "Das Dokument wurde gelesen, bevor LGR festhielt, ob es ein Scan ist. Vergleichen Sie die Mengen mit dem Dokument.",
       "native": "Text aus der Datei"
     },
     "arithmetic": {
       "title": "Die Beträge gehen nicht auf",
+      "noVat": "Das Dokument weist keine MwSt. aus, die Zeilen wurden aber mit {rate} % MwSt. gelesen ({expected})",
       "line": "Zeile {line}, {text}: {quantity} × {price} = {expected}, im Dokument steht {stated} (Differenz {difference})",
       "net": "Die Zeilen ergeben {expected}, der Nettobetrag ist {stated} (Differenz {difference})",
       "vat": "Die MwSt. ergibt {expected}, im Dokument steht {stated} (Differenz {difference})",

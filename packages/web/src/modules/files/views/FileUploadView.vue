@@ -113,8 +113,8 @@
             {{ $t('files.reconcile.duplicate') }}
           </v-alert>
           <v-alert v-if="current._analysis?.readFrom === 'scan' || current._analysis?.readFrom === 'unknown'" type="warning" density="compact" variant="tonal" class="mb-1">
-            <DocReadFrom :from="current._analysis.readFrom" class="mr-1" />
-            {{ $t(`docImport.readFrom.${current._analysis.readFrom}Hint`) }}
+            <DocReadFrom :from="current._analysis.readFrom" :prices="showsPrices" class="mr-1" />
+            {{ $t(readFromHint(current._analysis.readFrom, showsPrices)) }}
           </v-alert>
           <v-alert v-if="current._analysis?.arithmetic?.length" type="error" density="compact" variant="tonal" class="mb-1">
             <DocArithmetic :mismatches="current._analysis.arithmetic" />
@@ -210,6 +210,7 @@ import { formatPrice } from 'ui-shared/format'
 import { useAccess } from 'ui-shared/access/useAccess'
 import DocArithmetic from 'ui-shared/components/doc-import/DocArithmetic.vue'
 import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
+import { readFromHint } from 'ui-shared/composables/useDocImport'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
 import { useAppStore } from '../store/app.store'
 
@@ -269,9 +270,10 @@ const analysisLines = computed((): AnalysisLine[] => {
     matched: per[i]?.matched ?? !!l.productId,
     product: l.productName || (per[i]?.candidateNew?.name ? `${t('files.reconcile.willCreate')}: ${per[i].candidateNew.name}` : '—'),
     qty: l.quantity,
-    price: l.unitPrice ?? (seesCosts.value ? l.unitCost : null) ?? null,
+    price: l.unitPrice ?? (seesCosts.value ? l.printedPrice : null) ?? null,
   }))
 })
+const showsPrices = computed(() => analysisLines.value.some(l => l.price != null))
 const unmatchedCount = computed(() => analysisLines.value.filter((l: any) => !l.matched).length)
 
 function outcomeColor(o: string) {
