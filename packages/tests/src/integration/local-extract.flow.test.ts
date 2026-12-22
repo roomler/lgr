@@ -3,8 +3,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { config } from 'config'
-import { localTools, extractLocally, resetLocalTools } from 'services/biz/doc-import/local-extract'
+import { answersItsVersion, localTools, extractLocally, resetLocalTools } from 'services/biz/doc-import/local-extract'
 import { ocrExtract } from 'services/biz/doc-import/ocr-client'
+import { captureRejection } from '../helpers/capture-rejection.js'
 import { extractPdf } from '../../../ocr-server/src/extract.js'
 
 /**
@@ -106,19 +107,10 @@ describe('a master reads its own PDFs (FR-20.88)', () => {
     }, 60_000)
   }
 
-  it('programs that start and say nothing are no tools (a library missing on Windows)', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'lgr-mute-'))
-    const named = process.env.LGR_PDF_TOOLS_DIR
-    try {
-      // Not programs at all: what the system says of them is an error, never a version.
-      for (const n of ['pdftotext', 'pdftoppm', 'pdfinfo', 'tesseract']) writeFileSync(join(dir, process.platform === 'win32' ? `${n}.exe` : n), '', { mode: 0o755 })
-      process.env.LGR_PDF_TOOLS_DIR = dir
-      expect(await localTools()).toBeNull()
-    } finally {
-      if (named === undefined) delete process.env.LGR_PDF_TOOLS_DIR
-      else process.env.LGR_PDF_TOOLS_DIR = named
-      rmSync(dir, { recursive: true, force: true })
-    }
+  it('a program that starts, fails and names no version is no tool (a library missing on Windows)', async () => {
+    const mute = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'hostname.exe') : 'false'
+    expect(await captureRejection(answersItsVersion(mute))).toBeInstanceOf(Error)
+    expect(await captureRejection(answersItsVersion(join(tmpdir(), 'no-such-program')))).toBeInstanceOf(Error)
   })
 
   it('no tools: the reader answers null, so the master relays', async () => {

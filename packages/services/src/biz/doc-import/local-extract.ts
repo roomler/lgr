@@ -47,6 +47,16 @@ function tool(dir: string | undefined, name: string): string {
   return exe
 }
 
+/**
+ * poppler prints its version on stderr and may exit non-zero for -v. A failure without one is no answer:
+ * on Windows a program whose library is missing starts, says nothing and exits.
+ */
+export async function answersItsVersion(program: string): Promise<void> {
+  await run(program, ['-v'], 10_000).catch((e: any) => {
+    if (!/version/i.test(String(e?.stderr))) throw e
+  })
+}
+
 let cached: { at: number; tools: LocalTools | null } | null = null
 const CACHE_MS = 10 * 60_000
 
@@ -60,13 +70,7 @@ export async function localTools(): Promise<LocalTools | null> {
   const tools: LocalTools = { pdftotext: tool(dir, 'pdftotext'), pdftoppm: tool(dir, 'pdftoppm'), pdfinfo: tool(dir, 'pdfinfo'), tesseract: tool(dir, 'tesseract') }
   let found: LocalTools | null = null
   try {
-    // poppler prints its version on stderr and may exit non-zero for -v. No version is no answer: on
-    // Windows a program whose library is missing starts, says nothing and exits.
-    for (const t of [tools.pdftotext, tools.pdftoppm, tools.pdfinfo]) {
-      await run(t, ['-v'], 10_000).catch((e: any) => {
-        if (!/version/i.test(String(e?.stderr))) throw e
-      })
-    }
+    for (const t of [tools.pdftotext, tools.pdftoppm, tools.pdfinfo]) await answersItsVersion(t)
     const langs = await run(tools.tesseract, ['--list-langs'], 10_000)
     if (/^bul$/m.test(langs)) found = tools
   } catch {
