@@ -188,16 +188,16 @@ const RAW_WRITE_SITES: Record<string, { count: number; why: string }> = {
     why: 'the re-seed\'s flip (FR-20.71), in its transaction: the mirror_state row whose chain it ends',
   },
   'services/src/biz/replication/reconcile.ts': {
-    count: 3,
-    why: 'the reconcile on global (FR-20.70): the mirror_state row that follows it (where the master stood, and when the copy got there)',
+    count: 5,
+    why: 'the reconcile on global (FR-20.70): the mirror_state row that follows it (where the master stood, and when the copy got there), and the ask of an administrator and its start (B32)',
   },
   'services/src/biz/replication/dead-letters.ts': {
     count: 3,
     why: 'global\'s node state (FR-20.65, P3-2c): the mirror\'s set-aside documents, recorded and resolved in the apply\'s transaction, and re-asked for',
   },
   'services/src/biz/replication/apply.ts': {
-    count: 6,
-    why: 'THE mirror applier on global (FR-20.65): writes a master-homed org\'s documents past the home guard by design, only after the isolation checks (FR-20.66); one is mirror_state (a refusal from a sender registered for the org; P3-7f took out the reconcile_required write); one is the sender\'s own registry row (`nodes`, global\'s node state, no org\'s data), which counts a refusal from a sender that is not (#1262); two are bornMembership (FR-20.42, B29): global\'s copy of a membership the org\'s server acknowledged it made for a person who joined, $setOnInsert only from global\'s own rows, and the operator code that acknowledgement names, on that copy only while it has none; one is linkHeld (B40): the copy of a membership its server made before B29, naming no person, linked to the person of a join whose invitation named that membership (`existingMember`), only while it names none; one is the person on a copy a page newly links (B40, `membership`): global\'s own person\'s address and names, set on that one membership copy in the page\'s transaction, only when the page brings a link the copy did not hold and a join global recorded sanctions it, the address only when no other membership of the org has it',
+    count: 7,
+    why: 'THE mirror applier on global (FR-20.65): one is mirror_blobs, global\'s node state (B32): a file a page names is on its way out no more, in the page\'s transaction; writes a master-homed org\'s documents past the home guard by design, only after the isolation checks (FR-20.66); one is mirror_state (a refusal from a sender registered for the org; P3-7f took out the reconcile_required write); one is the sender\'s own registry row (`nodes`, global\'s node state, no org\'s data), which counts a refusal from a sender that is not (#1262); two are bornMembership (FR-20.42, B29): global\'s copy of a membership the org\'s server acknowledged it made for a person who joined, $setOnInsert only from global\'s own rows, and the operator code that acknowledgement names, on that copy only while it has none; one is linkHeld (B40): the copy of a membership its server made before B29, naming no person, linked to the person of a join whose invitation named that membership (`existingMember`), only while it names none; one is the person on a copy a page newly links (B40, `membership`): global\'s own person\'s address and names, set on that one membership copy in the page\'s transaction, only when the page brings a link the copy did not hold and a join global recorded sanctions it, the address only when no other membership of the org has it',
   },
   'services/src/biz/cash-register/copy-org.ts': {
     count: 3,

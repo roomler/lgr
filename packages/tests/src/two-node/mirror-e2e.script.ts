@@ -9,6 +9,12 @@
  * the bulk socket is paced (FR-20.52, FR-20.68, P3-2c).
  *
  *   bun packages/tests/src/two-node/mirror-e2e.script.ts
+ *   bun packages/tests/src/two-node/mirror-e2e.script.ts --sweep
+ *
+ * `--sweep` (B32) goes no further than the files' arrival, then: a file whose document the shop deletes is marked,
+ * and goes once its mark is thirty days old (the script ages the mark; global runs with `MIRROR_FILES_SWEEP=remove`
+ * and a pass every 3 s); and a copy that differs from the server is made equal by a reconcile its administrator
+ * asks for on global. About two minutes more, most of it the server's one tick a minute.
  *
  * Needs: `cargo build` (packages/server), `bun run build` + `bun run build:server` (dist/lgr-server).
  * The master's mongod is mongodb-memory-server's cached one unless LGR_SERVER_MONGOD names another.
@@ -39,6 +45,7 @@ const MONGOD = process.env.LGR_SERVER_MONGOD ?? (await MongoBinary.getPath())
 const DATA = process.env.MIRROR_E2E_DATA ?? join(process.env.TEMP ?? '/tmp', 'lgrm2e')
 const SCRATCH = join(process.env.TEMP ?? '/tmp', `lgr-mirror-e2e-${randomBytes(3).toString('hex')}`)
 const MONGOD_PORT = 27236
+const SWEEP = process.argv.includes('--sweep')
 
 let failed = 0
 const check = (label: string, ok: boolean, detail = '') => {
@@ -89,6 +96,7 @@ Object.assign(globalEnv, {
   SHADOW_SALES_CHECK_INTERVAL_MS: '0',
   DESKTOP_REAPER_INTERVAL_MS: '0',
   NODE_REAPER_INTERVAL_MS: '0',
+  ...(SWEEP ? { MIRROR_FILES_SWEEP: 'remove', MIRROR_FILES_SWEEP_INTERVAL_MS: '3000' } : {}),
 })
 const globalProc = Bun.spawn(['bun', 'src/unified.ts'], { cwd: join(REPO, 'packages', 'api'), env: globalEnv, stdout: 'pipe', stderr: 'pipe' })
 let globalLog = ''
@@ -114,6 +122,9 @@ const cli = async (...args: string[]) => {
   return { code: await p.exited, out: (out + err).trim() }
 }
 const supStatus = async () => { try { return JSON.parse((await cli('status', '--json')).out) } catch { return null } }
+
+/** `--sweep` ends here: its checks are done, the rest of the script is another run's. */
+class SweepDone extends Error {}
 
 let master: InstanceType<typeof mongoose.mongo.MongoClient> | null = null
 try {
@@ -167,7 +178,7 @@ try {
     const out: Record<string, Record<string, string>> = {}
     for (const e of Object.values(REPLICATION_META)) {
       if ((e.class !== 'R' && e.class !== 'S') || !e.orgPath) continue
-      const docs = await db.collection(e.collection).find(e.orgPath === '_id' ? { _id: orgId } : { orgId }, { promoteValues: false }).toArray()
+      const docs = await db.collection(e.collection).find(e.orgPath === '_id' ? { _id: orgId } : { orgId }, { promoteValues: false }).sort({ _id: 1 }).toArray() // by id: a row put back later stands elsewhere on the copy
       if (docs.length) out[e.collection] = Object.fromEntries(docs.map((d: any) => [idKey(d._id), createHash('sha256').update(BSON.serialize(homePart(d, e))).digest('hex')]))
     }
     return out
@@ -181,6 +192,10 @@ try {
       const head = await headOf()
       return head > 0 && (await mirrorAt()) >= head && (await equal())
     }, ms, 1500)
+    if (!ok) {
+      const [a, b] = [await digest(mdb), await digest(mongoose.connection.db)]
+      for (const c of new Set([...Object.keys(a), ...Object.keys(b)])) for (const id of new Set([...Object.keys(a[c] ?? {}), ...Object.keys(b[c] ?? {})])) if (a[c]?.[id] !== b[c]?.[id]) console.log(`INFO  differs: ${c} ${id} (${!a[c]?.[id] ? 'only on the copy' : !b[c]?.[id] ? 'only on the server' : 'other content'})`)
+    }
     check(label, !!ok, `journal head ${await headOf()}, mirror ${await mirrorAt()}, contacts master ${await mdb.collection('contacts').countDocuments({ orgId })} / mirror ${await mongoose.connection.db!.collection('contacts').countDocuments({ orgId })}`)
     return !!ok
   }
@@ -234,6 +249,41 @@ try {
   check('…and opens on global, read by its content', got.status === 200 && Buffer.compare(Buffer.from(got.bytes), Buffer.from(large)) === 0, `${got.status}, ${got.bytes.length} bytes`)
   const files = (await supStatus())?.uplink?.bulk?.replication?.[String(orgId)]?.files
   check('`lgr-server status` shows the org\'s files', files?.on === true && files?.held >= 2, JSON.stringify(files))
+
+  if (SWEEP) {
+    // ── B32: a file no row names any more, and a reconcile asked for by hand ───────────────────────
+    const gdb = mongoose.connection.db!
+    const doomed = randomBytes(25_000)
+    const doomedId = await putFile('doomed.pdf', doomed)
+    check('a file to be deleted arrives', !!(await until(() => heldOnGlobal(doomed), 120_000, 1500)))
+    await mdb.collection('docfiles').deleteOne({ _id: doomedId })
+    await caughtUp('its document, deleted on the server, goes from the copy')
+    const markOf = async () => (await gdb.collection('mirror_blobs').findOne({ orgId, sha256: sha(doomed) }))?.unnamedSince
+    check('a pass marks the file', !!(await until(markOf, 60_000)))
+    await Bun.sleep(8000)
+    check('…and later passes leave it: thirty days are not over', await heldOnGlobal(doomed))
+    await gdb.collection('mirror_blobs').updateOne({ orgId, sha256: sha(doomed) }, { $set: { unnamedSince: new Date(Date.now() - 31 * 24 * 3600_000) } })
+    const wentAway = await until(async () => !(await gdb.collection('mirror_blobs').findOne({ orgId, sha256: sha(doomed) })), 60_000)
+    check('thirty days old, it goes, record and bytes', !!wentAway && !(await Bun.file(join(GLOBAL_UPLOADS, String(orgId), 'blobs', sha(doomed))).exists()))
+    check('the files rows still name are there', (await heldOnGlobal(small)) && (await heldOnGlobal(large)))
+    const swept = (await (await onGlobal('/nodes/mirror')).json() as any)?.mirror?.sweep
+    check('the Servers card reads what went', swept?.lastRemoved?.files === 1, JSON.stringify(swept))
+
+    const one: any = await mdb.collection('contacts').findOne({ orgId })
+    await gdb.collection('contacts').deleteOne({ _id: one._id })
+    await gdb.collection('contacts').insertOne({ ...contact(9000), companyName: 'Only on the copy' })
+    check('the copy differs from the server', !(await equal()))
+    const asked = await onGlobal('/nodes/mirror/reconcile', { method: 'POST' })
+    check('the administrator asks for a reconcile', asked.status === 200, String(asked.status))
+    const again = await onGlobal('/nodes/mirror/reconcile', { method: 'POST' })
+    check('…once', again.status === 409, String(again.status))
+    const rec = await until(async () => { const m = (await (await onGlobal('/nodes/mirror')).json() as any)?.mirror; return m?.reconcile?.byHand && m.reconcile.doneAt ? m.reconcile : false }, 240_000, 2000)
+    check('the server starts it and the copy is reconciled', !!rec, JSON.stringify(rec))
+    await caughtUp('the copy is the server\'s again, document for document')
+    const alarms = (await gdb.collection('mirror_state').findOne({ orgId }))?.alarms ?? []
+    check('global raised no alarm', !alarms.length, JSON.stringify(alarms))
+    throw new SweepDone()
+  }
 
   // Records only: the master is welcomed again, and sends no new file.
   const off = await onGlobal('/nodes/mirror', { method: 'PUT', body: JSON.stringify({ files: false }) })
@@ -301,10 +351,12 @@ try {
   const st: any = await mongoose.connection.db!.collection('mirror_state').findOne({ orgId })
   check('global raised no alarm', !(st?.alarms ?? []).length, JSON.stringify(st?.alarms ?? []))
 } catch (e) {
-  failed++
-  console.log(`FAIL  ${e instanceof Error ? e.message : String(e)}`)
-  console.log(globalLog.slice(-2000))
-  console.log(supLog.slice(-3000))
+  if (!(e instanceof SweepDone)) {
+    failed++
+    console.log(`FAIL  ${e instanceof Error ? e.message : String(e)}`)
+    console.log(globalLog.slice(-2000))
+    console.log(supLog.slice(-3000))
+  }
 } finally {
   if (sup) {
     await cli('stop')

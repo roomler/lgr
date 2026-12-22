@@ -16,7 +16,8 @@
  * - **Read by content only** (`mirroredBlobFile`): global never opens a mirrored org's file where its
  *   row says. The row's path is the master's to choose.
  *
- * Files land at `<UPLOAD_DIR>/<orgId>/blobs/`, a directory no writer of the org's own uses.
+ * Files land at `<UPLOAD_DIR>/<orgId>/blobs/`, a directory no writer of the org's own uses. One that no row
+ * names any more goes only through `mirror-sweep.ts`.
  */
 import { createHash } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
@@ -89,13 +90,13 @@ export function blobPath(orgId: string, sha256: string): string {
   return join(blobDir(orgId), sha256)
 }
 
-const partPath = (orgId: string, sha256: string) => `${blobPath(orgId, sha256)}.part`
-const sizeOf = async (path: string) => (await stat(path).catch(() => null))?.size ?? null
+export const partPath = (orgId: string, sha256: string) => `${blobPath(orgId, sha256)}.part`
+export const sizeOf = async (path: string) => (await stat(path).catch(() => null))?.size ?? null
 
 const locks = new Map<string, Promise<unknown>>()
 
 /** One writer per file in this process; across processes the conditional updates decide. */
-async function serially<T>(key: string, fn: () => Promise<T>): Promise<T> {
+export async function serially<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const before = locks.get(key) ?? Promise.resolve()
   const run = before.catch(() => {}).then(fn)
   const tail = run.catch(() => {})
@@ -137,6 +138,8 @@ interface Referenced {
   size?: number
   /** The stored paths the mirror's rows give it: where global's own copy from before a move may be. */
   paths: string[]
+  /** The rows that name it (B32): kept on its record from the start (`MirrorBlob.namedBy`). */
+  ids: unknown[]
 }
 
 /**
@@ -150,18 +153,19 @@ export async function referencedBlobs(orgId: string): Promise<Map<string, Refere
     ArchiveUnit.find({ orgId, sha256: { $type: 'string' } }, { sha256: 1, bytes: 1, path: 1 }).lean(),
   ])
   const out = new Map<string, Referenced>()
-  const add = (sha: unknown, size: unknown, path: unknown) => {
+  const add = (id: unknown, sha: unknown, size: unknown, path: unknown) => {
     if (typeof sha !== 'string' || !SHA256_HEX.test(sha)) return
-    const e = out.get(sha) ?? { paths: [] }
+    const e = out.get(sha) ?? { paths: [], ids: [] }
+    e.ids.push(id)
     if (e.size === undefined && typeof size === 'number' && Number.isSafeInteger(size) && size >= 0) e.size = size
     if (typeof path === 'string' && path) e.paths.push(path)
     out.set(sha, e)
   }
   const archived = new Set((docs as any[]).filter(d => d.archived).map(d => d.currentChecksum))
-  for (const d of docs as any[]) if (!d.archived) add(d.currentChecksum, d.size, d.currentPath)
+  for (const d of docs as any[]) if (!d.archived) add(d._id, d.currentChecksum, d.size, d.currentPath)
   // The File row of a document now in an archive names bytes the master no longer has loose.
-  for (const f of files as any[]) if (!archived.has(f.sha256) || out.has(f.sha256)) add(f.sha256, f.size, f.storagePath)
-  for (const u of units as any[]) add(u.sha256, u.bytes, u.path)
+  for (const f of files as any[]) if (!archived.has(f.sha256) || out.has(f.sha256)) add(f._id, f.sha256, f.size, f.storagePath)
+  for (const u of units as any[]) add(u._id, u.sha256, u.bytes, u.path)
   return out
 }
 
@@ -190,7 +194,7 @@ async function placeCopy(src: string, dest: string): Promise<void> {
  * (`resolveStored` with the org), and only bytes that hash to the row's content are taken, so what is
  * served afterwards is exactly the content the row names, never some other file.
  */
-async function adopt(orgId: string, sha256: string, paths: readonly string[], budget: { files: number; bytes: number }): Promise<'adopted' | 'none' | 'later'> {
+async function adopt(orgId: string, sha256: string, paths: readonly string[], budget: { files: number; bytes: number }, ids: readonly unknown[] = []): Promise<'adopted' | 'none' | 'later'> {
   const blobs = blobDir(orgId)
   for (const p of new Set(paths)) {
     let src: string
@@ -211,9 +215,11 @@ async function adopt(orgId: string, sha256: string, paths: readonly string[], bu
     await placeCopy(src, blobPath(orgId, sha256))
     await MirrorBlob.updateOne(
       { orgId, sha256 },
-      { $set: { state: 'ok', size: s.size, offset: s.size, source: 'local', completedAt: new Date() }, $unset: { retryAt: '', lastError: '', nodeId: '' }, $setOnInsert: { failures: 0 } },
+      { $set: { state: 'ok', size: s.size, offset: s.size, source: 'local', completedAt: new Date() }, $unset: { retryAt: '', lastError: '', nodeId: '' }, $setOnInsert: { failures: 0, ...(ids.length ? { namedBy: ids } : {}) } },
       { upsert: true },
     )
+    // B32: another process's sweep may have taken the file between the copy and its record.
+    if ((await sizeOf(blobPath(orgId, sha256))) === null) await placeCopy(src, blobPath(orgId, sha256))
     await unlink(partPath(orgId, sha256)).catch(() => {})
     return 'adopted'
   }
@@ -249,6 +255,9 @@ export async function wantBlobs(nodeId: string, orgId: string, now = new Date())
 
   const referenced = await referencedBlobs(orgId)
   const held = new Map((await MirrorBlob.find({ orgId }).lean()).map((r: any) => [r.sha256, r]))
+  // B32: a content a row names again is no longer on its way out: its grace starts over (`mirror-sweep.ts`).
+  const back = [...held.values()].filter((r: any) => r.unnamedSince && referenced.has(r.sha256)).map((r: any) => r._id)
+  if (back.length) await MirrorBlob.updateMany({ _id: { $in: back }, orgId }, { $unset: { unnamedSince: '' } })
   const budget = { ...ADOPT_PER_ASK }
   const want: WantItem[] = []
   const created: Array<{ sha256: string; size?: number }> = []
@@ -262,7 +271,8 @@ export async function wantBlobs(nodeId: string, orgId: string, now = new Date())
     if (r?.retryAt && new Date(r.retryAt) > now) continue
     const ref = referenced.get(sha256)!
     if (r?.state !== 'partial') {
-      const taken = await adopt(orgId, sha256, ref.paths, budget)
+      // In the file's turn: the sweep's removal of it (`mirror-sweep.ts`) goes wholly before or wholly after.
+      const taken = await serially(`${orgId}:${sha256}`, () => adopt(orgId, sha256, ref.paths, budget, ref.ids))
       if (taken === 'adopted') {
         adopted++
         continue
@@ -299,7 +309,7 @@ export async function wantBlobs(nodeId: string, orgId: string, now = new Date())
     await MirrorBlob.bulkWrite(created.filter(c => want.some(w => w.sha256 === c.sha256)).map(c => ({
       updateOne: {
         filter: { orgId, sha256: c.sha256 },
-        update: { $setOnInsert: { state: 'wanted', offset: 0, failures: 0, ...(c.size !== undefined ? { size: c.size } : {}) } },
+        update: { $setOnInsert: { state: 'wanted', offset: 0, failures: 0, namedBy: referenced.get(c.sha256)!.ids, ...(c.size !== undefined ? { size: c.size } : {}) } },
         upsert: true,
       },
     })) as any)

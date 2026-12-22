@@ -134,7 +134,12 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   copy's reconcile is done** (B41, `move/kept-sales.service.ts`): before that, the copy may still hold
   what the reconcile deletes, and the server would book it.
 
-- Not yet: the reconcile on demand, and after the journal's tombstones are pruned (nothing prunes them).
+- **On demand** (B32, #1101): the org's administrator asks on the Servers card (`askReconcile`, 409 with its reason while
+  the org moves, a reconcile runs, pages are refused or the server went back); the server finds the ask within a
+  minute (`GET /reconcile/asked`), starts it (`/reconcile/start`), journals its own documents again and then the ids
+  of the copy it does not hold. The journal epoch stays. An ask no server took in a day lapses (`ASK_LAPSES_MS`).
+
+- Not yet: a reconcile after the journal's tombstones are pruned (nothing prunes them).
   ⚠ A kept sale also holds a move back (the copy then differs from the server, and P3-6c waits on a
   mismatch); with the server's complete ids it ends it at once (above). Bringing it onto the server is
   the server's import of lgrai.app's kept sales (`/reconcile/kept-sales`), not built yet.
@@ -180,3 +185,29 @@ row's path is the master's to choose.
 - ⚠ Global writing its own part of a mirrored org passes `{ timestamps: false }`. Mongoose would
   otherwise set `updatedAt`, which is the home's field, and the mirror would differ from the home
   until the master next sends the org. The e2e's digest caught it.
+
+## The files no row names any more (B32, #1101)
+
+- ⚠ **`mirror-sweep.ts` is the only code that removes a mirrored org's file**, and only from `blobs/`. It reports
+  and removes nothing unless `MIRROR_FILES_SWEEP=remove`. What it would remove: the log line `Mirror sweep: report
+  only` per org, `mirror_state.filesSweep`, and the Servers card.
+
+- ⚠ **A field that names a file is found from the schemas** (`mirror-file-names.ts`): a content is a string field
+  called `sha256` or `…Checksum`, a row is a `ref` to `File`, `DocFile` or `ArchiveUnit`. A new field under another
+  name fails `unit/mirror-file-names.test.ts`: rename it, or say there what it holds.
+
+- ⚠ **The removal's transaction writes `mirror_state` first**, the row every page writes: without that write a page
+  naming the file again could commit beside the removal. It reads the holds and every name again inside.
+
+- ⚠ **A pass cannot tell that a file was named and unnamed since the one before**, so the page that names it ends its
+  way out and records who named it (`apply.ts#filesNamed`). A new way for documents to reach the copy does the same.
+
+- ⚠ `MirrorBlob.namedBy` never loses an id: the row that gives it (an invoice's attachment) may be set aside while a
+  pass looks, and once dropped nothing says which file the id means.
+
+- ⚠ **Before `remove` is set, read `unknownIds`** in each org's report: ids a row gives for a file whose own row is
+  gone and that no record knows. Such a file may be among those that would go.
+
+- ⚠ A content it cannot read holds the whole org (`held: unreadable`, with the row in `detail`): repair the row on the
+  org's server, never the check. A file row without a content holds nothing and is counted (`hashless`): the mirror
+  asks for and serves files by content only.

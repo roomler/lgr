@@ -47,10 +47,11 @@ import { logger } from '../../logger/logger.js'
 import { validateStored } from '../files/stored-path.js'
 import { DEAD_MAX, dueForResend, recordSetAside, resolveWritten, type SetAside } from './dead-letters.js'
 import { ISSUED_SALE_FIELDS, issuedSale } from './issued-sales.js'
+import { namesOf } from './mirror-file-names.js'
 import { namedBySale, STORES, storesNamedBySales } from './named-by-sales.js'
 import { mirrorPipeline } from './project.js'
 import { sanctioningJoin } from './sanctioned.js'
-import { PAGE_DOCS, chainHash, decodeDoc, decodePage, idKey, metaOf, type Page, type PageRow } from './pages.js'
+import { BSON, PAGE_DOCS, chainHash, decodeDoc, decodePage, idKey, metaOf, type Page, type PageRow } from './pages.js'
 
 type ClientSession = mongo.ClientSession
 type Db = mongo.Db
@@ -414,6 +415,24 @@ export async function bornMembership(db: Db, join: BornJoin, { operatorCode, now
   })
 }
 
+/**
+ * B32: a page names files. Those already here are on their way out no more, and keep who named them: a row that
+ * goes before the next pass of the sweep, whose id another row still holds, would otherwise be forgotten.
+ */
+async function filesNamed(db: Db, session: ClientSession, orgId: ObjectId, docs: Array<{ coll: string; doc: Record<string, any> }>, now: Date): Promise<void> {
+  const ops: any[] = []
+  const given = new Set<string>()
+  for (const { coll, doc } of docs) {
+    const { contents, ids, isRow } = namesOf(coll, doc)
+    for (const id of ids) given.add(id)
+    if (contents.length) ops.push({ updateMany: { filter: { orgId, sha256: { $in: contents } }, update: { $unset: { unnamedSince: '' }, $set: { updatedAt: now }, ...(isRow ? { $addToSet: { namedBy: doc._id } } : {}) } } })
+  }
+  // By the id of a row that is gone: only a file on its way out is touched.
+  if (given.size) ops.push({ updateMany: { filter: { orgId, namedBy: { $in: [...given].map(oidOf) }, unnamedSince: { $exists: true } }, update: { $unset: { unnamedSince: '' }, $set: { updatedAt: now } } } })
+  if (ops.length) await db.collection<any>('mirror_blobs').bulkWrite(ops, { session, ordered: false })
+}
+const oidOf = (id: string) => new BSON.ObjectId(id)
+
 async function where(db: Db, orgId: ObjectId): Promise<{ watermark: number; chainHash: string }> {
   const st = await db.collection<any>(MIRROR).findOne({ orgId }, { projection: { watermark: 1, chainHash: 1 } })
   return { watermark: st?.watermark ?? 0, chainHash: st?.chainHash ?? '' }
@@ -660,6 +679,7 @@ export async function applyPage(client: MongoClient, db: Db, input: Uint8Array |
                 throw e
               }
             }
+            await filesNamed(db, session, page.orgId, prepared.flatMap(p => (p.doc && !setAside.has(rowKey(p)) ? [{ coll: p.row.coll, doc: p.doc }] : [])), new Date())
             // P3-2c: what this page sets aside, and what it wrote that had been.
             if (setAside.size) freshAside = await recordSetAside(db, session, page.orgId, page.nodeId, { fromSeq: page.fromSeq, toSeq: page.toSeq, journalEpoch: page.journalEpoch }, [...setAside.values()], now)
             await resolveWritten(db, session, page.orgId, prepared.filter(p => !setAside.has(rowKey(p)) && !keptKeys.has(rowKey(p))).map(p => ({ coll: p.row.coll, id: p.row.id })), now)

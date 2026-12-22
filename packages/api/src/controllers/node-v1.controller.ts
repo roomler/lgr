@@ -22,7 +22,7 @@ import { keptSalesFor } from 'services/biz/move/kept-sales.service'
 import { SALE_COLLECTIONS, SALE_IDS_MAX } from 'services/biz/move/sale-ids'
 import { legalSeriesOf } from 'services/biz/move/promote.service'
 import { FENCED_CHUNK, fencedExportStatus, receiveFencedChunk } from 'services/biz/move/fenced-export.service'
-import { ReconcileRefused, mirrorIdsFor, reconcileReported } from 'services/biz/replication/reconcile'
+import { ReconcileRefused, asksFor, mirrorIdsFor, reconcileReported, reconcileStarted } from 'services/biz/replication/reconcile'
 import { BSON } from 'services/biz/replication/pages'
 import { countTraffic, nodeRouteName } from 'services/biz/node/node-traffic'
 import { relinkNode, rewelcomeNode } from '../websocket/uplink.js'
@@ -673,18 +673,33 @@ export const nodeV1Controller = new Elysia({ prefix: '/node/v1' })
     }
   })
 
-  /** The home journaled every id again; its journal stood at `head`. The copy is reconciled once its watermark gets there. */
+  /** B32: the reconciles the administrators of this server's orgs asked for by hand, and the start of one. */
+  .get('/reconcile/asked', async ({ node }: any) => ({ asks: await asksFor(node) }))
   .post(
-    '/reconcile/done',
+    '/reconcile/start',
     async ({ node, body, status }: any) => {
       try {
-        return await reconcileReported(node, body.orgId, { journalEpoch: body.journalEpoch, head: body.head, asked: body.asked })
+        return await reconcileStarted(node, body.orgId, { ask: body.ask, journalEpoch: body.journalEpoch })
       } catch (e) {
         if (e instanceof ReconcileRefused) return status(e.status, { code: e.code, message: e.message })
         throw e
       }
     },
-    { body: t.Object({ orgId: t.String({ maxLength: 24 }), journalEpoch: t.Integer({ minimum: 1 }), head: t.Integer({ minimum: 0 }), asked: t.Integer({ minimum: 0 }) }) },
+    { body: t.Object({ orgId: t.String({ maxLength: 24 }), ask: t.String({ maxLength: 64 }), journalEpoch: t.Integer({ minimum: 1 }) }) },
+  )
+
+  /** The home journaled every id again; its journal stood at `head`. The copy is reconciled once its watermark gets there. */
+  .post(
+    '/reconcile/done',
+    async ({ node, body, status }: any) => {
+      try {
+        return await reconcileReported(node, body.orgId, { journalEpoch: body.journalEpoch, head: body.head, asked: body.asked, ...(body.ask !== undefined ? { ask: body.ask } : {}) })
+      } catch (e) {
+        if (e instanceof ReconcileRefused) return status(e.status, { code: e.code, message: e.message })
+        throw e
+      }
+    },
+    { body: t.Object({ orgId: t.String({ maxLength: 24 }), journalEpoch: t.Integer({ minimum: 1 }), head: t.Integer({ minimum: 0 }), asked: t.Integer({ minimum: 0 }), ask: t.Optional(t.String({ maxLength: 64 })) }) },
   )
 
   /**

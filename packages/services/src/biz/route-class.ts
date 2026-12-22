@@ -55,6 +55,8 @@ export const GLOBAL_STATE_WRITES: ReadonlySet<string> = new Set([
   // FR-20.69 (P3-3): whether the org's files travel to the mirror, global's part of the org
   // (`settings.node`, which no page overwrites).
   'PUT /api/org/:orgId/nodes/mirror',
+  // B32: asking the org's server to make lgrai.app's copy equal to it again, global's record of the ask.
+  'POST /api/org/:orgId/nodes/mirror/reconcile',
   // FR-20.79 (P3-6a): global's record of a move and the org's home. The abort is exactly for an org
   // that is frozen, which the home gate would otherwise refuse.
   'POST /api/org/:orgId/moves/',

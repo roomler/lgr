@@ -216,7 +216,7 @@ describe('the requests the client asks', () => {
   it('what it cannot ask in the field is named with its reason, and is not also asked', () => {
     expect(Object.keys(NOT_ASKED).sort()).toEqual([
       'blob-unavailable', 'credential-seal', 'credentials-up', 'desktop-release', 'enroll', 'fenced-export', 'health', 'hello', 'idp-redeem', 'member-joins-ack', 'moves-bundle', 'moves-copied-live', 'moves-drained',
-      'moves-failed', 'moves-files', 'ping', 'self-delete', 'server-release', 'server-release-file', 'token', 'tunnel',
+      'moves-failed', 'moves-files', 'ping', 'reconcile-asked', 'self-delete', 'server-release', 'server-release-file', 'token', 'tunnel',
     ])
     for (const [name, why] of Object.entries(NOT_ASKED)) { expect(FIELD_REQUESTS as readonly string[]).not.toContain(name); expect(why.length).toBeGreaterThan(10) }
   })
@@ -338,7 +338,7 @@ describe('the lists are the API: every route and every frame is asked or named, 
     'GET /moves/:id/fenced-export': ['fenced-export'], 'PUT /moves/:id/fenced-export': ['fenced-export'], 'GET /moves/:id/:part': ['moves-bundle', 'moves-files'],
     'POST /moves/:id/copied': ['moves-copied', 'moves-copied-live'], 'POST /moves/:id/drained': ['moves-drained'], 'POST /moves/:id/failed': ['moves-failed'],
     'GET /legal-series': ['legal-series'], 'GET /org-home': ['org-home'], 'POST /old-copy-removed': ['old-copy-removed'], 'POST /org-state': ['org-state'],
-    'GET /reconcile/ids': ['reconcile-ids'], 'POST /reconcile/done': ['reconcile-done'], 'POST /reconcile/kept-sales': ['reconcile-kept-sales'], 'GET /self': ['self'], 'DELETE /self': ['self-delete'],
+    'GET /reconcile/ids': ['reconcile-ids'], 'GET /reconcile/asked': ['reconcile-asked'], 'POST /reconcile/start': ['reconcile-start'], 'POST /reconcile/done': ['reconcile-done'], 'POST /reconcile/kept-sales': ['reconcile-kept-sales'], 'GET /self': ['self'], 'DELETE /self': ['self-delete'],
   }
   /** Each frame the node socket takes from a node (a text frame by its `t`, a binary one by its kind), and the name in the lists. */
   const FRAMES: Record<string, string> = {
@@ -495,8 +495,8 @@ describe('every read of the client looks for b in its answer', () => {
   const answerOf = async (id: string, json: unknown, n: 'a' | 'b') => httpProbes(ctxB, async () => ({ status: 200, json }), sentOf()).find(p => p.id === id)!.ask(n)
   const shown = { extra: { deep: [{ here: 'x', there: ID_B }] } }
 
-  it('there are 19 of them over HTTP, each asked below', () => {
-    expect(ids.length).toBe(19)
+  it('there are 20 of them over HTTP, each asked below', () => {
+    expect(ids.length).toBe(20)
   })
 
   for (const id of ids) {

@@ -39,6 +39,13 @@ export interface IMirrorBlob {
   /** Not asked for again before this (a file the master cannot read, a transfer that keeps failing). */
   retryAt?: Date
   completedAt?: Date
+  /**
+   * B32 (`mirror-sweep.ts`): since when no row of the org names this content, as a pass first found it. A pass that
+   * finds it named again, the page that names it, or the master's next ask takes this away, and the grace starts over.
+   */
+  unnamedSince?: Date
+  /** Every row (`File`, `DocFile`, `ArchiveUnit`) ever seen to name it: what a row holding only an id means by it. */
+  namedBy?: Types.ObjectId[]
   updatedAt: Date
 }
 
@@ -55,11 +62,15 @@ const mirrorBlobSchema = new Schema<IMirrorBlob>(
     lastError: { reason: String, at: Date, detail: String },
     retryAt: Date,
     completedAt: Date,
+    unnamedSince: Date,
+    namedBy: { type: [Schema.Types.ObjectId], default: undefined },
   },
   { timestamps: { createdAt: false, updatedAt: true }, collection: 'mirror_blobs' },
 )
 mirrorBlobSchema.index({ orgId: 1, sha256: 1 }, { unique: true })
 mirrorBlobSchema.index({ orgId: 1, state: 1 })
+// A page that gives a file's id looks for it among the files on their way out only (`filesNamed`).
+mirrorBlobSchema.index({ orgId: 1, namedBy: 1 }, { partialFilterExpression: { unnamedSince: { $exists: true } } })
 
 replicate(mirrorBlobSchema, { class: 'N' })
 

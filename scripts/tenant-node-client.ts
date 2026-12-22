@@ -92,7 +92,7 @@ export interface Result {
 /** Every request the client asks in the field, once naming a and once naming b: the harness holds the same list. */
 export const FIELD_REQUESTS = [
   'relay-mail', 'relay-documents', 'relay-documents-read', 'relay-vat-lookup', 'relay-invite', 'relay-invite-revoke',
-  'legal-series', 'org-home', 'old-copy-removed', 'org-state', 'reconcile-ids', 'reconcile-done', 'reconcile-kept-sales',
+  'legal-series', 'org-home', 'old-copy-removed', 'org-state', 'reconcile-ids', 'reconcile-start', 'reconcile-done', 'reconcile-kept-sales',
   'moves-list', 'moves-copied', 'self', 'identity-changes', 'credential-changes', 'member-joins',
   'page', 'blob-sync', 'blob-chunk',
 ] as const
@@ -111,6 +111,7 @@ export const NOT_ASKED: Readonly<Record<string, string>> = {
   'fenced-export': 'the lane has no promotion of b',
   'member-joins-ack': 'a join of b is made only to be read, and an acknowledgement of it would take it from its own node; no join of a waits as a control',
   'idp-redeem': 'a code is made by a person signing in, not by a node request',
+  'reconcile-asked': 'no reconcile of b is asked for in the lane; `integration/mirror-files.flow.test.ts` reads the list as another node',
   'credentials-up': 'B39: a PIN sent up for b is refused item by item in a 200 (`org_not_on_node`), which no status says; `integration/onprem-credentials.flow.test.ts` sends one as another node',
   'credential-seal': 'names no org: the seal key the cloud signs is the same for every org of a node',
   'blob-unavailable': 'no file of b waits on the mirror in the lane, and no frame answers it',
@@ -366,6 +367,8 @@ export function httpProbes(c: Ctx, send: Send, sent: Sent): Probe[] {
       },
     },
     probe('reconcile-ids', 'mirror', NOT_FOUND, o => ['GET', `/api/node/v1/reconcile/ids${q(o)}`]),
+    // An ask nobody made: past the boundary, a's is refused too (409 `not_asked`), so it writes nothing on a.
+    probe('reconcile-start', 'mirror', NOT_FOUND, o => ['POST', '/api/node/v1/reconcile/start', { orgId: o.id, ask: `tn-${c.marker}`, journalEpoch: 1 }]),
     // b's is the request that would write a reconcile record on b if it were heard. a's is refused as a count the product
     // does not take (400) after the same boundary check, so it writes nothing on a.
     probe('reconcile-done', 'mirror', NOT_FOUND, (o, n) => ['POST', '/api/node/v1/reconcile/done', { orgId: o.id, journalEpoch: 1, head: n === 'a' ? 1e300 : 0, asked: 0 }]),

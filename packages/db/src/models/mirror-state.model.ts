@@ -16,6 +16,45 @@ export interface IMirrorAlarm {
   detail?: string
 }
 
+/** B32: why no file of an org's mirror may be removed. Each has its words on the Servers card (`servers.reconcile.sweep.why`). */
+export const MIRROR_SWEEP_HOLDS = [
+  'not_mirrored', 'moving', 'no_copy', 'pages_refused', 'went_back', 'reconciling', 'documents_set_aside', 'restoring', 'backing_up', 'no_rows',
+  'changed_meanwhile', 'unreadable',
+] as const
+export type MirrorSweepHold = (typeof MIRROR_SWEEP_HOLDS)[number]
+
+/** B32: what the last pass over the org's mirrored files found, and did (`mirror-sweep.ts`). */
+export interface IMirrorFilesSweep {
+  at: Date
+  /** `report` removes nothing and says what it would. */
+  mode: 'report' | 'remove'
+  /** Why nothing may be removed now: empty when nothing stands in the way. */
+  held: MirrorSweepHold[]
+  detail?: string
+  /** The files held for the org, and their bytes. */
+  files: number
+  bytes: number
+  /** Those no row names, whatever their age, and the oldest of them. */
+  unnamed: number
+  unnamedBytes: number
+  oldest?: Date
+  /** Those past the grace: what this pass removed, or would have. */
+  due: number
+  dueBytes: number
+  removed: number
+  removedBytes: number
+  /** Files in the org's store that no record knows: counted, never removed. */
+  strays: number
+  /** File rows with a path and no content: no file here is theirs. */
+  hashless: number
+  /**
+   * Ids a row gives for a file whose own row is gone, and that no record here knows, and a few of them: such a file may
+   * be one of those that would go, or one that never came. Read it before `remove` is set.
+   */
+  unknownIds: number
+  unknownSample: string[]
+}
+
 export interface IMirrorState {
   _id: Types.ObjectId
   orgId: Types.ObjectId
@@ -52,7 +91,16 @@ export interface IMirrorState {
     doneAt?: Date
     deleted: number
     kept: Array<{ coll: string; id: string; number?: string; at: Date }>
+    /** B32: the ask of an administrator this reconcile answers; absent for one that lost history started. */
+    ask?: string
   }
+  /** B32: a reconcile the org's administrator asked for, until the server starts it (`reconcile.ts#askReconcile`). */
+  reconcileAsked?: { id: string; by: Types.ObjectId; at: Date }
+  filesSweep?: IMirrorFilesSweep
+  /** B32: written first in a removal's transaction, so that it and a page that applies cannot both commit. */
+  filesSweptAt?: Date
+  /** B32: the last pass that removed files. */
+  filesRemoved?: { at: Date; files: number; bytes: number }
   /** What needs a person: a forged or foreign page, a broken chain, an unsanctioned membership. The newest 20. */
   alarms: IMirrorAlarm[]
   /**
@@ -88,11 +136,25 @@ const mirrorStateSchema = new Schema<IMirrorState>(
           doneAt: Date,
           deleted: { type: Number, default: 0 },
           kept: { type: [{ _id: false, coll: String, id: String, number: String, at: Date }], default: [] },
+          ask: String,
         },
         { _id: false },
       ),
       default: undefined,
     },
+    reconcileAsked: { type: new Schema({ id: String, by: Schema.Types.ObjectId, at: Date }, { _id: false }), default: undefined },
+    filesSweep: {
+      type: new Schema(
+        {
+          at: Date, mode: String, held: { type: [String], default: [] }, detail: String, files: Number, bytes: Number,
+          unnamed: Number, unnamedBytes: Number, oldest: Date, due: Number, dueBytes: Number, removed: Number, removedBytes: Number, strays: Number, hashless: Number, unknownIds: Number, unknownSample: { type: [String], default: undefined },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+    filesSweptAt: Date,
+    filesRemoved: { type: new Schema({ at: Date, files: Number, bytes: Number }, { _id: false }), default: undefined },
     alarms: { type: [{ _id: false, kind: String, at: Date, detail: String }], default: [] },
     unlinkedMembers: { type: [String], default: undefined },
   },

@@ -39,6 +39,7 @@ const RAW_DRIVER_FILES: Record<string, string> = {
   'services/src/biz/replication/control.ts': COPY,
   'services/src/biz/replication/dead-letters.ts': COPY,
   'services/src/biz/replication/engine.ts': COPY,
+  'services/src/biz/replication/mirror-sweep.ts': COPY,
   'services/src/biz/replication/reconcile.ts': COPY,
   'services/src/biz/identity/member-join.service.ts': 'hands the mirror applier (bornMembership, FR-20.42) the database for the copy of a membership a join made: a write below the home guard on purpose, listed in home-write-guard under apply.ts',
   'services/src/biz/personal-data/employee-personal.ts': UNNAMED,

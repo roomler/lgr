@@ -323,6 +323,7 @@ export const config = {
    */
   mirror: {
     filesMaxBytes: Math.round((Number(process.env.MIRROR_FILES_MAX_GB) || 50) * 1024 ** 3),
+    sweepRemoves: process.env.MIRROR_FILES_SWEEP === 'remove', sweepIntervalMs: Number(process.env.MIRROR_FILES_SWEEP_INTERVAL_MS ?? 6 * 3600_000), // B32: `mirror-sweep.ts`
   },
   /**
    * FR-20.79 (plan step P3-6a) — moving an org's home: global's tick (a frozen move's copy) and a
