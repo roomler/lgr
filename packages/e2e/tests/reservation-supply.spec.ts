@@ -262,8 +262,8 @@ test.describe('The reservation page — links that name the line (FR-28.46)', ()
     const api = await session()
     const w = await world(api)
     const s = await orderSupply(api, w)
-    const ordoHref = new RegExp(`/orders/${s.order._id}/edit\\?line=${s.line._id}&allocation=${s.alloc0}$`)
-    const ordiHref = new RegExp(`/internal-orders/${s.ordi._id}/edit\\?line=${s.ordiLine._id}$`)
+    const ordoHref = new RegExp(`/orders/supplier-orders/${s.order._id}/edit\\?line=${s.line._id}&allocation=${s.alloc0}$`)
+    const ordiHref = new RegExp(`/orders/customer-orders/${s.ordi._id}/edit\\?line=${s.ordiLine._id}$`)
 
     // The Reservations list: both numbers are links that name the line.
     await loginForApp(page)

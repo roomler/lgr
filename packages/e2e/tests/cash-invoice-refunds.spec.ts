@@ -225,6 +225,7 @@ test.describe('FR-23 R2 — a storno for a refund on a credit note', () => {
   test('no receipt to storno: refused in words the person can act on, the draft a draft, and the bank takes it', async ({ page }) => {
     const inv = await draft('bank_transfer', 1)
     await ok(cashier, 'POST', `/invoices/${inv.id}/send`, {})
+    const { invoiceNumber } = (await ok(cashier, 'GET', `/invoices/${inv.id}`)).invoice
     const note = await creditNote(inv.id, 'cash', 1)
     const before = (await device()).receipts.length
 
@@ -234,8 +235,10 @@ test.describe('FR-23 R2 — a storno for a refund on a credit note', () => {
     await page.getByRole('button', { name: 'Issue', exact: true }).first().click()
     const refused = await sending
     expect(refused.status()).toBe(409)
-    expect((await refused.json()).code).toBe('no_receipt_to_storno')
-    await expect(page.getByText(/Refund it by bank/).first()).toBeVisible()
+    expect(await refused.json()).toMatchObject({ code: 'no_receipt_to_storno', reason: 'unpaid' })
+    // #1247: the refusal names its own case, here an invoice nobody paid, and the invoice; the form offers the bank.
+    await expect(page.getByText(new RegExp(`Invoice ${invoiceNumber} has no payment in LGR, so this credit note has nothing to give back`)).first()).toBeVisible()
+    await expect(page.getByTestId('issue-by-bank')).toBeVisible()
 
     expect((await ok(cashier, 'GET', `/invoices/${note.id}`)).invoice.status).toBe('draft')
     expect((await device()).receipts).toHaveLength(before)

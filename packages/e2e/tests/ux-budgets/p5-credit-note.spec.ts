@@ -213,14 +213,14 @@ test('P5 credit note: one returned article from an issued invoice', async ({ pag
   const customerShown = await page.locator('.doc-banner-party').innerText()
   // The unit price is the list price whether or not the discount came along (the discount sits in
   // its own column, hidden by default), so the line's net amount — „Междинна сума", qty × price less
-  // the discount — is what tells.
+  // the discount — is what tells. It is shown with a minus since #1340 (a credit note is money out); the price is not.
   const copied = rows.filter({ hasText: products[RETURNED.sku].name }).first()
   const copiedPrice = Number((await creditUnitPrice(copied).inputValue()).replace(',', '.'))
   const unitCell = (await copied.locator('td').nth(3).innerText()).trim()
   const headers = await page.locator('.line-table thead th').allInnerTexts()
   const netCol = headers.findIndex((h) => h.trim() === 'Междинна сума')
   const copiedNet = netCol < 0 ? NaN : money(await copied.locator('td').nth(netCol).innerText())
-  const discountKept = Math.abs(copiedNet - round2(RETURNED.soldQty * sourceLine.unitPrice * (1 - RETURNED.discount / 100))) < 0.011
+  const discountKept = Math.abs(copiedNet + round2(RETURNED.soldQty * sourceLine.unitPrice * (1 - RETURNED.discount / 100))) < 0.011
   walk.note(`The note opened on ${CUSTOMER}, invoice ${source.invoiceNumber} and its ${source.lines.length} lines: the 10 % discount ${discountKept ? `came along (the line nets ${copiedNet.toFixed(2)} at the list price ${copiedPrice.toFixed(2)})` : 'was DROPPED'}, the unit reads „${unitCell}".`)
 
   // ── 3. Keep only the returned article, one box ──

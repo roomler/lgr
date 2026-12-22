@@ -170,7 +170,9 @@ test('P5 invoice: create, issue, print and mark paid a card sale', async ({ page
   await walk.click(issueAndPrint, 'issue and print („Издай и печатай")')
   walk.dialog('how it prints: the Print dialog (owner, 2026-11-15)')
   const printDialog = page.getByRole('dialog').filter({ has: page.getByTestId('export-confirm') })
-  await expect(printDialog).toContainText('Допълнителни документи')
+  // FR-35 (#1446): an invoice's protocol and certificate are its delivery's, offered in the dialog and not ticked.
+  await expect(printDialog.getByTestId('print-delivery-create')).toContainText('Създай доставка с протокол (PPP)')
+  await expect(printDialog.getByTestId('print-delivery-create').locator('input')).not.toBeChecked()
   // Its columns are there, folded away; and nothing has happened to the invoice yet: it is still a new one.
   await expect(printDialog.getByTestId('export-columns-toggle')).toHaveAttribute('aria-expanded', 'false')
   await expect(printDialog.getByTestId('export-columns')).toBeHidden()

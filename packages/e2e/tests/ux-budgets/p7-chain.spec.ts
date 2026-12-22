@@ -260,7 +260,7 @@ test('P7 chain: client order → reserve → external order → send → invoice
   expect(draftOrdo).toMatch(/ORDO-/)
 
   // ── 4. Send the external order: FR-22.35 lands the user on it ──
-  await page.waitForURL(/\/orders\/[0-9a-f]{24}\/edit/)
+  await page.waitForURL(/\/orders\/supplier-orders\/[0-9a-f]{24}\/edit/)
   await expect(page.locator('.form-paper-header .text-h6')).toHaveText(draftOrdo)
   const sendBtn = page.locator('.form-actions-bar').getByRole('button', { name: 'Изпрати поръчката' })
   await expect(sendBtn).toBeVisible()
@@ -274,7 +274,7 @@ test('P7 chain: client order → reserve → external order → send → invoice
   const ordoNumber = await walk.offTheClock(async () => (await api.get(`/invoicing/orders/${ordoId}`)).order.orderNumber as string)
   expect(ordoNumber).not.toBe(draftOrdo)
   await walk.click(page.getByRole('link', { name: ordoNumber, exact: true }).first(), 'open the sent external order from the list')
-  await page.waitForURL(new RegExp(`/orders/${ordoId}/edit`))
+  await page.waitForURL(new RegExp(`/orders/supplier-orders/${ordoId}/edit`))
   await expect(page.locator('.form-paper-header .text-h6')).toHaveText(ordoNumber)
   await settledShot(walk, 'ordo-sent')
   walk.note(`Sending renumbers the external order: ${draftOrdo} becomes ${ordoNumber}.`)
