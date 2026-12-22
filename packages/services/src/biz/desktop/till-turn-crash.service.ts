@@ -1,6 +1,7 @@
 import { DesktopRollout, type IDesktopRollout, type IDesktopUpdateRecovery, type IRolloutCrash } from 'db/models'
 import { logger } from '../../logger/logger.js'
 import { compareVersions, parseVersion } from './version.js'
+import { keepCrash, sameEvent, stopFor } from './till-turn-crashes.js'
 import { TRIES, dropDeviceProof, listed, recordOf, same, waitersOf, writeIf, type Till, type TurnOffer } from './till-turn.service.js'
 
 /**
@@ -15,9 +16,11 @@ import { TRIES, dropDeviceProof, listed, recordOf, same, waitersOf, writeIf, typ
  *
  * - **Only the version offered now.** A crash loop of another version stops nothing. A server that cannot say what it
  *   offers (`offer` null) stops the version's own record when one is there (it was offered here), and makes none.
- * - **One crash loop stops a rollout once** (`crashes`): a report is known by its till and the moment the till gave it,
- *   and is the same event as that till's `verdict: back`, whichever comes first. So a report said again, or late, does
- *   nothing to a rollout an admin has released since.
+ * - **One crash loop stops a rollout once** (`crashes`, `till-turn-crashes.ts`): a report is known by its till and the
+ *   moment the till gave it, so one said again does nothing to a rollout an admin has released since. It is the same event
+ *   as that till's `verdict: back`, whichever comes first, only inside ONE release (mend 1): said after a release, of an
+ *   event whose `back` came before it, it cannot be told from news, and stops.
+ * - **A report with no usable moment** (`occurredOf`, mend 1) counts once per release: it stops again after the next.
  * - **A stop that stands is not touched**: who stopped it, when and why stay as they were.
  * - **The turn stays the till's**: the report does not say that no installer of the turn runs (section 6), so the turn
  *   and the refusal of its printing end by its word, or an admin's. Only a legacy hold, which refuses nothing, ends
@@ -28,10 +31,19 @@ import { TRIES, dropDeviceProof, listed, recordOf, same, waitersOf, writeIf, typ
 export const CRASH_LOOP = 'crash_loop'
 export const CRASH_LOOP_STUCK = 'crash_loop_no_way_back'
 
-/** The steps under which the turn's version may have run on the till. */
-const RAN: ReadonlySet<string> = new Set(['installing', 'started', 'failed', 'going_back'])
+/** A till's clock may be a zone or a day off. Beyond that its `at` names no moment, and may be the same at every crash. */
+const AT_AHEAD_MS = 24 * 60 * 60_000
 
 const ms = (d: Date | string | null | undefined): number => (d == null ? 0 : new Date(d).getTime())
+
+/**
+ * The moment the till gave its report, or null where it is no moment: absent, not a number or <= 0 (left out by
+ * `normalizeUpdateRecovery`), or more than a day ahead of the hub's clock.
+ */
+function occurredOf(report: IDesktopUpdateRecovery, now: number): Date | null {
+  const at = ms(report.occurredAt)
+  return at > 0 && at <= now + AT_AHEAD_MS ? new Date(at) : null
+}
 
 export function sameVersion(a: unknown, b: unknown): boolean {
   const x = parseVersion(a)
@@ -58,24 +70,17 @@ export async function takeCrashReport(
     const r = offer ? await recordOf(orgId, version) : await DesktopRollout.findOne({ orgId, version }).lean<IDesktopRollout>()
     if (!r) return { taken: true, notify: [] }
     const crashes = r.crashes ?? []
-    const at = new Date(ms(report.occurredAt))
-    if (crashes.some(c => same(c.desktopId, till._id) && c.at && ms(c.at) === at.getTime())) return { taken: true, notify: [] }
+    const at = occurredOf(report, now)
+    if (at && crashes.some(c => same(c.desktopId, till._id) && c.at && ms(c.at) === at.getTime())) return { taken: true, notify: [] }
     const mine = r.turn && same(r.turn.desktopId, till._id) ? r.turn : null
-    const ran = mine && !mine.legacy && RAN.has(mine.step) ? mine : null
-    // Its `verdict: back` said it already: the same crash loop, which this report only dates.
-    const said = report.kind === 'rolled_back'
-      ? crashes.findIndex(c => same(c.desktopId, till._id) && !c.at && (!ran || c.turn === ran.name))
-      : -1
-    if (said >= 0) {
-      if (await writeIf(r, { crashes: crashes.map((c, n) => (n === said ? { ...c, at } : c)) })) return { taken: true, notify: [] }
-      continue
-    }
+    // Heard already in this release with no moment (its `verdict: back`, or a report without one): this one only dates it.
+    const said = crashes.findIndex(c => !c.at && sameEvent(r, c, till._id, mine?.name))
     const reason = report.kind === 'rolled_back' ? CRASH_LOOP : CRASH_LOOP_STUCK
-    const crash: IRolloutCrash = { desktopId: till._id as IRolloutCrash['desktopId'], at, ...(ran ? { turn: ran.name } : {}) }
+    const crash: IRolloutCrash = { desktopId: till._id as IRolloutCrash['desktopId'], ...(at ? { at } : {}), ...(mine ? { turn: mine.name } : {}) }
     const stops = r.state !== 'stopped'
     const set = {
-      crashes: [...crashes, crash],
-      ...(stops ? { state: 'stopped', stoppedAt: new Date(now), stoppedBy: 'failure', stopReason: reason } : {}),
+      crashes: said < 0 ? keepCrash(crashes, crash) : crashes.map((c, n) => (n === said && at ? { ...c, at } : c)),
+      ...stopFor(r, reason, now),
       ...(mine?.legacy ? { turn: null } : {}),
     }
     const failed = { desktopId: till._id, at: new Date(now), reason, ...(mine ? { turn: mine.name } : {}) }

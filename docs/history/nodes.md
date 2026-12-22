@@ -3742,3 +3742,10 @@ left its rollout open and its turn held; after *End this till's turn* the next t
 - A crash loop acknowledged before this release stopped nothing, and is not said again: its till shows on the page (its
   row keeps the report), and an admin stops that rollout by hand.
 - Tests: `integration/till-turn.flow`, `#1488`; `e2e/desktops-rollout.spec.ts`.
+- **Mend 1** (a fresh review): a `rolled_back` report was matched to any undated `back` of its till, however old, so a
+  crash loop after *Release again* could be swallowed and the next till told yes. Now (`till-turn-crashes.ts`) a `back`
+  and a report, of either kind, are one event only while the stop they made stands; on an open rollout only the same `at`
+  is known, and the rest stops. A stop that stands keeps who, when and why under the holder's `back` and `failed` too; a
+  report with no usable `at` counts once per release (all of a till's were one event); the 10 newest of each till are
+  kept; the page has words for the shell's own reason, `rolled_back`. A till that recovers on the same version stays
+  "stuck" on the page: a known limit in the protocol.

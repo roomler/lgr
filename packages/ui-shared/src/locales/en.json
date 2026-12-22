@@ -6543,7 +6543,8 @@
       "stoppedByFailure": "Stopped: it failed on a till ({reason})",
       "stopReason": {
         "crash_loop": "the version keeps crashing at its start; the till went back by itself",
-        "crash_loop_no_way_back": "the version keeps crashing at its start, and the till has no way back"
+        "crash_loop_no_way_back": "the version keeps crashing at its start, and the till has no way back",
+        "rolled_back": "the till went back to the version before"
       },
       "stuck": "{name} is stuck on version {version}: it keeps crashing at its start, and the till cannot go back by itself.",
       "stuckAdvice": "What to do: on that computer, install the version that worked before ({fallback}), or a newer one with the fix, by hand. Once it runs, it reports how its update ended, and its turn, if it still holds one, ends. If nobody can get to it now, an Administrator can end its turn once it has said nothing of it for 15 minutes. Release this version again only if you want the other tills to take it.",

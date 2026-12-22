@@ -5,6 +5,7 @@ import { mongoose } from 'db/connection'
 import { logger } from '../../logger/logger.js'
 import { isUpgrade, meetsMinimum } from './version'
 import type { TillSells, TillSellsReason } from './till-sells.service'
+import { keepCrash, sameEvent, stopFor } from './till-turn-crashes'
 
 /**
  * #1287, "The turn" (FR-20 B56, `docs/architecture/updates-without-a-gap.md`, "When a till installs" and "One till at a
@@ -781,26 +782,25 @@ export async function takeTurnWord(orgId: string, till: Till, word: TurnWord, at
           notify = await waitersOf(r.orgId, till._id)
         } else if (word.verdict === 'back') {
           // Already back on the version before: the rollout stops in this shop, and the turn ends here, its
-          // printing refused no more (the till runs the version it went back to). #1488: its report said this crash loop
-          // already, and stopped the rollout then: the turn ends, and a rollout released since is not stopped again.
-          set = { turn: null }
-          if (!r.crashes?.some(c => c.turn === t.name)) {
-            set = { ...set, state: 'stopped', stoppedAt: new Date(now), stoppedBy: 'failure', stopReason: word.reason ?? word.verdict }
-            more = { ...more, $push: { ...(more.$push as object), failed: { desktopId: till._id, turn: t.name, at: new Date(now), reason: word.reason ?? word.verdict }, crashes: { desktopId: till._id, turn: t.name } } }
-          }
+          // printing refused no more (the till runs the version it went back to). #1488 mend 1: a stop that stands keeps
+          // who, when and why; and the report of this crash loop is the same event only inside one release.
+          set = { turn: null, ...stopFor(r, word.reason ?? word.verdict, now) }
+          if (!r.crashes?.some(c => sameEvent(r, c, till._id, t.name))) set.crashes = keepCrash(r.crashes ?? [], { desktopId: t.desktopId, turn: t.name })
+          if (!listed(r.failed, till._id)) more = { ...more, $push: { ...(more.$push as object), failed: { desktopId: till._id, turn: t.name, at: new Date(now), reason: word.reason ?? word.verdict } } }
           notify = await waitersOf(r.orgId, till._id)
           wentBack = true
         } else {
-          // Failed: the rollout stops in this shop, and the till keeps the turn through its way back.
+          // Failed: the rollout stops in this shop, and the till keeps the turn through its way back. #1488 mend 1: a stop
+          // that stands keeps who, when and why.
           set = {
-            state: 'stopped', stoppedAt: new Date(now), stoppedBy: 'failure', stopReason: word.reason ?? word.verdict,
+            ...stopFor(r, word.reason ?? word.verdict, now),
             // Mend 3 (F4): a way back counts as an install, timed afresh from this verdict.
             'turn.step': 'failed', 'turn.lastWordAt': new Date(now), 'turn.failedAt': new Date(now), ...(word.backTo ? { 'turn.backTo': word.backTo } : {}),
             // #1434 mend 2 (ruling 1): nothing is refused yet. The way back asks its own second question when the till is
             // free (`confirmTurn`), and its sealed yes refuses the till's printing (`going_back`), never this verdict.
             'turn.refusing': false,
           }
-          more = { ...more, $push: { ...(more.$push as object), failed: { desktopId: till._id, turn: t.name, at: new Date(now), reason: word.reason ?? word.verdict } } }
+          if (!listed(r.failed, till._id)) more = { ...more, $push: { ...(more.$push as object), failed: { desktopId: till._id, turn: t.name, at: new Date(now), reason: word.reason ?? word.verdict } } }
           wentBack = true
         }
         break

@@ -136,8 +136,8 @@ export interface IRolloutTill {
 
 /**
  * #1488: a crash loop of this version that a till said, kept so that one crash loop stops the rollout once. `at`: the
- * moment its report names, by the till's clock; unset while only its `verdict: back` said it. `turn`: the turn it was
- * in, when it held one; unset for a till that held none.
+ * moment its report names, by the till's clock; unset while only its `verdict: back` said it, or a report with no usable
+ * moment. `turn`: the turn (or legacy hold) the till held when it was said; unset for a till that held none.
  */
 export interface IRolloutCrash {
   desktopId: Types.ObjectId
@@ -160,7 +160,7 @@ export interface IDesktopRollout extends Document {
   yeses: IRolloutYes[]
   passed: IRolloutTill[]
   failed: IRolloutTill[]
-  /** #1488: the crash loops of this version heard (`till-turn-crash.service.ts`); kept through *Release again*. */
+  /** #1488: the crash loops of this version heard, the newest of each till (`till-turn-crashes.ts`); kept through *Release again*. */
   crashes: IRolloutCrash[]
   /** Tills an admin went on without (*Go on without it*): no longer waited for. */
   skipped: IRolloutTill[]

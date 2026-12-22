@@ -102,6 +102,15 @@ test.describe('the Desktops page: the rollout of a version', () => {
     await expect(page.locator('[data-version="1.2.4"]').getByTestId('rollout-stuck')).toHaveCount(0)
   })
 
+  test('a stop by a till that went back by itself is said in words, never as the shell\'s code (#1488)', async ({ page }) => {
+    await loginAsAdmin(page)
+    // The reason every shell of the turn gives with its `verdict: back`.
+    await stub(page, { rollout: rollout({ state: 'stopped', stoppedBy: 'failure', stopReason: 'rolled_back', turn: null, firstTillId: null, waiting: [], failed: [{ desktopId: TILL_A, reason: 'rolled_back' }] }) })
+    await page.goto('/settings/desktops', { waitUntil: 'networkidle' })
+    await expect(page.getByTestId('rollout-state')).toContainText('the till went back to the version before')
+    await expect(page.getByTestId('rollout-state')).not.toContainText('rolled_back')
+  })
+
   test('a till that has waited a day for a free moment is marked; after three days it is listed with the advice', async ({ page }) => {
     await loginAsAdmin(page)
     await stub(page, { rollout: rollout() })
