@@ -101,6 +101,17 @@ function openBalanceOf(docs: any[]): { openBalance: number | null; currency: str
   return { openBalance: mixedCurrency ? null : +sum.toFixed(2), currency: mixedCurrency ? null : currency, mixedCurrency }
 }
 
+/** #1502: the refusal of a second contact of one company: it names the one on file, which the form shows. */
+function contactExists({ contact: { _id, ...known }, number }: NonNullable<Awaited<ReturnType<typeof contactHoldingNumber>>>) {
+  const name = known.companyName || [known.firstName, known.lastName].filter(Boolean).join(' ')
+  return {
+    code: 'contact_exists',
+    message: `${number} is already the number of the contact „${name}“`,
+    number,
+    contact: { ...known, _id: String(_id), name },
+  }
+}
+
 export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/contact' })
   .use(AppAuthService)
   .get('/', async ({ params: { orgId }, query, user, status }) => {
@@ -145,16 +156,7 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
 
       // #1502: one company, one contact. The answer names the one on file, which the form shows.
       const onFile = await contactHoldingNumber(orgId, body)
-      if (onFile) {
-        const { _id, ...known } = onFile.contact
-        const name = known.companyName || [known.firstName, known.lastName].filter(Boolean).join(' ')
-        return status(409, {
-          code: 'contact_exists',
-          message: `${onFile.number} is already the number of the contact „${name}“`,
-          number: onFile.number,
-          contact: { ...known, _id: String(_id), name },
-        })
-      }
+      if (onFile) return status(409, contactExists(onFile))
 
       // An empty email means none: store nothing rather than ''. The same for other names and the МОЛ: none, no field.
       const { email, aliases, representative, ...rest } = body
@@ -286,6 +288,13 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
 
       const existing = await r.contacts.findOne({ id, orgId } as any)
       if (!existing) return status(404, { message: 'Contact not found' })
+
+      // #1508: the numbers after this save, against the ones stored: a field the body does not carry stays.
+      const stored = { taxId: existing.taxId, taxNumber: existing.taxNumber, vatNumber: existing.vatNumber }
+      const onFile = await contactHoldingNumber(orgId, {
+        taxId: body.taxId ?? stored.taxId, taxNumber: body.taxNumber ?? stored.taxNumber, vatNumber: body.vatNumber ?? stored.vatNumber,
+      }, stored)
+      if (onFile) return status(409, contactExists(onFile))
 
       // Other names are stored cleaned, against the name the contact will have after this save. A body that does
       // not carry them leaves them as they are; an empty list clears them.

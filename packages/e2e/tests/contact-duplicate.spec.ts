@@ -44,4 +44,52 @@ test.describe('a new contact with the number of an existing one', () => {
     await expect(dialog).toBeHidden()
     await expect(page.locator('.v-autocomplete').filter({ hasText: name }).first()).toBeVisible()
   })
+
+  test('an edit that takes the number of another contact says which one, on the page and in the document dialog (#1508)', async ({ page }) => {
+    const stamp = String(Date.now()).slice(-8)
+    const [held, own] = [`8${stamp}`, `6${stamp}`]
+    await loginForApp(page)
+    const save = page.getByRole('button', { name: /^save$/i })
+    for (const [name, eik] of [[`E2E held ${held}`, held], [`E2E own ${own}`, own]]) {
+      await page.goto('/invoicing/contacts/new')
+      await page.getByLabel(/company name/i).fill(name)
+      await page.getByLabel(/tax number/i).fill(eik)
+      const [created] = await Promise.all([
+        page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/invoicing/contact')),
+        save.click(),
+      ])
+      expect(created.status()).toBe(200)
+      await page.waitForURL(u => u.pathname.endsWith('/invoicing/contacts'))
+      if (eik === own) {
+        const { contact } = await created.json()
+        await page.goto(`/invoicing/contacts/${contact._id || contact.id}/edit`)
+      }
+    }
+
+    const refusal = page.getByTestId('contact-exists-dialog')
+    await expect(page.getByLabel(/tax number/i)).toHaveValue(own)
+    await page.getByLabel(/tax number/i).fill(held)
+    await save.click()
+    await expect(refusal).toContainText(/your changes were not saved/i)
+    await expect(refusal.getByTestId('contact-exists-card')).toContainText(`E2E held ${held}`)
+    await refusal.getByTestId('contact-exists-close').click()
+    // Its own number again, and the save goes through.
+    await page.getByLabel(/tax number/i).fill(own)
+    await save.click()
+    await page.waitForURL(u => u.pathname.endsWith('/invoicing/contacts'))
+
+    // The same edit from a document: there is no other contact to take here, only to open.
+    await page.goto('/invoicing/invoices/new')
+    const party = page.locator('.v-autocomplete').first()
+    await party.click({ force: true })
+    await party.locator('input').fill(own)
+    await page.locator('.v-list-item', { hasText: `E2E own ${own}` }).click()
+    await page.getByTestId('edit-contact-btn').click()
+    const dialog = page.getByTestId('contact-dialog')
+    await expect(dialog.getByLabel(/tax number/i)).toHaveValue(own)
+    await dialog.getByLabel(/tax number/i).fill(held)
+    await dialog.getByTestId('contact-dialog-save').click()
+    await expect(refusal.getByTestId('contact-exists-card')).toContainText(`E2E held ${held}`)
+    await expect(refusal.getByTestId('contact-exists-use')).toHaveCount(0)
+  })
 })

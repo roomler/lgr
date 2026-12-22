@@ -3451,6 +3451,7 @@
     "contactExists": {
       "title": "Dieses Unternehmen ist bereits in Ihren Kontakten",
       "text": "Es wurde kein neuer Kontakt angelegt. Die Nummer {number} gehört zu:",
+      "textEdit": "Ihre Änderungen wurden nicht gespeichert. Die Nummer {number} gehört zu:",
       "inactive": "Dieser Kontakt ist deaktiviert. Öffnen Sie ihn und aktivieren Sie ihn, um ihn wieder zu verwenden.",
       "open": "Kontakt öffnen",
       "use": "Diesen Kontakt verwenden"
