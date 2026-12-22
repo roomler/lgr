@@ -30,11 +30,14 @@ export type ReadFrom = 'scan' | 'text' | 'unknown'
 /** What to compare with the paper: the prices too, only where the screen shows the document's own. */
 export const readFromHint = (from: ReadFrom, prices: boolean) => `docImport.readFrom.${from}Hint${prices ? '' : 'Quantities'}`
 
-/** A figure that does not fit the others (`doc-import/arithmetic.ts`): `expected` from them, `stated` by the document. */
+/**
+ * A figure that does not fit the others (`doc-import/arithmetic.ts`): `expected` from them, `stated` by the document.
+ * `unchecked` (it could not be judged) and `withheld` (the role sees no costs) hold no figure.
+ */
 export interface ArithmeticMismatch {
-  figure: 'line' | 'net' | 'vat' | 'total' | 'noVat'
-  expected: number
-  stated: number
+  figure: 'line' | 'net' | 'vat' | 'total' | 'noVat' | 'unchecked' | 'withheld'
+  expected?: number
+  stated?: number
   line?: number
   text?: string
   quantity?: number
@@ -81,6 +84,49 @@ export interface CommitResult {
   issuedNumber?: string
   error?: string
 }
+
+/** The kinds that move stock: the server's `MOVEMENT_KINDS` (`doc-import/detect.ts`), which this package cannot import. */
+const STOCK_KINDS = ['goods_receipt', 'correction', 'transfer_note', 'issue_note', 'store_operations']
+
+/** Is this a stock document? What it prints as price and value is then a cost (FR-27.11.D). */
+export const isStockDocument = (d: { target?: string | null; docKind?: string } | null | undefined): boolean =>
+  d?.target === 'movement' || STOCK_KINDS.includes(d?.docKind ?? '')
+
+/** What a role reads of a document's mismatches: of a stock document without costs, that there are some. */
+export function shownMismatches(found: ArithmeticMismatch[] | null | undefined, stock: boolean, seesCosts: boolean): ArithmeticMismatch[] {
+  if (!found?.length || !stock || seesCosts) return found ?? []
+  return found.every(m => m.figure === 'unchecked') ? found : [{ figure: 'withheld' }]
+}
+
+/** The document's own price of a mapped line. `printedPrice` is a stock document's; `unitCost` is never it (#1530). */
+export const documentPrice = (l: { unitPrice?: number | null; printedPrice?: number | null }, seesCosts: boolean): number | null =>
+  l.unitPrice ?? (seesCosts ? l.printedPrice : null) ?? null
+
+/** The reader's own arithmetic: `doc.arithmetic` says it, with an allowance for rounding. */
+const ARITHMETIC = /^(line_\d+_arithmetic|lines_sum_net|totals_net_vat_gross)$/
+
+/** What the review says of a document in words, besides its arithmetic: a duplicate, the mapper's warnings, failed checks. */
+export function docWarnings(d: AnalyzedDoc): Array<{ text: string; severity: 'warning' | 'error' }> {
+  const out: Array<{ text: string; severity: 'warning' | 'error' }> = []
+  if (d.duplicate) out.push({ text: `${d.duplicate.reason} (${d.duplicate.number})`, severity: 'warning' })
+  for (const w of d.diagnostics?.warnings || []) out.push({ text: w, severity: 'warning' })
+  const judged = d.arithmetic && !d.arithmetic.some(m => m.figure === 'unchecked')
+  for (const c of d.validation?.checks || []) {
+    if (c.status === 'fail' && !(judged && ARITHMETIC.test(c.check))) out.push({ text: `${c.check}: ${c.details}`, severity: 'error' })
+  }
+  return out
+}
+
+/** „Needs review" stands only beside words that say why: 3000 × 0.0213 = 64.00 is a rounded price, and nothing is said of it. */
+export const needsReview = (d: AnalyzedDoc): boolean => !!d.arithmetic?.length || docWarnings(d).length > 0
+
+/** Selected when the review opens: what can be committed. A duplicate, an error and figures that do not add up are left to a person. */
+export const preselectedDocs = (docs: AnalyzedDoc[]): string[] =>
+  docs.filter(d => !d.error && !d.duplicate && !d.arithmetic?.length).map(d => d.fileId)
+
+/** Opened with the lines in sight: a scan, and figures that do not add up. */
+export const expandedDocs = (docs: AnalyzedDoc[]): string[] =>
+  docs.filter(d => d.mapped && (d.readFrom === 'scan' || d.arithmetic?.length)).map(d => d.fileId)
 
 /**
  * Filename prefix → the `kind` hint `analyzeOne` falls back to when the content-based detector

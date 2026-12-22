@@ -5007,6 +5007,8 @@
     },
     "arithmetic": {
       "title": "The figures do not add up",
+      "unchecked": "The figures could not be checked. Compare them with the document.",
+      "withheld": "Your role does not see purchase prices: ask someone who sees them to check this document.",
       "noVat": "The document charges no VAT, but its lines were read at {rate}% VAT ({expected})",
       "line": "Line {line}, {text}: {quantity} × {price} = {expected}, but the document says {stated} (difference {difference})",
       "net": "The lines add up to {expected}, but the net total is {stated} (difference {difference})",

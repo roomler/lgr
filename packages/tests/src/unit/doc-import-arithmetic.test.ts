@@ -177,6 +177,71 @@ describe('a stray number hides nothing (#1530, the review)', () => {
   })
 })
 
+describe('the document’s text is read once, and a line reads only its own rows (#1530)', () => {
+  /** What judging `n` lines reads: how often the text is split into rows, and how many runs of a regular expression. */
+  function work(n: number, same: boolean) {
+    const items: ExtractedLineItem[] = [], rows = ['No Име Кол Цена Отст.% ДДС% Стойност']
+    for (let i = 1; i <= n; i++) {
+      const quantity = same ? 10 : 1 + (i * 7) % 90, unit_price = same ? 10 : r2(1 + ((i * 37) % 900) / 100), total = r2(quantity * unit_price * 0.7)
+      items.push({ description: `Болт М10 DIN 933 вид ${i}`, quantity, unit_price, total, vat_rate: 20 })
+      rows.push(`${i} Болт М10 DIN 933 вид ${i} ${quantity} бр ${unit_price.toFixed(2)} 0.00 20 ${total.toFixed(2)}`)
+    }
+    const text = rows.join('\n') + '\nОтстъпка 0.00'
+    const d = draftOf(items), mapped = mappedOf(d)
+    const { split, matchAll } = String.prototype
+    let reads = 0, runs = 0
+    String.prototype.split = function (this: string, ...a: any[]) { if (String(this) === text) reads++; return (split as any).apply(this, a) } as any
+    String.prototype.matchAll = function (this: string, ...a: any[]) { runs++; return (matchAll as any).apply(this, a) } as any
+    try { expect(judgeInvoice(mapped, d, text)).toHaveLength(n) } finally { Object.assign(String.prototype, { split, matchAll }) }
+    return { reads, runs }
+  }
+  for (const same of [false, true]) {
+    it(`every line mismatched, ${same ? 'all of the same three figures' : 'each of its own'}: three times the lines, three times the work`, () => {
+      const small = work(300, same), large = work(900, same)
+      expect([small.reads, large.reads]).toEqual([1, 1])
+      expect(large.runs / small.runs).toBeLessThan(3.3)
+      expect(large.runs / 900).toBeLessThan(same ? 400 : 100)
+    })
+  }
+
+  it('a document that adds up does not read its text at all', () => {
+    const d = draftOf([{ description: 'Болт', quantity: 2, unit_price: 5, total: 10 }])
+    const text = { split: () => { throw new Error('read') } } as any
+    expect(judgeInvoice(mappedOf(d), d, text)).toEqual([])
+  })
+
+  it('the n-th of many lines alike stands on the n-th such row, also in a second copy of the page', () => {
+    const page = Array.from({ length: 40 }, (_, i) => `${i + 1} Болт вид${i} 10 10.00 ${i === 30 ? '0' : '10'} 90.00`)
+    const text = ['No Име Кол Цена Отст.% Стойност', ...page, 'Копие', ...page].join('\n')
+    const own = (i: number) => ({ description: `вид${i}`, quantity: 10, unit_price: 10, total: 90 })
+    expect(judge(page.map((_, i) => own(i)), {}, text).map(m => m.line)).toEqual([31])
+  })
+})
+
+describe('a document that cannot be judged says so (#1530)', () => {
+  const d = draftOf([{ description: 'Болт', quantity: 1, unit_price: 5, total: 5 }])
+  const unchecked = [{ figure: 'unchecked' }] as any
+
+  it('no text is no reason: the figures are judged without it', () => {
+    const wrong = draftOf([{ description: 'Болт', quantity: 2, unit_price: 5, total: 5 }])
+    expect(judgeInvoice(mappedOf(wrong), wrong, null).map(m => m.figure)).toEqual(['line'])
+    expect(judgeStockNote({ ...d, extraction: { ...d.extraction, net_total: 9 } }, null).map(m => m.figure)).toEqual(['net'])
+    expect(judgeStored({ mapped: { ...mappedOf(d), subtotal: 9 } }, null).map(m => m.figure)).toContain('net')
+  })
+
+  it('a throw in any of the three', () => {
+    const broken = { ...d, extraction: { ...d.extraction, line_items: [null as any], net_total: 5 } }
+    expect(judgeInvoice(mappedOf(d), broken)).toEqual(unchecked)
+    expect(judgeStockNote(broken)).toEqual(unchecked)
+    expect(judgeStored({ mapped: mappedOf(d), validation: { status: 'needs_review', checks: [null as any] } })).toEqual(unchecked)
+  })
+
+  it('a figure that is a word is not checked; the one beside it is', () => {
+    const words = draftOf([{ description: 'Болт', quantity: 'две' as any, unit_price: 5, total: 10 }, { description: 'Гайка', quantity: 2, unit_price: 5, total: 90 }])
+    expect(judgeInvoice({ ...mappedOf(d), lines: [] }, words).map(m => [m.figure, m.line])).toEqual([['line', 2], ['unchecked', undefined]])
+  })
+})
+
 describe('a document that charges no VAT, and one read before #918', () => {
   const lines = [{ description: 'Болт', quantity: 10, unit_price: 10, total: 100 }]
   const noVat = [{ figure: 'noVat', expected: 20, stated: 0, rate: 20 }]

@@ -5007,6 +5007,8 @@
     },
     "arithmetic": {
       "title": "Die Beträge gehen nicht auf",
+      "unchecked": "Die Beträge konnten nicht geprüft werden. Vergleichen Sie sie mit dem Dokument.",
+      "withheld": "Ihre Rolle sieht keine Einkaufspreise: Bitten Sie jemanden, der sie sieht, dieses Dokument zu prüfen.",
       "noVat": "Das Dokument weist keine MwSt. aus, die Zeilen wurden aber mit {rate} % MwSt. gelesen ({expected})",
       "line": "Zeile {line}, {text}: {quantity} × {price} = {expected}, im Dokument steht {stated} (Differenz {difference})",
       "net": "Die Zeilen ergeben {expected}, der Nettobetrag ist {stated} (Differenz {difference})",

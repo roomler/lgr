@@ -63,8 +63,16 @@ function headsOf(row: string): Heading[] {
   return out
 }
 
+interface Word { text: string; start: number; end: number }
+
 export interface DocumentText {
   rows: string[]
+  /** Each row's words, lower case. */
+  words: Word[][]
+  /** The rows that print a number, by `keyOf`: a line looks only at the rows that hold its own figures. */
+  rowsOf: Map<number, Set<number>>
+  /** The rows for the lines of the same three figures, and how many of those lines have asked. */
+  asked: Map<string, { rows: number[]; count: number }>
   /** The columns of each table head, left to right. Only a head that names more than quantity, price and value. */
   heads: Concept[][]
   /** „Цена за 100 бр": the count a printed price is for. */
@@ -73,10 +81,30 @@ export interface DocumentText {
 
 const has = (hs: Heading[], ...cs: Concept[]) => hs.some(h => cs.includes(h.concept))
 
+/** A row longer than this is a text without line breaks, not a row of a table: no line is looked for in it. */
+const LONGEST_ROW = 1000
+
+/** A number by its last three digits before the point and three after it: „1 234.50" is found by its „234.50" too. */
+const keyOf = (n: number) => Math.round((Math.abs(n) % 1000) * 1000)
+
+const wordsOf = (row: string): Word[] => [...row.toLocaleLowerCase('bg').matchAll(/\S+/g)].map(m => ({ text: m[0], start: m.index, end: m.index + m[0].length }))
+
+/** Read once per document; whatever is asked of it afterwards reads only the rows it needs (1000 lines took 107 s). */
 export function readText(text: string): DocumentText {
   const rows = text.split('\n')
+  const words = rows.map(r => (r.length > LONGEST_ROW ? [] : wordsOf(r)))
+  const rowsOf = new Map<number, Set<number>>()
+  const tokens = rows.map(r => readings(r)[0])
+  tokens.forEach((ts, i) => {
+    if (rows[i].length > LONGEST_ROW) return
+    for (const t of ts) {
+      const key = keyOf(t.n)
+      if (!rowsOf.has(key)) rowsOf.set(key, new Set())
+      rowsOf.get(key)!.add(i)
+    }
+  })
   // A row of figures is not a head, whatever words it holds.
-  const found = rows.map(r => (readings(r)[0].length > 2 ? [] : headsOf(r)))
+  const found = rows.map((r, i) => (tokens[i].length > 2 ? [] : headsOf(r)))
   const heads: Concept[][] = []
   found.forEach((own, i) => {
     if (!has(own, 'discount', 'netPrice', 'vatPrice')) return
@@ -85,23 +113,52 @@ export function readText(text: string): DocumentText {
     if (has(all, 'price', 'vatPrice') && has(all, 'value')) heads.push([...all].sort((a, b) => a.at - b.at).map(h => h.concept))
   })
   const per = /(?:цена|price|preis)[^\d\n]{0,12}(?:\/|(?<!\p{L})(?:за|на|per|pro|je))\s*(10{1,3})(?!\d)/iu.exec(text)
-  return { rows, heads, pricePer: per ? Number(per[1]) : null }
+  // Every page repeats the head: one of each is enough.
+  const distinct = [...new Map(heads.map(h => [h.join(), h])).values()]
+  return { rows, words, rowsOf, asked: new Map(), heads: distinct, pricePer: per ? Number(per[1]) : null }
 }
 
 export interface PrintedLine { description: string; quantity: number; unitPrice: number; stated: number; vatRate: number }
 
 /** Where the description's words stand on a row, or null. A run without a letter is no description: „10" is a figure. */
-function descriptionOn(row: string, description: string): { start: number; end: number } | null {
-  const words = description.toLocaleLowerCase('bg').split(/\s+/).filter(Boolean)
-  const printed = [...row.toLocaleLowerCase('bg').matchAll(/\S+/g)]
+function descriptionOn(printed: Word[], words: string[]): { start: number; end: number } | null {
   let best = 0, at: { start: number; end: number } | null = null
   printed.forEach((_, i) => words.forEach((__, w) => {
     let k = 0
-    while (i + k < printed.length && w + k < words.length && printed[i + k][0] === words[w + k]) k++
+    while (i + k < printed.length && w + k < words.length && printed[i + k].text === words[w + k]) k++
     const run = words.slice(w, w + k).join(' ')
-    if (k > 0 && run.length > best && /\p{L}/u.test(run)) { best = run.length; const last = printed[i + k - 1]; at = { start: printed[i].index, end: last.index + last[0].length } }
+    if (k > 0 && run.length > best && /\p{L}/u.test(run)) { best = run.length; at = { start: printed[i].start, end: printed[i + k - 1].end } }
   }))
   return at
+}
+
+/** How many rows with the same three figures are read on each side of the line's own. */
+const NEIGHBOURS = 5
+
+/**
+ * The rows a line may stand on: such a row, or the one under it, prints its quantity, its price and its value.
+ * Where many lines share all three, the n-th of them stands on the n-th such row, so only the rows around it are read:
+ * otherwise 3000 lines of „10 × 10.00" would each read 3000 rows.
+ */
+function rowsFor(doc: DocumentText, l: PrintedLine): number[] {
+  const figures = [l.quantity, l.unitPrice, l.stated].map(Math.abs)
+  const id = figures.join('|')
+  let own = doc.asked.get(id)
+  if (!own) {
+    // Two readings of one number may round to neighbouring keys (`near`).
+    const sets = figures.map((n) => {
+      const key = keyOf(n)
+      return [key - 1, key, key + 1].flatMap(k => doc.rowsOf.get(k) ?? [])
+    })
+    const holds = (i: number) => sets.every(ss => ss.some(s => s.has(i) || s.has(i + 1)))
+    const size = (ss: Set<number>[]) => ss.reduce((n, s) => n + s.size, 0)
+    const rarest = sets.reduce((a, b) => (size(b) < size(a) ? b : a))
+    const rows = [...new Set(rarest.flatMap(s => [...s]))].filter(i => holds(i) || holds(i - 1)).sort((a, b) => a - b)
+    doc.asked.set(id, own = { rows, count: 0 })
+  }
+  const nth = own.count++
+  const around = own.rows.slice(Math.max(0, nth - NEIGHBOURS), nth + NEIGHBOURS + 1)
+  return [...new Set(around.flatMap(i => [i - 1, i]))].filter(i => i >= 0)
 }
 
 /** The figures of a line: its row without its description, joined with the next row when the line wraps. */
@@ -112,17 +169,18 @@ function figuresOf(doc: DocumentText, l: PrintedLine): Array<{ tail: string; row
     const code = [...s.matchAll(/(?<![\p{L}\d])(?:\p{L}+[-.]?\d\S*|\d+(?:[.,]\d+)?[xх*]\d\S*)/giu)].at(-1)
     return code ? s.slice(code.index + code[0].length) : s
   }
-  doc.rows.forEach((row, i) => {
-    const name = descriptionOn(row, l.description)
-    if (!name) return
+  const words = l.description.toLocaleLowerCase('bg').split(/\s+/).filter(Boolean)
+  for (const i of rowsFor(doc, l)) {
+    const row = doc.rows[i], name = descriptionOn(doc.words[i], words)
+    if (!name) continue
     const tail = cut(row.slice(name.end)), before = row.slice(0, name.start)
     const next = doc.rows[i + 1] ?? ''
     out.push({ tail, row, before, next })
-    const goesOn = descriptionOn(next, l.description)
+    const goesOn = descriptionOn(doc.words[i + 1] ?? [], words)
     const rest = goesOn ? cut(next.slice(goesOn.end)) : next
     // The next row belongs to this line when it holds no words of its own beyond a unit or a currency.
     if (/\d/.test(rest) && !/\p{L}{4,}/u.test(rest)) out.push({ tail: `${tail} ${rest}`, row: `${row} ${next}`, before, next: doc.rows[i + 2] ?? '' })
-  })
+  }
   return out
 }
 

@@ -117,7 +117,7 @@
             {{ $t(readFromHint(current._analysis.readFrom, showsPrices)) }}
           </v-alert>
           <v-alert v-if="current._analysis?.arithmetic?.length" type="error" density="compact" variant="tonal" class="mb-1">
-            <DocArithmetic :mismatches="current._analysis.arithmetic" />
+            <DocArithmetic :mismatches="current._analysis.arithmetic" :stock="isStockDocument(current._analysis)" />
           </v-alert>
           <v-alert v-for="(w, i) in (current._analysis?.warnings || [])" :key="i" type="warning" density="compact" variant="tonal" class="mb-1">{{ w }}</v-alert>
           <v-alert v-if="current._analysis?.error" type="error" density="compact" variant="tonal" class="mb-2">{{ current._analysis.error }}</v-alert>
@@ -210,7 +210,7 @@ import { formatPrice } from 'ui-shared/format'
 import { useAccess } from 'ui-shared/access/useAccess'
 import DocArithmetic from 'ui-shared/components/doc-import/DocArithmetic.vue'
 import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
-import { readFromHint } from 'ui-shared/composables/useDocImport'
+import { documentPrice, isStockDocument, readFromHint } from 'ui-shared/composables/useDocImport'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
 import { useAppStore } from '../store/app.store'
 
@@ -270,7 +270,7 @@ const analysisLines = computed((): AnalysisLine[] => {
     matched: per[i]?.matched ?? !!l.productId,
     product: l.productName || (per[i]?.candidateNew?.name ? `${t('files.reconcile.willCreate')}: ${per[i].candidateNew.name}` : '—'),
     qty: l.quantity,
-    price: l.unitPrice ?? (seesCosts.value ? l.printedPrice : null) ?? null,
+    price: documentPrice(l, seesCosts.value),
   }))
 })
 const showsPrices = computed(() => analysisLines.value.some(l => l.price != null))

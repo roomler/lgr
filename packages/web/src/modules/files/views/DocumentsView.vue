@@ -187,7 +187,7 @@
                   <v-chip v-if="r.duplicate" size="x-small" color="orange" label class="mr-1 mb-1">{{ $t('files.review.duplicate') }}</v-chip>
                   <v-chip v-if="r.draftSource === 'parsed'" size="x-small" color="primary" label class="mr-1 mb-1" :title="$t('files.review.parsedHint')">{{ $t('files.review.parsed') }}</v-chip>
                   <DocReadFrom :from="r.readFrom" :prices="showsPrices(r)" class="mr-1 mb-1" />
-                  <DocArithmetic :mismatches="r.arithmetic" />
+                  <DocArithmetic :mismatches="r.arithmetic" :stock="isStockDocument(r)" />
                   <div v-for="(w, i) in r.warnings" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ w }}</div>
                 </td>
               </tr>
@@ -201,7 +201,7 @@
                   <v-chip v-if="r.duplicate" size="x-small" color="orange" label class="mr-1 mb-1">{{ $t('files.review.duplicate') }}</v-chip>
                   <v-chip v-if="r.draftSource === 'parsed'" size="x-small" color="primary" label class="mr-1 mb-1" :title="$t('files.review.parsedHint')">{{ $t('files.review.parsed') }}</v-chip>
                   <DocReadFrom :from="r.readFrom" :prices="showsPrices(r)" class="mr-1 mb-1" />
-                  <DocArithmetic :mismatches="r.arithmetic" />
+                  <DocArithmetic :mismatches="r.arithmetic" :stock="isStockDocument(r)" />
                   <div v-for="(w, i) in r.warnings" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ w }}</div>
                 </td>
               </tr>
@@ -466,6 +466,7 @@ import { downloadAsSession } from 'ui-shared/composables/useSessionDownload'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAccess } from 'ui-shared/access/useAccess'
 import DocArithmetic from 'ui-shared/components/doc-import/DocArithmetic.vue'
+import { isStockDocument } from 'ui-shared/composables/useDocImport'
 import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
 import { useAppStore } from '../store/app.store'
@@ -492,7 +493,7 @@ const { xs } = useDisplay()
 /** A stock document's price is a cost: shown to a role that sees costs (FR-27.11.D). */
 const seesCosts = computed(() => useAccess().can('products.costs'))
 function linePrice(r: any, l: any): string {
-  if (l.unitPrice == null || (r.target === 'movement' && !seesCosts.value)) return '—'
+  if (l.unitPrice == null || (isStockDocument(r) && !seesCosts.value)) return '—'
   return formatPrice(l.unitPrice, null, { grouping: false })
 }
 const showsPrices = (r: any) => (r.lines || []).some((l: any) => linePrice(r, l) !== '—')

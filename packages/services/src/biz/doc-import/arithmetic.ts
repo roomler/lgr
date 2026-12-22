@@ -10,16 +10,21 @@
  *   - a discount, a price with VAT or per hundred, transport and an advance have no field in the extraction, so a
  *     difference the document's own text states is explained by it (`arithmetic-text.ts`).
  *
- * Pure: no database, no model. The text is optional; without it no discount can be explained.
+ * No database, no model. The text is optional; without it no discount can be explained.
  */
 import { advanceExplains, halfDigit, lineExplained, readText, sumExplained, type DocumentText } from './arithmetic-text.js'
+import { logger } from '../../logger/logger.js'
 import type { DocumentExtraction, DraftResult, MappedInvoice, MappedInvoiceLine, ValidationResult } from './types.js'
 
-/** One figure that does not fit. `expected` is what the other figures give, `stated` what the document says. */
+/**
+ * One figure that does not fit. `expected` is what the other figures give, `stated` what the document says. Two say so
+ * without a figure: `unchecked`, the document could not be judged; `withheld`, it does not add up, and the reader's role
+ * sees no costs (`withoutStockFigures`).
+ */
 export interface ArithmeticMismatch {
-  figure: 'line' | 'net' | 'vat' | 'total' | 'noVat'
-  expected: number
-  stated: number
+  figure: 'line' | 'net' | 'vat' | 'total' | 'noVat' | 'unchecked' | 'withheld'
+  expected?: number
+  stated?: number
   /** A line only: its 1-based place among the document's lines, its wording, and what was multiplied. */
   line?: number
   text?: string
@@ -32,7 +37,30 @@ export interface ArithmeticMismatch {
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100
 const EPS = 1e-6
 
-function lineMismatches(ext: DocumentExtraction, unsigned: boolean, doc: DocumentText): ArithmeticMismatch[] {
+/** The document's text, read at the first figure that misses and never again: most documents never need it. */
+type Text = () => DocumentText
+function textOf(text: string | null | undefined): Text {
+  let read: DocumentText | undefined
+  return () => (read ??= readText(text ?? ''))
+}
+
+/**
+ * The analysis of a document, and the review of a whole day, must not fail because one document could not be judged. It
+ * is then said not to have been checked: not pre-selected, and still a person's to confirm. A figure that is no number
+ * (a model may answer with words) is no judgement either.
+ */
+function judged(judge: () => ArithmeticMismatch[]): ArithmeticMismatch[] {
+  try {
+    const found = judge()
+    const sure = found.filter(m => Number.isFinite(m.expected) && Number.isFinite(m.stated))
+    return sure.length === found.length ? found : [...sure, { figure: 'unchecked' }]
+  } catch (e) {
+    logger.warn({ err: (e as Error)?.message }, 'a document’s figures could not be checked')
+    return [{ figure: 'unchecked' }]
+  }
+}
+
+function lineMismatches(ext: DocumentExtraction, unsigned: boolean, doc: Text): ArithmeticMismatch[] {
   const out: ArithmeticMismatch[] = []
   const lines = (ext.line_items ?? []).filter(l => String(l.description ?? '').trim())
   let priced = 0, withVat = 0
@@ -47,7 +75,7 @@ function lineMismatches(ext: DocumentExtraction, unsigned: boolean, doc: Documen
     if (Math.abs(gross - stated) <= tolerance) return
     if (vatRate > 0 && Math.abs(gross / (1 + vatRate / 100) - stated) <= tolerance) withVat++
     const description = String(l.description).trim()
-    if (gross * stated > 0 && lineExplained(doc, { description, quantity, unitPrice, stated, vatRate }, tolerance)) return
+    if (gross * stated > 0 && lineExplained(doc(), { description, quantity, unitPrice, stated, vatRate }, tolerance)) return
     out.push({ figure: 'line', line: i + 1, text: description, quantity, unitPrice, expected: round2(gross), stated })
   })
   // Every line off by exactly its VAT: the prices are with VAT and the values without. No misread digit does that thrice.
@@ -65,9 +93,12 @@ function sumTolerance(ext: DocumentExtraction | undefined, count: number, derive
 }
 
 /** An invoice, a bill, a note or a cash sale: from what `persistInvoiceDraft` would store. */
-export function judgeInvoice(mapped: MappedInvoice, draft?: DraftResult, text = '', netOf = (l: MappedInvoiceLine) => l.lineTotal - l.taxAmount): ArithmeticMismatch[] {
+export function judgeInvoice(mapped: MappedInvoice, draft?: DraftResult, text?: string | null): ArithmeticMismatch[] {
+  return judged(() => invoiceMismatches(mapped, draft, textOf(text)))
+}
+
+function invoiceMismatches(mapped: MappedInvoice, draft: DraftResult | undefined, doc: Text, netOf = (l: MappedInvoiceLine) => l.lineTotal - l.taxAmount): ArithmeticMismatch[] {
   const ext = draft?.extraction
-  const doc = readText(text)
   const unsigned = mapped.type === 'credit_note' || mapped.type === 'debit_note'
   const out = ext ? lineMismatches(ext, unsigned, doc) : []
   if (!mapped.lines.length) return out
@@ -79,7 +110,7 @@ export function judgeInvoice(mapped: MappedInvoice, draft?: DraftResult, text = 
   const highest = Math.max(...rates) / 100
   const netTolerance = sumTolerance(ext, count, draft?.engine === 'deterministic')
   const gap = Math.abs(sum - mapped.subtotal)
-  const discounted = gap > netTolerance && sumExplained(doc, sum, mapped.subtotal, 0.01 + 0.005 * count + EPS)
+  const discounted = gap > netTolerance && sumExplained(doc(), sum, mapped.subtotal, 0.01 + 0.005 * count + EPS)
   const netHolds = gap <= netTolerance || discounted
   if (!netHolds) out.push({ figure: 'net', expected: round2(sum), stated: mapped.subtotal })
 
@@ -104,7 +135,7 @@ export function judgeInvoice(mapped: MappedInvoice, draft?: DraftResult, text = 
 
   // Three figures, each rounded to its cent.
   const total = mapped.subtotal + mapped.taxTotal
-  if (Math.abs(total - mapped.total) > 0.015 + EPS && !advanceExplains(doc, total - mapped.total, 0.015 + EPS)) out.push({ figure: 'total', expected: round2(total), stated: mapped.total })
+  if (Math.abs(total - mapped.total) > 0.015 + EPS && !advanceExplains(doc(), total - mapped.total, 0.015 + EPS)) out.push({ figure: 'total', expected: round2(total), stated: mapped.total })
   return out
 }
 
@@ -114,14 +145,18 @@ export function judgeInvoice(mapped: MappedInvoice, draft?: DraftResult, text = 
  * prices, or with a value missing on one line, has nothing to compare. The layout parser refuses a note
  * whose lines do not add up, so its drafts are not judged twice.
  */
-export function judgeStockNote(draft: DraftResult, text = ''): ArithmeticMismatch[] {
+export function judgeStockNote(draft: DraftResult, text?: string | null): ArithmeticMismatch[] {
+  return judged(() => stockNoteMismatches(draft, textOf(text)))
+}
+
+function stockNoteMismatches(draft: DraftResult, doc: Text): ArithmeticMismatch[] {
   const ext = draft.extraction
   const lines = (ext.line_items ?? []).filter(l => Number(l.quantity))
   if (draft.engine === 'deterministic' || !ext.net_total || !lines.length || lines.some(l => l.total == null)) return []
   const sum = lines.reduce((s, l) => s + Number(l.total), 0)
   const net = Number(ext.net_total)
   const tolerance = sumTolerance(ext, lines.length, false)
-  if (Math.abs(Math.abs(sum) - Math.abs(net)) <= tolerance || sumExplained(readText(text), sum, net, tolerance)) return []
+  if (Math.abs(Math.abs(sum) - Math.abs(net)) <= tolerance || sumExplained(doc(), sum, net, tolerance)) return []
   return [{ figure: 'net', expected: round2(sum), stated: net }]
 }
 
@@ -131,11 +166,16 @@ export function judgeStockNote(draft: DraftResult, text = ''): ArithmeticMismatc
  * quoted them: „3 × 10 = 30.0000 ≠ 50". They are judged again here, by this file's allowance. What the
  * layout parser or a spreadsheet gave (`parsed`) was refused at the time unless it added up.
  */
-export function judgeStored(a: { draftSource?: string; mapped?: unknown; validation?: ValidationResult; diagnostics?: { perLine?: Array<{ sourceText: string }> } }, text = ''): ArithmeticMismatch[] {
+export function judgeStored(a: StoredAnalysis, text?: string | null): ArithmeticMismatch[] {
+  return judged(() => storedMismatches(a, textOf(text)))
+}
+
+interface StoredAnalysis { draftSource?: string; mapped?: unknown; validation?: ValidationResult; diagnostics?: { perLine?: Array<{ sourceText: string }> } }
+
+function storedMismatches(a: StoredAnalysis, doc: Text): ArithmeticMismatch[] {
   const mapped = a.mapped as MappedInvoice | undefined
   if (a.draftSource === 'parsed' || !mapped?.lines || mapped.subtotal == null || mapped.taxTotal == null) return []
   const out: ArithmeticMismatch[] = []
-  const doc = readText(text)
   const unsigned = mapped.type === 'credit_note' || mapped.type === 'debit_note'
   for (const c of a.validation?.checks ?? []) {
     const line = Number(/^line_(\d+)_arithmetic$/.exec(c.check)?.[1])
@@ -152,5 +192,5 @@ export function judgeStored(a: { draftSource?: string; mapped?: unknown; validat
   const vatOf = (base: number, l: MappedInvoiceLine) => Math.abs((base * l.taxRate) / 100 - l.taxAmount) <= 0.0051
   const grossForm = taxed.every(l => vatOf(l.lineTotal - l.taxAmount, l))
   if (!grossForm && !taxed.every(l => vatOf(l.lineTotal, l))) return out
-  return [...out, ...judgeInvoice(mapped, undefined, text, grossForm ? undefined : l => l.lineTotal)]
+  return [...out, ...invoiceMismatches(mapped, undefined, doc, grossForm ? undefined : l => l.lineTotal)]
 }

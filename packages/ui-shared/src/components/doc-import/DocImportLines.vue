@@ -60,7 +60,7 @@ import { computed } from 'vue'
 import { useDisplay } from 'vuetify'
 import { useAccess } from '../../access/useAccess'
 import { formatNumber, formatPrice } from '../../format/format'
-import type { AnalyzedDoc, LineDiagnostic } from '../../composables/useDocImport'
+import { documentPrice, type AnalyzedDoc, type LineDiagnostic } from '../../composables/useDocImport'
 
 const props = defineProps<{ doc: AnalyzedDoc }>()
 defineEmits<{ pick: [payload: { doc: AnalyzedDoc; index: number }] }>()
@@ -70,7 +70,7 @@ const { xs } = useDisplay()
  *  own average, never shown as the document's (#1530). */
 const seesCosts = computed(() => useAccess().can('products.costs'))
 function price(l: any): string {
-  const n = l.unitPrice ?? (seesCosts.value ? l.printedPrice : null)
+  const n = documentPrice(l, seesCosts.value)
   return n == null ? '—' : formatPrice(n, null, { grouping: false })
 }
 const lines = computed<any[]>(() => props.doc.mapped?.lines || [])

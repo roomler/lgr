@@ -15,6 +15,8 @@ import {
 import { analyzeDocFile, commitDocFile, analyzeDocFilesBatch, commitDocFilesBatch, ocrDocFilesBatch, storedAnalyses } from 'services/biz/files/doc-pipeline.service'
 import { deleteDocFiles } from 'services/biz/files/doc-delete.service'
 import { reconcileDocFile } from 'services/biz/files/doc-reconcile.service'
+import { seesCosts } from 'config/access'
+import { withoutStockFigures } from 'services/biz/doc-import/cost-view'
 import { booksRefusal, compareRefusal } from 'services/biz/files/doc-access'
 import { queryAuditLogs } from 'services/biz/audit-log.service'
 import { startJob, updateProgress, completeJob, failJob } from 'services/background/task.service'
@@ -45,6 +47,9 @@ function gate(user: any, status: any) {
   }
   return null
 }
+
+/** #1530: a stock document's review as this role may read it: its prices and its value are costs. */
+const reviewFor = <T extends Record<string, any>>(user: any, r: T): T => (seesCosts(grantOf(user)) ? r : withoutStockFigures(r))
 
 /**
  * FR-27.7 (#529): what changes the documents (upload, OCR, book, undo, reconcile, delete, pack and unpack an archive)
@@ -173,10 +178,11 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
     '/',
     async ({ params: { orgId }, query, user, status }) => {
       const denied = gate(user, status); if (denied) return denied
-      return listDocuments(orgId, {
+      const list = await listDocuments(orgId, {
         docType: query.docType, docDate: query.docDate, status: query.status, search: query.search,
         page: query.page ? Number(query.page) : 0, size: query.size ? Number(query.size) : 50,
       })
+      return { ...list, docFiles: list.docFiles.map((d: any) => (d.analysis ? { ...d, analysis: reviewFor(user, d.analysis) } : d)) }
     },
     { isSignIn: true },
   )
@@ -206,7 +212,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
         try {
           const results = await analyzeDocFilesBatch(orgId, user!.id, ids, { force: !!b.force },
             (d, tot, label) => updateProgress(task.id, tot ? Math.round((d / tot) * 100) : 100, `${d}/${tot} ${label}`))
-          await completeJob(task.id, { results })
+          await completeJob(task.id, { results: results.map(r => reviewFor(user, r)) })
         } catch (e: any) { await failJob(task.id, String(e?.message || e)) }
       })()
       return { taskId: task.id }
@@ -246,7 +252,8 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const b: any = body || {}
       const ids: string[] = Array.isArray(b.docFileIds) ? b.docFileIds : []
       if (!ids.length && !b.docDate) return status(400, { message: 'docFileIds or docDate required' })
-      return { results: await storedAnalyses(orgId, { docFileIds: ids, docDate: b.docDate, docType: b.docType, status: b.status }) }
+      const results = await storedAnalyses(orgId, { docFileIds: ids, docDate: b.docDate, docType: b.docType, status: b.status })
+      return { results: results.map(r => reviewFor(user, r)) }
     },
     {
       isSignIn: true,
@@ -379,13 +386,13 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       void (async () => {
         try {
           const { target, analyzed, readFrom } = await analyzeDocFile(orgId, user!.id, id)
-          await completeJob(task.id, {
+          await completeJob(task.id, reviewFor(user, {
             target, docKind: analyzed.docKind, direction: (analyzed as any).direction, uncertain: (analyzed as any).uncertain,
             duplicate: analyzed.duplicate, validation: (analyzed as any).validation,
             arithmetic: analyzed.arithmetic ?? [], readFrom,
             lines: analyzed.diagnostics?.perLine || [], warnings: analyzed.diagnostics?.warnings || [],
             error: (analyzed as any).error, mapped: analyzed.mapped, extraMovements: (analyzed as any).extraMovements,
-          })
+          }))
         } catch (e: any) { await failJob(task.id, String(e?.message || e)) }
       })()
       return { taskId: task.id }

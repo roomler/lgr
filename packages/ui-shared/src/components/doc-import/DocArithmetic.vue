@@ -1,23 +1,30 @@
 <template>
-  <div v-if="mismatches?.length" class="text-error">
+  <div v-if="shown.length" class="text-error">
     <!-- A document that charges no VAT adds up; what is wrong is the rate its lines were read at. -->
-    <div v-if="mismatches.some(m => m.figure !== 'noVat')" class="font-weight-medium">
+    <div v-if="shown.some(m => m.figure !== 'noVat' && m.figure !== 'unchecked')" class="font-weight-medium">
       <v-icon icon="mdi-calculator-variant-outline" size="x-small" class="mr-1" />{{ $t('docImport.arithmetic.title') }}
     </div>
-    <div v-for="(m, i) in mismatches" :key="i">{{ sentence(m) }}</div>
+    <div v-for="(m, i) in shown" :key="i">{{ sentence(m) }}</div>
   </div>
 </template>
 
 <script setup lang="ts">
 /** #1530: which figure of a document does not fit the others, and by how much (`doc-import/arithmetic.ts`). */
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useAccess } from '../../access/useAccess'
 import { formatNumber, formatPrice } from '../../format/format'
-import type { ArithmeticMismatch } from '../../composables/useDocImport'
+import { shownMismatches, type ArithmeticMismatch } from '../../composables/useDocImport'
 
-defineProps<{ mismatches?: ArithmeticMismatch[] | null }>()
+const props = defineProps<{
+  mismatches?: ArithmeticMismatch[] | null
+  /** A stock document: its value is a cost, so a role without costs reads only that it does not add up. */
+  stock: boolean
+}>()
 const { t } = useI18n()
+const shown = computed(() => shownMismatches(props.mismatches, props.stock, useAccess().can('products.costs')))
 
-const money = (n: number) => formatNumber(n, { decimals: 2, grouping: false })
+const money = (n?: number) => (n == null ? '' : formatNumber(n, { decimals: 2, grouping: false }))
 
 function sentence(m: ArithmeticMismatch): string {
   return t(`docImport.arithmetic.${m.figure}`, {
@@ -28,7 +35,7 @@ function sentence(m: ArithmeticMismatch): string {
     rate: m.rate ?? '',
     expected: money(m.expected),
     stated: money(m.stated),
-    difference: money(Math.abs(m.stated - m.expected)),
+    difference: money(Math.abs((m.stated ?? 0) - (m.expected ?? 0))),
   })
 }
 </script>

@@ -242,7 +242,7 @@
                       {{ $t('docImport.duplicate') }}
                     </v-chip>
                     <v-chip
-                      v-else-if="item.doc.arithmetic?.length || item.doc.validation?.status === 'needs_review' || item.doc.diagnostics.warnings.length"
+                      v-else-if="needsReview(item.doc)"
                       size="x-small"
                       color="warning"
                       variant="tonal"
@@ -372,7 +372,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from '../composables/useHttpClient'
-import { useDocImport, MAX_IMPORT_FILES, type AnalyzedDoc, type ImportTarget } from '../composables/useDocImport'
+import { expandedDocs, needsReview, preselectedDocs, useDocImport, MAX_IMPORT_FILES, type AnalyzedDoc, type ImportTarget } from '../composables/useDocImport'
 import ProductPickerDialog from './ProductPickerDialog.vue'
 import DocWarnings from './doc-import/DocImportWarnings.vue'
 import LineReview from './doc-import/DocImportLines.vue'
@@ -586,8 +586,8 @@ async function doAnalyze() {
     for (const d of docs) if (scans.has(d.fileId)) d.readFrom = 'scan'
     // Preselect everything that can be committed; duplicates, errors and a document whose figures do not
     // add up stay unchecked. That one, and a scan, open with their lines in sight (#1530).
-    selectedIds.value = docs.filter(d => !d.error && !d.duplicate && !d.arithmetic?.length).map(d => d.fileId)
-    expanded.value = docs.filter(d => d.mapped && (d.readFrom === 'scan' || d.arithmetic?.length)).map(d => d.fileId)
+    selectedIds.value = preselectedDocs(docs)
+    expanded.value = expandedDocs(docs)
     setAllFields(true)
   } catch {
     step.value = 1

@@ -1,0 +1,113 @@
+import { describe, expect, it } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { MOVEMENT_KINDS } from 'services/biz/doc-import/detect'
+import { withoutStockFigures } from 'services/biz/doc-import/cost-view'
+import {
+  docWarnings, documentPrice, expandedDocs, isStockDocument, needsReview, preselectedDocs, shownMismatches,
+  type AnalyzedDoc, type ArithmeticMismatch,
+} from 'ui-shared/composables/useDocImport'
+
+/** #1530: what the review says of a document, what it selects, and what a role without costs is told. */
+const doc = (over: Partial<AnalyzedDoc> = {}): AnalyzedDoc =>
+  ({ fileId: 'a', filename: 'a.pdf', docKind: 'invoice', arithmetic: [], mapped: { lines: [] }, diagnostics: { perLine: [], warnings: [] }, ...over })
+const net: ArithmeticMismatch = { figure: 'net', expected: 42, stated: 47 }
+const fail = (check: string) => ({ status: 'needs_review' as const, checks: [{ check, status: 'fail', details: '3000 × 0.0213 = 63.9000 ≠ 64' }] })
+
+describe('„needs review" only beside a reason in words', () => {
+  it('a rounded price the reader alone calls wrong is not one', () => {
+    const rounded = doc({ validation: fail('line_1_arithmetic') })
+    expect(docWarnings(rounded)).toEqual([])
+    expect(needsReview(rounded)).toBe(false)
+    expect(needsReview(doc({ validation: { status: 'needs_review', checks: [] } }))).toBe(false)
+  })
+
+  it('a verdict, a warning and another failed check are, each with its words', () => {
+    expect(needsReview(doc({ arithmetic: [net] }))).toBe(true)
+    expect(needsReview(doc({ diagnostics: { perLine: [], warnings: ['no document number'] } }))).toBe(true)
+    const eik = doc({ validation: fail('supplier_eik') })
+    expect(docWarnings(eik)).toHaveLength(1)
+    expect(needsReview(eik)).toBe(true)
+  })
+
+  it('where the figures could not be judged, or by an older server, the reader’s own check is said', () => {
+    expect(docWarnings(doc({ arithmetic: [{ figure: 'unchecked' }], validation: fail('line_1_arithmetic') }))).toHaveLength(1)
+    expect(docWarnings(doc({ arithmetic: undefined, validation: fail('lines_sum_net') }))).toHaveLength(1)
+  })
+})
+
+describe('what the import dialog selects and opens', () => {
+  const docs = [
+    doc({ fileId: 'good' }), doc({ fileId: 'scan', readFrom: 'scan' }), doc({ fileId: 'wrong', arithmetic: [net] }),
+    doc({ fileId: 'unchecked', arithmetic: [{ figure: 'unchecked' }] }), doc({ fileId: 'withheld', arithmetic: [{ figure: 'withheld' }] }),
+    doc({ fileId: 'twice', duplicate: { id: 'x', number: '1', reason: 'r' } }), doc({ fileId: 'broken', error: 'e', mapped: undefined, readFrom: 'scan' }),
+  ]
+  it('selects what adds up, and opens a scan and what does not', () => {
+    expect(preselectedDocs(docs)).toEqual(['good', 'scan'])
+    expect(expandedDocs(docs)).toEqual(['scan', 'wrong', 'unchecked', 'withheld'])
+  })
+})
+
+describe('a role without costs', () => {
+  const line: ArithmeticMismatch = { figure: 'line', line: 1, quantity: 6, unitPrice: 3.5, expected: 21, stated: 42 }
+
+  it('reads that a stock document does not add up, never by how much; an invoice in full', () => {
+    expect(shownMismatches([line, net], true, false)).toEqual([{ figure: 'withheld' }])
+    expect(shownMismatches([line, net], true, true)).toEqual([line, net])
+    expect(shownMismatches([line, net], false, false)).toEqual([line, net])
+    expect(shownMismatches([{ figure: 'unchecked' }], true, false)).toEqual([{ figure: 'unchecked' }])
+    expect([shownMismatches([], true, false), shownMismatches(null, true, false)]).toEqual([[], []])
+  })
+
+  it('the price a stock document prints; an invoice’s is no cost', () => {
+    expect([documentPrice({ printedPrice: 4 }, false), documentPrice({ printedPrice: 4 }, true), documentPrice({ unitPrice: 3 }, false)]).toEqual([null, 4, 3])
+    expect(documentPrice({ unitCost: 0.77 } as any, true)).toBeNull()
+  })
+
+  it('the client’s list of stock kinds is the server’s', () => {
+    for (const docKind of MOVEMENT_KINDS) expect({ docKind, stock: isStockDocument({ docKind }) }).toEqual({ docKind, stock: true })
+    expect([isStockDocument({ target: 'movement' }), isStockDocument({ target: 'bill', docKind: 'invoice' }), isStockDocument(null)]).toEqual([true, false, false])
+  })
+
+  it('the server sends it no price and no value of a stock document', () => {
+    const verify = '"Гайка": quantity 6 × price 3.55 = 21.33 but the document prints 42.77 — VERIFY before committing'
+    const wrapped = '"Винт": quantity 6 did not reconcile with the printed value 42.77 — read as 60 (wrapped-number truncation)'
+    const row = {
+      docKind: 'goods_receipt', arithmetic: [{ ...line, unitPrice: 3.55, expected: 21.33, stated: 42.77 }], warnings: [verify, wrapped, 'no document number'],
+      diagnostics: { perLine: [], warnings: [verify] }, validation: fail('line_1_arithmetic'),
+      lines: [{ quantity: 6, unitPrice: 3.55, messages: [verify] }], mapped: { lines: [{ quantity: 6, printedPrice: 3.55 }] }, extraMovements: [{ lines: [{ printedPrice: 3.55 }] }],
+    }
+    const sent = withoutStockFigures(row)
+    expect(JSON.stringify(sent)).not.toMatch(/3\.55|21\.33|42\.77|63\.9/)
+    expect(sent.arithmetic as any).toEqual([{ figure: 'withheld' }])
+    expect(sent.warnings[0]).toMatch(/^"Гайка": quantity 6 .* — VERIFY before committing$/)     // still blocks, still names its line
+    expect(sent.lines[0]).toMatchObject({ quantity: 6, unitPrice: null })
+    expect(row.arithmetic[0].stated).toBe(42.77)                                                // the stored one is not touched
+    expect(withoutStockFigures({ ...row, docKind: 'invoice' })).toEqual({ ...row, docKind: 'invoice' })
+    expect(withoutStockFigures({ docKind: 'unknown', target: 'movement', arithmetic: [] })).toEqual({ docKind: 'unknown', target: 'movement', arithmetic: [] })
+  })
+})
+
+describe('the screens ask these, and nothing of their own', () => {
+  const PACKAGES = resolve(import.meta.dir, '..', '..', '..')
+  const source = (p: string) => readFileSync(join(PACKAGES, p), 'utf8')
+  const dialog = source('ui-shared/src/components/DocImportDialog.vue')
+
+  it('the import dialog: its selection, its open rows, its chip', () => {
+    expect(dialog).toContain('selectedIds.value = preselectedDocs(docs)')
+    expect(dialog).toContain('expanded.value = expandedDocs(docs)')
+    expect(dialog).toContain('v-else-if="needsReview(item.doc)"')
+    expect(dialog).not.toContain('needs_review')
+  })
+
+  it('every list of mismatches says whether the document is a stock one, and asks the role', () => {
+    for (const [file, n] of [['ui-shared/src/components/doc-import/DocImportWarnings.vue', 1], ['web/src/modules/files/views/DocumentsView.vue', 2], ['web/src/modules/files/views/FileUploadView.vue', 1]] as const) {
+      const uses = source(file).match(/<DocArithmetic [^>]*>/g) ?? []
+      expect({ file, uses: uses.length, gated: uses.filter(u => /:stock="isStockDocument\(/.test(u)).length }).toEqual({ file, uses: n, gated: n })
+    }
+    expect(source('ui-shared/src/components/doc-import/DocArithmetic.vue')).toContain("shownMismatches(props.mismatches, props.stock, useAccess().can('products.costs'))")
+    expect(source('ui-shared/src/components/doc-import/DocImportLines.vue')).toContain('documentPrice(l, seesCosts.value)')
+    expect(source('web/src/modules/files/views/FileUploadView.vue')).toContain('documentPrice(l, seesCosts.value)')
+    expect(source('web/src/modules/files/views/DocumentsView.vue')).toContain('(isStockDocument(r) && !seesCosts.value)')
+  })
+})
