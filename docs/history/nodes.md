@@ -3787,10 +3787,10 @@ unchanged, and offering it is a separate decision (lgr-deploy's `promote-server.
   does not list the steps that are not held, so the jump is proved by the start being confirmed.
 - **The release** adopted the rehearsal ("Nothing is rebuilt"): its 24 files equal the ones the lanes ran byte for byte,
   the 7 `.asc` verify with roomler's key alone, and the build provenance verifies on the 4 packages. SUPTO 7.
-- **Open: the container image is private.** `ghcr.io/roomler/lgr-server` is new in the organization and started
-  private, so `image-publish` went red at its last step, "The image can be pulled without a
-  login", after the push. Compose and k3s masters cannot pull 0.1.17 until an owner of the organization makes the
-  package public; the job is run again then. The .deb, .msi and update bundles do not depend on it.
+- **The container image is public since 2026-12-22.** `ghcr.io/roomler/lgr-server` was new in the organization
+  and started private, so `image-publish` was red at its last step, "The image can be pulled without a login", after the
+  push. The owner had it made public, the job was run again and is green, and 0.1.17 answers without a login with the
+  released archive's image. The setting belongs to the package, so the next versions are public too.
 - **Not in it:** what merged after `8cf8207d9`: the supervisor's ways back for tills (#1471, #1473) and the server
   half of the invitations' names (#1464, #1484). They wait for the next server release.
 
