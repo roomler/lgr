@@ -1,4 +1,4 @@
-import axios, { type AxiosInstance, type InternalAxiosRequestConfig } from 'axios'
+import axios, { type AxiosInstance, type AxiosRequestConfig, type InternalAxiosRequestConfig } from 'axios'
 import { useSnackbar } from './useSnackbar'
 import { getToken, recoverFrom401 } from '../session/session'
 import { after401, freshToken, startSessionRefresh, type RefusalStep } from '../session/refresh'
@@ -6,6 +6,7 @@ import { portalHref } from '../nav/navigate'
 import { currentReturnPath, signInPath } from '../nav/return-path'
 import { followAccessVersion } from '../access/live-grant'
 import { isAbort } from './latest-only'
+import { isOutcomeUnknown } from './idempotency'
 import { missingIdRefusal, missingPathValue } from './missing-id'
 
 /**
@@ -36,7 +37,18 @@ export function setRefusalTranslator(fn: RefusalTranslator): () => void {
 
 /** Calls that never refresh the session: signing in, signing out, and the refresh itself. */
 const SESSION_CALL = /\/auth\/(?:login|logout|refresh)(?:[?#]|$)/
-type RetriableConfig = InternalAxiosRequestConfig & { lgrRetried?: boolean }
+type RetriableConfig = InternalAxiosRequestConfig & { lgrRetried?: boolean; lgrSaysLost?: boolean }
+
+/**
+ * #1496: a call whose screen says a lost answer itself (`isOutcomeUnknown`): a till sale, a close. The shell's "Something
+ * went wrong. Try again." is not shown for it: it contradicts a page saying the sale may be recorded, and an error stays
+ * until it is closed, over the menu. Every other failure of the call is said as always.
+ */
+export function saysLost(config: AxiosRequestConfig): AxiosRequestConfig {
+  const said: AxiosRequestConfig & { lgrSaysLost: true } = { ...config, lgrSaysLost: true }
+  return said
+}
+
 const bearerOf = (config?: RetriableConfig) => String(config?.headers?.Authorization ?? '').replace(/^Bearer\s+/i, '')
 
 /**
@@ -123,6 +135,8 @@ export function createHttpClient(baseURL = '/api'): AxiosInstance {
       } else if (isAbort(error)) {
         // A request its caller gave up on (a newer search replaced it, FR-31.4): nobody is waiting for it, and it
         // failed nothing. It has no response, and without this it read as a network failure.
+      } else if ((error.config as RetriableConfig | undefined)?.lgrSaysLost && isOutcomeUnknown(error)) {
+        // The caller's screen says it, and what to do about it.
       } else if (!error.response || error.response.status >= 500) {
         // Only show snackbar for server errors (5xx) and network failures.
         // 4xx errors are handled by the calling code (forms, views).

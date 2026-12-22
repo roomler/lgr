@@ -1,4 +1,4 @@
-import { httpClient } from 'ui-shared/composables/useHttpClient'
+import { httpClient, saysLost } from 'ui-shared/composables/useHttpClient'
 import { orgPath, type ListPage } from './org-path'
 import type { PriceStep } from './documents'
 import type { FiscalCapabilities } from './fiscal-devices'
@@ -107,7 +107,7 @@ export interface PosSaleAnswer {
 }
 
 export async function ringUpSale(sessionId: string, body: PosSaleBody, headers: Headers): Promise<PosSaleAnswer> {
-  const { data } = await httpClient.post(orgPath(`${BASE}/${sessionId}/transaction`), body, { headers })
+  const { data } = await httpClient.post(orgPath(`${BASE}/${sessionId}/transaction`), body, saysLost({ headers }))
   return data
 }
 
@@ -196,7 +196,7 @@ export interface PosSessionClosed {
 }
 
 export async function closePosSession(sessionId: string, body: PosSessionCloseBody, headers: Headers): Promise<PosSessionClosed> {
-  const { data } = await httpClient.post(orgPath(`${BASE}/${sessionId}/close`), body, { headers })
+  const { data } = await httpClient.post(orgPath(`${BASE}/${sessionId}/close`), body, saysLost({ headers }))
   return data
 }
 

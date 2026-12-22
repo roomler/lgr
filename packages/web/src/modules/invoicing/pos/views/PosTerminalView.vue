@@ -663,6 +663,8 @@ async function completeSale() {
     if (warnings.length) showSnackbar(warnings.join(' · '), 'warning', 15000)
     else showSuccess(t('pos.saleCompleted'))
   } catch (e: any) {
+    // The notice over the button says it (`sale-unknown`) and goes with the answer. An error toast would stay after it.
+    if (e?.outcomeUnknown) return
     const refused = e?.response?.data
     // FR-20.49 — Прил. 29 т. 8: in the till's own language, saying what to check.
     if (refused?.code === 'fiscal_device_unreached') showError(t('pos.fiscalDeviceUnreached', { device: refused.deviceName || '' }))
@@ -674,7 +676,7 @@ async function completeSale() {
       showError(t(refused.deviceConfigured ? 'pos.printerRequired.notConnected' : 'pos.printerRequired.notConfigured'))
       refreshConnectedElsewhere()
     }
-    else showError(e?.outcomeUnknown ? t('pos.saleOutcomeUnknown') : receiptRefusalMessage(t, e, t('common.operationFailed')))
+    else showError(receiptRefusalMessage(t, e, t('common.operationFailed')))
   }
   finally {
     loading.value = false
