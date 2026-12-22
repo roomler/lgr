@@ -59,14 +59,76 @@ export const PRINTED: ScanFacts = {
   ],
 }
 
+/** Every number of a page as the generator prints it: the header with its two addresses, the rows, the totals. */
+const printed = (f: Omit<ScanFacts, 'numbers'>, addresses: string[]): ScanFacts => ({
+  ...f,
+  numbers: [
+    f.number, f.date, f.due, f.supplier.eik, f.customer.eik, ...addresses,
+    ...f.lines.flatMap((l, i) => [String(i + 1), ...numbersOf(l.code), ...numbersOf(l.name), l.quantity, l.unitPrice, l.total]),
+    f.net, '20', f.vat, f.gross, '0',
+  ],
+})
+
+/**
+ * `invoice-scan-grid.pdf` (#1529): small print, every cell boxed, the totals too, a shaded header, a page that
+ * lies askew. Decimal commas, codes with a dash, a returned item with a minus.
+ */
+export const PRINTED_GRID = printed({
+  number: '0000048127',
+  date: '03.11.2026',
+  due: '17.11.2026',
+  supplier: { name: 'Железария Образец ООД', eik: '777777770' },
+  customer: { name: 'Пробен Магазин ЕООД', eik: '666666660' },
+  lines: [
+    { code: '10-455', name: 'Винт за дърво 4,5х60 жълт', unit: 'бр.', quantity: '1000', unitPrice: '0,0480', total: '48,00' },
+    { code: '10-461', name: 'Дюбел универсален 8х50', unit: 'бр.', quantity: '500', unitPrice: '0,0360', total: '18,00' },
+    { code: '20-118', name: 'Метър сгъваем 2 м, дървен', unit: 'бр.', quantity: '12', unitPrice: '4,2500', total: '51,00' },
+    { code: '20-307', name: 'Въже полипропилен 6 мм', unit: 'м', quantity: '150', unitPrice: '0,3200', total: '48,00' },
+    { code: '31-002', name: 'Катинар месингов 40 мм', unit: 'бр.', quantity: '6', unitPrice: '7,9000', total: '47,40' },
+    { code: '31-044', name: 'Панта за врата 100 мм, лява', unit: 'бр.', quantity: '24', unitPrice: '1,1500', total: '27,60' },
+    { code: '45-910', name: 'Върната опаковка, палет', unit: 'бр.', quantity: '-4', unitPrice: '10,0000', total: '-40,00' },
+  ],
+  net: '200,00',
+  vat: '40,00',
+  gross: '240,00',
+}, ['5', '31'])
+
+/** `invoice-scan-lines.pdf` (#1529): lines across only, every other row shaded, a discount with a minus, the total underlined. */
+export const PRINTED_LINES = printed({
+  number: '1000203964',
+  date: '22.10.2026',
+  due: '05.11.2026',
+  supplier: { name: 'Склад Макет ООД', eik: '555555550' },
+  customer: { name: 'Измислена Къща ЕООД', eik: '444444440' },
+  lines: [
+    { code: '70433', name: 'Боя за стени бяла 15 л', unit: 'бр.', quantity: '3', unitPrice: '41.5000', total: '124.50' },
+    { code: '70518', name: 'Грунд дълбокопроникващ 5 л', unit: 'бр.', quantity: '6', unitPrice: '12.2500', total: '73.50' },
+    { code: '81290', name: 'Четка плоска 70 мм', unit: 'бр.', quantity: '20', unitPrice: '2.1000', total: '42.00' },
+    { code: '81377', name: 'Тиксо хартиено 48 мм', unit: 'бр.', quantity: '36', unitPrice: '1.2500', total: '45.00' },
+    { code: '93006', name: 'Отстъпка по договор', unit: 'бр.', quantity: '-1', unitPrice: '35.0000', total: '-35.00' },
+  ],
+  net: '250.00',
+  vat: '50.00',
+  gross: '300.00',
+}, ['18', '44'])
+
+/** The scans of `fixtures/pdf-reading/` and what is printed on each. */
+export const SCANS: Record<string, ScanFacts> = {
+  'invoice-scan-no-rules': PRINTED,
+  'invoice-scan-clean': PRINTED,
+  'invoice-scan': PRINTED,
+  'invoice-scan-grid': PRINTED_GRID,
+  'invoice-scan-lines': PRINTED_LINES,
+}
+
 /** The facts a text states, an empty one where the text states none. */
 export function readScanFacts(text: string): ScanFacts {
   const one = (pattern: string): string[] => (text.match(new RegExp(pattern, 'mu')) ?? []).slice(1)
   const [number = ''] = one(String.raw`^ФАКТУРА\s+\S{1,2}\s+(${NUM})\s*$`)
-  const [date = '', due = ''] = one(String.raw`^Дата:\s*(${NUM})\s+г\.\s+Падеж:\s*(${NUM})\s+г\.`)
+  const [date = '', due = ''] = one(String.raw`^Дата:\s*(${NUM})\s*г\.\s+Падеж:\s*(${NUM})\s*г\.`)
   const [supplier = '', customer = ''] = one(String.raw`^(.*\sООД)\s+(.*\sЕООД)\s*$`)
   const [supplierEik = '', customerEik = ''] = one(String.raw`^ЕИК\s+(${NUM})\s+ЕИК\s+(${NUM})\s*$`)
-  const row = new RegExp(String.raw`^\S{1,2}${GAP}(${NUM})${GAP}(.+?)${GAP}(бр\.?|м\.?)${GAP}(${NUM})${GAP}(${NUM})${GAP}(${NUM})\s*$`, 'gmu')
+  const row = new RegExp(String.raw`^\S{1,2}${GAP}(${NUM}(?:[-−–—]\d+)*)${GAP}(.+?)${GAP}(бр\.?|м\.?)${GAP}(${NUM})${GAP}(${NUM})${GAP}(${NUM})\s*$`, 'gmu')
   return {
     number, date, due,
     supplier: { name: supplier, eik: supplierEik },
@@ -122,7 +184,7 @@ function numberDifferences(a: string[], b: string[]): string[] {
 const unit = (u: string) => u.replace(/\.$/, '')
 
 /** Each fact the text states otherwise than the paper, in words. Empty: the scan is read right. */
-export function scanDifferences(printed: ScanFacts, text: string, opts: { withoutTable?: boolean } = {}): string[] {
+export function scanDifferences(printed: ScanFacts, text: string): string[] {
   const read = readScanFacts(text)
   const out: string[] = []
   const exact = (what: string, a: string, b: string) => { if (a !== b) out.push(`${what}: ${a} is read as ${b || 'nothing'}`) }
@@ -135,7 +197,6 @@ export function scanDifferences(printed: ScanFacts, text: string, opts: { withou
     exact(`${side} ЕИК`, printed[side].eik, read[side].eik)
   }
   for (const total of ['net', 'vat', 'gross'] as const) exact(total, printed[total], read[total])
-  if (opts.withoutTable) return out
   exact('lines', String(printed.lines.length), String(read.lines.length))
   printed.lines.forEach((l, i) => {
     const r = read.lines[i]
@@ -148,10 +209,29 @@ export function scanDifferences(printed: ScanFacts, text: string, opts: { withou
 }
 
 /**
+ * What another build of tesseract misreads where the cloud's does not, seen in CI on 2026-12-22 (#1529) and
+ * written down one by one. ⚠ Never a code, a quantity, a price, a total, a document's number or an ЕИК:
+ * `unit/scan-reading.test.ts` refuses one. That is a wrong amount in somebody's books, and stops the change.
+ */
+export const MISREAD_ELSEWHERE: Record<string, string[]> = {
+  'invoice-scan-clean': [
+    // Windows: both dates are right to the digit, but the "г." after the second is read as "гг", which the pattern does not take.
+    'date: 15.12.2026 is read as nothing',
+    'due date: 29.12.2026 is read as nothing',
+    // Ubuntu 22.04: the space after "Гайка" is lost, one character past the tolerance.
+    'line 2 name: Гайка DIN 934 M8, неръждаема A2 is read as ГайкаО!М 934 МВ, неръждаема А2',
+  ],
+  // Ubuntu 22.04: the per cent sign of "20 %".
+  'invoice-scan': ['90 is read after number 33 of the page, and is not on it'],
+  // Windows: the row's own number, 3, is read as "К)".
+  'invoice-scan-grid': ['number 24 of the page, 3, is not read'],
+}
+
+/**
  * What a platform reads from a scan as neither the paper nor the cloud has it. Where the cloud itself
  * misreads a fact, a platform may state the paper's or the cloud's, and no third.
  */
-export function differencesFromTheCloud(printed: ScanFacts, cloud: string, text: string, opts: { withoutTable?: boolean } = {}): string[] {
-  const known = new Set(scanDifferences(printed, cloud, opts))
-  return scanDifferences(printed, text, opts).filter(d => !known.has(d))
+export function differencesFromTheCloud(printed: ScanFacts, cloud: string, text: string): string[] {
+  const known = new Set(scanDifferences(printed, cloud))
+  return scanDifferences(printed, text).filter(d => !known.has(d))
 }

@@ -6,7 +6,8 @@
  *
  * ⚠ The same algorithm as the sidecar's (`packages/ocr-server/src/extract.ts`), on purpose: the
  * native text layer when it holds at least 40 non-space characters, otherwise every page
- * rasterised at 300 dpi and read by `tesseract -l bul --psm 6`. A master and lgrai.app reading the
+ * rasterised at 300 dpi, rid of a table's ruled lines (`scan-rules.ts`, #1529: the same file in both) and
+ * read by `tesseract -l bul --psm 6`. A master and lgrai.app reading the
  * same PDF differently would import it differently. The cross-check test runs both.
  *
  * Where the tools are: `LGR_PDF_TOOLS_DIR` (the supervisor names the Windows package's own `tools/`, FR-20 B33), else
@@ -17,6 +18,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ExtractResult } from './ocr-client.js'
+import { pageWithoutRules } from './scan-rules.js'
 
 const BIG = 1 << 28
 /** A long scan rasterised at 300 dpi and read page by page takes a while; never forever. */
@@ -102,12 +104,34 @@ async function nativeText(t: LocalTools, pdf: string): Promise<string> {
   }
 }
 
+/**
+ * The page tesseract is to read: without ruled lines, or as it is when they cannot be taken out. In steps of
+ * a few milliseconds, with the server's other work between them.
+ */
+async function readable(png: string): Promise<string> {
+  try {
+    const work = pageWithoutRules(png)
+    let step = work.next()
+    while (!step.done) {
+      await new Promise(resolve => setImmediate(resolve))
+      step = work.next()
+    }
+    return step.value
+  } catch {
+    return png
+  }
+}
+
 async function tesseractText(t: LocalTools, pdf: string, dir: string, lang = 'bul', dpi = 300): Promise<string> {
   await run(t.pdftoppm, ['-r', String(dpi), '-png', pdf, join(dir, 'page')])
   const pngs = readdirSync(dir).filter(f => f.endsWith('.png')).sort()
   const pages: string[] = []
   // One page at a time: tesseract is already multi-threaded, and a master is also a till's server.
-  for (const png of pngs) pages.push(await run(t.tesseract, [join(dir, png), 'stdout', '-l', lang, '--psm', '6']).catch(() => ''))
+  for (const png of pngs) {
+    const page = await readable(join(dir, png))
+    pages.push(await run(t.tesseract, [page, 'stdout', '-l', lang, '--psm', '6', '--dpi', String(dpi)]).catch(() => ''))
+    rmSync(page, { force: true })
+  }
   return pages.join('\n\n')
 }
 

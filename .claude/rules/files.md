@@ -108,7 +108,8 @@ auto-detected from the header when omitted and echoed back in the response. Two 
 `draft-goods-receipt` (Кол / Цена / Цена 1..N columns + the КОРЕКЦИЯ signed variant) and
 `draft-stock-note`. `validateExtraction(ext, profile)` is kind-aware — stock notes get
 number/date/quantity checks instead of the VAT/totals ones. ⚠ The sidecar image must be
-rebuilt for the new skills: `./scripts/deploy-prod.sh --ocr`.
+rebuilt for the new skills: `./scripts/deploy-prod.sh --ocr`. ⚠ The same for a change of the reader
+(`extract.ts`, `scan-rules.ts`): a master has it with its next release, the cloud only with that image (#1529).
 
 ⚠ **An imported line's `lineTotal` is GROSS** (2026-11-23, #598): `map-invoice.ts` stores the paper's net
 line value plus its VAT, as every document LGR makes stores it; the net is `lineTotal − taxAmount`.
