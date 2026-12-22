@@ -213,8 +213,8 @@ export async function commitDocuments(
       const dup = await duplicateGuard(orgId, items[i])
       if (dup) { out.push(dup); continue }
       // #484: the contact the analysis only described, created or filled now, before the document names it.
-      await settleMappedContact(orgId, items[i].mapped as any)
-      for (const extra of (items[i].extraMovements || []) as any[]) await settleMappedContact(orgId, extra)
+      await settleMappedContact(orgId, items[i].mapped as any, userId)
+      for (const extra of (items[i].extraMovements || []) as any[]) await settleMappedContact(orgId, extra, userId)
       if (target === 'movement') {
         out.push(await commitMovement(orgId, userId, items[i]))
       } else {

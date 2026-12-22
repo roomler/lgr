@@ -171,6 +171,7 @@
       <EntityNotesPanel :org-url="orgUrl()" entity-type="contact" :entity-id="isEdit ? (route.params.id as string) : undefined" />
     </template>
 
+    <ContactExistsDialog v-model="onFile" />
     <ContactLedgerDialog v-model="invoicesDialog" :contact-id="route.params.id as string" :org-url="orgUrl()" :selectable="false" />
     <ContactUnpaidDialog v-model="balanceDialog" :contact-id="route.params.id as string" :base-currency="baseCurrency" />
     <ContactMovementsDialog v-model="movementsDialog" :contact-id="route.params.id as string" />
@@ -188,6 +189,8 @@ import {
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import TagInput from 'ui-shared/components/TagInput.vue'
 import AddressBankEditor from 'ui-shared/components/AddressBankEditor.vue'
+import ContactExistsDialog from 'ui-shared/components/ContactExistsDialog.vue'
+import { contactOnFileOf, type ContactOnFile } from 'ui-shared/composables/contact-on-file'
 import CompanyLookupSourceSelect from 'ui-shared/components/CompanyLookupSourceSelect.vue'
 import { useCompanyLookupSource } from 'ui-shared/composables/useCompanyLookupSource'
 import EntityFormShell from 'ui-shared/components/EntityFormShell.vue'
@@ -287,6 +290,8 @@ const { markSaved, markLoaded, tryRestore } = usePendingChanges({
   entityId: () => route.params.id as string,
 })
 
+/** The contact that already holds the number typed (#1502): the save was refused over it. */
+const onFile = ref<ContactOnFile | null>(null)
 const lookingUp = ref(false)
 const lookupSource = useCompanyLookupSource()
 
@@ -451,7 +456,8 @@ async function handleSubmit() {
     showSuccess(t('common.savedSuccessfully'))
     router.push({ name: 'invoicing.contacts' })
   } catch (e: any) {
-    refused(e?.response?.data?.message || t('common.operationFailed'))
+    onFile.value = contactOnFileOf(e)
+    if (!onFile.value) refused(e?.response?.data?.message || t('common.operationFailed'))
   } finally {
     loading.value = false
   }

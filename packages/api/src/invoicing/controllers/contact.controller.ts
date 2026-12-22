@@ -10,6 +10,7 @@ import { buildContactListFilter } from 'services/biz/contact-list-filter'
 import { upsertTags } from 'services/biz/tag.service'
 import { pickerContacts } from 'services/biz/contact-picker.service'
 import { contactUsage } from 'services/biz/contact-usage.service'
+import { contactHoldingNumber } from 'services/biz/contact-duplicate.service'
 import { Invoice, StockMovement } from 'db/models'
 import { COMPANY_LOOKUP_SOURCES } from 'config/company-lookup-sources'
 import { cleanContactAliases, MAX_CONTACT_ALIASES, MAX_CONTACT_ALIAS_LENGTH } from 'config/contact-aliases'
@@ -141,6 +142,19 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
     async ({ params: { orgId }, body, user, status }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
       const r = getRepos()
+
+      // #1502: one company, one contact. The answer names the one on file, which the form shows.
+      const onFile = await contactHoldingNumber(orgId, body)
+      if (onFile) {
+        const { _id, ...known } = onFile.contact
+        const name = known.companyName || [known.firstName, known.lastName].filter(Boolean).join(' ')
+        return status(409, {
+          code: 'contact_exists',
+          message: `${onFile.number} is already the number of the contact „${name}“`,
+          number: onFile.number,
+          contact: { ...known, _id: String(_id), name },
+        })
+      }
 
       // An empty email means none: store nothing rather than ''. The same for other names and the МОЛ: none, no field.
       const { email, aliases, representative, ...rest } = body
