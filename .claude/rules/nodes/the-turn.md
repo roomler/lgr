@@ -229,6 +229,11 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
   - ⚠ **A waiting till keeps its LATEST answer** (#1476 mend 3, `keepWaiting`): its reason and its time are updated, so
     a till that first waited `turn_held` and then `printer_unproven` is told when the proof lands (`provePrinterByDevice`
     tells only `printer_unproven` waiters). Before, it stayed `turn_held` and waited its 60 s.
+- ⚠ **The hub asks an updated till's device its status itself** (#1526, `websocket/till-printer-ask.ts`), set going by the
+  bridge's registration in the process that holds it, never by the shell's word (it may reach another process). Only
+  `getStatus`, only with the device's turn free and no fiscal command in flight, and after the first 2 minutes only
+  while a till waits `printer_unproven`: each command keeps that till in use for 10 minutes in its shell
+  (`BUSY_WINDOW_SECS`), so asking for nobody would put off its next update.
 - `till-turn.service.ts` stays under 1 000 lines: the Desktops page's actions are `till-turn-page.service.ts` (mend 2),
   the printer's proof by the device (`provePrinterByDevice`, `healthyAnswer`) `till-turn-proof.service.ts` (#1476 mend 3).
 
@@ -238,6 +243,9 @@ Built to the page, section by section (`packages/desktop/src-tauri`): the state 
 `take_way_back`, `HeldTurn::next`, `TurnState`), its glue and the process looks `install.rs` (`TillHere`, `HubHere`,
 `procs`), the refusal `bridge.rs`, the reporter and the start `main.rs`.
 
+- ⚠ **`window-state.json` is written only once the UI is up, and never while an installer or a restart ends the shell**
+  (#1526, `main.rs#keep_window`, `reopen.rs`): a start under another version than the one kept is the start an update
+  made. A new way out that a person takes keeps "closed" (`quit`); a new way back before the UI calls `hand_back`.
 - ⚠ **No turn is asked while one is kept** (`TurnState::held`, `turn-state.json`), ended or not: `take_turn`,
   `install::install` and `request_step`'s `turn_kept` all wait. A kept turn's word comes first; once its last word is
   acknowledged it is dropped and the till asks again (`heard_word` → `check_now(Turn)`). Never ask "to see whether

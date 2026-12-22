@@ -27,6 +27,28 @@ export function healthyAnswer(method: string, result: unknown): boolean {
   return s?.connected === true && !s.errors?.length
 }
 
+/** #1526: a till that waits asks again within its `retryAfterSec`; one not heard for this long waits no more. */
+const WAITS_MS = 5 * 60_000
+
+/**
+ * #1526: whether the hub should ask this till's device for its status, by the rule its proof is taken by
+ * (`provePrinterByDevice`): `not_updated` (no record says the till runs the version it took), `proven`, `wanted`, or
+ * `waited` (wanted, and a till waits for it now). A read; where it is wanted, the next answer is not held back by
+ * `PROOF_EVERY_MS` (an answer from before the till's `started` would otherwise cost it 30 s).
+ */
+export async function printerAsk(orgId: string, desktopId: string, deviceId: string, now = Date.now()): Promise<'not_updated' | 'proven' | 'wanted' | 'waited'> {
+  const till = await Desktop.findOne({ _id: desktopId, orgId, status: 'active' }, { appVersion: 1, fiscalDeviceIds: 1 }).maxTimeMS(QUERY_TIME_LIMIT_MS).lean()
+  if (!till?.appVersion || !(till.fiscalDeviceIds ?? []).some(id => String(id) === deviceId)) return 'not_updated'
+  const r = await DesktopRollout.findOne({
+    orgId, version: till.appVersion, $or: [{ 'passed.desktopId': till._id }, { 'turn.desktopId': till._id, 'turn.step': 'started' }],
+  }).maxTimeMS(QUERY_TIME_LIMIT_MS).lean<IDesktopRollout>()
+  if (!r) return 'not_updated'
+  // Its own answer at `started` is kept already, and counts once it passes.
+  if (printerProven(r, now) || same(r.printerProof?.desktopId, till._id)) return 'proven'
+  proofTried.delete(`${orgId}:${desktopId}:${deviceId}`)
+  return r.waiting.some(w => w.reason === 'printer_unproven' && now - new Date(w.since).getTime() < WAITS_MS) ? 'waited' : 'wanted'
+}
+
 /**
  * #1476: the printer proven by the device the hub reads, for a shell that says no `printerAnswered` (B56's, 0.1.18
  * among them). Before, only a verdict `passed` with `printerAnswered: true` (B57's) set `printerAnswered`, so in a shop

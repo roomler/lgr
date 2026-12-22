@@ -1036,6 +1036,11 @@ the server a till is registered to: the shop's own server, or the cloud for a sh
   (`packages/web/src/modules/invoicing/pos/views/PosTerminalView.vue`), so an install that closes
   the window loses its lines.
 - A till with no fiscal device never has a command, so it always reads free.
+- #1526: while a promised install waits, the shell's Overview and the Desktops page say until when the last command
+  keeps the till in use (`updateWait.busySecs`). The 10 minutes are unchanged.
+- #1526: a till that showed the app when its update began shows it again at the start the update makes, the way back
+  included (`packages/desktop/src-tauri/src/reopen.rs`); one on the Overview, or paired with another server since,
+  stays on the Overview.
 - Nothing installs by itself at the shell's start: the first 5 minutes belong to the start. An
   Install a person pressed, and the way back after a crash loop, do install then.
 - Right before the installer runs, the shell waits up to 10 seconds for a command in flight. One

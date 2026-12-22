@@ -314,6 +314,11 @@ impl BridgeState {
         }
     }
 
+    /// #1526: how long the last fiscal command still keeps the till in use (`BUSY_WINDOW_SECS`), if it does.
+    pub fn busy_secs_left(&self) -> Option<i64> {
+        self.secs_since_last_command().and_then(crate::update::busy_left)
+    }
+
     /// What C09's Fiscal devices card renders.
     pub fn report(&self) -> Vec<DeviceReport> {
         let Ok(devices) = self.devices.lock() else { return Vec::new() };

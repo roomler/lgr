@@ -53,7 +53,7 @@ export interface Desktop {
   presence: DesktopPresence
   updateRecovery?: DesktopUpdateRecovery
   /** #1287: since when a fetched version waits for a free moment on it. */
-  updateWait?: { version?: string; since?: string }
+  updateWait?: { version?: string; since?: string; busyUntil?: string }
 }
 
 export interface MintedCode {

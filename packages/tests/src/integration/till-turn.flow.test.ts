@@ -36,6 +36,8 @@ import {
 import { CONFIRM_ANSWER_MS, RECORD_PART_MS, boundedStepFailed, confirmTurn, type ConfirmCtx, type YesParts } from 'services/biz/desktop/till-turn-confirm.service'
 import { POD_ID } from 'services/biz/fiscal-presence.service'
 import { EltradeFiscalPrinter } from 'fiscal/eltrade'
+import { askPrinterOnce } from '../../../api/src/websocket/till-printer-ask.js'
+import { deviceTurn } from 'fiscal/device-turn'
 import { getDeviceStatus, getPrinter, registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
 import { IslResponseCollector } from 'ui-shared/composables/fiscalIslResponse'
 import {
@@ -3722,5 +3724,117 @@ describe('#1488: a reported crash loop of the version offered stops its rollout,
     await say(w.tillA, { appVersion: '1.2.2', clientTime: new Date().toISOString(), seq: 10, turn: { step: 'verdict', turn: t, version: OFFER.version, verdict: 'back', reason: 'rolled_back' } })
     expect(await stuck()).toEqual([])
     expect(await rollout(w)).toMatchObject({ state: 'stopped', stopReason: 'crash_loop_no_way_back' })
+  })
+})
+
+describe('#1526: after an update the hub asks the till\'s device itself, and says what is waited for', () => {
+  /** A's printer, counting what it is sent. */
+  const counted = (over: Record<string, unknown> = {}) => {
+    const sent: string[] = []
+    const printer = new Proxy({} as any, {
+      get: (_t, m: string) => m === 'then' ? undefined : async () => {
+        sent.push(m)
+        return { connected: true, paperPresent: true, fiscalMemoryOk: true, errors: [], warnings: [], ...over }
+      },
+    })
+    return { sent, printer }
+  }
+  const held = () => true
+
+  it('nobody sells: the bridge registers, the till says `started` and passes, and the next device till gets its turn', async () => {
+    const w = await world()
+    const c = await deviceTillC(w)
+    await FiscalPresence.deleteMany({ orgId: w.org._id })
+    const ws = bridgeSocket(w.sim)
+    try {
+      await passA(w)
+      expect(await askOf(w, c)).toMatchObject({ reason: 'printer_unproven' })
+      await handleMessage(ws, { type: 'fiscal:bridge:register', deviceNumber: w.device.deviceNumber, token: w.tillA.token })
+      expect(ws.has('fiscal:bridge:registered')).toBe(true)
+      let r = await rollout(w)
+      for (let i = 0; i < 40 && !r.printerAnswered; i++) { await new Promise(done => setTimeout(done, 250)); r = await rollout(w) }
+      expect(r).toMatchObject({ printerAnswered: true, printerProof: { by: 'device_status', deviceId: w.deviceId } })
+      expect(await askOf(w, c)).toMatchObject({ answer: 'yes' })
+    } finally {
+      await handleClose(ws)
+    }
+  })
+
+  it('it sends a status read and nothing else, once; nothing before the till said it runs the version', async () => {
+    const w = await world()
+    const { sent, printer } = counted()
+    heldByA(w, printer)
+    expect(await askPrinterOnce(w.orgId, w.tillA.id, w.deviceId, true, held)).toBe('later')
+    expect(sent).toEqual([])
+    // An answer from before `started` proves nothing, and holds the next one back by no 30 seconds.
+    await getPrinter(w.deviceId).getStatus()
+    await settle()
+    sent.length = 0
+    await startA(w)
+    expect(await askPrinterOnce(w.orgId, w.tillA.id, w.deviceId, true, held)).toBe('asked')
+    expect(sent).toEqual(['getStatus'])
+    expect((await until(() => rollout(w), x => !!x.printerProof)).printerProof).toMatchObject({ by: 'device_status' })
+    expect(await askPrinterOnce(w.orgId, w.tillA.id, w.deviceId, true, held)).toBe('over')
+    expect(sent).toEqual(['getStatus'])
+  })
+
+  it('never while a sale or another fiscal command runs, nor once the bridge is gone', async () => {
+    const w = await world()
+    const { sent, printer } = counted()
+    heldByA(w, printer)
+    await startA(w)
+    await deviceTurn(w.deviceId, async () => {
+      expect(await askPrinterOnce(w.orgId, w.tillA.id, w.deviceId, true, held)).toBe('later')
+    }, { printsNothing: true, noOpener: true })
+    // A command outside a turn (the clock's), still being carried.
+    let answer!: () => void
+    const w2 = await world()
+    registerPrinter(w2.deviceId, { getStatus: () => new Promise(done => { answer = () => done({ connected: true, errors: [] }) }) } as any)
+    const running = getPrinter(w2.deviceId).getStatus()
+    expect(await askPrinterOnce(w.orgId, w.tillA.id, w.deviceId, true, held)).toBe('later')
+    answer()
+    await running
+    expect(await askPrinterOnce(w.orgId, w.tillA.id, w.deviceId, true, () => false)).toBe('later')
+    expect(sent).toEqual([])
+    expect(await askPrinterOnce(w.orgId, w.tillA.id, w.deviceId, true, held)).toBe('asked')
+  })
+
+  it('a printer that does not answer holds the rollout, the page names its till, and it is asked on only while a till waits', async () => {
+    const w = await world()
+    const c = await deviceTillC(w)
+    const { sent, printer } = counted({ connected: false, errors: ['no answer'] })
+    heldByA(w, printer)
+    await passA(w)
+    // After the first go: with nobody waiting it is left alone (a command keeps its till in use for ten minutes).
+    expect(await askPrinterOnce(w.orgId, w.tillA.id, w.deviceId, false, held)).toBe('later')
+    expect((await rolloutsOf(w.orgId))[0].printerAwaited).toEqual([])
+    expect(sent).toEqual([])
+    expect(await askOf(w, c)).toMatchObject({ reason: 'printer_unproven' })
+    expect(await askPrinterOnce(w.orgId, w.tillA.id, w.deviceId, false, held)).toBe('asked')
+    await settle()
+    expect(await askOf(w, c)).toMatchObject({ reason: 'printer_unproven' })
+    expect((await rolloutsOf(w.orgId))[0].printerAwaited).toEqual([w.tillA.id])
+    // Switched on: the next look lifts the hold, and the page says nothing of it any more.
+    heldByA(w, counted().printer)
+    expect(await askPrinterOnce(w.orgId, w.tillA.id, w.deviceId, false, held)).toBe('asked')
+    await until(() => rollout(w), x => x.printerAnswered)
+    expect((await rolloutsOf(w.orgId))[0].printerAwaited).toEqual([])
+    expect(await askOf(w, c)).toMatchObject({ answer: 'yes' })
+  })
+
+  it('a till says how long its last fiscal command keeps it in use, kept by the hub\'s clock; a till that does not say is taken as before', async () => {
+    const w = await world()
+    const at = { appVersion: '1.2.2', clientTime: new Date().toISOString() }
+    const since = new Date().toISOString()
+    const before = Date.now()
+    await say(w.tillA, { ...at, seq: 11, updateWait: { version: OFFER.version, since, busySecs: 420 } })
+    const until1 = (await w.row(w.tillA.id)).lastPresence.updateWait.busyUntil.getTime()
+    expect(until1).toBeGreaterThanOrEqual(before + 420_000)
+    expect(until1).toBeLessThanOrEqual(Date.now() + 420_000)
+    // The next report without it (free, or an older shell): no time is left behind. An unknown field is no refusal.
+    await say(w.tillA, { ...at, seq: 12, updateWait: { version: OFFER.version, since, laterField: 1 } })
+    const kept = (await w.row(w.tillA.id)).lastPresence.updateWait
+    expect(kept.version).toBe(OFFER.version)
+    expect(kept.busyUntil).toBeUndefined()
   })
 })

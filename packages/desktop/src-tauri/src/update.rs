@@ -1443,6 +1443,24 @@ pub struct WindowWord {
 pub struct UpdateWait {
     pub version: String,
     pub since: String,
+    /// #1526: for how many seconds more the last fiscal command keeps the till in use. ⚠ Seconds, not
+    /// a time: the till's clock may be hours off. Set on a report only, never kept.
+    #[serde(default, rename = "busySecs", skip_serializing_if = "Option::is_none")]
+    pub busy_secs: Option<i64>,
+}
+
+/// #1526: what is left of `BUSY_WINDOW_SECS`, `since` seconds after the last fiscal command.
+pub fn busy_left(since: i64) -> Option<i64> {
+    (since < BUSY_WINDOW_SECS).then_some(BUSY_WINDOW_SECS - since)
+}
+
+/// #1526: whether the hub is told again until when the till is in use (Unix seconds): when that
+/// begins, ends, or moved by a minute or more, never at each command of a receipt.
+pub fn busy_moved(told: Option<i64>, now: Option<i64>) -> bool {
+    match (told, now) {
+        (Some(t), Some(n)) => (n - t).abs() >= 60,
+        (t, n) => t.is_some() != n.is_some(),
+    }
 }
 
 /// What every report carries for the turn: its number, the window, the word to say, and the wait.
@@ -2358,7 +2376,7 @@ impl TurnState {
     /// `version` waits for a free moment; since when stays the first moment it did.
     pub fn waiting(&mut self, version: &str, now_iso: &str) {
         if !self.wait.as_ref().is_some_and(|w| w.version == version) {
-            self.wait = Some(UpdateWait { version: version.to_string(), since: now_iso.to_string() });
+            self.wait = Some(UpdateWait { version: version.to_string(), since: now_iso.to_string(), busy_secs: None });
         }
     }
 
@@ -4589,6 +4607,14 @@ mod turn_tests {
     // ── Sections 7 and 8, and what round 1 built ────────────────────────────────────────────────
 
     #[test]
+    fn the_page_is_told_until_when_a_fiscal_command_keeps_the_till_in_use() {
+        assert_eq!((busy_left(0), busy_left(599), busy_left(600)), (Some(600), Some(1), None));
+        // Told when it begins and ends, and when it moved a minute; not at each command of a receipt.
+        assert!(busy_moved(None, Some(T0)) && busy_moved(Some(T0), None) && busy_moved(Some(T0), Some(T0 + 60)));
+        assert!(!busy_moved(None, None) && !busy_moved(Some(T0), Some(T0 + 59)));
+    }
+
+    #[test]
     fn waits_for_its_turn_is_neither_a_deferral_nor_a_failure() {
         let p = Pending::default();
         p.waits("1.2.3", Origin::Auto, T0, 60);
@@ -4677,12 +4703,13 @@ mod turn_tests {
             seq: 8,
             window: Some(WindowWord { open: false, since: "2026-12-20T10:00:00Z".into() }),
             turn: Some(TurnWord::give_back("T1")),
-            update_wait: Some(UpdateWait { version: "1.2.3".into(), since: "2026-12-19T10:00:00Z".into() }),
+            update_wait: Some(UpdateWait { version: "1.2.3".into(), since: "2026-12-19T10:00:00Z".into(), busy_secs: Some(420) }),
         };
         extras.apply(&mut body);
         assert_eq!(body["window"], serde_json::json!({ "open": false, "since": "2026-12-20T10:00:00Z" }));
         assert_eq!(body["turn"], serde_json::json!({ "step": "give_back", "turn": "T1" }));
         assert_eq!(body["updateWait"]["since"], "2026-12-19T10:00:00Z");
+        assert_eq!(body["updateWait"]["busySecs"], 420);
     }
 
     #[test]
@@ -4690,7 +4717,7 @@ mod turn_tests {
         let mut s = TurnState::default();
         s.waiting("1.2.3", "A");
         s.waiting("1.2.3", "B");
-        assert_eq!(s.wait_now(Some("1.2.3")), Some(UpdateWait { version: "1.2.3".into(), since: "A".into() }));
+        assert_eq!(s.wait_now(Some("1.2.3")), Some(UpdateWait { version: "1.2.3".into(), since: "A".into(), busy_secs: None }));
         assert_eq!(s.wait_now(None), None, "no promise: nothing waits");
         s.waiting("1.2.4", "C");
         assert_eq!(s.wait.as_ref().map(|w| w.since.as_str()), Some("C"), "another version waits from now");

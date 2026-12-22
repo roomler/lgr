@@ -6622,6 +6622,7 @@
         "going_back": "going back to the version before: its printing is refused"
       },
       "silent": "Not heard from on the version it installs from for 90 seconds, and 15 minutes since its install or its way back began, or since it started on the new version. It finishes, or goes back, by itself at its next start; its printing stays refused until it says a word naming that turn.",
+      "printerAwaited": "The printer of {names} has not answered since its update, so the other tills with a printer wait. Check that it is switched on and connected; they go on once it answers.",
       "silentRefused": "Printing stays refused on {names}, and they get no new turn, until each reports how its ended install went, or until its devices are released",
       "releaseDevices": "Release the devices of {name}",
       "endTurn": "End this till's turn",
@@ -6646,6 +6647,7 @@
       "none": "No till has taken a version yet."
     },
     "wait": {
+      "busy": "{version} waits until {time}: ten minutes after the till's last fiscal command",
       "day": "Waits for a free moment since {time}",
       "days": "Has waited {days} days for a free moment",
       "advice": "This till is never free long enough to update. Restart LGR Desktop on it at a quiet moment: it installs the waiting version as it starts."
