@@ -945,6 +945,7 @@ describe('what counts a partial storno: at its own amount', () => {
   })
 
   it('reports read it at its own amount: the session report, the sales history and the register', async () => {
+    const from = localDayOf(new Date()) // before the sale: a run over midnight has it on yesterday
     const w = await tillWorld(app)
     const s = await threeArticles(w)
     expect((await back(w, s, [[0, 1]])).status).toBe(200)
@@ -954,8 +955,7 @@ describe('what counts a partial storno: at its own amount', () => {
     expect(built.total).toBe(46.9)
     expect(built.byMethod.cash).toBe(46.9)
 
-    const today = localDayOf(new Date())
-    const params = validateParams(reportById('sales-history')!, { period: { from: today, to: today } } as any)
+    const params = validateParams(reportById('sales-history')!, { period: { from, to: localDayOf(new Date()) } } as any)
     const history: any = await reportById('sales-history')!.handler({ orgId: w.orgId, params } as any)
     expect(history.rows.map((r: any) => r.total).sort((a: number, b: number) => a - b)).toEqual([-12, 58.9])
   })
