@@ -3308,6 +3308,12 @@ describe('#1488: a reported crash loop of the version offered stops its rollout,
     expect(await say(w.tillA, crashReport())).toMatchObject({ updateRecovery: 'received' })
     expect((await rollout(w)).state).toBe('stopped')
 
+    // Nor does that report pass a till that holds a legacy turn: its hold stays until the report is taken.
+    const l = await shop()
+    expect((await v1('/update?platform=windows-x86_64&current=0.2.0', l.tillA.token)).status).toBe(200)
+    await hookingUpdate(args => !!args[1]?.$set?.crashes, async () => ({ matchedCount: 0 }), () => say(l.tillA, crashReport()), 4)
+    expect(await rollout(l)).toMatchObject({ state: 'open', passed: [], turn: { legacy: true, step: 'asked' } })
+
     const w2 = await shop('node-another')
     const res = await v1('/self', w2.tillA.token, { method: 'PUT', body: JSON.stringify(crashReport()) })
     expect(await res.text()).not.toContain('received')
