@@ -445,7 +445,11 @@ export async function revokeInvite(node: any, body: RevokeInviteBody, now = new 
   if (await Invite.exists({ orgId: body.orgId, replacedProposalId: body.proposalId, offerId: body.offerId }).exec()) return { status: 200, body: { state: 'revoked' } }
   const current: any = await Invite.findOne({ proposalId: body.proposalId, orgId: body.orgId }, { _id: 1, offerId: 1 }).lean().exec()
   // Mend 1 (F1): a current row that names no invitation is legacy: revoked by the id alone, as before, while it names none.
-  if (current && current.offerId == null) return (await revokeRow(body, { offerId: { $exists: false } })) ?? unknownProposal()
+  // #1490: a miss means that row (spent) gave the id up since it was read, to a message 1 that landed: the named one's own,
+  // perhaps, so the NAMED row is tried once more here too, as below. Any other row is left as it is.
+  if (current && current.offerId == null) {
+    return (await revokeRow(body, { offerId: { $exists: false } })) ?? (await revokeRow(body, { offerId: body.offerId })) ?? unknownProposal()
+  }
   // #1484: the live row is the invitation the named one renews, which its server withdrew: a stray, revoked.
   const stray = await strayNamed(body)
   if (stray && (await Invite.updateOne(strayStill(stray), { $set: { status: 'revoked' } }).exec()).matchedCount === 1) return { status: 200, body: { state: 'revoked' } }

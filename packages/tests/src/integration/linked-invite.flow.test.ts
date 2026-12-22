@@ -3560,12 +3560,15 @@ describe('#1464, the cloud: a revoke and a repeat name their invitation (offerId
     expect(await Invite.countDocuments({ orgId: s.oid, status: 'active' })).toBe(0)
   })
 
-  /** #1484 mend 1 (F2): `landing` runs just before route 2's read that `isRead` knows, once: a request that lands there. */
-  const withAReadLanding = async <T>(isRead: (filter: any, fields: any) => boolean, landing: () => Promise<unknown>, f: () => Promise<T>): Promise<T> => {
+  /**
+   * #1484 mend 1 (F2): `landing` runs just before route 2's read that `isRead` knows, once: a request that lands there.
+   * #1490: or just before its `findOneAndUpdate` that `isRead` knows.
+   */
+  const withAReadLanding = async <T>(isRead: (filter: any, fields: any) => boolean, landing: () => Promise<unknown>, f: () => Promise<T>, method: 'findOne' | 'findOneAndUpdate' = 'findOne'): Promise<T> => {
     const model: any = Invite
-    const original = model.findOne
+    const original = model[method]
     let once = false
-    model.findOne = function (this: unknown, ...args: any[]) {
+    model[method] = function (this: unknown, ...args: any[]) {
       if (once || !isRead(args[0], args[1])) return original.apply(model, args)
       once = true
       return { lean: () => ({ exec: async () => { await landing(); return original.apply(model, args).lean().exec() } }) }
@@ -3573,7 +3576,7 @@ describe('#1464, the cloud: a revoke and a repeat name their invitation (offerId
     try {
       return await f()
     } finally {
-      model.findOne = original
+      model[method] = original
     }
   }
   /** Route 2's read of the membership's current row, and its look for the stray named. */
@@ -3595,6 +3598,62 @@ describe('#1464, the cloud: a revoke and a repeat name their invitation (offerId
       expect(await Invite.countDocuments({ orgId: s.oid, status: 'active' })).toBe(0)
     })
   }
+
+  /** #1490: the membership's current row on the cloud is legacy (no `offerId`) and spent (revoked). */
+  async function aSpentLegacyRow(s: Server, m: Awaited<ReturnType<typeof aMember>>) {
+    const legacy = await propose(s, m.offer({ offerId: undefined }))
+    expect(await revoke(s, m.by())).toEqual(REVOKED)
+    const row = await rowOf(legacy.body.inviteId)
+    expect([row.status, row.offerId, String(row.proposalId)]).toEqual(['revoked', undefined, m.id])
+    return legacy.body.inviteId as string
+  }
+  /** #1490: route 2's two looks for the legacy row, once it read the current row as legacy: its update, then its read. */
+  const LEGACY_LOOKS: Array<[string, 'findOne' | 'findOneAndUpdate']> = [
+    ['between the read of the current row and the legacy row\'s update', 'findOneAndUpdate'],
+    ['between the legacy row\'s update and its read', 'findOne'],
+  ]
+  const isLegacyLook = (filter: any) => filter?.offerId?.$exists === false
+  for (const [when, method] of LEGACY_LOOKS) {
+    it(`#1490: beside a spent legacy row, the named renewal's own message 1 that lands ${when} is revoked, nothing live`, async () => {
+      const s = await aLinkedServer()
+      const m = await aMember(s)
+      const legacy = await aSpentLegacyRow(s, m)
+      const renewal = m.offer()
+      let two: any
+      const r = await withAReadLanding(isLegacyLook, async () => { two = await propose(s, renewal) }, () => revoke(s, m.by(renewal.offerId)), method)
+      expect([two?.status, two?.body?.state, r]).toEqual([200, 'recorded', REVOKED])
+      expect(await rowOf(legacy)).toMatchObject({ status: 'revoked', replacedProposalId: asId(m.id) })
+      expect(await rowOf(two.body.inviteId)).toMatchObject({ status: 'revoked', proposalId: asId(m.id), offerId: asId(renewal.offerId) })
+      expect(await Invite.countDocuments({ orgId: s.oid, status: 'active' })).toBe(0)
+    })
+
+    it(`#1490: beside a spent legacy row, another invitation that lands ${when} is never revoked, and the named one, absent, is unknown_proposal as before`, async () => {
+      const s = await aLinkedServer()
+      const m = await aMember(s)
+      await aSpentLegacyRow(s, m)
+      let other: any
+      const r = await withAReadLanding(isLegacyLook, async () => { other = await propose(s, m.offer()) }, () => revoke(s, m.by(oid())), method)
+      expect([other?.status, other?.body?.state, r.status, r.body?.code]).toEqual([200, 'recorded', 409, 'unknown_proposal'])
+      expect((await rowOf(other.body.inviteId)).status).toBe('active')
+    })
+  }
+
+  it('#1490: beside a spent legacy row, the named renewal that landed and was accepted meanwhile is already_accepted; with nothing landed the answer is the legacy row\'s, as before', async () => {
+    const s = await aLinkedServer()
+    const m = await aMember(s)
+    const legacy = await aSpentLegacyRow(s, m)
+    const renewal = m.offer()
+    // Nothing landed: the legacy row, revoked already, answers by the id alone and keeps it.
+    expect(await revoke(s, m.by(renewal.offerId))).toEqual(REVOKED)
+    expect(String((await rowOf(legacy)).proposalId)).toBe(m.id)
+    let two: any
+    const r = await withAReadLanding(isLegacyLook, async () => {
+      two = await propose(s, renewal)
+      await inviteDao.incrementUseCount(two.body.inviteId)
+    }, () => revoke(s, m.by(renewal.offerId)), 'findOneAndUpdate')
+    expect([two?.body?.state, r.status, r.body?.code]).toEqual(['recorded', 409, 'already_accepted'])
+    expect(await rowOf(two.body.inviteId)).toMatchObject({ status: 'exhausted', useCount: 1 })
+  })
 })
 
 describe('#1464, the server: each message 1 names its invitation, and a revoke the one it withdraws', () => {
