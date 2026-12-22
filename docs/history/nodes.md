@@ -2413,6 +2413,18 @@ ways to change a password answered `edit_on_lgrai` for someone the cloud had no 
   was withdrawn, so nobody can still accept that one; and after a rollback of lgrai.app such a withdrawal is no longer
   refused. The cloud half deploys on merge.
 
+## A revoke beside a spent legacy invitation tries the named one once more (2026-12-22, FR-20.42, B40, #1490)
+
+- Left over from #1484's mend 1, found by reading. In `revokeInvite`'s legacy branch (the membership's current row has
+  no `offerId`) the row, spent, could give the id up to the renewal X2, whose message 1 landed between the read of the
+  current row and the legacy row's own update or read. The revoke that named X2 then answered `unknown_proposal` with X2
+  live, and the server took that as confirmed. Nobody joined by it (B29's state: a join of X2 is refused `withdrawn`).
+- Now a miss there tries the NAMED row once more, as F2 does beside a stray: X2 is revoked (`already_accepted` once
+  used). Another invitation that landed is left live and the answer is `unknown_proposal`, as before; a revoke that names
+  none is untouched. Cloud only: it deploys on merge, no wire change, no migration.
+- Tests: five "#1490" in `linked-invite.flow.test.ts`, "#1464, the cloud": the landing forced at each of the two looks,
+  for X2 and for another invitation, and X2 accepted meanwhile.
+
 ## The turn (2026-12-20, B56, #1287), the hub's side
 
 The tills of a shop install one at a time, and never on a till that sells. The hub keeps a rollout's record for each

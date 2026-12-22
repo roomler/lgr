@@ -90,7 +90,8 @@ The B40 section stands here as it stood in [`access.md`](../access.md) until #14
   held the named one, `revokeInvite` revokes the membership's current row only if `strayNamed` finds it (route 1's F2
   guards: a member's, of this org, holding that `offerId`, untaken) and the update conditional on `strayStill` matches;
   with none revoked, found or not (mend 1), the NAMED row is tried once more (its message 1 may have landed in the
-  stray's place since the first look), then the answer is as before.
+  stray's place since the first look), then the answer is as before. #1490: so it is when the legacy branch misses (the
+  spent row with no `offerId` gave the id up meanwhile); never retry there by the id alone.
   Never widen it to another row, a used one or a plain invitation; never match by the cloud row's `_id` (one field
   suffices: design in `docs/architecture/nodes.md`, "One invitation of a membership, named on the wire").
 - ⚠ **Accepting it never makes a second membership**: the join comes back under the membership's own id and is

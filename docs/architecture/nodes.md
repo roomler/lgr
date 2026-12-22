@@ -1229,6 +1229,7 @@ What the cloud answers, route 2 (`revokeInvite`), for a revoke that names `offer
 | The current row is X | Revoked as before (one conditional update naming X); `revoked` again once done; `already_accepted` once used. |
 | An older row is X (`replacedProposalId`, kept `offerId`) | `revoked`, already done: a row is replaced only once spent, or revoked with it (F2); the current row is untouched. |
 | No row is X, the current row names no `offerId` (F1) | As a revoke that names none: the current row revoked, `revoked`, or `already_accepted`. |
+| The same, and that row, spent, gave the id up since it was read (#1490) | X is tried once more, as its own message 1 may be what landed: revoked, `revoked` (`already_accepted` once used). Another invitation that landed is left as it is: `unknown_proposal`, as before. |
 | No row is X, the current row is a member's, untaken, and holds the revoke's `replacesOfferId` (#1484) | That row revoked (one update, conditional on its being still that row and untaken), `revoked`. Taken or changed meanwhile: as the rows below. |
 | No row was X at the first look, and X's own message 1 landed since, in the stray's place (#1484 mend 1, F2) | X is tried once more after the look for the stray, whether or not one was found: revoked, `revoked` (`already_accepted` once used). |
 | No row is X, the current row names another and is live | 409 `invite_not_current`, nothing revoked. The worker asks again with its backoff; it ends once that row is spent. |
