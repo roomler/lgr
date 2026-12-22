@@ -24,9 +24,11 @@ commit.
    clean, and what it was given; a gate's table is refused when a lane ran from anything else, an exported tree too.
 2. `vmtest/lib/queue.sh list` first: what runs, what waits, who holds the host.
 3. Book with the command on **stdin**, one line of plain words, never as arguments (a gate finds live runs by their
-   command lines): `queue.sh book --label <name> <<<'env LGR_VMTEST_LIVE=1 LGR_VMTEST_SERVER_TAG=server-v<N> LGR_VMTEST_OUT=<folder> ./vmtest/lgr-vmtest.sh run --lane <lane>'`.
+   command lines): `queue.sh book --label <name> <<<'env LGR_VMTEST_LIVE=1 LGR_VMTEST_SERVER_TAG=server-v<N> LGR_VMTEST_SERVER_ARTIFACT=<folder of the release's files> LGR_VMTEST_OUT=<folder> ./vmtest/lgr-vmtest.sh run --lane <lane>'`.
+   The files are put in their folder first: the repository is private, and the harness fetches without a token.
    `--gate` puts a release gate first. No secret in it: a booking is a file. A run gets the queue's environment, not
-   yours.
+   yours, so no switch of the harness may stand where the queue was started: each run records every one it had, and a
+   gate refuses one it does not know.
 4. `hold --label <name> --until <time>` keeps later runs from starting, and stops none. `unhold` when done.
 
 ## A detached run and its end
@@ -61,8 +63,8 @@ commit.
 ## A server release's gate
 
 Its commands, what the table must hold and what each refusal means: `docs/PROMOTE-SERVER-RELEASE.md` in
-`lgr-deploy`. In short: every lane of `SERVER_GATE_LANES` run on the release's own files into one folder
-(`<YYYYMMDD-HHMMSS>/<lane>`), all from one commit, the two rollback lanes with their version-before and gap switches.
+`lgr-deploy`. In short: every lane of `SERVER_GATE_LANES` run on the release's own files into one folder named for
+the gate's start in **UTC** (`<YYYYMMDD-HHMMSS>/<lane>`), all from one commit and begun after that time, the two rollback lanes with their version-before and gap switches.
 Each lane **whole** (no `--check`, no `--only`) and **once**: never a second time into its folder or that gate. After a
 red cell the whole gate runs again in a new folder. Then `--table` where the
 key is; `--attach` where the token is; the promotion's dry run; then the promotion. Never read or copy the key.
