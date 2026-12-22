@@ -48,10 +48,11 @@ const representativeField = t.Optional(t.String({ maxLength: MAX_REPRESENTATIVE_
 /** The МОЛ as it is stored: trimmed; undefined when the body does not carry it. */
 const trimmedRepresentative = (v: string | undefined) => (typeof v === 'string' ? v.trim() : undefined)
 
-/** #1497: a Bulgarian source that could not answer, for a client that shows the API's own message. */
-const BG_SOURCE_UNAVAILABLE = {
+/** #1497: why a Bulgarian source gave no company, for a client that shows the API's own message. */
+const BG_SOURCE_SAYS = {
   eik_bg_unavailable: 'eik.bg did not answer about this number; its monthly limit may be used up. Look it up in the Commercial Register instead.',
   registry_unavailable: 'The Commercial Register is not answering right now. Try again in a minute, or look the number up in eik.bg.',
+  not_in_registry: 'The Commercial Register does not have this number: it holds traders, not schools or municipalities. Look it up in eik.bg.',
 } as const
 
 /** The statuses in which a document still owes. */
@@ -345,9 +346,10 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
       return { company: r.company }
     }
     const company = await lookupCompany(vatNumber, query.source)
-    // #1497: a Bulgarian source over its limit, or down, is not "not found": the other one may answer.
+    // #1497: a Bulgarian source over its limit, or down, is not "not found"; either way the other one may answer.
     if (!company.isValid && company.reason) {
-      return status(503, { code: 'lookup_unavailable', reason: company.reason, message: BG_SOURCE_UNAVAILABLE[company.reason] })
+      const said = { reason: company.reason, message: BG_SOURCE_SAYS[company.reason] }
+      return company.unavailable ? status(503, { code: 'lookup_unavailable', ...said }) : status(404, said)
     }
     if (!company.isValid && company.unavailable) {
       return status(503, { code: 'lookup_unavailable', message: 'EU VAT numbers cannot be checked on this server. A Bulgarian EIK still can be.' })
@@ -356,7 +358,7 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
     return { company }
   }, {
     isSignIn: true,
-    // Where a Bulgarian number is looked up; without it (an older client), eik.bg as before.
+    // Where a Bulgarian number is looked up; without it (an older client), the Commercial Register.
     query: t.Object({ source: t.Optional(t.Union(COMPANY_LOOKUP_SOURCES.map(s => t.Literal(s)))) }),
   })
   .delete('/:id', async ({ params: { orgId, id }, query, user, status }) => {

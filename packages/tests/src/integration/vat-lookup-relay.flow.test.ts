@@ -281,9 +281,9 @@ describe('P2: a clerk at a linked server checks an EU VAT number through the clo
     // A Bulgarian number is the server's own: the public registry, never the line.
     asked.length = 0
     seen.length = 0
-    for (const bg of ['BG123456789', '123456789']) expect((await m.lookup(bg)).status).toBe(503)
+    for (const bg of ['BG123456789', '123456789']) expect((await m.lookup(bg)).status).toBe(404)
     expect(asked).toEqual([])
-    expect(seen.map(x => x.url)).toEqual(['https://eik.bg/eik/123456789', 'https://eik.bg/eik/123456789'])
+    expect(seen.map(x => x.url)).toEqual(['https://portal.registryagency.bg/CR/api/Deeds/123456789', 'https://portal.registryagency.bg/CR/api/Deeds/123456789'])
   })
 
   it('not_linked: a server that is not linked asks nothing; an org the cloud does not hold on it reads the same', async () => {

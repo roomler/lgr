@@ -1,10 +1,10 @@
 import { ref, watch, type Ref } from 'vue'
-import { COMPANY_LOOKUP_SOURCES, type CompanyLookupSource } from 'config/company-lookup-sources'
+import { COMPANY_LOOKUP_SOURCES, DEFAULT_COMPANY_LOOKUP_SOURCE, type CompanyLookupSource } from 'config/company-lookup-sources'
 import { jwtUserId, orgIdFromStorage } from './useStorageIdentity'
 
 /**
- * Where a Bulgarian company is looked up by its EIK (#1497): eik.bg, which has a monthly limit, or the Commercial
- * Register. The person's last choice is kept, `lgr:company-lookup-source:<userId>:<orgId>`, and holds on the contact
+ * Where a Bulgarian company is looked up by its EIK (#1497): the Commercial Register, or eik.bg, which has a
+ * monthly limit. The person's last choice is kept, `lgr:company-lookup-source:<userId>:<orgId>`, and holds on the contact
  * page and in the contact dialog alike.
  */
 const storageKey = () => `lgr:company-lookup-source:${jwtUserId()}:${orgIdFromStorage()}`
@@ -12,10 +12,10 @@ const storageKey = () => `lgr:company-lookup-source:${jwtUserId()}:${orgIdFromSt
 export function readCompanyLookupSource(): CompanyLookupSource {
   try {
     const stored = localStorage.getItem(storageKey())
-    return COMPANY_LOOKUP_SOURCES.find(s => s === stored) ?? 'eik.bg'
+    return COMPANY_LOOKUP_SOURCES.find(s => s === stored) ?? DEFAULT_COMPANY_LOOKUP_SOURCE
   } catch {
     // Storage is closed to the page (a private window): the default, for this visit.
-    return 'eik.bg'
+    return DEFAULT_COMPANY_LOOKUP_SOURCE
   }
 }
 

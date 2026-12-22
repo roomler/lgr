@@ -1538,7 +1538,8 @@ or deleted; a supplier's documents keep working as before.
   number it does not hold with a 200 and an empty body, and refuses with a 429 after about five calls in a row. It holds
   traders only: a school or a municipality is not in it.
 - **The choice** (`config/company-lookup-sources`, `CompanyLookupSourceSelect`) stands beside the tax and VAT numbers on
-  the contact page and in the contact dialog, eik.bg first, and the last choice is kept per person and org. The route
-  takes `?source=`; without it (an older client) it asks eik.bg. A source that could not answer is a 503 with the
+  the contact page and in the contact dialog; the last choice is kept per person and org. The register is the default (owner,
+  2026-12-22), on the form and for a client that sends no `?source=`; a number it does not have is a 404 with the
+  reason `not_in_registry`, which sends the person to eik.bg. A source that could not answer is a 503 with the
   reason `eik_bg_unavailable` or `registry_unavailable`, and the form names the other one. An EU number ignores it.
 - The tests answer for both sources (`integration/company-lookup.flow`): before, every run called eik.bg live.

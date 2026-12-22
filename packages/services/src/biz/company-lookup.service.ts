@@ -1,5 +1,5 @@
 import { config } from 'config'
-import type { CompanyLookupSource } from 'config/company-lookup-sources'
+import { DEFAULT_COMPANY_LOOKUP_SOURCE, type CompanyLookupSource } from 'config/company-lookup-sources'
 import { logger } from '../logger/logger.js'
 import { fetchWithTimeout } from './outbound-fetch.js'
 import { parseEikBgPage, parseRegisterDeed } from './company-lookup-bg.js'
@@ -35,8 +35,11 @@ export interface CompanyInfo {
    * Not found is then unknown, and the route says so rather than "Company not found".
    */
   unavailable?: boolean
-  /** Which Bulgarian source could not answer (#1497): the form says so and names the other one. */
-  reason?: 'eik_bg_unavailable' | 'registry_unavailable'
+  /**
+   * Why a Bulgarian source gave no company (#1497), so the form names the other one: it could not answer, or the
+   * register, which holds traders and not schools or municipalities, does not have the number (`unavailable` unset).
+   */
+  reason?: 'eik_bg_unavailable' | 'registry_unavailable' | 'not_in_registry'
 }
 
 const EMPTY: CompanyInfo = { companyName: '', taxNumber: '', vatNumber: '', isValid: false }
@@ -84,7 +87,7 @@ const REGISTER_URL = 'https://portal.registryagency.bg/CR/api/Deeds'
  * One Bulgarian number, asked of one source. `unavailable` when the source did not answer about it: a limit (the
  * register refuses with a 429 after about five calls in a row), a failure of its own, a page that is not the number's.
  */
-export async function lookupBulgaria(eik: string, source: CompanyLookupSource = 'eik.bg'): Promise<CompanyInfo> {
+export async function lookupBulgaria(eik: string, source: CompanyLookupSource = DEFAULT_COMPANY_LOOKUP_SOURCE): Promise<CompanyInfo> {
   const cleaned = eik.replace(/\D/g, '')
   if (cleaned.length < 9 || cleaned.length > 13) return { ...EMPTY }
   const register = source === 'registryagency.bg'
@@ -94,14 +97,15 @@ export async function lookupBulgaria(eik: string, source: CompanyLookupSource = 
     const resp = await lookupFetch(`${register ? REGISTER_URL : EIK_BG_URL}/${cleaned}`, {
       headers: { 'Accept': register ? 'application/json' : 'text/html,application/xhtml+xml', 'User-Agent': 'LGR-ERP/1.0' },
     })
-    if (resp.status === 404) return { ...EMPTY }
+    const notFound: CompanyInfo = register ? { ...EMPTY, reason: 'not_in_registry' } : { ...EMPTY }
+    if (resp.status === 404) return notFound
     if (!resp.ok) {
       logger.warn({ source, status: resp.status }, 'A company lookup was refused')
       return unavailable
     }
     const body = await resp.text()
     // The register answers a number it does not hold with a 200 and nothing in it.
-    if (register && !body.trim()) return { ...EMPTY }
+    if (register && !body.trim()) return notFound
     const company = register ? parseRegisterDeed(JSON.parse(body), cleaned) : parseEikBgPage(body, cleaned)
     if (!company) {
       logger.warn({ source }, 'A company lookup answered something other than the company')
@@ -230,7 +234,7 @@ async function lookupBulgarianCompany(eik: string, source: CompanyLookupSource):
 }
 
 /** `source` is where a Bulgarian number is looked up; an EU number has one source and ignores it. */
-export async function lookupCompany(vatOrTaxNumber: string, source: CompanyLookupSource = 'eik.bg'): Promise<CompanyInfo> {
+export async function lookupCompany(vatOrTaxNumber: string, source: CompanyLookupSource = DEFAULT_COMPANY_LOOKUP_SOURCE): Promise<CompanyInfo> {
   const value = vatOrTaxNumber.trim()
   if (!value) return { ...EMPTY }
 

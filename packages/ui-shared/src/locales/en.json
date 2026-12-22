@@ -2777,6 +2777,7 @@
     "commercialRegister": "Commercial Register (registryagency.bg)",
     "vatLookupUnavailable": {
       "eik_bg_unavailable": "eik.bg did not answer about this number; its monthly limit may be used up. Choose the Commercial Register and look it up again.",
+      "not_in_registry": "The Commercial Register does not have this number. It holds traders, not schools or municipalities: choose eik.bg and look it up again.",
       "registry_unavailable": "The Commercial Register is not answering right now. It takes only a few requests in a row: try again in a minute, or choose eik.bg.",
       "not_linked": "This server is not linked to lgrai.app for this organization, so it cannot check EU VAT numbers. A Bulgarian EIK can still be checked.",
       "link_not_full": "This server's link to lgrai.app is not at the level Full, so it cannot check EU VAT numbers. An admin of the organization registers the server again at Full, with a code from lgrai.app's Servers page.",
