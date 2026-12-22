@@ -1021,6 +1021,16 @@ invoice issued for a till sale, that sale's own). The door is `api/src/invoicing
 - ⚠ **`handleClose` unregisters the printer before its first await**, when its socket is the registered one. Before
   #869 that came after a database read, and a sale in between was handed a driver whose socket had closed. The later
   unregister asks again after its read, so a bridge that registered meanwhile keeps its printer.
+- ⚠ **A close of ours is recorded by the socket's own close event, which Bun fires INSIDE `ws.close()`** (#1520):
+  whoever needs the record written awaits `handleClose`, which gives a second caller the first one's promise. The stop
+  marks each device lost, then frees its presence row, then closes. A stand-in socket fires no such event: a test of a
+  close uses a real listener (`bridge-lost-at-stop.flow.test.ts`) or a stand-in that calls back inside `close()`.
+  Until #1520 the stop's awaited `handleClose` found the socket already taken off the maps by the event's call and
+  returned at once, and the database closed under the event's call ("Client must be connected before running
+  operations"): a stop left `bridgeLostAt` unwritten unless something else kept the process a few milliseconds more.
+  The same code stops a pod of lgrai.app and a shop's server. A sale that reached
+  the next API, or the other pod, before its till's bridge was refused at once, or booked with no fiscal receipt where
+  `requireConnectedDevice` is off. Found by the field lane of FR-20 B49 (`app-stays`).
 - Not covered: a document already in print whose bridge comes back on ANOTHER pod cannot follow it, and fails as
   before (a request cannot move once it has written). FR-24.50 forwards everything that has not started.
 - `fiscal-bridge.ts` was at its FR-32.26 line ceiling: FR-24.45's server-held TCP devices moved, unchanged, to

@@ -376,3 +376,7 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **`handleClose` unregisters the printer before its first await**, when its socket is the registered one. Before
   #869 that came after a database read, and a sale in between was handed a driver whose socket had closed. The later
   unregister asks again after its read, so a bridge that registered meanwhile keeps its printer.
+- ⚠ **A close of ours is recorded by the socket's own close event, which Bun fires INSIDE `ws.close()`** (#1520):
+  whoever needs the record written awaits `handleClose`, which gives a second caller the first one's promise. The stop
+  marks each device lost, then frees its presence row, then closes. A stand-in socket fires no such event: a test of a
+  close uses a real listener (`bridge-lost-at-stop.flow.test.ts`) or a stand-in that calls back inside `close()`.

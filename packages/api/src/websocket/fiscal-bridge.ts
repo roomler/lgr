@@ -44,7 +44,7 @@
  */
 
 import { FiscalDevice } from 'db/models'
-import { OFF_HOME, TRY_AGAIN, createBridgePrinter, goneWhileAway, letGo, letGoOffHome, markOnline, offHome, probeBridgeDevice, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
+import { OFF_HOME, TRY_AGAIN, createBridgePrinter, goneWhileAway, letGo, letGoOffHome, markLost, markOnline, offHome, probeBridgeDevice, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
 import { registerPrinter, unregisterPrinter, type PrinterHolder } from 'fiscal/fiscal-device.service'
 import { heartbeatServerHolds, releaseAllServerDevices } from './fiscal-server-holds.js'
 import type { FiscalExchangeOptions } from 'fiscal/types'
@@ -784,9 +784,20 @@ async function registrationFailed(ws: any, e: unknown): Promise<void> {
 export { createBridgePrinter }
 
 /**
- * Handle WS disconnect — clean up bridge registration.
+ * #1520: the closes being recorded, by socket. ⚠ Bun fires a socket's close event INSIDE `ws.close()`, and nobody awaits
+ * the event's call: one after it is given that call's promise, or a stop ends the process before the row is written.
  */
-export async function handleClose(ws: any) {
+const closing = new Map<object, Promise<void>>()
+
+/** Handle WS disconnect — clean up bridge registration. */
+export function handleClose(ws: any): Promise<void> {
+  const key = socketKey(ws)
+  const recorded = closing.get(key) ?? recordClose(ws).finally(() => { closing.delete(key) })
+  closing.set(key, recorded)
+  return recorded
+}
+
+async function recordClose(ws: any): Promise<void> {
   goneSockets.add(socketKey(ws))
   const lost = !deliberateCloses.has(socketKey(ws))
   // Always drop the auth state, registered or not — an unauthenticated socket that goes away
@@ -923,7 +934,8 @@ let heartbeat: ReturnType<typeof setInterval> | null = null
 /**
  * FR-24.44: at a graceful stop, once no fiscal operation is in flight, close every bridge with 1012
  * ("service restart"): clients reconnect at once, to a pod that takes connections. The presence rows
- * go first, so whichever pod the till lands on can claim the device straight away.
+ * go first, so whichever pod the till lands on can claim the device straight away, and before them the mark that the
+ * device is lost (#1520): no other process finds it unheld and not marked. All bridges at once: the stop gives this 2 s.
  */
 export async function closeAllBridges(code = 1012): Promise<number> {
   if (heartbeat) {
@@ -931,9 +943,10 @@ export async function closeAllBridges(code = 1012): Promise<number> {
     heartbeat = null
   }
   const sockets = [...bridgeConnections.values()]
-  for (const ws of sockets) {
+  await Promise.all(sockets.map(async (ws) => {
     const entry = wsDeviceMap.get(socketKey(ws))
     if (entry) {
+      if (entry.deviceId) await markLost(entry.deviceId, entry.orgId, String(entry.deviceNumber))
       try {
         await releasePresence({ orgId: entry.orgId, deviceNumber: String(entry.deviceNumber) }, connIdOf(ws))
       } catch { /* the row dies in 20 s anyway */ }
@@ -942,7 +955,8 @@ export async function closeAllBridges(code = 1012): Promise<number> {
       ws.close(code, 'server_restart')
     } catch { /* already gone */ }
     await handleClose(ws)
-  }
+  }))
+  await Promise.allSettled(closing.values()) // those that dropped by themselves just before
   await releaseAllServerDevices()
   if (sockets.length) logger.info({ closed: sockets.length, code }, 'Fiscal bridges closed for the stop: clients reconnect elsewhere')
   return sockets.length
