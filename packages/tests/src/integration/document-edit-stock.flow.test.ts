@@ -126,6 +126,80 @@ describe('a received bill whose quantity is edited', () => {
   })
 })
 
+describe('a bill received before its line had an article (#1510)', () => {
+  const text = (w: TillWorld) => ({ ...line(w, 3), productId: undefined, description: 'Typed as text' })
+  const listed = async (w: TillWorld, id: string) => {
+    const r = await w.call('GET', '/invoices?direction=incoming&type=invoice')
+    expect(r.status).toBe(200)
+    return (r.json.invoices ?? r.json.items ?? r.json.data).find((i: any) => String(i._id ?? i.id) === id)
+  }
+  const received = async (w: TillWorld, lines: any[]) => {
+    const d = await draftOf(w, { method: 'bank_transfer', lines, extra: { direction: 'incoming' } })
+    expect((await w.call('POST', `/invoices/${d.id}/receive`, {})).status).toBe(200)
+    return d
+  }
+
+  it('books the article put on it later, and offers its print on the page and the list', async () => {
+    const w = await tillWorld(app, { device: false, stock: 0 })
+    const d = await received(w, [text(w)])
+    expect(await movementsOf(d.id)).toHaveLength(0)
+    expect((await listed(w, d.id)).hasStockReceipt).toBe(false)
+
+    expect((await put(w, d.id, [line(w, 3)])).status).toBe(200)
+
+    const ms = await movementsOf(d.id)
+    expect(ms.map(m => [m.type, m.status, m.lines[0].quantity])).toEqual([['receipt', 'completed', 3]])
+    expect((await w.stock()).quantity).toBe(3)
+    expect((await w.call('GET', `/invoices/${d.id}`)).json.invoice.stockMovements.map((m: any) => m.number)).toEqual([ms[0].movementNumber])
+    expect((await listed(w, d.id)).hasStockReceipt).toBe(true)
+    // Saved again, it books nothing more.
+    expect((await put(w, d.id, [line(w, 3)])).status).toBe(200)
+    expect(await movementsOf(d.id)).toHaveLength(1)
+    expect((await w.stock()).quantity).toBe(3)
+  })
+
+  it('is refused without a warehouse; one saved that way before books once its warehouse is chosen', async () => {
+    const w = await tillWorld(app, { device: false, stock: 0 })
+    const d = await received(w, [text(w)])
+    const bare = line(w, 3, 10, 20, { warehouseId: undefined })
+
+    const r = await put(w, d.id, [bare])
+    expect([r.status, r.json.code]).toEqual([422, 'stock_line_without_warehouse'])
+    expect((await raw(d.id)).lines[0].productId).toBeFalsy()
+
+    await Invoice.updateOne({ _id: d.id }, { $set: { 'lines.0.productId': w.product._id }, $unset: { 'lines.0.warehouseId': 1 } }).exec()
+    expect((await put(w, d.id, [line(w, 3)])).status).toBe(200)
+    expect(await movementsOf(d.id)).toHaveLength(1)
+    expect((await w.stock()).quantity).toBe(3)
+  })
+
+  it('books again when its article was taken off and put back', async () => {
+    const w = await tillWorld(app, { device: false, stock: 0 })
+    const d = await received(w, [line(w, 3)])
+    expect((await put(w, d.id, [text(w)])).status).toBe(200)
+    expect((await w.stock()).quantity).toBe(0)
+    expect((await put(w, d.id, [line(w, 2)])).status).toBe(200)
+    expect((await w.stock()).quantity).toBe(2)
+  })
+
+  it('books nothing for goods a receipt already brought in, nor for a bill whose goods never moved', async () => {
+    const w = await tillWorld(app, { device: false, stock: 0 })
+    const d = await received(w, [text(w)])
+    const bill = await raw(d.id)
+    await StockMovement.create({
+      orgId: w.org._id, movementNumber: 'SM-OWN-1', type: 'receipt', status: 'completed', date: bill.issueDate, toWarehouseId: w.warehouse._id,
+      contactId: bill.contactId, lines: [{ productId: w.product._id, quantity: 3, unitCost: 10, totalCost: 30 }], totalAmount: 30, createdBy: w.user._id,
+    } as any)
+    expect((await put(w, d.id, [line(w, 3)])).status).toBe(200)
+    expect(await movementsOf(d.id)).toHaveLength(0)
+
+    const old = await received(w, [line(w, 4)])
+    await StockMovement.deleteMany({ invoiceId: old.id }).exec()
+    expect((await put(w, old.id, [line(w, 5)])).status).toBe(200)
+    expect(await movementsOf(old.id)).toHaveLength(0)
+  })
+})
+
 describe('an issued credit note whose quantity is edited', () => {
   it('re-books its return at what the goods left at, never at its price', async () => {
     const w = await tillWorld(app, { device: false, stock: 20 })
