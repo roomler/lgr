@@ -199,6 +199,10 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   the type its issue books (`stockKindOf`), booked, no reversal, no import's marker, one per warehouse. A draft, a voided
   document, one that moves no stock (`movesNoStock`: a quote, an invoice made from notes or for a till sale), the
   PlusMinus import's documents and one that booked nothing are edited alone, as before.
+- ⚠ **A received bill is the exception: its first goods are booked by the edit that puts them on it** (#1510,
+  `awaitsItsFirstGoods`): received with a line of text, its article put on the line later, it had no stock and no
+  „Print Stock Movement". Without a warehouse that edit is refused (`stock_line_without_warehouse`). Not booked: goods an
+  unclaimed receipt already brought in (`receiptsOverlapping`), and a bill whose goods were on it and moved nothing.
 - ⚠ **What could refuse is refused before the document is written** (`documentStockRefusal`, 422): lines the booking
   would refuse, and, where the org allows no negative stock, goods a warehouse does not hold (`edit_short_stock`). A
   failure after the write is logged (`document-stock:`), and the next save of the lines puts it right. A document

@@ -4,6 +4,8 @@ import { getRepos } from '../../context.js'
 import { documentStockLines, orgAllowsNegativeStock, returnCostOf, stockKindOf, validateStockAvailability, createInvoiceStockMovement } from '../invoicing.service.js'
 import { IMPORT_MARKER, editBookedMovement, type EditedLine } from '../movement-edit.service.js'
 import { revertMovement } from '../movement-revert.service.js'
+import { isSupplierBill } from '../bill-stock-receipt.service.js'
+import { receiptsOverlapping } from '../receipt-bill.service.js'
 import { logger } from '../../logger/logger.js'
 
 /**
@@ -19,6 +21,8 @@ import { logger } from '../../logger/logger.js'
  *   its issue books (`stockKindOf`), booked, no reversal, no import's marker, one per warehouse. Anything else (a void's
  *   reversal, an invoice for a till sale, a document of the PlusMinus import, one that booked nothing) is a story this
  *   does not retell: such a document's edit changes the document alone, as before.
+ * - **A received bill that had no goods to book books its first ones** (#1510, `awaitsItsFirstGoods`): received with a
+ *   line of text, its article was put on the line afterwards, and neither the stock nor its print ever came.
  * - **Refused before the document is written** (`documentStockRefusal`): lines the booking would refuse (a product line
  *   without a warehouse, an external warehouse, an imported line without an article) and, where the org does not allow
  *   negative stock, goods the warehouse does not hold.
@@ -62,11 +66,28 @@ async function bookedBy(orgId: string, doc: IInvoice, kind: Plan['kind']): Promi
   return booked.size ? booked : null
 }
 
+/**
+ * #1510: a bill LGR received whose lines held nothing it could book (text, a service, no warehouse), or whose receipts an
+ * edit reverted: the goods an edit puts on it now are its first, and are booked. Not a bill whose goods were on it and
+ * moved nothing (received before the stock baseline), nor goods an unclaimed receipt already brought in
+ * (`receiptsOverlapping`, what Receive asks about): booked here they would be in stock twice.
+ */
+async function awaitsItsFirstGoods(orgId: string, before: IInvoice, after: IInvoice): Promise<boolean> {
+  if (!isSupplierBill(after) || !(before as { issue?: { completedAt?: Date | null } }).issue?.completedAt) return false
+  if (await StockMovement.exists({ orgId, invoiceId: before.id, reversedBy: null }).exec()) return false
+  const reverted = await StockMovement.exists({ orgId, invoiceId: before.id }).exec()
+  const had = await documentStockLines(before)
+  if (!had || (!reverted && !had.refusal && had.byWarehouse.size)) return false
+  const overlap = await receiptsOverlapping(orgId, { ...after, status: 'draft' })
+  if (overlap) logger.warn({ orgId, documentId: after.id, receipts: overlap.receipts.length }, 'document-stock: a receipt already brought these goods in, the bill books none')
+  return !overlap
+}
+
 /** What re-booking the edited document would do, why it is refused, or null when its stock does not follow. */
 async function planOf(orgId: string, before: IInvoice, after: IInvoice): Promise<{ refusal: { code: string; message: string } } | { plan: Plan } | null> {
   if (FOLLOWS_NOT.has(String(before.status)) || FOLLOWS_NOT.has(String(after.status))) return null
   const kind = stockKindOf(after)
-  const booked = await bookedBy(orgId, before, kind)
+  const booked = await bookedBy(orgId, before, kind) ?? (await awaitsItsFirstGoods(orgId, before, after) ? new Map<string, IStockMovement>() : null)
   if (!booked) return null
   const now = await documentStockLines(after)
   if (!now) return null
