@@ -85,6 +85,10 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
 - ⚠ **A scan's ruled lines are painted over before tesseract reads it** (`scan-rules.ts`, #1529): `--psm 6` never
   looks for them, and read every line of a ruled table as other figures. Two copies, the same to the byte
   (`ocr-server/src`, `services/biz/doc-import`): change both, and rebuild the sidecar (`deploy-prod.sh --ocr`).
+  What it may take and what it must leave: [`files.md`](../files.md).
+- ⚠ **The lock pins all of `tools/` (`tree`) and all of `licences/pdf-tools/` (`texts`)**, each by one digest: after
+  any change of a part run `bun scripts/fetch-pdf-tools.ts --update-lock`. A part under the Apache licence whose
+  package leaves its project's NOTICE out names it as `notice` (lerc).
 - ⚠ **A library is pinned with what loads it, and with its licence.** The fetch reads every import table and
   refuses a DLL that neither `tools/bin/` nor a clean Windows has: the build machine has more. A part under
   the GPL, the LGPL or the MPL names its `source`, which ships in `licences/pdf-tools/source/`.

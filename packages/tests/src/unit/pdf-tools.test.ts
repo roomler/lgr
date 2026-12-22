@@ -1,8 +1,8 @@
 import { afterAll, describe, expect, it } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { PDF_PROGRAMS, importsOf, missingImports, readPdfToolsLock, toolsNotice } from '../../../../scripts/fetch-pdf-tools.ts'
+import { PDF_PROGRAMS, importsOf, missingImports, pinnedTrees, readPdfToolsLock, toolsNotice } from '../../../../scripts/fetch-pdf-tools.ts'
 
 /** FR-20.88 (FR-20 B33): what a Windows server reads a PDF with, whole and with its licences beside it. */
 
@@ -69,5 +69,36 @@ describe('the PDF tools of a Windows server', () => {
       expect(notice).toContain(`${p.name} ${p.version}  (${p.licence})`)
     }
     expect(lock.packages.filter(p => p.source).map(p => p.name)).toEqual(['poppler', 'libiconv', 'libpsl'])
+  })
+
+  it('ships the notice of lerc, whose package leaves it out, as its project wrote it', () => {
+    const { notice } = readPdfToolsLock().packages.find(p => p.name === 'lerc')!
+    expect(notice?.url).toBe('https://raw.githubusercontent.com/Esri/lerc/v4.3.0/NOTICE')
+    expect(notice?.sha256).toMatch(/^[0-9a-f]{64}$/)
+  })
+
+  it('refuses a home in which any file of the tools or of their licences is another, is missing or is one too many', async () => {
+    expect(readPdfToolsLock().texts).toMatch(/^sha256:[0-9a-f]{64}$/)
+    const home = join(scratch, 'home')
+    const files = ['tools/bin/pdftotext.exe', 'tools/bin/tessdata/bul.traineddata', 'licences/pdf-tools/lerc/NOTICE', 'licences/pdf-tools/source/poppler.tar.xz', 'licences/pdf-tools/README.txt']
+    const lay = () => {
+      rmSync(home, { recursive: true, force: true })
+      for (const f of files) {
+        mkdirSync(join(home, f, '..'), { recursive: true })
+        writeFileSync(join(home, f), f)
+      }
+    }
+    const refusal = (lock: { tree: string; texts: string }) => pinnedTrees(home, lock).then(() => 'taken', (e: Error) => e.message)
+    lay()
+    const lock = await pinnedTrees(home, { tree: '', texts: '' }, false)
+    expect(await refusal(lock)).toBe('taken')
+    for (const f of files) {
+      const of = f.startsWith('tools/') ? 'the PDF tools are' : 'the licences of the PDF tools are'
+      for (const spoil of [() => writeFileSync(join(home, f), 'x'), () => rmSync(join(home, f)), () => writeFileSync(join(home, `${f}.more`), '')]) {
+        lay()
+        spoil()
+        expect(await refusal(lock)).toStartWith(of)
+      }
+    }
   })
 })

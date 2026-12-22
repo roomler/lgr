@@ -12,6 +12,11 @@
  * A rule is a dark stroke at most {@link MAX_THICK} px thick on whatever ground it lies, unbroken and nearly
  * straight for {@link MIN_LENGTH} px, half an inch: no letter, dash or minus is. Where a letter touches one
  * only the rule's own band goes, and where a stroke crosses one the stroke stays whole.
+ *
+ * ⚠ A figure that reads right and is wrong is worse than one that is not read. So where ink and rule cannot be told
+ * apart the ink stays, and the rule and all it is joined to with it: a 1 between two rules is near enough to the side
+ * of a box ({@link sorted}). A line that belongs to no table stays too (an underline), and one that runs through
+ * figures ({@link strikes}): what is struck out must not read as an amount.
  * The same arithmetic everywhere, so every platform makes the same picture. All figures are pixels at 300 dpi.
  */
 import { closeSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs'
@@ -24,7 +29,20 @@ const CONTRAST = 48
 /** What is left of a rule at its soft edge is still this much darker. */
 const EDGE = 12
 /** A shorter one is a rule too when it stands between two rules: the side of a box one row high. */
-const MIN_BOX_SIDE = 32
+const MIN_BOX_SIDE = 16
+/** Lines across without sides are a table's when they are this long: an amount's underline is not. */
+const MIN_TABLE = 400
+/** A stroke that goes on so far above a line and below it runs through it: a letter that stands on one does not. */
+const THROUGH = 5
+/** So many pixels of such strokes in so many of a line, four figures of small print: 912 table lines had 6 at most, a line through figures 11 and more. */
+const STRUCK = 8
+const STRETCH = 100
+/** How near a stroke must come to a rule to be looked at as one that may end in it. */
+const NEAR = 6
+/** The stroke itself holds as much ink where it runs into its rule: a gap of one soft pixel holds less than this share. */
+const SAME_INK = 0.75
+/** No letter of a table is as high: 110 px are a figure of 36 points. */
+const MAX_LETTER = 110
 /** Rows without the stroke that a chain may step over: another rule, a bold letter that stands on this one. */
 const MAX_STEP = 40
 /** A stroke that is missing for longer has ended: what follows is a letter below it. */
@@ -34,15 +52,24 @@ export const MAX_PIXELS = 20_000_000
 /** A page of print has under 200 000 strokes. One with more than this is a photograph: left as it is. */
 const MAX_RUNS = 2_000_000
 /** How many rows are looked at between two breaths. */
-const BREATH = 200
+const BREATH = 50
+/** A rule's line is found anew every so many rows: print is not as straight as a ruler. */
+const KNOT = 48
+/** The paper beside a rule is the lightest so near: under a word both its sides are grey. */
+const PAPER = 16
+/** Under a letter the rule is where its line says, less what the line cannot say: a third of a pixel. */
+const SURE = 0.34
+
+const median = (of: number[]) => of.sort((p, q) => p - q)[of.length >> 1]
+const least = (of: number[]) => of.sort((p, q) => p - q)[Math.trunc(of.length / 10)]
 
 /** Where the rules lie, and where something crosses one: these bits for those that run across, the next two for those that run down. */
 const CROSSED = 1
 const BAND = 2
 const DOWN = 2
 
-/** One rule, along the rows it runs through: where it lies in each, and what is there. */
-interface Rule { first: number; from: Int32Array; to: Int32Array; what: Uint8Array }
+/** One rule, along the rows it runs through: where it lies in each, what is there, how wide it is and how much ink a row of it holds. */
+interface Rule { first: number; from: Int32Array; to: Int32Array; what: Uint8Array; thick: number; ink: number }
 const ALONE = 0
 const TOUCHED = 1
 const UNDER = 2
@@ -92,36 +119,54 @@ function* chains(g: Uint8Array, w: number, h: number, minLength: number): Genera
   let n = 0
   /** By stroke: its last run, its first row, how many runs, and how many of them are the stroke alone and how thick those are together. */
   const tail: number[] = [], first: number[] = [], size: number[] = [], clear: number[] = [], thick: number[] = []
-  /** By column: the stroke seen there last, and when. A stroke that has moved on is not where it was. */
-  const [owner, seen] = [new Int32Array(w).fill(-1), new Int32Array(w)]
+  /** By stroke: where it was last seen alone, and the row it was last seen in. */
+  const from: number[] = [], to: number[] = [], seen: number[] = []
+  /** By stroke: the run of this row that lies on it best, and by how much. */
+  const taker: number[] = [], shared: number[] = []
+  /** By column: the stroke seen there last. */
+  const owner = new Int32Array(w).fill(-1)
+  const pick = new Int32Array(w)
   for (let y = 0; y < h; y++) {
     if (y % BREATH === 0) yield
     const count = thinRuns(g, y * w, w, most, a, b, row)
+    if (n + count > cap) {
+      if (cap >= MAX_RUNS) return null
+      cap *= 2
+      const more = new Int32Array(cap * 4)
+      more.set(runs)
+      runs = more
+    }
+    // ⚠ A stroke goes on in the one run that lies on it best. The first that touches it is, a pixel or two above
+    // a rule, a digit's foot: the rule would go on in the digit, and the digit would be painted over.
     for (let i = 0; i < count; i += 2) {
-      const from = row[i], to = row[i + 1]
+      const [x0, x1] = [row[i], row[i + 1]]
       let best = -1
-      for (let x = Math.max(0, from - 1); x <= to + 1 && x < w; x++) {
+      let most = -1
+      for (let x = Math.max(0, x0 - 1); x <= x1 + 1 && x < w; x++) {
         const c = owner[x]
-        if (c < 0 || c === best) continue
-        if (runs[tail[c] * 4] < y && y - seen[x] <= MAX_STEP && (best < 0 || size[c] > size[best])) best = c
+        if (c < 0 || c === best || y - seen[c] > MAX_STEP) continue
+        // How much of the stroke it covers: a run that is a foot and the rule below it covers both, and is the longer one's.
+        const on = Math.min(1, (Math.min(x1, to[c]) - Math.max(x0, from[c]) + 2) / (to[c] - from[c] + 1))
+        if (on > most || (on === most && size[c] > size[best])) { best = c; most = on }
       }
-      if (n === cap) {
-        if (cap >= MAX_RUNS) return null
-        cap *= 2
-        const more = new Int32Array(cap * 4)
-        more.set(runs)
-        runs = more
-      }
-      runs[n * 4] = y; runs[n * 4 + 1] = from; runs[n * 4 + 2] = to
-      if (best < 0) { best = tail.length; runs[n * 4 + 3] = -1; tail.push(n); first.push(y); size.push(1); clear.push(0); thick.push(0) }
-      else { runs[n * 4 + 3] = tail[best]; tail[best] = n; size[best]++ }
-      // ⚠ Where a letter touches a rule the run is both. The stroke is still where it was before, or it would go on
-      // into the letter's foot and take the word with it.
-      const wide = to - from + 1
-      const alone = wide <= 4 || clear[best] === 0 || (wide - 2) * clear[best] <= thick[best]
-      if (alone) { clear[best]++; thick[best] += wide }
-      for (let x = from; x <= to; x++) if (alone || (owner[x] === best && y - seen[x] <= MAX_STEP)) { owner[x] = best; seen[x] = y }
-      n++
+      pick[i] = best
+      if (best >= 0 && (taker[best] < n || most > shared[best])) { taker[best] = n + (i >> 1); shared[best] = most }
+    }
+    for (let i = 0; i < count; i += 2, n++) {
+      const [x0, x1] = [row[i], row[i + 1]]
+      let c = pick[i]
+      runs[n * 4] = y; runs[n * 4 + 1] = x0; runs[n * 4 + 2] = x1
+      if (c < 0 || taker[c] !== n) {
+        c = tail.length
+        runs[n * 4 + 3] = -1
+        tail.push(n); first.push(y); size.push(1); clear.push(0); thick.push(0); from.push(x0); to.push(x1); seen.push(y); taker.push(-1); shared.push(-1)
+      } else { runs[n * 4 + 3] = tail[c]; tail[c] = n; size[c]++; seen[c] = y }
+      // Where a letter touches a rule the run is both: the stroke is still where it was before. (Its first rows are its
+      // corner, which is thinner.)
+      const wide = x1 - x0 + 1
+      if (clear[c] > 3 && (wide - 2) * clear[c] > thick[c]) continue
+      clear[c]++; thick[c] += wide; from[c] = x0; to[c] = x1
+      for (let x = x0; x <= x1; x++) owner[x] = c
     }
   }
   const out: Int32Array[] = []
@@ -134,11 +179,14 @@ function* chains(g: Uint8Array, w: number, h: number, minLength: number): Genera
   return out
 }
 
-/** The rules among the strokes, each with what lies in every row of it. */
-function rulesOf(g: Uint8Array, w: number, list: Int32Array[], isRule: (first: number, last: number, thick: number, x: (y: number) => number) => boolean): Rule[] {
+/** The strokes that may be rules, each with what lies in every row of it. */
+function* rulesOf(g: Uint8Array, w: number, list: Int32Array[], minLength: number): Generator<void, Rule[]> {
   const out: Rule[] = []
+  let rows = 0
   for (const runs of list) {
     const count = runs.length / 3
+    rows += count
+    if (rows > BREATH * 40) { rows = 0; yield }
     // Where the stroke is missing, is it under something dark, or has it ended?
     let start = 0
     for (let i = 1; i <= count; i++) {
@@ -161,42 +209,95 @@ function rulesOf(g: Uint8Array, w: number, list: Int32Array[], isRule: (first: n
     function ruleOf(i0: number, i1: number): Rule | null {
       const first = runs[i0 * 3], last = runs[i1 * 3 - 3]
       const length = last - first + 1
-      const thick = Array.from({ length: i1 - i0 }, (_, k) => runs[(i0 + k) * 3 + 2] - runs[(i0 + k) * 3 + 1] + 1).sort((p, q) => p - q)
-      if (!thick.length) return null
-      const m = thick[thick.length >> 1]
+      if (length < minLength) return null
+      // ⚠ How much ink a row of it holds, not how wide it is: a skew rule is wider in every other row and holds the
+      // same, and one more row under a letter's foot is the foot. Letters only add, so the rule is what the least hold.
+      const m = least(Array.from({ length: i1 - i0 }, (_, k) => runs[(i0 + k) * 3 + 2] - runs[(i0 + k) * 3 + 1] + 1))
+      const { alone, inks } = aloneOf(i0, i1, m)
+      const clear = (i: number) => alone[i - i0] === 1
+      const line = lineOf(i0, i1, clear)
+      if (!line) return null
       const [from, to, what] = [new Int32Array(length), new Int32Array(length), new Uint8Array(length).fill(LIGHT)]
-      let alone = 0
+      let count = 0
       for (let i = i0; i < i1; i++) {
         const k = runs[i * 3] - first
         from[k] = runs[i * 3 + 1]
         to[k] = runs[i * 3 + 2]
-        what[k] = to[k] - from[k] + 1 <= m + 2 ? ALONE : TOUCHED
-        if (what[k] === ALONE) alone++
+        const [a, b] = line(first + k)
+        what[k] = clear(i) && Math.abs(from[k] - a) < 1.5 && Math.abs(to[k] - b) < 1.5 ? ALONE : TOUCHED
+        if (what[k] === ALONE) count++
       }
-      if (alone * 2 < length) return null
-      // Where it is touched or hidden, it lies where a straight line from its last clear row to the next would.
-      let prev = -1
+      if (count * 2 < length) return null
+      // Where it is touched or hidden, it lies where its line does.
       let light = 0
-      for (let k = 0; k <= length; k++) {
-        if (k < length && what[k] !== ALONE) continue
-        for (let j = prev + 1; j < k; j++) {
-          const [p, q] = [prev < 0 ? k : prev, k === length ? prev : k]
-          const part = q === p ? 0 : j - p
-          const a = from[p] + Math.trunc(((from[q] - from[p]) * part) / (q - p || 1))
-          const b = Math.max(a, to[p] + Math.trunc(((to[q] - to[p]) * part) / (q - p || 1)))
-          const row = (first + j) * w
-          const level = ground(g, w, first + p, from[p], to[p])
-          const dark = (x: number) => x >= 0 && x < w && g[row + x] <= level - CONTRAST
-          from[j] = a
-          to[j] = b
-          what[j] = !dark((a + b) >> 1) ? LIGHT : dark(a - 3) && dark(b + 3) ? UNDER : TOUCHED
-          if (what[j] === LIGHT) light++
-        }
-        prev = k
+      let near = what.indexOf(ALONE)
+      for (let k = 0; k < length; k++) {
+        if (what[k] === ALONE) { near = k; continue }
+        const [p, q] = line(first + k)
+        const a = Math.ceil(p - SURE)
+        const b = Math.floor(q + SURE)
+        const row = (first + k) * w
+        const level = ground(g, w, first + near, from[near], to[near])
+        const dark = (x: number) => x >= 0 && x < w && g[row + x] <= level - CONTRAST
+        from[k] = a
+        to[k] = b
+        what[k] = !dark((p + q) >> 1) ? LIGHT : [1, 2, 3].every(d => dark(a - d) && dark(b + d)) ? UNDER : TOUCHED
+        if (what[k] === LIGHT) light++
       }
       if (light * 33 > length || Math.abs(from[length - 1] - from[0]) * 16 > length + 48) return null
-      if (!isRule(first, last, m, y => (from[y - first] + to[y - first]) >> 1)) return null
-      return withEnds({ first, from, to, what })
+      return withEnds({ first, from, to, what, thick: median(Array.from(what.keys()).filter(k => what[k] === ALONE).map(k => to[k] - from[k] + 1)), ink: median(Array.from(inks).filter((_, k) => alone[k])) })
+    }
+
+    /** Which runs hold no more ink than the stroke itself, by the rows around each: its ground may change on its way. */
+    function aloneOf(i0: number, i1: number, m: number): { alone: Uint8Array; inks: Float64Array } {
+      const n = i1 - i0
+      const alone = new Uint8Array(n)
+      const inks = new Float64Array(n)
+      const row = (k: number) => runs[(i0 + k) * 3]
+      const side = Float64Array.from({ length: n }, (_, k) => ground(g, w, runs[(i0 + k) * 3], runs[(i0 + k) * 3 + 1], runs[(i0 + k) * 3 + 2]))
+      for (let s = 0; s < n; s += KNOT) {
+        const [a, b] = [Math.max(0, s - KNOT), Math.min(n, s + 2 * KNOT)]
+        const ink = Array.from({ length: b - a }, (_, k) => inkOf(g, w, row(a + k), runs[(i0 + a + k) * 3 + 1], runs[(i0 + a + k) * 3 + 2], paper(a + k)))
+        const own = least([...ink])
+        for (let k = s; k < s + KNOT && k < n; k++) {
+          inks[k] = ink[k - a]
+          if (ink[k - a] <= own + own / (2 * m)) alone[k] = 1
+        }
+      }
+      return { alone, inks }
+
+      /** The paper beside it: between two letters it is seen, beside one it is not. Beyond another rule it may be shaded. */
+      function paper(k: number): number {
+        let level = side[k]
+        for (const step of [-1, 1]) for (let j = k + step; j >= 0 && j < n && Math.abs(j - k) <= PAPER && Math.abs(row(j) - row(j - step)) === 1; j += step) if (side[j] > level) level = side[j]
+        return level
+      }
+    }
+
+    /** Where the two edges of the stroke are in a row, by its runs around it. `null`: it is not straight. */
+    function lineOf(i0: number, i1: number, clear: (i: number) => boolean): ((y: number) => [from: number, to: number]) | null {
+      const knots: [y: number, from: number, to: number][] = []
+      for (let i = i0; i < i1;) {
+        const [end, near]: [number, number[]] = [runs[i * 3] + KNOT, []]
+        for (; i < i1 && runs[i * 3] < end; i++) if (clear(i)) near.push(i)
+        if (near.length * 4 < KNOT && (near.length === 0 || i0 + near.length * 2 < i1)) continue
+        const at = median(near.map(n => runs[n * 3 + 1] + runs[n * 3 + 2]))
+        const on = near.filter(n => Math.abs(runs[n * 3 + 1] + runs[n * 3 + 2] - at) <= 2)
+        const mean = (of: number) => on.reduce((sum, n) => sum + runs[n * 3 + of], 0) / on.length
+        knots.push([mean(0), mean(1), mean(2)])
+      }
+      if (!knots.length) return null
+      const between = (p: number[], q: number[], y: number): [number, number] => {
+        const part = p === q ? 0 : (y - p[0]) / (q[0] - p[0])
+        return [p[1] + (q[1] - p[1]) * part, p[2] + (q[2] - p[2]) * part]
+      }
+      for (let k = 1; k < knots.length - 1; k++) if (Math.abs(between(knots[k - 1], knots[k + 1], knots[k][0])[0] - knots[k][1]) > 2) return null
+      let k = 0
+      return y => {
+        if (y < knots[k][0]) k = 0
+        while (k < knots.length - 2 && y > knots[k + 1][0]) k++
+        return between(knots[k], knots[Math.min(k + 1, knots.length - 1)], y)
+      }
     }
 
     /** A corner belongs to both its rules, and neither is thin there: each goes on to the far side of the other. */
@@ -213,7 +314,7 @@ function rulesOf(g: Uint8Array, w: number, list: Int32Array[], isRule: (first: n
       const put = (a: Int32Array) => Int32Array.from({ length: before + n + after }, (_, k) => a[Math.min(Math.max(k - before, 0), n - 1)])
       const what = new Uint8Array(before + n + after).fill(END)
       what.set(r.what, before)
-      return { first: r.first - before, from: put(r.from), to: put(r.to), what }
+      return { first: r.first - before, from: put(r.from), to: put(r.to), what, thick: r.thick, ink: r.ink }
     }
   }
   return out
@@ -235,6 +336,15 @@ function ground(g: Uint8Array, w: number, y: number, from: number, to: number): 
   return Math.max(g[row + edge(g, row, w, from, -1)], g[row + edge(g, row, w, to, 1)])
 }
 
+/** The ink of a stroke in a row, its soft edges too, as a share of the paper's light. */
+function inkOf(g: Uint8Array, w: number, y: number, from: number, to: number, level: number): number {
+  const row = y * w
+  const b = edge(g, row, w, to, 1)
+  let ink = 0
+  for (let x = edge(g, row, w, from, -1); x <= b; x++) if (g[row + x] < level) ink += 1 - g[row + x] / level
+  return ink
+}
+
 /** Where a rule lies, two pixels wider for its soft edge. `marks[y * down + x * across]` is the picture. */
 function mark(w: number, rule: Rule, marks: Uint8Array, down: number, across: number, shift: number): void {
   for (let k = 0; k < rule.what.length; k++) {
@@ -251,7 +361,7 @@ function paint(g: Uint8Array, w: number, rule: Rule, out: Uint8Array, down: numb
   let level = side.find(v => v > 0) ?? 255
   for (let k = 0; k < length; k++) {
     let near = 0
-    for (let j = Math.max(0, k - 3); j <= k + 3 && j < length; j++) if (side[j] > near) near = side[j]
+    for (let j = Math.max(0, k - PAPER); j <= k + PAPER && j < length; j++) if (side[j] > near) near = side[j]
     if (near) level = near
     const y = rule.first + k
     let [a, b] = [rule.from[k], rule.to[k]]
@@ -268,6 +378,169 @@ function paint(g: Uint8Array, w: number, rule: Rule, out: Uint8Array, down: numb
   }
 }
 
+/** Two of a table's lines across: long, one below the other by more than a double line's gap, from about the same place to the same. */
+function besides(p: Rule, q: Rule): boolean {
+  const [a, b] = [p.what.length, q.what.length]
+  const [from, to] = [Math.max(p.first, q.first), Math.min(p.first + a, q.first + b)]
+  return Math.min(a, b) >= MIN_TABLE && (to - from) * 5 >= Math.max(a, b) * 4 && Math.abs(p.from[from - p.first] - q.from[from - q.first]) > MIN_BOX_SIDE
+}
+
+/**
+ * Does it run through figures and not between them? In some stretch of it strokes that are no rules come up to it from
+ * below and go on above it. Such a figure is struck out: without the line it would read as one that counts.
+ */
+function strikes(g: Uint8Array, w: number, h: number, r: Rule, down: Rule[]): boolean {
+  const n = r.what.length
+  const [above, below, both] = [new Uint8Array(n), new Uint8Array(n), new Uint8Array(n)]
+  for (let k = 0; k < n; k++) {
+    const [x, a, b] = [r.first + k, r.from[k], r.to[k]]
+    if (r.what[k] === END || a < THROUGH || b + THROUGH >= h) continue
+    if (down.some(o => { const j = ((a + b) >> 1) - o.first; return j >= 0 && j < o.what.length && x >= o.from[j] - 4 && x <= o.to[j] + 4 })) continue
+    const dark = (step: number, y: number) => { for (let d = 1; d <= THROUGH; d++) if (g[(y + d * step) * w + x] >= 255 - 2 * CONTRAST) return 0; return 1 }
+    above[k] = dark(-1, a)
+    below[k] = dark(1, b)
+  }
+  let here = 0
+  for (let k = 0; k < n; k++) {
+    // A stroke may lean: under the line it goes on a little to the side.
+    for (let j = Math.max(0, k - 3); above[k] && j <= k + 3 && j < n; j++) both[k] |= below[j]
+    here += both[k] - (k >= STRETCH ? both[k - STRETCH] : 0)
+    if (here >= STRUCK) return true
+  }
+  return false
+}
+
+/** A rule across that the stroke `d` runs into at the row `y0`, and whether it reaches it without a gap. */
+interface Meeting { rule: number; touches: boolean }
+
+/**
+ * Which of the strokes that run down are rules, and which of all the rules stay: `null` for those.
+ *
+ * ⚠ In a tight row a 1, an l and an I are as thin, as straight and nearly as high as the side of a box. A stroke
+ * is a rule by what no letter is: higher than a letter from one rule to the next, or through one from cell to
+ * cell, or one of the two sides that close a box, and in the last two it runs into its rules without a gap, even
+ * and as thick as they are. Any other that reaches both its rules may be either: it stays, and so does every rule
+ * that is joined to it, because a table half ruled reads worse than one that is whole.
+ */
+function* sorted(g: Uint8Array, w: number, h: number, across: Rule[], strokes: Rule[], marks: Uint8Array): Generator<void, { across: Rule[]; down: Rule[] }> {
+  // Rules that meet belong together. An entry is the rule its group is known by.
+  const group = across.map((_, i) => i)
+  const known = (i: number): number => { while (group[i] !== i) i = group[i]; return i }
+  const stay = new Set<number>()
+  const joined = new Set<number>()
+  const down: { rule: Rule; at: number }[] = []
+  const sides: { rule: Rule; top: number; bottom: number; left: boolean; right: boolean }[] = []
+  const ruleAt = (y: number, x: number) => across.findIndex(r => x >= r.first && x < r.first + r.what.length && y >= r.from[x - r.first] - 2 && y <= r.to[x - r.first] + 2)
+
+  for (const [i, d] of strokes.entries()) {
+    if (i % BREATH === 0) yield
+    const n = d.what.length
+    const [k0, k1] = [d.what.findIndex(v => v !== END), d.what.findLastIndex(v => v !== END)]
+    const x = (k: number) => { const j = Math.min(Math.max(k, 0), n - 1); return (d.from[j] + d.to[j]) >> 1 }
+    // Its ink in a row, whatever the row: where a stroke stops short of its rule there is less.
+    const level = median(Array.from({ length: k1 - k0 + 1 }, (_, k) => ground(g, w, d.first + k0 + k, d.from[k0 + k], d.to[k0 + k])))
+    const ink = (k: number) => {
+      let sum = 0
+      for (let i = x(k) - (d.thick >> 1) - 2; i <= x(k) + (d.thick >> 1) + 2; i++) if (i >= 0 && i < w) sum += Math.max(0, level - g[(d.first + k) * w + i])
+      return sum
+    }
+    const own = median(Array.from({ length: k1 - k0 + 1 }, (_, k) => ink(k0 + k))) * SAME_INK
+    const meets = (k: number, step: 1 | -1): Meeting | null => {
+      for (let j = k; Math.abs(j - k) <= NEAR; j += step) {
+        const y = d.first + j
+        if (y < 0 || y >= h) return null
+        if (!(marks[y * w + x(j)] & BAND)) continue
+        const rule = ruleAt(y, x(j))
+        if (rule < 0) return null
+        const r = across[rule]
+        const end = step > 0 ? r.from[x(j) - r.first] : r.to[x(j) - r.first]
+        let touches = true
+        for (let q = y - (j - k); (end - q) * step >= 0; q += step) if (ink(q - d.first) < own) touches = false
+        return { rule, touches }
+      }
+      return null
+    }
+    // From one rule across to the next: how far, and is it the stroke alone all the way?
+    const met: Meeting[] = []
+    let [free, alone, longest, since, whole, cells] = [0, 0, 0, 0, 0, 0]
+    for (let k = k0; k <= k1; k++) {
+      if (marks[(d.first + k) * w + x(k)] & BAND) {
+        if (since) { const m = meets(k - 1, 1); if (m) met.push(m) }
+        since = whole = 0
+        continue
+      }
+      if (!since && k > k0) { const m = meets(k, -1); if (m) met.push(m) }
+      free++
+      if (d.what[k] === ALONE) alone++
+      if (++since === MIN_BOX_SIDE >> 1) cells++
+      // Something else runs across it here, a rule in pieces as well: what is above and what is below may be two letters.
+      whole = d.what[k] === UNDER ? 0 : whole + 1
+      if (whole > longest) longest = whole
+    }
+    const [top, bottom] = [meets(k0, -1), meets(k1, 1)]
+    const all = [...met, top, bottom].filter(m => m !== null)
+    const length = k1 - k0 + 1
+    const even = alone * 10 >= free * 9
+    // A soft edge hides how thick a stroke is, not how much ink it holds. Less of it is a fainter rule, never a letter.
+    const same = all.every(m => Math.abs(across[m.rule].thick - d.thick) <= 1 && d.ink - across[m.rule].ink <= 1.25)
+    const join = () => {
+      for (const m of all) { group[known(m.rule)] = known(all[0].rule); joined.add(m.rule) }
+      down.push({ rule: d, at: all.length ? all[0].rule : -1 })
+    }
+    if (longest > MAX_LETTER && length >= Math.max(MIN_LENGTH, 20 * d.thick)) { join(); continue }
+    if (!top || !bottom || top.rule === bottom.rule || !all.every(m => m.touches)) {
+      // Not joined to its rules, so a letter. But where a box has its side, it may be a worn one: the box stays.
+      if (top && bottom && top.rule !== bottom.rule && even && corner(top.rule, bottom.rule)) unsure()
+      continue
+    }
+    if (cells > 1 && even && (same || corner(top.rule, bottom.rule))) { join(); continue }
+    if (cells === 1 && even && same && corner(top.rule, bottom.rule)) sides.push({ rule: d, top: top.rule, bottom: bottom.rule, left: atEnd(top.rule, 0), right: atEnd(top.rule, 1) })
+    else if (cells === 1 && even && same && overPrint(across[top.rule], across[bottom.rule])) join()
+    else unsure()
+
+    /** Does it stand higher than the print between the two rules? No letter does, of that print. */
+    function overPrint(p: Rule, q: Rule): boolean {
+      const clear = Math.max(4, length >> 3)
+      let print = false
+      // The last column that is dark from rule to rule: this stroke or another like it, which says nothing. Nor do the
+      // three beside it: one that leans fills each of them in part.
+      let like = -4
+      let high = -1
+      for (let i = Math.max(p.first, q.first); i < Math.min(p.first + p.what.length, q.first + q.what.length); i++) {
+        const [y0, y1] = [p.to[i - p.first] + 3, q.from[i - q.first] - 3]
+        let [ink, top] = [0, false]
+        for (let y = y0; y <= y1; y++) if (g[y * w + i] < level - 2 * CONTRAST) { ink++; if (y < y0 + clear) top = true }
+        if (ink > y1 - y0) { like = i; high = -1 }
+        else if (top && i - like > 3 && high < 0) high = i
+        else if (ink && i - like > 3) print = true
+        if (high >= 0 && i - high >= 3) return false
+      }
+      return print && high < 0
+    }
+    function unsure() { for (const m of all) stay.add(m.rule) }
+    function atEnd(rule: number, side: number): boolean {
+      const r = across[rule]
+      return Math.abs((side ? r.first + r.what.length - 1 : r.first) - x(side ? k1 : k0)) <= d.thick / 2 + 3
+    }
+    function corner(p: number, q: number): boolean { return (atEnd(p, 0) && atEnd(q, 0)) || (atEnd(p, 1) && atEnd(q, 1)) }
+  }
+  for (const s of sides) {
+    if (sides.some(o => o.top === s.top && o.bottom === s.bottom && (s.left ? o.right : o.left))) {
+      group[known(s.bottom)] = known(s.top)
+      joined.add(s.top).add(s.bottom)
+      down.push({ rule: s.rule, at: s.top })
+    } else { stay.add(s.top); stay.add(s.bottom) }
+  }
+  // ⚠ A line that belongs to no table stays: an underline, which tesseract reads past, and a line through a figure.
+  across.forEach((r, i) => { if (!joined.has(i) && !across.some(o => o !== r && besides(r, o))) stay.add(i) })
+  for (const [i, r] of across.entries()) {
+    yield
+    if (!stay.has(i) && strikes(g, w, h, r, down.map(d => d.rule))) stay.add(i)
+  }
+  const staying = new Set([...stay].map(known))
+  return { across: across.filter((_, i) => !staying.has(known(i))), down: down.filter(d => d.at < 0 || !staying.has(known(d.at))).map(d => d.rule) }
+}
+
 /**
  * Takes the ruled lines out of a grey picture, in place, and says how many there were. It stops for breath
  * at each `yield`: the server that reads a page is also a till's.
@@ -277,28 +550,26 @@ export function* withoutRules(g: Uint8Array, w: number, h: number): Generator<vo
   // The same picture on its side: a rule that runs across is one that runs down there.
   const t = new Uint8Array(w * h)
   for (let y0 = 0; y0 < h; y0 += 64) {
+    yield
     for (let x0 = 0; x0 < w; x0 += 64) {
       for (let y = y0; y < y0 + 64 && y < h; y++) for (let x = x0; x < x0 + 64 && x < w; x++) t[x * h + y] = g[y * w + x]
     }
   }
   const lying = yield* chains(t, h, w, MIN_LENGTH)
   if (!lying) return 0
-  const long = (first: number, last: number, thick: number) => last - first + 1 >= Math.max(MIN_LENGTH, 20 * thick)
-  const across = rulesOf(t, h, lying, long)
+  const lines = (yield* rulesOf(t, h, lying, MIN_LENGTH)).filter(r => r.what.length >= 20 * r.thick)
   yield
   const marks = new Uint8Array(w * h)
-  for (const r of across) mark(h, r, marks, 1, w, 0)
-  const standing = yield* chains(g, w, h, across.length > 1 ? MIN_BOX_SIDE : MIN_LENGTH)
+  for (const r of lines) mark(h, r, marks, 1, w, 0)
+  const standing = yield* chains(g, w, h, lines.length > 1 ? MIN_BOX_SIDE : MIN_LENGTH)
   if (!standing) return 0
-  const meets = (y: number, x: number) => {
-    for (let d = -4; d <= 4; d++) if (y + d >= 0 && y + d < h && marks[(y + d) * w + x] & BAND) return true
-    return false
-  }
-  const down = rulesOf(g, w, standing, (first, last, thick, x) =>
-    long(first, last, thick) || (last - first + 1 >= Math.max(MIN_BOX_SIDE, 8 * thick) && meets(first, x(first)) && meets(last, x(last))))
+  const { across, down } = yield* sorted(g, w, h, lines, yield* rulesOf(g, w, standing, lines.length > 1 ? MIN_BOX_SIDE : MIN_LENGTH), marks)
   yield
+  marks.fill(0)
+  for (const r of across) mark(h, r, marks, 1, w, 0)
   for (const r of down) mark(w, r, marks, w, 1, DOWN)
   for (const r of down) paint(g, w, r, g, w, 1, marks, 0)
+  yield
   for (const r of across) paint(t, h, r, g, 1, w, marks, DOWN)
   return across.length + down.length
 }

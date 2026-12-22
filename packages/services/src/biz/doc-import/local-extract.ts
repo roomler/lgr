@@ -105,8 +105,9 @@ async function nativeText(t: LocalTools, pdf: string): Promise<string> {
 }
 
 /**
- * The page tesseract is to read: without ruled lines, or as it is when they cannot be taken out. In steps of
- * a few milliseconds, with the server's other work between them.
+ * The page tesseract is to read: without ruled lines, or as it is when they cannot be taken out. In steps, with
+ * the server's other work between them: on a printed A4 page some 300 of a few milliseconds, and one of 25 to 35, the
+ * unpacking of its picture. A page that is all photograph has had one of 0.4 s.
  */
 async function readable(png: string): Promise<string> {
   try {

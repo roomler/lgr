@@ -12,7 +12,7 @@
  *   licences/pdf-tools/README.txt  what each part is, its licence, and where it came from
  *
  *   bun scripts/fetch-pdf-tools.ts --out <home>      # into a home
- *   bun scripts/fetch-pdf-tools.ts --update-lock     # after a bump: the tree's new digest
+ *   bun scripts/fetch-pdf-tools.ts --update-lock     # after a bump: the new digests of both
  *
  * ⚠ Separate programs, called and never linked: poppler is under the GPL (taken here under version 3,
  * which its Apache-licensed libraries need).
@@ -40,11 +40,14 @@ export interface PdfToolsPackage {
   tessdata?: string
   /** The licence texts, by their path in the package. */
   licences: string[]
+  /** A text its licence asks for that the package leaves out (a NOTICE under the Apache licence), from the project itself. */
+  notice?: { url: string; sha256: string }
   upstream: string
   /** Under the GPL, the LGPL or the MPL: the source, which ships too. `licences`: texts only it carries. */
   source?: { url: string; sha256: string; licences?: string[] }
 }
-export interface PdfToolsLock { tree: string; packages: PdfToolsPackage[] }
+/** `tree` pins all of `tools/`, `texts` all of `licences/pdf-tools/`. */
+export interface PdfToolsLock { tree: string; texts: string; packages: PdfToolsPackage[] }
 
 export function readPdfToolsLock(): PdfToolsLock {
   return JSON.parse(readFileSync(PDF_TOOLS_LOCK, 'utf8'))
@@ -120,8 +123,17 @@ function members(tar: string): string[] {
   return r.stdout.toString().split(/\r?\n/)
 }
 
-/** The tools and their licences into `home`; refused unless `tools/` is the tree the lock pins. */
-export async function fetchPdfTools(home: string, cache = join(homedir(), '.cache', 'lgr-pdf-tools'), pinned = true): Promise<string> {
+/** Every file of the tools and of their licences, held to what the lock pins: one more, one less or another is refused. */
+export async function pinnedTrees(home: string, lock: Pick<PdfToolsLock, 'tree' | 'texts'>, pinned = true): Promise<Pick<PdfToolsLock, 'tree' | 'texts'>> {
+  const [tools, texts] = [await treeDigest(join(home, 'tools')), await treeDigest(join(home, 'licences', 'pdf-tools'))]
+  if (pinned && tools.digest !== lock.tree) throw new Error(`the PDF tools are ${tools.digest}, the lock says ${lock.tree}: refusing them`)
+  if (pinned && texts.digest !== lock.texts) throw new Error(`the licences of the PDF tools are ${texts.digest}, the lock says ${lock.texts}: refusing them`)
+  console.log(`  pdf tools ${join(home, 'tools')}: ${tools.files} files, ${(tools.bytes / 1e6).toFixed(1)} MB; ${texts.files} licence and source files`)
+  return { tree: tools.digest, texts: texts.digest }
+}
+
+/** The tools and their licences into `home`; refused unless both are the trees the lock pins. */
+export async function fetchPdfTools(home: string, cache = join(homedir(), '.cache', 'lgr-pdf-tools'), pinned = true): Promise<Pick<PdfToolsLock, 'tree' | 'texts'>> {
   const lock = readPdfToolsLock()
   const bin = join(home, 'tools', 'bin')
   const licences = join(home, 'licences', 'pdf-tools')
@@ -161,6 +173,7 @@ export async function fetchPdfTools(home: string, cache = join(homedir(), '.cach
       }
       mkdirSync(join(licences, p.name))
       for (const t of texts) cpSync(t, join(licences, p.name, basename(t)))
+      if (p.notice) cpSync(await archive(p.notice, cache), join(licences, p.name, basename(new URL(p.notice.url).pathname)))
     }
   } finally {
     rmSync(work, { recursive: true, force: true })
@@ -168,10 +181,7 @@ export async function fetchPdfTools(home: string, cache = join(homedir(), '.cach
   writeFileSync(join(licences, 'README.txt'), toolsNotice(lock))
   const missing = missingImports(bin)
   if (missing.length) throw new Error(`the PDF tools would not start on a clean Windows: ${missing.join(', ')}`)
-  const got = await treeDigest(join(home, 'tools'))
-  if (pinned && got.digest !== lock.tree) throw new Error(`the PDF tools are ${got.digest}, the lock says ${lock.tree}: refusing them`)
-  console.log(`  pdf tools ${join(home, 'tools')}: ${got.files} files, ${(got.bytes / 1e6).toFixed(1)} MB`)
-  return got.digest
+  return pinnedTrees(home, lock, pinned)
 }
 
 if (import.meta.main) {
@@ -181,9 +191,9 @@ if (import.meta.main) {
   if (args.includes('--update-lock')) {
     const home = mkdtempSync(join(tmpdir(), 'lgr-pdf-tools-home-'))
     try {
-      const digest = await fetchPdfTools(home, arg('--cache'), false)
-      writeFileSync(PDF_TOOLS_LOCK, readFileSync(PDF_TOOLS_LOCK, 'utf8').replace(/"tree": "[^"]*"/, `"tree": "${digest}"`))
-      console.log(digest)
+      const { tree, texts } = await fetchPdfTools(home, arg('--cache'), false)
+      writeFileSync(PDF_TOOLS_LOCK, readFileSync(PDF_TOOLS_LOCK, 'utf8').replace(/"tree": "[^"]*"/, `"tree": "${tree}"`).replace(/"texts": "[^"]*"/, `"texts": "${texts}"`))
+      console.log(tree, texts)
     } finally {
       rmSync(home, { recursive: true, force: true })
     }
