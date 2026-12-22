@@ -433,7 +433,7 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       return status(403, { message: 'Only the session owner or a manager can print its report' })
     }
     const device = await resolveFiscalDeviceForClose(orgId, String(session.warehouseId))
-    if (!device) return status(409, { code: 'fiscal_device_not_connected', message: 'No fiscal printer is set up for this warehouse' })
+    if (!device) return status(409, { code: 'fiscal_device_not_connected', deviceConfigured: false, message: 'No fiscal printer is set up for this warehouse' })
 
     const report: SessionReport = session.report ?? buildSessionReport(session, await loadPosRows({ orgId, sessionId: id, withReceipts: true }))
     let owed: Record<string, unknown> | undefined

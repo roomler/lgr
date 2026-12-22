@@ -494,7 +494,7 @@ test.describe('A link names the line', () => {
     const { order, group, numbers } = await sentOrder(api, w, [{ product: 'p1', qty: 20, allocations: [{ wh: 'main', qty: 10, holds: [{ client: 'A', qty: 4 }] }] }])
     const line = group.lines[0]
     const allocId = line.allocations[0]._id
-    const expected = new RegExp(`/orders/${order._id}/edit\\?line=${line._id}&allocation=${allocId}`)
+    const expected = new RegExp(`/orders/supplier-orders/${order._id}/edit\\?line=${line._id}&allocation=${allocId}`)
 
     await loginForApp(page)
     await page.goto(`/invoicing/reservations?q=${encodeURIComponent(numbers[0][0][0])}`)

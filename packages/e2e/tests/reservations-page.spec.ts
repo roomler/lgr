@@ -104,7 +104,7 @@ test.describe('Reservations get a screen (FR-22.37)', () => {
 
     // The supplier order's link opens it; its reservation links back to this page.
     await page.getByRole('link', { name: sent.orderNumber }).click()
-    await page.waitForURL(/\/orders\/[0-9a-f]{24}\/edit/)
+    await page.waitForURL(/\/orders\/supplier-orders\/[0-9a-f]{24}\/edit/)
     await page.getByRole('link', { name: reservation.reservationNumber }).first().click()
     await page.waitForURL(new RegExp(`/reservations/${id}$`))
   })

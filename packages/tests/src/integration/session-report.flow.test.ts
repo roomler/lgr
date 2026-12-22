@@ -11,6 +11,7 @@ import { computePosTotals, roundCents } from 'config/pos-totals'
 import { EltradeFiscalPrinter } from 'fiscal/eltrade'
 import { registerPrinter } from 'fiscal/fiscal-device.service'
 import { FiscalDevice, POSSession } from 'db/models'
+import { receiptRefusalKey } from 'ui-shared/cash-register/receipt-refusal'
 
 /**
  * "Close session → print fiscal report is printing zeros everywhere" (2026-10-31). The Z-report
@@ -597,5 +598,11 @@ describe('the session report at close', () => {
     const stored: any = await POSSession.findById(w.sessionId).lean().exec()
     expect(stored.report.total).toBe(12)
     expect(stored.reportPrintedAt).toBeUndefined()
+
+    // Asked again from POS Sessions: refused as a warehouse with no printer at all. Without `deviceConfigured` the page
+    // reads "Connect the fiscal printer to sell", on a store that has none to connect (#1220).
+    const reprinted = await w.call('POST', `/trade/pos/session/${w.sessionId}/report/print`)
+    expect({ status: reprinted.status, ...reprinted.json }).toMatchObject({ status: 409, code: 'fiscal_device_not_connected', deviceConfigured: false })
+    expect(receiptRefusalKey(reprinted.json)).toBe('pos.printerRequired.notConfigured')
   })
 })
