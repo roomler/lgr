@@ -3819,3 +3819,20 @@ left its rollout open and its turn held; after *End this till's turn* the next t
   report with no usable `at` counts once per release (all of a till's were one event); the 10 newest of each till are
   kept; the page has words for the shell's own reason, `rolled_back`. A till that recovers on the same version stays
   "stuck" on the page: a known limit in the protocol.
+
+## A stopped rollout holds the version back on the cloud too (2026-12-22, FR-14, FR-20, #1501)
+
+Decided by the owner on 2026-12-22. On lgrai.app a stop, by an admin, a verdict or a crash loop (#1488), showed on the
+Desktops page and held nothing back: an ask not at the shell's start was answered `no_turn` before the record was read
+(0.1.18 never asks at its start), and a shell from before the turn was served the manifest whatever.
+
+- **Now** both read the org's record of the version first (`till-turn-stop.ts#readStop`): `stopped` to the ask, 204 to the
+  manifest, the answers an org's own server gives. With no stop a cloud till installs as before, and no record is made.
+- **No desktop release is needed**: 0.1.18 waits on any `no` and asks again (`update.rs#not_given`); 0.1.17 and older read
+  204 as `no_update_offered`.
+- **The trap**: 0.1.18's `learn_turn` asks with the version it runs, and ends a turn that is gone on `no_turn` but not on
+  `stopped`. That ask stays `no_turn`.
+- **A read that fails or takes over 3 seconds** gives `busy` (10) or 503: never the version, and the till sells.
+- **The Desktops page** no longer says that a till waits for a free moment, nor advises a restart, when the version it
+  waits for is stopped.
+- Tests: `integration/till-turn.flow`, `#1501`; `e2e/desktops-rollout.spec.ts`.

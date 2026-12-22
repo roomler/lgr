@@ -410,7 +410,7 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
       }
       // #1501: a shell from before the turn never asks, so a stopped rollout is told it here, as on an org's own server:
       // nothing to install. A record that cannot be read is no 204 (that shell drops its wait until its next check, hours
-      // later): 503, a failed check to it, tried again by itself. A shell of the turn (`turn=1`) is told at its ask.
+      // later): 503, a failed check to it, tried again. A shell of the turn (`turn=1`) is told at its ask.
       if (query.turn !== '1') {
         const stop = await readStop(String(desktop.orgId), release.version)
         if (stop === 'stopped') {

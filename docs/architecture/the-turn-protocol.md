@@ -1,7 +1,7 @@
 # The turn's protocol: what a till's shell says to its hub, and what it does on each answer
 
 **Status:** built, the hub's side (FR-20 B56, #1287: #1416, #1427, #1434; the printer proven by the hub's read of the
-device, #1476; a crash loop stops the rollout, #1488). **This page is the protocol**: the one
+device, #1476; a crash loop stops the rollout, #1488; a stop holds the version back on the cloud too, #1501). **This page is the protocol**: the one
 text the shell (`packages/desktop/src-tauri`, #1418) aligns to. The design it serves is
 [Updates without a gap](updates-without-a-gap.md), "When a till installs", "One till at a time" and "The check after an
 update" (its verdict *Back*), and its rows of "What can go wrong" (36, 37, 39, 41, 42, 67, 71, 78, 84, 88, 89, 90). A
@@ -9,7 +9,7 @@ change of the protocol changes this page in the same pull request, whose body en
 naming what changed here.
 
 The hub's code: `packages/services/src/biz/desktop/till-turn.service.ts` (the first question, the words, the
-printer's proof by the device),
+printer's proof by the device), `till-turn-stop.ts` (whether a rollout is stopped, as the cloud reads it),
 `till-turn-confirm.service.ts` (the second question, of an install and of a way back), `till-turn-page.service.ts` (the
 Desktops page's actions), `till-turn-crash.service.ts` (a reported crash loop), `packages/api/src/controllers/desktop-v1.controller.ts` (the shell's routes),
 `desktop-rollout.controller.ts` (the page's routes), `packages/api/src/lib/till-turn.ts` (the refusal and the parts of a
@@ -67,7 +67,7 @@ The answers:
 | `{ "answer": "no", "reason", "retryAfterSec", "holder"?, "why"? }` | Ask again after `retryAfterSec`, or at once on `desktop:update` with `by: "turn"` (section 7). The codes are in section 9. |
 | `{ "answer": "no", "reason": "own_turn", "turn", "version", "step", "legacy"?, "backTo"?, "retryAfterSec": 0 }` | Its OWN turn is past its yes (#1434): say the word that ends it, naming that `turn`, by the rule of section 6 (which may be to say nothing yet, or at `failed` to ask the way back's second question), then ask again once it is acknowledged. |
 | `{ "answer": "no", "reason": "turn_ended", "turn", "version", "retryAfterSec": 10 }` | A turn of its OWN that the hub ended while it refused the till's printing (an Administrator's *End this till's turn*, or *Go on without it*; #1434 mend 4): no new turn is given while that refusal is kept. Say that turn's word, naming it, by section 6, "A kept turn the hub has ended" (answered `acted: false`, which frees the refusal), then ask again. |
-| `{ "answer": "no_turn" }` | The cloud, asked not at its start, by a till that holds no turn: install under the rules as built, as under a hub from before the turn. |
+| `{ "answer": "no_turn" }` | The cloud, asked not at its start, by a till that holds no turn, of a version whose rollout is not stopped (#1501): install under the rules as built, as under a hub from before the turn. |
 
 The checks of an ask, in the hub's order (the first that answers ends the ask):
 
@@ -85,7 +85,16 @@ The checks of an ask, in the hub's order (the first that answers ends the ask):
    a new turn (on the cloud never `no_turn`), until a word naming THAT turn frees it (`started`, `give_back` or a
    verdict, `acted: false`) or an admin releases its devices. A word of a later turn frees nothing: there is none.
 4. **On the cloud, an ask not at the shell's start** is answered `no_turn` (`cloud_at_start` when it says
-   `startInstall`), before anything of the version is read. The cloud gives a turn only at a shell's start.
+   `startInstall`): the cloud gives a turn only at a shell's start. Before `no_turn` one thing of the version is read,
+   whether its rollout is stopped in the org (#1501):
+   - **stopped**: `stopped` (60), as on an org's own server, so the shell waits, sells, and asks again. Its own turn at
+     `confirmed`, or of another version at `asked`, ends first, as at check 5. *Release again*, or a newer version
+     offered, and the next ask is answered `no_turn` again;
+   - **not read within 3 seconds, or not at all**: `busy` (10). The version may be the one that crash-loops, so it is
+     never given on a guess; the shell waits, sells, and asks again;
+   - **an ask of the version the till runs** (`runs` equal to `version`) is answered `no_turn` whatever the rollout: a
+     shell whose way back cannot run asks so to learn whether the hub still holds its turn (0.1.18), and reads
+     `no_turn`, never `stopped`, as "it holds none".
 5. **Its own turn at `confirmed`, sealed or not, of any version, and its own turn of another version at `asked`** are
    ended by their name (a yes the shell did not hear is never trusted, #1427), and the ask goes on through every check
    below, a turn given afresh under a NEW name. This comes before the checks of the version (#1434 mend 1): nothing
@@ -491,7 +500,12 @@ minutes); a turn's notice never replaces an admin's request still being delivere
 - **Without `turn=1`** the manifest request gets the turn when it is free, and 204 while another till holds it. It is
   held 20 minutes at most from its last request answered with the version. Once the till reports that version, the turn
   ends: at that report, as passed, when the report carries `seq` (the new version is a shell of the turn); otherwise 5
-  minutes after it.
+  minutes after it. A stopped rollout answers it 204 too.
+- **On the cloud** (#1501) that manifest gives no turn and waits for none: it is answered with the version, or 204 while
+  the version's rollout is stopped in the org. That shell reads 204 as "no update offered" and asks again at its next
+  check (every 4 hours, at its start, or an admin's *Update now*). When the record cannot be read within 3 seconds, or at
+  all, it is answered 503 (`busy`): a failed check to that shell, which installs nothing, sells on, and tries
+  again (in 15 minutes where the install was promised before, else at its next check).
 - **A till with a kept ended-turn refusal** (a turn of its own the hub ended while it refused its printing: End, or *Go
   on without it*, section 5) that asks such a manifest, a shell from before the turn running on it now (one installed
   by hand, say), gets 204 (withheld) as long as that refusal is kept (#1434 mend 4). That shell cannot name the turn,
@@ -513,7 +527,8 @@ skipped, ended, failed or gone back holds it still, dropped or not: section 4, "
 #1476 and its mends 1 and 2), `server_on_trial`, `sells` (+`why`), `cloud_at_start`, `home_elsewhere`, `busy`
 (out of tries, 10), `runs_version`, `own_turn` (+`turn`, `version`, `step`, `legacy`?, `backTo`? at `failed` and
 `going_back`; 0), `turn_ended` (+`turn`, `version`: a turn of its own the hub ended while it refused; #1434 mend 4); on
-the cloud, `no_turn` (an answer of its own, not a refusal).
+the cloud, `no_turn` (an answer of its own, not a refusal), and since #1501 `stopped` and `busy` (10) at any ask, not only
+at the shell's start.
 
 **Refusals of the second question:** `turn_ended` (+`turn`, `version`; before anything of the named turn is read, #1434
 mend 4), `stale`, `taken_back`, `stopped`, `sells`, `server_on_trial`, `receipt_open`, `busy` (0 or 10),
@@ -575,10 +590,10 @@ again (#1434 mend 3).
   holds. Its window's word, its page's word, its reports and its presence do not say it: the till's window may open at
   launch, before the shell's page, so all of them can come from a start that then dies. The card only advises, and holds
   nothing back.
-- **On the cloud a stopped rollout withholds the version only from a till that asks at its shell's start** (section 2,
-  `no_turn`): 0.1.18 never does, and a shell from before the turn is served the manifest whatever. So a stop there, by an
-  admin, a verdict or a crash loop (#1488), shows on the Desktops page and holds back none of these tills; a shop's own
-  server withholds it from all.
+- **On the cloud an admin can stop only a rollout that has a record** (#1501): an ask answered `no_turn` and a manifest
+  served there make none, so until a till reports a crash loop, or an admin names a first till, the Desktops page has no
+  card of the version and no *Stop*. And a stop there reaches no till past its `no_turn` or its manifest: with no turn
+  held, that install is under way.
 - **An own legacy hold ended at an ask whose `runs` is its version tells no waiting till that the turn is free**: the
   ask answers only its asker, and the others ask again on their `retryAfterSec`.
 - **The token's check on the turn's route reads only `MaxTimeMSExpired` and its deadline as `busy`**: a network error
@@ -598,7 +613,8 @@ again (#1434 mend 3).
   update (204) on its manifest, and its devices stay refused, until an admin releases them: that shell cannot name the
   turn, so nothing it says frees it (#1434 mend 5).
 - **The record is the home's** (class N): after an org moves home its stopped rollouts and its refusals kept for a till
-  gone on without stay on the home it left.
+  gone on without stay on the home it left. A till still registered on the home it left is held back by a rollout stopped
+  there, and *Release again* is refused there, until a newer version is offered (#1501 on the cloud, as on a server).
 - **The printer's proof by the device needs a command after `started`** (#1476). The hub reads only what the device
   answers through its counted printer; the Eltrade's identity read right after a bridge registers goes around it,
   and a till's new shell refuses every command until its `started` is acknowledged. So a device till that, after its
