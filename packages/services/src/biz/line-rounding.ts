@@ -21,15 +21,21 @@ async function ruleFor(orgId: string, relatedInvoiceId: unknown): Promise<boolea
 
 interface NewDocument { relatedInvoiceId?: unknown; total?: number; lines?: AmountLine[] }
 
+/*
+ * ⚠ Only where the rule is to round does the sent total decide anything: a total that happens to be the rounded one
+ * must not round a document of an org that does not (17.8952 at 20 %: a screen's 21.48 is still stored as 21.47).
+ */
+
 /** An invoice, a quote, a note or a bill: a total of neither rule is the paper's an importer sends, and stands. */
 export async function newDocumentRounds(orgId: string, body: NewDocument): Promise<boolean> {
-  return ruleOfTotal(await ruleFor(orgId, body.relatedInvoiceId), body.total, r => invoiceTotalsOf(body.lines ?? [], r).total, false)
+  if (!(await ruleFor(orgId, body.relatedInvoiceId))) return false
+  return ruleOfTotal(true, body.total, r => invoiceTotalsOf(body.lines ?? [], r).total, false)
 }
 
 /** A cash sale, at the till or in the back office: its total is checked against the rule's right after. */
 export async function newSaleRounds(orgId: string, body: { total?: number; lines?: AmountLine[] }): Promise<boolean> {
-  const rule = await orgRoundsLines(orgId)
-  return ruleOfTotal(rule, body.total, r => computePosTotals(posLines(body.lines ?? []), r).total, rule)
+  if (!(await orgRoundsLines(orgId))) return false
+  return ruleOfTotal(true, body.total, r => computePosTotals(posLines(body.lines ?? []), r).total, true)
 }
 
 /** The lines as `computePosTotals` reads them. */

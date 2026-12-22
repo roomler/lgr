@@ -142,6 +142,13 @@ describe('the till and its sale\'s invoice (#1537)', () => {
     expect(figures(await ring(false))).toEqual(OFF)
   }, 120_000)
 
+  it('where the org does not round, a total that is the rounded one rounds nothing', async () => {
+    const { w, make, ring } = await world(false)
+    expect(figures(await ring(true))).toEqual(OFF)
+    expect((await make('invoice', true)).roundsLines).toBeUndefined()
+    expect(w.sim!.receipts.at(-1)!.total).toBe(4.37)
+  }, 120_000)
+
   it('a back-office cash sale is the till\'s', async () => {
     const { w, lines } = await world(true)
     const body = buildPayload({ issueDate: '2026-12-22', dueDate: '2026-12-22', currency: 'EUR', exchangeRate: 1, paymentMethod: 'cash', tags: [], lines: lines() } as any, DOCUMENT_CONFIGS.cash_sale, true)

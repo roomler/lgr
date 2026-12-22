@@ -2000,6 +2000,7 @@
         "direction": "Direction",
         "discount": "Discount",
         "discountTotal": "Discount total",
+        "roundsLines": "Lines rounded to the cent",
         "dispatchedQuantity": "Dispatched quantity",
         "displayPrefix": "Number prefix",
         "disposalDate": "Disposal date",

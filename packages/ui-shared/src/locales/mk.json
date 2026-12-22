@@ -2675,6 +2675,7 @@
         "direction": "Насока",
         "discount": "Попуст",
         "discountTotal": "Вкупен попуст",
+        "roundsLines": "Редовите се заокружени на цент",
         "dispatchedQuantity": "Испорачана количина",
         "displayPrefix": "Префикс на бројот",
         "disposalDate": "Датум на отпис",

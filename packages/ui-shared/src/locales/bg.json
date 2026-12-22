@@ -2000,6 +2000,7 @@
         "direction": "Посока",
         "discount": "Отстъпка",
         "discountTotal": "Общо отстъпки",
+        "roundsLines": "Редовете са закръглени до стотинка",
         "dispatchedQuantity": "Експедирано количество",
         "displayPrefix": "Префикс на номера",
         "disposalDate": "Дата на отписване",

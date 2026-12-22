@@ -115,8 +115,9 @@ asks for the same; a column the user sorts by wins. Under the number, in either 
   document's VAT is rounded once. Rounding a line's gross too breaks the money per rate, the receipt and the storno.
 - **A document made from another takes its rule**: a note its invoice's, a converted quote, a sale's invoice and a
   storno their source's. A link to a draft takes the draft's; one made from an order or a stock note, the org's.
-- **The total a client sends tells its rule** (`ruleOfTotal`): a screen open since before the switch keeps the total its
-  person read. A stock note keeps no flag, so its stored total tells it the same way.
+- **Where the rule is to round, the total a client sends may keep the old sum** (`ruleOfTotal`): a screen open since
+  before the switch keeps the total its person read. ⚠ Never the other way: where the rule is not to round, a total
+  that equals the rounded one changes nothing. A stock note keeps no flag, so its stored total tells its rule.
 
 ## A line keeps its full precision; only a display rounds it (2026-12-18, #1368)
 

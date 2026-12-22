@@ -2675,6 +2675,7 @@
         "direction": "Richtung",
         "discount": "Rabatt",
         "discountTotal": "Rabatt gesamt",
+        "roundsLines": "Zeilen auf den Cent gerundet",
         "dispatchedQuantity": "Ausgelieferte Menge",
         "displayPrefix": "Nummernpräfix",
         "disposalDate": "Abgangsdatum",
