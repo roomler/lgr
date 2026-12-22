@@ -1,6 +1,7 @@
 <template>
   <div v-if="mismatches?.length" class="text-error">
-    <div class="font-weight-medium">
+    <!-- A document that charges no VAT adds up; what is wrong is the rate its lines were read at. -->
+    <div v-if="mismatches.some(m => m.figure !== 'noVat')" class="font-weight-medium">
       <v-icon icon="mdi-calculator-variant-outline" size="x-small" class="mr-1" />{{ $t('docImport.arithmetic.title') }}
     </div>
     <div v-for="(m, i) in mismatches" :key="i">{{ sentence(m) }}</div>

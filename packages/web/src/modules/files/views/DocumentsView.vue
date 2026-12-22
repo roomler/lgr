@@ -154,7 +154,7 @@
           </div>
         </v-card-title>
         <v-card-text style="max-height:60vh">
-          <v-table density="compact">
+          <v-table density="compact" :class="{ 'phone-lines': xs }">
             <thead><tr>
               <th style="width:40px">
                 <v-checkbox-btn :model-value="allReviewSelected" :indeterminate="someReviewSelected" density="compact" @update:model-value="toggleAllReview" />
@@ -881,3 +881,11 @@ onMounted(async () => {
   reload()
 })
 </script>
+
+<style scoped>
+/* A phone: what is read before the commit fits without scrolling sideways. */
+.phone-lines :deep(td),
+.phone-lines :deep(th) {
+  padding-inline: 4px !important;
+}
+</style>
