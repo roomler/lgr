@@ -244,6 +244,8 @@ describe('a call cut for a handover is not written down as a failure', () => {
       await asRun(run, () => outboxTick())
       const state = kind === 'revoke' ? 'owed' : 'queued'
       expect({ asked, items: await itemsNow(), cut: run.cut }).toEqual({ asked: [RELAY[kind]], items: [{ state, attempts: 6, due: true }, { state, attempts: 5, due: true }], cut: true })
+      const row = (await Outbox.findById('i1').lean()) as any
+      expect((row.revoke ?? row).lastError).toStartWith('cloud_unreachable: the answer')
     })
   }
 

@@ -327,10 +327,12 @@ describe('a run at work when the pause comes', () => {
   test('one that ends after the pause is made again then, not lost', async () => {
     let free!: () => void
     let n = 0
+    let begun = 0
     const j = job('x', async () => {
       if (++n > 1) return
       await captureRejection(fetchWithTimeout(SILENT, {}, { timeoutMs: 60_000 }))
       await new Promise<void>(r => { free = r })
+      await captureRejection(fetchWithTimeout('http://x.test/', {}, { timeoutMs: 1_000, fetchImpl: async () => { begun++; return new Response('') } }))
     })
     const run = j.tick()
     await Bun.sleep(30)
@@ -341,7 +343,7 @@ describe('a run at work when the pause comes', () => {
     free()
     await run
     await settled()
-    expect({ n, runs: j.h.runs }).toEqual({ n: 2, runs: 2 })
+    expect({ n, runs: j.h.runs, begun }).toEqual({ n: 2, runs: 2, begun: 0 })
   })
 })
 
