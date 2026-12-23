@@ -239,6 +239,25 @@ describe('a master\'s status page (P3-8b)', () => {
     expect((await read()).homeVersion).toBeNull()
   }, 60_000)
 
+  it('the version whose API serves, after a handover (B52)', async () => {
+    const { aId, licences } = await twoOrgs()
+    const now = new Date()
+    const read = async () => {
+      const s = (await serverStatus(aId, now)) as any
+      return [s.supervisor.version, s.supervisor.homeVersion, s.pril32.version]
+    }
+    // One version, the binary's own beside it (a bundle published again under another one): as before.
+    writeStatus(now, licences, { version: '1.0.0', homeVersion: '1.0.1', apiVersion: '1.0.1' })
+    expect(await read()).toEqual(['1.0.0', '1.0.1', '1.0.0'])
+    // Its first API not started yet, and a supervisor from before the word.
+    for (const said of [{ apiVersion: null }, {}]) {
+      writeStatus(now, licences, { version: '1.0.0', homeVersion: '1.0.0', ...said })
+      expect(await read()).toEqual(['1.0.0', '1.0.0', '1.0.0'])
+    }
+    writeStatus(now, licences, { version: '1.0.0', homeVersion: '1.0.0', apiVersion: '1.0.2' })
+    expect(await read()).toEqual(['1.0.2', '1.0.2', '1.0.2'])
+  }, 60_000)
+
   it('says when the supervisor is not writing, and still shows the org', async () => {
     const { aId, licences } = await twoOrgs()
     const now = new Date()

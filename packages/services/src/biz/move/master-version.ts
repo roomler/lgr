@@ -10,7 +10,8 @@ import { meetsMinimum } from '../desktop/version.js'
  *
  * ⚠ 0.1.9, not 0.1.8: `server-v0.1.8` is cut from `release/server-0.1.8`, master at f31d1327 (2026-10-31) plus #418's
  * fix, before R1 (#416) and R2 (#441) merged, so it has neither, like 0.1.7. Name only a release whose own commit
- * carries both: what a master reports is its supervisor's Cargo version, never what its code knows.
+ * carries both: what a master reports is a version, never what its code knows. That is its supervisor's Cargo version
+ * or, after a handover (FR-20 B52), the version of the API that serves.
  *
  * ⚠ Raise `NODE_MIN_MASTER_VERSION` to this once `server-v0.1.9` is out: then the uplink tells every older master
  * to update. Not before it is: every master in the field would be outdated with nothing to update to.

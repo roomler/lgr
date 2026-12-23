@@ -212,7 +212,7 @@ async fn state(host: &Host) -> serde_json::Value {
     let choices = load(&host.data);
     let round_started = now_secs().saturating_sub(status["uptimeSecs"].as_u64().unwrap_or(0));
     serde_json::json!({
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::serving::handed_over_to(&status).unwrap_or(env!("CARGO_PKG_VERSION")),
         "machine": crate::front::hostname(),
         "applied": applied(choices.settings_at, round_started),
         "choices": choices,
@@ -444,6 +444,18 @@ fn same_disk(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// B52: the page names the version whose API serves.
+    #[tokio::test]
+    async fn the_page_shows_the_version_that_was_handed_over_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host { data: dir.path().join("data"), sup: Arc::new(Supervisor::new(Default::default())), console_port: 0 };
+        host.sup.set_home("1.0.0".into(), None);
+        host.sup.serving().started(crate::serving::Api::double("1.0.0", "nowhere".into(), "secret".into()));
+        assert_eq!(state(&host).await["version"], env!("CARGO_PKG_VERSION"));
+        host.sup.serving().double_handed_over(dir.path(), "2.0.0", "9.9.9");
+        assert_eq!(state(&host).await["version"], "2.0.0");
+    }
 
     #[test]
     fn nothing_chosen_sets_nothing() {

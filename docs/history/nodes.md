@@ -4012,3 +4012,31 @@ Z, the ask of a till's printer). `POST /drain/end` ends it. Nothing asks either 
   side (`pruneDriveGenerations`): after any failure, on global too. An archive's earlier artifacts stay.
 - A run of several items (backups, closes of till sessions, mails, devices' clocks) begins no further one in the pause.
 - An audit entry written after its answer is counted, by the drain and by every stop, global's pods too (#1584).
+
+## The supervisor follows the API that serves (2026-12-23, B52 step 3, #1283)
+
+After a handover the API is another version's than the supervisor's, with a port, a socket and a secret of its own. What
+asks, watches or shows "the API" read those of the round's first one, in part from copies made at the start. Now one owner
+says which API serves (`serving.rs#Serving`), read at each use, and `Supervisor::switch_to` changes it. The API's keeper
+makes the change as it takes the new process and its spec in place of the old: a switch that fails, since the server
+stops, leaves who serves as it was. Nothing calls it yet, and with one API every answer is the one its start gave.
+
+- The mirror kept the first API's socket and secret, so it would have stopped at a handover with no word.
+- The release of the contract steps judged the supervisor's version, once, and never again (the design's row 87). It is
+  judged at every turn by the version of the API that is asked; a start that held nothing is asked nothing, as before.
+- The start of an API handed over to again, after it dies, is as any API's, its contract steps held until its own version
+  is settled, whatever the state says of the version before.
+- The API's watch begins anew at the switch, and so do the supervisor's own looks, which end for good once an API is clean.
+- The version the update loop, its wake of the helper, the gate's need of a desktop app, the day the helper counts and
+  `update settle` go by is that of the API that serves, and so is what the status page, `lgr-server status` and
+  lgrai.app show. The status has it as `apiVersion`, beside `homeVersion`, the supervisor's.
+- A reload in place (setup) starts the version handed over to; it would have started the version before's API. Its contract
+  steps are held by the switch's own rule (`migration_hold.rs#hold_until_settled`): the attempt's mark alone would have
+  run them once it was gone, or said that the version failed.
+- Between the switch and the pointer's move the state still names the version before. The status does not call that one
+  installed and waiting for a restart.
+- An API that did not take the release of its contract steps was logged every five seconds, with the line that its version
+  is settled. Each is said once.
+- The night's restart in place is not made while another version's API serves than the supervisor's: it would start the
+  supervisor's own again (row 86). The restart that follows ends that wait.
+- A second standby takes the socket name the API that serves does not hold, whichever front its asker names.

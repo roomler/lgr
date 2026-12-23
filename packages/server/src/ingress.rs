@@ -1134,7 +1134,7 @@ impl Console {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
@@ -2179,7 +2179,27 @@ mod tests {
 
     /// What the supervisor logs, for a test that runs on one thread (`#[tokio::test]`'s runtime).
     #[derive(Clone, Default)]
-    struct Log(Arc<Mutex<Vec<u8>>>);
+    pub(crate) struct Log(Arc<Mutex<Vec<u8>>>);
+
+    impl Log {
+        /// Its log from here on, for as long as the guard is held.
+        pub(crate) fn begin() -> (Self, tracing::subscriber::DefaultGuard) {
+            // ⚠ tracing keeps one interest per callsite for every thread, and while a single dispatcher is
+            // registered it asks only the default of the thread that first reaches the callsite: another
+            // test's thread reached this drop first, and this test's log stayed empty. A second, silent
+            // dispatcher, kept for the whole run, makes it ask every one registered.
+            static SILENT: OnceLock<tracing::Dispatch> = OnceLock::new();
+            SILENT.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
+            let log = Log::default();
+            let writer = log.clone();
+            let subscriber = tracing_subscriber::fmt().with_writer(move || writer.clone()).with_ansi(false).with_max_level(tracing::Level::TRACE).finish();
+            (log, tracing::subscriber::set_default(subscriber))
+        }
+
+        pub(crate) fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+        }
+    }
 
     impl std::io::Write for Log {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -2193,16 +2213,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_log_says_at_info_that_a_held_request_was_dropped_never_sent() {
-        // ⚠ tracing keeps one interest per callsite for every thread, and while a single dispatcher is
-        // registered it asks only the default of the thread that first reaches the callsite: another
-        // test's thread reached this drop first, and this test's log stayed empty. A second, silent
-        // dispatcher, kept for the whole run, makes it ask every one registered.
-        static SILENT: OnceLock<tracing::Dispatch> = OnceLock::new();
-        SILENT.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
-        let log = Log::default();
-        let writer = log.clone();
-        let subscriber = tracing_subscriber::fmt().with_writer(move || writer.clone()).with_ansi(false).with_max_level(tracing::Level::TRACE).finish();
-        let _logging = tracing::subscriber::set_default(subscriber);
+        let (log, _logging) = Log::begin();
         let (api, _) = echo_counting().await;
         let (lan, way) = held_ingress(api, "s-gone-log", Duration::from_secs(8), 8).await;
         way.hold();
@@ -2211,7 +2222,7 @@ mod tests {
         until("it is held", || way.held() == 1).await;
         drop(s);
         until("it is dropped", || way.held() == 0).await;
-        let text = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
+        let text = log.text();
         // The words the node lane looks for, at the level it reads.
         let line = text.lines().find(|l| l.contains("a held request was dropped, never sent: its client went"));
         assert!(line.is_some_and(|l| l.contains(" INFO ") && l.contains("waited_ms=")), "{text}");
