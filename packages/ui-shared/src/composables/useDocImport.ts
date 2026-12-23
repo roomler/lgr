@@ -145,7 +145,10 @@ export const needsReview = (d: AnalyzedDoc): boolean => !!d.arithmetic?.length |
 
 /** Selected when the review opens: what can be committed. A duplicate, an error figures that do not add up and a scan without a total are left to a person. */
 export const preselectedDocs = (docs: AnalyzedDoc[]): string[] =>
-  docs.filter(d => !d.error && !d.duplicate && !d.arithmetic?.length && !scanWithoutTotal(d)).map(d => d.fileId)
+  docs.filter(d => !d.error && !d.duplicate && !d.arithmetic?.length && !scanWithoutTotal(d) && !otherDirection(d)).map(d => d.fileId)
+
+/** A sale among purchases, or the other way round (#1550): it is saved as what it is, from a page that shows the other kind. */
+const otherDirection = (d: AnalyzedDoc): boolean => !!d.diagnostics?.warnings?.some(w => warningKey(w)?.key === 'direction')
 
 /** The extraction step knows which texts came from an image; the analysis is given only the text. */
 export function markScans(docs: AnalyzedDoc[], extracted: Array<Pick<ExtractedFile, 'fileId' | 'method'>>): void {

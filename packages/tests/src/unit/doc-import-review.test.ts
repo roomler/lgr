@@ -61,6 +61,13 @@ describe('which documents the screens mark and open', () => {
     expect([{ readFrom: 'scan' }, { readFrom: 'unknown' }, { hasBlocking: true }, { unmatched: 1 }].map(r => opensExpanded(r as any))).toEqual([true, true, true, true])
     expect([{ readFrom: 'text' }, { readFrom: null }, {}].map(r => opensExpanded(r as any))).toEqual([false, false, false])
   })
+  it('a sale among purchases is not selected, one whose direction is a guess is (#1550)', () => {
+    const says = (fileId: string, w: string) => doc({ fileId, diagnostics: { perLine: [], warnings: [w] } })
+    expect(preselectedDocs([
+      says('sale', 'document is outgoing, this page imports incoming documents'), says('purchase', 'document is incoming, this page imports outgoing documents'),
+      says('guess', 'could not confirm the org identity in the text — direction is a guess'),
+    ])).toEqual(['guess'])
+  })
   it('a guessed discount is not selected', () => {
     expect(preselectedDocs([doc({ fileId: 'guess', arithmetic: [{ figure: 'guessedDiscount', expected: 100, stated: 95, rate: 5 }] })])).toEqual([])
   })
