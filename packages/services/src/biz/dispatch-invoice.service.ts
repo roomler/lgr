@@ -5,6 +5,7 @@ import { Contact, Invoice, StockMovement } from 'db/models'
 import { getRepos } from '../context.js'
 import { logger } from '../logger/logger.js'
 import { createAuditEntry } from './audit-log.service.js'
+import { documentRoundsLines } from 'config/line-rounding'
 import { invoiceTotalsOf, withLineAmounts } from './document-amounts.js'
 import { getNextDraftInvoiceNumber, getNextInvoiceNumber } from './invoice-numbering.service.js'
 import { orgToday } from './org-day.js'
@@ -302,7 +303,7 @@ async function settleCustomer(orgId: string, movements: any[], chosen: string | 
  * invoice form proposes when the article is picked, with its trail. Never the note's unit cost. The VAT and the line
  * total are rounded per line, as the form rounds them (`withLineAmounts`), so the form re-saves the same figures.
  */
-async function invoiceLinesFrom(orgId: string, movements: any[], products: Map<string, ProductInfo>, customerId: string, defaultVatRate: number): Promise<any[]> {
+async function invoiceLinesFrom(orgId: string, movements: any[], products: Map<string, ProductInfo>, customerId: string, defaultVatRate: number, rounds: boolean): Promise<any[]> {
   const lines: any[] = []
   for (const m of movements) {
     for (const l of m.lines || []) {
@@ -331,7 +332,7 @@ async function invoiceLinesFrom(orgId: string, movements: any[], products: Map<s
         taxRate: p?.taxRate ?? defaultVatRate,
         warehouseId: m.fromWarehouseId || undefined,
         ...(steps.length ? { priceExplanation: steps } : {}),
-      } as any))
+      } as any, rounds))
     }
   }
   return lines
@@ -522,9 +523,9 @@ export async function createInvoiceFromDispatches(orgId: string, actor: Actor, i
     Contact.findOne({ orgId, _id: customerId } as any, { addresses: 1 }).lean().exec(),
   ])
   refuseForeignInvoice(input.currency, defaults.currency)
-  const lines = await invoiceLinesFrom(orgId, movements, products, customerId, defaults.vat)
+  const lines = await invoiceLinesFrom(orgId, movements, products, customerId, defaults.vat, defaults.rounds)
   if (!lines.length) throw new DispatchInvoiceError(422, 'nothing_to_invoice', 'The stock notes carry no quantities to invoice')
-  const totals = invoiceTotalsOf(lines)
+  const totals = invoiceTotalsOf(lines, defaults.rounds)
   // None given: the org's day, never the UTC one (#1402).
   const issueDate = input.issueDate ? new Date(input.issueDate) : await orgToday(orgId)
   const numbers = movements.map(m => m.movementNumber).join(', ')
@@ -553,6 +554,7 @@ export async function createInvoiceFromDispatches(orgId: string, actor: Actor, i
         // Every outgoing document carries „Словом" (`useDocumentForm.buildPayload`); so does this one.
         notes: upsertAmountInWords(input.notes || '', totals.total, totals.subtotal, defaults.currency, input.locale || 'bg'),
         lines,
+        ...(defaults.rounds ? { roundsLines: true } : {}), // #1537
         ...totals,
         totalBase: totals.total,
         amountPaid: 0,
@@ -659,7 +661,7 @@ export async function linkDispatchesToInvoice(orgId: string, actor: Actor, invoi
     refuseForeignInvoice(invoice.currency, defaults.currency, invoice.invoiceNumber)
     const holdsStock = (l: any) => !!l.productId && products.get(idOf(l.productId))?.trackInventory !== false
     lines = [
-      ...await invoiceLinesFrom(orgId, movements, products, customerId, defaults.vat),
+      ...await invoiceLinesFrom(orgId, movements, products, customerId, defaults.vat, documentRoundsLines(invoice)),
       ...filled.filter((l: any) => !holdsStock(l)),
     ]
     if (!lines.length) throw new DispatchInvoiceError(422, 'nothing_to_invoice', 'The stock notes carry no quantities to invoice')
@@ -675,7 +677,7 @@ export async function linkDispatchesToInvoice(orgId: string, actor: Actor, invoi
   else unsetOnUndo.contactId = 1
   let totals: ReturnType<typeof invoiceTotalsOf> | null = null
   if (lines) {
-    totals = invoiceTotalsOf(lines)
+    totals = invoiceTotalsOf(lines, documentRoundsLines(invoice))
     Object.assign(before, {
       lines: invoice.lines || [], notes: invoice.notes ?? '',
       subtotal: num(invoice.subtotal), discountTotal: num(invoice.discountTotal), taxTotal: num(invoice.taxTotal),

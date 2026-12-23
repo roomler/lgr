@@ -69,6 +69,30 @@ describe('the package names its commit, in a checkout and in a tree that is none
     expect(here.commit).not.toBe(told.LGR_COMMIT)
   })
 
+  it('a TEST build is its commit\'s: the one word the workflow turns on is no change, anything beside it is', () => {
+    const tree = fresh('test-build')
+    const kind = 'packages/config/src/build-kind.json'
+    const text = '{\n  "about": "x",\n  "testKeys": false\n}\n'
+    write(tree, { [kind]: text, 'a.ts': 'a\n' })
+    const git = (...a: string[]) => {
+      const r = Bun.spawnSync(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.test', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...a], { cwd: tree })
+      if (r.exitCode !== 0) throw new Error(r.stderr.toString())
+    }
+    git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'x')
+    const dirty = (files: Record<string, string>) => { git('checkout', '-q', '--', '.'); write(tree, files); return sourceIdentity(tree, {}).dirty }
+    const on = text.replace('false', 'true')
+    expect([dirty({}), dirty({ [kind]: on })]).toEqual([false, false])
+    expect(dirty({ 'a.ts': 'b\n' })).toBe(true)
+    expect(dirty({ [kind]: on, 'a.ts': 'b\n' })).toBe(true)
+    expect(dirty({ [kind]: on.replace('"x"', '"y"') })).toBe(true)
+    expect(dirty({ [kind]: text.replace('false', '1') })).toBe(true)
+    git('checkout', '-q', '--', '.')
+    write(tree, { [kind]: on }); git('add', '-A')
+    expect(sourceIdentity(tree, {}).dirty).toBe(true) // staged: a person's change, not the workflow's
+    git('reset', '-q', '--hard'); write(tree, { 'new.ts': 'n\n' })
+    expect(sourceIdentity(tree, {}).dirty).toBe(true)
+  })
+
   it('a tree without .git is told, and is clean only when its caller says exactly that', () => {
     const tree = fresh('tree')
     expect(sourceIdentity(tree, told)).toEqual({ commit: told.LGR_COMMIT, commitDate: told.LGR_COMMIT_DATE, dirty: false })

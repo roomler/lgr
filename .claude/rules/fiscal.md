@@ -57,6 +57,10 @@ Each sub-area's rules are in a part of their own, so a session loads the sub-are
   anything is written: a sale, a counter receipt and a counter refund in `assertPrinterConnected`, a storno in
   `stornoDoor` (`api/lib/till-turn.ts#assertTillNotUpdating`, by the device and by the till's token, `via: lan:`).
   A new door that prints goes through one of the two.
+- ⚠ **The hub sells on no till whose printer it has reason to believe shut** (#1540): the hub's refusal outlasts the
+  shell's. A sealed yes refuses the till's DEVICES past its 2 minutes, until the till is heard (`turnRefuses`,
+  `till-turn-shut.ts#keepShut`, `takenBack`); the shell opens its printer BEFORE it says so. A new way to end a turn at a
+  sealed yes without the till's word keeps the refusal; a new way for the shell to refuse ends without the hub.
 - ⚠ **A till gone on without while refused stays refused** (B56 mend 2, row 41): *Go on without it* passes the turn
   on and keeps that till in the record's `silentRefused`, which the device's turn and the doors read as they read a
   turn, until the till speaks again. A new refusal query reads `turn`, `yeses` and `silentRefused` together.

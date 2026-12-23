@@ -7,6 +7,7 @@ import { TurnDeadlineError, within } from './till-turn-deadline.js'
 import {
   TRIES, YES_BUDGET_MS, busyNo, endTurn, endedTurnOf, no, same, turnFree, writeIf, type BusyPath, type Till, type TurnAnswer, type TurnCtx,
 } from './till-turn.service.js'
+import { keepShut } from './till-turn-shut'
 
 export { TurnDeadlineError, within }
 
@@ -174,7 +175,7 @@ export async function backToFailed(r: IDesktopRollout, name: string, part?: stri
  * #1434 mend 4 (ruling 1): a till whose own turn the hub ended while it refused is answered `turn_ended` naming that
  * turn, before anything is read of the turn this question names (`endedTurnOf`): no yes until that turn's word.
  */
-export async function confirmTurn(orgId: string, till: Till, input: { turn: string; version: string }, ctx: ConfirmCtx): Promise<TurnAnswer> {
+export async function confirmTurn(orgId: string, till: Till, input: { turn: string; version: string; seq?: number }, ctx: ConfirmCtx): Promise<TurnAnswer> {
   const now = ctx.now ?? Date.now()
   const clock = ctx.clock ?? (() => performance.now())
   const arrived = ctx.arrived ?? clock()
@@ -216,7 +217,8 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
       if (t.step === 'confirmed') {
         // #1427 mend 1: a yes already kept, sealed or not (a confirm repeated, or racing this one), is never said again:
         // ended by its name, its parts given back, and the till asks again from the first question.
-        if (await bounded(endTurn(r, t.name, { 'turn.step': 'confirmed' }))) {
+        // #1540: a sealed one may have been heard, so its refusal stays until the till's word or its next ask.
+        if (await bounded(endTurn(r, t.name, { 'turn.step': 'confirmed' }, keepShut(t, now)))) {
           if (t.confirmId && t.deviceIds?.length) fire(ctx.parts.takeBack(orgId, t.deviceIds.map(String), t.confirmId), 'giving the parts of a yes back')
           return busy('kept_yes_met')
         }
@@ -292,6 +294,8 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
           {
             // #1434 mend 2: a way back's yes keeps `going_back`, timed from here (`wayBackAt`), as an install's keeps `confirmed`.
             ...(wayBack ? { 'turn.step': 'going_back', 'turn.wayBackAt': new Date(now) } : { 'turn.step': 'confirmed', 'turn.confirmedAt': new Date(now) }),
+            // #1540: a copy of an earlier first question, come late, ends no yes of this number.
+            ...(input.seq === undefined ? {} : { 'turn.seq': input.seq }),
             'turn.lastWordAt': new Date(now), 'turn.refusing': true, 'turn.deviceIds': deviceIds, 'turn.confirmId': part, 'turn.sealed': false,
           },
           // The turn refuses by its devices from now on: the part kept for the asking is done.

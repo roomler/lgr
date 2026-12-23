@@ -2,8 +2,8 @@
   <!--
     FR-29.17 (D-5): the journal entries this organization's documents still owe. A banner with the counts, shown only
     when there are any; "Show" lists them with the document each is for and "Try again". #1459: and the automatic
-    postings held as drafts, each with why (its period closed, or it reverses an entry held itself), in the order they
-    are posted, each with "Post": a reversal comes after its original.
+    postings held as drafts, each with why (its period closed, its sides not equal, corrected since and to be posted, or it reverses an entry held
+    itself), in the order they are posted, each with "Post": a reversal comes after its original.
   -->
   <div v-if="owed || failed || held" class="mb-4" data-testid="owed-postings">
     <v-alert
@@ -15,7 +15,9 @@
         <div>
           <div v-if="failed">{{ $t('accounting.journalEntry.postings.failed', { count: failed }) }}</div>
           <div v-if="owed">{{ $t('accounting.journalEntry.postings.owed', { count: owed }) }}</div>
-          <div v-if="held" data-testid="held-postings">{{ $t('accounting.journalEntry.postings.held', { count: held }) }}</div>
+          <div v-if="held" data-testid="held-postings">
+            <div v-for="code in heldCodes" :key="code">{{ $t(`accounting.journalEntry.postings.held.${code}`, { count: heldFor[code] }) }}</div>
+          </div>
         </div>
         <v-spacer />
         <v-btn size="small" variant="text" data-testid="owed-postings-toggle" @click="open = !open">
@@ -46,7 +48,7 @@
           </td>
           <td class="text-end">{{ p.attempts }}</td>
           <td class="text-medium-emphasis">{{ p.lastError || '' }}</td>
-          <td>{{ p.createdAt?.split('T')[0] }}</td>
+          <td>{{ formatDate(p.createdAt) }}</td>
           <td class="text-end">
             <v-btn
               v-cap="'journal.create'"
@@ -75,9 +77,9 @@
         <tr v-for="e in heldEntries" :key="e.id">
           <td>{{ e.entryNumber }}</td>
           <!-- The org's day, as every report reads the entry (#1452): never the UTC day of its moment. -->
-          <td>{{ e.day }}</td>
+          <td>{{ formatDate(e.day) }}</td>
           <td>{{ e.description }}</td>
-          <td class="text-medium-emphasis">{{ e.reason }}</td>
+          <td class="text-medium-emphasis">{{ reasonOf(e) }}</td>
           <td class="text-end">
             <v-btn
               v-cap="'journal.post'"
@@ -97,9 +99,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
+import { formatCurrency } from 'ui-shared/composables/useCurrency'
+import { formatDate, intlLocale } from 'ui-shared/format'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAppStore } from '../../store/app.store'
 
@@ -119,7 +123,12 @@ interface HeldEntry {
   /** The entry's day in the org's zone. */
   day: string
   description: string
+  code: string
+  /** The server's words, in English: shown only for a reason this page does not know. */
   reason: string
+  sums?: { debit: number; credit: number; currency: string; base: boolean }
+  /** The number of the entry it reverses. */
+  reverses?: string
 }
 
 const emit = defineEmits<{ posted: [] }>()
@@ -132,6 +141,9 @@ const failed = ref(0)
 const postings = ref<OwedPosting[]>([])
 const held = ref(0)
 const heldEntries = ref<HeldEntry[]>([])
+const HELD_CODES = ['unbalanced', 'ready', 'period_closed', 'original_held'] as const
+const heldFor = ref<Partial<Record<string, number>>>({})
+const heldCodes = computed(() => HELD_CODES.filter(code => heldFor.value[code]))
 const open = ref(false)
 const retrying = ref<string | null>(null)
 const posting = ref<string | null>(null)
@@ -144,6 +156,19 @@ function eventLabel(event: string): string {
   return te(key) ? t(key) : event
 }
 
+/** Why an entry is held, in the person's language, from what the server says of it. */
+function reasonOf(e: HeldEntry): string {
+  const key = `accounting.journalEntry.postings.reasons.${e.code}`
+  if (!te(key)) return e.reason
+  const base = appStore.currentOrg?.baseCurrency || 'EUR'
+  const money = (n: number) => formatCurrency(n, e.sums?.base ? base : e.sums?.currency || base, intlLocale(appStore.locale))
+  const why = e.sums
+    ? t(key, { debit: money(e.sums.debit), credit: money(e.sums.credit), difference: money(Math.abs(e.sums.debit - e.sums.credit)) })
+    : t(key, { day: formatDate(e.day), entry: e.reverses ?? '' })
+  if (e.code !== 'unbalanced') return why
+  return `${why} ${e.reverses ? t('accounting.journalEntry.postings.reasons.voidOriginal', { entry: e.reverses }) : t('accounting.journalEntry.postings.reasons.correctLines')}`
+}
+
 async function load() {
   try {
     const { data } = await httpClient.get(url())
@@ -151,6 +176,7 @@ async function load() {
     failed.value = data.failed ?? 0
     postings.value = data.postings ?? []
     held.value = data.held ?? 0
+    heldFor.value = data.heldFor ?? {}
     heldEntries.value = data.heldEntries ?? []
   } catch {
     // The banner is a hint beside the journal: a list that did not load leaves the page as it was.
@@ -189,7 +215,8 @@ async function post(e: HeldEntry) {
     showSuccess(t('accounting.journalEntry.postings.outcomes.done'))
     emit('posted')
   } catch (err: any) {
-    showError(err?.response?.data?.message || t('common.operationFailed'))
+    const refusal = `accounting.journalEntry.errors.${err?.response?.data?.code}`
+    showError(te(refusal) ? t(refusal) : err?.response?.data?.message || t('common.operationFailed'))
   } finally {
     posting.value = null
     await load()

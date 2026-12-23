@@ -409,7 +409,7 @@ export function useDocumentForm(config: DocumentTypeConfig, opts: UseDocumentFor
     withProductUpdate, onWithProductUpdateChange, productUpdateOffered, foreignBillCurrency,
     grColumnsVisible, grCategories, setGRField, setGRTierPrice, uomOptions, paymentMethods, vatRates, defaultVatRate,
     // totals / format
-    subtotal, discountTotal, taxBase, taxTotal, documentTotal, computeLineTotal, computeLineSubtotal, uniformTaxRate,
+    roundsLines: state.roundsLines, subtotal, discountTotal, taxBase, taxTotal, documentTotal, computeLineTotal, computeLineSubtotal, uniformTaxRate,
     // doc-level single-value controls
     docTaxRate, docWarehouseId, onDocTaxRateChange, onDocWarehouseChange, pinDefaultWarehouse, isPinnedDefaultWarehouse,
     fmtCurrency, fmtAmount, fmtPrice, baseCurrency, localeCode,

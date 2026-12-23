@@ -149,6 +149,7 @@ export async function prepareClashCorrection(orgId: string, invoiceId: string, b
       const { _id, orderRef, ...rest } = l
       return rest
     }),
+    ...(target.roundsLines ? { roundsLines: true } : {}), // #1537: its figures, by its rule
     subtotal: target.subtotal,
     discountTotal: target.discountTotal,
     taxTotal: target.taxTotal,

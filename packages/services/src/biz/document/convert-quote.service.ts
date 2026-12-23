@@ -87,6 +87,7 @@ export async function convertQuote(orgId: string, id: string, user: any, request
     exchangeRate: quote.exchangeRate,
     reference: quote.reference,
     lines: quote.lines,
+    ...(quote.roundsLines ? { roundsLines: true } : {}), // #1537: its figures, by its rule
     subtotal: quote.subtotal,
     discountTotal: quote.discountTotal,
     taxTotal: quote.taxTotal,

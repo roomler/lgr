@@ -4,6 +4,8 @@ import { articlesAsStored, lineRuleRefusal } from './line-rules.js'
 import { getRepos } from '../../context.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { documentAmounts } from '../document-amounts.js'
+import { newDocumentRounds } from '../line-rounding.js'
+import { originOf } from '../cash-register/register.service.js'
 import { IdempotencyError, LEASE_MS, assertSameRequest, clientKeyIs, isDuplicateKey, takeLease, waitForCompletion } from '../hot-path-key.js'
 import { getNextDraftInvoiceNumber, getNextInvoiceNumber } from '../invoice-numbering.service.js'
 import { createInvoiceWithProductUpdates } from '../invoice-with-update.service.js'
@@ -200,11 +202,17 @@ export async function createDocument(req: CreateRequest, till: CashSaleTill): Pr
   body.lines = await withArticleUnits(orgId, body.direction, body.lines, undefined, { relatedInvoiceId: body.relatedInvoiceId })
 
   // Compute defaults for fields the form may not provide
-  const { lines, taxTotal, totalBase } = documentAmounts(body)
+  const isCashSale = body.type === 'cash_sale'
+  // #1537: a document that rounds its lines says so, and its amounts are the server's. A cash sale's are the till's
+  // (`cash-register-sale.ts`), which settles its rule beside its total.
+  delete body.roundsLines
+  const amounts = !isCashSale && originOf(body) !== 'import' && await newDocumentRounds(orgId, body)
+    ? Object.assign(body, documentAmounts(body, true), { roundsLines: true })
+    : documentAmounts(body)
+  const { lines, taxTotal, totalBase } = amounts
   const exchangeRate = body.exchangeRate || 1
   const dueDate = body.dueDate || body.issueDate
 
-  const isCashSale = body.type === 'cash_sale'
   const initialStatus = isCashSale ? 'paid' : 'draft'
   // Import-time stock controls (cash sales only) — behavioral flags, not doc fields.
   const skipStockMovement = body.skipStockMovement === true

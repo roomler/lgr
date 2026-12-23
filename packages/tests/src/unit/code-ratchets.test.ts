@@ -21,7 +21,7 @@ const ROOT = resolve(import.meta.dir, '..', '..', '..', '..')
 const PACKAGES = join(ROOT, 'packages')
 
 const CONTROLLER_MODEL_CALLS = 235
-const AS_ANY = 1903
+const AS_ANY = 1899
 
 const COPY = 'copies, compares or replays documents as they are stored, which Mongoose would cast, default and hook'
 const HOME = "writes the org's home or legal-series state below the home guard, on purpose (home-write-guard's RAW_WRITE_SITES)"
@@ -91,7 +91,6 @@ const LARGE_FILES: Record<string, number> = {
   'services/src/biz/cash-register/payment-receipt.service.ts': 1061,
   'services/src/biz/receipt-bill.service.ts': 1025,
   'services/src/biz/doc-import/parse-table.ts': 1014,
-  'services/src/biz/accounting-books/import.service.ts': 1002,
 }
 
 /** Lines as `wc -l` counts them in a file that ends with a newline, and the last line too when it does not. */

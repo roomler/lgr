@@ -176,6 +176,13 @@ export interface IOrg extends Document {
        * `sales-docs.manual-price`'s to give.
        */
       allowTypedLines?: boolean
+      /**
+       * #1537 (owner, 2026-12-22): whether a new document (an invoice, a quote, a note, a cash sale, a bill, a stock
+       * note) rounds each line's quantity × price to the cent before it sums them. UNSET reads as NO
+       * (`config/line-rounding#lineRoundingOf`). On at regal-pz and regal-sf (migration 0037). A document keeps the rule
+       * it was made with (`Invoice.roundsLines`).
+       */
+      roundLines?: boolean
     }
     /**
      * FR-27 (#529): which model decided access, as last switched (`legacy`, `shadow`, `roles`). Read by nothing since
@@ -376,6 +383,8 @@ const orgSchema = new Schema<IOrg>(
         deliveryRequiredPaymentMethods: { type: [String], default: undefined },
         // #1485. No default: unset is "allowed", so no org needs a backfill and a lean read sees what was chosen.
         allowTypedLines: Boolean,
+        // #1537. No default: unset is "no", what every org did before.
+        roundLines: Boolean,
       },
       // FR-27: unset is `legacy`.
       access: {

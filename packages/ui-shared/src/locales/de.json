@@ -575,6 +575,8 @@
     },
     "exportInReport": "Öffnet den Bericht zu dieser Liste, der nach Excel und PDF exportiert",
     "sessionCheckUnavailable": "Die Sitzung konnte gerade nicht geprüft werden. Sie sind weiterhin angemeldet: Versuchen Sie es gleich noch einmal.",
+    "tillUpdating": "Diese Kasse wird aktualisiert. Es wurde nichts gespeichert und nichts gedruckt; versuchen Sie es in einer Minute erneut, sobald sie wieder bereit ist.",
+    "tillUpdateWaits": "Diese Kasse wartet darauf, dass ihre Aktualisierung beendet wird. Es wurde nichts gespeichert und nichts gedruckt. Wenn sie in einigen Minuten noch nicht verkauft, kann ein Administrator ihre Geräte auf der Seite „Desktops“ freigeben.",
     "queryTimeout": "Das hat zu lange gedauert und wurde abgebrochen. Versuchen Sie es erneut oder grenzen Sie die Anfrage ein.",
     "noSuchRecord": "Nicht gefunden: Diese Adresse nennt keinen Datensatz. Der Link, von dem sie kam, hatte vielleicht keinen.",
     "apply": "Anwenden"
@@ -1121,12 +1123,18 @@
         "reason_ref_required": "Eine Gutschrift oder Belastung nennt die Rechnung, die sie korrigiert.",
         "reporting_month_invalid": "Geben Sie einen Monat ein.",
         "date_invalid": "Geben Sie ein Datum ein.",
-        "link_incomplete": "Jede Verknüpfung braucht eine Art und eine Nummer."
+        "link_incomplete": "Jede Verknüpfung braucht eine Art und eine Nummer.",
+        "entry_unbalanced": "Soll und Haben sind verschieden. Berichtigen Sie die Zeilen des Buchungssatzes und buchen Sie ihn."
       },
       "postings": {
-        "owed": "{count} Buchungssätze werden von Belegen geschuldet und sind noch nicht gebucht. Sie werden von selbst erneut versucht.",
-        "failed": "{count} Buchungssätze konnten nach allen Versuchen nicht gebucht werden.",
-        "held": "{count} automatische Buchungssätze warten als Entwürfe: ihre Buchungsperiode ist abgeschlossen. Buchen Sie sie, sobald sie wieder offen ist, oder datieren Sie sie in eine offene.",
+        "owed": "{count} Buchungssatz wird von einem Beleg geschuldet und ist noch nicht gebucht. Er wird von selbst erneut versucht. | {count} Buchungssätze werden von Belegen geschuldet und sind noch nicht gebucht. Sie werden von selbst erneut versucht.",
+        "failed": "{count} Buchungssatz konnte nach allen Versuchen nicht gebucht werden. | {count} Buchungssätze konnten nach allen Versuchen nicht gebucht werden.",
+        "held": {
+          "period_closed": "{count} automatischer Buchungssatz wartet als Entwurf: seine Buchungsperiode ist abgeschlossen. Buchen Sie ihn, sobald sie wieder offen ist, oder datieren Sie ihn in eine offene. | {count} automatische Buchungssätze warten als Entwürfe: ihre Buchungsperiode ist abgeschlossen. Buchen Sie sie, sobald sie wieder offen ist, oder datieren Sie sie in eine offene.",
+          "unbalanced": "{count} automatischer Buchungssatz wartet als Entwurf: Soll und Haben sind verschieden. Prüfen Sie den Beleg, berichtigen Sie die Zeilen des Buchungssatzes und buchen Sie ihn. | {count} automatische Buchungssätze warten als Entwürfe: Soll und Haben sind verschieden. Prüfen Sie den Beleg, berichtigen Sie die Zeilen des Buchungssatzes und buchen Sie ihn.",
+          "ready": "{count} automatischer Buchungssatz wurde berichtigt und kann gebucht werden. | {count} automatische Buchungssätze wurden berichtigt und können gebucht werden.",
+          "original_held": "{count} automatischer Buchungssatz wartet als Entwurf: er storniert einen Buchungssatz, der noch nicht gebucht ist. Buchen Sie zuerst diesen. | {count} automatische Buchungssätze warten als Entwürfe: jeder storniert einen Buchungssatz, der noch nicht gebucht ist. Buchen Sie zuerst diesen."
+        },
         "show": "Anzeigen",
         "hide": "Ausblenden",
         "retry": "Erneut versuchen",
@@ -1157,6 +1165,14 @@
           "retry": "Nicht gebucht: wird erneut versucht",
           "failed": "Nicht gebucht",
           "not_due": "Wird gerade gebucht"
+        },
+        "reasons": {
+          "period_closed": "Die Buchungsperiode des {day} war abgeschlossen, als der Buchungssatz entstand. Er wird gebucht, sobald sie wieder offen ist, oder in eine offene datiert.",
+          "unbalanced": "Das Soll beträgt {debit}, das Haben {credit}: {difference} Unterschied.",
+          "ready": "Berichtigt und bereit zum Buchen.",
+          "correctLines": "Die Zeilen des Belegs ergeben nicht seinen Gesamtbetrag: prüfen Sie den Beleg, berichtigen Sie die Zeilen dieses Buchungssatzes und buchen Sie ihn.",
+          "voidOriginal": "Er storniert {entry}, der auch nicht ausgeglichen ist: stornieren Sie stattdessen diesen.",
+          "original_held": "Er storniert {entry}, der noch nicht gebucht ist: buchen Sie zuerst diesen."
         }
       }
     },
@@ -2090,6 +2106,10 @@
     "inventorySettings": "Bestandseinstellungen",
     "costingMethodOrgHint": "Standard-Bewertungsmethode für neue Produkte",
     "allowNegativeStock": "Negativbestand erlauben",
+    "roundLines": {
+      "label": "Jede Zeile auf zwei Dezimalstellen runden",
+      "hint": "Ein: Menge × Preis jeder Zeile wird auf den Cent gerundet, die Nettosumme ist die Summe der gerundeten Zeilen, und die MwSt. wird auf diese Summe berechnet und gerundet. Aus: nur die Summen werden gerundet. Gilt für neue Rechnungen, Angebote, Proformas, Gut- und Lastschriften, Barverkäufe, Eingangsrechnungen und Lagerbelege; ein gespeicherter Beleg behält seine Beträge."
+    },
     "typedLines": {
       "title": "Verkaufsbelege",
       "allow": "Zeilen ohne Artikel erlauben",
@@ -2671,6 +2691,7 @@
         "direction": "Richtung",
         "discount": "Rabatt",
         "discountTotal": "Rabatt gesamt",
+        "roundsLines": "Zeilen auf den Cent gerundet",
         "dispatchedQuantity": "Ausgelieferte Menge",
         "displayPrefix": "Nummernpräfix",
         "disposalDate": "Abgangsdatum",
@@ -4996,6 +5017,30 @@
     "emptyHint": "Nummernkreise erscheinen hier, sobald Sie Ihr erstes Dokument erstellen."
   },
   "docImport": {
+    "readFrom": {
+      "scan": "Aus einem Scan gelesen",
+      "scanHint": "Der Text wurde aus einem Bild erkannt, eine Ziffer kann falsch sein. Vergleichen Sie Mengen und Preise mit dem Dokument.",
+      "scanHintQuantities": "Der Text wurde aus einem Bild erkannt, eine Ziffer kann falsch sein. Vergleichen Sie die Mengen mit dem Dokument.",
+      "unknown": "Möglicherweise ein Scan",
+      "unknownHint": "Es ist nicht bekannt, ob dieses Dokument ein Scan ist. Vergleichen Sie Mengen und Preise damit.",
+      "unknownHintQuantities": "Es ist nicht bekannt, ob dieses Dokument ein Scan ist. Vergleichen Sie die Mengen damit.",
+      "native": "Text aus der Datei"
+    },
+    "noTotal": {
+      "scan": "Es wurde keine Gesamtsumme gefunden, mit der die Zeilen geprüft werden können. Vergleichen Sie jede Zeile mit dem Papier.",
+      "unknown": "Es wurde keine Gesamtsumme gefunden, mit der die Zeilen geprüft werden können. Vergleichen Sie jede Zeile mit dem Papier."
+    },
+    "arithmetic": {
+      "title": "Die Beträge stimmen nicht überein",
+      "unchecked": "Die Beträge konnten nicht geprüft werden. Vergleichen Sie Mengen, Preise und Gesamtsumme mit dem Dokument.",
+      "withheld": "Sie haben keinen Zugriff auf Einkaufspreise. Bitten Sie jemanden mit Zugriff, das Dokument zu prüfen.",
+      "noVat": "Das Dokument weist keine MwSt. aus, die Zeilen werden aber mit {rate}% MwSt. ({expected}) gespeichert. Prüfen Sie den Satz vor dem Buchen.",
+      "line": "Zeile {line}, {text}: {quantity} × {price} = {expected}, im Dokument steht {stated} (Differenz {difference})",
+      "net": "Die Zeilen ergeben {expected}, der Nettobetrag ist {stated} (Differenz {difference})",
+      "vat": "Die MwSt. ergibt {expected}, im Dokument steht {stated} (Differenz {difference})",
+      "total": "Netto plus MwSt. ergibt {expected}, der Gesamtbetrag ist {stated} (Differenz {difference})",
+      "guessedDiscount": "Die Zeilen ergeben {expected}, der Nettobetrag ist {stated}. Die Differenz wurde als Rabatt von {rate}% gewertet, der nicht im Dokument steht. Prüfen Sie die Zeilen."
+    },
     "importBtn": "Importieren",
     "importFile": "Aus Datei importieren",
     "titleBatch": "Dokumente importieren",
@@ -5070,7 +5115,72 @@
       "manual": "Manuell"
     },
     "createMissingProducts": "Fehlende Artikel anlegen",
-    "unmatchedN": "{n} Position(en) ohne Artikel im Katalog"
+    "unmatchedN": "{n} Position(en) ohne Artikel im Katalog",
+    "storedPrice": "gespeichert: {price}",
+    "lineNet": "Wert ohne MwSt.",
+    "matchedShort": "Zuordn.",
+    "kind": {
+      "invoice": "Rechnung",
+      "credit_note": "Gutschrift",
+      "debit_note": "Lastschrift",
+      "bill": "Eingangsrechnung",
+      "cash_register": "Kassenverkäufe",
+      "goods_receipt": "Wareneingang",
+      "correction": "Korrektur",
+      "transfer_note": "Umlagerung",
+      "issue_note": "Entnahmeschein",
+      "store_operations": "Lagervorgänge",
+      "store_availability": "Bestand",
+      "unknown": "Nicht erkannt",
+      "sales_invoice": "Ausgangsrechnung",
+      "cash_sale": "Kassenverkäufe",
+      "movement": "Lagerbewegung",
+      "outgoing": "Verkauf",
+      "incoming": "Einkauf"
+    },
+    "state": {
+      "uploaded": "hochgeladen",
+      "extracted": "Text gelesen",
+      "analyzed": "analysiert",
+      "committed": "gebucht",
+      "superseded": "ersetzt",
+      "error": "Fehler"
+    },
+    "warn": {
+      "isSale": "Das Dokument ist ein Verkauf, hier werden aber Einkäufe importiert.",
+      "isPurchase": "Das Dokument ist ein Einkauf, hier werden aber Verkäufe importiert.",
+      "directionGuess": "Ihre Firma wurde im Text nicht gefunden. Prüfen Sie, ob das Dokument ein Einkauf oder ein Verkauf ist.",
+      "numberNotInName": "Nummer {number} steht nicht im Dateinamen. Prüfen Sie die Nummer.",
+      "numberNotInText": "Nummer {number} steht nicht im Text des Dokuments. Prüfen Sie die Nummer.",
+      "numberTwice": "Nummer {number} steht in mehr als einer der gewählten Dateien.",
+      "orderGroup": "Dieser Lieferant gehört nicht zur gewählten Bestellung.",
+      "noRelated": "Es steht nicht im Dokument, welche Rechnung es korrigiert.",
+      "noNumber": "Es wurde keine Dokumentnummer gefunden.",
+      "noNumberStock": "Es wurde keine Dokumentnummer gefunden. Ein erneuter Import könnte doppelt buchen.",
+      "noLines": "Es wurden keine Zeilen gelesen.",
+      "manyContacts": "{n} Kontakte ähneln „{name}“, keiner stimmt genau überein. Wählen Sie den richtigen.",
+      "noPartner": "„{name}“ ist nicht in Ihren Kontakten. Das Dokument wird ohne Partner gebucht. Ist es eine eigene Filiale, ist das in Ordnung.",
+      "warehouse": "Es gibt kein Lager „{name}“. Das von Ihnen gewählte wird verwendet.",
+      "noWarehouse": "Es ist kein Lager gewählt. Wählen Sie vor dem Import eines.",
+      "freeText": "{n} von {total} Artikeln sind nicht im Katalog. Sie werden nur als Text gespeichert und bewegen keinen Bestand.",
+      "notInCatalog": "{n} Artikel sind nicht im Katalog. Legen Sie sie an, sonst werden ihre Mengen nicht gebucht.",
+      "negativeOut": "{n} Zeilen haben eine negative Menge. Sie werden getrennt als Lagerabgang gebucht.",
+      "negativeIn": "{n} Zeilen haben eine negative Menge. Sie werden getrennt als Lagerzugang gebucht.",
+      "pricesApplied": "Das Dokument enthält nur Preise, keine Mengen. Der Bestand bleibt gleich, die Preise von {n} Artikeln werden aktualisiert.",
+      "pricesOnly": "Das Dokument enthält nur Preise, keine Mengen. Es gibt nichts zu buchen.",
+      "noQuantity": "{n} Zeilen haben keine Menge und werden ausgelassen.",
+      "wrapped": "„{text}“: Menge {read} passt nicht zum Wert im Dokument und wurde als {quantity} gelesen. Bitte prüfen.",
+      "value": "„{text}“: {quantity} × {price} = {expected}, im Dokument steht aber {stated}. Prüfen Sie die Zeile vor dem Buchen.",
+      "valueWithheld": "„{text}“: Menge {quantity} passt nicht zum Wert im Dokument. Prüfen Sie die Zeile vor dem Buchen.",
+      "period": "Die Datei gilt für {covers}, Sie importieren aber {date}.",
+      "tillOverlap": "Alle {n} Zeilen dieser Rechnung ({quantity} Stück) wurden an dem Tag schon über die Kasse verkauft. Ist es derselbe Verkauf, schalten Sie die Lagerbewegung aus, sonst geht die Ware zweimal ab.",
+      "documentDiscount": "Der Rabatt von {percent}% auf das ganze Dokument ist auf die Zeilen verteilt.",
+      "guessedDiscount": "Die Zeilen ergeben {gap} mehr als der Nettobetrag. Die Differenz wurde als Rabatt von {percent}% gewertet, der nicht im Dokument steht. Prüfen Sie die Zeilen.",
+      "duplicateDraft": "Bereits als Entwurf importiert ({number})",
+      "duplicateIssued": "Bereits ausgestellt ({number})",
+      "duplicateDay": "Dieser Tag ist bereits importiert ({number})",
+      "duplicateBooked": "Bereits gebucht ({number})"
+    }
   },
   "files": {
     "hub": {
@@ -6622,7 +6732,8 @@
         "going_back": "kehrt zur vorherigen Version zurück: ihr Druck ist gesperrt"
       },
       "silent": "Seit 90 Sekunden auf der Version, von der aus sie installiert, nichts von ihr gehört, und 15 Minuten seit Beginn ihrer Installation oder ihres Rückwegs, oder seit dem Start der neuen Version. Sie schließt beim nächsten Start selbst ab oder kehrt zurück; ihr Drucken bleibt gesperrt, bis sie ein Wort sagt, das diese Reihe nennt.",
-      "silentRefused": "Drucken bleibt gesperrt auf {names}, und sie kommen nicht wieder an die Reihe, bis jede meldet, wie ihre beendete Installation ausgegangen ist, oder bis ihre Geräte freigegeben werden",
+      "printerAwaited": "Der Drucker von {names} hat seit der Aktualisierung nicht geantwortet, deshalb warten die anderen Kassen mit Drucker. Prüfen Sie, ob er eingeschaltet und verbunden ist; sie fahren fort, sobald er antwortet.",
+      "silentRefused": "Drucken bleibt gesperrt auf {names}, bis jede meldet, wie ihre letzte Aktualisierung ausgegangen ist, oder bis ihre Geräte freigegeben werden",
       "releaseDevices": "Geräte von {name} freigeben",
       "endTurn": "Reihe dieser Kasse beenden",
       "endTurnTitle": "Reihe von {name} beenden",
@@ -6646,6 +6757,7 @@
       "none": "Noch keine Kasse hat eine Version übernommen."
     },
     "wait": {
+      "busy": "{version} wartet bis {time}: zehn Minuten nach dem letzten Fiskalbefehl der Kasse",
       "day": "Wartet seit {time} auf einen freien Moment",
       "days": "Wartet seit {days} Tagen auf einen freien Moment",
       "advice": "Diese Kasse ist nie lange genug frei, um sich zu aktualisieren. Starten Sie LGR Desktop dort in einem ruhigen Moment neu: beim Start installiert es die wartende Version."

@@ -200,6 +200,16 @@ describe('what a save writes', () => {
     expect((await put({ settings: { invoicing: { allowTypedLines: 'no' } } })).status).toBe(422)
   })
 
+  it('the line-rounding switch (#1537) is stored by its own path; a save without it keeps it', async () => {
+    const { put, settings, plant } = await scene()
+    await plant({ 'settings.invoicing.allowTypedLines': false })
+    expect((await put({ settings: { invoicing: { roundLines: true } } })).status).toBe(200)
+    expect((await settings()).invoicing).toEqual({ allowTypedLines: false, roundLines: true })
+    expect((await put({ settings: { cashRegister: { allowNegativeStock: true } } })).status).toBe(200)
+    expect((await settings()).invoicing.roundLines).toBe(true)
+    expect((await put({ settings: { invoicing: { roundLines: 'yes' } } })).status).toBe(422)
+  })
+
   it('a list sent replaces the stored list', async () => {
     const { put, settings } = await scene()
     const person = new Types.ObjectId()

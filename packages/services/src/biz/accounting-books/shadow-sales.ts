@@ -79,6 +79,8 @@ export interface ShadowDocument {
   tillSale?: boolean
   /** How it is paid (`Invoice.paymentMethod`): a наложен платеж's is `cash_on_delivery`. */
   paymentMethod?: string
+  /** #1537: whether it rounds each line's net to the cent. */
+  roundsLines?: boolean
   lines: readonly ShadowLineInput[]
   payments?: readonly ShadowPaymentInput[]
 }
@@ -255,7 +257,7 @@ export function postShadowSale(doc: ShadowDocument, input: PostingInput): Shadow
   const sign = docTypeCode === '03' ? -1 : 1
   const vat = cents(doc.taxTotal)
   const base = cents(doc.total) - vat
-  const servicesNet = !services.length ? 0 : !goods.length ? base : cents(roundCents(services.reduce((s, l) => s + lineAmounts(l, true).taxable, 0)))
+  const servicesNet = !services.length ? 0 : !goods.length ? base : cents(roundCents(services.reduce((s, l) => s + lineAmounts(l, true, doc.roundsLines).taxable, 0)))
   const goodsNet = base - servicesNet
   const paidBy = (method: PaidScope) => cents(roundCents(Math.abs((doc.payments ?? [])
     // ⚠ A payment with no date is none of the day's: `Intl` formats `undefined` as now.

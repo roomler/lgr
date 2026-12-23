@@ -67,6 +67,7 @@
       "updatesManaged": "Updates for this computer are installed by whoever manages it.",
       "updateStarted": "Installing the update…",
       "updateDeferred": "The till is in use. The update installs by itself once the till is free, or in about 70 minutes if it stays in use.",
+      "updateBusyUntil": "The till counts as in use for ten minutes after its last fiscal command: until {time}, unless another one follows.",
       "updateWaiting": "Waiting to install {version}: it installs by itself once the till is free.",
       "updateWaitingRetry": "The last try did not install it ({error}). It tries again by itself.",
       "updateWithdrawn": "{version} was not installed: {reason}.",

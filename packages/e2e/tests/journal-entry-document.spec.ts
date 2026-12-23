@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { loginForApp } from './helpers/login'
-import { apiLogin, apiGet, apiDelete } from './helpers/api'
+import { apiLogin, apiGet, apiPost, apiDelete } from './helpers/api'
 import { openSelect } from './helpers/vuetify'
 
 /**
@@ -271,5 +271,48 @@ test.describe('Journal entry document', () => {
     }
     await page.getByLabel(/^unpaid$/i).check()
     await expect(row).toHaveCount(0, { timeout: 15000 })
+  })
+
+  test('Post on a draft with unsaved edits saves them first, and a refused save posts nothing (#1535)', async ({ page }) => {
+    const accounts: any[] = (await apiGet(session, '/accounting/account?size=0')).accounts
+    const id = (code: string) => { const a = accounts.find(x => x.code === code); return String(a._id ?? a.id) }
+    const made = (await (await apiPost(session, '/accounting/journal', {
+      date: new Date().toISOString().slice(0, 10), description: `E2E post ${stamp}`,
+      lines: [{ accountId: id('5900'), debit: 50, credit: 0 }, { accountId: id('2000'), debit: 0, credit: 50 }],
+    })).json()).journalEntry
+    const own = String(made._id ?? made.id)
+    const stored = async () => {
+      const { journalEntry: e } = await apiGet(session, `/accounting/journal/${own}`)
+      return [e.status, e.lines[0].debit, e.lines[1].credit]
+    }
+    const sent: string[] = []
+    page.on('request', (r: any) => { if (r.url().includes(`/accounting/journal/${own}`) && r.method() !== 'GET') sent.push(r.method()) })
+
+    await loginForApp(page)
+    await page.goto(`/accounting/journal-entries/${own}/edit`)
+    const lines = linesOf(page)
+    await expect(lines).toHaveCount(2, { timeout: 15000 })
+    // Nothing edited: it posts, and says no more than that.
+    await expect(page.getByRole('button', { name: 'Post', exact: true })).toBeVisible()
+    await lines.nth(0).locator('input[type="number"]').nth(0).fill('80')
+    const post = page.getByRole('button', { name: 'Save and Post', exact: true })
+    await expect(post, 'the two sides differ').toBeDisabled()
+    await lines.nth(1).locator('input[type="number"]').nth(1).fill('80')
+    await expect(post).toBeEnabled()
+
+    const put = `**/accounting/journal/${own}`
+    await page.route(put, (route: any) => (route.request().method() === 'PUT'
+      ? route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ message: 'Refused by the test' }) })
+      : route.continue()))
+    await post.click()
+    await expect(page.getByText('Refused by the test').first()).toBeVisible()
+    expect([sent, await stored()]).toEqual([['PUT'], ['draft', 50, 50]])
+
+    await page.unroute(put)
+    await post.click()
+    await page.waitForURL(/\/accounting\/journal-entries(\?.*)?$/, { timeout: 15000 })
+    expect([sent, await stored()]).toEqual([['PUT', 'PUT', 'POST'], ['posted', 80, 80]])
+    // A posted entry is not deleted: voided, it is out of the books.
+    await apiPost(session, `/accounting/journal/${own}/void`, {})
   })
 })

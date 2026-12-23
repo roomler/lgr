@@ -501,3 +501,25 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
   `0035-movement-reversal-names-its-original` links it from the movements (the reversal movement's `journalEntryId`;
   its `reversalOf` movement's `journalEntryId` or `stock.movement.confirmed:<id>` entry), never from a description. A
   withdrawn payment's is linked by its key. So every reversal LGR made is linked.
+
+## A posted entry balances, and a document's discount reaches its lines (2026-12-22, #1535)
+
+- ⚠ **No entry whose debits and credits differ is posted, in its currency or the base one, on any path.** One rule,
+  `services/biz/journal-balance` (`balanceProblem`, `settleRounding`): an automatic posting that does not balance waits as
+  a draft (`heldBack.code: 'unbalanced'`, on the journal's banner), its document stands; by hand it is refused (400), read
+  from the LINES, never from a body's totals; a books opening past a cent is refused whole (422 `opening_unbalanced`). A new
+  writer of a posted entry asks it: `unit/journal-balance.test.ts` lists them.
+- ⚠ **Only a difference rounding explains is settled, onto the revenue or expense line**, never the counterparty (it owes
+  the total) or the VAT (`settlingLineOf`), and it is logged. The bound of an invoice is `documentBound`: a cent a line and
+  one more, or half a cent a sum where its lines carry no rounding (`roundsLines`, or a line past two decimals). A wider bound hides
+  a wrong figure.
+- ⚠ **A draft from before #1535 balances in the base currency alone** (`settleDraft`): its own amounts can be off by units at
+  a small rate. A base that balances is what lets it post.
+- ⚠ **A save of the journal form replaces every line**: a field a line has and the form or the `PUT` schema does not name is
+  lost (`journal-entry-lines.ts`). A test of it runs the app compiled: `aot: false` drops nothing.
+- ⚠ **A hold goes only when a person posts the entry**: corrected, it is `ready`, still on the banner. The banner speaks from
+  `code`, never `reason` (English). A new code: the enum, the `dal` type, `heldEntries` (counts each), `OwedPostings.vue`.
+- ⚠ **A discount is spread over an imported document's lines only where the document gives it**
+  (`doc-import/document-discount.ts`): stated, or a whole percent the figures show, and only when its own net, VAT and total
+  agree. Any other gap stays, for a person to see. The whole percent is a guess (`guessedDiscount`): its warning says VERIFY,
+  which keeps the document out of the pre-selection.

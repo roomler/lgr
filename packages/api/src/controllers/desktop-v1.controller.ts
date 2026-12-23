@@ -29,6 +29,7 @@ import { outsideRequest } from 'db/home/request-context'
 import { tillSellsHere } from '../lib/till-receipts.js'
 import { yesParts } from '../lib/till-turn.js'
 import { requestDesktopUpdate } from '../websocket/desktop.js'
+import { onGiveBack } from '../websocket/till-give-back.js'
 import { logger } from 'services/logger'
 import { parseVersion } from 'services/biz/desktop/version'
 import {
@@ -230,6 +231,9 @@ async function takeWord(desktop: any, word: any): Promise<WordTaken> {
     throw e
   }
 }
+
+// #1540: the turn given back, said on a device's bridge.
+onGiveBack(takeWord)
 
 const turnWordBody = t.Object({
   step: t.Union([t.Literal('installing'), t.Literal('started'), t.Literal('verdict'), t.Literal('give_back')]),
@@ -585,7 +589,7 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
         // #1287: the holder's word of its turn (`installing`, `started`, the verdict, the turn given back).
         turn: t.Optional(turnWordBody),
         // #1287: since when a fetched version waits for a free moment (null: nothing waits).
-        updateWait: t.Optional(t.Nullable(t.Object({ version: t.String({ maxLength: 40 }), since: t.String({ maxLength: 40 }) }))),
+        updateWait: t.Optional(t.Nullable(t.Object({ version: t.String({ maxLength: 40 }), since: t.String({ maxLength: 40 }), busySecs: t.Optional(t.Integer({ minimum: 0, maximum: 3600 })) }))),
         // lgr#999 — loose on purpose: a value this hub does not understand is left unstored by
         // `normalizeUpdateRecovery` rather than refused here, which would refuse the whole report.
         updateRecovery: t.Optional(
@@ -631,8 +635,8 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
       const ctx = turnCtx(desktop)
       try {
         const answer = body.step === 'confirm'
-          ? await confirmTurn(orgId, desktop, { turn: body.turn ?? '', version: body.version }, { ...ctx, parts: yesParts, arrived })
-          : await askTurn(orgId, desktop, { version: body.version, wayBack: body.wayBack, atStart: body.atStart, startInstall: body.startInstall, runs: body.runs }, ctx)
+          ? await confirmTurn(orgId, desktop, { turn: body.turn ?? '', version: body.version, seq: body.seq }, { ...ctx, parts: yesParts, arrived })
+          : await askTurn(orgId, desktop, { version: body.version, wayBack: body.wayBack, atStart: body.atStart, startInstall: body.startInstall, runs: body.runs, seq: body.seq }, ctx)
         return { ...answer, serverTime: new Date().toISOString() }
       } catch (e) {
         // Only the org's home gives a turn: a server it has moved away from, or frozen for a move, gives none.
@@ -650,6 +654,8 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
         startInstall: t.Optional(t.Boolean()),
         // #1427 mend 1: the version the shell runs now; `runs_version` is answered only when it equals `version`.
         runs: t.Optional(t.String({ maxLength: 40 })),
+        // #1540: the question's number, of the reports' own counter.
+        seq: t.Optional(t.Integer({ minimum: 0 })),
         window: t.Optional(windowBody),
       }),
     },
