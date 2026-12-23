@@ -10,9 +10,11 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { forgetClockVerification, verifyClock } from 'fiscal/clock'
+import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
+import { syncAllFiscalDevices } from 'fiscal/time-sync.service'
 import { countWork, workInFlight } from 'services/background/work-in-flight'
 import { fetchWithTimeout } from 'services/biz/outbound-fetch'
-import { RunPausedError, leaveTheRest, neverCut } from 'services/scheduler/run-signal'
+import { RunPausedError, asRun, leaveTheRest, neverCut } from 'services/scheduler/run-signal'
 import {
   PAUSE_LEASE_MS, PAUSE_MAX_MS, beginByItself, haltSchedulers, newSchedulerHealth, pauseSchedulers, resumeSchedulers, runTick, runningTicks,
   schedulerHealth, schedulersPaused, startSchedulers, stopSchedulers, useLeaseTaker, type SchedulerDef,
@@ -199,6 +201,22 @@ describe('a run at work when the pause comes', () => {
     forgetClockVerification()
     expect(took).toBeLessThan(2_000)
     expect(j.h.cutShort).toBe(1)
+  })
+
+  test('the time sync asks no device in the pause', async () => {
+    const asked: string[] = []
+    const source = { name: 'x', url: 'http://x.test/', precisionMs: 1, read: async () => Date.now() }
+    await verifyClock({ sources: [source], fetch: (async () => new Response('')) as unknown as typeof fetch })
+    registerPrinter('pause-test-device', { readDateTime: async () => { asked.push('read'); return new Date() }, syncDateTime: async () => { asked.push('set') } } as any)
+    try {
+      const run = { signal: AbortSignal.abort(), cut: false }
+      expect(await asRun(run, () => syncAllFiscalDevices())).toEqual({ set: [], held: [] })
+      expect({ asked, again: run.cut }).toEqual({ asked: [], again: true })
+      expect((await syncAllFiscalDevices()).set).toEqual(['pause-test-device'])
+    } finally {
+      unregisterPrinter('pause-test-device')
+      forgetClockVerification()
+    }
   })
 
   test('a call of a request, or of a person\'s own task, is not cut', async () => {

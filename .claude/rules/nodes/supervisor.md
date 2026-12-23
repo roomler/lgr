@@ -56,10 +56,6 @@ supervisor, the socket is the only graceful stop.
   `wrap` the first thing of `unified.ts`'s app, and the stop waits for both: Bun's holds a stream still being read.
 - ⚠ **Work that goes on after its answer is counted** (`background/work-in-flight.ts#countWork`), or `GET /work`
   (`front/at-work.ts`) says that nothing is at work, and a handover will cut it.
-- ⚠ **A timer that begins work by itself goes through `scheduler/registry.ts#beginByItself`**, or it begins in a
-  handover's pause (`POST /drain`), or after the stop.
-- ⚠ **A scheduled job that writes down for good that a call failed asks `scheduler/run-signal.ts#callCut` first**, or
-  runs that part with `neverCut`: the pause ends a run's network calls, and that says nothing of the other server.
 
 ## The supervisor, `lgr-server` (FR-20 plan step P1-1)
 

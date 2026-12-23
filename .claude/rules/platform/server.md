@@ -85,6 +85,10 @@ A person and their memberships (multi-org sign-in), each browser tab keeping its
 - **Startup**: NTP time verification, schedule periodic time sync. No reset of fiscal device statuses at boot
   (FR-24.46): with two pods it marked offline the devices the sibling held. The `fiscal-presence` scheduler
   marks offline only what no live presence row holds
+- ⚠ **A timer that begins work by itself goes through `scheduler/registry.ts#beginByItself`**, or it begins in a
+  handover's pause (`POST /drain`), or after the stop.
+- ⚠ **A scheduled job that writes down for good that a call failed asks `scheduler/run-signal.ts#callCut` first**, or
+  runs that part with `neverCut`: the pause ends a run's network calls, and that says nothing of the other server.
 - **Schedulers start independently** (FR-20.23): `unified.ts` hands them to
   `services/scheduler/registry.ts#startSchedulers`, each in its own `try`, each tick caught, each with a
   health record (`schedulerHealth()`). ⚠ They used to share one `try { } catch { }`, so a failed NTP check

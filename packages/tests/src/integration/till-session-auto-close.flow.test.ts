@@ -20,6 +20,7 @@ import { TremolRefusedError, parseTremolResponse } from 'fiscal/tremol'
 import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
 import { DeviceBusyError, deviceTurn } from 'fiscal/device-turn'
 import { drainPostings } from 'services/biz/postings/posting.service'
+import { asRun } from 'services/scheduler/run-signal'
 import { haltSchedulers, pauseSchedulers, resumeSchedulers, stopSchedulers } from 'services/scheduler/registry'
 import { fiscalFailure } from 'fiscal/errors'
 import { receiptRefusalKey, receiptRefusalMessage, sessionReportError } from 'ui-shared/cash-register/receipt-refusal'
@@ -176,6 +177,16 @@ describe('a session left open past the org\'s time closes by itself (FR-9.11)', 
     await autoCloseTick(AFTER_TIME)
     expect((await sessionOf(w.sessionId)).status).toBe('open')
     expect(zs(w)).toBe(0)
+  })
+
+  it('#1283: a pass at work when a handover\'s pause comes begins no further close, and no Z; the pass comes again', async () => {
+    const w = await world()
+    await pastTheWorldsLook()
+    const run = { signal: AbortSignal.abort(), cut: false }
+    expect((await asRun(run, () => autoCloseTick(AFTER_TIME))).outcomes).toEqual([])
+    expect({ status: (await sessionOf(w.sessionId)).status, asked: zAsked(w), again: run.cut }).toEqual({ status: 'open', asked: 0, again: true })
+    expect((await autoCloseTick(AFTER_TIME)).outcomes.map(o => o.closed)).toEqual([true])
+    expect(zs(w)).toBe(1)
   })
 
   it('turned on mid-day, it closes nothing until the org\'s time that night', async () => {
