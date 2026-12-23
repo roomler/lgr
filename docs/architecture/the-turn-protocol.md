@@ -306,7 +306,10 @@ The answer's `turn` field: `{ "step", "turn", "ack": true|false, "acted": true|f
 
   The shell says nothing new for it: a shell that says no `printerAnswered` (0.1.18 and every shell before B57) has
   its device's next answer under the version taken as the proof, at the first sale, status read or time sync after
-  its `started`. The tills that wait `printer_unproven` are told at once (`desktop:update`, `by: "turn"`, section 7)
+  its `started`. The hub asks for that answer
+  itself (#1526): once a till's bridge has registered and the record says the till runs the version, it reads the
+  device's status (a read only, never beside a sale or another command), every 3 s for 2 minutes, then once a minute
+  while a till waits for it. The tills that wait `printer_unproven` are told at once (`desktop:update`, `by: "turn"`, section 7)
   when it counts: at its write by a till that passed, or at the verdict `passed` of the till whose proof it is; and
   they ask again. A till that waits is kept with the LATEST answer it was told (mend 3): one that first waited
   `turn_held` (during another till's install) and then `printer_unproven` is kept as `printer_unproven`, so it is told
@@ -576,7 +579,10 @@ minutes); a turn's notice never replaces an admin's request still being delivere
   so nothing it says frees it: its devices stay refused until an admin releases them ("Release the devices of …",
   after a look at the till), or the till is revoked or a device moved off it (#1434 mend 5).
 - **`seq`** on a report (the shell's report counter) says the version is a shell of the turn.
-- **`updateWait`** on every report: `{ "version", "since" }` (since when a fetched version waits for a free moment), or
+- **`updateWait`** on every report: `{ "version", "since", "busySecs"? }`; `busySecs` (#1526; a shell from before it says
+  none) is for how many seconds more the till's last fiscal command keeps it in use, which the hub keeps as
+  `busyUntil` by its own clock, and the shell reports again when it begins, ends or moves by a
+  minute. `since` is since when a fetched version waits for a free moment. Or
   `null` when nothing waits. The Desktops page marks a till after a day, and gives the advice after three.
 - **A command the bridge refuses while updating:** `{ "type": "fiscal:response:error", "commandId", "error":
   "till_updating" }`. The hub reads `error` as text only, and says this one in words, as the till's update, with no advice

@@ -28,6 +28,7 @@ import { commitDocuments, type CommitItem } from 'services/biz/doc-import/commit
 import { withLineCostsOf } from 'services/biz/doc-import/history'
 import { grantOf } from 'services/biz/access/evaluate'
 import { seesCosts } from 'config/access'
+import { withoutStockFigures } from 'services/biz/doc-import/cost-view'
 import { convertDraftInvoice } from 'services/biz/doc-import/persist'
 import { confirmMovement } from 'services/biz/warehouse.service'
 import { getRepos } from 'services/context'
@@ -186,7 +187,8 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
             { createMissingContact: body.options?.createMissingContact !== false, batchId },
             (done, total, label) => updateProgress(task.id, total ? Math.round((done / total) * 100) : 100, label),
           )
-          await completeJob(task.id, { batchId, target, results })
+          // #1530: a stock document's prices and value are costs.
+          await completeJob(task.id, { batchId, target, results: seesCosts(grantOf(user)) ? results : results.map(withoutStockFigures) })
         } catch (e: any) {
           await failJob(task.id, String(e?.message || e))
         }

@@ -36,6 +36,9 @@ const KIND_PATTERNS: Array<{ kind: DocKind; test: RegExp }> = [
   { kind: 'invoice', test: /ФАКТУРА|ИНВОЙС|INVOICE/i },
 ]
 
+/** The longest text a document is judged by. The Files app stores no more of it, and `/doc-import/analyze` takes any (#1530). */
+export const MAX_TEXT = 200_000
+
 /**
  * Best-effort document kind from the extracted text. `unknown` when nothing matches —
  * callers fall back to the target's default kind rather than guessing.
