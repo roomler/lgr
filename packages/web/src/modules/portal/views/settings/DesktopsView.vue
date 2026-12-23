@@ -86,6 +86,9 @@
         <div v-if="rollout.behind !== undefined" data-testid="rollout-behind">{{ $t('desktops.rollout.behind', { count: rollout.behind }) }}</div>
         <div v-if="rollout.failed.length">{{ $t('desktops.rollout.failed', { names: rollout.failed.map(f => tillName(f.desktopId)).join(', ') }) }}</div>
         <div v-if="rollout.waiting.length">{{ $t('desktops.rollout.waiting', { names: rollout.waiting.map(w => tillName(w.desktopId)).join(', ') }) }}</div>
+        <div v-if="rollout.printerAwaited?.length" class="text-warning" data-testid="rollout-printer-awaited">
+          {{ $t('desktops.rollout.printerAwaited', { names: rollout.printerAwaited.map(tillName).join(', ') }) }}
+        </div>
         <div v-if="rollout.silentRefused?.length" class="text-warning" data-testid="rollout-silent-refused">
           {{ $t('desktops.rollout.silentRefused', { names: rollout.silentRefused.map(tillName).join(', ') }) }}
           <!-- B56 mend 3 (F3): an admin's word releases a till that will not speak again; the server refuses it otherwise. -->
@@ -205,6 +208,10 @@
           </template>
           <div v-for="line in recoveryDetails(item.updateRecovery)" :key="line">{{ line }}</div>
         </v-tooltip>
+        <!-- #1526: put off by its last fiscal command: what it waits for, and until when. -->
+        <v-chip v-if="busyUntil(item)" color="info" size="x-small" variant="tonal" class="mt-1" :data-testid="`update-busy-${item.id}`">
+          {{ $t('desktops.wait.busy', { version: item.updateWait!.version, time: formatDateTime(busyUntil(item)!) }) }}
+        </v-chip>
         <!-- #1287: a till that has waited a day for a free moment is marked; after three, listed as a crash loop is. -->
         <v-tooltip v-if="waitDays(item) >= 1" location="top" max-width="360">
           <template #activator="{ props }">
@@ -578,7 +585,7 @@ interface Rollout {
     /** #1434 mend 2: no word of the turn for 15 minutes: "End this till's turn", an Administrator's. */
     endable?: boolean
   }
-  passed: string[]; failed: Array<{ desktopId: string; reason: string | null }>; skipped: string[]; waiting: Array<{ desktopId: string; since: string; reason: string }>
+  passed: string[]; failed: Array<{ desktopId: string; reason: string | null }>; skipped: string[]; waiting: Array<{ desktopId: string; since: string; reason: string }>; printerAwaited?: string[]
   /** Tills gone on without whose printing stays refused until each says a word naming that turn, or its devices are released. */
   silentRefused?: string[]
   /** #1488: tills that crash-loop on this version with no way back. */
@@ -684,6 +691,12 @@ function waitDays(item: Desktop): number {
   if (rollouts.value.some(r => r.state === 'stopped' && r.version === item.updateWait?.version)) return 0
   const since = item.updateWait?.since ? Date.parse(item.updateWait.since) : NaN
   return Number.isFinite(since) ? Math.floor((Date.now() - since) / DAY_MS) : 0
+}
+
+/** #1526: until when the till's last fiscal command puts its install off, while that is still ahead. */
+function busyUntil(item: Desktop): string | null {
+  const until = item.updateWait?.busyUntil
+  return until && Date.parse(until) > Date.now() ? until : null
 }
 
 // ── Presence ────────────────────────────────────────────────────────────────────────────────

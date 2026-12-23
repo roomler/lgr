@@ -589,7 +589,7 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
         // #1287: the holder's word of its turn (`installing`, `started`, the verdict, the turn given back).
         turn: t.Optional(turnWordBody),
         // #1287: since when a fetched version waits for a free moment (null: nothing waits).
-        updateWait: t.Optional(t.Nullable(t.Object({ version: t.String({ maxLength: 40 }), since: t.String({ maxLength: 40 }) }))),
+        updateWait: t.Optional(t.Nullable(t.Object({ version: t.String({ maxLength: 40 }), since: t.String({ maxLength: 40 }), busySecs: t.Optional(t.Integer({ minimum: 0, maximum: 3600 })) }))),
         // lgr#999 — loose on purpose: a value this hub does not understand is left unstored by
         // `normalizeUpdateRecovery` rather than refused here, which would refuse the whole report.
         updateRecovery: t.Optional(

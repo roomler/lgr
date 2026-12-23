@@ -36,6 +36,27 @@ Why each one exists, and what was built around it: [`docs/history/files.md`](../
 
 ## Document Import (2026-08-21)
 
+⚠ **Whether a document adds up is judged once, on the server** (`doc-import/arithmetic.ts`, #1530): each line,
+the net, the VAT, the total, from what the commit would book. A mismatch keeps the document out of the
+pre-selection and is named; it never stops a commit. Its allowances are what rounding alone can produce, and
+`unit/doc-import-arithmetic.test.ts` holds them on 3000 correct invoices: widen one only with a case there. The
+extraction has no field for a discount, a price with VAT or per hundred, transport or an advance: those come from the
+document's own text (`arithmetic-text.ts`), and only a number at its PLACE explains a line (under its heading, after
+its word, with its percent sign), never any number left on the row: the 10 of М10 hid misread prices. A document that
+charges no VAT keeps a flag of its own (`noVat`), because its lines are stored with 20 %. The review shows a stock
+document's `printedPrice`, never `unitCost`, which is our average cost. A stock document's price and value are costs:
+every route that sends a review passes it through `withoutStockFigures` (`cost-view.ts`) for a role without
+`products.costs`. The text is parsed once per document and a line reads only the rows that print its figures (1000
+lines took 107 s): a new rule reads `figuresOf`, never `doc.rows`. Judging never throws: `unchecked`. A scan with no
+total to compare is not pre-selected (`noTotal`): a misread line can still multiply. `DocFile.extractMethod`
+says whether the text came from a scan; a document read before 2026-12-22 has none, and the review says so.
+A charge explains a sum only from a row of at most two figures: a product named „Опаковка" is a row of the table. ⚠ Not
+told apart, and passed: „оп. 100" beside a price that lost its decimal point reads as a real price per pack. A text row
+over 1000 characters is read as empty, and `/doc-import/analyze` cuts a text at `MAX_TEXT`, as the Files app does.
+The screens show `printedPrice` (the paper) and, where another is stored, that one beside it. A mapper writes its
+warnings in English; `docWarningText.ts` says them in the reader's language, and `unit/doc-warning-text.test.ts`
+fails for a warning without a row there.
+
 ⚠ **`store_operations` is the one docType that does not determine its own target** (2026-10-02).
 „Складови операции" is a GENERIC report and its `Операция:` filter decides the meaning — and both
 variants are live: `Доставки` (Тип на док. СТ) is a delivery, stock IN, a movement; **`Продажби`
