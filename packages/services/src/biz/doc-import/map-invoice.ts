@@ -15,7 +15,7 @@
 import { Order, Org } from 'db/models'
 import { amountInWordsLocale, upsertAmountInWords } from 'config/amount-in-words'
 import { normalizeUomBg } from '../uom.utils.js'
-import { currencyWarning, documentCurrency } from './line-cost.js'
+import { billCurrencyWarning, documentCurrency } from './line-cost.js'
 import { clean, detectDirection, num } from './detect.js'
 import { documentDiscount, explainedDiscount, netOfVat, spreadDiscount, vatOfLines } from './document-discount.js'
 import { matchContact, matchLines, partyAddressEntry, type ContactMatch, type ProductMatch } from './matching.js'
@@ -298,10 +298,8 @@ export async function mapInvoiceExtraction(
   const money = direction === 'incoming' ? documentCurrency(ext.currency, rawText, base, ext.issue_date) : null
   // ⚠ Leva by the reader's word alone are the org's own money (`documentCurrency`): a rate beside them would halve the cost.
   const exchangeRate = money && !money.foreign && currency !== base ? money.rate : ext.exchange_rate != null ? num(ext.exchange_rate, 1) : 1
-  if (money) {
-    const unsure = lines.filter(l => l.productId && l.quantity > 0).map(l => currencyWarning(l.sourceText || l.description, money, base)).filter((w): w is string => !!w)
-    warnings.push(...new Set(unsure))
-  }
+  const unsure = money && billCurrencyWarning(money, base)
+  if (unsure) warnings.push(unsure)
   const issueDate = ext.issue_date ? new Date(ext.issue_date) : new Date()
   const dueDate = ext.due_date ? new Date(ext.due_date) : new Date(issueDate.getTime() + 30 * 86_400_000)
 

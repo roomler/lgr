@@ -39,6 +39,12 @@ const ROWS: Row[] = [
   // `line-cost.ts#currencyWarning`
   ['foreignPrice', /^"(?<text>.+)": the document's price is in (?<currency>[^\s,]+), not in (?<base>\S+) — VERIFY/],
   ['currencyUnsure', /^"(?<text>.+)": it is not certain that the document's price is in (?<currency>[^\s,]+), as it was read — VERIFY/],
+  // `line-cost.ts#billCurrencyWarning`: the same of a bill, once of the whole of it
+  ['foreignPrices', /^the document's prices are in (?<currency>[^\s,]+), not in (?<base>\S+) — VERIFY/],
+  ['currencyUnsureAll', /^it is not certain that the document's prices are in (?<currency>[^\s,]+), as they were read — VERIFY/],
+  ['vatUnsure', /^it is not certain that the document's prices are without VAT — VERIFY/],
+  // Goods that come back over a note of goods that leave, of an article without an average and a purchase price.
+  ['saleCost', /^"(?<text>.+)": only the price it was sold at is known — it will be booked at that cost/],
   ['period', /^the export covers (?<covers>.+) but you are importing (?<date>.+)$/],
   // #1535, PR #1539: a discount the document states.
   ['documentDiscount', /^the document's discount of (?<percent>[\d.]+) % is spread over its lines$/],

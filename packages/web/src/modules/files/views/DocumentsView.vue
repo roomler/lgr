@@ -412,6 +412,9 @@
           <v-alert v-if="reconcileResult?.unmatchedLines" type="warning" variant="tonal" density="compact" class="mb-3">
             {{ $t('files.reconcile.unmatchedBlock', { n: reconcileResult.unmatchedLines }) }}
           </v-alert>
+          <v-alert v-if="reconcileResult?.warnings?.length" type="warning" variant="tonal" density="compact" class="mb-3">
+            <div v-for="(w, i) in reconcileResult.warnings" :key="i">{{ warningText(w, t) }}</div>
+          </v-alert>
           <v-alert v-if="!(reconcileResult?.deltas || []).length" type="success" variant="tonal" density="compact">
             {{ $t('files.reconcile.noChange') }}
           </v-alert>
@@ -446,9 +449,9 @@
         </v-card-text>
         <v-card-actions>
           <v-spacer />
-          <v-btn variant="text" @click="reconcileOpen = false">{{ $t('common.cancel') }}</v-btn>
+          <v-btn variant="text" @click="reconcileOpen = false">{{ $t(reconcileResult?.executed ? 'common.close' : 'common.cancel') }}</v-btn>
           <v-btn
-            v-if="(reconcileResult?.deltas || []).length && !reconcileResult?.unmatchedLines" color="deep-purple" variant="flat"
+            v-if="(reconcileResult?.deltas || []).length && !reconcileResult?.unmatchedLines && !reconcileResult?.executed" color="deep-purple" variant="flat"
             :loading="busy" prepend-icon="mdi-sync" @click="applyReconcile"
           >{{ $t('files.reconcile.execute') }}</v-btn>
         </v-card-actions>
@@ -782,7 +785,8 @@ async function applyReconcile() {
     if (res.blocked) { showError(res.blockedReason || t('files.reconcile.unmatchedBlock', { n: res.unmatchedLines || 0 })); reconcileResult.value = res; return }
     if (res.verified === false) showError(t('files.reconcile.unverified'))
     else showSuccess(t('files.reconcile.done', { n: (res.bookedNow || []).length }))
-    reconcileOpen.value = false
+    // What it has to say of the costs stays in sight.
+    reconcileOpen.value = !!res.warnings?.length
     await reloadAll()
   } catch (e: any) { showError(e?.response?.data?.message || e?.message || t('common.operationFailed')) } finally { busy.value = false }
 }

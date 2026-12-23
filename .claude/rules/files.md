@@ -54,7 +54,8 @@ are refused. ⚠ Goods that come in never open an average at 0 in silence (#1571
 average, else what the document says, else the purchase price, else a warning that holds the document back from the
 pre-selection. What it says is `line-cost.ts#lineCost`, never the printed „Цена" (it stands before the discount, may be with
 VAT, per hundred or in leva): the value over the quantity, net, in the org's currency. A currency is believed only where the
-text shows it too, and what is not certain is marked. A bill's stock takes it in `resolvedUnitCost`; its lines keep the paper's price. The text is parsed once per document and a line reads only the rows that print its figures (1000
+text shows it too, and nothing dated from 2026-01-01 on is turned from leva (documents in euro print leva beside it); what is
+not certain is marked, on a bill once for the whole of it. A value of 0 says „free" only beside a price. A bill's stock takes it in `resolvedUnitCost`; its lines keep the paper's price. The text is parsed once per document and a line reads only the rows that print its figures (1000
 lines took 107 s): a new rule reads `figuresOf`, never `doc.rows`. Judging never throws: `unchecked`. A scan with no
 total to compare is not pre-selected (`noTotal`): a misread line can still multiply. `DocFile.extractMethod`
 says whether the text came from a scan; a document read before 2026-12-22 has none, and the review says so.

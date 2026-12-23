@@ -179,10 +179,13 @@
             </tbody>
           </v-table>
           <v-alert v-if="current._reconcile?.executed && !current._reconcile?.verified" type="error" density="compact" variant="tonal" class="mt-2">
-            {{ $t('files.reconcile.unverified') }}: {{ (current._reconcile.warnings || []).join('; ') }}
+            {{ $t('files.reconcile.unverified') }}
           </v-alert>
           <v-alert v-else-if="current._reconcile?.executed" type="success" density="compact" variant="tonal" class="mt-2">
             {{ $t('files.reconcile.booked') }}: {{ (current._reconcile.bookedNow || []).join(', ') || '—' }}
+          </v-alert>
+          <v-alert v-if="current._reconcile?.warnings?.length" type="warning" density="compact" variant="tonal" class="mt-2">
+            <div v-for="(w, i) in current._reconcile.warnings" :key="i">{{ warningText(w, t) }}</div>
           </v-alert>
         </v-card-text>
         <v-card-actions>

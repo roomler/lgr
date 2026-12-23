@@ -54,6 +54,8 @@ const FILES_JOBS = ['files-ocr-batch', 'files-analyze-batch', 'files-commit-batc
 /** A job's result as the person who reads it may read it (`reviewFor`). */
 const resultFor = (user: any) => (type: string, result: any) => {
   if (type === 'files-analyze') return reviewFor(user, result)
+  // What it asks of the costs quotes the lines' prices.
+  if (type === 'files-reconcile') return reviewFor(user, result, 'movement')
   if (type === 'files-analyze-batch' && Array.isArray(result.results)) return { ...result, results: result.results.map((r: any) => reviewFor(user, r)) }
   return result
 }

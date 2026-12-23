@@ -175,6 +175,17 @@ describe('goods that go out', () => {
 })
 
 describe('the Files app', () => {
+  it('a reconcile\'s answer says what is asked of the costs, and quotes no price to a role without costs', async () => {
+    const said = '"Болт": quantity 10 × price 2 = 20.00 but the document prints 15 — VERIFY before committing'
+    for (const who of ['admin', 'keeper']) {
+      const userId = (await User.findOne({ username: `izc-${who}` }).lean() as any)._id
+      const task: any = await BackgroundTask.create({ orgId, userId, type: 'files-reconcile', status: 'completed', result: { executed: true, verified: true, deltas: [], warnings: [said] } } as any)
+      const { json } = await call('GET', `/files/task/${task._id}`, who)
+      expect(json.result).toMatchObject({ executed: true, verified: true, deltas: [] })
+      expect(json.result.warnings).toEqual([who === 'admin' ? said : '"Болт": quantity 10 does not give the value the document prints — VERIFY before committing'])
+    }
+  })
+
   it('books the stored 0 for a person who sees costs, and refuses it for one who does not', async () => {
     const uploadedBy = (await User.findOne({ username: 'izc-admin' }).lean() as any)._id
     for (const who of ['admin', 'keeper']) {

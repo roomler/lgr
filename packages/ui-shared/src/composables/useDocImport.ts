@@ -158,7 +158,7 @@ const otherDirection = (d: AnalyzedDoc): boolean => !!d.diagnostics?.warnings?.s
  * Goods that would come in at a cost a person has to look at (#1571): 0, one of figures that do not agree, one in a currency
  * that is not certain. A free sample does cost 0, and a person says so by selecting the document.
  */
-const COST_TO_CONFIRM = new Set(['noCost', 'noCostWithheld', 'freeLine', 'freeLineWithheld', 'value', 'valueWithheld', 'foreignPrice', 'currencyUnsure'])
+const COST_TO_CONFIRM = new Set(['noCost', 'noCostWithheld', 'freeLine', 'freeLineWithheld', 'value', 'valueWithheld', 'foreignPrice', 'currencyUnsure', 'foreignPrices', 'currencyUnsureAll', 'vatUnsure', 'saleCost'])
 const costToConfirm = (d: AnalyzedDoc): boolean => !!d.diagnostics?.warnings?.some(w => COST_TO_CONFIRM.has(warningKey(w)?.key ?? ''))
 
 /** The extraction step knows which texts came from an image; the analysis is given only the text. */

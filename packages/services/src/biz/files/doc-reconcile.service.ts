@@ -2,6 +2,7 @@ import { DocFile, StockMovement, StockLevel, Product, Warehouse } from 'db/model
 import { createAuditEntry } from '../audit-log.service.js'
 import { analyzeDocFile, targetForDocType } from './doc-pipeline.service.js'
 import { reconcileNote } from 'config/movement-notes'
+import { noCostWarning } from '../doc-import/line-cost.js'
 import { confirmMovement } from '../warehouse.service.js'
 import { withMovementNumber } from '../movement-number.js'
 
@@ -40,21 +41,32 @@ async function stockQty(orgId: string, productId: string, warehouseId: any): Pro
   return { qty: Number(sl?.quantity) || 0, avgCost: Number(sl?.avgCost) || 0 }
 }
 
-/** What goods without an average cost, that a reconcile brings in: as the document's own analysis has it (`map-movement.ts`), else the purchase price. */
-async function arrivalCost(orgId: string, movements: any[], productId: string): Promise<number> {
+/**
+ * What goods without an average cost, that a reconcile brings in: as the document's own analysis has it (`map-movement.ts`),
+ * else the purchase price. And what the analysis asks a person of these lines, or that nobody states a price of them.
+ */
+async function arrivalOf(orgId: string, movements: any[], warnings: string[], productId: string, name: string): Promise<{ cost: number; marks: string[] }> {
   const said = movements.filter(m => m?.toWarehouseId).flatMap(m => m.lines ?? []).filter((l: any) => String(l.productId) === productId)
   const quantity = said.reduce((s: number, l: any) => s + Number(l.quantity), 0)
-  const cost = quantity ? said.reduce((s: number, l: any) => s + Number(l.quantity) * (Number(l.unitCost) || 0), 0) / quantity : 0
-  if (cost > 0 || said.some((l: any) => l.free)) return +cost.toFixed(6)
-  const p: any = await Product.findOne({ orgId, _id: productId }).select('purchasePrice').lean()
-  return Number(p?.purchasePrice) || 0
+  let cost = quantity ? +(said.reduce((s: number, l: any) => s + Number(l.quantity) * (Number(l.unitCost) || 0), 0) / quantity).toFixed(6) : 0
+  const free = said.some((l: any) => l.free)
+  if (!(cost > 0) && !free) {
+    const p: any = await Product.findOne({ orgId, _id: productId }).select('purchasePrice').lean()
+    cost = Number(p?.purchasePrice) || 0
+  }
+  // A sentence that names no line is said of the whole document.
+  const texts = said.map((l: any) => `"${l.sourceText ?? l.productName}": `)
+  const marks = said.length ? warnings.filter(w => w.includes('VERIFY before committing') && (!w.startsWith('"') || texts.some(t => w.startsWith(t)))) : []
+  return { cost, marks: cost || free || marks.some(w => texts.some(t => w === noCostWarning(t.slice(1, -3)))) ? marks : [...marks, noCostWarning(name)] }
 }
 
 export interface ReconcileDelta { productId: string; sku?: string; name?: string; bookedNet: number; newNet: number; delta: number; change: 'create' | 'update' | 'delete' }
 export interface ReconcileResult {
   docNumber: string; version: number; bookedMovements: string[]
   deltas: ReconcileDelta[]; creates: number; updates: number; deletes: number
-  executed: boolean; bookedNow?: string[]; verified?: boolean; warnings?: string[]
+  executed: boolean; bookedNow?: string[]; verified?: boolean
+  /** What did not land, and what a person has to look at of the costs, in the mappers' sentences (`docWarningText`). */
+  warnings?: string[]
   /** Lines the analysis could not match. While this is > 0 the delta set is incomplete by definition. */
   unmatchedLines?: number
   /** Execution refused because the read was incomplete — see blockedReason. */
@@ -108,10 +120,28 @@ export async function reconcileDocFile(orgId: string, userId: string, docFileId:
     deltas.push({ productId: pid, sku: p?.sku, name: p?.name?.trim(), bookedNet: bv, newNet: nv, delta: d, change: bv === 0 ? 'create' : nv === 0 ? 'delete' : 'update' })
   }
 
+  // The delta lands in the SAME warehouse the document's own movements touch (so per-warehouse stock stays
+  // consistent, not just the global total), falling back to the org default. Never an external
+  // warehouse: it keeps no stock, and a completed movement names none in these two fields.
+  const whs: any[] = await Warehouse.find({ orgId, isExternal: { $ne: true } }).lean()
+  const docWhId = newMovs.map((m: any) => m?.toWarehouseId || m?.fromWarehouseId).find(Boolean)
+  const wh = (docWhId && whs.find(w => String(w._id) === String(docWhId))) || whs.find(w => w.isDefault) || whs[0]
+
+  // #1571: what comes in never opens an average at 0 in silence: what the document says it cost, else what it is bought at.
+  // Said in the preview too: a person decides before it is booked.
+  const arriving = new Map<string, number>()
+  const marks = new Set<string>()
+  for (const d of deltas) {
+    if (d.delta < 0 || (wh && (await stockQty(orgId, d.productId, wh._id)).avgCost)) continue
+    const arrival = await arrivalOf(orgId, newMovs, (analyzed as any).diagnostics?.warnings ?? [], d.productId, d.name || d.sku || d.productId)
+    arriving.set(d.productId, arrival.cost)
+    for (const w of arrival.marks) marks.add(w)
+  }
+
   const preview: ReconcileResult = {
     docNumber: doc.docNumber, version: doc.version, bookedMovements: bookedReal.map((m: any) => m.movementNumber),
     deltas, creates: deltas.filter(d => d.change === 'create').length, updates: deltas.filter(d => d.change === 'update').length, deletes: deltas.filter(d => d.change === 'delete').length,
-    executed: false, unmatchedLines,
+    executed: false, unmatchedLines, warnings: [...marks],
   }
   if (!execute) return preview
 
@@ -140,12 +170,6 @@ export async function reconcileDocFile(orgId: string, userId: string, docFileId:
   }
 
   // 4) book ONE compensating movement per direction (receipt for +Δ, adjustment for −Δ), verify each.
-  //    Land it in the SAME warehouse the document's own movements touch (so per-warehouse stock stays
-  //    consistent, not just the global total), falling back to the org default. Never an external
-  //    warehouse: it keeps no stock, and a completed movement names none in these two fields.
-  const whs: any[] = await Warehouse.find({ orgId, isExternal: { $ne: true } }).lean()
-  const docWhId = newMovs.map((m: any) => m?.toWarehouseId || m?.fromWarehouseId).find(Boolean)
-  const wh = (docWhId && whs.find(w => String(w._id) === String(docWhId))) || whs.find(w => w.isDefault) || whs[0]
   if (!wh) throw new Error('Org has no warehouse')
   const before = new Map<string, number>()
   for (const d of deltas) before.set(d.productId, (await stockQty(orgId, d.productId, wh._id)).qty)
@@ -158,15 +182,13 @@ export async function reconcileDocFile(orgId: string, userId: string, docFileId:
   const docDate = doc.docDate ? new Date(`${doc.docDate}T12:00:00Z`) : new Date()
   const bookDate = Number.isFinite(docDate.getTime()) ? docDate : new Date()
   const pos = deltas.filter(d => d.delta > 0), neg = deltas.filter(d => d.delta < 0)
-  const bookedNow: string[] = [], uncosted: string[] = []
+  const bookedNow: string[] = []
   for (const [type, whField, set] of [['receipt', 'toWarehouseId', pos], ['adjustment', 'fromWarehouseId', neg]] as const) {
     if (!set.length) continue
     const lines: any[] = []
     for (const d of set) {
       const { avgCost } = await stockQty(orgId, d.productId, wh._id)
-      // #1571: what comes in never opens an average at 0 in silence: what the document says it cost, else what it is bought at.
-      const unitCost = avgCost || type !== 'receipt' ? avgCost : await arrivalCost(orgId, newMovs, d.productId)
-      if (!unitCost && type === 'receipt') uncosted.push(d.sku || d.name || d.productId)
+      const unitCost = avgCost || type !== 'receipt' ? avgCost : arriving.get(d.productId) ?? 0
       lines.push({ productId: d.productId, quantity: Math.abs(d.delta), unitCost, totalCost: round2(Math.abs(d.delta) * unitCost) })
     }
     const mv: any = await withMovementNumber(orgId, movementNumber => StockMovement.create({ orgId, movementNumber, type, status: 'draft', date: bookDate, [whField]: wh._id, totalAmount: round2(lines.reduce((s, l) => s + l.totalCost, 0)), notes: reconcileNote(doc.originalName, doc.version, marker), lines, createdBy: userId }), { day: bookDate })
@@ -189,5 +211,5 @@ export async function reconcileDocFile(orgId: string, userId: string, docFileId:
   await doc.save()
   createAuditEntry({ orgId, userId, action: 'reconcile', module: 'files', entityType: 'DocFile', entityId: docFileId, entityName: doc.originalName, changes: deltas.map(d => ({ field: `${d.change}:${d.sku}`, oldValue: d.bookedNet, newValue: d.newNet })) })
 
-  return { ...preview, executed: true, bookedNow, verified: missed.length === 0, warnings: [...missed, ...uncosted.map(sku => `${sku}: booked at a cost of 0, no price is known`)] }
+  return { ...preview, executed: true, bookedNow, verified: missed.length === 0, warnings: [...missed, ...marks] }
 }

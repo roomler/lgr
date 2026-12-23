@@ -29,7 +29,7 @@ import { tierNameOfLabel } from 'config/price-tiers'
 import { Org, Product, StockLevel, Warehouse } from 'db/models'
 import { normalizeUomBg } from '../uom.utils.js'
 import { clean, num } from './detect.js'
-import { currencyWarning, documentCurrency, lineCost, misfits, misfitWarning, paidShare, printedValue, type DocumentCurrency } from './line-cost.js'
+import { currencyWarning, documentCurrency, lineCost, misfits, misfitWarning, noCostWarning, paidShares, printedValue, VAT_UNSURE, type DocumentCurrency } from './line-cost.js'
 import { matchContact, matchProductsExact } from './matching.js'
 import { bgDateToIso, storeLeaf } from './parse-text.js'
 import { unmatchedPartnerWarning } from './supplier-name.js'
@@ -183,6 +183,8 @@ interface Arrivals {
   priceIs: 'cost' | 'unsure' | 'sale'
   base: string
   money: DocumentCurrency
+  /** The document's prices may be with VAT (`paidShares`). */
+  vatUnsure?: boolean
 }
 
 /**
@@ -194,8 +196,8 @@ interface Arrivals {
 function withArrivalCosts(lines: MappedMovementLine[], from: Arrivals, warnings: string[]): MappedMovementLine[] {
   // Two lines of one article ask once.
   const asked = new Set<string>()
-  const ask = (of: 'currency' | 'cost' | 'misfit', l: MappedMovementLine, warning: string | null | undefined) => {
-    const key = `${of} ${l.productId ?? l.sourceText ?? l.productName}`
+  const ask = (of: 'currency' | 'cost' | 'misfit' | 'vat', l: MappedMovementLine, warning: string | null | undefined) => {
+    const key = of === 'vat' ? of : `${of} ${l.productId ?? l.sourceText ?? l.productName}`
     if (warning && !asked.has(key)) { asked.add(key); warnings.push(warning) }
   }
   return lines.map((l) => {
@@ -209,12 +211,16 @@ function withArrivalCosts(lines: MappedMovementLine[], from: Arrivals, warnings:
     const paid = from.paid.get(l), purchase = from.current.get(String(l.productId))?.purchasePrice || undefined
     // A price in a currency nothing converts is no better than what the article is bought at.
     // A value of 0 on a document of goods we bought says that the line is free, whatever the article costs otherwise.
-    const free = paid === 0 && from.priceIs !== 'sale'
+    const free = paid === 0
     const unitCost = (free ? 0 : from.priceIs !== 'cost' || from.money.foreign ? purchase ?? paid : paid ?? purchase) ?? 0
     if (paid) ask('currency', l, unsureOf)
-    if (unitCost && unitCost === paid) ask('misfit', l, from.misfit?.get(l))
+    if (unitCost && unitCost === paid) {
+      ask('misfit', l, from.misfit?.get(l))
+      if (from.vatUnsure) ask('vat', l, VAT_UNSURE)
+      if (from.priceIs === 'sale' && !purchase) ask('cost', l, `"${text}": only the price it was sold at is known — it will be booked at that cost, VERIFY before committing`)
+    }
     if (free) ask('cost', l, `"${text}": the document prints a value of 0 — it will be booked at a cost of 0, VERIFY before committing`)
-    else if (!unitCost) ask('cost', l, `"${text}": neither the document nor the article states a price — it will be booked at a cost of 0, VERIFY before committing`)
+    else if (!unitCost) ask('cost', l, noCostWarning(text))
     return { ...l, unitCost, ...(free ? { free: true } : {}) }
   })
 }
@@ -358,7 +364,7 @@ export async function mapMovementExtraction(
     productPriceMap(orgId, matchedIds),
     moneyOf(orgId, ext.currency, opts.text, ext.issue_date),
   ])
-  const share = paidShare(ext, opts.text)
+  const shares = paidShares(ext, opts.text)
   const paid: Arrivals['paid'] = new Map()
   /** The article's prices are kept in the org's currency. */
   const own = (price: number) => (money.rate === 1 ? price : +(price * money.rate).toFixed(6))
@@ -407,12 +413,15 @@ export async function mapMovementExtraction(
     // „Цена 2" / 1.2 now (`newProductDoc`). What we SELL for is „Прод. цена", a separate column the wide layout
     // added. An older разписка carries no selling price at all, and then sellingPrice must be left
     // alone — filling it from „Цена" set every received product's price to what we paid for it.
-    const deliveryPrice = num(li.prices?.['Цена'] ?? li.unit_price)
+    const priceCell = li.prices?.['Цена'] ?? li.unit_price
+    const deliveryPrice = num(priceCell)
     const sellingPrice = own(priceColumn(li.prices, 'Прод. цена'))
     const tiers = Object.fromEntries(Object.entries(saleTiers(li.prices)).map(([name, price]) => [name, own(price)]))
 
     // Existing product: keep avgCost untouched. New product: what the line cost opens it.
-    const cost = lineCost({ quantity: qty, price: deliveryPrice, value: printedValue(li.total) }, { share, rate: money.rate })
+    // On a note of goods that leave, a value of 0 says what they were sold for, never that they cost nothing.
+    const value = printedValue(li.total)
+    const cost = lineCost({ quantity: qty, ...(priceCell == null ? {} : { price: deliveryPrice }), value: rule.side === 'from' ? value || null : value }, { share: shares.of(li), rate: money.rate })
     const unitCost = m ? (costs.get(m.productId) ?? 0) : (cost ?? 0)
 
     const line: MappedMovementLine = {
@@ -481,7 +490,7 @@ export async function mapMovementExtraction(
   const build = (type: MovementType, side: 'to' | 'from', printed: MappedMovementLine[], suffix = ''): MappedMovement => {
     const lines = side === 'to'
       // What comes back over a note of goods that leave is priced as they are sold.
-      ? withArrivalCosts(printed, { paid, current, priceIs: rule.side === 'from' ? 'sale' : 'cost', base, money }, warnings)
+      ? withArrivalCosts(printed, { paid, current, priceIs: rule.side === 'from' ? 'sale' : 'cost', base, money, vatUnsure: shares.unsure }, warnings)
       : printed
     return {
       type,

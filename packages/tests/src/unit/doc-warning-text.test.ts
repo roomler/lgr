@@ -3,7 +3,7 @@ import { readFileSync } from 'fs'
 import { join, resolve } from 'path'
 import { KIND_KEYS, REFUSED_KEYS, STATE_KEYS, WARNING_KEYS, kindText, notComparedText, refusedText, warningKey, warningText } from 'ui-shared/composables/docWarningText'
 import { expandedDocs, preselectedDocs, shownWarnings } from 'ui-shared/composables/useDocImport'
-import { currencyWarning, misfitWarning } from 'services/biz/doc-import/line-cost'
+import { VAT_UNSURE, billCurrencyWarning, currencyWarning, misfitWarning, noCostWarning } from 'services/biz/doc-import/line-cost'
 import { withoutStockFigures } from 'services/biz/doc-import/cost-view'
 import { tillOverlapWarning } from 'services/biz/doc-import/till-overlap'
 import { HIDDEN_CONVERSION } from 'services/biz/doc-import/conversion'
@@ -53,7 +53,7 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
   })
 
   it('#1571: a line nobody states a price of: that it will be booked at 0, and to a role without costs that it may not', () => {
-    const w = sentences('map-movement.ts').find(s => warningKey(s)?.key === 'noCost')!
+    const w = noCostWarning('7')
     expect(warningKey(w)).toEqual({ key: 'noCost', params: { text: '7' } })
     const [filtered] = withoutStockFigures({ target: 'movement', warnings: [w] }).warnings
     expect(warningKey(filtered)).toEqual({ key: 'noCostWithheld', params: { text: '7' } })
@@ -71,8 +71,10 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
       [free, 'freeLine'], [withheld(free), 'freeLineWithheld'],
       [currencyWarning('A', { currency: 'USD', rate: 1, foreign: true }, 'EUR')!, 'foreignPrice'], [currencyWarning('A', { currency: 'BGN', rate: 1, unsure: true }, 'EUR')!, 'currencyUnsure'],
       [misfitWarning('A', { quantity: 10, price: 2, value: 15 }), 'value'],
+      [billCurrencyWarning({ currency: 'USD', rate: 1, foreign: true }, 'EUR')!, 'foreignPrices'], [billCurrencyWarning({ currency: 'EUR', rate: 1, unsure: true }, 'EUR')!, 'currencyUnsureAll'],
+      [VAT_UNSURE, 'vatUnsure'], [sentences('map-movement.ts').find(s => warningKey(s)?.key === 'saleCost')!, 'saleCost'],
     ]
-    expect(currencyWarning('A', { currency: 'EUR', rate: 1 }, 'EUR')).toBeNull()
+    expect([currencyWarning('A', { currency: 'EUR', rate: 1 }, 'EUR'), billCurrencyWarning({ currency: 'EUR', rate: 1 }, 'EUR')]).toEqual([null, null])
     for (const [w, key] of all) {
       expect([warningKey(w)?.key, w.includes('VERIFY before committing')]).toEqual([key, true])
       const doc = { fileId: 'f', filename: 'f.pdf', docKind: 'goods_receipt', mapped: { lines: [] }, diagnostics: { perLine: [], warnings: [w] } }
