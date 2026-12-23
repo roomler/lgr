@@ -24,8 +24,9 @@ import { setHubAnsweringSince } from 'services/biz/desktop/till-sells.service'
 import {
   TAKE_BACK_MS, LEGACY_HOLD_MS, LEGACY_PASS_MS, SILENT_AFTER_INSTALL_MS, HEARD_MS, YES_BUDGET_MS, BUSY_AGAIN_SEC, ASK_AGAIN_SEC, askTurn, busyWait,
   deviceRefusedBy, dropDeviceProof, endedTurnOf, legacyManifestTurn, markUpdateRequested, noteReportedVersion, printerProven, takeTurnWord,
-  tillRefusedBy, tillTurnForGate, turnFree, turnQuiet, type TurnCtx,
+  tillRefusedBy, turnFree, turnQuiet, type TurnCtx,
 } from 'services/biz/desktop/till-turn.service'
+import { tillTurnForGate } from 'services/biz/desktop/till-turn-gate.service'
 import { refusalWaits } from 'services/biz/desktop/till-turn-shut'
 import { PROOF_EVERY_MS, healthyAnswer, provePrinterByDevice } from 'services/biz/desktop/till-turn-proof.service'
 import { CRASH_LOOP, CRASH_LOOP_STUCK, takeCrashReport } from 'services/biz/desktop/till-turn-crash.service'
