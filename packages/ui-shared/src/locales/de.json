@@ -3926,6 +3926,7 @@
     "purchasePrice": "Einkaufspreis",
     "sellingPrice": "Verkaufspreis",
     "deleteProductConfirm": "Sind Sie sicher, dass Sie dieses Produkt löschen möchten?",
+    "productDeactivated": "Das Produkt wird verwendet oder ist auf Lager, daher wurde es deaktiviert und seine Belege bleiben erhalten",
     "editProduct": "Produkt bearbeiten",
     "newProduct": "Neues Produkt",
     "basicInfo": "Grundinformationen",

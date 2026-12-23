@@ -8,8 +8,10 @@
  *   bin/mongod[.exe]      the database, the same
  *   bin/*.dll             on Windows, the VC++ runtime mongod links (app-local, as roomler ships it)
  *   chrome/               chrome-headless-shell, pinned by packages/server/pdf-browser.lock.json
+ *   tools/                on Windows, what it reads a PDF with, pinned by packages/server/pdf-tools.lock.json
  *   package/              `bun run build:server`'s output (dist/lgr-server)
- *   licences/             mongod's SSPL and notices and where its source is; Chrome's are in chrome/
+ *   licences/             mongod's SSPL and notices and where its source is; the PDF tools' and their
+ *                         source; Chrome's are in chrome/
  *   HOME.json             what this home is: version, commit, target, SUPTO version, what it carries, and the
  *                         five lines of its release (FR-20.126, below)
  *
@@ -21,6 +23,7 @@
  */
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { fetchPdfTools } from './fetch-pdf-tools.ts'
 import { TARGETS, fetchServerRuntime, readRuntimeLock, type Target } from './fetch-server-runtime.ts'
 
 const ROOT = resolve(import.meta.dir, '..')
@@ -177,6 +180,9 @@ if (import.meta.main) {
     const r = Bun.spawnSync(['bun', join(ROOT, 'scripts', 'fetch-pdf-browser.ts'), '--platform', chrome, '--out', home], { stdout: 'inherit', stderr: 'inherit' })
     if (r.exitCode !== 0) throw new Error('fetch-pdf-browser failed')
   }
+
+  // FR-20.88: on Linux the distribution's, which the .deb depends on.
+  if (windows) await fetchPdfTools(home)
 
   const lock = readRuntimeLock()
   const pdf = JSON.parse(readFileSync(join(ROOT, 'packages', 'server', 'pdf-browser.lock.json'), 'utf8'))

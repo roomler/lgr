@@ -126,4 +126,4 @@ export interface IProduct extends TenantEntity {
 | POST | `/` | Yes | Create product |
 | GET | `/:id` | Yes | Get product by ID |
 | PUT | `/:id` | Yes | Update product |
-| DELETE | `/:id` | Yes | Deactivate product (soft delete -- sets `isActive: false`) |
+| DELETE | `/:id` | Yes | Delete for good when no record names it and it has no stock (`deleted: true`, #1564), else deactivate (`isActive: false`) |

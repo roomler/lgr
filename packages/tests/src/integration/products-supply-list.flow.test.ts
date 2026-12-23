@@ -386,7 +386,12 @@ describe('the Products list hides deactivated articles unless asked (FR-22.48)',
   it('a deactivated article disappears from the default list when it is deleted', async () => {
     const w = await world()
     const p = await createTestProduct(w.org._id, { name: 'За изтриване', sku: 'PSL-DEL' } as any)
+    const wh = await createTestWarehouse(w.org._id, { name: 'Рафт', code: 'PSL-WH' } as any)
+    // In stock, so it is deactivated. One nothing uses goes for good and is in neither list (#1564).
+    await createTestStockLevel(w.org._id, p._id as any, wh._id as any, { quantity: 1, availableQuantity: 1 })
+    const unused = await createTestProduct(w.org._id, { name: 'Излишен', sku: 'PSL-GONE' } as any)
     expect((await w.call('DELETE', `/product/${p._id}`)).status).toBe(200)
+    expect((await w.call('DELETE', `/product/${unused._id}`)).status).toBe(200)
     expect((await w.get('/product?size=50&isActive=true')).json.products).toHaveLength(0)
     expect((await w.get('/product?size=50&isActive=false')).json.products.map((x: any) => x.sku)).toEqual(['PSL-DEL'])
   }, 60_000)
