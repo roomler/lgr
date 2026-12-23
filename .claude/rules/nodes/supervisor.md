@@ -468,6 +468,8 @@ authentication, and PAC off Windows.
   `Way::dial`. A refused port or a hold keeps the request waiting, unsent, up to 10 s from `Way::enter`, then 503
   with `Retry-After`; over the cap (256, of which the tunnel takes 192 at most, so the LAN and the console always keep
   64) at once. A request the port took keeps the 502 of today. Never dial the API's port elsewhere for a request.
+- ⚠ **A dial gives an `OnTheWay` beside the stream, dropped as the answer begins** (B52), before anything else is
+  awaited: a count that stays up calls every handover off. It is taken before the look at the hold, never after it.
 - ⚠ **Every connect to the API's port is bounded (`ingress::CONNECT_BOUND`, 250 ms: longer is a refusal), and a
   request is counted against the cap before its first connect (`Way::enter`)**: on Windows a refused connect to
   loopback takes about 2 s, and a request counted only after it let a full cap answer 2 s late.

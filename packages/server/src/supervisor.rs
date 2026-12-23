@@ -601,6 +601,7 @@ pub struct Supervisor {
     api_watch: Arc<Mutex<ApiWatch>>,
     /// B52: another version's API beside the one that serves, and what became of the last one.
     standby: Mutex<StandbySlot>,
+    way: Mutex<Option<Arc<crate::ingress::Way>>>,
     /// #370: asked to stop and start again in place.
     reexec: tokio::sync::Notify,
     /// FR-20.18: setup applied a setting, or `setup reset` reopened it: start again in this process.
@@ -639,7 +640,7 @@ pub struct Registrar {
 
 impl Supervisor {
     pub fn new(policy: Policy) -> Self {
-        Self { started: Instant::now(), policy, children: Mutex::new(vec![]), ingresses: Mutex::new(vec![]), api_control: Mutex::new(None), updates: Mutex::new(None), front: Mutex::new(serde_json::Value::Null), services: Mutex::new(vec![]), connections: Default::default(), lan: Mutex::new(None), registrar: Mutex::new(None), uplink: std::sync::Arc::new(Mutex::new(serde_json::json!({}))), releases: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), night_restart: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), database: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), home: Mutex::new(None), api_watch: Arc::new(Mutex::new(ApiWatch::new())), standby: Default::default(), reexec: tokio::sync::Notify::new(), reload: tokio::sync::Notify::new() }
+        Self { started: Instant::now(), policy, children: Mutex::new(vec![]), ingresses: Mutex::new(vec![]), api_control: Mutex::new(None), updates: Mutex::new(None), front: Mutex::new(serde_json::Value::Null), services: Mutex::new(vec![]), connections: Default::default(), lan: Mutex::new(None), registrar: Mutex::new(None), uplink: std::sync::Arc::new(Mutex::new(serde_json::json!({}))), releases: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), night_restart: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), database: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), home: Mutex::new(None), api_watch: Arc::new(Mutex::new(ApiWatch::new())), standby: Default::default(), way: Default::default(), reexec: tokio::sync::Notify::new(), reload: tokio::sync::Notify::new() }
     }
 
     /// The supervisor of one round of [`run`]: each round of this process, a reload's too, shares the
@@ -878,6 +879,9 @@ impl Supervisor {
             "waitsForRestart": self.home.lock().unwrap().as_ref().and_then(|(v, root)| waits_for_restart(root.as_ref().and_then(|r| crate::install::UpdateState::load(r).ok()).as_ref(), v)),
             // B52: the API that stands by beside the one that serves, or why the last did not. Null: none was asked for.
             "standby": self.standby_report(),
+            // B52 (row 83): the requests on their way to the API and not answered yet, and how long the longest is. Null
+            // with no ingress.
+            "onTheWay": self.way.lock().unwrap().as_ref().map(|w| serde_json::json!({ "count": w.on_the_way(), "longestMs": w.longest_on_the_way().map(|t| t.as_millis() as u64) })),
             // #356: another machine claiming this server's LAN address (null off Linux).
             "addressCheck": crate::arp::status(),
             // B44: the API's exits and time not served since the switch, and whether the version that
@@ -910,6 +914,11 @@ impl Supervisor {
                 Err(_) => Response::error(format!("{name} is shutting down")),
             },
         }
+    }
+
+    /// B52: the way every ingress sends its requests to the API by, whose count the status says.
+    pub fn set_way(&self, way: Arc<crate::ingress::Way>) {
+        *self.way.lock().unwrap() = Some(way);
     }
 
     /// B52: start another version's API beside the one that serves (`standby.rs`). Refused, with the reason in the
@@ -1802,6 +1811,23 @@ mod tests {
 
     /// #1062: a package moved the pointer and restarted nothing. The status says which version this
     /// home is, the one the update helper confirms an update by, and which one waits for a restart.
+    /// B52 (row 83): the ingress's count, by the way every ingress of the round shares.
+    #[tokio::test]
+    async fn the_status_says_how_many_requests_are_on_their_way_to_the_api() {
+        let sup = Supervisor::new(Policy::default());
+        assert_eq!(sup.status()["onTheWay"], serde_json::Value::Null, "no ingress");
+        let api = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let up = || crate::ingress::Upstream { port: api.local_addr().unwrap().port(), secret: "w-status".into() };
+        sup.set_way(up().way());
+        assert_eq!(sup.status()["onTheWay"], serde_json::json!({ "count": 0, "longestMs": null }));
+        // Another ingress's own `Upstream`, as the tunnel's in `main.rs`.
+        let reached = up().way().dial(crate::ingress::Source::Tunnel).await.map_err(|e| format!("{e:?}")).unwrap();
+        let said = sup.status()["onTheWay"].clone();
+        assert!(said["count"] == 1 && said["longestMs"].is_u64(), "{said}");
+        drop(reached);
+        assert_eq!(sup.status()["onTheWay"]["count"], 0);
+    }
+
     #[test]
     fn the_status_says_which_version_runs_and_which_waits_for_a_restart() {
         use crate::install::{Attempt, Root, UpdateState};

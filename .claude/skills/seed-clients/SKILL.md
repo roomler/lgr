@@ -18,7 +18,7 @@ usually **Windows-1251 (CP1251)** encoded — the script auto-detects and decode
 so transfer them to the build host out-of-band (see production section).
 
 Mapping → Contact: `companyName` (the `ap` value minus the `КЛИЕНТИ:` label),
-`taxId` **and `taxNumber`** ← БУЛСТАТ (falling back to the digits of ИНДДС — the
+`taxNumber` ← БУЛСТАТ (falling back to the digits of ИНДДС — the
 contact form's "Tax Number (EIK)" field reads `taxNumber`), `vatNumber` ← ИНДДС,
 `phone` ← ТЕЛЕФОН, `addresses[0]` ← `{ type: billing, street: АДРЕС, city: ГРАД
 minus the "гр." label, country: BG }` (the address subschema's city/postalCode are
@@ -27,9 +27,9 @@ explicitly (bulkWrite bypasses the plugin hooks) so Cyrillic search works.
 
 ## Idempotency
 
-Upsert key: `(orgId, type=customer, taxId=БУЛСТАТ)` when БУЛСТАТ present, else
+Upsert key: `(orgId, type=customer, taxNumber=БУЛСТАТ)` when БУЛСТАТ present, else
 `vatNumber`, else `companyName` — keyed on the **source** fields so re-runs match
-docs created by earlier seeder versions (which never derived taxId from ИНДДС).
+docs created by earlier seeder versions (which never derived the number from ИНДДС).
 Re-running never duplicates — it re-`$set`s the mapped fields; rows that share a key
 (duplicate EIK in the export) collapse to one contact. A re-run replaces `notes`
 (old runs stored Адрес/Град there — the address now lands in `addresses[]`) and

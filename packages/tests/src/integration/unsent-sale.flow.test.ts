@@ -134,7 +134,14 @@ describe('#1553: the keyed retry of a sale nothing was sent of', () => {
       const till = await desktopOf(w)
       const id = await dead(w, BEFORE_ITS_PRINT, sell)
       const turn = await till.yes()
-      for (let i = 0; i < 2; i++) await stillPending(w, id, await sell(w), 'till_updating')
+      for (let i = 0; i < 2; i++) {
+        const r = await sell(w)
+        await stillPending(w, id, r, 'till_updating')
+        // #1566: inside the update's time it is a minute's wait, and nobody is sent to an administrator.
+        expect(r.json.waits).toBe(false)
+        expect(r.json.message).toContain('is updating')
+        expect(r.json.message).not.toContain('administrator')
+      }
       await till.back(turn)
       await printsOnce(w, id, sell)
     })

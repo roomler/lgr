@@ -1,7 +1,8 @@
 import type { IInvoice, IStockMovement } from 'dal/entities'
+import { roundPrice } from 'config/price-precision'
 import { StockMovement } from 'db/models'
 import { getRepos } from '../../context.js'
-import { documentStockLines, orgAllowsNegativeStock, returnCostOf, stockKindOf, validateStockAvailability, createInvoiceStockMovement } from '../invoicing.service.js'
+import { documentStockLines, orgAllowsNegativeStock, returnCostOf, stockKindOf, validateStockAvailability, createInvoiceStockMovement, costRateOf } from '../invoicing.service.js'
 import { IMPORT_MARKER, editBookedMovement, type EditedLine } from '../movement-edit.service.js'
 import { revertMovement } from '../movement-revert.service.js'
 import { isSupplierBill } from '../bill-stock-receipt.service.js'
@@ -197,6 +198,7 @@ export async function followDocumentStock(orgId: string, before: IInvoice, after
   // A return into our stock arrives at what the goods left at, never at its price (`returnCostOf`).
   const comesBackAt = kind.type === 'return' && kind.side === 'to' ? await returnCostOf(after, r) : null
   const withCost = kind.type === 'receipt'
+  const costRate = withCost ? await costRateOf(after) : 1
 
   for (const [warehouseId, m] of booked) {
     const lines = target.get(warehouseId)
@@ -210,7 +212,7 @@ export async function followDocumentStock(orgId: string, before: IInvoice, after
       productId: String(l.productId),
       quantity: Number(l.quantity),
       unitCost: Number(l.unitPrice) || 0,
-      ...(comesBackAt ? { resolvedUnitCost: await comesBackAt(String(l.productId), warehouseId) } : {}),
+      ...(comesBackAt ? { resolvedUnitCost: await comesBackAt(String(l.productId), warehouseId) } : costRate !== 1 ? { resolvedUnitCost: roundPrice((Number(l.unitPrice) || 0) * costRate) } : {}),
     })))
     const saved = await editBookedMovement(orgId, String(m.id), { lines: edited }, userId, { forDocument: String(after.id) }, r)
     if (saved) done.edited.push(m.movementNumber)

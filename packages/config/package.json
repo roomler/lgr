@@ -19,6 +19,7 @@
     "./print-line-columns": "./src/print-line-columns.ts",
     "./document-signers": "./src/document-signers.ts",
     "./deliveries": "./src/deliveries.ts",
+    "./contact-tax-number": "./src/contact-tax-number.ts",
     "./doc-email": "./src/doc-email.ts",
     "./fiscal-clock": "./src/fiscal-clock.ts",
     "./line-amounts": "./src/line-amounts.ts",

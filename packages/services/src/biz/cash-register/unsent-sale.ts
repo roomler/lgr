@@ -64,11 +64,33 @@ export function beginPrint(doc: any, counterBefore?: number): Promise<any | null
   ).lean().exec()
 }
 
+/**
+ * What this run read in its turn, and the document after the device said how it prints: an attempt that is there only now is
+ * another run's. ⚠ Never taken for this one's interrupted print, which it would judge, or send again (#1566).
+ */
+export function takenSince(read: any, now: any): boolean {
+  const [was, is] = [read, now].map(d => d?.register?.fiscal?.attemptedAt)
+  return !!is && new Date(is).getTime() !== new Date(was ?? 0).getTime()
+}
+
+/** Another run is at this request's document. ⚠ A client keeps its key on this code alone (`isOutcomeUnknown`), so the same press gets what that run did. */
+export const STILL_AT_WORK = { code: 'idempotency_in_progress', message: 'This request is still being processed — retry with the same Idempotency-Key.' } as const
+
+/**
+ * A document's print step is over. ⚠ One still `pending` was not printed by this run: another's attempt landed first
+ * (`beginPrint`), and that run decides whether it printed and books it. So this one books nothing, gives nothing back and
+ * ends nothing (#1566).
+ */
+export function assertDecided(doc: any): void {
+  if (!doc || doc.register?.fiscal?.state === 'pending') throw new RegisterRefusal(409, { ...STILL_AT_WORK })
+}
+
 /** Why a receipt a person asked for does not print now, in one code: the sale stays exactly as it was, and the same press prints it later. */
-export function notNow(refused: { code?: unknown; message?: unknown }): RegisterRefusal {
+export function notNow(refused: { code?: unknown; message?: unknown; waits?: unknown }): RegisterRefusal {
   return new RegisterRefusal(409, {
     code: 'receipt_not_now',
     ...(refused.code ? { why: String(refused.code) } : {}),
+    ...(typeof refused.waits === 'boolean' ? { waits: refused.waits } : {}), // #1566: as `receiptNotSent` keeps it
     message: `The receipt was not sent to the fiscal printer, and the sale is as it was. ${refused.message ?? ''}`.trim(),
   })
 }
@@ -78,19 +100,23 @@ const WHY: Record<string, string> = {
   fiscal_device_not_connected: 'The fiscal printer is not connected.',
   till_updating: 'The till that carries the fiscal printer is updating.',
 }
+const UPDATE_WAITS = 'The till that carries the fiscal printer waits for its update to be ended. If it does not sell again within a few minutes, an administrator can release its devices on the Desktops page.'
 
 /**
  * The sale stands, its receipt does not, and the same request prints it later. ⚠ The code is the one of a request not
  * finished yet, on purpose: a till keeps its key and its basket on that code alone (`isOutcomeUnknown`), a page from
  * before this one too. On any other it drops the key, and the next press sells the basket a second time.
  */
-export function receiptNotSent(refused: { code?: unknown; message?: unknown }): RegisterRefusal {
+export function receiptNotSent(refused: { code?: unknown; message?: unknown; waits?: unknown }): RegisterRefusal {
   const why = String(refused.code ?? '')
+  // #1540: past its update's 2 minutes only the till's word or an administrator ends it, and the retry says so too (#1566).
+  const waits = typeof refused.waits === 'boolean' ? refused.waits : undefined
   return new RegisterRefusal(409, {
     code: 'idempotency_in_progress',
     reason: 'receipt_not_sent',
     ...(why ? { why } : {}),
-    message: `The sale is recorded, but nothing of it was sent to the fiscal printer yet. ${WHY[why] ?? refused.message ?? ''} Retry with the same Idempotency-Key once the printer is free: the receipt prints then, and the sale is not made twice.`,
+    ...(waits === undefined ? {} : { waits }),
+    message: `The sale is recorded, but nothing of it was sent to the fiscal printer yet. ${waits ? UPDATE_WAITS : WHY[why] ?? refused.message ?? ''} Retry with the same Idempotency-Key once the printer is free: the receipt prints then, and the sale is not made twice.`,
   })
 }
 

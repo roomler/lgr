@@ -15,10 +15,10 @@ const EIK = '204856684'
 
 describe('the numbers a company is known by', () => {
   it('reads one number however it is written, and never a placeholder', () => {
-    for (const c of [{ taxId: EIK }, { taxNumber: '204 856 684' }, { vatNumber: 'BG204856684' }, { vatNumber: 'bg 204-856-684' }, { taxId: 'BG204856684', taxNumber: EIK, vatNumber: `BG${EIK}` }]) {
+    for (const c of [{ taxNumber: EIK }, { taxNumber: '204 856 684' }, { vatNumber: 'BG204856684' }, { vatNumber: 'bg 204-856-684' }, { taxNumber: EIK, vatNumber: `BG${EIK}` }]) {
       expect(companyNumbers(c)).toEqual([EIK])
     }
-    for (const c of [{}, { taxId: '' }, { taxId: '-' }, { taxId: 'няма' }, { taxId: '999999999' }, { taxNumber: '9999999999' }, { taxId: '123456789' }, { taxId: '0' }]) {
+    for (const c of [{}, { taxNumber: '' }, { taxNumber: '-' }, { taxNumber: 'няма' }, { taxNumber: '999999999' }, { taxNumber: '9999999999' }, { taxNumber: '123456789' }, { taxNumber: '0' }]) {
       expect(companyNumbers(c)).toEqual([])
     }
   })
@@ -26,7 +26,7 @@ describe('the numbers a company is known by', () => {
   it('keeps the country of a foreign number, and a branch apart from its company', () => {
     expect(companyNumbers({ taxNumber: EIK, vatNumber: `DE${EIK}` })).toEqual([`DE${EIK}`])
     expect(companyNumbers({ taxNumber: 'U66280133', vatNumber: 'ATU66280133' })).toEqual(['ATU66280133'])
-    expect(companyNumbers({ taxId: `${EIK}0011`, vatNumber: `BG${EIK}` })).toEqual([`${EIK}0011`])
+    expect(companyNumbers({ taxNumber: `${EIK}0011`, vatNumber: `BG${EIK}` })).toEqual([`${EIK}0011`])
   })
 })
 
@@ -68,7 +68,7 @@ describe('a contact of a company already on file', () => {
       addresses: [{ type: 'billing', street: 'ул. Тестова 1', city: 'София', country: 'BG', isDefault: true }],
     })
     expect(first.status).toBe(200)
-    for (const again of [{ taxNumber: EIK }, { taxId: EIK }, { vatNumber: ' bg 204856684' }]) {
+    for (const again of [{ taxNumber: EIK }, { taxNumber: '204 856 684' }, { vatNumber: ' bg 204856684' }]) {
       const r = await post({ type: 'customer', companyName: 'Тест ООД', ...again })
       expect([r.status, r.body.code, r.body.number]).toEqual([409, 'contact_exists', EIK])
       expect(r.body.contact).toMatchObject({ _id: String(first.body.contact._id ?? first.body.contact.id), name: 'Тест ЕООД', type: 'supplier', taxNumber: '204 856 684', vatNumber: 'BG204856684' })
@@ -80,7 +80,7 @@ describe('a contact of a company already on file', () => {
   })
 
   it('names one in use before a deactivated one, and a deactivated one when it is alone', async () => {
-    await Contact.create({ orgId, type: 'customer', companyName: 'Стара', taxId: EIK, isActive: false })
+    await Contact.create({ orgId, type: 'customer', companyName: 'Стара', taxNumber: EIK, isActive: false })
     const alone = await post({ type: 'customer', companyName: 'Нова', taxNumber: EIK })
     expect([alone.status, alone.body.contact.name, alone.body.contact.isActive]).toEqual([409, 'Стара', false])
     await Contact.create({ orgId, type: 'customer', companyName: 'Действаща', vatNumber: `BG${EIK}` })
@@ -89,9 +89,9 @@ describe('a contact of a company already on file', () => {
 
   it('lets through another company, a person without a number, a placeholder, a branch and another org', async () => {
     const other = await createTestOrg()
-    await Contact.create({ orgId: other._id, type: 'customer', companyName: 'Чужда', taxId: '204856691' })
-    await Contact.create({ orgId, type: 'customer', companyName: 'Тест', taxId: EIK, vatNumber: `BG${EIK}` })
-    await Contact.create({ orgId, type: 'customer', companyName: 'Без номер', taxId: '999999999' })
+    await Contact.create({ orgId: other._id, type: 'customer', companyName: 'Чужда', taxNumber: '204856691' })
+    await Contact.create({ orgId, type: 'customer', companyName: 'Тест', taxNumber: EIK, vatNumber: `BG${EIK}` })
+    await Contact.create({ orgId, type: 'customer', companyName: 'Без номер', taxNumber: '999999999' })
     for (const body of [
       { taxNumber: '204856691' }, {}, { taxNumber: '999999999' }, { taxNumber: `${EIK}0011`, vatNumber: `BG${EIK}` },
       { taxNumber: EIK, vatNumber: `DE${EIK}` }, { taxNumber: `1${EIK}` },
@@ -104,7 +104,7 @@ describe('a contact of a company already on file', () => {
   it('an edit that takes the number of another contact is refused and changes nothing', async () => {
     const held = await Contact.create({ orgId, type: 'customer', companyName: 'Първа', taxNumber: EIK })
     const other = await Contact.create({ orgId, type: 'customer', companyName: 'Втора', taxNumber: '204856691', phone: '1' })
-    for (const body of [{ taxNumber: EIK }, { taxId: '204 856 684' }, { vatNumber: `BG${EIK}`, phone: '2' }]) {
+    for (const body of [{ taxNumber: EIK }, { taxNumber: '204 856 684' }, { vatNumber: `BG${EIK}`, phone: '2' }]) {
       const r = await put(other._id, body)
       expect([r.status, r.body.code, r.body.number, r.body.contact._id, r.body.contact.name]).toEqual([409, 'contact_exists', EIK, String(held._id), 'Първа'])
     }
@@ -113,11 +113,11 @@ describe('a contact of a company already on file', () => {
 
   it('an edit that changes no number is saved, a pair already on file included', async () => {
     const a = await Contact.create({ orgId, type: 'customer', companyName: 'Двойник А', taxNumber: EIK })
-    const b = await Contact.create({ orgId, type: 'customer', companyName: 'Двойник Б', taxId: EIK, taxNumber: EIK })
+    const b = await Contact.create({ orgId, type: 'customer', companyName: 'Двойник Б', taxNumber: EIK })
     // Another field, the same number written another way or in another field, a number nobody holds, and none at all.
     for (const [id, body] of [
-      [a._id, { phone: '5' }], [a._id, { taxNumber: '204 856 684', vatNumber: `BG${EIK}` }], [b._id, { companyName: 'Двойник Б2', taxId: EIK, taxNumber: EIK, vatNumber: '' }],
-      [b._id, { taxId: '', taxNumber: '204856691' }], [b._id, { taxId: '', taxNumber: '' }],
+      [a._id, { phone: '5' }], [a._id, { taxNumber: '204 856 684', vatNumber: `BG${EIK}` }], [b._id, { companyName: 'Двойник Б2', taxNumber: EIK, vatNumber: '' }],
+      [b._id, { taxNumber: '204856691' }], [b._id, { taxNumber: '' }],
     ] as const) {
       const r = await put(id, body)
       expect([JSON.stringify(body), r.status]).toEqual([JSON.stringify(body), 200])
@@ -127,7 +127,7 @@ describe('a contact of a company already on file', () => {
   })
 
   it('a document import takes the supplier on file for its customer and marks it both, and creates none', async () => {
-    const supplier = await Contact.create({ orgId, type: 'supplier', companyName: 'Тест ЕООД', taxId: EIK })
+    const supplier = await Contact.create({ orgId, type: 'supplier', companyName: 'Тест ЕООД', taxNumber: EIK })
     const party = { name: 'ТЕСТ', company_id: EIK, vat_id: `BG${EIK}`, address: 'ул. Нова 2' } as Parameters<typeof matchContact>[1]
     // An analysis writes nothing.
     expect(await matchContact(orgId, party, 'customer', { create: false, enrich: false })).toBeNull()

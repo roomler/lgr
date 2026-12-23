@@ -59,7 +59,6 @@ type Made = ReturnType<typeof newContact>
 interface Held {
   _id: mongoose.Types.ObjectId
   type: string
-  taxId?: string
   taxNumber?: string
   vatNumber?: string
   companyName?: string
@@ -67,7 +66,7 @@ interface Held {
 }
 
 /** How today's rule agrees with a link, if it does: the contact holds a number of the partner's, or has its exact name. */
-export function agrees(partner: Made, held: Pick<Held, 'taxId' | 'taxNumber' | 'vatNumber' | 'companyName'>): 'byNumber' | 'byName' | undefined {
+export function agrees(partner: Made, held: Pick<Held, 'taxNumber' | 'vatNumber' | 'companyName'>): 'byNumber' | 'byName' | undefined {
   const wanted = numbersOf(partner)
   if (wanted.length) {
     const has = numbersOf(held)
@@ -80,8 +79,8 @@ export function agrees(partner: Made, held: Pick<Held, 'taxId' | 'taxNumber' | '
  * Whether the first split import's one key explains a link: the partner's ЕИК, else its VAT number, exactly as
  * written, is no number (`numberOf`), and the contact holds it in the field that import looked in.
  */
-export function onFiller(partner: Made, held: Pick<Held, 'taxId' | 'vatNumber'>): boolean {
-  const [field, value] = partner.taxId ? (['taxId', partner.taxId] as const) : (['vatNumber', partner.vatNumber] as const)
+export function onFiller(partner: Made, held: Pick<Held, 'taxNumber' | 'vatNumber'>): boolean {
+  const [field, value] = partner.taxNumber ? (['taxNumber', partner.taxNumber] as const) : (['vatNumber', partner.vatNumber] as const)
   return !!value && !numberOf(value) && held[field] === value
 }
 
@@ -146,7 +145,7 @@ export async function planFillerLinks(orgId: string): Promise<FillerPlan> {
   ).lean().exec()
   const contacts: Held[] = await Contact.find(
     { orgId: org },
-    { type: 1, taxId: 1, taxNumber: 1, vatNumber: 1, companyName: 1, createdAt: 1 },
+    { type: 1, taxNumber: 1, vatNumber: 1, companyName: 1, createdAt: 1 },
   ).lean().exec() as any[]
   const byId = new Map(contacts.map(c => [String(c._id), c]))
 

@@ -38,6 +38,7 @@ import { createHash } from 'node:crypto'
 import { join, resolve, sep } from 'node:path'
 import { stat } from 'node:fs/promises'
 import { config, nodeRole } from 'config'
+import { withOneTaxNumber } from 'config/contact-tax-number'
 import { mongoose } from 'db/connection'
 import { assertHomeIsHere } from 'db/home/home'
 import { withDerivedFields } from 'db/plugins/invoice-number-parts'
@@ -174,7 +175,8 @@ const hashDoc = (d: any) =>
  * costing the whole document: a restore that drops a field is recoverable, a restore that
  * refuses the row is not.
  */
-function castForModel(modelName: string, doc: any): any {
+function castForModel(modelName: string, raw: any): any {
+  const doc = modelName === 'Contact' ? withOneTaxNumber(raw) : raw   // #1588: the cast would drop an older bundle's `taxId`
   const model: any = mongoose.models[modelName]
   if (!model?.castObject) return doc
   try {
@@ -182,9 +184,7 @@ function castForModel(modelName: string, doc: any): any {
     // `castObject` honours `strict` and can drop `_id`; preserving identity is the whole
     // basis of both the Merge diff and the reference integrity remap relies on.
     if (doc._id !== undefined && cast._id === undefined) {
-      cast._id = mongoose.Types.ObjectId.isValid(doc._id)
-        ? new mongoose.Types.ObjectId(String(doc._id))
-        : doc._id
+      cast._id = mongoose.Types.ObjectId.isValid(doc._id) ? new mongoose.Types.ObjectId(String(doc._id)) : doc._id
     }
     return cast
   } catch {

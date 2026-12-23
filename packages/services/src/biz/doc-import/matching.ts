@@ -52,7 +52,6 @@ export interface ContactMatch {
 /** The fields a match fills on a contact that predates proper field mapping, and only while they are empty. */
 export interface ContactFill {
   taxNumber?: string
-  taxId?: string
   addresses?: ReturnType<typeof partyAddressEntry>[]
 }
 
@@ -72,7 +71,7 @@ function taxIds(...values: unknown[]): Set<string> {
  */
 function otherCompany(contact: any, documentIds: Set<string>): boolean {
   if (!documentIds.size) return false
-  const recorded = taxIds(contact.taxId, contact.taxNumber, contact.vatNumber)
+  const recorded = taxIds(contact.taxNumber, contact.vatNumber)
   if (!recorded.size) return false
   for (const id of recorded) if (documentIds.has(id)) return false
   return true
@@ -108,7 +107,7 @@ async function matchContactByName(
   documentIds: Set<string>,
 ): Promise<{ contact?: any; ambiguous?: number }> {
   const sameCompany = (c: any) => !otherCompany(c, documentIds)
-  const holdsNumber = (c: any) => c.isActive !== false && taxIds(c.taxId, c.taxNumber, c.vatNumber).size > 0
+  const holdsNumber = (c: any) => c.isActive !== false && taxIds(c.taxNumber, c.vatNumber).size > 0
   const exact = (await Contact.find({ orgId, ...typeIn, companyNameLower: name.toLocaleLowerCase('bg') } as any)
     .sort({ _id: 1 }).lean()).filter(sameCompany)
   const numbered = exact.find(holdsNumber)
@@ -165,8 +164,7 @@ export async function matchContact(
   const typeIn = { type: { $in: [type, 'both'] } }
 
   let c: any = null
-  // The form keeps the ЕИК in `taxNumber` ("Tax Number (EIK)"), the importers in both.
-  if (eik) c = await Contact.findOne({ orgId, ...typeIn, $or: [{ taxId: eik }, { taxNumber: eik }] }).lean()
+  if (eik) c = await Contact.findOne({ orgId, ...typeIn, taxNumber: eik }).lean()
   if (!c && vat) c = await Contact.findOne({ orgId, ...typeIn, vatNumber: vat }).lean()
   if (!c && name) {
     const byName = await matchContactByName(orgId, typeIn, name, taxIds(eik, vat))
@@ -179,12 +177,11 @@ export async function matchContact(
   }
   if (c) {
     // Enrich matched contacts that predate proper field mapping: the EIK belongs in
-    // taxNumber (the "Tax Number (EIK)" form field) as well as taxId, and the address
-    // in the structured addresses[] — not in notes.
+    // taxNumber (the "Tax Number (EIK)" form field), and the address in the structured
+    // addresses[] — not in notes.
     const set: ContactFill = {}
     const cEik = eik || digits(vat)
     if (!clean(c.taxNumber) && cEik) set.taxNumber = cEik
-    if (!clean(c.taxId) && cEik) set.taxId = cEik
     if (!(c.addresses || []).length && address) set.addresses = [partyAddressEntry(address, city)]
     const fills = Object.keys(set).length > 0
     if (fills && opts.enrich !== false) await Contact.updateOne({ _id: c._id }, { $set: set })
@@ -199,7 +196,7 @@ export async function matchContact(
 
   // #1502: the company is on file, only not on this side (a supplier who now buys), or its number is written another
   // way. It serves both sides from now on; a second contact of one company is never made.
-  const onFile = await contactHoldingNumber(orgId, { taxId: eik, vatNumber: vat })
+  const onFile = await contactHoldingNumber(orgId, { taxNumber: eik, vatNumber: vat })
   if (onFile) {
     const k = onFile.contact
     const id = String(k._id)
@@ -219,7 +216,6 @@ export async function matchContact(
 
   const created: any = await Contact.create({
     orgId, type, companyName: name,
-    taxId: eik || digits(vat) || undefined,
     taxNumber: eik || digits(vat) || undefined,
     vatNumber: vat || undefined,
     addresses: address ? [partyAddressEntry(address, city)] : [],
@@ -292,11 +288,10 @@ export async function settleMappedContact(
   delete mapped.newContact
   if (mapped.contactId) {
     if (!contactFill) return
-    const c: any = await Contact.findOne({ _id: mapped.contactId, orgId }, { taxNumber: 1, taxId: 1, addresses: 1 }).lean()
+    const c: any = await Contact.findOne({ _id: mapped.contactId, orgId }, { taxNumber: 1, addresses: 1 }).lean()
     if (!c) return
     const set: ContactFill = {}
     if (contactFill.taxNumber && !clean(c.taxNumber)) set.taxNumber = contactFill.taxNumber
-    if (contactFill.taxId && !clean(c.taxId)) set.taxId = contactFill.taxId
     if (contactFill.addresses?.length && !(c.addresses || []).length) set.addresses = contactFill.addresses
     if (Object.keys(set).length) await Contact.updateOne({ _id: c._id }, { $set: set })
     return

@@ -23,7 +23,7 @@ function partyFromContact(contact: any, invoice: any) {
     name: name || '',
     city: addr?.city || '',
     address: [addr?.street, addr?.street2].filter(Boolean).join(' '),
-    taxId: contact?.taxId || contact?.vatNumber || '',
+    taxId: contact?.taxNumber || contact?.vatNumber || '',
   }
 }
 

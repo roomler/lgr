@@ -779,6 +779,19 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         shop.sup.shutdown().await;
     }
 
+    /// Row 87: whatever the helper's state says of that version, its contract steps wait while it stands by.
+    #[tokio::test]
+    async fn a_standby_is_always_told_to_hold_the_contract_steps() {
+        let shop = shop().await;
+        let plan = shop.plan("stands by", StepsFor::Window(s(60)));
+        let contract = |spec: &ChildSpec| spec.env.get(crate::migration_hold::CONTRACT_ENV).cloned();
+        let (front, spec) = plan.prepare().unwrap();
+        assert_eq!(contract(&spec).as_deref(), Some("hold"));
+        // Not by the state: nothing holds them for any other start of this home.
+        assert_eq!(contract(&plan.spec(&front).unwrap()), None);
+        shop.sup.shutdown().await;
+    }
+
     async fn until_over(shop: &Shop) -> serde_json::Value {
         until("refused or ended", || async { ["refused", "ended"].contains(&shop.standby()["state"].as_str().unwrap_or("")) }).await;
         shop.standby()

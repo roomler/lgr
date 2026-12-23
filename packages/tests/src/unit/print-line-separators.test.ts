@@ -45,7 +45,7 @@ const LINES = [
 ]
 
 const ORG = { name: 'ПРИМЕР ТЕСТ ООД', taxNumber: '000000017', addresses: [{ street: 'ул. Тестова 1', city: 'Тестоград', isDefault: true }] }
-const CONTACT = { companyName: 'КЛИЕНТ ПРОБА ЕООД', taxId: '000000025' }
+const CONTACT = { companyName: 'КЛИЕНТ ПРОБА ЕООД', taxNumber: '000000025' }
 
 const INVOICE = {
   type: 'invoice', direction: 'outgoing', status: 'sent', invoiceNumber: 'INV-2026-00001', issueDate: new Date('2026-12-14T10:00:00Z'),

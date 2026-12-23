@@ -2,6 +2,7 @@ import type { RepositoryRegistry } from 'dal'
 import type { IInvoice, IStockMovement } from 'dal/entities'
 import type { ClientSession } from 'mongoose'
 import { QUOTE_TYPES, isQuoteType } from 'config/constants'
+import { roundPrice } from 'config/price-precision'
 import { Org, Reservation, Product, StockMovement } from 'db/models'
 import { getRepos } from '../context.js'
 import { confirmMovement, MovementClaimedError, unclaimedMovement } from './warehouse.service.js'
@@ -9,6 +10,7 @@ import { loadAllocationSupply } from './reservation.service.js'
 import { restoreCostLayers } from './costing.service.js'
 import { createNumberedMovement } from './movement-number.js'
 import { movementLineValue, movementTotal, orgRoundsLines } from './line-rounding.js'
+import { exchangeRateFor } from './cash-register/mapping.js'
 import { externalWarehouseIds } from './external-warehouses.js'
 import { logger } from '../logger/logger.js'
 
@@ -572,6 +574,22 @@ export interface InvoiceStockOptions {
 const isBooked = (m: { status?: string }) => m.status === 'completed' || m.status === 'confirmed'
 
 /**
+ * #1571: one unit of a bill's currency in the org's, for what its goods cost: stock is kept in the org's currency. Leva and
+ * euro by the fixed rate, any other by the bill's own, as its journal entry (`auto-journal`). ⚠ „BGN" with a rate of 1, or
+ * of 1.95583, says nothing: the import wrote „BGN" wherever it found no currency, beside the rate a document in euro prints.
+ * Such a bill is booked at its figures as they stand, as it always was: turned into euro again its goods would cost half.
+ */
+export async function costRateOf(bill: Pick<IInvoice, 'orgId' | 'currency' | 'exchangeRate'>): Promise<number> {
+  const rate = Number(bill.exchangeRate) || 1
+  if (rate === 1 || !bill.currency) return 1
+  const org: any = await Org.findById(bill.orgId, { 'settings.baseCurrency': 1 }).lean()
+  const base = org?.settings?.baseCurrency || 'EUR'
+  if (bill.currency === base) return 1
+  const fixed = exchangeRateFor(bill.currency, base)
+  return fixed === null ? rate : Math.abs(rate / fixed - 1) < 0.01 ? fixed : 1
+}
+
+/**
  * Book a document's goods: one movement per warehouse, each confirmed. Returns the movements booked by
  * this call (none for a document that moves no stock).
  */
@@ -621,6 +639,7 @@ export async function createInvoiceStockMovement(invoice: IInvoice, userId: stri
   const comesBackAt = movementType === 'return' && stockSide === 'to' ? await returnCostOf(invoice, r) : null
 
   const rounds = await orgRoundsLines(orgId) // #1537
+  const costRate = movementType === 'receipt' ? await costRateOf(invoice) : 1
   const booked: IStockMovement[] = []
   // Its reads (`comesBackAt`) are outside the session, so they may run at once.
   for (const [warehouseId, lines] of byWarehouse) {
@@ -629,7 +648,7 @@ export async function createInvoiceStockMovement(invoice: IInvoice, userId: stri
       quantity: l.quantity,
       unitCost: l.unitPrice,
       totalCost: movementLineValue(l.quantity, l.unitPrice, rounds),
-      ...(comesBackAt ? { resolvedUnitCost: await comesBackAt(String(l.productId), warehouseId) } : {}),
+      ...(comesBackAt ? { resolvedUnitCost: await comesBackAt(String(l.productId), warehouseId) } : costRate !== 1 ? { resolvedUnitCost: roundPrice(l.unitPrice * costRate) } : {}),
     })))
     const totalAmount = movementTotal(movementLines, rounds)
 

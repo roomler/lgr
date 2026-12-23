@@ -202,7 +202,7 @@
     "lgr/no-as-any": 9
   },
   "packages/api/src/invoicing/lib/order-sheet.ts": {
-    "lgr/no-as-any": 18
+    "lgr/no-as-any": 17
   },
   "packages/api/src/invoicing/lib/reservation-convert.ts": {
     "lgr/no-as-any": 2

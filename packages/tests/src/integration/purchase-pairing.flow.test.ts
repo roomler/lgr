@@ -41,9 +41,9 @@ beforeAll(async () => {
   }
   await Org.updateMany({ _id: { $in: [home._id, store._id] } }, { $set: { 'settings.accounting.books': split } })
 
-  supplier = await createTestContact(home._id, { type: 'supplier', companyName: 'ТЕСТ ДОСТАВЧИК ООД', taxId: '999000191', vatNumber: 'BG999000191' } as any)
-  storeSupplier = await createTestContact(store._id, { type: 'supplier', companyName: 'ТЕСТ ДОСТАВЧИК ООД', taxId: '999000191', vatNumber: undefined } as any)
-  unnumbered = await createTestContact(store._id, { type: 'supplier', companyName: 'ТЕСТ БЕЗ НОМЕР', taxId: undefined, vatNumber: undefined } as any)
+  supplier = await createTestContact(home._id, { type: 'supplier', companyName: 'ТЕСТ ДОСТАВЧИК ООД', taxNumber: '999000191', vatNumber: 'BG999000191' } as any)
+  storeSupplier = await createTestContact(store._id, { type: 'supplier', companyName: 'ТЕСТ ДОСТАВЧИК ООД', taxNumber: '999000191', vatNumber: undefined } as any)
+  unnumbered = await createTestContact(store._id, { type: 'supplier', companyName: 'ТЕСТ БЕЗ НОМЕР', taxNumber: undefined, vatNumber: undefined } as any)
 
   // Exactly: one in the home, one in the store (whose contact holds only the ЕИК), one through the document import.
   await received(home, supplier._id, { reference: '0000000101' })

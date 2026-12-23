@@ -73,7 +73,7 @@ async function makeWorld(): Promise<World> {
   const user = await createTestUser(home._id as never, { role: 'admin' } as never)
   const by = { id: String(user._id) }
   // The partner card the books' customer links to, by its number: it exists before the analytics are imported.
-  const customer = (await createTestContact(store._id, { companyName: 'Тест Клиент', taxId: CUSTOMER_EIK } as never))._id as Types.ObjectId
+  const customer = (await createTestContact(store._id, { companyName: 'Тест Клиент', taxNumber: CUSTOMER_EIK } as never))._id as Types.ObjectId
   for (const org of [home, store]) {
     const orgId = String(org._id)
     await importChart(orgId, { eik: EIK, dryRun: false, accounts: CHART }, by)

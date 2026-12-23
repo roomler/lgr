@@ -5,6 +5,7 @@
  * One function spreads it, for the layout parser (`parse-table.ts#settle`) and the mapper (`map-invoice.ts`).
  */
 import { roundMoney } from 'config/pos-totals'
+import { readText, sumParts } from './arithmetic-text.js'
 
 export interface DiscountedLine {
   /** The line's value without VAT, before the discount. Null: the document prints none. */
@@ -34,6 +35,25 @@ export function spreadDiscount(lines: readonly DiscountedLine[], percent: number
     out[at] = roundMoney(out[at]! + bases[n]! - sum(g.map(i => out[i]!)))
   })
   return out
+}
+
+/**
+ * #1571: the lines' values without VAT, where the document prints them with it: they add up to its total and not to its
+ * tax base, and each without its own rate they do. Null: they are not.
+ */
+export function netOfVat(lines: readonly { net: number; rate: number }[], net: number | null, gross: number | null): number[] | null {
+  const slack = 0.005 * (lines.length + 1) + 0.01
+  if (net === null || gross === null || !lines.length || Math.abs(gross - net) <= slack || Math.abs(sum(lines.map(l => l.net)) - gross) > slack) return null
+  const out = lines.map(l => roundMoney(l.net / (1 + l.rate / 100)))
+  return Math.abs(sum(out) - net) <= slack ? out : null
+}
+
+/** #1571: the discount the text states where `documentDiscount` cannot tell it from the totals. `target`: what is left of the lines, before an advance or a charge. */
+export function explainedDiscount(lines: readonly { net: number }[], net: number | null, text: string): { percent: number; stated: true; gap: number; target: number } | null {
+  const before = sum(lines.map(l => l.net)), slack = 0.01 + 0.005 * lines.length
+  if (net === null || !text || !(before > 0) || Math.abs(before - net) <= slack) return null
+  const discount = sumParts(readText(text), before, net, slack)?.discount
+  return discount && discount < before ? { percent: (discount / before) * 100, stated: true, gap: roundMoney(discount), target: roundMoney(before - discount) } : null
 }
 
 /** Each line's VAT to the cent, adding up to the document's: a cent of rounding goes onto the largest line that has VAT. */
@@ -88,7 +108,7 @@ export function documentDiscount(doc: {
   /** Stated in a field of the document (PlusMinus's header). */
   percent?: number | null
   text?: string
-}): { percent: number; stated: boolean; gap: number } | null {
+}): { percent: number; stated: boolean; gap: number; target?: number } | null {
   const { vat, gross } = doc
   if (vat === null || gross === null || !doc.lines.length) return null
   const net = doc.net ?? roundMoney(gross - vat)

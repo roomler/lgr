@@ -141,17 +141,17 @@ async function makeWorld(): Promise<World> {
   const made: Record<string, any> = {}
   for (const path of [PAIRED, INVOICED, EDITED, ANALYZED, NAMELESS]) made[path] = await madeFor(s, path)
   // Two contacts for one company, made by the first import for two of its spellings (by hand here).
-  made[TWICE_1] = (await Contact.create({ orgId: s, type: 'customer', companyName: 'Клиент З', taxId: '000000088' })).toObject()
+  made[TWICE_1] = (await Contact.create({ orgId: s, type: 'customer', companyName: 'Клиент З', taxNumber: '000000088' })).toObject()
   made[TWICE_2] = (await Contact.create({ orgId: s, type: 'customer', companyName: 'Клиент И', vatNumber: 'BG 000000088' })).toObject()
   await AccountingAnalytic.updateOne({ orgId: s, path: TWICE_1 }, { $set: { contactId: made[TWICE_1]._id } })
   await AccountingAnalytic.updateOne({ orgId: s, path: TWICE_2 }, { $set: { contactId: made[TWICE_2]._id } })
 
   const o: Record<string, any> = {}
   // The shop buys from this company, and typed its number with spaces.
-  o[PAIRED] = await older(s, { type: 'supplier', companyName: 'Клиент Б ООД', taxId: '000 000 022' })
+  o[PAIRED] = await older(s, { type: 'supplier', companyName: 'Клиент Б ООД', taxNumber: '000 000 022' })
   o[INVOICED] = await older(s, { type: 'customer', companyName: 'Клиент Д', vatNumber: 'BG000000055' })
   o[EDITED] = await older(s, { type: 'both', companyName: 'Клиент Е', taxNumber: '000-000-066' })
-  o[ANALYZED] = await older(s, { type: 'customer', companyName: 'Клиент Ж', taxId: '000000077' })
+  o[ANALYZED] = await older(s, { type: 'customer', companyName: 'Клиент Ж', taxNumber: '000000077' })
   o[NAMELESS] = await older(s, { type: 'supplier', companyName: 'Клиент Без' })
 
   await createTestInvoice(store._id as any, made[INVOICED]._id)
@@ -245,7 +245,7 @@ describe('the run', () => {
     expect(await linesWith(w.store, keep._id)).toHaveLength(2)
     expect(await Contact.findById(w.made[PAIRED]._id).lean()).toBeNull()
     // Found, never retyped: the shop's supplier stays a supplier.
-    expect(await Contact.findById(keep._id).lean()).toMatchObject({ type: 'supplier', taxId: '000 000 022' })
+    expect(await Contact.findById(keep._id).lean()).toMatchObject({ type: 'supplier', taxNumber: '000 000 022' })
     // What something else names is all still there.
     for (const path of [INVOICED, EDITED, ANALYZED, NAMELESS, TWICE_1, TWICE_2]) expect(await Contact.exists({ _id: w.made[path]._id })).toBeTruthy()
 

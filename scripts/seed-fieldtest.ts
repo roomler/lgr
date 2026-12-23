@@ -185,7 +185,7 @@ for (let i = 0; i < products.length; i += 1000) {
 }
 for (let i = 0; i < contacts.length; i += 1000) {
   await Contact.insertMany(contacts.slice(i, i + 1000).map(c => ({
-    _id: c._id, orgId, type: c.type, companyName: c.companyName, taxId: c.taxId, vatNumber: c.vatNumber, email: c.email,
+    _id: c._id, orgId, type: c.type, companyName: c.companyName, taxNumber: c.taxNumber, vatNumber: c.vatNumber, email: c.email,
     addresses: [{ type: 'billing', street: c.street, city: c.city, country: 'BG', isDefault: true }], isActive: true,
   })))
 }

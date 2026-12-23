@@ -47,18 +47,24 @@ function lineFinder(stored: any[]) {
   }
 }
 
-/** A stock document's item with every cost it was sent without, or why it cannot be booked. One that lacks none comes back as it is. */
+/**
+ * A stock document's item with every cost it was sent without, or why it cannot be booked. One that lacks none comes back
+ * as it is. `seesCosts`: whether the person was shown the costs. ⚠ From one who was not, a 0 on goods that come in is no
+ * cost either (#1571): Files books the stored analysis, 0 and all.
+ */
 export async function withWithheldCosts<T extends { fileId?: string; mapped?: any; extraMovements?: any[] }>(
-  orgId: string, userId: string, item: T,
+  orgId: string, userId: string, item: T, seesCosts = true,
 ): Promise<{ item: T } | { refused: DocumentRefusal }> {
-  const sent = [item.mapped, ...(item.extraMovements ?? [])]
+  const asSent = [item.mapped, ...(item.extraMovements ?? [])]
+  const sides = await Promise.all(asSent.map(async m => ({ ...m, ...await movementExternalSides(orgId, m ?? {}) })))
+  const sent = seesCosts ? asSent : asSent.map((m, i) => (Array.isArray(m?.lines)
+    ? { ...m, lines: m.lines.map((l: any) => (l?.unitCost === 0 && comesIn(sides[i], l) ? { ...l, unitCost: undefined } : l)) } : m))
   const lacks = (m: any) => m?.lines?.some?.((l: any) => l && absent(l.unitCost)) || m?.newProducts?.some?.((p: any) => p && absent(p.cost))
   if (!sent.some(lacks)) return { item }
 
   const analysis = await analysisOf(orgId, userId, item.fileId)
   const stored = [analysis?.mapped, ...(analysis?.extraMovements ?? [])]
   const filled: any[] = []
-  const sides = await Promise.all(sent.map(async m => ({ ...m, ...await movementExternalSides(orgId, m) })))
   /** Does an article the document creates come in with it? It is described on the first movement, its lines may be on the second. */
   const arrives = (name: unknown) => sent.some((m, i) => m?.lines?.some?.((l: any) => l && !l.productId && (l.sourceText === name || l.productName === name) && comesIn(sides[i], l)))
   for (const [i, m] of sent.entries()) {
@@ -67,7 +73,9 @@ export async function withWithheldCosts<T extends { fileId?: string; mapped?: an
     const lines = (m.lines ?? []).map((l: any, at: number) => {
       const s = l && find(l, at)
       if (!l || !absent(l.unitCost) || !known(s?.unitCost)) return l
-      return { ...l, unitCost: s.unitCost, ...(s.productUpdate ? { productUpdate: s.productUpdate } : {}), ...(s.priceTiers ? { priceTiers: s.priceTiers } : {}) }
+      // A 0 of the analysis says that nobody stated a price (#1571), not that what comes in costs nothing.
+      const stated = s.unitCost > 0 || !comesIn(sides[i], l)
+      return { ...l, ...(stated ? { unitCost: s.unitCost } : {}), ...(s.free ? { free: true } : {}), ...(s.productUpdate ? { productUpdate: s.productUpdate } : {}), ...(s.priceTiers ? { priceTiers: s.priceTiers } : {}) }
     })
     const newProducts = (m.newProducts ?? []).map((p: any) => {
       const s = p && absent(p.cost) ? stored[i]?.newProducts?.find((n: any) => n?.name === p.name) : null
@@ -77,14 +85,15 @@ export async function withWithheldCosts<T extends { fileId?: string; mapped?: an
     const warehouseId = m.toWarehouseId || m.fromWarehouseId
     const costs = open.some((l: any) => l.productId) && warehouseId
       ? await costsAt(orgId, String(warehouseId), open.map((l: any) => l.productId).filter(Boolean), getRepos()) : new Map<string, number>()
-    for (const l of open) l.unitCost = costs.get(String(l.productId)) ?? (comesIn(sides[i], l) ? undefined : 0)
+    // A line the document says is free is not booked at what the article costs, in silence: a person who sees costs decides.
+    for (const l of open) l.unitCost = (l.free ? undefined : costs.get(String(l.productId))) ?? (comesIn(sides[i], l) ? undefined : 0)
     for (const p of newProducts) if (p && absent(p.cost) && !arrives(p.name)) p.cost = 0
     if (lacks({ lines, newProducts })) {
       const reference = typeof item.mapped?.reference === 'string' ? item.mapped.reference : ''
       return {
         refused: {
           code: 'cost_unknown', refused: 'no_cost', ...(reference ? { reference } : {}),
-          error: `${reference || 'The document'} cannot be booked: the cost of one of its lines is not known. Analyze it again.`,
+          error: `${reference || 'The document'} cannot be booked: the cost of one of its lines is not known. Somebody whose role sees costs has to import it, or enter the article's purchase price; then analyze it again.`,
         },
       }
     }

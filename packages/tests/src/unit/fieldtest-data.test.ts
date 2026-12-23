@@ -36,9 +36,9 @@ describe('the field-test generator', () => {
 
   it('gives no contact a real company\'s tax number or a deliverable address', () => {
     const all = contacts(42, PRESETS.regal.contacts)
-    expect(all.filter(c => eikIsValid(c.taxId))).toEqual([])
+    expect(all.filter(c => eikIsValid(c.taxNumber))).toEqual([])
     expect(all.every(c => c.email.endsWith('.invalid'))).toBe(true)
-    expect(all.every(c => c.vatNumber === `BG${c.taxId}`)).toBe(true)
+    expect(all.every(c => c.vatNumber === `BG${c.taxNumber}`)).toBe(true)
     // The control: the validator accepts a correct number. 1·1 + 2·2 + … + 8·8 = 204, and 204 mod 11 = 6.
     expect(eikIsValid('123456786')).toBe(true)
     expect(eikIsValid('123456787')).toBe(false)

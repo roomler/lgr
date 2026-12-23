@@ -23,7 +23,7 @@ function blankForm(over: Partial<ContactFormState> = {}): ContactFormState {
     email: '',
     phone: '',
     mobile: '',
-    taxId: '',
+    taxNumber: '',
     taxNumber: '',
     vatNumber: '',
     registrationNumber: '',

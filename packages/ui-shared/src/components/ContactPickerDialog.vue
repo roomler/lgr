@@ -106,7 +106,6 @@ export interface PickerContact {
   lastName?: string
   type: string
   taxNumber?: string
-  taxId?: string
   vatNumber?: string
   email?: string
   phone?: string

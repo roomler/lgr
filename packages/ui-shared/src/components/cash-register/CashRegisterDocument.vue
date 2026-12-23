@@ -228,7 +228,7 @@ import { canStornoJournalRow } from '../../cash-register/storno'
 import { can } from 'config/access'
 import { accessGrant } from '../../access/useAccess'
 import { givesBack, kindColor } from '../../cash-register/journal-kind'
-import { receiptRefusalMessage } from '../../cash-register/receipt-refusal'
+import { receiptRefusalMessage, saleReceiptMessage } from '../../cash-register/receipt-refusal'
 import { printReceiptLater } from '../../cash-register/print-later'
 
 const props = defineProps<{
@@ -315,7 +315,7 @@ async function printLater() {
   printingLater.value = true
   try {
     const r = await printReceiptLater(props.orgUrl, props.id)
-    sayOfSettle(() => (r.printed ? showSuccess(t('cashRegister.receipt.printedLater')) : showSnackbar(t('pos.receiptNotPrinted', { reason: r.receiptError ?? '' }), 'error', 12000)))
+    sayOfSettle(() => (r.printed ? showSuccess(t('cashRegister.receipt.printedLater')) : showSnackbar(saleReceiptMessage(t, r.document?.row?.fiscal, r.receiptError), 'error', 12000)))
   } catch (e: any) {
     const refusal = receiptRefusalMessage(t, e, t('common.operationFailed'))
     sayOfSettle(() => showSnackbar(refusal, 'error', 12000), refusal)

@@ -3946,6 +3946,22 @@ Its review's mends (the same day), before anything calls it:
 - `MemoryHigh=` counts as a limit of the service's own, for a second API only: the size of the database's cache is read
   as before. On macOS neither figure is read, so there is no standby, and the status says so.
 
+## The requests on their way to the API are counted (2026-12-23, B52, #1283)
+
+The design's row 83: a request that found no hold just before one began reaches the API after the drain's ask found it
+with nothing in flight. `ingress.rs#Way::on_the_way` counts each request at the three dials of the API's port
+(`forward`, the tunnel's `http_stream` and `ws_stream`) from before its look at the hold until its answer begins. The
+dial gives an `OnTheWay` beside the stream; dropped, the request is out of the count, however it ended. A held request
+is not in it, and a try of the port is, for as long as it lasts. Each is kept with since when, for row 60.
+
+- The count of the hold's cap (`Way::held`, B49) is another: a request leaves it as the API's port takes the connection,
+  before anything is sent.
+- Nothing reads it yet but the status (`onTheWay`: how many, and how long the longest is) and the tests.
+- A request whose client goes leaves the count at once, though the API may run it still, or not have read it yet. Bun's
+  `pendingRequests` forgets it too, so the drain needs a count the API keeps of its own handlers.
+- In the tunnel the credit for a body's piece is sent by an arm of its own (`http_stream`, `owed`): awaited in place, a
+  full queue kept an answered request in the count, and its answer unread.
+
 ## The graceful stop waits for its handlers (2026-12-23, B52, #1283)
 
 The stop waited for Bun's `pendingRequests`, which forgets a request as its client's connection closes, though the

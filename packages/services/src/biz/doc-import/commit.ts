@@ -7,6 +7,8 @@
  * collected per-item errors into an array nothing ever read.
  */
 import { movementWarehouseRefusal } from 'config/movement-warehouses'
+import { seesCosts } from 'config/access'
+import { grantOf } from '../access/evaluate.js'
 import { movementExternalSides } from '../external-warehouses.js'
 import { File as FileModel } from 'db/models'
 import { persistInvoiceDraft, persistCashSale, convertDraftInvoice } from './persist.js'
@@ -249,7 +251,7 @@ export async function commitDocuments(
       if (dup) { out.push(dup); continue }
       if (target === 'movement') {
         // #1536: what the role was not shown of the analysis it sends back.
-        const whole = await withWithheldCosts(orgId, userId, item)
+        const whole = await withWithheldCosts(orgId, userId, item, typeof by === 'string' || seesCosts(grantOf(by)))
         if ('refused' in whole) { out.push({ fileId: item.fileId, ok: false, ...whole.refused }); continue }
         item = whole.item
       } else {

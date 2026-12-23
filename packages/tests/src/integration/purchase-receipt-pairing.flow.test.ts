@@ -41,10 +41,10 @@ beforeAll(async () => {
   }
   await Org.updateMany({ _id: { $in: [home._id, store._id] } }, { $set: { 'settings.accounting.books': split } })
 
-  const supplier = await createTestContact(home._id, { type: 'supplier', companyName: 'ТЕСТ ДОСТАВЧИК ООД', taxId: '999000191', vatNumber: 'BG999000191' } as any)
-  const storeSupplier = await createTestContact(store._id, { type: 'supplier', companyName: 'ТЕСТ ДОСТАВЧИК ООД', taxId: '999000191' } as any)
-  const customer = await createTestContact(store._id, { type: 'customer', companyName: 'ТЕСТ КЛИЕНТ', taxId: '999000205' } as any)
-  const ownStore = await createTestContact(store._id, { type: 'supplier', companyName: 'ДОМ ЕООД', taxId: '999000999' } as any)
+  const supplier = await createTestContact(home._id, { type: 'supplier', companyName: 'ТЕСТ ДОСТАВЧИК ООД', taxNumber: '999000191', vatNumber: 'BG999000191' } as any)
+  const storeSupplier = await createTestContact(store._id, { type: 'supplier', companyName: 'ТЕСТ ДОСТАВЧИК ООД', taxNumber: '999000191' } as any)
+  const customer = await createTestContact(store._id, { type: 'customer', companyName: 'ТЕСТ КЛИЕНТ', taxNumber: '999000205' } as any)
+  const ownStore = await createTestContact(store._id, { type: 'supplier', companyName: 'ДОМ ЕООД', taxNumber: '999000999' } as any)
   const sale = await createTestInvoice(store._id, customer._id, { status: 'voided', invoiceNumber: 'INV-T1', issueDate: day('2026-09-12') } as any)
 
   // One to one, in the home.

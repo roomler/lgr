@@ -97,7 +97,7 @@ export async function resumeUnsent(doc: any, context: () => Promise<RegisterCont
   } catch (e: unknown) {
     if (e instanceof RegisterRefusal && e.body.zOwed) throw new RegisterRefusal(409, e.body.zOwed as Record<string, unknown>)
     // Said for a till that holds a key; a person at the journal holds none.
-    if (e instanceof RegisterRefusal && e.body.code === 'idempotency_in_progress') throw notNow({ code: e.body.reason === 'receipt_not_sent' ? e.body.why : 'sale_in_progress' })
+    if (e instanceof RegisterRefusal && e.body.code === 'idempotency_in_progress') throw notNow({ code: e.body.reason === 'receipt_not_sent' ? e.body.why : 'sale_in_progress', waits: e.body.waits })
     throw e
   }
 }
@@ -172,7 +172,7 @@ export async function printUnsent(c: RegisterContext, id: unknown): Promise<{ do
   } catch (e: any) {
     // Its turn never came: the device is busy, owes a Z that did not print, or its till is updating.
     if (e?.zOwed && e.refusal) throw new RegisterRefusal(409, { ...e.refusal, message: e.message })
-    if (e?.code === 'device_busy') throw notNow({ code: e.reason === 'till_updating' ? 'till_updating' : e.code, message: e.message })
+    if (e?.code === 'device_busy') throw notNow({ code: e.reason === 'till_updating' ? 'till_updating' : e.code, message: e.message, waits: e.waits })
     throw e
   }
 }
