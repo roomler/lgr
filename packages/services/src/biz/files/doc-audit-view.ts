@@ -28,7 +28,7 @@ export async function filesAuditFor<T extends { auditLogs: Entry[] }>(user: Impo
   if (grantOf(user).all || (movements && sales && quotes && bills)) return page
 
   const ids = page.auditLogs.filter(e => e.entityType === 'DocFile' && e.changes?.some(c => NAMES.has(String(c.field)))).map(e => String(e.entityId))
-  const files: any[] = await DocFile.find({ orgId, _id: { $in: [...new Set(ids)].filter(id => mongoose.isValidObjectId(id)) } } as any)
+  const files: any[] = await DocFile.find({ orgId, _id: { $in: [...new Set(ids)].filter(id => mongoose.isValidObjectId(id)) } })
     .select('analysis.target analysis.direction analysis.mapped.type analysis.mapped.direction').lean()
   const analyses = new Map(files.map(f => [String(f._id), f.analysis]))
   /** The kind the file's own analysis says it is; one that is gone says nothing, and is told to nobody but who reads all. */

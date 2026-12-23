@@ -254,7 +254,7 @@ export async function commitDocuments(
         item = whole.item
       } else {
         // #1556: a reservation is used up by a sales invoice alone, and no further than it reserves, as `POST /invoices` has it.
-        const misfit = await validateReservationLineRefs(orgId, item.mapped as any)
+        const misfit = await validateReservationLineRefs(orgId, item.mapped as MappedInvoice)
         if (misfit) { out.push({ fileId: item.fileId, ok: false, error: misfit }); continue }
       }
       // #484: the contact the analysis only described, created or filled now, before the document names it.
