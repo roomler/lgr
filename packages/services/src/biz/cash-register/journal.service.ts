@@ -17,6 +17,9 @@ import { Contact, Invoice, POSSession, StockMovement, User, Warehouse } from 'db
 import { localDayWindow, BULGARIAN_TIME_ZONE } from '../local-day.js'
 import { LEASE_MS } from '../hot-path-key.js'
 import { saleInDoubt } from './in-doubt.js'
+import { neverSent } from './unsent-sale.js'
+import { atWork, withoutReceipt } from './print-later.js'
+import { isPendingNumber } from './pending-number.js'
 import { saleLines } from './storno-lines.js'
 import { PAYMENT_RECEIPT, PAYMENT_STORNO, TILL_DOCUMENT_TYPES } from './pos-union.js'
 import { documentLineAmounts } from 'config/line-amounts'
@@ -107,6 +110,10 @@ export interface JournalRow {
     numberTyped?: boolean
     /** A fiscal receipt that stands printed with no number from the device: a person can bring it off the slip. */
     numberMissing?: boolean
+    /** #1553: a sale nothing was ever sent of to the printer: no receipt, and nobody has to look at the device. */
+    notSent?: boolean
+    /** #1553: its session is open, so its receipt can be printed: by this cashier, whose session it is, or who may settle. */
+    printableBy?: string
   }
   stock: JournalStock
   reference?: string
@@ -234,7 +241,7 @@ function documentMatch(q: JournalQuery, invoiced: any[] | null, productIds: stri
 
 function documentStatus(doc: any): JournalStatus {
   if (doc.status === 'voided') return 'voided'
-  if (doc.register?.fiscal?.inDoubt || saleInDoubt(doc)) return 'inDoubt'
+  if (doc.register?.fiscal?.inDoubt || (saleInDoubt(doc) && !neverSent(doc))) return 'inDoubt'
   if (doc.register?.stornoState === 'full') return 'stornoed'
   if (doc.register?.stornoState === 'partial') return 'partial'
   return 'completed'
@@ -256,7 +263,7 @@ function fromDocument(doc: any, moved: Set<string>): JournalRow {
   return {
     id,
     store: 'invoice',
-    number: doc.invoiceNumber,
+    number: isPendingNumber(doc.invoiceNumber) ? '' : doc.invoiceNumber,
     kind: kindOf(doc),
     origin,
     status: documentStatus(doc),
@@ -282,7 +289,9 @@ function fromDocument(doc: any, moved: Set<string>): JournalRow {
       ...(reg.fiscalReceiptNumber ? { receiptNumber: reg.fiscalReceiptNumber } : {}),
       ...(reg.fiscalDeviceNumber ? { deviceNumber: reg.fiscalDeviceNumber } : {}),
       ...(reg.printedAt ? { printedAt: new Date(reg.printedAt).toISOString() } : {}),
-      ...(reg.fiscal?.inDoubt || saleInDoubt(doc) ? { inDoubt: true } : {}),
+      ...(reg.fiscal?.inDoubt || (saleInDoubt(doc) && !neverSent(doc)) ? { inDoubt: true } : {}),
+      // #1553: proved, so nobody is asked: no receipt, nothing was sent.
+      ...(withoutReceipt(doc) && !atWork(doc) ? { notSent: true } : {}),
       ...(reg.settled?.receiptNumber ? { numberTyped: true } : {}),
       ...(doc.type === PAYMENT_RECEIPT && reg.fiscal?.mode !== 'text' && reg.fiscal?.state === 'printed' && !reg.fiscalReceiptNumber ? { numberMissing: true } : {}),
     },
@@ -310,7 +319,7 @@ async function hydrate(orgId: string, rows: JournalRow[]): Promise<void> {
     Contact.find({ _id: { $in: ids('contactId') }, orgId: oid(orgId) }, { companyName: 1, firstName: 1, lastName: 1, email: 1 }).lean().exec(),
     User.find({ _id: { $in: ids('cashierId') }, orgId: oid(orgId) }, { firstName: 1, lastName: 1, username: 1 }).lean().exec(),
     Warehouse.find({ _id: { $in: ids('warehouseId') }, orgId: oid(orgId) }, { name: 1 }).lean().exec(),
-    POSSession.find({ _id: { $in: ids('sessionId') }, orgId: oid(orgId) }, { sessionNumber: 1 }).lean().exec(),
+    POSSession.find({ _id: { $in: ids('sessionId') }, orgId: oid(orgId) }, { sessionNumber: 1, status: 1, cashierId: 1 }).lean().exec(),
   ])
   const name = (list: any[], f: (x: any) => string) => new Map(list.map((x: any) => [String(x._id), f(x)]))
   const contactName = name(contacts, c => c.companyName || `${c.firstName || ''} ${c.lastName || ''}`.trim())
@@ -318,6 +327,7 @@ async function hydrate(orgId: string, rows: JournalRow[]): Promise<void> {
   const userName = name(users, u => `${u.firstName || ''} ${u.lastName || ''}`.trim() || u.username || '')
   const warehouseName = name(warehouses, w => w.name || '')
   const sessionNumber = name(sessions, s => s.sessionNumber || '')
+  const openTill = name(sessions.filter((s: any) => s.status === 'open'), s => String(s.cashierId))
   for (const r of rows) {
     if (r.contactId) {
       r.contactName = contactName.get(r.contactId) || ''
@@ -326,6 +336,7 @@ async function hydrate(orgId: string, rows: JournalRow[]): Promise<void> {
     if (r.cashierId) r.cashierName = userName.get(r.cashierId) || ''
     if (r.warehouseId) r.warehouseName = warehouseName.get(r.warehouseId) || ''
     if (r.sessionId) r.sessionNumber = sessionNumber.get(r.sessionId) || ''
+    if (r.fiscal.notSent && r.sessionId && openTill.has(r.sessionId)) r.fiscal.printableBy = openTill.get(r.sessionId)
   }
 
   // #171: the invoices issued for a cash sale, read back from them (the link lives only on them).

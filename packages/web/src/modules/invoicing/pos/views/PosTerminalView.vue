@@ -62,6 +62,15 @@
         </div>
       </div>
 
+      <!-- #1553: what a reload lost: a sale of this session nothing was sent of. It holds nothing under it. With the
+           basket still here its own button prints it, so it is not said twice. -->
+      <template v-if="!answerLost">
+        <UnsentSales :sales="unsent" :org-url="orgUrl()" text="cashRegister.receipt.unsentAtTill" @done="lookUnsent" />
+        <v-alert v-for="s in unsentRunning" :key="s.id" type="info" variant="tonal" density="compact" class="mb-3" data-testid="unsent-running">
+          {{ $t('cashRegister.receipt.unsentRunning', { total: fmt(s.total), time: saleTime(s) }) }}
+        </v-alert>
+      </template>
+
       <!-- FR-21.29: the catalog, the cart and the totals are the one RegisterTerminal the back
            office sells through too; the till hands in its last sale and its payment. -->
       <RegisterTerminal
@@ -230,7 +239,7 @@ import { lineRoundingOf } from 'config/line-rounding'
 import { useInvoiceLineColumns } from 'ui-shared/composables/useInvoiceLineColumns'
 import { tillSaleBody, type TillCartLine } from '../till-sale'
 import { useAppStore } from '../../store/app.store'
-import { listPosSessions, openPosSession, ringUpSale, type PosSaleAnswer, type PosSaleBody } from '../../api/pos'
+import { listPosSessions, openPosSession, ringUpSale, type PosSaleAnswer, type PosSaleBody, type UnsentSale } from '../../api/pos'
 import { listFiscalDevices, recordFiscalDeviceStatus } from '../../api/fiscal-devices'
 import { listWarehouses } from '../../api/warehouses'
 import { createIdempotentAction, isOutcomeUnknown } from 'ui-shared/composables/idempotency'
@@ -244,6 +253,8 @@ import { useAccess } from 'ui-shared/access/useAccess'
 import RegisterTerminal from 'ui-shared/components/cash-register/RegisterTerminal.vue'
 import { fetchPriceOptions, priceOptionLabel, type PriceOption } from 'ui-shared/composables/usePriceOptions'
 import CloseSessionDialog from '../components/CloseSessionDialog.vue'
+import UnsentSales from '../components/UnsentSales.vue'
+import { saleTimeOf } from '../components/unsent-sales'
 import { receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
 import { saleHoldOfPage } from 'ui-shared/cash-register/till-word'
 import { useTillWordHold } from 'ui-shared/cash-register/use-till-word-hold'
@@ -542,8 +553,28 @@ async function cancelDeviceChoice() {
 async function fetchSessions() {
   try {
     const cashierId = appStore.user?.id || jwtUserId()
-    sessions.value = (await listPosSessions({ size: 10, sortBy: 'openedAt', sortOrder: 'desc', ...(cashierId ? { cashierId } : {}) })).sessions
+    const found = await listPosSessions({ size: 10, sortBy: 'openedAt', sortOrder: 'desc', unsent: 'true', ...(cashierId ? { cashierId } : {}) })
+    sessions.value = found.sessions
+    takeUnsent(found.unsentSales)
   } catch { sessions.value = [] }
+}
+
+// #1553: the sales of the open session nothing was sent of to the printer. They come with the sessions, so the page asks
+// nothing more. A sale younger than its lease may still be running: only then does the page look again, until it is known.
+const unsent = ref<UnsentSale[]>([])
+const unsentRunning = computed(() => (selling.value ? [] : unsent.value.filter(s => s.running)))
+const saleTime = (s: UnsentSale) => saleTimeOf(s, locale.value)
+let unsentTimer: ReturnType<typeof setTimeout> | undefined
+function takeUnsent(found: UnsentSale[] | undefined) {
+  unsent.value = found ?? []
+  clearTimeout(unsentTimer)
+  if (unsent.value.some(s => s.running)) unsentTimer = setTimeout(lookUnsent, 10_000)
+}
+async function lookUnsent() {
+  const cashierId = appStore.user?.id || jwtUserId()
+  try {
+    takeUnsent((await listPosSessions({ status: 'open', size: 10, unsent: 'true', ...(cashierId ? { cashierId } : {}) })).unsentSales)
+  } catch { takeUnsent(unsent.value) }
 }
 
 async function fetchWarehouses() {
@@ -655,6 +686,7 @@ async function completeSale() {
     ].filter(Boolean) as string[]
     const txn = data.transaction
     const receipt = receiptOutcome(txn, data.receiptError)
+    if (data.receiptError) void lookUnsent()
     lastSale.value = {
       number: txn.transactionNumber || '',
       total: txn.total ?? body.total,
@@ -779,5 +811,6 @@ onUnmounted(() => {
   window.removeEventListener('beforeunload', askBeforeUnload)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   clearInterval(connectedElsewhereTimer)
+  clearTimeout(unsentTimer)
 })
 </script>

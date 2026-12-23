@@ -56,7 +56,7 @@ import { deviceTotals } from './receipt-lines.js'
 import { movementLineValue } from '../line-rounding.js'
 import { PENDING_NUMBER, isPendingNumber } from './pending-number.js'
 import { datedAsItPrints, isMoneyDocument, numberDayOf } from './dated-as-it-prints.js'
-import { NOTHING_SENT, leaveUnsent, neverSent } from './unsent-sale.js'
+import { NOTHING_SENT, keepUnsent, leaveUnsent, neverSent, stillUnprinted } from './unsent-sale.js'
 import { givesWayToOwedZ, notStarted, numberInTurn } from './owed-z-sale.js'
 
 export { PENDING_NUMBER, isPendingNumber }
@@ -485,7 +485,7 @@ export async function asFiscal(c: RegisterContext, printer: RegisterPrinter, doc
  * ⚠ A status that cannot be read is never "not fiscalized". It takes the path of a device that went away: a fiscal sale
  * with its УНП, as one whose print cannot reach the device has, not printed, and its money stands.
  */
-async function decideSaleMode(c: RegisterContext, printer: RegisterPrinter, doc: any): Promise<any> {
+export async function decideSaleMode(c: RegisterContext, printer: RegisterPrinter, doc: any): Promise<any> {
   const fiscal = doc.register?.fiscal
   if (fiscal?.attemptedAt && fiscal.mode !== 'text') return doc
   const notPrinted = (receiptError: string) => setRegister(doc._id, { 'fiscal.state': 'failed', 'fiscal.error': receiptError, receiptError })
@@ -747,17 +747,17 @@ export async function giveWayToTheClose(doc: any): Promise<never> {
  * it. So a sale looks at its session once it is written, as the close looks at the session's documents once
  * it has claimed it: one of the two sees the other. Read as open, the close finds this sale and refuses; read as
  * not open, this sale gives way. It looks here first, with no number or УНП yet on a keyed sale, and again
- * in its turn on the device. `finishing`: a sale whose request died is no new sale, and its money stands (D-4). `resumed`: its keyed retry.
+ * in its turn on the device. `finishing`: a sale whose request died is no new sale, and its money stands (D-4). `resumed`: its keyed retry. `kept`: by a person with no basket (`print-later.ts`), so nothing removes it.
  */
-export async function runSaleSteps(c: RegisterContext, id: string, opts: { finishing?: boolean; resumed?: boolean } = {}): Promise<any> {
+export async function runSaleSteps(c: RegisterContext, id: string, opts: { finishing?: boolean; resumed?: boolean; kept?: boolean } = {}): Promise<any> {
   let doc: any = await Invoice.findOne({ _id: oid(id), orgId: oid(c.orgId) }).lean().exec()
   if (!doc) throw new RegisterRefusal(404, { message: 'Cash-register document not found' })
-  if (!opts.finishing && notStarted(doc) && !(await sessionIsOpen(doc))) await giveWayToTheClose(doc)
+  if (!opts.finishing && notStarted(doc) && !(await sessionIsOpen(doc))) await (opts.kept ? keepUnsent : giveWayToTheClose)(doc)
 
   if (isPendingNumber(doc.invoiceNumber) && !numbersAfterStock(doc)) {
     const numbered = await numberPending(c.orgId, doc)
     if (!numbered) {
-      await rollBack(doc)
+      await (opts.kept ? keepUnsent : rollBack)(doc)
       throw new RegisterRefusal(409, { message: 'Could not allocate the cash-register number after 3 attempts' })
     }
     doc = numbered
@@ -769,10 +769,10 @@ export async function runSaleSteps(c: RegisterContext, id: string, opts: { finis
     const printer = c.printer
     doc = printer
       ? await printInTurn(printer, doc, async (fresh) => {
-        if (notStarted(fresh) && !(await sessionIsOpen(fresh))) await giveWayToTheClose(fresh)
+        if (notStarted(fresh) && !(await sessionIsOpen(fresh))) await (opts.kept ? keepUnsent : giveWayToTheClose)(fresh)
         const decided = await decideSaleMode(c, printer, fresh)
         return decided.register?.fiscal?.state === 'pending' ? printSaleStep(c, decided) : decided
-      }, { refuseOwedZ: true, resumed: opts.resumed })
+      }, { refuseOwedZ: opts.kept ? undefined : true, resumed: opts.resumed })
       : await printSaleStep(c, doc)
   }
 
@@ -1173,7 +1173,7 @@ export async function claimForStorno(original: any, stornoId: ObjectId, plan: St
   const fits: any = fitsBudget(printedByRate(original), plan.want)
   return Invoice.findOneAndUpdate(
     {
-      _id: original._id, orgId: original.orgId, type: 'cash_sale', status: 'paid', 'register.stornoState': { $ne: 'full' },
+      _id: original._id, orgId: original.orgId, type: 'cash_sale', status: 'paid', 'register.stornoState': { $ne: 'full' }, ...stillUnprinted(original),
       $expr: { $and: [...fits.$expr.$and, ...asPlanRead(plan.read)] },
     },
     {

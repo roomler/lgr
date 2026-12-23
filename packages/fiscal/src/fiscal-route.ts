@@ -237,6 +237,9 @@ export const deviceFromSettledDocument: FiscalResolver = async ({ params }) => {
   return device && device.isActive !== false ? { orgId: params.orgId, deviceId: String(device._id), deviceNumber: String(device.deviceNumber) } : null
 }
 
+/** #1553: a sale nothing was sent of prints on its own device; one with no fiscal device on it, on its session's. */
+export const deviceFromUnsentSale: FiscalResolver = async ctx => (await deviceFromSettledDocument(ctx)) ?? deviceFromJournalDocument(ctx)
+
 /**
  * `POST /invoices`: a back-office cash sale joins its author's open session (FR-21.31) and prints
  * on that session's device. The device follows from the author, not from the path, which is why

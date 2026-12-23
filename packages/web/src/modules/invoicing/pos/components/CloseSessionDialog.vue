@@ -66,15 +66,10 @@
             >
               {{ $t('pos.close.deadSales', { numbers: deadSales }) }}
             </v-alert>
-            <v-alert
-              v-if="deadSalesUnsent"
-              type="warning"
-              variant="tonal"
-              density="compact"
-              class="mb-3"
-              data-testid="close-dead-sales-unsent"
-            >
-              {{ $t('pos.close.deadSalesUnsent', { numbers: deadSalesUnsent }) }}
+            <!-- #1553: printed before the close or never; what is counted stays as the operator typed it. -->
+            <UnsentSales :sales="preview?.unsentSales ?? []" :org-url="orgUrl()" text="pos.close.deadSalesUnsent" data-testid="close-dead-sales-unsent" @done="refreshUnsent" />
+            <v-alert v-if="deadSalesUnsent" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="close-dead-sales-no-receipt">
+              {{ deadSalesUnsent }}: {{ $t('cashRegister.receipt.notSentClosed') }}
             </v-alert>
             <v-alert
               v-if="deadSalesBooked"
@@ -270,6 +265,7 @@ import { createIdempotentAction, isOutcomeUnknown } from 'ui-shared/composables/
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { receiptRefusalMessage, sessionReportError, zOwedMessage } from 'ui-shared/cash-register/receipt-refusal'
 import { useAppStore } from '../../store/app.store'
+import UnsentSales from './UnsentSales.vue'
 import SessionReportCard, { type SessionReportData } from './SessionReportCard.vue'
 
 /**
@@ -369,11 +365,16 @@ function diffClass(method: string): string {
 }
 
 const unfinishedReceipts = computed(() => (preview.value?.unfinishedReceipts ?? []).map((r: any) => r.number ?? r.invoice ?? r.id).join(', '))
+const orgUrl = () => `/org/${appStore.currentOrg?.id}`
 const namesOf = (sales: any[]) => sales.map((s: any) => s.number ?? s.id).join(', ')
 const deadSales = computed(() => namesOf((preview.value?.deadSales ?? []).filter((s: any) => s.settles)))
 const deadSalesBooked = computed(() => namesOf((preview.value?.deadSales ?? []).filter((s: any) => !s.settles && !s.notSent)))
-/** #1553: nothing of these was ever sent to the printer: they have no receipt, and the close prints none. */
-const deadSalesUnsent = computed(() => namesOf((preview.value?.deadSales ?? []).filter((s: any) => s.notSent)))
+/** #1553: nothing of these was sent either, and their session is past `open`: they cannot be printed, only said. */
+const deadSalesUnsent = computed(() => namesOf((preview.value?.deadSales ?? []).filter((s: any) => s.notSent && !preview.value?.unsentSales?.some(u => u.id === s.id))))
+/** #1553: after a print. The money was counted before it, so what the operator typed and ticked stays. */
+async function refreshUnsent() {
+  try { preview.value = await getClosePreview(props.sessionId) } catch { /* what it showed stands; the close looks again */ }
+}
 const deadDocuments = computed(() => (preview.value?.deadDocuments ?? []).map((r: any) => r.number ?? r.invoice ?? r.id).join(', '))
 /** The Device reports menu's words (`GET …/device-report`): the device records only fiscal receipts. */
 const textNotOnDevice = computed(() => {

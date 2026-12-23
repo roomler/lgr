@@ -326,6 +326,8 @@ export const EXACT_WRITES: ReadonlyMap<string, AccessRule> = new Map([
   // FR-21.18, FR-23: the journal's storno and its settle. The route also requires a storno role.
   ['POST cash-register/documents/:id/storno', any('till.sell', 'sales-docs.edit')],
   ['POST cash-register/documents/:id/settle', any('till.sell', 'sales-docs.edit')],
+  // #1553: the receipt of a sale nothing was sent of: its cashier's own session, else the settle's right (`print-later.ts`).
+  ['POST cash-register/documents/:id/print-receipt', any('till.sell', 'sales-docs.edit')],
   // #1286: the sale page's word about what it holds, said by whoever sells or reverses a sale (the storno's right).
   // It writes no document: the hub keeps it 90 s on the till's row.
   ['POST trade/pos/till-word', any('till.sell', 'sales-docs.edit')],

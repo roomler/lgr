@@ -1417,3 +1417,22 @@ nothing was ever sent of, and its storno waited for a person to look at a device
 - A payment's receipt and a storno need none of it: with nothing sent they are voided and what they held goes back, so
   the next press makes a new one.
 - Tests: `integration/unsent-sale.flow.test.ts`.
+
+### Part B: its receipt printed later, and who is told (2026-12-23, #1553)
+
+- **Printed later** (`services/biz/cash-register/print-later.ts`, the door in `api/src/invoicing/lib/print-later.ts`): the
+  cashier for a sale of their own open session, anybody else with `cash-sales.settle`. ⚠ RULED: only while the sale's own
+  session is open. Four sales of regal-pz (9, 15 and 21 December, `failed`, no `attemptedAt`, sessions closed) get no button.
+- A `pending` one resumes as its keyed retry does, with `kept`: an owed Z, a session that began to close or a number that
+  cannot be drawn leaves it `pending`, where a retry with a basket removes it. A finished `failed` one is claimed inside the
+  device's turn (`pending`, a lease), so two presses print one receipt; what stops it before its first command puts it back.
+- It prints on the sale's own device only, never "without a printer" whatever the org's switch, and the УНП and the receipt
+  name who sold. The audit entry `print_receipt` names who pressed.
+- ⚠ A storno that read the sale as never printed claims it only while it still is (`stillUnprinted`): printed in between,
+  the storno would have printed none (#281).
+- **Cash Register Sales** says "no receipt, nothing was sent", not "in doubt" (`fiscal.notSent`, `fiscal.printableBy`), and
+  no `~pending:` as a number. **The close** offers the print and looks again. **The till** gets such sales with its list of
+  sessions (`?unsent=true`), so a page load asks nothing more; only while one may still be running does it look again,
+  every 10 s. **The digest** has a section `receipts`: sales without a receipt, and apart from them those in doubt; it is
+  absent on a day with neither, and has no switch.
+- Tests: `integration/print-later.flow.test.ts`, `daily-digest.flow.test.ts`, `e2e/tests/print-later.spec.ts`.

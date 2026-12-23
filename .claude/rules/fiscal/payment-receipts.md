@@ -158,6 +158,11 @@ invoice still due until the courier pays).
   to print. ⚠ That 409 is `idempotency_in_progress` (`reason: receipt_not_sent`): a till drops its key on any other
   code, and its next press sells the basket twice. What ends it without printing (the close, a storno) writes `failed`,
   never `unknown`. One with `attemptedAt` is `printOnce`'s, and none of this prints it.
+- ⚠ **A person prints such a receipt later only while the sale's own session is open** (#1553, ruled 2026-12-23:
+  `print-later.ts`, `POST cash-register/documents/:id/print-receipt`): after the close it would stand in another day's Z, so
+  no screen offers it. `withoutReceipt` is the one test of which sale, `WITHOUT_RECEIPT` the same as a filter: change both.
+  A `pending` one takes its retry's path with `kept` (nothing that refuses it removes it: there is no basket); a finished
+  `failed` one is claimed in the device's turn and only its receipt runs. The УНП names who sold, the trail who pressed.
 
 - ⚠ **A sale whose request died is finished before anything reads its session's figures or reverses it**
   (`saleProgress`, `finishDeadSale`), printing nothing: the rows count it and its session does not. Dead means no

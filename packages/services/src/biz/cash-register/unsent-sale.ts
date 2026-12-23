@@ -8,7 +8,7 @@
  * Out of `register.service.ts`, which is on the large-files list (FR-32.26).
  */
 import { Invoice } from 'db/models'
-import { RegisterRefusal, runSaleSteps, settleKeyedDocument, type RegisterContext } from './register.service.js'
+import { RegisterRefusal, SESSION_CLOSING, runSaleSteps, settleKeyedDocument, type RegisterContext } from './register.service.js'
 
 /** What stands on a sale finished with nothing sent (its close, its storno, a shop that sells without a printer). */
 export const NOTHING_SENT = 'The sale stopped before anything was sent to the fiscal printer, so its receipt was not printed.'
@@ -16,6 +16,14 @@ export const NOTHING_SENT = 'The sale stopped before anything was sent to the fi
 /** Nothing of this sale was ever sent to a printer, and nothing has decided that it will not be. */
 export function neverSent(doc: any): boolean {
   return doc?.type === 'cash_sale' && doc.register?.fiscal?.state === 'pending' && !doc.register.fiscal.attemptedAt
+}
+
+/**
+ * What a storno's claim asks of a sale it read as never printed: printed since (`print-later.ts`), its storno, decided from
+ * the old reading, would print none, and the refund would leave with nothing on the device (#281).
+ */
+export function stillUnprinted(original: any): Record<string, unknown> {
+  return original?.register?.fiscal?.state === 'failed' ? { 'register.fiscal.state': 'failed' } : {}
 }
 
 /** Why it cannot print now, by the code its door or its turn refused with: a door's own words say that nothing was written. */
@@ -45,19 +53,31 @@ export function receiptNotSent(refused: { code?: unknown; message?: unknown }): 
  * back office reads the document as finished (`settleCreate`).
  */
 export async function leaveUnsent(doc: any, e: any): Promise<RegisterRefusal> {
+  await lapse(doc)
+  const refusal = receiptNotSent({ code: e?.reason === 'till_updating' ? 'till_updating' : e?.code, message: e?.message })
+  if (e?.zOwed && e.refusal) refusal.body.zOwed = { ...e.refusal, message: e.message }
+  return refusal
+}
+
+/** One a person prints later (`print-later.ts`), whose session stopped taking anything: it stays, and is never removed. */
+export async function keepUnsent(doc: any): Promise<never> {
+  await lapse(doc)
+  throw new RegisterRefusal(409, { ...SESSION_CLOSING })
+}
+
+async function lapse(doc: any): Promise<void> {
   await Invoice.updateOne(
     { _id: doc._id, completedAt: { $exists: false }, 'register.fiscal.state': 'pending', 'register.fiscal.attemptedAt': null },
     { $set: { leaseUntil: new Date(Date.now() - 1) } },
   ).exec()
-  return receiptNotSent({ code: e?.reason === 'till_updating' ? 'till_updating' : e?.code, message: e?.message })
 }
 
 /**
  * The keyed retry of a sale (`settleKeyedDocument`). One nothing was sent of asks the `door` a new sale asks first, and
  * only then takes its lease: refused there, it is told so and stays as it was, for the next retry to print.
  */
-export function resumeKeyedSale(existing: any, hash: string, context: () => Promise<RegisterContext>, door: (c: RegisterContext) => Promise<void>): Promise<any> {
-  return settleKeyedDocument(existing, hash, context, (c, id) => runSaleSteps(c, id, { resumed: true }), async doc => {
+export function resumeKeyedSale(existing: any, hash: string, context: () => Promise<RegisterContext>, door: (c: RegisterContext) => Promise<void>, run = (c: RegisterContext, id: string) => runSaleSteps(c, id, { resumed: true })): Promise<any> {
+  return settleKeyedDocument(existing, hash, context, run, async doc => {
     if (!neverSent(doc)) return undefined
     // Somebody is at it now: its answer is waited for, like any document's.
     if (doc.leaseUntil && new Date(doc.leaseUntil).getTime() >= Date.now()) return 'wait'

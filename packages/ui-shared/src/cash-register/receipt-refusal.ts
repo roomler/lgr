@@ -80,7 +80,7 @@ const Z_OWED_KEYS: Record<string, string> = {
 }
 
 /** A refusal's message key, or null when it is none of the receipt's and the server's text will do. */
-export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; note?: boolean; zOnDevice?: boolean; gateOff?: boolean; elsewhere?: boolean; owedZ?: boolean; receipts?: unknown[]; waiting?: unknown[] } | null | undefined): string | null {
+export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; why?: string; note?: boolean; zOnDevice?: boolean; gateOff?: boolean; elsewhere?: boolean; owedZ?: boolean; receipts?: unknown[]; waiting?: unknown[] } | null | undefined): string | null {
   switch (data?.code) {
     case 'fiscal_device_not_connected':
       if (data.noSession) return 'cashRegister.receipt.noSession'
@@ -108,6 +108,11 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'sale_in_progress': return 'cashRegister.receipt.saleInProgress'
     // #1553: a sale whose receipt is still to be sent: its button again prints it, and sells nothing twice.
     case 'idempotency_in_progress': return data.reason === 'receipt_not_sent' ? 'cashRegister.receipt.notSentYet' : null
+    // Part B: the receipt of a sale nothing was sent of, printed later. `why` is for a log: each asks for the same press again.
+    case 'receipt_not_now': return data.why === 'sale_in_progress' ? 'cashRegister.receipt.saleInProgress' : 'cashRegister.receipt.printNotNow'
+    case 'receipt_not_waiting': return 'cashRegister.receipt.printNotWaiting'
+    case 'receipt_session_closed': return 'cashRegister.receipt.printSessionClosed'
+    case 'receipt_not_yours': return 'cashRegister.receipt.printNotYours'
     case 'session_closing': return 'cashRegister.receipt.sessionClosing'
     case 'receipt_number_required': return 'cashRegister.receipt.numberRequired'
     case 'receipt_number_taken': return 'cashRegister.receipt.numberTaken'

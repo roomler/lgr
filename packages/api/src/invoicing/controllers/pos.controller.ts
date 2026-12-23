@@ -15,6 +15,7 @@ import {
   RegisterRefusal, SESSION_CLOSING, insertRegisterDocument, isPendingNumber, runSaleSteps, tillSaleDocument,
 } from 'services/biz/cash-register/register.service'
 import { neverSent, resumeKeyedSale } from 'services/biz/cash-register/unsent-sale'
+import { unsentSales } from 'services/biz/cash-register/print-later'
 import { saleInDoubt, saleProgress } from 'services/biz/cash-register/in-doubt'
 import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { buildSessionReport, reportErrorCode, reportErrorRef, type SessionReport } from 'services/biz/cash-register/session-report'
@@ -340,7 +341,9 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
     const sortOrder = (query.sortOrder as string) === 'asc' ? 1 : -1
 
     const result = await r.posSessions.findAll(filter, { page, size, sort: { [sortBy]: sortOrder } })
-    return { sessions: result.items, ...result }
+    // #1553: the till asks with its sessions, so that a page that lost its basket shows the sale nothing was sent of.
+    const open = query.unsent === 'true' ? result.items.filter((s: any) => s.status === 'open').map((s: any) => s.id) : null
+    return { sessions: result.items, ...result, ...(open ? { unsentSales: await unsentSales(orgId, open) } : {}) }
   }, { isSignIn: true })
   .get('/session/:id', async ({ params: { orgId, id }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
@@ -403,6 +406,8 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       openSessionsOnWarehouse: openOnWarehouse,
       unfinishedReceipts: unfinishedRefusal(unfinished.filter(doc => !finishes.has(String(doc._id)))).receipts,
       deadSales: dead.map(doc => ({ id: String(doc._id), number: isPendingNumber(doc.invoiceNumber) ? null : doc.invoiceNumber, settles: saleInDoubt(doc) && !neverSent(doc), ...(neverSent(doc) ? { notSent: true } : {}) })),
+      // #1553: whose receipt can still be printed, before the close and never after it.
+      unsentSales: session.status === 'open' ? (await unsentSales(orgId, [id])).filter(s => !s.running) : [],
       deadDocuments: unfinishedRefusal(interrupted).receipts,
       fiscalDevice: device ? { id: device.id, name: device.name, deviceNumber: device.deviceNumber, connected } : null,
       ...(await closesHow()),
