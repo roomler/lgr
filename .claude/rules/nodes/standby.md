@@ -1,6 +1,7 @@
 ---
 paths:
   - "packages/api/src/front/standby.ts"
+  - "packages/server/src/standby.rs"
   - "packages/api/src/unified.ts"
   - "packages/migrations/src/{runner,registry,start,types}.ts"
   - "packages/db/src/connection.ts"
@@ -121,3 +122,18 @@ Known limits (the review of steps 3 and 4):
 - A Disconnect or a deactivation behind a document printing waits for it (the turn, 30 s at the route): a print that
   hangs on a dead printer is no longer cut by a Disconnect; it ends at its own command's timeout, and the Disconnect
   answers 409 meanwhile.
+
+## The supervisor's side of a standby (B52, `packages/server/src/standby.rs`)
+
+Nothing calls it yet: `Supervisor::start_standby` is for the handover that B52's later steps build.
+
+- ⚠ **A standby is never in the supervisor's list of children**: `keep` starts again what exits and counts its exits
+  against the version that serves. Every way out of `standby.rs#tend` but a taken one ends the process first; a new way
+  out does the same, or a second API is left running with its memory and its port.
+- ⚠ **Its control socket opens before the database** (`unified.ts`, `startingHandlers`), and only a standby's does. What
+  it answers there reads memory only. A new handler that needs the database goes in the full ones, put over these in the
+  same object; `/serve` stays refused (`standby_starting`) until they are.
+- ⚠ **In doubt the attempt is at fault, never the version** (`standby.rs#Fault`): a version on the failed list is never
+  tried again by itself. Only a standby that says it is another version is the version's fault.
+- ⚠ **A supervisor that is killed takes the standby with it as it takes the API**: by the job on Windows, by the
+  service's cgroup on Linux (`KillMode=mixed`). Never start one outside `child.rs#spawn`.

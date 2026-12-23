@@ -21,6 +21,7 @@
  * tells it to serve: the database answers, every model reads, and no migration step waits that is not marked.
  */
 import { mongoose } from 'db/connection'
+import type { ControlHandlers } from './control-socket.js'
 import { normalizedPath } from './front-guard.js'
 
 /** The supervisor's word to a second API child (B52), read once at the start. */
@@ -36,6 +37,34 @@ export function apiModeFromEnv(env: Record<string, string | undefined>): { mode:
   return { mode: 'standby', unknown: said }
 }
 
+/**
+ * B52: where a standby's start is. `starting`: it connects, or reads its app. `steps`: its marked migration steps run,
+ * which no three minutes bound (the design's "its marked steps aside"): the supervisor counts their time apart, and
+ * stops the standby when the update window ends. `ready`: its check of itself says the rest.
+ */
+export type StandbyPhase = 'starting' | 'steps' | 'ready'
+let phase: StandbyPhase = 'ready'
+
+/** `unified.ts` says where the standby's start is. */
+export function standbyPhase(now: StandbyPhase): void {
+  phase = now
+}
+
+/**
+ * B52: what a standby's control socket answers from before it connects to the database until it is ready: where its
+ * start is, from memory only, and a stop, which ends the process (it serves nobody and holds nothing). The marked steps
+ * run before the rest of the control socket can answer, so without this the supervisor could not tell them from a start
+ * that hangs. `unified.ts` puts the full handlers over these, in the same object.
+ */
+export function startingHandlers(exit: () => void): ControlHandlers {
+  return {
+    status: () => ({ ok: false, pid: process.pid, standby: { mode: 'standby', since: state.since.toISOString(), version: state.version, phase, check: null } }),
+    stop: exit,
+    // Asked before it is ready, it does not serve: nothing was read, taken or opened, and it goes on starting.
+    serve: () => Promise.resolve({ serving: false, code: 'standby_starting', phase, version: state.version, error: 'This API still starts beside the one that serves: it cannot serve yet.' }),
+  }
+}
+
 let state: { mode: ApiMode; since: Date; version: string | null } = { mode: 'serve', since: new Date(), version: null }
 /** The last check of itself, shared by the asks made while it runs. */
 let check: { at: number; result: Promise<StandbyCheck> } | null = null
@@ -45,6 +74,7 @@ export function startAs(env: Record<string, string | undefined> = process.env): 
   const said = apiModeFromEnv(env)
   state = { mode: said.mode, since: new Date(), version: env.LGR_SERVER_VERSION?.trim() || null }
   check = null
+  phase = said.mode === 'standby' ? 'starting' : 'ready'
   return said
 }
 
@@ -158,11 +188,11 @@ const CHECK_FRESH_MS = 10_000
  * What the status says of a standby (`/status`'s `standby`): null when this API serves. Its check is made again when
  * the last is older than ten seconds; asks meanwhile share one.
  */
-export async function standbyStatus(o: { migrations: MigrationsNow; indexes?: IndexesMissing; now?: number }): Promise<null | { mode: 'standby'; since: string; version: string | null; check: StandbyCheck }> {
+export async function standbyStatus(o: { migrations: MigrationsNow; indexes?: IndexesMissing; now?: number }): Promise<null | { mode: 'standby'; since: string; version: string | null; phase: StandbyPhase; check: StandbyCheck }> {
   if (!isStandby()) return null
   const now = o.now ?? Date.now()
   if (!check || now - check.at > CHECK_FRESH_MS) check = { at: now, result: checkSelf({ migrations: o.migrations, indexes: o.indexes }) }
-  return { mode: 'standby', since: state.since.toISOString(), version: state.version, check: await check.result }
+  return { mode: 'standby', since: state.since.toISOString(), version: state.version, phase, check: await check.result }
 }
 
 /**

@@ -72,6 +72,19 @@ impl Paths {
         let chrome = std::env::var_os("LGR_SERVER_CHROME").map(PathBuf::from).or_else(|| packaged_chrome(&home));
         Ok(Self { home, package, data, bun, chrome })
     }
+
+    /// B52: the paths of version `version`, installed in `home`, on this server's data. Only what that directory holds:
+    /// the variables [`Paths::resolve`] reads name the parts of the version that runs.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn of_version(home: &Path, data: &Path, version: &str) -> Result<Self> {
+        let manifest = crate::install::HomeManifest::read(home)?;
+        manifest.check()?;
+        let is = manifest.version;
+        anyhow::ensure!(is == version, "{} holds version {is}, not {version}", home.display());
+        let bun = home.join("bin").join(if cfg!(windows) { "bun.exe" } else { "bun" });
+        anyhow::ensure!(bun.exists(), "no Bun at {}", bun.display());
+        Ok(Self { home: home.into(), package: home.join("package"), data: data.into(), bun, chrome: packaged_chrome(home) })
+    }
 }
 
 /// The browser the API prints PDFs with: the operator's `PUPPETEER_EXECUTABLE_PATH` (a Linux ARM

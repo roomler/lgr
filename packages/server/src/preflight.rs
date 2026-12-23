@@ -110,6 +110,67 @@ pub fn total_ram() -> Option<u64> {
     }
 }
 
+/// B52: how much memory a new process can take now, in bytes. `None`: it cannot be said, as under a memory limit of
+/// this process's own (a unit's `MemoryMax=`), which the machine's free memory does not tell.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn free_ram() -> Option<u64> {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut status: MEMORYSTATUSEX = std::mem::zeroed();
+        status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        // With no page file left to back it, free memory cannot be taken either.
+        (GlobalMemoryStatusEx(&mut status) != 0).then_some(status.ullAvailPhys.min(status.ullAvailPageFile))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if cgroup_memory_limit().is_some_and(|limit| machine_ram().is_none_or(|machine| limit < machine)) {
+            return None;
+        }
+        kb_line(&std::fs::read_to_string("/proc/meminfo").ok()?, "MemAvailable:")
+    }
+    #[cfg(target_os = "macos")]
+    None
+}
+
+/// B52: how much memory the process `pid` uses, in bytes, what the system swapped out of it included.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn used_by(pid: u32) -> Option<u64> {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut m: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+        let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let read = K32GetProcessMemoryInfo(process, &mut m, size) != 0;
+        CloseHandle(process);
+        // The working set is trimmed when memory is short; what it committed is not.
+        read.then_some(m.WorkingSetSize.max(m.PagefileUsage) as u64)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        Some(kb_line(&status, "VmRSS:")? + kb_line(&status, "VmSwap:").unwrap_or(0))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// A line of `/proc` in kB (`MemAvailable:  123 kB`), in bytes.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn kb_line(text: &str, name: &str) -> Option<u64> {
+    let kb: u64 = text.lines().find(|l| l.starts_with(name))?.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb * 1024)
+}
+
 /// What the kernel says the machine has (`MemTotal`), whatever this process may use of it.
 #[cfg(target_os = "linux")]
 fn machine_ram() -> Option<u64> {
