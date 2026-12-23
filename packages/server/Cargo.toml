@@ -74,7 +74,7 @@ windows-sys = { version = "0.59", features = [
   # (`service_env.rs`).
   "Win32_System_Registry",
   "Win32_System_JobObjects",
-  # B52 — what the API that runs uses, before a second one is started beside it.
+  # B52: what the API that runs uses, before a second one is started beside it.
   "Win32_System_ProcessStatus",
   "Win32_System_Threading",
   "Win32_System_Console",
