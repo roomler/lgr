@@ -50,7 +50,7 @@ every route that sends a review passes it through `reviewFor` (`cost-view.ts`) f
 in what comes back is filled in by the server (`withheld-costs.ts`: the kept analysis, else the article, else refused, goods that go out 0):
 a screen that sends lines back leaves out the cost it was not sent (#1536). The movement form saves its lines itself
 (`form-costs.ts`, #1562): from a role without costs a 0 is no cost either, and goods that come in at a cost nobody knows
-are refused. ⚠ Goods that come in never open an average at 0 in silence (#1571, `map-movement.ts#withArrivalCosts`): the
+are refused. So does Files → reconcile with `execute` (`costUnknown`, #1593); its preview answers. ⚠ Goods that come in never open an average at 0 in silence (#1571, `map-movement.ts#withArrivalCosts`): the
 average, else what the document says, else the purchase price, else a warning that holds the document back from the
 pre-selection. What it says is `line-cost.ts#lineCost`, never the printed „Цена" (it stands before the discount, may be with
 VAT, per hundred or in leva): the value over the quantity, net, in the org's currency. A currency is believed only where the

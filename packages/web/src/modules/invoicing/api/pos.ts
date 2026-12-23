@@ -93,7 +93,8 @@ export interface PosSaleBody {
 }
 
 /**
- * The sale as the till's POS row (`saleResponse`). `receiptError`: its receipt did not print, and the sale stands;
+ * The sale as the till's POS row (`saleResponse`). `receiptError`: its receipt did not print, or nobody
+ * knows, or it printed with a problem, which `fiscal.state` says (`saleReceiptMessage`), and the sale stands;
  * `stockError`: what the stock could not take.
  */
 export interface PosSaleAnswer {
@@ -105,6 +106,7 @@ export interface PosSaleAnswer {
     payments?: Array<{ method: string; amount: number }>
     fiscalReceiptNumber?: string
     unpNumber?: string
+    isFiscal?: boolean
     fiscal?: { state?: string; mode?: string }
   }
   receiptError?: string

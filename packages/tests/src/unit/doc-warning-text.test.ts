@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'fs'
 import { join, resolve } from 'path'
-import { KIND_KEYS, REFUSED_KEYS, STATE_KEYS, WARNING_KEYS, kindText, notComparedText, refusedText, warningKey, warningText } from 'ui-shared/composables/docWarningText'
+import { KIND_KEYS, REFUSED_KEYS, STATE_KEYS, WARNING_KEYS, kindText, notComparedText, reconcileRefusedText, refusedText, warningKey, warningText } from 'ui-shared/composables/docWarningText'
 import { expandedDocs, preselectedDocs, shownWarnings } from 'ui-shared/composables/useDocImport'
 import { VAT_UNSURE, billCurrencyWarning, currencyWarning, freeLineWarning, misfitWarning, noCostWarning } from 'services/biz/doc-import/line-cost'
 import { withoutStockFigures } from 'services/biz/doc-import/cost-view'
@@ -110,6 +110,13 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
   it('#1551: a refused document is said in the reader\'s language under its number, any other answer as it came', () => {
     const t = (k: string) => `<${k}>`
     expect(refusedText({ refused: 'bill', reference: '42', error: 'English' }, t)).toBe('42: <docImport.refused.bill>')
+    // #1593: a reconcile that booked nothing, on both screens of Files.
+    expect(reconcileRefusedText({ refused: 'no_cost', reference: '42', error: 'English' }, t)).toBe('42: <docImport.refused.no_cost>')
+    expect(reconcileRefusedText({ blocked: true, unmatchedLines: 2 }, t)).toContain('files.reconcile.unmatchedBlock')
+    expect(reconcileRefusedText({}, t)).toBeNull()
+    for (const [view, answer] of [['DocumentsView', 'res'], ['FileUploadView', 'data']]) {
+      expect(readFileSync(join(PACKAGES, `web/src/modules/files/views/${view}.vue`), 'utf8').replaceAll('\r\n', '\n')).toMatch(new RegExp(`const notBooked = reconcileRefusedText\\(${answer}, t\\)\\n +if \\(notBooked\\) (?:\\{ )?showError\\(notBooked\\)`))
+    }
     expect(refusedText({ refused: 'order' }, t)).toBe('<docImport.refused.order>')
     expect(refusedText({ error: 'already issued' }, t)).toBe('already issued')
   })

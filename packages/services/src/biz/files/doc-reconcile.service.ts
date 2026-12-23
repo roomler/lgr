@@ -1,8 +1,13 @@
+import { seesCosts } from 'config/access'
 import { DocFile, StockMovement, StockLevel, Product, Warehouse } from 'db/models'
+import { grantOf } from '../access/evaluate.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { analyzeDocFile, targetForDocType } from './doc-pipeline.service.js'
 import { reconcileNote } from 'config/movement-notes'
+import { userIdOf } from '../doc-import/commit.js'
 import { noCostWarning } from '../doc-import/line-cost.js'
+import type { DocumentRefusal, ImportActor } from '../doc-import/target-access.js'
+import { costUnknown } from '../doc-import/withheld-costs.js'
 import { confirmMovement } from '../warehouse.service.js'
 import { withMovementNumber } from '../movement-number.js'
 
@@ -61,7 +66,7 @@ async function arrivalOf(orgId: string, movements: any[], warnings: string[], pr
 }
 
 export interface ReconcileDelta { productId: string; sku?: string; name?: string; bookedNet: number; newNet: number; delta: number; change: 'create' | 'update' | 'delete' }
-export interface ReconcileResult {
+export interface ReconcileResult extends Partial<DocumentRefusal> {
   docNumber: string; version: number; bookedMovements: string[]
   deltas: ReconcileDelta[]; creates: number; updates: number; deletes: number
   executed: boolean; bookedNow?: string[]; verified?: boolean
@@ -73,7 +78,9 @@ export interface ReconcileResult {
   blocked?: boolean; blockedReason?: string
 }
 
-export async function reconcileDocFile(orgId: string, userId: string, docFileId: string, opts: { execute?: boolean; force?: boolean } = {}): Promise<ReconcileResult> {
+/** `by` is the session that asks. ⚠ A route passes its `user`; a bare user id is a caller without a session, and is refused nothing. */
+export async function reconcileDocFile(orgId: string, by: string | ImportActor, docFileId: string, opts: { execute?: boolean; force?: boolean } = {}): Promise<ReconcileResult> {
+  const userId = userIdOf(by)
   const execute = !!opts.execute
   const doc = await DocFile.findOne({ orgId, _id: docFileId })
   if (!doc) throw new Error('DocFile not found')
@@ -156,6 +163,10 @@ export async function reconcileDocFile(orgId: string, userId: string, docFileId:
         + `should now hold is unknown, not zero. Applying these deltas could reverse a booking that is `
         + `still correct. Fix the mapping (or the read) and run it again; pass force to override.`,
     }
+  }
+  // #1593: as the import. Only somebody whose role sees costs may let goods in at 0, said to be free or not; `force` is about lines.
+  if (typeof by !== 'string' && !seesCosts(grantOf(by)) && [...arriving.values()].some(cost => !(cost > 0))) {
+    return { ...preview, ...costUnknown(newMovs[0]?.reference || doc.docNumber) }
   }
   // Nothing to book — but an EXECUTED reconcile that finds no difference has just proved the booking
   // matches these bytes, which is precisely what clears the "needs reconcile" flag. Without this a

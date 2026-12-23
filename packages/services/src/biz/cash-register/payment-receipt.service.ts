@@ -77,6 +77,7 @@ import {
   saleInDoubtRefusal, setRegister, type RegisterContext, type RegisterSession, type RegisterUser,
 } from './register.service.js'
 import { givesWayToOwedZ, numberInTurn } from './owed-z-sale.js'
+import { assertDecided, printingLater, takenSince } from './unsent-sale.js'
 
 type ObjectId = InstanceType<typeof Invoice.base.Types.ObjectId>
 const oid = (v: unknown): ObjectId => new Invoice.base.Types.ObjectId(String(v))
@@ -592,13 +593,15 @@ async function printReceiptStep(c: RegisterContext, doc: any): Promise<any> {
         // ⚠ Never text: the path of a device that went away.
         return couldNotPrint(fresh, `The device could not say how it prints, so the receipt was not printed: ${e?.message}`)
       }
-      return decided.register?.fiscal?.state === 'pending' ? printSaleStep(c, decided) : decided
+      return decided.register?.fiscal?.state === 'pending' && !takenSince(fresh, decided) ? printSaleStep(c, decided) : decided
     })
   } catch (e: any) {
     if (e?.code !== 'device_busy' || await givesWayToOwedZ(doc, e, giveBack)) throw e
+    const read = doc
     // A turn that never came: numbered, as it was before its turn, for the moment it was written (#1402), and given up.
     if (isPendingNumber(doc.invoiceNumber)) doc = (await numberUnprinted(c.orgId, doc)) ?? doc
-    return couldNotPrint(doc, e.message)
+    // Judged by what this run read: an attempt that is there since is another run's, and that one's to decide (#1566).
+    return couldNotPrint({ ...doc, register: read.register }, e.message)
   }
 }
 
@@ -640,7 +643,10 @@ export async function runReceiptSteps(c: RegisterContext, id: string, opts: { ne
     }
   }
 
-  if (doc.register?.fiscal?.state === 'pending') doc = await printReceiptStep(c, doc)
+  if (doc.register?.fiscal?.state === 'pending') {
+    doc = await printReceiptStep(c, doc)
+    assertDecided(doc)
+  }
   // Given up, or a person's to settle: nothing more happens to it here.
   if (doc.status === 'voided' || doc.register?.fiscal?.inDoubt) return doc
   if (doc.register?.fiscal?.state === 'failed') return giveUp(c, doc)
@@ -935,11 +941,14 @@ export async function refundBacking(orgId: string, note: any): Promise<RefundBac
     const state = sale?.register?.fiscal?.state
     // ⚠ Whatever it prints, fiscal or text. Nothing of it is booked yet, so a refund gives back money that never
     // landed (`stornoRefusal` says the same). One whose request died the door finishes first, so this is one
-    // still running, or whose finish threw.
-    if (saleProgress(sale) || (sale?.register?.isFiscal && state === 'pending')) return { ...ofSale, printing: true }
+    // still running, or whose finish threw. Or its receipt is being printed later (#1553).
+    if (saleProgress(sale) || printingLater(sale) || (sale?.register?.isFiscal && state === 'pending')) return { ...ofSale, printing: true }
     const printed = state ? state === 'printed' : hasReceiptNumber(sale)
     const onSale = sale && printed ? [sale] : []
-    return { ...ofSale, cited: onSale, doubt: await claimantInDoubt(orgId, onSale) }
+    // #1566: `failed` is proved, and `none` never printed: it has no receipt. A slip that may have printed is neither.
+    if (ofSale.invoice && (state === 'failed' || state === 'none')) ofSale.invoice.saleWithoutReceipt = true
+    const unproved = state === 'pending' || state === 'unknown' ? [sale] : []
+    return { ...ofSale, cited: onSale, doubt: await claimantInDoubt(orgId, onSale), uncitable: unproved }
   }
   const live: any[] = await Invoice.find(liveReceipts(orgId, invoice._id)).sort({ _id: 1 }).lean().exec()
   const money = invoiceMoney(invoice, isImportedDocument(invoice))

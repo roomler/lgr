@@ -21,7 +21,7 @@ import { intlLocale, timeInZone } from 'ui-shared/format'
 import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { printReceiptLater } from 'ui-shared/cash-register/print-later'
-import { receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
+import { receiptRefusalMessage, saleReceiptMessage } from 'ui-shared/cash-register/receipt-refusal'
 import type { UnsentSale } from '../../api/pos'
 
 const props = defineProps<{ sales: UnsentSale[]; orgUrl: string; text: string }>()
@@ -41,7 +41,7 @@ async function print(s: UnsentSale) {
   try {
     const r = await printReceiptLater(props.orgUrl, s.id)
     if (r.printed) showSuccess(t('cashRegister.receipt.printedLater'))
-    else showError(t('pos.receiptNotPrinted', { reason: r.receiptError ?? '' }))
+    else showError(saleReceiptMessage(t, r.document?.row?.fiscal, r.receiptError))
   } catch (e) {
     showError(receiptRefusalMessage(t, e, t('common.operationFailed')))
   } finally {

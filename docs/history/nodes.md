@@ -3975,3 +3975,19 @@ the session, its stock never taken (`integration/stop-waits-for-handlers.flow.te
   since it holds a stream still being read, whose handler has settled. An open WebSocket is waited for by neither.
 - A handler that never settles, its client gone, now holds a stop to `LGR_STOP_WAIT_MS`, as one with its client there
   always did, and past 1710 s from its start it is no longer counted.
+
+## The API says what is still at work (2026-12-23, B52, #1283)
+
+`GET /work` on the control socket (`front/at-work.ts`): `{ idle, count, work: [{ what, name, ms }] }`, the longest
+running first, from memory in one go. For the drain of a handover, which will ask it every 100 ms. Nothing asks it yet.
+
+- It names the request handlers (method and path, no id, query or token), answers still being sent (Bun's count, with no
+  time), fiscal work, background tasks, scheduled jobs in mid-run, the held contract steps that run on after their
+  release answered, and the control socket's own `/backup`, `/replication/resend` and `/serve`, their asker gone too.
+- Two were in no count: the journal entry made after a booking's answer (`events/event-bus.ts`), and a task's last write
+  (`task.service.ts`), without which its row stays `processing` and is failed as interrupted though its work was done.
+- Not in it, since they never end or are made again: open WebSockets, the capture, a mirror's pages, the start-up tasks.
+  A task's row that a dead process left is not read.
+- On a quiet master with its schedulers on, 8 of 870 asks named something, and two empty answers in a row came within
+  0.5 s of any moment.
+- The graceful stop is as it was: it waits for requests and fiscal work, not for tasks (#1584).

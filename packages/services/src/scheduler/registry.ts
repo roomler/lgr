@@ -10,6 +10,7 @@
  * record (`schedulerHealth()`) for the master's control socket (P1) and for diagnosis.
  */
 import { hostname } from 'node:os'
+import type { WorkItem } from '../background/work-in-flight.js'
 import { logger } from '../logger/logger.js'
 
 /**
@@ -51,7 +52,8 @@ export interface SchedulerHealth {
 
 const health = new Map<string, SchedulerHealth>()
 const timers: ReturnType<typeof setInterval>[] = []
-const running = new Set<string>()
+/** The jobs in mid-run here, by when each began, on a clock that never moves back. */
+const running = new Map<string, number>()
 /** The `one` jobs whose lease this process took at its last tick: what its graceful stop gives back. */
 const leased = new Set<string>()
 
@@ -141,6 +143,11 @@ export function schedulerHealth(): SchedulerHealth[] {
   return [...health.values()].map(h => ({ ...h }))
 }
 
+/** #1283: the jobs in mid-run in this process, and how long each has run. */
+export function runningTicks(now = performance.now()): WorkItem[] {
+  return [...running].map(([name, began]) => ({ name, ms: Math.max(0, now - began) }))
+}
+
 /**
  * One tick. FR-29.27: never while the previous one of this job is still running in this process (a tick slower than its
  * interval used to overlap itself), and for a `one` job only under its lease. Exported for the registry's tests.
@@ -151,7 +158,7 @@ export async function runTick(def: SchedulerDef, h: SchedulerHealth): Promise<vo
     logger.info({ scheduler: def.name }, 'Scheduler tick skipped: the previous one is still running')
     return
   }
-  running.add(def.name)
+  running.set(def.name, performance.now())
   try {
     if (def.where === 'one') {
       let held: boolean

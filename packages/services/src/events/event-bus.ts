@@ -1,4 +1,5 @@
 import { EventEmitter } from 'events'
+import { countWork } from '../background/work-in-flight.js'
 import { logger } from '../logger/logger.js'
 
 // ── Event Types ──
@@ -74,7 +75,7 @@ class DomainEventBus {
   on<T extends EventType>(eventType: T, handler: EventHandler<T>): () => void {
     const wrapper = async (payload: EventPayload<T>) => {
       try {
-        await handler(payload)
+        await countWork('event', eventType, () => handler(payload)) // nobody waits for it: counted (#1283)
       } catch (err: any) {
         logger.error({ eventType, error: err.message }, `Event handler failed for ${eventType}`)
       }
@@ -86,7 +87,7 @@ class DomainEventBus {
   once<T extends EventType>(eventType: T, handler: EventHandler<T>): () => void {
     const wrapper = async (payload: EventPayload<T>) => {
       try {
-        await handler(payload)
+        await countWork('event', eventType, () => handler(payload)) // nobody waits for it: counted (#1283)
       } catch (err: any) {
         logger.error({ eventType, error: err.message }, `Event handler failed for ${eventType}`)
       }

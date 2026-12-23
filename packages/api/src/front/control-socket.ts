@@ -20,6 +20,8 @@
  */
 import { chmodSync, mkdirSync, rmSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { countWork } from 'services/background/work-in-flight'
+import type { AtWork } from './at-work.js'
 import { FRONT_HEADER, secretMatches } from './front-guard.js'
 
 export interface ControlHandlers {
@@ -30,6 +32,11 @@ export interface ControlHandlers {
    * grace while it says one is, so it must answer in time on a loaded shop PC where `/status` may not.
    */
   fiscal?: () => Record<string, unknown>
+  /**
+   * #1283 (FR-20 B52): whether anything is still at work here, and what (`front/at-work.ts`), from memory only, as
+   * `fiscal`: a handover's drain will ask it every 100 ms.
+   */
+  work?: () => AtWork
   /** Begin the graceful stop. Called after the answer has gone out. */
   stop: (reason: string) => void
   /**
@@ -80,13 +87,23 @@ export interface ReplicationHandlers {
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
+/**
+ * #1283: the asks that write, each counted as work while it runs (`GET /work`), also when the supervisor has given up on
+ * its answer. Not the reads: a mirror's page or a file's chunk cut by a stop is asked again of the next API.
+ */
+const WRITES = new Set(['/backup', '/replication/resend', '/serve'])
+
 export function startControlSocket(path: string, secret: string, handlers: ControlHandlers): { close: () => void } {
   mkdirSync(dirname(path), { recursive: true })
   // A socket left by a crash would make the bind fail, and its directory belongs to us alone.
   rmSync(path, { force: true })
-  const answer = async (request: Request): Promise<Response> => {
-    if (!secretMatches(request.headers.get(FRONT_HEADER), secret)) return json(403, { code: 'front_required' })
+  const answer = (request: Request): Promise<Response> => {
     const { pathname } = new URL(request.url)
+    return WRITES.has(pathname) ? countWork('control', pathname, () => route(request, pathname)) : route(request, pathname)
+  }
+  const route = async (request: Request, pathname: string): Promise<Response> => {
+    if (!secretMatches(request.headers.get(FRONT_HEADER), secret)) return json(403, { code: 'front_required' })
+    if (request.method === 'GET' && pathname === '/work' && handlers.work) return json(200, handlers.work())
     if (request.method === 'GET' && pathname === '/fiscal' && handlers.fiscal) return json(200, handlers.fiscal())
     if (request.method === 'GET' && pathname === '/status') return json(200, await handlers.status())
     if (request.method === 'GET' && pathname === '/setup' && handlers.setup) return json(200, await handlers.setup())

@@ -20,6 +20,8 @@ export interface InvoiceMoney extends NamedInvoice {
   atCounter: number
   /** Written by an import, or paid by a till day an import wrote: the other system printed its receipt. */
   imported: boolean
+  /** It was issued for a till sale LGR printed no receipt for, and knows it (#1566). */
+  saleWithoutReceipt?: true
 }
 
 /** The fields of an invoice `invoiceMoney` reads, and what a receipt brought for it stands on (`foreign-receipt.ts`, #1248). */
@@ -56,11 +58,12 @@ export function invoiceMoney(invoice: any, imported: boolean): InvoiceMoney {
  *  - `unpaid`: nothing paid on the invoice: nothing goes back, and the note lowers what is owed on it.
  *  - `bank`: paid, never in cash or by card at the counter (by bank, on delivery): the money goes back by bank.
  *  - `imported`: imported, and paid at the counter in the system it came from, which printed its receipt.
+ *  - `sale_no_receipt`: issued for a till sale with no receipt in LGR: it failed, or the sale was rung up where nothing prints.
  *  - `none`: paid at the counter before LGR printed its receipts.
  *  - `no_invoice`: the note names no invoice in this org (older data, or one since gone).
  */
 export type NoCitation =
-  | { reason: 'unpaid' | 'bank' | 'imported' | 'none'; invoice: NamedInvoice }
+  | { reason: 'unpaid' | 'bank' | 'imported' | 'sale_no_receipt' | 'none'; invoice: NamedInvoice }
   | { reason: 'none' | 'no_invoice' }
   | { reason: 'no_number'; receipt: any }
   | { reason: 'other_kind' }
@@ -71,7 +74,8 @@ export function whyNoReceipt(money: InvoiceMoney | null): NoCitation {
   const invoice = { id: money.id, number: money.number }
   if (money.paid <= 0) return { reason: 'unpaid', invoice }
   if (money.atCounter <= 0) return { reason: 'bank', invoice }
-  return { reason: money.imported ? 'imported' : 'none', invoice }
+  if (money.imported) return { reason: 'imported', invoice }
+  return { reason: money.saleWithoutReceipt ? 'sale_no_receipt' : 'none', invoice }
 }
 
 /** What the refusal says, in the API's words. */
@@ -87,6 +91,8 @@ function noCitationMessage(why: NoCitation): string {
       return `Invoice ${why.invoice.number} was not paid in cash or by card at the counter, so this credit note's money does not go back there either: it goes back by bank. Make the payment method bank transfer.`
     case 'imported':
       return `Invoice ${why.invoice.number} was imported from another system and paid there in cash or by card: that system printed its receipt, and LGR has none of it to storno. Refund it by bank.`
+    case 'sale_no_receipt':
+      return `The sale invoice ${why.invoice.number} was issued for has no receipt in LGR, so there is nothing to storno at the counter. Refund it by bank.`
     case 'no_invoice':
       return 'This credit note has no invoice in LGR to refund against, so there is no receipt to storno. Refund it by bank.'
     default:

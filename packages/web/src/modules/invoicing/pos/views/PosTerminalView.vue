@@ -139,7 +139,7 @@
               />
               <v-select v-model="paymentMethod" :label="$t('pos.paymentMethod')" :items="paymentMethods" item-title="title" item-value="value" hide-details class="mb-4" :disabled="basketFrozen" />
               <v-alert v-if="answerLost" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="sale-unknown">
-                {{ $t(receiptWaits ? 'cashRegister.receipt.notSentYet' : 'pos.saleOutcomeUnknown') }}
+                {{ $t(receiptWaits || 'pos.saleOutcomeUnknown') }}
               </v-alert>
               <v-alert v-if="saleBlocked" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="printer-required">
                 {{ warehouseHasDevice === false ? $t('pos.printerRequired.notConfigured') : $t('pos.printerRequired.notConnected') }}
@@ -254,7 +254,7 @@ import RegisterTerminal from 'ui-shared/components/cash-register/RegisterTermina
 import { fetchPriceOptions, priceOptionLabel, type PriceOption } from 'ui-shared/composables/usePriceOptions'
 import CloseSessionDialog from '../components/CloseSessionDialog.vue'
 import UnsentSales from '../components/UnsentSales.vue'
-import { receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
+import { receiptRefusalKey, receiptRefusalMessage, saleReceiptMessage } from 'ui-shared/cash-register/receipt-refusal'
 import { saleHoldOfPage } from 'ui-shared/cash-register/till-word'
 import { useTillWordHold } from 'ui-shared/cash-register/use-till-word-hold'
 
@@ -279,8 +279,8 @@ const loading = ref(false)
 const selling = ref(false)
 /** The answer to a sale never came (`isOutcomeUnknown`): the sale may exist. Only a real answer ends this. */
 const answerLost = ref(false)
-/** #1553: the server did answer: the sale is recorded and its receipt is still to be sent, which the same press does. */
-const receiptWaits = ref(false)
+/** #1553: the server did answer: the sale is recorded and its receipt is still to be sent, which the same press does. What it says, by its key. */
+const receiptWaits = ref('')
 /**
  * A sale's basket holds still until its answer is in. A retry is the same sale only with the same
  * body (`createIdempotentAction`): any other body is a new key, and so a second sale. That is what
@@ -664,7 +664,9 @@ async function completeSale() {
       // The answer never came: the sale may have happened. Pressing Complete again sends the
       // same key and gets that sale back, rather than ringing the basket up a second time.
       answerLost.value = isOutcomeUnknown(e)
-      receiptWaits.value = e?.response?.data?.reason === 'receipt_not_sent'
+      // ⚠ Only what says that the sale is recorded: a lost answer says nothing of it, whatever code came in its place (#1566).
+      const said = e?.response?.data
+      receiptWaits.value = (said?.reason === 'receipt_not_sent' && receiptRefusalKey(said)) || ''
       if (answerLost.value) throw Object.assign(e, { outcomeUnknown: true })
       throw e
     }
@@ -681,7 +683,7 @@ async function completeSale() {
     // The sale is recorded either way; a receipt that did not print, or stock that did not
     // move, must not look like success.
     const warnings = [
-      data.receiptError && t('pos.receiptNotPrinted', { reason: data.receiptError }),
+      data.receiptError && saleReceiptMessage(t, { state: data.transaction.fiscal?.state, isFiscal: data.transaction.isFiscal }, data.receiptError),
       data.stockError && t('pos.stockNotMoved', { reason: data.stockError }),
     ].filter(Boolean) as string[]
     const txn = data.transaction

@@ -166,9 +166,13 @@ invoice still due until the courier pays).
 - ⚠ **One run prints a document: the one whose write of `attemptedAt` lands** (#1553, `unsent-sale.ts#beginPrint`): only while
   it is `pending` with the attempt that run read; null means send nothing. A new path that prints begins with it. A run that
   lost its lease writes neither `failed` nor a УНП over `printed` (`setRegister`, `notOverPrinted`).
+- ⚠ **A document still `pending` after its print step is another run's** (#1566, `unsent-sale.ts#assertDecided`): it answers 409
+  `idempotency_in_progress` and books, voids and gives back nothing; that run does, and the same press gets it. A write that
+  ends one as `failed` because nothing was sent carries `sameAttempt`, and an attempt seen only after the device said how it
+  prints is not this run's to judge (`takenSince`).
 - ⚠ **A later print holds a lease on a finished sale** (`print-later.ts#holdPrint`): while it lives no second print claims the
-  sale, and a storno is refused (409 `sale_receipt_printing`). Lapsed with no `attemptedAt`, the close and the storno door end
-  the sale `failed` (`endUnsentPrints`); with `attemptedAt` it is a person's, and nothing ends it.
+  sale, and a storno is refused (409 `sale_receipt_printing`). Lapsed with no `attemptedAt`, the close, the storno and
+  the refund door end the sale `failed` (`endUnsentPrints`); with `attemptedAt` it is a person's, and nothing ends it.
 - ⚠ **A storno claims its sale only in the print state it was decided from** (`asItWasRead`), and one that lost to a print stops
   (`assertNotPrintedSince`): going round again with the old decision, a part was refunded with nothing on the device (#281).
 
