@@ -231,7 +231,7 @@ describe('a bill', () => {
     expect(r.invoice.exchangeRate).toBeCloseTo(1 / 1.95583, 8)
   })
 
-  for (const [name, currency, exchangeRate, cost] of [['in leva', 'BGN', 1 / 1.95583, 1], ['in leva, the rate the other way round', 'BGN', 1.95583, 1], ['in euro', 'EUR', 1.95583, 1.95583], ['„in leva" at a rate of 1, as nobody converted it', 'BGN', 1, 1.95583]] as const) {
+  for (const [name, currency, exchangeRate, cost] of [['in leva', 'BGN', 1 / 1.95583, 1], ['„in leva" beside the rate a document in euro prints', 'BGN', 1.95583, 1.95583], ['in euro', 'EUR', 1.95583, 1.95583], ['„in leva" at a rate of 1, as nobody converted it', 'BGN', 1, 1.95583]] as const) {
     it(`${name}: the stock is booked at ${cost}, the document's line stays as it is`, async () => {
       const s = await shop()
       const id = await s.known('А')

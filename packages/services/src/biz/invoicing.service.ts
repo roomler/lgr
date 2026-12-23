@@ -575,16 +575,18 @@ const isBooked = (m: { status?: string }) => m.status === 'completed' || m.statu
 
 /**
  * #1571: one unit of a bill's currency in the org's, for what its goods cost: stock is kept in the org's currency. Leva and
- * euro by the fixed rate, whichever way round the bill has it; any other by the bill's own, as its journal entry
- * (`auto-journal`). ⚠ A rate of 1 says that nobody converted: many bills carry „BGN" only because the import found no
- * currency, and their figures are in euro.
+ * euro by the fixed rate, any other by the bill's own, as its journal entry (`auto-journal`). ⚠ „BGN" with a rate of 1, or
+ * of 1.95583, says nothing: the import wrote „BGN" wherever it found no currency, beside the rate a document in euro prints.
+ * Such a bill is booked at its figures as they stand, as it always was: turned into euro again its goods would cost half.
  */
 export async function costRateOf(bill: Pick<IInvoice, 'orgId' | 'currency' | 'exchangeRate'>): Promise<number> {
   const rate = Number(bill.exchangeRate) || 1
   if (rate === 1 || !bill.currency) return 1
   const org: any = await Org.findById(bill.orgId, { 'settings.baseCurrency': 1 }).lean()
   const base = org?.settings?.baseCurrency || 'EUR'
-  return bill.currency === base ? 1 : exchangeRateFor(bill.currency, base) ?? rate
+  if (bill.currency === base) return 1
+  const fixed = exchangeRateFor(bill.currency, base)
+  return fixed === null ? rate : Math.abs(rate / fixed - 1) < 0.01 ? fixed : 1
 }
 
 /**
