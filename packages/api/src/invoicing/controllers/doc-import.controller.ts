@@ -33,11 +33,11 @@ import { ANALYZE_JOB } from 'services/biz/doc-import/withheld-costs'
 import { duplicateResultFor } from 'services/biz/doc-import/duplicate-view'
 import { orderLinkRefusal } from 'services/biz/document/document-checks'
 import { convertDraftInvoice } from 'services/biz/doc-import/persist'
-import { confirmMovement } from 'services/biz/warehouse.service'
+import { MovementClaimedError, confirmMovement } from 'services/biz/warehouse.service'
 import { getRepos } from 'services/context'
 import { movementWarehouseRefusal } from 'config/movement-warehouses'
 import { movementExternalSides } from 'services/biz/external-warehouses'
-import { documentRefusal, mayRead, targetRefusal } from 'services/biz/doc-import/target-access'
+import { documentRefusal, mayRead, mayReadMovements, targetRefusal } from 'services/biz/doc-import/target-access'
 import type { ImportTarget } from 'services/biz/doc-import/types'
 import { containedJoin, stampedUploadPath } from 'services/biz/files/safe-path'
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -339,7 +339,8 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
             }
             // Confirming is what writes stock — the movement equivalent of issuing a draft.
             const m = await confirmMovement(id)
-            results.push({ id, ok: true, invoiceNumber: (m as any)?.movementNumber, status: (m as any)?.status })
+            // #1556: whoever makes stock documents may confirm one; its number goes to who may read it.
+            results.push({ id, ok: true, ...(mayReadMovements(user) ? { invoiceNumber: (m as any)?.movementNumber } : {}), status: (m as any)?.status })
           } else {
             // #1551: an id names any draft, so the draft says which right issuing it takes.
             const draft = await getRepos().invoices.findOne({ id, orgId })
@@ -355,7 +356,9 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
             results.push({ id, ...(await convertDraftInvoice(orgId, id, user.id, { adjustStock: body.adjustStock !== false })) })
           }
         } catch (e: any) {
-          results.push({ id, ok: false, error: String(e?.message || e) })
+          // A movement another request holds is refused by its number.
+          const hidden = e instanceof MovementClaimedError && !mayReadMovements(user)
+          results.push({ id, ok: false, error: hidden ? new MovementClaimedError().message : String(e?.message || e) })
         }
       }
       return { results, converted: results.filter(r => r.ok).length }

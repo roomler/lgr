@@ -33,6 +33,7 @@ import { frontRefusal } from './front/front-guard.js'
 import { tunnelRouter } from './tunnel/router.js'
 import { startControlSocket, type ControlHandlers } from './front/control-socket.js'
 import { fiscalAnswer, gracefulStop, isStopping } from './front/graceful-stop.js'
+import { countHandlers } from './front/handlers-in-flight.js'
 import { databaseAnswers, isStandby, markedStep, serve, standbyPhase, standbyRefusal, standbyStatus, startAs, startingHandlers } from './front/standby.js'
 
 // B51: an API the supervisor starts beside the one that serves, on the same database, stands by until it is told to
@@ -116,6 +117,8 @@ if (oneSpa) logger.info({ buildId }, 'Serving the web app (FR-24)')
 else logger.info(`${webDir}/index.html not found: no web app is served`)
 
 const app = new Elysia()
+  // #1283: around everything below, its hooks and its refusals too: the graceful stop waits for what runs here.
+  .wrap(countHandlers)
   // #785: a line per request (method, route pattern, status, ms) with LGR_LOG_REQUESTS=1; off, no hook at all.
   // First, so its clock starts before the other request hooks.
   .use(requestLog())

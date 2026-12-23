@@ -5,6 +5,9 @@ import { KIND_KEYS, REFUSED_KEYS, STATE_KEYS, WARNING_KEYS, kindText, notCompare
 import { shownWarnings } from 'ui-shared/composables/useDocImport'
 import { withoutStockFigures } from 'services/biz/doc-import/cost-view'
 import { tillOverlapWarning } from 'services/biz/doc-import/till-overlap'
+import { HIDDEN_CONVERSION } from 'services/biz/doc-import/conversion'
+import { ALREADY_HERE, tillFor } from 'services/biz/doc-import/duplicate-view'
+import { HIDDEN } from 'services/biz/files/doc-audit-view'
 import { unmatchedPartnerWarning } from 'services/biz/doc-import/supplier-name'
 
 const PACKAGES = resolve(import.meta.dir, '..', '..', '..')
@@ -77,6 +80,22 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
     expect(refusedText({ refused: 'bill', reference: '42', error: 'English' }, t)).toBe('42: <docImport.refused.bill>')
     expect(refusedText({ refused: 'order' }, t)).toBe('<docImport.refused.order>')
     expect(refusedText({ error: 'already issued' }, t)).toBe('already issued')
+  })
+
+  it('#1556: what a role may not see is said in the reader\'s language, and so is a direction that was a guess', () => {
+    const t = (k: string) => `<${k}>`
+    expect(refusedText({ error: `created, but convert failed: x; ${HIDDEN_CONVERSION}` }, t)).toBe('created, but convert failed: x; <docImport.warn.stockNoteHidden>')
+    expect([HIDDEN, ALREADY_HERE].map(w => warningText(w, t))).toEqual(['<docImport.warn.documentHidden>', '<docImport.warn.duplicateHere>'])
+    expect(refusedText({ refused: 'sales_invoice', reference: '42', guessed: true }, t)).toBe('42: <docImport.refused.sales_invoice>. <docImport.refusedGuess>')
+    for (const l of ['en', 'bg', 'de', 'mk']) expect(JSON.parse(source(`ui-shared/src/locales/${l}.json`)).docImport.refusedGuess).toBeTruthy()
+    // The day's cash sale without its number is the same warning, and still stops the pre-selection.
+    const w = tillOverlapWarning({ reference: 'salesAnalysis:2026-12-01', docNumber: 'CS-9', lines: 3, quantity: 12 })
+    const [hidden] = tillFor({}, { warnings: [w] }).warnings
+    expect(hidden).not.toMatch(/CS-9|salesAnalysis/)
+    expect(hidden).toMatch(/VERIFY/)
+    expect(warningKey(hidden)).toEqual(warningKey(w))
+    const own = tillOverlapWarning({ reference: 'salesAnalysis:2026-12-01', docNumber: null, lines: 3, quantity: 12 })
+    expect(tillFor({}, { warnings: [own] }).warnings).toEqual([own])
   })
 
   it('a snapshot that was not compared says why, in words every language has', () => {

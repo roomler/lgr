@@ -47,7 +47,7 @@ charges no VAT keeps a flag of its own (`noVat`), because its lines are stored w
 document's `printedPrice`, never `unitCost`, which is our average cost. A stock document's price and value are costs:
 every route that sends a review passes it through `reviewFor` (`cost-view.ts`) for who READS it: a job keeps the whole
 (`jobAnswer`'s `view`), and `/ws/tasks` never carries a result. ⚠ A cost is left out, never sent as 0, and one ABSENT
-in what comes back is filled in by the server (`withheld-costs.ts`: the kept analysis, else the article, else refused):
+in what comes back is filled in by the server (`withheld-costs.ts`: the kept analysis, else the article, else refused, goods that go out 0):
 a screen that sends lines back leaves out the cost it was not sent (#1536). The movement form saves its lines itself
 (`form-costs.ts`, #1562): from a role without costs a 0 is no cost either, and goods that come in at a cost nobody knows
 are refused. The text is parsed once per document and a line reads only the rows that print its figures (1000
@@ -210,7 +210,9 @@ nothing. Whatever else an item comes to name (an order and a stock note today) i
 ⚠ `mapped` is whatever the body says and Mongoose casts `{ _id: 'incoming' }` to `'incoming'` as it saves, so
 `unreadableField` comes before the kind is read: a field a rule compares as a string is added there. A foreign id in a
 `ref:` field is refused by the reference guard; a query by an id of the body (`linkFile`) filters by the org itself.
-**What an import tells follows what the role reads**: a route that answers a job by its id goes through
+**What an import tells follows what the role reads**: the number of another document leaves only by way of
+`mayRead` / `mayReadMovements`, and a role that may not read it is told that there is one, never "nothing found" (#1556:
+`duplicate-view.ts` for an answer, `files/doc-audit-view.ts` for the list and the trail of Files). A route that answers a job by its id goes through
 `background/job-answer.ts` (its own door's job types, and only who started it or an Administrator, else 404): ⚠ a new
 job type is added to its door's list, or its screen polls a 404. A duplicate leaves through `duplicateFor` /
 `duplicateResultFor`, without id or number for a role that does not read its kind.

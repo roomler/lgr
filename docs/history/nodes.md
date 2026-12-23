@@ -3961,3 +3961,17 @@ is not in it, and a try of the port is, for as long as it lasts. Each is kept wi
   `pendingRequests` forgets it too, so the drain needs a count the API keeps of its own handlers.
 - In the tunnel the credit for a body's piece is sent by an arm of its own (`http_stream`, `owed`): awaited in place, a
   full queue kept an answered request in the count, and its answer unread.
+
+## The graceful stop waits for its handlers (2026-12-23, B52, #1283)
+
+The stop waited for Bun's `pendingRequests`, which forgets a request as its client's connection closes, though the
+handler runs on. So a stop (a deploy's pod, a master's restart) while a sale ran whose page had been closed, or whose
+connection was cut after 30 s with no answer, ended the process in the middle of it: the invoice booked and counted in
+the session, its stock never taken (`integration/stop-waits-for-handlers.flow.test.ts`, on a real API).
+
+- The API counts its own handlers (`front/handlers-in-flight.ts`, Elysia's `wrap` as the first thing of the app): up at
+  the entry, before any hook, down as the handler settles, however it does. The promise is handed on as it is.
+- `graceful-stop.ts#waitForWork` waits while either count is up, within the bounds it had. `pendingRequests` stays,
+  since it holds a stream still being read, whose handler has settled. An open WebSocket is waited for by neither.
+- A handler that never settles, its client gone, now holds a stop to `LGR_STOP_WAIT_MS`, as one with its client there
+  always did, and past 1710 s from its start it is no longer counted.

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { config } from 'config'
 import { mkdir } from 'fs/promises'
 import { logger } from '../logger/logger.js'
-import { resolveStored, toStored } from './files/stored-path.js'
+import { toStored } from './files/stored-path.js'
 import { containedJoin, safeFileName, stampedUploadPath } from './files/safe-path.js'
 
 export async function uploadFile(
@@ -38,27 +38,4 @@ export async function uploadFile(
 
   logger.info({ fileId: doc._id, name: file.name, module }, 'File uploaded')
   return doc
-}
-
-export async function deleteFile(fileId: string): Promise<void> {
-  const file = await FileModel.findById(fileId)
-  if (!file) throw new Error('File not found')
-
-  if (file.storageProvider === 'local') {
-    try {
-      // FR-20.24: the row may hold either form of path.
-      const onDisk = resolveStored(file.storagePath, file.orgId)
-      const bunFile = Bun.file(onDisk)
-      if (await bunFile.exists()) {
-        await Bun.write(onDisk, '') // clear content
-        const { unlink } = await import('fs/promises')
-        await unlink(onDisk)
-      }
-    } catch {
-      logger.warn({ fileId, path: file.storagePath }, 'Failed to delete physical file')
-    }
-  }
-
-  await FileModel.findByIdAndDelete(fileId)
-  logger.info({ fileId }, 'File deleted')
 }

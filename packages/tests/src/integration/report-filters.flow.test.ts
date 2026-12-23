@@ -97,17 +97,23 @@ describe('the five inventory reports take a productFilter (FR-34.42)', () => {
     expect(reportById('warehouse-operations')!.params.map(p => p.type)).toContain('contactFilter')
   })
 
-  it('inventory valuation: the list’s filters and the chosen articles, ANDed; empty is every article', async () => {
+  it('inventory valuation: the list’s filters and the chosen articles, ANDed; empty is every article but the deleted', async () => {
     const w = await seed()
-    expect(skus((await run(w, 'inventory-valuation', {})).rows)).toEqual(['BOLT-1', 'NUT-1', 'WSH-1'])
+    expect(skus((await run(w, 'inventory-valuation', {})).rows)).toEqual(['BOLT-1', 'NUT-1'])
     expect(skus((await run(w, 'inventory-valuation', { productFilter: { tags: 'din' } })).rows)).toEqual(['BOLT-1'])
     expect(skus((await run(w, 'inventory-valuation', { productFilter: { isActive: 'false' } })).rows)).toEqual(['WSH-1'])
-    expect(skus((await run(w, 'inventory-valuation', { productFilter: { ids: [id(w.nut), id(w.washer)] } })).rows)).toEqual(['NUT-1', 'WSH-1'])
+    expect(skus((await run(w, 'inventory-valuation', { productFilter: { ids: [id(w.nut), id(w.washer)] } })).rows)).toEqual(['NUT-1'])
     expect((await run(w, 'inventory-valuation', { productFilter: { tags: 'din', ids: [id(w.nut)] } })).rows).toEqual([])
   })
 
-  it('stock levels: a deleted product’s stock is in no row and no total, unless the filter asks for the inactive', async () => {
+  it('stock levels and valuation: a deleted product’s stock is in no row and no total, unless the filter asks for the inactive', async () => {
     const w = await seed()
+    for (const params of [{}, { includeZero: true }, { warehouseId: w.whId }]) {
+      const all = await run(w, 'inventory-valuation', params)
+      expect(skus(all.rows)).toEqual(['BOLT-1', 'NUT-1'])
+      expect(all.totals).toMatchObject({ quantity: 30, totalValue: 30 })
+    }
+    expect((await run(w, 'inventory-valuation', { productFilter: { isActive: 'false' } })).totals).toMatchObject({ quantity: 30, totalValue: 30 })
     for (const params of [{}, { groupBy: 'product' }, { includeZero: true }]) {
       const all = await run(w, 'stock-levels', params)
       expect(skus(all.rows)).toEqual(['BOLT-1', 'NUT-1'])

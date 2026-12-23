@@ -51,6 +51,9 @@ supervisor, the socket is the only graceful stop.
 
 - a POS sale's and a storno's whole print sequence is one `fiscalOperation`, so a stop never lands
   between "open receipt" and "close receipt".
+- ⚠ **Never wait for requests by `pendingRequests` alone** (#1283): Bun drops a request from it as its client's
+  connection closes, while the handler runs on and writes. `front/handlers-in-flight.ts` counts the handlers, its
+  `wrap` the first thing of `unified.ts`'s app, and the stop waits for both: Bun's holds a stream still being read.
 
 ## The supervisor, `lgr-server` (FR-20 plan step P1-1)
 
