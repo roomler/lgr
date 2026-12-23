@@ -671,7 +671,7 @@ export async function reportSelf(
     ip?: string
     updateRecovery?: UpdateRecoveryInput
     /** #1287: since when a fetched version waits for a free moment; null when nothing waits. A shell before it says neither. */
-    updateWait?: { version: string; since: string } | null
+    updateWait?: { version: string; since: string; busySecs?: number } | null
   },
 ): Promise<{ recoveryReceived: boolean; older: boolean; lost?: true }> {
   // #1286: `heardAt` with `lastSeenAt` (`seenNow`), and, when a version that keeps none of the till's marks wrote the
@@ -698,7 +698,9 @@ export async function reportSelf(
   // #1287: only the latest report says what waits now (row 93).
   if (newer && input.updateWait === null) unset['lastPresence.updateWait'] = ''
   else if (newer && input.updateWait && Number.isFinite(Date.parse(input.updateWait.since))) {
-    set['lastPresence.updateWait'] = { version: input.updateWait.version, since: new Date(input.updateWait.since) }
+    const { version, since, busySecs } = input.updateWait
+    // #1526: until when the till's last fiscal command keeps it in use, by the hub's clock (the till's may be hours off).
+    set['lastPresence.updateWait'] = { version, since: new Date(since), ...(busySecs ? { busyUntil: new Date(Date.now() + busySecs * 1000) } : {}) }
   }
 
   // lgr#999 — sent once by the desktop and kept until the hub says it has it. A report the version
@@ -752,7 +754,7 @@ export async function revokeDesktop(
     await Desktop.deleteOne({ _id: desktop._id })
     await endDesktopFamilies(String(desktop._id))
     // #1287 (B56 mend 3, F3): a till gone on without keeps its devices refused no more once it is gone.
-    await releaseSilentRefused(orgId, String(desktop._id))
+    await releaseSilentRefused(orgId, String(desktop._id), undefined, true)
     return desktop
   }
 
@@ -762,7 +764,7 @@ export async function revokeDesktop(
   desktop.revokeReason = reason
   await desktop.save()
   // #1287 (B56 mend 3, F3): revoked, it will never speak again: its devices print again on the till they go to.
-  await releaseSilentRefused(orgId, String(desktop._id))
+  await releaseSilentRefused(orgId, String(desktop._id), undefined, true)
   // The sign-ins redeemed on it and its till's PIN sessions stop refreshing. A refresh re-reads the
   // row anyway (`loadActiveDesktop`); ending them here makes it show at once, with its reason.
   await endDesktopFamilies(String(desktop._id))

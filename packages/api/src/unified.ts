@@ -273,7 +273,7 @@ if (config.front.controlSocket && config.front.secret) {
         desktopApps: await (await import('services/biz/node/desktop-apps')).desktopAppsHere().catch(() => /* read as a till below the line */ null),
         // B56 (#1287, row 84): whether a till holds its turn, and once its install has begun, since when; every yes the
         // rollouts keep counts, one with no turn among them. Null when it cannot be read: the gate stays shut, as busy.
-        tillTurn: await (await import('services/biz/desktop/till-turn.service')).tillTurnForGate().catch(() => /* cannot say: shut */ null),
+        tillTurn: await (await import('services/biz/desktop/till-turn-gate.service')).tillTurnForGate().catch(() => /* cannot say: shut */ null),
         // B47: after a way back, the steps of the version gone back from that changed what data means.
         misread: await (await import('services/biz/node/misread-steps')).stepsMisread().catch(() => /* nothing listed: the status is not withheld for it */ null),
         backgroundTasks: taskSecs.length,

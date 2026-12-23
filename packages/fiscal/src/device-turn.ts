@@ -56,6 +56,12 @@ export class DeviceUpdatingError extends DeviceBusyError {
 }
 
 /**
+ * #1540: what a till's shell answered a command with while it keeps its printer shut for its update (`till_updating`, the
+ * turn's protocol, section 8), in words. The command never reached the printer. No advice about its line goes with it.
+ */
+export const TILL_SHUT_WORDS = 'LGR Desktop on the till that carries this fiscal device is updating and did not pass the command to the printer. Try again in a minute.'
+
+/**
  * #1434 (N6): the device's turn waits this long for the record's word on it (`refusal`, a read of the database), on the
  * server (`maxTimeMS`) and here. A read that fails or runs past it prints nothing (`DeviceRefusalUnreadError`): it fails
  * closed. Mend 1 (F7): 10 s, so a slow database delays a print rather than refusing it.

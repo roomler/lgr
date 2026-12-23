@@ -74,6 +74,8 @@ export interface IRolloutTurn {
    * yes was alive when the record kept it: the yes is said, and only now. A confirm repeated answers yes only then.
    */
   sealed?: boolean
+  /** #1540: the shell's number of the second question this yes answered; absent of a shell that numbers none. */
+  seq?: number
   /**
    * #1425 (item 3): the parts of a yes being asked for, one per confirm, written BEFORE any process is asked for its
    * part, and read at every process's door and device turn (`deviceRefusedBy`, `tillRefusedBy`). A device that no
@@ -112,6 +114,19 @@ export interface IRolloutSilent {
   desktopId: Types.ObjectId
   deviceIds: string[]
   at: Date
+  /** #1540: a yes taken back, under which no installer ran: the till's own next ask frees it too. */
+  takenBack?: boolean
+  /** #1540, of one taken back: its yes's number and time: a copy of an ask older than that yes frees nothing. */
+  seq?: number
+  yesAt?: Date
+}
+
+/** #1541: a till with a device whose `installing` was acknowledged; `ran`: it said a word under the version. */
+export interface IRolloutTook {
+  desktopId: Types.ObjectId
+  turn: string
+  at: Date
+  ran?: boolean
 }
 
 /** #1476: how a printer was proven under a version, and where. */
@@ -186,6 +201,8 @@ export interface IDesktopRollout extends Document {
   printerProof?: IRolloutPrinterProof | null
   /** A till with a fiscal device has taken this version. */
   deviceTillTook: boolean
+  /** #1541: the tills with a device that began to install it, each until it says nothing was installed. */
+  deviceTook?: IRolloutTook[]
   rev: number
   createdAt: Date
   updatedAt: Date
@@ -217,6 +234,7 @@ const turnSchema = new Schema<IRolloutTurn>(
     from: String,
     confirmId: String,
     sealed: Boolean,
+    seq: Number,
     parts: {
       type: [new Schema<IRolloutPart>({ name: { type: String, required: true }, deviceIds: { type: [String], default: [] }, until: { type: Date, required: true } }, { _id: false })],
       default: undefined,
@@ -236,12 +254,20 @@ const yesSchema = new Schema<IRolloutYes>(
   { _id: false },
 )
 
+const tookSchema = new Schema<IRolloutTook>(
+  { desktopId: { type: Schema.Types.ObjectId, required: true }, turn: { type: String, required: true }, at: { type: Date, required: true }, ran: Boolean },
+  { _id: false },
+)
+
 const silentSchema = new Schema<IRolloutSilent>(
   {
     name: { type: String, required: true },
     desktopId: { type: Schema.Types.ObjectId, required: true },
     deviceIds: { type: [String], default: [] },
     at: { type: Date, required: true },
+    takenBack: Boolean,
+    seq: Number,
+    yesAt: Date,
   },
   { _id: false },
 )
@@ -287,6 +313,7 @@ const desktopRolloutSchema = new Schema<IDesktopRollout>(
       default: undefined,
     },
     deviceTillTook: { type: Boolean, default: false },
+    deviceTook: { type: [tookSchema], default: undefined },
     rev: { type: Number, default: 0 },
   },
   { timestamps: true },
