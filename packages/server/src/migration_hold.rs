@@ -98,6 +98,17 @@ pub fn decide_after(state: &anyhow::Result<UpdateState>, version: &str, done: Op
     }
 }
 
+/// B52 (row 87): the one rule for every start of a version that was handed over to, the switch's and a later round's:
+/// its contract steps are held until that version itself is settled, whatever the state says of another. [`decide`] asks
+/// only whether the attempt at it is marked, and that mark may be gone, or say that it failed. With no versioned
+/// install (`None`) there is no state, and nothing is held.
+pub fn hold_until_settled(env: &mut std::collections::BTreeMap<String, String>, state: Option<&anyhow::Result<UpdateState>>) {
+    let version = env.get("LGR_SERVER_VERSION").cloned().unwrap_or_default();
+    if state.is_some_and(|s| !s.as_ref().is_ok_and(|s| settled(s, &version))) {
+        env.insert(CONTRACT_ENV.into(), "hold".into());
+    }
+}
+
 /// B47: `version`, when it is the one a return went to and the first start after the return has not
 /// yet been watched to its end (`install.rs#Returned`): its steps are applied again at that start.
 /// B47 mend (F1): nor recorded by the supervisor as applied again and served ([`AgainDone`]): the
@@ -166,12 +177,12 @@ fn served_again(body: &str, version: &str) -> bool {
 
 /// B47 mend (F1): [`AgainDone`] written once the API that serves and owes it says so, asked over its
 /// control socket. Kept for the round, as a service is: an API handed over to may owe one too (B52).
-pub async fn record_again(serving: Arc<crate::serving::Serving>, file: std::path::PathBuf) {
+pub async fn record_again(serving: Arc<crate::serving::Serving>, file: std::path::PathBuf, every: Duration) {
     let mut done: Option<AgainDone> = None;
     loop {
         if let Some(owed) = serving.api().and_then(|a| a.again).filter(|owed| done.as_ref() != Some(owed)) {
             let still = || serving.api().filter(|a| a.again.as_ref() == Some(&owed)).map(|a| (a.front.socket, a.front.secret));
-            record_when_served(&file, &owed, EVERY, || {
+            record_when_served(&file, &owed, every, || {
                 let api = still();
                 async move {
                     let Some((socket, secret)) = api else { return Ok(None) };
@@ -181,7 +192,7 @@ pub async fn record_again(serving: Arc<crate::serving::Serving>, file: std::path
             .await;
             done = Some(owed);
         }
-        tokio::time::sleep(EVERY).await;
+        tokio::time::sleep(every).await;
     }
 }
 
@@ -279,12 +290,13 @@ where
     F: Future<Output = anyhow::Result<(u16, String)>>,
 {
     let mut done: Option<(String, u32)> = None;
-    // What was said last of why nothing is asked, or of what an ask met: once each, not every five seconds.
-    let mut said = String::new();
-    let mut say = |what: String, line: &dyn Fn(&str)| {
-        if said != what {
+    // What was said last of what the state says, and of what an ask met: once each, not every five seconds. ⚠ Two, since
+    // one turn may say both.
+    let (mut state_said, mut ask_said) = (String::new(), String::new());
+    let say = |said: &mut String, what: String, line: &dyn Fn(&str)| {
+        if *said != what {
             line(&what);
-            said = what;
+            *said = what;
         }
     };
     loop {
@@ -292,10 +304,11 @@ where
             let (version, start) = (api.version.clone(), api.start);
             match UpdateState::load(root) {
                 Ok(s) if settled(&s, &version) => {
-                    say(format!("version {version} is confirmed and settled: its API runs the contract migrations it held"), &|m| tracing::info!("{m}"));
+                    say(&mut state_said, format!("version {version} is confirmed and settled: its API runs the contract migrations it held"), &|m| tracing::info!("{m}"));
                     match release(api).await {
                         Ok((200, body)) => match answer(&body) {
                             Some((true, held)) => {
+                                ask_said.clear();
                                 done = Some((version, start));
                                 if held.is_empty() {
                                     tracing::info!(start, "the API applied the contract migrations it held");
@@ -304,22 +317,22 @@ where
                                 }
                             }
                             Some((false, _)) => {}
-                            None => say(format!("its answer is not one: {}", body.chars().take(200).collect::<String>()), &not_taken),
+                            None => say(&mut ask_said, format!("version {version}: its answer is not one: {}", body.chars().take(200).collect::<String>()), &not_taken),
                         },
-                        Ok((code, body)) => say(format!("its control socket answered {code}: {}", body.chars().take(200).collect::<String>()), &not_taken),
+                        Ok((code, body)) => say(&mut ask_said, format!("version {version}: its control socket answered {code}: {}", body.chars().take(200).collect::<String>()), &not_taken),
                         // Starting, or between two starts: asked again on the next turn.
                         Err(e) => tracing::debug!(error = %format!("{e:#}"), "the API did not take the release yet"),
                     }
                 }
                 Ok(s) if confirmed(&s, &version) => {
                     let why = s.way_back_open().unwrap_or_default();
-                    say(format!("version {version} is confirmed and not settled, so its contract migrations stay held: {why}"), &|m| tracing::info!("{m}"));
+                    say(&mut state_said, format!("version {version} is confirmed and not settled, so its contract migrations stay held: {why}"), &|m| tracing::info!("{m}"));
                 }
                 Ok(s) if gone_back(&s, &version) => {
-                    say(format!("version {version} was gone back from: the contract migrations it held never run in it"), &|m| tracing::warn!("{m}"));
+                    say(&mut state_said, format!("version {version} was gone back from: the contract migrations it held never run in it"), &|m| tracing::warn!("{m}"));
                 }
                 Ok(_) => {}
-                Err(e) => say(format!("the update state cannot be read, so the API's contract migrations stay held until it can: {e:#}"), &|m| tracing::warn!("{m}")),
+                Err(e) => say(&mut state_said, format!("the update state cannot be read, so the API's contract migrations stay held until it can: {e:#}"), &|m| tracing::warn!("{m}")),
             }
         }
         tokio::time::sleep(every).await;
@@ -597,6 +610,30 @@ mod tests {
         task.abort();
     }
 
+    /// An API that answers the release with anything but its word is asked at every turn. What is said of it is said once,
+    /// and so is that its version is settled.
+    #[tokio::test]
+    async fn a_release_not_taken_is_said_once_however_often_it_is_asked() {
+        let (log, _logging) = crate::ingress::tests::Log::begin();
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().to_path_buf());
+        state("0.1.14", "0.1.14", None, &[]).save(&root).unwrap();
+        let asked = AtomicU32::new(0);
+        let api = || Some(Held { version: "0.1.14".into(), start: 1, socket: Default::default(), secret: String::new() });
+        let looped = release_when_settled(&root, Duration::from_millis(2), api, |_| {
+            let n = asked.fetch_add(1, Ordering::SeqCst);
+            async move { Ok(if n < 10 { (500, "no".to_string()) } else { (200, "<html>".to_string()) }) }
+        });
+        tokio::select! {
+            _ = looped => unreachable!(),
+            _ = until("asked again and again", || asked.load(Ordering::SeqCst) >= 20) => {}
+        }
+        let text = log.text();
+        for (words, times) in [("is confirmed and settled", 1), ("its control socket answered 500", 1), ("its answer is not one", 1)] {
+            assert_eq!(text.matches(words).count(), times, "{words}: {text}");
+        }
+    }
+
     #[tokio::test]
     async fn an_update_gone_back_from_never_releases() {
         let dir = tempfile::tempdir().unwrap();
@@ -641,6 +678,11 @@ mod tests {
         confirmed_on("0.1.15", 7, Some("days")).save(&root).unwrap();
         until("released once its own version is settled", || fake.asked.lock().unwrap().len() == 2).await;
         assert_eq!(*fake.asked.lock().unwrap(), [1, 4]);
+        // Counted by the version and its start: another version's, settled too, at a start of the same number is asked.
+        state("0.1.16", "0.1.16", None, &[]).save(&root).unwrap();
+        *fake.version.lock().unwrap() = "0.1.16".into();
+        until("the next version's API is asked", || fake.asked.lock().unwrap().len() == 3).await;
+        assert_eq!(*fake.asked.lock().unwrap(), [1, 4, 4]);
         task.abort();
     }
 

@@ -413,7 +413,7 @@ fn says_it_serves(answer: &anyhow::Result<(u16, String)>) -> bool {
 }
 
 /// [`look_at_api`], and again for each API that is handed over to (B52).
-async fn look_at_each_api(sup: Arc<Supervisor>) {
+pub(crate) async fn look_at_each_api(sup: Arc<Supervisor>) {
     loop {
         look_at_api(&sup).await;
         sup.look_again.notified().await;
@@ -455,13 +455,18 @@ enum Ctl {
 struct Adopted {
     running: child::Running,
     spec: ChildSpec,
+    /// Says who serves, and where the ingresses send. Run by the keeper as it takes this one: with no keeper to take it,
+    /// who serves is as it was.
+    serves: Box<dyn FnOnce() + Send>,
     kept: tokio::sync::oneshot::Sender<()>,
 }
 
 impl Adopted {
     /// Nothing of the child before stays: neither its spec, by which it would be started again beside this one, nor its
     /// failures and exits, which would be this one's.
-    fn take_over(self, status: &Mutex<ChildStatus>, api: Option<&Mutex<ApiWatch>>) -> (ChildSpec, Option<child::Running>) {
+    fn take_over(self, status: &Mutex<ChildStatus>, api: Option<&Mutex<ApiWatch>>, failures: &mut u32) -> (ChildSpec, Option<child::Running>) {
+        (self.serves)();
+        *failures = 0;
         {
             let mut s = status.lock().unwrap();
             (s.pid, s.failures, s.last_exit) = (None, 0, None);
@@ -543,8 +548,7 @@ async fn keep(mut spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mps
                             // that was started again meanwhile: ended at once, with no ask.
                             tracing::error!(child = %spec.name, pid, "it still ran when another took over: ended");
                             running.kill().await;
-                            (spec, adopted) = next.take_over(&status, api.as_deref());
-                            failures = 0;
+                            (spec, adopted) = next.take_over(&status, api.as_deref(), &mut failures);
                             continue 'outer;
                         }
                         // B44: a stop asked for, a restart's or a shutdown's (a reload's too): its time,
@@ -586,8 +590,7 @@ async fn keep(mut spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mps
                     cmd = ctl.recv() => match cmd {
                         Some(Ctl::Restart) => { failures = 0; set(&|s| s.failures = 0); }
                         Some(Ctl::Adopt(next)) => {
-                            (spec, adopted) = next.take_over(&status, api.as_deref());
-                            failures = 0;
+                            (spec, adopted) = next.take_over(&status, api.as_deref(), &mut failures);
                         }
                         _ => break 'outer,
                     },
@@ -602,8 +605,7 @@ async fn keep(mut spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mps
                         set(&|s| s.failures = 0);
                     }
                     Some(Ctl::Adopt(next)) => {
-                        (spec, adopted) = next.take_over(&status, api.as_deref());
-                        failures = 0;
+                        (spec, adopted) = next.take_over(&status, api.as_deref(), &mut failures);
                     }
                     _ => break 'outer,
                 }
@@ -690,9 +692,13 @@ struct StandbySlot {
 /// process runs: installed, and run from the service's next start. A package on Linux moves the
 /// pointer and restarts nothing. `None` while they agree, and with no state to read (an install
 /// with no versioned root: an image, a home unpacked by hand).
-pub fn waits_for_restart(state: Option<&crate::install::UpdateState>, runs: &str) -> Option<String> {
+///
+/// B52: and `None` between a handover and the pointer's move, when the state still points at `home`, the version handed
+/// over from, and marks the attempt at the one that serves: nothing waits, the pointer is about to follow.
+pub fn waits_for_restart(state: Option<&crate::install::UpdateState>, runs: &str, home: &str) -> Option<String> {
     let s = state?;
-    (!s.current.is_empty() && s.current != runs).then(|| s.current.clone())
+    let pointer_follows = runs != home && s.current == home && s.attempting.as_ref().is_some_and(|a| a.version == runs);
+    (!s.current.is_empty() && s.current != runs && !pointer_follows).then(|| s.current.clone())
 }
 
 /// What [`Supervisor::serve`] returns when it is to start again in this process (setup, FR-20.18),
@@ -882,8 +888,23 @@ impl Supervisor {
     /// An API that serves behind this control socket.
     #[cfg(test)]
     pub fn set_api_control(&self, socket: PathBuf, secret: String) {
-        let front = crate::front::Front { secret, port: 0, socket, hosts: vec![], setup_port: 0, egress_port: 0, egress_secret: String::new(), roots: None, lan_url: None, lan_fingerprint: None, lan_state: None };
-        self.serving.started(Api { version: String::new(), front, held: false, again: None });
+        self.serving.started(Api::double("", socket, secret));
+    }
+
+    /// The clean time, below the least the helper's tuning allows.
+    #[cfg(test)]
+    pub fn set_clean_secs(&self, secs: u64) {
+        self.api_watch.lock().unwrap().set_clean_secs(secs);
+    }
+
+    /// Order the keeper of `name` to end, as a stop does, with `name` still listed; and wait until it has, or not.
+    #[cfg(test)]
+    pub async fn end_keeper(&self, name: &str, wait: bool) {
+        let ctl = self.children.lock().unwrap().iter().find(|k| k.status.lock().unwrap().name == name).and_then(|k| k.ctl.clone()).unwrap();
+        assert!(ctl.send(Ctl::Shutdown).await.is_ok());
+        if wait {
+            ctl.closed().await;
+        }
     }
 
     /// The API that serves, when its process holds its contract steps ([`crate::migration_hold::run`]).
@@ -965,7 +986,7 @@ impl Supervisor {
             // B52: the version whose API serves, the home's own until a handover makes them two. Null before the round's
             // first API is started. ⚠ Whether it serves now is `api.ok`.
             "apiVersion": self.serving.api().map(|a| a.version),
-            "waitsForRestart": self.home.lock().unwrap().as_ref().and_then(|(_, root)| waits_for_restart(root.as_ref().and_then(|r| crate::install::UpdateState::load(r).ok()).as_ref(), &self.serving.version())),
+            "waitsForRestart": self.home.lock().unwrap().as_ref().and_then(|(home, root)| waits_for_restart(root.as_ref().and_then(|r| crate::install::UpdateState::load(r).ok()).as_ref(), &self.serving.version(), home)),
             // B52: the API that stands by beside the one that serves, or why the last did not. Null: none was asked for.
             "standby": self.standby_report(),
             // B52 (row 83): the requests on their way to the API and not answered yet, and how long the longest is. Null
@@ -1021,10 +1042,11 @@ impl Supervisor {
     ///   before anything is held, since only that ask can fail for the version's files;
     /// - after it: the ways' hold is still on, and is the caller's to end.
     ///
-    /// In this order: who serves, for every ask, watch and word of the supervisor; where the ingresses send; and the
-    /// keeper, which ends whatever it still has of the API before, keeps this process and starts it again by `spec` as
-    /// any API, and counts its exits from none. An API that dies between is found dead by its keeper, and started again.
-    /// An error only while the server stops: its process is ended then. ⚠ Not to be dropped half-way.
+    /// All of it is the keeper's to do, in this order: it ends whatever it still has of the API before; says who serves, for
+    /// every ask, watch and word of the supervisor, and where the ingresses send; then keeps this process, starts it again
+    /// by `spec` as any API, and counts its exits from none. An API that dies between is found dead by its keeper, and
+    /// started again. An error only while the server stops: `taken`'s process is ended then, and who serves is as it was
+    /// before the call. ⚠ Not to be dropped half-way.
     #[cfg_attr(not(test), allow(dead_code))]
     pub async fn switch_to(&self, taken: crate::standby::Taken, mut spec: ChildSpec) -> Result<(), String> {
         let stopping = || "this server is stopping".to_string();
@@ -1032,26 +1054,27 @@ impl Supervisor {
         let keeper = keeper.ok_or_else(stopping)?;
         let state = self.home.lock().unwrap().as_ref().and_then(|(_, root)| root.as_ref().map(crate::install::UpdateState::load));
         let mut api = Api::of(&taken.front, &spec.env, state.as_ref());
-        // Row 87: judged again here, by its own version alone. Held at every start until that one is settled, whatever
-        // the state says of the version before.
-        if state.as_ref().is_some_and(|s| !s.as_ref().is_ok_and(|s| crate::migration_hold::settled(s, &api.version))) {
-            spec.env.insert(crate::migration_hold::CONTRACT_ENV.into(), "hold".into());
-        }
+        // Row 87: judged again here, by its own version alone.
+        crate::migration_hold::hold_until_settled(&mut spec.env, state.as_ref());
         // The process that runs now stood by, and every standby holds them.
         api.held = true;
         let (version, paths) = (api.version.clone(), taken.paths().clone());
         let (running, front) = taken.adopt();
-        self.serving.handed_over(api, paths);
-        if let Some(way) = self.way.lock().unwrap().as_ref() {
-            way.send_to(front.port, &front.secret);
-        }
+        let port = front.port;
+        let (serving, way) = (self.serving.clone(), self.way.lock().unwrap().clone());
+        let serves = Box::new(move || {
+            serving.handed_over(api, paths);
+            if let Some(way) = way {
+                way.send_to(front.port, &front.secret);
+            }
+        });
         let (kept, is_kept) = tokio::sync::oneshot::channel();
-        if let Err(mpsc::error::SendError(Ctl::Adopt(back))) = keeper.send(Ctl::Adopt(Box::new(Adopted { running, spec, kept }))).await {
+        if let Err(mpsc::error::SendError(Ctl::Adopt(back))) = keeper.send(Ctl::Adopt(Box::new(Adopted { running, spec, serves, kept }))).await {
             back.running.kill().await;
         }
         is_kept.await.map_err(|_| stopping())?;
         self.look_again.notify_one();
-        tracing::info!(%version, port = front.port, "another version's API serves: every ingress and every ask goes to it");
+        tracing::info!(%version, port, "another version's API serves: every ingress and every ask goes to it");
         Ok(())
     }
 
@@ -2024,10 +2047,17 @@ mod tests {
     fn the_status_says_which_version_runs_and_which_waits_for_a_restart() {
         use crate::install::{Attempt, Root, UpdateState};
         let moved = |to: &str| UpdateState { current: to.into(), last_known_good: "1.0.0".into(), attempting: Some(Attempt { version: to.into(), from: "1.0.0".into(), at: 1, by: "package".into() }), ..Default::default() };
-        assert_eq!(waits_for_restart(Some(&moved("1.0.2")), "1.0.0"), Some("1.0.2".into()));
-        assert_eq!(waits_for_restart(Some(&moved("1.0.2")), "1.0.2"), None);
-        assert_eq!(waits_for_restart(Some(&UpdateState::default()), "1.0.0"), None, "a state that names nothing");
-        assert_eq!(waits_for_restart(None, "1.0.0"), None, "no versioned root");
+        assert_eq!(waits_for_restart(Some(&moved("1.0.2")), "1.0.0", "1.0.0"), Some("1.0.2".into()));
+        assert_eq!(waits_for_restart(Some(&moved("1.0.2")), "1.0.2", "1.0.2"), None);
+        assert_eq!(waits_for_restart(Some(&UpdateState::default()), "1.0.0", "1.0.0"), None, "a state that names nothing");
+        assert_eq!(waits_for_restart(None, "1.0.0", "1.0.0"), None, "no versioned root");
+        // B52: 1.0.0 handed over to 1.0.2, and the pointer has not moved yet: nothing waits. Then it has.
+        let marked = UpdateState { current: "1.0.0".into(), ..moved("1.0.2") };
+        assert_eq!(waits_for_restart(Some(&marked), "1.0.2", "1.0.0"), None);
+        assert_eq!(waits_for_restart(Some(&moved("1.0.2")), "1.0.2", "1.0.0"), None);
+        // A package's install after the handover does wait, that of the version handed over from too.
+        assert_eq!(waits_for_restart(Some(&moved("1.0.3")), "1.0.2", "1.0.0"), Some("1.0.3".into()));
+        assert_eq!(waits_for_restart(Some(&moved("1.0.0")), "1.0.2", "1.0.0"), Some("1.0.0".into()));
         // Read from the state on disk at every status.
         let dir = tempfile::tempdir().unwrap();
         let root = Root(dir.path().to_path_buf());

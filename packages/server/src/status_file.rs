@@ -98,6 +98,36 @@ mod tests {
         assert!(!file.with_extension("json.tmp").exists());
     }
 
+    /// B52: a refusal is measured against the version whose API serves, never the supervisor's own: handed over to, the
+    /// version refused once is no longer refused.
+    #[tokio::test]
+    async fn a_refusal_is_said_until_the_version_refused_is_the_one_that_serves() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, file) = (Root(dir.path().to_path_buf()), dir.path().join("status.json"));
+        LastAttempt::refused("2.0.0", "its database would not open the data").save(&root).unwrap();
+        let sup = Arc::new(Supervisor::new(Default::default()));
+        sup.set_home("1.0.0".into(), Some(root.clone()));
+        sup.serving().started(crate::serving::Api::double("1.0.0", "nowhere".into(), "secret".into()));
+        let task = tokio::spawn(run(sup.clone(), file.clone(), dir.path().to_path_buf(), None, Some(root), Duration::from_millis(10)));
+        let says = |refused: serde_json::Value| {
+            let file = file.clone();
+            async move {
+                for _ in 0..500 {
+                    let said = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+                    if said.is_some_and(|s| s["updateRefused"]["version"] == refused) {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                panic!("the status never said {refused}");
+            }
+        };
+        says("2.0.0".into()).await;
+        sup.serving().double_handed_over(dir.path(), "2.0.0", "9.9.9");
+        says(serde_json::Value::Null).await;
+        task.abort();
+    }
+
     /// FR-20 P1-2: a version the helper refused is said beside `database`, from the helper's own
     /// record, with no update status at all (a master that looks for no update has none).
     #[test]

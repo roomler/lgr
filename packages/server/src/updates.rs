@@ -1031,15 +1031,19 @@ impl Updates {
 
     /// For as long as the supervisor runs.
     pub async fn run(self: Arc<Self>, sup: Arc<Supervisor>) {
+        self.run_from(sup, Elsewhere::here(), None).await
+    }
+
+    /// [`Updates::run`], with what installs elsewhere and an offer read before passed in.
+    async fn run_from(self: Arc<Self>, sup: Arc<Supervisor>, elsewhere: Option<Elsewhere>, mut candidate: Option<Candidate>) {
         if self.root.is_none() {
             self.set(serde_json::json!({ "state": "not-versioned", "note": "this home was not installed by a package: it updates with its package" }));
             return;
         }
-        let elsewhere = Elsewhere::here();
         // B47 (row 21): the helper is woken whenever the update state marks a watch and none runs:
         // by the supervisor's own start (`spawn_wake`, B47 mend F6), not here.
         let mut deferrals: Deferrals = std::fs::read_to_string(&self.deferrals_file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        let (mut last_offer, mut candidate): (Option<Instant>, Option<Candidate>) = (None, None);
+        let mut last_offer: Option<Instant> = None;
         // The version, when (to space the wakes), and when by the wall clock (to compare with the
         // helper's last attempt, #952).
         let mut last_wake: Option<(String, Instant, i64)> = None;
@@ -1737,6 +1741,38 @@ mod tests {
         assert!(!apply_wake_due(None, "0.1.17", &names("0.1.17"), None));
         let src = include_str!("updates.rs").replace("\r\n", "\n");
         assert!(src.contains("|| apply_wake_due(state.as_ref(), &running, &|| crate::pointer::service_version(&root), since_last)"), "the wake loop asks it");
+    }
+
+    /// B52: each look goes by the version whose API serves at that look, and an offer read before a handover to that very
+    /// version is an offer no more.
+    #[tokio::test(start_paused = true)]
+    async fn an_offer_ends_once_its_version_was_handed_over_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().to_path_buf());
+        UpdateState { current: "1.0.0".into(), last_known_good: "1.0.0".into(), ..Default::default() }.save(&root).unwrap();
+        let client = crate::https::Https::with_roots(rustls::RootCertStore::empty(), Arc::new(crate::egress::Rules::through("127.0.0.1", 9, None))).unwrap();
+        let registrar = Arc::new(Registrar { data: dir.path().join("data"), client, wake: tokio::sync::Notify::new() });
+        let sup = Arc::new(Supervisor::new(Default::default()));
+        sup.set_home("1.0.0".into(), Some(root.clone()));
+        // Off: no look asks global, and no helper is woken.
+        let settings = Settings { auto: false, ..Settings::default() };
+        for elsewhere in [None, Some(Elsewhere::NoSystemd)] {
+            let dir = dir.path().join(if elsewhere.is_some() { "elsewhere" } else { "here" });
+            sup.serving().started(crate::serving::Api::double("1.0.0", "nowhere".into(), "secret".into()));
+            let u = Arc::new(Updates::new(registrar.clone(), settings, (0, String::new()), sup.serving(), Some(root.clone())));
+            let task = tokio::spawn(u.clone().run_from(sup.clone(), elsewhere, Some(Candidate { version: "2.0.0".into(), supto_waiting: None })));
+            let said = || {
+                let s = u.status.lock().unwrap().clone();
+                [s["running"].clone(), s["supto"].clone(), s["available"].clone()]
+            };
+            tokio::time::sleep(Duration::from_secs(90)).await;
+            assert_eq!(said(), ["1.0.0".into(), crate::supto::this_build().into(), serde_json::json!("2.0.0")]);
+            sup.serving().double_handed_over(&dir, "2.0.0", "9.9.9");
+            tokio::time::sleep(TICK).await;
+            assert_eq!(said(), [serde_json::json!("2.0.0"), "9.9.9".into(), serde_json::Value::Null]);
+            task.abort();
+            sup.serving().forget();
+        }
     }
 
     /// B47 mend (F6): the wake is spawned by the supervisor's own start, in the block that starts the

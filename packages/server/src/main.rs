@@ -607,17 +607,17 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
                     Some(uri)
                 }
             };
-            let api = config::api_spec(&api_paths, mongo_uri.as_deref(), Some(&front)).map_err(config_error)?;
+            let mut api = config::api_spec(&api_paths, mongo_uri.as_deref(), Some(&front)).map_err(config_error)?;
             held.extend(api.log.clone());
             let root = install::Root::here();
-            let first = serving::Api::of(&front, &api.env, root.as_ref().map(install::UpdateState::load).as_ref());
+            let first = sup.serving().first(&front, &mut api.env, root.as_ref().map(install::UpdateState::load).as_ref());
             sup.add(api);
             sup.serving().started(first);
             if let Some(root) = root {
                 // #980: a start the update helper watches holds the contract migrations, until it is confirmed.
                 sup.add_service(tokio::spawn(migration_hold::run(sup.clone(), root)));
                 // B47 mend (F1): a start that applies a return's steps again, recorded once its API serves.
-                sup.add_service(tokio::spawn(migration_hold::record_again(sup.serving(), migration_hold::again_file(&paths.data))));
+                sup.add_service(tokio::spawn(migration_hold::record_again(sup.serving(), migration_hold::again_file(&paths.data), migration_hold::EVERY)));
             }
             sup.add_service(tokio::spawn(logs::run(held, mongod_plan, log_limits, logs::EVERY)));
 

@@ -133,7 +133,11 @@ Nothing calls it yet: `Supervisor::start_standby` is for the handover that B52's
   rules are the supervisor's own version's: its home, the raise of its `mongod`'s data (`fcv.rs`) and its unit's stop
   limit (`stop_limit.rs`).
 - ⚠ **The API changes only through `Supervisor::switch_to`**, which gives the process and its spec to the keeper of the
-  one before: a second keeper beside it would start the version before again beside the new one.
+  one before: a second keeper beside it would start the version before again beside the new one. What changes with it is
+  done by the keeper (`Adopted::take_over`), never before the keeper has it: a switch that fails changes nothing.
+- ⚠ **Every start of a version handed over to holds its contract steps until that version is settled**
+  (`migration_hold.rs#hold_until_settled`, one rule for the switch and a reload in place): never by the attempt's mark
+  alone, which may be gone, or say that the version failed, while its API still serves.
 
 - ⚠ **A standby is never in the supervisor's list of children**: `keep` starts again what exits and counts its exits
   against the version that serves. Every way out of `standby.rs#tend` but a taken one ends the process first; a new way
