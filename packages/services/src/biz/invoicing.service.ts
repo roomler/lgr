@@ -593,12 +593,41 @@ export async function costRateOf(bill: Pick<IInvoice, 'orgId' | 'currency' | 'ex
 const lacksPrice = (l: Pick<IInvoiceLine, 'priceUnstated' | 'unitPrice'>): boolean => !!l.priceUnstated && !Number(l.unitPrice)
 
 /**
+ * A bill's edited lines, each keeping its mark. A page opened before the mark existed sends its lines without it, and their
+ * goods would come in at 0: a line at 0 with the article and the wording of a stored one that has the mark has it too.
+ * ⚠ Not where any line sent carries one: that page knows the mark, and says itself which lines have it.
+ */
+export function keepUnstatedPrices<L extends { productId?: unknown; sourceText?: string; unitPrice?: number; priceUnstated?: boolean }>(lines: L[], stored: IInvoiceLine[] | undefined): L[] {
+  if (!stored?.some(lacksPrice) || lines.some(l => l.priceUnstated)) return lines
+  const keyOf = (l: { productId?: unknown; sourceText?: string }) => `${l.productId ?? ''}|${l.sourceText ?? ''}`
+  // In order: a free line may stand beside it with the same article and wording.
+  const open = stored.filter(l => !Number(l.unitPrice))
+  return lines.map(l => {
+    if (Number(l.unitPrice)) return l
+    const at = open.findIndex(s => keyOf(s) === keyOf(l))
+    return at >= 0 && open.splice(at, 1)[0]!.priceUnstated ? { ...l, priceUnstated: true } : l
+  })
+}
+
+/**
+ * What the goods of an article without a price came in at on this movement: undefined where it holds none. The highest, as
+ * a line of the same article that is free came in at 0.
+ */
+function bookedAt(m: Pick<IStockMovement, 'lines'> | undefined, productId: string): number | undefined {
+  const costs = (m?.lines ?? []).filter(l => String(l.productId) === productId && !Number(l.unitCost)).map(l => Number(l.resolvedUnitCost) || 0)
+  return costs.length ? Math.max(...costs) : undefined
+}
+
+/**
  * What a received line's goods are worth, where the line's price does not say it as it stands: the price in the org's
  * currency (`costRateOf`); and of a line whose document printed no price (#1580) what `costsAt` answers, the average the
  * article has there, else its purchase price, so that such a line moves no average. With neither it comes in at 0, which
  * the import's review asked a person about (`doc-import/bill-costs`). The bill keeps its 0: it is what the supplier charges.
+ *
+ * ⚠ `booked`: the movements an edit books again, by warehouse. Their goods keep the cost they came in at: asked again, an
+ * edit of another line would take the average of today, which later bills moved, and move it once more with every save.
  */
-export async function receiptCostOf(bill: IInvoice, byWarehouse: Map<string, IInvoice['lines']>, r: RepositoryRegistry, session?: ClientSession): Promise<(l: IInvoiceLine, warehouseId: string) => { resolvedUnitCost?: number }> {
+export async function receiptCostOf(bill: IInvoice, byWarehouse: Map<string, IInvoice['lines']>, r: RepositoryRegistry, { session, booked }: { session?: ClientSession; booked?: Map<string, IStockMovement> } = {}): Promise<(l: IInvoiceLine, warehouseId: string) => { resolvedUnitCost?: number }> {
   const rate = await costRateOf(bill)
   const costs = new Map<string, Map<string, number>>()
   for (const [warehouseId, lines] of byWarehouse) {
@@ -606,7 +635,7 @@ export async function receiptCostOf(bill: IInvoice, byWarehouse: Map<string, IIn
     if (open.length) costs.set(warehouseId, await costsAt(String(bill.orgId), warehouseId, open.map(l => l.productId), r, session))
   }
   return (l, warehouseId) => {
-    const cost = lacksPrice(l) ? costs.get(warehouseId)?.get(String(l.productId)) : rate !== 1 ? roundPrice((Number(l.unitPrice) || 0) * rate) : undefined
+    const cost = lacksPrice(l) ? bookedAt(booked?.get(warehouseId), String(l.productId)) ?? costs.get(warehouseId)?.get(String(l.productId)) : rate !== 1 ? roundPrice((Number(l.unitPrice) || 0) * rate) : undefined
     return cost === undefined ? {} : { resolvedUnitCost: cost }
   }
 }
@@ -661,7 +690,7 @@ export async function createInvoiceStockMovement(invoice: IInvoice, userId: stri
   const comesBackAt = movementType === 'return' && stockSide === 'to' ? await returnCostOf(invoice, r) : null
 
   const rounds = await orgRoundsLines(orgId) // #1537
-  const receivedAt = movementType === 'receipt' ? await receiptCostOf(invoice, byWarehouse, r, session) : null
+  const receivedAt = movementType === 'receipt' ? await receiptCostOf(invoice, byWarehouse, r, { session }) : null
   const booked: IStockMovement[] = []
   // Its reads (`comesBackAt`) are outside the session, so they may run at once.
   for (const [warehouseId, lines] of byWarehouse) {

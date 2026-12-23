@@ -166,7 +166,7 @@ async function commitInvoice(
   }
   // Same channel `commitMovement` uses for "created, but…": not a failure, but the operator has
   // to see that this document deliberately moved no stock.
-  const uncosted = await billCostWarnings(orgId, unmatched)
+  const uncosted = await billCostWarnings(orgId, unmatched, !!result.issuedNumber)
   if (uncosted.length) result.error = [result.error, ...uncosted].filter(Boolean).join('; ')
   if (conversion) result.error = [result.error, readsNotes ? conversionWarning(conversion) : HIDDEN_CONVERSION].filter(Boolean).join('; ')
   return result

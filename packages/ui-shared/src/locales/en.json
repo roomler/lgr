@@ -2407,6 +2407,7 @@
     "maxLength": "At most {max} characters"
   },
   "invoicing": {
+    "priceUnstated": "The document states no price for: {items}. The goods will come in at their average cost, or at the article's purchase price if they have none. With neither, they will come in at a cost of 0.",
     "documentType": "Document Type",
     "docType": {
       "invoice": "Invoice",
@@ -5225,6 +5226,8 @@
       "documentHidden": "a document you have no access to",
       "noCost": "“{text}”: there is no price in the document or in the article, so it will come in at a cost of 0. If the goods are not free, enter a purchase price on the article and analyse the document again.",
       "noCostWithheld": "“{text}”: there is no price in the document or in the article. Only a colleague with access to costs can import the document.",
+      "noCostBooked": "“{text}”: there is no price in the document or in the article, so it came in at a cost of 0. Check what it costs.",
+      "freeLineBooked": "“{text}”: the value in the document is 0, so it came in at a cost of 0. Check that the goods really are free.",
       "freeLine": "“{text}”: the value in the document is 0, so it will come in at a cost of 0. Check that the goods really are free.",
       "freeLineWithheld": "“{text}”: the cost has to be confirmed. Only a colleague with access to costs can import the document.",
       "foreignPrice": "“{text}”: the price in the document is in {currency}, not in {base}. Check the cost before you book it.",
@@ -5305,6 +5308,7 @@
       "bookedNet": "Booked",
       "newNet": "Now says",
       "noneStale": "No selected document has an out-of-date booking.",
+      "noCost": "The difference was not booked: the cost of goods that come in is not known. Ask somebody whose role sees costs to book it, or to enter the article's purchase price, then try again.",
       "unmatchedBlock": "{n} line(s) could not be matched to a product, so what they should now hold is unknown — not zero. Applying this could reverse a booking that is still correct. Fix the mapping first."
     },
     "batch": {

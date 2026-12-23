@@ -197,7 +197,7 @@ export async function followDocumentStock(orgId: string, before: IInvoice, after
   // A return into our stock arrives at what the goods left at, never at its price (`returnCostOf`).
   const comesBackAt = kind.type === 'return' && kind.side === 'to' ? await returnCostOf(after, r) : null
   const withCost = kind.type === 'receipt'
-  const receivedAt = withCost ? await receiptCostOf(after, target, r) : null
+  const receivedAt = withCost ? await receiptCostOf(after, target, r, { booked }) : null
 
   for (const [warehouseId, m] of booked) {
     const lines = target.get(warehouseId)

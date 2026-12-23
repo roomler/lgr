@@ -268,7 +268,7 @@ describe('#1593: Files, reconcile', () => {
       for (const query of ['?execute=true', '?execute=true&force=true']) {
         const r = await reconcile('keeper', id, query)
         expect(r).toMatchObject({ executed: false, code: 'cost_unknown', refused: 'no_cost' })
-        expect(r.reference).toBeTruthy()
+        expect(r.reference).toBe(`20260724_${what.length}`)
         expect({ deltas: r.deltas, warnings: r.warnings }).toEqual({ deltas: preview.deltas, warnings: preview.warnings })
       }
       expect(await StockMovement.countDocuments({ orgId })).toBe(before)
@@ -281,6 +281,31 @@ describe('#1593: Files, reconcile', () => {
       expect(m.lines.map((l: any) => [String(l.productId), l.unitCost])).toEqual([[ids[0], 1.5], [ids[1], 0]])
     })
   }
+
+  it('goods of one article on a paid and on a free line are refused as the free line alone is; a role with costs books their average', async () => {
+    const pid = await article('Платен и даром')
+    const id = await stored('20260724_paidfree', [['Платен и даром', 4, 1.5, 6], ['Платен и даром', 2, 0.9, 0]])
+    expect(await reconcile('keeper', id, '?execute=true')).toMatchObject({ executed: false, code: 'cost_unknown', refused: 'no_cost' })
+    expect(await StockLevel.countDocuments({ orgId, productId: pid })).toBe(0)
+    expect(await reconcile('admin', id, '?execute=true')).toMatchObject({ executed: true, verified: true })
+    expect((await StockLevel.findOne({ orgId, productId: pid }).lean() as any)).toMatchObject({ quantity: 6, avgCost: 1 })
+  })
+
+  it('a document whose reading finds no number is named by the one it is filed under', async () => {
+    await article('БЕЗ НОМЕР')
+    const row = (...cells: Array<[number, string]>) => cells.reduce((out, [at, t]) => out.padEnd(at, ' ') + t, '')
+    const doc: any = await DocFile.create({
+      orgId, docType: 'goods_receipt', docNumber: '3000711777', docDate: '2026-07-24', originalName: 'scan', currentPath: 'x', currentChecksum: 'scan', mimeType: 'application/pdf', size: 1, extractMethod: 'native',
+      uploadedBy: (await User.findOne({ username: 'iwc-admin' }).lean() as any)._id,
+      extractedText: [
+        row([52, 'СТОКОВА РАЗПИСКА']), row([100, '24.07.2026']),
+        row([0, 'N'], [23, 'Име'], [47, 'Мяр'], [54, 'Кол'], [64, 'Цена'], [84, 'Стойност']),
+        row([0, '1'], [5, 'БЕЗ НОМЕР'], [47, 'БР'], [54, '2'], [64, '0.00'], [84, '0.00']),
+        row([0, 'Словом: тест'], [60, 'Данъчна основа'], [84, '0.00']),
+      ].join('\n'),
+    } as any)
+    expect(await reconcile('keeper', String(doc._id), '?execute=true')).toMatchObject({ executed: false, refused: 'no_cost', reference: '3000711777' })
+  })
 
   it('a role without costs books what has a cost, and what goes out at none', async () => {
     const ids = [await article('Идва със цена'), await article('Излиза без цена')]

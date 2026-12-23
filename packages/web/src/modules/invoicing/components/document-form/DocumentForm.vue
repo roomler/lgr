@@ -119,6 +119,11 @@
     <!-- No row of buttons here: what a document offers (save, issue, print, e-mail, the stock receipt…) is
          ONE list, `barActions`, that the shell draws under the title and again at the foot of the form. -->
 
+    <!-- #1580: an imported bill, or a copy of one, whose document prints no price for some goods: what they will come in at. -->
+    <v-alert v-if="unpriced && isDraftDoc" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="price-unstated">
+      {{ $t('invoicing.priceUnstated', { items: unpriced }) }}
+    </v-alert>
+
     <!-- FR-35: a save refused because the document changed meanwhile (409 `document_changed`: a delivery, a payment, a
          draft taken): the refusal above says it in the server's words; this reads the document as it is now (the edits
          are dropped). Deliveries are named only on a document that has them. -->
@@ -590,6 +595,7 @@ import DocumentUpperSection from './DocumentUpperSection.vue'
 import DocumentLineTable from './DocumentLineTable.vue'
 import CashSaleInvoiceLines from './CashSaleInvoiceLines.vue'
 import DocumentTotalsCard from './DocumentTotalsCard.vue'
+import { unpricedGoods } from '../../composables/document-form/document-payload'
 import { useDocumentForm, type UseDocumentFormOptions } from '../../composables/document-form/useDocumentForm'
 import { useBillReceipts } from '../../composables/document-form/useBillReceipts'
 import { useInvoiceDispatches } from '../../composables/document-form/useInvoiceDispatches'
@@ -774,6 +780,7 @@ const lastEmailedTo = ref('')
 
 /** A draft carries a DRF- number; sending one to a customer would be a real mistake. */
 const isDraft = computed(() => invoiceStatus.value === 'draft')
+const unpriced = computed(() => unpricedGoods(form.lines))
 
 const contactEmail = computed(() => (selectedContact.value as any)?.email || '')
 

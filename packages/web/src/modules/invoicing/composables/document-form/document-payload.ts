@@ -290,6 +290,11 @@ export function noteFromInvoice(invoice: any): Required<Pick<DocumentFormState, 
   }
 }
 
+/** #1580: the goods a bill's document prints no price for, by name, once each: '' when there are none. */
+export function unpricedGoods(lines: LineInput[] | undefined): string {
+  return [...new Set((lines ?? []).filter(l => l.priceUnstated && l.productId && !num(l.unitPrice)).map(l => `„${l.description}“`))].join(', ')
+}
+
 /**
  * FR-22.24 — „Копирай": a new draft that starts as another document — the same partner, lines,
  * prices, method, terms and notes — dated today and numbered when it is saved. Left behind: what
@@ -322,6 +327,8 @@ export function copyOfDocument(doc: any): Required<Pick<DocumentFormState, 'cont
       taxRate: num(l.taxRate),
       warehouseId: l.warehouseId ? String(l.warehouseId) : undefined,
       priceExplanation: l.priceExplanation || undefined,
+      // #1580: its goods come in as the original's do, never at a 0 nobody stated.
+      ...(l.priceUnstated && !num(l.unitPrice) ? { priceUnstated: true } : {}),
       resolvedPrice: num(l.unitPrice),
       // The copied price is the document's: the price editor must not swap it for today's.
       loaded: true,

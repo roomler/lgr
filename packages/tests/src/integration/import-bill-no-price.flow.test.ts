@@ -2,8 +2,15 @@ import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { config } from 'config'
-import { BackgroundTask, DocFile, Invoice, JournalEntry, StockLevel, StockMovement, User } from 'db/models'
+import { BackgroundTask, DocFile, Invoice, JournalEntry, Order, StockLevel, StockMovement, User } from 'db/models'
+import { getRepos } from 'services/context'
 import { tokenize } from 'services/biz/auth.service'
+import { commitDocuments } from 'services/biz/doc-import/commit'
+import { mapInvoiceExtraction } from 'services/biz/doc-import/map-invoice'
+import { createInvoiceStockMovement } from 'services/biz/invoicing.service'
+import { inTransaction } from 'services/biz/transaction'
+import { copyOfDocument, buildPayload } from '../../../web/src/modules/invoicing/composables/document-form/document-payload'
+import { DOCUMENT_CONFIGS } from '../../../web/src/modules/invoicing/composables/document-form/configs'
 import { createApiApp } from '../../../api/src/api.js'
 import { setupTestDB, teardownTestDB } from '../setup'
 import { createTestContact, createTestOrg, createTestProduct, createTestUser, createTestWarehouse } from '../helpers/factories'
@@ -147,8 +154,64 @@ describe('goods of a document that prints no price', () => {
     expect(asked(d)).toEqual([])
     const ids = [await article('После купен', { purchasePrice: 0.5 }), await article('После нищо')]
     const [r] = await commit('bill', [d])
-    expect(r).toMatchObject({ ok: true, error: '"После нищо": neither the document nor the article states a price — it will be booked at a cost of 0, VERIFY before committing' })
+    // It is booked by now: the sentence does not say that it will be.
+    expect(r).toMatchObject({ ok: true, error: '"После нищо": neither the document nor the article states a price — it was booked at a cost of 0' })
     expect(await Promise.all(ids.map(level))).toEqual([[2, 0.5], [2, 0]])
+  })
+
+  it('the same of a line that is free; of a draft it says what will be; of a day of the past, which books nothing, nothing', async () => {
+    const [free] = await analyze('bill', bill([item('Късен дар', 2, 0, 0)]))
+    const [open] = await analyze('bill', bill([item('Късен дар', 2)]))
+    const past = bill([item('Късен дар', 2)])
+    past.draft.extraction.issue_date = '2024-05-10'
+    const [old] = await analyze('bill', past)
+    const id = await article('Късен дар')
+    expect((await commit('bill', [free]))[0].error).toBe('"Късен дар": the document prints a value of 0 — it was booked at a cost of 0')
+    expect((await commit('bill', [open], false))[0].error).toBe('"Късен дар": neither the document nor the article states a price — it will be booked at a cost of 0, VERIFY before committing')
+    const userId = String((await User.findOne({ orgId }).lean() as any)._id)
+    const [r] = await commitDocuments(orgId, userId, 'bill', [{ fileId: old.fileId, mapped: old.mapped, options: { convert: true, adjustStock: true, history: true } }] as any)
+    expect({ ok: r!.ok, error: r!.error }).toEqual({ ok: true, error: undefined })
+    expect(await level(id)).toEqual([2, 0])
+  })
+
+  it('in two warehouses, each at what the article costs there; of a bill in another currency, not multiplied by its rate', async () => {
+    const id = await article('Два склада', { avgCost: 2 })
+    const other = String((await createTestWarehouse(orgId as any, { name: 'Втори' } as any) as any)._id)
+    await StockLevel.create({ orgId, productId: id, warehouseId: other, quantity: 10, avgCost: 7 } as any)
+    const doc = bill([item('Два склада', 3), item('Два склада', 4)])
+    Object.assign(doc.draft.extraction, { currency: 'USD', exchange_rate: 0.9 })
+    const [d] = await analyze('bill', doc)
+    d.mapped.lines[1].warehouseId = other
+    const [r] = await commit('bill', [d])
+    expect((await Invoice.findById(r.id).lean() as any).exchangeRate).toBe(0.9)
+    expect((await received(r.id)).sort()).toEqual([[3, 0, 2], [4, 0, 7]])
+  })
+
+  it('a line split over an order\'s warehouses carries the mark on each part', async () => {
+    const id = await article('По поръчка', { avgCost: 2 })
+    const second = String((await createTestWarehouse(orgId as any, { name: 'Поръчки' } as any) as any)._id)
+    const supplierId = (await createTestContact(orgId as any, { companyName: 'ПОРЪЧКИ ООД', type: 'supplier', taxNumber: '999000227' } as any) as any)._id
+    const doc = bill([item('По поръчка', 5)])
+    doc.draft.extraction.supplier = { name: 'ПОРЪЧКИ ООД', company_id: '999000227' }
+    const orderId = new Order.base.Types.ObjectId()
+    await Order.collection.insertOne({ _id: orderId, orgId: new Order.base.Types.ObjectId(orgId), orderNumber: 'ORD-W5', supplierGroups: [{ _id: new Order.base.Types.ObjectId(), supplierId, lines: [{
+      _id: new Order.base.Types.ObjectId(), productId: new Order.base.Types.ObjectId(id), description: 'По поръчка', quantity: 5, allocations: [warehouseId, second].map((wh, i) => ({ _id: new Order.base.Types.ObjectId(), warehouseId: new Order.base.Types.ObjectId(wh), quantity: 2 + i })),
+    }] }] } as any)
+    const { mapped } = await mapInvoiceExtraction(orgId, doc.draft as any, doc.text, { warehouseId, orderId: String(orderId), direction: 'incoming' })
+    expect(mapped.lines.map(l => [l.quantity, l.warehouseId, l.priceUnstated])).toEqual([[2, warehouseId, true], [3, second, true]])
+    await Order.collection.deleteOne({ _id: orderId })
+  })
+
+  it('the cost is read in the booking\'s own transaction', async () => {
+    const id = await article('В сделка', { avgCost: 2 })
+    const [d] = await analyze('bill', bill([item('В сделка', 1)]))
+    const [r] = await commit('bill', [d], false)
+    const invoice: any = await getRepos().invoices.findOne({ id: r.id, orgId } as any)
+    const made = await inTransaction(async session => {
+      await StockLevel.updateOne({ orgId, productId: id }, { $set: { avgCost: 5 } }, { session })
+      return createInvoiceStockMovement(invoice, String(invoice.createdBy), getRepos(), { session })
+    })
+    expect(made[0]!.lines.map((l: any) => l.resolvedUnitCost)).toEqual([5])
   })
 })
 
@@ -176,6 +239,63 @@ describe('the draft bill, which a person saves and receives', () => {
     await save(r.id, [lineOf(open), lineOf(priced, { quantity: 2, taxAmount: 1.6, lineTotal: 9.6 })])
     expect(await received(r.id)).toEqual([[10, 0, 3.5], [2, 4, 4]])
     expect([await level(a), await level(b)]).toEqual([[20, 3.5], [2, 4]])
+  })
+
+  it('an edit of another line, or of its quantity, keeps the cost it came in at, whatever was bought in between', async () => {
+    const [a] = [await article('Между', { avgCost: 3 }), await article('До него')]
+    const [r] = await commit('bill', await analyze('bill', bill([item('Между', 10), item('До него', 1, 4)])))
+    expect(await level(a)).toEqual([20, 3])
+    await commit('bill', await analyze('bill', bill([item('Между', 20, 4)])))
+    expect(await level(a)).toEqual([40, 3.5])
+    for (const quantity of [2, 3, 4]) {
+      const [open, priced] = await linesOf(r.id)
+      await save(r.id, [lineOf(open), lineOf(priced, { quantity, taxAmount: 0.8 * quantity, lineTotal: 4.8 * quantity })])
+      expect([quantity, await received(r.id), await level(a)]).toEqual([quantity, [[10, 0, 3], [quantity, 4, 4]], [40, 3.5]])
+    }
+    const [open, priced] = await linesOf(r.id)
+    await save(r.id, [lineOf(open, { quantity: 20 }), lineOf(priced)])
+    expect((await received(r.id))[0]).toEqual([20, 0, 3])
+    expect(await level(a)).toEqual([50, expect.closeTo(3.4, 6)])
+  })
+
+  it('beside a free line of the same article it keeps its own cost', async () => {
+    const a = await article('И даром', { avgCost: 3 })
+    await article('Трети')
+    const [r] = await commit('bill', await analyze('bill', bill([item('И даром', 5, 0, 0), item('И даром', 10), item('Трети', 1, 4)])))
+    expect(await received(r.id)).toEqual([[5, 0, 0], [10, 0, 3], [1, 4, 4]])
+    const lines = await linesOf(r.id)
+    await save(r.id, [lineOf(lines[0]), lineOf(lines[1]), lineOf(lines[2], { quantity: 2, taxAmount: 1.6, lineTotal: 9.6 })])
+    expect(await received(r.id)).toEqual([[5, 0, 0], [10, 0, 3], [2, 4, 4]])
+    expect(await level(a)).toEqual([25, expect.closeTo(60 / 25, 4)])
+  })
+
+  it('a page that does not know the mark does not take it off; a line put on another article, or priced, has none', async () => {
+    const id = await article('Вчерашен', { avgCost: 3 })
+    const second = await article('Друг артикул', { avgCost: 9 })
+    const unaware = (l: any, over = {}) => { const { priceUnstated: _mark, ...line } = lineOf(l, over) as any; return line }
+    const marks = async (rid: string) => (await linesOf(rid)).map(l => !!l.priceUnstated)
+    const [r] = await commit('bill', await analyze('bill', bill([item('Вчерашен', 10)])), false)
+    await save(r.id, (await linesOf(r.id)).map(l => unaware(l, { quantity: 5 })))
+    expect(await marks(r.id)).toEqual([true])
+    await call('POST', `/invoices/${r.id}/receive`, {})
+    expect(await level(id)).toEqual([15, 3])
+    for (const over of [{ productId: second }, { sourceText: 'друго' }, { unitPrice: 5, taxAmount: 10, lineTotal: 60 }]) {
+      const [x] = await commit('bill', await analyze('bill', bill([item('Вчерашен', 10)])), false)
+      await save(x.id, (await linesOf(x.id)).map(l => unaware(l, over)))
+      expect([over, await marks(x.id)]).toEqual([over, [false]])
+    }
+  })
+
+  it('a copy\'s goods come in as the original\'s would, and the mark is taken from a new bill', async () => {
+    const id = await article('Копиран', { avgCost: 3 })
+    const [r] = await commit('bill', await analyze('bill', bill([item('Копиран', 10), item('Копиран', 1, 0, 0)])), false)
+    const source = (await call('GET', `/invoices/${r.id}`)).invoice
+    const body = JSON.parse(JSON.stringify(buildPayload({ ...copyOfDocument(source), issueDate: '2026-12-11', dueDate: '2026-12-11' } as any, DOCUMENT_CONFIGS.purchase_invoice)))
+    expect(body.lines.map((l: any) => l.priceUnstated)).toEqual([true, undefined])
+    const { invoice } = await call('POST', '/invoices', body)
+    await call('POST', `/invoices/${invoice.id ?? invoice._id}/receive`, {})
+    expect(await received(invoice.id ?? invoice._id)).toEqual([[10, 0, 3], [1, 0, 0]])
+    expect((await level(id))![0]).toBe(21)
   })
 
   it('a price a person puts on the line is its cost', async () => {

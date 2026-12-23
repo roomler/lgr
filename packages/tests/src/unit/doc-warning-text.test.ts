@@ -111,7 +111,8 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
     const t = (k: string) => `<${k}>`
     expect(refusedText({ refused: 'bill', reference: '42', error: 'English' }, t)).toBe('42: <docImport.refused.bill>')
     // #1593: a reconcile that booked nothing, on both screens of Files.
-    expect(reconcileRefusedText({ refused: 'no_cost', reference: '42', error: 'English' }, t)).toBe('42: <docImport.refused.no_cost>')
+    expect(reconcileRefusedText({ refused: 'no_cost', reference: '42', error: 'English' }, t)).toBe('42: <files.reconcile.noCost>')
+    expect(reconcileRefusedText({ refused: 'other', error: 'English' }, t)).toBe('English')
     expect(reconcileRefusedText({ blocked: true, unmatchedLines: 2 }, t)).toContain('files.reconcile.unmatchedBlock')
     expect(reconcileRefusedText({}, t)).toBeNull()
     for (const [view, answer] of [['DocumentsView', 'res'], ['FileUploadView', 'data']]) {

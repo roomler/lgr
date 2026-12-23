@@ -11,6 +11,7 @@ import {
   buildProductUpdates,
   computeTotals,
   copyOfDocument,
+  unpricedGoods,
   linesFromRelatedInvoice,
   MAX_PRICE_TIERS,
   resolvesSalesPrice,
@@ -412,6 +413,14 @@ describe('copyOfDocument — „Копирай" starts a new draft as another do
     }
     // A copy must not draw on the reservations the original consumed, nor carry its import wording.
     for (const k of ['orderRef', 'sourceText', 'priceUnstated', 'cashSaleLineId']) expect(c.lines[0]).not.toHaveProperty(k)
+  })
+
+  it('keeps the mark of a line whose document prints no price while it has none, and names its goods (#1580)', () => {
+    const line = (over: object) => ({ productId: 'p', description: 'Bolt', quantity: 1, unitPrice: 0, ...over })
+    const c = copyOfDocument({ lines: [line({ priceUnstated: true }), line({ priceUnstated: true, unitPrice: 2, description: 'Nut' }), line({ description: 'Gift' })] })
+    expect(c.lines.map(l => l.priceUnstated)).toEqual([true, undefined, undefined])
+    expect(unpricedGoods([...c.lines, ...c.lines, { description: 'Text', unitPrice: 0, priceUnstated: true }] as any)).toBe('„Bolt“')
+    expect(unpricedGoods(undefined)).toBe('')
   })
 
   it('reads a contact given by id, and a document without the optional parts', () => {
