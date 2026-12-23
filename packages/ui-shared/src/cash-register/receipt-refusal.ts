@@ -16,6 +16,7 @@ const NO_RECEIPT_KEYS: Record<string, string> = {
   bank: 'cashRegister.receipt.noReceiptByBank',
   imported: 'cashRegister.receipt.noReceiptImported',
   no_invoice: 'cashRegister.receipt.noReceiptNoInvoice',
+  sale_no_receipt: 'cashRegister.receipt.noReceiptOfSale',
 }
 
 /**
@@ -88,7 +89,7 @@ const Z_OWED_KEYS: Record<string, string> = {
 }
 
 /** A refusal's message key, or null when it is none of the receipt's and the server's text will do. */
-export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; why?: string; note?: boolean; zOnDevice?: boolean; gateOff?: boolean; elsewhere?: boolean; owedZ?: boolean; receipts?: unknown[]; waiting?: unknown[] } | null | undefined): string | null {
+export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; why?: string; waits?: boolean; note?: boolean; zOnDevice?: boolean; gateOff?: boolean; elsewhere?: boolean; owedZ?: boolean; receipts?: unknown[]; waiting?: unknown[] } | null | undefined): string | null {
   switch (data?.code) {
     case 'fiscal_device_not_connected':
       if (data.noSession) return 'cashRegister.receipt.noSession'
@@ -115,7 +116,10 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'sale_receipt_in_doubt': return 'cashRegister.receipt.saleInDoubtRefused'
     case 'sale_in_progress': return 'cashRegister.receipt.saleInProgress'
     // #1553: a sale whose receipt is still to be sent: its button again prints it, and sells nothing twice.
-    case 'idempotency_in_progress': return data.reason === 'receipt_not_sent' ? 'cashRegister.receipt.notSentYet' : null
+    // `waits`: its till's update is past its time, and an administrator can release the printer (#1566).
+    case 'idempotency_in_progress':
+      if (data.reason !== 'receipt_not_sent') return null
+      return data.waits ? 'cashRegister.receipt.notSentTillWaits' : 'cashRegister.receipt.notSentYet'
     // Part B: the receipt of a sale nothing was sent of, printed later: by its `why`, and the printer's for any other.
     case 'receipt_not_now': return PRINT_NOT_NOW_KEYS[String(data.why)] ?? 'cashRegister.receipt.printNotNow'
     case 'sale_receipt_printing': return 'cashRegister.receipt.stornoWhilePrinting'
@@ -190,6 +194,16 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'price_not_offered': return 'invoicing.priceNotOffered'
     default: return null
   }
+}
+
+/**
+ * #1566: what a person is told of a sale that stands and whose receipt did not simply print, by its print state. ⚠ Only what
+ * is known: of an `unknown` one never "not printed", and nothing of the device's own words, which say both. A slip has no
+ * settle door, so nobody is sent to one.
+ */
+export function saleReceiptMessage(t: (key: string, params?: Record<string, unknown>) => string, fiscal: { state?: string; isFiscal?: boolean } | null | undefined, reason: string | undefined): string {
+  if (fiscal?.state === 'unknown') return t(fiscal.isFiscal === false ? 'pos.receiptUnknownSlip' : 'pos.receiptUnknown')
+  return t(fiscal?.state === 'printed' ? 'pos.receiptPrintedCheck' : 'pos.receiptNotPrinted', { reason: reason ?? '' })
 }
 
 /** Whether the answer says the print failed, so that a second press is a retry worth offering. */

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
-import { Invoice, POSSession } from 'db/models'
+import { DesktopRollout, Invoice, POSSession } from 'db/models'
 import { setTurnRefusal } from 'fiscal/device-turn'
 import { runReceiptSteps } from 'services/biz/cash-register/payment-receipt.service'
 import { runSaleSteps, runStornoSteps, type RegisterContext } from 'services/biz/cash-register/register.service'
@@ -213,6 +213,47 @@ describe('a document another run prints is never ended as failed by one whose tu
     const [receipt] = await receiptsOf(inv.id)
     expect([receipt.status, receipt.register.fiscal.state, receipt.register.fiscal.inDoubt]).toEqual(['paid', 'pending', undefined])
     expect((await raw(inv.id)).receiptHolds).toHaveLength(1)
+  }, 60_000)
+})
+
+describe('what a dead request left, begun again by its own retry as somebody else finishes it (#1566)', () => {
+  it('a storno: not voided and not held, and its sale is not given back', async () => {
+    const w = await tillWorld(app)
+    const saleId = String((await w.sell(1)).json.transaction._id)
+    // Its process ended before its first command, and its lease lapsed.
+    const real = Invoice.findOneAndUpdate
+    ;(Invoice as any).findOneAndUpdate = function (f: any, u: any, ...rest: any[]) {
+      if (!ITS_ATTEMPT(u)) return (real as any).call(Invoice, f, u, ...rest)
+      const chain = { lean: () => chain, exec: async () => { throw new Error('the process ended') } }
+      return chain
+    }
+    try { await w.storno(saleId, KEY) } finally { (Invoice as any).findOneAndUpdate = real }
+    const { _id } = await only(w, 'cash_storno')
+    await set(_id, { leaseUntil: PAST() })
+    expect((await read(_id)).register.fiscal).toMatchObject({ state: 'pending' })
+
+    const began = new Date()
+    const r = await around(u => u?.$set?.['register.fiscal.state'] === 'failed', () => set(_id, { 'register.fiscal.attemptedAt': began }), () => w.storno(saleId, 'another-press-of-the-storno'))
+    expect(r.status).toBe(400) // the sale is claimed, as for any storno at work
+    const storno = await only(w, 'cash_storno')
+    expect([storno.status, storno.register.fiscal.state, storno.register.fiscal.inDoubt, storno.register.fiscal.attemptedAt]).toEqual(['paid', 'pending', undefined, began])
+    expect((await read(saleId)).register.stornoState).toBe('full')
+    expect(printed(w)).toBe(1)
+  }, 60_000)
+})
+
+describe('a sale whose receipt waits for its till\'s update (#1566)', () => {
+  it('its retry says whether only a person ends the wait, as the first press did', async () => {
+    const w = await tillWorld(app)
+    const id = await dead(w, { key: KEY })
+    await DesktopRollout.create({
+      orgId: w.oid, version: '9.9.9',
+      silentRefused: [{ name: 'a-till', desktopId: new Invoice.base.Types.ObjectId(), deviceIds: [w.deviceId], at: new Date() }],
+    } as any)
+    const r = await w.sell(1, {}, KEY)
+    expect(r).toMatchObject({ status: 409, json: { code: 'idempotency_in_progress', reason: 'receipt_not_sent', why: 'till_updating', waits: true } })
+    expect(r.json.message).toContain('an administrator can release its devices')
+    expect([(await read(id)).register.fiscal.state, printed(w)]).toEqual(['pending', 0])
   }, 60_000)
 })
 

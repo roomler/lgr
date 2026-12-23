@@ -4,7 +4,7 @@ import {
   apportion, deviceTaxTotal, deviceTotals, documentText, fiscalUnitPrice, grossByRate, lineShares, linesOnDevice, movesPrintedMoney, paymentText, printsExactly, receiptBody, receiptedByRate, refundText, splitByRate,
 } from 'services/biz/cash-register/receipt-lines'
 import {
-  receiptRefusalKey, receiptRefusalMessage, receiptRefusalParams, isFailedPrint, refundGoesByBank, bringsForeignReceipt, foreignReceiptRefusalKey, unpInNotes, UNP_FORMAT,
+  receiptRefusalKey, receiptRefusalMessage, receiptRefusalParams, saleReceiptMessage, isFailedPrint, refundGoesByBank, bringsForeignReceipt, foreignReceiptRefusalKey, unpInNotes, UNP_FORMAT,
 } from 'ui-shared/cash-register/receipt-refusal'
 import { kindColor } from 'ui-shared/cash-register/journal-kind'
 import { issuedReceiptNotice, joinedSaleReceipt } from '../../../web/src/modules/invoicing/composables/document-issue'
@@ -751,6 +751,7 @@ describe('the refusal, in words', () => {
     expect(receiptRefusalKey({ code: 'no_receipt_to_storno', reason: 'bank' })).toBe('cashRegister.receipt.noReceiptByBank')
     expect(receiptRefusalKey({ code: 'no_receipt_to_storno', reason: 'imported' })).toBe('cashRegister.receipt.noReceiptImported')
     expect(receiptRefusalKey({ code: 'no_receipt_to_storno', reason: 'no_invoice' })).toBe('cashRegister.receipt.noReceiptNoInvoice')
+    expect(receiptRefusalKey({ code: 'no_receipt_to_storno', reason: 'sale_no_receipt' })).toBe('cashRegister.receipt.noReceiptOfSale')
     expect(receiptRefusalKey({ code: 'no_receipt_to_storno', reason: 'a_reason_from_a_newer_server' })).toBe('cashRegister.receipt.noReceiptToStorno')
     expect(receiptRefusalKey({ code: 'no_receipt_to_storno' })).toBe('cashRegister.receipt.noReceiptToStorno')
     expect(receiptRefusalParams({ invoice: { number: 'INV-3000102125' } }).invoice).toBe('INV-3000102125')
@@ -770,7 +771,7 @@ describe('the refusal, in words', () => {
   it('#1248: an imported invoice\'s refusal offers its receipt, brought off the slip; that door\'s refusals read in four languages', () => {
     // Only `imported` is a receipt another system printed; every other case's money goes back by bank alone.
     expect(bringsForeignReceipt({ code: 'no_receipt_to_storno', reason: 'imported' })).toBe(true)
-    for (const reason of ['unpaid', 'bank', 'none', 'no_invoice', 'no_number', 'other_kind', undefined]) {
+    for (const reason of ['unpaid', 'bank', 'none', 'sale_no_receipt', 'no_invoice', 'no_number', 'other_kind', undefined]) {
       expect(bringsForeignReceipt({ code: 'no_receipt_to_storno', reason }), String(reason)).toBe(false)
     }
     expect(bringsForeignReceipt({ code: 'receipt_in_doubt', reason: 'imported' })).toBe(false)
@@ -849,12 +850,28 @@ describe('the refusal, in words', () => {
       'cashRegister.receipt.bringNumber', 'cashRegister.receipt.bringNumberConfirm', 'cashRegister.receipt.refundExceedsAtIssue', 'cashRegister.receipt.fiscallyPaidNote',
       'cashRegister.receipt.listReceipts', 'cashRegister.receipt.listStornos',
       'cashRegister.receipt.noReceiptUnpaid', 'cashRegister.receipt.noReceiptByBank', 'cashRegister.receipt.noReceiptImported',
-      'cashRegister.receipt.noReceiptNoInvoice', 'cashRegister.receipt.issueByBank',
+      'cashRegister.receipt.noReceiptNoInvoice', 'cashRegister.receipt.noReceiptOfSale', 'cashRegister.receipt.issueByBank',
+      'cashRegister.receipt.notSentTillWaits', 'pos.receiptUnknown', 'pos.receiptUnknownSlip', 'pos.receiptPrintedCheck', 'pos.receiptNotPrinted',
     ]) {
       for (const [name, messages] of Object.entries(locales)) {
         const text = key.split('.').reduce((at: any, part) => at?.[part], messages)
         expect(typeof text, `${name}: ${key}`).toBe('string')
       }
+    }
+  })
+
+  it('#1566: of a receipt nobody knows of, a person is told that, and never that it did not print', () => {
+    const t = (k: string, p?: Record<string, unknown>) => (p?.reason ? `${k}: ${p.reason}` : k)
+    expect(saleReceiptMessage(t, { state: 'unknown', isFiscal: true }, 'NOT printed')).toBe('pos.receiptUnknown')
+    expect(saleReceiptMessage(t, { state: 'unknown', isFiscal: false }, 'NOT printed')).toBe('pos.receiptUnknownSlip')
+    expect(saleReceiptMessage(t, { state: 'printed', isFiscal: true }, 'the paper is low')).toBe('pos.receiptPrintedCheck: the paper is low')
+    expect(saleReceiptMessage(t, { state: 'failed', isFiscal: true }, 'no paper')).toBe('pos.receiptNotPrinted: no paper')
+    // An answer without its document (an older server's): the server's own reason, as before.
+    expect(saleReceiptMessage(t, undefined, 'no paper')).toBe('pos.receiptNotPrinted: no paper')
+    // Only a fiscal sale has the settle door the words send a person to.
+    for (const [name, m] of Object.entries({ en, bg, de, mk } as Record<string, any>)) {
+      expect(m.pos.receiptUnknown.startsWith(m.pos.receiptUnknownSlip.slice(0, 12)), name).toBe(true)
+      expect(m.pos.receiptUnknown, name).not.toContain('{reason}')
     }
   })
 

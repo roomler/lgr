@@ -207,10 +207,22 @@ test.describe('FR-23 R2 — a storno for a refund on a credit note', () => {
     await expect(dialog.getByTestId('payment-prints')).toContainText('storno')
     await expect(dialog.getByTestId('refund-holds')).toBeVisible()
 
+    // #1566: another run is printing it: the dialog stays, and the next press is the same request.
+    const keys: string[] = []
+    page.on('request', r => { if (r.method() === 'POST' && /\/invoices\/[^/]+\/payments$/.test(r.url())) keys.push(r.headers()['idempotency-key'] ?? '') })
+    await page.route('**/invoices/*/payments', route => (route.request().method() === 'POST' ? route.fulfill({ status: 409, json: { code: 'idempotency_in_progress', message: 'still at work' } }) : route.fallback()))
+    await dialog.getByTestId('payment-save').click()
+    await expect(page.getByText('still at work').first()).toBeVisible()
+    await expect(dialog.getByTestId('payment-save')).toBeEnabled()
+    await page.unroute('**/invoices/*/payments')
+
     const answer = paying(page)
     await dialog.getByTestId('payment-save').click()
     expect((await answer).status()).toBe(200)
     await expect(dialog).toBeHidden()
+    expect(keys).toHaveLength(2)
+    expect(keys[0]).toBeTruthy()
+    expect(keys[1]).toBe(keys[0])
 
     const printed = (await device()).receipts.slice(before)
     expect(printed).toHaveLength(1)

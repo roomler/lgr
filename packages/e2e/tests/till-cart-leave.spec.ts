@@ -324,6 +324,55 @@ test.describe('A filled cart', () => {
     expect(keys[1]).toBe(keys[0])
   })
 
+  // #1566: past its till's update's time only a person ends the wait, and the notice says who.
+  test('a receipt that waits for a till\'s update names who can release it', async ({ page }) => {
+    await fillCart(page)
+    await onTheSale(page, route => route.fulfill({ status: 409, json: { code: 'idempotency_in_progress', reason: 'receipt_not_sent', why: 'till_updating', waits: true, message: 'x' } }))
+    await page.getByTestId('complete-sale').click()
+    await expect(page.getByTestId('sale-unknown')).toContainText('an administrator can release its devices on the Desktops page', { timeout: 15000 })
+    await expect(cartLine(page)).toHaveCount(1)
+    await page.unroute(SALE)
+    await page.getByTestId('complete-sale').click()
+    await expect(page.getByTestId('last-sale-number')).toBeVisible({ timeout: 15000 })
+  })
+
+  // #1566: another run prints this sale: the answer is "still at work", and the next press, the same request, gets the sale.
+  test('a sale another run is printing keeps the basket and the key, and the next press ends it', async ({ page }) => {
+    await fillCart(page)
+    const keys: string[] = []
+    page.on('request', r => { if (r.method() === 'POST' && /\/transaction$/.test(r.url())) keys.push(r.headers()['idempotency-key'] ?? '') })
+    await onTheSale(page, async route => {
+      await route.fetch()
+      await route.fulfill({ status: 409, json: { code: 'idempotency_in_progress', message: 'x' } })
+    })
+    await page.getByTestId('complete-sale').click()
+    await expect(page.getByTestId('sale-unknown')).toBeVisible({ timeout: 15000 })
+    await expect(cartLine(page)).toHaveCount(1)
+    await page.unroute(SALE)
+    await page.getByTestId('complete-sale').click()
+    await expect(page.getByTestId('last-sale-number')).toBeVisible({ timeout: 15000 })
+    expect(keys).toHaveLength(2)
+    expect(keys[1]).toBe(keys[0])
+    const { transactions } = await apiGet(cashier.session, `/trade/pos/session/${tillId}/transaction`)
+    expect(transactions).toHaveLength(1)
+  })
+
+  // #1566: nobody knows whether it printed, so the till says neither.
+  test('a sale whose receipt may have printed says to look at the paper, never that it did not print', async ({ page }) => {
+    await fillCart(page)
+    await onTheSale(page, async route => {
+      const res = await route.fetch()
+      const json = await res.json()
+      await route.fulfill({ response: res, json: { ...json, transaction: { ...json.transaction, isFiscal: true, fiscal: { state: 'unknown', mode: 'fiscal' } }, receiptError: 'Receipt NOT printed, says the driver' } })
+    })
+    await page.getByTestId('complete-sale').click()
+    await expect(page.getByTestId('last-sale-number')).toBeVisible({ timeout: 15000 })
+    const said = page.locator('.v-alert').filter({ has: page.getByTestId('last-sale-number') })
+    await expect(said).toContainText("It is not known whether its receipt was printed. Look at the paper, then settle it on the document's page.")
+    await expect(said).not.toContainText('NOT printed')
+    await expect(cartLine(page)).toHaveCount(0)
+  })
+
   // What only the browser can ask about: F5, the tab closed, an address typed.
   test('F5 asks: staying keeps the cart, leaving reloads', async ({ page }) => {
     await fillCart(page)

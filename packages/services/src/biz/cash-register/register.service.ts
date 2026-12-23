@@ -1369,11 +1369,11 @@ async function partReturned(orgId: string, dispatch: any, storno: any, rounds: b
 }
 
 /**
- * A storno whose request died, for the next person to touch it: its sale's next storno, or its
- * session's close. It prints nothing. What it can prove goes on as proved; anything else is held.
- */
+ * A storno whose request died, for its sale's next storno or its session's close. It prints nothing. What it can prove goes
+ * on as proved, anything else is held, and one another run began to print since is left to it (#1566). */
 export async function finishInterruptedStorno(c: RegisterContext, doc: any): Promise<any> {
   await decideInterrupted(c, doc, 'The storno was interrupted before its receipt printed.')
+  if (await Invoice.exists({ _id: doc._id, 'register.fiscal.state': 'pending' }).exec()) return doc
   return runStornoSteps({ ...c, printer: null }, String(doc._id))
 }
 

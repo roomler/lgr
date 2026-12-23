@@ -175,9 +175,22 @@ test.describe('FR-23 R3 — the till\'s partial storno', () => {
     await expect(page.getByTestId('storno-left')).toContainText(money(saleTotal - partAmount), { timeout: 15000 })
     await expect(page.getByTestId('storno-whole')).toContainText('All that is left')
 
-    const answering = page.waitForResponse(r => r.url().endsWith(`/cash-register/documents/${sale.id}/storno`) && r.request().method() === 'POST')
+    // #1566: another run is printing it: the dialog stays, and the next press is the same request.
+    const path = `/cash-register/documents/${sale.id}/storno`
+    const keys: string[] = []
+    page.on('request', r => { if (r.method() === 'POST' && r.url().endsWith(path)) keys.push(r.headers()['idempotency-key'] ?? '') })
+    await page.route(`**${path}`, route => (route.request().method() === 'POST' ? route.fulfill({ status: 409, json: { code: 'idempotency_in_progress', message: 'still at work' } }) : route.fallback()))
+    await page.getByTestId('storno-confirm').click()
+    await expect(page.getByText('still at work').first()).toBeVisible()
+    await expect(page.getByTestId('storno-confirm')).toBeEnabled()
+    await page.unroute(`**${path}`)
+
+    const answering = page.waitForResponse(r => r.url().endsWith(path) && r.request().method() === 'POST')
     await page.getByTestId('storno-confirm').click()
     expect((await answering).status()).toBe(200)
+    expect(keys).toHaveLength(2)
+    expect(keys[0]).toBeTruthy()
+    expect(keys[1]).toBe(keys[0])
 
     const printed = closedStornos(await device())
     expect(printed).toHaveLength(2)

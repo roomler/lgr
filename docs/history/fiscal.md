@@ -1432,8 +1432,8 @@ nothing was ever sent of, and its storno waited for a person to look at a device
   it is `pending` with the attempt that run read; null means send nothing. A new path that prints begins with it. A run that
   lost its lease writes neither `failed` nor a УНП over `printed` (`setRegister`, `notOverPrinted`).
 - ⚠ **A later print holds a lease on a finished sale** (`print-later.ts#holdPrint`): while it lives no second print claims the
-  sale, and a storno is refused (409 `sale_receipt_printing`). Lapsed with no `attemptedAt`, the close and the storno door end
-  the sale `failed` (`endUnsentPrints`); with `attemptedAt` it is a person's, and nothing ends it.
+  sale, and a storno is refused (409 `sale_receipt_printing`). Lapsed with no `attemptedAt`, the close, the storno and
+  the refund door end the sale `failed` (`endUnsentPrints`); with `attemptedAt` it is a person's, and nothing ends it.
 - ⚠ **A storno claims its sale only in the print state it was decided from** (`asItWasRead`), and one that lost to a print stops
   (`assertNotPrintedSince`): going round again with the old decision, a part was refunded with nothing on the device (#281).
 - What a refused press says is by its `why`: the printer (away, busy, its till updating), the sale still finishing, another print
@@ -1447,3 +1447,25 @@ nothing was ever sent of, and its storno waited for a person to look at a device
 - From the review of part A: the settle door refuses "printed" for a sale nothing was sent of (409 `sale_never_sent`), and the
   question on leaving the till says that the sale is recorded and where its receipt still prints.
 - Tests: `integration/print-later.flow.test.ts`, `print-later-claims.flow.test.ts`, `daily-digest.flow.test.ts`, `e2e/tests/print-later.spec.ts`.
+
+### What #1553 left over (2026-12-23, #1566)
+
+Found by the review of #1557, on the simulator. Nobody saw it in production.
+
+- ⚠ **A document still `pending` after its print step is another run's** (#1566, `unsent-sale.ts#assertDecided`): it answers 409
+  `idempotency_in_progress` and books, voids and gives back nothing; that run does, and the same press gets it. Before, the
+  run that lost `beginPrint` went on and booked the document while the other printed it.
+- A run whose turn on the device never came, or whose device did not say how it prints, ended the document as `failed` though
+  another run had begun it: a storno was voided and its sale given back, a payment's money let go. Those writes now carry
+  `sameAttempt`, and an attempt that appears between a run's read and the device's answer is not judged by it (`takenSince`).
+  A slip's storno begins with `beginPrint` too.
+- The refund door ends a later print that died before its first command (`endUnsentPrintOf`), and waits for one at work (409
+  `payment_in_progress`). An invoice's till sale with no receipt (`failed`, `none`) is refused with `sale_no_receipt`, not
+  `none`, which spoke of sales from before LGR printed. A slip that may have printed answers `other_kind`.
+- Of a sale whose receipt is `unknown` the screens no longer say "not printed": `saleReceiptMessage` says that it is not known,
+  to look at the paper and to settle it on its page (a slip has no settle door, so only the paper is named). One that printed
+  with a warning says that it printed.
+- A sale's retry under a till's update keeps `waits`, and the till then names who can release it (`notSentTillWaits`).
+- `cash-register-till.ts` was at its 1000 lines: the slip's text is in `cash-register-slip.ts`.
+- Tests: `integration/print-taken-by-another.flow.test.ts`, with one test for each of five rules of #1553 that could be taken
+  out with every test green.
