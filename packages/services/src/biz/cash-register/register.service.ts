@@ -56,7 +56,7 @@ import { deviceTotals } from './receipt-lines.js'
 import { movementLineValue } from '../line-rounding.js'
 import { PENDING_NUMBER, isPendingNumber } from './pending-number.js'
 import { datedAsItPrints, isMoneyDocument, numberDayOf } from './dated-as-it-prints.js'
-import { NOTHING_SENT, SALE_RECEIPT_PRINTING, STILL_AT_WORK, asItWasRead, assertDecided, beginPrint, keepUnnumbered, keepUnsent, leaveUnsent, neverSent, notOverPrinted, printingLater, sameAttempt, takenSince } from './unsent-sale.js'
+import { NOTHING_SENT, SALE_RECEIPT_PRINTING, STILL_AT_WORK, asItWasRead, assertDecided, beginPrint, keepUnnumbered, keepUnsent, leaveUnsent, neverSent, notOverPrinted, notOverSettled, printingLater, sameAttempt, takenSince } from './unsent-sale.js'
 import { givesWayToOwedZ, notStarted, numberInTurn } from './owed-z-sale.js'
 
 export { PENDING_NUMBER, isPendingNumber }
@@ -388,7 +388,7 @@ const IN_DOUBT = 'The receipt was interrupted and nothing can prove whether it p
 /**
  * The receipt printed. ⚠ Its number only when the device gave one: a Tremol closes before it can be
  * asked, and 'unknown' stored as a number printed on an invoice as „ФБ № unknown". `warning`: it
- * printed through an error, and that stays on the document and in the answer.
+ * printed through an error, and that stays on the document and in the answer. ⚠ Never over what a person settled meanwhile (`notOverSettled`).
  */
 function recordPrinted(doc: any, receiptNo: string | undefined, warning?: { error: string; receiptError: string }): Promise<any> {
   const known = receiptNo && receiptNo !== 'unknown' ? String(receiptNo) : undefined
@@ -396,7 +396,7 @@ function recordPrinted(doc: any, receiptNo: string | undefined, warning?: { erro
     'fiscal.state': 'printed', 'fiscal.printedAt': new Date(), printedAt: new Date(),
     ...(known ? { 'fiscal.receiptNo': known, fiscalReceiptNumber: known } : {}),
     ...(warning ? { 'fiscal.error': warning.error, receiptError: warning.receiptError } : {}),
-  })
+  }, notOverSettled(doc))
 }
 
 /**
@@ -1139,7 +1139,7 @@ export function stornoDocument(input: StornoInput): Record<string, any> {
         originalId: original._id,
         ...(reg.unp ? { originalUnp: reg.unp } : {}),
         ...(reg.fiscalReceiptNumber ? { originalReceiptNumber: reg.fiscalReceiptNumber } : {}),
-        // The moment of the sale, as the till always printed it; of a receipt printed by hand, its slip's (#1583).
+        // Its receipt's moment, which may have printed later, or by hand (#1583).
         originalDate: receiptMoment(original),
         reason: input.reason,
         ...(part ? { partial: true } : {}),

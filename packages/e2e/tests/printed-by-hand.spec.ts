@@ -6,6 +6,7 @@ import { loginForApp } from './helpers/login'
  * (a printer has to fail to make one); what the server does with it is `integration/printed-by-hand.flow.test.ts`.
  */
 const SALE = { id: '6b2b524f49636b64939887ab', at: '2026-12-23T08:05:00.000Z' }
+const DEVICE = { deviceNumber: 'ED123456', deviceName: 'Eltrade A3 каса 1' }
 const wide = async (page: any) => expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true)
 const shot = async (page: any, name: string) => {
   if (!process.env.E2E_SHOTS) return
@@ -15,7 +16,7 @@ const shot = async (page: any, name: string) => {
 
 /** The sale's page and list as the server answers them; `answer` is what the settle door says to each press. */
 async function salePage(page: any, first: Record<string, unknown>, answer: (body: any) => { status?: number; json: any; fiscal?: Record<string, unknown> }) {
-  const state = { fiscal: { isFiscal: true, unp: 'ED123456-0001-0000001', ...first } as Record<string, unknown>, sent: [] as any[] }
+  const state = { fiscal: { isFiscal: true, unp: 'ED123456-0001-0000001', ...DEVICE, ...first } as Record<string, unknown>, sent: [] as any[] }
   const row = () => ({
     id: SALE.id, store: 'invoice', number: 'CS-2026-00017', kind: 'sale', origin: 'pos', status: 'completed', date: SALE.at, hasTime: true, currency: 'EUR',
     subtotal: 31, discountTotal: 0, taxTotal: 6.2, total: 37.2, payments: [{ method: 'cash', amount: 37.2 }], paymentLabel: 'cash', cashierId: 'x', cashierName: 'Мария',
@@ -27,7 +28,7 @@ async function salePage(page: any, first: Record<string, unknown>, answer: (body
     const body = route.request().postDataJSON()
     state.sent.push(body)
     const a = answer(body)
-    if (a.fiscal) state.fiscal = { isFiscal: true, unp: 'ED123456-0001-0000001', ...a.fiscal }
+    if (a.fiscal) state.fiscal = { isFiscal: true, unp: 'ED123456-0001-0000001', ...DEVICE, ...a.fiscal }
     return route.fulfill({ status: a.status ?? 200, json: a.json })
   })
   return state
@@ -55,11 +56,13 @@ for (const [size, viewport] of [['desktop', { width: 1366, height: 850 }], ['pho
 
     await page.getByTestId('receipt-by-hand').click()
     await expect(page.getByTestId('by-hand-no-number')).toContainText('не може да се сторнира')
+    await expect(page.getByTestId('by-hand-device')).toHaveText('Трябва да е бон от това устройство: Eltrade A3 каса 1 (ED123456).')
     await shot(page, `by-hand-2-no-number-${size}`)
     await page.getByTestId('by-hand-next').click()
     // One press more, and none was sent for the first.
     await expect(page.getByTestId('by-hand-sure')).toContainText('CS-2026-00017')
     await expect(page.getByTestId('by-hand-sure')).toContainText('Това не може да се отмени')
+    await expect(page.getByTestId('by-hand-device')).toContainText('ED123456')
     expect(s.sent).toEqual([])
     await shot(page, `by-hand-3-sure-${size}`)
     await page.getByTestId('by-hand-back').click()
@@ -97,6 +100,48 @@ for (const [size, viewport] of [['desktop', { width: 1366, height: 850 }], ['pho
     await page.getByTestId('by-hand-confirm').click()
     await expect(page.getByTestId('by-hand-dialog')).toHaveCount(0)
     const body = { printed: true, byHand: true, receiptNumber: '1234', printedAt: '2026-12-23T11:40' }
+    expect(s.sent).toEqual([body, { ...body, confirmNumber: true }])
+  })
+
+  test(`"Yes" takes nothing for half a second after it appears, nor after it comes to say something else (${size}, in Bulgarian)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    const s = await salePage(page, { state: 'failed', failedReceipt: true }, body => (body.confirmNumber
+      ? { json: { document: {} }, fiscal: { state: 'printed', byHand: true, receiptNumber: '1234' } }
+      : { status: 422, json: { code: 'receipt_number_taken', document: 'CS-2026-00011', message: 'x' } }))
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    await page.getByTestId('receipt-by-hand').click({ timeout: 15000 })
+    await input(page, 'by-hand-number').fill('1234')
+    await input(page, 'by-hand-time').fill('11:40')
+    // Presses "Continue", then the last button at every frame: until it takes one, and on for 200 ms after it says something else.
+    const took = await page.evaluate(async () => {
+      const at = (id: string) => document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
+      const frame = () => new Promise(r => requestAnimationFrame(r))
+      at('by-hand-next')!.click()
+      let [yesSeen, otherSeen, took] = [0, 0, 0]
+      for (;;) {
+        await frame()
+        const button = at('by-hand-confirm')
+        if (!button) continue
+        const now = performance.now()
+        if (button.textContent!.includes('На бона пише този номер')) {
+          otherSeen ||= now
+          if (now - otherSeen > 200) return took
+        } else {
+          yesSeen ||= now
+          if (!took && !button.disabled) took = now - yesSeen
+        }
+        button.click()
+      }
+    })
+    expect(took).toBeGreaterThan(400)
+    await expect(page.getByTestId('by-hand-refusal')).toContainText('CS-2026-00011')
+    const body = { printed: true, byHand: true, receiptNumber: '1234', printedAt: '2026-12-23T11:40' }
+    expect(s.sent).toEqual([body])
+    // And then it takes one.
+    await page.getByTestId('by-hand-confirm').click()
+    await expect(page.getByTestId('by-hand-dialog')).toHaveCount(0)
     expect(s.sent).toEqual([body, { ...body, confirmNumber: true }])
   })
 

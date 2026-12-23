@@ -2,8 +2,9 @@
  * #1583: the receipt of a till sale did not come out, and a person printed one on the fiscal device by hand. They say so on
  * the sale's page, at the settle door and by its right (`POST /cash-register/documents/:id/settle`, `byHand`).
  *
- * Nothing prints, no number of LGR's is drawn, and neither money nor stock moves: the sale stands as it did, and only what
- * is known of its receipt changes. What was known before stays on the audit trail (`receipt_by_hand`).
+ * Nothing prints, and neither money nor stock moves: the sale stands as it did, and only what is known of its receipt
+ * changes. What was known before stays on the audit trail (`receipt_by_hand`). ⚠ One number of LGR's it may draw: the УНП of
+ * a sale whose turn on the device never came, as a print later would have, because its storno cites it (`withItsUnp`).
  *
  * ⚠ Only a sale that stands `failed`: proved not printed by LGR, and nobody at it. One still `pending` prints by its own
  * retry, one in doubt is settled by looking at the device, and one that printed is never written over. The claim asks all
@@ -13,11 +14,14 @@
  * is added at the same door. With it come the slip's date and time, which a storno cites beside it (Н-18 чл. 31 ал. 2).
  */
 import { Invoice } from 'db/models'
-import { BULGARIAN_TIME_ZONE, localDayOf } from '../local-day.js'
+import type { ClientSession } from 'mongoose'
+import { BULGARIAN_TIME_ZONE } from '../local-day.js'
 import { LEASE_MS } from '../hot-path-key.js'
+import { generateUNP } from '../sequence.service.js'
+import { inTransaction } from '../transaction.js'
 import { slipMoment } from './foreign-receipt.js'
 import { printedByHand, saleInDoubt } from './in-doubt.js'
-import { atWork, creditedByInvoice } from './print-later.js'
+import { NO_OPERATOR, atWork, sellerOf } from './print-later.js'
 import { RegisterRefusal, originOf, stornoClaimed } from './register.service.js'
 import { neverSent, sameAttempt } from './unsent-sale.js'
 
@@ -60,14 +64,24 @@ export const saleNumberMissing = (sale: any) => ({
 /** A device's clock may run a little ahead of the server's. */
 const CLOCKS_APART_MS = 10 * 60_000
 
-/** The date and time off the slip of this sale's receipt. Not in the future, and not of a day before the sale. */
+const inShopTime = (d: Date) => new Intl.DateTimeFormat('en-GB', { timeZone: BULGARIAN_TIME_ZONE, dateStyle: 'short', timeStyle: 'short' }).format(d)
+
+/** The date and time off the slip of this sale's receipt. Not before the sale, and not in the future. */
 export function momentOffSlip(doc: any, typed: string | undefined): Date {
   const at = slipMoment(String(typed ?? ''))
-  const day = (d: Date) => localDayOf(d, BULGARIAN_TIME_ZONE)
-  if (!at || at.getTime() > Date.now() + CLOCKS_APART_MS || day(at) < day(new Date(doc.createdAt ?? doc.issueDate))) {
+  if (!at) {
     throw new RegisterRefusal(422, {
       code: 'receipt_moment_required',
-      message: 'With the receipt\'s number come the date and time on its slip, because a storno cites them. They are not in the future, and not of a day before the sale.',
+      message: 'With the receipt\'s number come the date and time on its slip, because a storno cites them.',
+    })
+  }
+  const [sold, now] = [new Date(doc.createdAt ?? doc.issueDate), new Date()]
+  const early = +at < +sold - CLOCKS_APART_MS
+  if (early || +at > +now + CLOCKS_APART_MS) {
+    throw new RegisterRefusal(422, {
+      code: early ? 'receipt_moment_before_sale' : 'receipt_moment_in_future',
+      slipAt: at.toISOString(), otherAt: (early ? sold : now).toISOString(),
+      message: `The slip says ${inShopTime(at)}, and ${early ? `the sale was made at ${inShopTime(sold)}: its receipt is not from before it` : `it is only ${inShopTime(now)} now`}. Nothing was changed. Check the date and time on the slip.`,
     })
   }
   return at
@@ -76,8 +90,25 @@ export function momentOffSlip(doc: any, typed: string | undefined): Date {
 /** What a person typed off the slip, checked. Nothing, when they left the number out. */
 export interface OffTheSlip { number: string; at: Date; confirmedOver?: string }
 
+/**
+ * Runs `write`, which says that this sale's receipt was printed by hand, and gives the sale its УНП in the same transaction
+ * when it has none: its turn on the device never came, and its storno cites one. It is the one a print later would have
+ * drawn, on the sale's own device and under who sold it. ⚠ A write that lost (null) draws none, so of two at once one is drawn.
+ */
+export async function withItsUnp(orgId: string, doc: any, write: (session?: ClientSession) => Promise<any | null>): Promise<any | null> {
+  if (doc.register?.unp || !doc.register?.fiscalDeviceNumber) return write()
+  const { operatorCode } = await sellerOf(orgId, doc)
+  if (!operatorCode) throw new RegisterRefusal(409, { ...NO_OPERATOR })
+  return inTransaction(async (session) => {
+    const written = await write(session)
+    if (!written || written.register.unp) return written
+    const unp = await generateUNP(orgId, doc.register.fiscalDeviceNumber, operatorCode, { session })
+    return Invoice.findOneAndUpdate({ _id: doc._id, orgId: doc.orgId }, { $set: { 'register.unp': unp } }, { new: true, session }).lean().exec()
+  })
+}
+
 /** The claim: the sale as it was read, still `failed` with nobody at it and nothing of it reversed. Null: it lost. */
-async function claim(orgId: string, doc: any, by: string, slip: OffTheSlip | undefined): Promise<any | null> {
+async function claim(orgId: string, doc: any, by: string, slip: OffTheSlip | undefined, session?: ClientSession): Promise<any | null> {
   const now = new Date()
   const Id = Invoice.base.Types.ObjectId
   return Invoice.findOneAndUpdate(
@@ -100,19 +131,22 @@ async function claim(orgId: string, doc: any, by: string, slip: OffTheSlip | und
       },
       $unset: { 'register.receiptError': 1, 'register.fiscal.error': 1 },
     },
-    { new: true },
+    { new: true, session },
   ).lean().exec()
 }
 
-/** Whether this sale takes the word: asked before anything typed is looked at, so a person hears first what matters most. */
-export async function assertByHand(orgId: string, doc: any): Promise<void> {
-  const why = whyNotByHand(doc) ?? (await creditedByInvoice(orgId, doc) ? 'reversed' : null)
+/**
+ * Whether this sale takes the word: asked before anything typed is looked at, so a person hears first what matters most.
+ * ⚠ A credit note on its invoice does not stand in the way: nothing prints here, and the note's refund cites this receipt.
+ */
+export function assertByHand(doc: any): void {
+  const why = whyNotByHand(doc)
   if (why) throw notByHand(why)
 }
 
 /** Writes what the person said. Throws why, when the sale changed since it was read. */
 export async function writeByHand(orgId: string, doc: any, by: string, slip: OffTheSlip | undefined): Promise<any> {
-  const claimed = await claim(orgId, doc, by, slip)
+  const claimed = await withItsUnp(orgId, doc, session => claim(orgId, doc, by, slip, session))
   if (claimed) return claimed
   const now: any = await Invoice.findOne({ _id: doc._id, orgId: new Invoice.base.Types.ObjectId(orgId) }).lean().exec()
   throw notByHand(whyNotByHand(now) ?? 'at_work')

@@ -13,11 +13,11 @@
  *
  * The journal is mounted at `/invoicing/cash-sales`, for the till and the back office alike (D-10).
  */
-import { Contact, Invoice, POSSession, StockMovement, User, Warehouse } from 'db/models'
+import { Contact, FiscalDevice, Invoice, POSSession, StockMovement, User, Warehouse } from 'db/models'
 import { localDayWindow, BULGARIAN_TIME_ZONE } from '../local-day.js'
 import { LEASE_MS } from '../hot-path-key.js'
 import { whyNotByHand } from './by-hand.js'
-import { printedByHand, saleInDoubt } from './in-doubt.js'
+import { printedByHand, receiptNumberMissing, saleInDoubt } from './in-doubt.js'
 import { neverSent } from './unsent-sale.js'
 import { atWork, withoutReceipt } from './print-later.js'
 import { isPendingNumber } from './pending-number.js'
@@ -106,6 +106,8 @@ export interface JournalRow {
     unp?: string
     receiptNumber?: string
     deviceNumber?: string
+    /** #1583: its name, where a person is asked for a slip of that device. */
+    deviceName?: string
     printedAt?: string
     /** Its receipt number was typed off the slip by a person, who can correct it until something cites it. */
     numberTyped?: boolean
@@ -291,14 +293,14 @@ function fromDocument(doc: any, moved: Set<string>): JournalRow {
       isFiscal: !!reg.isFiscal,
       state: fiscalStateOf(reg.fiscal?.state, reg.fiscalReceiptNumber),
       ...(reg.unp ? { unp: reg.unp } : {}),
-      ...(reg.fiscalReceiptNumber ? { receiptNumber: reg.fiscalReceiptNumber } : {}),
+      ...(reg.fiscalReceiptNumber && !receiptNumberMissing(doc) ? { receiptNumber: reg.fiscalReceiptNumber } : {}),
       ...(reg.fiscalDeviceNumber ? { deviceNumber: reg.fiscalDeviceNumber } : {}),
       ...(reg.printedAt ? { printedAt: new Date(reg.printedAt).toISOString() } : {}),
       ...(reg.fiscal?.inDoubt || (saleInDoubt(doc) && !neverSent(doc)) ? { inDoubt: true } : {}),
       // #1553: proved, so nobody is asked: no receipt, nothing was sent.
       ...(withoutReceipt(doc) && !atWork(doc) ? { notSent: true } : {}),
       ...(reg.settled?.receiptNumber ? { numberTyped: true } : {}),
-      ...((doc.type === PAYMENT_RECEIPT || (doc.type === 'cash_sale' && reg.isFiscal)) && reg.fiscal?.mode !== 'text' && reg.fiscal?.state === 'printed' && !reg.fiscalReceiptNumber ? { numberMissing: true } : {}),
+      ...(receiptNumberMissing(doc) ? { numberMissing: true } : {}),
       ...(printedByHand(doc) ? { byHand: true } : {}),
       ...(whyNotByHand(doc) === null ? { failedReceipt: true } : {}),
     },
@@ -322,11 +324,13 @@ function fromDocument(doc: any, moved: Set<string>): JournalRow {
 /** Names for the ids the rows carry, batched. */
 async function hydrate(orgId: string, rows: JournalRow[]): Promise<void> {
   const ids = (k: keyof JournalRow) => [...new Set(rows.map(r => r[k]).filter(Boolean).map(String))].filter(isOid).map(oid)
-  const [contacts, users, warehouses, sessions] = await Promise.all([
+  const slipOf = rows.filter(r => r.fiscal.deviceNumber && (r.fiscal.failedReceipt || r.fiscal.byHand)).map(r => r.fiscal.deviceNumber!)
+  const [contacts, users, warehouses, sessions, devices] = await Promise.all([
     Contact.find({ _id: { $in: ids('contactId') }, orgId: oid(orgId) }, { companyName: 1, firstName: 1, lastName: 1, email: 1 }).lean().exec(),
     User.find({ _id: { $in: ids('cashierId') }, orgId: oid(orgId) }, { firstName: 1, lastName: 1, username: 1 }).lean().exec(),
     Warehouse.find({ _id: { $in: ids('warehouseId') }, orgId: oid(orgId) }, { name: 1 }).lean().exec(),
     POSSession.find({ _id: { $in: ids('sessionId') }, orgId: oid(orgId) }, { sessionNumber: 1, status: 1, cashierId: 1 }).lean().exec(),
+    slipOf.length ? FiscalDevice.find({ orgId: oid(orgId), deviceNumber: { $in: slipOf } }, { name: 1, deviceNumber: 1 }).lean().exec() : [],
   ])
   const name = (list: any[], f: (x: any) => string) => new Map(list.map((x: any) => [String(x._id), f(x)]))
   const contactName = name(contacts, c => c.companyName || `${c.firstName || ''} ${c.lastName || ''}`.trim())
@@ -335,7 +339,9 @@ async function hydrate(orgId: string, rows: JournalRow[]): Promise<void> {
   const warehouseName = name(warehouses, w => w.name || '')
   const sessionNumber = name(sessions, s => s.sessionNumber || '')
   const openTill = name(sessions.filter((s: any) => s.status === 'open'), s => String(s.cashierId))
+  const deviceName = new Map((devices as any[]).map(d => [d.deviceNumber, d.name]))
   for (const r of rows) {
+    if ((r.fiscal.failedReceipt || r.fiscal.byHand) && deviceName.get(r.fiscal.deviceNumber)) r.fiscal.deviceName = deviceName.get(r.fiscal.deviceNumber)
     if (r.contactId) {
       r.contactName = contactName.get(r.contactId) || ''
       if (contactEmail.get(r.contactId)) r.contactEmail = contactEmail.get(r.contactId)

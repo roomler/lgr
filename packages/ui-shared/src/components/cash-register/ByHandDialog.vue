@@ -5,6 +5,8 @@
       <v-card-text>
         <template v-if="!asking">
           <p class="text-body-2 mb-4">{{ $t(numberOnly ? 'cashRegister.byHand.numberIntro' : 'cashRegister.byHand.intro') }}</p>
+          <!-- Which device's slip: a shop can have two, and a number of the other one would be cited on this one's. -->
+          <p v-if="device" class="text-body-2 font-weight-medium mb-4" data-testid="by-hand-device">{{ $t('cashRegister.byHand.device', { device }) }}</p>
           <v-text-field
             v-model="number"
             :label="$t('cashRegister.receipt.receiptNumber')"
@@ -24,6 +26,7 @@
         <!-- Asked once more: LGR cannot check it, and a slip of the finger would leave the sale with no receipt at all. -->
         <div v-else data-testid="by-hand-sure">
           <p>{{ $t('cashRegister.byHand.sure', { number: row.number, total }) }}</p>
+          <p v-if="device" class="mt-3" data-testid="by-hand-device">{{ $t('cashRegister.byHand.device', { device }) }}</p>
           <p class="mt-3 font-weight-medium">{{ typed ? $t('cashRegister.byHand.sureNumber', { receipt: typed, date, time }) : $t('cashRegister.byHand.noNumber') }}</p>
         </div>
         <!-- What the server refused, or the number that collides with one LGR knows, which only the slip can settle. -->
@@ -34,7 +37,7 @@
         <v-btn v-if="asking" variant="text" :disabled="saving" data-testid="by-hand-back" @click="back">{{ $t('cashRegister.byHand.back') }}</v-btn>
         <v-btn v-else variant="text" :disabled="saving" @click="emit('update:modelValue', false)">{{ $t('common.cancel') }}</v-btn>
         <v-btn v-if="!numberOnly && !asking" color="primary" variant="flat" :disabled="incomplete" data-testid="by-hand-next" @click="next">{{ $t('cashRegister.byHand.next') }}</v-btn>
-        <v-btn v-else color="primary" variant="flat" :loading="saving" :disabled="incomplete" data-testid="by-hand-confirm" @click="save">
+        <v-btn v-else color="primary" variant="flat" :loading="saving" :disabled="incomplete || !armed" data-testid="by-hand-confirm" @click="save">
           {{ $t(collides ? 'cashRegister.receipt.slipSaysThisNumber' : numberOnly ? 'common.save' : 'cashRegister.byHand.yes') }}
         </v-btn>
       </v-card-actions>
@@ -48,18 +51,18 @@
  * the settle door's right, with what the slip shows: its number, its date and its time, which a storno cites. The number may
  * be left out and brought later (`numberOnly`), here too, because the date and the time come with it.
  */
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DateField from '../DateField.vue'
 import { dayInZone, timeInZone } from '../../format/format'
 import { httpClient } from '../../composables/useHttpClient'
-import { receiptRefusalMessage } from '../../cash-register/receipt-refusal'
+import { SHOP_TIME_ZONE, receiptRefusalMessage } from '../../cash-register/receipt-refusal'
 
 const props = defineProps<{
   modelValue: boolean
   orgUrl: string
   /** The sale, as the journal's row. */
-  row: { id: string; number: string; date: string; fiscal: { receiptNumber?: string; printedAt?: string } }
+  row: { id: string; number: string; date: string; fiscal: { receiptNumber?: string; printedAt?: string; deviceNumber?: string; deviceName?: string } }
   /** Its total as the page shows it. */
   total: string
   /** Its receipt is on record as printed by hand already: only the number, or its correction. */
@@ -67,9 +70,6 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ 'update:modelValue': [open: boolean]; saved: []; stale: [] }>()
 const { t } = useI18n()
-
-/** Fiscal devices keep Bulgarian time, and the slip prints it. */
-const SHOP_TIME_ZONE = 'Europe/Sofia'
 
 const number = ref('')
 const date = ref('')
@@ -80,6 +80,24 @@ const refusal = ref('')
 const collides = ref(false)
 /** The sale is not what the page shows any more: said here, and the page reads it again as this closes. */
 let stale = false
+/** The device whose slip it is, by its name and its number. */
+const device = computed(() => {
+  const { deviceName, deviceNumber } = props.row.fiscal
+  return deviceName && deviceNumber ? `${deviceName} (${deviceNumber})` : deviceNumber || deviceName || ''
+})
+/**
+ * ⚠ Whether the last button takes a press. Not for half a second after it appears, or after it comes to say something else
+ * (the number collides): the second click of a double click lands on it, and nobody has read it.
+ */
+const armed = ref(true)
+const ARM_MS = 500
+let arming: ReturnType<typeof setTimeout> | undefined
+function arm() {
+  armed.value = false
+  clearTimeout(arming)
+  arming = setTimeout(() => { armed.value = true }, ARM_MS)
+}
+onBeforeUnmount(() => clearTimeout(arming))
 const typed = computed(() => number.value.trim())
 const incomplete = computed(() => (typed.value || props.numberOnly ? !/^\d{1,10}$/.test(typed.value) || !date.value || !time.value : false))
 
@@ -97,6 +115,8 @@ watch(() => props.modelValue, (open) => {
   time.value = has ? timeInZone(printedAt, SHOP_TIME_ZONE) : ''
   asking.value = false
   refusal.value = ''
+  // Here the button that writes is there from the start.
+  if (props.numberOnly) arm()
 }, { immediate: true })
 // A confirm speaks for the number it was asked about, and for no other.
 watch([number, date, time], () => { refusal.value = ''; collides.value = false })
@@ -104,6 +124,7 @@ watch([number, date, time], () => { refusal.value = ''; collides.value = false }
 function next() {
   refusal.value = ''
   asking.value = true
+  arm()
 }
 function back() {
   asking.value = false
@@ -112,6 +133,8 @@ function back() {
 }
 
 async function save() {
+  // A button that shows its work still takes a key press.
+  if (!armed.value || saving.value) return
   saving.value = true
   refusal.value = ''
   try {
@@ -125,6 +148,7 @@ async function save() {
     emit('saved')
   } catch (e: any) {
     collides.value = ['receipt_number_taken', 'receipt_number_off_device'].includes(e?.response?.data?.code)
+    if (collides.value) arm()
     stale = e?.response?.data?.code === 'receipt_not_by_hand'
     refusal.value = receiptRefusalMessage(t, e, t('common.operationFailed'))
   } finally {

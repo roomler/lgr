@@ -3,14 +3,14 @@
  * ever sent of. The rules of the sale are the service's (`services/biz/cash-register/print-later.ts`); here is what only a
  * door has: who may, the session, the sale's own device, and who sold it.
  */
-import { Invoice, POSSession, User } from 'db/models'
+import { Invoice, POSSession } from 'db/models'
 import { can } from 'services/biz/access/evaluate'
 import { createAuditEntry } from 'services/biz/audit-log.service'
 import { notByHand } from 'services/biz/cash-register/by-hand'
 import { printedByHand } from 'services/biz/cash-register/in-doubt'
-import { atWork, creditedByInvoice, printUnsent, resumeUnsent, withoutReceipt } from 'services/biz/cash-register/print-later'
+import { NO_OPERATOR, atWork, printUnsent, resumeUnsent, sellerOf, withoutReceipt } from 'services/biz/cash-register/print-later'
 import { notNow } from 'services/biz/cash-register/unsent-sale'
-import { RegisterRefusal, SESSION_CLOSING, originOf, type RegisterContext, type RegisterUser } from 'services/biz/cash-register/register.service'
+import { RegisterRefusal, SESSION_CLOSING, originOf, type RegisterContext } from 'services/biz/cash-register/register.service'
 import { syncOrderForInvoice } from 'services/biz/reservation.service'
 import { assertOperatorFor, finishDeadSale, tillContext } from './cash-register-till.js'
 import { assertTillNotUpdating } from '../../lib/till-turn.js'
@@ -22,13 +22,12 @@ const SESSION_OVER = {
 }
 
 const PRINTER_AWAY = { code: 'fiscal_device_not_connected', deviceConfigured: true, message: 'The fiscal printer of this sale is not connected.' }
-const NO_OPERATOR = { code: 'seller_no_operator', message: 'Whoever rang this sale up has no operator code, and a fiscal receipt names its operator.' }
 
-/** Who sold it, as the УНП and the receipt name them: ⚠ never who presses. The code is the one the sale was rung up with. */
-async function sellerOf(orgId: string, doc: any): Promise<RegisterUser> {
-  const id = String(doc.createdBy ?? doc.register?.cashierId)
-  const u: any = await User.findOne({ _id: id, orgId }, { firstName: 1, lastName: 1, operatorCode: 1 }).lean().exec()
-  return { id, firstName: u?.firstName, lastName: u?.lastName, operatorCode: doc.register?.operatorCode ?? u?.operatorCode }
+/** Its invoice was credited, so what the receipt would say was sold has been given back. */
+async function creditedByInvoice(orgId: string, doc: any): Promise<boolean> {
+  const live = { orgId, status: { $nin: ['voided', 'cancelled'] } }
+  const invoices = await Invoice.find({ ...live, 'cashSaleRef.cashSaleId': doc._id }, { _id: 1 }).lean().exec()
+  return !!(await Invoice.exists({ ...live, type: 'credit_note', relatedInvoiceId: { $in: [doc._id, ...invoices.map((i: any) => i._id)] } }).exec())
 }
 
 /** Prints it, and answers the sale as it stands: printed, or with what the device said. Null: no such sale. Throws `RegisterRefusal`. */

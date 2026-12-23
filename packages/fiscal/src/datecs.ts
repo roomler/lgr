@@ -310,6 +310,8 @@ export class DatecsFiscalPrinter implements IFiscalPrinter {
       reached('refused')
       // A payment this driver cannot print is refused before the storno receipt is opened.
       paymentCode(PAYMENT_CODE, payment.type, DRIVER)
+      // Nor is one with no number to cite: "undefined" or "unknown" was sent to the device as it stood.
+      if (!/^\d+$/.test(String(originalReceiptNumber ?? ''))) throw new Error('This sale has no fiscal receipt number on record, so its storno has nothing to cite. Nothing was sent to the device.')
       reached('opening')
       // Open storno receipt with reason and original receipt reference
       const dateStr = formatDatecsDate(originalDate)

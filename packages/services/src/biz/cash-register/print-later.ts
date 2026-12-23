@@ -12,13 +12,13 @@
  *
  * What only the door has (the device, the session, who sold) it hands in: `api/src/invoicing/lib/print-later.ts`.
  */
-import { Invoice } from 'db/models'
+import { Invoice, User } from 'db/models'
 import { LEASE_MS } from '../hot-path-key.js'
 import { saleProgress } from './in-doubt.js'
 import { isPendingNumber } from './pending-number.js'
 import { NOTHING_SENT, SALE_RECEIPT_PRINTING, neverSent, notNow, printingLater, resumeKeyedSale } from './unsent-sale.js'
 import {
-  RegisterRefusal, SESSION_CLOSING, decideSaleMode, originOf, printSaleStep, runSaleSteps, sessionIsOpen, stornoClaimed, type RegisterContext,
+  RegisterRefusal, SESSION_CLOSING, decideSaleMode, originOf, printSaleStep, runSaleSteps, sessionIsOpen, stornoClaimed, type RegisterContext, type RegisterUser,
 } from './register.service.js'
 
 /** Nothing of this sale was ever sent to a printer, nothing of it was reversed, and it is LGR's own till sale. The session is the door's to ask. */
@@ -44,11 +44,13 @@ export function atWork(doc: any, now = Date.now()): boolean {
 /** A sale without a receipt as the till and the close show it. `running`: its request may still be at work, so it is not offered yet. */
 export interface UnsentSale { id: string; number: string | null; total: number; currency: string; at: string; running?: true }
 
-/** Its invoice was credited, so what the receipt would say was sold has been given back. */
-export async function creditedByInvoice(orgId: string, doc: any): Promise<boolean> {
-  const live = { orgId, status: { $nin: ['voided', 'cancelled'] } }
-  const invoices = await Invoice.find({ ...live, 'cashSaleRef.cashSaleId': doc._id }, { _id: 1 }).lean().exec()
-  return !!(await Invoice.exists({ ...live, type: 'credit_note', relatedInvoiceId: { $in: [doc._id, ...invoices.map((i: any) => i._id)] } }).exec())
+export const NO_OPERATOR = { code: 'seller_no_operator', message: 'Whoever rang this sale up has no operator code, and a fiscal receipt names its operator.' } as const
+
+/** Who sold it, as the УНП and the receipt name them: ⚠ never who presses. The code is the one the sale was rung up with. */
+export async function sellerOf(orgId: string, doc: any): Promise<RegisterUser> {
+  const id = String(doc.createdBy ?? doc.register?.cashierId)
+  const u: any = await User.findOne({ _id: id, orgId }, { firstName: 1, lastName: 1, operatorCode: 1 }).lean().exec()
+  return { id, firstName: u?.firstName, lastName: u?.lastName, operatorCode: doc.register?.operatorCode ?? u?.operatorCode }
 }
 
 /** The sales of these sessions that nothing was sent of. The caller asks it of open sessions only. */

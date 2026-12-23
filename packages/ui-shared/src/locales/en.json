@@ -3906,6 +3906,7 @@
       "failed": "LGR did not print the receipt of this sale.",
       "title": "The receipt was printed by hand",
       "intro": "Only if the fiscal device has already printed the receipt of this sale, by hand. LGR prints nothing here.",
+      "device": "It must be a slip of this device: {device}.",
       "numberHint": "The digits on the slip. You can leave it empty and add it later.",
       "noNumber": "Without the number this sale cannot be stornoed: a storno has nothing to cite.",
       "next": "Continue",
@@ -3925,7 +3926,9 @@
         "atWork": "The receipt of this sale is being printed, or still waits for the printer. Nothing was changed.",
         "inDoubt": "It is not known whether the receipt of this sale printed. Nothing was changed. Look at the device, then settle it on this page.",
         "noFiscalReceipt": "No fiscal receipt was to print for this document. Nothing was changed.",
-        "moment": "With the number, type the date and the time on the slip. They are not in the future, and not before the day of the sale.",
+        "moment": "With the number, type the date and the time on the slip.",
+        "momentBeforeSale": "The slip says {slipAt}, but the sale was made on {otherAt}. Its receipt cannot be from before it. Nothing was changed. Check the date and the time on the slip.",
+        "momentInFuture": "The slip says {slipAt}, but it is only {otherAt} now. Nothing was changed. Check the date and the time on the slip.",
         "unchecked": "The fiscal device is not connected, so the number cannot be checked. Nothing was changed. Connect the device, or leave the number empty and add it later.",
         "stornoNeedsNumber": "The receipt of sale {number} has no number recorded, and a storno cites it. Nothing was reversed. Add the number off the slip on the page of the sale, then storno it."
       }

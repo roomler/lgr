@@ -44,11 +44,12 @@
  * cites it. It turns a bank refund into a storno on the device, which is what the law wants. A sale that stands printed
  * with none (by hand, or its device gave none) takes one the same way: without it no storno of it can print (#1583).
  */
+import type { ClientSession } from 'mongoose'
 import { AuditLog, Invoice } from 'db/models'
 import { recordAuditEntry } from '../audit-log.service.js'
 import { LEASE_MS, takeLease } from '../hot-path-key.js'
-import { assertByHand, momentOffSlip, writeByHand, type OffTheSlip } from './by-hand.js'
-import { printedByHand, saleInDoubt, saleInDoubtFilter, saleProgress } from './in-doubt.js'
+import { assertByHand, momentOffSlip, withItsUnp, writeByHand, type OffTheSlip } from './by-hand.js'
+import { printedByHand, receiptNumberMissing, saleInDoubt, saleInDoubtFilter, saleProgress } from './in-doubt.js'
 import { neverSent } from './unsent-sale.js'
 import { runReceiptSteps } from './payment-receipt.service.js'
 import { PAYMENT_RECEIPT, PAYMENT_STORNO } from './pos-union.js'
@@ -127,6 +128,12 @@ export interface SettleAnswer {
 const NUMBER_UNCHECKED = {
   code: 'receipt_number_unchecked',
   message: 'The fiscal device is not connected, so the receipt number cannot be checked. Nothing was changed. Connect the device, or leave the number out and add it later.',
+} as const
+
+/** "It did not print" and "a person printed it" are two answers. */
+const BY_HAND_NOT_PRINTED = {
+  code: 'receipt_answer_contradicts',
+  message: 'A receipt printed by hand is printed: `byHand` goes with `printed: true`. Nothing was changed.',
 } as const
 
 /** A number as typed, and, when a person confirmed it, what it collided with: what the trail has to say. */
@@ -238,17 +245,17 @@ async function correctReceiptNumber(c: RegisterContext, doc: any, answer: Settle
   const old: string | undefined = doc.register.settled?.receiptNumber
   const byHand = printedByHand(doc)
   const cited = stornoCites(doc.register)
-    || await Invoice.exists({ orgId: doc.orgId, 'cashSaleRef.cashSaleId': doc._id, 'cashSaleRef.receiptNumber': { $nin: [null, ''] }, status: { $nin: ['voided', 'cancelled'] } }).exec()
+    || await Invoice.exists({ orgId: doc.orgId, 'cashSaleRef.cashSaleId': doc._id, 'cashSaleRef.receiptNumber': { $regex: /^\d+$/ }, status: { $nin: ['voided', 'cancelled'] } }).exec()
   if (cited) throw new RegisterRefusal(409, { ...RECEIPT_NUMBER_CITED })
   const { number, confirmedOver } = await typedReceiptNumber(doc, answer.receiptNumber, lastOnDevice, answer.confirmNumber)
   const was: Date | undefined = byHand && old ? doc.register.printedAt : undefined
   // Its number corrected alone keeps the moment it has.
   const at = byHand && !(was && answer.printedAt === undefined) ? momentOffSlip(doc, answer.printedAt) : was
   if (number === old && at?.getTime() === was?.getTime()) return doc
-  const corrected: any = await Invoice.findOneAndUpdate(
+  const write = (session?: ClientSession) => Invoice.findOneAndUpdate(
     {
       _id: doc._id, orgId: doc.orgId, 'register.stornoState': { $nin: ['full', 'partial'] }, 'register.refundClaims.0': { $exists: false },
-      ...(old ? { 'register.settled.receiptNumber': old } : { 'register.fiscalReceiptNumber': null }),
+      ...(old ? { 'register.settled.receiptNumber': old } : { 'register.fiscalReceiptNumber': doc.register.fiscalReceiptNumber ?? null }),
       ...(was ? { 'register.printedAt': was } : {}),
     },
     {
@@ -262,8 +269,10 @@ async function correctReceiptNumber(c: RegisterContext, doc: any, answer: Settle
       },
       ...(confirmedOver ? {} : { $unset: { 'register.settled.confirmedOver': 1 } }),
     },
-    { new: true },
+    { new: true, session },
   ).lean().exec()
+  // One marked by a script (2026-12-23) may have no УНП yet, and its storno cites one.
+  const corrected: any = byHand ? await withItsUnp(c.orgId, doc, write) : await write()
   if (!corrected) {
     const now: any = await Invoice.findOne({ _id: doc._id, orgId: doc.orgId }, { 'register.stornoState': 1, 'register.refundClaims': 1 }).lean().exec()
     if (stornoCites(now?.register)) throw new RegisterRefusal(409, { ...RECEIPT_NUMBER_CITED })
@@ -349,14 +358,19 @@ async function askDevice(device: RegisterPrinter, wantsLast: boolean): Promise<n
  * LGR cannot reach, which is when this happens.
  */
 async function settleByHand(c: RegisterContext, doc: any, answer: SettleAnswer, deviceOf?: (doc: any) => Promise<RegisterPrinter | null>): Promise<any> {
-  await assertByHand(c.orgId, doc)
+  if (!answer.printed) throw new RegisterRefusal(422, { ...BY_HAND_NOT_PRINTED })
+  assertByHand(doc)
   let slip: OffTheSlip | undefined
   if (String(answer.receiptNumber ?? '').trim()) {
     const at = momentOffSlip(doc, answer.printedAt)
-    const device = await deviceOf?.(doc).catch((e: unknown) => {
+    // Not here, or here and silent (its bridge is connected, the device is off): either way only the number has to wait.
+    const last = await (async () => {
+      const device = await deviceOf?.(doc)
+      return device ? askDevice(device, true) : undefined
+    })().catch((e: unknown) => {
       throw e instanceof RegisterRefusal && e.body.code === RECEIPT_DEVICE_AWAY.code ? new RegisterRefusal(409, { ...NUMBER_UNCHECKED }) : e
     })
-    slip = { ...await typedReceiptNumber(doc, answer.receiptNumber, device ? await askDevice(device, true) : undefined, answer.confirmNumber), at }
+    slip = { ...await typedReceiptNumber(doc, answer.receiptNumber, last, answer.confirmNumber), at }
   }
   const claimed = await writeByHand(c.orgId, doc, c.user.id, slip)
   await auditSettlement(c, claimed, doc.register.receiptError)
@@ -385,8 +399,7 @@ export async function settleInDoubt(c: RegisterContext, id: string, answer: Sett
   const fiscalStorno = (doc.type === PAYMENT_STORNO || doc.type === 'cash_storno') && doc.register?.fiscal?.mode !== 'text'
   const brought = (fiscalReceipt || fiscalStorno) && !!String(answer.receiptNumber ?? '').trim()
   // A number a person typed, typed again, or a receipt's first: the one thing this door takes on a document no longer in doubt.
-  const fiscalSale = isSale && !!doc.register?.isFiscal && doc.register.fiscal?.mode !== 'text' // #1583
-  const numberless = (fiscalReceipt || fiscalSale) && doc.register?.fiscal?.state === 'printed' && !doc.register?.fiscalReceiptNumber
+  const numberless = receiptNumberMissing(doc)
   const corrects = (isSale || fiscalReceipt) && printed && !inDoubt && (!!doc.register?.settled?.receiptNumber || numberless) && answer.receiptNumber !== undefined
   let lastOnDevice: number | undefined
   if (inDoubt || corrects) {

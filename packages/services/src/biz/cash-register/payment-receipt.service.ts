@@ -64,7 +64,7 @@ import { printsHere } from '../sale-counting.js'
 import { SETTLED_ON_ISSUE } from '../cash-settlement.service.js'
 import { receiptTookMoney, refundGaveMoney } from './counting.js'
 import { toPosTransaction } from './mapping.js'
-import { saleInDoubt, saleProgress } from './in-doubt.js'
+import { hasReceiptNumber, receiptMoment, saleInDoubt, saleProgress } from './in-doubt.js'
 import { MONEY_DOCUMENT_TYPES, PAYMENT_RECEIPT, PAYMENT_STORNO } from './pos-union.js'
 import { giveBackBudget, holdEnough, leftByRate, takeBudget, totalOf, wantedBy, type ByRate } from './refund-budget.js'
 import type { RegisterPrinter } from './printer.js'
@@ -778,12 +778,15 @@ async function takeFromCited(doc: any): Promise<RegisterRefusal | null> {
     ])
     return exceedsReceipts(fittingAmount(note, stornos.filter((s: any) => String(s._id) !== String(doc._id)), now ? [now] : [], Number(doc.total) || 0))
   }
-  const claimed: any = await Invoice.findOne({ _id: cited._id, orgId: doc.orgId }, { type: 1, 'register.fiscalReceiptNumber': 1, 'register.printedAt': 1, 'register.foreignReceipt': 1 }).lean().exec()
+  const claimed: any = await Invoice.findOne({ _id: cited._id, orgId: doc.orgId }, { type: 1, createdAt: 1, issueDate: 1, 'register.fiscalReceiptNumber': 1, 'register.printedAt': 1, 'register.settled': 1, 'register.fiscal.attemptedAt': 1, 'register.foreignReceipt': 1 }).lean().exec()
   // #1248: a receipt a person brought is corrected until a claim stands; one corrected since the door read it never prints.
   const moved = citationMoved(doc, claimed)
   if (moved) { await giveBackCited(doc); return moved }
-  const { fiscalReceiptNumber: number, printedAt: at } = claimed?.register ?? {}
-  if (number && (number !== doc.register.storno.originalReceiptNumber || (at && +at !== +doc.register.storno.originalDate))) await setRegister(doc._id, { 'storno.originalReceiptNumber': number, ...(at ? { 'storno.originalDate': at } : {}) })
+  const number = claimed?.register?.fiscalReceiptNumber
+  if (number) {
+    const at = receiptMoment(claimed)
+    if (number !== doc.register.storno.originalReceiptNumber || +at !== +doc.register.storno.originalDate) await setRegister(doc._id, { 'storno.originalReceiptNumber': number, 'storno.originalDate': at })
+  }
   return null
 }
 
@@ -917,8 +920,6 @@ async function claimantInDoubt(orgId: string, cited: any[]): Promise<any | null>
 }
 
 const isTextReceipt = (d: any) => d.register?.fiscal?.mode === 'text' || (!d.register?.fiscal?.mode && !d.register?.isFiscal)
-/** A device takes a storno only of a receipt it can name, by number. */
-const hasReceiptNumber = (d: any) => /^\d+$/.test(String(d?.register?.fiscalReceiptNumber ?? ''))
 
 /**
  * What stands behind a refund on this credit note (§2.5): the receipts that took money on its invoice,
@@ -1052,7 +1053,7 @@ export function paymentStornoDocument(input: PaymentStornoInput): Record<string,
         originalId: cited._id,
         ...(reg.unp ? { originalUnp: reg.unp } : {}),
         ...(reg.fiscalReceiptNumber ? { originalReceiptNumber: reg.fiscalReceiptNumber } : {}),
-        originalDate: reg.printedAt ?? cited.createdAt ?? cited.issueDate,
+        originalDate: receiptMoment(cited),
         reason: reasonOf(note),
       },
     },

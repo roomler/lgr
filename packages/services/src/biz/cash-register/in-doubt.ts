@@ -66,7 +66,23 @@ export function printedByHand(doc: any): boolean {
 }
 
 /**
- * The date and time a storno of this sale cites: those of its receipt (Н-18 чл. 31 ал. 2). LGR prints a receipt as the
- * sale is rung up, so the sale's own moment is it; one printed by hand came later, and its slip says when.
+ * The date and time a storno of this document cites: those of its receipt (Н-18 чл. 31 ал. 2), which may have printed hours
+ * after the sale: later (`print-later.ts`), or by hand, and then its slip says when. A document from before `printedAt` has
+ * its own. ⚠ In one case `printedAt` is not the receipt's: a settle that knew of no attempt wrote its own moment (`settled.at`).
  */
-export const receiptMoment = (sale: any): Date => (printedByHand(sale) && sale.register.printedAt) || (sale.createdAt ?? sale.issueDate)
+export function receiptMoment(doc: any): Date {
+  const { printedAt, settled, fiscal } = doc.register ?? {}
+  const settledThen = !!settled?.at && !settled.byHand && +new Date(printedAt) === +new Date(settled.at)
+  return (settledThen ? fiscal?.attemptedAt : printedAt) ?? doc.createdAt ?? doc.issueDate
+}
+
+/** Its fiscal receipt has a number a storno can cite. ⚠ Digits: older documents hold the word "unknown", which no driver takes. */
+export const hasReceiptNumber = (doc: any): boolean => /^\d+$/.test(String(doc?.register?.fiscalReceiptNumber ?? ''))
+
+/** A sale or a payment whose fiscal receipt stands printed with no such number: a person brings it off the slip. */
+export function receiptNumberMissing(doc: any): boolean {
+  const reg = doc?.register
+  if (!(doc?.type === 'payment_receipt' || (doc?.type === 'cash_sale' && reg?.isFiscal)) || reg?.fiscal?.mode === 'text' || hasReceiptNumber(doc)) return false
+  // One from before the print's state was kept: only what stands for its number says that it printed.
+  return reg?.fiscal?.state ? reg.fiscal.state === 'printed' : !!reg?.fiscalReceiptNumber
+}

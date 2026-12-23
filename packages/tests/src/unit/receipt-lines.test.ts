@@ -726,6 +726,14 @@ describe('issued, and the receipt did not print', () => {
 })
 
 describe('the refusal, in words', () => {
+  it('a slip\'s time that cannot be: both times, in Bulgarian time wherever the browser is (#1583)', () => {
+    const data = { code: 'receipt_moment_before_sale', slipAt: '2026-12-23T07:05:00.000Z', otherAt: '2026-12-23T22:30:00.000Z' }
+    expect(receiptRefusalKey(data)).toBe('cashRegister.byHand.refused.momentBeforeSale')
+    expect(receiptRefusalKey({ code: 'receipt_moment_in_future' })).toBe('cashRegister.byHand.refused.momentInFuture')
+    const { slipAt, otherAt } = receiptRefusalParams(data)
+    expect([slipAt, otherAt].map(at => at.replaceAll('/', '.'))).toEqual(['23.12.2026 09:05', '24.12.2026 00:30'])
+    expect(receiptRefusalKey({ code: 'seller_no_operator' })).toBe('cashRegister.receipt.printNoOperator')
+  })
   it('says what to do about a session and a device', () => {
     expect(receiptRefusalKey({ code: 'fiscal_device_not_connected', noSession: true })).toBe('cashRegister.receipt.noSession')
     expect(receiptRefusalKey({ code: 'fiscal_device_not_connected', deviceConfigured: true })).toBe('pos.printerRequired.notConnected')

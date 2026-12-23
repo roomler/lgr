@@ -2086,6 +2086,7 @@
       "failed": "LGR hat den Beleg dieses Verkaufs nicht gedruckt.",
       "title": "Der Beleg wurde von Hand gedruckt",
       "intro": "Nur wenn der Beleg dieses Verkaufs schon von Hand am Fiskalgerät gedruckt wurde. LGR druckt hier nichts.",
+      "device": "Es muss ein Beleg dieses Geräts sein: {device}.",
       "numberHint": "Die Ziffern auf dem Beleg. Sie können das Feld leer lassen und die Nummer später eintragen.",
       "noNumber": "Ohne die Nummer lässt sich dieser Verkauf nicht stornieren: Das Storno kann keinen Beleg nennen.",
       "next": "Weiter",
@@ -2105,7 +2106,9 @@
         "atWork": "Der Beleg dieses Verkaufs wird gerade gedruckt oder wartet noch auf den Drucker. Nichts wurde geändert.",
         "inDoubt": "Es ist nicht bekannt, ob der Beleg dieses Verkaufs gedruckt wurde. Nichts wurde geändert. Sehen Sie am Gerät nach und geben Sie es dann auf dieser Seite an.",
         "noFiscalReceipt": "Für dieses Dokument wird kein Fiskalbeleg gedruckt. Nichts wurde geändert.",
-        "moment": "Geben Sie mit der Nummer auch Datum und Uhrzeit vom Beleg ein. Sie liegen nicht in der Zukunft und nicht vor dem Tag des Verkaufs.",
+        "moment": "Geben Sie mit der Nummer auch Datum und Uhrzeit vom Beleg ein.",
+        "momentBeforeSale": "Auf dem Beleg steht {slipAt}, der Verkauf war aber am {otherAt}. Sein Beleg kann nicht älter sein. Nichts wurde geändert. Prüfen Sie Datum und Uhrzeit auf dem Beleg.",
+        "momentInFuture": "Auf dem Beleg steht {slipAt}, es ist aber erst {otherAt}. Nichts wurde geändert. Prüfen Sie Datum und Uhrzeit auf dem Beleg.",
         "unchecked": "Das Fiskalgerät ist nicht verbunden, die Nummer lässt sich also nicht prüfen. Nichts wurde geändert. Verbinden Sie das Gerät, oder lassen Sie die Nummer leer und tragen Sie sie später ein.",
         "stornoNeedsNumber": "Für den Beleg von Verkauf {number} ist keine Nummer erfasst, und ein Storno nennt sie. Nichts wurde storniert. Tragen Sie die Nummer vom Beleg auf der Seite des Verkaufs ein und stornieren Sie ihn dann."
       }
