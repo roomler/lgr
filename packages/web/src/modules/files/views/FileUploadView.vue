@@ -97,8 +97,8 @@
     <!-- Analysis → Commit dialog -->
     <v-dialog v-model="analysisDialog" max-width="820">
       <v-card v-if="current">
-        <v-card-title class="d-flex align-center">
-          <span class="text-subtitle-1">{{ $t('files.analyze') }} — {{ current.name }}</span>
+        <v-card-title class="d-flex flex-wrap align-center">
+          <span class="text-subtitle-1 text-wrap" style="overflow-wrap: anywhere">{{ $t('files.analyze') }} — {{ current.name }}</span>
           <v-spacer />
           <v-chip size="small" label class="mr-1">{{ kindText(current._analysis?.target, t) }}</v-chip>
           <v-chip size="small" label>{{ kindText(current._analysis?.docKind, t) }}</v-chip>
@@ -124,7 +124,7 @@
 
           <v-table density="compact" class="mt-2" :class="{ 'phone-lines': xs }">
             <thead><tr>
-              <th v-if="!xs">#</th><th>{{ $t('files.reconcile.source') }}</th><th>{{ $t('files.reconcile.matched') }}</th><th class="text-right">{{ $t('files.reconcile.qty') }}</th><th class="text-right">{{ $t('files.col.price') }}</th>
+              <th v-if="!xs">#</th><th>{{ $t('files.reconcile.source') }}</th><th :style="xs ? 'width:78px' : ''">{{ $t('files.reconcile.matched') }}</th><th class="text-right" :style="xs ? 'width:46px' : ''">{{ $t(xs ? 'files.col.qty' : 'files.reconcile.qty') }}</th><th class="text-right" :style="xs ? 'width:70px' : ''">{{ $t('files.col.price') }}</th>
             </tr></thead>
             <tbody>
               <tr v-for="(l, i) in analysisLines" :key="i">
@@ -406,8 +406,16 @@ async function doUpload() {
 </script>
 
 <style scoped>
+/* The table is the width of the phone: a name breaks, and what the commit stores goes under the price. */
 .phone-lines :deep(table) {
+  table-layout: fixed;
   overflow-wrap: anywhere;
+}
+.phone-lines :deep(th) {
+  font-size: 12px;
+}
+.phone-lines :deep(.stored) {
+  white-space: normal;
 }
 .phone-lines :deep(td),
 .phone-lines :deep(th) {

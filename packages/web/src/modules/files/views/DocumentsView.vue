@@ -83,11 +83,12 @@
       <v-expansion-panels v-model="expanded" multiple variant="accordion">
         <v-expansion-panel v-for="d in dates" :key="d.docDate" :value="d.docDate">
           <v-expansion-panel-title>
-            <div class="d-flex align-center ga-3 flex-grow-1">
+            <!-- It wraps: on a phone its buttons made the page 675 px wide, and the review opened over it as on a desktop (#1530). -->
+            <div class="d-flex flex-wrap align-center ga-3 flex-grow-1">
               <!-- VSelectionControl defaults to `flex: 1 0`, which would grow and push the date to
                    the middle of the header — pin it so the date sits right beside the checkbox. -->
               <v-checkbox-btn class="flex-grow-0" style="flex: 0 0 auto" :model-value="dateAllSelected(d.docDate)" :indeterminate="dateSomeSelected(d.docDate)" density="compact" @click.stop="toggleDate(d.docDate)" />
-              <span class="font-weight-medium text-left" style="min-width:6.5rem">{{ d.docDate }}</span>
+              <span class="font-weight-medium text-left text-no-wrap" style="min-width:6.5rem">{{ d.docDate }}</span>
               <v-chip size="x-small" label>{{ d.total }}</v-chip>
               <v-spacer />
               <v-btn
@@ -137,10 +138,10 @@
     <!-- Review & Commit dialog -->
     <v-dialog v-model="reviewOpen" max-width="1100" scrollable>
       <v-card>
-        <v-card-title class="d-flex align-center">
-          <span class="text-subtitle-1">
+        <v-card-title class="d-flex flex-wrap align-center ga-1">
+          <span class="text-subtitle-1 text-wrap">
             {{ $t('files.review.title') }}
-            <span v-if="reviewScope" class="text-grey"> — {{ reviewScope }}</span>
+            <span v-if="reviewScope" class="text-grey text-no-wrap"> — {{ reviewScope }}</span>
             <span class="text-caption text-grey"> ({{ analyzeResults.length }})</span>
           </span>
           <v-spacer />
@@ -232,7 +233,7 @@
                           <span v-if="l.matched">{{ l.productName }}</span>
                           <v-chip v-else-if="l.willCreate" size="x-small" color="info" label>{{ $t('files.review.willCreate') }}</v-chip>
                           <v-chip v-else size="x-small" color="error" label>{{ $t('docImport.unmatchedN', { n: 1 }) }}</v-chip>
-                          <v-chip v-if="l.matchedBy" size="x-small" variant="text" class="ml-1">{{ l.matchedBy }}</v-chip>
+                          <v-chip v-if="l.matchedBy" size="x-small" variant="text" class="ml-1">{{ $t('docImport.matchedBy.' + l.matchedBy) }}</v-chip>
                         </td>
                         <td class="text-caption text-end">{{ l.quantity ?? '—' }}</td>
                         <!-- A unit price: four decimals, as the document import's own review shows it (`DocImportLines`). -->

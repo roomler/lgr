@@ -50,6 +50,12 @@ every route that sends a review passes it through `withoutStockFigures` (`cost-v
 lines took 107 s): a new rule reads `figuresOf`, never `doc.rows`. Judging never throws: `unchecked`. A scan with no
 total to compare is not pre-selected (`noTotal`): a misread line can still multiply. `DocFile.extractMethod`
 says whether the text came from a scan; a document read before 2026-12-22 has none, and the review says so.
+A charge explains a sum only from a row of at most two figures: a product named „Опаковка" is a row of the table. ⚠ Not
+told apart, and passed: „оп. 100" beside a price that lost its decimal point reads as a real price per pack. A text row
+over 1000 characters is read as empty, and `/doc-import/analyze` cuts a text at `MAX_TEXT`, as the Files app does.
+The screens show `printedPrice` (the paper) and, where another is stored, that one beside it. A mapper writes its
+warnings in English; `docWarningText.ts` says them in the reader's language, and `unit/doc-warning-text.test.ts`
+fails for a warning without a row there.
 
 ⚠ **`store_operations` is the one docType that does not determine its own target** (2026-10-02).
 „Складови операции" is a GENERIC report and its `Операция:` filter decides the meaning — and both

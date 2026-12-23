@@ -1,5 +1,5 @@
 <template>
-  <v-table density="compact" class="doc-import-lines">
+  <v-table density="compact" class="doc-import-lines" :class="{ phone: xs }">
     <thead>
       <tr>
         <th style="width: 32px" />
@@ -7,7 +7,7 @@
         <th v-if="!xs" class="text-right" style="width: 90px">{{ $t('common.qty') }}</th>
         <th v-if="!xs" class="text-right" style="width: 110px">{{ $t('invoicing.unitPrice') }}</th>
         <th v-if="!xs && !stock" class="text-right" style="width: 110px">{{ $t('docImport.lineNet') }}</th>
-        <th style="width: 140px">{{ $t('docImport.product') }}</th>
+        <th :style="{ width: xs ? '84px' : '140px' }">{{ $t('docImport.product') }}</th>
       </tr>
     </thead>
     <tbody>
@@ -89,6 +89,11 @@ function matchColor(by: LineDiagnostic['matchedBy']): string {
 </script>
 
 <style scoped>
+/* As wide as the dialog: a wider one hid how a line found its product, and the button that picks one. */
+.phone :deep(table) {
+  table-layout: fixed;
+  overflow-wrap: anywhere;
+}
 .doc-import-lines :deep(td),
 .doc-import-lines :deep(th) {
   padding-inline: 8px !important;
