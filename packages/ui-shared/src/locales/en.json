@@ -1121,12 +1121,17 @@
         "reason_ref_required": "A notice states the invoice it corrects.",
         "reporting_month_invalid": "Enter a month.",
         "date_invalid": "Enter a date.",
-        "link_incomplete": "Each link needs a type and a number."
+        "link_incomplete": "Each link needs a type and a number.",
+        "entry_unbalanced": "The debits and the credits differ. Correct the entry's lines, then post it."
       },
       "postings": {
         "owed": "{count} journal entries are owed by documents and not posted yet. They are tried again by themselves.",
         "failed": "{count} journal entries could not be posted after every retry.",
-        "held": "{count} automatic journal entries wait as drafts: their fiscal period is closed. Post them once it is open again, or date them into an open one.",
+        "held": {
+          "period_closed": "{count} automatic journal entries wait as drafts: their fiscal period is closed. Post them once it is open again, or date them into an open one.",
+          "unbalanced": "{count} automatic journal entries wait as drafts: their debits and credits differ. Check the document, correct the entry's lines, then post it.",
+          "original_held": "{count} automatic journal entries wait as drafts: each reverses an entry that is not posted yet. Post that one first."
+        },
         "show": "Show",
         "hide": "Hide",
         "retry": "Try again",
@@ -1157,6 +1162,13 @@
           "retry": "Not posted: it will be tried again",
           "failed": "Not posted",
           "not_due": "It is being posted right now"
+        },
+        "reasons": {
+          "period_closed": "The fiscal period of {day} was closed when the entry was made. It is posted once the period is open again, or dated into an open one.",
+          "unbalanced": "The debits are {debit} and the credits {credit}: they differ by {difference}.",
+          "correctLines": "The document's lines do not add up to its total: check the document, correct this entry's lines, then post it.",
+          "voidOriginal": "It reverses {entry}, which does not balance either: void that one instead.",
+          "original_held": "It reverses {entry}, which is not posted yet: post that one first."
         }
       }
     },

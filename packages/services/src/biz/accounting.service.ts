@@ -7,7 +7,7 @@ import { fiscalDayOf, fiscalRangeFilter } from '../utils/fiscal-range.js'
 import { inTransaction, isDuplicateKey } from './transaction.js'
 import { localDayEnd, localDayOf, localDayStart, zoneOrBulgarian } from './local-day.js'
 import { openingStart, startsAt } from './accounting-books/opening.js'
-import { balanceProblem, baseTotals, settleRounding } from './journal-balance.js'
+import { balanceProblem, baseTotals, draftBounds, settledDifference, settleDraft, settleRounding, settlingLineOf } from './journal-balance.js'
 
 const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -341,16 +341,25 @@ function balanceEffects(entry: IJournalEntry, accounts: Map<string, IAccount>): 
 /** Whose entries `auto-journal.service.ts` makes. */
 const AUTOMATIC = new Set(['invoicing', 'pos', 'warehouse'])
 
+/** The line of an org's entry that takes a cent (`settlingLineOf`), by the org's receivable, payable and VAT accounts. */
+export async function settlingLineIn(orgId: string, lines: Parameters<typeof settlingLineOf>[0], repos?: RepositoryRegistry): Promise<number | undefined> {
+  const org = await (repos ?? getRepos()).orgs.findById(orgId)
+  const kept = (org?.settings as { accounting?: Record<string, unknown> } | undefined)?.accounting
+  const accounts = [kept?.defaultReceivableAccountId, kept?.defaultPayableAccountId, kept?.defaultOutputVatAccountId, kept?.defaultInputVatAccountId]
+  return settlingLineOf(lines, new Set(accounts.filter(Boolean).map(String)))
+}
+
 export async function postJournalEntry(entryId: string, userId: string, repos?: RepositoryRegistry): Promise<IJournalEntry> {
   const r = repos ?? getRepos()
   const entry = await r.journalEntries.findById(entryId)
   if (!entry) throw new Error('Journal entry not found')
   if (entry.status !== 'draft') throw new JournalEntryRefusedError('Only draft entries can be posted')
 
-  // #1535: read from its lines, never its stored totals. An automatic draft made before carries a cent of rounding, and
-  // one converted by hand what the conversion left: those are settled as it is posted. A reversal keeps its lines.
+  // #1535: read from its lines, never its stored totals. An automatic draft made before carries what rounding left
+  // (`settleDraft`), and one typed by hand what the conversion did: settled as it is posted. A reversal keeps its lines.
   const reversesOther = !!reversedIdOf(entry)
-  const lines = reversesOther ? entry.lines : settleRounding(entry.lines, { bound: AUTOMATIC.has(entry.sourceModule ?? '') ? 0.01 : 0 })
+  const onto = reversesOther ? undefined : await settlingLineIn(entry.orgId, entry.lines, r)
+  const lines = reversesOther ? entry.lines : AUTOMATIC.has(entry.sourceModule ?? '') ? settleDraft(entry.lines, onto) : settleRounding(entry.lines, { onto })
   const problem = balanceProblem(lines)
   if (problem) {
     throw new EntryUnbalancedError(`Total debits must equal total credits. ${problem} ${reversesOther
@@ -403,6 +412,8 @@ export async function postJournalEntry(entryId: string, userId: string, repos?: 
 
   await r.accounts.adjustBalances(entry.orgId, balanceEffects({ ...entry, lines }, accounts))
 
+  const difference = settled ? settledDifference(entry.lines, lines) : null
+  if (difference) logger.info({ orgId: entry.orgId, entryId, entryNumber: entry.entryNumber, ...difference, bound: draftBounds(entry.lines) }, 'Posted by hand: a rounding difference settled onto one line')
   logger.info({ entryId, entryNumber: entry.entryNumber }, 'Journal entry posted')
   return updated
 }

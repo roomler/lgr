@@ -10,6 +10,7 @@
  *    per posting whatever happens. After `POSTING_MAX_ATTEMPTS` failures a job is `failed`, and stays visible until an
  *    accountant asks for it again (`retryPosting`).
  */
+import { sidesOf } from '../journal-balance.js'
 import type { ClientSession } from 'mongoose'
 import { randomBytes } from 'node:crypto'
 import { JournalEntry, PostingJob, type IPostingJob } from 'db/models'
@@ -221,7 +222,12 @@ export interface HeldEntry {
   day: string
   description: string
   code: 'period_closed' | 'original_held' | 'unbalanced'
+  /** In our words, in English. The banner says it in the person's language, from `code` and the figures below. */
   reason: string
+  /** `unbalanced`: what the two sides come to, in the entry's currency, or in the base one where only that differs (`base`). */
+  sums?: { debit: number; credit: number; currency: string; base: boolean }
+  /** The number of the entry it reverses. */
+  reverses?: string
   heldAt: Date
 }
 
@@ -232,15 +238,22 @@ const HELD = { status: 'draft', 'heldBack.code': { $exists: true } } as const
  * An org's automatic postings held as drafts, and how many, in the order they are posted: by their day, so a reversal
  * comes after the entry it reverses.
  */
-export async function heldEntries(orgId: string, opts: { limit?: number } = {}): Promise<{ held: number; entries: HeldEntry[] }> {
+export async function heldEntries(orgId: string, opts: { limit?: number } = {}): Promise<{ held: number; byReason: Record<HeldEntry['code'], number>; entries: HeldEntry[] }> {
   const held = { orgId, ...HELD }
-  const [rows, count, zone] = await Promise.all([
-    JournalEntry.find(held, { entryNumber: 1, date: 1, description: 1, heldBack: 1 }).sort({ date: 1, _id: 1 }).limit(opts.limit ?? 100).lean().exec(),
-    JournalEntry.countDocuments(held).exec(),
+  const of = (code: HeldEntry['code']) => JournalEntry.countDocuments({ ...held, 'heldBack.code': code }).exec()
+  const [rows, period_closed, original_held, unbalanced, zone] = await Promise.all([
+    JournalEntry.find(held, { entryNumber: 1, date: 1, description: 1, heldBack: 1, reverses: 1, lines: 1 }).sort({ date: 1, _id: 1 }).limit(opts.limit ?? 100).lean().exec(),
+    of('period_closed'),
+    of('original_held'),
+    of('unbalanced'),
     orgTimeZone(orgId),
   ])
+  const reversed = rows.flatMap(e => e.reverses ?? e.heldBack!.originalId ?? [])
+  const originals = reversed.length ? await JournalEntry.find({ orgId, _id: { $in: reversed } }, { entryNumber: 1 }).lean().exec() : []
+  const numbers = new Map(originals.map(e => [String(e._id), e.entryNumber]))
   return {
-    held: count,
+    held: period_closed + original_held + unbalanced,
+    byReason: { period_closed, original_held, unbalanced },
     entries: rows.map(e => ({
       id: String(e._id),
       entryNumber: e.entryNumber,
@@ -249,6 +262,8 @@ export async function heldEntries(orgId: string, opts: { limit?: number } = {}):
       description: e.description,
       code: e.heldBack!.code,
       reason: e.heldBack!.reason,
+      ...(e.heldBack!.code === 'unbalanced' ? { sums: sidesOf(e.lines) } : {}),
+      reverses: numbers.get(String(e.reverses ?? e.heldBack!.originalId)),
       heldAt: e.heldBack!.at,
     })),
   }

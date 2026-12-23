@@ -195,6 +195,7 @@ export async function mapInvoiceExtraction(
   const noVat = !docVat && docGross !== null && (docNet !== null ? Math.abs(docGross - docNet) < 0.005 : docVat === 0)
   // The document's line value is NET, on the PDFs and in the PlusMinus API alike.
   const figures = items.map(({ li }) => ({
+    quantity: num(li.quantity),
     net: li.total != null ? num(li.total) : +(num(li.quantity) * num(li.unit_price)).toFixed(2),
     rate: li.vat_rate != null ? num(li.vat_rate) : noVat ? 0 : 20,
   }))
@@ -202,7 +203,11 @@ export async function mapInvoiceExtraction(
   if (discount) {
     const nets = spreadDiscount(figures, discount.percent, docNet ?? +(docGross! - docVat!).toFixed(2))
     figures.forEach((f, i) => { f.net = nets[i]! })
-    warnings.push(`the document's discount of ${+discount.percent.toFixed(2)} % is spread over its lines${discount.stated ? '' : ': it states none, but its lines are above its total by exactly that'}`)
+    // ⚠ A guessed one says VERIFY: the batch review does not pre-select the document (`doc-pipeline.service.ts`), and its
+    // spread lines add up, so nothing else would show a line read wrong.
+    warnings.push(discount.stated
+      ? `the document's discount of ${+discount.percent.toFixed(2)} % is spread over its lines`
+      : `The lines come to ${discount.gap.toFixed(2)} more than the total; read as a discount of ${discount.percent} %, which the document does not state: VERIFY before committing`)
   }
   const vats = discount ? vatOfLines(figures, noVat ? 0 : docVat) : figures.map(f => +((f.net * f.rate) / 100).toFixed(2))
 
@@ -306,6 +311,7 @@ export async function mapInvoiceExtraction(
     placeOfTransaction: parsePlaceOfTransaction(rawText),
     billingAddress,
     // #484: what the commit writes about the counterparty, when this mapping wrote nothing.
+    ...(discount && !discount.stated ? { guessedDiscount: { percent: discount.percent, amount: discount.gap } } : {}),
     ...(contact?.fill ? { contactFill: contact.fill } : {}),
     ...(willCreate && contactSuggestion ? { newContact: { type: contactType, ...contactSuggestion } } : {}),
     lines,

@@ -127,6 +127,11 @@ export interface MappedInvoiceLine {
 
 /** Form-shaped invoice mapping. Mirrors the invoicing `DocumentFormState` + `LineInput[]`. */
 export interface MappedInvoice {
+  /**
+   * #1535: the lines came to `amount` (without VAT) more than the document's net, and were reduced by `percent`, which the
+   * document does not state. A guess for a person to check: the document is not pre-selected for a commit.
+   */
+  guessedDiscount?: { percent: number; amount: number }
   type: string
   direction: 'outgoing' | 'incoming'
   contactId?: string

@@ -133,8 +133,8 @@
         <tfoot>
           <tr class="font-weight-bold">
             <td colspan="2">{{ $t('common.total') }}</td>
-            <td class="text-end">{{ formatCurrency(totalDebit, currency, localeCode) }}</td>
-            <td class="text-end">{{ formatCurrency(totalCredit, currency, localeCode) }}</td>
+            <td class="text-end">{{ formatCurrency(totalDebit, totals.currency, localeCode) }}</td>
+            <td class="text-end">{{ formatCurrency(totalCredit, totals.currency, localeCode) }}</td>
             <td v-if="entryStatus === 'draft'"></td>
           </tr>
         </tfoot>
@@ -156,7 +156,7 @@
         class="mt-2"
       >
         {{ $t('accounting.unbalanced') }}:
-        {{ formatCurrency(Math.abs(totalDebit - totalCredit), currency, localeCode) }}
+        {{ formatCurrency(Math.abs(totalDebit - totalCredit), totals.currency, localeCode) }}
       </v-alert>
     </v-form>
   </EntityFormShell>
@@ -179,6 +179,7 @@ import { useFormFeedback } from 'ui-shared/composables/useFormFeedback'
 import EntityFormShell from 'ui-shared/components/EntityFormShell.vue'
 import type { FormAction, SmartButtonDef } from 'ui-shared/components/EntityFormShell.vue'
 import JournalDocumentCard from '../../components/JournalDocumentCard.vue'
+import { blankLine, formLineOf, linePayloadOf, totalsOf, type EntryFormLine } from './journal-entry-lines'
 import { emptyHeaderForm, hasHeader, headerFormOf, headerPayloadOf, type HeaderForm } from './journal-header-form'
 
 const { t, te } = useI18n()
@@ -260,7 +261,7 @@ const form = reactive({
   date: useOrgDay().today(), // the org's day, never the UTC one (#1402)
   reference: '',
   description: '',
-  lines: [] as Array<{ accountId: string; description: string; debit: number; credit: number }>,
+  lines: [] as EntryFormLine[],
 })
 
 const { markSaved, markLoaded, tryRestore } = usePendingChanges({
@@ -287,8 +288,10 @@ const accountOptions = computed(() =>
   store.activeAccounts.map(a => ({ _id: a._id, label: `${a.code} - ${a.name}` }))
 )
 
-const totalDebit = computed(() => form.lines.reduce((s, l) => s + (l.debit || 0), 0))
-const totalCredit = computed(() => form.lines.reduce((s, l) => s + (l.credit || 0), 0))
+// #1535: in the lines' own currency, or in the base one where they name several (`totalsOf`).
+const totals = computed(() => totalsOf(form.lines, currency.value))
+const totalDebit = computed(() => totals.value.debit)
+const totalCredit = computed(() => totals.value.credit)
 const isBalanced = computed(() => form.lines.length > 0 && Math.abs(totalDebit.value - totalCredit.value) < 0.01)
 
 const linesError = ref('')
@@ -303,7 +306,7 @@ function orgUrl() {
 }
 
 function addLine() {
-  form.lines.push({ accountId: '', description: '', debit: 0, credit: 0 })
+  form.lines.push(blankLine(form.lines))
 }
 
 function removeLine(idx: number) {
@@ -328,12 +331,7 @@ function buildPayload() {
     date: form.date,
     reference: form.reference || undefined,
     description: form.description,
-    lines: form.lines.map(l => ({
-      accountId: l.accountId,
-      description: l.description,
-      debit: l.debit,
-      credit: l.credit,
-    })),
+    lines: form.lines.map(linePayloadOf),
     // FR-25a: the whole header, a cleared field as `null`, which the server removes.
     ...headerPayloadOf(header.value),
   }
@@ -402,7 +400,7 @@ async function postEntry() {
     showSuccess(t('common.postedSuccessfully'))
     router.push({ name: 'accounting.journal-entries' })
   } catch (e: any) {
-    refused(e?.response?.data?.message || t('common.operationFailed'))
+    refused(refusalOf(e))
   }
 }
 
@@ -434,12 +432,7 @@ async function loadEntry(id: string) {
         date: existing.date?.split('T')[0] || '',
         reference: existing.reference || '',
         description: existing.description || '',
-        lines: (existing.lines || []).map(l => ({
-          accountId: l.accountId || '',
-          description: l.description || '',
-          debit: l.debit || 0,
-          credit: l.credit || 0,
-        })),
+        lines: (existing.lines || []).map(formLineOf),
       })
       header.value = headerFormOf(existing)
     })

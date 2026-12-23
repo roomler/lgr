@@ -20,7 +20,7 @@
  * the opening included. Every org keeps the whole chart and the whole analytic tree, and a store makes
  * a partner's Contact only when one of its own entries names the partner.
  */
-import { balanceProblem, baseTotals, settleRounding } from '../journal-balance.js'
+import { balanceProblem, baseTotals, settledDifference, settleRounding } from '../journal-balance.js'
 import { mongoose } from 'db/connection'
 import { hasRepresentative } from 'config/contact-representative'
 import {
@@ -645,8 +645,17 @@ export async function importOpening(orgId: string, body: OpeningBody, by: Import
   }
 
   const { ids: accounts, unknownAccounts } = await accountIdsOf(org.id, [...body.accounts.map(a => a.code), ...(body.analytics ?? []).map(a => a.code)], dryRun)
-  const period = await periodOfMonth(org.id, `${body.year}-01`, dryRun)
   const analytics = await storedAnalytics(org.id)
+  // #1535: asked before the first write (the period, the analytics and their partners), so a refused opening leaves nothing
+  // behind. An opening stored before the rule and unchanged is not written again, so it is not refused for it.
+  if (!dryRun) {
+    const read = openingLines(body, accounts, { currency, branchOrgId: oid(org.id), analytics }).lines
+    const problem = balanceProblem(settleRounding(read, { bound: OPENING_BOUND }))
+    if (problem && (await importOpening(orgId, { ...body, dryRun: true }, by)).outcome !== 'unchanged') {
+      throw new BooksImportError(422, 'opening_unbalanced', `The opening of ${body.year} does not balance. ${problem} Nothing was imported: read the file again, an account is missing or misread.`)
+    }
+  }
+  const period = await periodOfMonth(org.id, `${body.year}-01`, dryRun)
   const items = new Map<string, AnalyticItem | undefined>((body.analytics ?? []).map(a => [a.path, undefined]))
   const created = await ensureAnalytics(org.id, items, analytics, dryRun, org.split ? { create: true, split: true } : OWN_BOOKS)
 
@@ -659,10 +668,11 @@ export async function importOpening(orgId: string, body: OpeningBody, by: Import
 
   // #1535: every balance is rounded to the cent, so the file can be a cent apart: it goes onto the largest line. The hash is
   // of the lines as read, so a stored opening is not written again for it. Past a cent the file is short of an account.
-  const booked = settleRounding(lines, { bound: 0.01 })
+  const booked = settleRounding(lines, { bound: OPENING_BOUND })
   const problem = balanceProblem(booked)
   if (!dryRun && outcome !== 'unchanged') {
-    if (problem) throw new BooksImportError(422, 'opening_unbalanced', `The opening of ${body.year} does not balance. ${problem} Nothing was imported: read the file again, an account is missing or misread.`)
+    const settled = settledDifference(lines, booked)
+    if (settled) logger.info({ orgId: org.id, year: body.year, ...settled, bound: OPENING_BOUND }, 'Books opening: a rounding difference settled onto its largest line')
     const fields = { date: dayOf(iso), docDate: dayOf(iso), fiscalPeriodId: oid(period.id), lines: booked, ...baseTotals(booked), importHash, importBatchId: new mongoose.Types.ObjectId() }
     if (existing) {
       await JournalEntry.updateOne({ _id: existing._id, orgId: org.id }, { $set: fields })
@@ -704,6 +714,9 @@ export async function importOpening(orgId: string, body: OpeningBody, by: Import
     ...(org.split ? { split: { role: org.split.role } } : {}),
   }
 }
+
+/** Every balance of the file is to the cent, so its two sides can be a cent apart. */
+const OPENING_BOUND = 0.01
 
 const openingHash = (lines: readonly IJournalEntryLine[]) =>
   sha256(JSON.stringify(lines.map(l => [String(l.accountId), l.side, l.debit, l.credit, String(l.analyticId ?? ''), String(l.contactId ?? ''), l.quantity])))
@@ -847,9 +860,16 @@ export async function importJournalMonth(orgId: string, body: JournalBody, by: I
   const plans = org.split ? month.filter(p => p.ownerOrgId === org.id) : month
   const codes = plans.flatMap(p => p.doc.ops.flatMap(op => [op.d, op.k]))
   const { ids: accounts, unknownAccounts } = await accountIdsOf(org.id, codes, dryRun)
+  const analytics = await storedAnalytics(org.id)
+  // #1535: before the first write, as the opening: a refused month leaves no period and no analytics behind.
+  if (!dryRun) {
+    for (const plan of plans) {
+      const lines = linesOf(plan.doc, accounts, { currency: ledgerCurrencyOn(plan.doc.date), branchOrgId: oid(plan.branchOrgId ?? org.id), analytics })
+      if (!entryBalances(plan.doc, lines)) throw new BooksImportError(422, 'entry_unbalanced', `${plan.description}: ${balanceProblem(lines) ?? 'an operation has one side only.'} Nothing of ${body.month} was imported.`)
+    }
+  }
   const period = await periodOfMonth(org.id, body.month, dryRun)
 
-  const analytics = await storedAnalytics(org.id)
   const seen = new Map<string, AnalyticItem | undefined>()
   for (const { doc } of plans) for (const op of doc.ops) for (const path of pathsOf(op)) seen.set(path, undefined)
   for (const plan of plans) { const path = headerPartnerOf(plan); if (path) seen.set(path, undefined) } // FR-25a
@@ -895,7 +915,6 @@ export async function importJournalMonth(orgId: string, body: JournalBody, by: I
     const branchOrgId = oid(plan.branchOrgId ?? org.id)
     const lines = linesOf(doc, accounts, { currency, branchOrgId, analytics })
     if (entryBalances(doc, lines)) answer.balanced++
-    else if (!dryRun) throw new BooksImportError(422, 'entry_unbalanced', `${plan.description}: ${balanceProblem(lines) ?? 'an operation has one side only.'} Nothing of ${body.month} was imported.`)
     answer.settles += lines.filter(l => l.settles?.length).length
 
     const importHash = importHashOf(plan, { branchOrgId: String(branchOrgId), contactIds: lines.map(l => l.contactId && String(l.contactId)) })

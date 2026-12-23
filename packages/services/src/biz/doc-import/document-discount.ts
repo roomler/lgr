@@ -47,12 +47,19 @@ export function vatOfLines(lines: readonly { net: number; rate: number }[], docu
   return out
 }
 
-/** What the text states: „Отстъпка (5%)", „Discount 5 %", „Отстъпка: 12,50". Several can stand on a page; the gap decides. */
+/** One number as a page prints it, on one line: `7,35`, `1 234,50`, `1.234,50`. */
+const NUMBER = String.raw`\d{1,3}(?:[ \u00a0]\d{3})+(?:[.,]\d+)?(?!\d)|\d+(?:[.,]\d+)*`
+const STATED = new RegExp(String.raw`(?:отстъпка|discount|rabatt|попуст)[^\d\n\r]{0,25}(${NUMBER})[^\S\n\r]*(%)?`, 'gi')
+
+/**
+ * What the text states: „Отстъпка (5%)", „Discount 5 %", „Отстъпка: 12,50". Several can stand on a page; the gap decides.
+ * A number ends with its line: the next one often begins with the figure below it („Отстъпка: 7,35", then „92,65").
+ */
 function statedIn(text: string): { percents: number[]; amounts: number[] } {
   const percents: number[] = []
   const amounts: number[] = []
   const number = (s: string) => Number(s.replace(/[\s\u00a0]/g, '').replace(/[.,](?=\d{3}(?:\D|$))/g, '').replace(',', '.'))
-  for (const m of text.matchAll(/(?:отстъпка|discount|rabatt|попуст)[^\d\n]{0,25}(\d[\d\s\u00a0.,]*\d|\d)[^\S\n]*(%)?/gi)) {
+  for (const m of text.matchAll(STATED)) {
     const v = number(m[1]!)
     if (Number.isFinite(v) && v > 0) (m[2] ? percents : amounts).push(v)
   }
@@ -68,18 +75,20 @@ const INFERRED_MAX = 30
  * It is one only where the document's own net, VAT and total agree with each other and the lines are above that net. Then:
  * - the document states it, in a field or in its text, and what it states is the gap; or
  * - it states none, and the gap is a whole percent of the lines to the cent (a customer's price list, PlusMinus's own way:
- *   every one of the nine invoices of #1535 is). Any other gap is a line read wrong as likely as a discount. It stays, for the person
+ *   every one of the nine invoices of #1535 is). A GUESS (`stated: false`): a line read wrong can happen to give one too, so
+ *   the document that carries it is a person's to check. Never one the size of a line, or of one unit of a line: that is a
+ *   line read twice, or 4 for 3. Any other gap is a line read wrong as likely as a discount. It stays, for the person
  *   to see: spread away, nothing would show it.
  */
 export function documentDiscount(doc: {
-  lines: readonly { net: number; rate: number }[]
+  lines: readonly { net: number; rate: number; quantity?: number }[]
   net: number | null
   vat: number | null
   gross: number | null
   /** Stated in a field of the document (PlusMinus's header). */
   percent?: number | null
   text?: string
-}): { percent: number; stated: boolean } | null {
+}): { percent: number; stated: boolean; gap: number } | null {
   const { vat, gross } = doc
   if (vat === null || gross === null || !doc.lines.length) return null
   const net = doc.net ?? roundMoney(gross - vat)
@@ -97,8 +106,11 @@ export function documentDiscount(doc: {
   const { percents, amounts } = statedIn(doc.text ?? '')
   const stated = [...(doc.percent ? [doc.percent] : []), ...percents]
     .find(p => p > 0 && p < 100 && off(p) <= 0.005 * doc.lines.length + 0.01)
-  if (stated !== undefined) return { percent: stated, stated: true }
-  if (amounts.some(a => Math.abs(a - gap) <= 0.011)) return { percent: exact, stated: true }
+  if (stated !== undefined) return { percent: stated, stated: true, gap: roundMoney(gap) }
+  if (amounts.some(a => Math.abs(a - gap) <= 0.011)) return { percent: exact, stated: true, gap: roundMoney(gap) }
+  const misread = doc.lines.some(({ net: value, quantity }) =>
+    [Math.abs(value), ...(quantity && Math.abs(quantity) > 1 ? [Math.abs(value / quantity)] : [])].some(v => Math.abs(v - gap) <= 0.011))
+  if (misread) return null
   const whole = Math.round(exact)
-  return whole >= 1 && whole <= INFERRED_MAX && off(whole) <= 0.011 ? { percent: whole, stated: false } : null
+  return whole >= 1 && whole <= INFERRED_MAX && off(whole) <= 0.011 ? { percent: whole, stated: false, gap: roundMoney(gap) } : null
 }

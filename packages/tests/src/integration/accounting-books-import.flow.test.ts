@@ -880,6 +880,8 @@ describe('the opening', () => {
     const refused = await captureRejection(importOpening(world.orgId, off(1000.02), world.by))
     expect([(refused as any)?.code, refused?.message]).toEqual(['opening_unbalanced', 'The opening of 2026 does not balance. The debits are 1100.00 and the credits 1100.02 EUR: they differ by 0.02. Nothing was imported: read the file again, an account is missing or misread.'])
     expect(await JournalEntry.countDocuments({ orgId: world.orgId })).toBe(0)
+    // Nor anything else: the period, the analytics and their partners come after the check.
+    expect(await Promise.all([FiscalPeriod, AccountingAnalytic, Contact].map(m => (m as any).countDocuments({ orgId: world.orgId })))).toEqual([0, 0, 0])
     expect((await importOpening(world.orgId, { ...off(1000.02), dryRun: true }, world.by)).balanced).toBe(false)
 
     expect(await importOpening(world.orgId, off(1000.01), world.by)).toMatchObject({ outcome: 'new', balanced: true })

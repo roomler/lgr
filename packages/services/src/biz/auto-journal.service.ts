@@ -9,7 +9,7 @@
 import { getRepos } from '../context.js'
 import { closedPeriodReason, ensureFiscalPeriod } from './accounting.service.js'
 import { nextJournalEntryNumber } from './journal-number.js'
-import { HALF_CENT, balanceProblem, baseTotals, settleRounding, type BalanceLine } from './journal-balance.js'
+import { HALF_CENT, balanceProblem, baseTotals, documentBound, settledDifference, settleRounding, type BalanceLine } from './journal-balance.js'
 import { roundMoney } from 'config/pos-totals'
 import { keptByMethod, posRowSign, type MethodTotals } from './cash-register/counting.js'
 import { logger } from '../logger/logger.js'
@@ -94,8 +94,11 @@ function heldIfUnbalanced(orgId: string, data: Record<string, unknown>): Record<
   return { ...rest, status: 'draft', heldBack: { code: 'unbalanced', reason, at: new Date() } }
 }
 
-/** The entry, made once per posting key (see `PostingOptions`). */
-async function createPostingEntry(repos: RepositoryRegistry, orgId: string, posted: Record<string, unknown>, opts: PostingOptions): Promise<any> {
+/** What rounding left and one line took (#1535), in the document's currency and the base one, and the bound it was within. */
+interface Settled { document: number; base: number; bound: number }
+
+/** The entry, made once per posting key (see `PostingOptions`). `settled` is logged with it. */
+async function createPostingEntry(repos: RepositoryRegistry, orgId: string, posted: Record<string, unknown>, opts: PostingOptions, settled?: Settled | null): Promise<any> {
   const { postingKey, session } = opts
   if (session && postingKey) {
     const made = await repos.journalEntries.findOne({ orgId, postingKey }, { session })
@@ -103,7 +106,9 @@ async function createPostingEntry(repos: RepositoryRegistry, orgId: string, post
   }
   const data = await heldIfClosed(repos, orgId, heldIfUnbalanced(orgId, posted))
   try {
-    return await repos.journalEntries.create({ ...data, ...(postingKey ? { postingKey } : {}) } as any, { session })
+    const made = await repos.journalEntries.create({ ...data, ...(postingKey ? { postingKey } : {}) } as any, { session })
+    if (settled) logger.info({ orgId, entryId: made.id, entryNumber: data.entryNumber, sourceModule: data.sourceModule, sourceId: data.sourceId, ...settled }, 'Automatic posting: a rounding difference settled onto one line')
+    return made
   } catch (e) {
     if (postingKey && !session && isPostingKeyTaken(e)) {
       const made = await repos.journalEntries.findOne({ orgId, postingKey })
@@ -140,9 +145,10 @@ function buildLine(accountId: string, description: string, debit: number, credit
 }
 
 /** A rounding difference onto one line, and the totals (`journal-balance.ts`). `bound`: what the figures summed can leave. */
-function balanceLines(lines: JELine[], opts: { bound?: number; onto?: number } = {}): { lines: JELine[]; totalDebit: number; totalCredit: number } {
-  const settled = settleRounding(lines, opts)
-  return { lines: settled, ...baseTotals(settled) }
+function balanceLines(lines: JELine[], opts: { bound?: number; onto?: number } = {}): { lines: JELine[]; totalDebit: number; totalCredit: number; settled: Settled | null } {
+  const balanced = settleRounding(lines, opts)
+  const difference = settledDifference(lines, balanced)
+  return { lines: balanced, ...baseTotals(balanced), settled: difference && { ...difference, bound: opts.bound ?? 0 } }
 }
 
 // ── Invoice Posted ──
@@ -210,11 +216,10 @@ export async function createInvoiceJournalEntry(
     if (line.credit < 0) { line.debit = -line.credit; line.credit = 0; line.baseDebit = -line.baseCredit; line.baseCredit = 0 }
   }
 
-  // #1535: what rounding can leave between the lines and the total. A line stored before #1368, or read from a file,
-  // carries its net and its VAT each rounded to the cent (a cent a line); the document's own net and VAT are too (one
-  // more). It goes onto the revenue or expense line: the counterparty owes the total, and the VAT is the lines'.
-  const bound = 2 * HALF_CENT * ((invoice.lines || []).length + 1)
-  const { lines: balanced, totalDebit, totalCredit } = balanceLines(lines, { bound, onto: isOutgoing ? 1 : 0 })
+  // #1535: what rounding can leave between the lines and the total (`documentBound`). It goes onto the revenue or expense
+  // line: the counterparty owes the total, and the VAT is the lines'.
+  const bound = documentBound(invoice)
+  const { lines: balanced, totalDebit, totalCredit, settled } = balanceLines(lines, { bound, onto: isOutgoing ? 1 : 0 })
 
   try {
     const entryDate = invoice.issueDate || new Date()
@@ -238,7 +243,7 @@ export async function createInvoiceJournalEntry(
       sourceId: invoice.id,
       createdBy: invoice.createdBy || orgId,
       ...(autoPost ? { postedBy: invoice.createdBy || orgId, postedAt: new Date() } : {}),
-    }, opts)
+    }, opts, settled)
 
     return je
   } catch (err: any) {
@@ -667,7 +672,7 @@ export async function createPOSSessionJournalEntry(
 
   // #1535: each of these figures is rounded once, half a cent at most.
   const revenueAt = jeLines.findIndex(l => l.description.startsWith('POS Revenue:'))
-  const { lines: balanced, totalDebit, totalCredit } = balanceLines(jeLines, { bound: HALF_CENT * jeLines.length, onto: revenueAt })
+  const { lines: balanced, totalDebit, totalCredit, settled } = balanceLines(jeLines, { bound: HALF_CENT * jeLines.length, onto: revenueAt })
 
   try {
     // One moment dates the entry and gives its number its year (#1402).
@@ -691,7 +696,7 @@ export async function createPOSSessionJournalEntry(
       sourceId: session.id,
       createdBy: session.cashierId,
       ...(autoPost ? { postedBy: session.cashierId, postedAt: new Date() } : {}),
-    }, opts)
+    }, opts, settled)
 
     // Update session with references
     await repos.posSessions.update(session.id, { journalEntryId: je.id } as any)
