@@ -549,7 +549,8 @@ describe('a review says what does not add up, and what was read from a scan (#15
     await DocFile.updateOne({ _id: none.id }, { $unset: { extractMethod: 1, 'analysis.summed': 1 } })
     expect((await storedAnalyses(none.orgId, { docFileIds: [none.id] }))[0]).toMatchObject({ readFrom: 'unknown', noTotal: true, recommended: false })
     expect((await commitDocFilesBatch(none.orgId, none.userId, [none.id]))[0]).toMatchObject({ ok: true })
-    expect((await storedAnalyses(none.orgId, { docFileIds: [none.id] }))[0]).toMatchObject({ status: 'committed', noTotal: false })
+    await DocFile.updateOne({ _id: none.id }, { $set: { extractMethod: 'tesseract' } })
+    expect((await storedAnalyses(none.orgId, { docFileIds: [none.id] }))[0]).toMatchObject({ status: 'committed', readFrom: 'scan', noTotal: false })
   })
 
   it('„may be a scan" is said only of a document a person still has to compare', () => {
