@@ -108,3 +108,9 @@ export function refusedText(r: { refused?: string; reference?: string; guessed?:
   if (!r.refused || !REFUSED.includes(r.refused)) return (r.error ?? '').split('; ').map(s => warningText(s, t)).join('; ')
   return `${r.reference ? `${r.reference}: ` : ''}${t(`docImport.refused.${r.refused}`, {})}${r.guessed ? `. ${t('docImport.refusedGuess', {})}` : ''}`
 }
+
+/** Why a reconcile that was to book booked nothing (`doc-reconcile.service.ts`), or null: a cost the role is not shown (#1593), or lines not read. */
+export function reconcileRefusedText(r: { refused?: string; reference?: string; error?: string; blocked?: boolean; unmatchedLines?: number }, t: (key: string, params: Record<string, any>) => string): string | null {
+  if (r.refused) return refusedText(r, t)
+  return r.blocked ? t('files.reconcile.unmatchedBlock', { n: r.unmatchedLines ?? 0 }) : null
+}

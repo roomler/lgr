@@ -215,7 +215,7 @@ import DocArithmetic from 'ui-shared/components/doc-import/DocArithmetic.vue'
 import DocLinePrice from 'ui-shared/components/doc-import/DocLinePrice.vue'
 import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
 import { documentPrice, isStockDocument, readFromHint, scanWithoutTotal, shownWarnings, storedPrice } from 'ui-shared/composables/useDocImport'
-import { kindText, notComparedText, refusedText, warningText } from 'ui-shared/composables/docWarningText'
+import { kindText, notComparedText, reconcileRefusedText, refusedText, warningText } from 'ui-shared/composables/docWarningText'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
 import { useAppStore } from '../store/app.store'
 
@@ -355,7 +355,9 @@ async function reconcile(item: any, execute = false) {
     current.value = item
     reconcileDialog.value = true
     if (execute) {
-      if (data.verified === false) showError(t('files.reconcile.unverified'))
+      const notBooked = reconcileRefusedText(data, t)
+      if (notBooked) showError(notBooked)
+      else if (data.verified === false) showError(t('files.reconcile.unverified'))
       else showSuccess(t('files.reconcile.done', { n: (data.bookedNow || []).length }))
     }
   } catch (e: any) {
