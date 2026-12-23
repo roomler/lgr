@@ -17,6 +17,12 @@ itself 105 seconds after the yes, and `give_back` goes on the bridge's ping too,
 left every till with a device at `printer_unproven`: `deviceTillTook` stayed set by an install that never ran. The record
 now keeps who began (`deviceTook`), and a turn given back takes itself off.
 
+A fresh review of it found three more. The shell refused every new command while its second question was asked, so a receipt
+begun in the notice lost the rest of its commands: it refuses nothing then now, the hub's yes does. A yes the shell never
+heard, then a restart with automatic updates off, left the till refused for good: the turn is on disk at `asked` before the
+question goes. A late copy of the first question freed a yes that was heard: the questions are numbered. And past the 2
+minutes the cashier reads what to do, in the four languages, instead of "try again in a minute" for ever.
+
 ## The server package (FR-20.25/FR-20.26, plan step P0b-9)
 
 What a master runs: `bun run build && bun run build:server && bun run check:package` →

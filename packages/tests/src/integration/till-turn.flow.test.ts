@@ -23,7 +23,7 @@ import { resetDesktopReleaseCache } from 'services/biz/desktop/release-download'
 import { setHubAnsweringSince } from 'services/biz/desktop/till-sells.service'
 import {
   TAKE_BACK_MS, LEGACY_HOLD_MS, LEGACY_PASS_MS, SILENT_AFTER_INSTALL_MS, HEARD_MS, YES_BUDGET_MS, BUSY_AGAIN_SEC, ASK_AGAIN_SEC, askTurn, busyWait,
-  deviceRefusedBy, dropDeviceProof, legacyManifestTurn, markUpdateRequested, noteReportedVersion, printerProven, takeTurnWord,
+  deviceRefusedBy, dropDeviceProof, endedTurnOf, legacyManifestTurn, markUpdateRequested, noteReportedVersion, printerProven, takeTurnWord,
   tillRefusedBy, tillTurnForGate, turnFree, type TurnCtx,
 } from 'services/biz/desktop/till-turn.service'
 import { PROOF_EVERY_MS, healthyAnswer, provePrinterByDevice } from 'services/biz/desktop/till-turn-proof.service'
@@ -943,6 +943,16 @@ describe('#1540: no sale on a till whose shell may still keep its printer shut; 
     await late(x, await yes(x, x.tillA))
     expect(await legacyManifestTurn(x.orgId, await x.row(x.tillA.id), OFFER, '0.2.0')).toBe('serve')
     expect(await deviceRefusedBy(x.deviceId)).toBeNull()
+  })
+
+  it('a yes taken back is no ended turn: no installer ran under it, and only an ended one is named to the till', async () => {
+    const w = await world()
+    await late(w, await yes(w, w.tillA))
+    expect((await ask(w, w.tillB)).answer).toBe('yes')
+    expect((await rollout(w)).silentRefused).toHaveLength(1)
+    expect(await endedTurnOf(w.orgId, await w.row(w.tillA.id))).toBeNull()
+    await DesktopRollout.updateOne({ orgId: w.orgId }, { $push: { silentRefused: { name: 'ended', desktopId: w.tillA.id, deviceIds: [w.deviceId], at: new Date(Date.now() + 1000) } } })
+    expect(await endedTurnOf(w.orgId, await w.row(w.tillA.id))).toMatchObject({ reason: 'turn_ended', turn: 'ended' })
   })
 
   it('no device is moved onto a till whose yes was taken back while its printer may be shut', async () => {

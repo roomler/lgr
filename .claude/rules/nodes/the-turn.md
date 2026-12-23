@@ -31,7 +31,8 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
 - ⚠ **A free turn may still refuse** (#1540, `till-turn-shut.ts`): a sealed yes taken back after 2 minutes frees the turn,
   never the till's devices. Every write that takes a turn off its record merges `leftBy`/`keepShut`; never read `turnFree`
   as "it prints". Of the devices only: `tillRefusedBy` leaves it out by the till's token alone, or a shop that sells
-  without a printer is refused for nothing. The till's own ask frees it (`takenBack`), as `endedOwn` does.
+  without a printer is refused for nothing. The till's own ask frees it (`takenBack`: `freeTakenBack`), as `endedOwn` does; `endedTurnOf` never
+  names one. ⚠ A report with no `turn` word frees nothing: a shell from before #1540 can keep its printer shut and say none.
 - ⚠ **`deviceTillTook` alone proves nothing** (#1541): read it through `deviceTillTookIt`. A way to end a turn with
   nothing installed goes through `tookAfter`/`tookAfterEnd`; where nobody can say, it counts as installed.
 - ⚠ **One turn per org, whatever its version** (mend 2): the turn lives on its version's record, and the unique
@@ -251,12 +252,18 @@ Built to the page, section by section (`packages/desktop/src-tauri`): the state 
   back that cannot run (below), which asks with the version it runs, so never a yes.
 - ⚠ **The ask carries `runs`** (`Question::ask`). `own_turn` is kept as told (`HeldTurn::own_turn`, `told`), and
   `turn_ended` with nothing kept as `HeldStep::Unknown` (`hub_ended`, `told`). `runs_version` is a final error.
-- ⚠ **From the second question until its answer no new command begins** (`TurnTill::refuse_sales` →
-  `BridgeState::hold_now`; a command in flight runs on). No answer, any other HTTP answer, a yes of another name, or
-  `busy` 0: the hold is lifted (#1540: the hub refuses by a yes it sealed, and sells where it has none), and the FIRST
-  question is asked again at once, then every 10 s until it has an answer (`TurnTill::pause`). ⚠ After a yes in that go, a 404 to the first question is no answer, never `no_turn` (#1418
-  mend 1). Every other `no` lifts it and ends the turn (never confirmed again). `lift_sales` never lifts while the
-  kept turn refuses (`TurnState::refuses`).
+- ⚠ **The shell refuses nothing while the second question is asked** (#1540): a receipt is a dozen commands, and a refusal
+  between two of them books a sale with half a receipt. The hub's own yes stops new documents; the hold begins at
+  `hold_when_idle`, after the yes is kept. `hold_now` is only the start's. ⚠ **The turn is on disk at `asked` before that
+  question is sent** (`keep_turn(asked)`; not on disk: not asked), so a yes never heard is given back after a restart;
+  `forget_asked` drops it at an answer. No answer, any other HTTP answer, a yes of another name, or `busy` 0: the FIRST
+  question is asked again at once, then every 10 s until it has an answer (`TurnTill::pause`). ⚠ After a yes in that go, a
+  404 to the first question is no answer, never `no_turn` (#1418 mend 1). Every other `no` ends the turn (never confirmed
+  again).
+- ⚠ **A question's `seq` is taken as it is sent** (`HubHere::numbered`, #1540): the hub ignores an ask older than the yes it
+  keeps (`olderThanYes`), a copy that came late. Only for that yes's 2 minutes, or a counter begun again shuts a till out.
+- ⚠ **`YES_OPEN_SECS` counts from the question SENT** (`opens_at`: the uptime stamped on the kept `asked`), and the printer
+  opens before the word is written to disk (`decide_and_open`, inside `change_turn`'s closure): an old hub sells at 120 s.
 - ⚠ **The yes is kept at `confirmed` before `installing`, and `installing`'s acknowledgement at `installing` before the
   installer** (`TillHere::keep_turn`, `acknowledged`). `installing` is said ONCE, in `install_under`, by the shell that
   heard the yes: never from `HeldTurn::next`, never after a restart or for a told turn. A turn that is not installed

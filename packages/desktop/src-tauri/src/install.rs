@@ -902,8 +902,6 @@ impl crate::update::TurnTill for TillHere<'_> {
             h.uptime = uptime;
             h.way_back_after = None;
         })?;
-        // A way back's hold ends only by its word: no end of an earlier yes (#1540).
-        self.app.state::<crate::AppState>().bridge.open_at(None);
         self.info(&format!("the way back's yes for turn {turn}, kept"));
         Ok(())
     }

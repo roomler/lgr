@@ -300,12 +300,12 @@ impl BridgeState {
         self.set_yes_until(uptime);
     }
 
-    /// Whether the hold's own end has come at `uptime`: it is lifted then. Under the gate. ⚠ The end
-    /// stays: a built wait that holds only after it holds nothing.
+    /// Whether the hold's own end has come at `uptime`: it is lifted then. Under the gate.
     fn yes_ran_out(&self, uptime: Option<i64>) -> bool {
-        let until = *self.yes_until.lock().unwrap_or_else(|p| p.into_inner());
-        let out = matches!((until, uptime), (Some(at), Some(now)) if now >= at);
+        let mut until = self.yes_until.lock().unwrap_or_else(|p| p.into_inner());
+        let out = matches!((*until, uptime), (Some(at), Some(now)) if now >= at);
         if out {
+            *until = None;
             self.held.store(false, Ordering::SeqCst);
         }
         out

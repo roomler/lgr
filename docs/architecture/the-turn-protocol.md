@@ -51,7 +51,7 @@ as before, and asks for the turn before it installs. Without `turn=1` the hub tr
 
 ```json
 { "step": "ask", "version": "1.2.3", "runs": "1.2.2", "wayBack": true, "atStart": false, "startInstall": false,
-  "window": { "open": false, "since": "…" } }
+  "seq": 41, "window": { "open": false, "since": "…" } }
 ```
 
 | Field | Meaning |
@@ -61,6 +61,7 @@ as before, and asks for the turn before it installs. Without `turn=1` the hub tr
 | `wayBack` | The version before is kept on disk (the first till of a version needs it). |
 | `atStart` | Asked at the shell's start, before its window opens. |
 | `startInstall` | On the cloud: it can install only at its start. |
+| `seq` | The question's number (#1540), of the reports' own counter, kept across starts and taken as the question is sent. The second question carries it too. |
 | `window` | Optional: the till's window, as on the report. |
 
 The answers:
@@ -103,7 +104,11 @@ The checks of an ask, in the hub's order (the first that answers ends the ask):
    ended by their name (a yes the shell did not hear is never trusted, #1427), and the ask goes on through every check
    below, a turn given afresh under a NEW name. This comes before the checks of the version (#1434 mend 1): nothing
    was installed under that yes, so an answer that gives no turn (`not_offered`, `runs_version`, `stopped`, `passed`)
-   never leaves the till's printing refused for the 2 minutes until it would be taken back.
+   never leaves the till's printing refused for the 2 minutes until it would be taken back. **But not by an ask sent
+   before that yes's own second question** (#1540: a lower `seq`, a copy of the first question that came late): it would
+   free a yes the shell heard while its printer is shut. It is answered `busy` (10) and changes nothing, for the 2
+   minutes from that yes, by which the shell has opened its printer or begun to install; after them any ask counts, so a
+   till whose counter began again is not shut out. An ask with no `seq` (a shell from before it) counts as before.
 6. `not_offered`: `version` is not the version offered.
 7. `runs_version`: `runs` equal to `version`, and no record is made. Do not ask again for that version. An ask without
    `runs` never gets it.
@@ -117,8 +122,13 @@ Ask it after the notice to the person (10 seconds, with *Not now*), when the til
 back (its turn at `failed`: "The way back's second question", below).
 
 ```json
-{ "step": "confirm", "version": "1.2.3", "turn": "<turn name>" }
+{ "step": "confirm", "version": "1.2.3", "turn": "<turn name>", "seq": 42 }
 ```
+
+**The shell keeps the turn on disk at `asked` right before it sends an install's** (#1540), and asks nothing when it cannot.
+A yes it never heard, its answer lost and the shell or the machine stopped before it could ask again, is then given back at
+its next start (section 6), with automatic updates off too. A `no`, or an answer of the first question asked again (but
+`busy`, which may have ended nothing), ends what is kept.
 
 **The shell waits 10 seconds for its answer.** The hub answers within 8 seconds of the request's arrival
 (`CONFIRM_ANSWER_MS`, noted before the token's check).
@@ -161,14 +171,13 @@ question at once, as above. After no answer to the **first** question: ask again
 seconds (a yes that was lost is answered again with the same turn while it is at `asked`). Never confirm a turn whose
 first question got no answer. After no answer to a **way back's** second question: below.
 
-**No new sale while the second question is asked** (#1434 mend 3). From the moment the shell sends the second
-question, an install's or a way back's, until it has its answer, the till begins no new sale or storno: the person
-sees "updating, a moment", and a sale already in hand is the hub's `sells`. A question that gets no answer, or `busy`
-with `retryAfterSec: 0`, is asked again at once (an install's from the first question, whose answer ends the yes that
-was kept; a way back's second question again), and **the shell carries commands again before it asks** (#1540): a yes the
-hub sealed refuses the till's printing on the hub, so none meets a sale begun in between, and where the hub kept no yes
-it sells, and a shell still refusing would lose the receipt. On a `no` (any other) the shell lifts this refusal too; on
-a `yes` its own refusal of section 4 follows on.
+**The shell refuses nothing while the second question is asked** (#1540; before it, #1434 mend 3 had it begin no new
+command). A receipt is a dozen commands and more: one begun in the notice goes on while the question is asked, the hub
+answers `sells`, and a shell that refused in between would cut that receipt off, its sale booked. What keeps a new document
+from starting is the hub's own yes: from it the doors and the devices' turns refuse, and it is given only when no receipt is
+open on any of the till's devices. The shell's refusal begins after that, once the yes is kept (section 4). A question that
+gets no answer, or `busy` with `retryAfterSec: 0`, is asked again at once (an install's from the first question, whose answer
+ends the yes that was kept; a way back's second question again).
 
 **The way back's second question** (#1434 mend 2; the design's verdict *Back*, rows 36, 37 and 67). After its verdict
 `failed` (section 4) the till keeps the turn at `failed`: the rollout of that version is stopped in this shop, no other
@@ -190,8 +199,7 @@ hand, and the built wait for a command in flight, its own look), after the notic
   keeps them refused).
 - **A `no` ends nothing**: the turn stays at `failed`, its printing not refused. Ask again when the till is next free,
   and not before `retryAfterSec`. Never ask the first question for it: an ask is answered `own_turn` at `failed`.
-- **No answer, any other HTTP answer, or `busy` with `retryAfterSec: 0`:** ask the second question again at once (the
-  till begins no new sale meanwhile, above). A way back's yes already sealed, asked again (its answer lost, a `busy`
+- **No answer, any other HTTP answer, or `busy` with `retryAfterSec: 0`:** ask the second question again at once. A way back's yes already sealed, asked again (its answer lost, a `busy`
   past the deadline whose seal landed, or a copy that arrives late), is answered `yes` again: the hub has refused the
   till's printing since that yes, never undoes it (#1434 mend 3), and a late copy changes nothing under a way back that
   runs. **The way back's gate clock** (#1434 mend 4): that answer moves the time of the way back's yes (`wayBackAt`)
@@ -247,15 +255,16 @@ The answer's `turn` field: `{ "step", "turn", "ack": true|false, "acted": true|f
 - Every other word is acknowledged. `acted: false` means it was of an earlier turn, or of a version the turn has left,
   or of a step it does not act on (below), and nothing was done with it (row 90). A verdict of an earlier turn is still
   kept under the version it names.
-- **The shell's own refusal.** (Before it, from the second question to its answer, the till begins no new sale:
-  section 3.) From the built wait for a command in flight right before its installer (an install, or
+- **The shell's own refusal.** (Before it, while the second question is asked, the shell refuses nothing: section 3.) From the built wait for a command in flight right before its installer (an install, or
   a way back after the hub's yes at its second question), the shell refuses every new command for its devices and
   answers the hub that the till is updating (section 8), until the word that ends it is DECIDED by section 6's table
   (`started` under the version it installed or went back to, `give_back` of an install called off, `verdict: back`),
   which it is only once no installer of that turn runs or can still start. **It opens its printer first and says the word
   after** (#1540), never waiting for the answer: a word heard whose answer was lost would leave the hub selling on a
-  printer still shut. **And with no install begun it opens by itself 105 seconds after it kept the yes**, by the
-  machine's uptime, read at each command: before the hub's 2 minutes, which run from the question's arrival. From then
+  printer still shut. The printer opens before the word is on disk too: a slow disk holds up the word, never a
+  receipt. **And with no install begun it opens by itself 105 seconds after it SENT the second question**, by the
+  machine's uptime (sleep included), read at each command: at least 15 seconds before the hub's 2 minutes, which run from
+  the question's arrival. From then
   it installs nothing under that yes, a late `ack: true` included. The hub refuses the same from its yes,
   of an install or of a way back: neither is enough alone. **At its start the shell restores its own refusal** from a
   kept `installing` or `going_back`, before it opens a bridge, until that turn's word is decided as section 6 says. A
@@ -377,7 +386,8 @@ No shell needs a change for it: 0.1.16 to 0.1.18 send all of this.
 - **Taken back:** a turn at `asked` or `confirmed` with no word for 2 minutes is free again for every till, only while
   `installing` is not acknowledged. **The refusal of a sealed yes does not end with it** (#1540): the till's devices stay
   refused until the hub hears that its printer is open: its `give_back` (on a report or a bridge) or another word naming
-  that turn, or its next first question (a shell that asks keeps no turn). Once another till takes the turn, the refusal
+  that turn, or its next first question (a shell that asks keeps no turn; not a copy sent before that yes, section 2, check 5). A
+  manifest asked for without `turn=1` counts as that question: a shell from before the turn keeps none. Once another till takes the turn, the refusal
   is kept as after *Go on without it*, marked `takenBack`, and *Release the devices of …*, a revoked till or a device
   moved off it end it too (inside the 2 minutes these two end the turn, whose `installing` is then not acknowledged). A
   sealed yes ended by a second question said twice keeps its refusal so too. It is of the till's devices alone: a sale that prints on none of them (a shop that sells
@@ -443,6 +453,7 @@ naming that `turn`, on its next report:
 
 | Step | It runs the turn's `version` | It runs another version |
 |---|---|---|
+| `asked` (a kept name only, #1540: its second question was put off, or got no answer) | `give_back` | `give_back`: nothing was installed under it, whatever the hub answered |
 | `confirmed` (a kept name only: the hub answers no `own_turn` at `confirmed`, an ask ends it) | `started` with `version`, then its check and its verdict, as at `installing` | `give_back`: no installer of that turn was started (it starts one only after keeping that `installing` was acknowledged) |
 | `installing` | **Only once it knows that no installer of that turn runs or can still start** (below; the installer starts the new version before it exits): `started` with `version`, then its check and its verdict (`passed`, `failed` or `back`). Before it knows: nothing (#1434 mend 3) | **Only once it knows that no installer of that turn runs or can still start** (below): `give_back` when the turn's version never ran here (row 42: the installer did not take, or never ran; the turn passes on, and the till asks again later); `verdict: back` when it ran and the shell went back by itself. Before it knows: nothing. |
 | `started` | its check, then `verdict: passed` or `failed` | `verdict: back` (it went back by itself), **only once it knows that no installer of a way back runs or can still start**; before it knows: nothing |
@@ -591,7 +602,9 @@ landed, #1434), `own_turn` (0; a shell that cannot say its word yet asks again a
 **Printing refused** while a till holds its turn (from its yes until `started`, and from its way back's yes until
 `started` under the version it went back to; never at `failed`), and for a till gone on without, or whose turn an
 Administrator ended (#1434 mend 3), while it was refused, until its word naming that turn or its release (#1434 mend 4:
-no new turn meanwhile, `turn_ended`): `409 { "code": "till_updating" }` at the doors; at the device, a refused print in
+no new turn meanwhile, `turn_ended`): `409 { "code": "till_updating", "waits" }` at the doors, `waits: true` once the
+yes's 2 minutes are over or the turn was ended (#1540): the cashier then reads that the till waits for its update to be ended
+and that an administrator can release its devices on the Desktops page, not "try again in a minute" for ever; at the device, a refused print in
 our own words. A device turn that cannot read the record within 10 seconds prints nothing either (#1434): the device is
 reported busy (`device_busy`) in our own words.
 
@@ -616,7 +629,8 @@ again (#1434 mend 3).
 | A turn at `asked` or `confirmed` taken back without a word | 2 min | the hub |
 | The acknowledgement of `installing`, else no install | 50 s | the shell |
 | A kept word said again (`give_back` on the bridges too, #1540) | every 15 s | the shell |
-| With no install begun, the printer opened by itself, from the yes kept (#1540) | 105 s, by the uptime | the shell |
+| With no install begun, the printer opened by itself, from its second question sent (#1540) | 105 s, by the uptime | the shell |
+| An ask older than a yes, by its `seq`, ends nothing (#1540) | 2 min from that yes | the hub |
 | A sealed yes's refusal, after its turn is taken back (#1540) | until the till is heard | the hub |
 | A refusal's `retryAfterSec` | 60 s | the hub's answer |
 | `busy` | 10 s, or 0 | the hub's answer |
@@ -638,9 +652,13 @@ again (#1434 mend 3).
   them, revokes it or moves the device: nothing says whether its printer is open. A shell from before #1540 waits for the
   answer to its word on a report, and says it nowhere else: a till of one, its reports lost, is refused as long as its
   shell refuses, and no longer than its printer was shut before.
-- **A second question lost on its way leaves up to 10 seconds** (#1540) in which the shell begins no command and the hub,
-  which never heard the question, may sell. So does the answer of a `no`, for its time on the way. A sale there is booked
-  and marked as not printed, with the till's update as the cause.
+- **No report ends the refusal of a sealed yes by saying nothing of a turn** (#1540). A counted report (`seq`) with no `turn`
+  word, after the 2 minutes, does not say that the printer is open: a shell from before #1540 whose second question got no
+  answer keeps its printer shut while it asks again, with no turn kept and so no word, and its reports go on meanwhile. So a
+  till of such a shell, stopped before it asked again and with automatic updates off, stays refused until an admin releases
+  it. A shell of #1540 keeps the turn at `asked` and gives it back at its start.
+- **Between a sale's door and the device's turn the hub gives no part of the yes to what is on its way** (#1545): a sale let
+  through at the door just before the yes can meet the refusal at the device's turn. It is a gap of the hub's own.
 - **A hub from before #1540** frees a yes after its 2 minutes; the shell has opened by then. A `started` or a `give_back`
   frees it as before, and the shell opened first.
 - **A till that recovers on the version it crash-looped on stays "stuck" on the Desktops page** (#1488), when its turn was a
