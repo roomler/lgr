@@ -13,7 +13,9 @@ const MOVEMENT_ROUTE = '/api/org/:orgId/warehouse/movement/:id'
 
 /** The duplicate is of the document's own kind: `dedupe.ts` looks for the same type and direction. */
 function readsDuplicate(user: ImportActor, target: unknown, mapped: any): boolean {
-  return target === 'movement' ? !accessRefusal(user, 'GET', MOVEMENT_ROUTE) : mayRead(user, mapped)
+  if (target === 'movement') return !accessRefusal(user, 'GET', MOVEMENT_ROUTE)
+  // A cash sale is a sale whatever direction the body gives it, as `kindOfImport` has it.
+  return mayRead(user, mapped?.type === 'cash_sale' ? { type: 'cash_sale', direction: 'outgoing' } : mapped)
 }
 
 /**

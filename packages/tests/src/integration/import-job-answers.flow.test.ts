@@ -25,6 +25,10 @@ const ROLE_CAPS: Record<string, CapabilityId[]> = {
   reader: ['doc-import.read', 'files.view'],
   // Makes documents of a kind it does not read.
   blind: ['bills.create', 'sales-docs.create', 'sales-docs.import', 'movements.create', 'doc-import.read', 'files.view', 'files.manage'],
+  // Each reads one kind and makes another.
+  buyerWhoSells: ['bills.view', 'sales-docs.create', 'sales-docs.import', 'doc-import.read'],
+  sellerWhoStores: ['sales-docs.view', 'sales-docs.create', 'sales-docs.import', 'movements.create', 'doc-import.read'],
+  storekeeper: ['movements.view', 'movements.create', 'doc-import.read'],
   ordering: ['bills.view', 'bills.create', 'orders.view', 'doc-import.read'],
 }
 const NOT_FOUND = { status: 404, json: { message: 'Task not found' } }
@@ -180,12 +184,25 @@ describe('a duplicate of a kind the role does not read is only said to be here',
     expect(await commit('buyer', 'bill', mapped(was.reference, 'incoming'))).toMatchObject({ ok: false, duplicate: true, id: was.id, number: was.number })
   })
 
+  it('a cash sale is a sale, whatever direction the body gives it', async () => {
+    const day = (direction: string) => ({ ...mapped(String(seq), direction), type: 'cash_sale' })
+    seq++
+    const first = await commit('admin', 'cash_sale', day('outgoing'))
+    expect(first.ok).toBe(true)
+    for (const direction of ['outgoing', 'incoming']) {
+      expect(await commit('buyerWhoSells', 'cash_sale', day(direction))).toEqual({ ok: false, duplicate: true, error: HERE })
+      expect(await commit('sellerWhoStores', 'cash_sale', day(direction))).toMatchObject({ duplicate: true, id: first.id, number: first.number })
+    }
+  })
+
   it('a stock document', async () => {
     const doc = note()
     const first = await commit('blind', 'movement', doc)
     expect(first.ok).toBe(true)
     expect(await commit('blind', 'movement', doc)).toEqual({ ok: false, duplicate: true, error: HERE })
     expect(await commit('admin', 'movement', doc)).toMatchObject({ duplicate: true, id: first.id, number: first.number })
+    // By the route that shows one: its reader needs no sales, and who reads sales may open one.
+    for (const who of ['storekeeper', 'sellerWhoStores']) expect(await commit(who, 'movement', doc)).toMatchObject({ duplicate: true, id: first.id, number: first.number })
     expect(await StockMovement.countDocuments({ orgId, notes: doc.notes })).toBe(1)
   })
 
