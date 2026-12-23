@@ -3,6 +3,7 @@ import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import type { CapabilityId } from 'config/access'
 import { config } from 'config'
+import { mongoose } from 'db/connection'
 import { AuditLog, BackgroundTask, DocFile, Invoice, Reservation, Role, StockMovement, User } from 'db/models'
 import { tokenize } from 'services/biz/auth.service'
 import { createApiApp } from '../../../api/src/api.js'
@@ -22,6 +23,8 @@ const ROLE_CAPS: Record<string, CapabilityId[]> = {
   buyer: ['bills.view', 'bills.create', ...FILES],
   seller: ['sales-docs.view', 'sales-docs.create', 'sales-docs.import', 'orders.view', ...FILES],
   storekeeper: ['movements.view', 'movements.create', ...FILES],
+  // Reads everything but the quotes.
+  noQuotes: ['bills.view', 'sales-docs.view', 'movements.view', ...FILES],
 }
 const HERE = 'already in the system', HIDDEN = 'a document your role may not see'
 
@@ -99,6 +102,27 @@ describe('the Files app', () => {
     }
   })
 
+  it('GET /files: after a new upload over the file, and where its kind is a quote or unknown, the number is not taken for a sale\'s', async () => {
+    const again = await fileOf(undefined, { status: 'uploaded', supersededBy: 'WON-OLD' })
+    const read = await fileOf({ target: 'sales_invoice', direction: 'outgoing', mapped: invoiceOf() }, { status: 'analyzed', supersededBy: 'WON-OLD' })
+    const mute = await fileOf({ target: 'sales_invoice', error: 'x' }, { status: 'superseded', supersededBy: 'WON-OLD' })
+    const quote = await fileOf({ target: 'sales_invoice', direction: 'outgoing', mapped: invoiceOf({ type: 'proforma' }) }, { status: 'superseded', supersededBy: 'WON-OLD' })
+    const sale = await fileOf({ target: 'sales_invoice', direction: 'outgoing', mapped: invoiceOf() }, { status: 'superseded', supersededBy: 'WON-SALE' })
+    for (const id of [again, read, mute, quote]) {
+      expect((await listed('admin', id)).supersededBy).toBe('WON-OLD')
+      for (const who of ['seller', 'noQuotes', 'blind']) expect([who, (await listed(who, id)).supersededBy]).toEqual([who, undefined])
+    }
+    expect((await listed('seller', sale)).supersededBy).toBe('WON-SALE')
+  })
+
+  it('GET /files: the ids of what a file booked, each to who reads that document', async () => {
+    const bill: any = await createTestInvoice(orgId as any, contactId as any, { ...invoiceOf({ direction: 'incoming' }), invoiceNumber: 'LIST-BILL', status: 'draft' } as any)
+    const note: any = await StockMovement.create({ orgId, movementNumber: 'LIST-NOTE', type: 'receipt', status: 'completed', date: new Date('2026-12-01'), toWarehouseId: warehouseId, lines: [{ productId, quantity: 1, unitCost: 1, totalCost: 1 }], totalAmount: 1, createdBy: adminId } as any)
+    const id = await fileOf({ target: 'sales_invoice', direction: 'incoming', mapped: invoiceOf({ direction: 'incoming' }) }, { status: 'committed', committedIds: [bill._id, note._id] })
+    const ids = { admin: [bill, note], noQuotes: [bill, note], buyer: [bill], storekeeper: [note], blind: [] } as Record<string, any[]>
+    for (const [who, docs] of Object.entries(ids)) expect([who, await listed(who, id)]).toMatchObject([who, { status: 'committed', committedIds: docs.map(d => String(d._id)) }])
+  })
+
   it('GET /files/audit: what a file booked, what won over it, what an undo took back', async () => {
     const bill = await fileOf({ target: 'sales_invoice', direction: 'incoming', mapped: invoiceOf({ direction: 'incoming' }) })
     const entry = (action: string, changes: unknown[]) => ({ orgId, userId: adminId, action, module: 'files', entityType: 'DocFile', entityId: bill, entityName: 'f.pdf', changes, timestamp: new Date() })
@@ -117,6 +141,34 @@ describe('the Files app', () => {
     expect(await trail('admin')).toEqual(all)
     expect(await trail('buyer')).toEqual({ ...all, voidedInvoices: HIDDEN, reversedMovements: HIDDEN })
     expect(await trail('blind')).toEqual({ ...all, supersededBy: HERE, id: HIDDEN, number: HIDDEN, voidedInvoices: HIDDEN, reversedMovements: HIDDEN })
+    // An undo may have taken back a quote, and names it beside the sales and the bills.
+    expect(await trail('noQuotes')).toEqual({ ...all, voidedInvoices: HIDDEN })
+  })
+
+  it('GET /files/audit: an entry whose file is gone, or is another kind now, is judged by what it says itself', async () => {
+    const bill: any = await createTestInvoice(orgId as any, contactId as any, { ...invoiceOf({ direction: 'incoming' }), invoiceNumber: 'GONE-BILL', status: 'voided' } as any)
+    const oid = () => String(new mongoose.Types.ObjectId())
+    const reread = await fileOf({ target: 'movement', mapped: receiptOf() }), purchase = { target: 'sales_invoice', direction: 'incoming', mapped: invoiceOf({ direction: 'incoming' }) }
+    // The file of another org says nothing here.
+    const foreign = String((await DocFile.create({ orgId: new mongoose.Types.ObjectId(), docType: 'invoice', docNumber: 'X', docDate: '2026-12-01', originalName: 'x', currentPath: 'x', currentChecksum: 'x', mimeType: 'x', size: 1, uploadedBy: adminId, analysis: purchase } as any) as any)._id)
+    const cases: [string, string, string, Record<string, boolean>][] = [
+      [oid(), 'movement', oid(), { storekeeper: true, seller: true, buyer: false, blind: false }],
+      [oid(), 'cash_sale', oid(), { storekeeper: false, seller: true, buyer: false, blind: false }],
+      [oid(), 'sales_invoice', String(bill._id), { storekeeper: false, seller: false, buyer: true, blind: false }],
+      // Neither the file nor the document is there: nobody can tell a sale from a purchase.
+      [oid(), 'sales_invoice', oid(), { storekeeper: false, seller: false, buyer: false, noQuotes: false }],
+      [reread, 'sales_invoice', oid(), { storekeeper: false, seller: false, buyer: false, noQuotes: false }],
+      [foreign, 'sales_invoice', oid(), { buyer: false, noQuotes: false }],
+    ]
+    for (const [entityId, target, id, reads] of cases) {
+      const number = `GONE-${++seq}`
+      await AuditLog.create({ orgId, userId: adminId, action: 'commit', module: 'files', entityType: 'DocFile', entityId, entityName: 'f.pdf', timestamp: new Date(),
+        changes: [{ field: 'target', oldValue: null, newValue: target }, { field: 'id', oldValue: null, newValue: id }, { field: 'number', oldValue: null, newValue: number }] } as any)
+      for (const [who, named] of Object.entries({ admin: true, ...reads })) {
+        const text = JSON.stringify((await call('GET', '/files/audit?size=200', who)).json)
+        expect([target, who, text.includes(number)]).toEqual([target, who, named])
+      }
+    }
   })
 
   it('POST /files/analysis: the numbers a file booked, each by its own kind, the others counted', async () => {
@@ -165,6 +217,16 @@ describe('/doc-import/convert of a movement', () => {
       const { json } = await call('POST', '/doc-import/convert', who, { target: 'movement', ids: [String(m._id)] })
       expect(json.results).toEqual([{ id: String(m._id), ok: true, status: 'completed', ...(named ? { invoiceNumber: m.movementNumber } : {}) }])
       expect((await StockMovement.findById(m._id).lean() as any).status).toBe('completed')
+    }
+  })
+})
+
+describe('/doc-import/convert of a movement somebody else holds', () => {
+  it('names it to who may read one; the others are told that it is busy', async () => {
+    const m: any = await StockMovement.create({ orgId, movementNumber: `BUSY-${++seq}`, type: 'receipt', status: 'draft', claimedUntil: new Date(Date.now() + 600_000), date: new Date('2026-12-01'), toWarehouseId: warehouseId, lines: [{ productId, quantity: 1, unitCost: 1, totalCost: 1 }], totalAmount: 1, createdBy: adminId } as any)
+    for (const [who, named] of [['admin', true], ['storekeeper', true], ['blind', false]] as const) {
+      const [r] = (await call('POST', '/doc-import/convert', who, { target: 'movement', ids: [String(m._id)] })).json.results
+      expect([who, r.ok, r.error.includes(m.movementNumber), r.error.includes('is being confirmed')]).toEqual([who, false, named, true])
     }
   })
 })

@@ -33,9 +33,14 @@ export function duplicateResultFor<T extends { duplicate?: boolean; id?: string;
   return said
 }
 
-/** A row of the Files list: `supersededBy` is the number of the document that won. Its state still says that there is one. */
-export function supersededFor<T extends { supersededBy?: string; analysis?: any }>(user: ImportActor, doc: T): T {
-  if (!doc.supersededBy || readsDuplicate(user, doc.analysis?.target, doc.analysis?.mapped ?? { direction: doc.analysis?.direction })) return doc
+/**
+ * A row of the Files list: `supersededBy` is the number of the document that won. Its state still says that there is one.
+ * ⚠ The number outlives the analysis it was stamped with (a re-upload drops the one and keeps the other), and the kind of
+ * the new one says nothing of it: outside the state `superseded` it is told to nobody but who reads every kind.
+ */
+export function supersededFor<T extends { status?: string; supersededBy?: string }>(user: ImportActor, doc: T, kind: { target: string; mapped: unknown } | undefined): T {
+  if (!doc.supersededBy) return doc
+  if (doc.status === 'superseded' && kind && readsDuplicate(user, kind.target, kind.mapped)) return doc
   const { supersededBy: _number, ...rest } = doc
   return rest as T
 }
