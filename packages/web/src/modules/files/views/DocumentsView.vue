@@ -184,6 +184,7 @@
                   <div v-if="r.error" class="text-error">{{ r.error }}</div>
                   <v-chip size="x-small" :color="statusColor(r.status)" label class="mr-1 mb-1">{{ stateText(r.status, t) }}</v-chip>
                   <v-chip v-if="(r.booked || []).length" size="x-small" color="success" variant="outlined" label class="mr-1 mb-1">{{ (r.booked || []).join(', ') }}</v-chip>
+                  <v-chip v-if="r.bookedHidden" size="x-small" color="success" variant="outlined" label class="mr-1 mb-1">{{ $t('files.review.bookedHidden') }}</v-chip>
                   <span v-if="r.analyzed === false" class="text-grey">{{ r.hasText ? $t('files.review.notAnalyzedText') : $t('files.review.notAnalyzed') }}</span>
                   <v-chip v-if="r.duplicate" size="x-small" color="orange" label class="mr-1 mb-1">{{ $t('files.review.duplicate') }}</v-chip>
                   <v-chip v-if="r.draftSource === 'parsed'" size="x-small" color="primary" label class="mr-1 mb-1" :title="$t('files.review.parsedHint')">{{ $t('files.review.parsed') }}</v-chip>
@@ -198,6 +199,7 @@
                   <div v-if="r.error" class="text-error">{{ r.error }}</div>
                   <v-chip size="x-small" :color="statusColor(r.status)" label class="mr-1 mb-1">{{ stateText(r.status, t) }}</v-chip>
                   <v-chip v-if="(r.booked || []).length" size="x-small" color="success" variant="outlined" label class="mr-1 mb-1">{{ (r.booked || []).join(', ') }}</v-chip>
+                  <v-chip v-if="r.bookedHidden" size="x-small" color="success" variant="outlined" label class="mr-1 mb-1">{{ $t('files.review.bookedHidden') }}</v-chip>
                   <span v-if="r.analyzed === false" class="text-grey">{{ r.hasText ? $t('files.review.notAnalyzedText') : $t('files.review.notAnalyzed') }}</span>
                   <v-chip v-if="r.duplicate" size="x-small" color="orange" label class="mr-1 mb-1">{{ $t('files.review.duplicate') }}</v-chip>
                   <v-chip v-if="r.draftSource === 'parsed'" size="x-small" color="primary" label class="mr-1 mb-1" :title="$t('files.review.parsedHint')">{{ $t('files.review.parsed') }}</v-chip>

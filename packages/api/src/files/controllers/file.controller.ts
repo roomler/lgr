@@ -16,6 +16,8 @@ import { analyzeDocFile, commitDocFile, analyzeDocFilesBatch, commitDocFilesBatc
 import { deleteDocFiles } from 'services/biz/files/doc-delete.service'
 import { reconcileDocFile } from 'services/biz/files/doc-reconcile.service'
 import { reviewFor } from 'services/biz/doc-import/cost-view'
+import { supersededFor } from 'services/biz/doc-import/duplicate-view'
+import { filesAuditFor } from 'services/biz/files/doc-audit-view'
 import { booksRefusal, compareRefusal } from 'services/biz/files/doc-access'
 import { queryAuditLogs } from 'services/biz/audit-log.service'
 import { startJob, updateProgress, completeJob, failJob } from 'services/background/task.service'
@@ -188,7 +190,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
         docType: query.docType, docDate: query.docDate, status: query.status, search: query.search,
         page: query.page ? Number(query.page) : 0, size: query.size ? Number(query.size) : 50,
       })
-      return { ...list, docFiles: list.docFiles.map((d: any) => (d.analysis ? { ...d, analysis: reviewFor(user!, d.analysis) } : d)) }
+      return { ...list, docFiles: list.docFiles.map((d: any) => supersededFor(user!, d.analysis ? { ...d, analysis: reviewFor(user!, d.analysis) } : d)) }
     },
     { isSignIn: true },
   )
@@ -258,7 +260,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const b: any = body || {}
       const ids: string[] = Array.isArray(b.docFileIds) ? b.docFileIds : []
       if (!ids.length && !b.docDate) return status(400, { message: 'docFileIds or docDate required' })
-      const results = await storedAnalyses(orgId, { docFileIds: ids, docDate: b.docDate, docType: b.docType, status: b.status })
+      const results = await storedAnalyses(orgId, { docFileIds: ids, docDate: b.docDate, docType: b.docType, status: b.status }, user!)
       return { results: results.map(r => reviewFor(user!, r)) }
     },
     {
@@ -461,12 +463,12 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
     '/audit',
     async ({ params: { orgId }, query, user, status }) => {
       const denied = gate(user, status); if (denied) return denied
-      return queryAuditLogs(orgId, {
+      return filesAuditFor(user!, orgId, await queryAuditLogs(orgId, {
         viewer: grantOf(user as any),
         module: 'files', action: query.action, entityType: query.entityType,
         dateFrom: query.dateFrom, dateTo: query.dateTo,
         page: query.page ? Number(query.page) : 0, size: query.size ? Number(query.size) : 50,
-      })
+      }))
     },
     { isSignIn: true },
   )

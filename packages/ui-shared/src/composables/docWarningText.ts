@@ -36,6 +36,10 @@ const ROWS: Row[] = [
   ['documentDiscount', /^the document's discount of (?<percent>[\d.]+) % is spread over its lines$/],
   // #1535: one it does not state, read from the figures. The analysis keeps the sentence as it is: the pre-selection reads its VERIFY.
   ['guessedDiscount', /^The lines come to (?<gap>[\d.]+) more than the total; read as a discount of (?<percent>[\d.]+) %, which the document does not state: VERIFY/],
+  // `conversion.ts#HIDDEN_CONVERSION`: a sale of goods a stock note took out, told to a role that may not see the note (#1556).
+  ['stockNoteHidden', /^the goods already left with a stock note your role may not see/],
+  // `files/doc-audit-view.ts#HIDDEN`: what stands for a document's number in the trail of Files.
+  ['documentHidden', /^a document your role may not see$/],
   // `dedupe.ts`, with the number the review puts behind it.
   ['duplicateHere', /^already in the system$/],
   ['duplicateDraft', /^already imported as a draft \((?<number>.+)\)$/],
@@ -82,6 +86,11 @@ export const notComparedText = (compare: { error?: string; code?: string }, t: (
 const REFUSED = ['sales_invoice', 'cash_sale', 'bill', 'movement', 'quote', 'storno', 'order', 'stock_note', 'unreadable', 'no_cost']
 export const REFUSED_KEYS = REFUSED
 
-/** An import's answer for one document: the refusal in the reader's language under the document's number, else its own text. */
-export const refusedText = (r: { refused?: string; reference?: string; error?: string }, t: (key: string) => string): string =>
-  r.refused && REFUSED.includes(r.refused) ? `${r.reference ? `${r.reference}: ` : ''}${t(`docImport.refused.${r.refused}`)}` : r.error ?? ''
+/**
+ * An import's answer for one document: the refusal in the reader's language under the document's number, with a word that
+ * its direction was a guess (#1556), else its own text, each sentence of it the table knows in the reader's language.
+ */
+export function refusedText(r: { refused?: string; reference?: string; guessed?: boolean; error?: string }, t: (key: string, params: Record<string, string>) => string): string {
+  if (!r.refused || !REFUSED.includes(r.refused)) return (r.error ?? '').split('; ').map(s => warningText(s, t)).join('; ')
+  return `${r.reference ? `${r.reference}: ` : ''}${t(`docImport.refused.${r.refused}`, {})}${r.guessed ? `. ${t('docImport.refusedGuess', {})}` : ''}`
+}

@@ -9,7 +9,7 @@
  */
 import { capOfTier, redactMovementLine, redactMovementTotals, redactProduct, seesCosts, seesLevel } from 'config/access'
 import { grantOf } from '../access/evaluate.js'
-import { duplicateFor } from './duplicate-view.js'
+import { duplicateFor, tillFor } from './duplicate-view.js'
 import type { ImportActor } from './target-access.js'
 import { isMovementKind } from './detect.js'
 import type { ArithmeticMismatch } from './arithmetic.js'
@@ -55,10 +55,10 @@ const withoutCandidateCost = (l: any, grant: Grant) => (l?.candidateNew ? { ...l
 
 /**
  * An analysis as this person may read it: a stock document's costs by the role (#1530, #1536), and a duplicate named to
- * who reads its kind (#1551). ⚠ Asked of whoever READS it: a job keeps the whole, which the commit books from.
+ * who reads its kind (#1551), the day's cash sale too (#1556). ⚠ Asked of whoever READS it: a job keeps the whole, which the commit books from.
  */
 export function reviewFor<T extends Record<string, any>>(user: ImportActor, r: T, target: unknown = r?.target): T {
-  const said = duplicateFor(user, r, target)
+  const said = tillFor(user, duplicateFor(user, r, target))
   const grant = grantOf(user)
   return seesCosts(grant) ? said : withoutStockFigures(said, grant, target)
 }
