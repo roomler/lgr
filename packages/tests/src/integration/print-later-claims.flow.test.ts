@@ -177,9 +177,20 @@ describe('two runs of a later print (#1553)', () => {
   it('a sale given up and reversed while its print stood still is not printed when it wakes', async () => {
     const w = await tillWorld(app)
     const id = await failed(w)
-    onCommand(w, () => set(id, { 'register.fiscal.state': 'failed', 'register.stornoState': 'full' }, { leaseUntil: 1 }), cmd => cmd === 0x71)
+    // The second read of the device's last number: the first is its status's, this one is the last thing before the attempt.
+    let reads = 0
+    const ran = onCommand(w, () => set(id, { 'register.fiscal.state': 'failed', 'register.stornoState': 'full' }, { leaseUntil: 1 }), cmd => cmd === 0x71 && ++reads === 2)
     await print(w, id)
-    expect([opens(w), (await read(id)).register.fiscal.state]).toEqual([0, 'failed'])
+    expect([ran(), opens(w), (await read(id)).register.fiscal.state]).toEqual([true, 0, 'failed'])
+  }, 60_000)
+
+  it('of two that both read it with no attempt, one prints', async () => {
+    const w = await tillWorld(app)
+    const id = await failed(w)
+    let reads = 0
+    const ran = onCommand(w, () => set(id, { 'register.fiscal.attemptedAt': new Date() }), cmd => cmd === 0x71 && ++reads === 2)
+    expect(await print(w, id)).toMatchObject({ status: 409, json: { code: 'receipt_not_now', why: 'receipt_printing' } })
+    expect([ran(), opens(w), (await read(id)).register.fiscal.state]).toEqual([true, 0, 'pending'])
   }, 60_000)
 })
 
