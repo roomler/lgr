@@ -1123,6 +1123,8 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         let looking = tokio::spawn(look_at_each_api(shop.sup.clone()));
         let watched = || shop.sup.status()["apiWatch"]["underWatch"] == true;
         until("the API before is clean", || async { !watched() }).await;
+        // The looks end at the turn after that, a second later.
+        tokio::time::sleep(s(3)).await;
         shop.hands_over().await;
         assert!(watched());
         until("the new one is clean, by looks nobody else made", || async { !watched() }).await;
