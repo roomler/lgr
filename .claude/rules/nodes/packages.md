@@ -11,6 +11,8 @@ paths:
   - "packages/tests/src/integration/server-image.flow.test.ts"
   - "scripts/build-server.ts"
   - "scripts/check-package.ts"
+  - "scripts/fetch-pdf-tools.ts"
+  - "packages/server/pdf-tools.lock.json"
   - "scripts/lib/server-package.ts"
 ---
 
@@ -72,6 +74,24 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   (`config/api.env` first, then the container's own environment, read only in the image). `0` is how an
   operator whose host grants the namespace keeps the sandbox, so never fold it into "unset"; an empty
   value is unset. `chromeArgs()` turns the sandbox off for `1` only, and as root whatever is set.
+
+## A Windows server's PDF tools (FR-20.88, B33)
+
+- ⚠ **A bump of `packages/server/pdf-tools.lock.json` follows the cloud's reader** (`Dockerfile.ocr`), then
+  `bun scripts/fetch-pdf-tools.ts --update-lock`. A fixture of `fixtures/pdf-reading/` that then reads
+  differently is a finding about the build: never adjust the fixture or its text. A text layer is held to the
+  character, a scan to the facts (`helpers/scan-reading.ts`): the paper's, or the cloud's own misreading of one,
+  which `unit/scan-reading.test.ts` lists. Each number counts as it is written.
+- ⚠ **A scan's ruled lines are painted over before tesseract reads it** (`scan-rules.ts`, #1529): `--psm 6` never
+  looks for them, and read every line of a ruled table as other figures. Two copies, the same to the byte
+  (`ocr-server/src`, `services/biz/doc-import`): change both, and rebuild the sidecar (`deploy-prod.sh --ocr`).
+  What it may take and what it must leave: [`files.md`](../files.md).
+- ⚠ **The lock pins all of `tools/` (`tree`) and all of `licences/pdf-tools/` (`texts`)**, each by one digest: after
+  any change of a part run `bun scripts/fetch-pdf-tools.ts --update-lock`. A part under the Apache licence whose
+  package leaves its project's NOTICE out names it as `notice` (lerc).
+- ⚠ **A library is pinned with what loads it, and with its licence.** The fetch reads every import table and
+  refuses a DLL that neither `tools/bin/` nor a clean Windows has: the build machine has more. A part under
+  the GPL, the LGPL or the MPL names its `source`, which ships in `licences/pdf-tools/source/`.
 
 ## Desktop updates through the master (2026-10-25, FR-20.56, plan step P2-7)
 
