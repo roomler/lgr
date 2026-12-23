@@ -49,7 +49,8 @@ import type { PlusMinusDocument } from '../packages/services/src/biz/doc-import/
 interface DayInput { label: string; aggregate: () => TillAggregate }
 
 const VAT_RATE = 20
-const EXCHANGE_RATE_BGN = 1.95583
+/** The takings are in euro, the stores' own currency (#1587). */
+const EXCHANGE_RATE = 1
 
 function parseArgs(argv: string[]) {
   const o: Record<string, string | boolean> = {}
@@ -196,7 +197,7 @@ async function importDay(date: string, day: DayInput, wh: any) {
   if (history) {
     // Through the import's commit, which numbers a day of the past in its own series and moves nothing.
     const mapped = {
-      type: 'cash_sale', direction: 'outgoing', issueDate: date, currency: 'EUR', exchangeRate: EXCHANGE_RATE_BGN, reference,
+      type: 'cash_sale', direction: 'outgoing', issueDate: date, currency: 'EUR', exchangeRate: EXCHANGE_RATE, reference,
       lines, subtotal, taxTotal, total, paymentMethod: 'cash',
       preparedBy: noPreparedBy ? undefined : (USER_NAME || undefined),
       placeOfTransaction: place, notes: `Дневни продажби каса — ${date}`, tags: ['cash-register-import', 'history-import'],
@@ -212,10 +213,10 @@ async function importDay(date: string, day: DayInput, wh: any) {
   const mvBefore = (await http('GET', org('/warehouse/movement?page=0&size=1'))).total ?? 0
   const res = await http('POST', org('/invoices'), {
     type: 'cash_sale', direction: 'outgoing',
-    issueDate: date, currency: 'EUR', exchangeRate: EXCHANGE_RATE_BGN,
+    issueDate: date, currency: 'EUR', exchangeRate: EXCHANGE_RATE,
     reference,
     lines, subtotal, discountTotal: 0, taxTotal, total,
-    totalBase: round2(total * EXCHANGE_RATE_BGN),
+    totalBase: total,
     paymentMethod: 'cash',
     preparedBy: noPreparedBy ? undefined : (USER_NAME || undefined),
     placeOfTransaction: place,

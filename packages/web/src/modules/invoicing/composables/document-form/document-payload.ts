@@ -21,6 +21,7 @@ import { MAX_PRICE_TIERS } from 'config/constants'
 import { computePosTotals, deviceTotals, fullPrecision, roundMoney } from 'config/pos-totals'
 import { cashSaleLineAmounts, lineAmounts } from 'config/line-amounts'
 import { documentRoundsLines } from 'config/line-rounding'
+import { documentRate } from 'config/document-rate'
 import { buildProductUpdates as buildGRProductUpdates, type GRBase, type GRTier } from 'ui-shared/composables/gr-product-update'
 
 /**
@@ -274,12 +275,12 @@ function contactIdOf(contact: unknown): string {
  * The currency is the invoice's: a note corrects amounts in the currency they were charged in,
  * and starting from the org's base currency put a USD invoice's note in EUR.
  */
-export function noteFromInvoice(invoice: any): Required<Pick<DocumentFormState, 'contactId' | 'relatedInvoiceId' | 'currency' | 'exchangeRate' | 'paymentMethod' | 'lines'>> & { sourceRoundsLines: boolean } {
+export function noteFromInvoice(invoice: any, baseCurrency: string | undefined): Required<Pick<DocumentFormState, 'contactId' | 'relatedInvoiceId' | 'currency' | 'exchangeRate' | 'paymentMethod' | 'lines'>> & { sourceRoundsLines: boolean } {
   return {
     contactId: contactIdOf(invoice?.contactId),
     relatedInvoiceId: String(invoice?._id ?? ''),
     currency: invoice?.currency || '',
-    exchangeRate: num(invoice?.exchangeRate) || 1,
+    exchangeRate: documentRate(invoice ?? {}, baseCurrency), // #1587: a new document in the org's own currency has none
     paymentMethod: invoice?.paymentMethod || '',
     lines: linesFromRelatedInvoice(invoice?.lines),
     // #1537: a note is reckoned by its invoice's rule, so a full credit equals the invoice.
@@ -294,13 +295,13 @@ export function noteFromInvoice(invoice: any): Required<Pick<DocumentFormState, 
  * reservations its lines consumed (a copy must not draw on them a second time), the import's OCR
  * wording, and its print notes.
  */
-export function copyOfDocument(doc: any): Required<Pick<DocumentFormState, 'contactId' | 'relatedInvoiceId' | 'currency' | 'exchangeRate' | 'paymentMethod' | 'notes' | 'terms' | 'footer' | 'reason' | 'placeOfTransaction' | 'tags' | 'lines'>> & { billingAddress?: BillingAddress } {
+export function copyOfDocument(doc: any, baseCurrency: string | undefined): Required<Pick<DocumentFormState, 'contactId' | 'relatedInvoiceId' | 'currency' | 'exchangeRate' | 'paymentMethod' | 'notes' | 'terms' | 'footer' | 'reason' | 'placeOfTransaction' | 'tags' | 'lines'>> & { billingAddress?: BillingAddress } {
   const b = doc?.billingAddress
   return {
     contactId: contactIdOf(doc?.contactId),
     relatedInvoiceId: doc?.relatedInvoiceId ? String(doc.relatedInvoiceId) : '',
     currency: doc?.currency || '',
-    exchangeRate: num(doc?.exchangeRate) || 1,
+    exchangeRate: documentRate(doc ?? {}, baseCurrency),
     paymentMethod: doc?.paymentMethod || '',
     notes: doc?.notes || '',
     terms: doc?.terms || '',

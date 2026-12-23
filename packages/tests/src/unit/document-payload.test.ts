@@ -8,6 +8,7 @@ import {
   buildProductUpdates,
   computeTotals,
   copyOfDocument,
+  noteFromInvoice,
   linesFromRelatedInvoice,
   MAX_PRICE_TIERS,
   resolvesSalesPrice,
@@ -390,7 +391,7 @@ describe('copyOfDocument — „Копирай" starts a new draft as another do
   }
 
   it('takes the partner, terms and lines as they were sold — the copied price stays the price', () => {
-    const c = copyOfDocument(source)
+    const c = copyOfDocument(source, 'EUR')
     expect(c).toMatchObject({
       contactId: 'c-1', relatedInvoiceId: 'inv-0', currency: 'USD', exchangeRate: 0.92, paymentMethod: 'card',
       notes: 'n', terms: 't', footer: 'f', reason: 'r', placeOfTransaction: 'София', tags: ['vip'],
@@ -403,7 +404,7 @@ describe('copyOfDocument — „Копирай" starts a new draft as another do
   })
 
   it('leaves behind what belongs to the original alone', () => {
-    const c: any = copyOfDocument(source)
+    const c: any = copyOfDocument(source, 'EUR')
     for (const k of ['invoiceNumber', 'draftNumber', 'status', 'issueDate', 'dueDate', 'reference', 'printNote', 'companionNote']) {
       expect(c).not.toHaveProperty(k)
     }
@@ -411,8 +412,15 @@ describe('copyOfDocument — „Копирай" starts a new draft as another do
     for (const k of ['orderRef', 'sourceText', 'cashSaleLineId']) expect(c.lines[0]).not.toHaveProperty(k)
   })
 
+  it('has its own rate only in another currency than the org\'s; so has a note of an invoice (#1587)', () => {
+    for (const start of [copyOfDocument, noteFromInvoice]) {
+      const rate = (currency: string | undefined, base: string) => start({ currency, exchangeRate: 1.95583, lines: [] }, base).exchangeRate
+      expect([start.name, rate('EUR', 'EUR'), rate(undefined, 'EUR'), rate('USD', 'EUR'), rate('EUR', 'BGN')]).toEqual([start.name, 1, 1, 1.95583, 1.95583])
+    }
+  })
+
   it('reads a contact given by id, and a document without the optional parts', () => {
-    const c = copyOfDocument({ contactId: 'c-9', lines: [] })
+    const c = copyOfDocument({ contactId: 'c-9', lines: [] }, 'EUR')
     expect(c).toMatchObject({ contactId: 'c-9', relatedInvoiceId: '', exchangeRate: 1, tags: [], lines: [] })
     expect(c).not.toHaveProperty('billingAddress')
   })

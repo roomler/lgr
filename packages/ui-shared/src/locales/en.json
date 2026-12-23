@@ -5231,6 +5231,7 @@
       "currencyUnsure": "“{text}”: it is not certain that the price in the document is in {currency}. Check it before you book it.",
       "foreignPrices": "The prices in the document are in {currency}, not in {base}. Check them before you book it.",
       "currencyUnsureAll": "It is not certain that the prices in the document are in {currency}. Check them before you book it.",
+      "noCurrency": "The document names no currency. It is taken as {base}, your organization's currency.",
       "vatUnsure": "It is not certain that the prices in the document are without VAT. Check them before you book it.",
       "saleCost": "“{text}”: only the price the goods were sold at is known, so they will come in at that cost. Check it before you book it.",
       "duplicateHere": "This document is already in the system",

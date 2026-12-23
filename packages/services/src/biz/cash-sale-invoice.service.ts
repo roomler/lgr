@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto'
 import { mongoose } from 'db/connection'
-import { BOOKS_LEDGER, Invoice, StockMovement, JournalEntry } from 'db/models'
+import { BOOKS_LEDGER, Invoice, StockMovement, JournalEntry, Org } from 'db/models'
 import { getRepos } from '../context.js'
 import { logger } from '../logger/logger.js'
 import { createAuditEntry } from './audit-log.service.js'
@@ -22,6 +22,7 @@ import { upsertAmountInWords } from 'config/amount-in-words'
 import { roundMoney } from 'config/pos-totals'
 import { cashSaleLineAmounts } from 'config/line-amounts'
 import { documentRoundsLines } from 'config/line-rounding'
+import { documentRate } from 'config/document-rate'
 
 const { Types } = mongoose
 
@@ -577,7 +578,7 @@ function requestedQuantities(
  * Build the invoice document (without its number) for `wanted` of cash sale `cs`.
  * Whole: the cash sale's own totals, to the cent — they are the receipt's figures.
  */
-function buildInvoiceDoc(orgId: string, cs: any, contact: any, actor: Actor, wanted: Map<string, number>, input: InvoiceForCashSaleInput, movementIds: unknown[], today: Date) {
+function buildInvoiceDoc(orgId: string, cs: any, contact: any, actor: Actor, wanted: Map<string, number>, input: InvoiceForCashSaleInput, movementIds: unknown[], today: Date, baseCurrency: string | undefined) {
   const srcById = linesByKey(cs)
   const lines = [...wanted.entries()].map(([lineId, q]) => invoiceLineFrom(srcById.get(lineId) as SourceLine, q, documentRoundsLines(cs)))
   const whole = (cs.lines || []).every((l: any, i: number) => num(l.quantity) <= 0 || Math.abs((wanted.get(lineKey(l, i)) || 0) - num(l.quantity)) <= EPS)
@@ -585,7 +586,7 @@ function buildInvoiceDoc(orgId: string, cs: any, contact: any, actor: Actor, wan
     ? { subtotal: round2(cs.subtotal), discountTotal: round2(cs.discountTotal), taxTotal: round2(cs.taxTotal), total: round2(cs.total) }
     : invoiceTotalsOf(lines, documentRoundsLines(cs))
   const issueDate = input.issueDate ? new Date(input.issueDate) : today // none given: the org's day (#1402)
-  const exchangeRate = num(cs.exchangeRate) || 1
+  const exchangeRate = documentRate(cs, baseCurrency) // #1587: never the lev's rate of an imported till day in euro
   return {
     orgId,
     type: 'invoice',
@@ -712,7 +713,8 @@ export async function createInvoiceForCashSale(
     const others = await liveInvoicesOf(orgId, cashSaleId)
     const wanted = requestedQuantities(cs, stateOf(cs, others), others.length > 0, input)
     const movementIds = (await StockMovement.find({ orgId, invoiceId: cs._id } as any, { _id: 1 }).lean().exec()).map((m: any) => m._id)
-    const doc = buildInvoiceDoc(orgId, cs, contact, actor, wanted, input, movementIds, await orgToday(orgId))
+    const org = await Org.findById(orgId, { 'settings.baseCurrency': 1 }).lean().exec()
+    const doc = buildInvoiceDoc(orgId, cs, contact, actor, wanted, input, movementIds, await orgToday(orgId), org?.settings?.baseCurrency)
 
     // Claim first, under a placeholder that is no legal number, then check the claim, then number.
     const placeholder = `${PENDING_NUMBER}${key || randomUUID()}`

@@ -11,6 +11,7 @@ import { closedPeriodReason, ensureFiscalPeriod } from './accounting.service.js'
 import { nextJournalEntryNumber } from './journal-number.js'
 import { HALF_CENT, balanceProblem, baseTotals, documentBound, settledDifference, settleRounding, type BalanceLine } from './journal-balance.js'
 import { roundMoney } from 'config/pos-totals'
+import { documentRate } from 'config/document-rate'
 import { keptByMethod, posRowSign, type MethodTotals } from './cash-register/counting.js'
 import { logger } from '../logger/logger.js'
 import { returnLeavesWarehouse } from 'config/movement-warehouses'
@@ -151,6 +152,13 @@ function balanceLines(lines: JELine[], opts: { bound?: number; onto?: number } =
   return { lines: balanced, ...baseTotals(balanced), settled: difference && { ...difference, bound: opts.bound ?? 0 } }
 }
 
+/** What a document's lines are posted in, and one unit of it in the org's currency (`documentRate`). */
+async function moneyOf(orgId: string, doc: { currency?: string; exchangeRate?: number }, repos: RepositoryRegistry): Promise<{ currency: string; rate: number }> {
+  const org = await repos.orgs.findOne({ id: orgId })
+  const base = org?.settings?.baseCurrency || 'EUR'
+  return { currency: doc.currency || base, rate: documentRate(doc, base) }
+}
+
 // ── Invoice Posted ──
 
 export async function createInvoiceJournalEntry(
@@ -177,8 +185,7 @@ export async function createInvoiceJournalEntry(
 
   const taxAccountId = (isOutgoing ? accounts.outputVatAccountId : accounts.inputVatAccountId) || revenueAccountId
 
-  const currency = invoice.currency || 'EUR'
-  const rate = invoice.exchangeRate || 1
+  const { currency, rate } = await moneyOf(orgId, invoice, repos)
   const lines: JELine[] = []
 
   // Revenue/expense lines from invoice lines. A line's `lineTotal` is gross on every document, imported ones
@@ -282,8 +289,7 @@ export async function createPaymentJournalEntry(
     return null
   }
 
-  const currency = invoice.currency || 'EUR'
-  const rate = invoice.exchangeRate || 1
+  const { currency, rate } = await moneyOf(orgId, invoice, repos)
   const payDate = payment.date ? new Date(payment.date) : new Date()
   const lines: JELine[] = []
 

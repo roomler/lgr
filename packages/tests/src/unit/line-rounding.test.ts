@@ -74,7 +74,7 @@ describe('the arithmetic (#1537)', () => {
   })
 
   it('a note takes its invoice\'s rule', () => {
-    expect(noteFromInvoice({ lines: three(), roundsLines: true } as any).sourceRoundsLines).toBe(true)
-    expect(noteFromInvoice({ lines: three() } as any).sourceRoundsLines).toBe(false)
+    expect(noteFromInvoice({ lines: three(), roundsLines: true } as any, 'EUR').sourceRoundsLines).toBe(true)
+    expect(noteFromInvoice({ lines: three() } as any, 'EUR').sourceRoundsLines).toBe(false)
   })
 })

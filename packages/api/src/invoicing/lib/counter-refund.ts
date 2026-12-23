@@ -38,6 +38,7 @@ export interface PreparedRefund {
   context: RegisterContext
   tender: ReceiptTender
   mode: ReceiptMode
+  baseCurrency: string | undefined
 }
 
 const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100
@@ -169,7 +170,7 @@ export async function prepareRefund(orgId: string, user: RegisterUser & { role?:
     throw new RegisterRefusal(422, { code: 'receipt_currency', message: `The session's device prints in ${currency}, and this document is in ${note.currency}.` })
   }
   await assertBacked(orgId, note, tender.amount, printer.deviceNumber, mode, atIssue)
-  return { context, tender, mode }
+  return { context, tender, mode, baseCurrency: settings.baseCurrency }
 }
 
 /** What a credit note issued in cash or by card gives back: all of it. */
@@ -271,6 +272,7 @@ async function nextPart(orgId: string, prepared: PreparedRefund, note: any, amou
   if (!part) throw exceedsReceipts(fittingAmount(note, stornos, citeable, amount))
   const document = paymentStornoDocument({
     note, cited: part.cited, take: part.take, tender: prepared.tender, session: c.session!, user: c.user, printer,
+    baseCurrency: prepared.baseCurrency,
   })
   const outcome = await insertRegisterDocument(orgId, document, keyed)
   // A racing duplicate of this request won the insert: its part is this one.
