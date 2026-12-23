@@ -597,8 +597,8 @@ async function printReceiptStep(c: RegisterContext, doc: any): Promise<any> {
     })
   } catch (e: any) {
     if (e?.code !== 'device_busy' || await givesWayToOwedZ(doc, e, giveBack)) throw e
-    // A turn that never came: numbered, as it was before its turn, for the moment it was written (#1402), and given up.
     const read = doc
+    // A turn that never came: numbered, as it was before its turn, for the moment it was written (#1402), and given up.
     if (isPendingNumber(doc.invoiceNumber)) doc = (await numberUnprinted(c.orgId, doc)) ?? doc
     // Judged by what this run read: an attempt that is there since is another run's, and that one's to decide (#1566).
     return couldNotPrint({ ...doc, register: read.register }, e.message)
