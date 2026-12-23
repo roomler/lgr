@@ -5183,7 +5183,7 @@
       "order": "the document is linked to an order, and orders are not part of your role",
       "stock_note": "the document is linked to a stock note, which only a role that makes sales documents may do",
       "unreadable": "the import cannot read what this document is: analyze it again",
-      "no_cost": "the cost of one of its lines is not known, so it was not imported: analyze it again"
+      "no_cost": "the cost of one of its lines is not known, so it was not imported. Ask somebody whose role sees costs to import it, or to enter the article's purchase price, then analyze it again"
     },
     "warn": {
       "isSale": "This document is a sale, but purchases are imported here.",
@@ -5217,6 +5217,8 @@
       "guessedDiscount": "The lines come to {gap} more than the net total. The difference was taken as a discount of {percent}%, which the document does not state. Check the lines.",
       "stockNoteHidden": "The goods already left with a stock note your role may not see, so this document moves no stock.",
       "documentHidden": "a document your role may not see",
+      "noCost": "\"{text}\": neither the document nor the article has a price, so it will be booked at a cost of 0. Is it free? If not, enter the article's purchase price and analyze again.",
+      "noCostWithheld": "\"{text}\": neither the document nor the article has a price. Only somebody whose role sees costs may import it.",
       "duplicateHere": "This document is already in the system",
       "duplicateDraft": "Already imported as a draft ({number})",
       "duplicateIssued": "Already issued ({number})",

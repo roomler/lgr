@@ -14,10 +14,14 @@ import type { ImportActor } from './target-access.js'
 import { isMovementKind } from './detect.js'
 import type { ArithmeticMismatch } from './arithmetic.js'
 
-/** The mapper's two sentences about a quantity (`map-movement.ts`), without the price and the value they quote. */
+/**
+ * The mapper's two sentences about a quantity (`map-movement.ts`), without the price and the value they quote. And a line
+ * nobody states a price of (#1571): a role without costs is not asked whether it costs 0, its commit is refused.
+ */
 const withoutAmounts = (warning: string): string => warning
   .replace(/ × price \S+ = \S+ but the document prints \S+/, ' does not give the value the document prints')
   .replace(/(did not reconcile with the printed value) \S+/, '$1')
+  .replace(/( — )it will be booked at a cost of 0(, VERIFY)/, '$1only a role that sees costs may import it$2')
 
 type Grant = Parameters<typeof redactProduct>[0]
 

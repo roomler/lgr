@@ -17,7 +17,9 @@
  *     avgCost, which makes the confirm-time weighted-average recompute a no-op. Passing 0
  *     (or the разписка price) would silently drag avgCost toward that number on every
  *     receipt. For a brand-new product there is no avgCost to protect, so the разписка's
- *     `Цена` is used and becomes the opening cost.
+ *     `Цена` is used and becomes the opening cost. A product that has no avgCost yet has none to protect
+ *     either (#1571): what comes in opens it at a price somebody stated, and at 0 only where nobody
+ *     stated one, which the review says before the commit (`withArrivalCosts`).
  *  2. **Idempotency.** StockMovement has no `reference` field, so the marker lives in
  *     `notes` (`stokrazp:<n>`, `corr:<n>`, `sklrazp:<n>`, `sklisk:<n>`,
  *     `storeOperations:<date>`) — the same markers `check-doc-sequences` looks for.
@@ -159,6 +161,20 @@ async function productPriceMap(orgId: string, productIds: string[]): Promise<Map
   ).lean()
   for (const r of rows) out.set(String(r._id), { tiers: r.priceTiers || [], purchasePrice: Number(r.purchasePrice) || 0 })
   return out
+}
+
+/**
+ * #1571: lines whose goods come in, each at a cost: the average it already has, else a price, the first of `prices` that
+ * says one. Where nobody states one the line stays at 0 and the review marks it: booked so, it pulls down the average of
+ * whatever arrives later, and yet a free sample does cost 0. A person decides, so the document is not pre-selected.
+ */
+function withArrivalCosts(lines: MappedMovementLine[], prices: Array<(l: MappedMovementLine) => number | undefined>, warnings: string[]): MappedMovementLine[] {
+  return lines.map((l) => {
+    if (l.unitCost > 0) return l
+    const unitCost = prices.map(of => Number(of(l)) || 0).find(price => price > 0) ?? 0
+    if (!unitCost) warnings.push(`"${l.sourceText}": neither the document nor the article states a price — it will be booked at a cost of 0, VERIFY before committing`)
+    return { ...l, unitCost }
+  })
 }
 
 /** A price as a margin over the purchase price, in percent; 0 where either is not known. */
@@ -413,19 +429,24 @@ export async function mapMovementExtraction(
   }
 
   const movements: MappedMovement[] = []
-  const build = (type: MovementType, side: 'to' | 'from', lines: MappedMovementLine[], suffix = ''): MappedMovement => ({
-    type,
-    date,
-    ...(side === 'to' ? { toWarehouseId: warehouseId } : { fromWarehouseId: warehouseId }),
-    ...(partner ? { contactId: partner.contactId } : {}),
-    ...(partner?.fill ? { contactFill: partner.fill } : {}),
-    notes: suffix ? `${baseNotes} ${suffix}` : baseNotes,
-    marker,
-    ...(reference ? { reference } : {}),
-    lines,
-    totalAmount: round2(lines.reduce((s, l) => s + l.quantity * l.unitCost, 0)),
-    newProducts: [],
-  })
+  const build = (type: MovementType, side: 'to' | 'from', printed: MappedMovementLine[], suffix = ''): MappedMovement => {
+    const lines = side === 'to'
+      ? withArrivalCosts(printed, [l => l.printedPrice, l => current.get(String(l.productId))?.purchasePrice], warnings)
+      : printed
+    return {
+      type,
+      date,
+      ...(side === 'to' ? { toWarehouseId: warehouseId } : { fromWarehouseId: warehouseId }),
+      ...(partner ? { contactId: partner.contactId } : {}),
+      ...(partner?.fill ? { contactFill: partner.fill } : {}),
+      notes: suffix ? `${baseNotes} ${suffix}` : baseNotes,
+      marker,
+      ...(reference ? { reference } : {}),
+      lines,
+      totalAmount: round2(lines.reduce((s, l) => s + l.quantity * l.unitCost, 0)),
+      newProducts: [],
+    }
+  }
 
   if (kind === 'correction') {
     // A КОРЕКЦИЯ mixes increases and decreases; each half books its own movement so the
@@ -517,9 +538,11 @@ export async function mapStoreOperations(
   if (!warehouseId) warnings.push('no warehouse resolved — pick one before importing')
 
   const matches = await matchProductsExact(orgId, parsed.rows.map(r => r.name))
-  const costs = await avgCostMap(orgId, matches.filter(Boolean).map(m => m!.productId), warehouseId)
+  const matchedIds = matches.filter(Boolean).map(m => m!.productId)
+  const costs = await avgCostMap(orgId, matchedIds, warehouseId)
+  const current = await productPriceMap(orgId, matchedIds.filter(id => !(Number(costs.get(id)) > 0)))
 
-  const lines: MappedMovementLine[] = []
+  const printed: MappedMovementLine[] = []
   const perLine: LineDiagnostic[] = []
   const newProducts: NewProductDraft[] = []
 
@@ -528,7 +551,7 @@ export async function mapStoreOperations(
     // Quantities only: this export's `Цена` is not authoritative, and the receive-stock
     // skill deliberately never writes prices from it.
     const unitCost = m ? (costs.get(m.productId) ?? 0) : num(r.price)
-    lines.push({
+    printed.push({
       productId: m?.productId,
       productName: m?.name || r.name,
       quantity: r.qty,
@@ -552,6 +575,9 @@ export async function mapStoreOperations(
   if (newProducts.length) {
     warnings.push(`${newProducts.length} item(s) are not in the catalog — create them, or those quantities are lost`)
   }
+
+  // This export's own price is the last to be asked: it is not authoritative, and still better than 0.
+  const lines = withArrivalCosts(printed, [l => current.get(String(l.productId))?.purchasePrice, l => l.printedPrice], warnings)
 
   const marker = movementMarker('store_operations', opts.date)
   const reference = documentReference('store_operations', opts.date, opts.filename)

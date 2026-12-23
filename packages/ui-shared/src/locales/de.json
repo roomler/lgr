@@ -5183,7 +5183,7 @@
       "order": "der Beleg ist mit einer Bestellung verknüpft, und Bestellungen gehören nicht zu Ihrer Rolle",
       "stock_note": "der Beleg ist mit einem Lagerschein verknüpft; das darf nur eine Rolle, die Verkaufsbelege erstellt",
       "unreadable": "der Import kann nicht lesen, was für ein Beleg das ist: analysieren Sie ihn erneut",
-      "no_cost": "die Kosten einer seiner Zeilen sind nicht bekannt, daher wurde er nicht importiert: analysieren Sie ihn erneut"
+      "no_cost": "die Kosten einer seiner Zeilen sind nicht bekannt, daher wurde er nicht importiert. Bitten Sie jemanden, dessen Rolle Kosten sieht, ihn zu importieren oder den Einkaufspreis des Artikels einzutragen, und analysieren Sie ihn dann erneut"
     },
     "warn": {
       "isSale": "Das Dokument ist ein Verkauf, hier werden aber Einkäufe importiert.",
@@ -5217,6 +5217,8 @@
       "guessedDiscount": "Die Zeilen ergeben {gap} mehr als der Nettobetrag. Die Differenz wurde als Rabatt von {percent}% gewertet, der nicht im Dokument steht. Prüfen Sie die Zeilen.",
       "stockNoteHidden": "Die Ware ist bereits mit einem Lagerschein abgegangen, den Ihre Rolle nicht sehen darf; dieser Beleg bewegt daher keinen Bestand.",
       "documentHidden": "ein Beleg, den Ihre Rolle nicht sehen darf",
+      "noCost": "„{text}“: Weder der Beleg noch der Artikel hat einen Preis, daher wird mit Kosten von 0 gebucht. Ist die Ware kostenlos? Wenn nicht, tragen Sie den Einkaufspreis des Artikels ein und analysieren Sie erneut.",
+      "noCostWithheld": "„{text}“: Weder der Beleg noch der Artikel hat einen Preis. Importieren darf ihn nur jemand, dessen Rolle Kosten sieht.",
       "duplicateHere": "Dieser Beleg ist bereits im System",
       "duplicateDraft": "Bereits als Entwurf importiert ({number})",
       "duplicateIssued": "Bereits ausgestellt ({number})",

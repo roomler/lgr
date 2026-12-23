@@ -1,0 +1,164 @@
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { Elysia } from 'elysia'
+import jwt from '@elysiajs/jwt'
+import type { CapabilityId } from 'config/access'
+import { config } from 'config'
+import { BackgroundTask, DocFile, Role, StockLevel, StockMovement, User } from 'db/models'
+import { tokenize } from 'services/biz/auth.service'
+import { mapStoreOperations } from 'services/biz/doc-import/map-movement'
+import { createApiApp } from '../../../api/src/api.js'
+import { setupTestDB, teardownTestDB } from '../setup'
+import { createTestOrg, createTestProduct, createTestUser, createTestWarehouse } from '../helpers/factories'
+
+/**
+ * #1571: a stock document's line of an article without an average cost is booked at a price somebody stated, the
+ * document's or the article's purchase price. Where nobody stated one, the review says before the commit that it will be
+ * booked at 0, and a person who sees costs may go on.
+ *
+ * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
+ */
+const KEEPER: CapabilityId[] = ['movements.view', 'movements.create', 'products.view', 'doc-import.read', 'files.view', 'files.manage']
+const MARK = 'it will be booked at a cost of 0', WITHHELD = 'only a role that sees costs may import it'
+
+let app: any, orgId: string, warehouseId: string
+const tokens: Record<string, string> = {}
+const ids: Record<string, string> = {}
+let seq = 3000710000
+
+/** A line as the разписка prints it: `price` undefined, and the document states none. */
+const item = (description: string, quantity: number, price?: number) =>
+  ({ description, quantity, unit: 'бр', ...(price === undefined ? { prices: {} } : { unit_price: price, total: +(quantity * price).toFixed(2), prices: { 'Цена': price } }) })
+const file = (line_items: any[], kind = 'stokrazp', title = 'СТОКОВА РАЗПИСКА') => {
+  const number = String(++seq)
+  return { fileId: `f-${number}`, filename: `${kind}_${number}.pdf`, text: `${title} ${number}`, draft: {
+    extraction: { document_number: number, issue_date: '2026-12-10', currency: 'EUR', supplier: {}, customer: {}, line_items }, validation: { status: 'valid', checks: [] }, model: 'stub', engine: 'stub',
+  } }
+}
+
+async function call(method: string, path: string, who: string, body?: unknown) {
+  const res = await app.handle(new Request(`http://localhost/api/org/${orgId}${path}`, {
+    method, headers: { authorization: `Bearer ${tokens[who]}`, 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  }))
+  return { status: res.status, json: await res.json() as any }
+}
+async function settled(door: string, who: string, started: { status: number; json: any }) {
+  expect(started.status).toBe(200)
+  for (let i = 0; i < 400; i++) {
+    const { json } = await call('GET', `/${door}/task/${started.json.taskId}`, who)
+    if (json.status === 'completed' && await BackgroundTask.exists({ _id: started.json.taskId, status: 'completed' })) return json.result
+    if (json.status === 'failed') throw new Error(json.error)
+    await Bun.sleep(20)
+  }
+  throw new Error('the job did not settle')
+}
+const analyze = async (who: string, items: any[]) => (await settled('doc-import', who, await call('POST', '/doc-import/analyze', who, { target: 'movement', items, context: { warehouseId } }))).results as any[]
+/** As the dialog sends it: the document as it was answered. */
+const commit = async (who: string, docs: any[]) => (await settled('doc-import', who, await call('POST', '/doc-import/commit', who, {
+  target: 'movement', items: docs.map(d => ({ fileId: d.fileId, mapped: d.mapped, ...(d.extraMovements ? { extraMovements: d.extraMovements } : {}), options: { adjustStock: true, createMissingProducts: true } })),
+}))).results as any[]
+const costsOf = async (id: string) => ((await StockMovement.findById(id).lean()) as any).lines.map((l: any) => l.unitCost)
+const marks = (d: any): string[] => d.diagnostics.warnings.filter((w: string) => w.includes(MARK) || w.includes(WITHHELD))
+const average = async (name: string) => (await StockLevel.findOne({ orgId, warehouseId, productId: ids[name] }).lean() as any)?.avgCost
+
+beforeAll(async () => {
+  await setupTestDB()
+  app = new Elysia().use(createApiApp())
+  const org = await createTestOrg({ slug: 'import-zero-cost' } as any)
+  orgId = String(org._id)
+  warehouseId = String((await createTestWarehouse(org._id, { isDefault: true, name: 'Main' } as any))._id)
+  // With an average, bought at a price, and neither: one of each for whoever books it.
+  for (const who of ['admin', 'keeper']) {
+    for (const [kind, purchasePrice] of [['среден', 0.5], ['купен', 0.75], ['нищо', 0]] as const) {
+      const name = `Болт ${kind} ${who}`
+      const p: any = await createTestProduct(org._id, { name, sku: name, purchasePrice } as any)
+      ids[name] = String(p._id)
+      if (kind === 'среден') await StockLevel.create({ orgId, productId: p._id, warehouseId, quantity: 10, avgCost: 0.4 } as any)
+    }
+  }
+  const signer: any = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
+  for (const who of ['admin', 'keeper']) {
+    const person = await createTestUser(org._id, { role: who === 'admin' ? 'admin' : 'member', username: `izc-${who}`, email: `${who}@izc.test` } as any)
+    if (who === 'keeper') {
+      const role: any = await Role.create({ orgId, name: who, caps: KEEPER, isBuiltin: false, edited: true, version: 1 } as any)
+      await User.updateOne({ _id: person._id }, { $set: { roleId: role._id } }).exec()
+    }
+    tokens[who] = await signer.decorator.jwt.sign(await tokenize(await User.findById(person._id) as any))
+  }
+}, 120_000)
+afterAll(async () => { await Bun.sleep(200); await teardownTestDB() })
+
+describe('goods that come in', () => {
+  it('cost their average, else the price the document prints, else the purchase price; and nothing is asked of such a document', async () => {
+    for (const who of ['admin', 'keeper']) {
+      const [d] = await analyze(who, [file([item(`Болт среден ${who}`, 2, 0.9), item(`Болт нищо ${who}`, 3, 0.6), item(`Болт купен ${who}`, 4)])])
+      expect(d.diagnostics.warnings).toEqual([])
+      if (who === 'admin') expect(d.mapped).toMatchObject({ totalAmount: 5.6, lines: [{ unitCost: 0.4 }, { unitCost: 0.6 }, { unitCost: 0.75 }] })
+      const [r] = await commit(who, [d])
+      expect(r).toMatchObject({ ok: true })
+      expect(await costsOf(r.id)).toEqual([0.4, 0.6, 0.75])
+      expect([await average(`Болт нищо ${who}`), await average(`Болт купен ${who}`)]).toEqual([0.6, 0.75])
+    }
+  })
+
+  it('at a price nobody states: the review names the line, a person who sees costs goes on, and one who does not is refused by name', async () => {
+    for (const who of ['admin', 'keeper']) {
+      const name = `Мостра ${who}`
+      ids[name] = String((await createTestProduct(orgId as any, { name, sku: name, purchasePrice: 0 } as any) as any)._id)
+      const [d] = await analyze(who, [file([item(`Болт среден ${who}`, 1), item(name, 5), item(`Непозната ${who}`, 1)])])
+      expect(marks(d).map(w => /^"([^"]+)"/.exec(w)?.[1])).toEqual([name, `Непозната ${who}`])
+      expect(marks(d).every(w => w.includes(who === 'admin' ? MARK : WITHHELD))).toBe(true)
+      const [r] = await commit(who, [d])
+      if (who === 'admin') {
+        expect(r.ok).toBe(true)
+        expect((await costsOf(r.id)).slice(1)).toEqual([0, 0])
+      } else {
+        expect(r).toMatchObject({ ok: false, code: 'cost_unknown', refused: 'no_cost' })
+        expect(await StockMovement.countDocuments({ orgId, 'lines.productId': ids[name] })).toBe(0)
+      }
+    }
+  })
+
+  it('a deliveries export: the purchase price before its own, which is the last to be asked', async () => {
+    const bare: any = await createTestProduct(orgId as any, { name: 'Само цена', sku: 'SC-1', purchasePrice: 0 } as any)
+    const free: any = await createTestProduct(orgId as any, { name: 'Без нищо', sku: 'BN-1', purchasePrice: 0 } as any)
+    const bought: any = await createTestProduct(orgId as any, { name: 'С покупна', sku: 'SP-1', purchasePrice: 0.3 } as any)
+    const row = (name: string, price: number) => ({ name, qty: 2, unit: 'бр', price })
+    const { movements, warnings } = await mapStoreOperations(orgId, { rows: [row('Само цена', 0.8), row('Без нищо', 0), row('С покупна', 0.8)] } as any, { date: '2026-12-11', warehouseId })
+    expect(movements[0].lines.map(l => [String(l.productId), l.unitCost])).toEqual([[String(bare._id), 0.8], [String(free._id), 0], [String(bought._id), 0.3]])
+    expect(movements[0].totalAmount).toBe(2.2)
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('"Без нищо"')
+  })
+})
+
+describe('goods that go out', () => {
+  it('are booked as before, and nothing is asked of them', async () => {
+    const name = 'Изход'
+    ids[name] = String((await createTestProduct(orgId as any, { name, sku: name, purchasePrice: 0.75 } as any) as any)._id)
+    const [d] = await analyze('admin', [file([item(name, 2)], 'sklrazp', 'СКЛАДОВА РАЗПИСКА')])
+    expect([d.mapped.type, d.mapped.lines[0].unitCost, marks(d)]).toEqual(['transfer', 0, []])
+    const [back] = await analyze('admin', [file([item('Болт среден admin', 1), item(name, -2)])])
+    expect([back.extraMovements[0].lines[0].unitCost, marks(back)]).toEqual([0, []])
+  })
+})
+
+describe('the Files app', () => {
+  it('books the stored 0 for a person who sees costs, and refuses it for one who does not', async () => {
+    const uploadedBy = (await User.findOne({ username: 'izc-admin' }).lean() as any)._id
+    for (const who of ['admin', 'keeper']) {
+      const name = `Файл ${who}`
+      ids[name] = String((await createTestProduct(orgId as any, { name, sku: name, purchasePrice: 0 } as any) as any)._id)
+      const f = file([item(name, 5)])
+      const [d] = await analyze('admin', [f])
+      const doc: any = await DocFile.create({
+        orgId, docType: 'goods_receipt', docNumber: f.filename, docDate: '2026-12-10', originalName: f.filename, currentPath: f.filename, currentChecksum: f.filename, mimeType: 'application/pdf', size: 1, uploadedBy, status: 'analyzed', extractMethod: 'native',
+        analysis: { target: 'movement', docKind: 'goods_receipt', mapped: d.mapped, diagnostics: d.diagnostics, arithmetic: [] },
+      } as any)
+      const { json } = await call('POST', '/files/analysis', who, { docFileIds: [String(doc._id)] })
+      const [row] = json.results
+      expect([row.recommended, row.committable, row.lines[0].severity, row.lines[0].messages.length]).toEqual([false, true, 'error', 1])
+      const [r] = (await settled('files', who, await call('POST', '/files/commit-batch', who, { docFileIds: [String(doc._id)] }))).results
+      expect(r).toMatchObject(who === 'admin' ? { ok: true } : { ok: false, code: 'cost_unknown', refused: 'no_cost' })
+    }
+  })
+})

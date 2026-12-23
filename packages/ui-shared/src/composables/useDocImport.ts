@@ -149,10 +149,13 @@ export const needsReview = (d: AnalyzedDoc): boolean => !!d.arithmetic?.length |
 
 /** Selected when the review opens: what can be committed. A duplicate, an error figures that do not add up and a scan without a total are left to a person. */
 export const preselectedDocs = (docs: AnalyzedDoc[]): string[] =>
-  docs.filter(d => !d.error && !d.duplicate && !d.arithmetic?.length && !scanWithoutTotal(d) && !otherDirection(d)).map(d => d.fileId)
+  docs.filter(d => !d.error && !d.duplicate && !d.arithmetic?.length && !scanWithoutTotal(d) && !otherDirection(d) && !withoutCost(d)).map(d => d.fileId)
 
 /** A sale among purchases, or the other way round (#1550): it is saved as what it is, from a page that shows the other kind. */
 const otherDirection = (d: AnalyzedDoc): boolean => !!d.diagnostics?.warnings?.some(w => warningKey(w)?.key === 'direction')
+
+/** Goods that would come in at a cost of 0 (#1571): a free sample does, and a person says so by selecting the document. */
+const withoutCost = (d: AnalyzedDoc): boolean => !!d.diagnostics?.warnings?.some(w => ['noCost', 'noCostWithheld'].includes(warningKey(w)?.key ?? ''))
 
 /** The extraction step knows which texts came from an image; the analysis is given only the text. */
 export function markScans(docs: AnalyzedDoc[], extracted: Array<Pick<ExtractedFile, 'fileId' | 'method'>>): void {
@@ -165,9 +168,9 @@ export function markScans(docs: AnalyzedDoc[], extracted: Array<Pick<ExtractedFi
 export const opensExpanded = (r: { hasBlocking?: boolean; unmatched?: number; readFrom?: ReadFrom | null }): boolean =>
   !!r.hasBlocking || !!r.unmatched || r.readFrom === 'scan' || r.readFrom === 'unknown'
 
-/** Opened with the lines in sight: a scan, and figures that do not add up. */
+/** Opened with the lines in sight: a scan, figures that do not add up, and a line that would be booked at 0. */
 export const expandedDocs = (docs: AnalyzedDoc[]): string[] =>
-  docs.filter(d => d.mapped && (d.readFrom === 'scan' || d.arithmetic?.length)).map(d => d.fileId)
+  docs.filter(d => d.mapped && (d.readFrom === 'scan' || d.arithmetic?.length || withoutCost(d))).map(d => d.fileId)
 
 /**
  * Filename prefix → the `kind` hint `analyzeOne` falls back to when the content-based detector

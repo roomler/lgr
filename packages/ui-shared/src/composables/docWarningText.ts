@@ -31,6 +31,9 @@ const ROWS: Row[] = [
   ['wrapped', new RegExp(String.raw`^"(?<text>.+)": quantity (?<read>${N}) did not reconcile with the printed value(?: ${N})? — read as (?<quantity>${N}) `)],
   ['value', new RegExp(String.raw`^"(?<text>.+)": quantity (?<quantity>${N}) × price (?<price>${N}) = (?<expected>${N}) but the document prints (?<stated>${N}) — VERIFY`)],
   ['valueWithheld', new RegExp(String.raw`^"(?<text>.+)": quantity (?<quantity>${N}) does not give the value the document prints — VERIFY`)],
+  // #1571: goods that come in and nobody states a price of; the second is for a role that sees no costs.
+  ['noCost', /^"(?<text>.+)": neither the document nor the article states a price — it will be booked at a cost of 0/],
+  ['noCostWithheld', /^"(?<text>.+)": neither the document nor the article states a price — only a role that sees costs/],
   ['period', /^the export covers (?<covers>.+) but you are importing (?<date>.+)$/],
   // #1535, PR #1539: a discount the document states.
   ['documentDiscount', /^the document's discount of (?<percent>[\d.]+) % is spread over its lines$/],

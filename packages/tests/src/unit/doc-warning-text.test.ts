@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'fs'
 import { join, resolve } from 'path'
 import { KIND_KEYS, REFUSED_KEYS, STATE_KEYS, WARNING_KEYS, kindText, notComparedText, refusedText, warningKey, warningText } from 'ui-shared/composables/docWarningText'
-import { shownWarnings } from 'ui-shared/composables/useDocImport'
+import { expandedDocs, preselectedDocs, shownWarnings } from 'ui-shared/composables/useDocImport'
 import { withoutStockFigures } from 'services/biz/doc-import/cost-view'
 import { tillOverlapWarning } from 'services/biz/doc-import/till-overlap'
 import { HIDDEN_CONVERSION } from 'services/biz/doc-import/conversion'
@@ -49,6 +49,18 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
     expect(warningKey(filtered)).toEqual({ key: 'valueWithheld', params: { text: 'Болт М10', quantity: '5' } })
     const wrapped = '"Болт": quantity -79 did not reconcile with the printed value 7943 — read as -7943 (wrapped-number truncation)'
     for (const s of [wrapped, withoutStockFigures({ target: 'movement', warnings: [wrapped] }).warnings[0]]) expect(warningKey(s)).toEqual({ key: 'wrapped', params: { text: 'Болт', read: '-79', quantity: '-7943' } })
+  })
+
+  it('#1571: a line nobody states a price of: that it will be booked at 0, and to a role without costs that it may not', () => {
+    const w = sentences('map-movement.ts').find(s => warningKey(s)?.key === 'noCost')!
+    expect(warningKey(w)).toEqual({ key: 'noCost', params: { text: '7' } })
+    const [filtered] = withoutStockFigures({ target: 'movement', warnings: [w] }).warnings
+    expect(warningKey(filtered)).toEqual({ key: 'noCostWithheld', params: { text: '7' } })
+    for (const s of [w, filtered]) {
+      const doc = { fileId: 'f', filename: 'f.pdf', docKind: 'goods_receipt', mapped: { lines: [] }, diagnostics: { perLine: [], warnings: [s] } }
+      expect([preselectedDocs([doc]), expandedDocs([doc])]).toEqual([[], ['f']])
+      expect(preselectedDocs([{ ...doc, diagnostics: { perLine: [], warnings: [] } }])).toEqual(['f'])
+    }
   })
 
   it('the till’s overlap, a partner nobody knows, a direction; another text stays as it is', () => {
