@@ -302,7 +302,7 @@ async fn http_stream(sid: u32, open: Open, up: Arc<Upstream>, mut rx: mpsc::Unbo
     // The hold (FR-20.124), as at every ingress: nothing is sent, and global's body frames wait unread
     // in `rx` (global sends no more than the window), until the API's port takes the request. A cancel
     // from global, its browser gone, drops this task and the request with it.
-    let Ok((tcp, place)) = up.way().dial(Source::Tunnel).await else {
+    let Ok((tcp, place, going)) = up.way().dial(Source::Tunnel).await else {
         not_sent(sid, &out).await;
         return;
     };
@@ -310,6 +310,7 @@ async fn http_stream(sid: u32, open: Open, up: Arc<Upstream>, mut rx: mpsc::Unbo
 
     let api_down = || error(sid, "api_down", "The server is starting or restarting. Try again in a moment.");
     let Ok((mut sender, conn)) = hyper::client::conn::http1::handshake::<_, ReqBody>(TokioIo::new(tcp)).await else {
+        drop(going);
         let _ = out.send(api_down()).await;
         return;
     };
@@ -327,6 +328,7 @@ async fn http_stream(sid: u32, open: Open, up: Arc<Upstream>, mut rx: mpsc::Unbo
     let response = sender.send_request(req);
     tokio::pin!(response);
     let mut head: Option<hyper::body::Incoming> = None;
+    let mut going = Some(going);
 
     loop {
         // What global granted, spent on what the API answered: a frame at a time, never past it.
@@ -377,20 +379,24 @@ async fn http_stream(sid: u32, open: Open, up: Arc<Upstream>, mut rx: mpsc::Unbo
                     }
                 }
             }
-            r = &mut response, if head.is_none() => match r {
-                Ok(resp) => {
-                    let (parts, body) = resp.into_parts();
-                    let msg = serde_json::json!({ "t": "tun-head", "sid": sid, "status": parts.status.as_u16(), "headers": header_pairs(&parts.headers) });
-                    if out.send(text(msg)).await.is_err() {
+            r = &mut response, if head.is_none() => {
+                // Its answer begins, or none comes: no longer on its way (row 83), however long global takes the answer.
+                drop(going.take());
+                match r {
+                    Ok(resp) => {
+                        let (parts, body) = resp.into_parts();
+                        let msg = serde_json::json!({ "t": "tun-head", "sid": sid, "status": parts.status.as_u16(), "headers": header_pairs(&parts.headers) });
+                        if out.send(text(msg)).await.is_err() {
+                            return;
+                        }
+                        head = Some(body);
+                    }
+                    Err(_) => {
+                        let _ = out.send(api_down()).await;
                         return;
                     }
-                    head = Some(body);
                 }
-                Err(_) => {
-                    let _ = out.send(api_down()).await;
-                    return;
-                }
-            },
+            }
             frame = async { head.as_mut().expect("guarded").frame().await }, if reading => match frame {
                 None => {
                     let _ = out.send(Message::binary(encode(KIND_BODY, sid, true, &[]))).await;
@@ -447,18 +453,22 @@ async fn ws_stream(sid: u32, open: Open, up: Arc<Upstream>, mut rx: mpsc::Unboun
         dialed = way.dial(Source::Tunnel) => dialed,
         () = gone(&mut rx, &mut early) => return,
     };
-    let Ok((tcp, place)) = dialed else {
+    let Ok((tcp, place, going)) = dialed else {
         not_sent(sid, &out).await;
         return;
     };
     let Ok(mut request) = format!("ws://127.0.0.1:{}{}", place.port, open.path).into_client_request() else {
+        drop(going);
         let _ = out.send(error(sid, "bad_request", "The request cannot be read.")).await;
         return;
     };
     for (name, value) in open.api_headers(&place.secret).iter() {
         request.headers_mut().insert(name.clone(), value.clone());
     }
-    let (mut api, response) = match tokio_tungstenite::client_async(request, tcp).await {
+    let opened = tokio_tungstenite::client_async(request, tcp).await;
+    // Answered, or never: no longer on its way (row 83). An open socket is not.
+    drop(going);
+    let (mut api, response) = match opened {
         Ok(x) => x,
         Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
             let msg = serde_json::json!({ "t": "tun-head", "sid": sid, "status": resp.status().as_u16(), "headers": header_pairs(resp.headers()) });
