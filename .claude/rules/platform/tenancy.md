@@ -102,4 +102,4 @@ Models export both the interface (`IFoo`) and the model (`Foo`) from `db/models`
 
 ## Soft-Delete Pattern
 
-Nomenclature models use `isActive: boolean` + `deactivatedAt?: Date` instead of hard-delete. DELETE endpoints set `isActive: false` + `deactivatedAt: new Date()`. Applies to: Product, Contact, Warehouse, PriceList, ProductCategory, User, FiscalDevice, Workstation, Equipment, Vehicle, Employee, JobPosition.
+Nomenclature models use `isActive: boolean` + `deactivatedAt?: Date` instead of hard-delete. DELETE endpoints set `isActive: false` + `deactivatedAt: new Date()`. Applies to: Product, Contact, Warehouse, PriceList, ProductCategory, User, FiscalDevice, Workstation, Equipment, Vehicle, Employee, JobPosition. A product nothing uses is removed for good instead (#1564, `product-delete.service.ts`), and a contact on request (`contact-usage.service.ts`): a reader of `Product` by id takes a missing one.

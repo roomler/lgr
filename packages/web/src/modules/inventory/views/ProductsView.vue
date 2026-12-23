@@ -268,10 +268,10 @@ function rowActions(item: ProductRow): RowAction[] {
 function confirmDelete(item: ProductRow) { selectedId.value = item._id; deleteDialog.value = true }
 async function doDelete() {
   try {
-    await deleteProduct(selectedId.value)
+    const { deleted } = await deleteProduct(selectedId.value)
     await list.fetchItems()
     deleteDialog.value = false
-    showSuccess(t('common.deletedSuccessfully'))
+    showSuccess(t(deleted ? 'common.deletedSuccessfully' : 'warehouse.productDeactivated'))
   } catch (e: any) {
     showError(e?.response?.data?.message || t('common.operationFailed'))
   }
