@@ -329,6 +329,10 @@ async fn http_stream(sid: u32, open: Open, up: Arc<Upstream>, mut rx: mpsc::Unbo
     tokio::pin!(response);
     let mut head: Option<hyper::body::Incoming> = None;
     let mut going = Some(going);
+    // What the API took of the body and global was not told yet. Told by an arm of its own below: awaited in place, a
+    // queue that is full kept an answered request on its way, and its answer unread.
+    let mut owed = 0;
+    let credit_of = |bytes: usize| text(serde_json::json!({ "t": "tun-credit", "sid": sid, "bytes": bytes }));
 
     loop {
         // What global granted, spent on what the API answered: a frame at a time, never past it.
@@ -366,11 +370,8 @@ async fn http_stream(sid: u32, open: Open, up: Arc<Upstream>, mut rx: mpsc::Unbo
                 match permit {
                     Ok(permit) => {
                         let chunk = pending.pop_front().expect("guarded");
-                        let n = chunk.len();
+                        owed += chunk.len();
                         permit.send(Ok(Frame::data(chunk)));
-                        if out.send(text(serde_json::json!({ "t": "tun-credit", "sid": sid, "bytes": n }))).await.is_err() {
-                            return;
-                        }
                     }
                     // The API stopped reading the body: what is left of it goes nowhere.
                     Err(_) => {
@@ -379,6 +380,10 @@ async fn http_stream(sid: u32, open: Open, up: Arc<Upstream>, mut rx: mpsc::Unbo
                     }
                 }
             }
+            place = out.reserve(), if owed > 0 => match place {
+                Ok(place) => place.send(credit_of(std::mem::take(&mut owed))),
+                Err(_) => return,
+            },
             r = &mut response, if head.is_none() => {
                 // Its answer begins, or none comes: no longer on its way (row 83), however long global takes the answer.
                 drop(going.take());
@@ -399,6 +404,9 @@ async fn http_stream(sid: u32, open: Open, up: Arc<Upstream>, mut rx: mpsc::Unbo
             }
             frame = async { head.as_mut().expect("guarded").frame().await }, if reading => match frame {
                 None => {
+                    if owed > 0 {
+                        let _ = out.send(credit_of(owed)).await;
+                    }
                     let _ = out.send(Message::binary(encode(KIND_BODY, sid, true, &[]))).await;
                     return;
                 }
@@ -1185,11 +1193,8 @@ mod tests {
         until("answered, though the credit for its body cannot be said", || way.on_the_way() == 0).await;
         assert_eq!(next_out(&mut rx).await, Message::text("full"));
         let mut granted = 0;
-        loop {
-            match next_out(&mut rx).await {
-                Message::Text(m) => granted += serde_json::from_str::<serde_json::Value>(m.as_str()).unwrap()["bytes"].as_u64().unwrap_or(0),
-                _ => break,
-            }
+        while let Message::Text(m) = next_out(&mut rx).await {
+            granted += serde_json::from_str::<serde_json::Value>(m.as_str()).unwrap()["bytes"].as_u64().unwrap_or(0);
         }
         assert_eq!(granted, 4, "its credit, before the end of its answer");
     }

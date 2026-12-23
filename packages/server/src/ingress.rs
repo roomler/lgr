@@ -178,8 +178,8 @@ struct Going {
 /// until this is dropped, which whoever dialled does when its answer begins. A request that is held is not on its way.
 ///
 /// ⚠ Dropped at the first word of the answer, never kept for its body, a WebSocket's pipe, or while the answer is told on:
-/// a count that stays up calls every handover off. It goes with the request however that ends: its client gone, the API
-/// gone, a panic.
+/// a count that stays up calls every handover off. It goes with the request however that ends: its client gone (the API
+/// may run it all the same, see [`Way::on_the_way`]), the API gone, a panic.
 #[must_use = "dropped at once, its request is not counted"]
 pub struct OnTheWay {
     going: Arc<Mutex<Going>>,
@@ -370,8 +370,10 @@ impl Way {
 
     /// Requests on their way to the API now ([`OnTheWay`]), those in a connect that found no hold included.
     ///
-    /// ⚠ What a drain may lean on (row 83): read after [`Way::hold`], zero means that no request reaches the API until
-    /// [`Way::release`]. Each enters the count before it looks at the hold, so one that found none is in it.
+    /// ⚠ What a drain may lean on (row 83): read after [`Way::hold`], zero means that no request whose client is still
+    /// there reaches the API until [`Way::release`]. Each enters the count before it looks at the hold, so one that found
+    /// none is in it. It says nothing of a request whose client went: that one left the count with its client, and the
+    /// API may run it still, or read it from its socket only after the zero. Nor does Bun's `pendingRequests` hold it.
     pub fn on_the_way(&self) -> usize {
         self.going().since.len()
     }
@@ -2418,25 +2420,38 @@ mod tests {
         assert_eq!(way.longest_on_the_way(), None);
     }
 
-    /// What the drain leans on: a hold, then a count of zero, and nothing more reaches the API until the release.
+    /// What the drain leans on: a hold, then a count of zero, and no request whose client stays reaches the API until
+    /// the release. Eight clients send at one moment, and each round sets its hold a little later after it, so the holds
+    /// meet them at every step of their way. The clients keep their connections: a request costs one closed connection,
+    /// the ingress's own to the API, 320 in all.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn once_a_hold_is_on_and_the_count_is_zero_nothing_more_reaches_the_api() {
+    async fn once_a_hold_is_on_and_the_count_is_zero_no_request_of_a_client_that_stays_reaches_the_api() {
+        const ROUNDS: usize = 40;
         let (api, heard) = echo_counting().await;
         let (lan, way) = held_ingress(api, "w-drain", Duration::from_secs(8), 64).await;
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (go, _) = watch::channel(0);
+        let answered = Arc::new(AtomicUsize::new(0));
         let clients: Vec<_> = (0..8)
             .map(|_| {
-                let stop = stop.clone();
+                let (mut go, answered) = (go.subscribe(), answered.clone());
                 tokio::spawn(async move {
-                    while !stop.load(Ordering::SeqCst) {
-                        assert_eq!(raw(lan, "GET /api/x HTTP/1.1\r\nHost: kasa-1\r\nConnection: close\r\n\r\n").await.0, 200);
+                    let mut s = TcpStream::connect(("127.0.0.1", lan)).await.unwrap();
+                    for round in 1..=ROUNDS {
+                        go.wait_for(|now| *now >= round).await.unwrap();
+                        s.write_all(b"GET /api/x HTTP/1.1\r\nHost: kasa-1\r\n\r\n").await.unwrap();
+                        assert!(read_answer(&mut s).await.starts_with("HTTP/1.1 200"));
+                        answered.fetch_add(1, Ordering::SeqCst);
                     }
                 })
             })
             .collect();
         let mut seen_on_the_way = 0;
-        for _ in 0..40 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+        for round in 1..=ROUNDS {
+            go.send_replace(round);
+            let sent = std::time::Instant::now();
+            while sent.elapsed() < Duration::from_micros(50 * round as u64) {
+                std::hint::spin_loop();
+            }
             way.hold();
             seen_on_the_way += way.on_the_way();
             until("drained", || way.on_the_way() == 0).await;
@@ -2444,9 +2459,9 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
             assert_eq!(heard.load(Ordering::SeqCst), at_zero, "a request that was not counted reached the API");
             way.release();
+            until("the round is answered", || answered.load(Ordering::SeqCst) == 8 * round).await;
         }
         assert!(seen_on_the_way > 0, "no hold met a request on its way: the test proves nothing");
-        stop.store(true, Ordering::SeqCst);
         for c in clients {
             c.await.unwrap();
         }

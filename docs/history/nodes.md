@@ -3957,5 +3957,7 @@ is not in it, and a try of the port is, for as long as it lasts. Each is kept wi
 - The count of the hold's cap (`Way::held`, B49) is another: a request leaves it as the API's port takes the connection,
   before anything is sent.
 - Nothing reads it yet but the status (`onTheWay`: how many, and how long the longest is) and the tests.
-- A request whose client goes leaves the count at once, though the API may not have read it yet: the drain's ask of the
-  API has to see it there.
+- A request whose client goes leaves the count at once, though the API may run it still, or not have read it yet. Bun's
+  `pendingRequests` forgets it too, so the drain needs a count the API keeps of its own handlers.
+- In the tunnel the credit for a body's piece is sent by an arm of its own (`http_stream`, `owed`): awaited in place, a
+  full queue kept an answered request in the count, and its answer unread.
