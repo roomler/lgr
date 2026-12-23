@@ -119,7 +119,7 @@
           <v-alert :type="current._analysis?.arithmetic?.length ? 'error' : 'warning'" v-if="current._analysis?.arithmetic?.length || scanWithoutTotal(current._analysis)" density="compact" variant="tonal" class="mb-1">
             <DocArithmetic :mismatches="current._analysis.arithmetic" :stock="isStockDocument(current._analysis)" :no-total="scanWithoutTotal(current._analysis)" />
           </v-alert>
-          <v-alert v-for="(w, i) in (current._analysis?.warnings || [])" :key="i" type="warning" density="compact" variant="tonal" class="mb-1">{{ warningText(w, t) }}</v-alert>
+          <v-alert v-for="(w, i) in shownWarnings(current._analysis?.warnings, current._analysis?.arithmetic)" :key="i" type="warning" density="compact" variant="tonal" class="mb-1">{{ warningText(w, t) }}</v-alert>
           <v-alert v-if="current._analysis?.error" type="error" density="compact" variant="tonal" class="mb-2">{{ current._analysis.error }}</v-alert>
 
           <v-table density="compact" class="mt-2" :class="{ 'phone-lines': xs }">
@@ -210,7 +210,7 @@ import { useAccess } from 'ui-shared/access/useAccess'
 import DocArithmetic from 'ui-shared/components/doc-import/DocArithmetic.vue'
 import DocLinePrice from 'ui-shared/components/doc-import/DocLinePrice.vue'
 import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
-import { documentPrice, isStockDocument, readFromHint, scanWithoutTotal, storedPrice } from 'ui-shared/composables/useDocImport'
+import { documentPrice, isStockDocument, readFromHint, scanWithoutTotal, shownWarnings, storedPrice } from 'ui-shared/composables/useDocImport'
 import { kindText, warningText } from 'ui-shared/composables/docWarningText'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
 import { useAppStore } from '../store/app.store'

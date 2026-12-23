@@ -193,7 +193,9 @@ describe('postJournalEntry', () => {
     expectRejection(await captureRejection(postJournalEntry(String(entry._id), String(user._id))), 'Total debits must equal total credits')
   })
 
-  it('should accept an entry within rounding tolerance (<= 0.01)', async () => {
+  // #1535: a cent apart was posted as it stood. An automatic posting's draft made before has it settled onto its largest
+  // line as it is posted; one made by hand is refused, for the person to correct.
+  it('settles a cent of rounding on an automatic draft, and refuses it on one made by hand', async () => {
     const org = await createTestOrg({ slug: 'tolerance-org' })
     const user = await createTestUser(org._id)
     const fy = await createTestFiscalYear(org._id)
@@ -202,17 +204,19 @@ describe('postJournalEntry', () => {
     const cashAccount = await createTestAccount(org._id, { code: '1050', name: 'Cash', type: 'asset', subType: 'current_asset' })
     const revenueAccount = await createTestAccount(org._id, { code: '4030', name: 'Revenue', type: 'revenue', subType: 'operating_revenue' })
 
-    const entry = await createTestJournalEntry(org._id, fp._id, user._id, {
+    const draft = (sourceModule?: string) => createTestJournalEntry(org._id, fp._id, user._id, {
+      ...(sourceModule ? { sourceModule } : {}),
       lines: [
         { accountId: cashAccount._id, debit: 100, credit: 0, currency: 'EUR', exchangeRate: 1, baseDebit: 100, baseCredit: 0 },
-        { accountId: revenueAccount._id, debit: 0, credit: 100.005, currency: 'EUR', exchangeRate: 1, baseDebit: 0, baseCredit: 100.005 },
+        { accountId: revenueAccount._id, debit: 0, credit: 100.01, currency: 'EUR', exchangeRate: 1, baseDebit: 0, baseCredit: 100.01 },
       ],
       totalDebit: 100,
-      totalCredit: 100.005,
+      totalCredit: 100.01,
     })
 
-    const posted = await postJournalEntry(String(entry._id), String(user._id))
-    expect(posted.status).toBe('posted')
+    const posted = await postJournalEntry(String((await draft('invoicing'))._id), String(user._id))
+    expect([posted.status, posted.totalDebit, posted.totalCredit, posted.lines[1].credit, posted.lines[1].baseCredit]).toEqual(['posted', 100, 100, 100, 100])
+    expectRejection(await captureRejection(postJournalEntry(String((await draft())._id), String(user._id))), 'they differ by 0.01')
   })
 
   it('should reject an already-posted entry', async () => {

@@ -34,6 +34,13 @@ const ROWS: Row[] = [
   ['period', /^the export covers (?<covers>.+) but you are importing (?<date>.+)$/],
   // #1535, PR #1539: a discount the document states.
   ['documentDiscount', /^the document's discount of (?<percent>[\d.]+) % is spread over its lines$/],
+  // #1535: one it does not state, read from the figures. The analysis keeps the sentence as it is: the pre-selection reads its VERIFY.
+  ['guessedDiscount', /^The lines come to (?<gap>[\d.]+) more than the total; read as a discount of (?<percent>[\d.]+) %, which the document does not state: VERIFY/],
+  // `dedupe.ts`, with the number the review puts behind it.
+  ['duplicateDraft', /^already imported as a draft \((?<number>.+)\)$/],
+  ['duplicateIssued', /^already issued \((?<number>.+)\)$/],
+  ['duplicateDay', /^already imported \([^)]*\) \((?<number>.+)\)$/],
+  ['duplicateBooked', /^already booked \([^)]*\) \((?<number>.+)\)$/],
   ['tillOverlap', /^all (?<n>\d+) line\(s\) of this invoice — (?<quantity>\S+) unit\(s\) — are covered by /],
 ]
 

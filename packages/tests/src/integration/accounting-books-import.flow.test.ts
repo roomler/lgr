@@ -867,7 +867,7 @@ describe('the opening', () => {
     const before: any = await JournalEntry.findOne({ orgId: world.orgId }).lean()
     expect((await importOpening(world.orgId, { ...OPENING, dryRun: true }, world.by)).outcome).toBe('unchanged')
 
-    const accounts = OPENING.accounts.map(a => (a.code === '101' ? { ...a, credit: 1001 } : a))
+    const accounts = OPENING.accounts.map(a => (a.code === '101' ? { ...a, credit: 1001 } : a.code === '411' ? { ...a, debit: 401 } : a))
     expect((await importOpening(world.orgId, { ...OPENING, accounts }, world.by)).outcome).toBe('changed')
     const after: any[] = await JournalEntry.find({ orgId: world.orgId }).lean()
     expect(after).toHaveLength(1)
@@ -875,9 +875,24 @@ describe('the opening', () => {
     expect(after[0].entryNumber).toBe(before.entryNumber)
   })
 
+  it('#1535: a cent apart goes onto the largest line, and is not written again; past a cent nothing is imported', async () => {
+    const off = (credit: number) => ({ ...OPENING, accounts: OPENING.accounts.map(a => (a.code === '101' ? { ...a, credit } : a)) })
+    const refused = await captureRejection(importOpening(world.orgId, off(1000.02), world.by))
+    expect([(refused as any)?.code, refused?.message]).toEqual(['opening_unbalanced', 'The opening of 2026 does not balance. The debits are 1100.00 and the credits 1100.02 EUR: they differ by 0.02. Nothing was imported: read the file again, an account is missing or misread.'])
+    expect(await JournalEntry.countDocuments({ orgId: world.orgId })).toBe(0)
+    // Nor anything else: the period, the analytics and their partners come after the check.
+    expect(await Promise.all([FiscalPeriod, AccountingAnalytic, Contact].map(m => (m as any).countDocuments({ orgId: world.orgId })))).toEqual([0, 0, 0])
+    expect((await importOpening(world.orgId, { ...off(1000.02), dryRun: true }, world.by)).balanced).toBe(false)
+
+    expect(await importOpening(world.orgId, off(1000.01), world.by)).toMatchObject({ outcome: 'new', balanced: true })
+    const stored: any = await JournalEntry.findOne({ orgId: world.orgId }).lean()
+    expect([stored.totalDebit, stored.totalCredit]).toEqual([1100, 1100])
+    expect((await importOpening(world.orgId, off(1000.01), world.by)).outcome).toBe('unchanged')
+  })
+
   it('an analytic balance on the credit side keeps its stock on hand', async () => {
     const analytics = [{ code: '304', path: GOODS, debit: 0, credit: 5, quantity: 3 }]
-    await importOpening(world.orgId, { ...execute, year: 2026, accounts: [{ code: '304', debit: 0, credit: 5 }], analytics }, world.by)
+    await importOpening(world.orgId, { ...execute, year: 2026, accounts: [{ code: '304', debit: 0, credit: 5 }, { code: '501', debit: 5, credit: 0 }], analytics }, world.by)
     const [goods] = (await analyticTrialBalance(world.orgId, { from: '2026-01-01', to: '2026-12-31' }, 'СТОКИ')).rows
     expect(goods).toMatchObject({ openingCredit: 5, openingQuantity: 3, closingQuantity: 3 })
   })

@@ -176,7 +176,7 @@ export interface IJournalEntry extends TenantEntity {
    * #1459: an automatic posting held as a draft, and why: its period closed (`period_closed`), or it reverses an entry
    * that is held itself (`original_held`, `originalId` that entry).
    */
-  heldBack?: { code: 'period_closed' | 'original_held'; reason: string; at: Date; originalId?: string }
+  heldBack?: { code: 'period_closed' | 'original_held' | 'unbalanced' | 'ready'; reason: string; at: Date; originalId?: string }
   /** #1467: the entry this one reverses (`createReversalEntry`), whatever state either is in. */
   reverses?: string
 }
