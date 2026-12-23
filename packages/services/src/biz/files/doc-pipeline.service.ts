@@ -246,6 +246,8 @@ function docSummary(doc: any, target: ImportTarget | null, a: any) {
   const lines = perLine.map((d: any, i: number) => {
     const m = mappedFor(d, i) || {}
     const mine = warnings.filter(w => d.sourceText && w.includes(`"${d.sourceText}"`))
+    // A mapping made before it kept the printed price: a line that does not add up quotes it.
+    const printed = m.printedPrice ?? arithmetic.find(x => x.line === i + 1)?.unitPrice
     const severity = (mine.some(w => BLOCKING.test(w)) || arithmetic.some(m => m.line === i + 1)) ? 'error' : (mine.length || !d.matched) ? 'warning' : 'ok'
     return {
       index: i,
@@ -255,8 +257,10 @@ function docSummary(doc: any, target: ImportTarget | null, a: any) {
       productName: m.productName || m.description || d.candidateNew?.name || null,
       willCreate: !d.matched && !!d.candidateNew,
       quantity: m.quantity ?? null,
-      // The document's own price, to compare with the paper. Never `unitCost`: that is our average cost (#1530).
-      unitPrice: m.unitPrice ?? m.printedPrice ?? null,
+      // The document's own price, to compare with the paper, and the one the commit stores where that is derived from the
+      // line's value. Never `unitCost`: that is our average cost (#1530).
+      unitPrice: printed ?? m.unitPrice ?? null,
+      ...(printed != null && m.unitPrice != null ? { storedPrice: m.unitPrice } : {}),
       severity,
       messages: mine,
     }

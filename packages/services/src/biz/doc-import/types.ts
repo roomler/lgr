@@ -112,6 +112,8 @@ export interface MappedInvoiceLine {
   warehouseId?: string
   /** Original OCR wording, round-tripped verbatim — feeds supplier alias learning. */
   sourceText?: string
+  /** #1530: the price the document prints, where `unitPrice` was derived from the line's value. For the review only. */
+  printedPrice?: number
   orderRef?: {
     orderId?: string
     groupId?: string

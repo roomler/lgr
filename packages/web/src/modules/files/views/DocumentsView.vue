@@ -59,9 +59,9 @@
       <template #item.select="{ item }">
         <v-checkbox-btn :model-value="selected.has(item.docFileId)" density="compact" @update:model-value="toggle(item.docFileId)" />
       </template>
-      <template #item.docType="{ item }"><v-chip size="x-small" label>{{ item.docType }}</v-chip></template>
+      <template #item.docType="{ item }"><v-chip size="x-small" label>{{ kindText(item.docType, t) }}</v-chip></template>
       <template #item.status="{ item }">
-        <v-chip size="x-small" :color="statusColor(item.status)" label>{{ item.status }}</v-chip>
+        <v-chip size="x-small" :color="statusColor(item.status)" label>{{ stateText(item.status, t) }}</v-chip>
         <!-- Booked, but not from the bytes that are on disk now. Without this a corrected document
              sits among the committed ones looking finished. -->
         <v-chip v-if="item.staleBooking" size="x-small" color="deep-purple" label class="ml-1" prepend-icon="mdi-sync-alert" :title="$t('files.reconcile.staleHint')">{{ $t('files.reconcile.stale') }}</v-chip>
@@ -113,10 +113,10 @@
               <tbody>
                 <tr v-for="doc in dateDocs[d.docDate]" :key="doc.docFileId">
                   <td><v-checkbox-btn :model-value="selected.has(doc.docFileId)" density="compact" @update:model-value="toggle(doc.docFileId)" /></td>
-                  <td><v-chip size="x-small" label>{{ doc.docType }}</v-chip></td>
+                  <td><v-chip size="x-small" label>{{ kindText(doc.docType, t) }}</v-chip></td>
                   <td class="text-caption">{{ doc.docNumber }}</td>
                   <td>
-                    <v-chip size="x-small" :color="statusColor(doc.status)" label>{{ doc.status }}</v-chip>
+                    <v-chip size="x-small" :color="statusColor(doc.status)" label>{{ stateText(doc.status, t) }}</v-chip>
                     <v-chip v-if="doc.staleBooking" size="x-small" color="deep-purple" label class="ml-1" prepend-icon="mdi-sync-alert" :title="$t('files.reconcile.staleHint')">{{ $t('files.reconcile.stale') }}</v-chip>
                   </td>
                   <td>v{{ doc.version }}</td>
@@ -161,7 +161,7 @@
               </th>
               <th style="width:36px"></th>
               <th v-if="!xs">{{ $t('files.col.type') }}</th><th>{{ $t('files.col.number') }}</th><th v-if="!xs">{{ $t('files.col.kind') }}</th>
-              <th class="text-center">{{ $t('files.col.matched') }}</th><th v-if="!xs">{{ $t('files.review.warnings') }}</th>
+              <th class="text-center" :style="xs ? 'width:76px' : ''">{{ $t(xs ? 'docImport.matchedShort' : 'files.col.matched') }}</th><th v-if="!xs">{{ $t('files.review.warnings') }}</th>
             </tr></thead>
             <tbody>
               <template v-for="r in analyzeResults" :key="r.docFileId">
@@ -172,46 +172,46 @@
                 <td>
                   <v-btn v-if="(r.lines || []).length" :icon="expandedDocs.has(r.docFileId) ? 'mdi-chevron-up' : 'mdi-chevron-down'" size="x-small" variant="text" @click="toggleExpand(r.docFileId)" />
                 </td>
-                <td v-if="!xs"><v-chip size="x-small" label>{{ r.docType }}</v-chip></td>
+                <td v-if="!xs"><v-chip size="x-small" label>{{ kindText(r.docType, t) }}</v-chip></td>
                 <td class="text-caption">{{ r.docNumber }}<span v-if="r.reused" class="text-grey"> · {{ $t('files.review.reused') }}</span></td>
-                <td v-if="!xs" class="text-caption">{{ r.docKind }}<span v-if="r.direction" class="text-grey"> / {{ r.direction }}</span></td>
+                <td v-if="!xs" class="text-caption">{{ kindText(r.docKind, t) }}<span v-if="r.direction" class="text-grey"> / {{ kindText(r.direction, t) }}</span></td>
                 <td class="text-center">
                   <span v-if="r.analyzed === false" class="text-grey">—</span>
                   <span v-else :class="r.unmatched ? 'text-error font-weight-medium' : 'text-success'">{{ r.matched }}/{{ r.total }}</span>
                 </td>
                 <td v-if="!xs" class="text-caption">
                   <div v-if="r.error" class="text-error">{{ r.error }}</div>
-                  <v-chip size="x-small" :color="statusColor(r.status)" label class="mr-1 mb-1">{{ r.status }}</v-chip>
+                  <v-chip size="x-small" :color="statusColor(r.status)" label class="mr-1 mb-1">{{ stateText(r.status, t) }}</v-chip>
                   <v-chip v-if="(r.booked || []).length" size="x-small" color="success" variant="outlined" label class="mr-1 mb-1">{{ (r.booked || []).join(', ') }}</v-chip>
                   <span v-if="r.analyzed === false" class="text-grey">{{ r.hasText ? $t('files.review.notAnalyzedText') : $t('files.review.notAnalyzed') }}</span>
                   <v-chip v-if="r.duplicate" size="x-small" color="orange" label class="mr-1 mb-1">{{ $t('files.review.duplicate') }}</v-chip>
                   <v-chip v-if="r.draftSource === 'parsed'" size="x-small" color="primary" label class="mr-1 mb-1" :title="$t('files.review.parsedHint')">{{ $t('files.review.parsed') }}</v-chip>
                   <DocReadFrom :from="r.readFrom" :prices="showsPrices(r)" class="mr-1 mb-1" />
                   <DocArithmetic :mismatches="r.arithmetic" :stock="isStockDocument(r)" :no-total="scanWithoutTotal(r)" />
-                  <div v-for="(w, i) in r.warnings" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ w }}</div>
+                  <div v-for="(w, i) in r.warnings" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ warningText(w, t) }}</div>
                 </td>
               </tr>
               <!-- A phone has no room for that column: what a person must see before the commit goes under the row. -->
               <tr v-if="xs">
                 <td colspan="4" class="text-caption py-1">
                   <div v-if="r.error" class="text-error">{{ r.error }}</div>
-                  <v-chip size="x-small" :color="statusColor(r.status)" label class="mr-1 mb-1">{{ r.status }}</v-chip>
+                  <v-chip size="x-small" :color="statusColor(r.status)" label class="mr-1 mb-1">{{ stateText(r.status, t) }}</v-chip>
                   <v-chip v-if="(r.booked || []).length" size="x-small" color="success" variant="outlined" label class="mr-1 mb-1">{{ (r.booked || []).join(', ') }}</v-chip>
                   <span v-if="r.analyzed === false" class="text-grey">{{ r.hasText ? $t('files.review.notAnalyzedText') : $t('files.review.notAnalyzed') }}</span>
                   <v-chip v-if="r.duplicate" size="x-small" color="orange" label class="mr-1 mb-1">{{ $t('files.review.duplicate') }}</v-chip>
                   <v-chip v-if="r.draftSource === 'parsed'" size="x-small" color="primary" label class="mr-1 mb-1" :title="$t('files.review.parsedHint')">{{ $t('files.review.parsed') }}</v-chip>
                   <DocReadFrom :from="r.readFrom" :prices="showsPrices(r)" class="mr-1 mb-1" />
                   <DocArithmetic :mismatches="r.arithmetic" :stock="isStockDocument(r)" :no-total="scanWithoutTotal(r)" />
-                  <div v-for="(w, i) in r.warnings" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ w }}</div>
+                  <div v-for="(w, i) in r.warnings" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ warningText(w, t) }}</div>
                 </td>
               </tr>
               <tr v-if="expandedDocs.has(r.docFileId)">
                 <td v-if="xs" colspan="4" class="py-1">
                   <div v-for="l in r.lines" :key="l.index" class="text-caption mb-1" :class="l.severity === 'error' ? 'text-error' : ''">
                     {{ l.index + 1 }}. {{ l.sourceText }}
-                    <div class="font-weight-medium">{{ $t('files.col.qty') }} {{ l.quantity ?? '—' }} · {{ $t('files.col.price') }} {{ linePrice(r, l) }}</div>
+                    <div class="font-weight-medium">{{ $t('files.col.qty') }} {{ l.quantity ?? '—' }} · {{ $t('files.col.price') }} <DocLinePrice v-bind="linePrice(r, l)" /></div>
                     <div v-if="!l.matched" class="text-warning">{{ l.willCreate ? $t('files.review.willCreate') : $t('docImport.unmatchedN', { n: 1 }) }}</div>
-                    <div v-for="(m, i) in l.messages" :key="i" :class="l.severity === 'error' ? 'text-error' : 'text-warning'">{{ m }}</div>
+                    <div v-for="(m, i) in l.messages" :key="i" :class="l.severity === 'error' ? 'text-error' : 'text-warning'">{{ warningText(m, t) }}</div>
                   </div>
                 </td>
                 <td v-else colspan="7" class="pa-0">
@@ -236,9 +236,9 @@
                         </td>
                         <td class="text-caption text-end">{{ l.quantity ?? '—' }}</td>
                         <!-- A unit price: four decimals, as the document import's own review shows it (`DocImportLines`). -->
-                        <td class="text-caption text-end">{{ linePrice(r, l) }}</td>
+                        <td class="text-caption text-end"><DocLinePrice v-bind="linePrice(r, l)" /></td>
                         <td class="text-caption">
-                          <div v-for="(m, i) in l.messages" :key="i" :class="l.severity === 'error' ? 'text-error' : 'text-warning'">{{ m }}</div>
+                          <div v-for="(m, i) in l.messages" :key="i" :class="l.severity === 'error' ? 'text-error' : 'text-warning'">{{ warningText(m, t) }}</div>
                         </td>
                       </tr>
                     </tbody>
@@ -327,7 +327,7 @@
             </tr></thead>
             <tbody>
               <tr v-for="p in deletePlan.plans" :key="p.docFileId">
-                <td><v-chip size="x-small" label>{{ p.docType }}</v-chip></td>
+                <td><v-chip size="x-small" label>{{ kindText(p.docType, t) }}</v-chip></td>
                 <td class="text-caption">{{ p.docNumber }}</td>
                 <td class="text-caption">{{ p.docDate }}</td>
                 <td class="text-caption">
@@ -455,7 +455,7 @@
 </template>
 
 <script setup lang="ts">
-import { formatDateTime, formatPrice } from 'ui-shared/format'
+import { formatDateTime } from 'ui-shared/format'
 import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
@@ -466,7 +466,9 @@ import { downloadAsSession } from 'ui-shared/composables/useSessionDownload'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAccess } from 'ui-shared/access/useAccess'
 import DocArithmetic from 'ui-shared/components/doc-import/DocArithmetic.vue'
-import { isStockDocument, scanWithoutTotal } from 'ui-shared/composables/useDocImport'
+import DocLinePrice from 'ui-shared/components/doc-import/DocLinePrice.vue'
+import { isStockDocument, opensExpanded, scanWithoutTotal, storedPrice } from 'ui-shared/composables/useDocImport'
+import { kindText, stateText, warningText } from 'ui-shared/composables/docWarningText'
 import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
 import { useAppStore } from '../store/app.store'
@@ -492,11 +494,11 @@ const selected = reactive(new Set<string>())
 const { xs } = useDisplay()
 /** A stock document's price is a cost: shown to a role that sees costs (FR-27.11.D). */
 const seesCosts = computed(() => useAccess().can('products.costs'))
-function linePrice(r: any, l: any): string {
-  if (l.unitPrice == null || (isStockDocument(r) && !seesCosts.value)) return '—'
-  return formatPrice(l.unitPrice, null, { grouping: false })
+function linePrice(r: any, l: any): { price: number | null; stored: number | null } {
+  if (l.unitPrice == null || (isStockDocument(r) && !seesCosts.value)) return { price: null, stored: null }
+  return { price: l.unitPrice, stored: storedPrice(l.storedPrice, l.unitPrice) }
 }
-const showsPrices = (r: any) => (r.lines || []).some((l: any) => linePrice(r, l) !== '—')
+const showsPrices = (r: any) => (r.lines || []).some((l: any) => linePrice(r, l).price != null)
 const expandedDocs = reactive(new Set<string>())
 const busy = ref(false)
 const progress = ref(0)
@@ -504,8 +506,10 @@ const progress = ref(0)
 const jobLabel = ref('')
 const options = reactive({ force: false, adjustStock: true, allowDuplicate: false })
 
-const typeItems = ['invoice', 'cash_register', 'goods_receipt', 'correction', 'transfer_note', 'issue_note', 'store_operations', 'store_availability', 'unknown']
-const statusItems = ['uploaded', 'analyzed', 'committed', 'superseded']
+const typeItems = computed(() => TYPES.map(value => ({ value, title: kindText(value, t) })))
+const statusItems = computed(() => STATUSES.map(value => ({ value, title: stateText(value, t) })))
+const TYPES = ['invoice', 'cash_register', 'goods_receipt', 'correction', 'transfer_note', 'issue_note', 'store_operations', 'store_availability', 'unknown']
+const STATUSES = ['uploaded', 'analyzed', 'committed', 'superseded']
 const headers = [
   { title: '', key: 'select', sortable: false, width: 40 },
   { title: t('files.col.type'), key: 'docType' },
@@ -732,7 +736,7 @@ function openReview(results: any[]) {
   analyzeResults.value.forEach((r) => { if (r.recommended) commitSel.add(r.docFileId) })
   // Anything needing attention opens already expanded — that is the point of the review step. A scan does
   // too: its quantities and prices are what a person has to compare before the commit (#1530).
-  analyzeResults.value.forEach((r) => { if (r.hasBlocking || r.unmatched || r.readFrom === 'scan' || r.readFrom === 'unknown') expandedDocs.add(r.docFileId) })
+  analyzeResults.value.forEach((r) => { if (opensExpanded(r)) expandedDocs.add(r.docFileId) })
   reviewOpen.value = true
 }
 
@@ -885,6 +889,11 @@ onMounted(async () => {
 
 <style scoped>
 /* A phone: what is read before the commit fits without scrolling sideways. */
+/* The table is the width of the phone, whatever a word's length: a wider one cuts the end of every sentence in it. */
+.phone-lines :deep(table) {
+  table-layout: fixed;
+  overflow-wrap: anywhere;
+}
 .phone-lines :deep(td),
 .phone-lines :deep(th) {
   padding-inline: 4px !important;

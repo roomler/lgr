@@ -69,7 +69,7 @@
         :items-per-page="-1"
         hide-default-footer
       >
-        <template #item.docType="{ item }"><v-chip size="x-small" label>{{ item.docType }}</v-chip></template>
+        <template #item.docType="{ item }"><v-chip size="x-small" label>{{ kindText(item.docType, t) }}</v-chip></template>
         <template #item.docDate="{ item }">{{ item.docDate || $t('files.upload.inbox') }}</template>
         <template #item.outcome="{ item }">
           <v-chip size="x-small" :color="outcomeColor(item.outcome)" label>{{ item.outcome }}</v-chip>
@@ -100,8 +100,8 @@
         <v-card-title class="d-flex align-center">
           <span class="text-subtitle-1">{{ $t('files.analyze') }} — {{ current.name }}</span>
           <v-spacer />
-          <v-chip size="small" label class="mr-1">{{ current._analysis?.target }}</v-chip>
-          <v-chip size="small" label>{{ current._analysis?.docKind }}</v-chip>
+          <v-chip size="small" label class="mr-1">{{ kindText(current._analysis?.target, t) }}</v-chip>
+          <v-chip size="small" label>{{ kindText(current._analysis?.docKind, t) }}</v-chip>
         </v-card-title>
         <v-card-text>
           <!-- "Already in the system" is only the whole story when the content also matches. If the
@@ -119,7 +119,7 @@
           <v-alert :type="current._analysis?.arithmetic?.length ? 'error' : 'warning'" v-if="current._analysis?.arithmetic?.length || scanWithoutTotal(current._analysis)" density="compact" variant="tonal" class="mb-1">
             <DocArithmetic :mismatches="current._analysis.arithmetic" :stock="isStockDocument(current._analysis)" :no-total="scanWithoutTotal(current._analysis)" />
           </v-alert>
-          <v-alert v-for="(w, i) in (current._analysis?.warnings || [])" :key="i" type="warning" density="compact" variant="tonal" class="mb-1">{{ w }}</v-alert>
+          <v-alert v-for="(w, i) in (current._analysis?.warnings || [])" :key="i" type="warning" density="compact" variant="tonal" class="mb-1">{{ warningText(w, t) }}</v-alert>
           <v-alert v-if="current._analysis?.error" type="error" density="compact" variant="tonal" class="mb-2">{{ current._analysis.error }}</v-alert>
 
           <v-table density="compact" class="mt-2" :class="{ 'phone-lines': xs }">
@@ -136,7 +136,7 @@
                   <span class="text-caption ml-1">{{ l.product }}</span>
                 </td>
                 <td class="text-right">{{ l.qty }}</td>
-                <td class="text-right">{{ l.price == null ? '—' : formatPrice(l.price, null, { grouping: false }) }}</td>
+                <td class="text-right"><DocLinePrice :price="l.price" :stored="l.stored" /></td>
               </tr>
             </tbody>
           </v-table>
@@ -206,11 +206,12 @@ import { useRouter } from 'vue-router'
 import { useDisplay } from 'vuetify'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
-import { formatPrice } from 'ui-shared/format'
 import { useAccess } from 'ui-shared/access/useAccess'
 import DocArithmetic from 'ui-shared/components/doc-import/DocArithmetic.vue'
+import DocLinePrice from 'ui-shared/components/doc-import/DocLinePrice.vue'
 import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
-import { documentPrice, isStockDocument, readFromHint, scanWithoutTotal } from 'ui-shared/composables/useDocImport'
+import { documentPrice, isStockDocument, readFromHint, scanWithoutTotal, storedPrice } from 'ui-shared/composables/useDocImport'
+import { kindText, warningText } from 'ui-shared/composables/docWarningText'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
 import { useAppStore } from '../store/app.store'
 
@@ -258,7 +259,7 @@ const { xs } = useDisplay()
 const seesCosts = computed(() => useAccess().can('products.costs'))
 
 /** A line of the analysed document, as the review table shows it. */
-interface AnalysisLine { source: string; matched: boolean; product: string; qty: number; price: number | null }
+interface AnalysisLine { source: string; matched: boolean; product: string; qty: number; price: number | null; stored: number | null }
 const analysisLines = computed((): AnalysisLine[] => {
   const a = current.value?._analysis
   if (!a?.mapped?.lines) return []
@@ -271,6 +272,7 @@ const analysisLines = computed((): AnalysisLine[] => {
     product: l.productName || (per[i]?.candidateNew?.name ? `${t('files.reconcile.willCreate')}: ${per[i].candidateNew.name}` : '—'),
     qty: l.quantity,
     price: documentPrice(l, seesCosts.value),
+    stored: storedPrice(l.unitPrice, documentPrice(l, seesCosts.value)),
   }))
 })
 const showsPrices = computed(() => analysisLines.value.some(l => l.price != null))
@@ -404,6 +406,9 @@ async function doUpload() {
 </script>
 
 <style scoped>
+.phone-lines :deep(table) {
+  overflow-wrap: anywhere;
+}
 .phone-lines :deep(td),
 .phone-lines :deep(th) {
   padding-inline: 4px !important;

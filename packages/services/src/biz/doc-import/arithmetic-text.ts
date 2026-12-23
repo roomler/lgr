@@ -6,7 +6,10 @@
  * its own percent sign, and then by the arithmetic to the cent. „Any number left on the row" is not enough: the 10 of
  * М10 is not a 10 % discount, and accepting it hides a misread price.
  */
-interface Token { n: number; at: number; decimals: number; percent: boolean }
+interface Token { n: number; at: number; decimals: number; percent: boolean; currency: boolean }
+
+/** A currency right after a number: „15 лв." is money, a bare „15" may be anything. */
+const CURRENCY = /^\s?(?:€|(?:лв|eur|евро|bgn|ден|mkd)(?!\p{L}))/iu
 
 const near = (a: number, b: number) => Math.abs(a - b) < 0.0005
 
@@ -17,22 +20,26 @@ export function halfDigit(price: number): number {
   return 0.5 * 10 ** -Math.max(2, decimals)
 }
 
-/** The numbers of a text, as printed and with thousands separated by a space joined („1 234.50"). */
+const NUMBER = /\d+(?:[.,]\d+)*/g
+/** The same with the space that separates thousands: „1 234.50" is one number. */
+const SPACED = /\d+(?:[ \u00a0]\d{3}(?!\d)|[.,]\d+)*/g
+
+/** The numbers of a text, as printed and with thousands separated by a space joined. `at` is a place in the text itself. */
 function readings(text: string): Token[][] {
-  const read = (s: string) => [...s.matchAll(/\d+(?:[.,]\d+)*/g)].map((m): Token => {
-    const cut = Math.max(m[0].lastIndexOf('.'), m[0].lastIndexOf(','))
-    const n = cut < 0 ? Number(m[0]) : Number(`${m[0].slice(0, cut).replace(/[.,]/g, '')}.${m[0].slice(cut + 1)}`)
-    return { n, at: m.index, decimals: cut < 0 ? 0 : m[0].length - cut - 1, percent: /^\s?%/.test(s.slice(m.index + m[0].length)) }
+  const read = (re: RegExp) => [...text.matchAll(re)].map((m): Token => {
+    const digits = m[0].replace(/[ \u00a0]/g, ''), end = m.index + m[0].length
+    const cut = Math.max(digits.lastIndexOf('.'), digits.lastIndexOf(','))
+    const n = cut < 0 ? Number(digits) : Number(`${digits.slice(0, cut).replace(/[.,]/g, '')}.${digits.slice(cut + 1)}`)
+    return { n, at: m.index, decimals: cut < 0 ? 0 : digits.length - cut - 1, percent: /^\s?%/.test(text.slice(end, end + 2)), currency: CURRENCY.test(text.slice(end, end + 6)) }
   })
-  const joined = text.replace(/(\d)[ \u00a0](?=\d{3}(?!\d))/g, '$1')
-  return joined === text ? [read(text)] : [read(text), read(joined)]
+  return /\d[ \u00a0]\d{3}(?!\d)/.test(text) ? [read(NUMBER), read(SPACED)] : [read(NUMBER)]
 }
 
 // „ТО" (търговска отстъпка, PlusMinus's own column head) only in capitals: „то" is a word. The Latin letters are what
 // a scan's reader makes of them.
 const TRADE = String.raw`(?<![\p{L}\d])[ТT]\.?\s?[ОO](?![\p{L}\d])\.?`
-const DISCOUNT = String.raw`(?<!\p{L})(?:отстъпк\p{L}*|отст(?!\p{L})\.?|намал(?:ени\p{L}*|(?!\p{L}))\.?|рабат\p{L}*|попуст\p{L}*|discount|disc\.|rabatt?|nachlass)`
-const CHARGE = /(?<!\p{L})(?:транспорт\p{L}*|превоз\p{L}*|доставка|достава|куриер\p{L}*|опаковк\p{L}*|пакување|freight|shipping|transport|delivery|versand\p{L}*|fracht|verpackung)/giu
+const DISCOUNT = String.raw`(?<!\p{L})(?:отстъпк\p{L}*|отст(?!\p{L})\.?|намал(?:ени\p{L}*|(?!\p{L}))\.?|рабат\p{L}*|попуст\p{L}*|discount|disc(?:\.|\s?(?=%))|rabatt?|nachlass)`
+const CHARGE = /(?<!\p{L})(?:транспорт\p{L}*|превоз\p{L}*|доставка|достава|куриер\p{L}*|опаковк\p{L}*|пакување|ек[оo]\s?-?такс\p{L}*|freight|shipping|transport|delivery|versand\p{L}*|fracht|verpackung)/giu
 const ADVANCE = /(?<!\p{L})(?:аванс\p{L}*|аконтаци\p{L}*|капаро|advance|prepaid|prepayment|deposit|anzahlung)/giu
 const DISCOUNTS = [new RegExp(DISCOUNT, 'giu'), new RegExp(TRADE, 'gu')]
 
@@ -44,8 +51,9 @@ const HEADS: Array<[Concept, RegExp]> = [
   ['vatPrice', /цена\s*(?:с|със|вкл\.?|\()\s*ддс|цена\s+со\s+ддв|price\s+(?:incl\.?|including|with)\s+vat|preis\s+inkl\.?\s*(?:mwst|ust)/giu],
   ['discount', DISCOUNTS[0]],
   ['discount', DISCOUNTS[1]],
+  ['value', /gesamt-?preis|(?<!\p{L})g[-.]\s?preis/giu],
   ['price', /(?:ед\.?\s*)?цена(?:\s+без\s+дд[св])?|price|preis/giu],
-  ['value', /(?:стойност|сума|износ|вредност|amount|total|betrag|gesamt)(?:\s+без\s+дд[св])?/giu],
+  ['value', /(?:стойност|(?<!\p{L})ст-ст|сума|(?<!\p{L})общо|износ|вредност|amount|total|betrag|gesamt)(?:\s+без\s+дд[св])?/giu],
   ['vat', /дд[св]|vat|mwst|ust/giu],
   ['qty', /(?<!\p{L})кол(?:ичество|ичина|-во|\.|(?!\p{L}))|qty|quantity|menge/giu],
 ]
@@ -66,6 +74,7 @@ function headsOf(row: string): Heading[] {
 interface Word { text: string; start: number; end: number }
 
 export interface DocumentText {
+  /** A row longer than `LONGEST_ROW` is empty here. */
   rows: string[]
   /** Each row's words, lower case. */
   words: Word[][]
@@ -81,7 +90,10 @@ export interface DocumentText {
 
 const has = (hs: Heading[], ...cs: Concept[]) => hs.some(h => cs.includes(h.concept))
 
-/** A row longer than this is a text without line breaks, not a row of a table: no line is looked for in it. */
+/**
+ * A row longer than this is a text without line breaks, not a row of a table: nothing is looked for in it. No number in it
+ * has a place, and 80 000 spaces after „оп." took 6 s.
+ */
 const LONGEST_ROW = 1000
 
 /** A number by its last three digits before the point and three after it: „1 234.50" is found by its „234.50" too. */
@@ -91,12 +103,11 @@ const wordsOf = (row: string): Word[] => [...row.toLocaleLowerCase('bg').matchAl
 
 /** Read once per document; whatever is asked of it afterwards reads only the rows it needs (1000 lines took 107 s). */
 export function readText(text: string): DocumentText {
-  const rows = text.split('\n')
-  const words = rows.map(r => (r.length > LONGEST_ROW ? [] : wordsOf(r)))
+  const rows = text.split('\n').map(r => (r.length > LONGEST_ROW ? '' : r))
+  const words = rows.map(wordsOf)
   const rowsOf = new Map<number, Set<number>>()
   const tokens = rows.map(r => readings(r)[0])
   tokens.forEach((ts, i) => {
-    if (rows[i].length > LONGEST_ROW) return
     for (const t of ts) {
       const key = keyOf(t.n)
       if (!rowsOf.has(key)) rowsOf.set(key, new Set())
@@ -275,18 +286,29 @@ export function lineExplained(doc: DocumentText, l: PrintedLine, tolerance: numb
   })
 }
 
-/** The numbers printed after a word on its row. */
-function named(rows: string[], word: RegExp): Token[] {
-  return rows.flatMap(row => [...row.matchAll(word)].flatMap(m => readings(row.slice(m.index + m[0].length)).flat()))
+/** The numbers printed after a word on its row. The first such word has all of them: a row is read once, however many it holds. */
+function named(rows: string[], word: RegExp, most = Infinity): Token[] {
+  return rows.flatMap((row) => {
+    word.lastIndex = 0
+    const m = word.exec(row)
+    if (!m) return []
+    const read = readings(row), from = m.index + m[0].length
+    return Math.min(...read.map(ts => ts.length)) > most ? [] : read.flat().filter(t => t.at >= from)
+  })
 }
+
+/** A row of a table holds more figures than this: a product called „Опаковка", with its quantity, price and value. */
+const CHARGE_FIGURES = 2
+/** The amounts tried of each kind, and the nothing: every pair of them with every third is one sum. */
+const AMOUNTS = 20
 
 /** What the text takes off the sum of the lines, or adds to it, before the net: each amount after its own word. */
 export function sumExplained(doc: DocumentText, sum: number, net: number, tolerance: number): boolean {
   const total = Math.abs(sum)
-  const money = (word: RegExp) => named(doc.rows, word).filter(t => !t.percent && t.decimals === 2 && t.n > 0).map(t => t.n)
+  const money = (word: RegExp, most?: number) => named(doc.rows, word, most).filter(t => !t.percent && (t.decimals === 2 || (t.currency && !t.decimals)) && t.n > 0).map(t => t.n)
   const discounts = DISCOUNTS.flatMap(re => named(doc.rows, re)).filter(t => t.n > 0 && (t.percent || t.decimals === 2)).map(t => (t.percent ? (total * t.n) / 100 : t.n))
-  const some = (ns: number[]) => [0, ...new Set(ns)].slice(0, 20)
-  const advances = some(money(ADVANCE)), charges = some(money(CHARGE))
+  const some = (ns: number[]) => [0, ...new Set(ns)].slice(0, AMOUNTS + 1)
+  const advances = some(money(ADVANCE)), charges = some(money(CHARGE, CHARGE_FIGURES))
   return some(discounts).some(d => advances.some(a => charges.some(c => (d || a || c) && Math.abs(total - d - a + c - Math.abs(net)) <= tolerance)))
 }
 

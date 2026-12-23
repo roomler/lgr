@@ -9,7 +9,7 @@ import { createHash } from 'crypto'
 import ExcelJS from 'exceljs'
 import { logger } from '../../logger/logger.js'
 import { ocrExtract } from '../doc-import/ocr-client.js'
-import { detectDocKind } from '../doc-import/detect.js'
+import { detectDocKind, MAX_TEXT } from '../doc-import/detect.js'
 import { runAndDumpCompare } from './compare-snapshot.service.js'
 import { resolveStored, toStored } from './stored-path.js'
 import { mirroredBlobFile, mirrorFileMissing, readsByContent } from '../replication/mirror-blobs.js'
@@ -485,7 +485,7 @@ export async function ocrDocument(orgId: string, userId: string, docFileId: stri
   const newType = refines ? kind : doc.docType
   await assignDateAfterOcr(orgId, docFileId, docDate, newType as DocType)
   const fresh = await DocFile.findOne({ orgId, _id: docFileId })
-  if (fresh) { fresh.extractedText = text.slice(0, 200000); fresh.extractMethod = ext.method; fresh.status = 'extracted'; await fresh.save() }
+  if (fresh) { fresh.extractedText = text.slice(0, MAX_TEXT); fresh.extractMethod = ext.method; fresh.status = 'extracted'; await fresh.save() }
   createAuditEntry({ orgId, userId, action: 'ocr', module: 'files', entityType: 'DocFile', entityId: docFileId, entityName: doc.originalName, changes: [{ field: 'docType', oldValue: doc.docType, newValue: newType }, { field: 'docDate', oldValue: doc.docDate, newValue: docDate }, { field: 'chars', oldValue: null, newValue: text.length }] })
   return { docFile: fresh || doc, skipped: false, method: ext.method, chars: text.length, docKind: kind, docDate }
 }

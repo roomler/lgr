@@ -128,6 +128,12 @@ describe('a right line whose text says why (#1530, the review)', () => {
     ['two discounts, added up', 'Име Кол Цена ТО Отст.% Стойност', 'Болт М10 10 10.00 10 5 85.00', [10, 10, 85]],
     ['packs counted, the price of a piece', 'Име Кол Цена Стойност', 'Болт М10 оп. 50 4 0.10 20.00', [4, 0.1, 20], 'Болт М10 оп. 50'],
     ['a price per pack, „50бр/оп"', 'Име Кол Цена Стойност', 'Болт М10 50бр/оп 200 5.00 20.00', [200, 5, 20], 'Болт М10 50бр/оп'],
+    ['„Общо" as the value’s head', 'Име Кол Цена Отст.% Общо', 'Болт М10 10 10.00 10 90.00', [10, 10, 90]],
+    ['„Ст-ст"', 'Име Кол Цена Отст. Ст-ст', 'Болт М10 10 10.00 10 90.00', [10, 10, 90]],
+    ['„Disc %"', 'Item Qty Price Disc % Amount', 'Болт М10 10 10.00 10 90.00', [10, 10, 90]],
+    ['„E-Preis, G-Preis"', 'Artikel Menge E-Preis Rabatt G-Preis', 'Болт М10 10 10.00 10 90.00', [10, 10, 90]],
+    ['„Einzelpreis, Gesamtpreis"', 'Artikel Menge Einzelpreis Rabatt Gesamtpreis', 'Болт М10 10 10.00 10 90.00', [10, 10, 90]],
+    ['„Einzelpreis, Gesamt"', 'Artikel Menge Einzelpreis Rabatt % Gesamt', 'Болт М10 10 10.00 10 90.00', [10, 10, 90]],
     ['the quantity before the name', 'Кол Име Цена Стойност', '4 Болт М10 25.00 10% 90.00', [4, 25, 90]],
   ]
   for (const [name, head, row, figures, description] of right) {
@@ -146,6 +152,8 @@ describe('a right line whose text says why (#1530, the review)', () => {
     expect(judge(one, { net_total: 105, vat_total: 21, gross_total: 126 }, 'Рабат 10% 10.00\nДоставка 15.00')).toEqual([])
     expect(judge(one, { net_total: 60, vat_total: 12, gross_total: 72 }, 'Приспаднат аванс 40.00')).toEqual([])
     expect(judge(one, { net_total: 100, vat_total: 20, gross_total: 70 }, 'Приспаднат аванс 50.00')).toEqual([])
+    expect(judge(one, { net_total: 115, vat_total: 23, gross_total: 138 }, 'Екотакса 15.00')).toEqual([])
+    for (const text of ['Транспорт 15 лв.', 'Транспорт: 15 €', 'Доставка 15 EUR']) expect({ text, found: judge(one, { net_total: 115, vat_total: 23, gross_total: 138 }, text) }).toEqual({ text, found: [] })
     // The same gaps with another amount after the word, or a date.
     expect(judge(one, { net_total: 115, vat_total: 23, gross_total: 138 }, 'Транспорт 12.00')).toHaveLength(1)
     expect(judge(one, { net_total: 115, vat_total: 23, gross_total: 138 }, 'Дата на доставка: 15.12.2026')).toHaveLength(1)
@@ -208,6 +216,23 @@ describe('a stray number hides nothing (#1530, the review)', () => {
     for (const text of ['Транспорт 15', 'Общо 15.00 транспорт 12.00']) expect({ text, found: off(215, text) }).toEqual({ text, found: ['net'] })
   })
 
+  it('a dropped line whose name holds a word for a charge: its row is a row of the table (#1530, the second review)', () => {
+    const kept = [{ description: 'Болт', quantity: 10, unit_price: 10, total: 100 }]
+    const found = (text: string) => judge(kept, { net_total: 115, vat_total: 23, gross_total: 138 }, text).map(m => m.figure)
+    for (const name of ['Кутия опаковка', 'Куриерски плик', 'Транспортна лента']) {
+      expect({ name, found: found(`Болт 10 10.00 100.00\n${name} 1 15.00 15.00`) }).toEqual({ name, found: ['net'] })
+      expect({ name, found: found(`Болт 10 10.00 100.00\n${name} 3 5.00 15.00`) }).toEqual({ name, found: ['net'] })
+    }
+    // The charge itself, with its rate beside it.
+    expect(found('Болт 10 10.00 100.00\nТранспорт 20% 15.00')).toEqual([])
+  })
+
+  it('a sum is tried with twenty amounts of a kind, and no more', () => {
+    const one = [{ description: 'Болт', quantity: 10, unit_price: 20, total: 200 }]
+    const found = (n: number) => judge(one, { net_total: 180, vat_total: 36, gross_total: 216 }, [...Array.from({ length: n }, (_, i) => `Аванс ${i + 1}.07`), 'Аванс 20.00'].join('\n')).length
+    expect([found(19), found(20)]).toEqual([0, 1])
+  })
+
   it('4000 lines under a discount head: every right one passes, every misread digit is seen', () => {
     const rnd = seeded(1532)
     const pick = <T>(xs: T[]) => xs[Math.floor(rnd() * xs.length)]
@@ -257,6 +282,26 @@ describe('the document’s text is read once, and a line reads only its own rows
       expect(large.runs / 900).toBeLessThan(same ? 400 : 100)
     })
   }
+
+  it('a row is read once, however many words of a discount it holds, and one without an end not at all (#1530)', () => {
+    /** The characters a rule is run over, while a sum that misses is judged. */
+    function read(text: string) {
+      const d = draftOf([{ description: 'Болт', quantity: 10, unit_price: 20, total: 200 }], { net_total: 180, vat_total: 36, gross_total: 216 }), mapped = mappedOf(d)
+      const { matchAll } = String.prototype
+      let chars = 0
+      String.prototype.matchAll = function (this: string, ...a: any[]) { chars += this.length; return (matchAll as any).apply(this, a) } as any
+      try { judgeInvoice(mapped, d, text) } finally { Object.assign(String.prototype, { matchAll }) }
+      return chars
+    }
+    const row = (words: number) => ('ТО 7.07 '.repeat(words)).padEnd(900, '.')
+    expect(read(row(100))).toBe(read(row(1)))
+    expect(read('ТО 7.07 описание на стока '.repeat(8000))).toBeLessThan(1000)
+    // The row under a line: „оп." and spaces without an end.
+    const line = [{ description: 'Болт М10', quantity: 10, unit_price: 10, total: 90 }]
+    const started = performance.now()
+    expect(judge(line, {}, `Болт М10 10 10.00 90.00\nоп.${' '.repeat(80_000)}1`)).toHaveLength(1)
+    expect(performance.now() - started).toBeLessThan(1000)
+  })
 
   it('a document that adds up does not read its text at all', () => {
     const d = draftOf([{ description: 'Болт', quantity: 2, unit_price: 5, total: 10 }])
@@ -351,6 +396,17 @@ describe('a document that charges no VAT, and one read before #918', () => {
   it('a credit note with a line of the other sign stays flagged: its lines would be stored without their signs', () => {
     const note = [{ description: 'Болт', quantity: -10, unit_price: 10, total: -100 }, { description: 'Гайка', quantity: 1, unit_price: 20, total: 20 }]
     expect(judge(note, { net_total: -80, vat_total: -16, gross_total: -96 }, '', 'credit_note').map(m => m.figure)).toEqual(['net'])
+  })
+})
+
+describe('a discount the mapper guessed (#1535)', () => {
+  it('is named with what the lines came to before it, and nothing else is', () => {
+    const d = draftOf([{ description: 'Болт', quantity: 10, unit_price: 10, total: 100 }], { net_total: 95, vat_total: 19, gross_total: 114 })
+    const mapped = { ...mappedOf(d), guessedDiscount: { percent: 5, amount: 5 } }
+    // As the mapper leaves the line: reduced to the net.
+    Object.assign(mapped.lines[0], { unitPrice: 9.5, taxAmount: 19, lineTotal: 114 })
+    expect(judgeInvoice(mapped, d, '')).toEqual([{ figure: 'guessedDiscount', expected: 100, stated: 95, rate: 5 }])
+    expect(judgeInvoice({ ...mapped, guessedDiscount: undefined } as any, d, '')).toEqual([])
   })
 })
 

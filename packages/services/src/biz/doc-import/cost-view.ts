@@ -3,7 +3,9 @@
  * such a document prints are costs, and the sentences about them quote both. The role still learns that the figures do
  * not add up, and which line to look at, so the document stays out of the pre-selection for it as for everybody.
  *
- * Not here, and still sent: our own average cost inside the mapping (`unitCost`), roomler/lgr#1536.
+ * ⚠ Only what #1530 added or put into words is taken out. The mapping keeps every other figure: our own average cost
+ * (`unitCost`) and the value made of it (`totalAmount`), and what a stock receipt sets on the product
+ * (`productUpdate`, `priceTiers`, `candidateNew`): roomler/lgr#1536. The commit books from them.
  */
 import { isMovementKind } from './detect.js'
 import type { ArithmeticMismatch } from './arithmetic.js'
@@ -39,5 +41,7 @@ export function withoutStockFigures<T extends Record<string, any>>(r: T): T {
   }
   if (r.mapped) out.mapped = withoutPrices(r.mapped)
   if (Array.isArray(r.extraMovements)) out.extraMovements = r.extraMovements.map(withoutPrices)
+  // A price list's lines are kept beside the mapping, which then has none.
+  if (Array.isArray(r.priceOnly)) out.priceOnly = withoutPrices({ lines: r.priceOnly }).lines
   return out as T
 }

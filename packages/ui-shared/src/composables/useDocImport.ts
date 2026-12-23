@@ -35,14 +35,14 @@ export const readFromHint = (from: ReadFrom, prices: boolean) => `docImport.read
  * `unchecked` (it could not be judged) and `withheld` (the role sees no costs) hold no figure.
  */
 export interface ArithmeticMismatch {
-  figure: 'line' | 'net' | 'vat' | 'total' | 'noVat' | 'unchecked' | 'withheld'
+  figure: 'line' | 'net' | 'vat' | 'total' | 'noVat' | 'guessedDiscount' | 'unchecked' | 'withheld'
   expected?: number
   stated?: number
   line?: number
   text?: string
   quantity?: number
   unitPrice?: number
-  /** `noVat` only: the rate the lines were read at. */
+  /** `noVat`: the rate the lines were read at. `guessedDiscount`: the percent taken off them, which the document does not state. */
   rate?: number
 }
 
@@ -100,9 +100,16 @@ export function shownMismatches(found: ArithmeticMismatch[] | null | undefined, 
   return found.every(m => m.figure === 'unchecked') ? found : [{ figure: 'withheld' }]
 }
 
-/** The document's own price of a mapped line. `printedPrice` is a stock document's; `unitCost` is never it (#1530). */
-export const documentPrice = (l: { unitPrice?: number | null; printedPrice?: number | null }, seesCosts: boolean): number | null =>
-  l.unitPrice ?? (seesCosts ? l.printedPrice : null) ?? null
+interface PricedLine { unitPrice?: number | null; printedPrice?: number | null }
+
+/** The document's own price of a mapped line: what it prints, else what its value gives. A stock document has only the
+ *  printed one, and that is a cost; `unitCost` is never it (#1530). */
+export const documentPrice = (l: PricedLine, seesCosts: boolean): number | null =>
+  l.unitPrice != null ? l.printedPrice ?? l.unitPrice : (seesCosts ? l.printedPrice : null) ?? null
+
+/** The price the commit stores, where it is not the one the document prints, to the four decimals a screen shows. */
+export const storedPrice = (stored: number | null | undefined, printed: number | null | undefined): number | null =>
+  stored != null && printed != null && stored.toFixed(4) !== printed.toFixed(4) ? stored : null
 
 /** The reader's own arithmetic: `doc.arithmetic` says it, with an allowance for rounding. */
 const ARITHMETIC = /^(line_\d+_arithmetic|lines_sum_net|totals_net_vat_gross)$/
@@ -134,6 +141,17 @@ export const needsReview = (d: AnalyzedDoc): boolean => !!d.arithmetic?.length |
 /** Selected when the review opens: what can be committed. A duplicate, an error figures that do not add up and a scan without a total are left to a person. */
 export const preselectedDocs = (docs: AnalyzedDoc[]): string[] =>
   docs.filter(d => !d.error && !d.duplicate && !d.arithmetic?.length && !scanWithoutTotal(d)).map(d => d.fileId)
+
+/** The extraction step knows which texts came from an image; the analysis is given only the text. */
+export function markScans(docs: AnalyzedDoc[], extracted: Array<Pick<ExtractedFile, 'fileId' | 'method'>>): void {
+  const scans = new Set(extracted.filter(e => e.method === 'tesseract').map(e => e.fileId))
+  for (const d of docs) if (scans.has(d.fileId)) d.readFrom = 'scan'
+}
+
+/** In the Files review: opened with the lines in sight, because a person has to look at them. A scan's quantities and
+ *  prices are what is compared before the commit, and so are those of what may be one. */
+export const opensExpanded = (r: { hasBlocking?: boolean; unmatched?: number; readFrom?: ReadFrom | null }): boolean =>
+  !!r.hasBlocking || !!r.unmatched || r.readFrom === 'scan' || r.readFrom === 'unknown'
 
 /** Opened with the lines in sight: a scan, and figures that do not add up. */
 export const expandedDocs = (docs: AnalyzedDoc[]): string[] =>

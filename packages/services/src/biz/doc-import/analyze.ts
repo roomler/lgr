@@ -7,7 +7,7 @@
  * is opt-in), a user can analyse a folder, look at what it would do, and walk away.
  */
 import { comparedWithTotal, judgeInvoice, judgeStockNote } from './arithmetic.js'
-import { detectDocKind, detectNoteType, isMovementKind } from './detect.js'
+import { detectDocKind, detectNoteType, isMovementKind, MAX_TEXT } from './detect.js'
 import { findDuplicateCashSale, findDuplicateInvoice, findDuplicateMovement } from './dedupe.js'
 import { mapInvoiceExtraction } from './map-invoice.js'
 import { mapCashSaleExport } from './map-cash-sale.js'
@@ -369,7 +369,7 @@ export async function analyzeDocuments(
   for (let i = 0; i < items.length; i++) {
     await onProgress?.(i, items.length, `Analyzing ${items[i].filename || items[i].fileId} (${i + 1}/${items.length})`)
     try {
-      out.push(await analyzeOne(orgId, target, items[i], context, options))
+      out.push(await analyzeOne(orgId, target, { ...items[i], ...(items[i].text ? { text: items[i].text!.slice(0, MAX_TEXT) } : {}) }, context, options))
     } catch (e: any) {
       out.push({
         fileId: items[i].fileId,

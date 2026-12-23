@@ -22,7 +22,7 @@ import type { DocumentExtraction, DraftResult, MappedInvoice, MappedInvoiceLine,
  * sees no costs (`withoutStockFigures`).
  */
 export interface ArithmeticMismatch {
-  figure: 'line' | 'net' | 'vat' | 'total' | 'noVat' | 'unchecked' | 'withheld'
+  figure: 'line' | 'net' | 'vat' | 'total' | 'noVat' | 'guessedDiscount' | 'unchecked' | 'withheld'
   expected?: number
   stated?: number
   /** A line only: its 1-based place among the document's lines, its wording, and what was multiplied. */
@@ -30,7 +30,7 @@ export interface ArithmeticMismatch {
   text?: string
   quantity?: number
   unitPrice?: number
-  /** `noVat` only: the document charges none, and this is the rate its lines were read at. */
+  /** `noVat`: the document charges none, and this is the rate its lines were read at. `guessedDiscount`: the percent taken off. */
   rate?: number
 }
 
@@ -102,6 +102,9 @@ function invoiceMismatches(mapped: MappedInvoice, draft: DraftResult | undefined
   const unsigned = mapped.type === 'credit_note' || mapped.type === 'debit_note'
   const out = ext ? lineMismatches(ext, unsigned, doc) : []
   if (!mapped.lines.length) return out
+  // #1535: the mapper took a discount off the lines that the document does not state. They add up only because of it.
+  const guess = (mapped as { guessedDiscount?: { percent: number; amount: number } }).guessedDiscount
+  if (guess) out.push({ figure: 'guessedDiscount', expected: round2(mapped.subtotal + guess.amount), stated: mapped.subtotal, rate: guess.percent })
 
   const count = mapped.lines.length
   const sum = mapped.lines.reduce((s, l) => s + netOf(l), 0)

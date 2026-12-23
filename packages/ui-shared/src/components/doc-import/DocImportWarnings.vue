@@ -5,7 +5,7 @@
     <DocArithmetic :mismatches="doc.arithmetic" :stock="isStockDocument(doc)" :no-total="scanWithoutTotal(doc)" class="text-body-2 mb-1" />
     <div v-for="(r, i) in rows" :key="i" class="text-body-2 mb-1" :class="r.severity === 'error' ? 'text-error' : 'text-warning'">
       <v-icon :icon="r.severity === 'error' ? 'mdi-close-circle-outline' : 'mdi-alert-outline'" size="x-small" class="mr-1" />
-      {{ r.text }}
+      {{ warningText(r.text, t) }}
     </div>
   </div>
 </template>
@@ -17,12 +17,15 @@
  * checks from the deterministic validator.
  */
 import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { warningText } from '../../composables/docWarningText'
 import { useAccess } from '../../access/useAccess'
 import { docWarnings, documentPrice, isStockDocument, readFromHint, scanWithoutTotal, type AnalyzedDoc } from '../../composables/useDocImport'
 import DocArithmetic from './DocArithmetic.vue'
 import DocReadFrom from './DocReadFrom.vue'
 
 const props = defineProps<{ doc: AnalyzedDoc }>()
+const { t } = useI18n()
 
 /** Does the list under this show a price of the document's own (`DocImportLines`)? The hint names prices only then. */
 const showsPrices = computed(() => (props.doc.mapped?.lines || []).some((l: any) =>

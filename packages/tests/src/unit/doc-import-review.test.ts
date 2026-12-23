@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { MOVEMENT_KINDS } from 'services/biz/doc-import/detect'
+import { analyzeDocuments } from 'services/biz/doc-import/analyze'
+import { MAX_TEXT, MOVEMENT_KINDS } from 'services/biz/doc-import/detect'
 import { comparedWithTotal, storedComparedWithTotal } from 'services/biz/doc-import/arithmetic'
 import { withoutStockFigures } from 'services/biz/doc-import/cost-view'
 import {
-  docWarnings, documentPrice, expandedDocs, isStockDocument, needsReview, preselectedDocs, scanWithoutTotal, shownMismatches,
+  docWarnings, documentPrice, expandedDocs, isStockDocument, markScans, needsReview, opensExpanded, preselectedDocs, scanWithoutTotal,
+  shownMismatches, storedPrice,
   type AnalyzedDoc, type ArithmeticMismatch,
 } from 'ui-shared/composables/useDocImport'
 
@@ -46,6 +48,31 @@ describe('what the import dialog selects and opens', () => {
   it('selects what adds up, and opens a scan and what does not', () => {
     expect(preselectedDocs(docs)).toEqual(['good', 'scan'])
     expect(expandedDocs(docs)).toEqual(['scan', 'wrong', 'unchecked', 'withheld'])
+  })
+})
+
+describe('which documents the screens mark and open', () => {
+  it('the import dialog marks what the extraction read from an image', () => {
+    const docs = [doc({ fileId: 'a' }), doc({ fileId: 'b' })]
+    markScans(docs, [{ fileId: 'a', method: 'tesseract' }, { fileId: 'b', method: 'native' }])
+    expect(docs.map(d => d.readFrom)).toEqual(['scan', undefined])
+  })
+  it('the Files review opens a scan and what may be one, and whatever needs a person', () => {
+    expect([{ readFrom: 'scan' }, { readFrom: 'unknown' }, { hasBlocking: true }, { unmatched: 1 }].map(r => opensExpanded(r as any))).toEqual([true, true, true, true])
+    expect([{ readFrom: 'text' }, { readFrom: null }, {}].map(r => opensExpanded(r as any))).toEqual([false, false, false])
+  })
+  it('a guessed discount is not selected', () => {
+    expect(preselectedDocs([doc({ fileId: 'guess', arithmetic: [{ figure: 'guessedDiscount', expected: 100, stated: 95, rate: 5 }] })])).toEqual([])
+  })
+})
+
+describe('the price beside the paper (#1530)', () => {
+  it('is the printed one, and the stored one is said where a screen shows another', () => {
+    expect(documentPrice({ unitPrice: 0.53, printedPrice: 0.35 }, false)).toBe(0.35)
+    expect(storedPrice(0.53, 0.35)).toBe(0.53)
+    // 3000 × 0.0213 = 64.00: stored as 0.021333, which reads the same.
+    expect(storedPrice(0.021333, 0.0213)).toBeNull()
+    expect(storedPrice(0.53, null)).toBeNull()
   })
 })
 
@@ -125,6 +152,19 @@ describe('a role without costs', () => {
   })
 })
 
+describe('what an analysis is given and what it leaves out (#1530)', () => {
+  it('a text of any length is cut to what the Files app stores', async () => {
+    let cut: unknown[] = []
+    const text = { slice: (...a: unknown[]) => { cut = a; throw new Error('cut') } } as any
+    expect((await analyzeDocuments('org', 'bill', [{ fileId: 'a', filename: 'a.pdf', text }]))[0].error).toBe('cut')
+    expect(cut).toEqual([0, MAX_TEXT])
+  })
+  it('a price list’s printed prices, to a role without costs', () => {
+    const line = { productId: 'p', productName: 'Болт', quantity: 0, unitCost: 3 }
+    expect(withoutStockFigures({ docKind: 'goods_receipt', priceOnly: [{ ...line, printedPrice: 5 }] }).priceOnly).toEqual([line])
+  })
+})
+
 describe('the screens ask these, and nothing of their own', () => {
   const PACKAGES = resolve(import.meta.dir, '..', '..', '..')
   const source = (p: string) => readFileSync(join(PACKAGES, p), 'utf8')
@@ -133,6 +173,8 @@ describe('the screens ask these, and nothing of their own', () => {
   it('the import dialog: its selection, its open rows, its chip', () => {
     expect(dialog).toContain('selectedIds.value = preselectedDocs(docs)')
     expect(dialog).toContain('expanded.value = expandedDocs(docs)')
+    expect(dialog).toContain('markScans(docs, extractedOk.value)')
+    expect(source('web/src/modules/files/views/DocumentsView.vue')).toContain('if (opensExpanded(r)) expandedDocs.add(r.docFileId)')
     expect(dialog).toContain('v-else-if="needsReview(item.doc)"')
     expect(dialog).not.toContain('needs_review')
   })

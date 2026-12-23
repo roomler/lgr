@@ -1,0 +1,64 @@
+/**
+ * #1530: the mappers write their warnings in English and the analysis keeps them so. This table says each in the reader's
+ * language, also those of a document analysed long ago. `unit/doc-warning-text.test.ts` reads the mappers' own source:
+ * a warning without a row here fails it. A text no row knows is shown as it is.
+ */
+type Row = [key: string, re: RegExp]
+
+const N = String.raw`-?[\d.,]+`
+const ROWS: Row[] = [
+  ['direction', /^document is (?<is>outgoing|incoming), this page imports (?:outgoing|incoming) documents$/],
+  ['directionGuess', /^could not confirm the org identity in the text — direction is a guess$/],
+  ['numberNotInName', /^document number (?<number>.+) does not appear in the filename$/],
+  ['numberNotInText', /^document number (?<number>.+) not found in the extracted text$/],
+  ['numberTwice', /^document number (?<number>.+) appears on more than one file in this batch$/],
+  ['orderGroup', /^supplier is not a group on this order$/],
+  ['noRelated', /^the note does not name the document it corrects$/],
+  ['noNumber', /^no document number found$/],
+  ['noNumberStock', /^no document number — the idempotency marker/],
+  ['noLines', /^no line items extracted$/],
+  ['manyContacts', /^(?:partner: )?(?<n>\d+) contacts match „(?<name>.+)" by name and none of them exactly/],
+  ['noPartner', /^the document names „(?<name>.+)" as partner and no contact matches/],
+  ['warehouse', /^warehouse "(?<name>.+)" did not match any of yours — using the selected one$/],
+  ['noWarehouse', /^no warehouse resolved — pick one before importing$/],
+  ['freeText', /^(?<n>\d+) of (?<total>\d+) item\(s\) have no catalog match/],
+  ['notInCatalog', /^(?<n>\d+) item\(s\) are not in the catalog/],
+  ['negativeOut', /^(?<n>\d+) line\(s\) had a negative quantity — booked as a separate \S+ out of the warehouse$/],
+  ['negativeIn', /^(?<n>\d+) line\(s\) had a negative quantity — booked as a separate \S+ into the warehouse$/],
+  ['pricesApplied', /^this document delivers nothing — .*its prices are applied to (?<n>\d+) product\(s\)$/],
+  ['pricesOnly', /^this document delivers nothing — /],
+  ['noQuantity', /^(?<n>\d+) line\(s\) carry no quantity and were left out of the movement$/],
+  ['wrapped', new RegExp(String.raw`^"(?<text>.+)": quantity (?<read>${N}) did not reconcile with the printed value(?: ${N})? — read as (?<quantity>${N}) `)],
+  ['value', new RegExp(String.raw`^"(?<text>.+)": quantity (?<quantity>${N}) × price (?<price>${N}) = (?<expected>${N}) but the document prints (?<stated>${N}) — VERIFY`)],
+  ['valueWithheld', new RegExp(String.raw`^"(?<text>.+)": quantity (?<quantity>${N}) does not give the value the document prints — VERIFY`)],
+  ['period', /^the export covers (?<covers>.+) but you are importing (?<date>.+)$/],
+  // #1535, PR #1539: a discount the document states.
+  ['documentDiscount', /^the document's discount of (?<percent>[\d.]+) % is spread over its lines$/],
+  ['tillOverlap', /^all (?<n>\d+) line\(s\) of this invoice — (?<quantity>\S+) unit\(s\) — are covered by /],
+]
+
+/** Every key of the table: each language file has its sentence under `docImport.warn`. */
+export const WARNING_KEYS = ROWS.flatMap(([key]) => (key === 'direction' ? ['isSale', 'isPurchase'] : [key]))
+
+export function warningKey(warning: string): { key: string; params: Record<string, string> } | null {
+  for (const [key, re] of ROWS) {
+    const m = re.exec(warning)
+    if (m) return { key, params: { ...m.groups } }
+  }
+  return null
+}
+
+/** The warning in the reader's language. `t` is the component's own. */
+export function warningText(warning: string, t: (key: string, params: Record<string, string>) => string): string {
+  const known = warningKey(warning)
+  if (!known) return warning
+  if (known.key !== 'direction') return t(`docImport.warn.${known.key}`, known.params)
+  return t(`docImport.warn.${known.params.is === 'outgoing' ? 'isSale' : 'isPurchase'}`, {})
+}
+
+/** A document's kind or type and its state, as words of the table (`docImport.kind`, `docImport.state`), or as they came. */
+const KINDS = ['invoice', 'credit_note', 'debit_note', 'bill', 'cash_register', 'goods_receipt', 'correction', 'transfer_note', 'issue_note', 'store_operations', 'store_availability', 'unknown', 'sales_invoice', 'cash_sale', 'movement', 'outgoing', 'incoming']
+const STATES = ['uploaded', 'extracted', 'analyzed', 'committed', 'superseded', 'error']
+export const kindText = (kind: string | null | undefined, t: (key: string) => string): string => (kind && KINDS.includes(kind) ? t(`docImport.kind.${kind}`) : kind ?? '')
+export const stateText = (state: string | null | undefined, t: (key: string) => string): string => (state && STATES.includes(state) ? t(`docImport.state.${state}`) : state ?? '')
+export const KIND_KEYS = KINDS, STATE_KEYS = STATES

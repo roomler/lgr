@@ -372,7 +372,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from '../composables/useHttpClient'
-import { expandedDocs, needsReview, preselectedDocs, useDocImport, MAX_IMPORT_FILES, type AnalyzedDoc, type ImportTarget } from '../composables/useDocImport'
+import { expandedDocs, markScans, needsReview, preselectedDocs, useDocImport, MAX_IMPORT_FILES, type AnalyzedDoc, type ImportTarget } from '../composables/useDocImport'
 import ProductPickerDialog from './ProductPickerDialog.vue'
 import DocWarnings from './doc-import/DocImportWarnings.vue'
 import LineReview from './doc-import/DocImportLines.vue'
@@ -581,9 +581,7 @@ async function doAnalyze() {
       // The single-document flow must not invent a counterparty behind the user's back.
       { createMissingContact: props.mode === 'batch' },
     )
-    // The extraction step knows which texts came from an image; the analysis is given only the text.
-    const scans = new Set(extractedOk.value.filter(e => e.method === 'tesseract').map(e => e.fileId))
-    for (const d of docs) if (scans.has(d.fileId)) d.readFrom = 'scan'
+    markScans(docs, extractedOk.value)
     // Preselect everything that can be committed; duplicates, errors and a document whose figures do not
     // add up stay unchecked. That one, and a scan, open with their lines in sight (#1530).
     selectedIds.value = preselectedDocs(docs)
