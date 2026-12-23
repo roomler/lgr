@@ -54,3 +54,19 @@ export function saleInDoubtFilter(now = new Date()): Record<string, unknown> {
     ],
   }
 }
+
+/**
+ * #1583: a sale whose receipt a person printed on the fiscal device by hand, and said so at the settle door (`by-hand.ts`).
+ * LGR did not print it. ⚠ One settled as printed with no number is one too: the door has always asked a sale for its
+ * number, so only a script that wrote what the owner said (2026-12-23) left such.
+ */
+export function printedByHand(doc: any): boolean {
+  const settled = doc?.type === 'cash_sale' ? doc.register?.settled : undefined
+  return !!settled?.printed && (!!settled.byHand || !settled.receiptNumber)
+}
+
+/**
+ * The date and time a storno of this sale cites: those of its receipt (Н-18 чл. 31 ал. 2). LGR prints a receipt as the
+ * sale is rung up, so the sale's own moment is it; one printed by hand came later, and its slip says when.
+ */
+export const receiptMoment = (sale: any): Date => (printedByHand(sale) && sale.register.printedAt) || (sale.createdAt ?? sale.issueDate)

@@ -1,0 +1,119 @@
+/**
+ * #1583: the receipt of a till sale did not come out, and a person printed one on the fiscal device by hand. They say so on
+ * the sale's page, at the settle door and by its right (`POST /cash-register/documents/:id/settle`, `byHand`).
+ *
+ * Nothing prints, no number of LGR's is drawn, and neither money nor stock moves: the sale stands as it did, and only what
+ * is known of its receipt changes. What was known before stays on the audit trail (`receipt_by_hand`).
+ *
+ * ⚠ Only a sale that stands `failed`: proved not printed by LGR, and nobody at it. One still `pending` prints by its own
+ * retry, one in doubt is settled by looking at the device, and one that printed is never written over. The claim asks all
+ * of it again in one atomic update, so of a print, a storno and two people one goes through and the others hear why.
+ *
+ * The number off the slip may be left out: a storno then has nothing to cite and is refused (`saleNumberMissing`) until it
+ * is added at the same door. With it come the slip's date and time, which a storno cites beside it (Н-18 чл. 31 ал. 2).
+ */
+import { Invoice } from 'db/models'
+import { BULGARIAN_TIME_ZONE, localDayOf } from '../local-day.js'
+import { LEASE_MS } from '../hot-path-key.js'
+import { slipMoment } from './foreign-receipt.js'
+import { printedByHand, saleInDoubt } from './in-doubt.js'
+import { atWork, creditedByInvoice } from './print-later.js'
+import { RegisterRefusal, originOf, stornoClaimed } from './register.service.js'
+import { neverSent, sameAttempt } from './unsent-sale.js'
+
+/** Why a sale cannot be said to have its receipt printed by hand. */
+export type NotByHand = 'already' | 'printed' | 'reversed' | 'at_work' | 'in_doubt' | 'no_fiscal_receipt'
+
+const MESSAGES: Record<NotByHand, string> = {
+  already: 'It is on record already that the receipt of this sale was printed by hand on the fiscal device. Nothing was changed.',
+  printed: 'The receipt of this sale is printed. Nothing was changed.',
+  reversed: 'This sale was reversed, or is being reversed. Nothing was changed.',
+  at_work: 'The receipt of this sale is being printed, or still waits to be sent to the fiscal printer. Nothing was changed.',
+  in_doubt: 'It is not known whether LGR printed the receipt of this sale. Nothing was changed. Look at the fiscal device, then settle it on this page.',
+  no_fiscal_receipt: 'No fiscal receipt was to print for this document. Nothing was changed.',
+}
+
+/** The refusal, by its reason. */
+export const notByHand = (why: NotByHand) => new RegisterRefusal(409, { code: 'receipt_not_by_hand', why, message: MESSAGES[why] })
+
+/** Why this sale takes no such word as it stands, or null when it does. The page offers it by the same answer. */
+export function whyNotByHand(doc: any): NotByHand | null {
+  const reg = doc?.register
+  if (doc?.type !== 'cash_sale' || !reg?.isFiscal || reg.legacy || reg.fiscal?.mode === 'text' || originOf(doc) === 'import') return 'no_fiscal_receipt'
+  if (doc.status !== 'paid' || stornoClaimed(doc) || reg.stornoedBy?.length || reg.refundClaims?.length) return 'reversed'
+  if (printedByHand(doc)) return 'already'
+  const state = reg.fiscal?.state
+  if (state === 'printed') return 'printed'
+  if (atWork(doc) || neverSent(doc)) return 'at_work'
+  if (saleInDoubt(doc) || reg.fiscal?.inDoubt) return 'in_doubt'
+  if (state === 'pending') return 'at_work'
+  return state === 'failed' ? null : 'no_fiscal_receipt'
+}
+
+/** A storno of a sale whose receipt has no number on record: nothing to cite, until a person adds it off the slip. */
+export const saleNumberMissing = (sale: any) => ({
+  code: 'sale_number_missing',
+  receipt: { id: String(sale._id), number: sale.invoiceNumber },
+  message: `The receipt of sale ${sale.invoiceNumber} has no number on record, and a storno cites that number. Nothing was reversed. Add the number off the slip on the sale's page, then storno it.`,
+})
+
+/** A device's clock may run a little ahead of the server's. */
+const CLOCKS_APART_MS = 10 * 60_000
+
+/** The date and time off the slip of this sale's receipt. Not in the future, and not of a day before the sale. */
+export function momentOffSlip(doc: any, typed: string | undefined): Date {
+  const at = slipMoment(String(typed ?? ''))
+  const day = (d: Date) => localDayOf(d, BULGARIAN_TIME_ZONE)
+  if (!at || at.getTime() > Date.now() + CLOCKS_APART_MS || day(at) < day(new Date(doc.createdAt ?? doc.issueDate))) {
+    throw new RegisterRefusal(422, {
+      code: 'receipt_moment_required',
+      message: 'With the receipt\'s number come the date and time on its slip, because a storno cites them. They are not in the future, and not of a day before the sale.',
+    })
+  }
+  return at
+}
+
+/** What a person typed off the slip, checked. Nothing, when they left the number out. */
+export interface OffTheSlip { number: string; at: Date; confirmedOver?: string }
+
+/** The claim: the sale as it was read, still `failed` with nobody at it and nothing of it reversed. Null: it lost. */
+async function claim(orgId: string, doc: any, by: string, slip: OffTheSlip | undefined): Promise<any | null> {
+  const now = new Date()
+  const Id = Invoice.base.Types.ObjectId
+  return Invoice.findOneAndUpdate(
+    {
+      _id: doc._id, orgId: new Id(orgId), type: 'cash_sale', status: 'paid', 'register.isFiscal': true,
+      'register.fiscal.state': 'failed', 'register.fiscal.mode': { $ne: 'text' }, 'register.fiscal.inDoubt': { $ne: true }, ...sameAttempt(doc),
+      'register.stornoState': { $nin: ['full', 'partial'] }, 'register.stornoedBy.0': { $exists: false }, 'register.refundClaims.0': { $exists: false },
+      $or: [{ leaseUntil: null }, { leaseUntil: { $lt: now } }],
+    },
+    {
+      $set: {
+        'register.settled': {
+          printed: true, byHand: true, by: new Id(by), at: now,
+          ...(slip ? { receiptNumber: slip.number } : {}), ...(slip?.confirmedOver ? { confirmedOver: slip.confirmedOver } : {}),
+        },
+        'register.fiscal.state': 'printed',
+        ...(slip ? { 'register.fiscal.receiptNo': slip.number, 'register.fiscalReceiptNumber': slip.number, 'register.fiscal.printedAt': slip.at, 'register.printedAt': slip.at } : {}),
+        // One whose request died after its print was given up: whoever says this finishes it, as a settle does.
+        ...(doc.completedAt ? {} : { leaseUntil: new Date(now.getTime() + LEASE_MS) }),
+      },
+      $unset: { 'register.receiptError': 1, 'register.fiscal.error': 1 },
+    },
+    { new: true },
+  ).lean().exec()
+}
+
+/** Whether this sale takes the word: asked before anything typed is looked at, so a person hears first what matters most. */
+export async function assertByHand(orgId: string, doc: any): Promise<void> {
+  const why = whyNotByHand(doc) ?? (await creditedByInvoice(orgId, doc) ? 'reversed' : null)
+  if (why) throw notByHand(why)
+}
+
+/** Writes what the person said. Throws why, when the sale changed since it was read. */
+export async function writeByHand(orgId: string, doc: any, by: string, slip: OffTheSlip | undefined): Promise<any> {
+  const claimed = await claim(orgId, doc, by, slip)
+  if (claimed) return claimed
+  const now: any = await Invoice.findOne({ _id: doc._id, orgId: new Invoice.base.Types.ObjectId(orgId) }).lean().exec()
+  throw notByHand(whyNotByHand(now) ?? 'at_work')
+}

@@ -1474,3 +1474,23 @@ Found by the review of #1557, on the simulator. Nobody saw it in production.
 - `cash-register-till.ts` was at its 1000 lines: the slip's text is in `cash-register-slip.ts`.
 - Tests: `integration/print-taken-by-another.flow.test.ts`, with one test for each of five rules of #1553 that could be taken
   out with every test green.
+
+### A receipt a person printed on the device by hand (2026-12-23, #1583)
+
+LGR could not print a sale's receipt, and the shop printed one on the device itself. Nothing on the page could say so: the
+settle door takes a receipt nothing can prove, and this one is proved not printed by LGR. The sale read "no receipt" for ever.
+
+- ⚠ **A receipt a person printed on the device by hand is said, never guessed, and only of a sale that stands `failed`** (#1583,
+  `by-hand.ts`, the settle door with `byHand`): the claim asks all of it again in one write, prints nothing, and moves no money
+  and no stock. A reader tells it from LGR's own by `printedByHand`, never by `fiscal.state`, which is `printed` for both.
+- ⚠ **Of such a receipt a storno cites the slip's own number, date and time** (#1583, `receiptMoment`), never the sale's: the
+  two may be hours apart. A sale that stands printed with no number is refused its storno before the claim
+  (409 `sale_number_missing`), and takes the number at the settle door, with the slip's moment when a person printed it.
+- The page offers it beside "Print the receipt", and on a sale whose print was tried and failed, to whoever may settle
+  (`cash-sales.settle`). It asks for the number, the date and the time on the slip, and asks once more before it writes. The
+  number may wait: the page says that the sale cannot be stornoed without it. The device is asked only to check a number.
+- What was known before is on the trail under a name of its own, `receipt_by_hand`, with why LGR's print failed. The page, the
+  list and the daily report say "printed by hand" and never "printed" alone.
+- A sale LGR printed whose device gave no number takes one at the same door. Until now only a payment's receipt did.
+- Two people, a print later and a storno at the same moment: one goes through, the others read why (`receipt_not_by_hand`).
+- Tests: `integration/printed-by-hand.flow.test.ts`, `e2e/tests/printed-by-hand.spec.ts`.

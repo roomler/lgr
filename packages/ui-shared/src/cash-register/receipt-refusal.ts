@@ -90,6 +90,16 @@ const Z_OWED_KEYS: Record<string, string> = {
   away: 'cashRegister.receipt.zOwedAway',
 }
 
+/** #1583: why a sale does not take that its receipt was printed by hand, by the refusal's `why`. */
+const NOT_BY_HAND_KEYS: Record<string, string> = {
+  already: 'cashRegister.byHand.refused.already',
+  printed: 'cashRegister.byHand.refused.printed',
+  reversed: 'cashRegister.byHand.refused.reversed',
+  at_work: 'cashRegister.byHand.refused.atWork',
+  in_doubt: 'cashRegister.byHand.refused.inDoubt',
+  no_fiscal_receipt: 'cashRegister.byHand.refused.noFiscalReceipt',
+}
+
 /** A refusal's message key, or null when it is none of the receipt's and the server's text will do. */
 export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; why?: string; waits?: boolean; note?: boolean; zOnDevice?: boolean; gateOff?: boolean; elsewhere?: boolean; owedZ?: boolean; receipts?: unknown[]; waiting?: unknown[] } | null | undefined): string | null {
   switch (data?.code) {
@@ -130,6 +140,10 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'receipt_session_closed': return 'cashRegister.receipt.printSessionClosed'
     case 'receipt_not_yours': return 'cashRegister.receipt.printNotYours'
     case 'session_closing': return 'cashRegister.receipt.sessionClosing'
+    case 'receipt_not_by_hand': return NOT_BY_HAND_KEYS[String(data.why)] ?? null
+    case 'receipt_moment_required': return 'cashRegister.byHand.refused.moment'
+    case 'receipt_number_unchecked': return 'cashRegister.byHand.refused.unchecked'
+    case 'sale_number_missing': return 'cashRegister.byHand.refused.stornoNeedsNumber'
     case 'receipt_number_required': return 'cashRegister.receipt.numberRequired'
     case 'receipt_number_taken': return 'cashRegister.receipt.numberTaken'
     case 'receipt_number_off_device': return 'cashRegister.receipt.numberOffDevice'

@@ -16,7 +16,8 @@
 import { Contact, Invoice, POSSession, StockMovement, User, Warehouse } from 'db/models'
 import { localDayWindow, BULGARIAN_TIME_ZONE } from '../local-day.js'
 import { LEASE_MS } from '../hot-path-key.js'
-import { saleInDoubt } from './in-doubt.js'
+import { whyNotByHand } from './by-hand.js'
+import { printedByHand, saleInDoubt } from './in-doubt.js'
 import { neverSent } from './unsent-sale.js'
 import { atWork, withoutReceipt } from './print-later.js'
 import { isPendingNumber } from './pending-number.js'
@@ -110,6 +111,10 @@ export interface JournalRow {
     numberTyped?: boolean
     /** A fiscal receipt that stands printed with no number from the device: a person can bring it off the slip. */
     numberMissing?: boolean
+    /** #1583: a person printed its receipt on the device by hand and said so: LGR did not print it. */
+    byHand?: boolean
+    /** #1583: its receipt did not print, so whoever may settle can say that it was printed by hand. */
+    failedReceipt?: boolean
     /** #1553: a sale nothing was ever sent of to the printer: no receipt, and nobody has to look at the device. */
     notSent?: boolean
     /** #1553: its session is open, so its receipt can be printed: by this cashier, whose session it is, or who may settle. */
@@ -293,7 +298,9 @@ function fromDocument(doc: any, moved: Set<string>): JournalRow {
       // #1553: proved, so nobody is asked: no receipt, nothing was sent.
       ...(withoutReceipt(doc) && !atWork(doc) ? { notSent: true } : {}),
       ...(reg.settled?.receiptNumber ? { numberTyped: true } : {}),
-      ...(doc.type === PAYMENT_RECEIPT && reg.fiscal?.mode !== 'text' && reg.fiscal?.state === 'printed' && !reg.fiscalReceiptNumber ? { numberMissing: true } : {}),
+      ...((doc.type === PAYMENT_RECEIPT || (doc.type === 'cash_sale' && reg.isFiscal)) && reg.fiscal?.mode !== 'text' && reg.fiscal?.state === 'printed' && !reg.fiscalReceiptNumber ? { numberMissing: true } : {}),
+      ...(printedByHand(doc) ? { byHand: true } : {}),
+      ...(whyNotByHand(doc) === null ? { failedReceipt: true } : {}),
     },
     stock: reg.stockError ? 'error' : moved.has(id) || reg.movementId ? 'moved' : 'none',
     ...(doc.reference ? { reference: doc.reference } : {}),

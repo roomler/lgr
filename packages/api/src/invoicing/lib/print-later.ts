@@ -6,7 +6,9 @@
 import { Invoice, POSSession, User } from 'db/models'
 import { can } from 'services/biz/access/evaluate'
 import { createAuditEntry } from 'services/biz/audit-log.service'
-import { atWork, printUnsent, resumeUnsent, withoutReceipt } from 'services/biz/cash-register/print-later'
+import { notByHand } from 'services/biz/cash-register/by-hand'
+import { printedByHand } from 'services/biz/cash-register/in-doubt'
+import { atWork, creditedByInvoice, printUnsent, resumeUnsent, withoutReceipt } from 'services/biz/cash-register/print-later'
 import { notNow } from 'services/biz/cash-register/unsent-sale'
 import { RegisterRefusal, SESSION_CLOSING, originOf, type RegisterContext, type RegisterUser } from 'services/biz/cash-register/register.service'
 import { syncOrderForInvoice } from 'services/biz/reservation.service'
@@ -29,13 +31,6 @@ async function sellerOf(orgId: string, doc: any): Promise<RegisterUser> {
   return { id, firstName: u?.firstName, lastName: u?.lastName, operatorCode: doc.register?.operatorCode ?? u?.operatorCode }
 }
 
-/** Its invoice was credited, so what the receipt would say was sold has been given back. */
-async function creditedByInvoice(orgId: string, doc: any): Promise<boolean> {
-  const live = { orgId, status: { $nin: ['voided', 'cancelled'] } }
-  const invoices = await Invoice.find({ ...live, 'cashSaleRef.cashSaleId': doc._id }, { _id: 1 }).lean().exec()
-  return !!(await Invoice.exists({ ...live, type: 'credit_note', relatedInvoiceId: { $in: [doc._id, ...invoices.map((i: any) => i._id)] } }).exec())
-}
-
 /** Prints it, and answers the sale as it stands: printed, or with what the device said. Null: no such sale. Throws `RegisterRefusal`. */
 export async function printReceiptLater(orgId: string, user: any, id: string): Promise<any | null> {
   const read = (): Promise<any> => Invoice.findOne({ _id: id, orgId, type: 'cash_sale' }).lean().exec()
@@ -47,6 +42,7 @@ export async function printReceiptLater(orgId: string, user: any, id: string): P
   if (!(session && String(session.cashierId) === String(user.id)) && !can(user, 'cash-sales.settle')) {
     throw new RegisterRefusal(403, { code: 'receipt_not_yours', message: 'Printing the receipt of another session requires manager or admin authorization' })
   }
+  if (printedByHand(doc)) throw notByHand('already')
   if (!withoutReceipt(doc) || await creditedByInvoice(orgId, doc)) throw new RegisterRefusal(409, NOT_WAITING)
   if (session?.status !== 'open') throw new RegisterRefusal(409, { ...(session?.status === 'closing_control' ? SESSION_CLOSING : SESSION_OVER) })
 
@@ -89,7 +85,9 @@ export async function printReceiptLater(orgId: string, user: any, id: string): P
   }
   const now = out.doc
   if (!out.ran) {
-    // The other press of two: the receipt is out, and this one says so without having printed.
+    // The other press of two: the receipt is out, and this one says so without having printed. Or a person said meanwhile
+    // that they printed it by hand (#1583), which is not "printed" to whoever pressed.
+    if (printedByHand(now)) throw notByHand('already')
     if (now?.register?.fiscal?.state !== 'printed') throw new RegisterRefusal(409, NOT_WAITING)
     return now
   }

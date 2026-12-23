@@ -778,12 +778,12 @@ async function takeFromCited(doc: any): Promise<RegisterRefusal | null> {
     ])
     return exceedsReceipts(fittingAmount(note, stornos.filter((s: any) => String(s._id) !== String(doc._id)), now ? [now] : [], Number(doc.total) || 0))
   }
-  const claimed: any = await Invoice.findOne({ _id: cited._id, orgId: doc.orgId }, { type: 1, 'register.fiscalReceiptNumber': 1, 'register.foreignReceipt': 1 }).lean().exec()
+  const claimed: any = await Invoice.findOne({ _id: cited._id, orgId: doc.orgId }, { type: 1, 'register.fiscalReceiptNumber': 1, 'register.printedAt': 1, 'register.foreignReceipt': 1 }).lean().exec()
   // #1248: a receipt a person brought is corrected until a claim stands; one corrected since the door read it never prints.
   const moved = citationMoved(doc, claimed)
   if (moved) { await giveBackCited(doc); return moved }
-  const number = claimed?.register?.fiscalReceiptNumber
-  if (number && number !== doc.register.storno.originalReceiptNumber) await setRegister(doc._id, { 'storno.originalReceiptNumber': number })
+  const { fiscalReceiptNumber: number, printedAt: at } = claimed?.register ?? {}
+  if (number && (number !== doc.register.storno.originalReceiptNumber || (at && +at !== +doc.register.storno.originalDate))) await setRegister(doc._id, { 'storno.originalReceiptNumber': number, ...(at ? { 'storno.originalDate': at } : {}) })
   return null
 }
 
@@ -793,7 +793,7 @@ async function giveBackCited(doc: any): Promise<void> {
 
 /** Why what stands behind this note has nothing to cite, here or on any other device. */
 export function whyNoCitation(backing: RefundBacking): NoCitation {
-  const numberless = backing.cited.filter(r => r.type === PAYMENT_RECEIPT && !isTextReceipt(r) && !hasReceiptNumber(r))
+  const numberless = backing.cited.filter(r => (r.type === PAYMENT_RECEIPT || r.type === 'cash_sale') && !isTextReceipt(r) && !hasReceiptNumber(r))
   if (numberless.length) return { reason: 'no_number', receipt: numberless[numberless.length - 1] }
   if (backing.cited.length || backing.uncitable.length) return { reason: 'other_kind' }
   return whyNoReceipt(backing.invoice)

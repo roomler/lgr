@@ -75,6 +75,8 @@ export interface DigestStrings {
   noReceiptHint: string
   receiptInDoubt: string
   receiptInDoubtHint: string
+  receiptByHand: string
+  receiptByHandHint: string
   noNumberYet: string
   undocumented: string
   undocumentedHint: string
@@ -169,6 +171,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     stock: 'Stock at or below zero', stockEmpty: 'no products at or below zero', warehouse: 'Warehouse',
     corrections: 'Corrections and write-offs', correction: 'Correction', writeOff: 'Write-off', manualCorrection: 'Manual correction', lines: 'lines',
     noReceipt: 'Sales without a receipt', noReceiptHint: 'Nothing printed for these sales. A receipt can be printed only while the sale\'s session is open.',
+    receiptByHand: 'Sales whose receipt was printed by hand', receiptByHandHint: 'LGR could not print these receipts. A person printed them on the fiscal device and noted it.',
     receiptInDoubt: 'Sales whose receipt is in doubt', receiptInDoubtHint: 'They may have printed. Check the printer, then settle each one on its page in Cash Register Sales.', noNumberYet: 'no number yet',
     undocumented: 'Sales without a stock document', undocumentedHint: 'Issued sales whose lines name a product and warehouse but moved no stock.',
     importedNote: 'imported (intentionally without a movement)',
@@ -238,6 +241,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     stock: 'Наличности на или под нула', stockEmpty: 'няма артикули на или под нула', warehouse: 'Склад',
     corrections: 'Корекции и отписвания', correction: 'Корекция', writeOff: 'Отписване', manualCorrection: 'Ръчна корекция', lines: 'реда',
     noReceipt: 'Продажби без касов бон', noReceiptHint: 'За тези продажби не е отпечатан бон. Бон може да се отпечата само докато сесията на продажбата е отворена.',
+    receiptByHand: 'Продажби с бон, отпечатан ръчно', receiptByHandHint: 'LGR не успя да отпечата тези бонове. Отпечатани са ръчно на фискалното устройство и това е отбелязано.',
     receiptInDoubt: 'Продажби със съмнителен бон', receiptInDoubtHint: 'Бонът може да е отпечатан. Проверете принтера и отразете всяка на страницата ѝ в „Касови продажби“.', noNumberYet: 'още няма номер',
     undocumented: 'Продажби без складов документ', undocumentedHint: 'Издадени продажби с артикул и склад по редовете, но без движение на стока.',
     importedNote: 'импортирана (умишлено без движение)',
@@ -307,6 +311,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     stock: 'Bestand auf oder unter null', stockEmpty: 'keine Artikel auf oder unter null', warehouse: 'Lager',
     corrections: 'Korrekturen und Abschreibungen', correction: 'Korrektur', writeOff: 'Abschreibung', manualCorrection: 'Manuelle Korrektur', lines: 'Zeilen',
     noReceipt: 'Verkäufe ohne Beleg', noReceiptHint: 'Für diese Verkäufe wurde kein Beleg gedruckt. Ein Beleg lässt sich nur drucken, solange die Kassensitzung des Verkaufs offen ist.',
+    receiptByHand: 'Verkäufe mit von Hand gedrucktem Beleg', receiptByHandHint: 'LGR konnte diese Belege nicht drucken. Sie wurden von Hand am Fiskalgerät gedruckt und so vermerkt.',
     receiptInDoubt: 'Verkäufe mit ungeklärtem Beleg', receiptInDoubtHint: 'Der Beleg könnte gedruckt sein. Prüfen Sie den Drucker und klären Sie jeden Verkauf auf seiner Seite unter Kassenverkäufe.', noNumberYet: 'noch keine Nummer',
     undocumented: 'Verkäufe ohne Lagerbeleg', undocumentedHint: 'Ausgestellte Verkäufe mit Artikel und Lager in den Positionen, aber ohne Lagerbewegung.',
     importedNote: 'importiert (bewusst ohne Bewegung)',
@@ -376,6 +381,7 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     stock: 'Залихи на или под нула', stockEmpty: 'нема артикли на или под нула', warehouse: 'Склад',
     corrections: 'Корекции и отписи', correction: 'Корекција', writeOff: 'Отпис', manualCorrection: 'Рачна корекција', lines: 'редови',
     noReceipt: 'Продажби без фискална сметка', noReceiptHint: 'За овие продажби не е отпечатена сметка. Сметка може да се отпечати само додека сесијата на продажбата е отворена.',
+    receiptByHand: 'Продажби со рачно испечатена сметка', receiptByHandHint: 'LGR не успеа да ги испечати овие сметки. Испечатени се рачно на фискалниот уред и тоа е забележано.',
     receiptInDoubt: 'Продажби со неизвесна сметка', receiptInDoubtHint: 'Сметката можеби е отпечатена. Проверете го печатачот и решете ја секоја на нејзината страница во касовите продажби.', noNumberYet: 'сè уште нема број',
     undocumented: 'Продажби без складишен документ', undocumentedHint: 'Издадени продажби со артикл и склад во ставките, но без движење на стока.',
     importedNote: 'импортирана (намерно без движење)',
@@ -892,6 +898,7 @@ export function renderDigestHtml(data: DailyDigestData): string {
       ].join('\n')
       : '')
     return list(L.noReceipt, L.noReceiptHint, v.rows, v.more) + list(L.receiptInDoubt, L.receiptInDoubtHint, v.inDoubt, v.inDoubtMore)
+      + list(L.receiptByHand, L.receiptByHandHint, v.byHand ?? [], v.byHandMore ?? 0)
   }))
 
   out.push(guard(data.undocumentedSales, L, u => {

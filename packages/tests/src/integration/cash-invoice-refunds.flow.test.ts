@@ -2285,14 +2285,16 @@ describe('what backs a refund, in doubt: a person settles it, and it holds what 
       expect((await w.call('GET', `/cash-register/documents/${inv.receipt._id}`)).json.row.fiscal.numberMissing).toBeUndefined()
     })
 
-    it('a sale settled printed already needs one, so none of this is a sale\'s', async () => {
+    it('a sale that stands printed with none takes one too (#1583, which ended "none of this is a sale\'s")', async () => {
       const w = await tillWorld(app)
       const sold = await w.sell(1)
       const id = String(sold.json.transaction.id)
+      const number = String(sold.json.transaction.fiscalReceiptNumber)
       await Invoice.updateOne({ _id: id }, { $unset: { 'register.fiscalReceiptNumber': 1, 'register.fiscal.receiptNo': 1 } })
 
-      expect((await settle(w, id, true, undefined, '77')).json.code).toBe('receipt_not_in_doubt')
-      expect((await w.call('GET', `/cash-register/documents/${id}`)).json.row.fiscal.numberMissing).toBeUndefined()
+      expect((await w.call('GET', `/cash-register/documents/${id}`)).json.row.fiscal.numberMissing).toBe(true)
+      expect((await settle(w, id, true, undefined, number)).status).toBe(200)
+      expect((await w.call('GET', `/cash-register/documents/${id}`)).json.row.fiscal).toMatchObject({ receiptNumber: number })
     })
 
     it('a text receipt has no number to bring, and a receipt on the device\'s word has one already', async () => {
@@ -3518,6 +3520,27 @@ describe('an invoice issued for a till sale (R0): the refund cites the sale\'s o
     const [storno] = await stornosOf(note.id)
     expect(String(storno.register.storno.originalId)).toBe(inv.saleId)
     expect(leftByRate(await fresh(inv.saleId)).get(20)).toBe(3600)
+  })
+
+  it('#1583: printed by hand: with no number the refund says so, and with one it cites the slip, its time too', async () => {
+    const w = await tillWorld(app)
+    const inv = await invoicedSale(w)
+    const at = new Date(Date.now() - 3 * 3_600_000)
+    const byHand = (more: any) => Invoice.collection.updateOne({ _id: inv.sale._id }, {
+      $set: { 'register.settled': { printed: true, byHand: true, by: w.user._id, at: new Date(), ...more.settled }, ...more.set },
+      ...(more.unset ? { $unset: more.unset } : {}),
+    })
+    const number = inv.sale.register.fiscalReceiptNumber
+    await byHand({ unset: { 'register.fiscalReceiptNumber': 1, 'register.fiscal.receiptNo': 1 } })
+    const note = await issuedNote(w, inv, { quantity: 1 })
+    const refused = await pay(w, note.id, 12)
+    expect([refused.status >= 400, (await stornosOf(note.id)).length, w.sim!.receipts.filter(r => r.kind === 'storno').length]).toEqual([true, 0, 0])
+    expect(JSON.stringify(refused.json)).toContain(inv.sale.invoiceNumber)
+
+    await byHand({ settled: { receiptNumber: number }, set: { 'register.fiscalReceiptNumber': number, 'register.printedAt': at } })
+    expect((await pay(w, note.id, 12)).status).toBe(200)
+    const [storno] = await stornosOf(note.id)
+    expect([storno.register.storno.originalReceiptNumber, +storno.register.storno.originalDate]).toEqual([number, +at])
   })
 
   it('at issue too, and beyond what the invoice took: 422', async () => {

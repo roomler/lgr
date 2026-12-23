@@ -47,7 +47,7 @@ import { CLAIMED_SALE_LINES, CLAIMED_SALE_UNIT_PRICE, EFFECTIVE_DATE, LINE_DOCUM
 import { INVOICING_SEQUENCE_KEYS, closedSeriesOf, resolveDefPrefix } from '../sequence-registry.js'
 import { NOT_INVOICE_FOR_CASH_SALE, NOT_PAYMENT_RECEIPT, NOT_UNPROVED_STORNO, printsHere } from '../sale-counting.js'
 import { UNPROVED_STORNO_STATES } from '../cash-register/counting.js'
-import { saleInDoubt } from '../cash-register/in-doubt.js'
+import { printedByHand, saleInDoubt } from '../cash-register/in-doubt.js'
 import { isPendingNumber } from '../cash-register/pending-number.js'
 import { atWork, withoutReceipt } from '../cash-register/print-later.js'
 import {
@@ -553,13 +553,15 @@ async function buildCorrections(orgId: string, date: string, zone: string): Prom
 
 /**
  * The day's sales whose receipt did not print, and apart from them those nothing can prove. A sale that was to print
- * nothing (`none`: a shop without a printer, an imported day) is neither, nor one reversed whole.
+ * nothing (`none`: a shop without a printer, an imported day) is neither, nor one reversed whole. #1583: those printed by
+ * hand on the device stand apart from both.
  */
 async function buildReceipts(orgId: string, date: string, zone: string): Promise<DigestReceipts> {
   const docs: any[] = await Invoice.find(
     {
       orgId: oid(orgId), type: 'cash_sale', status: 'paid', 'register.legacy': { $exists: false }, 'register.stornoState': { $ne: 'full' },
-      'register.fiscal.state': { $in: ['pending', 'failed', 'unknown'] },
+      // #1583: and a printed one a person settled, of which `printedByHand` picks those printed by hand.
+      $or: [{ 'register.fiscal.state': { $in: ['pending', 'failed', 'unknown'] } }, { 'register.fiscal.state': 'printed', 'register.settled.printed': true }],
       issueDate: { $gte: dayStart(date, zone), $lte: dayEnd(date, zone) },
     },
     { type: 1, status: 1, invoiceNumber: 1, total: 1, tags: 1, reference: 1, register: 1, leaseUntil: 1, createdAt: 1, completedAt: 1 },
@@ -567,11 +569,13 @@ async function buildReceipts(orgId: string, date: string, zone: string): Promise
   const row = (d: any) => ({ id: String(d._id), number: isPendingNumber(d.invoiceNumber) ? '' : d.invoiceNumber, total: round2(d.total) })
   const none = docs.filter(d => d.register.fiscal.state === 'failed' || (withoutReceipt(d) && !atWork(d)))
   const inDoubt = docs.filter(d => !none.includes(d) && saleInDoubt(d))
+  const byHand = docs.filter(printedByHand)
   const cap = DIGEST_CAPS.receipts
   return {
     rows: none.slice(0, cap).map(row), more: Math.max(0, none.length - cap),
     inDoubt: inDoubt.slice(0, cap).map(row), inDoubtMore: Math.max(0, inDoubt.length - cap),
-    count: none.length + inDoubt.length,
+    byHand: byHand.slice(0, cap).map(row), byHandMore: Math.max(0, byHand.length - cap),
+    count: none.length + inDoubt.length + byHand.length,
   }
 }
 

@@ -1,0 +1,134 @@
+<template>
+  <v-dialog :model-value="modelValue" max-width="520" :persistent="saving" @update:model-value="emit('update:modelValue', $event)">
+    <v-card data-testid="by-hand-dialog">
+      <v-card-title class="text-wrap">{{ $t(numberOnly ? 'cashRegister.receipt.bringNumber' : 'cashRegister.byHand.title') }}</v-card-title>
+      <v-card-text>
+        <template v-if="!asking">
+          <p class="text-body-2 mb-4">{{ $t(numberOnly ? 'cashRegister.byHand.numberIntro' : 'cashRegister.byHand.intro') }}</p>
+          <v-text-field
+            v-model="number"
+            :label="$t('cashRegister.receipt.receiptNumber')"
+            :hint="numberOnly ? undefined : $t('cashRegister.byHand.numberHint')"
+            :persistent-hint="!numberOnly"
+            inputmode="numeric"
+            maxlength="10"
+            class="mb-3"
+            data-testid="by-hand-number"
+          />
+          <div v-if="numberOnly || typed" class="d-flex flex-wrap ga-3">
+            <DateField v-model="date" :label="$t('cashRegister.foreignReceipt.date')" class="flex-grow-1" data-testid="by-hand-date" />
+            <v-text-field v-model="time" type="time" :label="$t('cashRegister.foreignReceipt.time')" class="flex-grow-1" data-testid="by-hand-time" />
+          </div>
+          <v-alert v-else type="info" variant="tonal" density="compact" data-testid="by-hand-no-number">{{ $t('cashRegister.byHand.noNumber') }}</v-alert>
+        </template>
+        <!-- Asked once more: LGR cannot check it, and a slip of the finger would leave the sale with no receipt at all. -->
+        <div v-else data-testid="by-hand-sure">
+          <p>{{ $t('cashRegister.byHand.sure', { number: row.number, total }) }}</p>
+          <p class="mt-3 font-weight-medium">{{ typed ? $t('cashRegister.byHand.sureNumber', { receipt: typed, date, time }) : $t('cashRegister.byHand.noNumber') }}</p>
+        </div>
+        <!-- What the server refused, or the number that collides with one LGR knows, which only the slip can settle. -->
+        <v-alert v-if="refusal" type="warning" variant="tonal" density="compact" class="mt-3" data-testid="by-hand-refusal">{{ refusal }}</v-alert>
+      </v-card-text>
+      <v-card-actions class="flex-wrap">
+        <v-spacer />
+        <v-btn v-if="asking" variant="text" :disabled="saving" data-testid="by-hand-back" @click="back">{{ $t('cashRegister.byHand.back') }}</v-btn>
+        <v-btn v-else variant="text" :disabled="saving" @click="emit('update:modelValue', false)">{{ $t('common.cancel') }}</v-btn>
+        <v-btn v-if="!numberOnly && !asking" color="primary" variant="flat" :disabled="incomplete" data-testid="by-hand-next" @click="next">{{ $t('cashRegister.byHand.next') }}</v-btn>
+        <v-btn v-else color="primary" variant="flat" :loading="saving" :disabled="incomplete" data-testid="by-hand-confirm" @click="save">
+          {{ $t(collides ? 'cashRegister.receipt.slipSaysThisNumber' : numberOnly ? 'common.save' : 'cashRegister.byHand.yes') }}
+        </v-btn>
+      </v-card-actions>
+    </v-card>
+  </v-dialog>
+</template>
+
+<script setup lang="ts">
+/**
+ * #1583: LGR could not print a sale's receipt, and a person printed it on the fiscal device by hand. They say so here, on
+ * the settle door's right, with what the slip shows: its number, its date and its time, which a storno cites. The number may
+ * be left out and brought later (`numberOnly`), here too, because the date and the time come with it.
+ */
+import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import DateField from '../DateField.vue'
+import { dayInZone, timeInZone } from '../../format/format'
+import { httpClient } from '../../composables/useHttpClient'
+import { receiptRefusalMessage } from '../../cash-register/receipt-refusal'
+
+const props = defineProps<{
+  modelValue: boolean
+  orgUrl: string
+  /** The sale, as the journal's row. */
+  row: { id: string; number: string; date: string; fiscal: { receiptNumber?: string; printedAt?: string } }
+  /** Its total as the page shows it. */
+  total: string
+  /** Its receipt is on record as printed by hand already: only the number, or its correction. */
+  numberOnly?: boolean
+}>()
+const emit = defineEmits<{ 'update:modelValue': [open: boolean]; saved: []; stale: [] }>()
+const { t } = useI18n()
+
+/** Fiscal devices keep Bulgarian time, and the slip prints it. */
+const SHOP_TIME_ZONE = 'Europe/Sofia'
+
+const number = ref('')
+const date = ref('')
+const time = ref('')
+const asking = ref(false)
+const saving = ref(false)
+const refusal = ref('')
+const collides = ref(false)
+/** The sale is not what the page shows any more: said here, and the page reads it again as this closes. */
+let stale = false
+const typed = computed(() => number.value.trim())
+const incomplete = computed(() => (typed.value || props.numberOnly ? !/^\d{1,10}$/.test(typed.value) || !date.value || !time.value : false))
+
+watch(() => props.modelValue, (open) => {
+  if (!open) {
+    if (stale) emit('stale')
+    stale = false
+    return
+  }
+  const { receiptNumber, printedAt } = props.row.fiscal
+  const has = props.numberOnly && receiptNumber && printedAt
+  number.value = has ? receiptNumber : ''
+  // The day of the sale is where the date starts; the time only the slip knows.
+  date.value = dayInZone(has ? printedAt : props.row.date, SHOP_TIME_ZONE)
+  time.value = has ? timeInZone(printedAt, SHOP_TIME_ZONE) : ''
+  asking.value = false
+  refusal.value = ''
+}, { immediate: true })
+// A confirm speaks for the number it was asked about, and for no other.
+watch([number, date, time], () => { refusal.value = ''; collides.value = false })
+
+function next() {
+  refusal.value = ''
+  asking.value = true
+}
+function back() {
+  asking.value = false
+  refusal.value = ''
+  collides.value = false
+}
+
+async function save() {
+  saving.value = true
+  refusal.value = ''
+  try {
+    await httpClient.post(`${props.orgUrl}/cash-register/documents/${props.row.id}/settle`, {
+      printed: true,
+      ...(props.numberOnly ? {} : { byHand: true }),
+      ...(typed.value ? { receiptNumber: typed.value, printedAt: `${date.value}T${time.value}` } : {}),
+      ...(collides.value ? { confirmNumber: true } : {}),
+    })
+    emit('update:modelValue', false)
+    emit('saved')
+  } catch (e: any) {
+    collides.value = ['receipt_number_taken', 'receipt_number_off_device'].includes(e?.response?.data?.code)
+    stale = e?.response?.data?.code === 'receipt_not_by_hand'
+    refusal.value = receiptRefusalMessage(t, e, t('common.operationFailed'))
+  } finally {
+    saving.value = false
+  }
+}
+</script>

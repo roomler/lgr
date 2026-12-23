@@ -45,7 +45,7 @@ import { IdempotencyError, LEASE_MS, assertSameRequest, clientKeyIs, keepLease, 
 import { exchangeRateFor, fromPosTransaction } from './mapping.js'
 import { unitsOf } from './copy.js'
 import type { RegisterPrinter } from './printer.js'
-import { saleInDoubt, saleProgress } from './in-doubt.js'
+import { receiptMoment, saleInDoubt, saleProgress } from './in-doubt.js'
 import { UNPROVED_STORNO_STATES } from './counting.js'
 import { provedNotPrinted, verdictOfFailedPrint } from './print-verdict.js'
 import { receiptMode, type ReceiptMode } from './receipt-mode.js'
@@ -1139,8 +1139,8 @@ export function stornoDocument(input: StornoInput): Record<string, any> {
         originalId: original._id,
         ...(reg.unp ? { originalUnp: reg.unp } : {}),
         ...(reg.fiscalReceiptNumber ? { originalReceiptNumber: reg.fiscalReceiptNumber } : {}),
-        // The moment of the sale, which the storno receipt cites, as the till always printed it.
-        originalDate: original.createdAt ?? original.issueDate,
+        // The moment of the sale, as the till always printed it; of a receipt printed by hand, its slip's (#1583).
+        originalDate: receiptMoment(original),
         reason: input.reason,
         ...(part ? { partial: true } : {}),
       },

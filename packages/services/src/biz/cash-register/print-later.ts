@@ -44,6 +44,13 @@ export function atWork(doc: any, now = Date.now()): boolean {
 /** A sale without a receipt as the till and the close show it. `running`: its request may still be at work, so it is not offered yet. */
 export interface UnsentSale { id: string; number: string | null; total: number; currency: string; at: string; running?: true }
 
+/** Its invoice was credited, so what the receipt would say was sold has been given back. */
+export async function creditedByInvoice(orgId: string, doc: any): Promise<boolean> {
+  const live = { orgId, status: { $nin: ['voided', 'cancelled'] } }
+  const invoices = await Invoice.find({ ...live, 'cashSaleRef.cashSaleId': doc._id }, { _id: 1 }).lean().exec()
+  return !!(await Invoice.exists({ ...live, type: 'credit_note', relatedInvoiceId: { $in: [doc._id, ...invoices.map((i: any) => i._id)] } }).exec())
+}
+
 /** The sales of these sessions that nothing was sent of. The caller asks it of open sessions only. */
 export async function unsentSales(orgId: string, sessionIds: unknown[]): Promise<UnsentSale[]> {
   if (!sessionIds.length) return []

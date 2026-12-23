@@ -44,16 +44,34 @@
       <!-- #1553: nothing was ever sent of it, so nobody looks at the device: it has no receipt, and can have one while its session is open. -->
       <v-alert v-if="doc.row.fiscal.notSent" type="warning" variant="tonal" class="mb-4" data-testid="receipt-not-sent">
         {{ $t(doc.row.fiscal.printableBy ? 'cashRegister.receipt.notSent' : 'cashRegister.receipt.notSentClosed') }}
-        <div v-if="canPrintLater" class="mt-2">
-          <v-btn size="small" variant="outlined" prepend-icon="mdi-printer" :loading="printingLater" data-testid="receipt-print-later" @click="printLater">{{ $t('cashRegister.receipt.printLater') }}</v-btn>
+        <div v-if="canPrintLater || canSayByHand" class="mt-2 d-flex flex-wrap ga-2">
+          <v-btn v-if="canPrintLater" size="small" variant="outlined" prepend-icon="mdi-printer" :loading="printingLater" data-testid="receipt-print-later" @click="printLater">{{ $t('cashRegister.receipt.printLater') }}</v-btn>
+          <v-btn v-if="canSayByHand" size="small" variant="outlined" :disabled="printingLater" class="by-hand" data-testid="receipt-by-hand" @click="byHandOpen = true">{{ $t('cashRegister.byHand.button') }}</v-btn>
         </div>
       </v-alert>
+      <!-- #1583: sent, and the printer did not print it: no printing later here, but a person may have printed it by hand. -->
+      <v-alert v-else-if="doc.row.fiscal.failedReceipt" type="warning" variant="tonal" class="mb-4" data-testid="receipt-failed">
+        {{ $t('cashRegister.byHand.failed') }}
+        <div v-if="canSayByHand" class="mt-2">
+          <v-btn size="small" variant="outlined" class="by-hand" data-testid="receipt-by-hand" @click="byHandOpen = true">{{ $t('cashRegister.byHand.button') }}</v-btn>
+        </div>
+      </v-alert>
+      <ByHandDialog
+        v-if="doc.row.fiscal.failedReceipt || doc.row.fiscal.byHand"
+        v-model="byHandOpen"
+        :org-url="orgUrl"
+        :row="doc.row"
+        :total="fmtCurrency(doc.row.total, doc.row.currency)"
+        :number-only="!!doc.row.fiscal.byHand"
+        @saved="onByHand"
+        @stale="load"
+      />
 
       <v-dialog :model-value="!!settling" max-width="480" @update:model-value="settling = null">
         <v-card>
           <v-card-title>{{ doc.row.number }}</v-card-title>
           <v-card-text>
-            {{ settling === 'correct' ? $t(doc.row.fiscal.numberMissing ? 'cashRegister.receipt.bringNumberConfirm' : 'cashRegister.receipt.correctNumberConfirm') : settling ? $t(`cashRegister.receipt.${settleWords.confirm}.${settling}`) : '' }}
+            {{ settling === 'correct' ? $t(doc.row.fiscal.numberMissing ? doc.row.kind === 'sale' ? 'cashRegister.byHand.bringNumber' : 'cashRegister.receipt.bringNumberConfirm' : 'cashRegister.receipt.correctNumberConfirm') : settling ? $t(`cashRegister.receipt.${settleWords.confirm}.${settling}`) : '' }}
             <!-- A storno cites it, and only the slip knows it. -->
             <v-text-field
               v-if="settling === 'correct' || (settling === 'printed' && takesNumber)"
@@ -93,7 +111,8 @@
             <v-col cols="12" sm="6" md="3"><div class="text-caption text-medium-emphasis">{{ $t('cashRegister.columns.stock') }}</div><div :class="{ 'text-error': doc.row.stock === 'error' }">{{ $t(`cashRegister.stock.${doc.row.stock}`) }}</div></v-col>
             <v-col v-if="doc.row.fiscal.state && doc.row.fiscal.state !== 'none'" cols="12" sm="6" md="3">
               <div class="text-caption text-medium-emphasis">{{ $t('cashRegister.filters.fiscalState') }}</div>
-              <div>{{ $t(`cashRegister.fiscalState.${doc.row.fiscal.state}`) }}</div>
+              <!-- #1583: never "Printed" alone, which reads as LGR's. -->
+              <div data-testid="journal-document-fiscal-state">{{ $t(doc.row.fiscal.byHand ? 'cashRegister.byHand.state' : `cashRegister.fiscalState.${doc.row.fiscal.state}`) }}</div>
             </v-col>
             <v-col v-if="doc.row.reference" cols="12" sm="6" md="3"><div class="text-caption text-medium-emphasis">{{ $t('cashRegister.columns.reference') }}</div><div>{{ doc.row.reference }}</div></v-col>
             <!-- FR-23: the invoice a payment's receipt took money for, or the credit note a refund's storno gave it back on. -->
@@ -220,6 +239,7 @@ import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { RouteLocationRaw } from 'vue-router'
 import StornoDialog from './StornoDialog.vue'
+import ByHandDialog from './ByHandDialog.vue'
 import { httpClient } from '../../composables/useHttpClient'
 import { useCurrency } from '../../composables/useCurrency'
 import { useSnackbar } from '../../composables/useSnackbar'
@@ -310,6 +330,14 @@ const canPrintLater = computed(() => {
   const by = doc.value?.row.fiscal.printableBy
   return !!by && (by === props.userId || canSettle.value)
 })
+// #1583: a person printed on the device what LGR could not: the settle door's right, and only of a print that failed.
+const canSayByHand = computed(() => !!doc.value?.row.fiscal.failedReceipt && canSettle.value)
+const byHandOpen = ref(false)
+function onByHand() {
+  const key = doc.value?.row.fiscal.byHand ? 'cashRegister.receipt.numberCorrected' : 'cashRegister.byHand.done'
+  sayOfSettle(() => showSuccess(t(key)))
+  void load()
+}
 const printingLater = ref(false)
 async function printLater() {
   printingLater.value = true
@@ -343,9 +371,11 @@ const settlingNow = ref(false)
 const canCorrectNumber = computed(() => {
   const row = doc.value?.row
   if (!row || !canSettle.value || !(row.fiscal.numberTyped || row.fiscal.numberMissing) || row.fiscal.inDoubt || row.stornoedBy?.length) return false
-  return row.kind === 'payment' || (row.kind === 'sale' && !row.invoices?.length)
+  // An invoice issued while the sale had no number carries none, so its first one is still to bring (#1583).
+  return row.kind === 'payment' || (row.kind === 'sale' && (!!row.fiscal.numberMissing || !row.invoices?.length))
 })
 function openCorrection() {
+  if (doc.value?.row.fiscal.byHand) { byHandOpen.value = true; return }
   settleNumber.value = doc.value?.row.fiscal.receiptNumber ?? ''
   settling.value = 'correct'
 }
@@ -407,3 +437,9 @@ function onStornoDone(result: { transaction: any; stockError?: string }) {
   void load()
 }
 </script>
+
+<style scoped>
+/* Its words are a sentence, wider than a phone: they wrap. */
+.by-hand { height: auto !important; min-height: 28px; max-width: 100%; }
+.by-hand :deep(.v-btn__content) { white-space: normal; text-align: start; padding-block: 4px; }
+</style>
