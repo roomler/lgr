@@ -528,6 +528,8 @@ function rowToLine(r: Row, priceLabels: string[], noTotals: boolean): ParsedTabl
   const { qty, total, printed } = read(r)
   const prices: Record<string, number> = {}
   for (const label of priceLabels) { const v = num(r.prices[label] || ''); if (v !== null && v !== 0) prices[label] = v }
+  // #1571: with no value to read it from, the price less its „ТО".
+  const charged = printed === null ? null : +(printed * (discountFactor(r) ?? 1)).toFixed(6)
   const exact = qty !== null && qty !== 0 && total !== null ? +(total / qty).toFixed(6) : null
   const dp = decimals(r.prices['Цена'] || '')
   const to = num(r.disc)
@@ -541,13 +543,13 @@ function rowToLine(r: Row, priceLabels: string[], noTotals: boolean): ParsedTabl
     description,
     quantity: qty,
     unit: r.unit.replace(/[^А-Яа-яA-Za-z]/g, '') || null,
-    unitPrice: printedIsExact ? printed : (exact ?? printed),
+    unitPrice: printedIsExact ? printed : (exact ?? charged),
     printedPrice: printed,
     priceDecimals: dp,
     discountPercent: to,
     // With no Стойност column the line value is not printed, so derive it — the document total
     // then still checks the whole table, which is most of the guarantee back.
-    total: total ?? (noTotals && qty !== null && printed !== null ? +(qty * printed).toFixed(2) : null),
+    total: total ?? (noTotals && qty !== null && charged !== null ? +(qty * charged).toFixed(2) : null),
     prices,
     // A line that prints NO VALUE, and is missing one of the two factors needed to derive one, has
     // nothing in it that can be checked. Two real shapes, both from regal-sf's wide 12-column

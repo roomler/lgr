@@ -62,8 +62,8 @@ const sent = (lines: any[]) => lines.map(l => ({ productId: l.productId, quantit
 
 let docs = 0
 /** A document analyzed by `who`: its lines as the form takes them. A name no article has comes at the document's price. */
-async function imported(who: string, items: Array<{ name: string; quantity: number; price: number; tiers?: Record<string, number> }>, fileId = `mfc-${++docs}`) {
-  const line_items = items.map(i => ({ description: i.name, quantity: i.quantity, unit: 'бр', unit_price: i.price, total: +(i.quantity * i.price).toFixed(2), prices: { 'Цена': i.price, ...i.tiers } }))
+async function imported(who: string, items: Array<{ name: string; quantity: number; price: number; value?: number; tiers?: Record<string, number> }>, fileId = `mfc-${++docs}`) {
+  const line_items = items.map(i => ({ description: i.name, quantity: i.quantity, unit: 'бр', unit_price: i.price, total: i.value ?? +(i.quantity * i.price).toFixed(2), prices: { 'Цена': i.price, ...i.tiers } }))
   const number = `30007${String(10000 + made * 100 + docs)}`
   const draftDoc = { extraction: { document_number: number, issue_date: '2026-10-10', currency: 'EUR', supplier: {}, customer: {}, line_items }, validation: { status: 'valid', checks: [] }, model: 'stub', engine: 'stub' }
   const started = await call('POST', '/doc-import/analyze', who, { target: 'movement', items: [{ fileId, filename: `stokrazp_${number}.pdf`, text: `СТОКОВА РАЗПИСКА ${number}`, draft: draftDoc }], context: { warehouseId: main } })
@@ -295,6 +295,14 @@ describe('a role without costs cannot state one', () => {
     const { lines: known } = await imported('keeper', [{ name: priced.name, quantity: 4, price: 9.75 }])
     const { status, json } = await call('POST', MOVEMENT, 'keeper', receipt(sent(known)))
     expect({ status, costs: await costsOf(idOf(json)) }).toEqual({ status: 200, costs: [9.75] })
+  })
+
+  it('a line the document prints a value of 0 for is refused, not saved at the purchase price in silence (#1571)', async () => {
+    const [free, plain] = [await article({ purchase: 5 }), await article({ purchase: 5 })]
+    const { lines } = await imported('keeper', [{ name: free.name, quantity: 4, price: 9.75, value: 0 }])
+    expect(await call('POST', MOVEMENT, 'keeper', receipt(sent(lines)))).toMatchObject({ status: 422, json: { code: 'cost_unknown', sku: free.sku } })
+    const { lines: typed } = await imported('keeper', [{ name: plain.name, quantity: 4, price: 9.75 }])
+    expect((await call('POST', MOVEMENT, 'keeper', receipt(sent(typed)))).status).toBe(200)
   })
 
   it('a 0 saved while the goods were leaving is no cost once they come in', async () => {

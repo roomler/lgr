@@ -75,7 +75,7 @@ export async function withWithheldCosts<T extends { fileId?: string; mapped?: an
       if (!l || !absent(l.unitCost) || !known(s?.unitCost)) return l
       // A 0 of the analysis says that nobody stated a price (#1571), not that what comes in costs nothing.
       const stated = s.unitCost > 0 || !comesIn(sides[i], l)
-      return { ...l, ...(stated ? { unitCost: s.unitCost } : {}), ...(s.productUpdate ? { productUpdate: s.productUpdate } : {}), ...(s.priceTiers ? { priceTiers: s.priceTiers } : {}) }
+      return { ...l, ...(stated ? { unitCost: s.unitCost } : {}), ...(s.free ? { free: true } : {}), ...(s.productUpdate ? { productUpdate: s.productUpdate } : {}), ...(s.priceTiers ? { priceTiers: s.priceTiers } : {}) }
     })
     const newProducts = (m.newProducts ?? []).map((p: any) => {
       const s = p && absent(p.cost) ? stored[i]?.newProducts?.find((n: any) => n?.name === p.name) : null
@@ -85,7 +85,8 @@ export async function withWithheldCosts<T extends { fileId?: string; mapped?: an
     const warehouseId = m.toWarehouseId || m.fromWarehouseId
     const costs = open.some((l: any) => l.productId) && warehouseId
       ? await costsAt(orgId, String(warehouseId), open.map((l: any) => l.productId).filter(Boolean), getRepos()) : new Map<string, number>()
-    for (const l of open) l.unitCost = costs.get(String(l.productId)) ?? (comesIn(sides[i], l) ? undefined : 0)
+    // A line the document says is free is not booked at what the article costs, in silence: a person who sees costs decides.
+    for (const l of open) l.unitCost = (l.free ? undefined : costs.get(String(l.productId))) ?? (comesIn(sides[i], l) ? undefined : 0)
     for (const p of newProducts) if (p && absent(p.cost) && !arrives(p.name)) p.cost = 0
     if (lacks({ lines, newProducts })) {
       const reference = typeof item.mapped?.reference === 'string' ? item.mapped.reference : ''

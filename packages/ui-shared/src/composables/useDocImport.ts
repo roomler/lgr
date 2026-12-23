@@ -149,13 +149,17 @@ export const needsReview = (d: AnalyzedDoc): boolean => !!d.arithmetic?.length |
 
 /** Selected when the review opens: what can be committed. A duplicate, an error figures that do not add up and a scan without a total are left to a person. */
 export const preselectedDocs = (docs: AnalyzedDoc[]): string[] =>
-  docs.filter(d => !d.error && !d.duplicate && !d.arithmetic?.length && !scanWithoutTotal(d) && !otherDirection(d) && !withoutCost(d)).map(d => d.fileId)
+  docs.filter(d => !d.error && !d.duplicate && !d.arithmetic?.length && !scanWithoutTotal(d) && !otherDirection(d) && !costToConfirm(d)).map(d => d.fileId)
 
 /** A sale among purchases, or the other way round (#1550): it is saved as what it is, from a page that shows the other kind. */
 const otherDirection = (d: AnalyzedDoc): boolean => !!d.diagnostics?.warnings?.some(w => warningKey(w)?.key === 'direction')
 
-/** Goods that would come in at a cost of 0 (#1571): a free sample does, and a person says so by selecting the document. */
-const withoutCost = (d: AnalyzedDoc): boolean => !!d.diagnostics?.warnings?.some(w => ['noCost', 'noCostWithheld'].includes(warningKey(w)?.key ?? ''))
+/**
+ * Goods that would come in at a cost a person has to look at (#1571): 0, one of figures that do not agree, one in a currency
+ * that is not certain. A free sample does cost 0, and a person says so by selecting the document.
+ */
+const COST_TO_CONFIRM = new Set(['noCost', 'noCostWithheld', 'freeLine', 'freeLineWithheld', 'value', 'valueWithheld', 'foreignPrice', 'currencyUnsure'])
+const costToConfirm = (d: AnalyzedDoc): boolean => !!d.diagnostics?.warnings?.some(w => COST_TO_CONFIRM.has(warningKey(w)?.key ?? ''))
 
 /** The extraction step knows which texts came from an image; the analysis is given only the text. */
 export function markScans(docs: AnalyzedDoc[], extracted: Array<Pick<ExtractedFile, 'fileId' | 'method'>>): void {
@@ -168,9 +172,9 @@ export function markScans(docs: AnalyzedDoc[], extracted: Array<Pick<ExtractedFi
 export const opensExpanded = (r: { hasBlocking?: boolean; unmatched?: number; readFrom?: ReadFrom | null }): boolean =>
   !!r.hasBlocking || !!r.unmatched || r.readFrom === 'scan' || r.readFrom === 'unknown'
 
-/** Opened with the lines in sight: a scan, figures that do not add up, and a line that would be booked at 0. */
+/** Opened with the lines in sight: a scan, figures that do not add up, and a line whose cost a person has to confirm. */
 export const expandedDocs = (docs: AnalyzedDoc[]): string[] =>
-  docs.filter(d => d.mapped && (d.readFrom === 'scan' || d.arithmetic?.length || withoutCost(d))).map(d => d.fileId)
+  docs.filter(d => d.mapped && (d.readFrom === 'scan' || d.arithmetic?.length || costToConfirm(d))).map(d => d.fileId)
 
 /**
  * Filename prefix → the `kind` hint `analyzeOne` falls back to when the content-based detector

@@ -40,6 +40,16 @@ async function stockQty(orgId: string, productId: string, warehouseId: any): Pro
   return { qty: Number(sl?.quantity) || 0, avgCost: Number(sl?.avgCost) || 0 }
 }
 
+/** What goods without an average cost, that a reconcile brings in: as the document's own analysis has it (`map-movement.ts`), else the purchase price. */
+async function arrivalCost(orgId: string, movements: any[], productId: string): Promise<number> {
+  const said = movements.filter(m => m?.toWarehouseId).flatMap(m => m.lines ?? []).filter((l: any) => String(l.productId) === productId)
+  const quantity = said.reduce((s: number, l: any) => s + Number(l.quantity), 0)
+  const cost = quantity ? said.reduce((s: number, l: any) => s + Number(l.quantity) * (Number(l.unitCost) || 0), 0) / quantity : 0
+  if (cost > 0 || said.some((l: any) => l.free)) return +cost.toFixed(6)
+  const p: any = await Product.findOne({ orgId, _id: productId }).select('purchasePrice').lean()
+  return Number(p?.purchasePrice) || 0
+}
+
 export interface ReconcileDelta { productId: string; sku?: string; name?: string; bookedNet: number; newNet: number; delta: number; change: 'create' | 'update' | 'delete' }
 export interface ReconcileResult {
   docNumber: string; version: number; bookedMovements: string[]
@@ -148,19 +158,25 @@ export async function reconcileDocFile(orgId: string, userId: string, docFileId:
   const docDate = doc.docDate ? new Date(`${doc.docDate}T12:00:00Z`) : new Date()
   const bookDate = Number.isFinite(docDate.getTime()) ? docDate : new Date()
   const pos = deltas.filter(d => d.delta > 0), neg = deltas.filter(d => d.delta < 0)
-  const bookedNow: string[] = []
+  const bookedNow: string[] = [], uncosted: string[] = []
   for (const [type, whField, set] of [['receipt', 'toWarehouseId', pos], ['adjustment', 'fromWarehouseId', neg]] as const) {
     if (!set.length) continue
     const lines: any[] = []
-    for (const d of set) { const { avgCost } = await stockQty(orgId, d.productId, wh._id); lines.push({ productId: d.productId, quantity: Math.abs(d.delta), unitCost: avgCost, totalCost: round2(Math.abs(d.delta) * avgCost) }) }
+    for (const d of set) {
+      const { avgCost } = await stockQty(orgId, d.productId, wh._id)
+      // #1571: what comes in never opens an average at 0 in silence: what the document says it cost, else what it is bought at.
+      const unitCost = avgCost || type !== 'receipt' ? avgCost : await arrivalCost(orgId, newMovs, d.productId)
+      if (!unitCost && type === 'receipt') uncosted.push(d.sku || d.name || d.productId)
+      lines.push({ productId: d.productId, quantity: Math.abs(d.delta), unitCost, totalCost: round2(Math.abs(d.delta) * unitCost) })
+    }
     const mv: any = await withMovementNumber(orgId, movementNumber => StockMovement.create({ orgId, movementNumber, type, status: 'draft', date: bookDate, [whField]: wh._id, totalAmount: round2(lines.reduce((s, l) => s + l.totalCost, 0)), notes: reconcileNote(doc.originalName, doc.version, marker), lines, createdBy: userId }), { day: bookDate })
     await confirmMovement(String(mv._id))
     bookedNow.push(mv.movementNumber)
   }
 
   // verify each product landed on booked_before + delta
-  const warnings: string[] = []
-  for (const d of deltas) { const after = (await stockQty(orgId, d.productId, wh._id)).qty; const want = round2((before.get(d.productId) || 0) + d.delta); if (Math.abs(after - want) > 0.001) warnings.push(`${d.sku}: got ${after}, want ${want}`) }
+  const missed: string[] = []
+  for (const d of deltas) { const after = (await stockQty(orgId, d.productId, wh._id)).qty; const want = round2((before.get(d.productId) || 0) + d.delta); if (Math.abs(after - want) > 0.001) missed.push(`${d.sku}: got ${after}, want ${want}`) }
 
   // The doc stays committed (now reconciled to the re-upload); re-store its markers for the next round.
   doc.status = 'committed'
@@ -173,5 +189,5 @@ export async function reconcileDocFile(orgId: string, userId: string, docFileId:
   await doc.save()
   createAuditEntry({ orgId, userId, action: 'reconcile', module: 'files', entityType: 'DocFile', entityId: docFileId, entityName: doc.originalName, changes: deltas.map(d => ({ field: `${d.change}:${d.sku}`, oldValue: d.bookedNet, newValue: d.newNet })) })
 
-  return { ...preview, executed: true, bookedNow, verified: warnings.length === 0, warnings }
+  return { ...preview, executed: true, bookedNow, verified: missed.length === 0, warnings: [...missed, ...uncosted.map(sku => `${sku}: booked at a cost of 0, no price is known`)] }
 }

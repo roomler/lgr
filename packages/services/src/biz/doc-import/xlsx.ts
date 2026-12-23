@@ -189,6 +189,8 @@ export interface StoreOperationsResult {
   books: 'receipt' | 'sale'
   /** Start of the `Период:` range, as YYYY-MM-DD. */
   periodStart?: string
+  /** The `Валута:` header value as an ISO code, where the export says one of the two. */
+  currency?: 'BGN' | 'EUR'
 }
 
 function bgDate(raw: string): string | undefined {
@@ -277,7 +279,9 @@ export async function parseStoreOperations(buffer: Buffer): Promise<StoreOperati
     throw new XlsxParseError(`Cross-check failed: items sum ${round2(sumQ)} vs Всичко ${totalQty}`)
   }
 
-  return { rows, totalQty, warehouse, operation, books, periodStart: bgDate(period) }
+  const printed = labelledValue(sheet, 'Валута')
+  const currency = /^лев/i.test(printed) ? 'BGN' as const : /^евро/i.test(printed) ? 'EUR' as const : undefined
+  return { rows, totalQty, warehouse, operation, books, periodStart: bgDate(period), ...(currency ? { currency } : {}) }
 }
 
 // ── sniffing ─────────────────────────────────────────────────────────────────

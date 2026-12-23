@@ -19,8 +19,8 @@ import { createTestOrg, createTestProduct, createTestUser, createTestWarehouse }
  */
 const WORK: CapabilityId[] = ['movements.view', 'movements.create', 'products.view', 'stock-levels.lookup', 'doc-import.read', 'doc-import.extract', 'files.view', 'files.manage']
 const AVG = 0.7731, PURCHASE = 0.6419, DELIVERY = 0.8523
-/** The average, the purchase price, the delivery price, and the values made of them. */
-const COSTS = /0\.7731|0\.6419|0\.8523|4\.64|7\.73|3\.41|"cost"|unitCost|totalAmount|printedPrice|"percent"|Доставна цена/
+/** The average, the purchase price, the delivery price, and the values made of them; the seconds of a timestamp are none. */
+const COSTS = /0\.7731|0\.6419|0\.8523|(?<![\d:])(?:4\.64|7\.73|3\.41)|"cost"|unitCost|totalAmount|printedPrice|"percent"|Доставна цена/
 
 let app: any, orgId: string, warehouseId: string, stub: ReturnType<typeof Bun.serve>
 const serverUrl = config.ocr.serverUrl

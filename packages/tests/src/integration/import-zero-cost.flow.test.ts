@@ -5,6 +5,7 @@ import type { CapabilityId } from 'config/access'
 import { config } from 'config'
 import { BackgroundTask, DocFile, Role, StockLevel, StockMovement, User } from 'db/models'
 import { tokenize } from 'services/biz/auth.service'
+import { commitDocuments } from 'services/biz/doc-import/commit'
 import { mapStoreOperations } from 'services/biz/doc-import/map-movement'
 import { createApiApp } from '../../../api/src/api.js'
 import { setupTestDB, teardownTestDB } from '../setup'
@@ -66,6 +67,7 @@ beforeAll(async () => {
   const org = await createTestOrg({ slug: 'import-zero-cost' } as any)
   orgId = String(org._id)
   warehouseId = String((await createTestWarehouse(org._id, { isDefault: true, name: 'Main' } as any))._id)
+  for (const who of ['admin', 'keeper']) await createTestProduct(org._id, { name: `Дар ${who}`, sku: `Дар ${who}`, purchasePrice: 0.75 } as any)
   // With an average, bought at a price, and neither: one of each for whoever books it.
   for (const who of ['admin', 'keeper']) {
     for (const [kind, purchasePrice] of [['среден', 0.5], ['купен', 0.75], ['нищо', 0]] as const) {
@@ -118,6 +120,25 @@ describe('goods that come in', () => {
     }
   })
 
+  it('a value of 0 on the document: a person who sees costs decides, one who does not is refused, though the article has a purchase price', async () => {
+    for (const who of ['admin', 'keeper']) {
+      const [d] = await analyze(who, [file([{ ...item(`Дар ${who}`, 5, 0.9), total: 0 }])])
+      expect(d.diagnostics.warnings.some((w: string) => w.includes(who === 'admin' ? 'prints a value of 0' : 'a person\'s to confirm'))).toBe(true)
+      expect(JSON.stringify(d.mapped).includes('"free"')).toBe(who === 'admin')
+      const [r] = await commit(who, [d])
+      if (who === 'admin') expect(await costsOf(r.id)).toEqual([0])
+      else expect(r).toMatchObject({ ok: false, code: 'cost_unknown', refused: 'no_cost' })
+    }
+  })
+
+  it('a caller without a session is asked nothing: a job books the 0 it was given', async () => {
+    const [d] = await analyze('admin', [file([item('Без сесия', 5)])])
+    const by = String((await User.findOne({ username: 'izc-admin' }).lean() as any)._id)
+    const [r] = await commitDocuments(orgId, by, 'movement', [{ fileId: d.fileId, mapped: d.mapped, options: { adjustStock: true, createMissingProducts: true } }] as any)
+    expect(r).toMatchObject({ ok: true })
+    expect(await costsOf(String(r!.id))).toEqual([0])
+  })
+
   it('a deliveries export: the purchase price before its own, which is the last to be asked', async () => {
     const bare: any = await createTestProduct(orgId as any, { name: 'Само цена', sku: 'SC-1', purchasePrice: 0 } as any)
     const free: any = await createTestProduct(orgId as any, { name: 'Без нищо', sku: 'BN-1', purchasePrice: 0 } as any)
@@ -132,6 +153,17 @@ describe('goods that come in', () => {
 })
 
 describe('goods that go out', () => {
+  it('of an article the document creates, by a role without costs: booked, where the same article coming in is refused', async () => {
+    const out = (await analyze('keeper', [file([item('Нов изход', 2)], 'sklisk', 'ИСКАНЕ За отпускане на материали')]))[0]
+    const into = (await analyze('keeper', [file([item('Нов вход', 2)])]))[0]
+    // Another file's id: nothing the analysis kept says what they cost.
+    // The third says what the line costs, and not the article it creates.
+    const halfSaid = { ...into, fileId: 'none', mapped: { ...into.mapped, lines: into.mapped.lines.map((l: any) => ({ ...l, unitCost: 2 })) } }
+    const [a, b, c] = await commit('keeper', [{ ...out, fileId: 'none' }, { ...into, fileId: 'none' }, halfSaid])
+    expect(a).toMatchObject({ ok: true })
+    for (const refused of [b, c]) expect(refused).toMatchObject({ ok: false, code: 'cost_unknown' })
+  })
+
   it('are booked as before, and nothing is asked of them', async () => {
     const name = 'Изход'
     ids[name] = String((await createTestProduct(orgId as any, { name, sku: name, purchasePrice: 0.75 } as any) as any)._id)

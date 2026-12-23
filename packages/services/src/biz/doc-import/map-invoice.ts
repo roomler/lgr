@@ -15,8 +15,9 @@
 import { Order, Org } from 'db/models'
 import { amountInWordsLocale, upsertAmountInWords } from 'config/amount-in-words'
 import { normalizeUomBg } from '../uom.utils.js'
+import { currencyWarning, documentCurrency } from './line-cost.js'
 import { clean, detectDirection, num } from './detect.js'
-import { documentDiscount, spreadDiscount, vatOfLines } from './document-discount.js'
+import { documentDiscount, explainedDiscount, netOfVat, spreadDiscount, vatOfLines } from './document-discount.js'
 import { matchContact, matchLines, partyAddressEntry, type ContactMatch, type ProductMatch } from './matching.js'
 import { parseNoteReference } from './detect.js'
 import {
@@ -207,9 +208,13 @@ export async function mapInvoiceExtraction(
     net: li.total != null ? num(li.total) : +(num(li.quantity) * num(li.unit_price)).toFixed(2),
     rate: li.vat_rate != null ? num(li.vat_rate) : noVat ? 0 : 20,
   }))
+  // #1571: what a bill's line is stored at is what its goods cost. A bill whose values are with VAT, by its own totals:
+  if (direction === 'incoming') netOfVat(figures, docNet, docGross)?.forEach((net, i) => { figures[i]!.net = net })
   const discount = documentDiscount({ lines: figures, net: docNet, vat: noVat ? 0 : docVat, gross: docGross, percent: ext.discount_percent, text: rawText })
+    // One the text explains beside an advance or a charge, or on a bill that does not print all its totals.
+    ?? (direction === 'incoming' ? explainedDiscount(figures, docNet, rawText) : null)
   if (discount) {
-    const nets = spreadDiscount(figures, discount.percent, docNet ?? +(docGross! - docVat!).toFixed(2))
+    const nets = spreadDiscount(figures, discount.percent, discount.target ?? docNet ?? +(docGross! - docVat!).toFixed(2))
     figures.forEach((f, i) => { f.net = nets[i]! })
     // ⚠ A guessed one says VERIFY: the batch review does not pre-select the document (`doc-pipeline.service.ts`), and its
     // spread lines add up, so nothing else would show a line read wrong.
@@ -288,7 +293,15 @@ export async function mapInvoiceExtraction(
   const taxTotal = ext.vat_total != null ? num(ext.vat_total) : +lines.reduce((s, l) => s + l.taxAmount, 0).toFixed(2)
   const total = ext.gross_total != null ? num(ext.gross_total) : +(subtotal + taxTotal).toFixed(2)
   const currency = clean(ext.currency) || 'BGN'
-  const exchangeRate = ext.exchange_rate != null ? num(ext.exchange_rate, 1) : 1
+  // #1571: a bill in leva is an expense in the org's currency, and so is the cost of its goods (`invoicing.service#costRateOf`).
+  const base = String(org?.settings?.baseCurrency || 'EUR').toUpperCase()
+  const money = direction === 'incoming' ? documentCurrency(ext.currency, rawText, base, ext.issue_date) : null
+  // ⚠ Leva by the reader's word alone are the org's own money (`documentCurrency`): a rate beside them would halve the cost.
+  const exchangeRate = money && !money.foreign && currency !== base ? money.rate : ext.exchange_rate != null ? num(ext.exchange_rate, 1) : 1
+  if (money) {
+    const unsure = lines.filter(l => l.productId && l.quantity > 0).map(l => currencyWarning(l.sourceText || l.description, money, base)).filter((w): w is string => !!w)
+    warnings.push(...new Set(unsure))
+  }
   const issueDate = ext.issue_date ? new Date(ext.issue_date) : new Date()
   const dueDate = ext.due_date ? new Date(ext.due_date) : new Date(issueDate.getTime() + 30 * 86_400_000)
 

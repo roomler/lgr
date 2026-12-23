@@ -173,6 +173,8 @@ export interface MappedMovementLine {
   unitCost: number
   /** #1530: the price the document prints, for the review only. `unitCost` of a known product is OUR average cost. */
   printedPrice?: number
+  /** #1571: `unitCost` is 0 because the document prints a value of 0 for it, not because nobody knows its cost. */
+  free?: boolean
   /** Staged product-master edits (goods receipts with price columns). */
   productUpdate?: Record<string, any>
   priceTiers?: Array<{ name: string; percent: number; finalPrice: number; manualOverride: boolean; contactIds?: string[]; tags?: string[] }>
