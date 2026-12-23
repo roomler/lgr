@@ -10,9 +10,15 @@ import { syncOrderForInvoice } from '../reservation.service.js'
 import { isImmutableRegisterDocument, REGISTER_DOCUMENT_IMMUTABLE } from '../cash-register/immutability.js'
 import { freezeRefusal } from '../cash-register/payment-receipt.service.js'
 import { removalReversalNote } from 'config/movement-notes'
+import type { IStockMovement } from 'dal/entities'
+import type { ClientSession } from 'mongoose'
+import { costingOfArticles } from '../costing.service.js'
 import { mirrorLines, reversalShape } from '../movement-revert.service.js'
-import { confirmMovement } from '../warehouse.service.js'
-import { withMovementNumber } from '../movement-number.js'
+import { announceMovementConfirmed, confirmMovement, MovementClaimedError, unclaimedMovement } from '../warehouse.service.js'
+import { createNumberedMovement } from '../movement-number.js'
+import { inTransaction } from '../transaction.js'
+import { reconcileMovementsOf } from './doc-booked.js'
+import { DocFileBusyError, withDocClaim } from './doc-claim.js'
 import { trashDocumentFile } from './doc-store.service.js'
 import { toStored } from './stored-path.js'
 
@@ -32,7 +38,11 @@ import { toStored } from './stored-path.js'
  * 08-28 documents was re-uploaded by mistake, which re-dated the DocFile rows but left the real
  * invoices and movements untouched). Reversing then would destroy a legitimate accounting day.
  * So: when a booking was created BEFORE the current file version was uploaded, the plan marks it
- * `provenanceMismatch` and refuses to roll it back unless the caller passes `force`.
+ * `provenanceMismatch` and refuses to roll it back unless the caller passes `force`. Not where a person reconciled the
+ * document to that version (#1602): what the earlier ones booked is then part of what this one says.
+ *
+ * ⚠ A document's stock goes back whole or not at all, what its reconciles booked included (`doc-booked.ts`): a part of it
+ * taken back left the average, the ledger and the quantity saying three different things.
  */
 
 export type DocDeleteAction = 'void' | 'reverse' | 'deactivate' | 'skip' | 'already_reversed' | 'in_use'
@@ -102,8 +112,9 @@ async function planOne(orgId: string, doc: any, opts: DocDeleteOptions): Promise
     originalName: doc.originalName, status: doc.status, version: doc.version,
     invoices: [], movements: [], products: [], warnings: [], provenanceMismatch: false,
   }
-  const ids = (doc.committedIds || []).map(String)
-  const uploadedAt = doc.uploadedAt ? new Date(doc.uploadedAt) : null
+  const ids = [...new Set<string>([...(doc.committedIds || []), ...(await reconcileMovementsOf(orgId, doc)).map(m => m._id)].map(String))]
+  const reconciled = !!doc.committedChecksum && doc.committedChecksum === doc.currentChecksum && doc.committedVersion === doc.version
+  const uploadedAt = doc.uploadedAt && !reconciled ? new Date(doc.uploadedAt) : null
 
   // ── invoices + movements this document booked ──
   for (const id of ids) {
@@ -162,6 +173,7 @@ async function planOne(orgId: string, doc: any, opts: DocDeleteOptions): Promise
     plan.warnings.push(`committed id ${id} no longer resolves to an invoice or movement`)
   }
 
+  if (plan.provenanceMismatch && !opts.force) for (const m of plan.movements) if (m.action === 'reverse') m.action = 'skip'
   if (plan.provenanceMismatch) {
     plan.warnings.push(
       'a booking predates this file\'s current version — it was NOT created by this upload' +
@@ -192,7 +204,8 @@ async function computeStockImpact(orgId: string, plans: DocDeletePlan[]): Promis
   for (const plan of plans) {
     for (const m of plan.movements) {
       if (m.action !== 'reverse') continue
-      const mv: any = await StockMovement.findOne({ orgId, _id: m.id }).select('lines toWarehouseId fromWarehouseId').lean()
+      // A draft moved nothing: it is cancelled.
+      const mv: any = await StockMovement.findOne({ orgId, _id: m.id, status: { $ne: 'draft' } }).select('lines toWarehouseId fromWarehouseId').lean()
       if (!mv) continue
       // Reversing mirrors the original: a receipt (to) gives back stock, a transfer/adjustment (from) returns it.
       const sign = mv.toWarehouseId ? -1 : 1
@@ -219,29 +232,69 @@ async function computeStockImpact(orgId: string, plans: DocDeletePlan[]): Promis
   return out.sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))
 }
 
+interface Mirror { of: any; draft: Record<string, unknown>; bringsIn: boolean }
+
 /**
- * Book the mirror of a completed movement, as `movement-revert.service` does: at the costs it moved at, so that the average
+ * What takes a completed movement back, as `movement-revert.service` does: at the costs it moved at, so that the average
  * goes back to what it would be without the document, and with its journal entry swapped. ⚠ Taken out at the average, as
  * until #1602, goods imported at 2.00 left their weight in the average for good, and the receipt's entry stood.
+ *
+ * An article in layers or at a standard cost has no average to put back: its goods go by an adjustment at the average, as
+ * before #1602, and come back by one (ruled for #1602). ⚠ An adjustment posts no journal entry.
  */
-async function reverseMovement(orgId: string, userId: string, mvId: string, docNumber: string): Promise<string> {
-  const mv: any = await StockMovement.findOne({ orgId, _id: mvId }).lean()
-  if (!mv) throw new Error(`movement ${mvId} not found`)
+async function mirrorsOf(orgId: string, mv: any): Promise<Mirror[]> {
   const shape = reversalShape(mv)
   if (!shape) throw new Error(`${mv.movementNumber} names no warehouse: it moved no stock to put back`)
-  const { negate: _negate, ...mirror } = shape
-  const lines = await mirrorLines(orgId, mv, shape)
-  // One moment dates the mirror and gives its number its year (#1402).
-  const at = new Date()
-  const rev: any = await withMovementNumber(orgId, movementNumber => StockMovement.create({
-    orgId, movementNumber, status: 'draft', date: at, ...mirror,
-    totalAmount: r2(lines.reduce((s, l) => s + l.totalCost, 0)), lines, createdBy: userId, reversalOf: mv._id,
-    notes: removalReversalNote(mv.movementNumber, docNumber),
-  }), { day: at })
-  await confirmMovement(String(rev._id))
-  // After the mirror is booked: a mirror that could not be booked leaves the original as it was.
-  await StockMovement.updateOne({ orgId, _id: mv._id } as any, { $set: { reversedBy: rev._id, reversedAt: new Date() } })
-  return rev.movementNumber
+  const { negate: _negate, ...sides } = shape
+  const costing = await costingOfArticles(orgId, mv.lines.map((l: any) => l.productId))
+  const averaged = (l: any) => (costing.get(String(l.productId))?.method ?? 'wac') === 'wac'
+  const both = !!mv.fromWarehouseId && !!mv.toWarehouseId
+  const lines = await mirrorLines(orgId, both ? mv : { ...mv, lines: mv.lines.filter(averaged) }, shape)
+  const layered = both ? [] : mv.lines.filter((l: any) => !averaged(l)).map((l: any) => ({ productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, totalCost: l.totalCost }))
+  return [
+    ...(layered.length ? [{ of: mv, bringsIn: !mv.toWarehouseId, draft: { type: 'adjustment', ...(mv.toWarehouseId ? { fromWarehouseId: mv.toWarehouseId } : { toWarehouseId: mv.fromWarehouseId }), lines: layered } }] : []),
+    ...(lines.length ? [{ of: mv, bringsIn: !shape.fromWarehouseId && !shape.negate, draft: { ...sides, lines, reversalOf: mv._id } }] : []),
+  ]
+}
+
+/** Take back all the stock of one document, or none of it. Answers the numbers of what it booked. */
+async function reverseMovements(orgId: string, userId: string, ids: string[], docNumber: string): Promise<string[]> {
+  if (!ids.length) return []
+  const r = getRepos()
+  const booked = await inTransaction(async (session: ClientSession) => {
+    const found: any[] = await StockMovement.find({ orgId, _id: { $in: ids } }, {}, { session }).lean()
+    const gone = ids.find(id => !found.some(m => String(m._id) === id))
+    if (gone) throw new Error(`movement ${gone} not found`)
+    for (const mv of found.filter(m => m.status === 'draft')) {
+      const { modifiedCount } = await StockMovement.updateOne({ orgId, _id: mv._id, status: 'draft', ...unclaimedMovement() }, { $set: { status: 'cancelled' } }, { session })
+      if (!modifiedCount) throw new MovementClaimedError(mv.movementNumber)
+    }
+    const mirrors: Mirror[] = []
+    for (const mv of found.filter(m => m.status !== 'draft')) mirrors.push(...await mirrorsOf(orgId, mv))
+    // What comes back in goes first: the level then holds the value the rest takes with it (`moveLevel`).
+    mirrors.sort((a, b) => Number(b.bringsIn) - Number(a.bringsIn))
+    const out: IStockMovement[] = []
+    // One moment dates the mirrors and gives their numbers their year (#1402).
+    const at = new Date()
+    for (const { of: mv, draft } of mirrors) {
+      const lines = draft.lines as Array<{ totalCost?: number }>
+      const rev = await createNumberedMovement(r, orgId, {
+        status: 'draft', date: at, ...draft, totalAmount: r2(lines.reduce((s, l) => s + (l.totalCost ?? 0), 0)), createdBy: userId,
+        notes: removalReversalNote(mv.movementNumber, docNumber),
+      }, { session })
+      out.push(await confirmMovement(String(rev.id), r, { session }))
+      // ⚠ Reverted by hand a moment ago (`movement-revert.service`): taken back twice, the goods would be gone twice.
+      const { matchedCount } = await StockMovement.updateOne(
+        { orgId, _id: mv._id, $or: [{ reversedBy: null }, { reversedBy: { $in: out.map(m => m.id) } }] } as any,
+        { $set: { reversedBy: rev.id, reversedAt: new Date() } }, { session },
+      )
+      if (!matchedCount) throw new Error(`${mv.movementNumber} was reverted a moment ago`)
+    }
+    return out
+  })
+  // After the commit (FR-29.7), as a confirm sends it.
+  for (const m of booked) announceMovementConfirmed(m)
+  return booked.map(m => m.movementNumber)
 }
 
 /** Void an issued invoice through the same path the invoicing controller uses. */
@@ -298,36 +351,40 @@ export async function deleteDocFiles(
   // ── execute, in the reverse of the order things were created ──
   const voided: string[] = [], reversals: string[] = [], deactivated: string[] = [], deleted: string[] = [], warnings: string[] = []
   let done = 0
-  for (const plan of plans) {
-    if (plan.blocked) { onProgress?.(++done, plans.length, plan.docNumber); continue }
-    const doc = byId.get(plan.docFileId)!
+  for (const [index, planned] of plans.entries()) {
+    if (planned.blocked) { onProgress?.(++done, plans.length, planned.docNumber); continue }
     try {
-      for (const i of plan.invoices) if (i.action === 'void') { await voidInvoice(orgId, userId, i.id); voided.push(i.number) }
-      for (const m of plan.movements) if (m.action === 'reverse') reversals.push(await reverseMovement(orgId, userId, m.id, plan.docNumber))
-      for (const p of plan.products) if (p.action === 'deactivate') {
-        await Product.updateOne({ orgId, _id: p.id } as any, { $set: { isActive: false, deactivatedAt: new Date() } })
-        deactivated.push(p.sku || p.id)
-      }
-      const trashed = await trashDocumentFile(orgId, doc).catch(() => null)
-      if (!trashed) warnings.push(`${plan.docNumber}: file bytes could not be moved to the trash folder`)
-      // The File row follows the bytes into the trash, where a wrong deletion is recovered from (#180).
-      else if (doc.fileId) await FileModel.updateOne({ orgId, _id: doc.fileId } as any, { $set: { storagePath: toStored(trashed) } })
-      // HARD delete: the unique {orgId,docType,docNumber} index must not block a corrected re-upload.
-      await DocFile.deleteOne({ orgId, _id: plan.docFileId } as any)
-      deleted.push(plan.docNumber)
-      createAuditEntry({
-        orgId, userId, action: 'delete', module: 'files', entityType: 'DocFile', entityId: plan.docFileId, entityName: plan.originalName,
-        changes: [
-          { field: 'docDate', oldValue: plan.docDate, newValue: null },
-          { field: 'voidedInvoices', oldValue: null, newValue: plan.invoices.filter((i) => i.action === 'void').map((i) => i.number).join(', ') || null },
-          { field: 'reversedMovements', oldValue: null, newValue: plan.movements.filter((m) => m.action === 'reverse').map((m) => m.number).join(', ') || null },
-          { field: 'deactivatedProducts', oldValue: null, newValue: plan.products.filter((p) => p.action === 'deactivate').map((p) => p.sku).join(', ') || null },
-        ],
+      await withDocClaim(orgId, planned.docFileId, async (claimed) => {
+        // Planned again: what was read before the claim may have been booked, reconciled or removed since.
+        const doc = claimed.toObject(), plan = plans[index] = await planOne(orgId, doc, options)
+        if (plan.blocked) { warnings.push(`${plan.docNumber}: ${plan.blocked}`); return }
+        for (const i of plan.invoices) if (i.action === 'void') { await voidInvoice(orgId, userId, i.id); voided.push(i.number) }
+        reversals.push(...await reverseMovements(orgId, userId, plan.movements.filter(m => m.action === 'reverse').map(m => m.id), plan.docNumber))
+        for (const p of plan.products) if (p.action === 'deactivate') {
+          await Product.updateOne({ orgId, _id: p.id } as any, { $set: { isActive: false, deactivatedAt: new Date() } })
+          deactivated.push(p.sku || p.id)
+        }
+        const trashed = await trashDocumentFile(orgId, doc).catch(() => null)
+        if (!trashed) warnings.push(`${plan.docNumber}: file bytes could not be moved to the trash folder`)
+        // The File row follows the bytes into the trash, where a wrong deletion is recovered from (#180).
+        else if (doc.fileId) await FileModel.updateOne({ orgId, _id: doc.fileId } as any, { $set: { storagePath: toStored(trashed) } })
+        // HARD delete: the unique {orgId,docType,docNumber} index must not block a corrected re-upload.
+        await DocFile.deleteOne({ orgId, _id: plan.docFileId } as any)
+        deleted.push(plan.docNumber)
+        createAuditEntry({
+          orgId, userId, action: 'delete', module: 'files', entityType: 'DocFile', entityId: plan.docFileId, entityName: plan.originalName,
+          changes: [
+            { field: 'docDate', oldValue: plan.docDate, newValue: null },
+            { field: 'voidedInvoices', oldValue: null, newValue: plan.invoices.filter((i) => i.action === 'void').map((i) => i.number).join(', ') || null },
+            { field: 'reversedMovements', oldValue: null, newValue: plan.movements.filter((m) => m.action === 'reverse').map((m) => m.number).join(', ') || null },
+            { field: 'deactivatedProducts', oldValue: null, newValue: plan.products.filter((p) => p.action === 'deactivate').map((p) => p.sku).join(', ') || null },
+          ],
+        })
       })
     } catch (e: any) {
-      warnings.push(`${plan.docNumber}: ${String(e?.message || e)}`)
+      warnings.push(e instanceof DocFileBusyError ? e.message : `${planned.docNumber}: ${String(e?.message || e)}`)
     } finally {
-      onProgress?.(++done, plans.length, plan.docNumber)
+      onProgress?.(++done, plans.length, planned.docNumber)
     }
   }
   return { ...preview, executed: true, voided, reversals, deactivated, deleted, warnings }

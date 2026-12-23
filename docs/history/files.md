@@ -122,9 +122,21 @@ that had one never followed the supplier's prices. What was built with it:
   batch may have moved it, and the analysis's figure would pull it back.
 - Files' removal booked an `adjustment` out at the average and posted no entry. With the average moved by the import
   that left the document's weight in it, and the receipt's entry in the ledger. It books a reversal now.
-- A new version of a document compared quantities alone. Goods marked `documentCost` go back at the cost they came in
-  at, and where the version states another cost all of them go back and come in again at it, in before out. Goods booked
-  before this release are left at the average they came in at.
+- A new version of a document compared quantities alone. A delivery's versions are compared line by line of an article now
+  (`files/doc-versions.ts`): goods at a cost the new version no longer states go back at it, what it states comes in at it, in
+  before out. One free line beside a misread one had made one cost of both, and the correction booked nothing.
+  Goods booked at the average (free, not certain, and all before this release) are compared by quantity; a cost the version
+  states for them is said, and taken by a person's tick (`POST /:id/reconcile?takeStatedCosts=true`).
+- An article in layers or at a standard cost is compared by quantity alone, as before; another price is said and not booked.
+  Its removal goes by an `adjustment`, as before, which posts no journal entry: the receipt's entry stands.
+- A removal took back the first commit alone, or nothing where a newer version had been reconciled. It takes back all that
+  the document booked (`files/doc-booked.ts`), in one transaction, and cancels a draft instead of mirroring it. The
+  provenance guard holds for a version nobody reconciled.
+- A reconcile books its movements and stamps the document in one transaction. A draft that one from before this left behind
+  is cancelled by the next run and no longer counted as booked.
+- Two people at one document at once booked it twice. A commit, a reconcile and a removal take one claim on it
+  (`files/doc-claim.ts`, `DocFile.claimedUntil`, ten minutes); the other person is told. The import dialogs of the lists
+  have no `DocFile` and no claim.
 
 **Pricing rule (2026-08-29, corrected 2026-08-31):** a разписка's `Цена` is the DELIVERY price and
 `Прод. цена` is what we sell for. `Прод. цена` → `sellingPrice`, and a line without one leaves it

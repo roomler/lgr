@@ -276,7 +276,8 @@
                           v-if="statedCosts(item.doc)"
                           v-model="takenCosts"
                           :value="item.fileId"
-                          :label="$t('docImport.takeStatedCosts', { n: statedCosts(item.doc) })"
+                          :label="$t('docImport.takeStatedCosts', { n: statedCosts(item.doc) }, statedCosts(item.doc))"
+                          :disabled="!selectedIds.includes(item.fileId)"
                           density="compact"
                           hide-details
                           data-testid="take-stated-costs"
@@ -308,7 +309,16 @@
                   — {{ $t('docImport.failedN', { n: failedResults.length }) }}
                 </template>
               </v-alert>
-              <v-table density="compact">
+              <!-- A phone: under one another. In three columns the answer ran off the right edge (#1602). -->
+              <template v-if="xs">
+                <div v-for="(r, i) in committed" :key="i" class="result-row py-2 text-body-2">
+                  <div>{{ filenameFor(r.fileId) }}<span v-if="r.issuedNumber || r.number"> · {{ r.issuedNumber || r.number }}</span></div>
+                  <span v-if="r.ok && !r.error" class="text-success">{{ $t('docImport.ok') }}</span>
+                  <span v-else class="text-error">{{ refusedText(r, t) }}</span>
+                  <div v-for="(w, j) in r.warnings || []" :key="j" class="text-warning">{{ warningText(w, t) }}</div>
+                </div>
+              </template>
+              <v-table v-else density="compact">
                 <thead>
                   <tr>
                     <th>{{ $t('docImport.file') }}</th>
@@ -382,6 +392,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useDisplay } from 'vuetify'
 import { httpClient } from '../composables/useHttpClient'
 import { expandedDocs, markScans, needsReview, preselectedDocs, statedCosts, useDocImport, MAX_IMPORT_FILES, type AnalyzedDoc, type ImportTarget } from '../composables/useDocImport'
 import { refusedText, warningText } from '../composables/docWarningText'
@@ -420,6 +431,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const { xs } = useDisplay()
 
 const show = computed({
   get: () => props.modelValue,
@@ -737,6 +749,10 @@ watch(() => props.modelValue, (open) => {
 .text-mono :deep(textarea) {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
+}
+.result-row {
+  border-bottom: 1px solid rgba(0, 0, 0, 0.12);
+  overflow-wrap: anywhere;
 }
 /* On a phone the list scrolls sideways; what is read before the import stays inside the screen. */
 @media (max-width: 599px) {

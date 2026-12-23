@@ -74,6 +74,8 @@ export interface IDocFile extends Document {
   /** The `ArchiveUnit` holding this document's bytes. */
   archiveRef?: Types.ObjectId
   archivedAt?: Date
+  /** Somebody commits, reconciles or removes it until then (`files/doc-claim`, #1602). */
+  claimedUntil?: Date
   uploadedBy: Types.ObjectId
   uploadedAt: Date
   isActive: boolean
@@ -110,6 +112,7 @@ const docFileSchema = new Schema<IDocFile>(
     archived: { type: Boolean, default: false },
     archiveRef: { type: Schema.Types.ObjectId, ref: 'ArchiveUnit' },
     archivedAt: { type: Date },
+    claimedUntil: { type: Date },
     uploadedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     uploadedAt: { type: Date, default: Date.now },
     isActive: { type: Boolean, default: true },

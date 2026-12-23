@@ -41,6 +41,9 @@ export const CORRECTION_PARTNER = /2000\s+КОРЕКЦИЯ/i
 
 const RECONCILE_PREFIX = 'Reconcile '
 
+/** What a reconcile's movements carry: which document of Files they belong to, and which version of it booked them. */
+export const reconcileMarker = (docNumber: string, version: unknown): string => `reconcile:${docNumber}-v${version}`
+
 /** The compensating movement of a document re-uploaded with other quantities. */
 export function reconcileNote(fileName: string, version: unknown, marker: string): string {
   return `${RECONCILE_PREFIX}${fileName} v${version} (${marker})`

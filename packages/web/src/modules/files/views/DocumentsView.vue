@@ -193,8 +193,8 @@
                   <div v-for="(w, i) in shownWarnings(r.warnings, r.arithmetic)" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ warningText(w, t) }}</div>
                   <v-checkbox
                     v-if="r.statedCosts && r.committable"
-                    :model-value="takenCosts.has(r.docFileId)" :label="$t('docImport.takeStatedCosts', { n: r.statedCosts })"
-                    density="compact" hide-details data-testid="take-stated-costs" @update:model-value="toggleTakenCosts(r.docFileId)"
+                    :model-value="takenCosts.has(r.docFileId)" :label="$t('docImport.takeStatedCosts', { n: r.statedCosts }, r.statedCosts)"
+                    :disabled="!commitSel.has(r.docFileId)" density="compact" hide-details data-testid="take-stated-costs" @update:model-value="toggleTakenCosts(r.docFileId)"
                   />
                 </td>
               </tr>
@@ -213,8 +213,8 @@
                   <div v-for="(w, i) in shownWarnings(r.warnings, r.arithmetic)" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ warningText(w, t) }}</div>
                   <v-checkbox
                     v-if="r.statedCosts && r.committable"
-                    :model-value="takenCosts.has(r.docFileId)" :label="$t('docImport.takeStatedCosts', { n: r.statedCosts })"
-                    density="compact" hide-details data-testid="take-stated-costs" @update:model-value="toggleTakenCosts(r.docFileId)"
+                    :model-value="takenCosts.has(r.docFileId)" :label="$t('docImport.takeStatedCosts', { n: r.statedCosts }, r.statedCosts)"
+                    :disabled="!commitSel.has(r.docFileId)" density="compact" hide-details data-testid="take-stated-costs" @update:model-value="toggleTakenCosts(r.docFileId)"
                   />
                 </td>
               </tr>
@@ -325,7 +325,7 @@
           <v-alert v-if="deletePlan.executed" :type="(deletePlan.warnings || []).length ? 'warning' : 'success'" density="compact" variant="tonal" class="mb-3">
             {{ $t('files.delete.done', { n: (deletePlan.deleted || []).length }) }}
             <span v-if="(deletePlan.reversals || []).length"> · {{ $t('files.delete.reversalsBooked') }}: {{ (deletePlan.reversals || []).join(', ') }}</span>
-            <div v-for="(w, i) in deletePlan.warnings || []" :key="i" class="text-caption">⚠ {{ w }}</div>
+            <div v-for="(w, i) in deletePlan.warnings || []" :key="i" class="text-caption">⚠ {{ warningText(w, t) }}</div>
           </v-alert>
           <v-alert v-else type="warning" density="compact" variant="tonal" class="mb-3">{{ $t('files.delete.warning') }}</v-alert>
 
@@ -351,7 +351,7 @@
                     <v-chip v-for="pr in p.products" :key="pr.id" size="x-small" :color="pr.action === 'deactivate' ? 'error' : 'grey'" label class="mr-1 mb-1">{{ pr.sku }} · {{ pr.action }}</v-chip>
                     <span v-if="!p.invoices.length && !p.movements.length" class="text-grey">{{ $t('files.delete.nothingBooked') }}</span>
                   </template>
-                  <div v-for="(w, i) in p.warnings" :key="i" class="text-warning">⚠ {{ w }}</div>
+                  <div v-for="(w, i) in p.warnings" :key="i" class="text-warning">⚠ {{ warningText(w, t) }}</div>
                 </td>
               </tr>
             </tbody>
@@ -425,6 +425,12 @@
           <v-alert v-if="reconcileResult?.warnings?.length" type="warning" variant="tonal" density="compact" class="mb-3">
             <div v-for="(w, i) in reconcileResult.warnings" :key="i">{{ warningText(w, t) }}</div>
           </v-alert>
+          <!-- What the version does is read again with it: the table then says what a person is about to book. -->
+          <v-checkbox
+            v-if="reconcileResult?.statedCosts && !reconcileResult.executed"
+            :model-value="reconcileTake" :label="$t('docImport.takeStatedCosts', { n: reconcileResult.statedCosts }, reconcileResult.statedCosts)" :disabled="busy"
+            density="compact" hide-details class="mb-3" data-testid="reconcile-take-costs" @update:model-value="reconcileOne(reconcileDoc, !!$event)"
+          />
           <v-alert v-if="!(reconcileResult?.deltas || []).length" type="success" variant="tonal" density="compact">
             {{ $t('files.reconcile.noChange') }}
           </v-alert>
@@ -467,6 +473,8 @@
         </v-card-actions>
       </v-card>
     </v-dialog>
+
+    <BookedNotices v-model="noticesOpen" :headline="noticesHeadline" :rows="notices" />
   </v-container>
 </template>
 
@@ -487,12 +495,13 @@ import { isStockDocument, opensExpanded, scanWithoutTotal, shownWarnings, stored
 import { kindText, reconcileRefusedText, refusedText, stateText, warningText } from 'ui-shared/composables/docWarningText'
 import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
+import BookedNotices, { type BookedNotice } from '../components/BookedNotices.vue'
 import { useAppStore } from '../store/app.store'
 
 const { t } = useI18n()
 const route = useRoute()
 const appStore = useAppStore()
-const { showError, showSnackbar, showSuccess } = useSnackbar()
+const { showError, showSuccess } = useSnackbar()
 
 const viewMode = ref<'flat' | 'date'>('flat')
 const items = ref<any[]>([])
@@ -653,6 +662,11 @@ const reviewOpen = ref(false)
 const reconcileOpen = ref(false)
 const reconcileDoc = ref<any>(null)
 const reconcileResult = ref<any>(null)
+/** The person takes the costs the average did not take unasked. */
+const reconcileTake = ref(false)
+const noticesOpen = ref(false)
+const noticesHeadline = ref('')
+const notices = ref<BookedNotice[]>([])
 /** The date whose documents the review is showing, when it was opened for a whole day. */
 const reviewScope = ref('')
 const analyzeResults = ref<any[]>([])
@@ -780,21 +794,22 @@ function canReconcile(item: any) {
  * Always previewed first: the dry run names the per-product delta, and nothing is written until the
  * user confirms it. Committing instead would double-book — the original movement is still there.
  */
-async function reconcileOne(item: any) {
+async function reconcileOne(item: any, take = false) {
   busy.value = true
   try {
-    const preview = await runJob(`${appStore.orgUrl()}/files/${item.docFileId}/reconcile?execute=false`, {})
+    const preview = await runJob(`${appStore.orgUrl()}/files/${item.docFileId}/reconcile?execute=false${take ? '&takeStatedCosts=true' : ''}`, {})
+    reconcileTake.value = take
     reconcileDoc.value = item
     reconcileResult.value = preview
     reconcileOpen.value = true
-  } catch (e: any) { showError(e?.response?.data?.message || e?.message || t('common.operationFailed')) } finally { busy.value = false }
+  } catch (e: any) { showError(failText(e)) } finally { busy.value = false }
 }
 
 async function applyReconcile() {
   if (!reconcileDoc.value) return
   busy.value = true
   try {
-    const res = await runJob(`${appStore.orgUrl()}/files/${reconcileDoc.value.docFileId}/reconcile?execute=true`, {})
+    const res = await runJob(`${appStore.orgUrl()}/files/${reconcileDoc.value.docFileId}/reconcile?execute=true${reconcileTake.value ? '&takeStatedCosts=true' : ''}`, {})
     reconcileResult.value = res
     const notBooked = reconcileRefusedText(res, t)
     if (notBooked) { showError(notBooked); return }
@@ -803,7 +818,7 @@ async function applyReconcile() {
     // What it has to say of the costs stays in sight.
     reconcileOpen.value = !!res.warnings?.length
     await reloadAll()
-  } catch (e: any) { showError(e?.response?.data?.message || e?.message || t('common.operationFailed')) } finally { busy.value = false }
+  } catch (e: any) { showError(failText(e)) } finally { busy.value = false }
 }
 
 /** Batch: preview every stale document in the selection, one after another. */
@@ -812,6 +827,9 @@ async function reconcileSelected() {
   if (!stale.length) { showError(t('files.reconcile.noneStale')); return }
   await reconcileOne(stale[0])
 }
+
+/** Why it failed, in the reader's language where the table knows it: somebody else has the document in hand. */
+const failText = (e: any): string => warningText(e?.response?.data?.message || e?.message || t('common.operationFailed'), t)
 
 async function commitReviewed() {
   busy.value = true
@@ -823,13 +841,16 @@ async function commitReviewed() {
     const results = res.results || []
     const ok = results.filter((r: any) => r.ok).length
     const failed = results.filter((r: any) => !r.ok)
-    // #1551: a document the role may not import is named; the others were booked.
-    const refused = failed.filter((r: any) => r.refused).map((r: any) => refusedText({ ...r, reference: r.reference || r.docNumber }, t))
-    if (failed.length) showError([t('files.review.commitPartial', { ok, fail: failed.length }), ...refused].join('. '))
-    else showSuccess(t('files.review.commitDone', { n: ok }))
-    // #1602: booked, and to be seen: goods at a cost far from their average. It stays until it is closed, as an error does.
-    const seen = results.flatMap((r: any) => (r.warnings || []).map((w: string) => `${r.docNumber}: ${warningText(w, t)}`))
-    if (seen.length) showSnackbar(seen.join('\n'), 'warning', -1)
+    // #1551: a document that was not booked is named, with why; the others were. #1602: and what was booked at a cost far
+    // from its average. In a dialog: thirty of them in a toast left a phone no way to close it.
+    notices.value = [...failed, ...results.filter((r: any) => r.ok && r.warnings?.length)].map((r: any) => ({
+      number: r.docNumber || r.reference || '—',
+      ...(r.ok ? {} : { error: refusedText({ ...r, reference: undefined }, t) || t('common.operationFailed') }),
+      warnings: (r.warnings || []).map((w: string) => warningText(w, t)),
+    }))
+    noticesHeadline.value = failed.length ? t('files.review.commitPartial', { ok, fail: failed.length }) : t('files.review.commitDone', { n: ok })
+    noticesOpen.value = notices.value.length > 0
+    if (!notices.value.length) showSuccess(noticesHeadline.value)
     reviewOpen.value = false
     clearSelection()
     reloadAll()

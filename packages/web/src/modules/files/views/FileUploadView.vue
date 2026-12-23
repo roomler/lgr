@@ -144,7 +144,7 @@
           <p v-if="unmatchedCount" class="text-caption text-error mt-2">{{ $t('files.reconcile.unmatchedWarn', { n: unmatchedCount }) }}</p>
           <v-checkbox
             v-if="statedCosts(current._analysis)"
-            v-model="current._takeStatedCosts" :label="$t('docImport.takeStatedCosts', { n: statedCosts(current._analysis) })"
+            v-model="current._takeStatedCosts" :label="$t('docImport.takeStatedCosts', { n: statedCosts(current._analysis) }, statedCosts(current._analysis))"
             density="compact" hide-details data-testid="take-stated-costs"
           />
         </v-card-text>
@@ -157,7 +157,7 @@
     </v-dialog>
 
     <!-- Reconcile dialog (dry-run preview → execute) -->
-    <v-dialog v-model="reconcileDialog" max-width="860">
+    <v-dialog v-model="reconcileDialog" max-width="860" scrollable>
       <v-card v-if="current">
         <v-card-title class="text-subtitle-1">{{ $t('files.reconcile.title') }} — {{ current.name }} (v{{ current._reconcile?.version }})</v-card-title>
         <v-card-text>
@@ -192,6 +192,11 @@
           <v-alert v-if="current._reconcile?.warnings?.length" type="warning" density="compact" variant="tonal" class="mt-2">
             <div v-for="(w, i) in current._reconcile.warnings" :key="i">{{ warningText(w, t) }}</div>
           </v-alert>
+          <v-checkbox
+            v-if="current._reconcile?.statedCosts && !current._reconcile.executed"
+            :model-value="!!current._reconcileTake" :label="$t('docImport.takeStatedCosts', { n: current._reconcile.statedCosts }, current._reconcile.statedCosts)" :disabled="current._busy"
+            density="compact" hide-details class="mb-3" data-testid="reconcile-take-costs" @update:model-value="reconcile(current, false, !!$event)"
+          />
         </v-card-text>
         <v-card-actions>
           <v-spacer />
@@ -200,11 +205,13 @@
             v-if="!current._reconcile?.executed && current._reconcile?.deltas?.length"
             v-cap="'files.manage'"
             color="deep-purple" :loading="current._busy" prepend-icon="mdi-database-sync"
-            @click="reconcile(current, true)"
+            @click="reconcile(current, true, !!current._reconcileTake)"
           >{{ $t('files.reconcile.execute') }}</v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
+
+    <BookedNotices v-model="noticesOpen" :headline="noticesHeadline" :rows="notices" />
   </v-container>
 </template>
 
@@ -222,12 +229,13 @@ import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
 import { documentPrice, isStockDocument, readFromHint, scanWithoutTotal, shownWarnings, statedCosts, storedPrice } from 'ui-shared/composables/useDocImport'
 import { kindText, notComparedText, reconcileRefusedText, refusedText, warningText } from 'ui-shared/composables/docWarningText'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
+import BookedNotices, { type BookedNotice } from '../components/BookedNotices.vue'
 import { useAppStore } from '../store/app.store'
 
 const { t } = useI18n()
 const router = useRouter()
 const appStore = useAppStore()
-const { showError, showSnackbar, showSuccess } = useSnackbar()
+const { showError, showSuccess } = useSnackbar()
 
 const files = ref<File[]>([])
 const uploading = ref(false)
@@ -235,6 +243,9 @@ const results = ref<any[]>([])
 const current = ref<any>(null)
 const analysisDialog = ref(false)
 const reconcileDialog = ref(false)
+const noticesOpen = ref(false)
+const noticesHeadline = ref('')
+const notices = ref<BookedNotice[]>([])
 
 const headers = [
   { title: t('files.col.name'), key: 'name' },
@@ -349,17 +360,21 @@ async function commit(item: any) {
     analysisDialog.value = false
     const done = t('files.committed', { n: data.issuedNumber || data.number || data.id })
     // #1602: booked, and to be seen: goods at a cost far from their average. It stays until it is closed.
-    if (data.warnings?.length) showSnackbar([done, ...data.warnings.map((w: string) => warningText(w, t))].join('\n'), 'warning', -1)
-    else showSuccess(done)
+    if (data.warnings?.length) {
+      notices.value = [{ number: item.docNumber || item.name, warnings: data.warnings.map((w: string) => warningText(w, t)) }]
+      noticesHeadline.value = done
+      noticesOpen.value = true
+    } else showSuccess(done)
   } catch (e: any) {
     showError(e?.response?.data?.message || e?.message || t('common.operationFailed'))
   } finally { item._busy = false }
 }
 
-async function reconcile(item: any, execute = false) {
+async function reconcile(item: any, execute = false, take = false) {
   item._busy = true
   try {
-    const data = await runJob(`${appStore.orgUrl()}/files/${item.docFileId}/reconcile${execute ? '?execute=true' : ''}`)
+    const data = await runJob(`${appStore.orgUrl()}/files/${item.docFileId}/reconcile?execute=${execute}${take ? '&takeStatedCosts=true' : ''}`)
+    item._reconcileTake = take
     item._reconcile = data
     current.value = item
     reconcileDialog.value = true
@@ -370,7 +385,7 @@ async function reconcile(item: any, execute = false) {
       else showSuccess(t('files.reconcile.done', { n: (data.bookedNow || []).length }))
     }
   } catch (e: any) {
-    showError(e?.response?.data?.message || e?.message || t('common.operationFailed'))
+    showError(warningText(e?.response?.data?.message || e?.message || t('common.operationFailed'), t))
   } finally { item._busy = false }
 }
 

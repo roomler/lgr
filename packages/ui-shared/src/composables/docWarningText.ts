@@ -52,9 +52,18 @@ const ROWS: Row[] = [
   ['keptExport', new RegExp(String.raw`^"(?<text>.+)": the cost of (?<cost>${N}) is an export's, not a delivery document's — the average cost of (?<average>${N}) is kept$`)],
   ['costKeptWithheld', /^"(?<text>.+)": the article's average cost is kept$/],
   // `files/doc-reconcile.service.ts`: a new version of a booked document states another cost.
-  ['costTakenBack', new RegExp(String.raw`^"(?<text>.+)": (?<quantity>${N}) booked at (?<was>${N}) go back, and come in at (?<is>${N}), as this version states$`)],
+  ['costTakenBack', new RegExp(String.raw`^"(?<text>.+)": (?<quantity>${N}) booked at (?<was>${N}) go back, and (?<comes>${N}) come in at (?<is>${N}), as this version states$`)],
+  ['costTakenBackWithheld', new RegExp(String.raw`^"(?<text>.+)": (?<quantity>${N}) go back, and (?<comes>${N}) come in at the cost this version states$`)],
+  ['costGivenUp', new RegExp(String.raw`^"(?<text>.+)": (?<quantity>${N}) booked at (?<was>${N}) go back, and what comes in is booked at the average cost of (?<average>${N})$`)],
+  ['costGivenUpWithheld', new RegExp(String.raw`^"(?<text>.+)": (?<quantity>${N}) go back, and what comes in is booked at the average cost$`)],
+  ['costNotTaken', new RegExp(String.raw`^"(?<text>.+)": (?<quantity>${N}) are booked at the average cost of (?<average>${N}), not at the (?<cost>${N}) this version states$`)],
+  ['costNotTakenWithheld', new RegExp(String.raw`^"(?<text>.+)": (?<quantity>${N}) are booked at the average cost, not at the one this version states$`)],
+  ['costNotBooked', new RegExp(String.raw`^"(?<text>.+)": this version states a cost of (?<cost>${N}), and an article costed this way keeps what it was booked at$`)],
+  ['costNotBookedWithheld', /^"(?<text>.+)": this version states another cost, and an article costed this way keeps what it was booked at$/],
   ['averageOff', /^"(?<text>.+)": goods were sold since at the old cost — the average cost cannot be put right by this, check it$/],
-  ['costTakenBackWithheld', new RegExp(String.raw`^"(?<text>.+)": (?<quantity>${N}) go back, and come in at the cost this version states$`)],
+  // `files/doc-claim.ts`: two people at one document of Files at once.
+  ['documentBusy', /^(?<number>.+) is being booked, reconciled or removed right now — try again in a moment$/],
+  ['documentGone', /^(?:.+: )?DocFile not found$/],
   // `line-cost.ts#currencyWarning`
   ['foreignPrice', /^"(?<text>.+)": the document's price is in (?<currency>[^\s,]+), not in (?<base>\S+) — VERIFY/],
   ['currencyUnsure', /^"(?<text>.+)": it is not certain that the document's price is in (?<currency>[^\s,]+), as it was read — VERIFY/],

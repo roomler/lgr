@@ -114,8 +114,14 @@ line, one without a cost, a КОРЕКЦИЯ, a deliveries export, and a cost th
 quantity ≠ value): that one waits as `statedCost` until a person takes it (`takeStatedCosts`). ⚠ Such a line is
 `atAverage`, and `persistMovement` reads the average again: a document before it in the batch may have moved it.
 ⚠ A document taken back or replaced takes its goods out at the cost they came in at, never at the average:
-`doc-delete` books a reversal (`reversalOf`), `doc-reconcile` a `return` with `atOwnCost`, in before out, and only for
-lines marked `documentCost`. Goods an import before #1602 booked at the average are compared by quantity alone.
+`doc-delete` books a reversal (`reversalOf`), `doc-reconcile` a `return` with `atOwnCost`, in before out.
+**New versions and removals (#1602):** `files/doc-versions.ts` compares a delivery's versions line by line of an article, by
+the cost each line came in at, never one figure an article. ⚠ Goods booked at the average (`documentCost` not set: free, not
+certain, every import before #1602) are compared by quantity; a cost the new version states for them waits for the same tick.
+⚠ An article in layers or at a standard cost is compared by quantity alone. ⚠ What a document booked is `committedIds` and
+its reconciles' movements (`files/doc-booked.ts`); a removal takes back all of it or none, in one transaction. ⚠ A commit, a
+reconcile and a removal run in `withDocClaim` (`files/doc-claim.ts`) on the row it hands them: a new writer of a document's
+bookings takes the same claim.
 **Pricing rule (2026-08-29, corrected 2026-08-31):** a разписка's `Цена` is the DELIVERY price and
 `Прод. цена` is what we sell for. `Прод. цена` → `sellingPrice`, and a line without one leaves it
 alone: filling it from `Цена` sets the price to what we paid (`scripts/receive-new-products.ts` still

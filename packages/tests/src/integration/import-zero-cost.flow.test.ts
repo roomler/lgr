@@ -187,6 +187,19 @@ describe('the Files app', () => {
     }
   })
 
+  it('#1602: what a commit says of the goods it booked quotes no cost to a role without costs, one document or a batch', async () => {
+    const said = '"Болт": booked at 2, far from the average cost of 0.4 it had', bare = '"Болт": booked at a cost far from the article\'s average cost'
+    for (const who of ['admin', 'keeper']) {
+      const userId = (await User.findOne({ username: `izc-${who}` }).lean() as any)._id
+      for (const type of ['files-commit', 'files-commit-batch']) {
+        const one = { ok: true, warnings: [said] }
+        const task: any = await BackgroundTask.create({ orgId, userId, type, status: 'completed', result: type === 'files-commit' ? one : { results: [one] } } as any)
+        const { json } = await call('GET', `/files/task/${task._id}`, who)
+        expect([who, type, (type === 'files-commit' ? json.result : json.result.results[0]).warnings]).toEqual([who, type, [who === 'admin' ? said : bare]])
+      }
+    }
+  })
+
   it('books the stored 0 for a person who sees costs, and refuses it for one who does not', async () => {
     const uploadedBy = (await User.findOne({ username: 'izc-admin' }).lean() as any)._id
     for (const who of ['admin', 'keeper']) {

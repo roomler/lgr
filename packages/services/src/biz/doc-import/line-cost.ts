@@ -119,8 +119,20 @@ export const costJumpBooked = (text: string, cost: number, average: number): str
   `"${text}": booked at ${said(cost)}, far from the average cost of ${said(average)} it had`
 
 /** What a new version of a document in Files does to goods booked at the cost the version before it stated. */
-export const costTakenBackWarning = (text: string, quantity: number, was: number, is: number): string =>
-  `"${text}": ${quantity} booked at ${said(was)} go back, and come in at ${said(is)}, as this version states`
+export const costTakenBackWarning = (text: string, back: { quantity: number; cost: number }, comes: { quantity: number; cost: number }): string =>
+  `"${text}": ${back.quantity} booked at ${said(back.cost)} go back, and ${comes.quantity} come in at ${said(comes.cost)}, as this version states`
+
+/** The same where the version states no cost for certain any more. */
+export const costGivenUpWarning = (text: string, back: { quantity: number; cost: number }, average: number): string =>
+  `"${text}": ${back.quantity} booked at ${said(back.cost)} go back, and what comes in is booked at the average cost of ${said(average)}`
+
+/** Goods an earlier version was booked with at the average, because its cost was not certain: this one's is not taken unasked. */
+export const costNotTakenWarning = (text: string, booked: { quantity: number; cost: number }, cost: number): string =>
+  `"${text}": ${booked.quantity} are booked at the average cost of ${said(booked.cost)}, not at the ${said(cost)} this version states`
+
+/** An article in layers or at a standard cost: a new price of a document that is booked is not booked. */
+export const costNotBookedWarning = (text: string, cost: number): string =>
+  `"${text}": this version states a cost of ${said(cost)}, and an article costed this way keeps what it was booked at`
 
 /** Said beside it where the goods were sold on since, at an average that cost had moved: what is left cannot give it back. */
 export const averageOffWarning = (text: string): string =>
@@ -149,11 +161,18 @@ export const averageKeptWarning = (text: string, average: number, because: KeptB
 /** The sentence is of an average cost: to whom sees no costs it is told without its figures (`cost-view.ts`). */
 export const ofAverage = (warning: string): boolean => /^"[\s\S]+": .*\bthe average cost of \S+ (?:— it will move the average|is kept|it had)$/.test(warning)
 
+/** A review's sentence that the average is kept, of another average: a reconcile knows it without the document's own goods. */
+export const keptAt = (warning: string, average: number): string | null =>
+  (/ — the average cost of \S+ is kept$/.test(warning) ? warning.replace(/\S+ is kept$/, `${said(average)} is kept`) : null)
+
 /** Such a sentence without a figure. */
 export const withoutAverage = (warning: string): string => warning
   .replace(/^("[\s\S]+": )the document's cost of \S+ is far from the average cost of \S+ — it will move the average$/, "$1the document's cost is far from the article's average cost")
   .replace(/^("[\s\S]+": )booked at \S+, far from the average cost of \S+ it had$/, "$1booked at a cost far from the article's average cost")
-  .replace(/^("[\s\S]+": \S+) booked at \S+ go back, and come in at \S+, as this version states$/, '$1 go back, and come in at the cost this version states')
+  .replace(/^("[\s\S]+": \S+) booked at \S+ go back, and (\S+) come in at \S+, as this version states$/, '$1 go back, and $2 come in at the cost this version states')
+  .replace(/^("[\s\S]+": \S+) booked at \S+ go back, and what comes in is booked at the average cost of \S+$/, '$1 go back, and what comes in is booked at the average cost')
+  .replace(/^("[\s\S]+": \S+) are booked at the average cost of \S+, not at the \S+ this version states$/, '$1 are booked at the average cost, not at the one this version states')
+  .replace(/^("[\s\S]+": )this version states a cost of \S+, and an article costed this way keeps what it was booked at$/, '$1this version states another cost, and an article costed this way keeps what it was booked at')
   .replace(/^("[\s\S]+": ).+ — the average cost of \S+ is kept$/, "$1the article's average cost is kept")
 
 const LEV = /(?<!\p{L})(?:лв|лева|bgn)(?!\p{L})/iu

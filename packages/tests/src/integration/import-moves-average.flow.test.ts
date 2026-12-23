@@ -1,19 +1,18 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
 import ExcelJS from 'exceljs'
-import { BackgroundTask, DocFile, Journal, JournalEntry, Org, StockLevel, StockMovement } from 'db/models'
+import { BackgroundTask, DocFile, StockMovement } from 'db/models'
 import { analyzeDocuments } from 'services/biz/doc-import/analyze'
-import { commitDocuments } from 'services/biz/doc-import/commit'
 import { reviewFor } from 'services/biz/doc-import/cost-view'
 import { parseSpreadsheet } from 'services/biz/doc-import/xlsx'
 import { deleteDocFiles } from 'services/biz/files/doc-delete.service'
 import { analyzeDocFile, analyzeDocFilesBatch, commitDocFile, commitDocFilesBatch } from 'services/biz/files/doc-pipeline.service'
 import { reconcileDocFile } from 'services/biz/files/doc-reconcile.service'
 import { confirmMovement } from 'services/biz/warehouse.service'
-import { postMovementValuation } from 'services/biz/postings/post-entries'
 import { preselectedDocs, expandedDocs } from 'ui-shared/composables/useDocImport'
 import { warningKey } from 'ui-shared/composables/docWarningText'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
-import { createTestAccount, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse } from '../helpers/factories'
+import { createTestUser } from '../helpers/factories'
+import { analyze, commit, doc, keys, modelReads, shop, stored, version, type Line } from '../helpers/import-shop'
 
 /**
  * #1602: an imported goods receipt moves the average cost of an article that has one, by what the document says the goods
@@ -22,54 +21,6 @@ import { createTestAccount, createTestOrg, createTestProduct, createTestStockLev
 beforeAll(async () => { await setupTestDB() }, 60_000)
 afterAll(async () => { await teardownTestDB() })
 afterEach(async () => { await clearCollections() })
-
-type Line = { name?: string; quantity: number; price?: number; value?: number | null }
-let seq = 3000720000
-
-async function shop(opts: { books?: boolean } = {}) {
-  const org = await createTestOrg()
-  const orgId = String(org._id)
-  const warehouseId = String((await createTestWarehouse(org._id, { isDefault: true, name: 'Main' } as any))._id)
-  const uid = String((await createTestUser(org._id, { role: 'admin' } as any))._id)
-  if (opts.books) {
-    const [inv, cogs] = await Promise.all(['304', '702'].map(code => createTestAccount(org._id, { code, name: code } as any)))
-    const journal = await Journal.create({ orgId, name: 'Sales', code: 'S1', type: 'sale' })
-    await Org.updateOne({ _id: org._id }, { $set: { 'settings.accounting.defaultSaleJournalId': journal._id, 'settings.inventory.defaultInventoryAccountId': inv!._id, 'settings.inventory.defaultCOGSAccountId': cogs!._id, 'settings.inventory.autoPostJournalEntries': true } })
-  }
-  const ids: Record<string, string> = {}
-  const article = async (name: string, avgCost?: number, quantity = 10, purchasePrice = 0) => {
-    const p: any = await createTestProduct(org._id, { name, sku: name, purchasePrice } as any)
-    ids[name] = String(p._id)
-    if (avgCost !== undefined) await createTestStockLevel(org._id, p._id, warehouseId as any, { quantity, avgCost } as any)
-    return String(p._id)
-  }
-  const level = async (name = 'Болт') => {
-    const l: any = await StockLevel.findOne({ orgId, warehouseId, productId: ids[name] }).lean()
-    return [l?.quantity, +Number(l?.avgCost).toFixed(4)]
-  }
-  /** What the ledger says of the inventory account: every posting owed, made. */
-  const inventory = async () => {
-    for (const m of await StockMovement.find({ orgId, status: 'completed' }).sort({ _id: 1 }).lean()) await postMovementValuation({ orgId, movementId: String(m._id) })
-    const org2: any = await Org.findById(orgId).lean()
-    const account = String(org2.settings.inventory.defaultInventoryAccountId)
-    const entries: any[] = await JournalEntry.find({ orgId }).lean()
-    return +entries.flatMap(e => e.lines).filter((l: any) => String(l.accountId) === account).reduce((s: number, l: any) => s + (l.debit || 0) - (l.credit || 0), 0).toFixed(2)
-  }
-  return { org, orgId, warehouseId, uid, article, level, inventory, ids }
-}
-type Shop = Awaited<ReturnType<typeof shop>>
-
-const doc = (lines: Line[], over: Record<string, unknown> = {}, text = '', kind = 'stokrazp', title = 'СТОКОВА РАЗПИСКА') => {
-  const number = String(++seq)
-  return { fileId: `f-${number}`, filename: `${kind}_${number}.pdf`, text: `${title} ${number}\n${text}`, draft: { extraction: {
-    document_number: number, issue_date: '2026-12-10', currency: 'EUR', supplier: {}, customer: {},
-    line_items: lines.map(l => ({ description: l.name ?? 'Болт', quantity: l.quantity, unit: 'бр', ...(l.price === undefined ? { prices: {} } : { unit_price: l.price, prices: { 'Цена': l.price } }), ...(l.value === undefined ? (l.price === undefined ? {} : { total: +(l.quantity * l.price).toFixed(2) }) : { total: l.value }) })),
-    ...over,
-  }, validation: { status: 'valid', checks: [] }, model: 'stub', engine: 'stub' } } as any
-}
-const analyze = (s: Shop, items: any[]) => analyzeDocuments(s.orgId, 'movement', items, { warehouseId: s.warehouseId })
-const commit = (s: Shop, docs: any[], options: Record<string, unknown> = {}, by: any = s.uid) => commitDocuments(s.orgId, by, 'movement', docs.map(d => ({ fileId: d.fileId, mapped: d.mapped, ...(d.extraMovements ? { extraMovements: d.extraMovements } : {}), options: { adjustStock: true, createMissingProducts: true, ...options } }))) as Promise<any[]>
-const keys = (warnings: string[] | undefined) => (warnings ?? []).map(w => warningKey(w)?.key)
 
 describe('the average of an article a receipt brings in', () => {
   it('moves by weight to what the document says, and nothing is asked of an ordinary difference', async () => {
@@ -218,23 +169,55 @@ describe('a role that sees no costs', () => {
   })
 })
 
-// ── Files: a stored document, its removal and its new versions ──
-const cell = (...cells: Array<[number, string]>) => cells.reduce((out, [at, text]) => out.padEnd(at, ' ') + text, '')
-/** The layout `parse-table` reads without a model: name, quantity and price of each line. */
-const note = (lines: Array<[string, number, number]>, number = '3000702001', supplier = 'ТЕСТ СЕНТЕР ЕООД') => [
-  cell([52, 'СТОКОВА'], [90, 'Номер:']), cell([92, 'Дата:']), cell([100, number]), cell([100, '27.08.2026']), cell([52, 'РАЗПИСКА']),
-  cell([0, 'Склад / Магазин:'], [35, 'Main'], [67, 'Доставчик:'], [88, supplier]),
-  cell([0, 'N'], [23, 'Име'], [47, 'М'], [52, 'Кол'], [59, 'Цен'], [69, 'Цен'], [79, 'Цен'], [87, 'Стой'], [96, 'Забележка']),
-  cell([0, 'o'], [47, 'я'], [60, 'а'], [70, 'а1'], [80, 'а2'], [87, 'ност']), cell([47, 'р']), cell([47, '.']),
-  ...lines.map(([name, q, p], i) => cell([0, String(i + 1)], [5, name], [47, 'БР'], [52, String(q)], [59, String(p)], [69, '0.4'], [79, '0.3'], [87, (q * p).toFixed(2)])),
-  cell([0, 'Словом: тест'], [70, 'Данъчна основа'], [90, lines.reduce((s, [, q, p]) => s + q * p, 0).toFixed(2)]),
-].join('\n')
-async function stored(s: Shop, lines: Array<[string, number, number]>, number = '3000702001') {
-  const f: any = await DocFile.create({ orgId: s.orgId, docType: 'goods_receipt', docNumber: number, docDate: '2026-08-27', originalName: `stokrazp_${number}.pdf`, currentPath: 'x', currentChecksum: `c-${number}-1`, mimeType: 'application/pdf', size: 1, uploadedBy: s.uid, extractedText: note(lines, number), extractMethod: 'native', status: 'extracted' } as any)
-  return String(f._id)
-}
-const version = (id: string, n: number, lines: Array<[string, number, number]>) =>
-  DocFile.updateOne({ _id: id }, { $set: { version: n, currentChecksum: `c-${n}`, analysis: null, status: 'uploaded', extractedText: note(lines) } })
+describe('the tick, and what a role sends', () => {
+  const unsure = { quantity: 10, price: 20, value: 20 }
+  it('from a role that sees no costs takes nothing, also with the figures sent', async () => {
+    const s = await shop(); await s.article('Болт', 0.4)
+    const u: any = await createTestUser(s.org._id, { role: 'member', username: 'sender-1602', email: 'sender@1602.test' } as any)
+    const keeper: any = { id: String(u._id), orgId: s.orgId, role: 'member', permissions: [], access: { caps: new Set(['movements.view', 'movements.create', 'products.view']) } }
+    const [d] = await analyze(s, [doc([unsure])])
+    expect((d as any).mapped.lines[0].statedCost).toBe(2)
+    expect((await commit(s, [d], { takeStatedCosts: true }, keeper))[0].ok).toBe(true)
+    expect(await s.level()).toEqual([20, 0.4])
+  })
+
+  it('takes a figure only', async () => {
+    const s = await shop(); await s.article('Болт', 0.4)
+    const [d]: any[] = await analyze(s, [doc([unsure])])
+    d.mapped.lines[0].statedCost = Infinity
+    expect((await commit(s, [d], { takeStatedCosts: true }))[0].ok).toBe(true)
+    expect(await s.level()).toEqual([20, 0.4])
+  })
+
+  it('a line whose cost the role is not shown and no analysis knows is booked at the average, not as the document’s', async () => {
+    const s = await shop(); await s.article('Болт', 0.4)
+    const u: any = await createTestUser(s.org._id, { role: 'member', username: 'filled-1602', email: 'filled@1602.test' } as any)
+    const keeper: any = { id: String(u._id), orgId: s.orgId, role: 'member', permissions: [], access: { caps: new Set(['movements.view', 'movements.create', 'products.view']) } }
+    const [d] = await analyze(s, [doc([{ quantity: 10, price: 2 }])])
+    const [r] = await commit(s, [JSON.parse(JSON.stringify(reviewFor(keeper, d as any, 'movement')))], {}, keeper)
+    expect([r.ok, await s.level(), ((await StockMovement.findById(r.id).lean()) as any).lines[0].documentCost]).toEqual([true, [20, 0.4], undefined])
+  })
+
+  it('a draft moves no average, and says nothing of it', async () => {
+    const s = await shop(); await s.article('Болт', 0.4)
+    const [r] = await commit(s, await analyze(s, [doc([{ quantity: 10, price: 2 }])]), { adjustStock: false })
+    expect([r.ok, r.warnings, await s.level()]).toEqual([true, undefined, [10, 0.4]])
+  })
+
+  it('in a batch of Files is that of its own document, and its count goes to a role that sees costs', async () => {
+    const s = await shop(); await s.article('ТЕСТ БОЛТ', 0.4); await s.article('ТЕСТ ГАЙКА', 0.4)
+    const stop = modelReads()
+    try {
+      const ids = [await stored(s, [['ТЕСТ БОЛТ', 10, 20, 20]], '3000702001'), await stored(s, [['ТЕСТ ГАЙКА', 10, 20, 20]], '3000702002')]
+      const rows: any[] = await analyzeDocFilesBatch(s.orgId, s.uid, ids)
+      const keeper: any = { id: s.uid, orgId: s.orgId, role: 'member', permissions: [], access: { caps: new Set(['files.view', 'movements.view']) } }
+      expect(rows.map(r => [r.statedCosts, (reviewFor(keeper, r) as any).statedCosts])).toEqual([[1, undefined], [1, undefined]])
+      const booked = await commitDocFilesBatch(s.orgId, s.uid, ids, { takeStatedCosts: [ids[0]!] })
+      expect(booked.map(r => r.ok)).toEqual([true, true])
+      expect([await s.level('ТЕСТ БОЛТ'), await s.level('ТЕСТ ГАЙКА')]).toEqual([[20, 1.2], [20, 0.4]])
+    } finally { stop() }
+  })
+})
 
 describe('a document of Files', () => {
   it('its batch says what is far from the average, books it, and tells it of what was booked', async () => {
@@ -296,13 +279,15 @@ describe('a document of Files', () => {
     await commitDocFile(s.orgId, s.uid, id)
     expect(await s.level('ТЕСТ БОЛТ')).toEqual([20, 0.4])
     await version(id, 2, [['ТЕСТ БОЛТ', 10, 3]])
-    expect((await reconcileDocFile(s.orgId, s.uid, id, { execute: true })).deltas).toEqual([])
+    const same = await reconcileDocFile(s.orgId, s.uid, id, { execute: true })
+    expect([same.deltas, keys(same.warnings), await s.level('ТЕСТ БОЛТ')]).toEqual([[], ['costNotTaken'], [20, 0.4]])
     await version(id, 3, [['ТЕСТ БОЛТ', 15, 2]])
     const r = await reconcileDocFile(s.orgId, s.uid, id, { execute: true })
-    expect([await s.level('ТЕСТ БОЛТ'), keys(r.warnings)]).toEqual([[25, 0.72], ['costJump']])
+    expect([await s.level('ТЕСТ БОЛТ'), keys(r.warnings)]).toEqual([[25, 0.72], ['costNotTaken', 'costJump']])
     await version(id, 4, [['ТЕСТ БОЛТ', 12, 2]])
     await reconcileDocFile(s.orgId, s.uid, id, { execute: true })
-    expect(await s.level('ТЕСТ БОЛТ')).toEqual([22, 0.72])
+    // Seven of the twelve take the place of ten booked at 0.40: the three left over go back at what they came in at.
+    expect(await s.level('ТЕСТ БОЛТ')).toEqual([22, 0.7636])
   })
 
   it('a misread price corrected after goods were sold at it: said, and where enough of its value is left the average is right again', async () => {

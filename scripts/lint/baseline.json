@@ -496,9 +496,6 @@
   "packages/services/src/biz/files/doc-pipeline.service.ts": {
     "lgr/no-as-any": 18
   },
-  "packages/services/src/biz/files/doc-reconcile.service.ts": {
-    "lgr/no-as-any": 2
-  },
   "packages/services/src/biz/files/doc-store.service.ts": {
     "lgr/no-as-any": 5
   },

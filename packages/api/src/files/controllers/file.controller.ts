@@ -440,10 +440,12 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       // Overrides the unmatched-line guard. Only for an operator who has read the paper document and
       // knows those lines really are gone — never a default, and never set by the UI's own button.
       const force = query.force === 'true'
+      // #1602: a person takes the costs the average did not take unasked.
+      const takeStatedCosts = query.takeStatedCosts === 'true'
       const refused = await booksRefusal(orgId, user!, [id], { kind: 'reconcile' }); if (refused) return status(403, refused)
-      const task = await startJob(orgId, user!.id, 'files-reconcile', { docFileId: id, execute, force })
+      const task = await startJob(orgId, user!.id, 'files-reconcile', { docFileId: id, execute, force, takeStatedCosts })
       void (async () => {
-        try { await completeJob(task.id, await reconcileDocFile(orgId, user!, id, { execute, force })) }
+        try { await completeJob(task.id, await reconcileDocFile(orgId, user!, id, { execute, force, takeStatedCosts })) }
         catch (e: any) { await failJob(task.id, String(e?.message || e)) }
       })()
       return { taskId: task.id }
