@@ -3931,3 +3931,17 @@ page and the web app's first page on loopback. Nothing calls it yet, and the sta
   a memory limit of the service's own the free memory cannot be said, so there is no standby.
 - The API's part: a standby opens its control socket before it connects, and says its `phase`: `starting`, `steps` or
   `ready`. As built by B51 it said nothing while its marked steps ran.
+
+Its review's mends (the same day), before anything calls it:
+
+- A good version was blamed when its `HOME.json` could not be read: the API repeats the version it is told, which is then
+  the supervisor's own. Refused now before a process is started, as an attempt; a version that knows no standby too, as
+  one that is switched to by a restart.
+- `steps` was said around the whole run of the migrations, the wait for the lock with it, so the three minutes had no
+  hold on it. The runner says which marked step runs.
+- Each ask for it began the look in progress anew, so one asked for often enough was never proven.
+- A taken standby stays watched until its taker adopts its process (`Taken::adopt`): dropped before, it is ended, its
+  socket file removed and its end said, and only then can another be started.
+- `POST /serve` refuses within seconds when the database does not answer; before, the driver waited 30 s, all it has.
+- `MemoryHigh=` counts as a limit of the service's own, for a second API only: the size of the database's cache is read
+  as before. On macOS neither figure is read, so there is no standby, and the status says so.

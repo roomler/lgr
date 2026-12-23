@@ -38,16 +38,23 @@ export function apiModeFromEnv(env: Record<string, string | undefined>): { mode:
 }
 
 /**
- * B52: where a standby's start is. `starting`: it connects, or reads its app. `steps`: its marked migration steps run,
- * which no three minutes bound (the design's "its marked steps aside"): the supervisor counts their time apart, and
+ * B52: where a standby's start is. `starting`: it connects, reads which migrations ran, waits for their lock, or reads
+ * its app. `steps`: a marked migration step runs, at its start or once more at its serve ({@link markedStep}), which no three minutes bound (the design's "its marked steps aside"): the supervisor counts their time apart, and
  * stops the standby when the update window ends. `ready`: its check of itself says the rest.
  */
 export type StandbyPhase = 'starting' | 'steps' | 'ready'
 let phase: StandbyPhase = 'ready'
+let stepRuns = false
+const phaseNow = (): StandbyPhase => (stepRuns ? 'steps' : phase)
 
 /** `unified.ts` says where the standby's start is. */
-export function standbyPhase(now: StandbyPhase): void {
+export function standbyPhase(now: Exclude<StandbyPhase, 'steps'>): void {
   phase = now
+}
+
+/** The runner says which marked step it runs, and null when none does (`migrations/runner.ts#RunOptions.markedStep`). */
+export function markedStep(id: string | null): void {
+  stepRuns = id !== null
 }
 
 /**
@@ -58,10 +65,10 @@ export function standbyPhase(now: StandbyPhase): void {
  */
 export function startingHandlers(exit: () => void): ControlHandlers {
   return {
-    status: () => ({ ok: false, pid: process.pid, standby: { mode: 'standby', since: state.since.toISOString(), version: state.version, phase, check: null } }),
+    status: () => ({ ok: false, pid: process.pid, standby: { mode: 'standby', since: state.since.toISOString(), version: state.version, phase: phaseNow(), check: null } }),
     stop: exit,
     // Asked before it is ready, it does not serve: nothing was read, taken or opened, and it goes on starting.
-    serve: () => Promise.resolve({ serving: false, code: 'standby_starting', phase, version: state.version, error: 'This API still starts beside the one that serves: it cannot serve yet.' }),
+    serve: () => Promise.resolve({ serving: false, code: 'standby_starting', phase: phaseNow(), version: state.version, error: 'This API still starts beside the one that serves: it cannot serve yet.' }),
   }
 }
 
@@ -75,6 +82,7 @@ export function startAs(env: Record<string, string | undefined> = process.env): 
   state = { mode: said.mode, since: new Date(), version: env.LGR_SERVER_VERSION?.trim() || null }
   check = null
   phase = said.mode === 'standby' ? 'starting' : 'ready'
+  stepRuns = false
   return said
 }
 
@@ -192,7 +200,23 @@ export async function standbyStatus(o: { migrations: MigrationsNow; indexes?: In
   if (!isStandby()) return null
   const now = o.now ?? Date.now()
   if (!check || now - check.at > CHECK_FRESH_MS) check = { at: now, result: checkSelf({ migrations: o.migrations, indexes: o.indexes }) }
-  return { mode: 'standby', since: state.since.toISOString(), version: state.version, phase, check: await check.result }
+  return { mode: 'standby', since: state.since.toISOString(), version: state.version, phase: phaseNow(), check: await check.result }
+}
+
+/**
+ * B52: throws unless the database answers now, within {@link READ_MS}. A proven standby is not looked at again before
+ * its serve, and a database that went away since holds each read for the driver's 30 s, all the serve has.
+ */
+export async function databaseAnswers(): Promise<void> {
+  const db = mongoose.connection.readyState === 1 ? mongoose.connection.db : undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), READ_MS) })
+  try {
+    const ping = db ? db.command({ ping: 1 }).then(() => true, () => false) : Promise.resolve(false)
+    if (!(await Promise.race([ping, late]))) throw new Error('The database does not answer this API: it cannot serve.')
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /**
@@ -200,6 +224,8 @@ export async function standbyStatus(o: { migrations: MigrationsNow; indexes?: In
  * order is {@link serve}'s, and its test's (`integration/standby-start.flow.test.ts`).
  */
 export interface ServeSteps {
+  /** Throws unless the database answers ({@link databaseAnswers}): asked first, and once more right before the word. */
+  database: () => Promise<void>
   /** The marked steps once more, over what the version before wrote since (`migrations/start.ts#runMarkedAgain`). */
   migrate: () => Promise<{ applied: string[]; caughtUp?: string[]; waiting?: string[] } | null>
   /**
@@ -242,10 +268,10 @@ let serving: Promise<ServeAnswer> | null = null
 
 /**
  * B51 step 3: the supervisor's word to a standby to serve (`POST /serve` on its control socket), made in the handover's
- * hold. In order: the marked steps once more (one that still waits and is not marked refuses the serve, which then wrote
+ * hold. In order: the database answers (B52); the marked steps once more (one that still waits and is not marked refuses the serve, which then wrote
  * nothing: the version is switched to by a restart, row 7), the indexes it would build read again (any refuses it the
  * same way, #1448), the devices the server held marked as lost, the legal
- * series' checks, the indexes,
+ * series' checks, the indexes, the database asked again,
  * the control socket's writers, and THE WORD: it serves, its port answers everything and accepts the bridges. Only
  * after the word, on the next turn of the loop, its finish of the marked steps, its schedulers (their leases with them)
  * and the devices it opens: an API ended at the serve's 30 seconds started none and holds none (step 10, row 10).
@@ -267,6 +293,7 @@ export function serve(steps: ServeSteps, log: { info: (o: object, m: string) => 
       }
     }
     try {
+      await timed('database', steps.database)
       const run = await timed('migrate', steps.migrate)
       if (run?.waiting?.length) {
         throw new Error(`${run.waiting.length} migration step(s) wait that are not marked as safe beside the version before (${run.waiting.join(', ')}): this version is switched to by a restart.`)
@@ -280,6 +307,8 @@ export function serve(steps: ServeSteps, log: { info: (o: object, m: string) => 
       await timed('markLost', steps.markLost)
       await timed('checks', steps.checks)
       await timed('indexes', steps.indexes)
+      // The checks go on past a database that went away under them, and the word is never said over one.
+      await timed('databaseStill', steps.database)
       const atWord = await steps.atWord()
       // The word, with nothing awaited between it and the writers it gives.
       steps.handlers()

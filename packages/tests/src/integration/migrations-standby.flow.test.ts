@@ -89,6 +89,24 @@ describe('B51: the runner of a standby', () => {
     expect(await record('__beside_lock__')).toBeNull()
   })
 
+  it('says which marked step runs, only while it runs: not while it waits for the lock, nor for one that failed', async () => {
+    const ran: Array<{ id: string; since?: Date }> = []
+    const said: Array<string | null> = []
+    const at: string[] = []
+    const migrations = [
+      { ...counting('0001-mark', ran, { beside: true }), async up() { at.push(`up after ${said.join()}`) } },
+      { ...counting('0002-mark', ran, { beside: true }), async up() { throw new Error('the step failed') } },
+    ]
+    await db().collection(COLLECTION).insertOne({ _id: '__beside_lock__' as any, owner: 'another-machine:1', expiresAt: new Date(Date.now() + 60_000) })
+    const run = captureRejection(runMigrations({ db: db(), migrations, standby: true, appVersion: '0.1.20', markedStep: id => { said.push(id) } }))
+    await Bun.sleep(1500)
+    expect(said).toEqual([])
+    await db().collection(COLLECTION).deleteOne({ _id: '__beside_lock__' as any })
+    expect(String((await run)?.message)).toContain('the step failed')
+    expect(at).toEqual(['up after 0001-mark'])
+    expect(said).toEqual(['0001-mark', null, '0002-mark', null])
+  })
+
   it('runs NOTHING while a step waits that is not marked: not the marked steps before it, nor any after it', async () => {
     const ran: Array<{ id: string; since?: Date }> = []
     const migrations = [

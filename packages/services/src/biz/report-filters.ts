@@ -98,6 +98,25 @@ export async function resolveReportProductIds(
 }
 
 /**
+ * The `productId` condition of a report over the stock levels, or null when every level counts: the articles of its
+ * `productFilter`, without the deleted ones. A deleted product that a document names is only deactivated and keeps its
+ * levels (#1576, #1578): it is in no row and no total, unless the filter asks for the inactive ones.
+ */
+export async function stockedProductCondition(
+  orgId: string,
+  value: unknown,
+  caller: AccessCaller | null | undefined,
+): Promise<Record<string, any> | null> {
+  const ids = await resolveReportProductIds(orgId, value, caller)
+  const condition: Record<string, any> = ids ? { $in: ids.map(oid) } : {}
+  if (cleanProductFilter(value)?.isActive !== 'false') {
+    const deleted = await Product.find({ orgId: oid(orgId), isActive: false }, { _id: 1 }).lean<{ _id: unknown }[]>().exec()
+    if (deleted.length) condition.$nin = deleted.map(p => p._id)
+  }
+  return Object.keys(condition).length ? condition : null
+}
+
+/**
  * The contacts a `contactFilter` narrows a report to (null: no narrowing) and what it does with sales that have no
  * customer (`noClient`): `include` them beside the contacts, `only` them, or `exclude` them. When the value does not
  * say, a filter that names contacts excludes them and an empty one includes them (`noClientOf`).

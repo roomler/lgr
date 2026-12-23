@@ -33,7 +33,7 @@ import { frontRefusal } from './front/front-guard.js'
 import { tunnelRouter } from './tunnel/router.js'
 import { startControlSocket, type ControlHandlers } from './front/control-socket.js'
 import { fiscalAnswer, gracefulStop, isStopping } from './front/graceful-stop.js'
-import { isStandby, serve, standbyPhase, standbyRefusal, standbyStatus, startAs, startingHandlers } from './front/standby.js'
+import { databaseAnswers, isStandby, markedStep, serve, standbyPhase, standbyRefusal, standbyStatus, startAs, startingHandlers } from './front/standby.js'
 
 // B51: an API the supervisor starts beside the one that serves, on the same database, stands by until it is told to
 // serve, and writes nothing the version before cannot live with (`front/standby.ts`). Every `standby` below is a part
@@ -59,7 +59,6 @@ if (config.migrations.auto) {
   const { mongoose } = await import('db/connection')
   const { migrateAtStart } = await import('migrations/start')
   const { homeScope } = await import('db/home/home')
-  if (standby) standbyPhase('steps')
   await migrateAtStart({
     db: mongoose.connection.db!,
     // FR-20.5: a migration runs for the orgs whose home is here; a master's orgs migrate on the master.
@@ -71,11 +70,12 @@ if (config.migrations.auto) {
     env: process.env,
     // B51: only the steps marked as safe beside the version that serves; what waits for a restart is said.
     standby,
+    // B52: its status says `steps` while one of them runs, and only then.
+    markedStep,
     // B51 (left by B46, FR-20.123): once the supervisor releases what this start held, the version is settled, and the
     // unique indexes that waited for it are built.
     afterRelease: async () => (await import('db/indexes/verify')).verifyIndexes({ settled: true }),
   })
-  if (standby) standbyPhase('starting')
 }
 
 const repos = await createMongoRepositories({ backend: 'mongo' })
@@ -321,6 +321,7 @@ if (config.front.controlSocket && config.front.secret) {
     setup: async () => (await import('services/biz/node/setup-facts')).setupFacts(),
     // B51 step 3: the supervisor's word to serve (`front/standby.ts#serve`), in the handover's hold. Every part named here.
     serve: async () => ({ ...(await serve({
+      database: databaseAnswers,
       migrate: async () => (config.migrations.auto ? (await import('migrations/start')).runMarkedAgain() : null),
       // #1448: read again here, before anything is written: the supervisor's status may be 10 s old.
       indexCheck: async () => (await import('db/indexes/verify')).missingDeclaredIndexes(),

@@ -12,7 +12,7 @@
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { connect, createServer, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -406,7 +406,7 @@ describe('B51: told to serve', () => {
       expect(answer.serving).toBe(false)
       expect(answer.error).toContain('Org slug_1')
       expect(answer.error).toContain('switched to by a restart')
-      expect(Object.keys(answer.took)).toEqual(['migrate', 'indexCheck'])
+      expect(Object.keys(answer.took)).toEqual(['database', 'migrate', 'indexCheck'])
       const status = await (await control(socket, '/status')).json() as any
       expect(status.standby.mode).toBe('standby')
       expect(status.schedulers).toEqual([])
@@ -438,7 +438,7 @@ describe('B51: told to serve', () => {
       const res = await control(socket, '/serve', { method: 'POST' })
       const answer = await res.json() as any
       expect({ status: res.status, serving: answer.serving, error: answer.error }).toEqual({ status: 200, serving: true, error: undefined })
-      expect(Object.keys(answer.took)).toEqual(['migrate', 'indexCheck', 'markLost', 'checks', 'indexes'])
+      expect(Object.keys(answer.took)).toEqual(['database', 'migrate', 'indexCheck', 'markLost', 'checks', 'indexes', 'databaseStill'])
       await stopThrough(socket, node)
       stopped = true
     } finally {
@@ -454,6 +454,10 @@ describe('B51: told to serve', () => {
     let following!: () => void
     const followed = new Promise<void>(resolve => { following = resolve })
     const steps = (fail?: string): ServeSteps => ({
+      database: async () => {
+        said.push('database')
+        if (fail === 'database' || (fail === 'database later' && said.includes('indexes'))) throw new Error('The database does not answer this API')
+      },
       markLost: async () => { said.push(`lost ${isStandby()}`) },
       migrate: async () => { said.push('migrate'); return fail === 'waits' ? { applied: [], waiting: ['0099-x'] } : { applied: [], caughtUp: ['0098-y'] } },
       indexCheck: async () => { said.push('indexCheck'); return fail === 'index' ? [{ model: 'VatRegisterEntry', index: 'vat_row_frozen_unique' }] : [] },
@@ -464,7 +468,7 @@ describe('B51: told to serve', () => {
       afterWord: async () => { said.push(`after the word ${isStandby()}`); following() },
     })
     try {
-      for (const fail of ['waits', 'index', 'checks']) {
+      for (const fail of ['database', 'waits', 'index', 'checks', 'database later']) {
         startAs({ LGR_API_MODE: 'standby' })
         said.length = 0
         const answer = await serve(steps(fail), log)
@@ -473,10 +477,11 @@ describe('B51: told to serve', () => {
         expect(said).not.toContain('handlers true')
         expect(said.some(s => s.startsWith('after the word'))).toBe(false)
         // A serve refused for a step that waits writes nothing: no device marked lost (B51 mend 1).
-        if (fail === 'waits') expect(said).toEqual(['migrate'])
+        if (fail === 'database') expect(said).toEqual(['database'])
+        if (fail === 'waits') expect(said).toEqual(['database', 'migrate'])
         // #1448: nor one refused for an index it would build.
         if (fail === 'index') {
-          expect(said).toEqual(['migrate', 'indexCheck'])
+          expect(said).toEqual(['database', 'migrate', 'indexCheck'])
           expect(answer.error).toContain('VatRegisterEntry vat_row_frozen_unique')
         }
       }
@@ -488,7 +493,7 @@ describe('B51: told to serve', () => {
       const answer = await asked
       expect(answer).toMatchObject({ serving: true, atWord: { schedulers: 0, devicesOpen: 0 }, migrations: { applied: [], caughtUp: ['0098-y'] } })
       // The answer is out before anything follows the word.
-      expect(said).toEqual(['migrate', 'indexCheck', 'lost true', 'checks', 'indexes', 'atWord', 'handlers true'])
+      expect(said).toEqual(['database', 'migrate', 'indexCheck', 'lost true', 'checks', 'indexes', 'database', 'atWord', 'handlers true'])
       await followed
       expect(said.at(-1)).toBe('after the word false')
       expect(await serve(steps(), log)).toMatchObject({ serving: true })
@@ -501,32 +506,32 @@ describe('B51: told to serve', () => {
 
 /**
  * A way to the database that carries everything until the API's words hold `stallAt`, then nothing more: what the API
- * asked there is never answered, so its start stays at that point. '' stalls from the first byte.
+ * asked there is never answered, so its start stays at that point. '' stalls from the first byte, null at `stall()`.
  */
-async function stallingDatabase(stallAt: string): Promise<{ port: number; stalled: () => boolean; close: () => void }> {
+async function stallingDatabase(stallAt: string | null): Promise<{ port: number; stalled: () => boolean; stall: () => void; close: () => void }> {
   const to = new URL(mongo.getUri().replace('mongodb://', 'http://').split(',')[0]!)
   let stalled = false
   const open = new Set<Socket>()
   const keep = (s: Socket) => { open.add(s); s.on('error', () => {}); s.on('close', () => open.delete(s)) }
   const server = createServer(client => {
     keep(client)
-    if (!stallAt) { stalled = true; return }
+    if (stallAt === '') { stalled = true; return }
     const db = connect(Number(to.port), '127.0.0.1')
     keep(db)
     client.on('data', d => {
-      if (d.includes(stallAt)) stalled = true
+      if (stallAt && d.includes(stallAt)) stalled = true
       if (!stalled) db.write(d)
     })
     db.on('data', d => { if (!stalled) client.write(d) })
     client.on('close', () => db.destroy())
   })
   await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
-  return { port: (server.address() as { port: number }).port, stalled: () => stalled, close: () => { for (const s of open) s.destroy(); server.close() } }
+  return { port: (server.address() as { port: number }).port, stalled: () => stalled, stall: () => { stalled = true }, close: () => { for (const s of open) s.destroy(); server.close() } }
 }
 
 /** An API process that need not come up (`startNode` waits for its health page). */
-function startsOnly(socket: string, mongoUri: string, env: Record<string, string>) {
-  return Bun.spawn([process.execPath, 'src/unified.ts'], {
+function startsOnly(socket: string, mongoUri: string, env: Record<string, string>, preload: string[] = []) {
+  return Bun.spawn([process.execPath, ...preload.flatMap(p => ['--preload', p]), 'src/unified.ts'], {
     cwd: join(import.meta.dir, '../../../api'),
     env: {
       ...process.env as Record<string, string>, NODE_ENV: 'production', LGR_NODE_ROLE: 'master', LGR_NODE_ID: NODE_ID, MONGODB_URI: mongoUri,
@@ -574,6 +579,46 @@ describe('B52: a standby answers its supervisor from before it is ready', () => 
     }
   }, 120_000)
 
+  test('while it reads which migrations ran it only starts: no marked step runs, so its three minutes go on', async () => {
+    const name = 'standby-reads'
+    await versionBefore(name)
+    const database = await stallingDatabase(COLLECTION)
+    const socket = join(scratch, 'r.sock')
+    const node = startsOnly(socket, `mongodb://127.0.0.1:${database.port}/${name}?directConnection=true`, { LGR_API_MODE: 'standby' })
+    try {
+      await until('it reads the migrations', async () => database.stalled() && (await phaseOf(socket)) !== null)
+      await Bun.sleep(1000)
+      expect(await phaseOf(socket)).toBe('starting')
+    } finally {
+      node.kill()
+      await node.exited
+      database.close()
+    }
+  }, 120_000)
+
+  test('told to serve while the database cannot be reached, it refuses in seconds, writes nothing, and stays a standby', async () => {
+    const name = 'standby-db-away'
+    await versionBefore(name)
+    const database = await stallingDatabase(null)
+    const socket = join(scratch, 'd.sock')
+    const node = startsOnly(socket, `mongodb://127.0.0.1:${database.port}/${name}?directConnection=true`, { LGR_API_MODE: 'standby' })
+    try {
+      await until('it is ready', async () => (await phaseOf(socket)) === 'ready')
+      database.stall()
+      const asked = Date.now()
+      const refused = await control(socket, '/serve', { method: 'POST', signal: AbortSignal.timeout(20_000) })
+      expect(refused.status).toBe(500)
+      const answer = await refused.json() as any
+      expect(answer).toMatchObject({ serving: false, version: VERSION })
+      expect(answer.error).toContain('The database does not answer this API')
+      expect(Date.now() - asked).toBeLessThan(10_000)
+    } finally {
+      node.kill()
+      await node.exited
+      database.close()
+    }
+  }, 120_000)
+
   test('while its marked steps run it says so, refuses the serve, holds no lease and touches no fiscal device', async () => {
     const name = 'standby-steps'
     await versionBefore(name)
@@ -581,29 +626,30 @@ describe('B52: a standby answers its supervisor from before it is ready', () => 
     const device = { _id: new ObjectId(), orgId: new ObjectId(), name: 'Printer', serverHeldAt: new Date(), connectionType: 'tcp', isActive: true }
     await client.db(name).collection(FiscalDevice.collection.collectionName).insertOne(device)
     const changes = await watch(name)
-    // Its run of the migrations is never answered: it stays there, as with a long marked step.
-    const database = await stallingDatabase(COLLECTION)
+    const ends = join(scratch, 'step-ends')
     const socket = join(scratch, 's.sock')
-    const node = startsOnly(socket, `mongodb://127.0.0.1:${database.port}/${name}?directConnection=true`, { LGR_API_MODE: 'standby' })
+    const node = startsOnly(socket, mongo.getUri(name), { LGR_API_MODE: 'standby', LGR_TEST_STEP_ENDS_AT: ends }, [join(import.meta.dir, '../helpers/marked-step-preload.ts')])
     let seen: string[] = []
     try {
-      await until('its marked steps run', async () => database.stalled() && (await phaseOf(socket)) === 'steps')
+      await until('its marked steps run', async () => (await phaseOf(socket)) === 'steps')
       const refused = await control(socket, '/serve', { method: 'POST' })
       expect(refused.status).toBe(500)
       expect(await refused.json()).toMatchObject({ serving: false, code: 'standby_starting', phase: 'steps' })
       // Time for what a serve would start: its schedulers' leases, the devices it marks lost and opens.
       await Bun.sleep(1500)
       expect(await phaseOf(socket)).toBe('steps')
+      writeFileSync(ends, '')
+      await until('they ended', async () => (await phaseOf(socket)) === 'ready')
       expect((await control(socket, '/stop', { method: 'POST' })).status).toBe(202)
       expect(await node.exited).toBe(0)
     } finally {
       node.kill()
       await node.exited
-      database.close()
       seen = await changes.stop()
     }
-    // No lease, no device marked or opened: not one write.
-    expect(seen).toEqual([])
+    // No lease, no device marked or opened: the step's lock and its record, not one other write.
+    expect(seen.length).toBeGreaterThan(0)
+    expect(seen.filter(w => !w.endsWith(` ${COLLECTION}`))).toEqual([])
     expect(await client.db(name).collection(FiscalDevice.collection.collectionName).findOne({ _id: device._id })).toEqual(device)
   }, 120_000)
 
