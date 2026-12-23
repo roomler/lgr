@@ -16,6 +16,7 @@
  * (`graceful-stop.ts#waitForWork`), and one whose client went is cancelled.
  */
 import { FISCAL_OPERATION_MAX_MS } from 'fiscal/in-flight'
+import type { WorkItem } from 'services/background/work-in-flight'
 import { logger } from 'services/logger'
 
 /**
@@ -24,14 +25,14 @@ import { logger } from 'services/logger'
  */
 export const HANDLER_MAX_MS = FISCAL_OPERATION_MAX_MS
 
-/** The handlers that run, by when each began, on a clock that never moves back. */
-const running = new Map<number, number>()
+/** The handlers that run: when each began, on a clock that never moves back, and what it was asked. */
+const running = new Map<number, { began: number; method?: string; url?: string }>()
 let nextId = 0
 
 /** How many handlers run now, whether their clients are still there or not. */
 export function handlersInFlight(now = performance.now()): number {
   let n = 0
-  for (const [id, began] of running) {
+  for (const [id, { began }] of running) {
     if (now - began < HANDLER_MAX_MS) {
       n++
     } else {
@@ -42,6 +43,22 @@ export function handlersInFlight(now = performance.now()): number {
   return n
 }
 
+/** A path's own words: a segment that is anything else is an id, a name or a secret, and is not said. */
+const PLAIN = /^(?:v\d|[a-z][a-z-]{0,31})$/
+
+/** `POST /api/org/:id/trade/pos`: what a person can be told of a request, with no id, no query and no token of it. */
+export function requestName(method: string | undefined, url: string | undefined): string {
+  if (!method || !url) return 'a request'
+  const path = url.replace(/^[a-z]+:\/\/[^/?#]*/i, '').split(/[?#]/, 1)[0]
+  return `${method} /${path.split('/').filter(Boolean).map(s => (PLAIN.test(s) ? s : ':id')).join('/')}`
+}
+
+/** The handlers {@link handlersInFlight} counts, each by {@link requestName} and how long it has run. */
+export function handlersRunning(now = performance.now()): WorkItem[] {
+  handlersInFlight(now)
+  return [...running.values()].map(h => ({ name: requestName(h.method, h.url), ms: Math.max(0, now - h.began) }))
+}
+
 /**
  * `handle`, counted from its call until it settles. What it returns is handed on as it is, the same promise: a request
  * waits for nothing and fails by nothing because it is counted.
@@ -49,7 +66,9 @@ export function handlersInFlight(now = performance.now()): number {
 export function countHandlers<A extends unknown[], R>(handle: (...args: A) => R): (...args: A) => R {
   return (...args) => {
     const id = ++nextId
-    running.set(id, performance.now())
+    // The two strings, read now: never the request itself, which would keep its body for as long as it is counted.
+    const request = args[0] as { method?: string; url?: string } | undefined
+    running.set(id, { began: performance.now(), method: request?.method, url: request?.url })
     const settled = () => { running.delete(id) }
     let answer: R
     try {

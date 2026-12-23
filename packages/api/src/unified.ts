@@ -34,6 +34,7 @@ import { tunnelRouter } from './tunnel/router.js'
 import { startControlSocket, type ControlHandlers } from './front/control-socket.js'
 import { fiscalAnswer, gracefulStop, isStopping } from './front/graceful-stop.js'
 import { countHandlers } from './front/handlers-in-flight.js'
+import { atWork } from './front/at-work.js'
 import { databaseAnswers, isStandby, markedStep, serve, standbyPhase, standbyRefusal, standbyStatus, startAs, startingHandlers } from './front/standby.js'
 
 // B51: an API the supervisor starts beside the one that serves, on the same database, stands by until it is told to
@@ -319,6 +320,8 @@ if (config.front.controlSocket && config.front.secret) {
     },
     // B44: the supervisor's ask each second while the API stops: the count in memory, nothing else.
     fiscal: fiscalAnswer,
+    // #1283 (FR-20 B52): what is still at work, for a handover's drain. Nothing asks it yet.
+    work: () => atWork(app.server),
     stop: stopNow,
     // FR-20.18 (#350): the setup console's view of this server: the orgs homed here, the desktops paired.
     setup: async () => (await import('services/biz/node/setup-facts')).setupFacts(),

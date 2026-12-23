@@ -5,6 +5,7 @@
  * runs on: a sale whose page was closed, or whose connection was cut after 30 s with no answer, was in no count, and a
  * stop in that moment ended the process in the middle of it: the invoice booked, the stock never taken. Here a real API,
  * a real sale held inside its handler by a lock of the database, its client gone, and the stop the supervisor asks.
+ * The second part asks the same API what is still at work (`GET /work`, `front/at-work.ts`), as a handover's drain will.
  *
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
@@ -16,13 +17,14 @@ import { join } from 'node:path'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { mongoose } from 'db/connection'
-import { Invoice, OrgHome, POSSession, StockLevel } from 'db/models'
+import { BackgroundTask, Invoice, OrgHome, POSSession, StockLevel } from 'db/models'
 import { tokenize } from 'services/biz/auth.service'
 import { getRepos } from 'services/context'
 import { getNextNumber } from 'services/biz/sequence.service'
 import { setupTestDB, teardownTestDB, testDbUri } from '../setup'
 import { allowSalesWithoutPrinter, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse } from '../helpers/factories'
 import { startNode } from '../two-node/harness'
+import type { AtWork } from '../../../api/src/front/at-work'
 
 const random = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url')
 const NODE_ID = 'master-stophandlers2345'
@@ -61,7 +63,7 @@ async function shop() {
     lines: [{ productId: String(product._id), name: 'Bolt', quantity: 2, unitPrice: 10, discount: 0, taxRate: 20, taxAmount: 4, lineTotal: 20 }],
     subtotal: 20, discountTotal: 0, taxTotal: 4, total: 24, payments: [{ method: 'cash', amount: 24 }], changeDue: 0,
   })
-  return { org, product, sessionId: String(session.id), token, sale, path: `/api/org/${orgId}/trade/pos/session/${session.id}/transaction` }
+  return { org, user, warehouse, product, sessionId: String(session.id), token, sale, path: `/api/org/${orgId}/trade/pos/session/${session.id}/transaction` }
 }
 
 /** What the sale wrote: its invoice, the stock it took, its place in the session. */
@@ -70,6 +72,97 @@ async function booked(w: Awaited<ReturnType<typeof shop>>) {
   const session = await POSSession.findById(w.sessionId).lean().exec() as any
   return { invoices: await Invoice.countDocuments({ orgId: w.org._id }), quantity: level.quantity, sales: session.transactionCount }
 }
+
+/** The API of this test's master, on its own control socket, and the drain's ask of it. */
+async function api(name: string) {
+  const socket = join(scratch, name)
+  const node = await startNode('master', scratch, {
+    mongoUri: testDbUri(),
+    env: { JWT_SECRET: KEY, LGR_FRONT_SECRET: SECRET, LGR_CONTROL_SOCKET: socket, LGR_NODE_ID: NODE_ID },
+    probeHeaders: FRONT,
+  })
+  const work = async (): Promise<AtWork> => (await fetch('http://lgr-api/work', { unix: socket, headers: { 'x-lgr-front': SECRET } } as any)).json()
+  /** The names of what runs, without what this master's own schedulers do meanwhile. */
+  const mine = async () => (await work()).work.filter(w => w.what !== 'run').map(w => `${w.what} ${w.name}`)
+  /** The drain: asks every 100 ms until two answers in a row say that nothing is at work; how long that took. */
+  const drained = async (withinMs: number) => {
+    const began = performance.now()
+    for (let clean = 0; clean < 2; await Bun.sleep(100)) {
+      const said = await work()
+      clean = said.idle ? clean + 1 : 0
+      if (performance.now() - began > withinMs) throw new Error(`still at work after ${withinMs} ms: ${JSON.stringify(said)}`)
+    }
+    return performance.now() - began
+  }
+  return { node, work, mine, drained }
+}
+
+/** The level a booking takes from, written by a transaction that stays open: the booking waits for its end. */
+async function holdStock(w: Awaited<ReturnType<typeof shop>>) {
+  const lock = await mongoose.startSession()
+  lock.startTransaction()
+  // Raw: the org's home is the API of the test, not this process.
+  await StockLevel.collection.updateOne({ orgId: w.org._id, productId: w.product._id }, { $set: { updatedAt: new Date() } }, { session: lock as any })
+  return async () => {
+    if (lock.inTransaction()) await lock.abortTransaction()
+    await lock.endSession()
+  }
+}
+
+async function until(what: string, cond: () => Promise<boolean>): Promise<void> {
+  for (let i = 0; i < 200; i++) { if (await cond()) return; await Bun.sleep(50) }
+  throw new Error(`never: ${what}`)
+}
+
+describe('#1283: what the API says is still at work', () => {
+  it('names a sale whose client has gone and an import that has answered, and says nothing is once they are booked', async () => {
+    const w = await shop()
+    // A task of a process that died, its row still in work: nothing here runs it, and it holds no handover.
+    await BackgroundTask.create({
+      orgId: w.org._id, userId: w.user._id, type: 'doc-import-commit', status: 'processing', progress: 5, startedAt: new Date(),
+      owner: { process: 'one-that-died', pod: 'x', heartbeatAt: new Date() },
+    } as any)
+    const a = await api('b.sock')
+    let release = await holdStock(w)
+    try {
+      await a.drained(20_000) // its start-up is over
+      const { hostname, port } = new URL(a.node.url)
+      const headers = { ...FRONT, 'content-type': 'application/json', authorization: `Bearer ${w.token}` }
+
+      const client = connect(Number(port), hostname)
+      client.on('error', () => {})
+      client.write(`POST ${w.path} HTTP/1.1\r\n${Object.entries({ ...headers, host: `${hostname}:${port}`, 'content-length': String(Buffer.byteLength(w.sale)) }).map(([k, v]) => `${k}: ${v}`).join('\r\n')}\r\n\r\n${w.sale}`)
+      await until('the sale is half booked', async () => (await booked(w)).invoices === 1)
+      client.destroy()
+      await Bun.sleep(300)
+      expect(await a.mine()).toEqual(['request POST /api/org/:id/trade/pos/session/:id/transaction'])
+      expect((await booked(w)).quantity).toBe(100)
+      await release()
+      // The word comes only once the sale is whole, its stock with it.
+      await a.drained(5_000)
+      expect(await booked(w)).toEqual({ invoices: 1, quantity: 98, sales: 1 })
+
+      release = await holdStock(w)
+      const receipt = {
+        type: 'receipt', date: '2026-12-01', toWarehouseId: String(w.warehouse._id), notes: 'x', marker: 'x', totalAmount: 20, newProducts: [],
+        lines: [{ productId: String(w.product._id), productName: 'x', quantity: 4, unitCost: 5 }],
+      }
+      const answer = await fetch(`${a.node.url}/api/org/${w.org._id}/doc-import/commit`, { method: 'POST', headers, body: JSON.stringify({ target: 'movement', items: [{ mapped: receipt }] }) })
+      const { taskId } = await answer.json() as any
+      expect({ status: answer.status, task: typeof taskId }).toEqual({ status: 200, task: 'string' })
+      await Bun.sleep(500)
+      // It answered, and it works on: with no request in flight, the task alone is named.
+      expect(await a.mine()).toEqual(['task doc-import-commit'])
+      await release()
+      await a.drained(5_000)
+      const task = await BackgroundTask.findById(taskId).lean().exec() as any
+      expect({ status: task.status, created: task.result?.created, quantity: (await booked(w)).quantity }).toEqual({ status: 'completed', created: 1, quantity: 102 })
+    } finally {
+      await release()
+      await a.node.kill()
+    }
+  }, 180_000)
+})
 
 describe('#1283: a stop while a sale runs whose client has gone', () => {
   it('waits for the handler, and the sale is booked whole before the API ends', async () => {

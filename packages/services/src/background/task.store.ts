@@ -1,5 +1,6 @@
 import { EventEmitter } from 'events'
 import type { TaskInfo } from './task.types.js'
+import type { WorkItem } from './work-in-flight.js'
 
 /**
  * FR-29.28: a finished task leaves this store after `FINISHED_TASK_TTL_MS`. The store is a cache of the running tasks of
@@ -13,6 +14,8 @@ class BackgroundTaskStore extends EventEmitter {
   private tasks = new Map<string, TaskInfo>()
   /** When each finished task finished, by id. */
   private finishedAt = new Map<string, number>()
+  /** When each task that runs was first set here, on a clock that never moves back. */
+  private began = new Map<string, number>()
 
   /** Forget the tasks that finished more than `ttlMs` ago. Called on every write; exported for tests. */
   sweep(now = Date.now(), ttlMs = FINISHED_TASK_TTL_MS): number {
@@ -38,6 +41,14 @@ class BackgroundTaskStore extends EventEmitter {
       .sort((a, b) => b - a)
   }
 
+  /**
+   * #1283: the same tasks by their type, for the API's word on what is still at work. How long each has run is counted
+   * on a clock that a correction of the machine's does not move: an import must never look like one of the night before.
+   */
+  running(now = performance.now()): WorkItem[] {
+    return [...this.began].map(([id, began]) => ({ name: this.tasks.get(id)?.type ?? 'task', ms: Math.max(0, now - began) }))
+  }
+
   /** How many tasks the store holds (health, tests). */
   get size(): number {
     return this.tasks.size
@@ -60,7 +71,9 @@ class BackgroundTaskStore extends EventEmitter {
     this.tasks.set(taskId, task)
     if (FINISHED.has(String(task.status))) {
       if (!this.finishedAt.has(taskId)) this.finishedAt.set(taskId, Date.now())
+      this.began.delete(taskId)
     } else {
+      if (!this.began.has(taskId)) this.began.set(taskId, performance.now())
       this.finishedAt.delete(taskId)
     }
     this.emit('task:update', {
@@ -76,11 +89,13 @@ class BackgroundTaskStore extends EventEmitter {
   delete(taskId: string): void {
     this.tasks.delete(taskId)
     this.finishedAt.delete(taskId)
+    this.began.delete(taskId)
   }
 
   clear(): void {
     this.tasks.clear()
     this.finishedAt.clear()
+    this.began.clear()
   }
 }
 

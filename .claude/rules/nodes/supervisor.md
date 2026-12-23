@@ -54,6 +54,8 @@ supervisor, the socket is the only graceful stop.
 - ⚠ **Never wait for requests by `pendingRequests` alone** (#1283): Bun drops a request from it as its client's
   connection closes, while the handler runs on and writes. `front/handlers-in-flight.ts` counts the handlers, its
   `wrap` the first thing of `unified.ts`'s app, and the stop waits for both: Bun's holds a stream still being read.
+- ⚠ **Work that goes on after its answer is counted** (`background/work-in-flight.ts#countWork`), or `GET /work`
+  (`front/at-work.ts`) says that nothing is at work, and a handover will cut it.
 
 ## The supervisor, `lgr-server` (FR-20 plan step P1-1)
 

@@ -4,6 +4,14 @@ import { taskStore } from './task.store.js'
 import type { TaskInfo } from './task.types.js'
 import { logger } from '../logger/logger.js'
 import { ownerNow } from './task-owner.js'
+import { countWork } from './work-in-flight.js'
+
+/**
+ * The write that ends a task, counted (#1283): the task has left the store's running ones, and an API stopped before
+ * this write leaves it `processing`, to be failed as interrupted though its work was done.
+ */
+const writeEnd = (task: TaskInfo, update: Record<string, unknown>) =>
+  countWork('task', task.type, () => BackgroundTask.findByIdAndUpdate(task.id, update).exec())
 
 export async function startJob(
   orgId: string,
@@ -81,7 +89,7 @@ export async function completeJob(
   task.logs.push('Job completed successfully')
   taskStore.set(taskId, task)
 
-  await BackgroundTask.findByIdAndUpdate(taskId, {
+  await writeEnd(task, {
     status: 'completed',
     progress: 100,
     result,
@@ -105,7 +113,7 @@ export async function failJob(
   task.logs.push(`Job failed: ${error}`)
   taskStore.set(taskId, task)
 
-  await BackgroundTask.findByIdAndUpdate(taskId, {
+  await writeEnd(task, {
     status: 'failed',
     error,
     completedAt: new Date(),

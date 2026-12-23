@@ -11,6 +11,7 @@ import { CONTRACT, MIGRATIONS, RELEASED } from 'migrations/registry'
 import { forgetStartMigrations, migrateAtStart, releaseHeld, releaseSettled, startMigrationsHealth, startModeFromEnv } from 'migrations/start'
 import type { Migration } from 'migrations/types'
 import { startControlSocket } from '../../../api/src/front/control-socket'
+import { atWork } from '../../../api/src/front/at-work'
 import { captureRejection } from '../helpers/capture-rejection'
 
 /**
@@ -213,6 +214,37 @@ describe('#980: a start', () => {
     expect(startMigrationsHealth()?.releasedAt).toBeTruthy()
     const rec = await db().collection(COLLECTION).findOne({ _id: '0002-drop' as any }) as any
     expect(rec.appVersion).toBe('0.1.14')
+  })
+
+  it('a release that runs on after its answer is work the API names, until what follows it is done (#1283)', async () => {
+    let waiting: Array<() => void> = []
+    let through = false // set at the end, so a failure here leaves nothing that waits for ever
+    const waits = () => (through ? Promise.resolve() : new Promise<void>(r => { waiting.push(r) }))
+    const free = () => { for (const go of waiting.splice(0)) go() }
+    const named = () => atWork(null).work.filter(w => w.what === 'migrations').map(w => w.name)
+    try {
+      await migrateAtStart({ ...quiet, db: db(), migrations: [{ ...counting('0001-drop', [], { contract: true }), up: waits }], env: watched, afterRelease: waits })
+      expect(named()).toEqual([])
+      expect(releaseHeld().releasing).toBe(true)
+      for (const step of ['the contract step', 'what follows the release']) {
+        for (let i = 0; !waiting.length && i < 500; i++) await Bun.sleep(10)
+        expect({ step, runs: waiting.length, named: named() }).toEqual({ step, runs: 1, named: ['release'] })
+        free()
+      }
+      await releaseSettled()
+      expect(named()).toEqual([])
+      // Nothing held, and the start not settled: what follows the release runs on after an answer that says released.
+      forgetStartMigrations()
+      await migrateAtStart({ ...quiet, db: db(), migrations: [], env: watched, afterRelease: waits })
+      expect(releaseHeld().released).toBe(true)
+      expect(named()).toEqual(['release'])
+      free()
+      await releaseSettled()
+      expect(named()).toEqual([])
+    } finally {
+      through = true
+      free()
+    }
   })
 
   it('a release that cannot run yet is tried again when the supervisor asks again', async () => {
