@@ -1295,7 +1295,7 @@ describe('a device that is not fiscalized: the device decides, never a switch (o
       const key = 'status-fails-0001'
       const hash = requestHash(`invoice.payment:${d.id}`, { date: TODAY, amount: 24, method: 'cash' })
       const body = receiptBody({ doc: await raw(d.id), amount: 24, whole: false, printsText: true, receipts: [] })!
-      const document = paymentReceiptDocument({
+      const document = paymentReceiptDocument({ baseCurrency: 'EUR',
         invoice: await raw(d.id), body, tender: { method: 'cash', amount: 24, date: new Date() },
         session: { id: w.sessionId, warehouseId: String(w.warehouse._id) }, user: { id: String(w.user._id), operatorCode: '0001' }, printer: { deviceNumber: 'ED123456' } as any,
       })
@@ -1325,7 +1325,7 @@ describe('a device that is not fiscalized: the device decides, never a switch (o
       const key = 'fiscalized-since-0001'
       const hash = requestHash(`invoice.payment:${d.id}`, { date: TODAY, amount: 24, method: 'cash' })
       const body = receiptBody({ doc: await raw(d.id), amount: 24, whole: false, printsText: true, receipts: [] })!
-      const document = paymentReceiptDocument({
+      const document = paymentReceiptDocument({ baseCurrency: 'EUR',
         invoice: await raw(d.id), body, tender: { method: 'cash', amount: 24, date: new Date() },
         session: { id: w.sessionId, warehouseId: String(w.warehouse._id) }, user: { id: String(w.user._id), operatorCode: '0001' }, printer: { deviceNumber: 'ED123456' } as any,
       })
@@ -1394,7 +1394,7 @@ describe('a device that is not fiscalized: the device decides, never a switch (o
       const key = 'decided-text-0001'
       const hash = requestHash(`invoice.payment:${d.id}`, { date: TODAY, amount: 24, method: 'cash' })
       const body = receiptBody({ doc: await raw(d.id), amount: 24, whole: false, printsText: true, receipts: [] })!
-      const document = paymentReceiptDocument({
+      const document = paymentReceiptDocument({ baseCurrency: 'EUR',
         invoice: await raw(d.id), body, tender: { method: 'cash', amount: 24, date: new Date() },
         session: { id: w.sessionId, warehouseId: String(w.warehouse._id) }, user: { id: String(w.user._id), operatorCode: '0001' }, printer: { deviceNumber: 'ED123456' } as any,
       })
@@ -2651,7 +2651,7 @@ describe('§2.7 — once a receipt has printed, the total is the receipt\'s', ()
     const d = await draftOf(w, { method: 'bank_transfer' })
     await send(w, d.id)
     const invoice = await raw(d.id)
-    const document = paymentReceiptDocument({
+    const document = paymentReceiptDocument({ baseCurrency: 'EUR',
       invoice, body: receiptBody({ doc: invoice, amount: 24, whole: false, printsText: true, receipts: [] })!,
       tender: { method: 'cash', amount: 24, date: new Date() }, session: { id: w.sessionId, warehouseId: String(w.warehouse._id) },
       user: { id: String(w.user._id), operatorCode: '0001' }, printer: { deviceNumber: 'ED123456' } as any,
@@ -4333,7 +4333,7 @@ describe('print-once, reused unchanged (#155)', () => {
   async function interrupted(w: TillWorld, d: { id: string; total: number }, fiscal: Record<string, unknown>, o: { key?: string; hash?: string; method?: string } = {}) {
     const invoice = await raw(d.id)
     const body = receiptBody({ doc: invoice, amount: d.total, whole: false, printsText: true, receipts: [] })!
-    const document = paymentReceiptDocument({
+    const document = paymentReceiptDocument({ baseCurrency: 'EUR',
       invoice, body, tender: { method: o.method ?? 'cash', amount: d.total, date: new Date() },
       session: { id: w.sessionId, warehouseId: String(w.warehouse._id) },
       user: { id: String(w.user._id), operatorCode: '0001' },

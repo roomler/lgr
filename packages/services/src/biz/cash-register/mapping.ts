@@ -34,16 +34,6 @@ export function exchangeRateFor(currency: string | undefined, baseCurrency: stri
   return null
 }
 
-/**
- * One unit of a document's currency in the org's, by the document's own rate. ⚠ The rate counts only where the two currencies
- * differ (#1587): imports stored the lev's 1.95583 beside documents in euro, in orgs whose books are in euro. A document that
- * names no currency is in the org's.
- */
-export function documentRate(doc: { currency?: string; exchangeRate?: number }, baseCurrency: string | undefined): number {
-  const base = (baseCurrency || 'EUR').toUpperCase()
-  return (doc.currency || base).toUpperCase() === base ? 1 : Number(doc.exchangeRate) || 1
-}
-
 /** `DDDDDDDD-OOOO-NNNNNNN` → `OOOO`, the operator a УНП names. */
 export function operatorCodeOfUnp(unp: string | undefined): string | undefined {
   const m = /^[A-Za-z0-9]{8}-(\d{4})-\d{7}$/.exec(unp || '')

@@ -56,19 +56,36 @@ describe('the currency of an imported document (#1587)', () => {
       const s = await shop()
       const read = async (over: Record<string, unknown>, text: string) => {
         const { mapped, warnings } = await mapInvoiceExtraction(s.orgId, draft(sale, over), text, {})
+        // Only a bill's prices become a cost: a sale in dollars is what it is, and nobody is asked.
+        expect(warnings.some(w => warningKey(w)?.key === 'foreignPrices')).toBe(!sale && over.currency === 'USD')
         return [mapped.currency, mapped.exchangeRate, warnings.some(w => warningKey(w)?.key === 'noCurrency')]
       }
       expect(await read({ currency: 'EUR', exchange_rate: LEV }, 'Всичко 24.00 €')).toEqual(['EUR', 1, false])
+      expect(await read({ currency: 'eur', exchange_rate: LEV }, 'Всичко 24.00 €')).toEqual(['eur', 1, false])
       expect(await read({ currency: 'USD', exchange_rate: 0.9 }, 'Total 24.00 USD')).toEqual(['USD', 0.9, false])
     })
-  }
 
-  it('a bill from before the changeover that prints only leva is in leva, by the fixed rate', async () => {
-    const s = await shop()
-    const { mapped } = await mapInvoiceExtraction(s.orgId, draft(false, { issue_date: '2025-12-10' }), 'Всичко 24.00 лв.', {})
-    expect(mapped.currency).toBe('BGN')
-    expect(mapped.exchangeRate).toBeCloseTo(1 / LEV, 8)
-  })
+    it(`${what} read as leva from the changeover on is never converted: rate 1, and one sentence that asks`, async () => {
+      const s = await shop()
+      for (const [currency, text] of [['BGN', '24.00 € / 46.94 лв.'], ['BGN', 'Капитал 5000 лв.'], [null, 'Капитал 5000 лв.']] as const) {
+        const { mapped, warnings } = await mapInvoiceExtraction(s.orgId, draft(sale, { currency, exchange_rate: LEV }), text, {})
+        expect([currency, text, mapped.exchangeRate]).toEqual([currency, text, 1])
+        // Never both sentences: the one that asks says more than the one that tells (#1587).
+        expect(warnings.map(w => warningKey(w)?.key).filter(k => k === 'noCurrency' || k === 'currencyUnsureAll')).toEqual(['currencyUnsureAll'])
+        expect(preselectedDocs([{ fileId: 'f', mapped, diagnostics: { warnings } } as any])).toEqual([])
+      }
+    })
+
+    it(`${what} from before the changeover that prints only leva is in leva, by the fixed rate`, async () => {
+      const s = await shop()
+      for (const over of [{}, { currency: 'BGN' }, { currency: 'BGN', exchange_rate: LEV }]) {
+        const { mapped, warnings } = await mapInvoiceExtraction(s.orgId, draft(sale, { issue_date: '2025-12-10', ...over }), 'Всичко 24.00 лв.', {})
+        expect(mapped.currency).toBe('BGN')
+        expect(mapped.exchangeRate).toBeCloseTo(1 / LEV, 8)
+        expect(warnings.map(w => warningKey(w)?.key).filter(k => k === 'noCurrency' || k === 'currencyUnsureAll')).toEqual([])
+      }
+    })
+  }
 
   it('a till day is in euro: at 1 in an org in euro, at the fixed rate in one in leva', async () => {
     for (const [base, rate] of [['EUR', 1], ['BGN', LEV]] as const) {
@@ -104,6 +121,7 @@ describe('the currency of an imported document (#1587)', () => {
 describe('the ledger posts a document at its rate only where its currency is not the org\'s (#1587)', () => {
   const table: Array<[string, string, string | undefined, number]> = [
     ['in euro at the lev\'s rate', 'EUR', 'EUR', 1], ['that names no currency', 'EUR', undefined, 1],
+    ['in euro, written small', 'EUR', 'eur', 1], ['that names no currency, in an org in leva', 'BGN', undefined, 1],
     ['in dollars', 'EUR', 'USD', LEV], ['in euro, in an org in leva', 'BGN', 'EUR', LEV],
   ]
   for (const [what, base, currency, rate] of table) {

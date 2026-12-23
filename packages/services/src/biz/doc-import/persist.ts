@@ -12,7 +12,7 @@ import { createInvoiceStockMovement, unbookableStockLines, unbookableStockMessag
 import { createAuditEntry } from '../audit-log.service.js'
 import { ensureSequenceAtLeast } from '../sequence.service.js'
 import { numberYear } from '../org-day.js'
-import { documentRate } from '../cash-register/mapping.js'
+import { documentRate } from 'config/document-rate'
 import { isImportedDocument } from '../cash-register/imported-document.js'
 import { lineRuleRefusal } from '../document/line-rules.js'
 import { syncOrderForInvoice } from '../reservation.service.js'

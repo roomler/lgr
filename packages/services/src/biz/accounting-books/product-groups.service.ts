@@ -12,7 +12,7 @@ import {
 } from './product-groups.js'
 import { learnWithPartition, type PartitionCounts, type PartitionLearning } from './product-group-partition.js'
 import { ANALYTIC_ROOTS, DOC_TYPES } from './registry.js'
-import { documentRate } from '../cash-register/mapping.js'
+import { documentRate } from 'config/document-rate'
 
 /**
  * FR-25 R3, slice 1: learns the product → accounting group map of one org from its own books and its

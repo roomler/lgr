@@ -295,14 +295,14 @@ export async function mapInvoiceExtraction(
   // #1571: a bill in leva is an expense in the org's currency, and so is the cost of its goods (`invoicing.service#costRateOf`).
   const base = String(org?.settings?.baseCurrency || 'EUR').toUpperCase()
   const read = documentCurrency(ext.currency, rawText, base, ext.issue_date)
-  const money = direction === 'incoming' ? read : null
   // #1587: a document that names no currency is in the org's, unless its text says leva before the changeover.
   const currency = clean(ext.currency) || read.currency
-  // ⚠ Leva by the reader's word alone are the org's own money (`documentCurrency`): a rate beside them would halve the cost.
+  // A sale is judged as a bill is. ⚠ Leva by the reader's word alone are the org's own money (`documentCurrency`): a rate beside them would halve the cost.
   // ⚠ A document in the org's own currency has no rate, whatever it prints: one in euro prints the lev's 1.95583 (#1587).
-  const exchangeRate = currency.toUpperCase() === base ? 1 : money && !money.foreign ? money.rate : ext.exchange_rate != null ? num(ext.exchange_rate, 1) : 1
-  if (!clean(ext.currency) && currency === base && !money?.unsure) warnings.push(`the document names no currency — taken as ${base}`)
-  const unsure = money && billCurrencyWarning(money, base)
+  const exchangeRate = !read.foreign ? read.rate : ext.exchange_rate != null ? num(ext.exchange_rate, 1) : 1
+  if (!clean(ext.currency) && currency === base && !read.unsure) warnings.push(`the document names no currency — taken as ${base}`)
+  // A sale in dollars, say, is what it is: only a bill's prices become a cost.
+  const unsure = direction === 'outgoing' && read.foreign ? null : billCurrencyWarning(read, base)
   if (unsure) warnings.push(unsure)
   const issueDate = ext.issue_date ? new Date(ext.issue_date) : new Date()
   const dueDate = ext.due_date ? new Date(ext.due_date) : new Date(issueDate.getTime() + 30 * 86_400_000)

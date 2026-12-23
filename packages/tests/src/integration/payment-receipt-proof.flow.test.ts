@@ -59,7 +59,7 @@ const settle = (w: TillWorld, id: string, printed: boolean, as?: string) =>
 async function dead(w: TillWorld, d: { id: string; total: number }, fiscal: Record<string, unknown>, o: { key?: string; hash?: string; method?: string; deviceNumber?: string } = {}) {
   const invoice = await raw(d.id)
   const body = receiptBody({ doc: invoice, amount: d.total, whole: false, printsText: true, receipts: [] })!
-  const document = paymentReceiptDocument({
+  const document = paymentReceiptDocument({ baseCurrency: 'EUR',
     invoice, body, tender: { method: o.method ?? 'cash', amount: d.total, date: new Date() },
     session: { id: w.sessionId, warehouseId: String(w.warehouse._id) },
     user: { id: String(w.user._id), operatorCode: '0001' },

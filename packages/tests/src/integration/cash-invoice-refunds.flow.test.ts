@@ -229,6 +229,20 @@ describe('§2.5 the risk: no credit note has ever been refunded through /payment
     expect(await stornosOf(note.id)).toHaveLength(0)
   })
 
+  it('a receipt and a refund\'s storno are at 1 in the org\'s own currency, whatever rate their document was stored with (#1587)', async () => {
+    const w = await tillWorld(app)
+    const d = await draftOf(w, { method: 'bank_transfer' })
+    await send(w, d.id)
+    await Invoice.updateOne({ _id: d.id }, { $set: { exchangeRate: 1.95583 } })
+    expect((await pay(w, d.id, 24, 'cash')).status).toBe(200)
+    const receipt: any = await Invoice.findOne({ type: 'payment_receipt', 'register.paidInvoiceId': d.id }).lean().exec()
+    expect([receipt.total, receipt.exchangeRate, receipt.totalBase]).toEqual([24, 1, 24])
+    const note = await issuedNote(w, d)
+    await Invoice.updateOne({ _id: note.id }, { $set: { exchangeRate: 1.95583 } })
+    expect((await pay(w, note.id, 24, 'cash')).status).toBe(200)
+    expect((await stornosOf(note.id)).map(s => [s.total, s.exchangeRate, s.totalBase])).toEqual([[24, 1, 24]])
+  })
+
   it('a cash refund the same: Dr receivable, Cr cash, stamped on its row, once', async () => {
     const w = await tillWorld(app)
     const a = await books(w)
@@ -1701,7 +1715,7 @@ describe('what backs a refund, in doubt: a person settles it, and it holds what 
     expect((await send(w, d.id)).status).toBe(200)
     const invoice = await raw(d.id)
     const body = receiptBody({ doc: invoice, amount: 24, whole: false, printsText: true, receipts: [] })!
-    const document = paymentReceiptDocument({
+    const document = paymentReceiptDocument({ baseCurrency: 'EUR',
       invoice, body, tender: { method: 'cash', amount: 24, date: new Date() },
       session: { id: w.sessionId, warehouseId: String(w.warehouse._id) },
       user: { id: String(w.user._id), operatorCode: '0001' },
@@ -3017,7 +3031,7 @@ describe('print-once, the receipt\'s own (#155): a storno on a device', () => {
   async function interrupted(w: TillWorld, inv: { receipt: any }, note: { id: string; total?: number }, fiscal: Record<string, unknown>, amount = 24) {
     const doc = await raw(note.id)
     const cited = await fresh(inv.receipt._id)
-    const document = paymentStornoDocument({
+    const document = paymentStornoDocument({ baseCurrency: 'EUR',
       note: doc, cited, take: new Map([[20, Math.round(amount * 100)]]), tender: { method: 'cash', amount, date: new Date() },
       session: { id: w.sessionId, warehouseId: String(w.warehouse._id) },
       user: { id: String(w.user._id), operatorCode: '0001' },
@@ -4615,7 +4629,7 @@ describe('a session takes nothing new unless it is open: a refund no more than a
 describe('the loser of a race is told it lost (the readers, A5)', () => {
   /** A storno of this note in the instant between its insert and its hold: written, live, holding nothing yet. */
   async function justInserted(w: TillWorld, inv: { receipt: any }, noteId: string, amount = 24) {
-    const document = paymentStornoDocument({
+    const document = paymentStornoDocument({ baseCurrency: 'EUR',
       note: await raw(noteId), cited: await fresh(inv.receipt._id), take: new Map([[20, Math.round(amount * 100)]]), tender: { method: 'cash', amount, date: new Date() },
       session: { id: w.sessionId, warehouseId: String(w.warehouse._id) },
       user: { id: String(w.user._id), operatorCode: '0001' },

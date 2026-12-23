@@ -294,7 +294,7 @@ describe('a note started from the invoice it corrects (FR-22.21)', () => {
       const w = await world()
       const invoice = await issuedInvoice(w)
 
-      const start = noteFromInvoice(invoice)
+      const start = noteFromInvoice(invoice, 'EUR')
       expect(start).toMatchObject({
         contactId: w.contactId, relatedInvoiceId: String(invoice.id), currency: 'USD', exchangeRate: 0.92, paymentMethod: 'card',
       })
