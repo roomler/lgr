@@ -5001,6 +5001,30 @@
     "emptyHint": "Number sequences appear here once you create your first document."
   },
   "docImport": {
+    "readFrom": {
+      "scan": "Read from a scan",
+      "scanHint": "The text was recognised from an image, so a digit may be wrong. Compare the quantities and prices with the document.",
+      "scanHintQuantities": "The text was recognised from an image, so a digit may be wrong. Compare the quantities with the document.",
+      "unknown": "May be a scan",
+      "unknownHint": "It is not known whether this document is a scan. Compare the quantities and prices with it.",
+      "unknownHintQuantities": "It is not known whether this document is a scan. Compare the quantities with it.",
+      "native": "Text from the file"
+    },
+    "noTotal": {
+      "scan": "No total was found to check the lines against. Compare each line with the paper.",
+      "unknown": "No total was found to check the lines against. Compare each line with the paper."
+    },
+    "arithmetic": {
+      "title": "The figures do not add up",
+      "unchecked": "The figures could not be checked. Compare the quantities, the prices and the total with the document.",
+      "withheld": "You cannot see purchase prices. Ask a colleague who can to check this document.",
+      "noVat": "The document charges no VAT, but its lines will be stored with {rate}% VAT ({expected}). Check the rate before you book it.",
+      "line": "Line {line}, {text}: {quantity} × {price} = {expected}, but the document says {stated} (difference {difference})",
+      "net": "The lines add up to {expected}, but the net total is {stated} (difference {difference})",
+      "vat": "The VAT comes to {expected}, but the document says {stated} (difference {difference})",
+      "total": "Net plus VAT is {expected}, but the total is {stated} (difference {difference})",
+      "guessedDiscount": "The lines add up to {expected}, but the net total is {stated}. The difference was taken as a discount of {rate}%, which the document does not state. Check the lines."
+    },
     "importBtn": "Import",
     "importFile": "Import from file",
     "titleBatch": "Import documents",
@@ -5075,7 +5099,67 @@
       "manual": "Manual"
     },
     "createMissingProducts": "Create missing products",
-    "unmatchedN": "{n} line(s) have no catalog match"
+    "unmatchedN": "{n} line(s) have no catalog match",
+    "storedPrice": "stored as {price}",
+    "lineNet": "Value excl. VAT",
+    "matchedShort": "Matched",
+    "kind": {
+      "invoice": "Invoice",
+      "credit_note": "Credit note",
+      "debit_note": "Debit note",
+      "bill": "Bill",
+      "cash_register": "Till sales",
+      "goods_receipt": "Goods receipt",
+      "correction": "Correction",
+      "transfer_note": "Transfer note",
+      "issue_note": "Issue note",
+      "store_operations": "Store operations",
+      "store_availability": "Stock on hand",
+      "unknown": "Not recognised",
+      "sales_invoice": "Sales invoice",
+      "cash_sale": "Till sales",
+      "movement": "Stock movement",
+      "outgoing": "sale",
+      "incoming": "purchase"
+    },
+    "state": {
+      "uploaded": "uploaded",
+      "extracted": "text extracted",
+      "analyzed": "analyzed",
+      "committed": "committed",
+      "superseded": "replaced",
+      "error": "error"
+    },
+    "warn": {
+      "isSale": "This document is a sale, but purchases are imported here.",
+      "isPurchase": "This document is a purchase, but sales are imported here.",
+      "directionGuess": "Your company was not found in the text. Check whether the document is a purchase or a sale.",
+      "numberNotInName": "Number {number} is not in the file name. Check the number.",
+      "numberNotInText": "Number {number} is not in the text of the document. Check the number.",
+      "numberTwice": "Number {number} is on more than one of the chosen files.",
+      "orderGroup": "This supplier is not on the chosen order.",
+      "noRelated": "The note does not say which document it corrects.",
+      "noNumber": "No document number was found.",
+      "noNumberStock": "No document number was found. Importing it again could book it twice.",
+      "noLines": "No lines were read.",
+      "manyContacts": "{n} contacts resemble “{name}”, and none matches exactly. Choose the right one.",
+      "noPartner": "“{name}” is not in your contacts. The document is booked without a partner. If it is another store of yours, that is fine.",
+      "warehouse": "There is no warehouse called “{name}”. The one you chose is used.",
+      "noWarehouse": "No warehouse is chosen. Choose one before importing.",
+      "freeText": "{n} of {total} items are not in the catalog. They are stored as text only and move no stock.",
+      "notInCatalog": "{n} items are not in the catalog. Create them, or their quantities are not booked.",
+      "negativeOut": "{n} lines have a negative quantity. They are booked separately, out of the warehouse.",
+      "negativeIn": "{n} lines have a negative quantity. They are booked separately, into the warehouse.",
+      "pricesApplied": "This document holds only prices, no quantities. Stock does not change; the prices of {n} products are updated.",
+      "pricesOnly": "This document holds only prices, no quantities. There is nothing to book.",
+      "noQuantity": "{n} lines have no quantity and are left out.",
+      "wrapped": "“{text}”: quantity {read} does not fit the value on the document and was read as {quantity}. Check it.",
+      "value": "“{text}”: {quantity} × {price} = {expected}, but the document says {stated}. Check the line before you book it.",
+      "valueWithheld": "“{text}”: quantity {quantity} does not fit the value on the document. Check the line before you book it.",
+      "period": "The file covers {covers}, but you are importing {date}.",
+      "tillOverlap": "All {n} lines of this invoice ({quantity} units) were already sold through the till that day. If it is the same sale, turn stock movement off, or the goods leave stock twice.",
+      "documentDiscount": "The discount of {percent}% on the whole document is spread over its lines."
+    }
   },
   "files": {
     "hub": {

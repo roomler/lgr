@@ -5001,6 +5001,30 @@
     "emptyHint": "Nummernkreise erscheinen hier, sobald Sie Ihr erstes Dokument erstellen."
   },
   "docImport": {
+    "readFrom": {
+      "scan": "Aus einem Scan gelesen",
+      "scanHint": "Der Text wurde aus einem Bild erkannt, eine Ziffer kann falsch sein. Vergleichen Sie Mengen und Preise mit dem Dokument.",
+      "scanHintQuantities": "Der Text wurde aus einem Bild erkannt, eine Ziffer kann falsch sein. Vergleichen Sie die Mengen mit dem Dokument.",
+      "unknown": "Möglicherweise ein Scan",
+      "unknownHint": "Es ist nicht bekannt, ob dieses Dokument ein Scan ist. Vergleichen Sie Mengen und Preise damit.",
+      "unknownHintQuantities": "Es ist nicht bekannt, ob dieses Dokument ein Scan ist. Vergleichen Sie die Mengen damit.",
+      "native": "Text aus der Datei"
+    },
+    "noTotal": {
+      "scan": "Es wurde keine Gesamtsumme gefunden, mit der die Zeilen geprüft werden können. Vergleichen Sie jede Zeile mit dem Papier.",
+      "unknown": "Es wurde keine Gesamtsumme gefunden, mit der die Zeilen geprüft werden können. Vergleichen Sie jede Zeile mit dem Papier."
+    },
+    "arithmetic": {
+      "title": "Die Beträge stimmen nicht überein",
+      "unchecked": "Die Beträge konnten nicht geprüft werden. Vergleichen Sie Mengen, Preise und Gesamtsumme mit dem Dokument.",
+      "withheld": "Sie haben keinen Zugriff auf Einkaufspreise. Bitten Sie jemanden mit Zugriff, das Dokument zu prüfen.",
+      "noVat": "Das Dokument weist keine MwSt. aus, die Zeilen werden aber mit {rate}% MwSt. ({expected}) gespeichert. Prüfen Sie den Satz vor dem Buchen.",
+      "line": "Zeile {line}, {text}: {quantity} × {price} = {expected}, im Dokument steht {stated} (Differenz {difference})",
+      "net": "Die Zeilen ergeben {expected}, der Nettobetrag ist {stated} (Differenz {difference})",
+      "vat": "Die MwSt. ergibt {expected}, im Dokument steht {stated} (Differenz {difference})",
+      "total": "Netto plus MwSt. ergibt {expected}, der Gesamtbetrag ist {stated} (Differenz {difference})",
+      "guessedDiscount": "Die Zeilen ergeben {expected}, der Nettobetrag ist {stated}. Die Differenz wurde als Rabatt von {rate}% gewertet, der nicht im Dokument steht. Prüfen Sie die Zeilen."
+    },
     "importBtn": "Importieren",
     "importFile": "Aus Datei importieren",
     "titleBatch": "Dokumente importieren",
@@ -5075,7 +5099,67 @@
       "manual": "Manuell"
     },
     "createMissingProducts": "Fehlende Artikel anlegen",
-    "unmatchedN": "{n} Position(en) ohne Artikel im Katalog"
+    "unmatchedN": "{n} Position(en) ohne Artikel im Katalog",
+    "storedPrice": "gespeichert: {price}",
+    "lineNet": "Wert ohne MwSt.",
+    "matchedShort": "Zuordn.",
+    "kind": {
+      "invoice": "Rechnung",
+      "credit_note": "Gutschrift",
+      "debit_note": "Lastschrift",
+      "bill": "Eingangsrechnung",
+      "cash_register": "Kassenverkäufe",
+      "goods_receipt": "Wareneingang",
+      "correction": "Korrektur",
+      "transfer_note": "Umlagerung",
+      "issue_note": "Entnahmeschein",
+      "store_operations": "Lagervorgänge",
+      "store_availability": "Bestand",
+      "unknown": "Nicht erkannt",
+      "sales_invoice": "Ausgangsrechnung",
+      "cash_sale": "Kassenverkäufe",
+      "movement": "Lagerbewegung",
+      "outgoing": "Verkauf",
+      "incoming": "Einkauf"
+    },
+    "state": {
+      "uploaded": "hochgeladen",
+      "extracted": "Text gelesen",
+      "analyzed": "analysiert",
+      "committed": "gebucht",
+      "superseded": "ersetzt",
+      "error": "Fehler"
+    },
+    "warn": {
+      "isSale": "Das Dokument ist ein Verkauf, hier werden aber Einkäufe importiert.",
+      "isPurchase": "Das Dokument ist ein Einkauf, hier werden aber Verkäufe importiert.",
+      "directionGuess": "Ihre Firma wurde im Text nicht gefunden. Prüfen Sie, ob das Dokument ein Einkauf oder ein Verkauf ist.",
+      "numberNotInName": "Nummer {number} steht nicht im Dateinamen. Prüfen Sie die Nummer.",
+      "numberNotInText": "Nummer {number} steht nicht im Text des Dokuments. Prüfen Sie die Nummer.",
+      "numberTwice": "Nummer {number} steht in mehr als einer der gewählten Dateien.",
+      "orderGroup": "Dieser Lieferant gehört nicht zur gewählten Bestellung.",
+      "noRelated": "Es steht nicht im Dokument, welche Rechnung es korrigiert.",
+      "noNumber": "Es wurde keine Dokumentnummer gefunden.",
+      "noNumberStock": "Es wurde keine Dokumentnummer gefunden. Ein erneuter Import könnte doppelt buchen.",
+      "noLines": "Es wurden keine Zeilen gelesen.",
+      "manyContacts": "{n} Kontakte ähneln „{name}“, keiner stimmt genau überein. Wählen Sie den richtigen.",
+      "noPartner": "„{name}“ ist nicht in Ihren Kontakten. Das Dokument wird ohne Partner gebucht. Ist es eine eigene Filiale, ist das in Ordnung.",
+      "warehouse": "Es gibt kein Lager „{name}“. Das von Ihnen gewählte wird verwendet.",
+      "noWarehouse": "Es ist kein Lager gewählt. Wählen Sie vor dem Import eines.",
+      "freeText": "{n} von {total} Artikeln sind nicht im Katalog. Sie werden nur als Text gespeichert und bewegen keinen Bestand.",
+      "notInCatalog": "{n} Artikel sind nicht im Katalog. Legen Sie sie an, sonst werden ihre Mengen nicht gebucht.",
+      "negativeOut": "{n} Zeilen haben eine negative Menge. Sie werden getrennt als Lagerabgang gebucht.",
+      "negativeIn": "{n} Zeilen haben eine negative Menge. Sie werden getrennt als Lagerzugang gebucht.",
+      "pricesApplied": "Das Dokument enthält nur Preise, keine Mengen. Der Bestand bleibt gleich, die Preise von {n} Artikeln werden aktualisiert.",
+      "pricesOnly": "Das Dokument enthält nur Preise, keine Mengen. Es gibt nichts zu buchen.",
+      "noQuantity": "{n} Zeilen haben keine Menge und werden ausgelassen.",
+      "wrapped": "„{text}“: Menge {read} passt nicht zum Wert im Dokument und wurde als {quantity} gelesen. Bitte prüfen.",
+      "value": "„{text}“: {quantity} × {price} = {expected}, im Dokument steht aber {stated}. Prüfen Sie die Zeile vor dem Buchen.",
+      "valueWithheld": "„{text}“: Menge {quantity} passt nicht zum Wert im Dokument. Prüfen Sie die Zeile vor dem Buchen.",
+      "period": "Die Datei gilt für {covers}, Sie importieren aber {date}.",
+      "tillOverlap": "Alle {n} Zeilen dieser Rechnung ({quantity} Stück) wurden an dem Tag schon über die Kasse verkauft. Ist es derselbe Verkauf, schalten Sie die Lagerbewegung aus, sonst geht die Ware zweimal ab.",
+      "documentDiscount": "Der Rabatt von {percent}% auf das ganze Dokument ist auf die Zeilen verteilt."
+    }
   },
   "files": {
     "hub": {
