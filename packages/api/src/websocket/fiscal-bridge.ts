@@ -46,6 +46,7 @@
 import { FiscalDevice } from 'db/models'
 import { OFF_HOME, TRY_AGAIN, createBridgePrinter, goneWhileAway, letGo, letGoOffHome, markLost, markOnline, offHome, probeBridgeDevice, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
 import { registerPrinter, unregisterPrinter, type PrinterHolder } from 'fiscal/fiscal-device.service'
+import { answerPing, refusedInWords } from './till-give-back.js'
 import { heartbeatServerHolds, releaseAllServerDevices } from './fiscal-server-holds.js'
 import type { FiscalExchangeOptions } from 'fiscal/types'
 import { createAuditEntry } from 'services/biz/audit-log.service'
@@ -618,15 +619,14 @@ export async function handleMessage(ws: any, raw: any) {
       if (pending) {
         clearTimeout(pending.timer)
         pendingCommands.delete(commandId)
-        pending.reject(new Error(error || 'Browser fiscal bridge error'))
+        pending.reject(new Error(refusedInWords(error) || 'Browser fiscal bridge error'))
       }
       break
     }
 
-    case 'ping': {
-      ws.send(JSON.stringify({ type: 'pong', timestamp: Date.now() }))
+    case 'ping':
+      answerPing(ws, wsAuthMap.get(socketKey(ws))?.principal, msg.giveBack)
       break
-    }
 
     default:
       logger.warn({ msgType: msg.type, keys: Object.keys(msg) }, 'Fiscal bridge: unknown message type')

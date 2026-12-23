@@ -212,9 +212,38 @@ pub struct BridgeState {
     /// command's start (`begin_command`): no command begins between the wait's true answer and the
     /// installer.
     gate: Mutex<()>,
+    /// #1540: the uptime (seconds) at which a hold for a yes ends by itself when no install began: the
+    /// hub takes a yes back after 2 minutes, heard from or not. Read at each command, by the machine's
+    /// uptime, so neither a clock step nor a stalled thread moves it. `None`: no such end.
+    yes_until: Mutex<Option<i64>>,
+    /// #1540: the turn this till gives back, said beside the ping until the hub acknowledged the word
+    /// on a report: the link that carries receipts says that the printer is open.
+    give_back: Mutex<Option<String>>,
+}
+
+/// #1540: how often the turn given back is said on a bridge.
+const GIVE_BACK_EVERY: Duration = Duration::from_secs(15);
+
+/// The ping, with the turn the till gives back. ⚠ A field of the ping, never a message of its own: a
+/// hub from before it answers an unknown message with an error, which costs the till its bridge.
+fn ping_text(give_back: Option<&str>) -> String {
+    match give_back {
+        Some(turn) => serde_json::json!({ "type": "ping", "giveBack": turn }).to_string(),
+        None => PING.to_string(),
+    }
+}
+
+/// #1540: whether the turn given back is said now: at once when it is new to this socket, then again and again.
+fn say_back_now(back: Option<&str>, said: Option<&str>, since_ping: Duration) -> bool {
+    back.is_some() && (back != said || since_ping >= GIVE_BACK_EVERY)
 }
 
 impl BridgeState {
+    /// The turn given back, once the hub `registered` this bridge.
+    fn back_to_say(&self, registered: bool) -> Option<String> {
+        self.given_back().filter(|_| registered)
+    }
+
     /// Is a fiscal command in flight? C08's Quit waits on this (FR-14.6).
     pub fn is_busy(&self) -> bool {
         self.inflight.load(Ordering::SeqCst) > 0
@@ -245,17 +274,87 @@ impl BridgeState {
         }
     }
 
-    /// B56 (the turn's protocol, section 3): from the second question until its answer no new
-    /// command begins; one already in flight runs on (a sale in hand is the hub's `sells`). Also the
-    /// shell's own refusal restored at its start, before a bridge opens (section 4).
+    /// The shell's own refusal restored at its start, before a bridge opens (the turn's protocol,
+    /// section 4). ⚠ Never for a question (#1540): a receipt is a dozen commands, and a refusal between
+    /// two of them cuts it off.
     pub fn hold_now(&self) {
         let _gate = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+        self.set_yes_until(None);
         self.held.store(true, Ordering::SeqCst);
     }
 
     /// The install ended or was called off: the till carries commands again.
     pub fn release_hold(&self) {
+        let _gate = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+        self.set_yes_until(None);
         self.held.store(false, Ordering::SeqCst);
+    }
+
+    fn set_yes_until(&self, at: Option<i64>) {
+        *self.yes_until.lock().unwrap_or_else(|p| p.into_inner()) = at;
+    }
+
+    /// #1540: the yes is kept: its hold ends by itself at this uptime, unless an install begins.
+    pub fn open_at(&self, uptime: Option<i64>) {
+        let _gate = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+        self.set_yes_until(uptime);
+    }
+
+    /// Whether the hold's own end has come at `uptime`: it is lifted then. Under the gate.
+    fn yes_ran_out(&self, uptime: Option<i64>) -> bool {
+        let mut until = self.yes_until.lock().unwrap_or_else(|p| p.into_inner());
+        let out = matches!((*until, uptime), (Some(at), Some(now)) if now >= at);
+        if out {
+            *until = None;
+            self.held.store(false, Ordering::SeqCst);
+        }
+        out
+    }
+
+    /// The install begins: from here the hold ends only by the turn's word. False when the till opened
+    /// its printer already (or never held it): nothing may be installed under that yes. ⚠ One step
+    /// with a command's start (`gate`).
+    pub fn install_begins(&self, uptime: Option<i64>) -> bool {
+        let _gate = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+        if self.yes_ran_out(uptime) || !self.held.load(Ordering::SeqCst) {
+            return false;
+        }
+        self.set_yes_until(None);
+        true
+    }
+
+    /// The turn the till gives back, or none.
+    pub fn gives_back(&self, turn: Option<String>) {
+        *self.give_back.lock().unwrap_or_else(|p| p.into_inner()) = turn;
+    }
+
+    /// #1540: what a word just decided does here: the printer opens (unless the turn kept still refuses)
+    /// and, of a turn given back, the word goes on the bridges too. ⚠ Called before the word is on disk
+    /// (`main.rs#decide_and_open`): a slow disk never keeps the printer shut.
+    pub fn word_decided(&self, gives_back: Option<String>, refuses: bool) {
+        if !refuses {
+            self.release_hold();
+        }
+        self.gives_back(gives_back);
+    }
+
+    fn given_back(&self) -> Option<String> {
+        self.give_back.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    #[cfg(test)]
+    pub fn gives(&self) -> Option<String> {
+        self.given_back()
+    }
+
+    /// A command begun and ended, or refused.
+    #[cfg(test)]
+    pub fn command_runs(&self) -> bool {
+        let runs = self.begin_command();
+        if runs {
+            self.inflight.fetch_sub(1, Ordering::SeqCst);
+        }
+        runs
     }
 
     /// Whether new commands are refused because the till is updating.
@@ -266,8 +365,12 @@ impl BridgeState {
 
     /// A command begins: counted in flight, or refused while the till is updating.
     fn begin_command(&self) -> bool {
+        self.begin_command_at(crate::install::procs::uptime())
+    }
+
+    fn begin_command_at(&self, uptime: Option<i64>) -> bool {
         let _gate = self.gate.lock().unwrap_or_else(|p| p.into_inner());
-        if self.held.load(Ordering::SeqCst) {
+        if self.held.load(Ordering::SeqCst) && !self.yes_ran_out(uptime) {
             return false;
         }
         self.inflight.fetch_add(1, Ordering::SeqCst);
@@ -765,6 +868,9 @@ fn connect_once(
 
     let mut last_heard = Instant::now();
     let mut last_ping = Instant::now();
+    let mut registered = false;
+    // #1540: the turn given back that this socket said last.
+    let mut said_back: Option<String> = None;
     loop {
         // ⚠ `halted()` as well as `stop`: revocation may be discovered by a different thread
         // entirely (`mark_revoked`, from inside `mint_token`), and this port has to be let go of
@@ -775,19 +881,24 @@ fn connect_once(
         }
 
         // #591: ask a quiet hub, and give a silent one up rather than read it for ever.
+        // #1540: and say the turn given back at once, then every 15 seconds. ⚠ Never before the hub
+        // registered this bridge: it closes a socket that says anything else first.
+        let back = state.back_to_say(registered);
+        let say_back = say_back_now(back.as_deref(), said_back.as_deref(), last_ping.elapsed());
         match next(last_heard.elapsed(), last_ping.elapsed()) {
             Next::Dead => {
                 state.set_link(&device.id, DeviceLink::Offline, Some("the hub stopped answering".into()));
                 return Outcome::Silent;
             }
-            Next::Ping => {
-                if let Err(e) = socket.send(Message::Text(PING.to_string())) {
+            step if step == Next::Ping || say_back => {
+                if let Err(e) = socket.send(Message::Text(ping_text(back.as_deref()))) {
                     state.set_link(&device.id, DeviceLink::Offline, None);
                     return Outcome::Unreachable(format!("the ping could not be sent: {e}"));
                 }
                 last_ping = Instant::now();
+                said_back = back;
             }
-            Next::Listen => {}
+            _ => {}
         }
 
         let text = match socket.read(WS_READ_SLICE) {
@@ -812,6 +923,7 @@ fn connect_once(
 
         match classify(&text) {
             Some(Incoming::Registered) => {
+                registered = true;
                 state.set_link(&device.id, DeviceLink::Idle, None);
                 on_event(Event::Registered(device.id.clone()));
             }
@@ -1044,6 +1156,76 @@ pub fn visible_ports() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_yes_holds_the_printer_until_its_own_end_by_the_uptime_and_no_install_begins_after_it() {
+        // #1540: the hub not heard, no install begun: open at the deadline, by itself.
+        let s = BridgeState::default();
+        s.hold_now();
+        s.open_at(Some(1_000));
+        assert!(!s.begin_command_at(Some(999)), "refused until then");
+        assert!(!s.begin_command_at(None), "an uptime that cannot be read opens nothing");
+        assert!(s.begin_command_at(Some(1_000)), "open");
+        assert!(!s.install_begins(Some(1_001)), "a late acknowledgement installs nothing on a till that sells");
+        // Nobody asked for a command meanwhile: the install itself finds the deadline past.
+        let s = BridgeState::default();
+        s.hold_now();
+        s.open_at(Some(1_000));
+        assert!(!s.install_begins(Some(1_000)));
+        assert!(s.begin_command_at(Some(1_000)));
+        // Begun in time: held past the deadline, until its word.
+        let s = BridgeState::default();
+        s.hold_now();
+        s.open_at(Some(1_000));
+        assert!(s.install_begins(Some(999)));
+        assert!(!s.begin_command_at(Some(5_000)), "an installer may run");
+        s.release_hold();
+        assert!(s.begin_command_at(Some(5_000)));
+        // A new question's hold has no end of an earlier yes.
+        s.open_at(Some(1_000));
+        s.hold_now();
+        assert!(!s.begin_command_at(Some(5_000)));
+    }
+
+    /// #1540: a built wait whose true answer comes only after the yes's own end holds nothing.
+    #[test]
+    fn a_hold_that_begins_after_the_yes_ran_out_opens_at_the_next_command() {
+        let s = BridgeState::default();
+        s.open_at(Some(1_000));
+        assert!(s.begin_command_at(Some(1_001)), "a command through the wait");
+        s.inflight.fetch_sub(1, Ordering::SeqCst);
+        assert!(s.hold_when_idle(Duration::ZERO));
+        assert!(!s.install_begins(Some(1_002)));
+        assert!(s.begin_command_at(Some(1_002)));
+    }
+
+    /// #1540: said only once the hub registered the bridge (it closes a socket that says anything else
+    /// first), at once when it is new, then every 15 seconds.
+    #[test]
+    fn the_turn_given_back_waits_for_the_registration_and_is_said_again() {
+        let s = BridgeState::default();
+        s.hold_now();
+        s.word_decided(Some("T1".into()), false);
+        assert!(s.command_runs(), "the word decided opens the printer");
+        assert_eq!(s.back_to_say(false), None);
+        assert_eq!(s.back_to_say(true).as_deref(), Some("T1"));
+        assert!(say_back_now(Some("T1"), None, Duration::ZERO), "at once");
+        assert!(!say_back_now(Some("T1"), Some("T1"), GIVE_BACK_EVERY - Duration::from_secs(1)));
+        assert!(say_back_now(Some("T1"), Some("T1"), GIVE_BACK_EVERY), "again");
+        assert!(say_back_now(Some("T2"), Some("T1"), Duration::ZERO), "another turn at once");
+        assert!(!say_back_now(None, Some("T1"), GIVE_BACK_EVERY));
+        s.hold_now();
+        s.word_decided(None, true);
+        assert!(!s.command_runs(), "the turn kept still refuses");
+        assert_eq!(s.back_to_say(true), None, "another word is not said on a bridge");
+    }
+
+    #[test]
+    fn the_turn_given_back_is_a_field_of_the_ping() {
+        assert_eq!(ping_text(None), PING);
+        let v: serde_json::Value = serde_json::from_str(&ping_text(Some("T1"))).unwrap();
+        assert_eq!(v, serde_json::json!({ "type": "ping", "giveBack": "T1" }));
+    }
 
     #[test]
     fn the_socket_url_follows_the_scheme_of_the_server() {

@@ -7,6 +7,26 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## The till's printer and the hub's sale never disagree (#1540), a turn that installed nothing asks for no proof (#1541)
+
+Found by the two-till field run `b56j` (2026-12-22, server 0.1.17). A till had its yes, installed nothing, and its
+`give_back` was lost. The hub took the turn back after 2 minutes and sold; the shell kept its printer shut until that word
+was answered. The sale was booked with no receipt, and the page blamed the line's speed. Now a sealed yes refuses the
+till's devices until the till is heard (`till-turn-shut.ts`), the shell opens its printer before it says its word, and by
+itself 105 seconds after the yes, and `give_back` goes on the bridge's ping too, the link the receipts take. The same run
+left every till with a device at `printer_unproven`: `deviceTillTook` stayed set by an install that never ran. The record
+now keeps who began (`deviceTook`), and a turn given back takes itself off.
+
+A fresh review of it found three more. The shell refused every new command while its second question was asked, so a receipt
+begun in the notice lost the rest of its commands: it refuses nothing then now, the hub's yes does. A yes the shell never
+heard, then a restart with automatic updates off, left the till refused for good: the turn is on disk at `asked` before the
+question goes. A late copy of the first question freed a yes that was heard: the questions are numbered. And past the 2
+minutes the cashier reads what to do, in the four languages, instead of "try again in a minute" for ever.
+
+A second one found two more yeses nobody keeps: a word decided on Saturday was dropped by its age on Monday, before it was
+said once (no age ends a word now), and a first question answered `not_offered` left its own turn at `asked`, which a late
+second question then sealed. A till stuck at `installing` reads what to do past the 2 minutes too.
+
 ## The server package (FR-20.25/FR-20.26, plan step P0b-9)
 
 What a master runs: `bun run build && bun run build:server && bun run check:package` →

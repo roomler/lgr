@@ -125,7 +125,8 @@ export async function rolloutsOf(orgId: string, now = Date.now(), offered: strin
       stuck: crashing
         .filter(d => sameVersion(d.updateRecovery!.version, r.version) && !listed(r.passed, d._id))
         .map(d => ({ desktopId: String(d._id), name: d.name, fallback: d.updateRecovery!.fallback ?? null, reason: d.updateRecovery!.reason ?? null })),
-      silentRefused: (r.silentRefused ?? []).map(s => String(s.desktopId)),
+      // #1540: a yes taken back and not heard of since refuses too.
+      silentRefused: [...(r.silentRefused ?? []).map(s => String(s.desktopId)), ...(!t && r.turn && turnRefuses(r.turn, now) ? [String(r.turn.desktopId)] : [])],
       waiting: r.waiting.map(w => ({ desktopId: String(w.desktopId), since: iso(w.since)!, reason: w.reason })),
       printerAwaited: awaitedPrinters(r, withDevice.map(d => String(d._id)), now),
     }

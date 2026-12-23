@@ -579,24 +579,11 @@ fn busy_wait(app: &AppHandle) -> Option<i64> {
 /// till's window (row 40), the first word of the turn kept, and since when a fetched version waits.
 fn report_extras(app: &AppHandle) -> update::ReportExtras {
     let promised = app.state::<AppState>().pending.request().map(|r| r.version);
+    // #1526: until when the till's printer keeps a fetched version waiting goes with the wait, if there is one.
     let busy_secs = app.state::<AppState>().bridge.busy_secs_left();
-    let now = update::now_unix();
-    let logger = &app.state::<AppState>().logger;
-    update::change_turn(app, |t| {
-        // The protocol's section 5: a word never acknowledged may be given up after a day.
-        if let Some(w) = t.drop_stale(now) {
-            logger.warn(&format!("update: the hub never acknowledged {:?} of turn {} in a day; it is no longer said", w.step, w.turn));
-            if !t.refuses() {
-                app.state::<AppState>().bridge.release_hold();
-            }
-        }
-        update::ReportExtras {
-            seq: t.next_seq(),
-            window: presence::window_word(),
-            turn: t.word_to_say().cloned(),
-            update_wait: t.wait_now(promised.as_deref()).map(|w| update::UpdateWait { busy_secs, ..w }),
-        }
-    })
+    let mut extras = update::change_turn(app, |t| t.report(presence::window_word(), promised.as_deref()));
+    extras.update_wait = extras.update_wait.map(|w| update::UpdateWait { busy_secs, ..w });
+    extras
 }
 
 /// B56: the hub's answer to the word a report carried. A word is forgotten only when the hub
@@ -624,11 +611,22 @@ fn heard_word(app: &AppHandle, said: Option<&update::TurnWord>, answer: Option<&
         app.state::<AppState>().bridge.release_hold();
     }
     if heard == update::Heard::Done {
+        app.state::<AppState>().bridge.gives_back(None);
         logger.info(&format!("update: turn {} is over here; the till may ask for a turn again", word.turn));
         update::check_now(update::UpdateBy::Turn);
     } else {
         update::say_now();
     }
+}
+
+/// #1540: the word decided for the turn kept, and its printer opened by it, in one step that ends before
+/// the turn's file is written: a slow disk never keeps the printer shut (`change_turn_at` saves after).
+fn decide_and_open(t: &mut update::TurnState, bridge: &bridge::BridgeState, running: &str, refused: &str, no_installer: impl Fn(&update::HeldTurn) -> bool, now: i64) -> update::Next {
+    let next = t.decide(running, refused, no_installer, now);
+    if let update::Next::Say(word) = &next {
+        bridge.word_decided((word.step == update::WordStep::GiveBack).then(|| word.turn.clone()), t.refuses());
+    }
+    next
 }
 
 /// B56 (the protocol's section 6): what the shell does now for the turn it keeps, by its step, the
@@ -637,8 +635,11 @@ fn decide_turn(app: &AppHandle) -> update::Next {
     let running = app.package_info().version.to_string();
     let refused = update::load_state(app).refused;
     let uninstaller = install::procs::uninstaller();
+    let st = app.state::<AppState>();
     update::change_turn(app, |t| {
-        t.decide(
+        decide_and_open(
+            t,
+            &st.bridge,
             &running,
             &refused,
             |h| {
@@ -2371,11 +2372,14 @@ fn main() {
 
             // B56 (#1287, the protocol's section 4): a turn kept at `confirmed`, `installing` or
             // `going_back` (or one the hub ended while it refused) restores the shell's own refusal,
-            // BEFORE a bridge opens, until its word is acknowledged. Its word is the turn's reporter's
+            // BEFORE a bridge opens, until its word is decided. Its word is the turn's reporter's
             // (section 6), said once the shell knows that no installer of it runs.
             let running = handle.package_info().version.to_string();
             let kept = update::change_turn(&handle, |t| {
                 t.at_start(&running);
+                // #1540: no installer reached a kept `confirmed`: its word now, and nothing refused for it.
+                // Every other step waits for the look (`decide_turn`).
+                t.decide(&running, "", |_| false, update::now_unix());
                 t.held.as_ref().map(|h| (h.turn.clone(), h.step, t.refuses()))
             });
             if let Some((turn, step, refuses)) = kept {
@@ -2385,7 +2389,7 @@ fn main() {
                 }
                 st.logger.info(&format!(
                     "update: turn {turn} is kept at {step:?}{}",
-                    if refuses { "; new fiscal commands are refused until its word is acknowledged" } else { "" }
+                    if refuses { "; new fiscal commands are refused until its word is decided" } else { "" }
                 ));
             }
 
@@ -2805,6 +2809,33 @@ mod tests {
     /// #1470: the Install button's body, run as Tauri runs an async command (a task on its runtime,
     /// a tokio worker), may wait for the updater plugin as `install::install` does. On 0.1.18 the
     /// body ran in the task itself and `block_on` panicked there: nothing installed.
+    /// #1540: the glue of a word decided: the printer opens, and the turn given back goes on the bridges,
+    /// before the turn's file is written; here that write fails, and both happened all the same.
+    #[test]
+    fn a_word_decided_opens_the_printer_before_the_disk() {
+        let nowhere = std::env::temp_dir().join(format!("lgr-1540-nodir-{}", std::process::id())).join("turn-state.json");
+        for (step, runs, no_installer, open, gives) in [
+            (update::HeldStep::Confirmed, "1.2.2", false, true, true),
+            (update::HeldStep::Installing, "1.2.2", true, true, true),
+            (update::HeldStep::Installing, "1.2.3", true, true, false),
+            (update::HeldStep::Installing, "1.2.2", false, false, false),
+        ] {
+            let bridge = bridge::BridgeState::default();
+            bridge.hold_now();
+            let mut held = update::HeldTurn::confirmed("T1", "1.2.3", 0);
+            held.step = step;
+            let (next, saved) = update::change_turn_at(&nowhere, |t| {
+                t.held = Some(held);
+                let next = decide_and_open(t, &bridge, runs, "", |_| no_installer, 1);
+                assert_eq!(bridge.command_runs(), open, "{step:?} {runs}: before the save");
+                next
+            });
+            assert!(saved.is_err());
+            assert_eq!(matches!(next, update::Next::Say(_)), open, "{step:?} {runs}");
+            assert_eq!(bridge.gives().as_deref(), gives.then_some("T1"), "{step:?} {runs}");
+        }
+    }
+
     #[test]
     fn the_install_buttons_body_may_block_on_the_updater() {
         let command = tauri::async_runtime::spawn(off_the_runtime(
