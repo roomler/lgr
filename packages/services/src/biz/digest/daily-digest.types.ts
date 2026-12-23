@@ -134,13 +134,19 @@ export interface DigestStock {
 /** #1553: a sale of the day whose fiscal receipt is not out, or that nothing can prove. */
 export interface DigestReceiptRow { id: string; number: string; total: number }
 
-/** #1553: two lists, never one: `rows` have no receipt; nobody knows of `inDoubt`, and a person looks at the device. */
+/**
+ * #1553: two lists, never one: `rows` have no receipt; nobody knows of `inDoubt`, and a person looks at the device.
+ * #1583: and `byHand`, whose receipt a person printed on the device, so that nobody reads it as LGR's.
+ */
 export interface DigestReceipts {
   rows: DigestReceiptRow[]
   more: number
   inDoubt: DigestReceiptRow[]
   inDoubtMore: number
-  /** Both together. */
+  /** Not on a digest kept from before it. */
+  byHand?: DigestReceiptRow[]
+  byHandMore?: number
+  /** All together. */
   count: number
 }
 

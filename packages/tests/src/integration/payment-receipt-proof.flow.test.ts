@@ -1057,6 +1057,21 @@ describe('a receipt is dated as it prints', () => {
       }, w.deviceId) as any)
       return sent
     }
+    /**
+     * #1583: with no number on record, or the word "unknown" that old sales have, the door refuses the storno before it writes
+     * one. The driver stands behind it: here the door reads a number, and the driver is handed the word.
+     */
+    async function refusedAtTheDoor(w: TillWorld, id: string) {
+      for (const number of [null, 'unknown']) {
+        await Invoice.updateOne({ _id: id }, { $set: { 'register.fiscalReceiptNumber': number } })
+        expect(await w.storno(id)).toMatchObject({ status: 409, json: { code: 'sale_number_missing' } })
+      }
+      expect(await Invoice.countDocuments({ type: 'cash_storno', orgId: w.oid })).toBe(0)
+      await Invoice.updateOne({ _id: id }, { $set: { 'register.fiscalReceiptNumber': '7' } })
+      const driver: any = getPrinter(w.deviceId)
+      const print = driver.printStornoReceipt.bind(driver)
+      driver.printStornoReceipt = (...[code, name, unp, , ...rest]: any[]) => print(code, name, unp, 'unknown', ...rest)
+    }
 
     it('a storno of a sale with no number to cite: failed, nothing maybe printed, and a healthy device stays healthy', async () => {
       const w = await tillWorld(app, { manufacturer: 'tremol' })
@@ -1066,6 +1081,8 @@ describe('a receipt is dated as it prints', () => {
       expect(sale.status).toBe(200)
       expect(sale.json.transaction.fiscalReceiptNumber).toBeUndefined()
       sent.length = 0
+      await refusedAtTheDoor(w, sale.json.transaction.id)
+      expect(sent).toEqual([])
 
       const r = await w.storno(sale.json.transaction.id)
 
@@ -1086,6 +1103,7 @@ describe('a receipt is dated as it prints', () => {
       const sale = await w.sell(1)
       await Invoice.updateOne({ _id: sale.json.transaction.id }, { $unset: { 'register.fiscalReceiptNumber': 1, 'register.fiscal.receiptNo': 1 } })
       const before = w.sim!.frames
+      await refusedAtTheDoor(w, sale.json.transaction.id)
 
       const r = await w.storno(sale.json.transaction.id)
 

@@ -3,12 +3,14 @@
  * ever sent of. The rules of the sale are the service's (`services/biz/cash-register/print-later.ts`); here is what only a
  * door has: who may, the session, the sale's own device, and who sold it.
  */
-import { Invoice, POSSession, User } from 'db/models'
+import { Invoice, POSSession } from 'db/models'
 import { can } from 'services/biz/access/evaluate'
 import { createAuditEntry } from 'services/biz/audit-log.service'
-import { atWork, printUnsent, resumeUnsent, withoutReceipt } from 'services/biz/cash-register/print-later'
+import { notByHand } from 'services/biz/cash-register/by-hand'
+import { printedByHand } from 'services/biz/cash-register/in-doubt'
+import { NO_OPERATOR, atWork, printUnsent, resumeUnsent, sellerOf, withoutReceipt } from 'services/biz/cash-register/print-later'
 import { notNow } from 'services/biz/cash-register/unsent-sale'
-import { RegisterRefusal, SESSION_CLOSING, originOf, type RegisterContext, type RegisterUser } from 'services/biz/cash-register/register.service'
+import { RegisterRefusal, SESSION_CLOSING, originOf, type RegisterContext } from 'services/biz/cash-register/register.service'
 import { syncOrderForInvoice } from 'services/biz/reservation.service'
 import { assertOperatorFor, finishDeadSale, tillContext } from './cash-register-till.js'
 import { assertTillNotUpdating } from '../../lib/till-turn.js'
@@ -20,14 +22,6 @@ const SESSION_OVER = {
 }
 
 const PRINTER_AWAY = { code: 'fiscal_device_not_connected', deviceConfigured: true, message: 'The fiscal printer of this sale is not connected.' }
-const NO_OPERATOR = { code: 'seller_no_operator', message: 'Whoever rang this sale up has no operator code, and a fiscal receipt names its operator.' }
-
-/** Who sold it, as the УНП and the receipt name them: ⚠ never who presses. The code is the one the sale was rung up with. */
-async function sellerOf(orgId: string, doc: any): Promise<RegisterUser> {
-  const id = String(doc.createdBy ?? doc.register?.cashierId)
-  const u: any = await User.findOne({ _id: id, orgId }, { firstName: 1, lastName: 1, operatorCode: 1 }).lean().exec()
-  return { id, firstName: u?.firstName, lastName: u?.lastName, operatorCode: doc.register?.operatorCode ?? u?.operatorCode }
-}
 
 /** Its invoice was credited, so what the receipt would say was sold has been given back. */
 async function creditedByInvoice(orgId: string, doc: any): Promise<boolean> {
@@ -47,6 +41,7 @@ export async function printReceiptLater(orgId: string, user: any, id: string): P
   if (!(session && String(session.cashierId) === String(user.id)) && !can(user, 'cash-sales.settle')) {
     throw new RegisterRefusal(403, { code: 'receipt_not_yours', message: 'Printing the receipt of another session requires manager or admin authorization' })
   }
+  if (printedByHand(doc)) throw notByHand('already')
   if (!withoutReceipt(doc) || await creditedByInvoice(orgId, doc)) throw new RegisterRefusal(409, NOT_WAITING)
   if (session?.status !== 'open') throw new RegisterRefusal(409, { ...(session?.status === 'closing_control' ? SESSION_CLOSING : SESSION_OVER) })
 
@@ -89,7 +84,9 @@ export async function printReceiptLater(orgId: string, user: any, id: string): P
   }
   const now = out.doc
   if (!out.ran) {
-    // The other press of two: the receipt is out, and this one says so without having printed.
+    // The other press of two: the receipt is out, and this one says so without having printed. Or a person said meanwhile
+    // that they printed it by hand (#1583), which is not "printed" to whoever pressed.
+    if (printedByHand(now)) throw notByHand('already')
     if (now?.register?.fiscal?.state !== 'printed') throw new RegisterRefusal(409, NOT_WAITING)
     return now
   }

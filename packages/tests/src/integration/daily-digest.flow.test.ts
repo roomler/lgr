@@ -162,6 +162,28 @@ describe('digest content (FR-11.7 …)', () => {
     expect(html.slice(none, html.indexOf('Продажби без складов документ'))).not.toContain('~pending')
   })
 
+  it('#1583: names apart those a person printed on the device by hand, and not one looked up on the device', async () => {
+    const { orgId } = await seedDay()
+    const at = new Date(`${DAY}T10:00:00Z`)
+    const Id = Invoice.base.Types.ObjectId
+    const row = (n: string, settled?: any) => ({
+      _id: new Id(), orgId: new Id(orgId), type: 'cash_sale', direction: 'outgoing', status: 'paid', invoiceNumber: n, total: 12,
+      issueDate: at, createdAt: at, completedAt: at, lines: [],
+      register: { sessionId: new Id(), isFiscal: true, origin: 'pos', fiscal: { state: 'printed', attemptedAt: at }, ...(settled ? { settled: { printed: true, by: new Id(), at, ...settled } } : {}) },
+    })
+    await Invoice.collection.insertMany([
+      row('R-HAND', { byHand: true, receiptNumber: '41' }), row('R-MARKED', {}), row('R-LOOKED-UP', { receiptNumber: '42' }), row('R-PRINTED'),
+    ] as any[])
+    const d = await buildDailyDigest(orgId, DAY, { locale: 'bg' })
+    const r: any = d.receipts
+    expect(r.byHand.map((x: any) => x.number)).toEqual(['R-HAND', 'R-MARKED'])
+    expect([r.rows, r.inDoubt, r.count, d.allClear]).toEqual([[], [], 2, false])
+    expect(renderDigestHtml(d)).toContain('Продажби с бон, отпечатан ръчно (2)')
+    // One kept from before it renders as it did.
+    const { byHand, byHandMore, ...old } = r
+    expect(renderDigestHtml({ ...d, receipts: { ...old, count: 0 } } as any)).not.toContain('отпечатан ръчно')
+  })
+
   it('#1553: says nothing of receipts on a day when all printed', async () => {
     const { orgId } = await seedDay()
     const d = await buildDailyDigest(orgId, DAY, { locale: 'bg' })

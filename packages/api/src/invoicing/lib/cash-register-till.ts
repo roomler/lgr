@@ -15,9 +15,10 @@ import { logger } from 'services/logger'
 import { toPosTransaction } from 'services/biz/cash-register/mapping'
 import { finishInterruptedReceipt, interruptedDocuments, unfinishedReceipts } from 'services/biz/cash-register/payment-receipt.service'
 import { registerOpeningFloat, type FloatPrinter } from 'services/biz/cash-register/opening-float'
-import { saleProgress } from 'services/biz/cash-register/in-doubt'
+import { hasReceiptNumber, saleProgress } from 'services/biz/cash-register/in-doubt'
 import { asEntity } from 'services/biz/cash-register/pos-union'
 import { assertNotPrintedSince, endUnsentPrintOf, endUnsentPrints } from 'services/biz/cash-register/print-later'
+import { saleNumberMissing } from 'services/biz/cash-register/by-hand'
 import { RECEIPT_DEVICE_AWAY, auditStoppedSettlement } from 'services/biz/cash-register/settle.service'
 import type { RegisterPrinter } from 'services/biz/cash-register/printer'
 import { clientKeyIs, takeLease } from 'services/biz/hot-path-key'
@@ -730,6 +731,8 @@ export async function stornoDoor(input: StornoDoorInput): Promise<ReturnType<typ
       })
     }
     const printsReceipt = !!c.printer && printedFiscally(original)
+    // #1583: before the claim too. The driver refuses it as well, after a storno was numbered and voided, in its own words.
+    if (printsReceipt && !hasReceiptNumber(original)) throw new RegisterRefusal(409, saleNumberMissing(original))
     // #467: a sale that printed a slip is reversed by one, on its device, as a refund's storno is. With the device
     // away nothing prints, as before: a slip has no legal weight, and nothing on the device holds the sale.
     const printsSlip = !printsReceipt && !!c.printer?.printsText && printedAsText(original)

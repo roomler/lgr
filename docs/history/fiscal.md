@@ -1478,6 +1478,34 @@ Found by the review of #1557, on the simulator. Nobody saw it in production.
 - Tests: `integration/print-taken-by-another.flow.test.ts`, with one test for each of five rules of #1553 that could be taken
   out with every test green.
 
+### A receipt a person printed on the device by hand (2026-12-23, #1583)
+
+LGR could not print a sale's receipt, and the shop printed one on the device itself. Nothing on the page could say so: the
+settle door takes a receipt nothing can prove, and this one is proved not printed by LGR. The sale read "no receipt" for ever.
+
+- ⚠ **A receipt a person printed on the device by hand is said, never guessed, and only of a sale that stands `failed`** (#1583,
+  `by-hand.ts`, the settle door with `byHand`): the claim asks all of it again in one write, prints nothing, and moves no money
+  and no stock. A reader tells it from LGR's own by `printedByHand`, never by `fiscal.state`, which is `printed` for both.
+- ⚠ **A storno cites the moment of the receipt, never the sale's** (#1583, `receiptMoment`): one printed later, or by hand, is
+  hours after it. A new door that cites reads it there. The slip's moment is not earlier than the sale nor in the future, ten
+  minutes apart for the clocks (`momentOffSlip`).
+- ⚠ **A receipt number is digits** (`hasReceiptNumber`; older documents hold the word "unknown"). A sale that stands printed with
+  none is refused its storno before the claim (409 `sale_number_missing`), and takes it at the settle door (`receiptNumberMissing`).
+- ⚠ **The one number of LGR's a mark by hand draws is the УНП of a sale that has none** (#1583, `withItsUnp`: its turn on the
+  device never came): in the mark's own transaction, so one that loses draws none.
+- ⚠ **A run that wakes never writes its number over what a person settled** (#1583, `notOverSettled`, in `recordPrinted`).
+- The page offers it beside "Print the receipt", and on a sale whose print was tried and failed, to whoever may settle
+  (`cash-sales.settle`). It asks for the number, the date and the time on the slip, and asks once more before it writes. The
+  number may wait: the page says that the sale cannot be stornoed without it. The device is asked only to check a number, and
+  one that is silent behind its bridge is as one that is not here: the number waits. The dialog names the device whose slip it
+  must be, and its last button takes no press for half a second after it appears or comes to say something else.
+- A credit note waiting on the sale's invoice does not stand in the way: the note's refund prints a storno that cites the slip.
+- What was known before is on the trail under a name of its own, `receipt_by_hand`, with why LGR's print failed. The page, the
+  list and the daily report say "printed by hand" and never "printed" alone.
+- A sale LGR printed whose device gave no number takes one at the same door. Until now only a payment's receipt did.
+- Two people, a print later and a storno at the same moment: one goes through, the others read why (`receipt_not_by_hand`).
+- Tests: `integration/printed-by-hand.flow.test.ts`, `e2e/tests/printed-by-hand.spec.ts`.
+
 ### A run that wakes late judges its own attempt only (2026-12-23, #1592)
 
 What #1566 left: four writes that ended a document without asking whose attempt it holds. Found by review, on the simulator.

@@ -85,6 +85,8 @@
     <template #item.fiscal="{ item }">
       <!-- #1553: its УНП, when it drew one, names a receipt that is not there. -->
       <span v-if="item.fiscal.notSent" class="text-caption text-error" data-testid="journal-not-sent">{{ $t('cashRegister.receipt.notSentShort') }}</span>
+      <!-- #1583: LGR did not print it. -->
+      <span v-else-if="item.fiscal.byHand" class="text-caption" :title="item.fiscal.receiptNumber || ''" data-testid="journal-by-hand">{{ item.fiscal.unp }} {{ $t('cashRegister.byHand.short') }}</span>
       <span v-else-if="item.fiscal.unp" class="text-caption" :title="item.fiscal.receiptNumber || ''">{{ item.fiscal.unp }}</span>
       <span v-else-if="item.fiscal.state && item.fiscal.state !== 'none'" class="text-caption">{{ $t(`cashRegister.fiscalState.${item.fiscal.state}`) }}</span>
       <span v-else class="text-medium-emphasis">—</span>
