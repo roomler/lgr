@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
+import { localDayOf } from 'services/biz/local-day'
 import type { Elysia } from 'elysia'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { tillApp, tillWorld, forgetDevices, type TillWorld } from '../helpers/till-world'
@@ -125,7 +126,7 @@ describe('the till and its sale\'s invoice (#1537)', () => {
     expect(figures(sale)).toEqual(ON)
     expect(w.sim!.receipts.at(-1)!.total).toBe(4.36)
     await setRule(w, false)
-    const made = await w.call('POST', `/invoices/${sale._id}/to-invoice`, { contactId, issueDate: '2026-12-22' })
+    const made = await w.call('POST', `/invoices/${sale._id}/to-invoice`, { contactId, issueDate: localDayOf(sale.issueDate) })
     expect([made.status, made.json?.message]).toEqual([200, undefined])
     expect(figures(await load(made.json.invoice.id))).toEqual(ON)
 
