@@ -67,6 +67,7 @@
       "updatesManaged": "Updates für diesen Rechner installiert, wer ihn verwaltet.",
       "updateStarted": "Update wird installiert…",
       "updateDeferred": "Die Kasse ist in Benutzung. Das Update installiert sich von selbst, sobald die Kasse frei ist, oder nach etwa 70 Minuten, wenn sie in Benutzung bleibt.",
+      "updateBusyUntil": "Die Kasse gilt zehn Minuten nach ihrem letzten Fiskalbefehl als benutzt: bis {time}, falls kein weiterer folgt.",
       "updateWaiting": "{version} wartet auf die Installation: Es installiert sich von selbst, sobald die Kasse frei ist.",
       "updateWaitingRetry": "Der letzte Versuch hat es nicht installiert ({error}). Es versucht es von selbst erneut.",
       "updateWithdrawn": "{version} wurde nicht installiert: {reason}.",

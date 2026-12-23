@@ -46,9 +46,11 @@
 import { FiscalDevice } from 'db/models'
 import { OFF_HOME, TRY_AGAIN, createBridgePrinter, goneWhileAway, letGo, letGoOffHome, markLost, markOnline, offHome, probeBridgeDevice, writeDevice, type BridgeRefusal, type HeldBridge, type HubOfBridges } from './fiscal-bridge-device.js'
 import { registerPrinter, unregisterPrinter, type PrinterHolder } from 'fiscal/fiscal-device.service'
+import { answerPing, refusedInWords } from './till-give-back.js'
 import { heartbeatServerHolds, releaseAllServerDevices } from './fiscal-server-holds.js'
 import type { FiscalExchangeOptions } from 'fiscal/types'
 import { createAuditEntry } from 'services/biz/audit-log.service'
+import { askPrinterAfterUpdate } from './till-printer-ask.js'
 import { requestVia } from '../front/front-guard.js'
 import { logger } from 'services/logger'
 import { randomUUID } from 'crypto'
@@ -598,7 +600,7 @@ export async function handleMessage(ws: any, raw: any) {
   switch (msg.type) {
     case 'fiscal:bridge:register':
       // #1222: whatever fails in it is answered with a code the bridge tries again on, and its socket closed.
-      return register(ws, msg).catch((e: unknown) => registrationFailed(ws, e))
+      return registerBridge(ws, msg).catch((e: unknown) => registrationFailed(ws, e))
 
     case 'fiscal:response': {
       const { commandId, frame } = msg
@@ -617,15 +619,14 @@ export async function handleMessage(ws: any, raw: any) {
       if (pending) {
         clearTimeout(pending.timer)
         pendingCommands.delete(commandId)
-        pending.reject(new Error(error || 'Browser fiscal bridge error'))
+        pending.reject(new Error(refusedInWords(error) || 'Browser fiscal bridge error'))
       }
       break
     }
 
-    case 'ping': {
-      ws.send(JSON.stringify({ type: 'pong', timestamp: Date.now() }))
+    case 'ping':
+      answerPing(ws, wsAuthMap.get(socketKey(ws))?.principal, msg.giveBack)
       break
-    }
 
     default:
       logger.warn({ msgType: msg.type, keys: Object.keys(msg) }, 'Fiscal bridge: unknown message type')
@@ -634,7 +635,7 @@ export async function handleMessage(ws: any, raw: any) {
 }
 
 /** A bridge's registration (`fiscal:bridge:register`): authenticate it, route the device it names, and answer it. */
-async function register(ws: any, msg: any): Promise<void> {
+async function registerBridge(ws: any, msg: any): Promise<void> {
   const { deviceNumber, warehouseId } = msg
   logger.info({ deviceNumber, warehouseId }, 'Fiscal bridge registration request received')
   if (!deviceNumber) {
@@ -768,9 +769,8 @@ async function register(ws: any, msg: any): Promise<void> {
   ws.send(JSON.stringify({ type: 'fiscal:bridge:registered', deviceNumber, manufacturer }))
   logger.info({ deviceNumber, deviceId: String(device._id) }, 'Fiscal bridge registered via WebSocket')
 
-  // The Eltrade answers a harmless identity read, so check right away that the port the
-  // cashier picked really is this device and that it is listening — rather than finding
-  // out on the first sale. Sent after 'registered': the browser switches to relaying on it.
+  askPrinterAfterUpdate(printerHolderOf(principal), deviceIdStr, () => sameSocket(bridgeConnections.get(key), ws)) // #1526
+  // The Eltrade answers a harmless identity read: check now that the port is this device and listens, not on the first sale.
   if (manufacturer === 'eltrade') void probeBridgeDevice(ws, device, printer, () => sameSocket(bridgeConnections.get(key), ws))
 }
 

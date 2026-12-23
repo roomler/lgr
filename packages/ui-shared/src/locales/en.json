@@ -575,6 +575,8 @@
     },
     "exportInReport": "Opens this list's report, which exports to Excel and PDF",
     "sessionCheckUnavailable": "The session could not be checked just now. You are still signed in: try again in a moment.",
+    "tillUpdating": "This till is updating. Nothing was written and nothing printed; try again in a minute, once it is back.",
+    "tillUpdateWaits": "This till waits for its update to be ended. Nothing was written and nothing printed. If it does not sell again within a few minutes, an administrator can release its devices on the Desktops page.",
     "queryTimeout": "This took too long and was stopped. Try again, or narrow what you asked for.",
     "noSuchRecord": "Not found: this address names no record. The link it came from may have had none.",
     "apply": "Apply"
@@ -6741,7 +6743,8 @@
         "going_back": "going back to the version before: its printing is refused"
       },
       "silent": "Not heard from on the version it installs from for 90 seconds, and 15 minutes since its install or its way back began, or since it started on the new version. It finishes, or goes back, by itself at its next start; its printing stays refused until it says a word naming that turn.",
-      "silentRefused": "Printing stays refused on {names}, and they get no new turn, until each reports how its ended install went, or until its devices are released",
+      "printerAwaited": "The printer of {names} has not answered since its update, so the other tills with a printer wait. Check that it is switched on and connected; they go on once it answers.",
+      "silentRefused": "Printing stays refused on {names} until each reports how its last update ended, or until its devices are released",
       "releaseDevices": "Release the devices of {name}",
       "endTurn": "End this till's turn",
       "endTurnTitle": "End the turn of {name}",
@@ -6765,6 +6768,7 @@
       "none": "No till has taken a version yet."
     },
     "wait": {
+      "busy": "{version} waits until {time}: ten minutes after the till's last fiscal command",
       "day": "Waits for a free moment since {time}",
       "days": "Has waited {days} days for a free moment",
       "advice": "This till is never free long enough to update. Restart LGR Desktop on it at a quiet moment: it installs the waiting version as it starts."

@@ -103,6 +103,9 @@ const stopTranslating = setRefusalTranslator((code, data) => {
   if (REFUSALS[code]) return t(REFUSALS[code])
   // #1387: the org's personal data locked here: a person's words, with the reference the log line carries.
   if (code === 'personal_data_locked') return t('home.personalDataLocked', { ref: typeof data?.ref === 'string' ? data.ref : '' })
+  // #1540: a till in its update; `waits`: past its 2 minutes, when only its word or an admin ends it. A device move
+  // refused under the same code says its own sentence.
+  if (code === 'till_updating' && typeof data?.waits === 'boolean') return t(data.waits ? 'common.tillUpdateWaits' : 'common.tillUpdating')
   if (code === UNEXPECTED_ERROR_CODE) return t('common.unexpectedError')
   if ((STOCK_REFUSAL_CODES as readonly string[]).includes(code)) return t(`warehouse.refusals.${code}`, data ?? {})
   // #1263: a document issued, or a bill received, without its customer or supplier: the party the refusal names.

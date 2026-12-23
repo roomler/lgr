@@ -575,6 +575,8 @@
     },
     "exportInReport": "Öffnet den Bericht zu dieser Liste, der nach Excel und PDF exportiert",
     "sessionCheckUnavailable": "Die Sitzung konnte gerade nicht geprüft werden. Sie sind weiterhin angemeldet: Versuchen Sie es gleich noch einmal.",
+    "tillUpdating": "Diese Kasse wird aktualisiert. Es wurde nichts gespeichert und nichts gedruckt; versuchen Sie es in einer Minute erneut, sobald sie wieder bereit ist.",
+    "tillUpdateWaits": "Diese Kasse wartet darauf, dass ihre Aktualisierung beendet wird. Es wurde nichts gespeichert und nichts gedruckt. Wenn sie in einigen Minuten noch nicht verkauft, kann ein Administrator ihre Geräte auf der Seite „Desktops“ freigeben.",
     "queryTimeout": "Das hat zu lange gedauert und wurde abgebrochen. Versuchen Sie es erneut oder grenzen Sie die Anfrage ein.",
     "noSuchRecord": "Nicht gefunden: Diese Adresse nennt keinen Datensatz. Der Link, von dem sie kam, hatte vielleicht keinen.",
     "apply": "Anwenden"
@@ -6741,7 +6743,8 @@
         "going_back": "kehrt zur vorherigen Version zurück: ihr Druck ist gesperrt"
       },
       "silent": "Seit 90 Sekunden auf der Version, von der aus sie installiert, nichts von ihr gehört, und 15 Minuten seit Beginn ihrer Installation oder ihres Rückwegs, oder seit dem Start der neuen Version. Sie schließt beim nächsten Start selbst ab oder kehrt zurück; ihr Drucken bleibt gesperrt, bis sie ein Wort sagt, das diese Reihe nennt.",
-      "silentRefused": "Drucken bleibt gesperrt auf {names}, und sie kommen nicht wieder an die Reihe, bis jede meldet, wie ihre beendete Installation ausgegangen ist, oder bis ihre Geräte freigegeben werden",
+      "printerAwaited": "Der Drucker von {names} hat seit der Aktualisierung nicht geantwortet, deshalb warten die anderen Kassen mit Drucker. Prüfen Sie, ob er eingeschaltet und verbunden ist; sie fahren fort, sobald er antwortet.",
+      "silentRefused": "Drucken bleibt gesperrt auf {names}, bis jede meldet, wie ihre letzte Aktualisierung ausgegangen ist, oder bis ihre Geräte freigegeben werden",
       "releaseDevices": "Geräte von {name} freigeben",
       "endTurn": "Reihe dieser Kasse beenden",
       "endTurnTitle": "Reihe von {name} beenden",
@@ -6765,6 +6768,7 @@
       "none": "Noch keine Kasse hat eine Version übernommen."
     },
     "wait": {
+      "busy": "{version} wartet bis {time}: zehn Minuten nach dem letzten Fiskalbefehl der Kasse",
       "day": "Wartet seit {time} auf einen freien Moment",
       "days": "Wartet seit {days} Tagen auf einen freien Moment",
       "advice": "Diese Kasse ist nie lange genug frei, um sich zu aktualisieren. Starten Sie LGR Desktop dort in einem ruhigen Moment neu: beim Start installiert es die wartende Version."
