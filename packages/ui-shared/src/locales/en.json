@@ -5187,6 +5187,7 @@
       "tillOverlap": "All {n} lines of this invoice ({quantity} units) were already sold through the till that day. If it is the same sale, turn stock movement off, or the goods leave stock twice.",
       "documentDiscount": "The discount of {percent}% on the whole document is spread over its lines.",
       "guessedDiscount": "The lines come to {gap} more than the net total. The difference was taken as a discount of {percent}%, which the document does not state. Check the lines.",
+      "duplicateHere": "This document is already in the system",
       "duplicateDraft": "Already imported as a draft ({number})",
       "duplicateIssued": "Already issued ({number})",
       "duplicateDay": "This day is already imported ({number})",

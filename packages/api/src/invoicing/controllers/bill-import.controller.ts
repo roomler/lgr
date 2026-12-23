@@ -20,6 +20,7 @@ import { toStored } from 'services/biz/files/stored-path'
 import { createDraftInvoice, convertDraftInvoice } from '../lib/bill-import.js'
 import { containedJoin, stampedUploadPath } from 'services/biz/files/safe-path'
 import { documentRefusal, mayRead } from 'services/biz/doc-import/target-access'
+import { orderLinkRefusal } from 'services/biz/document/document-checks'
 import { getRepos } from 'services/context'
 import { mkdirSync, writeFileSync } from 'node:fs'
 
@@ -84,6 +85,9 @@ export const billImportController = new Elysia({ prefix: '/org/:orgId/bills/impo
     '/draft',
     async ({ params: { orgId }, body, user, status }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
+      // Before the job: its answer says which lines the order has.
+      const noOrders = orderLinkRefusal(user, { orderId: body.orderId })
+      if (noOrders) return status(403, noOrders)
       const uid = user.id
       const items = body.items
       const warehouseId = body.warehouseId

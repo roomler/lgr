@@ -3,6 +3,7 @@ import { createAuditEntry } from '../audit-log.service.js'
 import { analyzeDocuments, profileForKind, type AnalyzeContext } from '../doc-import/analyze.js'
 import { commitDocuments, userIdOf } from '../doc-import/commit.js'
 import type { ImportActor } from '../doc-import/target-access.js'
+import { duplicateResultFor } from '../doc-import/duplicate-view.js'
 import { applyDeliveredPrices } from '../doc-import/persist-movement.js'
 import { judgeStored, storedComparedWithTotal } from '../doc-import/arithmetic.js'
 import { parseSpreadsheet } from '../doc-import/xlsx.js'
@@ -499,7 +500,7 @@ export async function commitDocFile(orgId: string, by: string | ImportActor, doc
   const [result] = await commitDocuments(orgId, by, a.target, [commitItemFor(doc, opts)])
   if (result?.ok) await DocFile.bulkWrite([stampCommitted(orgId, userId, doc, result)])
   else if (result?.duplicate) await DocFile.bulkWrite([stampSuperseded(orgId, userId, doc, result)])
-  return result
+  return result && typeof by !== 'string' ? duplicateResultFor(by, a.target, a.mapped, result) : result
 }
 
 /**
@@ -577,9 +578,10 @@ export async function commitDocFilesBatch(
         continue
       }
       if (!a?.mapped) { results.push({ docFileId: String(id), docNumber: doc.docNumber, ok: false, error: 'Analyze the document first' }); continue }
-      const [result] = await commitDocuments(orgId, by, a.target, [commitItemFor(doc, opts)])
-      if (result?.ok) bulk.push(stampCommitted(orgId, userId, doc, result))
-      else if (result?.duplicate) bulk.push(stampSuperseded(orgId, userId, doc, result))
+      const [booked] = await commitDocuments(orgId, by, a.target, [commitItemFor(doc, opts)])
+      if (booked?.ok) bulk.push(stampCommitted(orgId, userId, doc, booked))
+      else if (booked?.duplicate) bulk.push(stampSuperseded(orgId, userId, doc, booked))
+      const result = booked && typeof by !== 'string' ? duplicateResultFor(by, a.target, a.mapped, booked) : booked
       results.push({ docFileId: String(id), docNumber: doc.docNumber, ok: !!result?.ok, duplicate: !!result?.duplicate, id: result?.id, number: result?.number, issuedNumber: result?.issuedNumber, stockSource: result?.stockSource, ...(result?.refused ? { code: result.code, refused: result.refused, reference: result.reference, capabilities: result.capabilities } : {}), error: result?.error })
     } catch (e: any) {
       results.push({ docFileId: String(id), docNumber: doc?.docNumber, ok: false, error: String(e?.message || e) })
