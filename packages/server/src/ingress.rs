@@ -2323,6 +2323,41 @@ mod tests {
         assert_eq!((way.on_the_way(), heard.load(Ordering::SeqCst)), (0, 1));
     }
 
+    /// The order itself: while the hold is being set nobody can look at it, and the request that comes to look is in the
+    /// count already. Counted after its look, one that found no hold could be missed by a count read right after the hold.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_request_is_counted_before_it_looks_whether_a_hold_is_on() {
+        let (api, heard) = echo_counting().await;
+        let (lan, way) = held_ingress(api, "w-order", Duration::from_secs(8), 8).await;
+        let (setting, set) = std::sync::mpsc::channel();
+        let w = way.clone();
+        let holds = std::thread::spawn(move || {
+            let mut counted = false;
+            w.on.send_modify(|on| {
+                setting.send(()).unwrap();
+                for _ in 0..200 {
+                    counted = w.on_the_way() == 1;
+                    if counted {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                *on = true;
+            });
+            counted
+        });
+        set.recv().unwrap();
+        let asked = tokio::spawn(raw(lan, "GET /api/x HTTP/1.1\r\nHost: kasa-1\r\nConnection: close\r\n\r\n"));
+        while !holds.is_finished() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(holds.join().unwrap(), "it looked before it was counted");
+        until("it found the hold, and waits uncounted", || way.on_the_way() == 0 && way.held() == 1).await;
+        assert_eq!(heard.load(Ordering::SeqCst), 0);
+        way.release();
+        assert_eq!(asked.await.unwrap().0, 200);
+    }
+
     /// What the drain leans on: a hold, then a count of zero, and nothing more reaches the API until the release.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn once_a_hold_is_on_and_the_count_is_zero_nothing_more_reaches_the_api() {
@@ -2417,23 +2452,21 @@ mod tests {
     }
 
     /// The figures of a change to the ingress: `cargo test --release -- --ignored --nocapture the_ingress_under_load`,
-    /// before it and after it, on the same machine. 64 clients that keep their connections, 100 sales each, one after
-    /// the other, through [`forward`] to the echo of these tests; the first round warms up and is not said.
+    /// before it and after it, on the same machine, several times in turn. Sales one after the other on one connection,
+    /// then on 64 at once, through [`forward`] to the echo of these tests. The first round warms up and is not said.
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "a measurement, not a test"]
     async fn the_ingress_under_load() {
-        const CLIENTS: usize = 64;
-        const EACH: usize = 100;
         let (api, _) = echo_counting().await;
         let lan = ingress(Source::Lan, api).await;
-        for round in 0..4 {
+        for (clients, each) in [(1usize, 200usize), (1, 1000), (64, 16)] {
             let began = std::time::Instant::now();
-            let clients: Vec<_> = (0..CLIENTS)
+            let asking: Vec<_> = (0..clients)
                 .map(|_| {
                     tokio::spawn(async move {
                         let mut s = TcpStream::connect(("127.0.0.1", lan)).await.unwrap();
-                        let mut took = Vec::with_capacity(EACH);
-                        for _ in 0..EACH {
+                        let mut took = Vec::with_capacity(each);
+                        for _ in 0..each {
                             let at = std::time::Instant::now();
                             s.write_all(b"POST /api/sale HTTP/1.1\r\nHost: kasa-1\r\nContent-Length: 4\r\n\r\nsale").await.unwrap();
                             assert!(read_answer(&mut s).await.starts_with("HTTP/1.1 200"));
@@ -2444,15 +2477,40 @@ mod tests {
                 })
                 .collect();
             let mut took = vec![];
-            for c in clients {
+            for c in asking {
                 took.extend(c.await.unwrap());
             }
             let whole = began.elapsed();
             took.sort();
             let at = |p: usize| took[(took.len() - 1) * p / 100].as_micros();
-            if round > 0 {
-                println!("{} requests, {:.0}/s, p50 {} us, p95 {} us, p99 {} us, longest {} us", took.len(), took.len() as f64 / whole.as_secs_f64(), at(50), at(95), at(99), at(100));
+            if each != 200 {
+                println!("LOAD {clients} {:.0} {} {} {}", took.len() as f64 / whole.as_secs_f64(), at(50), at(95), at(99));
             }
+        }
+    }
+
+    /// What the count itself adds to a request: entered and left, by one task and by 64 at once.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "a measurement, not a test"]
+    async fn what_the_count_costs() {
+        const EACH: u32 = 20_000;
+        let way = Arc::new(Way::new(Place { port: 1, secret: "w-cost".into() }, HOLD_BUDGET, HOLD_CAP, HOLD_CAP_TUNNEL));
+        for tasks in [1u32, 64] {
+            let began = std::time::Instant::now();
+            let counting: Vec<_> = (0..tasks)
+                .map(|_| {
+                    let way = way.clone();
+                    tokio::spawn(async move {
+                        for _ in 0..EACH {
+                            drop(std::hint::black_box(way.goes()));
+                        }
+                    })
+                })
+                .collect();
+            for c in counting {
+                c.await.unwrap();
+            }
+            println!("COST {tasks} {} ns", (began.elapsed() / (EACH * tasks)).as_nanos());
         }
     }
 }
