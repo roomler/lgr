@@ -42,6 +42,11 @@ export interface ControlHandlers {
    * it holds; `POST /drain/end` ends it (`scheduler/registry.ts#pauseSchedulers`). A master's only.
    */
   drain?: { begin: () => Record<string, unknown>; end: () => Record<string, unknown> }
+  /**
+   * FR-20.127 (B52): the moves of an organization this server has in work, by their own record (`moves-in-work.ts`): no
+   * handover begins, and a drain is called off, while there is one. It reads the database. A master's only.
+   */
+  moves?: () => Promise<{ inWork: string[] }>
   /** Begin the graceful stop. Called after the answer has gone out. */
   stop: (reason: string) => void
   /**
@@ -111,6 +116,10 @@ export function startControlSocket(path: string, secret: string, handlers: Contr
     if (request.method === 'GET' && pathname === '/work' && handlers.work) return json(200, handlers.work())
     if (request.method === 'POST' && pathname === '/drain' && handlers.drain) return json(200, handlers.drain.begin())
     if (request.method === 'POST' && pathname === '/drain/end' && handlers.drain) return json(200, handlers.drain.end())
+    if (request.method === 'GET' && pathname === '/moves' && handlers.moves) {
+      // One that cannot be read is said so, never answered as none.
+      return handlers.moves().then(moves => json(200, moves), () => json(500, { code: 'moves_unreadable' }))
+    }
     if (request.method === 'GET' && pathname === '/fiscal' && handlers.fiscal) return json(200, handlers.fiscal())
     if (request.method === 'GET' && pathname === '/status') return json(200, await handlers.status())
     if (request.method === 'GET' && pathname === '/setup' && handlers.setup) return json(200, await handlers.setup())

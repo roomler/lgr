@@ -449,6 +449,49 @@ enum Ctl {
     Shutdown,
     /// B52: keep this process from now on, and its spec, in place of what is kept.
     Adopt(Box<Adopted>),
+    /// B52: stop it, and wait: for another to keep, or to start it again by its own spec once [`Halted`] is let go.
+    Halt(Halt),
+}
+
+/// B52: a child is stopped and its keeper waits. ⚠ Let go, by whatever way, the keeper starts the child again: so it is
+/// given to what must be gone first (`standby.rs#Taken::hold_back`).
+pub struct Halted {
+    _let_go: tokio::sync::oneshot::Sender<std::convert::Infallible>,
+}
+
+struct Halt {
+    grace: Duration,
+    stopped: tokio::sync::oneshot::Sender<()>,
+    let_go: tokio::sync::oneshot::Receiver<std::convert::Infallible>,
+}
+
+/// What a keeper does next that was told to stop its child and wait.
+enum AfterHalt {
+    Adopt(Box<Adopted>),
+    Again,
+    End,
+}
+
+impl Halt {
+    /// Says that the child is stopped, and waits. ⚠ An order first: an [`Adopted`] carries the [`Halted`] with it.
+    async fn wait(self, ctl: &mut mpsc::Receiver<Ctl>) -> AfterHalt {
+        let Halt { stopped, mut let_go, .. } = self;
+        let _ = stopped.send(());
+        loop {
+            tokio::select! {
+                biased;
+                order = ctl.recv() => match order {
+                    Some(Ctl::Adopt(next)) => return AfterHalt::Adopt(next),
+                    // Refused where it is asked, but for one on its way already.
+                    Some(Ctl::Restart) => tracing::warn!("not started again on request: another version's API is taking over"),
+                    // Only one handover runs, and its own is the one waited for.
+                    Some(Ctl::Halt(_)) => tracing::error!("told twice to stop and wait"),
+                    Some(Ctl::Shutdown) | None => return AfterHalt::End,
+                },
+                _ = &mut let_go => return AfterHalt::Again,
+            }
+        }
+    }
 }
 
 /// B52: the API that was handed over to, for the keeper of the one before it.
@@ -459,6 +502,8 @@ struct Adopted {
     /// who serves is as it was.
     serves: Box<dyn FnOnce() + Send>,
     kept: tokio::sync::oneshot::Sender<()>,
+    /// The API before waits, stopped. ⚠ Last, so that it is let go after the process, when this is dropped unread.
+    _before: Option<Halted>,
 }
 
 impl Adopted {
@@ -497,6 +542,8 @@ async fn keep(mut spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mps
     let mut failures = 0u32;
     let mut adopted: Option<child::Running> = None;
     'outer: loop {
+        // Told to stop and wait, in whichever state.
+        let mut halt: Option<Halt> = None;
         set(&|s| {
             s.state = State::Starting;
             s.next_start = None;
@@ -512,7 +559,7 @@ async fn keep(mut spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mps
                     s.failures = failures;
                     s.reason = Some(format!("could not start: {e}"));
                 });
-                reaction
+                Some(reaction)
             }
             Ok(mut running) => {
                 let pid = running.child.id();
@@ -540,7 +587,7 @@ async fn keep(mut spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mps
                                 None => "killed".to_string(),
                             });
                         });
-                        reaction
+                        Some(reaction)
                     }
                     cmd = ctl.recv() => {
                         if let Some(Ctl::Adopt(next)) = cmd {
@@ -551,15 +598,19 @@ async fn keep(mut spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mps
                             (spec, adopted) = next.take_over(&status, api.as_deref(), &mut failures);
                             continue 'outer;
                         }
+                        let (how, grace, longest) = match &cmd {
+                            Some(Ctl::Halt(h)) => (spec.stop.within(h.grace), h.grace, h.grace),
+                            _ => (spec.stop.clone(), spec.grace, spec.longest_grace()),
+                        };
                         // B44: a stop asked for, a restart's or a shutdown's (a reload's too): its time,
                         // and the start's after it, is no time not served, for as long as the stop really
                         // takes (the child's longest stop at most) and then the start the down rule gives.
                         if let Some(w) = &api {
                             let mut w = w.lock().unwrap();
                             let now = w.now();
-                            w.asked_to_stop(now, spec.longest_grace());
+                            w.asked_to_stop(now, longest);
                         }
-                        let code = running.stop(&spec.stop, spec.grace).await;
+                        let code = running.stop(&how, grace).await;
                         if let Some(w) = &api {
                             let mut w = w.lock().unwrap();
                             let now = w.now();
@@ -573,6 +624,10 @@ async fn keep(mut spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mps
                                 set(&|s| { s.failures = 0; s.reason = Some("restarted on request".into()); });
                                 continue 'outer;
                             }
+                            Some(Ctl::Halt(h)) => {
+                                halt = Some(h);
+                                None
+                            }
                             _ => break 'outer,
                         }
                     }
@@ -580,7 +635,8 @@ async fn keep(mut spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mps
             }
         };
         match reaction {
-            Reaction::Respawn(delay) => {
+            None => {}
+            Some(Reaction::Respawn(delay)) => {
                 set(&|s| {
                     s.state = State::Waiting;
                     s.next_start = Some(Instant::now() + delay);
@@ -592,11 +648,12 @@ async fn keep(mut spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mps
                         Some(Ctl::Adopt(next)) => {
                             (spec, adopted) = next.take_over(&status, api.as_deref(), &mut failures);
                         }
+                        Some(Ctl::Halt(h)) => halt = Some(h),
                         _ => break 'outer,
                     },
                 }
             }
-            Reaction::Stop => {
+            Some(Reaction::Stop) => {
                 tracing::error!(child = %spec.name, "left stopped: restarting cannot help");
                 set(&|s| s.state = State::Stopped);
                 match ctl.recv().await {
@@ -607,8 +664,26 @@ async fn keep(mut spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mps
                     Some(Ctl::Adopt(next)) => {
                         (spec, adopted) = next.take_over(&status, api.as_deref(), &mut failures);
                     }
+                    Some(Ctl::Halt(h)) => halt = Some(h),
                     _ => break 'outer,
                 }
+            }
+        }
+        if let Some(h) = halt {
+            set(&|s| {
+                s.state = State::Waiting;
+                s.next_start = None;
+                s.reason = Some("stopped, while another version's API takes over".into());
+            });
+            match h.wait(&mut ctl).await {
+                AfterHalt::Adopt(next) => {
+                    (spec, adopted) = next.take_over(&status, api.as_deref(), &mut failures);
+                }
+                AfterHalt::Again => {
+                    failures = 0;
+                    set(&|s| s.failures = 0);
+                }
+                AfterHalt::End => break 'outer,
             }
         }
     }
@@ -686,6 +761,15 @@ struct StandbySlot {
     closed: bool,
     handle: Option<crate::standby::Handle>,
     refused: Option<crate::standby::Report>,
+    /// The handover that runs, or the last one.
+    handing: Option<tokio::task::JoinHandle<()>>,
+    handover: Option<crate::handover::Reported>,
+}
+
+impl StandbySlot {
+    fn hands_over(&self) -> bool {
+        self.handing.as_ref().is_some_and(|h| !h.is_finished())
+    }
 }
 
 /// #1062: the version the update state points the service at, when it is not `runs`, the one this
@@ -954,6 +1038,12 @@ impl Supervisor {
         slot.refused.clone().or_else(|| slot.handle.as_ref().map(|h| h.report()))
     }
 
+    /// B52: what the status says of the last handover ([`Supervisor::hand_over`]).
+    fn handover_report(&self) -> Option<crate::handover::Report> {
+        let slot = self.standby.lock().unwrap();
+        slot.handover.as_ref().map(|r| r.lock().unwrap_or_else(|p| p.into_inner()).clone())
+    }
+
     pub fn status(&self) -> serde_json::Value {
         let children: Vec<_> = self.children.lock().unwrap().iter().map(|k| k.status.lock().unwrap().json()).collect();
         serde_json::json!({
@@ -989,6 +1079,8 @@ impl Supervisor {
             "waitsForRestart": self.home.lock().unwrap().as_ref().and_then(|(home, root)| waits_for_restart(root.as_ref().and_then(|r| crate::install::UpdateState::load(r).ok()).as_ref(), &self.serving.version(), home)),
             // B52: the API that stands by beside the one that serves, or why the last did not. Null: none was asked for.
             "standby": self.standby_report(),
+            // FR-20.127: the handover to it, step by step, and why the last was called off. Null: none was asked for.
+            "handover": self.handover_report(),
             // B52 (row 83): the requests on their way to the API and not answered yet, and how long the longest is. Null
             // with no ingress.
             "onTheWay": self.way.lock().unwrap().as_ref().map(|w| serde_json::json!({ "count": w.on_the_way(), "longestMs": w.longest_on_the_way().map(|t| t.as_millis() as u64) })),
@@ -1018,6 +1110,9 @@ impl Supervisor {
     }
 
     pub async fn restart(&self, name: &str) -> Response {
+        if name == API_CHILD && self.standby.lock().unwrap().hands_over() {
+            return Response::error("another version's API is taking over from it: ask again in a minute");
+        }
         // The sender is cloned out: the lock is never held across an await.
         let found = self.children.lock().unwrap().iter().find(|k| k.status.lock().unwrap().name == name).map(|k| k.ctl.clone());
         match found {
@@ -1047,19 +1142,18 @@ impl Supervisor {
     /// by `spec` as any API, and counts its exits from none. An API that dies between is found dead by its keeper, and
     /// started again. An error only while the server stops: `taken`'s process is ended then, and who serves is as it was
     /// before the call. ⚠ Not to be dropped half-way.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn switch_to(&self, taken: crate::standby::Taken, mut spec: ChildSpec) -> Result<(), String> {
         let stopping = || "this server is stopping".to_string();
         let keeper = self.children.lock().unwrap().iter().find(|k| k.status.lock().unwrap().name == API_CHILD).and_then(|k| k.ctl.clone());
         let keeper = keeper.ok_or_else(stopping)?;
-        let state = self.home.lock().unwrap().as_ref().and_then(|(_, root)| root.as_ref().map(crate::install::UpdateState::load));
+        let state = self.update_state();
         let mut api = Api::of(&taken.front, &spec.env, state.as_ref());
         // Row 87: judged again here, by its own version alone.
         crate::migration_hold::hold_until_settled(&mut spec.env, state.as_ref());
         // The process that runs now stood by, and every standby holds them.
         api.held = true;
         let (version, paths) = (api.version.clone(), taken.paths().clone());
-        let (running, front) = taken.adopt();
+        let (running, front, before) = taken.adopt();
         let port = front.port;
         let (serving, way) = (self.serving.clone(), self.way.lock().unwrap().clone());
         let serves = Box::new(move || {
@@ -1069,7 +1163,7 @@ impl Supervisor {
             }
         });
         let (kept, is_kept) = tokio::sync::oneshot::channel();
-        if let Err(mpsc::error::SendError(Ctl::Adopt(back))) = keeper.send(Ctl::Adopt(Box::new(Adopted { running, spec, serves, kept }))).await {
+        if let Err(mpsc::error::SendError(Ctl::Adopt(back))) = keeper.send(Ctl::Adopt(Box::new(Adopted { running, spec, serves, kept, _before: before }))).await {
             back.running.kill().await;
         }
         is_kept.await.map_err(|_| stopping())?;
@@ -1080,14 +1174,11 @@ impl Supervisor {
 
     /// B52: start another version's API beside the one that serves (`standby.rs`). Refused, with the reason in the
     /// status too, while the API does not run, with too little memory for a second one, or while one is there.
-    /// ⚠ Nothing calls it yet.
-    #[allow(dead_code)]
     pub fn start_standby(&self, plan: &crate::standby::Plan) -> Result<(), String> {
         self.start_standby_by(plan, Default::default(), |pid| (crate::preflight::free_ram(), crate::preflight::used_by(pid)))
     }
 
     /// [`Supervisor::start_standby`], with its limits and what reads the memory (free, and the process's) passed in.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn start_standby_by(&self, plan: &crate::standby::Plan, limits: crate::standby::Limits, memory: impl Fn(u32) -> (Option<u64>, Option<u64>)) -> Result<(), String> {
         // Beside the API that serves now, whoever asks: the two socket names take turns, and one that names the first API
         // of the round after a handover would have the standby take the socket of the one that serves.
@@ -1099,6 +1190,9 @@ impl Supervisor {
         }
         if slot.handle.as_ref().is_some_and(|h| !h.over()) {
             return Err("another version's API stands by already".into());
+        }
+        if slot.hands_over() {
+            return Err("a handover runs".into());
         }
         let pid = self.children.lock().unwrap().iter().find_map(|k| {
             let s = k.status.lock().unwrap();
@@ -1123,6 +1217,71 @@ impl Supervisor {
         }
     }
 
+    /// FR-20.127: [`Supervisor::start_standby`] for a handover: none begins while a move of an organization is in work.
+    /// ⚠ Nothing asks for it yet: the helper will (B53).
+    #[allow(dead_code)]
+    pub async fn stand_by(&self, plan: &crate::standby::Plan) -> Result<(), crate::handover::CalledOff> {
+        crate::handover::no_move_in_work(self).await?;
+        self.start_standby(plan).map_err(crate::handover::CalledOff::attempt)
+    }
+
+    /// FR-20.127: hand over to the API that stands by, or call it off (`handover.rs`). ⚠ In a task of its own: whoever asks
+    /// may go, and it goes on to its end. Only a stop of this server ends it sooner. The attempt is marked before, and
+    /// the mark stands until the helper has moved the service's pointer after it.
+    /// ⚠ Nothing asks for it yet: the helper will (B53).
+    #[allow(dead_code)]
+    pub async fn hand_over(self: &Arc<Self>, limits: crate::handover::Limits) -> Result<(), crate::handover::CalledOff> {
+        use crate::handover::{run_and_say, CalledOff, Report};
+        let (told, end) = tokio::sync::oneshot::channel();
+        {
+            let mut slot = self.standby.lock().unwrap();
+            if slot.closed {
+                return Err(CalledOff::attempt("this server is stopping"));
+            }
+            if slot.hands_over() {
+                return Err(CalledOff::attempt("a handover runs already"));
+            }
+            let (version, take) = match &slot.handle {
+                Some(h) if h.report().state == "proven" => (h.report().version, h.take()),
+                _ => return Err(CalledOff::attempt("no other version's API stands by, proven")),
+            };
+            let report = Arc::new(Mutex::new(Report::begins(&version)));
+            slot.handover = Some(report.clone());
+            let sup = self.clone();
+            slot.handing = Some(tokio::spawn(async move {
+                let _ = told.send(run_and_say(sup, version, take, report, limits).await);
+            }));
+        }
+        end.await.unwrap_or_else(|_| Err(CalledOff::attempt("this server is stopping")))
+    }
+
+    /// B52: stop the child `name` within `grace`, and have its keeper wait until the answer is let go or another is given
+    /// to it. `None` while the server stops.
+    pub async fn halt(&self, name: &str, grace: Duration) -> Option<Halted> {
+        let ctl = self.children.lock().unwrap().iter().find(|k| k.status.lock().unwrap().name == name).and_then(|k| k.ctl.clone())?;
+        let ((stopped, is_stopped), (hold, let_go)) = (tokio::sync::oneshot::channel(), tokio::sync::oneshot::channel());
+        ctl.send(Ctl::Halt(Halt { grace, stopped, let_go })).await.ok()?;
+        is_stopped.await.ok()?;
+        Some(Halted { _let_go: hold })
+    }
+
+    /// Whether the process of the child `name` runs now, and which of its starts it is.
+    pub fn child_now(&self, name: &str) -> Option<(bool, u32)> {
+        self.children.lock().unwrap().iter().find_map(|k| {
+            let s = k.status.lock().unwrap();
+            (s.name == name).then_some((s.state == State::Running, s.starts))
+        })
+    }
+
+    pub fn way(&self) -> Option<Arc<crate::ingress::Way>> {
+        self.way.lock().unwrap().clone()
+    }
+
+    /// The update helper's state as it is now; `None` with no versioned install.
+    pub fn update_state(&self) -> Option<anyhow::Result<crate::install::UpdateState>> {
+        self.home.lock().unwrap().as_ref().and_then(|(_, root)| root.as_ref().map(crate::install::UpdateState::load))
+    }
+
     /// Stop every child, the last started first, each fully before the next: the API stops while
     /// its database still answers, and mongod stops last and cleanly (FR-20.23). Stopping them all
     /// at once let mongod go first, under the API's last writes.
@@ -1136,11 +1295,16 @@ impl Supervisor {
             tracing::info!(count = ingresses.len(), "closed the ingresses");
         }
         // B52: then the API that stands by, at once: it serves nobody, and the database must not stop under it.
-        let standby = {
+        let (standby, handing) = {
             let mut slot = self.standby.lock().unwrap();
             slot.closed = true;
-            slot.handle.take()
+            (slot.handle.take(), slot.handing.take())
         };
+        // A handover first, wherever it is: what it holds is let go, the new API to its end below, or to its keeper.
+        if let Some(handing) = handing {
+            handing.abort();
+            let _ = handing.await;
+        }
         if let Some(standby) = standby {
             standby.kill().await;
         }

@@ -65,6 +65,16 @@ pub enum Stop {
     Control { socket: PathBuf, secret: String, fiscal_grace: Duration },
 }
 
+impl Stop {
+    /// B52: the same ask, its fiscal wait `grace` too: of an API whose drain found nothing in flight.
+    pub fn within(&self, grace: Duration) -> Self {
+        match self {
+            Stop::Control { socket, secret, .. } => Stop::Control { socket: socket.clone(), secret: secret.clone(), fiscal_grace: grace },
+            other => other.clone(),
+        }
+    }
+}
+
 /// Never a password or a secret: a spec printed in a log or a failed assertion must not carry one.
 impl std::fmt::Debug for Stop {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -16,6 +16,7 @@ mod desktop_releases;
 mod egress;
 mod fcv;
 mod front;
+mod handover;
 mod helper;
 mod https;
 mod ingress;
