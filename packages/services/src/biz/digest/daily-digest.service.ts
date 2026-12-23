@@ -20,6 +20,7 @@ import { personalDataStatus } from '../personal-data/personal-data.service.js'
 import { nodeRole } from 'config'
 import {
   Invoice,
+  Product,
   StockLevel,
   StockMovement,
   Sequence,
@@ -455,8 +456,12 @@ async function buildMaterials(orgId: string, date: string, zone: string): Promis
 async function buildStock(orgId: string): Promise<DigestStock> {
   // `$match` FIRST, join names after — the ~25 ms class, not the 1.6 s materialisation.
   // StockLevel.quantity genuinely can go negative (no floor in warehouse.service).
+  // #1559: a deleted product is only deactivated and keeps its levels. They are left out before the cap and the count,
+  // so none of them takes a row from a product that is still sold.
+  const deleted = await Product.find({ orgId: oid(orgId), isActive: false }, { _id: 1 }).lean<{ _id: unknown }[]>().exec()
+  const atOrBelowZero = { orgId: oid(orgId), quantity: { $lte: 0 }, productId: { $nin: deleted.map(p => p._id) } }
   const rows: any[] = await StockLevel.aggregate([
-    { $match: { orgId: oid(orgId), quantity: { $lte: 0 } } },
+    { $match: atOrBelowZero },
     { $sort: { quantity: 1 } },
     { $limit: DIGEST_CAPS.stock + 1 },
     {
@@ -485,7 +490,7 @@ async function buildStock(orgId: string): Promise<DigestStock> {
     },
   ]).exec()
 
-  const total = await StockLevel.countDocuments({ orgId: oid(orgId), quantity: { $lte: 0 } }).exec()
+  const total = await StockLevel.countDocuments(atOrBelowZero).exec()
   return {
     rows: rows.slice(0, DIGEST_CAPS.stock),
     more: Math.max(0, total - DIGEST_CAPS.stock),
