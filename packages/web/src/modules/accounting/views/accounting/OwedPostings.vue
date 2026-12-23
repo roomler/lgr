@@ -2,8 +2,8 @@
   <!--
     FR-29.17 (D-5): the journal entries this organization's documents still owe. A banner with the counts, shown only
     when there are any; "Show" lists them with the document each is for and "Try again". #1459: and the automatic
-    postings held as drafts, each with why (its period closed, its sides not equal, or it reverses an entry held itself), in the order they
-    are posted, each with "Post": a reversal comes after its original.
+    postings held as drafts, each with why (its period closed, its sides not equal, corrected since and to be posted, or it reverses an entry held
+    itself), in the order they are posted, each with "Post": a reversal comes after its original.
   -->
   <div v-if="owed || failed || held" class="mb-4" data-testid="owed-postings">
     <v-alert
@@ -48,7 +48,7 @@
           </td>
           <td class="text-end">{{ p.attempts }}</td>
           <td class="text-medium-emphasis">{{ p.lastError || '' }}</td>
-          <td>{{ p.createdAt?.split('T')[0] }}</td>
+          <td>{{ formatDate(p.createdAt) }}</td>
           <td class="text-end">
             <v-btn
               v-cap="'journal.create'"
@@ -77,7 +77,7 @@
         <tr v-for="e in heldEntries" :key="e.id">
           <td>{{ e.entryNumber }}</td>
           <!-- The org's day, as every report reads the entry (#1452): never the UTC day of its moment. -->
-          <td>{{ e.day }}</td>
+          <td>{{ formatDate(e.day) }}</td>
           <td>{{ e.description }}</td>
           <td class="text-medium-emphasis">{{ reasonOf(e) }}</td>
           <td class="text-end">
@@ -103,7 +103,7 @@ import { computed, ref, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from 'ui-shared/composables/useHttpClient'
 import { formatCurrency } from 'ui-shared/composables/useCurrency'
-import { intlLocale } from 'ui-shared/format'
+import { formatDate, intlLocale } from 'ui-shared/format'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAppStore } from '../../store/app.store'
 
@@ -141,7 +141,7 @@ const failed = ref(0)
 const postings = ref<OwedPosting[]>([])
 const held = ref(0)
 const heldEntries = ref<HeldEntry[]>([])
-const HELD_CODES = ['unbalanced', 'period_closed', 'original_held'] as const
+const HELD_CODES = ['unbalanced', 'ready', 'period_closed', 'original_held'] as const
 const heldFor = ref<Partial<Record<string, number>>>({})
 const heldCodes = computed(() => HELD_CODES.filter(code => heldFor.value[code]))
 const open = ref(false)
@@ -164,7 +164,7 @@ function reasonOf(e: HeldEntry): string {
   const money = (n: number) => formatCurrency(n, e.sums?.base ? base : e.sums?.currency || base, intlLocale(appStore.locale))
   const why = e.sums
     ? t(key, { debit: money(e.sums.debit), credit: money(e.sums.credit), difference: money(Math.abs(e.sums.debit - e.sums.credit)) })
-    : t(key, { day: e.day, entry: e.reverses ?? '' })
+    : t(key, { day: formatDate(e.day), entry: e.reverses ?? '' })
   if (e.code !== 'unbalanced') return why
   return `${why} ${e.reverses ? t('accounting.journalEntry.postings.reasons.voidOriginal', { entry: e.reverses }) : t('accounting.journalEntry.postings.reasons.correctLines')}`
 }

@@ -71,6 +71,22 @@ describe('an entry\'s balance (#1535)', () => {
     expect(documentBound({ ...sale, lines: full.slice(0, 1) })).toBeCloseTo(0.02, 9)
   })
 
+  it('a document that rounds its lines is held to its sums where every line is stored to the cent too', () => {
+    const lines = Array.from({ length: 10 }, () => ({ quantity: 1, unitPrice: 10, discount: 0, taxRate: 20, taxAmount: 2, lineTotal: 12 }))
+    const sale = { type: 'invoice', direction: 'outgoing', lines }
+    expect(documentBound(sale)).toBeCloseTo(0.11, 9)
+    expect(documentBound({ ...sale, roundsLines: true })).toBeCloseTo(0.025, 9)
+  })
+
+  it('each VAT rate past the third adds half a cent: the total is made of each rate\'s gross', () => {
+    const at = (rates: number[]) => documentBound({ type: 'invoice', direction: 'outgoing', roundsLines: true,
+      lines: Array.from({ length: 10 }, (_, i) => rates[i % rates.length]!).map(taxRate => ({ quantity: 1, unitPrice: 100, discount: 0, taxRate, taxAmount: taxRate, lineTotal: 100 + taxRate })) })
+    expect(at([20])).toBeCloseTo(0.025, 9)
+    expect(at([20, 9, 0])).toBeCloseTo(0.025, 9)
+    expect(at([20, 9, 5, 0])).toBeCloseTo(0.03, 9)
+    expect(at([20, 18, 9, 5, 0])).toBeCloseTo(0.035, 9)
+  })
+
   it('lines in several currencies are compared in the base one only', () => {
     expect(balanceProblem([line(100, 0, 0.9, 'USD'), line(0, 90)])).toBeNull()
     expect(balanceProblem([line(100, 0, 0.9, 'USD'), line(0, 91)])).toContain('in the base currency')

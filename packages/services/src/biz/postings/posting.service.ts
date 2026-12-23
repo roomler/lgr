@@ -211,8 +211,9 @@ export async function openPostings(orgId: string, opts: { limit?: number } = {})
 }
 
 /**
- * An automatic posting that waits as a draft (#1459, `auto-journal.service.ts`): its period closed (`period_closed`), or
- * it reverses an entry held itself (`original_held`).
+ * An automatic posting that waits as a draft (#1459, `auto-journal.service.ts`): its period closed (`period_closed`), it
+ * reverses an entry held itself (`original_held`), or its sides differ (`unbalanced`, #1535), until a person corrects its
+ * lines: then it is `ready`, and listed until a person posts it. Nothing posts a held entry by itself.
  */
 export interface HeldEntry {
   id: string
@@ -221,7 +222,7 @@ export interface HeldEntry {
   /** The entry's day in the org's zone, as every report reads it (#1452): what the banner shows. */
   day: string
   description: string
-  code: 'period_closed' | 'original_held' | 'unbalanced'
+  code: 'period_closed' | 'original_held' | 'unbalanced' | 'ready'
   /** In our words, in English. The banner says it in the person's language, from `code` and the figures below. */
   reason: string
   /** `unbalanced`: what the two sides come to, in the entry's currency, or in the base one where only that differs (`base`). */
@@ -241,19 +242,20 @@ const HELD = { status: 'draft', 'heldBack.code': { $exists: true } } as const
 export async function heldEntries(orgId: string, opts: { limit?: number } = {}): Promise<{ held: number; byReason: Record<HeldEntry['code'], number>; entries: HeldEntry[] }> {
   const held = { orgId, ...HELD }
   const of = (code: HeldEntry['code']) => JournalEntry.countDocuments({ ...held, 'heldBack.code': code }).exec()
-  const [rows, period_closed, original_held, unbalanced, zone] = await Promise.all([
+  const [rows, period_closed, original_held, unbalanced, ready, zone] = await Promise.all([
     JournalEntry.find(held, { entryNumber: 1, date: 1, description: 1, heldBack: 1, reverses: 1, lines: 1 }).sort({ date: 1, _id: 1 }).limit(opts.limit ?? 100).lean().exec(),
     of('period_closed'),
     of('original_held'),
     of('unbalanced'),
+    of('ready'),
     orgTimeZone(orgId),
   ])
   const reversed = rows.flatMap(e => e.reverses ?? e.heldBack!.originalId ?? [])
   const originals = reversed.length ? await JournalEntry.find({ orgId, _id: { $in: reversed } }, { entryNumber: 1 }).lean().exec() : []
   const numbers = new Map(originals.map(e => [String(e._id), e.entryNumber]))
   return {
-    held: period_closed + original_held + unbalanced,
-    byReason: { period_closed, original_held, unbalanced },
+    held: period_closed + original_held + unbalanced + ready,
+    byReason: { period_closed, original_held, unbalanced, ready },
     entries: rows.map(e => ({
       id: String(e._id),
       entryNumber: e.entryNumber,

@@ -519,6 +519,11 @@ LGR holds the filed Bulgarian VAT registers as data, and regenerates the NRA's f
 - ⚠ **A save of the journal form replaces every line**: a field a line has and the form or the `PUT` schema does not name is
   lost (`journal-entry-lines.ts`: currency, rate, partner). A test of it runs the app compiled: `aot: false` drops nothing.
 - A hold is shown in the person's language from its `code` and figures, never from `reason` (English, for the log).
+- ⚠ **A hold goes only when a person posts the entry**: corrected, it is `ready` and still on the banner, for nothing else
+  lists a draft. A new code goes in the enum, the `dal` type, `heldEntries` (its count adds each code) and `OwedPostings.vue`.
+- **Post on the journal form saves unsaved edits first** and posts nothing when the save is refused; edits kept and put back
+  (`?restore=`) count as unsaved, which `isDirty` does not say.
+- An entry's `totalDebit` and `totalCredit` are in the base currency, on every path: the journal's list shows them so.
 - ⚠ **A discount is spread over an imported document's lines only where the document gives it**
   (`doc-import/document-discount.ts`): stated, or a whole percent the figures show, and only when its own net, VAT and total
   agree. Any other gap stays: it is as likely a line read wrong, and spread away nothing would show it. The whole percent is

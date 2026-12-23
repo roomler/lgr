@@ -1,5 +1,4 @@
 import { balanceProblem, baseTotals, differenceOf, settleRounding } from 'services/biz/journal-balance'
-import { roundMoney } from 'config/pos-totals'
 import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { getRepos } from 'services/context'
@@ -47,19 +46,14 @@ function storedLine<L extends LineInput>(line: L) {
  * #1535: a body's lines as they are stored, with the totals they add up to, or why they are refused. The totals are read
  * from the lines, never from the body: totals that agreed over lines that did not let an entry through unbalanced. What
  * converting line by line leaves in the base currency goes onto the largest line that is not the counterparty's or the VAT's.
+ * The totals are in the base currency, as every other entry's: the journal's list shows them so.
  */
 async function storedLines<L extends LineInput>(orgId: string, lines: L[]) {
   const converted = lines.map(storedLine)
   const stored = settleRounding(converted, { onto: differenceOf(converted).base ? await settlingLineIn(orgId, converted) : undefined })
   const problem = balanceProblem(stored)
   if (problem) return { problem }
-  const oneCurrency = new Set(stored.map(l => l.currency)).size <= 1
-  const base = baseTotals(stored)
-  return {
-    lines: stored,
-    totalDebit: oneCurrency ? roundMoney(stored.reduce((sum, l) => sum + l.debit, 0)) : base.totalDebit,
-    totalCredit: oneCurrency ? roundMoney(stored.reduce((sum, l) => sum + l.credit, 0)) : base.totalCredit,
-  }
+  return { lines: stored, ...baseTotals(stored) }
 }
 
 const unbalanced = (problem: string) => ({ code: 'entry_unbalanced', message: `Total debit must equal total credit. ${problem}` })
@@ -334,11 +328,15 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
       // #1459: a draft whose date moves goes to the new day's period, as one made on that day would.
       const fiscalPeriodId = body.date ? await ensureFiscalPeriod(orgId, new Date(body.date)) : undefined
 
-      // #1535: an automatic entry held because it did not balance is held for that no more once its lines add up: it leaves
-      // the banner, a draft to post. In a closed period it waits on, for that reason.
+      // #1535: an automatic entry held because it did not balance is `ready` once its lines add up (lines that do not are
+      // refused above): it stays on the banner until a person posts it, for nothing else lists a draft, and what reverses
+      // it is held for it. In a closed period it waits on, for that reason.
       const hold = (existing as { heldBack?: { code?: string; at?: Date } }).heldBack
-      const balances = hold?.code === 'unbalanced' && !!read
-      const closed = balances ? await closedPeriodReason(orgId, body.date ?? existing.date) : null
+      const corrected = hold?.code === 'ready' || (hold?.code === 'unbalanced' && !!read)
+      const closed = corrected ? await closedPeriodReason(orgId, body.date ?? existing.date) : null
+      const heldBack = corrected
+        ? { code: closed ? 'period_closed' : 'ready', reason: closed ?? 'Its lines were corrected and add up: post it.', at: hold?.at ?? new Date() }
+        : undefined
 
       // The draft, LGR's own, at the moment of the write: a post or an import between the checks and here changes nothing.
       const updated = await r.journalEntries.updateInOrg(id, orgId, {
@@ -346,8 +344,8 @@ export const journalController = new Elysia({ prefix: '/org/:orgId/accounting/jo
         ...headerUpdate.set,
         ...(fiscalPeriodId ? { fiscalPeriodId } : {}),
         ...(read ? { lines: read.lines, totalDebit: read.totalDebit, totalCredit: read.totalCredit } : {}),
-        ...(closed ? { heldBack: { code: 'period_closed', reason: closed, at: hold?.at ?? new Date() } } : {}),
-      } as any, { status: 'draft', sourceModule: { $ne: BOOKS_SOURCE_MODULE } }, { unset: [...(headerUpdate.unset ?? []), ...(balances && !closed ? ['heldBack'] : [])] })
+        ...(heldBack ? { heldBack } : {}),
+      } as any, { status: 'draft', sourceModule: { $ne: BOOKS_SOURCE_MODULE } }, { unset: headerUpdate.unset })
       if (!updated) return status(409, { message: 'The entry changed meanwhile: it is no longer a draft of LGR\'s own.' })
 
       createAuditEntry({ orgId, userId: user.id, action: 'update', module: 'accounting', entityType: 'journal_entry', entityId: id, entityName: existing.entryNumber, changes: diffChanges(existing as any, updated as any) })

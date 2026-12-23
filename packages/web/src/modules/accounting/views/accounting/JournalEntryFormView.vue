@@ -227,9 +227,9 @@ const formActions = computed<FormAction[]>(() => {
     actions.push({ label: t('common.save'), color: 'primary', handler: handleSubmit, cap: 'journal.create', loading: store.loading, disabled: !isBalanced.value })
     actions.push({ label: t('accounting.saveAndPost'), color: 'primary', variant: 'outlined', handler: saveAndPost, cap: 'journal.post', loading: store.loading, disabled: !isBalanced.value })
   } else if (s === 'draft') {
-    // Editing draft: Save + Post
+    // Editing draft: Save + Post. #1535: with unsaved edits Post saves first, and says so.
     actions.push({ label: t('common.save'), color: 'primary', handler: handleSubmit, cap: ['journal.create', 'journal.edit'], loading: store.loading, disabled: !isBalanced.value })
-    actions.push({ label: t('accounting.post'), color: 'primary', variant: 'outlined', icon: 'mdi-check', handler: postEntry, cap: 'journal.post', loading: store.loading })
+    actions.push({ label: t(unsaved.value ? 'accounting.saveAndPost' : 'accounting.post'), color: 'primary', variant: 'outlined', icon: 'mdi-check', handler: postEntry, cap: 'journal.post', loading: store.loading, disabled: unsaved.value && !isBalanced.value })
   } else if (s === 'posted' && !asBooked.value) {
     // Posted: Void. Never an imported entry's: the books are the accountant's (FR-25a).
     actions.push({ label: t('accounting.void'), color: 'warning', icon: 'mdi-cancel', handler: voidEntry, cap: 'journal.post', loading: store.loading })
@@ -264,7 +264,7 @@ const form = reactive({
   lines: [] as EntryFormLine[],
 })
 
-const { markSaved, markLoaded, tryRestore } = usePendingChanges({
+const { markSaved: takeSaved, markLoaded, tryRestore, isDirty } = usePendingChanges({
   appId: 'accounting',
   entityType: 'journalEntry',
   icon: 'mdi-book-open-page-variant',
@@ -283,6 +283,22 @@ const { markSaved, markLoaded, tryRestore } = usePendingChanges({
   // A link to another entry loads it in this same view (the watch on the id below): the form waits for it (#1260).
   reloadsOnIdChange: true,
 })
+
+/** Kept edits put back into the form: not saved, though `isDirty` counts from them. */
+const restored = ref(false)
+/** Bumped when the form takes a fresh clean state, so `unsaved` reads it again. */
+const cleanTick = ref(0)
+/** The form differs from the entry as stored. */
+const unsaved = computed(() => {
+  void cleanTick.value
+  return restored.value || isDirty()
+})
+
+function markSaved() {
+  takeSaved()
+  restored.value = false
+  cleanTick.value++
+}
 
 const accountOptions = computed(() =>
   store.activeAccounts.map(a => ({ _id: a._id, label: `${a.code} - ${a.name}` }))
@@ -356,9 +372,10 @@ function refusalOf(e: any): string {
   return code && te(key) ? t(key) : data?.message || t('common.operationFailed')
 }
 
-async function handleSubmit() {
-  if (!(await validForm())) return
-  if (!validateLines()) return
+/** The entry saved as the form shows it, or false with the refusal on the form. */
+async function save(): Promise<boolean> {
+  if (!(await validForm())) return false
+  if (!validateLines()) return false
 
   try {
     if (isEdit.value) {
@@ -367,12 +384,18 @@ async function handleSubmit() {
       await store.createJournalEntry(buildPayload())
     }
     markSaved()
-    succeeded()
-    showSuccess(t('common.savedSuccessfully'))
-    router.push({ name: 'accounting.journal-entries' })
+    return true
   } catch (e: any) {
     refused(refusalOf(e))
+    return false
   }
+}
+
+async function handleSubmit() {
+  if (!(await save())) return
+  succeeded()
+  showSuccess(t('common.savedSuccessfully'))
+  router.push({ name: 'accounting.journal-entries' })
 }
 
 async function saveAndPost() {
@@ -393,7 +416,9 @@ async function saveAndPost() {
   }
 }
 
+/** #1535: what the form shows is what is posted: unsaved edits are saved first, and a refused save posts nothing. */
 async function postEntry() {
+  if (unsaved.value && !(await save())) return
   try {
     await store.postJournalEntry(route.params.id as string)
     succeeded()
@@ -436,6 +461,8 @@ async function loadEntry(id: string) {
       })
       header.value = headerFormOf(existing)
     })
+    restored.value = false
+    cleanTick.value++
   } catch (e: any) {
     loadFailed(e)
   } finally {
@@ -448,6 +475,7 @@ onMounted(async () => {
   // waiting for a load that never started, and it takes no typing until its load has ended (#1260).
   await Promise.allSettled([store.fetchAccounts()])
   if (tryRestore()) {
+    restored.value = true
     loaded.value = true
     return
   }

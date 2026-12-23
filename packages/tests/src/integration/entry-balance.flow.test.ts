@@ -302,23 +302,28 @@ describe('an automatic draft, posted by hand', () => {
     expect(posted).toBeGreaterThan(30)
   })
 
-  it('a held entry corrected on the form keeps its currency, its rate and its partner, and leaves the banner', async () => {
+  it('a held entry corrected on the form keeps its currency, its rate and its partner, and stays listed as ready until it is posted', async () => {
     const w = await world()
-    for (const [currency, exchange_rate, net] of [['USD', 0.8571, 79.41], ['EUR', 1, 92.65]] as const) {
+    for (const [currency, exchange_rate, net, total] of [['USD', 0.8571, 79.41, 95.29], ['EUR', 1, 92.65, 111.18]] as const) {
       const { entry } = await w.book([item(100)], { net_total: 92.65, vat_total: 18.53, gross_total: 111.18, currency, exchange_rate })
       const contact = new mongoose.Types.ObjectId()
       await JournalEntry.updateOne({ _id: entry._id }, { $set: { 'lines.0.contactId': contact } })
       const banner = (await w.call('GET', '/journal/postings')).json
-      expect([banner.heldFor, banner.heldEntries[0].sums]).toEqual([{ period_closed: 0, original_held: 0, unbalanced: 1 }, { debit: 111.18, credit: 120, currency, base: false }])
+      expect([banner.heldFor, banner.heldEntries[0].sums]).toEqual([{ period_closed: 0, original_held: 0, unbalanced: 1, ready: 0 }, { debit: 111.18, credit: 120, currency, base: false }])
 
       // As the form does it: the entry read, one amount typed, every line sent back.
       const lines = (await w.call('GET', `/journal/${entry._id}`)).json.journalEntry.lines.map(formLineOf)
       lines[1].credit = 92.65
       lines[2].credit = 18.53
       const saved = await w.call('PUT', `/journal/${entry._id}`, { lines: lines.map(linePayloadOf) })
-      expect([saved.status, saved.json.journalEntry.heldBack ?? null, saved.json.journalEntry.totalDebit, saved.json.journalEntry.totalCredit]).toEqual([200, null, 111.18, 111.18])
-      expect((await w.call('GET', '/journal/postings')).json.held).toBe(0)
+      expect([saved.status, saved.json.journalEntry.heldBack?.code, saved.json.journalEntry.status]).toEqual([200, 'ready', 'draft'])
+      // The totals in the base currency, as the journal's list shows every entry's.
+      expect([saved.json.journalEntry.totalDebit, saved.json.journalEntry.totalCredit]).toEqual([total, total])
+      const after = (await w.call('GET', '/journal/postings')).json
+      expect([after.held, after.heldFor, after.heldEntries.map((e: any) => [e.id, e.code, e.sums])])
+        .toEqual([1, { period_closed: 0, original_held: 0, unbalanced: 0, ready: 1 }, [[String(entry._id), 'ready', undefined]]])
       const posted = (await w.call('POST', `/journal/${entry._id}/post`)).json.journalEntry
+      expect([posted.status, posted.heldBack ?? null, (await w.call('GET', '/journal/postings')).json.held]).toEqual(['posted', null, 0])
       expect(posted.lines.map((l: any) => [l.currency, l.exchangeRate])).toEqual(Array(3).fill([currency, exchange_rate]))
       expect([String(posted.lines[0].contactId), posted.lines[1].baseCredit]).toEqual([String(contact), net])
     }
@@ -333,6 +338,30 @@ describe('an automatic draft, posted by hand', () => {
     lines[2].credit = 18.53
     expect((await w.call('PUT', `/journal/${entry._id}`, { lines: lines.map(linePayloadOf) })).status).toBe(200)
     expect((await w.call('GET', '/journal/postings')).json.heldEntries.map((e: any) => [e.code, e.sums])).toEqual([['period_closed', undefined]])
+  })
+
+  it('a ready entry: a save out of balance is refused and changes nothing, a closed day holds it, and what reverses it is listed too', async () => {
+    const w = await world()
+    const { entry } = await w.book([item(100)], { net_total: 92.65, vat_total: 18.53, gross_total: 111.18 })
+    const lines = (net: number) => entry.lines.map(formLineOf).map(linePayloadOf).map((l: any, i: number) => ({ ...l, credit: [0, net, 18.53][i]! }))
+    const put = async (body: unknown) => {
+      const { status } = await w.call('PUT', `/journal/${entry._id}`, body)
+      const { heldBack, lines: [, revenue] } = await JournalEntry.findById(entry._id).lean().exec() as any
+      return [status, heldBack?.code, revenue.credit]
+    }
+    // Out of balance it is never stored, so it stays unbalanced until corrected, and ready once it is.
+    expect(await put({ lines: lines(90) })).toEqual([400, 'unbalanced', 100])
+    expect(await put({ description: 'Looked at' })).toEqual([200, 'unbalanced', 100])
+    expect(await put({ lines: lines(92.65) })).toEqual([200, 'ready', 92.65])
+    expect(await put({ lines: lines(90) })).toEqual([400, 'ready', 92.65])
+    expect(await put({ description: 'Looked at again' })).toEqual([200, 'ready', 92.65])
+
+    const undone = await createReversalEntry(w.orgId, (await getRepos().journalEntries.findByIdInOrg(String(entry._id), w.orgId))!, { date: new Date('2026-12-11'), description: 'Undone', sourceModule: 'invoicing', createdBy: String(w.user._id) })
+    expect([undone!.status, undone!.heldBack?.code]).toEqual(['draft', 'original_held'])
+    expect((await w.call('GET', '/journal/postings')).json.heldEntries.map((e: any) => e.code)).toEqual(['ready', 'original_held'])
+
+    await FiscalPeriod.updateMany({ orgId: w.orgId }, { $set: { status: 'closed' } })
+    expect(await put({ date: '2026-12-10' })).toEqual([200, 'period_closed', 92.65])
   })
 
   it('a draft\'s stored totals follow its lines on a save, whatever the body says', async () => {

@@ -1125,12 +1125,13 @@
         "entry_unbalanced": "Soll und Haben sind verschieden. Berichtigen Sie die Zeilen des Buchungssatzes und buchen Sie ihn."
       },
       "postings": {
-        "owed": "{count} Buchungssätze werden von Belegen geschuldet und sind noch nicht gebucht. Sie werden von selbst erneut versucht.",
-        "failed": "{count} Buchungssätze konnten nach allen Versuchen nicht gebucht werden.",
+        "owed": "{count} Buchungssatz wird von einem Beleg geschuldet und ist noch nicht gebucht. Er wird von selbst erneut versucht. | {count} Buchungssätze werden von Belegen geschuldet und sind noch nicht gebucht. Sie werden von selbst erneut versucht.",
+        "failed": "{count} Buchungssatz konnte nach allen Versuchen nicht gebucht werden. | {count} Buchungssätze konnten nach allen Versuchen nicht gebucht werden.",
         "held": {
-          "period_closed": "{count} automatische Buchungssätze warten als Entwürfe: ihre Buchungsperiode ist abgeschlossen. Buchen Sie sie, sobald sie wieder offen ist, oder datieren Sie sie in eine offene.",
-          "unbalanced": "{count} automatische Buchungssätze warten als Entwürfe: Soll und Haben sind verschieden. Prüfen Sie den Beleg, berichtigen Sie die Zeilen des Buchungssatzes und buchen Sie ihn.",
-          "original_held": "{count} automatische Buchungssätze warten als Entwürfe: jeder storniert einen Buchungssatz, der noch nicht gebucht ist. Buchen Sie zuerst diesen."
+          "period_closed": "{count} automatischer Buchungssatz wartet als Entwurf: seine Buchungsperiode ist abgeschlossen. Buchen Sie ihn, sobald sie wieder offen ist, oder datieren Sie ihn in eine offene. | {count} automatische Buchungssätze warten als Entwürfe: ihre Buchungsperiode ist abgeschlossen. Buchen Sie sie, sobald sie wieder offen ist, oder datieren Sie sie in eine offene.",
+          "unbalanced": "{count} automatischer Buchungssatz wartet als Entwurf: Soll und Haben sind verschieden. Prüfen Sie den Beleg, berichtigen Sie die Zeilen des Buchungssatzes und buchen Sie ihn. | {count} automatische Buchungssätze warten als Entwürfe: Soll und Haben sind verschieden. Prüfen Sie den Beleg, berichtigen Sie die Zeilen des Buchungssatzes und buchen Sie ihn.",
+          "ready": "{count} automatischer Buchungssatz wurde berichtigt und kann gebucht werden. | {count} automatische Buchungssätze wurden berichtigt und können gebucht werden.",
+          "original_held": "{count} automatischer Buchungssatz wartet als Entwurf: er storniert einen Buchungssatz, der noch nicht gebucht ist. Buchen Sie zuerst diesen. | {count} automatische Buchungssätze warten als Entwürfe: jeder storniert einen Buchungssatz, der noch nicht gebucht ist. Buchen Sie zuerst diesen."
         },
         "show": "Anzeigen",
         "hide": "Ausblenden",
@@ -1165,7 +1166,8 @@
         },
         "reasons": {
           "period_closed": "Die Buchungsperiode des {day} war abgeschlossen, als der Buchungssatz entstand. Er wird gebucht, sobald sie wieder offen ist, oder in eine offene datiert.",
-          "unbalanced": "Das Soll beträgt {debit}, das Haben {credit}: die Differenz ist {difference}.",
+          "unbalanced": "Das Soll beträgt {debit}, das Haben {credit}: {difference} Unterschied.",
+          "ready": "Berichtigt und bereit zum Buchen.",
           "correctLines": "Die Zeilen des Belegs ergeben nicht seinen Gesamtbetrag: prüfen Sie den Beleg, berichtigen Sie die Zeilen dieses Buchungssatzes und buchen Sie ihn.",
           "voidOriginal": "Er storniert {entry}, der auch nicht ausgeglichen ist: stornieren Sie stattdessen diesen.",
           "original_held": "Er storniert {entry}, der noch nicht gebucht ist: buchen Sie zuerst diesen."
