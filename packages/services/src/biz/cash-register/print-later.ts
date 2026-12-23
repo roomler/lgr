@@ -50,7 +50,7 @@ export async function unsentSales(orgId: string, sessionIds: unknown[]): Promise
   if (!sessionIds.length) return []
   const Id = Invoice.base.Types.ObjectId
   const docs: any[] = await Invoice.find(
-    { ...WITHOUT_RECEIPT, orgId: new Id(orgId), 'register.sessionId': { $in: sessionIds.map(s => new Id(String(s))) } },
+    { ...WITHOUT_RECEIPT, type: 'cash_sale', orgId: new Id(orgId), 'register.sessionId': { $in: sessionIds.map(s => new Id(String(s))) } },
     { type: 1, status: 1, invoiceNumber: 1, total: 1, currency: 1, createdAt: 1, leaseUntil: 1, completedAt: 1, tags: 1, reference: 1, register: 1 },
   ).sort({ _id: 1 }).lean().exec()
   return docs.filter(withoutReceipt).map(d => ({

@@ -67,7 +67,7 @@
       <template v-if="!answerLost">
         <UnsentSales :sales="unsent" :org-url="orgUrl()" text="cashRegister.receipt.unsentAtTill" @done="lookUnsent" />
         <v-alert v-for="s in unsentRunning" :key="s.id" type="info" variant="tonal" density="compact" class="mb-3" data-testid="unsent-running">
-          {{ $t('cashRegister.receipt.unsentRunning', { total: fmt(s.total), time: saleTime(s) }) }}
+          {{ $t('cashRegister.receipt.unsentRunning', { total: fmt(s.total), time: timeInZone(s.at) }) }}
         </v-alert>
       </template>
 
@@ -230,7 +230,7 @@
 </template>
 
 <script setup lang="ts">
-import { formatDate, formatMoney } from 'ui-shared/format'
+import { formatDate, formatMoney, timeInZone } from 'ui-shared/format'
 import { ref, computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
@@ -254,7 +254,6 @@ import RegisterTerminal from 'ui-shared/components/cash-register/RegisterTermina
 import { fetchPriceOptions, priceOptionLabel, type PriceOption } from 'ui-shared/composables/usePriceOptions'
 import CloseSessionDialog from '../components/CloseSessionDialog.vue'
 import UnsentSales from '../components/UnsentSales.vue'
-import { saleTimeOf } from '../components/unsent-sales'
 import { receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
 import { saleHoldOfPage } from 'ui-shared/cash-register/till-word'
 import { useTillWordHold } from 'ui-shared/cash-register/use-till-word-hold'
@@ -563,7 +562,6 @@ async function fetchSessions() {
 // nothing more. A sale younger than its lease may still be running: only then does the page look again, until it is known.
 const unsent = ref<UnsentSale[]>([])
 const unsentRunning = computed(() => (selling.value ? [] : unsent.value.filter(s => s.running)))
-const saleTime = (s: UnsentSale) => saleTimeOf(s, locale.value)
 let unsentTimer: ReturnType<typeof setTimeout> | undefined
 function takeUnsent(found: UnsentSale[] | undefined) {
   unsent.value = found ?? []

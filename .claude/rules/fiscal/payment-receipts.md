@@ -163,6 +163,8 @@ invoice still due until the courier pays).
   no screen offers it. `withoutReceipt` is the one test of which sale, `WITHOUT_RECEIPT` the same as a filter: change both.
   A `pending` one takes its retry's path with `kept` (nothing that refuses it removes it: there is no basket); a finished
   `failed` one is claimed in the device's turn and only its receipt runs. The УНП names who sold, the trail who pressed.
+- ⚠ A storno that read the sale as never printed claims it only while it still is (`stillUnprinted`): printed in between, the
+  storno would print none and the refund leave with nothing on the device (#281).
 
 - ⚠ **A sale whose request died is finished before anything reads its session's figures or reverses it**
   (`saleProgress`, `finishDeadSale`), printing nothing: the rows count it and its session does not. Dead means no

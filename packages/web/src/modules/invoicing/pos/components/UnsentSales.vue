@@ -17,12 +17,11 @@
  */
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { intlLocale } from 'ui-shared/format'
+import { intlLocale, timeInZone } from 'ui-shared/format'
 import { useCurrency } from 'ui-shared/composables/useCurrency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { printReceiptLater } from 'ui-shared/cash-register/print-later'
 import { receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
-import { saleTimeOf } from './unsent-sales'
 import type { UnsentSale } from '../../api/pos'
 
 const props = defineProps<{ sales: UnsentSale[]; orgUrl: string; text: string }>()
@@ -34,7 +33,7 @@ const { showSuccess, showError } = useSnackbar()
 
 const waiting = computed(() => props.sales.filter(s => !s.running))
 const money = (s: UnsentSale) => formatCurrency(s.total, s.currency, intlLocale(locale.value))
-const timeOf = (s: UnsentSale) => saleTimeOf(s, locale.value)
+const timeOf = (s: UnsentSale) => timeInZone(s.at)
 
 const printing = ref('')
 async function print(s: UnsentSale) {

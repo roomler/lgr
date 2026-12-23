@@ -1421,7 +1421,7 @@ nothing was ever sent of, and its storno waited for a person to look at a device
 ### Part B: its receipt printed later, and who is told (2026-12-23, #1553)
 
 - **Printed later** (`services/biz/cash-register/print-later.ts`, the door in `api/src/invoicing/lib/print-later.ts`): the
-  cashier for a sale of their own open session, anybody else with `cash-sales.settle`. ⚠ RULED: only while the sale's own
+  cashier for a sale of their own open session, anybody else with `cash-sales.settle`. Ruled: only while the sale's own
   session is open. Four sales of regal-pz (9, 15 and 21 December, `failed`, no `attemptedAt`, sessions closed) get no button.
 - A `pending` one resumes as its keyed retry does, with `kept`: an owed Z, a session that began to close or a number that
   cannot be drawn leaves it `pending`, where a retry with a basket removes it. A finished `failed` one is claimed inside the
