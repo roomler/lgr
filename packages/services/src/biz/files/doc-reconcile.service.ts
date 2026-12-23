@@ -133,7 +133,7 @@ export async function reconcileDocFile(orgId: string, userId: string, docFileId:
   const marks = new Set<string>()
   for (const d of deltas) {
     if (d.delta < 0 || (wh && (await stockQty(orgId, d.productId, wh._id)).avgCost)) continue
-    const arrival = await arrivalOf(orgId, newMovs, (analyzed as any).diagnostics?.warnings ?? [], d.productId, d.name || d.sku || d.productId)
+    const arrival = await arrivalOf(orgId, newMovs, analyzed.diagnostics?.warnings ?? [], d.productId, d.name || d.sku || d.productId)
     arriving.set(d.productId, arrival.cost)
     for (const w of arrival.marks) marks.add(w)
   }
