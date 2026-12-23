@@ -474,7 +474,7 @@ import { useAccess } from 'ui-shared/access/useAccess'
 import DocArithmetic from 'ui-shared/components/doc-import/DocArithmetic.vue'
 import DocLinePrice from 'ui-shared/components/doc-import/DocLinePrice.vue'
 import { isStockDocument, opensExpanded, scanWithoutTotal, shownWarnings, storedPrice } from 'ui-shared/composables/useDocImport'
-import { kindText, refusedText, stateText, warningText } from 'ui-shared/composables/docWarningText'
+import { kindText, reconcileRefusedText, refusedText, stateText, warningText } from 'ui-shared/composables/docWarningText'
 import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
 import { useAppStore } from '../store/app.store'
@@ -782,7 +782,8 @@ async function applyReconcile() {
   try {
     const res = await runJob(`${appStore.orgUrl()}/files/${reconcileDoc.value.docFileId}/reconcile?execute=true`, {})
     reconcileResult.value = res
-    if (res.blocked) { showError(res.blockedReason || t('files.reconcile.unmatchedBlock', { n: res.unmatchedLines || 0 })); reconcileResult.value = res; return }
+    const notBooked = reconcileRefusedText(res, t)
+    if (notBooked) { showError(notBooked); return }
     if (res.verified === false) showError(t('files.reconcile.unverified'))
     else showSuccess(t('files.reconcile.done', { n: (res.bookedNow || []).length }))
     // What it has to say of the costs stays in sight.

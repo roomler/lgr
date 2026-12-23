@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
+import ExcelJS from 'exceljs'
 import type { CapabilityId } from 'config/access'
 import { config } from 'config'
 import { BackgroundTask, DocFile, Product, Role, StockLevel, StockMovement, User } from 'db/models'
@@ -10,6 +11,7 @@ import { tokenize } from 'services/biz/auth.service'
 import { createApiApp } from '../../../api/src/api.js'
 import { setupTestDB, teardownTestDB } from '../setup'
 import { createTestOrg, createTestProduct, createTestUser, createTestWarehouse } from '../helpers/factories'
+import { uploadPath, useTempUploadDir } from '../helpers/upload-path'
 
 /**
  * #1536: a role without `products.costs` is sent no cost of a stock document by any route, and what it sends back is
@@ -229,6 +231,64 @@ describe('what the dialog sends back is booked at the costs it left out', () => 
     await caps({ $pull: { caps: { $in: till } } })
     expect(full.mapped.total).toBeGreaterThan(0)
     expect({ ...without.mapped, tags: [] }).toEqual({ ...full.mapped, tags: [] }) // A tag names the job.
+  })
+})
+
+describe('#1593: Files, reconcile', () => {
+  let restoreUploads: () => void
+  beforeAll(() => { restoreUploads = useTempUploadDir() })
+  afterAll(() => restoreUploads())
+
+  /** A stored „Доставки" export; a row is [name, quantity, price, value]. */
+  async function stored(name: string, rows: Array<[string, number, number, number]>) {
+    const wb = new ExcelJS.Workbook(), ws = wb.addWorksheet('Sheet1')
+    ;['', 'Склад: Main', 'Период: 24.07.2026 - 24.07.2026', 'Операция: Доставки'].forEach((v, i) => { ws.getRow(i + 1).getCell(1).value = v })
+    ;['Име', 'Мярка', 'Количество', 'Цена', 'Стойност'].forEach((h, i) => { ws.getRow(9).getCell(i + 1).value = h })
+    rows.forEach(([n, ...figures], i) => { [n, 'БР', ...figures].forEach((v, c) => { ws.getRow(10 + i).getCell(c + 1).value = v }) })
+    const path = uploadPath(orgId, `${name}.xlsx`)
+    await Bun.write(path, Buffer.from(await wb.xlsx.writeBuffer()))
+    return String((await DocFile.create({
+      orgId, docType: 'store_operations', docNumber: name, docDate: '2026-07-24', originalName: `storeOperations_${name}.xlsx`, currentPath: path, currentChecksum: name,
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', size: 1, uploadedBy: (await User.findOne({ username: 'iwc-admin' }).lean() as any)._id,
+    } as any))._id)
+  }
+  const reconcile = async (who: string, id: string, query = '') => settled('files', who, await call('POST', `/files/${id}/reconcile${query}`, who))
+  const article = async (name: string) => String((await createTestProduct(orgId as any, { name, sku: name, purchasePrice: 0 } as any) as any)._id)
+
+  for (const [what, row, key] of [['nobody states', [2, 0, 0], 'only a role that sees costs'], ['is said to be 0', [2, 0.9, 0], 'only a role that sees costs']] as const) {
+    it(`goods whose cost ${what} are refused to a role without costs before anything is booked, and booked by one with costs`, async () => {
+      const [known, open] = [`Със цена ${what}`, `Без цена ${what}`]
+      const ids = [await article(known), await article(open)]
+      const id = await stored(`20260724_${what.length}`, [[known, 4, 1.5, 6], [open, ...row]])
+      const before = await StockMovement.countDocuments({ orgId })
+      const preview = await reconcile('keeper', id)
+      expect(preview.refused).toBeUndefined()
+      expect(preview.deltas).toHaveLength(2)
+      expect(preview.warnings.join()).toContain(key)
+      for (const query of ['?execute=true', '?execute=true&force=true']) {
+        const r = await reconcile('keeper', id, query)
+        expect(r).toMatchObject({ executed: false, code: 'cost_unknown', refused: 'no_cost' })
+        expect(r.reference).toBeTruthy()
+        expect({ deltas: r.deltas, warnings: r.warnings }).toEqual({ deltas: preview.deltas, warnings: preview.warnings })
+      }
+      expect(await StockMovement.countDocuments({ orgId })).toBe(before)
+      expect(await StockLevel.countDocuments({ orgId, productId: { $in: ids } })).toBe(0)
+      expect((await DocFile.findById(id).lean() as any).status).not.toBe('committed')
+      const booked = await reconcile('admin', id, '?execute=true')
+      expect(booked).toMatchObject({ executed: true, verified: true })
+      expect(booked.refused).toBeUndefined()
+      const m: any = await StockMovement.findOne({ orgId, movementNumber: booked.bookedNow[0] }).lean()
+      expect(m.lines.map((l: any) => [String(l.productId), l.unitCost])).toEqual([[ids[0], 1.5], [ids[1], 0]])
+    })
+  }
+
+  it('a role without costs books what has a cost, and what goes out at none', async () => {
+    const ids = [await article('Идва със цена'), await article('Излиза без цена')]
+    const id = await stored('20260724_9', [['Идва със цена', 4, 1.5, 6], ['Излиза без цена', -2, 0, 0]])
+    const r = await reconcile('keeper', id, '?execute=true')
+    expect(r).toMatchObject({ executed: true, verified: true })
+    const lines = (await StockMovement.find({ orgId, movementNumber: { $in: r.bookedNow } }).sort({ movementNumber: 1 }).lean() as any[]).flatMap(m => m.lines.map((l: any) => [m.type, String(l.productId), l.quantity, l.unitCost]))
+    expect(lines).toEqual([['receipt', ids[0], 4, 1.5], ['adjustment', ids[1], 2, 0]])
   })
 })
 

@@ -48,16 +48,21 @@ export function fiscalInFlight(): number {
 
 /** {@link fiscalInFlight} at `now` (`performance.now()`'s clock): the tests' clock. */
 export function fiscalInFlightAt(now: number): number {
-  let n = 0
+  return fiscalRunningMs(now).length
+}
+
+/** How long each of them has run (#1283: the API's word on what is still at work). */
+export function fiscalRunningMs(now = clockMs()): number[] {
+  const ms: number[] = []
   for (const [id, started] of running) {
     if (now - started < FISCAL_OPERATION_MAX_MS) {
-      n++
+      ms.push(Math.max(0, now - started))
     } else {
       running.delete(id)
       logger.warn({ runningMs: Math.round(now - started) }, 'A fiscal operation has run past the longest one can take: no longer counted in flight')
     }
   }
-  return n
+  return ms
 }
 
 /** Run `run` as one fiscal operation: counted from its start until it settles, either way. */

@@ -441,7 +441,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const refused = await booksRefusal(orgId, user!, [id], { kind: 'reconcile' }); if (refused) return status(403, refused)
       const task = await startJob(orgId, user!.id, 'files-reconcile', { docFileId: id, execute, force })
       void (async () => {
-        try { await completeJob(task.id, await reconcileDocFile(orgId, user!.id, id, { execute, force })) }
+        try { await completeJob(task.id, await reconcileDocFile(orgId, user!, id, { execute, force })) }
         catch (e: any) { await failJob(task.id, String(e?.message || e)) }
       })()
       return { taskId: task.id }

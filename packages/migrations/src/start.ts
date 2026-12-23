@@ -88,6 +88,8 @@ let besideAgain: (() => Promise<RunResult>) | null = null
 let owedAfterRelease: StartOptions | null = null
 /** That run, when a release with nothing held started it: what `releaseSettled` awaits too. */
 let following: Promise<void> | null = null
+/** #1283: when the release under way began, on a clock that never moves back; null when none runs. */
+let releaseBegan: number | null = null
 
 /** Runs what follows the release, once: said when it fails, never thrown. */
 async function afterReleaseOnce(): Promise<void> {
@@ -194,10 +196,14 @@ export function releaseHeld(): ReleaseAnswer {
   if (releasing) return { released: false, releasing: true, held }
   if (!waiting) {
     // Nothing was held, but the start was told it is not settled: what follows the release runs all the same, once.
-    if (owedAfterRelease) following = afterReleaseOnce()
+    if (owedAfterRelease) {
+      releaseBegan = performance.now()
+      following = afterReleaseOnce().finally(() => { releaseBegan = null })
+    }
     return { released: true, releasing: false, held }
   }
   const w = waiting
+  releaseBegan = performance.now()
   releasing = (async () => {
     try {
       const result = await w.run()
@@ -217,6 +223,7 @@ export function releaseHeld(): ReleaseAnswer {
       w.o.warn(`Migrations: the contract steps held while the update was watched could not run yet, and are tried again: ${e?.message ?? e}`)
     } finally {
       releasing = null
+      releaseBegan = null
     }
   })()
   return { released: false, releasing: true, held }
@@ -252,6 +259,11 @@ export async function finishMarkedSteps(o: { db: Db; migrations?: Migration[] })
  */
 export async function besideNow(o: { db: Db; env: Record<string, string | undefined>; migrations?: Migration[] }): Promise<{ run: string[]; held: string[]; waiting: string[] }> {
   return besidePlan({ db: o.db, migrations: o.migrations, failedVersions: startModeFromEnv(o.env).failedVersions })
+}
+
+/** #1283: how long the release under way has run, what follows it included, or null: the API's word on what is at work. */
+export function releaseRunningMs(now = performance.now()): number | null {
+  return releaseBegan === null ? null : Math.max(0, now - releaseBegan)
 }
 
 /** The release under way, if any: what a test awaits. */
