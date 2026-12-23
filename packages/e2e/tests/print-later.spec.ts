@@ -94,6 +94,9 @@ for (const [size, viewport] of [['desktop', { width: 1366, height: 850 }], ['pho
     const title = asked.locator('.v-card-title')
     expect(await title.evaluate((e: HTMLElement) => e.scrollWidth <= e.clientWidth + 1)).toBe(true)
     await page.waitForTimeout(400)
+    const card = (await asked.locator('.v-card').boundingBox())!
+    const go = (await page.getByTestId('leave-cart-go').boundingBox())!
+    expect([go.x >= card.x, go.x + go.width <= card.x + card.width + 1]).toEqual([true, true])
     await shot(page, `leave-${size}`)
     await page.getByTestId('leave-cart-stay').click()
   })

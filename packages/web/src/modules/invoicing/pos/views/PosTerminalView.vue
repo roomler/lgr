@@ -208,8 +208,8 @@
       <v-card>
         <v-card-title class="text-wrap">{{ leaveWords.title }}</v-card-title>
         <v-card-text>{{ leaveWords.body }}</v-card-text>
-        <v-card-actions>
-          <v-spacer />
+        <!-- Wraps on a phone, where the two do not fit side by side. -->
+        <v-card-actions class="flex-wrap justify-end">
           <v-btn v-if="!selling" data-testid="leave-cart-go" @click="answerLeave(true)">{{ $t('pos.leaveCart.leave') }}</v-btn>
           <v-btn color="primary" variant="flat" data-testid="leave-cart-stay" @click="answerLeave(false)">{{ $t('pos.leaveCart.stay') }}</v-btn>
         </v-card-actions>
