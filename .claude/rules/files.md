@@ -108,7 +108,20 @@ auto-detected from the header when omitted and echoed back in the response. Two 
 `draft-goods-receipt` (Кол / Цена / Цена 1..N columns + the КОРЕКЦИЯ signed variant) and
 `draft-stock-note`. `validateExtraction(ext, profile)` is kind-aware — stock notes get
 number/date/quantity checks instead of the VAT/totals ones. ⚠ The sidecar image must be
-rebuilt for the new skills: `./scripts/deploy-prod.sh --ocr`.
+rebuilt for the new skills: `./scripts/deploy-prod.sh --ocr`. ⚠ The same for a change of the reader
+(`extract.ts`, `scan-rules.ts`): a master has it with its next release, the cloud only with that image (#1529).
+
+⚠ **A scan's ruled lines go before tesseract reads it, a figure's ink never** (`scan-rules.ts`, #1529). A 1 taken for
+the side of a box made 1240.50 into 240.50: a wrong amount that looks right. Prove a change there on ink
+(`unit/scan-rules.test.ts` draws text and rules as two layers), not on what tesseract reads of a few pages. What
+it leaves as it is, on purpose: an underline and any line that belongs to no table, a line through figures
+(a price struck out must not read as a price) with the table it is joined to, a table in which the tops of a row's figures touch
+the rule above them or hang into it (a 7 without its bar is a 1: 7.00 x 10.00 = 70.00 read as 1.00 x 10.00 = 10.00; how deep they hang
+cannot be told), a table in which a stroke may be a letter or a side (its row as tight as
+its figures), a line one pixel thick on a soft scan. Known limits: a rule that is broken or
+fades out along its way goes only where it is dark enough, so such a table may stay half ruled and read worse than before (of 220
+such pages 7 lost more than three amounts, one of them 35; together they read better); figures that stand IN the rule below them lose their feet; one old-style 6 or 8 among many low
+figures (Georgia, Corbel, Candara, Constantia) may lose its top. A scan can still hold a wrong figure: the person checks the draft.
 
 ⚠ **An imported line's `lineTotal` is GROSS** (2026-11-23, #598): `map-invoice.ts` stores the paper's net
 line value plus its VAT, as every document LGR makes stores it; the net is `lineTotal − taxAmount`.

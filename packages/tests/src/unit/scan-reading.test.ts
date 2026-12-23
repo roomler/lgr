@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { NAME_TOLERANCE, PRINTED, differencesFromTheCloud, nameDifferences, numbersOf, scanDifferences } from '../helpers/scan-reading.js'
+import { MISREAD_ELSEWHERE, NAME_TOLERANCE, PRINTED, PRINTED_GRID, SCANS, differencesFromTheCloud, nameDifferences, numbersOf, scanDifferences } from '../helpers/scan-reading.js'
 
 /**
  * FR-20 B33: the rule a scan's reading is held to must not hide a wrong amount. Each kind of wrong
@@ -17,23 +17,31 @@ const CLOUD = fixture('invoice-scan-no-rules.txt')
 const unseen = (changed: string[]) => changed.filter(t => !scanDifferences(PRINTED, t).length)
 
 describe('what the reader makes of a scan', () => {
-  // What the cloud misreads on its best page, whole: every price, quantity, code and total is right.
-  it('invoice-scan-no-rules: every fact but two figures, the 8 of an M8 and the 3 of the third row', () => {
-    expect(scanDifferences(PRINTED, CLOUD)).toEqual([
-      'line 2 numbers in the name: 934 8 2 is read as 934 2',
-      'number 19 of the page, 8, is not read',
-      'number 24 of the page, 3, is not read',
-    ])
-  })
-
-  // ⚠ The cloud's own readings, and no better on Windows: `tesseract --psm 6` reads no line of a ruled
-  // table, however clean the scan. The day one of these is read, hold its table on every platform too.
-  for (const name of ['invoice-scan-clean', 'invoice-scan']) {
-    it(`${name}: everything but the lines of its ruled table`, () => {
-      expect(scanDifferences(PRINTED, fixture(`${name}.txt`), { withoutTable: true })).toEqual([])
-      expect(scanDifferences(PRINTED, fixture(`${name}.txt`))).toContain('lines: 3 is read as 0')
+  // All that the cloud misreads, page by page, with ruled lines (#1529) and without: the 8 of an "M8", a row's own
+  // number, the per cent sign as "0", and a "4" before a name where the paper is blank. ⚠ Never a code, a quantity, a price or a total.
+  const MISREAD: Record<string, string[]> = {
+    'invoice-scan-no-rules': ['line 2 numbers in the name: 934 8 2 is read as 934 2', 'number 19 of the page, 8, is not read', 'number 24 of the page, 3, is not read'],
+    'invoice-scan-clean': ['line 2 numbers in the name: 934 8 2 is read as 934 2', 'number 19 of the page, 8, is not read', 'number 24 of the page, 3, is not read'],
+    'invoice-scan': ['line 2 numbers in the name: 934 8 2 is read as 934 2', 'number 19 of the page, 8, is not read', '0 is read after number 33 of the page, and is not on it'],
+    'invoice-scan-grid': [],
+    'invoice-scan-lines': ['line 4 numbers in the name: 48 is read as 4 48', '4 is read after number 27 of the page, and is not on it'],
+  }
+  for (const [name, paper] of Object.entries(SCANS)) {
+    it(`${name}: every fact but ${MISREAD[name].length ? 'the listed ones' : 'none'}`, () => {
+      expect(scanDifferences(paper, fixture(`${name}.txt`))).toEqual(MISREAD[name])
     })
   }
+
+  it('no misreading that is let pass, here or elsewhere, is of a code, a quantity, a price, a total, a number or an ЕИК', () => {
+    const amount = /^(number|net|vat|gross|lines|(supplier|customer) ЕИК|line \d+ (code|quantity|unitPrice|total|unit)): /
+    expect(scanDifferences(PRINTED, '').filter(d => amount.test(d)).length).toBe(7)
+    expect([...Object.values(MISREAD), ...Object.values(MISREAD_ELSEWHERE)].flat().filter(d => amount.test(d))).toEqual([])
+    // A page number lost is a row's own, a size in a name, never one of the figures above.
+    const own = Object.entries({ ...SCANS }).flatMap(([name, p]) => [...MISREAD[name], ...(MISREAD_ELSEWHERE[name] ?? [])]
+      .flatMap(d => /^number \d+ of the page, (.+), is not read$/.exec(d)?.[1] ?? [])
+      .filter(n => p.lines.some(l => [l.code, l.quantity, l.unitPrice, l.total].includes(n)) || [p.number, p.date, p.due, p.net, p.vat, p.gross].includes(n)))
+    expect(own).toEqual([])
+  })
 })
 
 describe('what a scan is held to', () => {
@@ -65,6 +73,16 @@ describe('what a scan is held to', () => {
     const credit = { ...PRINTED, gross: '-120.00', numbers: numbersOf(RIGHT.replace('120.00', '-120.00')) }
     expect(scanDifferences(credit, RIGHT.replace('120.00', '-120.00'))).toEqual([])
     expect(scanDifferences(credit, RIGHT)).toContain('gross: -120.00 is read as 120.00')
+  })
+
+  it('sees a dash of a code and a decimal comma that are lost or read as another sign', () => {
+    const right = fixture('invoice-scan-grid.txt')
+    expect(scanDifferences(PRINTED_GRID, right)).toEqual([])
+    const signs = [...right.matchAll(/(?<=\d)[-,](?=\d)/g)].map(m => m.index!)
+    expect(signs.length).toBeGreaterThan(24)
+    for (const by of ['', '.', ' ', '—']) {
+      expect(signs.map(i => right.slice(0, i) + by + right.slice(i + 1)).filter(t => !scanDifferences(PRINTED_GRID, t).length)).toEqual([])
+    }
   })
 
   it('sees a line that is lost, twice or out of its place, and a unit that is another', () => {
