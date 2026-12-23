@@ -1058,13 +1058,19 @@ describe('a receipt is dated as it prints', () => {
       return sent
     }
     /**
-     * #1583: with no number on record the door refuses the storno before it writes one, and names where the number goes. A
-     * number with no digits in it, which old sales have, still gets as far as the driver, and that one refuses it.
+     * #1583: with no number on record, or the word "unknown" that old sales have, the door refuses the storno before it writes
+     * one. The driver stands behind it: here the door reads a number, and the driver is handed the word.
      */
     async function refusedAtTheDoor(w: TillWorld, id: string) {
-      expect(await w.storno(id)).toMatchObject({ status: 409, json: { code: 'sale_number_missing' } })
+      for (const number of [null, 'unknown']) {
+        await Invoice.updateOne({ _id: id }, { $set: { 'register.fiscalReceiptNumber': number } })
+        expect(await w.storno(id)).toMatchObject({ status: 409, json: { code: 'sale_number_missing' } })
+      }
       expect(await Invoice.countDocuments({ type: 'cash_storno', orgId: w.oid })).toBe(0)
-      await Invoice.updateOne({ _id: id }, { $set: { 'register.fiscalReceiptNumber': 'unknown' } })
+      await Invoice.updateOne({ _id: id }, { $set: { 'register.fiscalReceiptNumber': '7' } })
+      const driver: any = getPrinter(w.deviceId)
+      const print = driver.printStornoReceipt.bind(driver)
+      driver.printStornoReceipt = (...[code, name, unp, , ...rest]: any[]) => print(code, name, unp, 'unknown', ...rest)
     }
 
     it('a storno of a sale with no number to cite: failed, nothing maybe printed, and a healthy device stays healthy', async () => {
