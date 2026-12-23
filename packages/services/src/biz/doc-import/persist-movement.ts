@@ -12,7 +12,7 @@
  * The movement is created `draft` and immediately confirmed — confirming is the only step
  * that writes stock.
  */
-import { Product, ProductCategory, StockMovement } from 'db/models'
+import { Org, Product, ProductCategory, StockMovement } from 'db/models'
 import { getRepos } from '../../context.js'
 import { confirmMovement } from '../warehouse.service.js'
 import { createNumberedMovement } from '../movement-number.js'
@@ -90,6 +90,9 @@ export async function createMissingProducts(
 
   const categoryName = opts.categoryName || DEFAULT_CATEGORY
   const category: any = await ProductCategory.findOne({ orgId, name: categoryName } as any).lean()
+  // Its prices are the org's money, as those of an article made in a form (`quick-product.service`, #1587).
+  const org = await Org.findById(orgId, { 'settings.baseCurrency': 1 }).lean()
+  const currency = org?.settings?.baseCurrency || 'EUR'
 
   const out: CreatedProduct[] = []
 
@@ -129,9 +132,9 @@ export async function createMissingProducts(
       continue
     }
 
-    // The next SKU of the org's series. The import's own defaults (its currency and VAT) are unchanged by the extraction.
+    // The next SKU of the org's series. The import's own default VAT is unchanged by the extraction.
     const created: any = await createWithNextSku(orgId, sku => Product.create(newProductDoc(orgId, d, {
-      sku, categoryName, categoryId: category?._id, currency: 'BGN', taxRate: 20,
+      sku, categoryName, categoryId: category?._id, currency, taxRate: 20,
     })))
     out.push({ productId: String(created._id), sku: created.sku, name: d.name, created: true, requestedName: d.name })
   }

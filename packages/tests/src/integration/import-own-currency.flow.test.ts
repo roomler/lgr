@@ -1,9 +1,10 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
-import { Invoice, Journal } from 'db/models'
+import { Invoice, Journal, Product } from 'db/models'
 import { createInvoiceJournalEntry, createPaymentJournalEntry } from 'services/biz/auto-journal.service'
 import { commitDocuments } from 'services/biz/doc-import/commit'
 import { mapCashSaleExport } from 'services/biz/doc-import/map-cash-sale'
 import { mapInvoiceExtraction } from 'services/biz/doc-import/map-invoice'
+import { createMissingProducts } from 'services/biz/doc-import/persist-movement'
 import { preselectedDocs } from 'ui-shared/composables/useDocImport'
 import { warningKey } from 'ui-shared/composables/docWarningText'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
@@ -74,6 +75,17 @@ describe('the currency of an imported document (#1587)', () => {
       const s = await shop(base)
       const { mapped } = await mapCashSaleExport(s.orgId, { rows: [{ name: 'Болт', qty: 2, value: 10 }] }, { date: '2026-12-10', warehouseId: s.warehouseId })
       expect([base, mapped.currency, mapped.exchangeRate]).toEqual([base, 'EUR', rate])
+    }
+  })
+
+  it('an article a stock note creates is priced in the org\'s currency; one that is there keeps its own', async () => {
+    for (const base of ['EUR', 'BGN']) {
+      const s = await shop(base), other = base === 'EUR' ? 'BGN' : 'EUR'
+      await Product.updateOne({ orgId: s.orgId, name: 'Болт' }, { $set: { currency: other } })
+      const made = await createMissingProducts(s.orgId, ['Гайка', 'Болт'].map(name => ({ name, unit: 'бр', cost: 2, selling: 3, tiers: {} })) as any)
+      expect(made.map(m => m.created)).toEqual([true, false])
+      const stored: any[] = await Product.find({ orgId: s.orgId }).sort({ name: -1 }).lean()
+      expect(stored.map(p => [p.name, p.currency])).toEqual([['Гайка', base], ['Болт', other]])
     }
   })
 

@@ -12,6 +12,7 @@ import {
 } from './product-groups.js'
 import { learnWithPartition, type PartitionCounts, type PartitionLearning } from './product-group-partition.js'
 import { ANALYTIC_ROOTS, DOC_TYPES } from './registry.js'
+import { documentRate } from '../cash-register/mapping.js'
 
 /**
  * FR-25 R3, slice 1: learns the product → accounting group map of one org from its own books and its
@@ -179,6 +180,7 @@ interface InvoiceRow {
   invoiceNumber?: string
   type: string
   issueDate: Date
+  currency?: string
   exchangeRate?: number
   roundsLines?: boolean
   tags?: string[]
@@ -335,17 +337,19 @@ export async function loadLearning(orgId: string, opts: Pick<LearnOptions, 'from
 /**
  * Every document coverage reads in the period, as it reads it: the outgoing invoices, notes and till sales that are
  * documents, and of each line its product (none when the org does not hold it), whether it is a service, and its NET
- * value in the base currency. ⚠ `lineAmounts(…).taxable × rate`, never `lineTotal`: that is gross on a cash sale.
+ * value in the base currency (`documentRate`: the rate counts only where the currencies differ, #1587).
+ * ⚠ `lineAmounts(…).taxable × rate`, never `lineTotal`: that is gross on a cash sale.
  */
 export async function eachSalesDocument(org: mongoose.Types.ObjectId, period: LearnPeriod, products: ProductIndex, each: (doc: CoverageDocument) => void): Promise<void> {
   const inPeriod = inPeriodOf(period)
+  const base = (await Org.findById(org, { 'settings.baseCurrency': 1 }).lean())?.settings?.baseCurrency
   const cursor = Invoice.find({
     orgId: org, direction: 'outgoing', type: { $in: [...SALES_DOCUMENT_TYPES, ...TILL_TYPES] }, status: { $nin: NOT_A_DOCUMENT }, issueDate: rangeOf(period.from, period.to, 1),
-  }).select('type issueDate exchangeRate roundsLines lines.productId lines.quantity lines.unitPrice lines.discount').lean<InvoiceRow[]>().cursor()
+  }).select('type issueDate currency exchangeRate roundsLines lines.productId lines.quantity lines.unitPrice lines.discount').lean<InvoiceRow[]>().cursor()
   for await (const d of cursor) {
     const day = sofiaDay(d.issueDate)
     if (!inPeriod(day)) continue
-    const rate = Number(d.exchangeRate) || 1
+    const rate = documentRate(d, base)
     each({
       kind: TILL_TYPES.includes(d.type) ? 'till' : 'invoices',
       day,
