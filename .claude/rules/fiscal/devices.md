@@ -384,6 +384,14 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   port. Under a command the page fails it with `Serial line error: …` and the driver asks again only `STATE_READS`
   (`eltrade-transport.ts`: 4Ah, 5Ah, 61h, 3Eh, 71h). Never add a command that prints, sells, moves cash or sets: after
   a power cycle the device may not know the SEQ, so a repeat can be a second receipt.
+  On Windows Chromium says a break only when it starts a read, so the page can meet a plain silence instead: the next rule.
+- ⚠ **After a silence an Eltrade command that prints is asked about, never sent again** (#1525). The protocol has the
+  device replay its last answer to a repeated SEQ, and does not say that it keeps the SEQ when its power goes: a line, a
+  payment, a slip or a Z sent again to a printer that was off and on ran twice. What goes out instead is a status read
+  UNDER THE COMMAND'S SEQ (`eltrade.ts#transact`): the device replays the lost answer, or answers the status and so knows
+  no such SEQ, and `eltrade-ran.ts` decides by what it holds. ⚠ Never put another question before that one: any other SEQ
+  makes it forget. ⚠ `unclear` fails as a silence does and is never sent again or taken for done. A new command that
+  prints goes in `PRINTS` there. Only a NAK is answered with the frame itself: it says that the frame was not taken.
 - ⚠ **A close of ours is recorded by the socket's own close event, which Bun fires INSIDE `ws.close()`** (#1520):
   whoever needs the record written awaits `handleClose`, which gives a second caller the first one's promise. The stop
   marks each device lost, then frees its presence row, then closes. A stand-in socket fires no such event: a test of a

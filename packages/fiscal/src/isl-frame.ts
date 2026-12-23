@@ -9,7 +9,8 @@
  * LEN  = 20h + number of bytes after <01> up to and including <05>  (4 + data length)
  * SEQ  = 20h–7Fh. The device echoes it, and when it receives the SAME SEQ twice in a row it
  *        does NOT execute the command again — it replays its last answer. That rule is what
- *        makes a retransmit after a lost answer safe, and it is also a trap: a fresh session
+ *        makes a retransmit after a lost answer safe while the device keeps its power (#1525,
+ *        `eltrade-ran.ts`), and it is also a trap: a fresh session
  *        whose first SEQ happens to equal the last one the device saw gets a stale replay.
  * CMD  = the command code as-is (no offset).
  * BCC  = 16-bit sum of the bytes after <01> up to and including <05>, sent as four nibbles,

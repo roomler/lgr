@@ -299,3 +299,17 @@ from the paper:
 
 Still owed, and only the paper can show it: where the 36h text and a name's second line land on the slip, and
 the slip's printed number against 71h (step 6 of the checklist).
+
+### What a device can show without a receipt (#1525)
+
+Three frames that print nothing, on any unit with no receipt open and nobody selling. They say what a printer keeps when
+its power goes, which the protocol leaves open:
+
+1. 3Eh (the clock) under a SEQ, then 4Ah (the status) under the SAME SEQ. An answer that carries 3Eh: a repeated SEQ is
+   replayed whatever the command. One that carries 4Ah: this firmware compares the command too.
+2. 3Eh under a SEQ, the printer off and on, then 4Ah under the same SEQ, counting the seconds until it answers. 3Eh: the
+   SEQ outlives the power. 4Ah: it does not, as LGR assumes.
+3. 4Ch with `T`. The protocol answers `Open,Items,Amount,Tender`; a unit without it raises S0.1.
+
+Whether an open receipt outlives a power cut needs a receipt. A service receipt (26h, 2Ah, off and on, 4Ah, 27h) shows it
+with no fiscal one, best on a unit that is not fiscalized.

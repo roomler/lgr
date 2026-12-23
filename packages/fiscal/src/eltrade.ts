@@ -61,64 +61,12 @@ import {
 } from './zoned-time.js'
 import { logger } from 'services/logger'
 import { goesOutAgain, isFatalTransportError, unanswered } from './eltrade-transport.js'
+import { ELTRADE_CMD, cmdLabel } from './eltrade-commands.js'
+import { UNCLEAR_HINT, hasRun, printsOnce, type Proof } from './eltrade-ran.js'
 import { stagedPrint } from './print-stage.js'
 import type { AbandonOutcome } from 'services/biz/cash-register/print-verdict'
 
-export const ELTRADE_CMD = {
-  OPEN_NON_FISCAL: 0x26,
-  CLOSE_NON_FISCAL: 0x27,
-  PRINT_NON_FISCAL_TEXT: 0x2A,
-  SALE: 0x31,
-  SUBTOTAL: 0x33,
-  TOTAL: 0x35,
-  PRINT_FISCAL_TEXT: 0x36,
-  CLOSE_FISCAL: 0x38,
-  CANCEL_FISCAL: 0x3C,
-  SET_DATE_TIME: 0x3D,
-  GET_DATE_TIME: 0x3E,
-  DAILY_REPORT: 0x45,
-  SERVICE_CASH: 0x46,
-  DETAILED_FM_REPORT_BY_NUMBER: 0x49,
-  GET_STATUS: 0x4A,
-  SHORT_FM_REPORT_BY_DATE: 0x4F,
-  PAYMENT_NAME: 0x55,
-  DIAGNOSTIC_INFO: 0x5A,
-  DETAILED_FM_REPORT_BY_DATE: 0x5E,
-  SHORT_FM_REPORT_BY_NUMBER: 0x5F,
-  GET_TAX_RATES: 0x61,
-  SET_OPERATOR: 0x66,
-  LAST_DOCUMENT_NUMBER: 0x71,
-  OPEN_FISCAL: 0x90,
-} as const
-
-const COMMAND_NAME: Record<number, string> = {
-  0x26: 'open non-fiscal receipt',
-  0x27: 'close non-fiscal receipt',
-  0x2A: 'print non-fiscal text',
-  0x31: 'register sale',
-  0x33: 'subtotal',
-  0x35: 'payment',
-  0x36: 'print fiscal text',
-  0x38: 'close fiscal receipt',
-  0x3C: 'cancel fiscal receipt',
-  0x3D: 'set date/time',
-  0x3E: 'read date/time',
-  0x45: 'daily report',
-  0x46: 'service cash',
-  0x49: 'detailed FM report by number',
-  0x4A: 'read status',
-  0x4F: 'short FM report by date',
-  0x55: 'payment type name',
-  0x5A: 'read diagnostic info',
-  0x5E: 'detailed FM report by date',
-  0x5F: 'short FM report by number',
-  0x61: 'read tax rates',
-  0x66: 'set operator',
-  0x71: 'read last document number',
-  0x90: 'open fiscal receipt',
-}
-
-const cmdLabel = (cmd: number) => `"${COMMAND_NAME[cmd] ?? 'command'}" (${cmd.toString(16).toUpperCase()}h)`
+export { ELTRADE_CMD }
 
 /**
  * Payment codes of command 35h. Cash on delivery goes in the reserve slot 'R', which the device
@@ -176,7 +124,7 @@ const TIMEOUT_MS = {
 
 /** 46h's read: opening a session asks it, and a device gone silent must not hold that up for minutes. */
 const SERVICE_CASH_READ_MS = 5_000
-/** A retransmit reuses the SEQ, so the device replays rather than re-executes. */
+/** A command that prints is asked about, never sent again, after a silence (`eltrade-ran.ts`, #1525). */
 const MAX_ATTEMPTS = 3
 /** The longest a report can take once it has the device's turn: its status read and itself, each with its retransmits. */
 export const REPORT_MAX_MS = (TIMEOUT_MS.standard + TIMEOUT_MS.report) * MAX_ATTEMPTS
@@ -437,6 +385,8 @@ interface RequestOptions {
   timeoutMs?: number
   /** Appended to a rejection message. */
   hint?: string
+  /** What tells whether it was carried out, should its answer be lost. */
+  proof?: Proof
 }
 
 interface Reply {
@@ -451,7 +401,11 @@ interface ReceiptState {
   remaining: number | null
   /** Result code of the last 35h answer. */
   lastPaidCode: string | null
+  /** What the device took so far. */
+  paid: number
 }
+
+const newReceipt = (): ReceiptState => ({ expected: 0, remaining: null, lastPaidCode: null, paid: 0 })
 
 export class EltradeFiscalPrinter implements IFiscalPrinter {
   private readonly exchangeFn: EltradeExchange
@@ -476,6 +430,8 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
   private textReceipt = false
   private diagnostics: EltradeDiagnostics | null = null
   private taxRates: (number | null)[] | null = null
+  /** 46h's registers, while nothing else was sent since they were read. */
+  private registers: ServiceCashTotals | null = null
   /** Status carried by the most recent answer. */
   lastStatus: EltradeStatus | null = null
 
@@ -572,12 +528,21 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
     let frame = Buffer.from(buildIslFrame(seqByte, cmd, payload))
     let replays = 0
     let problem = ''
+    const before = this.lastStatus
+    if (cmd !== ELTRADE_CMD.SERVICE_CASH) this.registers = null
+    // It went out, prints, and nothing came back: what goes out now is a question under its SEQ (`eltrade-ran.ts`).
+    let asking = false
+    const lost = () => {
+      if (asking || !printsOnce(cmd, data)) return
+      asking = true
+      frame = Buffer.from(buildIslFrame(seqByte, ELTRADE_CMD.GET_STATUS, encodeCp1251('X')))
+    }
 
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       logger.info({ deviceId: this.deviceId, cmd: cmdLabel(cmd), data, frame: toHex(frame), attempt }, 'Eltrade command SENT')
       let raw: Uint8Array
       try {
-        raw = new Uint8Array(await this.exchangeFn(frame, { protocol: 'isl', timeoutMs }))
+        raw = new Uint8Array(await this.exchangeFn(frame, { protocol: 'isl', timeoutMs: asking ? TIMEOUT_MS.standard : timeoutMs }))
       } catch (e: any) {
         const message = String(e?.message || e)
         if (isFatalTransportError(message)) {
@@ -586,7 +551,8 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
         }
         problem = message
         logger.warn({ deviceId: this.deviceId, cmd: cmdLabel(cmd), attempt, error: message }, 'Eltrade exchange failed')
-        if (!(await goesOutAgain(message, cmd, attempt, MAX_ATTEMPTS))) break
+        if (!(await goesOutAgain(message, asking ? ELTRADE_CMD.GET_STATUS : cmd, attempt, MAX_ATTEMPTS))) break
+        lost()
         continue
       }
 
@@ -595,6 +561,19 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
       logger.info({ deviceId: this.deviceId, cmd: cmdLabel(cmd), response: toHex(raw.subarray(0, 96)), frames: parsed.frames.length, syn: parsed.syn, nak: parsed.nak }, 'Eltrade response received')
 
       if (answer) {
+        if (answer.cmd !== cmd && asking) {
+          const now = (this.lastStatus = decodeEltradeStatus(answer.status))
+          const ran = answer.cmd === ELTRADE_CMD.GET_STATUS
+            ? await hasRun({ cmd, data, before, now, proof: opts.proof, amount: parseDeviceAmount, ask: (c, d) => this.transact(c, d, { check: false }) })
+            : 'unclear'
+          logger.warn({ deviceId: this.deviceId, cmd: cmdLabel(cmd), ran }, 'Eltrade: asked what became of a command with no answer')
+          if (ran === 'unclear') {
+            const { kind, message } = unanswered(problem)
+            throw new EltradeError(`Eltrade ${cmdLabel(cmd)}: ${message} ${UNCLEAR_HINT}`, kind, cmd)
+          }
+          if (ran !== 'not') return { data: ran.ran, status: this.lastStatus }
+          asking = false
+        }
         if (answer.cmd !== cmd) {
           // A replay of the device's previous answer: our SEQ matched the last one it saw.
           if (++replays > 2) throw new EltradeError(`Eltrade ${cmdLabel(cmd)}: device keeps replaying an older answer`, 'protocol', cmd)
@@ -614,6 +593,8 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
         ? 'the device rejected the frame (NAK)'
         : `no valid answer (${raw.length ? toHex(raw.subarray(0, 32)) : 'nothing received'})`
       logger.warn({ deviceId: this.deviceId, cmd: cmdLabel(cmd), attempt, problem }, 'Eltrade: resending with the same SEQ')
+      // A NAK alone says that the frame was not taken. Anything else that is no answer says nothing.
+      if (!parsed.nak || parsed.syn) lost()
     }
 
     const { kind, message } = unanswered(problem)
@@ -872,7 +853,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
    * it must find a sale in progress, never an open receipt nobody owns (`report()`).
    */
   private async openReceipt(header: string, hint: string | undefined): Promise<void> {
-    this.receipt = { expected: 0, remaining: null, lastPaidCode: null }
+    this.receipt = newReceipt()
     try {
       await this.request(ELTRADE_CMD.OPEN_FISCAL, header, { prints: true, timeoutMs: TIMEOUT_MS.print, hint })
     } catch (e) {
@@ -904,13 +885,15 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
     if (quantity !== 1) rest += `*${formatQuantity(quantity)}`
     // LGR's discount is "percent off"; the device's is a signed adjustment (negative = discount).
     if (discount) rest += `,${(-discount).toFixed(2)}`
-    const sale = (text: string) => this.request(ELTRADE_CMD.SALE, text + rest, { prints: true, timeoutMs: TIMEOUT_MS.print })
+    const before = this.receipt?.expected ?? 0
+    const amount = round2(Number(price.toFixed(2)) * quantity)
+    const after = round2(before + amount - (discount ? round2((amount * discount) / 100) : 0))
+    const sale = (text: string) => this.request(ELTRADE_CMD.SALE, text + rest, { prints: true, timeoutMs: TIMEOUT_MS.print, proof: { kind: 'line', before, after } })
     // ⚠ A name's second line is the protocol's, and a fiscalized A3 took one (2026-12-06). A unit that refuses it took nothing, and takes the first alone.
     await sale(line2 ? `${line1}\n${line2}` : line1).catch((e: unknown) => (line2 && this.refusedText(e, name) ? sale(line1) : Promise.reject(e)))
 
-    const receipt = this.receipt ?? (this.receipt = { expected: 0, remaining: null, lastPaidCode: null })
-    const amount = round2(Number(price.toFixed(2)) * quantity)
-    receipt.expected = round2(receipt.expected + amount - (discount ? round2((amount * discount) / 100) : 0))
+    const receipt = this.receipt ?? (this.receipt = newReceipt())
+    receipt.expected = after
     // How the article really sold, under it. ⚠ Never worth the receipt: the line is taken, and only one unit has shown it takes 36h.
     if (note) await this.printFiscalText(note).catch((e: unknown) => { if (!this.refusedText(e, note)) throw e })
   }
@@ -966,7 +949,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
 
   async printPayment(type: FiscalPaymentType, amount: number): Promise<void> {
     const mode = paymentCode(PAYMENT_MODE, type, 'Eltrade')
-    const receipt = this.receipt ?? (this.receipt = { expected: 0, remaining: null, lastPaidCode: null })
+    const receipt = this.receipt ?? (this.receipt = newReceipt())
     // ⚠ The ANSWER code 'R' (paid in full), not the payment slot 'R' (reserve) of the same letter.
     if (receipt.lastPaidCode === 'R') {
       // The device already reports the receipt as paid — e.g. its total came out a cent below
@@ -984,13 +967,16 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
       logger.info({ deviceId: this.deviceId, type }, 'Eltrade: nothing left to pay — payment skipped')
       return
     }
-    const { data } = await this.request(ELTRADE_CMD.TOTAL, `\t${mode}${tender.toFixed(2)}`, { prints: true, timeoutMs: TIMEOUT_MS.print })
+    const { data } = await this.request(ELTRADE_CMD.TOTAL, `\t${mode}${tender.toFixed(2)}`, {
+      prints: true, timeoutMs: TIMEOUT_MS.print, proof: { kind: 'payment', paid: receipt.paid, tender, due: receipt.remaining },
+    })
     this.applyPaidCode(receipt, data, tender)
   }
 
   private applyPaidCode(receipt: ReceiptState, answer: string, tender: number): void {
     const code = answer.trim().charAt(0).toUpperCase()
     receipt.lastPaidCode = code
+    if (!'FEI'.includes(code || 'F')) receipt.paid = round2(receipt.paid + tender)
     const before = receipt.remaining ?? receipt.expected
     switch (code) {
       case 'R': // paid in full (change, if any, is printed)
@@ -1018,7 +1004,9 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
       // LGR's total and the device's can differ by a rounding cent. The device will not close
       // an underpaid receipt, so let it settle its own remainder (Tab alone = rest in cash).
       logger.warn({ deviceId: this.deviceId, remaining: receipt.remaining }, 'Eltrade: receipt short by rounding after the last payment — settling the remainder in cash')
-      const { data } = await this.request(ELTRADE_CMD.TOTAL, '\t', { prints: true, timeoutMs: TIMEOUT_MS.print })
+      const { data } = await this.request(ELTRADE_CMD.TOTAL, '\t', {
+        prints: true, timeoutMs: TIMEOUT_MS.print, proof: { kind: 'payment', paid: receipt.paid, tender: receipt.remaining ?? 0, due: receipt.remaining ?? 0 },
+      })
       this.applyPaidCode(receipt, data, receipt.remaining ?? 0)
     }
     await this.request(ELTRADE_CMD.CLOSE_FISCAL, '', { prints: true, timeoutMs: TIMEOUT_MS.print })
@@ -1182,13 +1170,18 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
     return (await this.serviceCash('0', { timeoutMs: SERVICE_CASH_READ_MS })).totals
   }
 
-  /** 46h. Its retransmits are safe: a repeated SEQ is replayed, never executed again. */
+  /**
+   * 46h. ⚠ Never sent again after a silence: a device that lost its power forgets the SEQ, and would print a second slip.
+   * Its registers say whether it moved, if they were read just before it (`opening-float.ts` does). If not, it fails.
+   */
   async moveServiceCash(amount: number): Promise<ServiceCashMove> {
     const text = Number.isFinite(amount) ? round2(amount).toFixed(2) : ''
     if (!Number(text) || text.length > SERVICE_CASH_AMOUNT_MAX) {
       throw new EltradeError(`Invalid service cash amount ${amount}`, 'input', ELTRADE_CMD.SERVICE_CASH)
     }
-    const move = await this.serviceCash(text, { prints: true, timeoutMs: TIMEOUT_MS.print })
+    const move = await this.serviceCash(text, {
+      prints: true, timeoutMs: TIMEOUT_MS.print, proof: this.registers ? { kind: 'cash', ...this.registers, amount: Number(text) } : undefined,
+    })
     logger.info({ deviceId: this.deviceId, amount: text, ...move }, 'Eltrade service cash')
     return move
   }
@@ -1197,6 +1190,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
     const { data: answer } = await this.request(ELTRADE_CMD.SERVICE_CASH, data, opts)
     const move = parseServiceCashAnswer(answer)
     if (!move) throw new EltradeError(`Eltrade ${cmdLabel(ELTRADE_CMD.SERVICE_CASH)}: unexpected answer "${answer}"`, 'protocol', ELTRADE_CMD.SERVICE_CASH)
+    this.registers = move.totals
     return move
   }
 

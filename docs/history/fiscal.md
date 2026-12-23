@@ -1029,10 +1029,25 @@ invoice issued for a till sale, that sale's own). The door is `api/src/invoicing
   port. Under a command the page fails it with `Serial line error: …` and the driver asks again only `STATE_READS`
   (`eltrade-transport.ts`: 4Ah, 5Ah, 61h, 3Eh, 71h). Never add a command that prints, sells, moves cash or sets: after
   a power cycle the device may not know the SEQ, so a repeat can be a second receipt.
+  On Windows Chromium says a break only when it starts a read, so the page can meet a plain silence instead: the next rule.
   Found on 4 of a live shop's 259 till sales, each a morning's first, each `Eltrade "read status" (4Ah): Break received`:
   the driver did ask three times, but every time through the reader that had failed. LGR Desktop never had it: its Rust
   transport reads through `serialport`, which on Windows sets `fAbortOnError` off and raises no break. The till's red chip also
   opens the port again while its own tab still holds it, which used to fail with "already open".
+- ⚠ **After a silence an Eltrade command that prints is asked about, never sent again** (#1525). The protocol has the
+  device replay its last answer to a repeated SEQ, and does not say that it keeps the SEQ when its power goes: a line, a
+  payment, a slip or a Z sent again to a printer that was off and on ran twice. What goes out instead is a status read
+  UNDER THE COMMAND'S SEQ (`eltrade.ts#transact`): the device replays the lost answer, or answers the status and so knows
+  no such SEQ, and `eltrade-ran.ts` decides by what it holds. ⚠ Never put another question before that one: any other SEQ
+  makes it forget. ⚠ `unclear` fails as a silence does and is never sent again or taken for done. A new command that
+  prints goes in `PRINTS` there. Only a NAK is answered with the frame itself: it says that the frame was not taken.
+  Found by reading, in the review of #1524; no shop reported it. What tells: the open flags for an open or a close, 33h for
+  a line (the total with it or without it) and for a first payment (the protocol refuses 33h once one is taken), 4Ch for
+  a later one, 46h's registers for service cash, where they were read just before, and for a Z (still full: it never ran). A text line (36h) may
+  be missing from the paper and is not worth the receipt. An X, a fiscal-memory report and a line of a service receipt leave no mark, so they fail
+  where they used to be sent again. A healthy device sees the same frames as before; a lost answer still costs the
+  2.5 s silence and one short question. No device has been asked 4Ch, or whether it keeps a SEQ over a power cut:
+  the guide, section "What a device can show without a receipt".
 - ⚠ **A close of ours is recorded by the socket's own close event, which Bun fires INSIDE `ws.close()`** (#1520):
   whoever needs the record written awaits `handleClose`, which gives a second caller the first one's promise. The stop
   marks each device lost, then frees its presence row, then closes. A stand-in socket fires no such event: a test of a

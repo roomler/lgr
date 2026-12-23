@@ -13,6 +13,9 @@
  * ⚠ **This never sends or repeats a command.** A break while one is on the wire fails that command with
  * `SerialLineError`: its bytes have left, and only the driver on the server knows whether it was a question
  * (`eltrade-transport.ts`, `STATE_READS`) or something that may have printed.
+ *
+ * ⚠ On Windows Chromium says a break only when it starts a read, so one under a command can pass for a plain silence.
+ * The driver therefore never sends a printing command again after a silence either (`eltrade-ran.ts`, #1525).
  */
 
 export interface SerialPortLike {
