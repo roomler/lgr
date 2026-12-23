@@ -126,7 +126,7 @@ export async function updateDocument(req: UpdateRequest): Promise<unknown> {
   // invoice for a cash sale takes all of it from the sale, below.
   // #573: a cash sale's line amounts are the server's, as when it was made. An imported day keeps its file's.
   // FR-27.11.C.4: a role shown a redacted trail does not overwrite the stored one on a line it did not reprice.
-  if (Array.isArray(body.lines)) body.lines = keepUnstatedPrices(keepStoredTrails(grantOf(user), body.lines, existing.lines), existing.lines)
+  if (Array.isArray(body.lines)) body.lines = keepUnstatedPrices(keepStoredTrails(grantOf(user), body.lines, existing.lines) ?? [], existing.lines)
   if (existing.type === 'cash_sale' && body.lines && originOf(existing) !== 'import') {
     body.lines = body.lines.map((l: any) => ({ ...l, ...cashSaleLineAmounts(l, documentRoundsLines(existing)) }))
   }
