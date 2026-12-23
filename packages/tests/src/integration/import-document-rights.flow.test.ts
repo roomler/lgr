@@ -3,7 +3,7 @@ import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { ROLE_TEMPLATES, templateGrant, type CapabilityId } from 'config/access'
 import { config } from 'config'
-import { BackgroundTask, Contact, DocFile, Invoice, Role, StockMovement, User } from 'db/models'
+import { BackgroundTask, Contact, DocFile, Invoice, Org, Role, StockMovement, User } from 'db/models'
 import { tokenize } from 'services/biz/auth.service'
 import { itemRefusal, targetRefusal } from 'services/biz/doc-import/target-access'
 import type { ImportTarget } from 'services/biz/doc-import/types'
@@ -229,6 +229,44 @@ describe('convert asks by the draft an id names', () => {
 
   it('an id of nothing is not found, as before', async () => {
     expect((await convert('buyer', 'bill', ['64b0000000000000000000ff'])).json.results[0]).toMatchObject({ ok: false, error: 'not found' })
+  })
+})
+
+describe('the older door the import scripts use, /bills/import', () => {
+  /** What the reader makes of a text, said by a stand-in: `ours` is the supplier of a sale. */
+  async function drafted(who: string, supplier: string, customer: string) {
+    const [number, was] = [`70${seq++}`, config.ocr.serverUrl]
+    const party = (company_id: string) => ({ name: `Фирма ${company_id}`, company_id })
+    const reader = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => Response.json({
+      extraction: { document_number: number, issue_date: '2026-10-20', currency: 'EUR', supplier: party(supplier), customer: party(customer),
+        line_items: [{ description: 'Болт', quantity: 1, unit_price: 10, total: 10 }], net_total: 10, vat_total: 2, gross_total: 12 },
+      validation: { status: 'valid', checks: [] }, model: 'test', engine: 'test',
+    }) })
+    config.ocr.serverUrl = `http://127.0.0.1:${reader.port}`
+    try {
+      const { created } = await resultOf(await call('POST', '/bills/import/draft', who, { warehouseId, items: [{ fileId: '64b0000000000000000000aa', text: 'x' }] }))
+      return { said: created[0], saved: await Invoice.countDocuments({ orgId, reference: number }) }
+    } finally {
+      config.ocr.serverUrl = was
+      reader.stop(true)
+    }
+  }
+
+  it('a sale read from the text is not saved for who has purchases alone; a purchase is, and an administrator saves both', async () => {
+    const [ours, theirs] = ['123456786', '831826092']
+    await Org.updateOne({ _id: orgId }, { $set: { taxNumber: ours } })
+    const sale = await drafted('buyer', ours, theirs)
+    expect([sale.saved, sale.said.invoiceId, /is a sales document: importing one is not part of your role/.test(sale.said.error)]).toEqual([0, undefined, true])
+    expect(await drafted('buyer', theirs, ours)).toMatchObject({ saved: 1, said: { direction: 'incoming' } })
+    expect(await drafted('admin', ours, theirs)).toMatchObject({ saved: 1, said: { direction: 'outgoing' } })
+  })
+
+  it('a sales draft stays a draft, the purchase beside it is received', async () => {
+    const row = async (doc: Doc) => String((await createTestInvoice(orgId as any, contactId as any, { ...mapped(doc), status: 'draft', invoiceNumber: `DR-B-${seq}` } as any) as any)._id)
+    const [no, yes] = [await row(SALE), await row(BILL)]
+    const { json } = await call('POST', '/bills/import/convert', 'buyer', { invoiceIds: [no, yes], adjustStock: false })
+    expect(json.results).toMatchObject([{ invoiceId: no, ok: false, code: 'capability_required', refused: 'sales_invoice' }, { invoiceId: yes, ok: true }])
+    expect((await Invoice.findById(no).lean() as any).status).toBe('draft')
   })
 })
 
