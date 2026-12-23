@@ -40,6 +40,7 @@
 //!   runs, so a helper ended inside a watch takes it up again ([`mark_wake_due`]).
 
 use crate::install::{self, LastAttempt, Root, UpdateState};
+use crate::serving::Serving;
 use crate::supervisor::{Registrar, Supervisor};
 
 use crate::version;
@@ -431,17 +432,18 @@ pub fn apply_wake_due(state: Option<&UpdateState>, running: &str, pointer: &dyn 
 /// B47 mend (F6): the wake, spawned at the supervisor's own start (`main.rs`) on a versioned home
 /// whose helper a service manager runs, whatever the automatic updates' settings, the HTTPS client
 /// or the boot nonce: a way back is made and watched with none of them.
-pub fn spawn_wake(root: Option<Root>, running: String, data: PathBuf) -> Option<tokio::task::JoinHandle<()>> {
+pub fn spawn_wake(root: Option<Root>, serving: Arc<Serving>, data: PathBuf) -> Option<tokio::task::JoinHandle<()>> {
     let root = root.filter(|_| Elsewhere::here().is_none())?;
     // B47 mend 5 (F1): this run of the supervisor, as the helper records the one it judged.
     let own = install::SupervisorRun { pid: std::process::id(), started: Some(install::now_secs()) };
-    Some(tokio::spawn(wake_while_marked(root, running, data, own)))
+    Some(tokio::spawn(wake_while_marked(root, serving, data, own)))
 }
 
 /// B47: the loop of [`mark_wake_due`], for as long as the supervisor runs.
-async fn wake_while_marked(root: Root, running: String, data: PathBuf, own: install::SupervisorRun) {
+async fn wake_while_marked(root: Root, serving: Arc<Serving>, data: PathBuf, own: install::SupervisorRun) {
     let mut last: Option<Instant> = None;
     loop {
+        let running = serving.version();
         let state = UpdateState::load(&root).ok();
         let since_last = last.map(|t| t.elapsed());
         if mark_wake_due(state.as_ref(), &running, &own, since_last) || apply_wake_due(state.as_ref(), &running, &|| crate::pointer::service_version(&root), since_last) {
@@ -895,9 +897,8 @@ pub struct Updates {
     pub registrar: Arc<Registrar>,
     pub settings: Settings,
     pub egress: (u16, String),
-    pub running: String,
-    /// FR-20.50: the SUPTO version that runs (this build's).
-    pub supto: String,
+    /// Whose version is the one that runs, and its SUPTO version with it (FR-20.50): read at each look, never kept.
+    pub serving: Arc<Serving>,
     pub root: Option<Root>,
     deferrals_file: PathBuf,
     /// B47: [`KeptLine`]'s file.
@@ -907,10 +908,10 @@ pub struct Updates {
 }
 
 impl Updates {
-    pub fn new(registrar: Arc<Registrar>, settings: Settings, egress: (u16, String), running: String, root: Option<Root>) -> Self {
+    pub fn new(registrar: Arc<Registrar>, settings: Settings, egress: (u16, String), serving: Arc<Serving>, root: Option<Root>) -> Self {
         let deferrals_file = registrar.data.join("state").join("update-deferrals.json");
         let desktop_file = registrar.data.join("state").join("update-desktop-need.json");
-        Self { registrar, settings, egress, running, supto: crate::supto::this_build(), root, deferrals_file, desktop_file, network: Mutex::new((crate::certs::lan_addresses(), None)), status: Arc::new(Mutex::new(serde_json::Value::Null)) }
+        Self { registrar, settings, egress, serving, root, deferrals_file, desktop_file, network: Mutex::new((crate::certs::lan_addresses(), None)), status: Arc::new(Mutex::new(serde_json::Value::Null)) }
     }
 
     fn network_changed_secs_ago(&self) -> Option<u64> {
@@ -929,7 +930,7 @@ impl Updates {
         let root = self.root.as_ref()?;
         let failed: Vec<String> = UpdateState::load(root).map(|s| s.failed.into_iter().map(|f| f.version).collect()).unwrap_or_default();
         let kept: Option<KeptLine> = std::fs::read_to_string(&self.desktop_file).ok().and_then(|t| serde_json::from_str(&t).ok());
-        let line = match desktop_line(root, &self.running, &failed, kept.as_ref(), candidate)? {
+        let line = match desktop_line(root, &self.serving.version(), &failed, kept.as_ref(), candidate)? {
             Ok(line) => line,
             Err(why) => return Some(Err(why)),
         };
@@ -1021,24 +1022,28 @@ impl Updates {
             anyhow::bail!("global answered {status} for the server release");
         }
         let v = offer["version"].as_str().unwrap_or_default().to_string();
-        if offer["targets"][install::this_target()].is_null() || !version::is_upgrade(&self.running, &v) || self.failed(&v) {
+        if offer["targets"][install::this_target()].is_null() || !version::is_upgrade(&self.serving.version(), &v) || self.failed(&v) {
             return Ok(None);
         }
-        let supto_waiting = crate::supto::waits(&offer, Some(&self.supto));
+        let supto_waiting = crate::supto::waits(&offer, Some(&self.serving.supto()));
         Ok(Some(Candidate { version: v, supto_waiting }))
     }
 
     /// For as long as the supervisor runs.
     pub async fn run(self: Arc<Self>, sup: Arc<Supervisor>) {
+        self.run_from(sup, Elsewhere::here(), None).await
+    }
+
+    /// [`Updates::run`], with what installs elsewhere and an offer read before passed in.
+    async fn run_from(self: Arc<Self>, sup: Arc<Supervisor>, elsewhere: Option<Elsewhere>, mut candidate: Option<Candidate>) {
         if self.root.is_none() {
             self.set(serde_json::json!({ "state": "not-versioned", "note": "this home was not installed by a package: it updates with its package" }));
             return;
         }
-        let elsewhere = Elsewhere::here();
         // B47 (row 21): the helper is woken whenever the update state marks a watch and none runs:
         // by the supervisor's own start (`spawn_wake`, B47 mend F6), not here.
         let mut deferrals: Deferrals = std::fs::read_to_string(&self.deferrals_file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        let (mut last_offer, mut candidate): (Option<Instant>, Option<Candidate>) = (None, None);
+        let mut last_offer: Option<Instant> = None;
         // The version, when (to space the wakes), and when by the wall clock (to compare with the
         // helper's last attempt, #952).
         let mut last_wake: Option<(String, Instant, i64)> = None;
@@ -1058,11 +1063,14 @@ impl Updates {
                     Err(e) => tracing::warn!(error = %format!("{e:#}"), "the server release could not be checked"),
                 }
             }
+            let (running, supto) = (self.serving.version(), self.serving.supto());
+            // B52: what was handed over to since the offer was read is no offer any more.
+            candidate = candidate.filter(|c| version::is_upgrade(&running, &c.version));
             let now = time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap_or_default();
             // FR-20.12: nothing here installs (an image, updated by its tag): say what is offered, and
             // never wake a helper that is not there, nor count windows it could not have used.
             if let Some(elsewhere) = &elsewhere {
-                self.set(elsewhere.status(&self.running, &self.supto, self.settings.auto, candidate.as_ref().map(|c| c.version.as_str()), &now));
+                self.set(elsewhere.status(&running, &supto, self.settings.auto, candidate.as_ref().map(|c| c.version.as_str()), &now));
                 tokio::time::sleep(TICK).await;
                 continue;
             }
@@ -1074,15 +1082,15 @@ impl Updates {
             let today = local_now().map(|(d, _)| d);
             let held = held_look(
                 self.root.as_ref().map(UpdateState::load),
-                &self.running,
+                &running,
                 today,
                 candidate.as_ref(),
                 &gate,
                 last_wake.as_ref().map(|(w, at, _)| (w.as_str(), at.elapsed())),
             );
             let Held { state, waiting, way_back, step } = held;
-            if let Some(date) = day_wake_due(state.as_ref(), &self.running, today, last_day_wake.map(|(d, at)| (d, at.elapsed()))) {
-                tracing::info!(version = %self.running, %date, "a day the confirmed version runs on, not yet counted: waking the update helper");
+            if let Some(date) = day_wake_due(state.as_ref(), &running, today, last_day_wake.map(|(d, at)| (d, at.elapsed()))) {
+                tracing::info!(version = %running, %date, "a day the confirmed version runs on, not yet counted: waking the update helper");
                 match crate::pointer::wake_helper(&self.registrar.data) {
                     Ok(()) => last_day_wake = Some((date, Instant::now())),
                     Err(e) => tracing::error!(error = %format!("{e:#}"), "the update helper could not be woken"),
@@ -1125,8 +1133,8 @@ impl Updates {
                 _ => None,
             };
             self.set(status_of(&Look {
-                running: &self.running,
-                supto: &self.supto,
+                running: &running,
+                supto: &supto,
                 auto: self.settings.auto,
                 waiting: waiting.as_deref(),
                 candidate: candidate.as_ref(),
@@ -1733,6 +1741,38 @@ mod tests {
         assert!(!apply_wake_due(None, "0.1.17", &names("0.1.17"), None));
         let src = include_str!("updates.rs").replace("\r\n", "\n");
         assert!(src.contains("|| apply_wake_due(state.as_ref(), &running, &|| crate::pointer::service_version(&root), since_last)"), "the wake loop asks it");
+    }
+
+    /// B52: each look goes by the version whose API serves at that look, and an offer read before a handover to that very
+    /// version is an offer no more.
+    #[tokio::test(start_paused = true)]
+    async fn an_offer_ends_once_its_version_was_handed_over_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().to_path_buf());
+        UpdateState { current: "1.0.0".into(), last_known_good: "1.0.0".into(), ..Default::default() }.save(&root).unwrap();
+        let client = crate::https::Https::with_roots(rustls::RootCertStore::empty(), Arc::new(crate::egress::Rules::through("127.0.0.1", 9, None))).unwrap();
+        let registrar = Arc::new(Registrar { data: dir.path().join("data"), client, wake: tokio::sync::Notify::new() });
+        let sup = Arc::new(Supervisor::new(Default::default()));
+        sup.set_home("1.0.0".into(), Some(root.clone()));
+        // Off: no look asks global, and no helper is woken.
+        let settings = Settings { auto: false, ..Settings::default() };
+        for elsewhere in [None, Some(Elsewhere::NoSystemd)] {
+            let dir = dir.path().join(if elsewhere.is_some() { "elsewhere" } else { "here" });
+            sup.serving().started(crate::serving::Api::double("1.0.0", "nowhere".into(), "secret".into()));
+            let u = Arc::new(Updates::new(registrar.clone(), settings, (0, String::new()), sup.serving(), Some(root.clone())));
+            let task = tokio::spawn(u.clone().run_from(sup.clone(), elsewhere, Some(Candidate { version: "2.0.0".into(), supto_waiting: None })));
+            let said = || {
+                let s = u.status.lock().unwrap().clone();
+                [s["running"].clone(), s["supto"].clone(), s["available"].clone()]
+            };
+            tokio::time::sleep(Duration::from_secs(90)).await;
+            assert_eq!(said(), ["1.0.0".into(), crate::supto::this_build().into(), serde_json::json!("2.0.0")]);
+            sup.serving().double_handed_over(&dir, "2.0.0", "9.9.9");
+            tokio::time::sleep(TICK).await;
+            assert_eq!(said(), [serde_json::json!("2.0.0"), "9.9.9".into(), serde_json::Value::Null]);
+            task.abort();
+            sup.serving().forget();
+        }
     }
 
     /// B47 mend (F6): the wake is spawned by the supervisor's own start, in the block that starts the

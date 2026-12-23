@@ -481,13 +481,17 @@ static STOP: AtomicBool = AtomicBool::new(false);
 
 /// What the supervisor at `endpoint` says about itself, or `None` when it does not answer in time.
 fn health(rt: &tokio::runtime::Runtime, endpoint: &str) -> Option<Health> {
+    health_from(&status_at(rt, endpoint)?)
+}
+
+fn status_at(rt: &tokio::runtime::Runtime, endpoint: &str) -> Option<serde_json::Value> {
     // ⚠ The timeout is made inside the runtime: a tokio timer built outside one panics ("no reactor
     // running"), which is how the first upgrade lane found the helper dying at its first look.
     let answer = rt
         .block_on(async { tokio::time::timeout(Duration::from_secs(3), crate::ipc::request(endpoint, &crate::ipc::Request::Status)).await })
         .ok()?
         .ok()?;
-    health_from(&answer.status?)
+    answer.status
 }
 
 /// The supervisor's status, read as health.
@@ -2845,9 +2849,9 @@ struct Serving {
     api_serving_secs: u64,
 }
 
-/// B46: the version whose API serves now, by the supervisor's own account (`homeVersion` beside an
-/// API that answers ok), with its seconds. None when nothing answers, or the API does not serve.
-/// ⚠ Until a handover makes two (B52, the design's row 87) that is the supervisor's own version.
+/// B46: the version whose API serves now, by the supervisor's own account (`apiVersion`, B52, which a
+/// handover makes another than its `homeVersion`; that one from a supervisor from before it), beside an
+/// API that answers ok, with its seconds. None when nothing answers, or the API does not serve.
 fn serving_version() -> Option<Serving> {
     serving_version_at(&crate::ipc::default_endpoint())
 }
@@ -2855,8 +2859,9 @@ fn serving_version() -> Option<Serving> {
 /// [`serving_version`], asked of the supervisor at `endpoint`.
 fn serving_version_at(endpoint: &str) -> Option<Serving> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
-    let h = health(&rt, endpoint)?;
-    Some(Serving { version: h.version?, uptime_secs: h.uptime_secs, api_serving_secs: h.api_serving_secs? })
+    let status = status_at(&rt, endpoint)?;
+    let h = health_from(&status)?;
+    Some(Serving { version: status["apiVersion"].as_str().map(str::to_string).or(h.version)?, uptime_secs: h.uptime_secs, api_serving_secs: h.api_serving_secs? })
 }
 
 /// B46: why [`try_update`] asks global for nothing now: the way back from the version known good is
@@ -6064,19 +6069,21 @@ mod tests {
     }
 
     /// B46-W2 F5: the version whose API serves, by a real supervisor channel: its `homeVersion` beside
-    /// an API that answers ok; nothing while the API does not serve, or nothing answers.
+    /// an API that answers ok; nothing while the API does not serve, or nothing answers. B52: its `apiVersion` where it
+    /// says one: after a handover no day is counted, and nothing is settled, for the version before.
     #[test]
     fn the_version_that_serves_is_the_supervisors_while_its_api_answers() {
         let nowhere = if cfg!(windows) { r"\\.\pipe\lgr-server-nobody-serves".to_string() } else { std::env::temp_dir().join("lgr-server-nobody-serves.sock").display().to_string() };
         assert_eq!(serving_version_at(&nowhere), None);
         // B46-W3: with its seconds, the supervisor's and its API's, which `update settle` reads.
         let serving = Serving { version: "1.1.0".into(), uptime_secs: 400, api_serving_secs: 390 };
-        for (api_ok, want) in [(true, Some(serving)), (false, None)] {
+        let handed_over = Serving { version: "1.2.0".into(), ..serving.clone() };
+        for (i, (api_ok, api_version, want)) in [(true, None, Some(serving)), (true, Some("1.2.0"), Some(handed_over)), (false, Some("1.2.0"), None)].into_iter().enumerate() {
             let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
             let endpoint = if cfg!(windows) {
-                format!(r"\\.\pipe\lgr-server-serving-test-{}-{api_ok}", std::process::id())
+                format!(r"\\.\pipe\lgr-server-serving-test-{}-{i}", std::process::id())
             } else {
-                std::env::temp_dir().join(format!("lgr-server-serving-test-{}-{api_ok}.sock", std::process::id())).display().to_string()
+                std::env::temp_dir().join(format!("lgr-server-serving-test-{}-{i}.sock", std::process::id())).display().to_string()
             };
             let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::ipc::Call>(4);
             let serve_at = endpoint.clone();
@@ -6085,7 +6092,7 @@ mod tests {
             });
             rt.spawn(async move {
                 while let Some((_, answer)) = rx.recv().await {
-                    let _ = answer.send(crate::ipc::Response::status(serde_json::json!({ "uptimeSecs": 400, "homeVersion": "1.1.0", "api": { "ok": api_ok, "uptimeSecs": 390 } })));
+                    let _ = answer.send(crate::ipc::Response::status(serde_json::json!({ "uptimeSecs": 400, "homeVersion": "1.1.0", "apiVersion": api_version, "api": { "ok": api_ok, "uptimeSecs": 390 } })));
                 }
             });
             // Asked until the channel answers: an API that does not serve answers too, with nothing.
@@ -6321,7 +6328,7 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(crate::migration_hold::record_when_served(&crate::migration_hold::again_file(data), &done, Duration::from_millis(1), || {
             let body = body.clone();
-            async move { Ok((200, body)) }
+            async move { Ok(Some((200, body))) }
         }));
     }
 

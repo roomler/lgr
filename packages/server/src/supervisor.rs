@@ -8,6 +8,7 @@
 use crate::backoff::{Policy, Reaction};
 use crate::child::{self, ChildSpec};
 use crate::ipc::{self, Call, Request, Response};
+use crate::serving::{Api, Serving};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -155,6 +156,21 @@ impl ApiWatch {
             start_secs: crate::helper::Tuning::default().down_secs,
             stop_marks: 0,
         }
+    }
+
+    /// B52: another version's API serves from `now` on, by its own word. What was counted was the one before's: an exit
+    /// of that one held against this one would send the shop back from a good version. It is under watch from here, and
+    /// a look begun before says nothing of it.
+    pub fn handed_over(&mut self, now: u64) {
+        *self = Self {
+            base: self.base,
+            clean_secs: self.clean_secs,
+            start_secs: self.start_secs,
+            stop_marks: self.stop_marks.wrapping_add(1),
+            served: true,
+            serving_since: Some(now),
+            ..Self::new()
+        };
     }
 
     /// Seconds on this watch's clock.
@@ -396,9 +412,17 @@ fn says_it_serves(answer: &anyhow::Result<(u16, String)>) -> bool {
     }
 }
 
+/// [`look_at_api`], and again for each API that is handed over to (B52).
+pub(crate) async fn look_at_each_api(sup: Arc<Supervisor>) {
+    loop {
+        look_at_api(&sup).await;
+        sup.look_again.notified().await;
+    }
+}
+
 /// Ask the API whether it serves, each second while it is under watch, and end once it is clean:
 /// clean is for the rest of the process, and a reload's round ends here at once ([`ApiWatch`]).
-async fn look_at_api(sup: Arc<Supervisor>) {
+async fn look_at_api(sup: &Supervisor) {
     loop {
         tokio::time::sleep(LOOK_EVERY).await;
         let (clean, due) = {
@@ -420,17 +444,48 @@ async fn look_at_api(sup: Arc<Supervisor>) {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ctl {
     Restart,
     Shutdown,
+    /// B52: keep this process from now on, and its spec, in place of what is kept.
+    Adopt(Box<Adopted>),
+}
+
+/// B52: the API that was handed over to, for the keeper of the one before it.
+struct Adopted {
+    running: child::Running,
+    spec: ChildSpec,
+    /// Says who serves, and where the ingresses send. Run by the keeper as it takes this one: with no keeper to take it,
+    /// who serves is as it was.
+    serves: Box<dyn FnOnce() + Send>,
+    kept: tokio::sync::oneshot::Sender<()>,
+}
+
+impl Adopted {
+    /// Nothing of the child before stays: neither its spec, by which it would be started again beside this one, nor its
+    /// failures and exits, which would be this one's.
+    fn take_over(self, status: &Mutex<ChildStatus>, api: Option<&Mutex<ApiWatch>>, failures: &mut u32) -> (ChildSpec, Option<child::Running>) {
+        (self.serves)();
+        *failures = 0;
+        {
+            let mut s = status.lock().unwrap();
+            (s.pid, s.failures, s.last_exit) = (None, 0, None);
+        }
+        if let Some(w) = api {
+            let mut w = w.lock().unwrap();
+            let now = w.now();
+            w.handed_over(now);
+        }
+        let _ = self.kept.send(());
+        (self.spec, Some(self.running))
+    }
 }
 
 /// Keep `spec` running until shut down.
 ///
 /// `api` is the API's [`ApiWatch`], given to its keeper only: an exit the supervisor did not ask
 /// for, and a start that failed, are counted there.
-async fn keep(spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mpsc::Receiver<Ctl>, policy: Policy, api: Option<Arc<Mutex<ApiWatch>>>) {
+async fn keep(mut spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mpsc::Receiver<Ctl>, policy: Policy, api: Option<Arc<Mutex<ApiWatch>>>) {
     let set = |f: &dyn Fn(&mut ChildStatus)| f(&mut status.lock().unwrap());
     let exited = || {
         if let Some(w) = &api {
@@ -440,13 +495,14 @@ async fn keep(spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mpsc::R
         }
     };
     let mut failures = 0u32;
+    let mut adopted: Option<child::Running> = None;
     'outer: loop {
         set(&|s| {
             s.state = State::Starting;
             s.next_start = None;
         });
         let started = Instant::now();
-        let reaction = match child::spawn(&spec) {
+        let reaction = match adopted.take().map_or_else(|| child::spawn(&spec), Ok) {
             Err(e) => {
                 tracing::error!(child = %spec.name, error = %e, "could not start");
                 exited();
@@ -487,6 +543,14 @@ async fn keep(spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mpsc::R
                         reaction
                     }
                     cmd = ctl.recv() => {
+                        if let Some(Ctl::Adopt(next)) = cmd {
+                            // ⚠ Two would serve. The API that is handed over from is stopped before, so this is one
+                            // that was started again meanwhile: ended at once, with no ask.
+                            tracing::error!(child = %spec.name, pid, "it still ran when another took over: ended");
+                            running.kill().await;
+                            (spec, adopted) = next.take_over(&status, api.as_deref(), &mut failures);
+                            continue 'outer;
+                        }
                         // B44: a stop asked for, a restart's or a shutdown's (a reload's too): its time,
                         // and the start's after it, is no time not served, for as long as the stop really
                         // takes (the child's longest stop at most) and then the start the down rule gives.
@@ -525,6 +589,9 @@ async fn keep(spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mpsc::R
                     _ = tokio::time::sleep(delay) => {}
                     cmd = ctl.recv() => match cmd {
                         Some(Ctl::Restart) => { failures = 0; set(&|s| s.failures = 0); }
+                        Some(Ctl::Adopt(next)) => {
+                            (spec, adopted) = next.take_over(&status, api.as_deref(), &mut failures);
+                        }
                         _ => break 'outer,
                     },
                 }
@@ -536,6 +603,9 @@ async fn keep(spec: ChildSpec, status: Arc<Mutex<ChildStatus>>, mut ctl: mpsc::R
                     Some(Ctl::Restart) => {
                         failures = 0;
                         set(&|s| s.failures = 0);
+                    }
+                    Some(Ctl::Adopt(next)) => {
+                        (spec, adopted) = next.take_over(&status, api.as_deref(), &mut failures);
                     }
                     _ => break 'outer,
                 }
@@ -567,8 +637,10 @@ pub struct Supervisor {
     children: Mutex<Vec<Kept>>,
     /// The ways in (FR-20.16): closed first on a stop, before any child is asked to stop.
     ingresses: Mutex<Vec<tokio::task::JoinHandle<()>>>,
-    /// The API's control socket and the secret it answers, once the API is started behind a front.
-    api_control: Mutex<Option<(PathBuf, String)>>,
+    /// Which API serves (`serving.rs`): the process's own in a supervisor that runs.
+    serving: Arc<Serving>,
+    /// B52: the looks at the API begin again, though they had ended once it was clean.
+    look_again: tokio::sync::Notify,
     /// FR-20.20: when an update installs (`updates.rs`). None until registered and started.
     updates: Mutex<Option<std::sync::Arc<crate::updates::Updates>>>,
     /// The front as the status shows it (never its secret).
@@ -620,9 +692,13 @@ struct StandbySlot {
 /// process runs: installed, and run from the service's next start. A package on Linux moves the
 /// pointer and restarts nothing. `None` while they agree, and with no state to read (an install
 /// with no versioned root: an image, a home unpacked by hand).
-pub fn waits_for_restart(state: Option<&crate::install::UpdateState>, runs: &str) -> Option<String> {
+///
+/// B52: and `None` between a handover and the pointer's move, when the state still points at `home`, the version handed
+/// over from, and marks the attempt at the one that serves: nothing waits, the pointer is about to follow.
+pub fn waits_for_restart(state: Option<&crate::install::UpdateState>, runs: &str, home: &str) -> Option<String> {
     let s = state?;
-    (!s.current.is_empty() && s.current != runs).then(|| s.current.clone())
+    let pointer_follows = runs != home && s.current == home && s.attempting.as_ref().is_some_and(|a| a.version == runs);
+    (!s.current.is_empty() && s.current != runs && !pointer_follows).then(|| s.current.clone())
 }
 
 /// What [`Supervisor::serve`] returns when it is to start again in this process (setup, FR-20.18),
@@ -640,13 +716,13 @@ pub struct Registrar {
 
 impl Supervisor {
     pub fn new(policy: Policy) -> Self {
-        Self { started: Instant::now(), policy, children: Mutex::new(vec![]), ingresses: Mutex::new(vec![]), api_control: Mutex::new(None), updates: Mutex::new(None), front: Mutex::new(serde_json::Value::Null), services: Mutex::new(vec![]), connections: Default::default(), lan: Mutex::new(None), registrar: Mutex::new(None), uplink: std::sync::Arc::new(Mutex::new(serde_json::json!({}))), releases: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), night_restart: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), database: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), home: Mutex::new(None), api_watch: Arc::new(Mutex::new(ApiWatch::new())), standby: Default::default(), way: Default::default(), reexec: tokio::sync::Notify::new(), reload: tokio::sync::Notify::new() }
+        Self { started: Instant::now(), policy, children: Mutex::new(vec![]), ingresses: Mutex::new(vec![]), serving: Default::default(), look_again: tokio::sync::Notify::new(), updates: Mutex::new(None), front: Mutex::new(serde_json::Value::Null), services: Mutex::new(vec![]), connections: Default::default(), lan: Mutex::new(None), registrar: Mutex::new(None), uplink: std::sync::Arc::new(Mutex::new(serde_json::json!({}))), releases: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), night_restart: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), database: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), home: Mutex::new(None), api_watch: Arc::new(Mutex::new(ApiWatch::new())), standby: Default::default(), way: Default::default(), reexec: tokio::sync::Notify::new(), reload: tokio::sync::Notify::new() }
     }
 
     /// The supervisor of one round of [`run`]: each round of this process, a reload's too, shares the
-    /// process's one [`ApiWatch`] ([`process_api_watch`]).
+    /// process's one [`ApiWatch`] ([`process_api_watch`]) and its one [`Serving`].
     fn of_process(policy: Policy) -> Self {
-        Self { api_watch: process_api_watch(), ..Self::new(policy) }
+        Self { api_watch: process_api_watch(), serving: Serving::of_process(), ..Self::new(policy) }
     }
 
     /// Stop everything and start again in this process, with what the configuration says now
@@ -791,21 +867,53 @@ impl Supervisor {
             // B44: and a start after an asked stop is given the helper's down rule.
             w.set_start_secs(tuning.down_secs);
         }
+        self.serving.set_home(&version);
         *self.home.lock().unwrap() = Some((version, root));
     }
 
-    /// Where the API's own status is: its control socket, behind the front.
     pub fn set_updates(&self, updates: std::sync::Arc<crate::updates::Updates>) {
         *self.updates.lock().unwrap() = Some(updates);
     }
 
     /// The API's control socket and its secret, once the API is started.
     pub fn api_control(&self) -> Option<(PathBuf, String)> {
-        self.api_control.lock().unwrap().clone()
+        self.serving.control()
     }
 
+    /// Which API serves: read at the moment of use, never kept ([`Serving`]).
+    pub fn serving(&self) -> Arc<Serving> {
+        self.serving.clone()
+    }
+
+    /// An API that serves behind this control socket.
+    #[cfg(test)]
     pub fn set_api_control(&self, socket: PathBuf, secret: String) {
-        *self.api_control.lock().unwrap() = Some((socket, secret));
+        self.serving.started(Api::double("", socket, secret));
+    }
+
+    /// The clean time, below the least the helper's tuning allows.
+    #[cfg(test)]
+    pub fn set_clean_secs(&self, secs: u64) {
+        self.api_watch.lock().unwrap().set_clean_secs(secs);
+    }
+
+    /// Order the keeper of `name` to end, as a stop does, with `name` still listed; and wait until it has, or not.
+    #[cfg(test)]
+    pub async fn end_keeper(&self, name: &str, wait: bool) {
+        let ctl = self.children.lock().unwrap().iter().find(|k| k.status.lock().unwrap().name == name).and_then(|k| k.ctl.clone()).unwrap();
+        assert!(ctl.send(Ctl::Shutdown).await.is_ok());
+        if wait {
+            ctl.closed().await;
+        }
+    }
+
+    /// The API that serves, when its process holds its contract steps ([`crate::migration_hold::run`]).
+    /// ⚠ Its start is read first: a switch says who serves before it counts the start, so a start never goes with the
+    /// API before it.
+    pub fn held_api(&self) -> Option<crate::migration_hold::Held> {
+        let start = self.starts(API_CHILD)?;
+        let api = self.serving.api().filter(|a| a.held)?;
+        Some(crate::migration_hold::Held { version: api.version, start, socket: api.front.socket, secret: api.front.secret })
     }
 
     /// How many times the child `name` has started in this round, the first one included (#980: what
@@ -820,8 +928,7 @@ impl Supervisor {
     /// The status, with the API's own account of itself (schedulers, a receipt in flight, open POS
     /// sessions) when it can give one within 2 s.
     pub async fn status_with_api(&self) -> serde_json::Value {
-        let control = self.api_control.lock().unwrap().clone();
-        let Some((socket, secret)) = control else { return self.status() };
+        let Some((socket, secret)) = self.api_control() else { return self.status() };
         let ticket = self.api_watch.lock().unwrap().look_ticket();
         let answer = crate::control::call(&socket, &secret, "GET", "/status", Duration::from_secs(2)).await;
         // B44: every ask counts as a look of the watch, so the helper's do not double the supervisor's,
@@ -876,7 +983,10 @@ impl Supervisor {
             // it is), and the version the update state points the service at when that is another:
             // installed by a package that restarted nothing, and run from the service's next start.
             "homeVersion": self.home.lock().unwrap().as_ref().map(|(v, _)| v.clone()),
-            "waitsForRestart": self.home.lock().unwrap().as_ref().and_then(|(v, root)| waits_for_restart(root.as_ref().and_then(|r| crate::install::UpdateState::load(r).ok()).as_ref(), v)),
+            // B52: the version whose API serves, the home's own until a handover makes them two. Null before the round's
+            // first API is started. ⚠ Whether it serves now is `api.ok`.
+            "apiVersion": self.serving.api().map(|a| a.version),
+            "waitsForRestart": self.home.lock().unwrap().as_ref().and_then(|(home, root)| waits_for_restart(root.as_ref().and_then(|r| crate::install::UpdateState::load(r).ok()).as_ref(), &self.serving.version(), home)),
             // B52: the API that stands by beside the one that serves, or why the last did not. Null: none was asked for.
             "standby": self.standby_report(),
             // B52 (row 83): the requests on their way to the API and not answered yet, and how long the longest is. Null
@@ -886,13 +996,17 @@ impl Supervisor {
             "addressCheck": crate::arp::status(),
             // B44: the API's exits and time not served since the switch, and whether the version that
             // runs is still under watch ([`ApiWatch::json`]). Null with no control socket to ask.
-            "apiWatch": self.api_control.lock().unwrap().is_some().then(|| { let w = self.api_watch.lock().unwrap(); w.json(w.now()) }),
+            "apiWatch": self.serving.api().is_some().then(|| { let w = self.api_watch.lock().unwrap(); w.json(w.now()) }),
         })
     }
 
     /// The front as it is now: the LAN CA read live, so a switch or an announcement shows at once.
     fn front_now(&self) -> serde_json::Value {
         let mut front = self.front.lock().unwrap().clone();
+        if let (Some(obj), Some(api)) = (front.as_object_mut(), self.serving.api()) {
+            obj.insert("apiPort".into(), api.front.port.into());
+            obj.insert("controlSocket".into(), serde_json::json!(api.front.socket));
+        }
         let lan = self.lan.lock().unwrap().clone();
         if let (Some(lan), Some(obj)) = (lan, front.get_mut("lan").and_then(|l| l.as_object_mut())) {
             let id = lan.lock().unwrap_or_else(|p| p.into_inner());
@@ -921,6 +1035,49 @@ impl Supervisor {
         *self.way.lock().unwrap() = Some(way);
     }
 
+    /// B52: from here on `taken` is the API: the design's step 11, and the one call the handover makes at the switch. What
+    /// it needs and leaves is in the block's contract:
+    /// - before it: the API before is stopped and its keeper told not to start it again, and `taken` said that it serves;
+    /// - `spec` is [`Taken::spec_to_keep`](crate::standby::Taken::spec_to_keep), asked once the attempt is marked and
+    ///   before anything is held, since only that ask can fail for the version's files;
+    /// - after it: the ways' hold is still on, and is the caller's to end.
+    ///
+    /// All of it is the keeper's to do, in this order: it ends whatever it still has of the API before; says who serves, for
+    /// every ask, watch and word of the supervisor, and where the ingresses send; then keeps this process, starts it again
+    /// by `spec` as any API, and counts its exits from none. An API that dies between is found dead by its keeper, and
+    /// started again. An error only while the server stops: `taken`'s process is ended then, and who serves is as it was
+    /// before the call. ⚠ Not to be dropped half-way.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub async fn switch_to(&self, taken: crate::standby::Taken, mut spec: ChildSpec) -> Result<(), String> {
+        let stopping = || "this server is stopping".to_string();
+        let keeper = self.children.lock().unwrap().iter().find(|k| k.status.lock().unwrap().name == API_CHILD).and_then(|k| k.ctl.clone());
+        let keeper = keeper.ok_or_else(stopping)?;
+        let state = self.home.lock().unwrap().as_ref().and_then(|(_, root)| root.as_ref().map(crate::install::UpdateState::load));
+        let mut api = Api::of(&taken.front, &spec.env, state.as_ref());
+        // Row 87: judged again here, by its own version alone.
+        crate::migration_hold::hold_until_settled(&mut spec.env, state.as_ref());
+        // The process that runs now stood by, and every standby holds them.
+        api.held = true;
+        let (version, paths) = (api.version.clone(), taken.paths().clone());
+        let (running, front) = taken.adopt();
+        let port = front.port;
+        let (serving, way) = (self.serving.clone(), self.way.lock().unwrap().clone());
+        let serves = Box::new(move || {
+            serving.handed_over(api, paths);
+            if let Some(way) = way {
+                way.send_to(front.port, &front.secret);
+            }
+        });
+        let (kept, is_kept) = tokio::sync::oneshot::channel();
+        if let Err(mpsc::error::SendError(Ctl::Adopt(back))) = keeper.send(Ctl::Adopt(Box::new(Adopted { running, spec, serves, kept }))).await {
+            back.running.kill().await;
+        }
+        is_kept.await.map_err(|_| stopping())?;
+        self.look_again.notify_one();
+        tracing::info!(%version, port, "another version's API serves: every ingress and every ask goes to it");
+        Ok(())
+    }
+
     /// B52: start another version's API beside the one that serves (`standby.rs`). Refused, with the reason in the
     /// status too, while the API does not run, with too little memory for a second one, or while one is there.
     /// ⚠ Nothing calls it yet.
@@ -932,6 +1089,10 @@ impl Supervisor {
     /// [`Supervisor::start_standby`], with its limits and what reads the memory (free, and the process's) passed in.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn start_standby_by(&self, plan: &crate::standby::Plan, limits: crate::standby::Limits, memory: impl Fn(u32) -> (Option<u64>, Option<u64>)) -> Result<(), String> {
+        // Beside the API that serves now, whoever asks: the two socket names take turns, and one that names the first API
+        // of the round after a handover would have the standby take the socket of the one that serves.
+        let serving = self.serving.api().map_or_else(|| plan.serving.clone(), |a| a.front);
+        let plan = &crate::standby::Plan { serving, ..plan.clone() };
         let mut slot = self.standby.lock().unwrap();
         if slot.closed {
             return Err("this server is stopping".into());
@@ -1149,7 +1310,7 @@ where
     };
     drop(calls_tx);
     let supervisor = Arc::new(Supervisor::of_process(policy));
-    let looking = tokio::spawn(look_at_api(supervisor.clone()));
+    let looking = tokio::spawn(look_at_each_api(supervisor.clone()));
     let mut starting = tokio::spawn(start(supervisor.clone()));
     let mut shutdown = std::pin::pin!(shutdown);
     let mut code = supervisor.serve(calls_rx, shutdown.as_mut(), &mut starting).await;
@@ -1682,13 +1843,67 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_supervisors_look_ends_once_the_api_is_clean() {
         let sup = Arc::new(Supervisor::new(FAST));
-        assert!(tokio::time::timeout(Duration::from_secs(30), look_at_api(sup.clone())).await.is_err(), "under watch it goes on");
+        assert!(tokio::time::timeout(Duration::from_secs(30), look_at_api(&sup)).await.is_err(), "under watch it goes on");
         {
             let mut w = sup.api_watch.lock().unwrap();
             w.set_clean_secs(0);
             w.looked(0, true);
         }
-        assert!(tokio::time::timeout(Duration::from_secs(30), look_at_api(sup)).await.is_ok(), "clean: it ends");
+        assert!(tokio::time::timeout(Duration::from_secs(30), look_at_api(&sup)).await.is_ok(), "clean: it ends");
+    }
+
+    /// B52, on a fake clock: an API handed over to is judged by its own exits and its own time, from the switch on.
+    #[test]
+    fn nothing_of_the_api_before_is_held_against_the_one_handed_over_to() {
+        let mut w = ApiWatch::new();
+        w.set_clean_secs(100);
+        w.looked(0, true);
+        w.exited(10);
+        w.exited(20);
+        w.looked(30, false);
+        w.asked_to_stop(40, API_GRACE);
+        let before = w.look_ticket();
+        w.handed_over(50);
+        let j = w.json(60);
+        assert_eq!((j["exits"].as_u64(), j["exitSecsAgo"].as_array().map(Vec::len), j["served"].as_bool(), j["underWatch"].as_bool()), (Some(0), Some(0), Some(true), Some(true)), "{j}");
+        assert!(j["notServingSecs"].is_null() && j["stopAskedSecs"].is_null() && j["cleanSecs"] == 100, "{j}");
+        // A look begun before the switch, answered by the API before: nothing of this one.
+        w.looked_since(before, 61, false);
+        assert!(w.json(62)["notServingSecs"].is_null());
+        // It exits before anyone looked: an exit of its own, and time not served from then.
+        w.exited(70);
+        assert_eq!((w.json(75)["exits"].as_u64(), w.json(75)["notServingSecs"].as_u64()), (Some(1), Some(5)));
+        // Clean before the switch: under watch again after it, for the whole clean time.
+        let mut w = ApiWatch::new();
+        w.looked(0, true);
+        w.looked(300, true);
+        assert!(!w.under_watch());
+        w.handed_over(1000);
+        w.looked(1299, true);
+        assert!(w.under_watch());
+        w.looked(1300, true);
+        assert!(!w.under_watch());
+    }
+
+    /// B52: the supervisor's own looks had ended, the API before clean: they begin again for the one handed over to.
+    #[tokio::test(start_paused = true)]
+    async fn the_looks_begin_again_after_a_switch() {
+        let sup = Arc::new(Supervisor::new(FAST));
+        sup.set_api_control(PathBuf::from("nowhere"), "secret".into());
+        {
+            let mut w = sup.api_watch.lock().unwrap();
+            w.set_clean_secs(0);
+            w.looked(0, true);
+            w.set_clean_secs(300);
+        }
+        let looking = tokio::spawn(look_at_each_api(sup.clone()));
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert!(!sup.api_watch.lock().unwrap().under_watch() && !looking.is_finished());
+        sup.api_watch.lock().unwrap().handed_over(0);
+        sup.look_again.notify_one();
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert!(sup.api_watch.lock().unwrap().last_look.is_some(), "asked again");
+        looking.abort();
     }
 
     /// B44: the word ends at the clean time `update/helper.json` tunes the helper to (a lane's
@@ -1832,10 +2047,17 @@ mod tests {
     fn the_status_says_which_version_runs_and_which_waits_for_a_restart() {
         use crate::install::{Attempt, Root, UpdateState};
         let moved = |to: &str| UpdateState { current: to.into(), last_known_good: "1.0.0".into(), attempting: Some(Attempt { version: to.into(), from: "1.0.0".into(), at: 1, by: "package".into() }), ..Default::default() };
-        assert_eq!(waits_for_restart(Some(&moved("1.0.2")), "1.0.0"), Some("1.0.2".into()));
-        assert_eq!(waits_for_restart(Some(&moved("1.0.2")), "1.0.2"), None);
-        assert_eq!(waits_for_restart(Some(&UpdateState::default()), "1.0.0"), None, "a state that names nothing");
-        assert_eq!(waits_for_restart(None, "1.0.0"), None, "no versioned root");
+        assert_eq!(waits_for_restart(Some(&moved("1.0.2")), "1.0.0", "1.0.0"), Some("1.0.2".into()));
+        assert_eq!(waits_for_restart(Some(&moved("1.0.2")), "1.0.2", "1.0.2"), None);
+        assert_eq!(waits_for_restart(Some(&UpdateState::default()), "1.0.0", "1.0.0"), None, "a state that names nothing");
+        assert_eq!(waits_for_restart(None, "1.0.0", "1.0.0"), None, "no versioned root");
+        // B52: 1.0.0 handed over to 1.0.2, and the pointer has not moved yet: nothing waits. Then it has.
+        let marked = UpdateState { current: "1.0.0".into(), ..moved("1.0.2") };
+        assert_eq!(waits_for_restart(Some(&marked), "1.0.2", "1.0.0"), None);
+        assert_eq!(waits_for_restart(Some(&moved("1.0.2")), "1.0.2", "1.0.0"), None);
+        // A package's install after the handover does wait, that of the version handed over from too.
+        assert_eq!(waits_for_restart(Some(&moved("1.0.3")), "1.0.2", "1.0.0"), Some("1.0.3".into()));
+        assert_eq!(waits_for_restart(Some(&moved("1.0.0")), "1.0.2", "1.0.0"), Some("1.0.0".into()));
         // Read from the state on disk at every status.
         let dir = tempfile::tempdir().unwrap();
         let root = Root(dir.path().to_path_buf());
