@@ -325,9 +325,6 @@
   "packages/services/src/biz/accounting-books/analytics.service.ts": {
     "lgr/no-as-any": 1
   },
-  "packages/services/src/biz/accounting-books/import.service.ts": {
-    "lgr/no-as-any": 4
-  },
   "packages/services/src/biz/accounting-books/plusminus-archive.ts": {
     "lgr/no-as-any": 5
   },

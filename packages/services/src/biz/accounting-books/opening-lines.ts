@@ -24,7 +24,7 @@ export function lineOn(ctx: LineContext, side: 'debit' | 'credit', accountId: mo
   const analytic = path ? ctx.analytics.get(path) : undefined
   const base = baseAmount(amount, ctx.currency)
   return {
-    accountId: accountId as any,
+    accountId,
     side,
     debit: side === 'debit' ? amount : 0,
     credit: side === 'credit' ? amount : 0,
@@ -32,9 +32,9 @@ export function lineOn(ctx: LineContext, side: 'debit' | 'credit', accountId: mo
     exchangeRate: exchangeRateOf(ctx.currency),
     baseDebit: side === 'debit' ? base : 0,
     baseCredit: side === 'credit' ? base : 0,
-    branchOrgId: ctx.branchOrgId as any,
-    ...(analytic ? { analyticId: analytic.id as any } : {}),
-    ...(analytic?.contactId ? { contactId: oid(analytic.contactId) as any } : {}),
+    branchOrgId: ctx.branchOrgId,
+    ...(analytic ? { analyticId: analytic.id } : {}),
+    ...(analytic?.contactId ? { contactId: oid(analytic.contactId) } : {}),
   }
 }
 
