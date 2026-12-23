@@ -60,7 +60,7 @@ describe('tillTotals (#554)', () => {
     // Lines rounded one by one (4.2233 + 0.84 = 5.06, and 6.06) once shared out 11.13 as 5.06 and 6.07: VAT 0.84 +
     // 0.50. At full precision (#1368) they are 5.06796 and 6.055495, so 5.07 and 6.06: VAT 0.85 + 0.50.
     expect(tillTotals(cart)).toEqual({ total: 11.13, discountTotal: 0, taxTotal: 1.35, subtotal: 9.78 })
-    expect(cart.map(tillLineAmounts)).toEqual([{ taxAmount: 0.84466, lineTotal: 4.2233 }, { taxAmount: 0.499995, lineTotal: 5.5555 }])
+    expect(cart.map(l => tillLineAmounts(l))).toEqual([{ taxAmount: 0.84466, lineTotal: 4.2233 }, { taxAmount: 0.499995, lineTotal: 5.5555 }])
   })
 
   it('one rate, or lines that print exactly: computePosTotals\' own figures', () => {

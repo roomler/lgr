@@ -19,7 +19,9 @@ import { invoiceTotalsOf } from './document-amounts.js'
 import { localDayEnd, localDayOf, localDayStart } from './local-day.js'
 import { orgToday } from './org-day.js'
 import { upsertAmountInWords } from 'config/amount-in-words'
-import { fullPrecision, roundMoney } from 'config/pos-totals'
+import { roundMoney } from 'config/pos-totals'
+import { cashSaleLineAmounts } from 'config/line-amounts'
+import { documentRoundsLines } from 'config/line-rounding'
 
 const { Types } = mongoose
 
@@ -124,15 +126,12 @@ export interface SourceLine {
  * The amounts are recomputed the way a sales invoice computes them (`document-payload.ts`,
  * discount-aware) instead of being copied: an imported till day stores `lineTotal` NET (FR-21
  * B-5), while every invoice line is gross. `orderRef` is never carried over — an invoice for a
- * cash sale must not consume a reservation, whose goods would then count as dispatched twice.
+ * cash sale must not consume a reservation, whose goods would then count as dispatched twice. `rounds`: the sale's rule (#1537).
  */
-export function invoiceLineFrom(src: SourceLine, quantity: number): Record<string, any> {
+export function invoiceLineFrom(src: SourceLine, quantity: number, rounds = false): Record<string, any> {
   const unitPrice = num(src.unitPrice)
   const discount = num(src.discount)
   const taxRate = num(src.taxRate)
-  const net = quantity * unitPrice
-  const taxable = net - net * (discount / 100)
-  const taxAmount = taxable * (taxRate / 100)
   return {
     productId: src.productId || undefined,
     description: src.description || '',
@@ -141,8 +140,7 @@ export function invoiceLineFrom(src: SourceLine, quantity: number): Record<strin
     unitPrice,
     discount,
     taxRate,
-    taxAmount: fullPrecision(taxAmount), // #1368: a line keeps its precision, and only a display rounds it.
-    lineTotal: fullPrecision(taxable + taxAmount),
+    ...cashSaleLineAmounts({ quantity, unitPrice, discount, taxRate }, rounds), // #1368: a line keeps its precision, and only a display rounds it.
     warehouseId: src.warehouseId || undefined,
     priceExplanation: Array.isArray(src.priceExplanation) && src.priceExplanation.length ? src.priceExplanation : undefined,
     sourceText: src.sourceText || undefined,
@@ -327,7 +325,7 @@ function soldByLine(cs: any): Map<string, number> {
 export interface CashSaleInvoicingState {
   cashSale: {
     id: string; number: string; issueDate: Date; status: string; contactId: string | null
-    currency: string; total: number; paymentMethod: string
+    currency: string; total: number; paymentMethod: string; roundsLines: boolean
   }
   /** Invoiced whole only — the sale names a customer. */
   wholeOnly: boolean
@@ -374,7 +372,7 @@ function stateOf(cs: any, invoices: any[]): Pick<CashSaleInvoicingState, 'lines'
   const allInvoiced = invoiceable.length > 0 && invoiceable.every((l: any) => l.remaining <= EPS)
   const state = allInvoiced ? 'full' : anyInvoiced ? 'partial' : 'none'
   const rest = invoiceable.filter((l: any) => l.remaining > EPS).map((l: any) => ({ ...l, quantity: l.remaining }))
-  return { lines, state, remainingTotals: invoiceTotalsOf(rest) }
+  return { lines, state, remainingTotals: invoiceTotalsOf(rest, documentRoundsLines(cs)) }
 }
 
 /** Why a cash sale cannot take an invoice (null = it can). */
@@ -406,7 +404,7 @@ export async function getCashSaleInvoicing(orgId: string, cashSaleId: string): P
     cashSale: {
       id: idOf(cs._id), number: cs.invoiceNumber, issueDate: cs.issueDate, status: cs.status,
       contactId: cs.contactId ? idOf(cs.contactId) : null, currency: cs.currency || 'EUR', total: num(cs.total),
-      paymentMethod: cs.paymentMethod || (cs.payments?.[0]?.method ?? 'cash'),
+      paymentMethod: cs.paymentMethod || (cs.payments?.[0]?.method ?? 'cash'), roundsLines: documentRoundsLines(cs),
     },
     wholeOnly,
     lines,
@@ -581,11 +579,11 @@ function requestedQuantities(
  */
 function buildInvoiceDoc(orgId: string, cs: any, contact: any, actor: Actor, wanted: Map<string, number>, input: InvoiceForCashSaleInput, movementIds: unknown[], today: Date) {
   const srcById = linesByKey(cs)
-  const lines = [...wanted.entries()].map(([lineId, q]) => invoiceLineFrom(srcById.get(lineId) as SourceLine, q))
+  const lines = [...wanted.entries()].map(([lineId, q]) => invoiceLineFrom(srcById.get(lineId) as SourceLine, q, documentRoundsLines(cs)))
   const whole = (cs.lines || []).every((l: any, i: number) => num(l.quantity) <= 0 || Math.abs((wanted.get(lineKey(l, i)) || 0) - num(l.quantity)) <= EPS)
   const totals = whole
     ? { subtotal: round2(cs.subtotal), discountTotal: round2(cs.discountTotal), taxTotal: round2(cs.taxTotal), total: round2(cs.total) }
-    : invoiceTotalsOf(lines)
+    : invoiceTotalsOf(lines, documentRoundsLines(cs))
   const issueDate = input.issueDate ? new Date(input.issueDate) : today // none given: the org's day (#1402)
   const exchangeRate = num(cs.exchangeRate) || 1
   return {
@@ -598,7 +596,7 @@ function buildInvoiceDoc(orgId: string, cs: any, contact: any, actor: Actor, wan
     taxEventDate: cs.issueDate,
     currency: cs.currency || 'EUR',
     exchangeRate,
-    lines,
+    lines, ...(documentRoundsLines(cs) ? { roundsLines: true } : {}),
     ...totals,
     totalBase: round2(totals.total * exchangeRate),
     amountPaid: 0,
@@ -863,11 +861,11 @@ export async function checkInvoiceForCashSaleEdit(orgId: string, existing: any, 
   }
   const input: InvoiceForCashSaleInput = { contactId: '', lines: [...wanted].map(([lineId, quantity]) => ({ lineId, quantity })) }
   requestedQuantities(cs, state, others.length > 0, input)
-  const lines = [...wanted.entries()].map(([lineId, q]) => invoiceLineFrom(srcById.get(lineId) as SourceLine, q))
+  const lines = [...wanted.entries()].map(([lineId, q]) => invoiceLineFrom(srcById.get(lineId) as SourceLine, q, documentRoundsLines(cs)))
   const whole = (cs.lines || []).every((l: any, i: number) => num(l.quantity) <= 0 || Math.abs((wanted.get(lineKey(l, i)) || 0) - num(l.quantity)) <= EPS)
   const totals = whole
     ? { subtotal: round2(cs.subtotal), discountTotal: round2(cs.discountTotal), taxTotal: round2(cs.taxTotal), total: round2(cs.total) }
-    : invoiceTotalsOf(lines)
+    : invoiceTotalsOf(lines, documentRoundsLines(cs))
   delete body.lines
   return { lines, ...totals, totalBase: round2(totals.total * (num(existing.exchangeRate) || 1)), amountDue: totals.total }
 }

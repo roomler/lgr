@@ -6,7 +6,8 @@ import { loadAllocationSupply } from 'services/biz/reservation.service'
 import { orgToday } from 'services/biz/org-day'
 import { InternalOrder, Org, defaultVatRateOf } from 'db/models'
 import { pinnedPriceOf } from 'config/order-line-price'
-import { fullPrecision } from 'config/pos-totals'
+import { lineRoundingOf } from 'config/line-rounding'
+import { invoiceTotalsOf, withLineAmounts } from 'services/biz/document-amounts'
 import { getNextDraftInvoiceNumber } from '../controllers/invoice.controller.js'
 
 /**
@@ -172,10 +173,9 @@ export async function buildConversionInvoice(
   const r = getRepos()
   const org: any = await Org.findById(orgId).lean().exec()
   const defaultVat = defaultVatRateOf(org)
+  const rounds = lineRoundingOf(org) // #1537
   const contactId = String(contact._id)
 
-  let subtotal = 0
-  let taxTotal = 0
   const lines: any[] = []
   for (const item of items) {
     let unitPrice = item.fallbackPrice || 0
@@ -194,29 +194,22 @@ export async function buildConversionInvoice(
       unitPrice = item.pinnedPrice
       priceExplanation = [...(priceExplanation || []), { type: 'override', label: item.pinnedBy || 'Order price', price: unitPrice }]
     }
-    const taxRate = item.taxRate ?? defaultVat
-    const net = item.quantity * unitPrice
-    const taxAmount = net * (taxRate / 100)
-    subtotal += net
-    taxTotal += taxAmount
-    lines.push({
+    // Its VAT and gross at full precision (#1368): a line keeps its precision, and only a display rounds it.
+    lines.push(withLineAmounts({
       productId: item.productId,
       description: item.description,
       quantity: item.quantity,
       unit: item.unit || 'pcs',
       unitPrice,
       discount: 0,
-      taxRate,
-      // Full precision (#1368): a line keeps its precision, and only a display rounds it.
-      taxAmount: fullPrecision(taxAmount),
-      lineTotal: fullPrecision(net + taxAmount),
+      taxRate: item.taxRate ?? defaultVat,
       warehouseId: item.warehouseId,
       priceExplanation,
       orderRef: item.orderRef,
-    })
+    }, rounds))
   }
   // Components-first rounding (Bulgarian fiscal style): total = round2(sub) + round2(tax).
-  const total = round2(round2(subtotal) + round2(taxTotal))
+  const { subtotal, taxTotal, total } = invoiceTotalsOf(lines, rounds)
 
   const billing = (contact.addresses || []).find((a: any) => a.isDefault) || (contact.addresses || [])[0]
   // Both dates are days, as every document keeps them (#1355): the due date a month after the issue.
@@ -244,9 +237,10 @@ export async function buildConversionInvoice(
         exchangeRate: meta.exchangeRate || 1,
         reference: meta.reference,
         lines,
-        subtotal: round2(subtotal),
+        ...(rounds ? { roundsLines: true } : {}),
+        subtotal,
         discountTotal: 0,
-        taxTotal: round2(taxTotal),
+        taxTotal,
         total,
         totalBase: round2(total * (meta.exchangeRate || 1)),
         amountPaid: 0,

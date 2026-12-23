@@ -28,6 +28,7 @@ import { interruptedDocuments, unfinishedReceipts, unfinishedRefusal } from 'ser
 import { licenceGate } from 'services/biz/licence/master-licence.service'
 import { BULGARIAN_TIME_ZONE, localDayWindow } from 'services/biz/local-day'
 import { computePosTotals, roundCents } from 'config/pos-totals'
+import { newSaleRounds } from 'services/biz/line-rounding'
 import { clientKeyIs, readIdempotencyKey, requestHash, isDuplicateKey, WAIT_MS } from 'services/biz/hot-path-key'
 import { withVisibleTrails } from 'services/biz/access/price-trails'
 import { typedPriceRefusal } from 'services/biz/sales-lines'
@@ -46,11 +47,11 @@ export { CLOSE_LEASE_MS, CLOSE_METHODS, buildClosingBreakdown, expectedTotals, t
 
 /**
  * Recalculate and validate totals from line items (H5: server-side validation).
- * Returns the verified totals or throws on mismatch.
+ * Returns the verified totals or throws on mismatch. `roundsLines`: whether the sale rounds each line (#1537).
  */
-function validateTotals(body: any) {
+function validateTotals(body: any, roundsLines: boolean) {
   // The same function the terminal computes its screen with, so they cannot disagree.
-  const { subtotal, discountTotal, taxTotal, total } = computePosTotals(body.lines)
+  const { subtotal, discountTotal, taxTotal, total } = computePosTotals(body.lines, roundsLines)
 
   // The tolerance only serves clients that still round their own way (an open tab from
   // before the shared computation shipped); the current terminal sends exactly `total`.
@@ -68,6 +69,7 @@ function validateTotals(body: any) {
     discountTotal,
     taxTotal,
     total,
+    roundsLines,
     // Never negative: a cent short inside the tolerance is a shortfall, not change owed.
     changeDue: Math.max(0, roundCents(paymentTotal - total)),
   }
@@ -666,9 +668,10 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
       if (!session) return status(404, { message: 'POS session not found' })
 
       // H5: Server-side total validation
+      const roundsLines = await newSaleRounds(orgId, body)
       let verified: ReturnType<typeof validateTotals>
       try {
-        verified = validateTotals(body)
+        verified = validateTotals(body, roundsLines)
       } catch (e: any) {
         return status(400, { message: e.message })
       }

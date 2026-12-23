@@ -150,7 +150,7 @@
 
 <script setup lang="ts">
 import { formatPrice, intlLocale } from 'ui-shared/format'
-import { fullPrecision, roundMoney } from 'config/pos-totals'
+import { fullPrecision, lineNet, roundMoney } from 'config/pos-totals'
 import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getCashSaleInvoicing, invoiceCashSale, type CashSaleInvoiceBody, type CashSaleInvoicing, type InvoiceDocument } from '../api/documents'
@@ -211,9 +211,11 @@ function fmt(v: number) {
 const round2 = (v: number) => roundMoney(Number(v) || 0)
 /** At full precision: `fmt` rounds it as it shows it (#1368). */
 function lineTotal(r: Row): number {
-  const net = (Number(r.take) || 0) * r.unitPrice
-  const taxable = net - net * (r.discount / 100)
-  return fullPrecision(taxable * (1 + r.taxRate / 100))
+  return fullPrecision(netOf(r).net * (1 + r.taxRate / 100))
+}
+/** A row before its VAT, by the sale's own rule (#1537: each line to the cent, or not). */
+function netOf(r: Row) {
+  return lineNet(Number(r.take) || 0, r.unitPrice, r.discount, state.value?.cashSale.roundsLines === true)
 }
 /** The same arithmetic the server uses for a partial invoice (`invoiceTotalsOf`). */
 const totals = computed(() => {
@@ -221,11 +223,10 @@ const totals = computed(() => {
   let discountTotal = 0
   let taxTotal = 0
   for (const r of rows.value) {
-    const net = (Number(r.take) || 0) * r.unitPrice
-    const disc = net * (r.discount / 100)
-    subtotal += net
-    discountTotal += disc
-    taxTotal += (net - disc) * (r.taxRate / 100)
+    const { base, discount, net } = netOf(r)
+    subtotal += base
+    discountTotal += discount
+    taxTotal += net * (r.taxRate / 100)
   }
   const s = round2(subtotal)
   const d = round2(discountTotal)

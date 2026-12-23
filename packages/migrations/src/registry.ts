@@ -37,6 +37,7 @@ import { bulgarianOrgsKeepSofiaTime } from './migrations/0033-bulgarian-orgs-kee
 import { deliveriesFromCompanionNumbers } from './migrations/0034-deliveries-from-companion-numbers.js'
 import { movementReversalNamesItsOriginal } from './migrations/0035-movement-reversal-names-its-original.js'
 import { regalSalesLinesNeedAnArticle } from './migrations/0036-regal-sales-lines-need-an-article.js'
+import { regalShopsRoundLines } from './migrations/0037-regal-shops-round-lines.js'
 import FINGERPRINTS from './fingerprints.json' with { type: 'json' }
 
 /**
@@ -92,6 +93,7 @@ export const RELEASED: Migration[] = [
   deliveriesFromCompanionNumbers,
   movementReversalNamesItsOriginal,
   regalSalesLinesNeedAnArticle,
+  regalShopsRoundLines,
 ]
 
 /**
@@ -188,6 +190,8 @@ export const AT_A_RESTART: ReadonlySet<string> = new Set([
   '0035-movement-reversal-names-its-original',
   // #1485: four orgs by their slug, written once; nothing the version before reads.
   '0036-regal-sales-lines-need-an-article',
+  // #1537: the same four orgs, one setting; nothing the version before reads.
+  '0037-regal-shops-round-lines',
 ])
 
 /**

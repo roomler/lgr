@@ -226,6 +226,7 @@ import { ref, computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, 
 import { useI18n } from 'vue-i18n'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { computePosTotals, tillTotals } from 'config/pos-totals'
+import { lineRoundingOf } from 'config/line-rounding'
 import { useInvoiceLineColumns } from 'ui-shared/composables/useInvoiceLineColumns'
 import { tillSaleBody, type TillCartLine } from '../till-sale'
 import { useAppStore } from '../../store/app.store'
@@ -327,9 +328,10 @@ const activeSession = computed<Session | null>(() => sessions.value.find(s => s.
 // The server validates with this same function and the receipt prints its numbers. Rounding
 // VAT per line here once asked for 21.48 while the receipt said 21.47 with 0.01 change. The VAT
 // and net are what the sale will store, its device's (#554).
-const totals = computed(() => tillTotals(cart.value))
+const roundsLines = computed(() => lineRoundingOf(appStore.currentOrg)) // #1537
+const totals = computed(() => tillTotals(cart.value, roundsLines.value))
 /** A line's gross, as the device prints it (FR-21.30), its discount off. */
-const lineGross = (l: { quantity: number; unitPrice: number; taxRate?: number; discount?: number }) => computePosTotals([l]).total
+const lineGross = (l: { quantity: number; unitPrice: number; taxRate?: number; discount?: number }) => computePosTotals([l], roundsLines.value).total
 
 // ── A line discount, as on an invoice (owner, 2026-12-13) ─────────────────────────────────
 //
@@ -618,7 +620,7 @@ async function completeSale() {
   selling.value = true
   try {
     // Each line's terms, its discount among them, and the totals on screen (`till-sale.ts`).
-    const body: PosSaleBody = tillSaleBody(cart.value, paymentMethod.value)
+    const body: PosSaleBody = tillSaleBody(cart.value, paymentMethod.value, roundsLines.value)
     let data: PosSaleAnswer
     try {
       data = await ringUpSale(activeSession.value._id, body, saleAttempt.headers(body))

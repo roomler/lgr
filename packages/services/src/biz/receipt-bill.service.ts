@@ -9,7 +9,8 @@ import { createAuditEntry } from './audit-log.service.js'
 import { getNextDraftInvoiceNumber, getNextInvoiceNumber } from './invoice-numbering.service.js'
 import { orgToday } from './org-day.js'
 import { unclaimedDraft } from './invoice-payment.js'
-import { fullPrecision } from 'config/pos-totals'
+import { documentRoundsLines, lineRoundingOf } from 'config/line-rounding'
+import { invoiceTotalsOf, withLineAmounts } from './document-amounts.js'
 
 /**
  * The supplier's bill for goods already received (FR-22.31 / #168, FR-22 D-2).
@@ -330,10 +331,10 @@ export async function productsOf(orgId: string, ids: string[]): Promise<Map<stri
 
 /**
  * One bill line per received line, at the cost it was received at — the purchase bill's own
- * arithmetic (`document-payload.ts`, no discount): the tax and the line total are rounded per
- * line, as the form rounds them, so the form re-saves the same figures.
+ * arithmetic (`document-payload.ts`, no discount): the tax and the line total as the
+ * form stores them (`withLineAmounts`; `rounds`: #1537), so the form re-saves the same figures.
  */
-export function billLinesFrom(movements: any[], products: Map<string, ProductInfo>, defaultVatRate: number): any[] {
+export function billLinesFrom(movements: any[], products: Map<string, ProductInfo>, defaultVatRate: number, rounds = false): any[] {
   const lines: any[] = []
   for (const m of movements) {
     for (const l of m.lines || []) {
@@ -343,8 +344,7 @@ export function billLinesFrom(movements: any[], products: Map<string, ProductInf
       const p = products.get(idOf(l.productId))
       const unitPrice = num(l.unitCost)
       const taxRate = p?.taxRate ?? defaultVatRate
-      const net = quantity * unitPrice
-      lines.push({
+      lines.push(withLineAmounts({
         productId: l.productId,
         // The model requires a description; an article that no longer exists keeps its line.
         description: p?.name || String(l.productId),
@@ -353,26 +353,17 @@ export function billLinesFrom(movements: any[], products: Map<string, ProductInf
         unitPrice,
         discount: 0,
         taxRate,
-        // Full precision (#1368): a line keeps its precision, and only a display rounds it.
-        taxAmount: fullPrecision(net * taxRate / 100),
-        lineTotal: fullPrecision(net * (1 + taxRate / 100)),
         warehouseId: m.toWarehouseId || undefined,
-      })
+      }, rounds))
     }
   }
   return lines
 }
 
 /** The bill's totals from its lines, as `computeTotals` makes them (components rounded first). */
-export function billTotalsOf(lines: any[]): { subtotal: number; taxTotal: number; total: number } {
-  let subtotal = 0
-  let tax = 0
-  for (const l of lines) {
-    const net = num(l.quantity) * num(l.unitPrice)
-    subtotal += net
-    tax += net * num(l.taxRate) / 100
-  }
-  return { subtotal: round2(subtotal), taxTotal: round2(tax), total: round2(round2(subtotal) + round2(tax)) }
+export function billTotalsOf(lines: any[], rounds = false): { subtotal: number; taxTotal: number; total: number } {
+  const { subtotal, taxTotal, total } = invoiceTotalsOf(lines, rounds)
+  return { subtotal, taxTotal, total }
 }
 
 function stockSourceFor(movements: any[], unnamed: any[]): Record<string, any> {
@@ -485,11 +476,12 @@ export interface BillFromReceiptsInput {
 
 interface Actor { id: string }
 
-export async function orgDefaults(orgId: string): Promise<{ currency: string; vat: number }> {
+export async function orgDefaults(orgId: string): Promise<{ currency: string; vat: number; rounds: boolean }> {
   const org: any = await Org.findById(orgId, { settings: 1, baseCurrency: 1 }).lean().exec()
   return {
     currency: org?.settings?.baseCurrency || org?.baseCurrency || 'EUR',
     vat: defaultVatRateOf(org), // read as stored: an org that never saved a default rate has the model's, not zero
+    rounds: lineRoundingOf(org), // #1537
   }
 }
 
@@ -521,9 +513,9 @@ export async function createBillFromReceipts(orgId: string, actor: Actor, input:
     productsOf(orgId, movements.flatMap(m => (m.lines || []).map((l: any) => idOf(l.productId)))),
   ])
   refuseForeignBill(input.currency, defaults.currency)
-  const lines = billLinesFrom(movements, products, defaults.vat)
+  const lines = billLinesFrom(movements, products, defaults.vat, defaults.rounds)
   if (!lines.length) throw new ReceiptBillError(422, 'nothing_to_bill', 'The receipts carry no quantities to bill')
-  const totals = billTotalsOf(lines)
+  const totals = billTotalsOf(lines, defaults.rounds)
   // None given: the org's day, never the UTC one (#1402).
   const issueDate = input.issueDate ? new Date(input.issueDate) : await orgToday(orgId)
   const numbers = movements.map(m => m.movementNumber).join(', ')
@@ -549,7 +541,7 @@ export async function createBillFromReceipts(orgId: string, actor: Actor, input:
         ...(input.reference ? { reference: input.reference } : {}),
         ...(input.paymentMethod ? { paymentMethod: input.paymentMethod } : {}),
         notes: input.notes || '',
-        lines,
+        lines, ...(defaults.rounds ? { roundsLines: true } : {}),
         subtotal: totals.subtotal,
         discountTotal: 0,
         taxTotal: totals.taxTotal,
@@ -642,9 +634,9 @@ export async function linkReceiptsToBill(orgId: string, actor: Actor, billId: st
   }
   const { supplierId, unnamed } = await settleSupplier(orgId, movements, idOf(bill.contactId) || opts.contactId, false)
   const products = await productsOf(orgId, movements.flatMap(m => (m.lines || []).map((l: any) => idOf(l.productId))))
-  const lines = billLinesFrom(movements, products, defaults.vat)
+  const lines = billLinesFrom(movements, products, defaults.vat, documentRoundsLines(bill))
   if (!lines.length) throw new ReceiptBillError(422, 'nothing_to_bill', 'The receipts carry no quantities to bill')
-  const totals = billTotalsOf(lines)
+  const totals = billTotalsOf(lines, documentRoundsLines(bill))
 
   // Link first, guarded on the bill still being an unlinked draft, then claim. A lost claim
   // puts the bill back the way it was.

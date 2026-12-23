@@ -22,6 +22,7 @@
     "./doc-email": "./src/doc-email.ts",
     "./fiscal-clock": "./src/fiscal-clock.ts",
     "./line-amounts": "./src/line-amounts.ts",
+    "./line-rounding": "./src/line-rounding.ts",
     "./money-sign": "./src/money-sign.ts",
     "./amount-in-words": "./src/amount-in-words.ts",
     "./order-coverage": "./src/order-coverage.ts",

@@ -11,7 +11,8 @@
  * Import-pure: the freeze (`receipt-lines.ts`) reads a line's total from here too.
  */
 
-import { fullPrecision, roundMoney } from 'config/pos-totals'
+import { documentRoundsLines } from 'config/line-rounding'
+import { fullPrecision, lineNet, roundMoney } from 'config/pos-totals'
 
 export interface AmountLine {
   quantity?: number
@@ -44,43 +45,45 @@ const num = (v: unknown) => {
 const round2 = (v: number) => roundMoney(num(v))
 const toCents = (v: unknown) => Math.round(num(v) * 100)
 
-/** What a line's numbers make it, unrounded. */
-function reckon(l: AmountLine): { net: number; discount: number; tax: number } {
-  const net = num(l.quantity) * num(l.unitPrice)
-  const discount = net * (num(l.discount) / 100)
-  return { net, discount, tax: (net - discount) * (num(l.taxRate) / 100) }
+/** What a line's numbers make it: unrounded, or its net and discount to the cent where the document rounds its lines (#1537). */
+function reckon(l: AmountLine, rounds = false): { net: number; discount: number; tax: number } {
+  const { base, discount, net } = lineNet(num(l.quantity), num(l.unitPrice), num(l.discount), rounds)
+  return { net: base, discount, tax: net * (num(l.taxRate) / 100) }
 }
 
 /**
  * A line as the model wants it stored. `lineTotal` is gross, as a form's is (FR-21.5), and as an imported
  * line's is since #598 (migration 0023). What the client sent stands. What it left out is what the line's terms make
  * it, at full precision: a line keeps its precision, and only a display rounds it (owner, 2026-12-18, #1368).
+ *
+ * On a document that rounds its lines (`rounds`, #1537) both are the server's, over the rounded net, whatever was sent.
  */
-export function withLineAmounts<L extends AmountLine>(l: L): L & { unit: string; description: string; taxAmount: number; lineTotal: number } {
-  const { net, discount, tax } = reckon(l)
+export function withLineAmounts<L extends AmountLine>(l: L, rounds = false): L & { unit: string; description: string; taxAmount: number; lineTotal: number } {
+  const { net, discount, tax } = reckon(l, rounds)
+  const sent = rounds ? undefined : l
   return {
     ...l,
     unit: l.unit || 'pcs',
     description: l.description || '',
-    taxAmount: l.taxAmount ?? fullPrecision(tax),
-    lineTotal: l.lineTotal ?? fullPrecision(net - discount + tax),
+    taxAmount: sent?.taxAmount ?? fullPrecision(tax),
+    lineTotal: sent?.lineTotal ?? fullPrecision(net - discount + tax),
   }
 }
 
 /** Document totals of lines, components rounded first (as `computeTotals` does). */
-export function invoiceTotalsOf(lines: AmountLine[]): { subtotal: number; discountTotal: number; taxTotal: number; total: number } {
+export function invoiceTotalsOf(lines: AmountLine[], rounds = false): { subtotal: number; discountTotal: number; taxTotal: number; total: number } {
   let subtotal = 0
   let discountTotal = 0
   let taxTotal = 0
   for (const l of lines) {
-    const { net, discount, tax } = reckon(l)
+    const { net, discount, tax } = reckon(l, rounds)
     subtotal += net
     discountTotal += discount
     taxTotal += tax
   }
   const s = round2(subtotal)
   const d = round2(discountTotal)
-  const t = round2(taxTotal)
+  const t = round2(rounds ? fullPrecision(taxTotal) : taxTotal)
   return { subtotal: s, discountTotal: d, taxTotal: t, total: round2(s - d + t) }
 }
 
@@ -89,10 +92,17 @@ function taxTotalOf(body: AmountsBody): number {
   return body.taxTotal ?? body.taxAmount ?? round2((body.lines || []).reduce((s, l) => s + (l.taxAmount ?? reckon(l).tax), 0))
 }
 
-/** What a new document leaves out. */
-export function documentAmounts(body: AmountsBody) {
+/** The header of a document that rounds its lines (#1537): the server's, from the lines, whatever was sent. */
+function roundedHeader(lines: AmountLine[], exchangeRate: unknown) {
+  const totals = invoiceTotalsOf(lines, true)
+  return { ...totals, totalBase: round2(totals.total * (num(exchangeRate) || 1)) }
+}
+
+/** What a new document leaves out; all of its amounts where it rounds its lines (`rounds`, #1537). */
+export function documentAmounts(body: AmountsBody, rounds = false) {
+  if (rounds) return { lines: (body.lines || []).map(l => withLineAmounts(l, true)), ...roundedHeader(body.lines || [], body.exchangeRate) }
   return {
-    lines: (body.lines || []).map(withLineAmounts),
+    lines: (body.lines || []).map(l => withLineAmounts(l)),
     taxTotal: taxTotalOf(body),
     totalBase: body.totalBase ?? round2(num(body.total) * (body.exchangeRate || 1)),
   }
@@ -108,12 +118,21 @@ const termsOf = (lines: AmountLine[]) =>
  * ⚠ Lines sent with the terms they already have change nothing. A form sends all its lines on every
  * save, and an imported document's `taxTotal` and `totalBase` are the PDF's, where its lines' rounded VAT
  * can sum a cent or two away: a person saving a note must not move them.
+ *
+ * A document that rounds its lines (`roundsLines`, #1537) keeps doing so, and its amounts are the server's. A cash
+ * sale's header is totalled per VAT rate (`computePosTotals`), so it stays what its form computed.
  */
-export function editedAmounts(existing: { lines?: AmountLine[]; total?: number; exchangeRate?: number }, body: AmountsBody): Record<string, unknown> {
+export function editedAmounts(
+  existing: { type?: string; roundsLines?: boolean; lines?: AmountLine[]; total?: number; exchangeRate?: number }, body: AmountsBody,
+): Record<string, unknown> {
+  const rounds = documentRoundsLines(existing)
+  if (rounds && body.lines && existing.type !== 'cash_sale') {
+    return { lines: body.lines.map(l => withLineAmounts(l, true)), ...roundedHeader(body.lines, body.exchangeRate || existing.exchangeRate) }
+  }
   const out: Record<string, unknown> = {}
   let total = body.total
   if (body.lines) {
-    out.lines = body.lines.map(withLineAmounts)
+    out.lines = body.lines.map(l => withLineAmounts(l, rounds))
     if (termsOf(body.lines) !== termsOf(existing.lines || [])) {
       const taxTotal = taxTotalOf(body)
       out.taxTotal = taxTotal

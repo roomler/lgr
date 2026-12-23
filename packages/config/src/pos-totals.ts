@@ -35,21 +35,37 @@ export interface PosTotals {
   total: number
 }
 
-export function computePosTotals(lines: PosTotalsLine[]): PosTotals {
+/**
+ * A line before its VAT: quantity × price, what its discount takes off, and what is left. Where the document rounds its
+ * lines (`rounds`, `config/line-rounding`, #1537) each of the three is to the cent, so the lines a person reads add up
+ * to the net below them; elsewhere none is.
+ */
+export function lineNet(quantity: number, unitPrice: number, discount: number, rounds = false): { base: number; discount: number; net: number } {
+  if (!rounds) {
+    const base = quantity * unitPrice
+    const off = base * (discount / 100)
+    return { base, discount: off, net: base - off }
+  }
+  const base = roundMoney(fullPrecision(quantity * unitPrice))
+  const off = roundMoney(fullPrecision(base * (discount / 100)))
+  return { base, discount: off, net: roundMoney(base - off) }
+}
+
+/** `rounds`: each line's net is to the cent before it is summed (`lineNet`, #1537). */
+export function computePosTotals(lines: PosTotalsLine[], rounds = false): PosTotals {
   const byRate = new Map<number, number>()
   let discount = 0
   for (const line of lines) {
-    const base = line.quantity * line.unitPrice
-    const lineDiscount = base * ((line.discount || 0) / 100)
+    const { net, discount: lineDiscount } = lineNet(line.quantity, line.unitPrice, line.discount || 0, rounds)
     const rate = line.taxRate || 0
     discount += lineDiscount
-    byRate.set(rate, (byRate.get(rate) || 0) + (base - lineDiscount) * (1 + rate / 100))
+    byRate.set(rate, (byRate.get(rate) || 0) + net * (1 + rate / 100))
   }
 
   let total = 0
   let taxTotal = 0
   for (const [rate, gross] of byRate) {
-    const rounded = roundCents(gross)
+    const rounded = roundCents(rounds ? fullPrecision(gross) : gross)
     total += rounded
     taxTotal += roundCents((rounded * rate) / (100 + rate))
   }
@@ -158,9 +174,8 @@ export function deviceTotals(doc: GrossSource): { taxTotal: number; subtotal: nu
  * A discount (the terminal's since 2026-12-13, typed while its Discount column is on) comes off the net, as
  * `computePosTotals` takes it off the total.
  */
-export function tillLineAmounts(line: PosTotalsLine): { taxAmount: number; lineTotal: number } {
-  const base = line.quantity * line.unitPrice
-  const net = base - base * ((line.discount || 0) / 100)
+export function tillLineAmounts(line: PosTotalsLine, rounds = false): { taxAmount: number; lineTotal: number } {
+  const { net } = lineNet(line.quantity, line.unitPrice, line.discount || 0, rounds)
   return {
     taxAmount: fullPrecision(net * ((line.taxRate || 0) / 100)),
     lineTotal: fullPrecision(net),
@@ -168,10 +183,10 @@ export function tillLineAmounts(line: PosTotalsLine): { taxAmount: number; lineT
 }
 
 /** A till sale's totals as the till will store them: `computePosTotals`' total, the VAT and net its device books. */
-export function tillTotals(cart: PosTotalsLine[]): PosTotals {
-  const t = computePosTotals(cart)
+export function tillTotals(cart: PosTotalsLine[], rounds = false): PosTotals {
+  const t = computePosTotals(cart, rounds)
   const lines = cart.map((l) => {
-    const a = tillLineAmounts(l)
+    const a = tillLineAmounts(l, rounds)
     return { taxRate: l.taxRate || 0, lineTotal: fullPrecision(a.lineTotal + a.taxAmount) }
   })
   return { ...t, ...deviceTotals({ total: t.total, discountTotal: t.discountTotal, lines }) }
