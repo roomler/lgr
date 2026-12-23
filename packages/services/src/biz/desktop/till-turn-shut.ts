@@ -15,8 +15,46 @@ export const shutByYes = (t: IRolloutTurn | null | undefined): boolean => !!(t &
 /** The `$push` that keeps the refusal of a turn taken off its record, or nothing. */
 export const keepShut = (t: IRolloutTurn | null | undefined, now: number): Record<string, unknown> =>
   t && shutByYes(t)
-    ? { $push: { silentRefused: { name: t.name, desktopId: t.desktopId, deviceIds: t.deviceIds ?? [], at: new Date(now), takenBack: true } } }
+    ? { $push: { silentRefused: { name: t.name, desktopId: t.desktopId, deviceIds: t.deviceIds ?? [], at: new Date(now), takenBack: true, yesAt: t.confirmedAt ?? new Date(now), ...(t.seq === undefined ? {} : { seq: t.seq }) } } }
     : {}
+
+/**
+ * #1540: **a late copy of the FIRST question frees no yes that was heard.** The shell numbers its questions with its
+ * reports' own counter, kept across starts; the yes keeps the number of its second question (`turn.seq`), and an ask
+ * with a lower one was sent before it: a copy that came late. Only within `forMs` of that yes (the hub's 2 minutes, by
+ * which the shell has opened its printer by itself): a till whose counter began again (its disk restored) is heard
+ * after them. A shell that numbers nothing is taken as before.
+ */
+export const olderThanYes = (seq: number | undefined, yes: { seq?: number; at?: Date | string | null }, now: number, forMs: number): boolean =>
+  seq !== undefined && yes.seq !== undefined && seq < yes.seq && !!yes.at && now - new Date(yes.at).getTime() <= forMs
+
+/**
+ * #1540: the till asks, so its shell keeps no turn and its printer is open: the refusal of its yeses taken back ends.
+ * False when one stays, the ask being older than that yes.
+ */
+export async function freeTakenBack(orgId: string, desktopId: unknown, seq: number | undefined, now: number, forMs: number): Promise<boolean> {
+  const mine = { desktopId, takenBack: true }
+  const rows = await DesktopRollout.find({ orgId, silentRefused: { $elemMatch: mine } }, { silentRefused: 1 }).lean<IDesktopRollout[]>()
+  let all = true
+  for (const s of rows.flatMap(r => r.silentRefused.filter(x => x.takenBack && id(x.desktopId) === id(desktopId)))) {
+    if (olderThanYes(seq, { seq: s.seq, at: s.yesAt }, now, forMs)) { all = false; continue }
+    await DesktopRollout.updateMany({ orgId, silentRefused: { $elemMatch: { ...mine, name: s.name } } }, { $pull: { silentRefused: { ...mine, name: s.name } }, $inc: { rev: 1 } })
+  }
+  return all
+}
+
+/** #1540: whether the till's refusal ends only by its own word or an admin's release: its update's 2 minutes are over. */
+export async function refusalWaits(orgId: string, who: { deviceId?: string; desktopId?: string }, isFree: (t: IRolloutTurn) => boolean): Promise<boolean> {
+  const kept: Record<string, unknown>[] = [
+    ...(who.deviceId ? [{ deviceIds: who.deviceId }] : []),
+    ...(who.desktopId ? [{ desktopId: who.desktopId, takenBack: { $ne: true } }] : []),
+  ]
+  if (!kept.length) return false
+  if (await DesktopRollout.exists({ orgId, silentRefused: { $elemMatch: { $or: kept } } })) return true
+  if (!who.deviceId) return false
+  const r = await DesktopRollout.findOne({ orgId, 'turn.deviceIds': who.deviceId, 'turn.sealed': true }, { turn: 1 }).lean<IDesktopRollout>()
+  return !!r?.turn && shutByYes(r.turn) && isFree(r.turn)
+}
 
 /** A turn begun this long ago and over: its till, heard since on another version, installed nothing under it. */
 const LONG_AGO_MS = 15 * 60_000

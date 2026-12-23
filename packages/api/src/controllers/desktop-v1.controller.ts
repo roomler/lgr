@@ -635,8 +635,8 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
       const ctx = turnCtx(desktop)
       try {
         const answer = body.step === 'confirm'
-          ? await confirmTurn(orgId, desktop, { turn: body.turn ?? '', version: body.version }, { ...ctx, parts: yesParts, arrived })
-          : await askTurn(orgId, desktop, { version: body.version, wayBack: body.wayBack, atStart: body.atStart, startInstall: body.startInstall, runs: body.runs }, ctx)
+          ? await confirmTurn(orgId, desktop, { turn: body.turn ?? '', version: body.version, seq: body.seq }, { ...ctx, parts: yesParts, arrived })
+          : await askTurn(orgId, desktop, { version: body.version, wayBack: body.wayBack, atStart: body.atStart, startInstall: body.startInstall, runs: body.runs, seq: body.seq }, ctx)
         return { ...answer, serverTime: new Date().toISOString() }
       } catch (e) {
         // Only the org's home gives a turn: a server it has moved away from, or frozen for a move, gives none.
@@ -654,6 +654,8 @@ export const desktopV1Controller = new Elysia({ prefix: '/desktop/v1' })
         startInstall: t.Optional(t.Boolean()),
         // #1427 mend 1: the version the shell runs now; `runs_version` is answered only when it equals `version`.
         runs: t.Optional(t.String({ maxLength: 40 })),
+        // #1540: the question's number, of the reports' own counter.
+        seq: t.Optional(t.Integer({ minimum: 0 })),
         window: t.Optional(windowBody),
       }),
     },

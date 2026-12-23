@@ -6,7 +6,8 @@ import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { fiscalForwarding } from 'fiscal/fiscal-route'
 import { receiptLeftOpen } from 'fiscal/receipt-left'
 import { DEAD_MS, POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
-import { deviceRefusedBy, tillRefusedBy } from 'services/biz/desktop/till-turn.service'
+import { deviceRefusedBy, tillRefusedBy, turnFree } from 'services/biz/desktop/till-turn.service'
+import { refusalWaits } from 'services/biz/desktop/till-turn-shut'
 import { within, type YesParts } from 'services/biz/desktop/till-turn-confirm.service'
 import { RegisterRefusal } from 'services/biz/cash-register/register.service'
 
@@ -38,6 +39,13 @@ setTurnRefusal(refusalOfRecord)
 export const TILL_UPDATING = {
   code: 'till_updating',
   message: 'This till is updating. Nothing was written and nothing printed; try again in a minute, once it is back.',
+  waits: false,
+} as const
+/** #1540: the same refusal once the update's 2 minutes are over: only the till's word or an admin ends it. */
+export const TILL_UPDATE_WAITS = {
+  code: 'till_updating',
+  message: 'This till waits for its update to be ended. Nothing was written and nothing printed. If it does not sell again within a few minutes, an administrator can release its devices on the Desktops page.',
+  waits: true,
 } as const
 
 /** The till whose token a request through a shop's server carries (its window's proxy stamps it), or none. */
@@ -53,7 +61,9 @@ function tillOfRequest(): string | undefined {
 export async function assertTillNotUpdating(orgId: string, deviceId: string | undefined): Promise<void> {
   const desktopId = tillOfRequest()
   if (!deviceId && !desktopId) return
-  if (await tillRefusedBy(orgId, { deviceId, desktopId })) throw new RegisterRefusal(409, { ...TILL_UPDATING })
+  if (!(await tillRefusedBy(orgId, { deviceId, desktopId }))) return
+  const waits = await refusalWaits(orgId, { deviceId, desktopId }, turn => turnFree(turn, Date.now()))
+  throw new RegisterRefusal(409, { ...(waits ? TILL_UPDATE_WAITS : TILL_UPDATING) })
 }
 
 const ASK_MS = 3_000

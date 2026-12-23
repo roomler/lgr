@@ -233,7 +233,17 @@ fn ping_text(give_back: Option<&str>) -> String {
     }
 }
 
+/// #1540: whether the turn given back is said now: at once when it is new to this socket, then again and again.
+fn say_back_now(back: Option<&str>, said: Option<&str>, since_ping: Duration) -> bool {
+    back.is_some() && (back != said || since_ping >= GIVE_BACK_EVERY)
+}
+
 impl BridgeState {
+    /// The turn given back, once the hub `registered` this bridge.
+    fn back_to_say(&self, registered: bool) -> Option<String> {
+        self.given_back().filter(|_| registered)
+    }
+
     /// Is a fiscal command in flight? C08's Quit waits on this (FR-14.6).
     pub fn is_busy(&self) -> bool {
         self.inflight.load(Ordering::SeqCst) > 0
@@ -264,9 +274,9 @@ impl BridgeState {
         }
     }
 
-    /// B56 (the turn's protocol, section 3): from the second question until its answer no new
-    /// command begins; one already in flight runs on (a sale in hand is the hub's `sells`). Also the
-    /// shell's own refusal restored at its start, before a bridge opens (section 4).
+    /// The shell's own refusal restored at its start, before a bridge opens (the turn's protocol,
+    /// section 4). ⚠ Never for a question (#1540): a receipt is a dozen commands, and a refusal between
+    /// two of them cuts it off.
     pub fn hold_now(&self) {
         let _gate = self.gate.lock().unwrap_or_else(|p| p.into_inner());
         self.set_yes_until(None);
@@ -290,12 +300,12 @@ impl BridgeState {
         self.set_yes_until(uptime);
     }
 
-    /// Whether the hold's own end has come at `uptime`: it is lifted then. Under the gate.
+    /// Whether the hold's own end has come at `uptime`: it is lifted then. Under the gate. ⚠ The end
+    /// stays: a built wait that holds only after it holds nothing.
     fn yes_ran_out(&self, uptime: Option<i64>) -> bool {
-        let mut until = self.yes_until.lock().unwrap_or_else(|p| p.into_inner());
-        let out = matches!((*until, uptime), (Some(at), Some(now)) if now >= at);
+        let until = *self.yes_until.lock().unwrap_or_else(|p| p.into_inner());
+        let out = matches!((until, uptime), (Some(at), Some(now)) if now >= at);
         if out {
-            *until = None;
             self.held.store(false, Ordering::SeqCst);
         }
         out
@@ -318,8 +328,33 @@ impl BridgeState {
         *self.give_back.lock().unwrap_or_else(|p| p.into_inner()) = turn;
     }
 
+    /// #1540: what a word just decided does here: the printer opens (unless the turn kept still refuses)
+    /// and, of a turn given back, the word goes on the bridges too. ⚠ Called before the word is on disk
+    /// (`main.rs#decide_and_open`): a slow disk never keeps the printer shut.
+    pub fn word_decided(&self, gives_back: Option<String>, refuses: bool) {
+        if !refuses {
+            self.release_hold();
+        }
+        self.gives_back(gives_back);
+    }
+
     fn given_back(&self) -> Option<String> {
         self.give_back.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    #[cfg(test)]
+    pub fn gives(&self) -> Option<String> {
+        self.given_back()
+    }
+
+    /// A command begun and ended, or refused.
+    #[cfg(test)]
+    pub fn command_runs(&self) -> bool {
+        let runs = self.begin_command();
+        if runs {
+            self.inflight.fetch_sub(1, Ordering::SeqCst);
+        }
+        runs
     }
 
     /// Whether new commands are refused because the till is updating.
@@ -843,8 +878,8 @@ fn connect_once(
         // #591: ask a quiet hub, and give a silent one up rather than read it for ever.
         // #1540: and say the turn given back at once, then every 15 seconds. ⚠ Never before the hub
         // registered this bridge: it closes a socket that says anything else first.
-        let back = state.given_back().filter(|_| registered);
-        let say_back = back.is_some() && (back != said_back || last_ping.elapsed() >= GIVE_BACK_EVERY);
+        let back = state.back_to_say(registered);
+        let say_back = say_back_now(back.as_deref(), said_back.as_deref(), last_ping.elapsed());
         match next(last_heard.elapsed(), last_ping.elapsed()) {
             Next::Dead => {
                 state.set_link(&device.id, DeviceLink::Offline, Some("the hub stopped answering".into()));
@@ -1145,6 +1180,39 @@ mod tests {
         s.open_at(Some(1_000));
         s.hold_now();
         assert!(!s.begin_command_at(Some(5_000)));
+    }
+
+    /// #1540: a built wait whose true answer comes only after the yes's own end holds nothing.
+    #[test]
+    fn a_hold_that_begins_after_the_yes_ran_out_opens_at_the_next_command() {
+        let s = BridgeState::default();
+        s.open_at(Some(1_000));
+        assert!(s.begin_command_at(Some(1_001)), "a command through the wait");
+        s.inflight.fetch_sub(1, Ordering::SeqCst);
+        assert!(s.hold_when_idle(Duration::ZERO));
+        assert!(!s.install_begins(Some(1_002)));
+        assert!(s.begin_command_at(Some(1_002)));
+    }
+
+    /// #1540: said only once the hub registered the bridge (it closes a socket that says anything else
+    /// first), at once when it is new, then every 15 seconds.
+    #[test]
+    fn the_turn_given_back_waits_for_the_registration_and_is_said_again() {
+        let s = BridgeState::default();
+        s.hold_now();
+        s.word_decided(Some("T1".into()), false);
+        assert!(s.command_runs(), "the word decided opens the printer");
+        assert_eq!(s.back_to_say(false), None);
+        assert_eq!(s.back_to_say(true).as_deref(), Some("T1"));
+        assert!(say_back_now(Some("T1"), None, Duration::ZERO), "at once");
+        assert!(!say_back_now(Some("T1"), Some("T1"), GIVE_BACK_EVERY - Duration::from_secs(1)));
+        assert!(say_back_now(Some("T1"), Some("T1"), GIVE_BACK_EVERY), "again");
+        assert!(say_back_now(Some("T2"), Some("T1"), Duration::ZERO), "another turn at once");
+        assert!(!say_back_now(None, Some("T1"), GIVE_BACK_EVERY));
+        s.hold_now();
+        s.word_decided(None, true);
+        assert!(!s.command_runs(), "the turn kept still refuses");
+        assert_eq!(s.back_to_say(true), None, "another word is not said on a bridge");
     }
 
     #[test]

@@ -7,7 +7,7 @@ import { isUpgrade, meetsMinimum } from './version'
 import type { TillSells, TillSellsReason } from './till-sells.service'
 import { keepCrash, sameEvent, stopFor } from './till-turn-crashes'
 import { isStopped, readStop } from './till-turn-stop'
-import { deviceTillTookIt, keepShut, shutByYes, tookAfter, tookAfterEnd } from './till-turn-shut'
+import { deviceTillTookIt, keepShut, shutByYes, tookAfter, tookAfterEnd, freeTakenBack, olderThanYes } from './till-turn-shut'
 
 /**
  * #1287, "The turn" (FR-20 B56, `docs/architecture/updates-without-a-gap.md`, "When a till installs" and "One till at a
@@ -97,7 +97,7 @@ export type TurnAnswer =
 export interface TurnOffer { version: string; minVersion: string | null }
 
 /** `runs` (#1427 mend 1): the version the shell says it runs now; absent from an older shell. */
-export interface AskInput { version: string; wayBack?: boolean; atStart?: boolean; startInstall?: boolean; runs?: string }
+export interface AskInput { version: string; wayBack?: boolean; atStart?: boolean; startInstall?: boolean; runs?: string; /** #1540: the question's number (`olderThanYes`). */ seq?: number }
 
 export interface TurnCtx {
   offer: TurnOffer | null
@@ -513,12 +513,14 @@ async function ownTurn(r: IDesktopRollout | null | undefined, till: Till, runs: 
  * #1427 mend 1: the till's own turn under which no installer runs, ended at its ask by its name: a yes (`confirmed`,
  * sealed or not) its shell did not hear, since it asks again, or its turn of another version at `asked`. The parts of
  * that yes are given back. The installer starts only on `installing`'s `ack: true`, which an ended turn never gets.
- * True when it was the till's own (ended, or changed meanwhile: read again).
+ * True when it was the till's own (ended, or changed meanwhile: read again). 'older': an ask sent before that yes.
  */
-async function endedOwn(orgId: string, r: IDesktopRollout, till: Till, version: string, ctx: TurnCtx): Promise<boolean> {
+async function endedOwn(orgId: string, r: IDesktopRollout, till: Till, input: AskInput, ctx: TurnCtx, now: number): Promise<boolean | 'older'> {
   const t = r.turn
   if (!t || t.legacy || !same(t.desktopId, till._id)) return false
-  if (t.step !== 'confirmed' && !(t.step === 'asked' && r.version !== version)) return false
+  if (t.step !== 'confirmed' && !(t.step === 'asked' && r.version !== input.version)) return false
+  // #1540: sent before the yes it would end: a copy that came late.
+  if (t.step === 'confirmed' && olderThanYes(input.seq, { seq: t.seq, at: t.confirmedAt }, now, TAKE_BACK_MS)) return 'older'
   if ((await endTurn(r, t.name, { 'turn.step': t.step })) && t.confirmId && t.deviceIds?.length && ctx.takeBack) {
     ctx.takeBack(orgId, t.deviceIds.map(String), t.confirmId)
       .catch(err => logger.warn({ err }, 'The turn: the parts of an ended yes were not given back; they end by themselves'))
@@ -533,14 +535,14 @@ async function endedOwn(orgId: string, r: IDesktopRollout, till: Till, version: 
  * and its version, never with a new turn, until a word naming it (`started`, `give_back` or a verdict, answered
  * `acted: false`: `heardAgain`) or an admin's "release its devices" (`releaseSilentRefused`) frees it. Asked again after
  * `BUSY_AGAIN_SEC`: asking sooner frees nothing, only its word does. Of several, the oldest. Null: none is kept.
- * `maxTimeMS`: the confirm's bound on the read.
+ * `maxTimeMS`: the confirm's bound on the read. #1540: a yes taken back is none of these: no installer ran under it.
  */
 export async function endedTurnOf(orgId: string, till: Till, maxTimeMS?: number): Promise<TurnAnswer | null> {
-  const q = DesktopRollout.find({ orgId, 'silentRefused.desktopId': till._id }, { version: 1, silentRefused: 1 })
+  const q = DesktopRollout.find({ orgId, silentRefused: { $elemMatch: { desktopId: till._id, takenBack: { $ne: true } } } }, { version: 1, silentRefused: 1 })
   if (maxTimeMS) q.maxTimeMS(maxTimeMS)
   const rows = await q.lean<IDesktopRollout[]>().exec()
   const kept = rows
-    .flatMap(r => (r.silentRefused ?? []).filter(s => same(s.desktopId, till._id)).map(s => ({ name: s.name, at: ms(s.at), version: r.version })))
+    .flatMap(r => (r.silentRefused ?? []).filter(s => !s.takenBack && same(s.desktopId, till._id)).map(s => ({ name: s.name, at: ms(s.at), version: r.version })))
     .sort((a, b) => a.at - b.at)[0]
   return kept ? { answer: 'no', reason: 'turn_ended', turn: kept.name, version: kept.version, retryAfterSec: BUSY_AGAIN_SEC } : null
 }
@@ -556,10 +558,7 @@ export async function askTurn(orgId: string, till: Till, input: AskInput, ctx: T
   // #1434 mend 4 (ruling 1): a turn of its own the hub ended while it refused: no new turn, on the cloud neither, until
   // that turn's word frees it. Read after its own turn: an end that came between the two is seen here.
   // #1540: but for a yes taken back, under which no installer ran: a shell that asks keeps no turn, so its printer is open.
-  await DesktopRollout.updateMany(
-    { orgId, silentRefused: { $elemMatch: { desktopId: till._id, takenBack: true } } },
-    { $pull: { silentRefused: { desktopId: till._id, takenBack: true } }, $inc: { rev: 1 } },
-  )
+  if (!(await freeTakenBack(orgId, till._id, input.seq, now, TAKE_BACK_MS))) return busyNo('before_read')
   const ended = await endedTurnOf(orgId, till)
   if (ended) return ended
   // The cloud: only at the shell's start, before its window opens (row 40).
@@ -572,12 +571,12 @@ export async function askTurn(orgId: string, till: Till, input: AskInput, ctx: T
     if (stop === 'unread') return busyNo('before_read')
     if (stop === 'open') return { answer: 'no_turn' }
     // As below: an own yes it did not hear ends before the refusal.
-    if (mineAt && !own) await endedOwn(orgId, mineAt, till, input.version, ctx)
+    if (mineAt && !own && (await endedOwn(orgId, mineAt, till, input, ctx, now)) === 'older') return busyNo('before_read')
     return no('stopped')
   }
   // #1434 mend 1 (P3): its own yes it did not hear (or its turn of another version at `asked`) ended before any check,
   // so an answer `not_offered`, `runs_version`, `stopped` or `passed` never leaves its printing refused for 2 minutes.
-  if (mineAt && !own) await endedOwn(orgId, mineAt, till, input.version, ctx)
+  if (mineAt && !own && (await endedOwn(orgId, mineAt, till, input, ctx, now)) === 'older') return busyNo('before_read')
   if (!ctx.offer || ctx.offer.version !== input.version) return no('not_offered')
   // #1425 (item 4): the version it already runs is no update. #1427 mend 1: by the shell's own word (`runs`), never the
   // row, which lags it (a way back not reported yet) and would refuse that version for good. An older shell says none.
@@ -594,7 +593,9 @@ export async function askTurn(orgId: string, till: Till, input: AskInput, ctx: T
       if (mine && mine !== 'ended') return mine
       // #1427 mend 1: its own yes, sealed or not, that its shell did not hear: ended, and the till asked about afresh
       // through every check (a sale taken since is seen). Never `turn_held` with itself as the holder.
-      if (mine === 'ended' || (await endedOwn(orgId, r, till, input.version, ctx))) {
+      const over = mine === 'ended' || (await endedOwn(orgId, r, till, input, ctx, now))
+      if (over === 'older') return busyNo('before_read')
+      if (over) {
         r = await recordOf(orgId, input.version)
         continue
       }
@@ -606,7 +607,9 @@ export async function askTurn(orgId: string, till: Till, input: AskInput, ctx: T
     const elsewhere = await turnsElsewhere(r, now)
     const mineThere = await ownTurn(elsewhere.held, till, input.runs, now)
     if (mineThere && mineThere !== 'ended') return mineThere
-    if (elsewhere.held && (mineThere === 'ended' || (await endedOwn(orgId, elsewhere.held, till, input.version, ctx)))) {
+    const overThere = elsewhere.held && (mineThere === 'ended' || (await endedOwn(orgId, elsewhere.held, till, input, ctx, now)))
+    if (overThere === 'older') return busyNo('before_read')
+    if (overThere) {
       r = await recordOf(orgId, input.version)
       continue
     }
@@ -697,8 +700,12 @@ export async function releaseSilentRefused(orgId: string, desktopId: string, dev
   // #1540: a yes taken back and still on its record refuses as an entry does: made one, so it is released as one. One
   // not taken back yet too where the till, or its device, is `gone`: nobody would end its refusal later. Its
   // `installing` is then not acknowledged, so nothing is installed under it.
-  const back = await DesktopRollout.findOne({ orgId, 'turn.desktopId': id, 'turn.sealed': true }).lean<IDesktopRollout>()
-  if (back?.turn && shutByYes(back.turn) && (gone || turnFree(back.turn, Date.now()))) await writeIf(back, { turn: null }, keepShut(back.turn, Date.now()), { 'turn.name': back.turn.name })
+  // A write that lost to another (its `rev` moved) reads again: the refusal would outlive the till otherwise.
+  for (let i = 0; i < TRIES; i++) {
+    const back = await DesktopRollout.findOne({ orgId, 'turn.desktopId': id, 'turn.sealed': true }).lean<IDesktopRollout>()
+    if (!back?.turn || !shutByYes(back.turn) || !(gone || turnFree(back.turn, Date.now()))) break
+    if (await writeIf(back, { turn: null }, keepShut(back.turn, Date.now()), { 'turn.name': back.turn.name })) break
+  }
   const rows = await DesktopRollout.find({ orgId, 'silentRefused.desktopId': id }, { version: 1 }).lean<IDesktopRollout[]>()
   if (!rows.length) return []
   if (!deviceIds) {
@@ -903,6 +910,8 @@ async function keepVerdict(orgId: string, till: Till, word: TurnWord, now: numbe
  */
 export async function legacyManifestTurn(orgId: string, till: Till, offer: TurnOffer, current: string | undefined, now = Date.now()): Promise<'serve' | 'withhold'> {
   if (!isUpgrade(current ?? till.appVersion, offer.version)) return 'serve'
+  // #1540: a shell from before the turn keeps none, so its printer is open; it can name no turn to say so.
+  await freeTakenBack(orgId, till._id, undefined, now, TAKE_BACK_MS)
   // #1434 mend 4 (ruling 1): no turn for a till whose own turn the hub ended while it refused, a hold neither.
   if (await endedTurnOf(orgId, till)) return 'withhold'
   let r = await recordOf(orgId, offer.version)
@@ -929,6 +938,8 @@ export async function legacyManifestTurn(orgId: string, till: Till, offer: TurnO
     const turn = turnOf(till, now, undefined, { legacy: true, legacyUntil: new Date(now + LEGACY_HOLD_MS) })
     if ((await clearFree(elsewhere.free, now)) && (await writeIf(r, { turn, ...proofOfFreed(r, now) }, { ...leftBy(t, now), $pull: { waiting: { desktopId: till._id } } }))) {
       await waitsNoMore(r.orgId, till._id)
+      // Its own yes, taken back by this very write.
+      await freeTakenBack(orgId, till._id, undefined, now, TAKE_BACK_MS)
       return 'serve'
     }
     r = await recordOf(orgId, offer.version)

@@ -684,18 +684,25 @@ pub struct HubHere<'a> {
 /// before, on its own deadline).
 const QUESTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(crate::update::QUESTION_SECS);
 
+impl HubHere<'_> {
+    /// #1540: a question with its number, of the reports' counter: a copy that comes late says it is older.
+    fn numbered(&self, q: &crate::update::Question) -> crate::update::Question {
+        crate::update::Question { seq: Some(crate::update::next_seq_at(&self.dir)), ..q.clone() }
+    }
+}
+
 impl crate::update::TurnHub for HubHere<'_> {
     /// A 404 is a hub from before the turn (`NoTurn`), except after a yes in the same go, where
     /// `update::take_turn` reads it as no answer (#1418 mend 1, ruling 3).
     fn ask(&self, q: &crate::update::Question) -> Result<crate::update::TurnAnswer, String> {
-        crate::enroll::turn_question(self.server_url, q, QUESTION_TIMEOUT)
+        crate::enroll::turn_question(self.server_url, &self.numbered(q), QUESTION_TIMEOUT)
             .map(|a| a.unwrap_or(crate::update::TurnAnswer::NoTurn))
             .map_err(|e| e.to_string())
     }
 
     fn confirm(&self, q: &crate::update::Question) -> Result<crate::update::TurnAnswer, String> {
         // ⚠ A route that is gone between the two questions is no answer, never a "no turn".
-        match crate::enroll::turn_question(self.server_url, q, QUESTION_TIMEOUT) {
+        match crate::enroll::turn_question(self.server_url, &self.numbered(q), QUESTION_TIMEOUT) {
             Ok(Some(a)) => Ok(a),
             Ok(None) => Err("turn_route_gone".into()),
             Err(e) => Err(e.to_string()),
@@ -793,20 +800,6 @@ impl crate::update::TurnTill for TillHere<'_> {
         go
     }
 
-    fn refuse_sales(&self) {
-        self.app.state::<crate::AppState>().bridge.hold_now();
-        self.info("the second question is asked: no new fiscal command begins until its answer");
-    }
-
-    fn lift_sales(&self) {
-        // ⚠ Never while the turn kept refuses (section 4): that refusal ends only with its word.
-        if crate::update::change_turn(self.app, |t| t.refuses()) {
-            return;
-        }
-        self.app.state::<crate::AppState>().bridge.release_hold();
-        self.info("the till carries fiscal commands again");
-    }
-
     fn hold_when_idle(&self) -> bool {
         let held = self.app.state::<crate::AppState>().bridge.hold_when_idle(crate::bridge::EXIT_WAIT);
         if held {
@@ -820,21 +813,26 @@ impl crate::update::TurnTill for TillHere<'_> {
         // The uptime it is stamped at: a lower one later proves a boot since (section 6, ruling 2).
         held.uptime = procs::uptime();
         let dir = crate::paths::local_dir(self.app)?;
-        let (_, saved) = crate::update::change_turn_at(&crate::update::turn_path(&dir), |t| t.held = Some(held));
-        match &saved {
-            Ok(()) => {
-                if step == crate::update::HeldStep::Confirmed {
-                    // #1540: with no install begun by then the till opens its printer by itself.
-                    let at = procs::uptime().map(|now| now + crate::update::YES_OPEN_SECS);
-                    self.app.state::<crate::AppState>().bridge.open_at(at);
-                }
-                self.info(&format!("turn {turn} of {version} kept at {step:?}"))
+        let bridge = &self.app.state::<crate::AppState>().bridge;
+        let (_, saved) = crate::update::change_turn_at(&crate::update::turn_path(&dir), |t| {
+            if step == crate::update::HeldStep::Confirmed {
+                // #1540: with no install begun by then the till opens its printer by itself. Set before
+                // the hold begins (`hold_when_idle`), and before the disk.
+                bridge.open_at(crate::update::opens_at(t.held.as_ref(), &turn, held.uptime));
             }
+            t.held = Some(held);
+        });
+        match &saved {
+            Ok(()) => self.info(&format!("turn {turn} of {version} kept at {step:?}")),
             Err(e) => self.warn(&format!("turn {turn} of {version} at {step:?} is not kept ({e}); nothing acts on it")),
         }
         // Its word, if it has one now, at once rather than at the next 15 seconds.
         crate::update::say_now();
         saved
+    }
+
+    fn forget_asked(&self) {
+        crate::update::change_turn(self.app, crate::update::TurnState::forget_asked);
     }
 
     fn acknowledged(&self, turn: &str) -> Result<(), String> {
@@ -904,6 +902,8 @@ impl crate::update::TurnTill for TillHere<'_> {
             h.uptime = uptime;
             h.way_back_after = None;
         })?;
+        // A way back's hold ends only by its word: no end of an earlier yes (#1540).
+        self.app.state::<crate::AppState>().bridge.open_at(None);
         self.info(&format!("the way back's yes for turn {turn}, kept"));
         Ok(())
     }
@@ -1527,6 +1527,22 @@ mod tests {
 
     /// B56 (the turn's protocol, section 6): a process is the installer's by its full path, or, for a
     /// turn the hub told, by the version's installer name wherever it lies; case aside, as Windows.
+    /// #1540: every question carries the next number of the reports' own counter, so a copy of an
+    /// earlier one that comes late reads as older than the yes.
+    #[test]
+    fn the_questions_are_numbered_by_the_reports_counter() {
+        let dir = std::env::temp_dir().join(format!("lgr-1540-seq-{}-{}", std::process::id(), crate::update::now_unix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hub = HubHere { server_url: "https://localhost", version: "1.2.2", dir: dir.clone() };
+        let first = crate::update::next_seq_at(&dir);
+        let ask = hub.numbered(&crate::update::Question::ask("1.2.3", "1.2.2", true, None));
+        let confirm = hub.numbered(&crate::update::Question::confirm("1.2.3", "T1", None));
+        assert_eq!((ask.seq, confirm.seq), (Some(first + 1), Some(first + 2)));
+        assert_eq!(serde_json::to_value(&ask).unwrap()["seq"], first + 1);
+        assert_eq!(crate::update::next_seq_at(&dir), first + 3, "one counter for both");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn an_installers_process_is_matched_by_its_path_or_its_versions_file_name() {
         let paths = vec!["C:\\Users\\t\\AppData\\Local\\com.lgr.desktop\\candidate_1.2.3_x64-setup.exe".to_string()];

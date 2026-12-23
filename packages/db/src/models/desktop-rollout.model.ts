@@ -74,6 +74,8 @@ export interface IRolloutTurn {
    * yes was alive when the record kept it: the yes is said, and only now. A confirm repeated answers yes only then.
    */
   sealed?: boolean
+  /** #1540: the shell's number of the second question this yes answered; absent of a shell that numbers none. */
+  seq?: number
   /**
    * #1425 (item 3): the parts of a yes being asked for, one per confirm, written BEFORE any process is asked for its
    * part, and read at every process's door and device turn (`deviceRefusedBy`, `tillRefusedBy`). A device that no
@@ -114,6 +116,9 @@ export interface IRolloutSilent {
   at: Date
   /** #1540: a yes taken back, under which no installer ran: the till's own next ask frees it too. */
   takenBack?: boolean
+  /** #1540, of one taken back: its yes's number and time: a copy of an ask older than that yes frees nothing. */
+  seq?: number
+  yesAt?: Date
 }
 
 /** #1541: a till with a device whose `installing` was acknowledged; `ran`: it said a word under the version. */
@@ -229,6 +234,7 @@ const turnSchema = new Schema<IRolloutTurn>(
     from: String,
     confirmId: String,
     sealed: Boolean,
+    seq: Number,
     parts: {
       type: [new Schema<IRolloutPart>({ name: { type: String, required: true }, deviceIds: { type: [String], default: [] }, until: { type: Date, required: true } }, { _id: false })],
       default: undefined,
@@ -260,6 +266,8 @@ const silentSchema = new Schema<IRolloutSilent>(
     deviceIds: { type: [String], default: [] },
     at: { type: Date, required: true },
     takenBack: Boolean,
+    seq: Number,
+    yesAt: Date,
   },
   { _id: false },
 )

@@ -175,7 +175,7 @@ export async function backToFailed(r: IDesktopRollout, name: string, part?: stri
  * #1434 mend 4 (ruling 1): a till whose own turn the hub ended while it refused is answered `turn_ended` naming that
  * turn, before anything is read of the turn this question names (`endedTurnOf`): no yes until that turn's word.
  */
-export async function confirmTurn(orgId: string, till: Till, input: { turn: string; version: string }, ctx: ConfirmCtx): Promise<TurnAnswer> {
+export async function confirmTurn(orgId: string, till: Till, input: { turn: string; version: string; seq?: number }, ctx: ConfirmCtx): Promise<TurnAnswer> {
   const now = ctx.now ?? Date.now()
   const clock = ctx.clock ?? (() => performance.now())
   const arrived = ctx.arrived ?? clock()
@@ -294,6 +294,8 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
           {
             // #1434 mend 2: a way back's yes keeps `going_back`, timed from here (`wayBackAt`), as an install's keeps `confirmed`.
             ...(wayBack ? { 'turn.step': 'going_back', 'turn.wayBackAt': new Date(now) } : { 'turn.step': 'confirmed', 'turn.confirmedAt': new Date(now) }),
+            // #1540: a copy of an earlier first question, come late, ends no yes of this number.
+            ...(input.seq === undefined ? {} : { 'turn.seq': input.seq }),
             'turn.lastWordAt': new Date(now), 'turn.refusing': true, 'turn.deviceIds': deviceIds, 'turn.confirmId': part, 'turn.sealed': false,
           },
           // The turn refuses by its devices from now on: the part kept for the asking is done.
