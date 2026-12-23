@@ -6711,6 +6711,7 @@
         "going_back": "kehrt zur vorherigen Version zurück: ihr Druck ist gesperrt"
       },
       "silent": "Seit 90 Sekunden auf der Version, von der aus sie installiert, nichts von ihr gehört, und 15 Minuten seit Beginn ihrer Installation oder ihres Rückwegs, oder seit dem Start der neuen Version. Sie schließt beim nächsten Start selbst ab oder kehrt zurück; ihr Drucken bleibt gesperrt, bis sie ein Wort sagt, das diese Reihe nennt.",
+      "printerAwaited": "Der Drucker von {names} hat seit der Aktualisierung nicht geantwortet, deshalb warten die anderen Kassen mit Drucker. Prüfen Sie, ob er eingeschaltet und verbunden ist; sie fahren fort, sobald er antwortet.",
       "silentRefused": "Drucken bleibt gesperrt auf {names}, und sie kommen nicht wieder an die Reihe, bis jede meldet, wie ihre beendete Installation ausgegangen ist, oder bis ihre Geräte freigegeben werden",
       "releaseDevices": "Geräte von {name} freigeben",
       "endTurn": "Reihe dieser Kasse beenden",
@@ -6735,6 +6736,7 @@
       "none": "Noch keine Kasse hat eine Version übernommen."
     },
     "wait": {
+      "busy": "{version} wartet bis {time}: zehn Minuten nach dem letzten Fiskalbefehl der Kasse",
       "day": "Wartet seit {time} auf einen freien Moment",
       "days": "Wartet seit {days} Tagen auf einen freien Moment",
       "advice": "Diese Kasse ist nie lange genug frei, um sich zu aktualisieren. Starten Sie LGR Desktop dort in einem ruhigen Moment neu: beim Start installiert es die wartende Version."

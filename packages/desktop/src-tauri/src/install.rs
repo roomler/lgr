@@ -611,7 +611,7 @@ pub fn install(
         }
         Some(Err(why)) => {
             logger.warn(&format!(
-                "{log}: no rollback kept for {version}: {} ({}); it installs anyway, and a crash loop of it is reported",
+                "{log}: no rollback kept for {version}: {} ({}); the hub decides at the turn's question whether it installs without one",
                 why.reason, why.detail
             ));
             Some(crate::update::RecoveryReport::no_rollback_kept(version, &fallback, why.reason, crate::update::now_unix()))
@@ -625,6 +625,7 @@ pub fn install(
         }
     }
 
+    let unkept_here = unkept.is_some();
     let till = TillHere {
         app,
         version,
@@ -640,7 +641,7 @@ pub fn install(
         return Ok(outcome);
     }
     // No turn on this hub (one from before the turn, or the cloud asked not at its start): as built.
-    logger.info(&format!("{log}: the hub gives no turn; {version} installs as built"));
+    logger.info(&format!("{log}: the hub gives no turn; {version} installs as built{}", if unkept_here { ", with no rollback kept: a crash loop of it is only reported" } else { "" }));
     // ⚠ lgr#1000 — the bridge's bounded wait, as a quit's (`prepare_exit`), right before the
     // installer replaces the app. The decision refused a command in flight, but the download took
     // time, and a sale may have started since. Unlike a quit, an update past the bound does NOT go

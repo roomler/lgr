@@ -3,7 +3,7 @@ import { mongoose } from 'db/connection'
 import { isHomeHere } from 'db/home/home'
 import {
   LEGACY_HOLD_MS, holderHeard, holderSilent, listed, recordOf, releaseSilentRefused, same, turnFree, turnRefuses, waitersOf, writeIf,
-  type HeardRow,
+  type HeardRow, printerProven,
 } from './till-turn.service.js'
 import { sameVersion } from './till-turn-crash.service.js'
 import { compareVersions, parseVersion } from './version.js'
@@ -67,6 +67,8 @@ export interface RolloutView {
   /** Tills gone on without whose printing stays refused until each speaks again (N3). */
   silentRefused: string[]
   waiting: Array<{ desktopId: string; since: string; reason: string }>
+  /** #1526: the updated tills whose printer has not answered yet, while a till waits for it (`printer_unproven`). */
+  printerAwaited: string[]
 }
 
 const iso = (d: Date | string | null | undefined) => (d ? new Date(d).toISOString() : null)
@@ -74,6 +76,12 @@ const iso = (d: Date | string | null | undefined) => (d ? new Date(d).toISOStrin
 /** The holder's own row, as `holderHeard` reads it. */
 async function holderRow(orgId: unknown, desktopId: unknown): Promise<HeardRow> {
   return Desktop.findOne({ _id: desktopId, orgId }, { lastSeenAt: 1, appVersion: 1 }).lean<{ lastSeenAt?: Date; appVersion?: string }>()
+}
+
+/** #1526: which tills' printers the ones at `printer_unproven` wait for: updated, with a device, none proven yet. */
+function awaitedPrinters(r: IDesktopRollout, withDevice: string[], now: number): string[] {
+  if (printerProven(r, now) || !r.waiting.some(w => w.reason === 'printer_unproven')) return []
+  return withDevice.filter(id => listed(r.passed, id) || (r.turn?.step === 'started' && same(r.turn.desktopId, id)))
 }
 
 /**
@@ -92,6 +100,8 @@ export async function rolloutsOf(orgId: string, now = Date.now(), offered: strin
   const rows = [...newest, ...holding.filter(h => !newest.some(n => same(n._id, h._id)))]
   const heard = new Map<string, HeardRow>()
   for (const r of rows) if (r.turn && !turnFree(r.turn, now)) heard.set(String(r._id), await holderRow(r.orgId, r.turn.desktopId))
+  const waits = rows.some(r => r.waiting.some(w => w.reason === 'printer_unproven'))
+  const withDevice = waits ? await Desktop.find({ orgId, status: 'active', 'fiscalDeviceIds.0': { $exists: true } }, { _id: 1 }).lean() : []
   return rows.map(r => {
     const t = r.turn && !turnFree(r.turn, now) ? r.turn : null
     return {
@@ -117,6 +127,7 @@ export async function rolloutsOf(orgId: string, now = Date.now(), offered: strin
         .map(d => ({ desktopId: String(d._id), name: d.name, fallback: d.updateRecovery!.fallback ?? null, reason: d.updateRecovery!.reason ?? null })),
       silentRefused: (r.silentRefused ?? []).map(s => String(s.desktopId)),
       waiting: r.waiting.map(w => ({ desktopId: String(w.desktopId), since: iso(w.since)!, reason: w.reason })),
+      printerAwaited: awaitedPrinters(r, withDevice.map(d => String(d._id)), now),
     }
   })
 }
@@ -139,7 +150,7 @@ async function offeredCard(orgId: string, version: string): Promise<RolloutView 
   if (!behind) return null
   return {
     version, rev: null, behind, state: 'open', stoppedBy: null, stopReason: null, stoppedAt: null, firstTillId: null, turn: null,
-    passed: [], failed: [], skipped: [], stuck: [], silentRefused: [], waiting: [],
+    passed: [], failed: [], skipped: [], stuck: [], silentRefused: [], waiting: [], printerAwaited: [],
   }
 }
 
