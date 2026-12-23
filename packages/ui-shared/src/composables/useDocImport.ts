@@ -85,6 +85,9 @@ export interface CommitResult {
   id?: string
   number?: string
   issuedNumber?: string
+  /** #1551: what of it the role may not import, and the document's own number (`refusedText`). */
+  refused?: string
+  reference?: string
   error?: string
 }
 

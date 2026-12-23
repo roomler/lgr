@@ -48,6 +48,8 @@ export interface MapInvoiceOptions {
    * what the commit writes (#484).
    */
   persistContacts?: boolean
+  /** Asked once the document says what it is, before a contact is matched, filled or made: a throw leaves nothing behind (#1551). */
+  refuse?: (doc: { type: string; direction: 'outgoing' | 'incoming'; reference?: string; orderId?: string }) => void
   /** Correlation tag written onto the draft (`ocr:<batchId>`). */
   batchId?: string
   /** Force the document type. Defaults to 'invoice'; cash-sale imports pass 'cash_sale'. */
@@ -131,6 +133,8 @@ export async function mapInvoiceExtraction(
   const cpParsed = direction === 'outgoing' ? parsed.receiver : parsed.supplier
   if (!clean(counterparty?.address) && cpParsed.street) counterparty.address = cpParsed.street
   if (!clean(counterparty?.city) && cpParsed.city) counterparty.city = cpParsed.city
+
+  opts.refuse?.({ type, direction, reference: clean(ext.document_number) || undefined, orderId: opts.orderId })
 
   let contactRefused: string | undefined
   const persistContacts = opts.persistContacts !== false

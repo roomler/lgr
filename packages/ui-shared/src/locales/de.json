@@ -5148,6 +5148,17 @@
       "superseded": "ersetzt",
       "error": "Fehler"
     },
+    "refused": {
+      "sales_invoice": "ein Verkaufsbeleg, den Ihre Rolle nicht importieren darf",
+      "cash_sale": "ein Barverkauf, den Ihre Rolle nicht importieren darf",
+      "bill": "ein Einkauf, den Ihre Rolle nicht importieren darf",
+      "movement": "ein Lagerbeleg, den Ihre Rolle nicht importieren darf",
+      "quote": "eine Proforma oder ein Angebot, die Ihre Rolle nicht importieren darf",
+      "storno": "ein Storno, das Ihre Rolle nicht importieren darf",
+      "order": "der Beleg ist mit einer Bestellung verknüpft, und Bestellungen gehören nicht zu Ihrer Rolle",
+      "stock_note": "der Beleg ist mit einem Lagerschein verknüpft; das darf nur eine Rolle, die Verkaufsbelege erstellt",
+      "unreadable": "der Import kann nicht lesen, was für ein Beleg das ist: analysieren Sie ihn erneut"
+    },
     "warn": {
       "isSale": "Das Dokument ist ein Verkauf, hier werden aber Einkäufe importiert.",
       "isPurchase": "Das Dokument ist ein Einkauf, hier werden aber Verkäufe importiert.",

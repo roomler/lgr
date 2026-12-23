@@ -185,6 +185,15 @@ a bill `<prefix>H-<receipt number>`), no reprice. Every `H` head is outside the 
 "tidy" one into the live series. A line's `unitCost` (the cost on the day) is kept only with `history` from a role
 that sees costs (`withLineCostsOf`), and the schema never reads it back (`select: false`): a reader that needs it
 asks for `+lines.unitCost` or aggregates. The scripts take `--history --before <first LGR day>`.
+⚠ **An import is held to the right of each document, not of its page** (#1551, `doc-import/target-access.ts`). The page
+is `targetRefusal`; what is saved is the document's `type` and `direction`, both from the body, and Files keeps a
+supplier's bill under `sales_invoice`. So `commitDocuments` asks `itemRefusal` per item for both doors, and
+`/doc-import/convert` asks `documentRefusal` of the draft. A route passes `user`, never `user.id`: a bare id is asked
+nothing. Whatever else an item comes to name (an order and a stock note today) is asked in `itemRefusal`.
+⚠ `mapped` is whatever the body says and Mongoose casts `{ _id: 'incoming' }` to `'incoming'` as it saves, so
+`unreadableField` comes before the kind is read: a field a rule compares as a string is added there. A foreign id in a
+`ref:` field is refused by the reference guard; a query by an id of the body (`linkFile`) filters by the org itself.
+
 ⚠ **PlusMinus's own cost is NOT the cost** (2026-12-16): a store's `averagePrice` and its goods receipts value goods
 its own way, 0.65–4× the accountant's cost of goods invoice by invoice, and a store's months read as losses where the
 books read 40–52 %. So after a history import run `scripts/cost-history-from-books.ts --org <slug> --before <day>`
