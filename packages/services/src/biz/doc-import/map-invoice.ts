@@ -15,7 +15,9 @@
 import { Order, Org } from 'db/models'
 import { amountInWordsLocale, upsertAmountInWords } from 'config/amount-in-words'
 import { normalizeUomBg } from '../uom.utils.js'
-import { billCurrencyWarning, documentCurrency } from './line-cost.js'
+import { stockKindOf } from '../invoicing.service.js'
+import { billCostWarnings } from './bill-costs.js'
+import { billCurrencyWarning, documentCurrency, lineCost, printedValue } from './line-cost.js'
 import { clean, detectDirection, num } from './detect.js'
 import { documentDiscount, explainedDiscount, netOfVat, spreadDiscount, vatOfLines } from './document-discount.js'
 import { matchContact, matchLines, partyAddressEntry, type ContactMatch, type ProductMatch } from './matching.js'
@@ -197,6 +199,7 @@ export async function mapInvoiceExtraction(
 
   const lines: MappedInvoiceLine[] = []
   const perLine: LineDiagnostic[] = []
+  const comesIn = stockKindOf({ type, direction }).type === 'receipt'
 
   // #1535: a document without VAT, by its own figures, whose lines the reader left without a rate: they take 0 %, not 20.
   const stated = (v: unknown) => (v != null ? num(v) : null)
@@ -245,6 +248,10 @@ export async function mapInvoiceExtraction(
     // the original in sourceText (exact matches keep the extracted text verbatim).
     const displayDesc = (matchedBy === 'alias' || matchedBy === 'ai') && match?.name ? match.name : desc
 
+    // #1580: of goods that come in, no price is not a price of 0.
+    const unstated = comesIn && lineCost({ quantity: qty, ...(li.unit_price == null ? {} : { price: num(li.unit_price) }), value: printedValue(li.total) }) === undefined
+      ? { priceUnstated: true } : {}
+
     const orderLine = match && orderGroup ? workingByProduct.get(match.productId) : null
     if (orderLine) {
       // One invoice line per warehouse allocation part; the last part absorbs the
@@ -264,7 +271,7 @@ export async function mapInvoiceExtraction(
           taxAmount: partTax,
           lineTotal: +(partNet + partTax).toFixed(2),
           warehouseId: part.warehouseId,
-          sourceText: desc, ...asPrinted(li.unit_price, price),
+          sourceText: desc, ...asPrinted(li.unit_price, price), ...unstated,
           orderRef: {
             groupId: String(orderGroup._id),
             lineId: String(orderLine._id),
@@ -282,7 +289,7 @@ export async function mapInvoiceExtraction(
         productId: match?.productId, description: displayDesc, quantity: qty,
         unit, unitPrice: price, discount: 0,
         taxRate, taxAmount, lineTotal, warehouseId: match ? opts.warehouseId : undefined,
-        sourceText: desc, ...asPrinted(li.unit_price, price),
+        sourceText: desc, ...asPrinted(li.unit_price, price), ...unstated,
       })
       perLine.push({ sourceText: desc, matched: !!match, productId: match?.productId, matchedBy })
     }
@@ -300,6 +307,7 @@ export async function mapInvoiceExtraction(
   const exchangeRate = money && !money.foreign && currency !== base ? money.rate : ext.exchange_rate != null ? num(ext.exchange_rate, 1) : 1
   const unsure = money && billCurrencyWarning(money, base)
   if (unsure) warnings.push(unsure)
+  if (comesIn) warnings.push(...await billCostWarnings(orgId, lines))
   const issueDate = ext.issue_date ? new Date(ext.issue_date) : new Date()
   const dueDate = ext.due_date ? new Date(ext.due_date) : new Date(issueDate.getTime() + 30 * 86_400_000)
 

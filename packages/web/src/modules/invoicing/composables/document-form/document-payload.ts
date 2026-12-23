@@ -60,6 +60,8 @@ export interface LineInput {
   }
   /** Original OCR wording — round-tripped verbatim (feeds supplier alias learning). */
   sourceText?: string
+  /** An imported bill's line whose document prints no price (#1580) — round-tripped while the line has none. */
+  priceUnstated?: boolean
   /** An invoice for a cash sale (#171): the cash-sale line it invoices — round-tripped verbatim. */
   cashSaleLineId?: string
   resolvedPrice?: number
@@ -222,6 +224,7 @@ export function buildPayloadLines(
     // order reservation/receipt and the next order sync would release it.
     if (l.orderRef) out.orderRef = l.orderRef
     if (l.sourceText) out.sourceText = l.sourceText
+    if (l.priceUnstated && !l.unitPrice) out.priceUnstated = true
     if (l.cashSaleLineId) out.cashSaleLineId = l.cashSaleLineId
     return out
   })

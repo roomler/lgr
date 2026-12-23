@@ -84,6 +84,10 @@ export function paidShares(ext: DocumentExtraction, text?: string): { of: (l: It
 export const noCostWarning = (text: string): string =>
   `"${text}": neither the document nor the article states a price — it will be booked at a cost of 0, VERIFY before committing`
 
+/** The same of goods the document says are free. */
+export const freeLineWarning = (text: string): string =>
+  `"${text}": the document prints a value of 0 — it will be booked at a cost of 0, VERIFY before committing`
+
 /** The review's sentence of such a document. */
 export const VAT_UNSURE = 'it is not certain that the document\'s prices are without VAT — VERIFY before committing'
 

@@ -55,6 +55,11 @@ export interface IInvoiceLine {
   /** Original OCR-extracted description (before product matching) — feeds alias learning. */
   sourceText?: string
   /**
+   * #1580: on an imported bill, the document prints neither a price nor a value for the line. Its `unitPrice` of 0 is then
+   * no cost: the goods come in at what the article costs (`invoicing.service#receiptCostOf`). A price put on the line ends it.
+   */
+  priceUnstated?: boolean
+  /**
    * On an invoice for a cash sale: the `_id` of the cash-sale line this line invoices, or its place (`#1`) on a sale
    * copied raw from an old POS row, whose lines have none (`lineKey`).
    */
@@ -539,6 +544,7 @@ const invoiceSchema = new Schema<IInvoice>(
           required: false,
         },
         sourceText: String,
+        priceUnstated: Boolean,
         cashSaleLineId: Schema.Types.Mixed,
       },
     ],

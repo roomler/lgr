@@ -401,6 +401,8 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
           // ORDO-linked bills keep their reservation/receipt references.
           orderRef: t.Optional(orderRefBody),
           sourceText: t.Optional(t.String()),
+          // #1580: round-tripped on an imported bill whose document prints no price for the line.
+          priceUnstated: t.Optional(t.Boolean()),
         })),
         subtotal: t.Number(),
         discountTotal: t.Optional(t.Number()),
@@ -533,6 +535,8 @@ export const invoiceController = new Elysia({ prefix: '/org/:orgId/invoices' })
           // ORDO-linked bills keep their reservation/receipt references.
           orderRef: t.Optional(orderRefBody),
           sourceText: t.Optional(t.String()),
+          // #1580: round-tripped on an imported bill whose document prints no price for the line.
+          priceUnstated: t.Optional(t.Boolean()),
           // #171: round-tripped on an invoice for a cash sale; stripped on any other document.
           cashSaleLineId: t.Optional(t.String()),
         }))),

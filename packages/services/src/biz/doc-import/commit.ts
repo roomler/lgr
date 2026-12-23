@@ -16,6 +16,8 @@ import { persistMovement } from './persist-movement.js'
 import { findDuplicateCashSale, findDuplicateInvoice, findDuplicateMovement } from './dedupe.js'
 import { HIDDEN_CONVERSION, conversionWarning, findStockNoteConversion, linkNamedStockSource, linkStockSource } from './conversion.js'
 import { settleMappedContact } from './matching.js'
+import { stockKindOf } from '../invoicing.service.js'
+import { billCostWarnings } from './bill-costs.js'
 import { analysisOf, withWithheldCosts } from './withheld-costs.js'
 import { validateReservationLineRefs } from '../document/document-checks.js'
 import { guessedRefusal, itemRefusal, mayReadMovements, type DocumentRefusal, type ImportActor, type RefusedPart } from './target-access.js'
@@ -137,6 +139,8 @@ async function commitInvoice(
     return { fileId: item.fileId, ok: true, id: csId, number: cs.invoiceNumber, issuedNumber: cs.invoiceNumber }
   }
 
+  // #1580: a line whose article was made since the analysis: the review could not ask what its goods cost.
+  const unmatched = stockKindOf(mapped).type === 'receipt' && item.options?.adjustStock !== false && !item.options?.history ? mapped.lines.filter(l => !l.productId) : []
   const invoice: any = await persistInvoiceDraft(orgId, userId, mapped)
   const id = String(invoice.id || invoice._id)
   await linkFile(orgId, item.fileId, 'invoice', id)
@@ -162,6 +166,8 @@ async function commitInvoice(
   }
   // Same channel `commitMovement` uses for "created, but…": not a failure, but the operator has
   // to see that this document deliberately moved no stock.
+  const uncosted = await billCostWarnings(orgId, unmatched)
+  if (uncosted.length) result.error = [result.error, ...uncosted].filter(Boolean).join('; ')
   if (conversion) result.error = [result.error, readsNotes ? conversionWarning(conversion) : HIDDEN_CONVERSION].filter(Boolean).join('; ')
   return result
 }
