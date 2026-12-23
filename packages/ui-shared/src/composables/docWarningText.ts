@@ -72,7 +72,7 @@ export const stateText = (state: string | null | undefined, t: (key: string) => 
 export const KIND_KEYS = KINDS, STATE_KEYS = STATES
 
 /** #1551: why an import refused one document, by what the role may not import (`doc-import/target-access#RefusedPart`). */
-const REFUSED = ['sales_invoice', 'cash_sale', 'bill', 'movement', 'quote', 'storno', 'order', 'stock_note', 'unreadable']
+const REFUSED = ['sales_invoice', 'cash_sale', 'bill', 'movement', 'quote', 'storno', 'order', 'stock_note', 'unreadable', 'no_cost']
 export const REFUSED_KEYS = REFUSED
 
 /** An import's answer for one document: the refusal in the reader's language under the document's number, else its own text. */

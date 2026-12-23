@@ -29,3 +29,18 @@ export function useMovementValues(org: () => Parameters<typeof lineRoundingOf>[0
     },
   }
 }
+
+interface ImportedFrom { fileId: string; sourceText?: string }
+
+/**
+ * #1536: an imported line's cost. A role without costs is not sent it, and then it stays out: the server fills it in from
+ * the analysis the line names. A 0 in its place would be booked, and pull down the article's average.
+ */
+export const importedCost = (l: { unitCost?: number | null; sourceText?: string }, fileId?: string): { unitCost?: number; importedFrom?: ImportedFrom } => {
+  if (l.unitCost != null) return { unitCost: Number(l.unitCost) || 0 }
+  return { unitCost: undefined, ...(fileId ? { importedFrom: { fileId, sourceText: l.sourceText } } : {}) }
+}
+
+/** What a save says of a line's cost: nothing where the page was not sent one, of an imported line or of a stored one. */
+export const costToSend = (l: { unitCost?: number | null; importedFrom?: ImportedFrom }): { unitCost?: number; importedFrom?: ImportedFrom } =>
+  (l.unitCost == null ? (l.importedFrom ? { importedFrom: l.importedFrom } : {}) : { unitCost: l.unitCost || 0 })

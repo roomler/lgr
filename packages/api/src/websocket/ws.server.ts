@@ -152,7 +152,9 @@ export function setupWebSocket(app: Elysia) {
   taskStore.on('task:update', (event) => {
     const task = taskStore.get(event.taskId)
     if (!task) return
-    broadcast(task.userId, { type: 'task:update', data: event })
+    // #1536: never the result. The job keeps it whole; its own route says it as the reader may read it (`job-answer.ts`).
+    const { result: _result, ...said } = event
+    broadcast(task.userId, { type: 'task:update', data: said })
   })
 
   return app.ws('/ws/tasks', {

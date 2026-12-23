@@ -15,6 +15,7 @@ import { DocFile, Invoice, StockMovement } from 'db/models'
 import { createMovementWithProductUpdates, updateMovementWithProductUpdates, GRValidationError } from 'services/biz/movement-with-update.service'
 import { createNumberedMovement, withMovementNumber } from 'services/biz/movement-number'
 import { withMovementAmounts } from 'services/biz/line-rounding'
+import { withFormCosts } from 'services/biz/doc-import/withheld-costs'
 import { MovementRevertError, revertMovement } from 'services/biz/movement-revert.service'
 import { editBookedMovement, MovementEditError, type BookedMovementEdit } from 'services/biz/movement-edit.service'
 import { changeMovementParty, MovementPartyError } from 'services/biz/movement-party-change'
@@ -331,7 +332,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
 
       // A number the caller chose is saved or refused as it is. Otherwise the org's next one, and when another
       // movement took that at the same moment, the one after it (`createNumberedMovement`).
-      const draft = { ...await withMovementAmounts(orgId, body), status: 'draft', createdBy: user.id, ...(requestId ? { requestId } : {}) }
+      const draft = { ...await withMovementAmounts(orgId, await withFormCosts(orgId, user.id, body)), status: 'draft', createdBy: user.id, ...(requestId ? { requestId } : {}) }
       let movement
       try {
         movement = body.movementNumber
@@ -371,7 +372,9 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
           productId: t.String(),
           // Signed on an adjustment into its To warehouse, and only there (`movementQuantityRefusal`).
           quantity: t.Number(),
-          unitCost: t.Number({ minimum: 0 }),
+          // #1536: left out by a page that was not shown it; the server fills it in (`withFormCosts`).
+          unitCost: t.Optional(t.Number({ minimum: 0 })),
+          importedFrom: t.Optional(t.Object({ fileId: t.String(), sourceText: t.Optional(t.String()) })),
           totalCost: t.Number(),
           batchNumber: t.Optional(t.String()),
           serialNumbers: t.Optional(t.Array(t.String())),
@@ -404,7 +407,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       if (first) return first
       const misfit = movementWarehouseRefusal({ ...body, ...await movementExternalSides(orgId, body) })
       if (misfit) return status(422, misfit)
-      const amounts = await withMovementAmounts(orgId, body)
+      const amounts = await withMovementAmounts(orgId, await withFormCosts(orgId, user.id, body))
       // The product updates and the movement are one transaction, so a number another movement took at the same
       // moment undoes both, and both are written again under the next number.
       const write = async (movementNumber: string) => ({
@@ -454,7 +457,9 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
         lines: t.Array(t.Object({
           productId: t.String(),
           quantity: t.Number({ minimum: 0 }),
-          unitCost: t.Number({ minimum: 0 }),
+          // #1536: left out by a page that was not shown it; the server fills it in (`withFormCosts`).
+          unitCost: t.Optional(t.Number({ minimum: 0 })),
+          importedFrom: t.Optional(t.Object({ fileId: t.String(), sourceText: t.Optional(t.String()) })),
           totalCost: t.Number({ minimum: 0 }),
           batchNumber: t.Optional(t.String()),
           serialNumbers: t.Optional(t.Array(t.String())),
@@ -610,7 +615,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       // The version the page loaded: a booked movement's only (`movement-edit.service`), never written onto a draft.
       const revision = body.revision
       delete body.revision
-      Object.assign(body, await withMovementAmounts(orgId, body)) // #1537
+      Object.assign(body, await withMovementAmounts(orgId, await withFormCosts(orgId, user.id, body, existing))) // #1537
 
       if (booked) {
         if (Array.isArray(productUpdates) && productUpdates.length > 0) {
@@ -668,7 +673,9 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
           productId: t.String(),
           // Signed on an adjustment into its To warehouse, and only there (`movementQuantityRefusal`).
           quantity: t.Number(),
-          unitCost: t.Number({ minimum: 0 }),
+          // #1536: left out by a page that was not shown it; the server fills it in (`withFormCosts`).
+          unitCost: t.Optional(t.Number({ minimum: 0 })),
+          importedFrom: t.Optional(t.Object({ fileId: t.String(), sourceText: t.Optional(t.String()) })),
           totalCost: t.Number(),
           batchNumber: t.Optional(t.String()),
           serialNumbers: t.Optional(t.Array(t.String())),

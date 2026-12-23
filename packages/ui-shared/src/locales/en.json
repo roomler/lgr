@@ -5155,7 +5155,8 @@
       "storno": "a storno, which your role may not import",
       "order": "the document is linked to an order, and orders are not part of your role",
       "stock_note": "the document is linked to a stock note, which only a role that makes sales documents may do",
-      "unreadable": "the import cannot read what this document is: analyze it again"
+      "unreadable": "the import cannot read what this document is: analyze it again",
+      "no_cost": "the cost of one of its lines is not known, so it was not imported: analyze it again"
     },
     "warn": {
       "isSale": "This document is a sale, but purchases are imported here.",

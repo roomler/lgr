@@ -28,8 +28,9 @@ import { commitDocuments, type CommitItem } from 'services/biz/doc-import/commit
 import { withLineCostsOf } from 'services/biz/doc-import/history'
 import { grantOf } from 'services/biz/access/evaluate'
 import { seesCosts } from 'config/access'
-import { withoutStockFigures } from 'services/biz/doc-import/cost-view'
-import { duplicateFor, duplicateResultFor } from 'services/biz/doc-import/duplicate-view'
+import { reviewFor } from 'services/biz/doc-import/cost-view'
+import { ANALYZE_JOB } from 'services/biz/doc-import/withheld-costs'
+import { duplicateResultFor } from 'services/biz/doc-import/duplicate-view'
 import { orderLinkRefusal } from 'services/biz/document/document-checks'
 import { convertDraftInvoice } from 'services/biz/doc-import/persist'
 import { confirmMovement } from 'services/biz/warehouse.service'
@@ -50,7 +51,7 @@ export const MAX_BATCH_FILES = 40
 const EXTRACT_CONCURRENCY = 4
 
 /** The jobs of this door, `/bills/import/draft`'s among them: the only ones `/task/:taskId` answers. */
-const IMPORT_JOBS = ['doc-import-analyze', 'doc-import-commit', 'bill-ocr-draft']
+const IMPORT_JOBS = [ANALYZE_JOB, 'doc-import-commit', 'bill-ocr-draft']
 
 const targetSchema = t.Union(TARGETS.map(v => t.Literal(v)) as any)
 
@@ -182,7 +183,7 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
         return status(400, { message: `At most ${MAX_BATCH_FILES} documents per batch` })
       }
 
-      const task = await startJob(orgId, user.id, 'doc-import-analyze', { target, count: body.items.length })
+      const task = await startJob(orgId, user.id, ANALYZE_JOB, { target, count: body.items.length })
       const batchId = task.id
 
       void (async () => {
@@ -195,9 +196,8 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
             { createMissingContact: body.options?.createMissingContact !== false, batchId },
             (done, total, label) => updateProgress(task.id, total ? Math.round((done / total) * 100) : 100, label),
           )
-          const results = analyzed.map(r => duplicateFor(user, r, target))
-          // #1530: a stock document's prices and value are costs.
-          await completeJob(task.id, { batchId, target, results: seesCosts(grantOf(user)) ? results : results.map(withoutStockFigures) })
+          // Kept whole: the commit reads from it what the role was not shown, and `/task/:taskId` says it by the reader (#1536).
+          await completeJob(task.id, { batchId, target, results: analyzed })
         } catch (e: any) {
           await failJob(task.id, String(e?.message || e))
         }
@@ -245,7 +245,8 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
     '/task/:taskId',
     async ({ params: { orgId, taskId }, user, status }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
-      return await jobAnswer(user, orgId, taskId, IMPORT_JOBS) ?? status(404, { message: 'Task not found' })
+      return await jobAnswer(user, orgId, taskId, IMPORT_JOBS, (type, result) => (type === ANALYZE_JOB && Array.isArray(result.results)
+        ? { ...result, results: result.results.map((r: any) => reviewFor(user, r, result.target)) } : result)) ?? status(404, { message: 'Task not found' })
     },
     { isSignIn: true },
   )

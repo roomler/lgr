@@ -15,13 +15,11 @@ import {
 import { analyzeDocFile, commitDocFile, analyzeDocFilesBatch, commitDocFilesBatch, ocrDocFilesBatch, storedAnalyses } from 'services/biz/files/doc-pipeline.service'
 import { deleteDocFiles } from 'services/biz/files/doc-delete.service'
 import { reconcileDocFile } from 'services/biz/files/doc-reconcile.service'
-import { seesCosts } from 'config/access'
-import { withoutStockFigures } from 'services/biz/doc-import/cost-view'
+import { reviewFor } from 'services/biz/doc-import/cost-view'
 import { booksRefusal, compareRefusal } from 'services/biz/files/doc-access'
 import { queryAuditLogs } from 'services/biz/audit-log.service'
 import { startJob, updateProgress, completeJob, failJob } from 'services/background/task.service'
 import { jobAnswer } from 'services/background/job-answer'
-import { duplicateFor } from 'services/biz/doc-import/duplicate-view'
 import { ArchiveUnit } from 'db/models'
 import { MirrorFileMissing } from 'services/biz/replication/mirror-blobs'
 import { t } from 'elysia'
@@ -52,10 +50,11 @@ function gate(user: any, status: any) {
 /** The jobs this controller starts: the only ones its `/task/:taskId` answers. */
 const FILES_JOBS = ['files-ocr-batch', 'files-analyze-batch', 'files-commit-batch', 'files-delete-batch', 'files-analyze', 'files-commit', 'files-reconcile', 'archive-pack']
 
-/** A document's review as this role may read it: a stock document's prices and value are costs (#1530), and a duplicate is named to who reads its kind (#1551). */
-const reviewFor = <T extends Record<string, any>>(user: any, r: T): T => {
-  const said = duplicateFor(user, r)
-  return seesCosts(grantOf(user)) ? said : withoutStockFigures(said)
+/** A job's result as the person who reads it may read it (`reviewFor`). */
+const resultFor = (user: any) => (type: string, result: any) => {
+  if (type === 'files-analyze') return reviewFor(user, result)
+  if (type === 'files-analyze-batch' && Array.isArray(result.results)) return { ...result, results: result.results.map((r: any) => reviewFor(user, r)) }
+  return result
 }
 
 /**
@@ -189,7 +188,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
         docType: query.docType, docDate: query.docDate, status: query.status, search: query.search,
         page: query.page ? Number(query.page) : 0, size: query.size ? Number(query.size) : 50,
       })
-      return { ...list, docFiles: list.docFiles.map((d: any) => (d.analysis ? { ...d, analysis: reviewFor(user, d.analysis) } : d)) }
+      return { ...list, docFiles: list.docFiles.map((d: any) => (d.analysis ? { ...d, analysis: reviewFor(user!, d.analysis) } : d)) }
     },
     { isSignIn: true },
   )
@@ -219,7 +218,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
         try {
           const results = await analyzeDocFilesBatch(orgId, user!.id, ids, { force: !!b.force },
             (d, tot, label) => updateProgress(task.id, tot ? Math.round((d / tot) * 100) : 100, `${d}/${tot} ${label}`))
-          await completeJob(task.id, { results: results.map(r => reviewFor(user, r)) })
+          await completeJob(task.id, { results })
         } catch (e: any) { await failJob(task.id, String(e?.message || e)) }
       })()
       return { taskId: task.id }
@@ -260,7 +259,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const ids: string[] = Array.isArray(b.docFileIds) ? b.docFileIds : []
       if (!ids.length && !b.docDate) return status(400, { message: 'docFileIds or docDate required' })
       const results = await storedAnalyses(orgId, { docFileIds: ids, docDate: b.docDate, docType: b.docType, status: b.status })
-      return { results: results.map(r => reviewFor(user, r)) }
+      return { results: results.map(r => reviewFor(user!, r)) }
     },
     {
       isSignIn: true,
@@ -393,13 +392,13 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       void (async () => {
         try {
           const { target, analyzed, readFrom, noTotal } = await analyzeDocFile(orgId, user!.id, id)
-          await completeJob(task.id, reviewFor(user, {
+          await completeJob(task.id, {
             target, docKind: analyzed.docKind, direction: (analyzed as any).direction, uncertain: (analyzed as any).uncertain,
             duplicate: analyzed.duplicate, validation: (analyzed as any).validation,
             arithmetic: analyzed.arithmetic ?? [], readFrom, noTotal,
             lines: analyzed.diagnostics?.perLine || [], warnings: analyzed.diagnostics?.warnings || [],
             error: (analyzed as any).error, mapped: analyzed.mapped, extraMovements: (analyzed as any).extraMovements,
-          }))
+          })
         } catch (e: any) { await failJob(task.id, String(e?.message || e)) }
       })()
       return { taskId: task.id }
@@ -452,7 +451,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
     '/task/:taskId',
     async ({ params: { orgId, taskId }, user, status }) => {
       const denied = gate(user, status); if (denied) return denied
-      return await jobAnswer(user!, orgId, taskId, FILES_JOBS) ?? status(404, { message: 'Task not found' })
+      return await jobAnswer(user!, orgId, taskId, FILES_JOBS, resultFor(user)) ?? status(404, { message: 'Task not found' })
     },
     { isSignIn: true },
   )
