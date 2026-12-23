@@ -296,6 +296,11 @@ impl Taken {
         self.plan.spec(&self.front)
     }
 
+    /// Where its version is.
+    pub fn paths(&self) -> &Paths {
+        &self.plan.paths
+    }
+
     /// Its process, the taker's to end from here on.
     pub fn adopt(mut self) -> (Running, Front) {
         let (running, _) = self.live.take().expect("taken once, and adopted once");
@@ -477,6 +482,10 @@ async fn end(running: Running, front: &Front, kill: bool) {
 mod tests {
     use super::*;
     use crate::backoff::Policy;
+    use crate::ingress::Upstream;
+    use crate::install::{Attempt, Root, UpdateState};
+    use crate::replication::{ApiPages, Built, PageSource};
+    use crate::serving::{handed_over_to, Api};
     use crate::supervisor::{Supervisor, API_CHILD};
     use std::path::Path;
 
@@ -583,7 +592,8 @@ mod tests {
     /// An API's double, run by the real Bun: what it does is `does.txt` in its package. It speaks the control socket and
     /// the port as the API does, behind the front secret.
     const DOUBLE: &str = r#"
-const { readFileSync, rmSync } = require('node:fs')
+const { appendFileSync, readFileSync, rmSync } = require('node:fs')
+appendFileSync('starts.txt', process.pid + ' ')
 const e = process.env, does = readFileSync('does.txt', 'utf8'), standby = e.LGR_API_MODE === 'standby' && does !== 'serves'
 if (does === 'exits') process.exit(3)
 const mine = r => r.headers.get('x-lgr-front') === e.LGR_FRONT_SECRET
@@ -592,8 +602,13 @@ const said = { mode: 'standby', version: e.LGR_SERVER_VERSION, phase: does === '
 rmSync(e.LGR_CONTROL_SOCKET, { force: true })
 Bun.serve({ unix: e.LGR_CONTROL_SOCKET, fetch(r) {
   if (!mine(r)) return new Response('', { status: 403 })
-  if (new URL(r.url).pathname === '/stop') { setTimeout(() => process.exit(0), 10); return new Response('{}', { status: 202 }) }
-  return Response.json({ ok: true, pid: process.pid, ...(standby ? { standby: said } : {}) })
+  const path = new URL(r.url).pathname
+  appendFileSync('asked.txt', path + ' ')
+  if (path === '/stop') { setTimeout(() => process.exit(0), 10); return new Response('{}', { status: 202 }) }
+  if (path === '/die') process.exit(9)
+  if (path === '/replication/page') return new Response(null, { status: 204 })
+  if (path === '/migrations/release') return Response.json({ released: true, held: [] })
+  return Response.json({ ok: true, uptimeSecs: 1, pid: process.pid, as: [e.LGR_SERVER_VERSION, e.LGR_API_MODE ?? null, e.LGR_MIGRATIONS_CONTRACT ?? null], ...(standby ? { standby: said } : {}) })
 } })
 Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Response('', { status: !mine(r) || r.headers.get('host') !== 'localhost' ? 403 : does === 'no ' + new URL(r.url).pathname ? 500 : 200 }) })
 "#;
@@ -613,7 +628,7 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
 
     struct Shop {
         dir: tempfile::TempDir,
-        sup: Supervisor,
+        sup: Arc<Supervisor>,
         serving: Front,
     }
 
@@ -622,9 +637,17 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         let dir = tempfile::tempdir().unwrap();
         let paths = version(dir.path(), "1.0.0", "serves");
         let serving = crate::front::prepare(&paths, &Default::default()).unwrap();
-        let sup = Supervisor::new(Policy { initial: Duration::from_millis(50), cap: Duration::from_millis(200), healthy: s(30) });
-        sup.add(crate::config::api_spec(&paths, None, Some(&serving)).unwrap());
-        sup.set_api_control(serving.socket.clone(), serving.secret.clone());
+        let sup = Arc::new(Supervisor::new(Policy { initial: Duration::from_millis(50), cap: Duration::from_millis(200), healthy: s(30) }));
+        // As `main.rs` starts it: version 1.0.0, settled long ago.
+        let root = Root(dir.path().to_path_buf());
+        UpdateState { current: "1.0.0".into(), last_known_good: "1.0.0".into(), ..Default::default() }.save(&root).unwrap();
+        sup.set_home("1.0.0".into(), Some(root));
+        let spec = crate::config::api_spec(&sup.serving().begin(&paths), None, Some(&serving)).unwrap();
+        let first = Api::of(&serving, &spec.env, None);
+        sup.add(spec);
+        sup.serving().started(first);
+        sup.set_way(Upstream { port: serving.port, secret: serving.secret.clone() }.way());
+        sup.set_front_info(serde_json::json!({ "hosts": [] }));
         let shop = Shop { dir, sup, serving };
         until("the first API answers", || async { shop.first().await.is_some() }).await;
         shop
@@ -639,6 +662,25 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
 
         fn plan(&self, does: &str, steps: StepsFor) -> Plan {
             Plan { paths: version(self.dir.path(), "2.0.0", does), version: "2.0.0".into(), mongo_uri: None, serving: self.serving.clone(), steps }
+        }
+
+        /// What an API of `v` wrote of itself: `starts` or `asked`.
+        fn wrote(&self, v: &str, what: &str) -> Vec<String> {
+            let text = std::fs::read_to_string(self.dir.path().join(v).join("package").join(format!("{what}.txt"))).unwrap_or_default();
+            text.split_whitespace().map(String::from).collect()
+        }
+
+        /// Version 2.0.0 stands by and is proven, the attempt at it is marked, and it is handed over to. Its process.
+        async fn hands_over(&self) -> u32 {
+            let handle = Handle::start(&self.plan("stands by", StepsFor::Window(s(60))), QUICK).unwrap();
+            until("proven", || async { handle.report().state == "proven" }).await;
+            let pid = handle.report().pid.unwrap();
+            let taken = handle.take().await.map_err(|e| panic!("{e}")).unwrap();
+            let marked = Attempt { version: "2.0.0".into(), from: "1.0.0".into(), at: 1, by: "helper".into() };
+            UpdateState { current: "1.0.0".into(), last_known_good: "1.0.0".into(), attempting: Some(marked), ..Default::default() }.save(&Root(self.dir.path().to_path_buf())).unwrap();
+            let spec = taken.spec_to_keep().unwrap();
+            self.sup.switch_to(taken, spec).await.unwrap();
+            pid
         }
 
         fn standby(&self) -> serde_json::Value {
@@ -944,11 +986,143 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         assert!(of("3.0.0").unwrap_err().to_string().contains("holds version 2.0.0, not 3.0.0"));
     }
 
+    /// The API's own word in the status: which process, and the version, mode and contract word it was started with.
+    fn said(status: &serde_json::Value) -> (u64, String) {
+        (status["api"]["pid"].as_u64().unwrap_or(0), status["api"]["as"].to_string())
+    }
+
+    /// With one API nothing is another than before B52: the status names its port, its socket and its version, the
+    /// home's own, and no word of a handover is said.
+    #[tokio::test]
+    async fn with_one_api_every_answer_is_the_one_its_start_gave() {
+        let shop = shop().await;
+        let status = shop.sup.status_with_api().await;
+        assert_eq!((status["homeVersion"].as_str(), status["apiVersion"].as_str(), handed_over_to(&status)), (Some("1.0.0"), Some("1.0.0"), None));
+        assert_eq!(status["front"], serde_json::json!({ "hosts": [], "apiPort": shop.serving.port, "controlSocket": shop.serving.socket }));
+        assert_eq!(crate::uplink::health_frame(&status, Default::default(), None)["versions"]["app"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(shop.sup.api_control(), Some((shop.serving.socket.clone(), shop.serving.secret.clone())));
+        assert!(shop.sup.held_api().is_none(), "its start held nothing: nothing is released");
+        assert_eq!((status["waitsForRestart"].as_str(), shop.sup.serving().supto()), (None, crate::supto::this_build()));
+        shop.sup.shutdown().await;
+    }
+
+    /// The design's step 11: from one moment on everything asks, watches and shows the API handed over to. What was
+    /// built before the switch too: the mirror's source, the ingresses' way, the release of the contract steps.
+    #[tokio::test]
+    async fn after_the_switch_everything_goes_to_the_api_handed_over_to() {
+        let shop = shop().await;
+        let first = shop.first().await.unwrap() as u32;
+        let pages = ApiPages::new(shop.sup.serving(), None);
+        let way = Upstream { port: shop.serving.port, secret: shop.serving.secret.clone() }.way();
+        let second = shop.hands_over().await;
+        assert!(alive(second) && !alive(first), "one API, the new one");
+
+        let api = shop.sup.serving().api().unwrap();
+        assert!(way.place().port == api.front.port && *way.place().secret == *api.front.secret && api.front.port != shop.serving.port);
+        assert_eq!(crate::ingress::ask(way.place().port, &way.place().secret, "/").await.unwrap(), 200);
+        let asked = shop.wrote("1.0.0", "asked").len();
+        assert_eq!(pages.page("o", 0, "").await.unwrap(), Built::Empty);
+
+        let status = shop.sup.status_with_api().await;
+        assert_eq!(said(&status), (second as u64, r#"["2.0.0","standby","hold"]"#.into()));
+        assert_eq!((status["apiVersion"].as_str(), status["homeVersion"].as_str(), handed_over_to(&status)), (Some("2.0.0"), Some("1.0.0"), Some("2.0.0")));
+        assert_eq!((status["front"]["apiPort"].as_u64(), &status["front"]["controlSocket"]), (Some(api.front.port as u64), &serde_json::json!(api.front.socket)));
+        assert_eq!((status["children"][0]["pid"].as_u64(), status["children"][0]["state"].as_str()), (Some(second as u64), Some("running")));
+        assert_eq!(crate::uplink::health_frame(&status, Default::default(), None)["versions"]["app"], "2.0.0");
+
+        // A backup asked of the supervisor, as the update helper asks it.
+        let (calls, orders) = mpsc::channel(1);
+        let sup = shop.sup.clone();
+        let serving = tokio::spawn(async move { sup.serve(orders, std::future::pending(), &mut tokio::spawn(std::future::pending())).await });
+        let (reply, answer) = oneshot::channel();
+        assert!(calls.send((crate::ipc::Request::BackupNow, reply)).await.is_ok());
+        assert_eq!(answer.await.unwrap().status.unwrap()["pid"], second);
+        // And `lgr-server restart api`: the same version again, never as a standby.
+        assert!(shop.sup.restart(API_CHILD).await.ok);
+        until("started again", || async { said(&shop.sup.status_with_api().await).1 == r#"["2.0.0",null,"hold"]"# }).await;
+        serving.abort();
+
+        let to = shop.wrote("2.0.0", "asked");
+        assert!(["/replication/page", "/backup", "/stop"].iter().all(|p| to.iter().any(|a| a == p)), "{to:?}");
+        assert_eq!((shop.wrote("1.0.0", "asked").len(), shop.wrote("1.0.0", "starts").len()), (asked, 1), "nothing more of the API before");
+        let held = shop.sup.held_api().unwrap();
+        assert_eq!((held.version.as_str(), held.start, held.socket == api.front.socket), ("2.0.0", 3, true), "released by its own version");
+        shop.sup.shutdown().await;
+    }
+
+    /// The API before crashes until the switch, its next start already due: it is never started again beside the new one,
+    /// and its exits are not the new one's.
+    #[tokio::test]
+    async fn the_api_before_is_not_started_again_and_its_exits_are_not_held_against_the_new_one() {
+        let shop = shop().await;
+        std::fs::write(shop.dir.path().join("1.0.0").join("package").join("does.txt"), "exits").unwrap();
+        let _ = crate::control::call(&shop.serving.socket, &shop.serving.secret, "GET", "/die", s(5)).await;
+        until("it exits again and again", || async { shop.sup.status()["apiWatch"]["exits"].as_u64() >= Some(3) }).await;
+        let second = shop.hands_over().await;
+        let starts = shop.wrote("1.0.0", "starts").len();
+        tokio::time::sleep(s(1)).await;
+        assert_eq!(shop.wrote("1.0.0", "starts").len(), starts, "started again beside the new one");
+        let status = shop.sup.status_with_api().await;
+        assert_eq!(said(&status).0, second as u64);
+        assert_eq!((status["apiWatch"]["exits"].as_u64(), status["children"][0]["failures"].as_u64(), &status["children"][0]["lastExit"]), (Some(0), Some(0), &serde_json::Value::Null), "{status}");
+        shop.sup.shutdown().await;
+    }
+
+    /// It dies right after the switch: started again by its keeper, as the API of its own version, on the same port,
+    /// its contract steps held though the version before is settled (row 87), and the exit is its own.
+    #[tokio::test]
+    async fn an_api_that_dies_after_the_switch_is_started_again_as_the_api_that_serves() {
+        let shop = shop().await;
+        let second = shop.hands_over().await;
+        let (socket, secret) = shop.sup.api_control().unwrap();
+        let _ = crate::control::call(&socket, &secret, "GET", "/die", s(5)).await;
+        until("it serves again", || async { ![0, second as u64].contains(&said(&shop.sup.status_with_api().await).0) }).await;
+        let status = shop.sup.status_with_api().await;
+        assert_eq!(said(&status).1, r#"["2.0.0",null,"hold"]"#);
+        assert_eq!((status["apiWatch"]["exits"].as_u64(), status["apiVersion"].as_str()), (Some(1), Some("2.0.0")));
+        assert_eq!(shop.wrote("1.0.0", "starts").len(), 1);
+        // The next standby takes the other socket name, though whoever asks still names the round's first API.
+        shop.sup.start_standby_by(&shop.plan("stands by", StepsFor::WayBack), QUICK, PLENTY).unwrap();
+        shop.reaches("proven").await;
+        assert_eq!(said(&shop.sup.status_with_api().await).0, said(&status).0, "its socket was taken");
+        // A reload in place is another round of this process: it starts the version handed over to.
+        let own = version(shop.dir.path(), "1.0.0", "serves");
+        shop.sup.shutdown().await;
+        let next = shop.sup.serving().begin(&own);
+        assert_eq!((next.home, shop.sup.serving().version()), (shop.dir.path().join("2.0.0"), "2.0.0".into()));
+    }
+
+    /// While the server stops, a switch leaves no process.
+    #[tokio::test]
+    async fn a_switch_while_the_server_stops_ends_the_api_it_was_given() {
+        let shop = shop().await;
+        let handle = Handle::start(&shop.plan("stands by", StepsFor::Window(s(60))), QUICK).unwrap();
+        until("proven", || async { handle.report().state == "proven" }).await;
+        let pid = handle.report().pid.unwrap();
+        let taken = handle.take().await.map_err(|e| panic!("{e}")).unwrap();
+        let spec = taken.spec_to_keep().unwrap();
+        shop.sup.shutdown().await;
+        assert_eq!(shop.sup.switch_to(taken, spec).await, Err("this server is stopping".into()));
+        until("it is gone", || async { !alive(pid) }).await;
+    }
+
+    /// No copy of the first API's socket, secret or version outlives the start in `main.rs`: what follows the API reads
+    /// `Serving`. Three rules are this supervisor's own version's, rightly: its home, the raise of the data of its
+    /// `mongod` (`fcv.rs`), and its unit's stop limit.
+    #[test]
+    fn main_keeps_no_copy_of_the_first_api() {
+        let main = include_str!("main.rs");
+        assert!(!main.contains("front.socket.clone()"));
+        assert_eq!(main.matches("front.secret.clone()").count(), 2, "the two `Upstream`s, which find the way that is moved");
+        assert_eq!(main.matches("updates::running_version(&paths)").count(), 3);
+        assert!(main.contains("config::api_spec(&api_paths, mongo_uri"), "a reload starts the version handed over to");
+    }
+
     /// Nothing calls it yet. The part that will changes this test in its own pull request.
     #[test]
     fn no_start_switch_or_update_starts_a_standby() {
         for (file, text) in [("main.rs", include_str!("main.rs")), ("updates.rs", include_str!("updates.rs")), ("helper.rs", include_str!("helper.rs")), ("ipc.rs", include_str!("ipc.rs")), ("service.rs", include_str!("service.rs"))] {
-            assert!(!text.contains("start_standby") && !text.contains("standby::"), "{file}");
+            assert!(!text.contains("start_standby") && !text.contains("standby::") && !text.contains("switch_to("), "{file}");
         }
         let calls = include_str!("supervisor.rs").matches("start_standby").count();
         assert_eq!(calls, 4, "its two definitions, the call between them and a doc");

@@ -127,6 +127,14 @@ Known limits (the review of steps 3 and 4):
 
 Nothing calls it yet: `Supervisor::start_standby` is for the handover that B52's later steps build.
 
+- ⚠ **Which API serves has one owner, `serving.rs#Serving`, read at each use**: its version, its front, whether its
+  start held the contract steps. Keep no copy of its port, socket, secret or version past one use, and never judge an API
+  by `running_version(&paths)`, the supervisor's own: after a handover the copy names an API that has ended. Only three
+  rules are the supervisor's own version's: its home, the raise of its `mongod`'s data (`fcv.rs`) and its unit's stop
+  limit (`stop_limit.rs`).
+- ⚠ **The API changes only through `Supervisor::switch_to`**, which gives the process and its spec to the keeper of the
+  one before: a second keeper beside it would start the version before again beside the new one.
+
 - ⚠ **A standby is never in the supervisor's list of children**: `keep` starts again what exits and counts its exits
   against the version that serves. Every way out of `standby.rs#tend` but a taken one ends the process first; a new way
   out does the same, or a second API is left running with its memory and its port.

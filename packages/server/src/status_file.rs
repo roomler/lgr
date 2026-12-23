@@ -22,9 +22,9 @@ use crate::uplink::now_iso;
 pub const EVERY: Duration = Duration::from_secs(30);
 
 /// Write `state/status.json` every `every`, for as long as the supervisor runs. `root` is the
-/// versioned install, if this is one, and `running` the version that runs: the update helper's last
-/// attempt is read from the first and measured against the second.
-pub async fn run(sup: Arc<Supervisor>, file: PathBuf, data: PathBuf, oplog: Option<Arc<OplogWindow>>, root: Option<Root>, running: String, every: Duration) {
+/// versioned install, if this is one: the update helper's last attempt is read from it and measured
+/// against the version whose API serves.
+pub async fn run(sup: Arc<Supervisor>, file: PathBuf, data: PathBuf, oplog: Option<Arc<OplogWindow>>, root: Option<Root>, every: Duration) {
     let mut failing = false;
     loop {
         let oplog_window_secs = match &oplog {
@@ -33,7 +33,7 @@ pub async fn run(sup: Arc<Supervisor>, file: PathBuf, data: PathBuf, oplog: Opti
         };
         // FR-20 P1-2: read at every write, so a refusal shows within half a minute of the package
         // or the `update apply` that met it, and goes within half a minute of the next attempt.
-        let refused = crate::updates::refused_of(&running, root.as_ref().and_then(LastAttempt::load).as_ref());
+        let refused = crate::updates::refused_of(&sup.serving().version(), root.as_ref().and_then(LastAttempt::load).as_ref());
         let status = account(sup.status(), crate::preflight::disk_space(&data), oplog_window_secs, refused);
         match write(&file, &status) {
             Ok(()) => failing = false,

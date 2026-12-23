@@ -212,7 +212,7 @@ async fn state(host: &Host) -> serde_json::Value {
     let choices = load(&host.data);
     let round_started = now_secs().saturating_sub(status["uptimeSecs"].as_u64().unwrap_or(0));
     serde_json::json!({
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::serving::handed_over_to(&status).unwrap_or(env!("CARGO_PKG_VERSION")),
         "machine": crate::front::hostname(),
         "applied": applied(choices.settings_at, round_started),
         "choices": choices,

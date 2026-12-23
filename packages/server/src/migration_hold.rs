@@ -69,8 +69,8 @@ impl Decision {
 /// mark keeps the version left known good) is
 /// held too. And a state missing on a root with versions on disk cannot be read (`UpdateState::load`).
 ///
-/// ⚠ `version` is the supervisor's own (`config.rs#update_env`), which is the API's it starts until a
-/// handover makes them two: B52 judges it by the API's (the design's row 87).
+/// ⚠ `version` is the one of the API that is started (`config.rs#update_env`, by its paths), never the
+/// supervisor's own: a handover makes them two (the design's row 87).
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn decide(state: &anyhow::Result<UpdateState>, version: &str) -> Decision {
     decide_after(state, version, None)
@@ -164,28 +164,40 @@ fn served_again(body: &str, version: &str) -> bool {
     v["ok"] == true && v["migrations"]["failedVersions"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(version)))
 }
 
-/// B47 mend (F1): [`AgainDone`] written once the API this supervisor started serves, asked over its
-/// control socket. Kept for the round, as a service is.
-pub async fn record_again(sup: Arc<crate::supervisor::Supervisor>, file: std::path::PathBuf, done: AgainDone) {
-    record_when_served(&file, &done, EVERY, move || {
-        let api = sup.api_control();
-        async move {
-            let (socket, secret) = api.context("the API has no control socket")?;
-            crate::control::call(&socket, &secret, "GET", "/status", ASK).await
+/// B47 mend (F1): [`AgainDone`] written once the API that serves and owes it says so, asked over its
+/// control socket. Kept for the round, as a service is: an API handed over to may owe one too (B52).
+pub async fn record_again(serving: Arc<crate::serving::Serving>, file: std::path::PathBuf) {
+    let mut done: Option<AgainDone> = None;
+    loop {
+        if let Some(owed) = serving.api().and_then(|a| a.again).filter(|owed| done.as_ref() != Some(owed)) {
+            let still = || serving.api().filter(|a| a.again.as_ref() == Some(&owed)).map(|a| (a.front.socket, a.front.secret));
+            record_when_served(&file, &owed, EVERY, || {
+                let api = still();
+                async move {
+                    let Some((socket, secret)) = api else { return Ok(None) };
+                    crate::control::call(&socket, &secret, "GET", "/status", ASK).await.map(Some)
+                }
+            })
+            .await;
+            done = Some(owed);
         }
-    })
-    .await
+        tokio::time::sleep(EVERY).await;
+    }
 }
 
-/// [`record_again`], with the ask passed in.
+/// [`record_again`] of one record, with the ask passed in: `None` once another API serves, which ends it.
 pub async fn record_when_served<A, F>(file: &std::path::Path, done: &AgainDone, every: Duration, ask: A)
 where
     A: Fn() -> F,
-    F: Future<Output = anyhow::Result<(u16, String)>>,
+    F: Future<Output = anyhow::Result<Option<(u16, String)>>>,
 {
     let mut said = false;
     loop {
-        if let Ok((200, body)) = ask().await {
+        let answer = ask().await;
+        if matches!(answer, Ok(None)) {
+            return;
+        }
+        if let Ok(Some((200, body))) = answer {
             if served_again(&body, &done.version) {
                 match done.save(file) {
                     Ok(()) => {
@@ -237,86 +249,85 @@ fn answer(body: &str) -> Option<(bool, Vec<String>)> {
     Some((v["released"].as_bool()?, held))
 }
 
-/// Once `version` is confirmed and settled (B46), asks the API to run what it held, once for each of
-/// its starts. Gone back from, it never asks. Kept for the round, as a service is (`Supervisor::add_service`).
-pub async fn run(sup: Arc<crate::supervisor::Supervisor>, root: Root, version: String) {
-    let control = sup.clone();
-    release_when_confirmed(&root, &version, EVERY, move || sup.starts("api"), move || {
-        let api = control.api_control();
-        async move {
-            let (socket, secret) = api.context("the API has no control socket")?;
-            crate::control::call(&socket, &secret, "POST", "/migrations/release", ASK).await
-        }
+/// The API that serves, as the release sees it: its version, which of its starts, and where it is asked.
+#[derive(Clone)]
+pub struct Held {
+    pub version: String,
+    pub start: u32,
+    pub socket: std::path::PathBuf,
+    pub secret: String,
+}
+
+/// Once the version of the API that serves is confirmed and settled (B46), asks that API to run what it held, once for
+/// each of its starts. Kept for the round, as a service is (`Supervisor::add_service`).
+pub async fn run(sup: Arc<crate::supervisor::Supervisor>, root: Root) {
+    release_when_settled(&root, EVERY, move || sup.held_api(), |api| async move {
+        crate::control::call(&api.socket, &api.secret, "POST", "/migrations/release", ASK).await
     })
     .await
 }
 
-/// [`run`], with what it needs of the supervisor passed in: the API's starts, and a release.
-pub async fn release_when_confirmed<S, R, F>(root: &Root, version: &str, every: Duration, starts: S, release: R)
+/// [`run`], with what it needs of the supervisor passed in: the API that serves, when its process holds its contract
+/// steps, and a release.
+///
+/// ⚠ Judged at every turn, by the version of the API that is asked (B52, the design's row 87): a handover puts another
+/// version's API here, whose way back is open though the version before was settled long ago.
+pub async fn release_when_settled<N, R, F>(root: &Root, every: Duration, now: N, release: R)
 where
-    S: Fn() -> Option<u32>,
-    R: Fn() -> F,
+    N: Fn() -> Option<Held>,
+    R: Fn(Held) -> F,
     F: Future<Output = anyhow::Result<(u16, String)>>,
 {
-    let mut said: Option<String> = None;
-    let mut open_said = false;
-    loop {
-        match UpdateState::load(root) {
-            Ok(s) if settled(&s, version) => break,
-            Ok(s) if confirmed(&s, version) => {
-                if !open_said {
-                    tracing::info!(%version, reason = %s.way_back_open().unwrap_or_default(), "the update is confirmed and not settled: the contract migrations stay held");
-                    open_said = true;
-                }
-            }
-            Ok(s) if gone_back(&s, version) => {
-                tracing::warn!(%version, "the update was gone back from: the contract migrations it held never run in this version");
-                return;
-            }
-            Ok(_) => {}
-            Err(e) => {
-                let e = format!("{e:#}");
-                if said.as_ref() != Some(&e) {
-                    tracing::warn!(error = %e, "the update state cannot be read: the API's contract migrations stay held until it can");
-                    said = Some(e);
-                }
-            }
+    let mut done: Option<(String, u32)> = None;
+    // What was said last of why nothing is asked, or of what an ask met: once each, not every five seconds.
+    let mut said = String::new();
+    let mut say = |what: String, line: &dyn Fn(&str)| {
+        if said != what {
+            line(&what);
+            said = what;
         }
-        tokio::time::sleep(every).await;
-    }
-    tracing::info!(%version, "the update is confirmed and settled: the API runs the contract migrations it held");
-    let mut done: Option<u32> = None;
-    let mut said: Option<String> = None;
+    };
     loop {
-        if let Some(start) = starts().filter(|&n| n > 0 && done != Some(n)) {
-            let problem = match release().await {
-                Ok((200, body)) => match answer(&body) {
-                    Some((true, held)) => {
-                        done = Some(start);
-                        if held.is_empty() {
-                            tracing::info!(start, "the API applied the contract migrations it held");
-                        } else {
-                            tracing::warn!(start, held = %held.join(", "), "the API applied the contract migrations it held, but for some that failed: they wait for a later start (its status says why)");
-                        }
-                        None
+        if let Some(api) = now().filter(|a| a.start > 0 && done.as_ref() != Some(&(a.version.clone(), a.start))) {
+            let (version, start) = (api.version.clone(), api.start);
+            match UpdateState::load(root) {
+                Ok(s) if settled(&s, &version) => {
+                    say(format!("version {version} is confirmed and settled: its API runs the contract migrations it held"), &|m| tracing::info!("{m}"));
+                    match release(api).await {
+                        Ok((200, body)) => match answer(&body) {
+                            Some((true, held)) => {
+                                done = Some((version, start));
+                                if held.is_empty() {
+                                    tracing::info!(start, "the API applied the contract migrations it held");
+                                } else {
+                                    tracing::warn!(start, held = %held.join(", "), "the API applied the contract migrations it held, but for some that failed: they wait for a later start (its status says why)");
+                                }
+                            }
+                            Some((false, _)) => {}
+                            None => say(format!("its answer is not one: {}", body.chars().take(200).collect::<String>()), &not_taken),
+                        },
+                        Ok((code, body)) => say(format!("its control socket answered {code}: {}", body.chars().take(200).collect::<String>()), &not_taken),
+                        // Starting, or between two starts: asked again on the next turn.
+                        Err(e) => tracing::debug!(error = %format!("{e:#}"), "the API did not take the release yet"),
                     }
-                    Some((false, _)) => None,
-                    None => Some(format!("its answer is not one: {}", body.chars().take(200).collect::<String>())),
-                },
-                Ok((code, body)) => Some(format!("its control socket answered {code}: {}", body.chars().take(200).collect::<String>())),
-                // Starting, or between two starts: asked again on the next turn.
-                Err(e) => {
-                    tracing::debug!(error = %format!("{e:#}"), "the API did not take the release yet");
-                    None
                 }
-            };
-            if let Some(p) = problem.filter(|p| said.as_ref() != Some(p)) {
-                tracing::warn!(problem = %p, "the API did not take the release of its contract migrations: asked again");
-                said = Some(p);
+                Ok(s) if confirmed(&s, &version) => {
+                    let why = s.way_back_open().unwrap_or_default();
+                    say(format!("version {version} is confirmed and not settled, so its contract migrations stay held: {why}"), &|m| tracing::info!("{m}"));
+                }
+                Ok(s) if gone_back(&s, &version) => {
+                    say(format!("version {version} was gone back from: the contract migrations it held never run in it"), &|m| tracing::warn!("{m}"));
+                }
+                Ok(_) => {}
+                Err(e) => say(format!("the update state cannot be read, so the API's contract migrations stay held until it can: {e:#}"), &|m| tracing::warn!("{m}")),
             }
         }
         tokio::time::sleep(every).await;
     }
+}
+
+fn not_taken(problem: &str) {
+    tracing::warn!(problem, "the API did not take the release of its contract migrations: asked again");
 }
 
 #[cfg(test)]
@@ -407,7 +418,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = Root(dir.path().to_path_buf());
         confirmed_on("0.1.14", 6, None).save(&root).unwrap();
-        let fake = Arc::new(Fake { starts: AtomicU32::new(1), asked: Mutex::new(vec![]), busy: AtomicU32::new(0) });
+        let fake = Arc::new(Fake { version: Default::default(), starts: AtomicU32::new(1), asked: Mutex::new(vec![]), busy: AtomicU32::new(0) });
         let task = spawn_loop(&root, "0.1.14", fake.clone());
         // Confirmed, the day before the last: nothing is asked.
         tokio::time::sleep(Duration::from_millis(150)).await;
@@ -485,14 +496,18 @@ mod tests {
             async move {
                 match n {
                     0 => Err(anyhow::anyhow!("the API is starting")),
-                    1 => Ok((200, r#"{"ok":true,"migrations":{"failedVersions":["0.1.12"]}}"#.to_string())),
-                    2 => Ok((200, r#"{"ok":false,"migrations":{"failedVersions":["0.1.15"]}}"#.to_string())),
-                    _ => Ok((200, r#"{"ok":true,"migrations":{"failedVersions":["0.1.15"]}}"#.to_string())),
+                    1 => Ok(Some((200, r#"{"ok":true,"migrations":{"failedVersions":["0.1.12"]}}"#.to_string()))),
+                    2 => Ok(Some((200, r#"{"ok":false,"migrations":{"failedVersions":["0.1.15"]}}"#.to_string()))),
+                    _ => Ok(Some((200, r#"{"ok":true,"migrations":{"failedVersions":["0.1.15"]}}"#.to_string()))),
                 }
             }
         })
         .await;
         assert_eq!(asked.load(Ordering::SeqCst), 4);
+        // B52: another version's API serves before this one said so: it ends, and nothing is recorded.
+        let none = dir.path().join("none.json");
+        record_when_served(&none, &done, Duration::from_millis(1), || async { Ok(None) }).await;
+        assert_eq!(AgainDone::load(&none), None);
         assert_eq!(AgainDone::load(&file), Some(done.clone()));
         assert!(decide_after(&Ok(back.clone()), "0.1.15", AgainDone::load(&file).as_ref()).failed.is_empty());
         // A later return to the same version is another: its first start names it again.
@@ -520,6 +535,8 @@ mod tests {
 
     /// The loop against a state on disk and a counted API: what it asked, and when.
     struct Fake {
+        /// The version whose API serves, holding its contract steps; empty: one that holds none.
+        version: Mutex<String>,
         starts: AtomicU32,
         asked: Mutex<Vec<u32>>,
         /// Answers `released: false` this many times, then `true`.
@@ -527,14 +544,15 @@ mod tests {
     }
 
     fn spawn_loop(root: &Root, version: &str, fake: Arc<Fake>) -> tokio::task::JoinHandle<()> {
-        let (root, version) = (root.clone(), version.to_string());
+        let root = root.clone();
+        *fake.version.lock().unwrap() = version.into();
         tokio::spawn(async move {
             let (s, r) = (fake.clone(), fake.clone());
-            release_when_confirmed(&root, &version, Duration::from_millis(10), move || Some(s.starts.load(Ordering::SeqCst)), move || {
+            let now = move || Some(s.version.lock().unwrap().clone()).filter(|v| !v.is_empty()).map(|version| Held { version, start: s.starts.load(Ordering::SeqCst), socket: Default::default(), secret: String::new() });
+            release_when_settled(&root, Duration::from_millis(10), now, move |api| {
                 let f = r.clone();
                 async move {
-                    let start = f.starts.load(Ordering::SeqCst);
-                    f.asked.lock().unwrap().push(start);
+                    f.asked.lock().unwrap().push(api.start);
                     let released = f.busy.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |b| b.checked_sub(1)).is_err();
                     Ok((200, format!(r#"{{"released":{released},"releasing":{},"held":[]}}"#, !released)))
                 }
@@ -558,7 +576,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = Root(dir.path().to_path_buf());
         state("0.1.14", "0.1.12", Some("0.1.14"), &[]).save(&root).unwrap();
-        let fake = Arc::new(Fake { starts: AtomicU32::new(1), asked: Mutex::new(vec![]), busy: AtomicU32::new(2) });
+        let fake = Arc::new(Fake { version: Default::default(), starts: AtomicU32::new(1), asked: Mutex::new(vec![]), busy: AtomicU32::new(2) });
         let task = spawn_loop(&root, "0.1.14", fake.clone());
 
         // Watched: nothing is asked.
@@ -584,11 +602,59 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = Root(dir.path().to_path_buf());
         state("0.1.14", "0.1.12", Some("0.1.14"), &[]).save(&root).unwrap();
-        let fake = Arc::new(Fake { starts: AtomicU32::new(1), asked: Mutex::new(vec![]), busy: AtomicU32::new(0) });
+        let fake = Arc::new(Fake { version: Default::default(), starts: AtomicU32::new(1), asked: Mutex::new(vec![]), busy: AtomicU32::new(0) });
         let task = spawn_loop(&root, "0.1.14", fake.clone());
         state("0.1.12", "0.1.12", None, &["0.1.14"]).save(&root).unwrap();
-        until("the loop ended", || task.is_finished()).await;
+        // It goes on (B52: another version's API may serve next), and asks this one nothing, at no start of it.
+        for start in 2..5 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            fake.starts.store(start, Ordering::SeqCst);
+        }
+        assert!(fake.asked.lock().unwrap().is_empty() && !task.is_finished());
+        task.abort();
+    }
+
+    /// B52 (row 87): the version before was settled long ago and its API released; then another version's API serves,
+    /// by a handover. Nothing is asked of that one, at its first start or a later one, before its own version is settled.
+    #[tokio::test]
+    async fn an_api_handed_over_to_is_released_only_once_its_own_version_is_settled() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().to_path_buf());
+        state("0.1.14", "0.1.14", None, &[]).save(&root).unwrap();
+        let fake = Arc::new(Fake { version: Default::default(), starts: AtomicU32::new(1), asked: Mutex::new(vec![]), busy: AtomicU32::new(0) });
+        let task = spawn_loop(&root, "0.1.14", fake.clone());
+        until("the version before is released", || fake.asked.lock().unwrap().len() == 1).await;
+
+        state("0.1.14", "0.1.14", Some("0.1.15"), &[]).save(&root).unwrap();
+        *fake.version.lock().unwrap() = "0.1.15".into();
+        for start in 2..5 {
+            fake.starts.store(start, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(*fake.asked.lock().unwrap(), [1], "watched, at each of its starts");
+        // Its pointer moved, and still watched; then confirmed, its way back open.
+        state("0.1.15", "0.1.14", Some("0.1.15"), &[]).save(&root).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        confirmed_on("0.1.15", 6, None).save(&root).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(*fake.asked.lock().unwrap(), [1], "confirmed and not settled");
+        confirmed_on("0.1.15", 7, Some("days")).save(&root).unwrap();
+        until("released once its own version is settled", || fake.asked.lock().unwrap().len() == 2).await;
+        assert_eq!(*fake.asked.lock().unwrap(), [1, 4]);
+        task.abort();
+    }
+
+    /// With one API whose start held nothing, nothing is asked, as before B52.
+    #[tokio::test]
+    async fn an_api_that_holds_nothing_is_asked_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root(dir.path().to_path_buf());
+        state("0.1.14", "0.1.14", None, &[]).save(&root).unwrap();
+        let fake = Arc::new(Fake { version: Default::default(), starts: AtomicU32::new(1), asked: Mutex::new(vec![]), busy: AtomicU32::new(0) });
+        let task = spawn_loop(&root, "", fake.clone());
+        tokio::time::sleep(Duration::from_millis(150)).await;
         assert!(fake.asked.lock().unwrap().is_empty());
+        task.abort();
     }
 
     #[tokio::test]
@@ -597,7 +663,7 @@ mod tests {
         let root = Root(dir.path().to_path_buf());
         std::fs::create_dir_all(root.update()).unwrap();
         std::fs::write(root.state_file(), "{ \"current\": \"0.1.1").unwrap();
-        let fake = Arc::new(Fake { starts: AtomicU32::new(1), asked: Mutex::new(vec![]), busy: AtomicU32::new(0) });
+        let fake = Arc::new(Fake { version: Default::default(), starts: AtomicU32::new(1), asked: Mutex::new(vec![]), busy: AtomicU32::new(0) });
         let task = spawn_loop(&root, "0.1.14", fake.clone());
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert!(fake.asked.lock().unwrap().is_empty());
