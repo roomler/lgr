@@ -313,7 +313,7 @@
                     <td class="text-body-2">{{ r.issuedNumber || r.number || '—' }}</td>
                     <td class="text-body-2">
                       <span v-if="r.ok && !r.error" class="text-success">{{ $t('docImport.ok') }}</span>
-                      <span v-else class="text-error">{{ r.error }}</span>
+                      <span v-else class="text-error">{{ refusedText(r, t) }}</span>
                     </td>
                   </tr>
                 </tbody>
@@ -373,6 +373,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from '../composables/useHttpClient'
 import { expandedDocs, markScans, needsReview, preselectedDocs, useDocImport, MAX_IMPORT_FILES, type AnalyzedDoc, type ImportTarget } from '../composables/useDocImport'
+import { refusedText } from '../composables/docWarningText'
 import ProductPickerDialog from './ProductPickerDialog.vue'
 import DocWarnings from './doc-import/DocImportWarnings.vue'
 import LineReview from './doc-import/DocImportLines.vue'

@@ -1,5 +1,6 @@
-import type { CapabilityId } from 'config/access'
+import { kindOfDocument, type CapabilityId } from 'config/access'
 import { can } from '../access/evaluate'
+import { orderLinkRefusal } from '../document/document-checks.js'
 import type { ImportTarget } from './types.js'
 
 /**
@@ -53,4 +54,77 @@ export function targetRefusal(user: ImportActor, target: ImportTarget) {
   // permissions are never read (it carries none).
   const missing = (CAPABILITY_BY_TARGET[target] ?? []).filter(c => !can(user as any, c))
   return missing.length ? { code: 'capability_required', capabilities: missing, message: 'Importing into this is not part of your role.' } : null
+}
+
+/** What an imported document is, whatever page it came in by. */
+export type ImportedKind = ImportTarget | 'quote' | 'storno'
+/** What of an item the role may not import: the document itself, or something it names. */
+export type RefusedPart = ImportedKind | 'order' | 'stock_note'
+
+const CAPABILITY_BY_KIND: Record<ImportedKind, readonly CapabilityId[]> = {
+  ...CAPABILITY_BY_TARGET,
+  // What each takes elsewhere: `POST /invoices` asks the quote's own right, a storno's routes `cash-sales.storno`.
+  quote: ['proforma.create', 'sales-docs.import'],
+  storno: ['cash-sales.storno', 'sales-docs.import'],
+}
+
+const NAME_OF: Record<RefusedPart, string> = {
+  sales_invoice: 'a sales document',
+  cash_sale: 'a cash sale',
+  bill: 'a purchase',
+  movement: 'a stock document',
+  quote: 'a proforma or an offer',
+  storno: 'a storno',
+  order: 'linked to an order',
+  stock_note: 'linked to a stock note, as only a sale is',
+}
+
+/** The document as the commit makes it: `type` and `direction` come from the body, or from the draft an id names. */
+export function kindOfImport(target: ImportTarget, doc: { type?: string | null; direction?: string | null } | null | undefined): ImportedKind {
+  if (target === 'movement') return 'movement'
+  // ⚠ Before the direction: `persistCashSale` issues a cash sale as outgoing, whatever direction the body gives it.
+  if (doc?.type === 'cash_sale') return 'cash_sale'
+  if (doc?.type === 'cash_storno' || doc?.type === 'payment_storno') return 'storno'
+  const kind = kindOfDocument(doc)
+  return kind === 'bills' ? 'bill' : kind === 'proforma' ? 'quote' : 'sales_invoice'
+}
+
+export interface DocumentRefusal {
+  code: 'capability_required'
+  refused: RefusedPart
+  capabilities: readonly CapabilityId[]
+  /** The document's own number, for a person to find it by. */
+  reference?: string
+  error: string
+}
+
+function refusal(user: ImportActor, part: RefusedPart, needs: readonly CapabilityId[], reference: unknown): DocumentRefusal | null {
+  const missing = needs.filter(c => !can(user, c))
+  if (!missing.length) return null
+  const number = String(reference ?? '').trim()
+  return {
+    code: 'capability_required', refused: part, capabilities: missing,
+    ...(number ? { reference: number } : {}),
+    error: `${number || 'The document'} is ${NAME_OF[part]}: importing one is not part of your role.`,
+  }
+}
+
+/**
+ * #1551: why this session may not import THIS document, or null. `targetRefusal` asks for the page; what is saved is
+ * the document's own `type` and `direction`, so each is held to those: every item of a commit (both doors, through
+ * `commitDocuments`) and every draft `/doc-import/convert` issues.
+ */
+export function documentRefusal(user: ImportActor, target: ImportTarget, doc: any): DocumentRefusal | null {
+  const kind = kindOfImport(target, doc)
+  return refusal(user, kind, CAPABILITY_BY_KIND[kind], doc?.reference)
+}
+
+/** `documentRefusal`, and what else the item names that a right of its own guards elsewhere in the app. */
+export function itemRefusal(user: ImportActor, target: ImportTarget, item: { mapped?: any; options?: { stockSource?: unknown } }): DocumentRefusal | null {
+  const own = documentRefusal(user, target, item.mapped)
+  if (own || target === 'movement') return own
+  // As `POST /invoices`: a role without the orders links a document to none.
+  if (orderLinkRefusal(user, item.mapped)) return refusal(user, 'order', ['orders.view'], item.mapped?.reference)
+  // A stock note is made a sales document's source by `sales-docs.create` (`movement.controller`), so a bill claims none.
+  return item.options?.stockSource ? refusal(user, 'stock_note', ['sales-docs.create'], item.mapped?.reference) : null
 }

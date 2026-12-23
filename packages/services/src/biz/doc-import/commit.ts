@@ -14,6 +14,7 @@ import { persistMovement } from './persist-movement.js'
 import { findDuplicateCashSale, findDuplicateInvoice, findDuplicateMovement } from './dedupe.js'
 import { conversionWarning, findStockNoteConversion, linkNamedStockSource, linkStockSource } from './conversion.js'
 import { settleMappedContact } from './matching.js'
+import { itemRefusal, type ImportActor, type RefusedPart } from './target-access.js'
 import type { ImportTarget, MappedInvoice, MappedMovement } from './types.js'
 
 export interface CommitItemOptions {
@@ -64,8 +65,15 @@ export interface CommitResult {
   stockSource?: string
   /** Why it was refused, when a person can be told in their language. */
   code?: string
+  /** #1551: what of it the role may not import, the document's own number, and the capabilities the role lacks. */
+  refused?: RefusedPart
+  reference?: string
+  capabilities?: readonly string[]
   error?: string
 }
+
+/** The person of a session, or the id itself. */
+export const userIdOf = (by: string | ImportActor): string => (typeof by === 'string' ? by : String(by.id))
 
 /** Attach the uploaded source file to the document it produced, so the PDF stays reachable. */
 async function linkFile(fileId: string | undefined, entityType: string, entityId: string): Promise<void> {
@@ -199,17 +207,26 @@ async function commitMovement(
   }
 }
 
+/**
+ * `by` is the session that commits: each item is held to the right of what it is (`itemRefusal`, #1551), and one the
+ * role may not import is refused by name while the others are saved. ⚠ A route passes its `user`; a bare user id is a
+ * caller without a session, and is asked nothing.
+ */
 export async function commitDocuments(
   orgId: string,
-  userId: string,
+  by: string | ImportActor,
   target: ImportTarget,
   items: CommitItem[],
   onProgress?: (done: number, total: number, label: string) => Promise<void> | void,
 ): Promise<CommitResult[]> {
+  const userId = userIdOf(by)
   const out: CommitResult[] = []
   for (let i = 0; i < items.length; i++) {
     await onProgress?.(i, items.length, `Committing ${i + 1}/${items.length}`)
     try {
+      // Before the duplicate check, which names a document the role may not read, and before a contact is made.
+      const refused = typeof by === 'string' ? null : itemRefusal(by, target, items[i])
+      if (refused) { out.push({ fileId: items[i].fileId, ok: false, ...refused }); continue }
       const dup = await duplicateGuard(orgId, items[i])
       if (dup) { out.push(dup); continue }
       // #484: the contact the analysis only described, created or filled now, before the document names it.

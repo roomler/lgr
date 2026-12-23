@@ -469,7 +469,7 @@ import { useAccess } from 'ui-shared/access/useAccess'
 import DocArithmetic from 'ui-shared/components/doc-import/DocArithmetic.vue'
 import DocLinePrice from 'ui-shared/components/doc-import/DocLinePrice.vue'
 import { isStockDocument, opensExpanded, scanWithoutTotal, shownWarnings, storedPrice } from 'ui-shared/composables/useDocImport'
-import { kindText, stateText, warningText } from 'ui-shared/composables/docWarningText'
+import { kindText, refusedText, stateText, warningText } from 'ui-shared/composables/docWarningText'
 import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
 import { useAppStore } from '../store/app.store'
@@ -801,7 +801,9 @@ async function commitReviewed() {
     const results = res.results || []
     const ok = results.filter((r: any) => r.ok).length
     const failed = results.filter((r: any) => !r.ok)
-    if (failed.length) showError(t('files.review.commitPartial', { ok, fail: failed.length }))
+    // #1551: a document the role may not import is named; the others were booked.
+    const refused = failed.filter((r: any) => r.refused).map((r: any) => refusedText({ ...r, reference: r.reference || r.docNumber }, t))
+    if (failed.length) showError([t('files.review.commitPartial', { ok, fail: failed.length }), ...refused].join('. '))
     else showSuccess(t('files.review.commitDone', { n: ok }))
     reviewOpen.value = false
     clearSelection()
