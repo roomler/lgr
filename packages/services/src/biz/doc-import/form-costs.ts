@@ -4,11 +4,13 @@
  * A role without `products.costs` cannot state a cost: a line it sends without one, or with 0 (a page opened before the
  * costs were left out sends that), says nothing of it. Each such line gets its own: of the line of the document it was
  * imported from, else of the line it was on the stored movement, else what the article costs. ⚠ Where the goods come in
- * and nobody knows a cost, the save is refused by name: booked at 0 they pull down the article's average. A cost above 0
- * is kept as sent, and what a role with costs says is never touched, its 0 among them.
+ * and nobody knows a cost, the save is refused by name: booked at 0 they pull down the article's average. Goods that go
+ * out, or move between our own warehouses, are never refused for it: they are saved at 0. A cost above 0 is kept as
+ * sent, and what a role with costs says is never touched, its 0 among them.
  */
 import type { ClientSession } from 'mongoose'
 import { ruleOfTotal } from 'config/line-rounding'
+import { returnLeavesWarehouse } from 'config/movement-warehouses'
 import { Product } from 'db/models'
 import { getRepos } from '../../context.js'
 import { movementLineValue, movementTotal, orgRoundsLines } from '../line-rounding.js'
@@ -88,10 +90,10 @@ async function documentLines(orgId: string, userId: string, lines: FormLine[]): 
 
 /** Goods that enter our stock from outside: what they are said to cost moves the article's average. */
 function comesIn(m: MovementSides, l: { quantity?: number }): boolean {
-  if (m.type === 'dispatch' || m.type === 'production_out') return false
+  if (m.type === 'dispatch' || m.type === 'production_out' || returnLeavesWarehouse(m)) return false
   if (m.type === 'transfer') return !!m.fromExternal && !m.toExternal
-  // A correction's goods come in where it adds to its To warehouse.
-  return m.type !== 'adjustment' || (!!m.toWarehouseId && Number(l.quantity) >= 0)
+  // Without a To warehouse nothing comes in; a correction's goods do where it adds to it.
+  return !!m.toWarehouseId && (m.type !== 'adjustment' || Number(l.quantity) >= 0)
 }
 
 /** Our warehouses in the order an article's cost is read: a transfer's goods are worth what they are where they leave. */
@@ -102,6 +104,12 @@ function costedAt(m: MovementSides): string[] {
 }
 
 export type StoredMovement = MovementSides & { lines?: KeptLine[]; totalAmount?: number }
+
+/** A stored line of an article that stood on the movement at one single cost: what one more line of it costs (a line split in two). */
+function atOneCost(stored: StoredMovement | null | undefined, l: FormLine): KeptLine | undefined {
+  const of = (stored?.lines ?? []).filter(k => same(k.productId, l.productId))
+  return of.every(k => k.unitCost === of[0].unitCost) ? of[0] : undefined
+}
 
 /** What each of these lines costs (the head of this file), or the first of them that comes in with a cost nobody knows. */
 export async function costsOfLines(
@@ -116,12 +124,12 @@ export async function costsOfLines(
     const doc = document.get(l)
     // The line of an article the analysis found is that one's figures; of one it found none for, the document's price.
     const stated = doc && (!doc.productId || same(doc.productId, l.productId)) ? doc.unitCost : undefined
-    const kept = was[at]
+    const kept = was[at] ?? atOneCost(stored, l)
     const cost = known(stated) && (stated > 0 || !enters) ? stated
       // A 0 on the stored line is somebody's word for goods that came in. Of goods that did not, it says only that nobody knew.
       : kept && known(kept.unitCost) && (kept.unitCost > 0 || !enters || comesIn(stored!, kept)) ? kept.unitCost
         : article.get(String(l.productId))
-    if (cost === undefined && (enters || l.importedFrom)) return { unknown: l }
+    if (cost === undefined && enters) return { unknown: l }
     costs.push(cost ?? 0)
   }
   return { costs, document }

@@ -71,9 +71,12 @@ export const kindText = (kind: string | null | undefined, t: (key: string) => st
 export const stateText = (state: string | null | undefined, t: (key: string) => string): string => (state && STATES.includes(state) ? t(`docImport.state.${state}`) : state ?? '')
 export const KIND_KEYS = KINDS, STATE_KEYS = STATES
 
-/** Why an uploaded stock snapshot was not compared: what the role may not see in the reader's language, else the server's own words. */
+/**
+ * Why an uploaded stock snapshot was not compared: what the role may not see in the reader's language, else the server's
+ * own words. Who may read stock lacks only the costs (`compareRefusal` answers that with a code of its own).
+ */
 export const notComparedText = (compare: { error?: string; code?: string }, t: (key: string, params: Record<string, string>) => string): string =>
-  (compare.code ? t('files.compare.notYourRole', {}) : t('files.compare.failed', { reason: compare.error ?? '' }))
+  (compare.code ? t(`files.compare.${compare.code === 'capability_required' ? 'costsNotYourRole' : 'notYourRole'}`, {}) : t('files.compare.failed', { reason: compare.error ?? '' }))
 
 /** #1551: why an import refused one document, by what the role may not import (`doc-import/target-access#RefusedPart`). */
 const REFUSED = ['sales_invoice', 'cash_sale', 'bill', 'movement', 'quote', 'storno', 'order', 'stock_note', 'unreadable', 'no_cost']

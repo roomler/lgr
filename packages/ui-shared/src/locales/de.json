@@ -5357,6 +5357,7 @@
     },
     "compare": {
       "notYourRole": "Nicht verglichen: Der Vergleich zeigt Bestände und Kosten, die nicht zu Ihrer Rolle gehören.",
+      "costsNotYourRole": "Nicht verglichen: Der Vergleich zeigt Kosten, die nicht zu Ihrer Rolle gehören.",
       "failed": "Nicht verglichen: {reason}",
       "qty": "Mengen-Diffs",
       "price": "Preis-Diffs",

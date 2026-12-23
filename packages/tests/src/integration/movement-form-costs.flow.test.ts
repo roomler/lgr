@@ -181,6 +181,23 @@ describe('each line gets its own cost', () => {
     expect(await costsOf(answer.result.results[0].id)).toEqual([7])
   })
 
+  it('a stored line given another article takes that article\'s cost, not the one it had', async () => {
+    const [a, b] = [await article({ main: 3 }), await article({ main: 7 })]
+    const id = await draft(receipt([said(a.id, 6, 2)]))
+    const lines = sent((await opened(id, 'keeper')).map((l: any) => ({ ...l, productId: b.id })))
+    expect((await call('PUT', `${MOVEMENT}/${id}`, 'keeper', { lines, totalAmount: 0 })).status).toBe(200)
+    expect(await costsOf(id)).toEqual([7])
+  })
+
+  it('a document analyzed again in another order: a line is found by its words, not by its place alone', async () => {
+    const a = await article({ main: 3 })
+    const items = [{ name: 'Първи ред', quantity: 4, price: 2.5 }, { name: 'Втори ред', quantity: 4, price: 9.75 }]
+    const { lines } = await imported('keeper', items, 'mfc-order')
+    await imported('keeper', [...items].reverse(), 'mfc-order')
+    for (const l of lines) l.productId = a.id
+    expect(await costsOf(idOf((await call('POST', MOVEMENT, 'keeper', receipt(sent(lines)))).json))).toEqual([2.5, 9.75])
+  })
+
   it('the last analysis of a file counts, live and after a restart', async () => {
     const a = await article({ main: 3 })
     await imported('keeper', [{ name: 'Два пъти', quantity: 4, price: 1.5 }], 'mfc-twice')
@@ -239,11 +256,36 @@ describe('a role without costs cannot state one', () => {
     const { lines } = await imported('keeper', [{ name: 'Изгубен', quantity: 4, price: 9.75 }])
     await forgetAnalyses()
     lines[0].productId = a.id
-    for (const body of [receipt(sent(lines)), { ...receipt(sent(lines)), type: 'dispatch', toWarehouseId: undefined, fromWarehouseId: main }]) {
-      expect(await call('POST', MOVEMENT, 'keeper', body)).toMatchObject({ status: 422, json: { code: 'cost_unknown', sku: a.sku } })
-    }
+    expect(await call('POST', MOVEMENT, 'keeper', receipt(sent(lines)))).toMatchObject({ status: 422, json: { code: 'cost_unknown', sku: a.sku } })
     lines[0].productId = known.id
     expect(await costsOf(idOf((await call('POST', MOVEMENT, 'keeper', receipt(sent(lines)))).json))).toEqual([3])
+  })
+
+  it('goods that go out, or move between our own warehouses, are saved at 0 where nobody knows a cost, imported or typed', async () => {
+    const a = await article()
+    const { lines } = await imported('keeper', [{ name: 'Изгубен навън', quantity: 4, price: 9.75 }])
+    await forgetAnalyses()
+    lines[0].productId = a.id
+    for (const [type, sides] of [
+      ['dispatch', { fromWarehouseId: main }], ['transfer', { fromWarehouseId: main, toWarehouseId: second }], ['transfer', { fromWarehouseId: main, toWarehouseId: elsewhere }],
+      ['adjustment', { fromWarehouseId: main }], ['return', { fromWarehouseId: main }],
+      // One that names no warehouse moves nothing.
+      ['receipt', {}],
+    ] as const) {
+      for (const [how, out] of [['imported', sent(lines)], ['typed', [zero(a.id, 4)]]] as const) {
+        const { status, json } = await call('POST', MOVEMENT, 'keeper', { type, date: '2026-10-12', ...sides, lines: out, totalAmount: 0 })
+        expect({ type, sides, how, status, costs: status === 200 ? await costsOf(idOf(json)) : json.code }).toEqual({ type, sides, how, status: 200, costs: [0] })
+      }
+    }
+  })
+
+  it('a return that left at 0 and is turned to come in has no cost yet: the article\'s, else refused', async () => {
+    const [a, known] = [await article(), await article({ main: 3 })]
+    for (const [p, answer] of [[a, { status: 422, costs: [0] }], [known, { status: 200, costs: [3] }]] as const) {
+      const id = await draft({ type: 'return', date: '2026-10-12', fromWarehouseId: main, lines: [zero(p.id, 2)], totalAmount: 0 })
+      const { status } = await call('PUT', `${MOVEMENT}/${id}`, 'keeper', { fromWarehouseId: null, toWarehouseId: main, lines: sent(await opened(id, 'keeper')), totalAmount: 0 })
+      expect({ status, costs: await costsOf(id) }).toEqual({ ...answer, costs: [...answer.costs] })
+    }
   })
 
   it('an article the document names and nobody has a cost of: refused in the form, never 0', async () => {
@@ -282,6 +324,25 @@ describe('a role without costs cannot state one', () => {
     // One removed: the other keeps its own.
     expect((await call('PUT', `${MOVEMENT}/${id}`, 'keeper', { lines: sent((await opened(id, 'keeper')).slice(1)), totalAmount: 0, revision: 1 })).status).toBe(200)
     expect(await costsOf(id)).toEqual([8, 5])
+  })
+
+  it('a booked line split in two costs what it did: an added line of an article booked at one cost takes that cost', async () => {
+    const a = await article({ main: 3 })
+    const id = await draft(receipt([said(a.id, 12, 2)]))
+    expect((await call('POST', `${MOVEMENT}/${id}/confirm`, 'admin', {})).status).toBe(200)
+    const level = async () => { const l: any = await StockLevel.findOne({ orgId, productId: a.id, warehouseId: main }).lean(); return [l.quantity, +l.avgCost.toFixed(4)] }
+    expect(await level()).toEqual([22, 2.4545])
+    const [line] = await opened(id, 'keeper')
+    const split = [...sent([{ ...line, quantity: 7 }]), zero(a.id, 5)]
+    expect((await call('PUT', `${MOVEMENT}/${id}`, 'keeper', { lines: split, totalAmount: 0, revision: 0 })).status).toBe(200)
+    expect({ costs: await costsOf(id), total: (await stored(id)).totalAmount, level: await level() }).toEqual({ costs: [2, 2], total: 24, level: [22, 2.4545] })
+
+    // Booked at two costs, neither is the added line's: what the article costs today.
+    const b = await article({ main: 5 })
+    const two = await draft(receipt([said(b.id, 5, 2), said(b.id, 5, 8)]))
+    expect((await call('POST', `${MOVEMENT}/${two}/confirm`, 'admin', {})).status).toBe(200)
+    expect((await call('PUT', `${MOVEMENT}/${two}`, 'keeper', { lines: [...sent(await opened(two, 'keeper')), zero(b.id, 1)], totalAmount: 0, revision: 0 })).status).toBe(200)
+    expect(await costsOf(two)).toEqual([2, 8, 5])
   })
 
   it('a booked transfer takes an added article at what it costs where it leaves', async () => {

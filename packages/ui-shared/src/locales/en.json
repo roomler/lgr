@@ -5357,6 +5357,7 @@
     },
     "compare": {
       "notYourRole": "Not compared: the comparison shows stock and costs, which are not part of your role.",
+      "costsNotYourRole": "Not compared: the comparison shows costs, which are not part of your role.",
       "failed": "Not compared: {reason}",
       "qty": "Qty diffs",
       "price": "Price diffs",
