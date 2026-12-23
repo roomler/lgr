@@ -292,12 +292,16 @@ export async function mapInvoiceExtraction(
   const subtotal = ext.net_total != null ? num(ext.net_total) : +lines.reduce((s, l) => s + (l.lineTotal - l.taxAmount), 0).toFixed(2)
   const taxTotal = ext.vat_total != null ? num(ext.vat_total) : +lines.reduce((s, l) => s + l.taxAmount, 0).toFixed(2)
   const total = ext.gross_total != null ? num(ext.gross_total) : +(subtotal + taxTotal).toFixed(2)
-  const currency = clean(ext.currency) || 'BGN'
   // #1571: a bill in leva is an expense in the org's currency, and so is the cost of its goods (`invoicing.service#costRateOf`).
   const base = String(org?.settings?.baseCurrency || 'EUR').toUpperCase()
-  const money = direction === 'incoming' ? documentCurrency(ext.currency, rawText, base, ext.issue_date) : null
+  const read = documentCurrency(ext.currency, rawText, base, ext.issue_date)
+  const money = direction === 'incoming' ? read : null
+  // #1587: a document that names no currency is in the org's, unless its text says leva before the changeover.
+  const currency = clean(ext.currency) || read.currency
   // ⚠ Leva by the reader's word alone are the org's own money (`documentCurrency`): a rate beside them would halve the cost.
-  const exchangeRate = money && !money.foreign && currency !== base ? money.rate : ext.exchange_rate != null ? num(ext.exchange_rate, 1) : 1
+  // ⚠ A document in the org's own currency has no rate, whatever it prints: one in euro prints the lev's 1.95583 (#1587).
+  const exchangeRate = currency.toUpperCase() === base ? 1 : money && !money.foreign ? money.rate : ext.exchange_rate != null ? num(ext.exchange_rate, 1) : 1
+  if (!clean(ext.currency) && currency === base && !money?.unsure) warnings.push(`the document names no currency — taken as ${base}`)
   const unsure = money && billCurrencyWarning(money, base)
   if (unsure) warnings.push(unsure)
   const issueDate = ext.issue_date ? new Date(ext.issue_date) : new Date()

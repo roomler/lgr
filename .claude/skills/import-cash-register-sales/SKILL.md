@@ -81,7 +81,7 @@ regal-pz had 0 of 44, so it is a per-shop habit, not a universal one.
    stay free-text lines (totals still correct). Unit comes from the matched
    product (canonical UOM codes).
 5. `POST /invoices` `type=cash_sale` → issued immediately (status `paid`),
-   `paymentMethod=cash`, currency EUR @ 1.95583, `issueDate` = the folder date,
+   `paymentMethod=cash`, currency EUR at a rate of 1 (the store's own currency, #1587), `issueDate` = the folder date,
    `preparedBy` = the importing user, `placeOfTransaction` (default: the store's city, `--place` overrides),
    notes `Дневни продажби каса — <date>`, tag `cash-register-import`.
 6. **Stock**: dispatches by default (negatives allowed — migration). Pass
