@@ -337,6 +337,10 @@ impl Way {
         self.on.send_replace(false);
     }
 
+    pub fn on_the_way(&self) -> usize {
+        0
+    }
+
     /// Requests held now, those in their first connect included.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn held(&self) -> usize {
@@ -2202,5 +2206,194 @@ mod tests {
         assert_eq!(status, 200, "{body}");
         assert!(began.elapsed() < Duration::from_millis(1500), "a connect held the request past its bound: {:?}", began.elapsed());
         assert_eq!((SLOW.load(Ordering::SeqCst), heard.load(Ordering::SeqCst)), (2, 1));
+    }
+
+
+    // ── On the way (B52, the design's row 83): sent, or about to be, and not answered yet ──────────
+
+    /// An API that takes one connection and reads its request's head; what follows is the test's.
+    async fn takes_one(listener: &TcpListener) -> (TcpStream, String) {
+        let (mut s, _) = listener.accept().await.unwrap();
+        let (mut head, mut byte) = (vec![], [0u8; 1]);
+        while !head.ends_with(b"\r\n\r\n") {
+            assert_eq!(s.read(&mut byte).await.unwrap(), 1);
+            head.push(byte[0]);
+        }
+        (s, String::from_utf8_lossy(&head).into_owned())
+    }
+
+    const UPGRADE_ASK: &str = "GET /ws/tasks HTTP/1.1\r\nHost: kasa-1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+
+    #[tokio::test]
+    async fn a_request_is_on_its_way_until_its_answer_begins_and_never_while_it_is_held() {
+        let api = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let (lan, way) = held_ingress(api.local_addr().unwrap().port(), "w-until", Duration::from_secs(8), 8).await;
+        way.hold();
+        let asked = tokio::spawn(raw(lan, "POST /api/sale HTTP/1.1\r\nHost: kasa-1\r\nContent-Length: 4\r\nConnection: close\r\n\r\nsale"));
+        until("the sale is held", || way.held() == 1).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(way.on_the_way(), 0, "a held request is not on its way");
+        way.release();
+        let (mut s, _) = takes_one(&api).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!((way.on_the_way(), way.held()), (1, 0), "the API has it, and has not answered");
+        // Its answer begins, and is not whole: the API counts it from here on.
+        s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\nbo").await.unwrap();
+        until("its answer began", || way.on_the_way() == 0).await;
+        assert!(!asked.is_finished());
+        s.write_all(b"ok").await.unwrap();
+        assert_eq!(asked.await.unwrap().2, "book");
+    }
+
+    /// The race of row 83: a request that found no hold, its connection not landed yet as the hold begins.
+    #[tokio::test]
+    async fn a_request_that_found_no_hold_is_on_its_way_before_its_connection_lands() {
+        fn slow(port: u16) -> Pin<Box<dyn Future<Output = std::io::Result<TcpStream>> + Send>> {
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                TcpStream::connect(("127.0.0.1", port)).await
+            })
+        }
+        let (api, heard) = echo_counting().await;
+        let (lan, way) = ingress_on(Way::new(Place { port: api, secret: "w-lands".into() }, Duration::from_secs(8), 8, 8).connecting_by(slow)).await;
+        let asked = tokio::spawn(raw(lan, "GET /api/x HTTP/1.1\r\nHost: kasa-1\r\nConnection: close\r\n\r\n"));
+        until("it is in its connect", || way.held() == 1).await;
+        way.hold();
+        assert_eq!((way.on_the_way(), heard.load(Ordering::SeqCst)), (1, 0));
+        assert_eq!(asked.await.unwrap().0, 200, "it is not held: it found no hold");
+        assert_eq!((way.on_the_way(), heard.load(Ordering::SeqCst)), (0, 1));
+    }
+
+    /// What the drain leans on: a hold, then a count of zero, and nothing more reaches the API until the release.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn once_a_hold_is_on_and_the_count_is_zero_nothing_more_reaches_the_api() {
+        let (api, heard) = echo_counting().await;
+        let (lan, way) = held_ingress(api, "w-drain", Duration::from_secs(8), 64).await;
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let clients: Vec<_> = (0..8)
+            .map(|_| {
+                let stop = stop.clone();
+                tokio::spawn(async move {
+                    while !stop.load(Ordering::SeqCst) {
+                        assert_eq!(raw(lan, "GET /api/x HTTP/1.1\r\nHost: kasa-1\r\nConnection: close\r\n\r\n").await.0, 200);
+                    }
+                })
+            })
+            .collect();
+        let mut seen_on_the_way = 0;
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            way.hold();
+            seen_on_the_way += way.on_the_way();
+            until("drained", || way.on_the_way() == 0).await;
+            let at_zero = heard.load(Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert_eq!(heard.load(Ordering::SeqCst), at_zero, "a request that was not counted reached the API");
+            way.release();
+        }
+        assert!(seen_on_the_way > 0, "no hold met a request on its way: the test proves nothing");
+        stop.store(true, Ordering::SeqCst);
+        for c in clients {
+            c.await.unwrap();
+        }
+        assert_eq!((way.on_the_way(), way.held()), (0, 0));
+    }
+
+    /// A count that stays up would call every handover off.
+    #[tokio::test]
+    async fn the_count_comes_back_to_zero_however_a_request_ends() {
+        let api = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let (lan, way) = held_ingress(api.local_addr().unwrap().port(), "w-zero", Duration::from_secs(8), 8).await;
+        let zero = || way.on_the_way() == 0 && way.held() == 0;
+        // Its client goes in the middle of it.
+        let mut client = TcpStream::connect(("127.0.0.1", lan)).await.unwrap();
+        client.write_all(get("/api/x").as_bytes()).await.unwrap();
+        let (api_side, _) = takes_one(&api).await;
+        assert_eq!(way.on_the_way(), 1);
+        drop(client);
+        until("the client went", zero).await;
+        drop(api_side);
+        // The API ends after it took it: the 502 of today.
+        let ask = get("/api/x");
+        let asked = tokio::spawn(async move { raw(lan, &ask).await });
+        let (api_side, _) = takes_one(&api).await;
+        assert_eq!(way.on_the_way(), 1);
+        drop(api_side);
+        assert_eq!(asked.await.unwrap().0, 502);
+        assert!(zero());
+        // An upgrade the API refuses.
+        let asked = tokio::spawn(raw(lan, UPGRADE_ASK));
+        let (mut api_side, _) = takes_one(&api).await;
+        assert_eq!(way.on_the_way(), 1);
+        api_side.write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await.unwrap();
+        until("the upgrade is refused", zero).await;
+        asked.abort();
+        // One it takes: its pipe is no request on its way, for as long as it is open.
+        let mut client = TcpStream::connect(("127.0.0.1", lan)).await.unwrap();
+        client.write_all(UPGRADE_ASK.as_bytes()).await.unwrap();
+        let (mut api_side, _) = takes_one(&api).await;
+        assert_eq!(way.on_the_way(), 1);
+        api_side.write_all(b"HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\n\r\n").await.unwrap();
+        assert!(read_answer(&mut client).await.starts_with("HTTP/1.1 101"));
+        assert!(zero(), "an open socket counts");
+        client.write_all(b"hi").await.unwrap();
+        let mut two = [0u8; 2];
+        api_side.read_exact(&mut two).await.unwrap();
+        // A panic of what sends it.
+        let held = way.clone();
+        let panicked = tokio::spawn(async move {
+            let _reached = held.dial(Source::Lan).await.map_err(|e| format!("{e:?}")).unwrap();
+            assert_eq!(held.on_the_way(), 0, "on purpose");
+        });
+        assert!(panicked.await.unwrap_err().is_panic());
+        assert!(zero());
+    }
+
+    #[tokio::test]
+    async fn the_count_is_zero_after_a_dial_that_fails() {
+        let (_away, api) = away_api();
+        let (lan, way) = held_ingress(api, "w-refused", Duration::from_millis(700), 8).await;
+        assert_eq!(raw(lan, &get("/api/x")).await.0, 503);
+        assert_eq!((way.on_the_way(), way.held()), (0, 0));
+    }
+
+    /// The figures of a change to the ingress: `cargo test --release -- --ignored --nocapture the_ingress_under_load`,
+    /// before it and after it, on the same machine. 64 clients that keep their connections, 100 sales each, one after
+    /// the other, through [`forward`] to the echo of these tests; the first round warms up and is not said.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "a measurement, not a test"]
+    async fn the_ingress_under_load() {
+        const CLIENTS: usize = 64;
+        const EACH: usize = 100;
+        let (api, _) = echo_counting().await;
+        let lan = ingress(Source::Lan, api).await;
+        for round in 0..4 {
+            let began = std::time::Instant::now();
+            let clients: Vec<_> = (0..CLIENTS)
+                .map(|_| {
+                    tokio::spawn(async move {
+                        let mut s = TcpStream::connect(("127.0.0.1", lan)).await.unwrap();
+                        let mut took = Vec::with_capacity(EACH);
+                        for _ in 0..EACH {
+                            let at = std::time::Instant::now();
+                            s.write_all(b"POST /api/sale HTTP/1.1\r\nHost: kasa-1\r\nContent-Length: 4\r\n\r\nsale").await.unwrap();
+                            assert!(read_answer(&mut s).await.starts_with("HTTP/1.1 200"));
+                            took.push(at.elapsed());
+                        }
+                        took
+                    })
+                })
+                .collect();
+            let mut took = vec![];
+            for c in clients {
+                took.extend(c.await.unwrap());
+            }
+            let whole = began.elapsed();
+            took.sort();
+            let at = |p: usize| took[(took.len() - 1) * p / 100].as_micros();
+            if round > 0 {
+                println!("{} requests, {:.0}/s, p50 {} us, p95 {} us, p99 {} us, longest {} us", took.len(), took.len() as f64 / whole.as_secs_f64(), at(50), at(95), at(99), at(100));
+            }
+        }
     }
 }

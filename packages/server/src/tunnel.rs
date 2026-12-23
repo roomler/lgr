@@ -1077,4 +1077,78 @@ mod tests {
         till.write_all(b"GET /api/x HTTP/1.1\r\nHost: kasa-1\r\nConnection: close\r\n\r\n").await.unwrap();
         until("the till's request is held", || way.held() == 3).await;
     }
+
+
+    /// B52 (the design's row 83): the tunnel's two dials count as the shop's own does.
+    #[tokio::test]
+    async fn a_stream_is_on_its_way_until_its_answer_begins_and_the_count_comes_back_to_zero() {
+        let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (mut t, mut rx, way) = held_tunnel(api.local_addr().unwrap().port(), "t-way", Duration::from_secs(8), 8);
+        let zero = || way.on_the_way() == 0 && way.held() == 0;
+        let takes = || async {
+            let (mut s, _) = api.accept().await.unwrap();
+            let (mut head, mut byte) = (vec![], [0u8; 1]);
+            while !head.ends_with(b"\r\n\r\n") {
+                assert_eq!(s.read(&mut byte).await.unwrap(), 1);
+                head.push(byte[0]);
+            }
+            s
+        };
+        for kind in ["http", "ws"] {
+            let open = |sid: u32| {
+                let mut open = open_frame(sid, "GET", false);
+                open["kind"] = kind.into();
+                open
+            };
+            // Held, then sent, then answered: a refusal, for an upgrade.
+            way.hold();
+            t.control(&open(1));
+            until("it is held", || way.held() == 1).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(way.on_the_way(), 0, "{kind}: a held one is not on its way");
+            way.release();
+            let mut s = takes().await;
+            assert_eq!((way.on_the_way(), way.held()), (1, 0), "{kind}");
+            s.write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 4\r\n\r\nno").await.unwrap();
+            if kind == "http" {
+                assert_eq!(control_of(next_out(&mut rx).await)["status"], 403);
+                assert!(zero(), "its answer began, though it is not whole");
+            }
+            s.write_all(b"pe").await.unwrap();
+            drop(s);
+            until("it is answered", zero).await;
+            until("its stream ended", || t.streams.values().all(|h| h.tx.is_closed())).await;
+            while rx.try_recv().is_ok() {}
+            // The API ends after it took it.
+            t.control(&open(2));
+            let s = takes().await;
+            assert_eq!(way.on_the_way(), 1, "{kind}");
+            drop(s);
+            assert_eq!(control_of(next_out(&mut rx).await)["code"], "api_down");
+            assert!(zero(), "{kind}");
+            // Global cancels it: its browser went.
+            t.control(&open(3));
+            let _s = takes().await;
+            assert_eq!(way.on_the_way(), 1, "{kind}");
+            t.control(&serde_json::json!({ "t": "tun-cancel", "sid": 3 }));
+            until("the cancelled one is gone", zero).await;
+        }
+        // An open socket is no request on its way.
+        let mut open = open_frame(9, "GET", false);
+        open["kind"] = "ws".into();
+        t.control(&open);
+        let (tcp, _) = api.accept().await.unwrap();
+        assert_eq!(way.on_the_way(), 1);
+        let _ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        assert_eq!(control_of(next_out(&mut rx).await)["t"], "tun-ws-open");
+        assert!(zero());
+        // Global gone: its queue is full, and no answer can be said. Its request is no longer on its way all the same.
+        let (tx, _rx) = mpsc::channel(1);
+        tx.try_send(Message::text("full")).unwrap();
+        let mut stuck = Tunnel::new(Arc::new(Upstream { port: way.place().port, secret: "t-way".into() }), tx);
+        stuck.control(&open_frame(1, "GET", false));
+        let mut s = takes().await;
+        s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await.unwrap();
+        until("answered, though nobody takes the answer", zero).await;
+    }
 }
