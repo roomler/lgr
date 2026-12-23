@@ -12,7 +12,7 @@ import {
   createTestStockLevel,
   createTestStockMovement,
 } from '../helpers/factories'
-import { ProductCategory } from 'db/models'
+import { Product, ProductCategory } from 'db/models'
 import { reportById, validateParams } from 'services/biz/report-registry'
 import { resolveReportContactIds, resolveReportProductIds } from 'services/biz/report-filters'
 import { tokenize } from 'services/biz/auth.service'
@@ -104,6 +104,19 @@ describe('the five inventory reports take a productFilter (FR-34.42)', () => {
     expect(skus((await run(w, 'inventory-valuation', { productFilter: { isActive: 'false' } })).rows)).toEqual(['WSH-1'])
     expect(skus((await run(w, 'inventory-valuation', { productFilter: { ids: [id(w.nut), id(w.washer)] } })).rows)).toEqual(['NUT-1', 'WSH-1'])
     expect((await run(w, 'inventory-valuation', { productFilter: { tags: 'din', ids: [id(w.nut)] } })).rows).toEqual([])
+  })
+
+  it('stock levels: a deleted product’s stock is in no row and no total, unless the filter asks for the inactive', async () => {
+    const w = await seed()
+    for (const params of [{}, { groupBy: 'product' }, { includeZero: true }]) {
+      const all = await run(w, 'stock-levels', params)
+      expect(skus(all.rows)).toEqual(['BOLT-1', 'NUT-1'])
+      expect(all.totals).toMatchObject({ quantity: 30, totalValue: 30 })
+    }
+    await Product.updateMany({ orgId: w.orgId }, { $set: { minStockLevel: 100 } })
+    expect(skus((await run(w, 'stock-levels', { belowMin: true })).rows)).toEqual(['BOLT-1', 'NUT-1'])
+    expect(skus((await run(w, 'stock-levels', { productFilter: { ids: [id(w.nut), id(w.washer)] } })).rows)).toEqual(['NUT-1'])
+    expect(skus((await run(w, 'stock-levels', { productFilter: { isActive: 'false' } })).rows)).toEqual(['WSH-1'])
   })
 
   it('stock levels: the list’s category (a name), and an old link’s product group with its sub-groups', async () => {
