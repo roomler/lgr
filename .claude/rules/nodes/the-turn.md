@@ -32,7 +32,8 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
   never the till's devices. Every write that takes a turn off its record merges `leftBy`/`keepShut`; never read `turnFree`
   as "it prints". Of the devices only: `tillRefusedBy` leaves it out by the till's token alone, or a shop that sells
   without a printer is refused for nothing. The till's own ask frees it (`takenBack`: `freeTakenBack`), as `endedOwn` does; `endedTurnOf` never
-  names one. ⚠ A report with no `turn` word frees nothing: a shell from before #1540 can keep its printer shut and say none.
+  names one. ⚠ A first question answered `no` ends the till's own turn at `asked` (`forgetAsked`), or a second question that
+  comes late seals a yes nobody keeps. ⚠ A report with no `turn` word frees nothing: a shell from before #1540 can keep its printer shut and say none.
 - ⚠ **`deviceTillTook` alone proves nothing** (#1541): read it through `deviceTillTookIt`. A way to end a turn with
   nothing installed goes through `tookAfter`/`tookAfterEnd`; where nobody can say, it counts as installed.
 - ⚠ **One turn per org, whatever its version** (mend 2): the turn lives on its version's record, and the unique
@@ -279,7 +280,7 @@ Built to the page, section by section (`packages/desktop/src-tauri`): the state 
   kept on the turn (`word`) and said every 15 s until that very word is acknowledged. `acted` is never read: a word of
   an ended turn is answered `acted: false`, and that answer frees the till. `started` of the turn's version from
   `confirmed`/`installing` moves it to `started` (its verdict at the UI follows); every other acknowledged word ends
-  it. A word never acknowledged in a day is given up (`drop_stale`, logged).
+  it. ⚠ No age ends a word (#1540): one dropped after a weekend off left the hub refusing the till for good.
 - ⚠ **Two reports carry the word, so its acknowledgement can come twice** (#1471): the turn's report and the self
   report at the presence socket's start. An answer that acknowledges a word the turn no longer says (moved on, another
   turn, or nothing kept) is `Heard::Already`: logged at info, and nothing done (no hold released, no `check_now`).

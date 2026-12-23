@@ -23,6 +23,10 @@ heard, then a restart with automatic updates off, left the till refused for good
 question goes. A late copy of the first question freed a yes that was heard: the questions are numbered. And past the 2
 minutes the cashier reads what to do, in the four languages, instead of "try again in a minute" for ever.
 
+A second one found two more yeses nobody keeps: a word decided on Saturday was dropped by its age on Monday, before it was
+said once (no age ends a word now), and a first question answered `not_offered` left its own turn at `asked`, which a late
+second question then sealed. A till stuck at `installing` reads what to do past the 2 minutes too.
+
 ## The server package (FR-20.25/FR-20.26, plan step P0b-9)
 
 What a master runs: `bun run build && bun run build:server && bun run check:package` →

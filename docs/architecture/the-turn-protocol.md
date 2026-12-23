@@ -110,6 +110,10 @@ The checks of an ask, in the hub's order (the first that answers ends the ask):
    minutes from that yes, by which the shell has opened its printer or begun to install; after them any ask counts, so a
    till whose counter began again is not shut out. An ask with no `seq` (a shell from before it) counts as before.
 6. `not_offered`: `version` is not the version offered.
+
+   **An ask answered `no` leaves the till no turn of its own at `asked`** (#1540), whatever the reason but `busy` and
+   `own_turn` (`no_turn` too): the shell forgets the turn at that answer, so a second question still on its way under it is
+   answered `stale`, never a yes that nobody keeps. One sealed while the ask was answered ends with it.
 7. `runs_version`: `runs` equal to `version`, and no record is made. Do not ask again for that version. An ask without
    `runs` never gets it.
 8. On the version's record: `stopped`; `passed`; its own turn at `asked` of this version (the same yes, above); another
@@ -437,8 +441,10 @@ No shell needs a change for it: 0.1.16 to 0.1.18 send all of this.
   carries the record's `rev` as the page read it (#1494) and wins only on that: a crash loop recorded since, under the stop
   that stood, is never cleared unread. Another `rev` is refused (409 `rollout_changed`) and the page reads the rollout
   again; none, from a page open since before #1494, is refused too (409 `rollout_page_outdated`), with the words to reload.
-- **A kept word never acknowledged** may be given up after a day: the turn it named is long over. But a till gone on
-  without while refused prints again only as said above, so keep such a word as long as you can.
+- **A kept word is said until it is acknowledged, however old it is** (#1540): the hub refuses the till's devices until it
+  hears that word, so a till that was off from Saturday to Monday says it at its first report. A shell from before that
+  gives a word up after a day by the clock; its till then prints again at its next first question, or once an
+  Administrator releases its devices.
 
 ## 6. At the shell's start, and on `own_turn`: one rule
 
@@ -603,7 +609,7 @@ landed, #1434), `own_turn` (0; a shell that cannot say its word yet asks again a
 `started` under the version it went back to; never at `failed`), and for a till gone on without, or whose turn an
 Administrator ended (#1434 mend 3), while it was refused, until its word naming that turn or its release (#1434 mend 4:
 no new turn meanwhile, `turn_ended`): `409 { "code": "till_updating", "waits" }` at the doors, `waits: true` once the
-yes's 2 minutes are over or the turn was ended (#1540): the cashier then reads that the till waits for its update to be ended
+turn's last word is more than 2 minutes old, at `installing` and `going_back` too, or the turn was ended (#1540): the cashier then reads that the till waits for its update to be ended
 and that an administrator can release its devices on the Desktops page, not "try again in a minute" for ever; at the device, a refused print in
 our own words. A device turn that cannot read the record within 10 seconds prints nothing either (#1434): the device is
 reported busy (`device_busy`) in our own words.
