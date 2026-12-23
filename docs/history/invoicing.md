@@ -1579,7 +1579,7 @@ or deleted; a supplier's documents keep working as before.
   and the contact dialog. The list and the pickers find a contact by it.
 - **The data**: migration 0038 fills `taxNumber` from `taxId` where it is empty and settles the few that differ (the
   digits of one number written two ways; of two numbers, the one the VAT number names), with an audit entry each. 0039, a
-  contract step, removes `taxId`, `taxIdLower` and the index. ⚠ The release before prints the EIK from `taxId`: 0039 runs
+  contract step, removes `taxId`, `taxIdLower` and the index. The release before prints the EIK from `taxId`: 0039 runs
   once that release is gone, and going back to it needs `taxId` set from `taxNumber` first (the file says how).
 - **A restore** of an older backup brings the number back as `taxNumber` (`config/contact-tax-number`): the model's cast
   would have dropped it.

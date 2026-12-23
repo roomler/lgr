@@ -183,3 +183,10 @@ asks for the same; a column the user sorts by wins. Under the number, in either 
   is saved with its lines, issued or converted. `scripts/import-cash-register-sales*.ts` post `POST /invoices`: a day
   with an aggregated row at 0 is refused whole. `scripts/import-cash-register-sales-api.ts` posts a row it matched to no
   article with no `productId`: where the switch is off, a day with one unmatched row is refused whole.
+
+## A contact's company number is `taxNumber`, and no second field (2026-12-23, #1588)
+
+⚠ Never read or write a contact's `taxId`: it is gone from the model, so a query by it finds nobody and a create drops it.
+The ЕИК is `taxNumber` on a contact, as on an org. A print's party row, the export column `contactTaxId` and a books file's
+row (`AnalyticItem.taxId`) keep the old name and hold the contact's `taxNumber`; an employee's `taxId` is payroll's own.
+A number brought in from an older backup is folded by `config/contact-tax-number`.
