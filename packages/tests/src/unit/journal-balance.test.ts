@@ -119,6 +119,8 @@ describe('a discount on the whole document (#1535)', () => {
     for (const text of ['Отстъпка: 7,35\n92,65', 'Отстъпка: 7,35\r\n92,65 EUR', 'Отстъпка: 7,35 92,65']) {
       expect(documentDiscount(doc([[100, 20]], 92.65, 18.53, 111.18, { text }))).toMatchObject({ stated: true, gap: 7.35 })
     }
+    // „12", and the next line's „888,00": read on, it is 12 888.
+    expect(documentDiscount(doc([[900, 20]], 888, 177.6, 1065.6, { text: 'Отстъпка: 12\n888,00' }))).toMatchObject({ stated: true, gap: 12 })
     expect(documentDiscount(doc([[20000, 20]], 18765.5, 3753.1, 22518.6, { text: 'Отстъпка 1 234,50\n18 765,50' }))).toMatchObject({ stated: true, gap: 1234.5 })
   })
 

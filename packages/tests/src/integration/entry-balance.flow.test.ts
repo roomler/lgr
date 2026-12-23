@@ -23,7 +23,8 @@ import { createTestAccount, createTestContact, createTestOrg, createTestProduct,
 const EIK = '123456786'
 const OURS = { name: 'ПРОБА ООД', company_id: EIK, vat_id: `BG${EIK}` }
 const THEIRS = { name: 'ЕТ ПРИМЕРОВ П', company_id: '999000214', vat_id: 'BG999000214' }
-const app = new Elysia({ aot: false }).use(journalController)
+// Compiled, as the API runs: without it a field no body schema names is not dropped, and a lost partner would pass.
+const app = new Elysia().use(journalController)
 const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
 
 beforeAll(async () => { await setupTestDB() })
