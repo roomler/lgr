@@ -1029,10 +1029,32 @@ invoice issued for a till sale, that sale's own). The door is `api/src/invoicing
   port. Under a command the page fails it with `Serial line error: …` and the driver asks again only `STATE_READS`
   (`eltrade-transport.ts`: 4Ah, 5Ah, 61h, 3Eh, 71h). Never add a command that prints, sells, moves cash or sets: after
   a power cycle the device may not know the SEQ, so a repeat can be a second receipt.
+  On Windows Chromium says a break only when it starts a read, so the page can meet a plain silence instead: the next rule.
   Found on 4 of a live shop's 259 till sales, each a morning's first, each `Eltrade "read status" (4Ah): Break received`:
   the driver did ask three times, but every time through the reader that had failed. LGR Desktop never had it: its Rust
   transport reads through `serialport`, which on Windows sets `fAbortOnError` off and raises no break. The till's red chip also
   opens the port again while its own tab still holds it, which used to fail with "already open".
+- ⚠ **After a silence an Eltrade command that moves money or a register is asked about, never sent again** (#1525): 90h,
+  31h, 35h, 38h, a Z, cash in and out. Everything else goes out again as it was (an X, a fiscal-memory report, 36h, 26h,
+  2Ah, 27h, 33h): a second harmless slip is better than a failed one. One table says which: `AFTER_SILENCE`
+  (`eltrade-commands.ts`), and a new command that prints goes in it. The protocol has the
+  device replay its last answer to a repeated SEQ, and does not say that it keeps the SEQ when its power goes: a line, a
+  payment, a slip or a Z sent again to a printer that was off and on ran twice. What goes out instead is a status read
+  UNDER THE COMMAND'S SEQ (`eltrade.ts#transact`): the device replays the lost answer, or answers the status and so knows
+  no such SEQ, and `eltrade-ran.ts` decides by what it holds. ⚠ Never put another question before that one: any other SEQ
+  makes it forget. ⚠ `unclear` fails as a silence does and is never sent again or taken for done. Only a NAK is
+  answered with the frame itself: it says that the frame was not taken.
+- ⚠ **The program never puts money on a receipt to end it when a payment is unproven** (#1525, `leavesMoneyUnproven`): with
+  another payment taken or still to come, a silent 35h that 4Ch does not settle leaves the receipt OPEN, the sale
+  `unknown`, and the next sale or report is refused (409 `receipt_open`) until a person finishes the receipt on the device.
+  The driver remembers it (`unsettled`), so a new driver (the bridge connected again) clears it in cash like any leftover.
+  Found by reading, in the review of #1524; no shop reported it. What tells: the open flags for an open or a close, 33h for
+  a line (the total with it or without it) and for a first payment (the protocol refuses 33h once one is taken), 4Ch for
+  a later one, 46h's registers for service cash, where they were read just before, and for a Z (still full: it never ran). A Z of a card-only day
+  with no answer stays in doubt: 71h, which moved by two over a Z on one A3, says that no Z finished, not that none closed the day. The first
+  build asked about a 36h and an X too, and could leave them out; ruled out on 2026-12-23. A healthy device sees the same frames as before; a lost answer still costs the
+  2.5 s silence and one short question. No device has been asked 4Ch, or whether it keeps a SEQ over a power cut:
+  `scripts/eltrade-memory-check.html` asks a real one (the guide, "What a device can show without a receipt").
 - ⚠ **A close of ours is recorded by the socket's own close event, which Bun fires INSIDE `ws.close()`** (#1520):
   whoever needs the record written awaits `handleClose`, which gives a second caller the first one's promise. The stop
   marks each device lost, then frees its presence row, then closes. A stand-in socket fires no such event: a test of a

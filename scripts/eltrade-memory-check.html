@@ -1,0 +1,215 @@
+<!doctype html>
+<!--
+  #1525: what an Eltrade keeps when its power goes, asked without printing anything. Open this file in Chrome or Edge on
+  the PC the printer is on (docs/guides/eltrade-fiscal-device.md, "What a device can show without a receipt").
+  It stands alone: no server, no other file. ⚠ It may send 3Eh, 4Ah and 4Ch and nothing else (`READS`), and
+  `unit/eltrade-memory-check.test.ts` runs the script below against the simulated device and pins that list.
+-->
+<html lang="bg">
+<head>
+<meta charset="utf-8">
+<title>Eltrade: проверка на паметта / memory check</title>
+<style>
+  body { font: 16px/1.45 system-ui, sans-serif; max-width: 52rem; margin: 1.5rem auto; padding: 0 1rem; }
+  button { font: inherit; padding: .6rem 1.1rem; margin: .3rem .4rem .3rem 0; }
+  #say { font-size: 1.25rem; font-weight: 600; min-height: 3.6rem; padding: .7rem; background: #eef4ff; white-space: pre-line; }
+  textarea { width: 100%; height: 15rem; font: 13px/1.4 monospace; }
+  li { margin: .15rem 0; }
+</style>
+</head>
+<body>
+<h1>Eltrade: какво помни след изключване / what it keeps after a power cut</h1>
+<ol>
+  <li>Никой не продава. Затворете LGR във всички прозорци на този компютър. / Nobody sells. Close LGR in every window on this PC.</li>
+  <li>Принтерът е включен, на главното меню, без отворен бон. / The printer is on, at its main menu, with no receipt open.</li>
+  <li>Натиснете „Начало“ и изберете порта на принтера. / Press "Start" and pick the printer's port.</li>
+  <li>Когато страницата каже: ИЗКЛЮЧЕТЕ принтера от неговия ключ, не от кабела. / When the page says so: turn the printer OFF at its own switch, not the cable.</li>
+  <li>Натиснете „Изключен е“ и изчакайте 10 секунди. / Press "It is off" and wait 10 seconds.</li>
+  <li>ВКЛЮЧЕТЕ принтера и веднага натиснете „Включих го“. / Turn the printer ON and at once press "I turned it on".</li>
+  <li>Изчакайте „Готово“. / Wait for "Done".</li>
+  <li>Натиснете „Копирай“ и изпратете текста. / Press "Copy" and send the text.</li>
+  <li>Нищо не се печата. Ако нещо се отпечата, спрете и кажете. / Nothing prints. If anything does, stop and say so.</li>
+  <li>Затворете тази страница и отворете LGR. / Close this page and open LGR.</li>
+</ol>
+<div id="say">Готово за начало. / Ready to start.</div>
+<p><button id="start">Начало / Start</button><button id="next" hidden></button><button id="copy" hidden>Копирай / Copy</button></p>
+<textarea id="out" readonly></textarea>
+
+<script id="core">
+/** The only commands this page can put on the line, each with the only data it may carry. All three read. */
+const READS = Object.freeze({ 0x3E: '', 0x4A: 'X', 0x4C: 'T' })
+const SILENCE_MS = 2500
+const POWER_ON_MS = 90000
+
+/** <01><LEN><SEQ><CMD><DATA><05><BCC><03>. Refuses whatever `READS` does not name. */
+function buildFrame(seq, cmd) {
+  if (!Object.hasOwn(READS, cmd)) throw new Error('This page sends only 3Eh, 4Ah and 4Ch, and was asked for ' + Number(cmd).toString(16) + 'h')
+  if (!Number.isInteger(seq) || seq < 0x20 || seq > 0x7F) throw new Error('Bad SEQ ' + seq)
+  const data = [...READS[cmd]].map(c => c.charCodeAt(0))
+  const body = [0x24 + data.length, seq, Number(cmd), ...data, 0x05]
+  const sum = body.reduce((a, b) => a + b, 0)
+  return Uint8Array.from([0x01, ...body, ...[12, 8, 4, 0].map(s => 0x30 + ((sum >> s) & 0xF)), 0x03])
+}
+
+/** The answer in `bytes` that carries `seq`, or null: <01><LEN><SEQ><CMD><DATA><04><6 status bytes><05><BCC><03>. */
+function parseAnswer(bytes, seq) {
+  for (let i = 0; i < bytes.length; i++) {
+    if (bytes[i] !== 0x01) continue
+    const post = i + bytes[i + 1] - 0x20
+    if (!(post + 5 < bytes.length) || bytes[post] !== 0x05 || bytes[post + 5] !== 0x03 || bytes[post - 7] !== 0x04) continue
+    let sum = 0
+    for (let k = i + 1; k <= post; k++) sum += bytes[k]
+    if (![12, 8, 4, 0].every((s, k) => bytes[post + 1 + k] === 0x30 + ((sum >> s) & 0xF))) continue
+    if (bytes[i + 2] !== seq) continue
+    const data = Array.from(bytes.slice(i + 4, post - 7), b => String.fromCharCode(b)).join('')
+    return { cmd: bytes[i + 3], data, status: Array.from(bytes.slice(post - 6, post)) }
+  }
+  return null
+}
+
+const hex = b => b.toString(16).toUpperCase().padStart(2, '0')
+
+/**
+ * The whole check. `exchange(frame, ms)` gives the bytes heard, none after a silence; `person(step)` waits for the button
+ * of `off` and `on`; `say(text)` is what the person reads; `now()` and `sleep(ms)` are the clock. Returns the report.
+ */
+async function runCheck({ exchange, person, say, now, sleep }) {
+  const lines = ['LGR #1525, Eltrade memory check, ' + new Date(now()).toISOString()]
+  let seq = 0x20 + (Math.floor(now() / 1000) % 0x60)
+  const next = () => (seq = seq === 0x7F ? 0x20 : seq + 1)
+  const ask = async (cmd, under) => parseAnswer(await exchange(buildFrame(under, cmd), SILENCE_MS), under)
+  const note = (what, a) => {
+    lines.push(what + ': ' + (a ? hex(a.cmd) + 'h "' + a.data + '" [' + a.status.map(hex).join(' ') + ']' : 'no answer'))
+    return a
+  }
+  const end = (text) => { lines.push(text); return lines.join('\n') }
+  const isOpen = a => (a.status[2] & 0x28) !== 0
+
+  /** 4Ah under a SEQ of its own. An answer to another command is the replay of what the printer did last. */
+  const status = async (what) => {
+    for (let i = 0; i < 3; i++) {
+      const a = note(what, await ask(0x4A, next()))
+      if (a && a.cmd === 0x4A) return a
+    }
+    return null
+  }
+  /** Whether what stands on the printer lets the check go on. The words to end with, or nothing. */
+  const mayGoOn = async (what) => {
+    const a = await status(what)
+    if (!a) return 'STOPPED: the printer does not answer.'
+    return isOpen(a) ? 'STOPPED: a receipt is open on the printer. Nothing more was asked.' : ''
+  }
+
+  let stop = await mayGoOn('0. status')
+  if (stop) return end(stop)
+
+  const one = next()
+  const clock = note('1a. 3Eh', await ask(0x3E, one))
+  const same = note('1b. 4Ah under the same SEQ', await ask(0x4A, one))
+  if (!clock || clock.cmd !== 0x3E || !same) return end('STOPPED: 3Eh or the question after it had no answer.')
+  lines.push('=> 1. A repeated SEQ is ' + (same.cmd === 0x3E ? 'replayed, whatever the command.' : 'NOT replayed for another command.'))
+
+  // Before the power goes, or a unit that refuses 4Ch would be asked it only after.
+  const fourC = note('3. 4Ch T', await ask(0x4C, next()))
+  const known = fourC && fourC.cmd === 0x4C && !(fourC.status[0] & 0x03)
+  lines.push('=> 3. 4Ch is ' + (!known ? 'NOT known to this unit.' : /^[01],\d+,-?[\d.]+,-?[\d.]+$/.test(fourC.data) ? 'answered with four fields.' : 'answered, in a shape LGR does not read.'))
+
+  const two = next()
+  const last = note('2a. 3Eh', await ask(0x3E, two))
+  if (!last || last.cmd !== 0x3E) return end('STOPPED: 3Eh had no answer.')
+  say('ИЗКЛЮЧЕТЕ принтера от ключа му. После натиснете „Изключен е“.\nTurn the printer OFF at its switch. Then press "It is off".')
+  await person('off')
+  say('Изчакайте 10 секунди… / Wait 10 seconds…')
+  await sleep(10000)
+  say('ВКЛЮЧЕТЕ принтера и веднага натиснете „Включих го“.\nTurn the printer ON and at once press "I turned it on".')
+  await person('on')
+  say('Чакаме принтера… / Waiting for the printer…')
+  const from = now()
+  let back = null
+  while (!back && now() - from < POWER_ON_MS) {
+    back = await ask(0x4A, two)
+    if (!back) await sleep(500)
+  }
+  note('2b. 4Ah under the same SEQ, off and on between', back)
+  if (!back) return end('STOPPED: the printer did not come back in ' + POWER_ON_MS / 1000 + ' s.')
+  lines.push('   it answered ' + ((now() - from) / 1000).toFixed(1) + ' s after the button')
+  lines.push('=> 2. ' + (back.cmd === 0x3E ? 'The SEQ OUTLIVES the power.'
+    : same.cmd === 0x3E ? 'The SEQ does NOT outlive the power, as LGR assumes.'
+      : 'Says nothing: this unit replays only the same command (1).'))
+  stop = await mayGoOn('4. status at the end')
+  return end(stop || 'DONE. Nothing was printed by this page: it sent only 3Eh, 4Ah and 4Ch.')
+}
+</script>
+
+<script>
+const $ = id => document.getElementById(id)
+const say = text => { $('say').textContent = text }
+let port = null
+
+/** The port, open. A printer on USB takes its port with it when it goes off, and Chrome hands it back once it is on. */
+async function openPort() {
+  if (port?.readable && port.writable) return
+  const all = await navigator.serial.getPorts()
+  const info = JSON.stringify(port.getInfo())
+  for (const p of [port, ...all.filter(q => q !== port && JSON.stringify(q.getInfo()) === info)]) {
+    try { await p.open({ baudRate: 115200 }); port = p; return } catch { /* not there yet */ }
+  }
+}
+
+/** One frame out, and what comes back within `ms`. Busy marks (16h) let it wait on. Silence, or no port, is no bytes. */
+async function exchange(frame, ms) {
+  const heard = []
+  let reader, timer
+  try {
+    await openPort()
+    const writer = port.writable.getWriter()
+    try { await writer.write(frame) } finally { writer.releaseLock() }
+    reader = port.readable.getReader()
+    const until = Date.now() + 15000 // however long it says that it is busy
+    const arm = () => { clearTimeout(timer); timer = setTimeout(() => reader.cancel().catch(() => {}), Math.max(1, Math.min(ms, until - Date.now()))) }
+    arm()
+    while (!parseAnswer(heard, frame[2])) {
+      const { value, done } = await reader.read()
+      if (done) break
+      heard.push(...value)
+      arm()
+    }
+  } catch (e) { console.warn(e) } finally {
+    clearTimeout(timer)
+    try { reader?.releaseLock() } catch { /* the port went away */ }
+    // A cancelled or broken reader leaves its stream closed: the next frame opens the port again.
+    if (reader && !parseAnswer(heard, frame[2])) await port.close().catch(() => {})
+  }
+  return Uint8Array.from(heard)
+}
+
+const LABEL = { off: 'Изключен е / It is off', on: 'Включих го / I turned it on' }
+const person = step => new Promise((resolve) => {
+  $('next').textContent = LABEL[step]
+  $('next').hidden = false
+  $('next').onclick = () => { $('next').hidden = true; resolve() }
+})
+
+$('start').onclick = async () => {
+  if (!('serial' in navigator)) return say('Отворете страницата в Chrome или Edge. / Open this page in Chrome or Edge.')
+  try { port = await navigator.serial.requestPort() } catch { return say('Не е избран порт. / No port was picked.') }
+  $('start').disabled = true
+  try {
+    await port.open({ baudRate: 115200 })
+    say('Питаме принтера… / Asking the printer…')
+    $('out').value = await runCheck({ exchange, person, say, now: Date.now, sleep: ms => new Promise(r => setTimeout(r, ms)) })
+    say($('out').value.includes('STOPPED') ? 'Спряно: вижте текста и го изпратете. / Stopped: read the text and send it.' : 'Готово. Копирайте текста и го изпратете. / Done. Copy the text and send it.')
+  } catch (e) {
+    $('out').value += '\n' + e
+    say('Портът е зает или се затвори: затворете LGR и опитайте пак. / The port is in use or went away: close LGR and try again.')
+  } finally {
+    $('next').hidden = true
+    $('copy').hidden = false
+    $('start').disabled = false
+    await port.close().catch(() => {})
+  }
+}
+$('copy').onclick = async () => { $('out').select(); await navigator.clipboard.writeText($('out').value).catch(() => document.execCommand('copy')) }
+</script>
+</body>
+</html>

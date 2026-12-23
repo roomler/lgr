@@ -39,7 +39,8 @@ const STATE_READS: ReadonlySet<number> = new Set([
 const LINE_SETTLE_MS = 300
 
 /**
- * Whether a command whose exchange failed with `message` goes out again with the same SEQ, once this resolves.
+ * Whether a command whose exchange failed with `message` is followed up under the same SEQ, once this resolves: a read
+ * goes out again, one that prints is asked about (`eltrade-ran.ts`, #1525).
  * ⚠ #1523: after a line error only a read of the state does. Anything else may have printed, and a device that was
  * switched off and on no longer knows the SEQ, so a repeat could be a second receipt.
  */

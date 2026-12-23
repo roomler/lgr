@@ -15,7 +15,8 @@
  *
  * Fault injection (each counter is consumed per frame): `nakNext` answers NAK before looking
  * at the frame; `loseNextAnswers` executes the command but "loses" the answer on the line,
- * which reaches the driver as the relay's read timeout; `silent` never answers at all.
+ * which reaches the driver as the relay's read timeout; `loseNextFrames` loses the command itself, so the
+ * device never saw it; `powerCut` switches the device off at a command; `silent` never answers at all.
  */
 
 import { ISL, buildIslResponseFrame, islBcc } from 'fiscal/isl-frame'
@@ -120,6 +121,26 @@ export class EltradeSimulator {
   // ── fault injection ──
   nakNext = 0
   loseNextAnswers = 0
+  /** Frames that never reach the device, which is on and keeps what it remembers. */
+  loseNextFrames = 0
+  /**
+   * #1525: the power goes at this command, `before` or `after` it is executed, and is back once `silentFrames` more frames
+   * went unanswered. The receipt survives it (4Ch exists "to restore and complete" one after "a power failure"), unless
+   * `losesReceipt`. ⚠ The protocol does not say whether the last SEQ does: here it is forgotten, the reading that prints twice.
+   */
+  powerCut: { cmd: number; when: 'before' | 'after'; silentFrames?: number; losesReceipt?: boolean } | null = null
+  private offFor = 0
+  /** This command executes, then the line breaks before its answer: a plugged-in cable or a power-on, as the page says it. */
+  breakAfter: number | null = null
+  /** Only a frame with the same SEQ AND command is replayed. The protocol says the SEQ alone; a firmware may be narrower. */
+  replaysSameCommandOnly = false
+  /** 4Ch is not known to the unit. The protocol has it; no unit has been asked. */
+  refuse4C = false
+  /** What 4Ch answers instead: a unit whose answer does not read. */
+  answer4C: string | null = null
+  /** 33h is not known to the unit after a power cut: nothing says what became of a first payment. */
+  refuse33AfterCut = false
+  private wasCut = false
   silent = false
   /** What a serial line costs per command: how two requests get to interleave. */
   latencyMs = 0
@@ -185,10 +206,21 @@ export class EltradeSimulator {
   wrongPasswords = 0
   locked = false
 
-  /** Switch the device off and on: what a block after three wrong passwords needs. */
+  /** Switch the device off and on: what a block after three wrong passwords needs. The last SEQ is forgotten (`powerCut`). */
   powerCycle(): void {
     this.locked = false
     this.wrongPasswords = 0
+    this.lastSeq = null
+    this.lastAnswer = null
+  }
+
+  private cutPower(): never {
+    this.offFor = this.powerCut?.silentFrames ?? 0
+    if (this.powerCut?.losesReceipt) this.receipt = null
+    this.powerCut = null
+    this.wasCut = true
+    this.powerCycle()
+    throw new Error('Serial read timeout — no answer from the device')
   }
 
   exchange = async (frame: Buffer | Uint8Array): Promise<Buffer> => {
@@ -197,6 +229,11 @@ export class EltradeSimulator {
     if (this.latencyMs) await new Promise(r => setTimeout(r, this.latencyMs))
     if (this.disconnected) throw new Error('Bridge disconnected')
     if (this.silent) throw new Error('Serial read timeout — no answer from the device')
+    if (this.offFor > 0 || this.loseNextFrames > 0) {
+      if (this.offFor > 0) this.offFor--
+      else this.loseNextFrames--
+      throw new Error('Serial read timeout — no answer from the device')
+    }
     if (this.nakNext > 0) {
       this.nakNext--
       return Buffer.from([ISL.NAK])
@@ -205,15 +242,21 @@ export class EltradeSimulator {
 
     const seq = f[2]
     let answer: Uint8Array
-    if (seq === this.lastSeq && this.lastAnswer) {
+    if (seq === this.lastSeq && this.lastAnswer && (!this.replaysSameCommandOnly || f[3] === this.lastAnswer[3])) {
       answer = this.lastAnswer // same SEQ: replay, do not execute
     } else {
       const cmd = f[3]
       const data = f.subarray(4, f.length - 6)
       await this.beforeCommand?.(cmd)
+      if (this.powerCut?.cmd === cmd && this.powerCut.when === 'before') this.cutPower()
       answer = this.execute(seq, cmd, data)
       this.lastSeq = seq
       this.lastAnswer = answer
+      if (this.powerCut?.cmd === cmd) this.cutPower()
+      if (this.breakAfter === cmd) {
+        this.breakAfter = null
+        throw new Error('Serial line error: Break received')
+      }
       if (this.dropAfter === cmd) {
         this.dropAfter = null
         this.disconnected = true
@@ -343,7 +386,9 @@ export class EltradeSimulator {
         return ''
       }
       case 0x33:
-        if (!this.receipt) { flags.notAllowed = true; return '' }
+        if (this.refuse33AfterCut && this.wasCut) { flags.invalid = true; return '' }
+        // "After the successful completion of [35h] the fiscal printer will not perform the commands 49 and 51".
+        if (!this.receipt || this.receipt.payments.length) { flags.notAllowed = true; return '' }
         return [this.money(this.receipt.total, 10), ...GROUPS.map(g => this.money(
           this.receipt!.sales.filter(s => s.group === g).reduce((a, s) => a + s.amount, 0),
           10,
@@ -398,6 +443,14 @@ export class EltradeSimulator {
         this.receipts.push(this.receipt)
         this.receipt = null
         return '0003,0002' // what both A3s answered after a 90h of `0003,0001`
+      }
+      case 0x4C: {
+        // Open,Items,Amount[,Tender]: of the current receipt, or of the last one.
+        if (this.refuse4C) { flags.invalid = true; return '' }
+        if (this.answer4C !== null) return this.answer4C
+        const r = this.receipt ?? this.receipts.at(-1)
+        const open = this.receipt || this.nonFiscalOpen ? '1' : '0'
+        return [open, String(r?.sales.length ?? 0).padStart(4, '0'), this.money(r?.total ?? 0, 9), ...(text === 'T' ? [this.money(r?.paid ?? 0, 9)] : [])].join(',')
       }
       case 0x3C:
         if (!this.receipt || this.receipt.payments.length) { flags.notAllowed = true; return '' }
