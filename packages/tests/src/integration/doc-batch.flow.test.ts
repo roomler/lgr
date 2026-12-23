@@ -476,6 +476,8 @@ describe('a review says what does not add up, and what was read from a scan (#15
     const [r]: any[] = await analyzeDocFilesBatch(orgId, userId, [id])
     expect(r).toMatchObject({ matched: 1, total: 1, recommended: false, hasBlocking: true, committable: true, readFrom: 'text' })
     expect(r.arithmetic).toEqual([{ figure: 'line', line: 1, text: 'БОЛТ', quantity: 21, unitPrice: 3.5, expected: 73.5, stated: 42 }])
+    // The paper's own price, and the one the commit would store: 42 / 21.
+    expect(r.lines[0]).toMatchObject({ unitPrice: 3.5, storedPrice: 2 })
     expect(r.lines[0].severity).toBe('error')
     const [again]: any[] = await storedAnalyses(orgId, { docFileIds: [id] })
     expect(again).toMatchObject({ recommended: false, arithmetic: r.arithmetic })
@@ -490,6 +492,7 @@ describe('a review says what does not add up, and what was read from a scan (#15
     const [r]: any[] = await analyzeDocFilesBatch(orgId, userId, [id])
     expect(r).toMatchObject({ readFrom: 'scan', recommended: true, arithmetic: [] })
     expect(r.lines[0]).toMatchObject({ quantity: 12, unitPrice: 3.5 })
+    expect(r.lines[0].storedPrice).toBeUndefined()
     expect((await storedAnalyses(orgId, { docFileIds: [id] }))[0]).toMatchObject({ readFrom: 'scan' })
     expect((await analyzeDocFile(orgId, userId, id)).readFrom).toBe('scan')
   })
