@@ -1545,6 +1545,7 @@
       "deviceReceiptOpenMaybeInDoubtWaiting": "Auf dem Fiskalgerät ist ein Beleg offen, daher wurde der Z-Bericht nicht ausgeführt. Es kann ein noch ungeklärter Verkauf von LGR sein: Klären Sie die ungeklärten Verkäufe unter „Kassenverkäufe“ und schließen Sie dann die Sitzung erneut ab. Zeigt „Kassenverkäufe“ nichts Ungeklärtes, schließt ein Manager den Beleg am Gerät ab und schließt dann die Sitzung erneut ab. Warten auf den Druck am Gerät, nicht ungeklärt: {waiting}.",
       "deadSales": "Die Verkäufe {numbers} wurden vor ihrem Abschluss unterbrochen, und nichts kann sagen, ob ihre Belege gedruckt wurden. Ihr Geld zählt hier zum Erwartungswert: Der Abschluss bucht es. Prüfen Sie das Gerät und klären Sie dann jeden unter „Kassenverkäufe“.",
       "deadSalesBooked": "Die Verkäufe {numbers} wurden vor ihrem Abschluss unterbrochen. Ihr Geld zählt hier zum Erwartungswert: Der Abschluss bucht es.",
+      "deadSalesUnsent": "Die Verkäufe {numbers} sind gebucht, aber nichts davon wurde an den Fiskaldrucker gesendet: Sie haben keinen Beleg, und der Abschluss druckt keinen. Ihr Geld zählt hier zum Erwartungswert: Der Abschluss bucht es.",
       "deadDocuments": "{numbers} wurden vor ihrem Abschluss unterbrochen. Der Abschluss stellt sie zuerst fertig: Was sie eingenommen oder zurückgegeben haben, zählt hier zum Erwartungswert. Ein Dokument, das nichts beweisen kann, hält den Abschluss an, bis eine Person es klärt.",
       "interruptedTitle": "Der letzte Abschluss wurde während des Z-Berichts unterbrochen",
       "closedAutomaticallyTitle": "Automatisch geschlossen",
@@ -1970,6 +1971,7 @@
       "saleInDoubt": "Nichts kann belegen, ob der Fiskalbeleg dieses Verkaufs gedruckt wurde. Sein Geld bleibt, und sein Storno wartet, bis jemand das Gerät prüft und angibt, was zutrifft.",
       "saleInDoubtRefused": "Nichts kann belegen, ob der Beleg des Verkaufs {number} gedruckt wurde, daher weiß ein Storno nicht, was es rückgängig macht. Nichts wurde rückgängig gemacht. Prüfen Sie das Gerät und klären Sie den Verkauf auf seiner Seite unter Kassenverkäufe.",
       "saleInProgress": "Dieser Verkauf wird noch erfasst. Nichts wurde geändert. Warten Sie, bis er abgeschlossen ist, und versuchen Sie es erneut.",
+      "notSentYet": "Der Verkauf ist gebucht, aber sein Beleg wurde noch nicht an den Fiskaldrucker gesendet: Der Drucker ist nicht verbunden oder gerade beschäftigt. Sobald er bereit ist, drücken Sie dieselbe Schaltfläche erneut: Der Beleg wird dann gedruckt, und der Verkauf wird nicht doppelt gebucht.",
       "stornoInProgress": "Dieser Verkauf wird bereits storniert. Es wurde nichts Neues begonnen. Warten Sie einen Moment und sehen Sie ihn sich dann erneut an.",
       "sessionClosing": "Diese Sitzung wird gerade geschlossen und nimmt nichts Neues mehr an. Nichts wurde gebucht, storniert oder gedruckt. Warten Sie, bis der Abschluss fertig ist, und öffnen Sie dann eine neue Sitzung.",
       "settleConfirmSale": {
@@ -5146,6 +5148,17 @@
       "superseded": "ersetzt",
       "error": "Fehler"
     },
+    "refused": {
+      "sales_invoice": "ein Verkaufsbeleg, den Ihre Rolle nicht importieren darf",
+      "cash_sale": "ein Barverkauf, den Ihre Rolle nicht importieren darf",
+      "bill": "ein Einkauf, den Ihre Rolle nicht importieren darf",
+      "movement": "ein Lagerbeleg, den Ihre Rolle nicht importieren darf",
+      "quote": "eine Proforma oder ein Angebot, die Ihre Rolle nicht importieren darf",
+      "storno": "ein Storno, das Ihre Rolle nicht importieren darf",
+      "order": "der Beleg ist mit einer Bestellung verknüpft, und Bestellungen gehören nicht zu Ihrer Rolle",
+      "stock_note": "der Beleg ist mit einem Lagerschein verknüpft; das darf nur eine Rolle, die Verkaufsbelege erstellt",
+      "unreadable": "der Import kann nicht lesen, was für ein Beleg das ist: analysieren Sie ihn erneut"
+    },
     "warn": {
       "isSale": "Das Dokument ist ein Verkauf, hier werden aber Einkäufe importiert.",
       "isPurchase": "Das Dokument ist ein Einkauf, hier werden aber Verkäufe importiert.",
@@ -5176,6 +5189,7 @@
       "tillOverlap": "Alle {n} Zeilen dieser Rechnung ({quantity} Stück) wurden an dem Tag schon über die Kasse verkauft. Ist es derselbe Verkauf, schalten Sie die Lagerbewegung aus, sonst geht die Ware zweimal ab.",
       "documentDiscount": "Der Rabatt von {percent}% auf das ganze Dokument ist auf die Zeilen verteilt.",
       "guessedDiscount": "Die Zeilen ergeben {gap} mehr als der Nettobetrag. Die Differenz wurde als Rabatt von {percent}% gewertet, der nicht im Dokument steht. Prüfen Sie die Zeilen.",
+      "duplicateHere": "Dieser Beleg ist bereits im System",
       "duplicateDraft": "Bereits als Entwurf importiert ({number})",
       "duplicateIssued": "Bereits ausgestellt ({number})",
       "duplicateDay": "Dieser Tag ist bereits importiert ({number})",

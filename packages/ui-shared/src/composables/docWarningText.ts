@@ -37,6 +37,7 @@ const ROWS: Row[] = [
   // #1535: one it does not state, read from the figures. The analysis keeps the sentence as it is: the pre-selection reads its VERIFY.
   ['guessedDiscount', /^The lines come to (?<gap>[\d.]+) more than the total; read as a discount of (?<percent>[\d.]+) %, which the document does not state: VERIFY/],
   // `dedupe.ts`, with the number the review puts behind it.
+  ['duplicateHere', /^already in the system$/],
   ['duplicateDraft', /^already imported as a draft \((?<number>.+)\)$/],
   ['duplicateIssued', /^already issued \((?<number>.+)\)$/],
   ['duplicateDay', /^already imported \([^)]*\) \((?<number>.+)\)$/],
@@ -69,3 +70,11 @@ const STATES = ['uploaded', 'extracted', 'analyzed', 'committed', 'superseded', 
 export const kindText = (kind: string | null | undefined, t: (key: string) => string): string => (kind && KINDS.includes(kind) ? t(`docImport.kind.${kind}`) : kind ?? '')
 export const stateText = (state: string | null | undefined, t: (key: string) => string): string => (state && STATES.includes(state) ? t(`docImport.state.${state}`) : state ?? '')
 export const KIND_KEYS = KINDS, STATE_KEYS = STATES
+
+/** #1551: why an import refused one document, by what the role may not import (`doc-import/target-access#RefusedPart`). */
+const REFUSED = ['sales_invoice', 'cash_sale', 'bill', 'movement', 'quote', 'storno', 'order', 'stock_note', 'unreadable']
+export const REFUSED_KEYS = REFUSED
+
+/** An import's answer for one document: the refusal in the reader's language under the document's number, else its own text. */
+export const refusedText = (r: { refused?: string; reference?: string; error?: string }, t: (key: string) => string): string =>
+  r.refused && REFUSED.includes(r.refused) ? `${r.reference ? `${r.reference}: ` : ''}${t(`docImport.refused.${r.refused}`)}` : r.error ?? ''

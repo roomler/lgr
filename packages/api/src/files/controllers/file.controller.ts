@@ -20,8 +20,9 @@ import { withoutStockFigures } from 'services/biz/doc-import/cost-view'
 import { booksRefusal, compareRefusal } from 'services/biz/files/doc-access'
 import { queryAuditLogs } from 'services/biz/audit-log.service'
 import { startJob, updateProgress, completeJob, failJob } from 'services/background/task.service'
-import { taskStore } from 'services/background/task.store'
-import { BackgroundTask, ArchiveUnit } from 'db/models'
+import { jobAnswer } from 'services/background/job-answer'
+import { duplicateFor } from 'services/biz/doc-import/duplicate-view'
+import { ArchiveUnit } from 'db/models'
 import { MirrorFileMissing } from 'services/biz/replication/mirror-blobs'
 import { t } from 'elysia'
 
@@ -48,8 +49,14 @@ function gate(user: any, status: any) {
   return null
 }
 
-/** #1530: a stock document's review as this role may read it: its prices and its value are costs. */
-const reviewFor = <T extends Record<string, any>>(user: any, r: T): T => (seesCosts(grantOf(user)) ? r : withoutStockFigures(r))
+/** The jobs this controller starts: the only ones its `/task/:taskId` answers. */
+const FILES_JOBS = ['files-ocr-batch', 'files-analyze-batch', 'files-commit-batch', 'files-delete-batch', 'files-analyze', 'files-commit', 'files-reconcile', 'archive-pack']
+
+/** A document's review as this role may read it: a stock document's prices and value are costs (#1530), and a duplicate is named to who reads its kind (#1551). */
+const reviewFor = <T extends Record<string, any>>(user: any, r: T): T => {
+  const said = duplicateFor(user, r)
+  return seesCosts(grantOf(user)) ? said : withoutStockFigures(said)
+}
 
 /**
  * FR-27.7 (#529): what changes the documents (upload, OCR, book, undo, reconcile, delete, pack and unpack an archive)
@@ -233,7 +240,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const task = await startJob(orgId, user!.id, 'files-commit-batch', { count: ids.length })
       void (async () => {
         try {
-          const results = await commitDocFilesBatch(orgId, user!.id, ids, { convert: b.convert, adjustStock: b.adjustStock, allowDuplicate: b.allowDuplicate },
+          const results = await commitDocFilesBatch(orgId, user!, ids, { convert: b.convert, adjustStock: b.adjustStock, allowDuplicate: b.allowDuplicate },
             (d, tot, label) => updateProgress(task.id, tot ? Math.round((d / tot) * 100) : 100, `${d}/${tot} ${label}`))
           await completeJob(task.id, { results })
         } catch (e: any) { await failJob(task.id, String(e?.message || e)) }
@@ -410,7 +417,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const task = await startJob(orgId, user!.id, 'files-commit', { docFileId: id })
       void (async () => {
         try {
-          const result = await commitDocFile(orgId, user!.id, id, { convert: b.convert, adjustStock: b.adjustStock, allowDuplicate: b.allowDuplicate })
+          const result = await commitDocFile(orgId, user!, id, { convert: b.convert, adjustStock: b.adjustStock, allowDuplicate: b.allowDuplicate })
           await completeJob(task.id, result)
         } catch (e: any) { await failJob(task.id, String(e?.message || e)) }
       })()
@@ -445,13 +452,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
     '/task/:taskId',
     async ({ params: { orgId, taskId }, user, status }) => {
       const denied = gate(user, status); if (denied) return denied
-      const live = taskStore.get(taskId)
-      if (live && String(live.orgId) === String(orgId)) {
-        return { status: live.status, progress: live.progress, logs: live.logs.slice(-20), result: live.result, error: live.error }
-      }
-      const doc: any = await BackgroundTask.findOne({ _id: taskId, orgId } as any).lean()
-      if (!doc) return status(404, { message: 'Task not found' })
-      return { status: doc.status, progress: doc.progress, logs: (doc.logs || []).slice(-20), result: doc.result, error: doc.error }
+      return await jobAnswer(user!, orgId, taskId, FILES_JOBS) ?? status(404, { message: 'Task not found' })
     },
     { isSignIn: true },
   )

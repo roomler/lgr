@@ -3360,6 +3360,7 @@
       "deviceReceiptOpenMaybeInDoubtWaiting": "The fiscal device has a receipt open, so the Z-report did not run. It may be a sale of LGR's still in doubt: settle the sales in doubt under Cash Register Sales, then close the session again. If Cash Register Sales shows nothing in doubt, a manager finishes the receipt on the device, then closes the session again. Waiting to print on the device, not in doubt: {waiting}.",
       "deadSales": "Sales {numbers} stopped before they finished, and nothing can say whether their receipts printed. Their money counts in what is expected here: the close books it. Check the device, then settle each one under Cash Register Sales.",
       "deadSalesBooked": "Sales {numbers} stopped before they finished. Their money counts in what is expected here: the close books it.",
+      "deadSalesUnsent": "Sales {numbers} were recorded, but nothing of them was sent to the fiscal printer: they have no receipt, and the close does not print one. Their money counts in what is expected here: the close books it.",
       "deadDocuments": "{numbers} stopped before they finished. The close finishes them first: what they took or gave back counts in what is expected here. One that nothing can prove stops the close, for a person to settle.",
       "interruptedTitle": "The last close stopped during its Z-report",
       "closedAutomaticallyTitle": "Closed automatically",
@@ -3785,6 +3786,7 @@
       "saleInDoubt": "Nothing can prove whether this sale's fiscal receipt printed. Its money stands, and its storno waits until someone checks the device and says which.",
       "saleInDoubtRefused": "Nothing can prove whether the receipt of sale {number} printed, so a storno cannot say what it reverses. Nothing was reversed. Check the device, then settle it on its page under Cash Register Sales.",
       "saleInProgress": "This sale is still being rung up. Nothing was changed. Wait for it to finish, then try again.",
+      "notSentYet": "The sale is recorded, but its receipt has not been sent to the fiscal printer yet: the printer is not connected, or it is busy. Once it is ready, press the same button again: the receipt prints then, and the sale is not made twice.",
       "stornoInProgress": "This sale is already being reversed. Nothing new was started. Wait a moment, then look at it again.",
       "sessionClosing": "This session is being closed, so it takes nothing new. Nothing was rung up, reversed or printed. Wait for the close to finish, then open a new session.",
       "settleConfirmSale": {
@@ -5146,6 +5148,17 @@
       "superseded": "replaced",
       "error": "error"
     },
+    "refused": {
+      "sales_invoice": "a sales document, which your role may not import",
+      "cash_sale": "a cash sale, which your role may not import",
+      "bill": "a purchase, which your role may not import",
+      "movement": "a stock document, which your role may not import",
+      "quote": "a proforma or an offer, which your role may not import",
+      "storno": "a storno, which your role may not import",
+      "order": "the document is linked to an order, and orders are not part of your role",
+      "stock_note": "the document is linked to a stock note, which only a role that makes sales documents may do",
+      "unreadable": "the import cannot read what this document is: analyze it again"
+    },
     "warn": {
       "isSale": "This document is a sale, but purchases are imported here.",
       "isPurchase": "This document is a purchase, but sales are imported here.",
@@ -5176,6 +5189,7 @@
       "tillOverlap": "All {n} lines of this invoice ({quantity} units) were already sold through the till that day. If it is the same sale, turn stock movement off, or the goods leave stock twice.",
       "documentDiscount": "The discount of {percent}% on the whole document is spread over its lines.",
       "guessedDiscount": "The lines come to {gap} more than the net total. The difference was taken as a discount of {percent}%, which the document does not state. Check the lines.",
+      "duplicateHere": "This document is already in the system",
       "duplicateDraft": "Already imported as a draft ({number})",
       "duplicateIssued": "Already issued ({number})",
       "duplicateDay": "This day is already imported ({number})",
