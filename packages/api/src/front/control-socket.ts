@@ -34,7 +34,7 @@ export interface ControlHandlers {
   fiscal?: () => Record<string, unknown>
   /**
    * #1283 (FR-20 B52): whether anything is still at work here, and what (`front/at-work.ts`), from memory only, as
-   * `fiscal`: a handover's drain will ask it every 100 ms.
+   * `fiscal`: a handover's drain asks it every 100 ms.
    */
   work?: () => AtWork
   /**

@@ -330,7 +330,7 @@ if (config.front.controlSocket && config.front.secret) {
     },
     // B44: the supervisor's ask each second while the API stops: the count in memory, nothing else.
     fiscal: fiscalAnswer,
-    // #1283 (FR-20 B52): what is still at work, for a handover's drain. Nothing asks it yet.
+    // #1283 (FR-20 B52): what is still at work, for a handover's drain.
     work: () => atWork(app.server),
     stop: stopNow,
     // FR-20.18 (#350): the setup console's view of this server: the orgs homed here, the desktops paired.

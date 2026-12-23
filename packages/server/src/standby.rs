@@ -460,7 +460,9 @@ async fn tend(mut running: Running, plan: Plan, front: Front, mut clock: Clock, 
                 // Who asked may be gone: the answer is dropped then, and its process comes back too.
                 let _ = reply.send(Ok(Taken { live: Some((running, back)), before: None, front: front.clone(), plan }));
                 loop {
+                    // What came back first: a stop of the server waits for the end of that process, as for any other.
                     tokio::select! {
+                        biased;
                         back = &mut returned => {
                             match back {
                                 Ok(Returned { running, before }) => {
@@ -673,6 +675,7 @@ Bun.serve({ unix: e.LGR_CONTROL_SOCKET, async fetch(r) {
   }
   if (path === '/serve') {
     if (t.serve === 'exits') process.exit(5)
+    if (t.serve === 'begins and does not say it') { begins(); return new Promise(() => {}) }
     if (t.serve === 'says nothing' || t.serve === 'steps') return new Promise(() => {})
     if (t.serve) return Response.json({ serving: false, error: t.serve }, { status: 500 })
     begins()

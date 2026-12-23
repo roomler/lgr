@@ -3979,7 +3979,7 @@ the session, its stock never taken (`integration/stop-waits-for-handlers.flow.te
 ## The API says what is still at work (2026-12-23, B52, #1283)
 
 `GET /work` on the control socket (`front/at-work.ts`): `{ idle, count, work: [{ what, name, ms }] }`, the longest
-running first, from memory in one go. For the drain of a handover, which will ask it every 100 ms. Nothing asks it yet.
+running first, from memory in one go. For the drain of a handover, which asks it every 100 ms.
 
 - It names the request handlers (method and path, no id, query or token), answers still being sent (Bun's count, with no
   time), fiscal work, background tasks, scheduled jobs in mid-run, the held contract steps that run on after their
@@ -3995,7 +3995,7 @@ running first, from memory in one go. For the drain of a handover, which will as
 ## The schedulers pause for a handover (2026-12-23, B52, #1283)
 
 `POST /drain` on a master's control socket: no scheduled run begins, nor what a timer of the API begins by itself (an owed
-Z, the ask of a till's printer). `POST /drain/end` ends it. Nothing asks either yet. Global answers 404: nothing pauses there.
+Z, the ask of a till's printer). `POST /drain/end` ends it. Global answers 404: nothing pauses there.
 
 - It holds 15 s from the last ask and 60 s at most, then ends by itself: by its timer, or by the next look of anybody.
   `GET /work` says `paused`.
@@ -4040,3 +4040,29 @@ stops, leaves who serves as it was. Nothing calls it yet, and with one API every
 - The night's restart in place is not made while another version's API serves than the supervisor's: it would start the
   supervisor's own again (row 86). The restart that follows ends that wait.
 - A second standby takes the socket name the API that serves does not hold, whichever front its asker names.
+
+## The supervisor hands over (2026-12-24, FR-20.127, B52, #1283)
+
+`Supervisor::hand_over` (`handover.rs`) changes the API that serves for the one that stands by, while the ingresses hold what
+arrives, or calls it off, and the version before serves on. Nothing asks for it yet: the helper will (B53), and no release says
+that its API knows how to stand by, so with today's versions nothing changes.
+
+- In order: the refusals (no attempt marked at that version, a move of an organization in work, no proven standby); the pause of
+  the schedulers; the hold; the drain, 5 s; the API before stopped within a grace of 5 s; `POST /serve`, 30 s; the switch; the end
+  of the hold.
+- The API's keeper has a new order, stop and wait (`Ctl::Halt`). What it answers with is a value: let go, it starts the API before
+  again by its own spec. The value goes with the new API's process and is let go when that is gone, so a panic, a stop of the
+  server and a call-off all end the same way: some API serves, and never two.
+- The drain ends on two empty answers 100 ms apart, each on a connection of its own, the ingresses' count at zero around both and
+  the schedulers still paused. An API that exits by itself in the hold is followed by the new one (row 81).
+- `GET /moves` is new on a master's control socket: the moves in work by their own record, which `GET /work` cannot tell from the
+  job's look for one every ten seconds. No standby is started and no API stopped beside one; one that cannot be read is no "none".
+- Whose fault it is: the version's when it exits or says nothing once told to serve, a restart's to mend while its marked steps
+  still run, the attempt's for everything else, one that says why it cannot serve among them.
+- It runs in a task of the supervisor's: an asker that goes cuts nothing, and a stop of the server ends it first. While it runs
+  `lgr-server restart api` is refused, and so is a second standby.
+- The status says it as `handover`: the step, why it was called off, what was still at work, how long the hold was.
+- The service's pointer and the attempt's mark are the helper's. Until the pointer moves, a start of the service is the version
+  before's, with the attempt still marked.
+- Not built here: a run or a request that held every try of one window left out of the next (row 60), which needs what the helper
+  writes down; the device of a bridge that registers in a drain left unprobed (row 9), after B57.

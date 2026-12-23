@@ -582,6 +582,8 @@ mod tests {
         for (does, fault, why) in [
             ("exits", Fault::Version, "exited with 5"),
             ("says nothing", Fault::Version, "did not say that it serves"),
+            // Two would serve, were the one before started before this one is gone.
+            ("begins and does not say it", Fault::Version, "did not say that it serves"),
             ("steps", Fault::Restart, "steps of version 2.0.0 still ran"),
             ("The database does not answer.", Fault::Attempt, "The database does not answer."),
         ] {
@@ -665,10 +667,10 @@ mod tests {
             let handing = shop.begins(Limits { drain: s(20), serve: s(20), ..SHORT });
             shop.at(step).await;
             shop.sup.shutdown().await;
+            // ⚠ When it returns, not some time later: the database is stopped next.
+            let pids: Vec<u32> = shop.wrote("1.0.0", "starts").iter().filter_map(|p| p.parse().ok()).chain([first, second]).collect();
+            assert!(!pids.iter().any(|p| alive(*p)), "{step}: an API is left");
             assert_eq!(handing.await.unwrap().is_ok(), step == "done", "{step}");
-            until("no API is left", || async { !alive(first) && !alive(second) }).await;
-            let pids: Vec<u32> = shop.wrote("1.0.0", "starts").iter().filter_map(|p| p.parse().ok()).collect();
-            until("nor one started meanwhile", || async { !pids.iter().any(|p| alive(*p)) }).await;
             assert!(way.held() == 0, "{step}");
             shop.never_two();
 
