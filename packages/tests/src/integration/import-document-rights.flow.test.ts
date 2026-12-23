@@ -226,6 +226,14 @@ describe('a kind the save would cast into another one is refused before it is re
     expect(results[0].reference).toBeUndefined()
     expect(await saved('900900')).toBe(0)
   })
+
+  it('nor one given in an array, which the save would cast to its one element', async () => {
+    const bills = [{ reference: ['900901'] }, { contactId: [contactId] }, { marker: ['stokrazp:1'] }].map(over => ({ mapped: { ...mapped(BILL), ...over } }))
+    expect(await commit('admin', 'bill', bills)).toMatchObject([said('reference'), said('contactId'), said('marker')])
+    expect(await saved('900901')).toBe(0)
+    const notes = [{ marker: ['stokrazp:2'] }, { fromWarehouseId: [warehouseId] }, { toWarehouseId: [warehouseId] }].map(over => ({ mapped: receipt(over) }))
+    expect(await commit('storekeeper', 'movement', notes)).toMatchObject([said('marker'), said('fromWarehouseId'), said('toWarehouseId')])
+  })
 })
 
 describe('another org\'s records', () => {

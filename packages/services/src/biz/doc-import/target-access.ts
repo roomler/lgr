@@ -1,6 +1,6 @@
 import { kindOfDocument, readsKind, type CapabilityId } from 'config/access'
 import { Invoice, StockMovement } from 'db/models'
-import { can, grantOf } from '../access/evaluate'
+import { accessRefusal, can, grantOf } from '../access/evaluate'
 import { orderLinkRefusal } from '../document/document-checks.js'
 import type { ImportTarget } from './types.js'
 
@@ -96,7 +96,15 @@ export interface DocumentRefusal {
   capabilities?: readonly CapabilityId[]
   /** The document's own number, for a person to find it by. */
   reference?: string
+  /** Refused as a sale or a purchase, which the analysis only guessed: its text does not show the company's own ЕИК. */
+  guessed?: boolean
   error: string
+}
+
+/** The refusal of a document whose direction the analysis only guessed, saying so: the person may hold a purchase in hand. */
+export function guessedRefusal(r: DocumentRefusal): DocumentRefusal {
+  if (r.refused !== 'sales_invoice' && r.refused !== 'bill' && r.refused !== 'quote') return r
+  return { ...r, guessed: true, error: `${r.error} Whether it is a sale or a purchase is a guess: the company was not found in its text.` }
 }
 
 /** The document's own number, or nothing: `mapped` comes from the body, and an object there is no number. */
@@ -149,6 +157,9 @@ export function documentRefusal(user: ImportActor, target: ImportTarget, doc: an
  * read is not found, so its number and its kind stay untold.
  */
 export const mayRead = (user: ImportActor, doc: any): boolean => readsKind(grantOf(user), kindOfDocument(doc))
+
+/** Who may read a stock document is asked of the route that shows one, so the two cannot differ. */
+export const mayReadMovements = (user: ImportActor): boolean => !accessRefusal(user, 'GET', '/api/org/:orgId/warehouse/movement/:id')
 
 /** `documentRefusal`, and what else the item names that a right of its own guards elsewhere in the app. */
 export function itemRefusal(

@@ -167,6 +167,9 @@ export function conversionWarning(hit: StockNoteConversion): string {
   return `издадена по складова разписка ${hit.docNumber} (${hit.movementNumbers.join(', ')}) — стоката вече е изписана, документът няма да движи наличности`
 }
 
+/** The same to a role that reads no stock documents: what was done and why, without the note's number (#1556). */
+export const HIDDEN_CONVERSION = 'the goods already left with a stock note your role may not see — this document moves no stock'
+
 /**
  * Record the relation on both sides.
  *
