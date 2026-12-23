@@ -72,6 +72,32 @@ for (const [size, viewport] of [['desktop', { width: 1366, height: 850 }], ['pho
     await expect(page.locator('[data-testid^="cart-line-"]').first()).toBeVisible()
   })
 
+  test(`leaving with its receipt still to print says that it is recorded, and where it prints (${size}, in Bulgarian)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    await page.route('**/trade/pos/session/*/transaction', (route: any) => (route.request().method() === 'POST'
+      ? route.fulfill({ status: 409, json: { code: 'idempotency_in_progress', reason: 'receipt_not_sent', message: 'x' } })
+      : route.fallback()))
+    await loginForApp(page, 'acme-corp', cashier.username, cashier.password)
+    await page.goto('/invoicing/contacts')
+    await page.goto('/invoicing/cash-sales/new')
+    await page.getByTestId('register-card').first().click({ timeout: 15000 })
+    await page.getByTestId('complete-sale').click()
+    await expect(page.getByTestId('sale-unknown')).toBeVisible({ timeout: 15000 })
+    // Through the app's own router, as its menu goes: the question is this page's.
+    await page.evaluate(() => { (document.querySelector('#app') as any).__vue_app__.config.globalProperties.$router.push('/invoicing/invoices') })
+    const asked = page.getByTestId('leave-cart-dialog')
+    await expect(asked).toContainText('Продажбата е записана, но няма бон')
+    await expect(asked).toContainText('Не я маркирайте отново')
+    await expect(asked).toContainText('„Касови продажби“')
+    await expect(asked).not.toContainText('същия бутон')
+    const title = asked.locator('.v-card-title')
+    expect(await title.evaluate((e: HTMLElement) => e.scrollWidth <= e.clientWidth + 1)).toBe(true)
+    await page.waitForTimeout(400)
+    await shot(page, `leave-${size}`)
+    await page.getByTestId('leave-cart-stay').click()
+  })
+
   test(`its page says no receipt and prints it only while its session is open (${size}, in Bulgarian)`, async ({ page }) => {
     await page.setViewportSize(viewport)
     await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))

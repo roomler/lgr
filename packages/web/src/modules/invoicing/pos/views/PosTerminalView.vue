@@ -206,7 +206,7 @@
     <!-- The menu, ★, „+ Нов" and Back are a click from here, and the cart lives in this view. -->
     <v-dialog :model-value="leaveAsked" max-width="440" persistent data-testid="leave-cart-dialog">
       <v-card>
-        <v-card-title>{{ leaveWords.title }}</v-card-title>
+        <v-card-title class="text-wrap">{{ leaveWords.title }}</v-card-title>
         <v-card-text>{{ leaveWords.body }}</v-card-text>
         <v-card-actions>
           <v-spacer />
@@ -730,7 +730,9 @@ let settleLeave: ((leave: boolean) => void) | null = null
 /** What the question says. „Not sold yet" is true of a cart only until its sale is sent. */
 const leaveWords = computed(() => {
   if (selling.value) return { title: t('pos.leaveCart.printingTitle'), body: t('pos.leaveCart.printingBody') }
-  if (answerLost.value) return { title: t('pos.leaveCart.unknownTitle'), body: receiptWaits.value ? t('cashRegister.receipt.notSentYet') : t('pos.leaveCart.unknownBody', { journal: t('nav.crSales') }) }
+  // #1553: the server said so: it is recorded. Whoever leaves loses the button that prints it, so this says where else.
+  if (answerLost.value && receiptWaits.value) return { title: t('pos.leaveCart.unsentTitle'), body: t('pos.leaveCart.unsentBody', { journal: t('nav.crSales') }) }
+  if (answerLost.value) return { title: t('pos.leaveCart.unknownTitle'), body: t('pos.leaveCart.unknownBody', { journal: t('nav.crSales') }) }
   return { title: t('pos.leaveCart.title'), body: t('pos.leaveCart.body', { n: cart.value.length }) }
 })
 

@@ -178,6 +178,21 @@ describe('the receipt of a sale nothing was sent of, printed later (#1553)', () 
     }, 60_000)
   }
 
+  it('the settle door takes no "printed" for a sale nothing was sent of, whatever the number', async () => {
+    const w = await tillWorld(app)
+    const id = await dead(w)
+    const settle = (body: unknown) => w.call('POST', `/cash-register/documents/${id}/settle`, body)
+    const before = await read(id)
+    expect(await settle({ printed: true, receiptNumber: '55' })).toMatchObject({ status: 409, json: { code: 'sale_never_sent' } })
+    expect(await settle({ printed: true, receiptNumber: '55', confirmNumber: true })).toMatchObject({ status: 409, json: { code: 'sale_never_sent' } })
+    expect(await read(id)).toEqual(before)
+    expect((await row(w, id)).status).toBe('completed')
+    // "Not printed" is true of it, and its receipt can still be printed.
+    expect((await settle({ printed: false })).status).toBe(200)
+    expect(await print(w, id)).toMatchObject({ status: 200, json: { printed: true } })
+    expect(opens(w)).toBe(1)
+  }, 60_000)
+
   it('what may have been sent is never printed here', async () => {
     const w = await tillWorld(app)
     const id = await failed(w)

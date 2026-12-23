@@ -1435,4 +1435,6 @@ nothing was ever sent of, and its storno waited for a person to look at a device
   sessions (`?unsent=true`), so a page load asks nothing more; only while one may still be running does it look again,
   every 10 s. **The digest** has a section `receipts`: sales without a receipt, and apart from them those in doubt; it is
   absent on a day with neither, and has no switch.
+- From the review of part A: the settle door refuses "printed" for a sale nothing was sent of (409 `sale_never_sent`), and the
+  question on leaving the till says that the sale is recorded and where its receipt still prints.
 - Tests: `integration/print-later.flow.test.ts`, `daily-digest.flow.test.ts`, `e2e/tests/print-later.spec.ts`.

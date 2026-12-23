@@ -110,6 +110,7 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'idempotency_in_progress': return data.reason === 'receipt_not_sent' ? 'cashRegister.receipt.notSentYet' : null
     // Part B: the receipt of a sale nothing was sent of, printed later. `why` is for a log: each asks for the same press again.
     case 'receipt_not_now': return data.why === 'sale_in_progress' ? 'cashRegister.receipt.saleInProgress' : 'cashRegister.receipt.printNotNow'
+    case 'sale_never_sent': return 'cashRegister.receipt.neverSentRefused'
     case 'receipt_not_waiting': return 'cashRegister.receipt.printNotWaiting'
     case 'receipt_session_closed': return 'cashRegister.receipt.printSessionClosed'
     case 'receipt_not_yours': return 'cashRegister.receipt.printNotYours'

@@ -1570,6 +1570,8 @@
       "leave": "Verlassen und Warenkorb verwerfen",
       "printingTitle": "Der Verkauf wird gedruckt",
       "printingBody": "Er ist auf dem Weg zum Server und zum Drucker, diese Seite kann noch nicht verlassen werden. Diese Meldung schließt sich von selbst, sobald der Verkauf abgeschlossen ist.",
+      "unsentTitle": "Dieser Verkauf ist gespeichert, aber ohne Beleg",
+      "unsentBody": "Erfassen Sie ihn nicht noch einmal. Sein Beleg lässt sich noch drucken, solange die Sitzung offen ist: hier an der Kasse über den Artikeln oder auf seiner Seite unter {journal}.",
       "unknownTitle": "Dieser Verkauf ist möglicherweise schon gebucht",
       "unknownBody": "Die Antwort des Servers kam nicht an. Prüfen Sie {journal}, bevor Sie ihn erneut erfassen."
     },
@@ -1959,6 +1961,7 @@
       "saleInProgress": "Dieser Verkauf wird noch erfasst. Nichts wurde geändert. Warten Sie, bis er abgeschlossen ist, und versuchen Sie es erneut.",
       "notSentYet": "Der Verkauf ist gebucht, aber sein Beleg wurde noch nicht an den Fiskaldrucker gesendet: Der Drucker ist nicht verbunden oder gerade beschäftigt. Sobald er bereit ist, drücken Sie dieselbe Schaltfläche erneut: Der Beleg wird dann gedruckt, und der Verkauf wird nicht doppelt gebucht.",
       "notSent": "Von diesem Verkauf wurde nichts an den Fiskaldrucker gesendet, er hat also keinen Beleg. Der Beleg lässt sich drucken, solange die Sitzung des Verkaufs offen ist.",
+      "neverSentRefused": "Von diesem Verkauf wurde nichts an den Fiskaldrucker gesendet, sein Beleg wurde also nicht gedruckt und es gibt keine Nummer einzugeben. Solange seine Sitzung offen ist, drucken Sie den Beleg von dieser Seite.",
       "notSentClosed": "Dieser Verkauf hat keinen Beleg: Es wurde nichts an den Fiskaldrucker gesendet.",
       "notSentShort": "Kein Beleg, nichts gesendet",
       "printLater": "Beleg drucken",
