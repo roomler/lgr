@@ -4,6 +4,7 @@ import { mongoose } from 'db/connection'
 import { homeOf, isHomeHere } from 'db/home/home'
 import { Identity, LocalCredential, NodeState, OnpremCredential, Org, ServerNode, User, type OnpremCredentialKind } from 'db/models'
 import { logger } from '../../logger/logger.js'
+import { callCut } from '../../scheduler/run-signal.js'
 import { signJws, verifyJws } from '../crypto/ed-jws.js'
 import { isSealPublicKey, openSealed, sealPublicKeyOf, sealTo } from '../crypto/node-seal.js'
 import { acceptedIdpKeys } from '../idp/idp-token.js'
@@ -838,7 +839,10 @@ export async function credentialUpPass(
     logger.warn({ status: sealRes.status }, 'lgrai.app did not give its seal key this round; PINs set here wait')
     return 'unreachable'
   }
-  const cloudSeal = cloudSealOf((await sealRes.json().catch(() => /* not JSON: no statement, so no key */ ({})))?.statement, nodeId)
+  const sealBody: any = await sealRes.json().catch(() => /* not JSON: no statement, so no key */ ({}))
+  // #1283: cut in the body, for a handover: that is no word of lgrai.app's, here and below.
+  if (callCut()) return 'unreachable'
+  const cloudSeal = cloudSealOf(sealBody?.statement, nodeId)
   if (!cloudSeal) {
     logger.warn('lgrai.app\'s seal key is not signed by an identity key this server knows; no PIN goes up')
     await sayCloud('bad_seal')
@@ -856,6 +860,7 @@ export async function credentialUpPass(
   if (!res) return 'unreachable'
   if (res.status === 404) return tooOld()
   const body: any = await res.json().catch(() => /* not JSON: no results, said below */ ({}))
+  if (callCut()) return 'unreachable'
   if (!res.ok || !Array.isArray(body?.results)) {
     const code = typeof body?.code === 'string' ? body.code : null
     const skew = code === 'clock_skew' && (body?.skew === 'ahead' || body?.skew === 'behind') ? body.skew : null

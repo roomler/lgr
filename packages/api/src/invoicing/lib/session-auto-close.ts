@@ -36,6 +36,7 @@
 import { Org, POSSession, User } from 'db/models'
 import { homeScope } from 'db/home/home'
 import { logger } from 'services/logger'
+import { leaveTheRest } from 'services/scheduler/run-signal'
 import { BULGARIAN_TIME_ZONE, knownTimeZone, localDayOf, localInstant } from 'services/biz/local-day'
 import { deviceTurnTaken } from 'fiscal/device-turn'
 import { DEVICE_AMBIGUOUS, autoClosable, autoCloseDevice, awayTooRecently, closeIsDead, closeSession, deviceHeldNow, reopenDeadClose } from './session-close.js'
@@ -155,6 +156,8 @@ export async function autoCloseTick(now = new Date()): Promise<{ orgs: number; o
       // What the close may take (`autoClosable`): its claim carries the same filter, as this read is stale by its turn.
       const open: any[] = await POSSession.find({ orgId: org._id, status: 'open', openedAt: { $lt: moment }, ...autoClosable() }).lean().exec()
       for (const session of open) {
+        // #1283: paused for a handover: no further close, and no Z of one, begins. Those left are closed after it.
+        if (leaveTheRest()) return { orgs: orgs.length, outcomes }
         try {
           const outcome = await autoCloseSession(orgId, session)
           outcomes.push(outcome)

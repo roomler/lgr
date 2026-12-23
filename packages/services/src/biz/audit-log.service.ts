@@ -7,6 +7,7 @@ import {
 import { mongoose } from 'db/connection'
 import { HomeElsewhereError } from 'db/home/home'
 import { currentRequest } from 'db/home/request-context'
+import { countWork } from '../background/work-in-flight.js'
 import { logger } from '../logger/logger.js'
 import { buildSearchFilter } from './search.utils.js'
 import { BULGARIAN_TIME_ZONE, isDateOnly, knownTimeZone, localDayEnd, localDayStart } from './local-day.js'
@@ -185,7 +186,8 @@ function idOrString(v: unknown): InstanceType<typeof Types.ObjectId> | string | 
  * On global, an entry about an org whose home is elsewhere is kept there (`GlobalAuditEntry`).
  */
 export function createAuditEntry(entry: AuditEntry): void {
-  void writeEntry(entry, true)
+  // Nobody waits for it: counted (#1283), so that neither a stop nor a handover cuts it.
+  void countWork('audit', 'entry', () => writeEntry(entry, true))
 }
 
 /**
@@ -204,9 +206,13 @@ export async function recordAuditEntry(entry: AuditEntry, opts: { keepOnGlobal?:
  * Many entries written together (#1224: Update Prices writes one per changed article, up to a whole catalogue): one
  * insert per thousand instead of an insert each. Never throws; a failed insert is counted and logged as a failed
  * entry is. It is a writing route's: the home gate has refused the request already where the org is not home, so no
- * entry here is one global keeps for itself.
+ * entry here is one global keeps for itself. Counted as work (#1283): a price run answers without waiting for it.
  */
 export async function recordAuditEntries(entries: readonly AuditEntry[]): Promise<void> {
+  if (entries.length) await countWork('audit', 'entries', () => insertEntries(entries))
+}
+
+async function insertEntries(entries: readonly AuditEntry[]): Promise<void> {
   for (let i = 0; i < entries.length; i += 1000) {
     const batch = entries.slice(i, i + 1000)
     try {

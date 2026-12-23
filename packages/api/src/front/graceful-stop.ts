@@ -8,8 +8,9 @@
  *    receipt printing through a fiscal bridge needs its socket to finish.
  * 2. The schedulers stop ticking, and give back the leases of their `one` jobs that are not mid-tick (FR-29.27): the
  *    next process takes each at its first tick.
- * 3. Wait until no fiscal operation and no request is in flight, a request whose client has gone while its handler
- *    runs included (#1283, `handlers-in-flight.ts`). A request that is not fiscal is waited for up to
+ * 3. Wait until no fiscal operation and no request is in flight: a request whose client has gone while its handler
+ *    runs included (#1283, `handlers-in-flight.ts`), an audit entry still being written after its answer (#1584) and
+ *    what a timer began by itself (`registry.ts#beginByItself`) counted as one. A request that is not fiscal is waited for up to
  *    `LGR_STOP_WAIT_MS` (25 s); a fiscal operation until it ends, up to {@link FISCAL_STOP_WAIT_MS} (B44, a cap) on a
  *    master whose supervisor gives it (under systemd or the SCM), and `LGR_STOP_WAIT_MS` elsewhere
  *    ({@link fiscalStopWaitMs}: a pod's or a container's grace is shorter), and the requests then keep their
@@ -34,7 +35,8 @@
 import { disconnectAll } from 'fiscal/fiscal-device.service'
 import { FISCAL_OPERATION_MAX_MS, fiscalInFlight } from 'fiscal/in-flight'
 import { config, nodeRole, type NodeRole } from 'config'
-import { haltSchedulers, releaseSchedulerLeases } from 'services/scheduler/registry'
+import { workInFlight } from 'services/background/work-in-flight'
+import { forgetHalt, haltSchedulers, releaseSchedulerLeases } from 'services/scheduler/registry'
 import { logger } from 'services/logger'
 import { handlersInFlight } from './handlers-in-flight.js'
 
@@ -199,7 +201,7 @@ export async function waitForWork(deps: StopDeps, started?: number): Promise<{ f
     const now = clock.now()
     // #1283: both. Bun's count holds an answer still being sent, whose handler has settled; ours a handler that still
     // runs, whose client has gone.
-    const left = { fiscal: fiscal(), requests: Math.max(handlers(), deps.server?.pendingRequests ?? 0) }
+    const left = { fiscal: fiscal(), requests: Math.max(handlers(), deps.server?.pendingRequests ?? 0) + afterAnswers() }
     if (left.fiscal > 0) lastFiscal = now
     if (left.fiscal === 0 && left.requests === 0) return left
     const deadline = left.fiscal > 0
@@ -208,6 +210,11 @@ export async function waitForWork(deps: StopDeps, started?: number): Promise<{ f
     if (now >= deadline) return left
     await clock.sleep(100)
   }
+}
+
+/** #1584: what goes on with no request in flight and is waited for as one: audit entries, and what a timer began. */
+function afterAnswers(): number {
+  return workInFlight().filter(w => w.kind === 'audit' || w.kind === 'timer').length
 }
 
 /**
@@ -221,4 +228,5 @@ export function fiscalAnswer(): { fiscalInFlight: number } {
 /** Tests only: forget a stop that has run. */
 export function resetGracefulStopForTests(): void {
   stopping = undefined
+  forgetHalt()
 }

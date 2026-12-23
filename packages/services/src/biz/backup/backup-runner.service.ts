@@ -14,6 +14,7 @@ import { BackupRun, Org, User } from 'db/models'
 import { homeScope } from 'db/home/home'
 import { config, nodeRole } from 'config'
 import { logger } from '../../logger/logger.js'
+import { RunPausedError, callCut, leaveTheRest } from '../../scheduler/run-signal.js'
 import { sendEmail, MAX_ATTACHMENT_BYTES } from '../email.service.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { orgLocalParts, digestHourReached } from '../digest/digest-time.js'
@@ -342,6 +343,10 @@ export async function runBackupForOrg(
       verify: new Date().getUTCDay() === 1,
     })
 
+    // #1283: an upload ended for a handover is not a destination that failed: recorded as one, the night would be done
+    // with no copy off this server. The run fails, and comes again whole.
+    if (callCut() && destinations.some(d => d.status === 'failed')) throw new RunPausedError()
+
     const mail = opts.mail === false ? { emailed: false, skippedReason: 'not_mailed' } : await mailBundle(orgId, built, opts.email)
 
     // Prune AFTER the new bundle is written and verified, never before: the retention rule
@@ -445,6 +450,8 @@ export async function runBackupForOrg(
         failedAt: new Date(),
         durationMs: Date.now() - started,
       },
+      // #1283: and it is none of the day's attempts: a window of handovers would otherwise use them up.
+      ...(e instanceof RunPausedError ? { $inc: { attempts: -1 } } : {}),
     }).exec()
     return { status: 'failed', reason: e?.message || 'failed', runId: String(claimId) }
   }
@@ -624,6 +631,8 @@ export async function backupTick(now = new Date()): Promise<{ checked: number; r
   let ran = 0
 
   for (const org of orgs) {
+    // #1283: the schedulers are paused for a handover: the organisations left are made after it, by this run again.
+    if (leaveTheRest()) break
     try {
       const tz = zoneOrBulgarian(org.settings?.timezone) // #1402: as the route claims it, never UTC
       const { date: today, hour } = orgLocalParts(now, tz)

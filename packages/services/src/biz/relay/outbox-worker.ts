@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { config, nodeRole } from 'config'
 import { EmailLog, Invoice, Outbox } from 'db/models'
 import { logger } from '../../logger/logger.js'
+import { callCut, leaveTheRest } from '../../scheduler/run-signal.js'
 import { fetchWithTimeout } from '../outbound-fetch.js'
 import { CLOUD_UNREACHABLE, INVITE_ROUTE, inviteVerdict } from './outbox-invite.js'
 import { invitationOf, postRevoke } from './outbox-revoke.js'
@@ -115,6 +116,12 @@ async function retryLater(item: any, now: Date, delayMs: number, error: string):
   )
 }
 
+/** #1283: its answer was cut in the body, for a handover: whatever its status, it was not heard. Each item leaves once. */
+async function againAtOnce(item: any, now: Date): Promise<'retry'> {
+  await retryLater(item, now, 0, `${CLOUD_UNREACHABLE}: the answer of lgrai.app was not read to its end: this server pauses its scheduled work`)
+  return 'retry'
+}
+
 export type DrainOutcome = 'sent' | 'failed' | 'retry' | 'idle' | 'no_token'
 
 /** Take an item to send: `sending` under a lease, one attempt more. */
@@ -150,10 +157,11 @@ export async function drainOne(now = new Date(), fetchImpl: typeof fetch = fetch
       body: JSON.stringify({ outboxId: item._id, orgId: String(item.orgId), to: p.to, subject: p.subject, html: p.html, attachments: p.attachments ?? [] }),
     }, { timeoutMs: 90_000, fetchImpl })
   } catch (e: any) {
-    await retryLater(item, now, backoff(item.attempts), `lgrai.app could not be reached: ${e?.message ?? e}`)
+    await retryLater(item, now, callCut() ? 0 : backoff(item.attempts), `lgrai.app could not be reached: ${e?.message ?? e}`)
     return 'retry'
   }
   const body: any = await res.json().catch(() => ({}))
+  if (callCut()) return againAtOnce(item, now)
   const why = `${body?.code ?? res.status}: ${body?.message ?? res.statusText}`
   if (res.ok && body?.state === 'sent') {
     await settle(item, 'sent', now)
@@ -208,13 +216,14 @@ async function deliverInvite(item: any, token: NodeToken, now: Date, fetchImpl: 
       body: JSON.stringify(item.payload),
     }, { timeoutMs, fetchImpl })
   } catch (e: any) {
-    await retryLater(item, now, backoff(item.attempts), `${CLOUD_UNREACHABLE}: lgrai.app could not be reached: ${e?.message ?? e}`)
+    await retryLater(item, now, callCut() ? 0 : backoff(item.attempts), `${CLOUD_UNREACHABLE}: lgrai.app could not be reached: ${e?.message ?? e}`)
     return 'retry'
   }
   const answer = await res.json().catch(() => {
     // Not JSON (a router's 404, a proxy's 5xx): the status decides.
     return null
   })
+  if (callCut()) return againAtOnce(item, now)
   const v = inviteVerdict(res.status, answer, res.statusText)
   if (v.verdict === 'sent') {
     await settle(item, 'sent', now, undefined, 'sending', v.answer)
@@ -291,7 +300,7 @@ export async function revokeOne(now = new Date(), fetchImpl: typeof fetch = fetc
     await Outbox.updateOne(held, { $set: { 'revoke.state': 'given_up', 'revoke.doneAt': now, 'revoke.lastError': `Not revoked in ${GIVE_UP_DAYS} days: ${v.reason}`.slice(0, 1000) }, $unset: { 'revoke.leaseUntil': 1 } })
     return 'given_up'
   }
-  const delay = v.verdict === 'unreachable' && v.delay === 'minute' ? 60_000 : backoff(r.attempts)
+  const delay = callCut() ? 0 : v.verdict === 'unreachable' && v.delay === 'minute' ? 60_000 : backoff(r.attempts)
   await Outbox.updateOne(held, { $set: { 'revoke.nextAt': new Date(now.getTime() + delay), 'revoke.lastError': v.reason.slice(0, 1000) }, $unset: { 'revoke.leaseUntil': 1 } })
   return 'retry'
 }
@@ -305,13 +314,14 @@ export async function outboxTick(now = () => new Date()): Promise<void> {
   try {
     await giveUp(now())
     const drain = async () => {
-      for (let i = 0; i < PER_TICK; i++) {
+      // #1283: the schedulers are paused for a handover: no further item is taken, the one cut is due at once.
+      for (let i = 0; i < PER_TICK && !leaveTheRest(); i++) {
         const outcome = await drainOne(now())
         if (outcome === 'idle' || outcome === 'no_token') break
       }
     }
     await drain()
-    for (let i = 0; i < PER_TICK; i++) {
+    for (let i = 0; i < PER_TICK && !leaveTheRest(); i++) {
       const outcome = await revokeOne(now())
       if (outcome === 'idle' || outcome === 'no_token') break
     }

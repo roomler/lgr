@@ -70,7 +70,7 @@ async function until(what: string, cond: () => boolean | Promise<boolean>): Prom
   throw new Error(`never: ${what}`)
 }
 const idle = async () => (await work()).idle
-const NOTHING: AtWork = { idle: true, count: 0, work: [] }
+const NOTHING: AtWork = { idle: true, paused: false, count: 0, work: [] }
 
 beforeEach(async () => {
   taskStore.clear()
@@ -120,7 +120,7 @@ describe('what is at work is named, with how long it has run', () => {
   test('an answer still being sent, whose handler has settled: how long is not known', async () => {
     const answer = await fetch(`http://127.0.0.1:${app.server!.port}/file`)
     await until('only the answer is left', async () => names(await work()).join() === 'answer 1 answer')
-    expect(await work()).toEqual({ idle: false, count: 1, work: [{ what: 'answer', name: '1 answer', ms: null }] })
+    expect(await work()).toEqual({ idle: false, paused: false, count: 1, work: [{ what: 'answer', name: '1 answer', ms: null }] })
     free()
     expect((await answer.arrayBuffer()).byteLength).toBe(8)
     await until('it is sent', idle)

@@ -38,6 +38,8 @@ import {
 import { CONFIRM_ANSWER_MS, RECORD_PART_MS, boundedStepFailed, confirmTurn, type ConfirmCtx, type YesParts } from 'services/biz/desktop/till-turn-confirm.service'
 import { POD_ID } from 'services/biz/fiscal-presence.service'
 import { EltradeFiscalPrinter } from 'fiscal/eltrade'
+import { workInFlight } from 'services/background/work-in-flight'
+import { pauseSchedulers, resumeSchedulers, stopSchedulers } from 'services/scheduler/registry'
 import { askPrinterAfterUpdate, askPrinterOnce } from '../../../api/src/websocket/till-printer-ask.js'
 import { gracefulStop, resetGracefulStopForTests } from '../../../api/src/front/graceful-stop.js'
 import { deviceTurn } from 'fiscal/device-turn'
@@ -4373,6 +4375,30 @@ describe('#1526: after an update the hub asks the till\'s device itself, and say
     expect(sent).toEqual([])
     await word(w, w.tillA, { step: 'started', turn: t, version: OFFER.version })
     expect(await askPrinterOnce(w.orgId, w.tillA.id, w.deviceId, true, held)).toBe('asked')
+  })
+
+  it('#1283: no read is begun in a handover\'s pause, though it came while the record was being read; after it, one is', async () => {
+    const w = await world()
+    const { sent, printer } = counted()
+    heldByA(w, printer)
+    await startA(w)
+    try {
+      const asking = askPrinterOnce(w.orgId, w.tillA.id, w.deviceId, true, held)
+      pauseSchedulers()
+      expect(await asking).toBe('later')
+      expect(sent).toEqual([])
+      resumeSchedulers()
+      // The one read, held: a drain counts it by its name while it runs.
+      let answer!: () => void
+      heldByA(w, { getStatus: () => new Promise(done => { answer = () => done({ connected: true, errors: [] }) }) } as any)
+      const read = askPrinterOnce(w.orgId, w.tillA.id, w.deviceId, true, held)
+      await until(async () => answer, x => !!x)
+      const during = workInFlight().filter(i => i.kind === 'timer').map(i => i.name)
+      answer()
+      expect({ during, read: await read, after: workInFlight().filter(i => i.kind === 'timer') }).toEqual({ during: ['printer-ask'], read: 'asked', after: [] })
+    } finally {
+      stopSchedulers()
+    }
   })
 
   it('no read is begun once the process stops, though the stop came while the record was being read', async () => {

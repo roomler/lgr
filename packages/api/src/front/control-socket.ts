@@ -37,6 +37,11 @@ export interface ControlHandlers {
    * `fiscal`: a handover's drain will ask it every 100 ms.
    */
   work?: () => AtWork
+  /**
+   * #1283 (FR-20 B52): `POST /drain` pauses the schedulers for a handover, or renews the pause, and answers for how long
+   * it holds; `POST /drain/end` ends it (`scheduler/registry.ts#pauseSchedulers`). A master's only.
+   */
+  drain?: { begin: () => Record<string, unknown>; end: () => Record<string, unknown> }
   /** Begin the graceful stop. Called after the answer has gone out. */
   stop: (reason: string) => void
   /**
@@ -104,6 +109,8 @@ export function startControlSocket(path: string, secret: string, handlers: Contr
   const route = async (request: Request, pathname: string): Promise<Response> => {
     if (!secretMatches(request.headers.get(FRONT_HEADER), secret)) return json(403, { code: 'front_required' })
     if (request.method === 'GET' && pathname === '/work' && handlers.work) return json(200, handlers.work())
+    if (request.method === 'POST' && pathname === '/drain' && handlers.drain) return json(200, handlers.drain.begin())
+    if (request.method === 'POST' && pathname === '/drain/end' && handlers.drain) return json(200, handlers.drain.end())
     if (request.method === 'GET' && pathname === '/fiscal' && handlers.fiscal) return json(200, handlers.fiscal())
     if (request.method === 'GET' && pathname === '/status') return json(200, await handlers.status())
     if (request.method === 'GET' && pathname === '/setup' && handlers.setup) return json(200, await handlers.setup())

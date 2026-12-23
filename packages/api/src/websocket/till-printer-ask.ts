@@ -1,8 +1,10 @@
 import { deviceTurn, deviceTurnTaken } from 'fiscal/device-turn'
 import { getDeviceStatus, type PrinterHolder } from 'fiscal/fiscal-device.service'
 import { fiscalInFlight } from 'fiscal/in-flight'
+import { countWork } from 'services/background/work-in-flight'
 import { printerAsk } from 'services/biz/desktop/till-turn-proof.service'
 import { logger } from 'services/logger'
+import { schedulersPaused } from 'services/scheduler/registry'
 import { isStopping } from '../front/graceful-stop.js'
 
 /**
@@ -32,10 +34,12 @@ export async function askPrinterOnce(orgId: string, desktopId: string, deviceId:
   if (!first && want !== 'waited') return 'later'
   // The process stops: it waits for what is in flight (`fiscalInFlight`), so nothing new is begun, and nothing is left to ask.
   if (isStopping()) return 'over'
+  // #1283: nor while the schedulers are paused for a handover. Looked at again as ever: after it, or by the next process.
+  if (schedulersPaused()) return 'later'
   // ⚠ Never while a sale or another fiscal command runs: neither beside one, nor in line behind one. Nothing is awaited
   // between this look and taking the device's turn; a sale that comes meanwhile takes its turn after the one read.
   if (!held() || deviceTurnTaken(deviceId) || fiscalInFlight() > 0) return 'later'
-  await deviceTurn(deviceId, () => getDeviceStatus(deviceId), { printsNothing: true, noOpener: true })
+  await countWork('timer', 'printer-ask', () => deviceTurn(deviceId, () => getDeviceStatus(deviceId), { printsNothing: true, noOpener: true }))
   return 'asked'
 }
 

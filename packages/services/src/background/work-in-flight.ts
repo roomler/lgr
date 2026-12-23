@@ -1,7 +1,8 @@
 /**
  * #1283 (FR-20 B52): work this process goes on with that no other count holds, by name and since when: a journal entry
- * booked after its request answered (`events/event-bus.ts`), a task's last write, what the control socket was asked to
- * do. The API's word on what is still at work reads it (`api/src/front/at-work.ts`), before a handover stops the API.
+ * booked after its request answered (`events/event-bus.ts`), an audit entry nobody waits for (`biz/audit-log.service.ts`),
+ * a task's last write, what a timer of the API began (`scheduler/registry.ts#beginByItself`), what the control socket was
+ * asked to do. The API's word on what is still at work reads it (`api/src/front/at-work.ts`), before a handover stops the API.
  */
 
 /** One piece of work that runs: what a person can be told of it, and for how long it has run. */

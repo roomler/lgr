@@ -24,6 +24,7 @@ import {
 } from 'services/biz/identity/onprem-credentials.service'
 import { applyIdentityChanges } from 'services/biz/identity/identity-feed.service'
 import { hasPin, pinCloudOf, pinSignIn, forgetDesktopStreaks, removePin, setPin } from 'services/biz/identity/local-credentials.service'
+import { asRun } from 'services/scheduler/run-signal'
 import { captureRejection } from '../helpers/capture-rejection'
 
 /**
@@ -532,6 +533,23 @@ describe('B39: a PIN set at a linked server goes up to lgrai.app (FR-20.40)', ()
     expect(await m.up()).toBe('nothing')
     expect(m.sent).toEqual([])
     expect(((await LocalCredential.findOne({ identityId: m.iid, kind: 'pin' }).lean()) as any).upRefused).toBe('stale')
+  })
+
+  it('#1283: an answer cut in its body for a handover\'s pause says nothing of lgrai.app: neither a bad key nor a refusal', async () => {
+    const m = await aLinkedServerWithAPin()
+    for (const cutAt of ['/credential-seal', '/credentials']) {
+      const stop = new AbortController()
+      const run = { signal: stop.signal, cut: false }
+      const cloud = (async (url: any, init: any) => {
+        if (!String(url).endsWith(cutAt)) return cloudIn(m.app, m.sent)(url, init)
+        setTimeout(() => stop.abort(new Error('paused')), 20)
+        return new Response(new ReadableStream({ start(c) { init.signal.addEventListener('abort', () => c.error(init.signal.reason)) } }))
+      }) as unknown as typeof fetch
+      expect({ cutAt, round: await asRun(run, () => m.up(cloud)), cut: run.cut }).toEqual({ cutAt, round: 'unreachable', cut: true })
+      expect(await pinCloudOf(m.iid)).toBe('pending')
+    }
+    expect(await NodeState.countDocuments({ 'value.cloud': { $in: ['bad_seal', 'refused'] } })).toBe(0)
+    expect(await m.up()).toBe('sent')
   })
 
   it('takes lgrai.app\'s seal key only as signed by an identity key built in, for this server', async () => {
