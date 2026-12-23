@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
 import { Desktop, DesktopRollout, Invoice } from 'db/models'
-import { runInRequest } from 'db/home/request-context'
+import { leaveRequest, runInRequest } from 'db/home/request-context'
 import { deviceTurn, documentOnItsWay, giveYesPart, takeYesPartBack, ON_ITS_WAY_MS } from 'fiscal/device-turn'
 import { askTurn, deviceRefusedBy, takeTurnWord, type TurnCtx } from 'services/biz/desktop/till-turn.service'
 import { confirmTurn } from 'services/biz/desktop/till-turn-confirm.service'
@@ -155,6 +155,18 @@ describe('#1545: no yes between a document\'s door and its print', () => {
     const w = await tillWorld(app)
     await assertTillNotUpdating(w.orgId, id)
     expect(given(performance.now())).toBe(true)
+  })
+
+  it('work a request left running after its answer keeps no mark: nothing would take it off', async () => {
+    const w = await tillWorld(app)
+    const ctx = { readOnly: false, route: 'POST /x', listedWriter: false }
+    await runInRequest(ctx, async () => {
+      // The request's end, as the API makes it: what runs on still sees its context, and nothing calls its end again.
+      leaveRequest()
+      await runInRequest(ctx, () => assertTillNotUpdating(w.orgId, w.deviceId))
+    })
+    expect(giveYesPart(w.deviceId, 'n', false)).toBe(true)
+    takeYesPartBack(w.deviceId, 'n')
   })
 
   it('a look that fails lets nothing through and leaves no mark', async () => {

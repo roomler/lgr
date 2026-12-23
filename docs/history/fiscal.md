@@ -1396,3 +1396,54 @@ through its own `updateInOrg`, awaited, so off the org's home the read itself fa
 - **Off the org's home** the write guard refuses it, and that is said at debug: the read answers.
 - Tests: `integration/reads-that-write-device.flow.test.ts` (each GET records no write and keeps the reach at home, both
   answer off home and write nothing, the reach write names its org, `noteAnswered` writes outside the request).
+
+## A sale written and never sent to the printer (2026-12-23, #1553)
+
+Found by the review of #1549, on the simulator: the API's process ends between writing a till sale and its first command.
+Nobody saw it in production. The retry with the same key took the sale's lease before it looked for a printer, so one that
+came back sooner than the bridge ended the sale for good: 200, `unknown`, and no later retry printed. Under a till's
+update it became `failed` the same way. The close wrote `unknown` ("check whether the receipt printed") over a sale that
+nothing was ever sent of, and its storno waited for a person to look at a device that had never heard of it.
+
+- ⚠ **A sale nothing was sent of is proved not printed** (#1553, `unsent-sale.ts#neverSent`: `pending` with no
+  `fiscal.attemptedAt`). The retry asks the door a new sale asks (`assertPrinterConnected`, the update's mark with it),
+  then takes the lease; refused, 409 and the sale is as it was. A turn that does not come after that gives the lease back.
+- ⚠ That 409 is `idempotency_in_progress` (`reason: receipt_not_sent`): a till drops its key on any other
+  code, a page served before this change too. The till says it in its own words (`cashRegister.receipt.notSentYet`).
+- A lease given back could be overwritten by `keepLease`'s own first renewal, still on its way: what stops it now answers
+  once that has landed.
+- An org that sells with no printer is not held: there the retry ends the sale `failed`, its money booked, and the till
+  goes on.
+- A payment's receipt and a storno need none of it: with nothing sent they are voided and what they held goes back, so
+  the next press makes a new one.
+- Tests: `integration/unsent-sale.flow.test.ts`.
+
+### Part B: its receipt printed later, and who is told (2026-12-23, #1553)
+
+- **Printed later** (`services/biz/cash-register/print-later.ts`, the door in `api/src/invoicing/lib/print-later.ts`): the
+  cashier for a sale of their own open session, anybody else with `cash-sales.settle`. Ruled: only while the sale's own
+  session is open. Four sales of regal-pz (9, 15 and 21 December, `failed`, no `attemptedAt`, sessions closed) get no button.
+- A `pending` one resumes as its keyed retry does, with `kept`: an owed Z, a session that began to close or a number that
+  cannot be drawn leaves it `pending`, where a retry with a basket removes it. A finished `failed` one is claimed inside the
+  device's turn (`pending`, a lease), so two presses print one receipt; what stops it before its first command puts it back.
+- It prints on the sale's own device only, never "without a printer" whatever the org's switch, and the УНП and the receipt
+  name who sold. The audit entry `print_receipt` names who pressed.
+- ⚠ **One run prints a document: the one whose write of `attemptedAt` lands** (#1553, `unsent-sale.ts#beginPrint`): only while
+  it is `pending` with the attempt that run read; null means send nothing. A new path that prints begins with it. A run that
+  lost its lease writes neither `failed` nor a УНП over `printed` (`setRegister`, `notOverPrinted`).
+- ⚠ **A later print holds a lease on a finished sale** (`print-later.ts#holdPrint`): while it lives no second print claims the
+  sale, and a storno is refused (409 `sale_receipt_printing`). Lapsed with no `attemptedAt`, the close and the storno door end
+  the sale `failed` (`endUnsentPrints`); with `attemptedAt` it is a person's, and nothing ends it.
+- ⚠ **A storno claims its sale only in the print state it was decided from** (`asItWasRead`), and one that lost to a print stops
+  (`assertNotPrintedSince`): going round again with the old decision, a part was refunded with nothing on the device (#281).
+- What a refused press says is by its `why`: the printer (away, busy, its till updating), the sale still finishing, another print
+  of it at work, a number that could not be drawn, a seller with no operator code. The trail says `print_receipt` only of a
+  receipt that printed, and `print_receipt_attempt` of any other.
+- **Cash Register Sales** says "no receipt, nothing was sent", not "in doubt" (`fiscal.notSent`, `fiscal.printableBy`), and
+  no `~pending:` as a number. **The close** offers the print and looks again. **The till** gets such sales with its list of
+  sessions (`?unsent=true`), so a page load asks nothing more; only while one may still be running does it look again,
+  every 10 s. **The digest** has a section `receipts`: sales without a receipt, and apart from them those in doubt; it is
+  absent on a day with neither, and has no switch.
+- From the review of part A: the settle door refuses "printed" for a sale nothing was sent of (409 `sale_never_sent`), and the
+  question on leaving the till says that the sale is recorded and where its receipt still prints.
+- Tests: `integration/print-later.flow.test.ts`, `print-later-claims.flow.test.ts`, `daily-digest.flow.test.ts`, `e2e/tests/print-later.spec.ts`.

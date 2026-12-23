@@ -47,6 +47,7 @@ import { AuditLog, Invoice } from 'db/models'
 import { recordAuditEntry } from '../audit-log.service.js'
 import { LEASE_MS, takeLease } from '../hot-path-key.js'
 import { saleInDoubt, saleInDoubtFilter, saleProgress } from './in-doubt.js'
+import { neverSent } from './unsent-sale.js'
 import { runReceiptSteps } from './payment-receipt.service.js'
 import { PAYMENT_RECEIPT, PAYMENT_STORNO } from './pos-union.js'
 import type { RegisterPrinter } from './printer.js'
@@ -100,6 +101,11 @@ const ASK_ANSWER_MS = 20_000
 
 /** Whose words these are, in the words the message has to use. */
 const NAMES: Record<string, string> = { [PAYMENT_RECEIPT]: 'receipt', [PAYMENT_STORNO]: 'storno', cash_storno: 'storno', cash_sale: 'sale' }
+
+const SALE_NEVER_SENT = {
+  code: 'sale_never_sent',
+  message: 'Nothing of this sale was sent to the fiscal printer, so its receipt did not print and it has no number. While its session is open, print the receipt from its page.',
+}
 
 /**
  * What a person says about a document in doubt. `receiptNumber`: off the slip, for a sale that printed, and for a
@@ -321,6 +327,8 @@ export async function settleInDoubt(c: RegisterContext, id: string, answer: Sett
   if (!doc) return null
   const isSale = doc.type === 'cash_sale'
   const inDoubt = isSale ? saleInDoubt(doc, now.getTime()) : !!doc.register?.fiscal?.inDoubt
+  // #1553: proved, whatever number is typed: nothing of it reached a printer, so another sale's number would be booked as its own.
+  if (inDoubt && printed && neverSent(doc)) throw new RegisterRefusal(409, { ...SALE_NEVER_SENT })
   // A sale must say. A fiscal receipt may: without it the refund of a credit note has nothing to cite.
   const fiscalReceipt = doc.type === PAYMENT_RECEIPT && doc.register?.fiscal?.mode !== 'text'
   // #454: a fiscal storno settled as printed may bring its number off the slip too. Without it SUPTO 18.4

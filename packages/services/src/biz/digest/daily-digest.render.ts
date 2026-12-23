@@ -15,6 +15,7 @@ import {
   type DigestBackups,
   type DigestDocumentFamily,
   type DigestMaterialBlock,
+  type DigestReceiptRow,
   type DigestSequenceLine,
   type DigestServer,
   type Section,
@@ -70,6 +71,11 @@ export interface DigestStrings {
   manualCorrection: string
   lines: string
 
+  noReceipt: string
+  noReceiptHint: string
+  receiptInDoubt: string
+  receiptInDoubtHint: string
+  noNumberYet: string
   undocumented: string
   undocumentedHint: string
   importedNote: string
@@ -162,6 +168,8 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     product: 'Product', quantity: 'Qty', value: 'Value', rows: 'rows',
     stock: 'Stock at or below zero', stockEmpty: 'no products at or below zero', warehouse: 'Warehouse',
     corrections: 'Corrections and write-offs', correction: 'Correction', writeOff: 'Write-off', manualCorrection: 'Manual correction', lines: 'lines',
+    noReceipt: 'Sales without a receipt', noReceiptHint: 'Nothing printed for these sales. A receipt can be printed only while the sale\'s session is open.',
+    receiptInDoubt: 'Sales whose receipt is in doubt', receiptInDoubtHint: 'They may have printed. Check the printer, then settle each one on its page in Cash Register Sales.', noNumberYet: 'no number yet',
     undocumented: 'Sales without a stock document', undocumentedHint: 'Issued sales whose lines name a product and warehouse but moved no stock.',
     importedNote: 'imported (intentionally without a movement)',
     duplicates: 'Possible duplicates', duplicatesHint: 'Same product and quantity sold more than once — for review.', occurrences: 'times',
@@ -229,6 +237,8 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     product: 'Артикул', quantity: 'Кол.', value: 'Стойност', rows: 'реда',
     stock: 'Наличности на или под нула', stockEmpty: 'няма артикули на или под нула', warehouse: 'Склад',
     corrections: 'Корекции и отписвания', correction: 'Корекция', writeOff: 'Отписване', manualCorrection: 'Ръчна корекция', lines: 'реда',
+    noReceipt: 'Продажби без касов бон', noReceiptHint: 'За тези продажби не е отпечатан бон. Бон може да се отпечата само докато сесията на продажбата е отворена.',
+    receiptInDoubt: 'Продажби със съмнителен бон', receiptInDoubtHint: 'Бонът може да е отпечатан. Проверете принтера и отразете всяка на страницата ѝ в „Касови продажби“.', noNumberYet: 'още няма номер',
     undocumented: 'Продажби без складов документ', undocumentedHint: 'Издадени продажби с артикул и склад по редовете, но без движение на стока.',
     importedNote: 'импортирана (умишлено без движение)',
     duplicates: 'Съмнителни дублирания', duplicatesHint: 'Един и същ артикул с едно и също количество, продаден повече от веднъж — за преглед.', occurrences: 'пъти',
@@ -296,6 +306,8 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     product: 'Artikel', quantity: 'Menge', value: 'Wert', rows: 'Zeilen',
     stock: 'Bestand auf oder unter null', stockEmpty: 'keine Artikel auf oder unter null', warehouse: 'Lager',
     corrections: 'Korrekturen und Abschreibungen', correction: 'Korrektur', writeOff: 'Abschreibung', manualCorrection: 'Manuelle Korrektur', lines: 'Zeilen',
+    noReceipt: 'Verkäufe ohne Beleg', noReceiptHint: 'Für diese Verkäufe wurde kein Beleg gedruckt. Ein Beleg lässt sich nur drucken, solange die Kassensitzung des Verkaufs offen ist.',
+    receiptInDoubt: 'Verkäufe mit ungeklärtem Beleg', receiptInDoubtHint: 'Der Beleg könnte gedruckt sein. Prüfen Sie den Drucker und klären Sie jeden Verkauf auf seiner Seite unter Kassenverkäufe.', noNumberYet: 'noch keine Nummer',
     undocumented: 'Verkäufe ohne Lagerbeleg', undocumentedHint: 'Ausgestellte Verkäufe mit Artikel und Lager in den Positionen, aber ohne Lagerbewegung.',
     importedNote: 'importiert (bewusst ohne Bewegung)',
     duplicates: 'Mögliche Dubletten', duplicatesHint: 'Gleicher Artikel und gleiche Menge mehrfach verkauft — zur Prüfung.', occurrences: 'mal',
@@ -363,6 +375,8 @@ export const DIGEST_I18N: Record<string, DigestStrings> = {
     product: 'Артикл', quantity: 'Кол.', value: 'Вредност', rows: 'редови',
     stock: 'Залихи на или под нула', stockEmpty: 'нема артикли на или под нула', warehouse: 'Склад',
     corrections: 'Корекции и отписи', correction: 'Корекција', writeOff: 'Отпис', manualCorrection: 'Рачна корекција', lines: 'редови',
+    noReceipt: 'Продажби без фискална сметка', noReceiptHint: 'За овие продажби не е отпечатена сметка. Сметка може да се отпечати само додека сесијата на продажбата е отворена.',
+    receiptInDoubt: 'Продажби со неизвесна сметка', receiptInDoubtHint: 'Сметката можеби е отпечатена. Проверете го печатачот и решете ја секоја на нејзината страница во касовите продажби.', noNumberYet: 'сè уште нема број',
     undocumented: 'Продажби без складишен документ', undocumentedHint: 'Издадени продажби со артикл и склад во ставките, но без движење на стока.',
     importedNote: 'импортирана (намерно без движење)',
     duplicates: 'Можни дупликати', duplicatesHint: 'Ист артикл со иста количина продаден повеќе од еднаш — за проверка.', occurrences: 'пати',
@@ -863,6 +877,21 @@ export function renderDigestHtml(data: DailyDigestData): string {
       `<th style="${S.thR}"></th><th style="${S.thR}">${esc(L.quantity)}</th><th style="${S.thR}">${esc(L.value)}</th></tr>`,
       rows, '</table>', moreLine(c.more, L),
     ].join('\n')
+  }))
+
+  // #1553: nothing on a day with none: a shop without a printer would read of receipts it never prints.
+  out.push(guard(data.receipts, L, v => {
+    const list = (title: string, hint: string, rows: DigestReceiptRow[], more: number) => (rows.length
+      ? [
+        h2(`${title} (${rows.length + more})`),
+        `<div style="${S.note}">${esc(hint)}</div>`,
+        `<table style="${S.table}">`,
+        `<tr><th style="${S.th}">${esc(L.number)}</th><th style="${S.thR}">${esc(L.total)}</th></tr>`,
+        rows.map(r => `<tr><td style="${S.td}">${esc(r.number || L.noNumberYet)}</td><td style="${S.tdR}">${num(r.total)}</td></tr>`).join(''),
+        '</table>', moreLine(more, L),
+      ].join('\n')
+      : '')
+    return list(L.noReceipt, L.noReceiptHint, v.rows, v.more) + list(L.receiptInDoubt, L.receiptInDoubtHint, v.inDoubt, v.inDoubtMore)
   }))
 
   out.push(guard(data.undocumentedSales, L, u => {

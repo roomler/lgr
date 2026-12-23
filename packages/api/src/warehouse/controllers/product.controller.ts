@@ -3,6 +3,7 @@ import { AnObject } from 'services/http/body-schemas'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { getRepos } from 'services/context'
 import { createAuditEntry } from 'services/biz/audit-log.service'
+import { removeUnusedProduct } from 'services/biz/product-delete.service'
 import { recordProductTags, updateProductAs } from 'services/biz/product-save.service'
 import { importProducts, readImportUpload } from 'services/biz/product-import.service'
 import { resolveProductListFilter } from 'services/biz/product-list-query'
@@ -331,9 +332,16 @@ export const productController = new Elysia({ prefix: '/org/:orgId/warehouse/pro
     const existing = await r.products.findOne({ id, orgId } as any)
     if (!existing) return status(404, { message: 'Product not found' })
 
+    const entityName = (existing as any).name
+    // Owner, 2026-12-23 (#1564): a product nothing uses goes for good, any other is deactivated.
+    if (await removeUnusedProduct(orgId, id)) {
+      createAuditEntry({ orgId, userId: user.id, action: 'delete', module: 'warehouse', entityType: 'product', entityId: id, entityName })
+      return { message: 'Product deleted', deleted: true }
+    }
+
     await r.products.updateInOrg(id, orgId, { isActive: false, deactivatedAt: new Date() } as any)
 
-    createAuditEntry({ orgId, userId: user.id, action: 'deactivate', module: 'warehouse', entityType: 'product', entityId: id, entityName: (existing as any).name })
+    createAuditEntry({ orgId, userId: user.id, action: 'deactivate', module: 'warehouse', entityType: 'product', entityId: id, entityName })
 
-    return { message: 'Product deactivated' }
+    return { message: 'Product deactivated', deleted: false }
   }, { isSignIn: true })

@@ -41,7 +41,7 @@ async function sha256Of(file: string): Promise<string> {
 }
 
 /** The archive in the cache, downloaded when missing; refused unless it is the pinned bytes. */
-async function archive(pin: Pinned, cache: string): Promise<string> {
+export async function archive(pin: Pick<Pinned, 'url' | 'sha256'>, cache: string): Promise<string> {
   mkdirSync(cache, { recursive: true })
   const file = join(cache, `${pin.sha256.slice(0, 16)}-${basename(new URL(pin.url).pathname)}`)
   if (!existsSync(file) || (await sha256Of(file)) !== pin.sha256) {
@@ -59,15 +59,15 @@ async function archive(pin: Pinned, cache: string): Promise<string> {
   return file
 }
 
-/** Unpack only `members` of a zip or a tgz into `dir`. */
-function unpack(file: string, members: string[], dir: string): void {
-  const zip = file.endsWith('.zip')
+/** Unpack only `members` of a zip (a .conda is one) or a tar into `dir`. */
+export function unpack(file: string, members: string[], dir: string): void {
+  const zip = /\.(zip|conda)$/.test(file)
   // bsdtar (Windows 10+, macOS) reads zips; GNU tar does not, so Linux uses unzip.
   // ⚠ On Windows, System32's bsdtar by its full path: a GNU tar from Git or MSYS earlier on PATH reads no zip.
   const tar = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar'
   const cmd = zip && process.platform === 'linux'
     ? ['unzip', '-o', '-q', file, ...members, '-d', dir]
-    : [tar, zip ? '-xf' : '-xzf', file, '-C', dir, ...members]
+    : [tar, '-xf', file, '-C', dir, ...members]
   const r = Bun.spawnSync(cmd, { stdout: 'pipe', stderr: 'pipe' })
   if (r.exitCode !== 0) throw new Error(`${cmd.join(' ')}: ${r.stderr.toString() || r.stdout.toString()}`)
   for (const m of members) if (!existsSync(join(dir, m))) throw new Error(`${basename(file)} has no ${m}`)

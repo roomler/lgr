@@ -111,7 +111,7 @@ export async function completeInventoryCount(orgId: string, id: string, user: { 
   } finally {
     // The hold goes when the completion ends. Completed, nothing takes one on this count again; failed, the
     // count is given back at once and the completion can be asked for again without waiting the hold out.
-    stopRenewing()
+    await stopRenewing()
     await InventoryCount.updateOne({ _id: id, orgId }, { $unset: { leaseUntil: 1 } }).exec().catch(() => { /* not given back, the hold lapses at its time */ })
   }
 }

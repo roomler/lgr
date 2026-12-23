@@ -47,6 +47,9 @@ import { CLAIMED_SALE_LINES, CLAIMED_SALE_UNIT_PRICE, EFFECTIVE_DATE, LINE_DOCUM
 import { INVOICING_SEQUENCE_KEYS, closedSeriesOf, resolveDefPrefix } from '../sequence-registry.js'
 import { NOT_INVOICE_FOR_CASH_SALE, NOT_PAYMENT_RECEIPT, NOT_UNPROVED_STORNO, printsHere } from '../sale-counting.js'
 import { UNPROVED_STORNO_STATES } from '../cash-register/counting.js'
+import { saleInDoubt } from '../cash-register/in-doubt.js'
+import { isPendingNumber } from '../cash-register/pending-number.js'
+import { atWork, withoutReceipt } from '../cash-register/print-later.js'
 import {
   DIGEST_CAPS,
   DIGEST_OPT_IN_SECTIONS,
@@ -61,6 +64,7 @@ import {
   type DigestMaterialBlock,
   type DigestMaterials,
   type DigestOps,
+  type DigestReceipts,
   type DigestSectionKey,
   type DigestSequenceLine,
   type DigestServer,
@@ -545,6 +549,32 @@ async function buildCorrections(orgId: string, date: string, zone: string): Prom
   }
 }
 
+// ── #1553 — sales with no receipt ────────────────────────────────────────────
+
+/**
+ * The day's sales whose receipt did not print, and apart from them those nothing can prove. A sale that was to print
+ * nothing (`none`: a shop without a printer, an imported day) is neither, nor one reversed whole.
+ */
+async function buildReceipts(orgId: string, date: string, zone: string): Promise<DigestReceipts> {
+  const docs: any[] = await Invoice.find(
+    {
+      orgId: oid(orgId), type: 'cash_sale', status: 'paid', 'register.legacy': { $exists: false }, 'register.stornoState': { $ne: 'full' },
+      'register.fiscal.state': { $in: ['pending', 'failed', 'unknown'] },
+      issueDate: { $gte: dayStart(date, zone), $lte: dayEnd(date, zone) },
+    },
+    { type: 1, status: 1, invoiceNumber: 1, total: 1, tags: 1, reference: 1, register: 1, leaseUntil: 1, createdAt: 1, completedAt: 1 },
+  ).sort({ issueDate: 1, _id: 1 }).lean().exec()
+  const row = (d: any) => ({ id: String(d._id), number: isPendingNumber(d.invoiceNumber) ? '' : d.invoiceNumber, total: round2(d.total) })
+  const none = docs.filter(d => d.register.fiscal.state === 'failed' || (withoutReceipt(d) && !atWork(d)))
+  const inDoubt = docs.filter(d => !none.includes(d) && saleInDoubt(d))
+  const cap = DIGEST_CAPS.receipts
+  return {
+    rows: none.slice(0, cap).map(row), more: Math.max(0, none.length - cap),
+    inDoubt: inDoubt.slice(0, cap).map(row), inDoubtMore: Math.max(0, inDoubt.length - cap),
+    count: none.length + inDoubt.length,
+  }
+}
+
 // ── FR-11.10 — sales with no stock document ─────────────────────────────────
 
 async function buildUndocumented(orgId: string, date: string, zone: string): Promise<DigestUndocumented> {
@@ -897,7 +927,7 @@ export async function buildDailyDigest(
   }
 
   // Fan out like the dashboard: independent, each degrading on its own.
-  const [kpis, documents, materials, stock, corrections, undocumented, duplicates, edited, ops, backups, server] =
+  const [kpis, documents, materials, stock, corrections, undocumented, duplicates, edited, ops, backups, server, receipts] =
     await Promise.all([
       on('kpis') ? section('kpis', () => buildKpis(orgId, localDate, zone)) : undefined,
       on('documents') ? section('documents', () => buildDocuments(orgId, localDate, zone)) : undefined,
@@ -935,6 +965,7 @@ export async function buildDailyDigest(
       // FR-20.100 — only on the org's own server: lgrai.app builds no digest for an org it does not
       // write, and an org it writes has no server to report.
       on('server') && nodeRole() === 'master' ? section('server', () => buildServerSection(orgId)) : undefined,
+      on('receipts') ? section('receipts', () => buildReceipts(orgId, localDate, zone)) : undefined,
     ])
 
   data.kpis = kpis
@@ -948,6 +979,7 @@ export async function buildDailyDigest(
   data.ops = ops
   data.backups = backups
   data.server = server
+  data.receipts = receipts
 
   data.allClear = DIGEST_SECTION_KEYS.every(k => {
     const v = (data as any)[k]

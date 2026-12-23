@@ -5,6 +5,7 @@
 //! | home (the install) | the directory holding `lgr-server` | `LGR_SERVER_HOME` |
 //! | the server package (`build:server`) | `<home>/package` | `LGR_SERVER_PACKAGE` |
 //! | the Bun that runs it | `<home>/bin/bun[.exe]`, else `bun` on `PATH` | `LGR_SERVER_BUN` |
+//! | what the API reads a PDF with (FR-20.88), on Windows | `<home>/tools/` | `LGR_PDF_TOOLS_DIR` in api.env |
 //! | the Chrome that prints PDFs (FR-20.25) | `<home>/chrome/chrome-headless-shell[.exe]` | `LGR_SERVER_CHROME`, or `PUPPETEER_EXECUTABLE_PATH` in api.env |
 //! | data (FR-20.14) | `%ProgramData%\LGR`, `/var/lib/lgr`, `/Library/Application Support/LGR` | `LGR_SERVER_DATA` |
 //!
@@ -41,6 +42,12 @@ pub struct Paths {
 pub fn packaged_chrome(home: &Path) -> Option<PathBuf> {
     let exe = home.join("chrome").join(if cfg!(windows) { "chrome-headless-shell.exe" } else { "chrome-headless-shell" });
     exe.exists().then_some(exe)
+}
+
+/// The package's `tools/` (where `scripts/fetch-pdf-tools.ts` puts poppler and tesseract, on Windows), if it is there.
+pub fn packaged_pdf_tools(home: &Path) -> Option<PathBuf> {
+    let tools = home.join("tools");
+    tools.join("bin").join(if cfg!(windows) { "pdftotext.exe" } else { "pdftotext" }).exists().then_some(tools)
 }
 
 impl Paths {
@@ -571,6 +578,10 @@ pub fn api_spec_managed(paths: &Paths, mongo_uri: Option<&str>, front: Option<&c
     if let Some(chrome) = &paths.chrome {
         env.insert("PUPPETEER_EXECUTABLE_PATH".to_string(), chrome.to_string_lossy().into_owned());
     }
+    // FR-20.88: what the API reads a PDF with (`local-extract.ts`). Unnamed, it looks on PATH.
+    if let Some(tools) = packaged_pdf_tools(&paths.home) {
+        env.insert("LGR_PDF_TOOLS_DIR".to_string(), tools.to_string_lossy().into_owned());
+    }
     env.extend(operator);
     // B44 W6: the API waits what the supervisor counted (`api_stop_wait`: capped, and its default
     // for a value it cannot read), never the operator's raw text, so its stop stays inside the
@@ -755,6 +766,24 @@ mod tests {
             assert_eq!(held_open(&std::io::Error::from_raw_os_error(code)), cfg!(windows), "{code}");
         }
         assert!(!held_open(&std::io::Error::from(std::io::ErrorKind::NotFound)));
+    }
+
+    #[test]
+    fn pdfs_are_read_with_the_package_s_tools_unless_the_operator_names_others() {
+        let (dir, paths) = layout();
+        // None in the package (Linux): the API is told of none, and looks on PATH.
+        assert!(!api_spec(&paths, None, None).unwrap().env.contains_key("LGR_PDF_TOOLS_DIR"));
+
+        let bin = dir.path().join("tools").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // The directory alone is no reader.
+        assert_eq!(packaged_pdf_tools(dir.path()), None);
+        std::fs::write(bin.join(if cfg!(windows) { "pdftotext.exe" } else { "pdftotext" }), "").unwrap();
+        assert_eq!(api_spec(&paths, None, None).unwrap().env["LGR_PDF_TOOLS_DIR"], dir.path().join("tools").to_string_lossy());
+
+        std::fs::create_dir_all(paths.data.join("config")).unwrap();
+        std::fs::write(paths.data.join("config").join("api.env"), "LGR_PDF_TOOLS_DIR=/opt/pdf\n").unwrap();
+        assert_eq!(api_spec(&paths, None, None).unwrap().env["LGR_PDF_TOOLS_DIR"], "/opt/pdf");
     }
 
     #[test]

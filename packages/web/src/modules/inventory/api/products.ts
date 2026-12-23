@@ -179,8 +179,8 @@ export async function updateProduct(id: string, body: ProductUpdateBody): Promis
   return data
 }
 
-/** Deactivates it (the route keeps the record). */
-export async function deleteProduct(id: string): Promise<{ message: string }> {
+/** Removes it for good when nothing uses it (`deleted`), else deactivates it (#1564). */
+export async function deleteProduct(id: string): Promise<{ message: string; deleted: boolean }> {
   const { data } = await httpClient.delete(orgPath(`${BASE}/${id}`))
   return data
 }

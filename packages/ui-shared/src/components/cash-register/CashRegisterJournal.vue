@@ -62,7 +62,7 @@
     </template>
 
     <template #item.number="{ item }">
-      <entity-link :label="item.number" :to="detailRoute(item)" />
+      <entity-link :label="item.number || $t('cashRegister.receipt.noNumber')" :to="detailRoute(item)" />
     </template>
     <!-- The row's methods in the reader's language; `paymentLabel` is the same in words, for an API. -->
     <template #item.paymentLabel="{ item }">{{ paymentText(item) }}</template>
@@ -83,7 +83,9 @@
     <template #item.subtotal="{ item }">{{ fmtCurrency(item.subtotal, item.currency) }}</template>
     <template #item.taxTotal="{ item }">{{ fmtCurrency(item.taxTotal, item.currency) }}</template>
     <template #item.fiscal="{ item }">
-      <span v-if="item.fiscal.unp" class="text-caption" :title="item.fiscal.receiptNumber || ''">{{ item.fiscal.unp }}</span>
+      <!-- #1553: its УНП, when it drew one, names a receipt that is not there. -->
+      <span v-if="item.fiscal.notSent" class="text-caption text-error" data-testid="journal-not-sent">{{ $t('cashRegister.receipt.notSentShort') }}</span>
+      <span v-else-if="item.fiscal.unp" class="text-caption" :title="item.fiscal.receiptNumber || ''">{{ item.fiscal.unp }}</span>
       <span v-else-if="item.fiscal.state && item.fiscal.state !== 'none'" class="text-caption">{{ $t(`cashRegister.fiscalState.${item.fiscal.state}`) }}</span>
       <span v-else class="text-medium-emphasis">—</span>
     </template>

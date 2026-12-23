@@ -2,7 +2,7 @@
   <v-container fluid>
     <div class="d-flex align-center mb-4 flex-wrap ga-2">
       <v-btn icon="mdi-arrow-left" variant="text" :to="backRoute" :aria-label="$t('cashRegister.detail.back')" />
-      <h1 class="text-h5" data-testid="journal-document-title">{{ doc?.row.number || '' }}</h1>
+      <h1 class="text-h5" data-testid="journal-document-title">{{ doc ? doc.row.number || $t('cashRegister.receipt.noNumber') : '' }}</h1>
       <template v-if="doc">
         <v-chip size="small" label :color="kindColor(doc.row.kind)">{{ $t(`cashRegister.kind.${doc.row.kind}`) }}</v-chip>
         <v-chip size="small" label :color="statusColor(doc.row.status)" data-testid="journal-document-status">{{ $t(`cashRegister.status.${doc.row.status}`) }}</v-chip>
@@ -39,6 +39,14 @@
           <v-btn size="small" variant="outlined" data-testid="receipt-settle-not-printed" @click="settling = 'notPrinted'">{{ $t('cashRegister.receipt.settleNotPrinted') }}</v-btn>
         </div>
         <div v-else class="mt-2 text-caption">{{ $t('cashRegister.receipt.settleWho') }}</div>
+      </v-alert>
+
+      <!-- #1553: nothing was ever sent of it, so nobody looks at the device: it has no receipt, and can have one while its session is open. -->
+      <v-alert v-if="doc.row.fiscal.notSent" type="warning" variant="tonal" class="mb-4" data-testid="receipt-not-sent">
+        {{ $t(doc.row.fiscal.printableBy ? 'cashRegister.receipt.notSent' : 'cashRegister.receipt.notSentClosed') }}
+        <div v-if="canPrintLater" class="mt-2">
+          <v-btn size="small" variant="outlined" prepend-icon="mdi-printer" :loading="printingLater" data-testid="receipt-print-later" @click="printLater">{{ $t('cashRegister.receipt.printLater') }}</v-btn>
+        </div>
       </v-alert>
 
       <v-dialog :model-value="!!settling" max-width="480" @update:model-value="settling = null">
@@ -221,6 +229,7 @@ import { can } from 'config/access'
 import { accessGrant } from '../../access/useAccess'
 import { givesBack, kindColor } from '../../cash-register/journal-kind'
 import { receiptRefusalMessage } from '../../cash-register/receipt-refusal'
+import { printReceiptLater } from '../../cash-register/print-later'
 
 const props = defineProps<{
   orgUrl: string
@@ -296,6 +305,25 @@ const settleWords = computed(() => (({
 const settleNumber = ref('')
 // FR-27: the settle door's right, `cash-sales.settle` (a storno's roles).
 const canSettle = computed(() => can(accessGrant(), 'cash-sales.settle'))
+// #1553: the cashier of its open session, or who may settle, as the server's door decides.
+const canPrintLater = computed(() => {
+  const by = doc.value?.row.fiscal.printableBy
+  return !!by && (by === props.userId || canSettle.value)
+})
+const printingLater = ref(false)
+async function printLater() {
+  printingLater.value = true
+  try {
+    const r = await printReceiptLater(props.orgUrl, props.id)
+    sayOfSettle(() => (r.printed ? showSuccess(t('cashRegister.receipt.printedLater')) : showSnackbar(t('pos.receiptNotPrinted', { reason: r.receiptError ?? '' }), 'error', 12000)))
+  } catch (e: any) {
+    const refusal = receiptRefusalMessage(t, e, t('common.operationFailed'))
+    sayOfSettle(() => showSnackbar(refusal, 'error', 12000), refusal)
+  } finally {
+    printingLater.value = false
+    void load()
+  }
+}
 const settling = ref<'printed' | 'notPrinted' | 'correct' | null>(null)
 /**
  * A storno cites the number: a sale must bring it, and a fiscal receipt may (R2's refund cites it). A fiscal

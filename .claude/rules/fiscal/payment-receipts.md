@@ -152,6 +152,26 @@ invoice still due until the courier pays).
   printed it refunds with no storno on the device (#281). A sale still running cannot either, fiscal or text
   (409 `sale_in_progress`): nothing of it is booked yet.
 
+- ⚠ **A sale nothing was sent of is proved not printed** (#1553, `unsent-sale.ts#neverSent`: `pending` with no
+  `fiscal.attemptedAt`, which is stored before a document's first command). Its keyed retry asks the printer's door first
+  and takes its lease after: with no printer, or one held, it answers 409 and the sale stays `pending`, for the next retry
+  to print. ⚠ That 409 is `idempotency_in_progress` (`reason: receipt_not_sent`): a till drops its key on any other
+  code, and its next press sells the basket twice. What ends it without printing (the close, a storno) writes `failed`,
+  never `unknown`. One with `attemptedAt` is `printOnce`'s, and none of this prints it.
+- ⚠ **A person prints such a receipt later only while the sale's own session is open** (#1553, ruled 2026-12-23:
+  `print-later.ts`, `POST cash-register/documents/:id/print-receipt`): after the close it would stand in another day's Z, so
+  no screen offers it. `withoutReceipt` is the one test of which sale, `WITHOUT_RECEIPT` the same as a filter: change both.
+  A `pending` one takes its retry's path with `kept` (nothing that refuses it removes it: there is no basket); a finished
+  `failed` one is claimed in the device's turn and only its receipt runs. The УНП names who sold, the trail who pressed.
+- ⚠ **One run prints a document: the one whose write of `attemptedAt` lands** (#1553, `unsent-sale.ts#beginPrint`): only while
+  it is `pending` with the attempt that run read; null means send nothing. A new path that prints begins with it. A run that
+  lost its lease writes neither `failed` nor a УНП over `printed` (`setRegister`, `notOverPrinted`).
+- ⚠ **A later print holds a lease on a finished sale** (`print-later.ts#holdPrint`): while it lives no second print claims the
+  sale, and a storno is refused (409 `sale_receipt_printing`). Lapsed with no `attemptedAt`, the close and the storno door end
+  the sale `failed` (`endUnsentPrints`); with `attemptedAt` it is a person's, and nothing ends it.
+- ⚠ **A storno claims its sale only in the print state it was decided from** (`asItWasRead`), and one that lost to a print stops
+  (`assertNotPrintedSince`): going round again with the old decision, a part was refunded with nothing on the device (#281).
+
 - ⚠ **A sale whose request died is finished before anything reads its session's figures or reverses it**
   (`saleProgress`, `finishDeadSale`), printing nothing: the rows count it and its session does not. Dead means no
   `completedAt`, never "`pending`": a sale can stop after its print. The close runs it before `expected`, the

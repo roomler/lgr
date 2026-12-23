@@ -17,6 +17,7 @@ import { finishInterruptedReceipt, interruptedDocuments, unfinishedReceipts } fr
 import { registerOpeningFloat, type FloatPrinter } from 'services/biz/cash-register/opening-float'
 import { saleProgress } from 'services/biz/cash-register/in-doubt'
 import { asEntity } from 'services/biz/cash-register/pos-union'
+import { assertNotPrintedSince, endUnsentPrintOf, endUnsentPrints } from 'services/biz/cash-register/print-later'
 import { RECEIPT_DEVICE_AWAY, auditStoppedSettlement } from 'services/biz/cash-register/settle.service'
 import type { RegisterPrinter } from 'services/biz/cash-register/printer'
 import { clientKeyIs, takeLease } from 'services/biz/hot-path-key'
@@ -626,6 +627,7 @@ export async function finishDeadSales(orgId: string, user: RegisterUser, session
   for (const doc of await unfinishedReceipts(orgId, sessionId)) {
     if (saleProgress(doc) === 'dead') await finishDeadSale(orgId, user, doc)
   }
+  await endUnsentPrints(orgId, { 'register.sessionId': sessionId })
 }
 
 /** One sale whose request died. True when this request finished it. */
@@ -746,6 +748,7 @@ export async function stornoDoor(input: StornoDoorInput): Promise<ReturnType<typ
     if (saleProgress(original) === 'dead' && originOf(original) !== 'import' && await finishDeadSale(orgId, user, original)) {
       original = await read()
     }
+    if (await endUnsentPrintOf(original)) original = await read()
     /** The storno of a racing duplicate of this request, once nothing more is coming: every claim on the sale has its document. */
     const ownOnceWritten = async (): Promise<any | null> => {
       if (!key) return null
@@ -885,6 +888,7 @@ export async function stornoDoor(input: StornoDoorInput): Promise<ReturnType<typ
         payments = ready.payments
         break
       }
+      await assertNotPrintedSince(original)
       // ⚠ All of a sale nothing has touched: lost, it is someone else's by now, and it does not go on as "what is left".
       if (!ready.plan.partial) break
       // A part, on a sale that moved since it read it. The other storno may have taken what this one needs, or left

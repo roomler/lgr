@@ -116,10 +116,12 @@ export async function takeLease(model: Model<any>, orgId: string, id: unknown): 
  * Returns what stops it. A print queued behind a Z takes minutes, and a lease set once at the insert
  * lapses under it: a lapsed lease reads as a dead request, and what finishes a dead request would
  * then finish a live one. A process that dies stops renewing, which is what a lease is for.
+ * What stops it answers once the last renewal has landed: whoever gives the lease back after it is not overwritten (#1553).
  */
-export function keepLease(model: Model<any>, id: unknown, everyMs = LEASE_MS / 3): () => void {
+export function keepLease(model: Model<any>, id: unknown, everyMs = LEASE_MS / 3): () => Promise<unknown> {
+  let last: Promise<unknown> = Promise.resolve()
   const renew = () => {
-    model.updateOne(
+    last = model.updateOne(
       { _id: id, completedAt: { $exists: false }, leaseUntil: { $exists: true } },
       { $set: { leaseUntil: new Date(Date.now() + LEASE_MS) } },
     ).exec().catch(() => { /* the next one, or the lease lapses, which is the safe way round */ })
@@ -127,7 +129,10 @@ export function keepLease(model: Model<any>, id: unknown, everyMs = LEASE_MS / 3
   renew()
   const timer = setInterval(renew, everyMs)
   timer.unref?.()
-  return () => clearInterval(timer)
+  return () => {
+    clearInterval(timer)
+    return last
+  }
 }
 
 /** How long a duplicate waits for the request doing the work before answering 409. */
