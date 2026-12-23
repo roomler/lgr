@@ -12,9 +12,8 @@
  */
 
 import { PRICE_DECIMALS, QTY_DECIMALS, roundTo } from 'config/price-precision'
-import { cleanProductFilter } from 'config/report-filters'
-import { Product, StockLevel } from 'db/models'
-import { productFilterParam, resolveReportProductIds } from '../report-filters.js'
+import { StockLevel } from 'db/models'
+import { productFilterParam, stockedProductCondition } from '../report-filters.js'
 import {
   rowCapFor,
   type ReportColumn,
@@ -52,16 +51,9 @@ export async function runStockLevels(ctx: ReportHandlerContext): Promise<ReportR
   if (ctx.params.warehouseId) match.warehouseId = oid(ctx.params.warehouseId)
   // FR-30.14: the articles narrow the levels themselves, before anything is joined. FR-34.42: they are the Products
   // list's filters and the ones chosen (an old link's article or product group among them, FR-34.43), resolved to ids.
-  const productFilter = productFilterParam(ctx.params)
-  const productIds = await resolveReportProductIds(ctx.orgId, productFilter, ctx.caller)
-  const narrowed: Record<string, any> = productIds ? { $in: productIds.map(oid) } : {}
-  // #1576: a deleted product that a document names is only deactivated and keeps its levels: left out before the cap
-  // and the totals, unless the filter asks for the inactive ones.
-  if (cleanProductFilter(productFilter)?.isActive !== 'false') {
-    const deleted = await Product.find({ orgId: match.orgId, isActive: false }, { _id: 1 }).lean<{ _id: unknown }[]>().exec()
-    if (deleted.length) narrowed.$nin = deleted.map(p => p._id)
-  }
-  if (Object.keys(narrowed).length) match.productId = narrowed
+  // Deleted products are left out here too, before the cap and the totals.
+  const products = await stockedProductCondition(ctx.orgId, productFilterParam(ctx.params), ctx.caller)
+  if (products) match.productId = products
 
   const pipeline: any[] = [{ $match: match }]
 

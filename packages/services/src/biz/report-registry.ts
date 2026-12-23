@@ -22,7 +22,7 @@
 import { PRICE_DECIMALS, QTY_DECIMALS, roundTo } from 'config/price-precision'
 import { StockLevel } from 'db/models'
 import { runWarehouseOperations } from './reports/warehouse-operations.report.js'
-import { productFilterParam, resolveReportProductIds } from './report-filters.js'
+import { productFilterParam, stockedProductCondition } from './report-filters.js'
 import { runProfitability, PROFIT_COST_BASES, PROFIT_DIMENSIONS } from './reports/profitability.report.js'
 import { runSalesHistory } from './reports/sales-history.report.js'
 import { makeDocumentsReport, DOCUMENT_STATUS_OPTIONS } from './reports/documents.report.js'
@@ -85,9 +85,9 @@ async function runInventoryValuation(ctx: ReportHandlerContext): Promise<ReportR
     match.warehouseId = new StockLevel.base.Types.ObjectId(String(ctx.params.warehouseId))
   }
 
-  // FR-34.42: the articles of the Products list's filters, and the ones chosen.
-  const productIds = await resolveReportProductIds(ctx.orgId, productFilterParam(ctx.params), ctx.caller)
-  if (productIds) match.productId = { $in: productIds.map(id => new StockLevel.base.Types.ObjectId(id)) }
+  // FR-34.42: the articles of the Products list's filters, and the ones chosen; without the deleted ones.
+  const products = await stockedProductCondition(ctx.orgId, productFilterParam(ctx.params), ctx.caller)
+  if (products) match.productId = products
 
   const includeZero = ctx.params.includeZero === true
 
