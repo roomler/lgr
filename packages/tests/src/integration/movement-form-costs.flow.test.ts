@@ -288,10 +288,13 @@ describe('a role without costs cannot state one', () => {
     }
   })
 
-  it('an article the document names and nobody has a cost of: refused in the form, never 0', async () => {
-    const a = await article()
-    const { lines } = await imported('keeper', [{ name: a.name, quantity: 4, price: 9.75 }])
+  it('an article nobody has a cost of: at the price the document prints (#1571), and where it prints none refused in the form, never 0', async () => {
+    const [a, priced] = [await article(), await article()]
+    const { lines } = await imported('keeper', [{ name: a.name, quantity: 4, price: 0 }])
     expect(await call('POST', MOVEMENT, 'keeper', receipt(sent(lines)))).toMatchObject({ status: 422, json: { code: 'cost_unknown', sku: a.sku } })
+    const { lines: known } = await imported('keeper', [{ name: priced.name, quantity: 4, price: 9.75 }])
+    const { status, json } = await call('POST', MOVEMENT, 'keeper', receipt(sent(known)))
+    expect({ status, costs: await costsOf(idOf(json)) }).toEqual({ status: 200, costs: [9.75] })
   })
 
   it('a 0 saved while the goods were leaving is no cost once they come in', async () => {
