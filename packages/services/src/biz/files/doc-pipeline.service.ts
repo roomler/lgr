@@ -1,7 +1,8 @@
 import { DocFile, Warehouse, Invoice, StockMovement } from 'db/models'
 import { createAuditEntry } from '../audit-log.service.js'
 import { analyzeDocuments, profileForKind, type AnalyzeContext } from '../doc-import/analyze.js'
-import { commitDocuments } from '../doc-import/commit.js'
+import { commitDocuments, userIdOf } from '../doc-import/commit.js'
+import type { ImportActor } from '../doc-import/target-access.js'
 import { applyDeliveredPrices } from '../doc-import/persist-movement.js'
 import { judgeStored, storedComparedWithTotal } from '../doc-import/arithmetic.js'
 import { parseSpreadsheet } from '../doc-import/xlsx.js'
@@ -488,12 +489,14 @@ function stampSuperseded(orgId: string, userId: string, doc: any, result: any) {
 }
 
 /** Commit the stored analysis via the engine (book stock / issue doc), stamp the DocFile. */
-export async function commitDocFile(orgId: string, userId: string, docFileId: string, opts: { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean } = {}) {
+/** `by`: `commitDocuments`'. */
+export async function commitDocFile(orgId: string, by: string | ImportActor, docFileId: string, opts: { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean } = {}) {
   const doc = await DocFile.findOne({ orgId, _id: docFileId })
   if (!doc) throw new Error('DocFile not found')
   const a: any = doc.analysis
   if (!a?.mapped) throw new Error('Analyze the document first')
-  const [result] = await commitDocuments(orgId, userId, a.target, [commitItemFor(doc, opts)])
+  const userId = userIdOf(by)
+  const [result] = await commitDocuments(orgId, by, a.target, [commitItemFor(doc, opts)])
   if (result?.ok) await DocFile.bulkWrite([stampCommitted(orgId, userId, doc, result)])
   else if (result?.duplicate) await DocFile.bulkWrite([stampSuperseded(orgId, userId, doc, result)])
   return result
@@ -532,10 +535,11 @@ export async function ocrDocFilesBatch(
  * when two documents touch the same product. DocFile stamps land in ONE bulkWrite.
  */
 export async function commitDocFilesBatch(
-  orgId: string, userId: string, docFileIds: string[],
+  orgId: string, by: string | ImportActor, docFileIds: string[],
   opts: { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean } = {},
   onProgress?: (done: number, total: number, label: string) => void,
 ) {
+  const userId = userIdOf(by)
   const docs: any[] = await DocFile.find({ orgId, _id: { $in: docFileIds } })
   const byId = new Map(docs.map((d) => [String(d._id), d]))
   const total = docFileIds.length
@@ -573,10 +577,10 @@ export async function commitDocFilesBatch(
         continue
       }
       if (!a?.mapped) { results.push({ docFileId: String(id), docNumber: doc.docNumber, ok: false, error: 'Analyze the document first' }); continue }
-      const [result] = await commitDocuments(orgId, userId, a.target, [commitItemFor(doc, opts)])
+      const [result] = await commitDocuments(orgId, by, a.target, [commitItemFor(doc, opts)])
       if (result?.ok) bulk.push(stampCommitted(orgId, userId, doc, result))
       else if (result?.duplicate) bulk.push(stampSuperseded(orgId, userId, doc, result))
-      results.push({ docFileId: String(id), docNumber: doc.docNumber, ok: !!result?.ok, duplicate: !!result?.duplicate, id: result?.id, number: result?.number, issuedNumber: result?.issuedNumber, stockSource: result?.stockSource, error: result?.error })
+      results.push({ docFileId: String(id), docNumber: doc.docNumber, ok: !!result?.ok, duplicate: !!result?.duplicate, id: result?.id, number: result?.number, issuedNumber: result?.issuedNumber, stockSource: result?.stockSource, ...(result?.refused ? { code: result.code, refused: result.refused, reference: result.reference, capabilities: result.capabilities } : {}), error: result?.error })
     } catch (e: any) {
       results.push({ docFileId: String(id), docNumber: doc?.docNumber, ok: false, error: String(e?.message || e) })
     } finally {

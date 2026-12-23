@@ -34,7 +34,7 @@ import { confirmMovement } from 'services/biz/warehouse.service'
 import { getRepos } from 'services/context'
 import { movementWarehouseRefusal } from 'config/movement-warehouses'
 import { movementExternalSides } from 'services/biz/external-warehouses'
-import { targetRefusal } from 'services/biz/doc-import/target-access'
+import { documentRefusal, mayRead, targetRefusal } from 'services/biz/doc-import/target-access'
 import type { ImportTarget } from 'services/biz/doc-import/types'
 import { containedJoin, stampedUploadPath } from 'services/biz/files/safe-path'
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -278,7 +278,7 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
         try {
           const results = await commitDocuments(
             orgId,
-            user.id,
+            user,
             target,
             items,
             (done, total, label) => updateProgress(task.id, total ? Math.round((done / total) * 100) : 100, label),
@@ -349,6 +349,17 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
             const m = await confirmMovement(id)
             results.push({ id, ok: true, invoiceNumber: (m as any)?.movementNumber, status: (m as any)?.status })
           } else {
+            // #1551: an id names any draft, so the draft says which right issuing it takes.
+            const draft = await getRepos().invoices.findOne({ id, orgId })
+            if (draft && !mayRead(user, draft)) {
+              results.push({ id, ok: false, error: 'not found' })
+              continue
+            }
+            const refusedDraft = draft && documentRefusal(user, target, { ...draft, reference: draft.reference || draft.invoiceNumber })
+            if (refusedDraft) {
+              results.push({ id, ok: false, ...refusedDraft })
+              continue
+            }
             results.push({ id, ...(await convertDraftInvoice(orgId, id, user.id, { adjustStock: body.adjustStock !== false })) })
           }
         } catch (e: any) {

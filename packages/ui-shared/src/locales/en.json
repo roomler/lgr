@@ -5146,6 +5146,17 @@
       "superseded": "replaced",
       "error": "error"
     },
+    "refused": {
+      "sales_invoice": "a sales document, which your role may not import",
+      "cash_sale": "a cash sale, which your role may not import",
+      "bill": "a purchase, which your role may not import",
+      "movement": "a stock document, which your role may not import",
+      "quote": "a proforma or an offer, which your role may not import",
+      "storno": "a storno, which your role may not import",
+      "order": "the document is linked to an order, and orders are not part of your role",
+      "stock_note": "the document is linked to a stock note, which only a role that makes sales documents may do",
+      "unreadable": "the import cannot read what this document is: analyze it again"
+    },
     "warn": {
       "isSale": "This document is a sale, but purchases are imported here.",
       "isPurchase": "This document is a purchase, but sales are imported here.",

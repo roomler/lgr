@@ -211,7 +211,7 @@ import DocArithmetic from 'ui-shared/components/doc-import/DocArithmetic.vue'
 import DocLinePrice from 'ui-shared/components/doc-import/DocLinePrice.vue'
 import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
 import { documentPrice, isStockDocument, readFromHint, scanWithoutTotal, shownWarnings, storedPrice } from 'ui-shared/composables/useDocImport'
-import { kindText, warningText } from 'ui-shared/composables/docWarningText'
+import { kindText, refusedText, warningText } from 'ui-shared/composables/docWarningText'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
 import { useAppStore } from '../store/app.store'
 
@@ -334,7 +334,7 @@ async function commit(item: any) {
   item._busy = true
   try {
     const data = await runJob(`${appStore.orgUrl()}/files/${item.docFileId}/commit`)
-    if (data && data.ok === false) { showError(data.error || t('common.operationFailed')); return }
+    if (data && data.ok === false) { showError(refusedText(data, t) || t('common.operationFailed')); return }
     item.status = 'committed'
     analysisDialog.value = false
     showSuccess(t('files.committed', { n: data.issuedNumber || data.number || data.id }))

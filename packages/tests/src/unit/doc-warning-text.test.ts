@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'fs'
 import { join, resolve } from 'path'
-import { KIND_KEYS, STATE_KEYS, WARNING_KEYS, kindText, warningKey, warningText } from 'ui-shared/composables/docWarningText'
+import { KIND_KEYS, REFUSED_KEYS, STATE_KEYS, WARNING_KEYS, kindText, refusedText, warningKey, warningText } from 'ui-shared/composables/docWarningText'
 import { shownWarnings } from 'ui-shared/composables/useDocImport'
 import { withoutStockFigures } from 'services/biz/doc-import/cost-view'
 import { tillOverlapWarning } from 'services/biz/doc-import/till-overlap'
@@ -67,7 +67,15 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
       expect(Object.keys(own.warn).sort()).toEqual([...WARNING_KEYS].sort())
       expect(Object.keys(own.kind).sort()).toEqual([...KIND_KEYS].sort())
       expect(Object.keys(own.state).sort()).toEqual([...STATE_KEYS].sort())
+      expect(Object.keys(own.refused).sort()).toEqual([...REFUSED_KEYS].sort())
       for (const [k, s] of Object.entries<string>({ ...own.warn, ...own.arithmetic })) expect({ l, k, holes: holes(s) }).toEqual({ l, k, holes: holes({ ...en.warn, ...en.arithmetic }[k]) })
     }
+  })
+
+  it('#1551: a refused document is said in the reader\'s language under its number, any other answer as it came', () => {
+    const t = (k: string) => `<${k}>`
+    expect(refusedText({ refused: 'bill', reference: '42', error: 'English' }, t)).toBe('42: <docImport.refused.bill>')
+    expect(refusedText({ refused: 'order' }, t)).toBe('<docImport.refused.order>')
+    expect(refusedText({ error: 'already issued' }, t)).toBe('already issued')
   })
 })

@@ -30,6 +30,10 @@ import { targetForDocType } from './doc-pipeline.service.js'
  *
  * Asked BEFORE the job starts, so a refusal is a 403 and not a job that fails, and all or nothing:
  * one document the caller may not book refuses the batch.
+ *
+ * ⚠ The target is the page's, not the document's: every invoice of the store is analyzed as `sales_invoice`, a
+ * supplier's too. What the document itself is (`mapped.type`, `mapped.direction`) is asked per document as it is
+ * committed (`target-access#itemRefusal`, #1551), where one refused leaves the others booked.
  */
 
 export type BooksAction =

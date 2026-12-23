@@ -69,3 +69,11 @@ const STATES = ['uploaded', 'extracted', 'analyzed', 'committed', 'superseded', 
 export const kindText = (kind: string | null | undefined, t: (key: string) => string): string => (kind && KINDS.includes(kind) ? t(`docImport.kind.${kind}`) : kind ?? '')
 export const stateText = (state: string | null | undefined, t: (key: string) => string): string => (state && STATES.includes(state) ? t(`docImport.state.${state}`) : state ?? '')
 export const KIND_KEYS = KINDS, STATE_KEYS = STATES
+
+/** #1551: why an import refused one document, by what the role may not import (`doc-import/target-access#RefusedPart`). */
+const REFUSED = ['sales_invoice', 'cash_sale', 'bill', 'movement', 'quote', 'storno', 'order', 'stock_note', 'unreadable']
+export const REFUSED_KEYS = REFUSED
+
+/** An import's answer for one document: the refusal in the reader's language under the document's number, else its own text. */
+export const refusedText = (r: { refused?: string; reference?: string; error?: string }, t: (key: string) => string): string =>
+  r.refused && REFUSED.includes(r.refused) ? `${r.reference ? `${r.reference}: ` : ''}${t(`docImport.refused.${r.refused}`)}` : r.error ?? ''
