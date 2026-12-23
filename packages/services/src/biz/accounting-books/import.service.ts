@@ -20,6 +20,7 @@
  * the opening included. Every org keeps the whole chart and the whole analytic tree, and a store makes
  * a partner's Contact only when one of its own entries names the partner.
  */
+import { balanceProblem, baseTotals, settledDifference, settleRounding } from '../journal-balance.js'
 import { mongoose } from 'db/connection'
 import { hasRepresentative } from 'config/contact-representative'
 import {
@@ -49,7 +50,6 @@ import {
   accountShapeOf,
   analyticRootDef,
   ancestorsOfPath,
-  baseAmount,
   chartJunkReason,
   docTypeDef,
   exchangeRateOf,
@@ -58,7 +58,8 @@ import {
   nameOfPath,
   rootOfPath,
 } from './registry.js'
-import { importHashOf, pathsOf, planMonth, settlesOfOperation, sha256, type PlannedEntry } from './journal-plan.js'
+import { OPENING_BOUND, lineOn, openingHash, openingLines, signedOpening, type AnalyticMap, type LineContext } from './opening-lines.js'
+import { importHashOf, pathsOf, planMonth, settlesOfOperation, type PlannedEntry } from './journal-plan.js'
 import { ContactIndex } from './contact-match.js'
 import { isImportedAsset, syncFixedAssetRegister } from './fixed-asset-register.js'
 import type {
@@ -70,9 +71,7 @@ import type {
   ImportDocument,
   JournalAnswer,
   JournalBody,
-  LedgerCurrency,
   MonthDiff,
-  OpeningAnalyticLine,
   OpeningAnswer,
   OpeningBody,
   SplitRole,
@@ -182,13 +181,6 @@ export async function importChart(orgId: string, body: ChartBody, by: Importer):
 
 // ── The analytics (§5.2) ────────────────────────────────────────────────────────────────────────
 
-interface StoredAnalytic {
-  id: mongoose.Types.ObjectId
-  contactId?: string
-  unit?: string
-}
-
-type AnalyticMap = Map<string, StoredAnalytic>
 
 async function storedAnalytics(orgId: string): Promise<AnalyticMap> {
   const rows: any[] = await AccountingAnalytic.find({ orgId }, { path: 1, contactId: 1, unit: 1 }).lean()
@@ -527,30 +519,6 @@ async function accountIdsOf(orgId: string, codes: Iterable<string>, dryRun: bool
   return { ids, unknownAccounts }
 }
 
-interface LineContext {
-  currency: LedgerCurrency
-  branchOrgId: mongoose.Types.ObjectId
-  analytics: AnalyticMap
-}
-
-function lineOn(ctx: LineContext, side: 'debit' | 'credit', accountId: mongoose.Types.ObjectId, amount: number, path?: string): IJournalEntryLine {
-  const analytic = path ? ctx.analytics.get(path) : undefined
-  const base = baseAmount(amount, ctx.currency)
-  return {
-    accountId: accountId as any,
-    side,
-    debit: side === 'debit' ? amount : 0,
-    credit: side === 'credit' ? amount : 0,
-    currency: ctx.currency,
-    exchangeRate: exchangeRateOf(ctx.currency),
-    baseDebit: side === 'debit' ? base : 0,
-    baseCredit: side === 'credit' ? base : 0,
-    branchOrgId: ctx.branchOrgId as any,
-    ...(analytic ? { analyticId: analytic.id as any } : {}),
-    ...(analytic?.contactId ? { contactId: oid(analytic.contactId) as any } : {}),
-  }
-}
-
 function linesOf(doc: ImportDocument, accounts: Map<string, mongoose.Types.ObjectId>, ctx: LineContext): IJournalEntryLine[] {
   const lines: IJournalEntryLine[] = []
   doc.ops.forEach((op, i) => {
@@ -575,15 +543,6 @@ function linesOf(doc: ImportDocument, accounts: Map<string, mongoose.Types.Objec
   return lines
 }
 
-const round2 = (n: number) => Math.round(n * 100) / 100 || 0
-
-function totalsOf(lines: readonly IJournalEntryLine[]) {
-  return {
-    totalDebit: round2(lines.reduce((sum, l) => sum + l.baseDebit, 0)),
-    totalCredit: round2(lines.reduce((sum, l) => sum + l.baseCredit, 0)),
-  }
-}
-
 /** The two sides as booked. Each operation is on both, so this holds by construction, and is counted. */
 const entryBalances = (doc: ImportDocument, lines: readonly IJournalEntryLine[]) =>
   lines.length === doc.ops.length * 2
@@ -591,51 +550,6 @@ const entryBalances = (doc: ImportDocument, lines: readonly IJournalEntryLine[])
   && Math.abs(lines.reduce((sum, l) => sum + l.baseDebit - l.baseCredit, 0)) < 0.005
 
 // ── The opening (§5.3) ──────────────────────────────────────────────────────────────────────────
-
-const signedOpening = (l: { debit: number; credit: number }) => l.debit - l.credit
-
-/**
- * One entry a year, with a line per account and analytic.
- *
- * ⚠ PlusMinus's analytic balances have no account (they are per root), so the caller says which
- * account each row is on. A row may hold more than that account: КЛИЕНТИ is on 411 and 412 at once.
- * So the analytic lines are what they are, and what they leave of an account's balance goes on the
- * account with no analytic: the account's balance, and each analytic's, are both the file's.
- */
-function openingLines(body: OpeningBody, accounts: Map<string, mongoose.Types.ObjectId>, ctx: LineContext) {
-  const lines: IJournalEntryLine[] = []
-  const analyticNet = new Map<string, number>()
-
-  for (const row of body.analytics ?? []) {
-    analyticNet.set(row.code, (analyticNet.get(row.code) ?? 0) + signedOpening(row))
-    lines.push(openingLine(row, accounts, ctx))
-  }
-
-  const accountsWithRemainder: string[] = []
-  const balance = new Map(body.accounts.map(a => [a.code, signedOpening(a)]))
-  for (const code of new Set([...balance.keys(), ...analyticNet.keys()])) {
-    const hadAnalytics = analyticNet.has(code)
-    const rest = (balance.get(code) ?? 0) - (analyticNet.get(code) ?? 0)
-    if (Math.abs(rest) < 0.005) continue
-    if (hadAnalytics) accountsWithRemainder.push(code)
-    lines.push(lineOn(ctx, rest > 0 ? 'debit' : 'credit', accounts.get(code)!, Math.abs(rest)))
-  }
-  return { lines, accountsWithRemainder: accountsWithRemainder.sort() }
-}
-
-function openingLine(row: OpeningAnalyticLine, accounts: Map<string, mongoose.Types.ObjectId>, ctx: LineContext): IJournalEntryLine {
-  // Sided by the net, as every row of the file is: an analytic's balance sits on one side.
-  const net = signedOpening(row)
-  const side = net < 0 ? 'credit' : 'debit'
-  const line = lineOn(ctx, side, accounts.get(row.code)!, Math.abs(net), row.path)
-  if (row.quantity) {
-    // A quantity is added on the debit and taken on the credit: the sign keeps goods on hand on hand.
-    line.quantity = side === 'credit' ? -row.quantity : row.quantity
-    const unit = ctx.analytics.get(row.path)?.unit
-    if (unit) line.unit = unit
-  }
-  return line
-}
 
 export async function importOpening(orgId: string, body: OpeningBody, by: Importer): Promise<OpeningAnswer> {
   const org = await booksOrg(orgId, body.eik)
@@ -653,8 +567,17 @@ export async function importOpening(orgId: string, body: OpeningBody, by: Import
   }
 
   const { ids: accounts, unknownAccounts } = await accountIdsOf(org.id, [...body.accounts.map(a => a.code), ...(body.analytics ?? []).map(a => a.code)], dryRun)
-  const period = await periodOfMonth(org.id, `${body.year}-01`, dryRun)
   const analytics = await storedAnalytics(org.id)
+  // #1535: asked before the first write (the period, the analytics and their partners), so a refused opening leaves nothing
+  // behind. An opening stored before the rule and unchanged is not written again, so it is not refused for it.
+  if (!dryRun) {
+    const read = openingLines(body, accounts, { currency, branchOrgId: oid(org.id), analytics }).lines
+    const problem = balanceProblem(settleRounding(read, { bound: OPENING_BOUND }))
+    if (problem && (await importOpening(orgId, { ...body, dryRun: true }, by)).outcome !== 'unchanged') {
+      throw new BooksImportError(422, 'opening_unbalanced', `The opening of ${body.year} does not balance. ${problem} Nothing was imported: read the file again, an account is missing or misread.`)
+    }
+  }
+  const period = await periodOfMonth(org.id, `${body.year}-01`, dryRun)
   const items = new Map<string, AnalyticItem | undefined>((body.analytics ?? []).map(a => [a.path, undefined]))
   const created = await ensureAnalytics(org.id, items, analytics, dryRun, org.split ? { create: true, split: true } : OWN_BOOKS)
 
@@ -665,8 +588,14 @@ export async function importOpening(orgId: string, body: OpeningBody, by: Import
   const existing: any = await JournalEntry.findOne({ orgId: org.id, importKey }, { importHash: 1 }).lean()
   const outcome = !existing ? 'new' : existing.importHash === importHash ? 'unchanged' : 'changed'
 
+  // #1535: every balance is rounded to the cent, so the file can be a cent apart: it goes onto the largest line. The hash is
+  // of the lines as read, so a stored opening is not written again for it. Past a cent the file is short of an account.
+  const booked = settleRounding(lines, { bound: OPENING_BOUND })
+  const problem = balanceProblem(booked)
   if (!dryRun && outcome !== 'unchanged') {
-    const fields = { date: dayOf(iso), docDate: dayOf(iso), fiscalPeriodId: oid(period.id), lines, ...totalsOf(lines), importHash, importBatchId: new mongoose.Types.ObjectId() }
+    const settled = settledDifference(lines, booked)
+    if (settled) logger.info({ orgId: org.id, year: body.year, ...settled, bound: OPENING_BOUND }, 'Books opening: a rounding difference settled onto its largest line')
+    const fields = { date: dayOf(iso), docDate: dayOf(iso), fiscalPeriodId: oid(period.id), lines: booked, ...baseTotals(booked), importHash, importBatchId: new mongoose.Types.ObjectId() }
     if (existing) {
       await JournalEntry.updateOne({ _id: existing._id, orgId: org.id }, { $set: fields })
     } else {
@@ -691,7 +620,7 @@ export async function importOpening(orgId: string, body: OpeningBody, by: Import
     await audit(org.id, by, `opening ${body.year}`, { outcome, lines: lines.length })
   }
 
-  const balanced = Math.abs(lines.reduce((sum, l) => sum + l.debit - l.credit, 0)) < 0.015
+  const balanced = !problem
   return {
     dryRun,
     year: body.year,
@@ -707,9 +636,6 @@ export async function importOpening(orgId: string, body: OpeningBody, by: Import
     ...(org.split ? { split: { role: org.split.role } } : {}),
   }
 }
-
-const openingHash = (lines: readonly IJournalEntryLine[]) =>
-  sha256(JSON.stringify(lines.map(l => [String(l.accountId), l.side, l.debit, l.credit, String(l.analyticId ?? ''), String(l.contactId ?? ''), l.quantity])))
 
 /** §5.3: this opening against the previous year's closing, per account, at the rate where it changed. */
 async function openingContinuity(orgId: string, body: OpeningBody): Promise<OpeningAnswer['continuity']> {
@@ -850,9 +776,16 @@ export async function importJournalMonth(orgId: string, body: JournalBody, by: I
   const plans = org.split ? month.filter(p => p.ownerOrgId === org.id) : month
   const codes = plans.flatMap(p => p.doc.ops.flatMap(op => [op.d, op.k]))
   const { ids: accounts, unknownAccounts } = await accountIdsOf(org.id, codes, dryRun)
+  const analytics = await storedAnalytics(org.id)
+  // #1535: before the first write, as the opening: a refused month leaves no period and no analytics behind.
+  if (!dryRun) {
+    for (const plan of plans) {
+      const lines = linesOf(plan.doc, accounts, { currency: ledgerCurrencyOn(plan.doc.date), branchOrgId: oid(plan.branchOrgId ?? org.id), analytics })
+      if (!entryBalances(plan.doc, lines)) throw new BooksImportError(422, 'entry_unbalanced', `${plan.description}: ${balanceProblem(lines) ?? 'an operation has one side only.'} Nothing of ${body.month} was imported.`)
+    }
+  }
   const period = await periodOfMonth(org.id, body.month, dryRun)
 
-  const analytics = await storedAnalytics(org.id)
   const seen = new Map<string, AnalyticItem | undefined>()
   for (const { doc } of plans) for (const op of doc.ops) for (const path of pathsOf(op)) seen.set(path, undefined)
   for (const plan of plans) { const path = headerPartnerOf(plan); if (path) seen.set(path, undefined) } // FR-25a
@@ -916,7 +849,7 @@ export async function importJournalMonth(orgId: string, body: JournalBody, by: I
       fiscalPeriodId: period.id ? oid(period.id) : undefined,
       description: plan.description,
       lines,
-      ...totalsOf(lines),
+      ...baseTotals(lines),
       reference: doc.docType ? [doc.docType, doc.docNumber].filter(Boolean).join(' ') : undefined,
       docType: doc.docType,
       docNumber: doc.docNumber,

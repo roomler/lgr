@@ -6,7 +6,8 @@
  * against an open form. Because analysis is side-effect-free (bar contact creation, which
  * is opt-in), a user can analyse a folder, look at what it would do, and walk away.
  */
-import { detectDocKind, detectNoteType, isMovementKind } from './detect.js'
+import { comparedWithTotal, judgeInvoice, judgeStockNote } from './arithmetic.js'
+import { detectDocKind, detectNoteType, isMovementKind, MAX_TEXT } from './detect.js'
 import { findDuplicateCashSale, findDuplicateInvoice, findDuplicateMovement } from './dedupe.js'
 import { mapInvoiceExtraction } from './map-invoice.js'
 import { mapCashSaleExport } from './map-cash-sale.js'
@@ -151,6 +152,7 @@ async function analyzeCashRegister(
     ...base,
     docKind: 'cash_register',
     direction: 'outgoing',
+    arithmetic: judgeInvoice(mapped),
     duplicate: duplicate || undefined,
     mapped,
     diagnostics: { perLine, warnings },
@@ -196,6 +198,8 @@ async function analyzeStockDocument(
   return {
     ...base,
     validation: draft.validation,
+    arithmetic: judgeStockNote(draft, item.text),
+    summed: comparedWithTotal(draft, true),
     duplicate: duplicate || undefined,
     // The first movement carries the document; a correction's negative half rides along.
     mapped: movements[0],
@@ -336,6 +340,8 @@ async function analyzeOne(
     direction: mapped.direction,
     uncertain: result.uncertain,
     validation: draft.validation,
+    arithmetic: judgeInvoice(mapped, draft, rawText),
+    summed: comparedWithTotal(draft),
     duplicate: duplicate || undefined,
     mapped,
     diagnostics: {
@@ -363,7 +369,7 @@ export async function analyzeDocuments(
   for (let i = 0; i < items.length; i++) {
     await onProgress?.(i, items.length, `Analyzing ${items[i].filename || items[i].fileId} (${i + 1}/${items.length})`)
     try {
-      out.push(await analyzeOne(orgId, target, items[i], context, options))
+      out.push(await analyzeOne(orgId, target, { ...items[i], ...(items[i].text ? { text: items[i].text!.slice(0, MAX_TEXT) } : {}) }, context, options))
     } catch (e: any) {
       out.push({
         fileId: items[i].fileId,

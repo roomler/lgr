@@ -35,6 +35,7 @@ mod sysproxy;
 mod trust;
 mod update;
 mod install;
+mod reopen;
 mod rollback;
 mod validate;
 mod wake;
@@ -306,6 +307,8 @@ fn shell_ready(app: AppHandle, route: Option<String>) {
     // and its verdict follows once `started` is acknowledged (the protocol's section 6).
     update::change_turn(&app, |t| t.at_ui(&running));
     update::say_now();
+    // #1526: from here on this version keeps its own window's word (`keep_window`).
+    UI_UP.store(true, std::sync::atomic::Ordering::SeqCst);
 
     // lgr#999 — and the installer it was installed from is the way back from now on.
     // ⚠ B56: once a run. A version fetched and kept while this one runs is its candidate too, and a
@@ -336,6 +339,41 @@ fn shell_ready(app: AppHandle, route: Option<String>) {
             "update: {running}'s installer could not be kept as the way back ({e}); the next update fetches it from the hub"
         )),
     }
+}
+
+/// #1526: this start reached its UI. Before it nothing is kept of the window, so a version that
+/// crash-loops leaves the word of the version before it (`reopen::hand_back`).
+static UI_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// #1526: keep whether the app's window is open, for the start an update makes (`reopen.rs`).
+/// ⚠ Not while an installer or a restart ends this process: its windows close on the way.
+/// ⚠ One writer at a time, and never "open" once the app is told to stop: the reporter may have looked
+/// at `stop` right before a quit set it, and its word would land after the quit's.
+fn keep_window(app: &AppHandle, open: bool) {
+    use std::sync::atomic::Ordering::SeqCst;
+    static KEEPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = KEEPING.lock().unwrap_or_else(|e| e.into_inner());
+    if open && app.state::<AppState>().stop.load(SeqCst) {
+        return;
+    }
+    if !UI_UP.load(SeqCst) || RESTARTING.load(SeqCst) {
+        return;
+    }
+    let Ok(dir) = paths::local_dir(app) else { return };
+    let shown = reopen::Shown { version: app.package_info().version.to_string(), server: settings::load(app).server_url, open };
+    if let Err(e) = reopen::keep(&reopen::path_in(&dir), &shown) {
+        static NOT_KEPT: update::Once = update::Once::new();
+        if NOT_KEPT.first(&e) {
+            app.state::<AppState>().logger.warn(&format!("lgr-web: whether it is open is not kept ({e}); an update may leave the till on the overview"));
+        }
+    }
+}
+
+/// #1526: whether an update brought this start about on a till that showed the app.
+fn shown_before_update(app: &AppHandle, server_url: &str) -> bool {
+    let Ok(dir) = paths::local_dir(app) else { return false };
+    let kept = reopen::read(&reopen::path_in(&dir));
+    stored_registered() && reopen::after_update(kept.as_ref(), &app.package_info().version.to_string(), server_url)
 }
 
 /// What view the front end should show on start (a `--view=` argument or a tray item).
@@ -530,11 +568,22 @@ fn update_notice() -> Option<String> {
     update::NOTICE.shown()
 }
 
+/// #1526: the moment (Unix seconds) the till stops counting as in use, while an install waits for it.
+fn busy_wait(app: &AppHandle) -> Option<i64> {
+    let st = app.state::<AppState>();
+    st.pending.request()?;
+    Some(update::now_unix() + st.bridge.busy_secs_left()?)
+}
+
 /// B56 (#1287): what every report carries for the turn: its number (row 93, kept across starts), the
 /// till's window (row 40), the first word of the turn kept, and since when a fetched version waits.
 fn report_extras(app: &AppHandle) -> update::ReportExtras {
     let promised = app.state::<AppState>().pending.request().map(|r| r.version);
-    update::change_turn(app, |t| t.report(presence::window_word(), promised.as_deref()))
+    // #1526: until when the till's printer keeps a fetched version waiting goes with the wait, if there is one.
+    let busy_secs = app.state::<AppState>().bridge.busy_secs_left();
+    let mut extras = update::change_turn(app, |t| t.report(presence::window_word(), promised.as_deref()));
+    extras.update_wait = extras.update_wait.map(|w| update::UpdateWait { busy_secs, ..w });
+    extras
 }
 
 /// B56: the hub's answer to the word a report carried. A word is forgotten only when the hub
@@ -672,8 +721,17 @@ fn start_turn_reporter(app: &AppHandle) {
     let stop = app.state::<AppState>().stop.clone();
     std::thread::spawn(move || {
         let mut said: Option<std::time::Instant> = None;
+        let mut told_busy: Option<i64> = None;
         while !stop.load(std::sync::atomic::Ordering::SeqCst) {
-            let window_moved = presence::set_window(handle.get_webview_window(web::WEB_LABEL).is_some());
+            let open = handle.get_webview_window(web::WEB_LABEL).is_some();
+            let window_moved = presence::set_window(open);
+            // ⚠ Not once the app is told to stop: a quit keeps "closed" itself.
+            if !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                keep_window(&handle, open);
+            }
+            // #1526 (3): the hub is told until when the till counts as in use, for the Desktops page.
+            let busy = busy_wait(&handle);
+            let busy_moved = update::busy_moved(told_busy, busy);
             let kept = update::change_turn(&handle, |t| t.held.is_some());
             let now = update::take_say_now();
             // ⚠ Not while the turn is in hand (a question, the notice, `installing`): a `confirmed`
@@ -685,10 +743,11 @@ fn start_turn_reporter(app: &AppHandle) {
             if due {
                 said = Some(std::time::Instant::now());
             }
-            if stored_registered() && (window_moved || word) {
+            if stored_registered() && (window_moved || word || busy_moved) {
                 let url = settings::load(&handle).server_url;
                 let version = handle.package_info().version.to_string();
                 let extras = report_extras(&handle);
+                told_busy = busy;
                 let word = extras.turn.clone();
                 match enroll::report_self_with(&url, &version, &bridge::visible_ports(), None, &extras) {
                     Ok(reported) => heard_word(&handle, word.as_ref(), reported.turn.as_ref()),
@@ -1444,6 +1503,7 @@ fn build_status(app: &AppHandle) -> status::Status {
             // lgr#976 — what the shell promised and has not done yet, or the last promise it withdrew.
             request: app.state::<AppState>().pending.request(),
             withdrawn: app.state::<AppState>().pending.withdrawn(),
+            busy_secs: app.state::<AppState>().bridge.busy_secs_left(),
         },
         assignment: reg_status.assignment,
         server_pin: status_pin(&s.server_url, None),
@@ -2063,6 +2123,10 @@ fn prepare_exit(app: &AppHandle) {
 
 fn quit(app: &AppHandle) {
     prepare_exit(app);
+    // #1526: a person closed the app; an update made while it is shut opens no window. ⚠ After
+    // `prepare_exit`: its wait is up to 10 s with the window still open, and until it sets `stop` the
+    // reporter keeps "open" again.
+    keep_window(app, false);
     app.state::<AppState>().logger.info("quitting");
     app.exit(0);
 }
@@ -2281,7 +2345,16 @@ fn main() {
             // it. ⚠ Only when the setting is on AND no `--view=` or deep link already decided
             // where this launch should land: a person who opened Settings from the tray must
             // not have the cloud app thrown over the top of it.
-            if settings::load(&handle).open_lgr_on_launch && requested_view.is_none() {
+            //
+            // #1526: and after an update on a till that showed the app when it began, whatever the
+            // setting. ⚠ `--view=` does not stop that one: the installer starts the new version with
+            // the arguments of the old one (`install::nsis_args`), so it is no person's word there.
+            let at_start = settings::load(&handle);
+            let reopened = shown_before_update(&handle, &at_start.server_url);
+            if reopened {
+                handle.state::<AppState>().logger.info("lgr-web: it was open when the update began; opening it again");
+            }
+            if reopened || (at_start.open_lgr_on_launch && requested_view.is_none()) {
                 // Direct, not threaded: `setup` runs before the event loop starts (see the tray
                 // handler), and this is the path that has always worked.
                 if let Err(e) = open_lgr_blocking(&handle) {
@@ -2644,6 +2717,8 @@ fn start_guard_inner() {
                         "update: the installer of {fallback} is running (pid {pid}, {}); exiting for it",
                         rollback::INSTALLER_ARGS.join(" ")
                     ));
+                    // #1526: the version gone back to shows the app again, if it was shown when this one came.
+                    reopen::hand_back(&reopen::path_in(&dir), running);
                     std::process::exit(0);
                 }
                 Err(e) => {
@@ -2855,6 +2930,28 @@ mod tests {
     }
 
     /// FR-14.19, #328 — the whole rule, as roomler tests `should_self_unenroll`.
+    /// #1526: `reopen.rs` holds the rule; this holds where the shell asks it, in the source (no app here).
+    #[test]
+    fn a_start_an_update_made_opens_the_app_and_each_way_out_keeps_its_word() {
+        let src = include_str!("main.rs").replace("\r\n", "\n");
+        let body = |name: &str| {
+            let at = src.find(&format!("\nfn {name}(")).expect(name);
+            src[at..at + src[at..].find("\n}\n").expect(name)].to_string()
+        };
+        let main = body("main");
+        assert!(main.contains("if reopened || (at_start.open_lgr_on_launch && requested_view.is_none()) {\n                // Direct"), "the start opens it");
+        assert!(body("shown_before_update").contains("stored_registered() && reopen::after_update("), "never on a till with no pairing");
+        assert!(body("keep_window").contains("if !UI_UP.load(SeqCst) || RESTARTING.load(SeqCst) {\n        return;"), "an update's own closing is no word");
+        assert!(body("keep_window").contains("KEEPING.lock()") && body("keep_window").contains("if open && app.state::<AppState>().stop.load(SeqCst) {\n        return;"), "no 'open' after a quit's word");
+        let quit = body("quit");
+        let closed = quit.find("\n    keep_window(app, false);").expect("a person closed it");
+        assert!(quit.find("\n    prepare_exit(app);").is_some_and(|n| n < closed), "after the reporter is told to stop, or it keeps 'open' again");
+        assert!(body("start_turn_reporter").contains("keep_window(&handle, open);"));
+        let guard = body("start_guard_inner");
+        let hand = guard.find("reopen::hand_back(").expect("the crash loop's way back");
+        assert!(guard[hand..].find("std::process::exit(0)").is_some_and(|n| n < 120), "handed back right before it exits for the installer");
+    }
+
     #[test]
     fn an_ephemeral_desktop_leaves_only_on_a_real_shutdown() {
         // (ephemeral, registered, started, restarting) → unregister?

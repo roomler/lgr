@@ -93,6 +93,8 @@ export interface ShellStatus {
     request?: UpdateRequest | null
     /** lgr#976 — the last promise this run withdrew, and why. */
     withdrawn?: { version: string; reason: string; at: number } | null
+    /** #1526 — for how many seconds more the last fiscal command keeps the till in use. */
+    busySecs?: number | null
   }
   /** The desktop's assignment (C06/C07). `managed` means an admin set `startPath`. */
   assignment: { startPath: string | null; managed: boolean }
