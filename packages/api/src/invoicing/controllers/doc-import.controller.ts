@@ -269,8 +269,10 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
       const refused = targetRefusal(user, target)
       if (refused) return status(403, refused)
 
-      // #1321: a line's cost comes in only with a document of the past, and only from a role that sees costs.
-      const items = withLineCostsOf(body.items as CommitItem[], seesCosts(grantOf(user)))
+      // #1321: an invoice line's cost comes in only with a document of the past, and only from a role that sees costs.
+      // A stock document's `unitCost` is the price it books at, not such a figure: it stays (#1546).
+      const sent = body.items as CommitItem[]
+      const items = target === 'movement' ? sent : withLineCostsOf(sent, seesCosts(grantOf(user)))
       const task = await startJob(orgId, user.id, 'doc-import-commit', { target, count: body.items.length })
       void (async () => {
         try {
