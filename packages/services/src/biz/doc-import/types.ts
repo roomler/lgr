@@ -62,6 +62,8 @@ export interface DocumentExtraction {
   net_total?: number | null
   vat_total?: number | null
   gross_total?: number | null
+  /** A discount on the whole document, in percent, where its source states one (#1535). */
+  discount_percent?: number | null
   payment_terms?: string | null
   notes?: string | null
   // ── stock-note extras (absent on invoices) ──
@@ -112,6 +114,8 @@ export interface MappedInvoiceLine {
   warehouseId?: string
   /** Original OCR wording, round-tripped verbatim — feeds supplier alias learning. */
   sourceText?: string
+  /** #1530: the price the document prints, where `unitPrice` was derived from the line's value. For the review only. */
+  printedPrice?: number
   orderRef?: {
     orderId?: string
     groupId?: string
@@ -125,6 +129,11 @@ export interface MappedInvoiceLine {
 
 /** Form-shaped invoice mapping. Mirrors the invoicing `DocumentFormState` + `LineInput[]`. */
 export interface MappedInvoice {
+  /**
+   * #1535: the lines came to `amount` (without VAT) more than the document's net, and were reduced by `percent`, which the
+   * document does not state. A guess for a person to check: the document is not pre-selected for a commit.
+   */
+  guessedDiscount?: { percent: number; amount: number }
   type: string
   direction: 'outgoing' | 'incoming'
   contactId?: string
@@ -162,6 +171,8 @@ export interface MappedMovementLine {
   productName: string
   quantity: number
   unitCost: number
+  /** #1530: the price the document prints, for the review only. `unitCost` of a known product is OUR average cost. */
+  printedPrice?: number
   /** Staged product-master edits (goods receipts with price columns). */
   productUpdate?: Record<string, any>
   priceTiers?: Array<{ name: string; percent: number; finalPrice: number; manualOverride: boolean; contactIds?: string[]; tags?: string[] }>
@@ -235,6 +246,10 @@ export interface AnalyzedDoc {
   /** Direction/identity could not be established from the org's ЕИК — needs review. */
   uncertain?: boolean
   validation?: ValidationResult
+  /** #1530: the figures that do not add up (`arithmetic.ts`). Empty: they do. */
+  arithmetic?: import('./arithmetic.js').ArithmeticMismatch[]
+  /** #1530: its lines were compared with a total it prints. False: a scan of it has to be compared by a person. */
+  summed?: boolean
   duplicate?: DuplicateHit
   mapped?: MappedInvoice | MappedMovement
   /**

@@ -336,8 +336,8 @@ export const EXACT_WRITES: ReadonlyMap<string, AccessRule> = new Map([
   ['POST trade/pos/session/:id/device-report', self('devices.report, as the device page (pos.controller)', ['devices.report'])],
   ['POST doc-import/extract', any('doc-import.extract')],
   ['POST doc-import/analyze', self('PERMISSION_BY_TARGET: the write permission of the surface imported into')],
-  ['POST doc-import/commit', self('PERMISSION_BY_TARGET: the write permission of the surface imported into')],
-  ['POST doc-import/convert', self('PERMISSION_BY_TARGET: the write permission of the surface imported into')],
+  ['POST doc-import/commit', self('PERMISSION_BY_TARGET: the write permission of the surface imported into (targetRefusal), and per document what it is (itemRefusal)')],
+  ['POST doc-import/convert', self('PERMISSION_BY_TARGET: the write permission of the surface imported into (targetRefusal), and per document what it is (documentRefusal)')],
 
   // The Products page's Export (2026-12-10): a read sent as a POST, which `warehouse/product`'s writes would hold to
   // the product work. Each column's own figures are the controller's (`product-export.service`).

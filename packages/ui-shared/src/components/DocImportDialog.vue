@@ -101,8 +101,9 @@
                     size="small"
                   />
                   {{ e.filename }}
-                  <v-chip v-if="e.method" size="x-small" class="ml-2" :color="e.method === 'native' ? 'info' : 'warning'">
-                    {{ e.method }}
+                  <DocReadFrom v-if="e.method === 'tesseract'" from="scan" class="ml-2" />
+                  <v-chip v-else-if="e.method" size="x-small" class="ml-2" color="info">
+                    {{ e.method === 'native' ? $t('docImport.readFrom.native') : e.method }}
                   </v-chip>
                   <span v-if="e.error" class="text-error text-caption ml-2">{{ e.error }}</span>
                   <span v-else class="text-caption text-medium-emphasis ml-2">
@@ -241,7 +242,7 @@
                       {{ $t('docImport.duplicate') }}
                     </v-chip>
                     <v-chip
-                      v-else-if="item.doc.validation?.status === 'needs_review' || item.doc.diagnostics.warnings.length"
+                      v-else-if="needsReview(item.doc)"
                       size="x-small"
                       color="warning"
                       variant="tonal"
@@ -252,6 +253,7 @@
                     <v-chip v-else size="x-small" color="success" variant="tonal" prepend-icon="mdi-check">
                       {{ $t('docImport.ready') }}
                     </v-chip>
+                    <DocReadFrom :from="item.doc.readFrom" class="ml-1" />
                   </template>
                 </template>
                 <template #[`item.direction`]="{ item }">
@@ -268,8 +270,10 @@
                 <template #expanded-row="{ columns, item }">
                   <tr>
                     <td :colspan="columns.length" class="pa-3">
-                      <DocWarnings :doc="item.doc" />
-                      <LineReview :doc="item.doc" @pick="openPicker" />
+                      <div class="doc-review">
+                        <DocWarnings :doc="item.doc" />
+                        <LineReview :doc="item.doc" @pick="openPicker" />
+                      </div>
                     </td>
                   </tr>
                 </template>
@@ -309,7 +313,7 @@
                     <td class="text-body-2">{{ r.issuedNumber || r.number || '—' }}</td>
                     <td class="text-body-2">
                       <span v-if="r.ok && !r.error" class="text-success">{{ $t('docImport.ok') }}</span>
-                      <span v-else class="text-error">{{ r.error }}</span>
+                      <span v-else class="text-error">{{ refusedText(r, t) }}</span>
                     </td>
                   </tr>
                 </tbody>
@@ -368,10 +372,12 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from '../composables/useHttpClient'
-import { useDocImport, MAX_IMPORT_FILES, type AnalyzedDoc, type ImportTarget } from '../composables/useDocImport'
+import { expandedDocs, markScans, needsReview, preselectedDocs, useDocImport, MAX_IMPORT_FILES, type AnalyzedDoc, type ImportTarget } from '../composables/useDocImport'
+import { refusedText } from '../composables/docWarningText'
 import ProductPickerDialog from './ProductPickerDialog.vue'
 import DocWarnings from './doc-import/DocImportWarnings.vue'
 import LineReview from './doc-import/DocImportLines.vue'
+import DocReadFrom from './doc-import/DocReadFrom.vue'
 
 const props = withDefaults(defineProps<{
   modelValue: boolean
@@ -576,8 +582,11 @@ async function doAnalyze() {
       // The single-document flow must not invent a counterparty behind the user's back.
       { createMissingContact: props.mode === 'batch' },
     )
-    // Preselect everything that can be committed; duplicates and errors stay unchecked.
-    selectedIds.value = docs.filter(d => !d.error && !d.duplicate).map(d => d.fileId)
+    markScans(docs, extractedOk.value)
+    // Preselect everything that can be committed; duplicates, errors and a document whose figures do not
+    // add up stay unchecked. That one, and a scan, open with their lines in sight (#1530).
+    selectedIds.value = preselectedDocs(docs)
+    expanded.value = expandedDocs(docs)
     setAllFields(true)
   } catch {
     step.value = 1
@@ -712,5 +721,11 @@ watch(() => props.modelValue, (open) => {
 .text-mono :deep(textarea) {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
+}
+/* On a phone the list scrolls sideways; what is read before the import stays inside the screen. */
+@media (max-width: 599px) {
+  .doc-review {
+    max-width: calc(100vw - 150px);
+  }
 }
 </style>

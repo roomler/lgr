@@ -16,6 +16,7 @@ import { Order, Org } from 'db/models'
 import { amountInWordsLocale, upsertAmountInWords } from 'config/amount-in-words'
 import { normalizeUomBg } from '../uom.utils.js'
 import { clean, detectDirection, num } from './detect.js'
+import { documentDiscount, spreadDiscount, vatOfLines } from './document-discount.js'
 import { matchContact, matchLines, partyAddressEntry, type ContactMatch, type ProductMatch } from './matching.js'
 import { parseNoteReference } from './detect.js'
 import {
@@ -47,6 +48,8 @@ export interface MapInvoiceOptions {
    * what the commit writes (#484).
    */
   persistContacts?: boolean
+  /** Asked once the document says what it is, before a contact is matched, filled or made: a throw leaves nothing behind (#1551). */
+  refuse?: (doc: { type: string; direction: 'outgoing' | 'incoming'; reference?: string; orderId?: string }) => void
   /** Correlation tag written onto the draft (`ocr:<batchId>`). */
   batchId?: string
   /** Force the document type. Defaults to 'invoice'; cash-sale imports pass 'cash_sale'. */
@@ -103,6 +106,10 @@ function isoDay(d: Date): string {
   return d.toISOString().slice(0, 10)
 }
 
+/** The document's own price beside a derived one: the review shows what the paper says (#1530). */
+const asPrinted = (printed: unknown, price: number): { printedPrice?: number } =>
+  printed != null && num(printed) !== price ? { printedPrice: num(printed) } : {}
+
 export async function mapInvoiceExtraction(
   orgId: string,
   draft: DraftResult,
@@ -126,6 +133,8 @@ export async function mapInvoiceExtraction(
   const cpParsed = direction === 'outgoing' ? parsed.receiver : parsed.supplier
   if (!clean(counterparty?.address) && cpParsed.street) counterparty.address = cpParsed.street
   if (!clean(counterparty?.city) && cpParsed.city) counterparty.city = cpParsed.city
+
+  opts.refuse?.({ type, direction, reference: clean(ext.document_number) || undefined, orderId: opts.orderId })
 
   let contactRefused: string | undefined
   const persistContacts = opts.persistContacts !== false
@@ -188,21 +197,41 @@ export async function mapInvoiceExtraction(
   const lines: MappedInvoiceLine[] = []
   const perLine: LineDiagnostic[] = []
 
+  // #1535: a document without VAT, by its own figures, whose lines the reader left without a rate: they take 0 %, not 20.
+  const stated = (v: unknown) => (v != null ? num(v) : null)
+  const [docNet, docVat, docGross] = [stated(ext.net_total), stated(ext.vat_total), stated(ext.gross_total)]
+  const noVat = !docVat && docGross !== null && (docNet !== null ? Math.abs(docGross - docNet) < 0.005 : docVat === 0)
+  // The document's line value is NET, on the PDFs and in the PlusMinus API alike.
+  const figures = items.map(({ li }) => ({
+    quantity: num(li.quantity),
+    net: li.total != null ? num(li.total) : +(num(li.quantity) * num(li.unit_price)).toFixed(2),
+    rate: li.vat_rate != null ? num(li.vat_rate) : noVat ? 0 : 20,
+  }))
+  const discount = documentDiscount({ lines: figures, net: docNet, vat: noVat ? 0 : docVat, gross: docGross, percent: ext.discount_percent, text: rawText })
+  if (discount) {
+    const nets = spreadDiscount(figures, discount.percent, docNet ?? +(docGross! - docVat!).toFixed(2))
+    figures.forEach((f, i) => { f.net = nets[i]! })
+    // ⚠ A guessed one says VERIFY: the batch review does not pre-select the document (`doc-pipeline.service.ts`), and its
+    // spread lines add up, so nothing else would show a line read wrong.
+    warnings.push(discount.stated
+      ? `the document's discount of ${+discount.percent.toFixed(2)} % is spread over its lines`
+      : `The lines come to ${discount.gap.toFixed(2)} more than the total; read as a discount of ${discount.percent} %, which the document does not state: VERIFY before committing`)
+  }
+  const vats = discount ? vatOfLines(figures, noVat ? 0 : docVat) : figures.map(f => +((f.net * f.rate) / 100).toFixed(2))
+
   items.forEach(({ li, desc }, i) => {
     const match: ProductMatch | null = matches[i]
     const matchedBy = match?.matchedBy ?? null
     const qty = num(li.quantity)
     let price = num(li.unit_price)
-    const taxRate = li.vat_rate != null ? num(li.vat_rate) : 20
-    // The document's line value is NET, on the PDFs and in the PlusMinus API alike.
-    const net = li.total != null ? num(li.total) : +(qty * price).toFixed(2)
+    const { net, rate: taxRate } = figures[i]!
     // Legacy PDFs display the unit price rounded to 4 decimals but the line value is
     // exact (3000 × 0.0213 ≠ 64.00). Derive a price that reproduces it so
     // qty × unitPrice recomputations (form totals, payload) agree with the document.
-    if (li.total != null && qty > 0 && Math.abs(qty * price - net) > 0.001) {
+    if ((discount ? qty !== 0 : li.total != null && qty > 0) && Math.abs(qty * price - net) > 0.001) {
       price = +(net / qty).toFixed(6)
     }
-    const taxAmount = +((net * taxRate) / 100).toFixed(2)
+    const taxAmount = vats[i]!
     // ⚠ `lineTotal` is GROSS, as on every document LGR makes (#598): the net plus its VAT. It was the
     // net until migration 0023, and every reader takes it as gross. The net is `lineTotal − taxAmount`.
     const lineTotal = +(net + taxAmount).toFixed(2)
@@ -217,18 +246,20 @@ export async function mapInvoiceExtraction(
       // rounding residue so the parts' nets still sum to the document's line value.
       const parts = splitAcrossAllocations(orderLine, qty, opts.warehouseId)
       let remainingNet = net
+      let remainingTax = taxAmount
       parts.forEach((part, idx) => {
         const isLast = idx === parts.length - 1
         const partNet = isLast ? +remainingNet.toFixed(2) : +(part.quantity * price).toFixed(2)
         remainingNet -= partNet
-        const partTax = +((partNet * taxRate) / 100).toFixed(2)
+        const partTax = isLast ? +remainingTax.toFixed(2) : +((partNet * taxRate) / 100).toFixed(2)
+        remainingTax -= partTax
         lines.push({
           productId: match!.productId, description: displayDesc, quantity: part.quantity,
           unit, unitPrice: price, discount: 0, taxRate,
           taxAmount: partTax,
           lineTotal: +(partNet + partTax).toFixed(2),
           warehouseId: part.warehouseId,
-          sourceText: desc,
+          sourceText: desc, ...asPrinted(li.unit_price, price),
           orderRef: {
             groupId: String(orderGroup._id),
             lineId: String(orderLine._id),
@@ -246,7 +277,7 @@ export async function mapInvoiceExtraction(
         productId: match?.productId, description: displayDesc, quantity: qty,
         unit, unitPrice: price, discount: 0,
         taxRate, taxAmount, lineTotal, warehouseId: match ? opts.warehouseId : undefined,
-        sourceText: desc,
+        sourceText: desc, ...asPrinted(li.unit_price, price),
       })
       perLine.push({ sourceText: desc, matched: !!match, productId: match?.productId, matchedBy })
     }
@@ -288,6 +319,7 @@ export async function mapInvoiceExtraction(
     placeOfTransaction: parsePlaceOfTransaction(rawText),
     billingAddress,
     // #484: what the commit writes about the counterparty, when this mapping wrote nothing.
+    ...(discount && !discount.stated ? { guessedDiscount: { percent: discount.percent, amount: discount.gap } } : {}),
     ...(contact?.fill ? { contactFill: contact.fill } : {}),
     ...(willCreate && contactSuggestion ? { newContact: { type: contactType, ...contactSuggestion } } : {}),
     lines,
@@ -308,6 +340,7 @@ export async function mapInvoiceExtraction(
     for (const l of mapped.lines) {
       l.quantity = Math.abs(l.quantity)
       l.unitPrice = Math.abs(l.unitPrice)
+      if (l.printedPrice) l.printedPrice = Math.abs(l.printedPrice)
       l.taxAmount = Math.abs(l.taxAmount)
       l.lineTotal = Math.abs(l.lineTotal)
     }

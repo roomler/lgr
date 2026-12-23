@@ -36,6 +36,27 @@ Why each one exists, and what was built around it: [`docs/history/files.md`](../
 
 ## Document Import (2026-08-21)
 
+⚠ **Whether a document adds up is judged once, on the server** (`doc-import/arithmetic.ts`, #1530): each line,
+the net, the VAT, the total, from what the commit would book. A mismatch keeps the document out of the
+pre-selection and is named; it never stops a commit. Its allowances are what rounding alone can produce, and
+`unit/doc-import-arithmetic.test.ts` holds them on 3000 correct invoices: widen one only with a case there. The
+extraction has no field for a discount, a price with VAT or per hundred, transport or an advance: those come from the
+document's own text (`arithmetic-text.ts`), and only a number at its PLACE explains a line (under its heading, after
+its word, with its percent sign), never any number left on the row: the 10 of М10 hid misread prices. A document that
+charges no VAT keeps a flag of its own (`noVat`), because its lines are stored with 20 %. The review shows a stock
+document's `printedPrice`, never `unitCost`, which is our average cost. A stock document's price and value are costs:
+every route that sends a review passes it through `withoutStockFigures` (`cost-view.ts`) for a role without
+`products.costs`. The text is parsed once per document and a line reads only the rows that print its figures (1000
+lines took 107 s): a new rule reads `figuresOf`, never `doc.rows`. Judging never throws: `unchecked`. A scan with no
+total to compare is not pre-selected (`noTotal`): a misread line can still multiply. `DocFile.extractMethod`
+says whether the text came from a scan; a document read before 2026-12-22 has none, and the review says so.
+A charge explains a sum only from a row of at most two figures: a product named „Опаковка" is a row of the table. ⚠ Not
+told apart, and passed: „оп. 100" beside a price that lost its decimal point reads as a real price per pack. A text row
+over 1000 characters is read as empty, and `/doc-import/analyze` cuts a text at `MAX_TEXT`, as the Files app does.
+The screens show `printedPrice` (the paper) and, where another is stored, that one beside it. A mapper writes its
+warnings in English; `docWarningText.ts` says them in the reader's language, and `unit/doc-warning-text.test.ts`
+fails for a warning without a row there.
+
 ⚠ **`store_operations` is the one docType that does not determine its own target** (2026-10-02).
 „Складови операции" is a GENERIC report and its `Операция:` filter decides the meaning — and both
 variants are live: `Доставки` (Тип на док. СТ) is a delivery, stock IN, a movement; **`Продажби`
@@ -164,6 +185,19 @@ a bill `<prefix>H-<receipt number>`), no reprice. Every `H` head is outside the 
 "tidy" one into the live series. A line's `unitCost` (the cost on the day) is kept only with `history` from a role
 that sees costs (`withLineCostsOf`), and the schema never reads it back (`select: false`): a reader that needs it
 asks for `+lines.unitCost` or aggregates. The scripts take `--history --before <first LGR day>`.
+⚠ **An import is held to the right of each document, not of its page** (#1551, `doc-import/target-access.ts`). The page
+is `targetRefusal`; what is saved is the document's `type` and `direction`, both from the body, and Files keeps a
+supplier's bill under `sales_invoice`. So `commitDocuments` asks `itemRefusal` per item for both doors, and
+`/doc-import/convert` asks `documentRefusal` of the draft. A route passes `user`, never `user.id`: a bare id is asked
+nothing. Whatever else an item comes to name (an order and a stock note today) is asked in `itemRefusal`.
+⚠ `mapped` is whatever the body says and Mongoose casts `{ _id: 'incoming' }` to `'incoming'` as it saves, so
+`unreadableField` comes before the kind is read: a field a rule compares as a string is added there. A foreign id in a
+`ref:` field is refused by the reference guard; a query by an id of the body (`linkFile`) filters by the org itself.
+**What an import tells follows what the role reads**: a route that answers a job by its id goes through
+`background/job-answer.ts` (its own door's job types, and only who started it or an Administrator, else 404): ⚠ a new
+job type is added to its door's list, or its screen polls a 404. A duplicate leaves through `duplicateFor` /
+`duplicateResultFor`, without id or number for a role that does not read its kind.
+
 ⚠ **PlusMinus's own cost is NOT the cost** (2026-12-16): a store's `averagePrice` and its goods receipts value goods
 its own way, 0.65–4× the accountant's cost of goods invoice by invoice, and a store's months read as losses where the
 books read 40–52 %. So after a history import run `scripts/cost-history-from-books.ts --org <slug> --before <day>`

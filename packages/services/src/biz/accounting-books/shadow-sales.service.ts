@@ -1,3 +1,4 @@
+import { balanceProblem } from '../journal-balance.js'
 import { mongoose } from 'db/connection'
 import {
   Account, AccountingAnalytic, BOOKS_IMPORT, Contact, FiscalPeriod, Invoice, JournalEntry, POSTED_BOOKS, Product, ProductGroupMap, SHADOW_SALES, VatRegisterEntry,
@@ -357,6 +358,9 @@ async function write(orgId: string, homeOrg: string, by: string, work: { doc: an
           if (live) await reverse(live, plan.reverse.revision, plan.reverse.on, reversalPeriod!, reversalNumber!)
         }
         if (newDoc) {
+          // Each operation is on both sides (`shadow-sales.ts`), so this never says anything; if it did, nothing is posted (#1535).
+          const problem = balanceProblem(newDoc.lines)
+          if (problem) throw new Error(`The shadow posting of ${input.number} does not balance. ${problem}`)
           const [created] = await JournalEntry.create([newDoc], { session })
           made.entries++
           if (reverseNew) await reverse(created.toObject(), reverseNew.revision, reverseNew.on, voidPeriod!, voidNumber!)

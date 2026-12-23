@@ -352,6 +352,7 @@ export async function mapMovementExtraction(
       productName: m?.name || desc,
       quantity: Math.abs(qty),
       unitCost,
+      ...(deliveryPrice ? { printedPrice: deliveryPrice } : {}),
       sourceText: desc,
     }
     // Delivered SALE prices update the product master through the goods-receipt-with-update path.
@@ -528,6 +529,7 @@ export async function mapStoreOperations(
       productName: m?.name || r.name,
       quantity: r.qty,
       unitCost,
+      ...(num(r.price) ? { printedPrice: num(r.price) } : {}),
       sourceText: r.name,
     })
     const candidateNew: NewProductDraft | undefined = m
