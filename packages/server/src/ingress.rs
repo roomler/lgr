@@ -2358,6 +2358,66 @@ mod tests {
         assert_eq!(asked.await.unwrap().0, 200);
     }
 
+    /// The same order in the wait of a held request, which looks again at every try of the port.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_held_request_is_counted_before_each_look_whether_the_hold_is_on() {
+        static TRIES: AtomicUsize = AtomicUsize::new(0);
+        fn refused(_: u16) -> Pin<Box<dyn Future<Output = std::io::Result<TcpStream>> + Send>> {
+            TRIES.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(std::io::ErrorKind::ConnectionRefused.into()) })
+        }
+        let way = Way::new(Place { port: 1, secret: "w-look".into() }, Duration::from_secs(8), 8, 8).connecting_by(refused);
+        let (lan, way) = ingress_on(way).await;
+        let asked = tokio::spawn(raw(lan, "GET /api/x HTTP/1.1\r\nHost: kasa-1\r\nConnection: close\r\n\r\n"));
+        // No hold is on, the port refuses, and it looks again every 100 ms. Several times: a slow machine may set the
+        // hold just after a try, where it looks once more only to know what to wait for, and is rightly uncounted.
+        let mut counted = false;
+        for _ in 0..5 {
+            let tried = TRIES.load(Ordering::SeqCst);
+            until("it tried the port", || TRIES.load(Ordering::SeqCst) > tried.max(1)).await;
+            let w = way.clone();
+            counted = tokio::task::spawn_blocking(move || {
+                let mut counted = false;
+                // While this runs nobody can look.
+                w.on.send_modify(|_| {
+                    for _ in 0..50 {
+                        counted = w.on_the_way() == 1;
+                        if counted {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                });
+                counted
+            })
+            .await
+            .unwrap();
+            if counted {
+                break;
+            }
+        }
+        assert!(counted, "it looked before it was counted");
+        way.hold();
+        until("it found the hold, and waits uncounted", || way.on_the_way() == 0 && way.held() == 1).await;
+        asked.abort();
+    }
+
+    #[tokio::test]
+    async fn the_longest_on_its_way_is_the_one_that_went_first() {
+        let way = Way::new(Place { port: 1, secret: "w-longest".into() }, HOLD_BUDGET, 8, 8);
+        let first = way.goes();
+        let since_first = Instant::now();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let before_second = Instant::now();
+        let second = way.goes();
+        let at_least = since_first.elapsed();
+        assert!(way.longest_on_the_way().unwrap() >= at_least, "the newest was said");
+        drop(first);
+        assert!(way.longest_on_the_way().unwrap() <= before_second.elapsed());
+        drop(second);
+        assert_eq!(way.longest_on_the_way(), None);
+    }
+
     /// What the drain leans on: a hold, then a count of zero, and nothing more reaches the API until the release.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn once_a_hold_is_on_and_the_count_is_zero_nothing_more_reaches_the_api() {
