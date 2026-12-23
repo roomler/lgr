@@ -1057,6 +1057,15 @@ describe('a receipt is dated as it prints', () => {
       }, w.deviceId) as any)
       return sent
     }
+    /**
+     * #1583: with no number on record the door refuses the storno before it writes one, and names where the number goes. A
+     * number with no digits in it, which old sales have, still gets as far as the driver, and that one refuses it.
+     */
+    async function refusedAtTheDoor(w: TillWorld, id: string) {
+      expect(await w.storno(id)).toMatchObject({ status: 409, json: { code: 'sale_number_missing' } })
+      expect(await Invoice.countDocuments({ type: 'cash_storno', orgId: w.oid })).toBe(0)
+      await Invoice.updateOne({ _id: id }, { $set: { 'register.fiscalReceiptNumber': 'unknown' } })
+    }
 
     it('a storno of a sale with no number to cite: failed, nothing maybe printed, and a healthy device stays healthy', async () => {
       const w = await tillWorld(app, { manufacturer: 'tremol' })
@@ -1066,6 +1075,8 @@ describe('a receipt is dated as it prints', () => {
       expect(sale.status).toBe(200)
       expect(sale.json.transaction.fiscalReceiptNumber).toBeUndefined()
       sent.length = 0
+      await refusedAtTheDoor(w, sale.json.transaction.id)
+      expect(sent).toEqual([])
 
       const r = await w.storno(sale.json.transaction.id)
 
@@ -1086,6 +1097,7 @@ describe('a receipt is dated as it prints', () => {
       const sale = await w.sell(1)
       await Invoice.updateOne({ _id: sale.json.transaction.id }, { $unset: { 'register.fiscalReceiptNumber': 1, 'register.fiscal.receiptNo': 1 } })
       const before = w.sim!.frames
+      await refusedAtTheDoor(w, sale.json.transaction.id)
 
       const r = await w.storno(sale.json.transaction.id)
 
