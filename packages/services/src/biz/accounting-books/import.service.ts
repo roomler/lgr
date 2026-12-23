@@ -50,7 +50,6 @@ import {
   accountShapeOf,
   analyticRootDef,
   ancestorsOfPath,
-  baseAmount,
   chartJunkReason,
   docTypeDef,
   exchangeRateOf,
@@ -59,7 +58,8 @@ import {
   nameOfPath,
   rootOfPath,
 } from './registry.js'
-import { importHashOf, pathsOf, planMonth, settlesOfOperation, sha256, type PlannedEntry } from './journal-plan.js'
+import { OPENING_BOUND, lineOn, openingHash, openingLines, signedOpening, type AnalyticMap, type LineContext } from './opening-lines.js'
+import { importHashOf, pathsOf, planMonth, settlesOfOperation, type PlannedEntry } from './journal-plan.js'
 import { ContactIndex } from './contact-match.js'
 import { isImportedAsset, syncFixedAssetRegister } from './fixed-asset-register.js'
 import type {
@@ -71,9 +71,7 @@ import type {
   ImportDocument,
   JournalAnswer,
   JournalBody,
-  LedgerCurrency,
   MonthDiff,
-  OpeningAnalyticLine,
   OpeningAnswer,
   OpeningBody,
   SplitRole,
@@ -183,13 +181,6 @@ export async function importChart(orgId: string, body: ChartBody, by: Importer):
 
 // ── The analytics (§5.2) ────────────────────────────────────────────────────────────────────────
 
-interface StoredAnalytic {
-  id: mongoose.Types.ObjectId
-  contactId?: string
-  unit?: string
-}
-
-type AnalyticMap = Map<string, StoredAnalytic>
 
 async function storedAnalytics(orgId: string): Promise<AnalyticMap> {
   const rows: any[] = await AccountingAnalytic.find({ orgId }, { path: 1, contactId: 1, unit: 1 }).lean()
@@ -528,30 +519,6 @@ async function accountIdsOf(orgId: string, codes: Iterable<string>, dryRun: bool
   return { ids, unknownAccounts }
 }
 
-interface LineContext {
-  currency: LedgerCurrency
-  branchOrgId: mongoose.Types.ObjectId
-  analytics: AnalyticMap
-}
-
-function lineOn(ctx: LineContext, side: 'debit' | 'credit', accountId: mongoose.Types.ObjectId, amount: number, path?: string): IJournalEntryLine {
-  const analytic = path ? ctx.analytics.get(path) : undefined
-  const base = baseAmount(amount, ctx.currency)
-  return {
-    accountId: accountId as any,
-    side,
-    debit: side === 'debit' ? amount : 0,
-    credit: side === 'credit' ? amount : 0,
-    currency: ctx.currency,
-    exchangeRate: exchangeRateOf(ctx.currency),
-    baseDebit: side === 'debit' ? base : 0,
-    baseCredit: side === 'credit' ? base : 0,
-    branchOrgId: ctx.branchOrgId as any,
-    ...(analytic ? { analyticId: analytic.id as any } : {}),
-    ...(analytic?.contactId ? { contactId: oid(analytic.contactId) as any } : {}),
-  }
-}
-
 function linesOf(doc: ImportDocument, accounts: Map<string, mongoose.Types.ObjectId>, ctx: LineContext): IJournalEntryLine[] {
   const lines: IJournalEntryLine[] = []
   doc.ops.forEach((op, i) => {
@@ -583,51 +550,6 @@ const entryBalances = (doc: ImportDocument, lines: readonly IJournalEntryLine[])
   && Math.abs(lines.reduce((sum, l) => sum + l.baseDebit - l.baseCredit, 0)) < 0.005
 
 // ── The opening (§5.3) ──────────────────────────────────────────────────────────────────────────
-
-const signedOpening = (l: { debit: number; credit: number }) => l.debit - l.credit
-
-/**
- * One entry a year, with a line per account and analytic.
- *
- * ⚠ PlusMinus's analytic balances have no account (they are per root), so the caller says which
- * account each row is on. A row may hold more than that account: КЛИЕНТИ is on 411 and 412 at once.
- * So the analytic lines are what they are, and what they leave of an account's balance goes on the
- * account with no analytic: the account's balance, and each analytic's, are both the file's.
- */
-function openingLines(body: OpeningBody, accounts: Map<string, mongoose.Types.ObjectId>, ctx: LineContext) {
-  const lines: IJournalEntryLine[] = []
-  const analyticNet = new Map<string, number>()
-
-  for (const row of body.analytics ?? []) {
-    analyticNet.set(row.code, (analyticNet.get(row.code) ?? 0) + signedOpening(row))
-    lines.push(openingLine(row, accounts, ctx))
-  }
-
-  const accountsWithRemainder: string[] = []
-  const balance = new Map(body.accounts.map(a => [a.code, signedOpening(a)]))
-  for (const code of new Set([...balance.keys(), ...analyticNet.keys()])) {
-    const hadAnalytics = analyticNet.has(code)
-    const rest = (balance.get(code) ?? 0) - (analyticNet.get(code) ?? 0)
-    if (Math.abs(rest) < 0.005) continue
-    if (hadAnalytics) accountsWithRemainder.push(code)
-    lines.push(lineOn(ctx, rest > 0 ? 'debit' : 'credit', accounts.get(code)!, Math.abs(rest)))
-  }
-  return { lines, accountsWithRemainder: accountsWithRemainder.sort() }
-}
-
-function openingLine(row: OpeningAnalyticLine, accounts: Map<string, mongoose.Types.ObjectId>, ctx: LineContext): IJournalEntryLine {
-  // Sided by the net, as every row of the file is: an analytic's balance sits on one side.
-  const net = signedOpening(row)
-  const side = net < 0 ? 'credit' : 'debit'
-  const line = lineOn(ctx, side, accounts.get(row.code)!, Math.abs(net), row.path)
-  if (row.quantity) {
-    // A quantity is added on the debit and taken on the credit: the sign keeps goods on hand on hand.
-    line.quantity = side === 'credit' ? -row.quantity : row.quantity
-    const unit = ctx.analytics.get(row.path)?.unit
-    if (unit) line.unit = unit
-  }
-  return line
-}
 
 export async function importOpening(orgId: string, body: OpeningBody, by: Importer): Promise<OpeningAnswer> {
   const org = await booksOrg(orgId, body.eik)
@@ -714,12 +636,6 @@ export async function importOpening(orgId: string, body: OpeningBody, by: Import
     ...(org.split ? { split: { role: org.split.role } } : {}),
   }
 }
-
-/** Every balance of the file is to the cent, so its two sides can be a cent apart. */
-const OPENING_BOUND = 0.01
-
-const openingHash = (lines: readonly IJournalEntryLine[]) =>
-  sha256(JSON.stringify(lines.map(l => [String(l.accountId), l.side, l.debit, l.credit, String(l.analyticId ?? ''), String(l.contactId ?? ''), l.quantity])))
 
 /** §5.3: this opening against the previous year's closing, per account, at the rate where it changed. */
 async function openingContinuity(orgId: string, body: OpeningBody): Promise<OpeningAnswer['continuity']> {
