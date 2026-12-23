@@ -4167,9 +4167,9 @@ mod turn_tests {
         let path = turn_path(&dir);
         // Saturday: the yes is kept, no install came of it, its word is decided; the PC goes off unheard.
         change_turn_at(&path, |t| t.held = Some(held(HeldStep::Confirmed))).1.unwrap();
-        change_turn_at(&path, |t| t.decide("1.2.2", "", |_| true, T0)).1.unwrap();
+        change_turn_at(&path, |t| t.decide("1.2.2", "", |_| true, now_unix() - 2 * 24 * 3600)).1.unwrap();
         // Monday, a new process: the look at its start, then its first report, and every one after it.
-        let monday = T0 + 2 * 24 * 3600;
+        let monday = now_unix();
         assert_eq!(change_turn_at(&path, |t| t.decide("1.2.2", "", |_| true, monday)).0, Next::Say(TurnWord::give_back("T1")));
         for _ in 0..3 {
             assert_eq!(change_turn_at(&path, |t| t.report(None, None)).0.turn, Some(TurnWord::give_back("T1")));
