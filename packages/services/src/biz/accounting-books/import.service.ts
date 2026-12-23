@@ -198,7 +198,7 @@ export function newContact(orgId: string, type: string, item: AnalyticItem) {
     orgId: oid(orgId),
     type,
     companyName,
-    ...(item.taxId ? { taxId: item.taxId, taxNumber: item.taxId } : {}),
+    ...(item.taxId ? { taxNumber: item.taxId } : {}),
     ...(item.vatNumber ? { vatNumber: item.vatNumber } : {}),
     ...(item.phone ? { phone: item.phone } : {}),
     // FR-25a: the МОЛ has a field of its own; it was a notes line, `МОЛ: <name>`, before.
@@ -258,7 +258,7 @@ async function ensureAnalytics(
   if (partners.length) {
     const held = new ContactIndex<mongoose.Types.ObjectId>(policy.split)
     // A split finds a partner by any number a contact holds, the oldest first (`contact-match.ts`).
-    const rows: any[] = await Contact.find({ orgId }, { type: 1, taxId: 1, taxNumber: 1, vatNumber: 1, companyName: 1, createdAt: 1 }).lean()
+    const rows: any[] = await Contact.find({ orgId }, { type: 1, taxNumber: 1, vatNumber: 1, companyName: 1, createdAt: 1 }).lean()
     for (const c of rows) held.add(c._id, { ...c, createdAt: c.createdAt ?? c._id.getTimestamp() })
     // A store's partner met by the journal is made from what its analytic keeps of the file (R7).
     const kept = policy.split ? await itemsKept(orgId, partners.filter(p => !p.item && known.has(p.path)).map(p => p.path)) : new Map<string, AnalyticItem>()
@@ -340,7 +340,7 @@ async function fillContacts(orgId: string, items: readonly AnalyticItem[], known
   const linked = items.filter(item => !!CONTACT_TYPE[kindOfPath(item.path)] && known.get(item.path)?.contactId)
   if (!linked.length) return
   const ids = linked.map(item => known.get(item.path)!.contactId)
-  const rows = new Map((await Contact.find({ orgId, _id: { $in: ids } }, { taxId: 1, taxNumber: 1, vatNumber: 1, phone: 1, notes: 1, representative: 1, addresses: 1 }).lean()).map((c: any) => [String(c._id), c]))
+  const rows = new Map((await Contact.find({ orgId, _id: { $in: ids } }, { taxNumber: 1, vatNumber: 1, phone: 1, notes: 1, representative: 1, addresses: 1 }).lean()).map((c: any) => [String(c._id), c]))
   for (const item of linked) {
     const contact = rows.get(known.get(item.path)!.contactId!)
     if (!contact) continue

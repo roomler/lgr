@@ -41,10 +41,10 @@ beforeAll(async () => {
   org = await createTestOrg({ name: 'Книги', slug: 'books-leftovers-test' } as any)
   owner = await createTestUser(org._id)
 
-  c.fine = await createTestContact(org._id, { companyName: 'ФИРМА А', taxId: '999000191' } as any)
+  c.fine = await createTestContact(org._id, { companyName: 'ФИРМА А', taxNumber: '999000191' } as any)
   c.b = await createTestContact(org._id, { companyName: `Ф${B}РМА Б` } as any)
   c.v = await createTestContact(org._id, { companyName: `Ф${B}РМА В` } as any)
-  c.numbered = await createTestContact(org._id, { companyName: `Ф${B}РМА Н`, taxId: '999000209' } as any)
+  c.numbered = await createTestContact(org._id, { companyName: `Ф${B}РМА Н`, taxNumber: '999000209' } as any)
   c.journal = await createTestContact(org._id, { companyName: `Ф${B}РМА Й` } as any)
   c.invoiced = await createTestContact(org._id, { companyName: `Ф${B}РМА И` } as any)
   c.free = await createTestContact(org._id, { companyName: `Ф${B}РМА С` } as any)

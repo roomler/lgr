@@ -665,7 +665,7 @@ describe('the analytics', () => {
   it('links a partner to a Contact by ЕИК, and one with no number by name, as the seed skills do', async () => {
     await chartIn()
     await importAnalytics(world.orgId, { ...execute, items }, world.by)
-    const contact: any = await Contact.findOne({ orgId: world.orgId, taxId: '000000000' }).lean()
+    const contact: any = await Contact.findOne({ orgId: world.orgId, taxNumber: '000000000' }).lean()
     // FR-25a: the МОЛ in a field of its own, not a notes line
     expect(contact).toMatchObject({ type: 'customer', companyName: 'Клиент А', taxNumber: '000000000', vatNumber: 'BG000000000', phone: '000', representative: 'Лице' })
     expect(contact.notes).toBeUndefined()
@@ -680,14 +680,14 @@ describe('the analytics', () => {
   })
 
   it('two companies of one name are two Contacts: a number is what says who someone is', async () => {
-    await Contact.create({ orgId: world.orgId, type: 'customer', companyName: 'Клиент А', taxId: '111111111' })
+    await Contact.create({ orgId: world.orgId, type: 'customer', companyName: 'Клиент А', taxNumber: '111111111' })
     const answer = await importAnalytics(world.orgId, { ...execute, items: [items[1]] }, world.by)
     expect(answer.contacts).toEqual({ created: 1, linked: 0, withoutIdentifier: 0 })
     expect(await Contact.countDocuments({ orgId: world.orgId, companyName: 'Клиент А' })).toBe(2)
   })
 
   it('one with no number is found by name, as the seed skills find it', async () => {
-    const existing = await Contact.create({ orgId: world.orgId, type: 'customer', companyName: 'Без номер', taxId: '111111111' })
+    const existing = await Contact.create({ orgId: world.orgId, type: 'customer', companyName: 'Без номер', taxNumber: '111111111' })
     const answer = await importAnalytics(world.orgId, { ...execute, items: [items[2]] }, world.by)
     expect(answer.contacts).toEqual({ created: 0, linked: 1, withoutIdentifier: 1 })
     const analytic: any = await AccountingAnalytic.findOne({ orgId: world.orgId, path: 'КЛИЕНТИ:Без номер' }).lean()
@@ -695,7 +695,7 @@ describe('the analytics', () => {
   })
 
   it('finds a Contact that is already there, rather than making a second', async () => {
-    const existing = await Contact.create({ orgId: world.orgId, type: 'customer', companyName: 'Старо име', taxId: '000000000' })
+    const existing = await Contact.create({ orgId: world.orgId, type: 'customer', companyName: 'Старо име', taxNumber: '000000000' })
     const answer = await importAnalytics(world.orgId, { ...execute, items: [items[1]] }, world.by)
     expect(answer.contacts).toEqual({ created: 0, linked: 1, withoutIdentifier: 0 })
     const analytic: any = await AccountingAnalytic.findOne({ orgId: world.orgId, path: CUSTOMER }).lean()
@@ -706,11 +706,11 @@ describe('the analytics', () => {
     await chartIn()
     await importJournal('2025-03', [{ date: '2025-03-03', docType: '-ФЕ', docNumber: '1', ops: [{ d: '411', k: '702', ad: CUSTOMER, amount: 1 }] }])
     const bare: any = await Contact.findOne({ orgId: world.orgId, companyName: 'Клиент А' }).lean()
-    expect(bare.taxId).toBeUndefined()
+    expect(bare.taxNumber).toBeUndefined()
 
     await importAnalytics(world.orgId, { ...execute, items: [items[1]] }, world.by)
     const filled: any = await Contact.findById(bare._id).lean()
-    expect(filled).toMatchObject({ taxId: '000000000', taxNumber: '000000000', vatNumber: 'BG000000000', taxIdLower: '000000000', phone: '000' })
+    expect(filled).toMatchObject({ taxNumber: '000000000', vatNumber: 'BG000000000', phone: '000' })
     expect(await Contact.countDocuments({ orgId: world.orgId, companyName: 'Клиент А' })).toBe(1)
 
     await Contact.updateOne({ _id: bare._id }, { $set: { phone: 'keyed by hand' } })

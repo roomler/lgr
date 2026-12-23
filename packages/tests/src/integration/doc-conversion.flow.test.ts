@@ -62,7 +62,7 @@ async function scenario() {
   const nut = await createTestProduct(org._id, { name: 'Гайка М12' } as any)
   await createTestStockLevel(org._id, bolt._id, wh._id, { quantity: 1000, avgCost: 0.5 } as any)
   await createTestStockLevel(org._id, nut._id, wh._id, { quantity: 1000, avgCost: 0.05 } as any)
-  await Contact.create({ orgId: org._id, type: 'customer', companyName: PARTNER.name, taxId: PARTNER.company_id, isActive: true } as any)
+  await Contact.create({ orgId: org._id, type: 'customer', companyName: PARTNER.name, taxNumber: PARTNER.company_id, isActive: true } as any)
   return { org, user, wh, bolt, nut }
 }
 
@@ -101,7 +101,7 @@ describe('складова разписка → фактура conversion', () =
   it('carries the note\'s partner onto the movement instead of dropping it', async () => {
     const ctx = await scenario()
     const { mapped } = await bookNote(ctx)
-    const contact: any = await Contact.findOne({ orgId: ctx.org._id, taxId: PARTNER.company_id }).lean()
+    const contact: any = await Contact.findOne({ orgId: ctx.org._id, taxNumber: PARTNER.company_id }).lean()
     expect(mapped.contactId).toBe(String(contact._id))
     const mv: any = await StockMovement.findOne({ orgId: ctx.org._id, type: 'transfer' }).lean()
     expect(String(mv.contactId)).toBe(String(contact._id))
@@ -156,7 +156,7 @@ describe('складова разписка → фактура conversion', () =
 
   it('books normally when the note went to a different partner', async () => {
     const ctx = await scenario()
-    await Contact.create({ orgId: ctx.org._id, type: 'customer', companyName: OTHER.name, taxId: OTHER.company_id, isActive: true } as any)
+    await Contact.create({ orgId: ctx.org._id, type: 'customer', companyName: OTHER.name, taxNumber: OTHER.company_id, isActive: true } as any)
     await bookNote(ctx, '0000615713', NOTE_LINES, OTHER)
 
     const mapped = await analyzeInvoice(ctx)

@@ -38,6 +38,8 @@ import { deliveriesFromCompanionNumbers } from './migrations/0034-deliveries-fro
 import { movementReversalNamesItsOriginal } from './migrations/0035-movement-reversal-names-its-original.js'
 import { regalSalesLinesNeedAnArticle } from './migrations/0036-regal-sales-lines-need-an-article.js'
 import { regalShopsRoundLines } from './migrations/0037-regal-shops-round-lines.js'
+import { contactTaxNumber } from './migrations/0038-contact-tax-number.js'
+import { contactTaxIdDrop } from './migrations/0039-contact-tax-id-drop.js'
 import FINGERPRINTS from './fingerprints.json' with { type: 'json' }
 
 /**
@@ -94,6 +96,8 @@ export const RELEASED: Migration[] = [
   movementReversalNamesItsOriginal,
   regalSalesLinesNeedAnArticle,
   regalShopsRoundLines,
+  contactTaxNumber,
+  contactTaxIdDrop,
 ]
 
 /**
@@ -126,6 +130,7 @@ export const CONTRACT: ReadonlySet<string> = new Set([
   '0020-legacy-access-archive-drop',
   '0022-drop-unused-indexes-fr30-5',
   '0025-leave-balance-year-key',
+  '0039-contact-tax-id-drop',
 ])
 
 /**
@@ -192,6 +197,8 @@ export const AT_A_RESTART: ReadonlySet<string> = new Set([
   '0036-regal-sales-lines-need-an-article',
   // #1537: the same four orgs, one setting; nothing the version before reads.
   '0037-regal-shops-round-lines',
+  // #1588: it reads the contacts by no time index.
+  '0038-contact-tax-number',
 ])
 
 /**

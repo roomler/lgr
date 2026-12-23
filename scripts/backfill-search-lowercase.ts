@@ -37,7 +37,6 @@ const CONTACT_FIELDS = {
   firstName: 'firstNameLower',
   lastName: 'lastNameLower',
   email: 'emailLower',
-  taxId: 'taxIdLower',
   vatNumber: 'vatNumberLower',
 } as const
 

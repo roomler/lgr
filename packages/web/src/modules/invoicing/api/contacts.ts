@@ -43,7 +43,6 @@ export interface Contact {
   phone?: string
   mobile?: string
   website?: string
-  taxId?: string
   taxNumber?: string
   vatNumber?: string
   registrationNumber?: string
@@ -73,7 +72,6 @@ export interface ContactCreateBody {
   phone?: string
   mobile?: string
   website?: string
-  taxId?: string
   taxNumber?: string
   vatNumber?: string
   registrationNumber?: string

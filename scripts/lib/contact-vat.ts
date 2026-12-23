@@ -69,11 +69,11 @@ export async function planContactVatFromRegister(booksOrgId: unknown, periods: s
       const ten = number.padStart(10, '0')
       const filed: any = await VatRegisterEntry.findOne({ orgId: booksOrgId, ledger: 'books', side: 'sales', period, docTypeCode, docNumber: { $in: [ten, number] } }).select('partnerVat').lean()
       const inv: any = branch && await Invoice.findOne({ orgId: branch.orgId, direction: 'outgoing', type: { $in: REGISTER_TYPES }, invoiceNumber: { $regex: `${ten}$` } }).select('contactId').lean()
-      const c: any = inv?.contactId && await Contact.findOne({ _id: inv.contactId, orgId: branch!.orgId }).select('companyName taxId taxNumber vatNumber').lean()
+      const c: any = inv?.contactId && await Contact.findOne({ _id: inv.contactId, orgId: branch!.orgId }).select('companyName taxNumber vatNumber').lean()
       if (!filed || !c) { bump('left: the row\'s document or contact is not found'); continue }
 
       const filedVat = compact(filed.partnerVat)
-      const eik = digits(c.taxId) || digits(c.taxNumber)
+      const eik = digits(c.taxNumber)
       if (!/^BG\d{9}(\d{4})?$/.test(filedVat) || filedVat.slice(2) !== eik) { bump('left: the books name another number than the contact\'s own ЕИК'); continue }
       const held = compact(c.vatNumber)
       if (held === filedVat) { bump('left: the contact holds that VAT number already'); continue }

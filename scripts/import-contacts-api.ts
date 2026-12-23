@@ -82,7 +82,7 @@ function describe(i: PlanItem): string {
       const b = i.body
       const where = b.addresses?.[0] ? `, ${[b.addresses[0].street, b.addresses[0].city].filter(Boolean).join(', ')}` : ''
       const advice = `${i.nameOnly ? ' [name only: PlusMinus holds nothing else]' : ''}${i.similar?.length ? ` [similar on file: ${i.similar.map((s) => `„${s}"`).join(' | ')}]` : ''}`
-      return `  + CREATE ${b.type} „${b.companyName}" (ЕИК ${b.taxId ?? '-'}${money(b.vatNumber)}${where})${b.aliases?.length ? ` also known as ${b.aliases.map((a) => `„${a}"`).join(', ')}` : ''}${advice}${from}`
+      return `  + CREATE ${b.type} „${b.companyName}" (ЕИК ${b.taxNumber ?? '-'}${money(b.vatNumber)}${where})${b.aliases?.length ? ` also known as ${b.aliases.map((a) => `„${a}"`).join(', ')}` : ''}${advice}${from}`
     }
     case 'update': return `  ~ UPDATE „${i.contactName}" ← „${i.name}" by ${i.by}: ${i.changes.join(', ')}${from}`
     case 'same': return `  = same „${i.contactName}" ← „${i.name}" by ${i.by}`
@@ -125,7 +125,7 @@ async function main() {
     .sort((a, b) => (stamp(a) < stamp(b) ? -1 : stamp(a) > stamp(b) ? 1 : 0))
   const contacts: LgrContact[] = listedRows.map((c: any) => ({
     id: String(c._id ?? c.id), type: c.type, companyName: c.companyName, aliases: c.aliases, isActive: c.isActive,
-    taxId: c.taxId, taxNumber: c.taxNumber, vatNumber: c.vatNumber, phone: c.phone, notes: c.notes, representative: c.representative,
+    taxNumber: c.taxNumber, vatNumber: c.vatNumber, phone: c.phone, notes: c.notes, representative: c.representative,
     addresses: (c.addresses ?? []).map((a: any) => ({ street: a.street, city: a.city })),
   }))
   console.log(`LGR holds ${contacts.length} contact(s)`)

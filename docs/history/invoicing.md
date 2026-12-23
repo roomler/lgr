@@ -1548,8 +1548,8 @@ or deleted; a supplier's documents keep working as before.
 
 - Owner: a new contact whose EIK or VAT number is already on file is prevented, and a dialog says which contact holds it.
   `POST /invoicing/contact` answers 409 `contact_exists` with that contact; no screen or script gets past it.
-- **The same number** (`biz/contact-duplicate.service.ts#companyNumbers`): any spelling, with or without BG, in any of the
-  three fields. Not the same: a placeholder (999999999), a branch (13 digits) and its company, a foreign number whose
+- **The same number** (`biz/contact-duplicate.service.ts#companyNumbers`): any spelling, with or without BG, in either
+  field (three until #1588). Not the same: a placeholder (999999999), a branch (13 digits) and its company, a foreign number whose
   digits equal an EIK. A deactivated contact counts, and the dialog says it is deactivated.
 - **The dialog** (`ContactExistsDialog`) opens the contact in a new tab; from a document it can be taken at once.
 - **A document import** has no dialog: where it would create one, it takes the contact on file, and a supplier that now
@@ -1569,3 +1569,20 @@ or deleted; a supplier's documents keep working as before.
 - **No stored document moved**: each carries its own rule (`Invoice.roundsLines`), so an older draft edited later still
   adds up as before, and a full credit of an older invoice equals it.
 - The arithmetic is one function (`config/pos-totals#lineNet`), which the forms, the till, the server and the prints read.
+
+## A contact's company number is one field, Tax Number (2026-12-23, #1588)
+
+- A contact had two: `taxId` ("Tax ID") and `taxNumber` ("Tax Number (EIK)"). The importers filled both, the form's look-up
+  only the second, and the invoice print, the exports, the VAT sales register, the books pairing and the search read only
+  the first. So a client made with the look-up showed its EIK in the form and none on its documents.
+- Owner: one field, Tax Number. Every reader and writer uses `taxNumber`, and the Tax ID box is gone from the contact page
+  and the contact dialog. The list and the pickers find a contact by it.
+- **The data**: migration 0038 fills `taxNumber` from `taxId` where it is empty and settles the few that differ (the
+  digits of one number written two ways; of two numbers, the one the VAT number names), with an audit entry each. 0039, a
+  contract step, removes `taxId`, `taxIdLower` and the index. ⚠ The release before prints the EIK from `taxId`: 0039 runs
+  once that release is gone, and going back to it needs `taxId` set from `taxNumber` first (the file says how).
+- **A restore** of an older backup brings the number back as `taxNumber` (`config/contact-tax-number`): the model's cast
+  would have dropped it.
+- Kept under their old names, as they are not a contact's field: an employee's `taxId` (payroll), a books file's partner
+  row (`AnalyticItem.taxId`, which importers post), a print's party row, and the export column key `contactTaxId`, which
+  people's saved column choices name.

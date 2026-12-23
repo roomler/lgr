@@ -38,7 +38,6 @@ export interface IContact extends TenantEntity {
   phone?: string
   mobile?: string
   website?: string
-  taxId?: string
   taxNumber?: string
   vatNumber?: string
   registrationNumber?: string

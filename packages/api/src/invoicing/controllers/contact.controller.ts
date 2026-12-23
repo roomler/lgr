@@ -184,7 +184,6 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
         phone: t.Optional(t.String()),
         mobile: t.Optional(t.String()),
         website: t.Optional(t.String()),
-        taxId: t.Optional(t.String()),
         taxNumber: t.Optional(t.String()),
         vatNumber: t.Optional(t.String()),
         registrationNumber: t.Optional(t.String()),
@@ -290,9 +289,9 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
       if (!existing) return status(404, { message: 'Contact not found' })
 
       // #1508: the numbers after this save, against the ones stored: a field the body does not carry stays.
-      const stored = { taxId: existing.taxId, taxNumber: existing.taxNumber, vatNumber: existing.vatNumber }
+      const stored = { taxNumber: existing.taxNumber, vatNumber: existing.vatNumber }
       const onFile = await contactHoldingNumber(orgId, {
-        taxId: body.taxId ?? stored.taxId, taxNumber: body.taxNumber ?? stored.taxNumber, vatNumber: body.vatNumber ?? stored.vatNumber,
+        taxNumber: body.taxNumber ?? stored.taxNumber, vatNumber: body.vatNumber ?? stored.vatNumber,
       }, stored)
       if (onFile) return status(409, contactExists(onFile))
 
@@ -323,7 +322,6 @@ export const contactController = new Elysia({ prefix: '/org/:orgId/invoicing/con
         phone: t.Optional(t.String()),
         mobile: t.Optional(t.String()),
         website: t.Optional(t.String()),
-        taxId: t.Optional(t.String()),
         taxNumber: t.Optional(t.String()),
         vatNumber: t.Optional(t.String()),
         registrationNumber: t.Optional(t.String()),

@@ -98,12 +98,12 @@ async function asRead(entityType: string, entityId: string, viewer: Grant) {
 describe('a create entry holds the values the record was created with', () => {
   it('a contact', async () => {
     const res = await call('POST', '/invoicing/contact', {
-      type: 'customer', companyName: 'Values Ltd', email: 'values@example.test', phone: '+359 2 000 0000', taxId: '123456789',
+      type: 'customer', companyName: 'Values Ltd', email: 'values@example.test', phone: '+359 2 000 0000', taxNumber: '123456789',
     })
     expect(res.status).toBe(200)
     const entry = await entryOf('contact', idIn(res.json.contact))
     const values = valuesOf(entry)
-    expect(values).toMatchObject({ type: 'customer', companyName: 'Values Ltd', email: 'values@example.test', taxId: '123456789' })
+    expect(values).toMatchObject({ type: 'customer', companyName: 'Values Ltd', email: 'values@example.test', taxNumber: '123456789' })
     // Created, so nothing was there before.
     expect(entry.changes.every((c: any) => c.oldValue === null)).toBe(true)
     // No bookkeeping: the search mirrors, the id, the org, the timestamps.

@@ -35,7 +35,7 @@ interface ExportContact {
   companyName?: string
   firstName?: string
   lastName?: string
-  taxId?: string
+  taxNumber?: string
   vatNumber?: string
 }
 
@@ -108,7 +108,7 @@ export async function toExportRows(invoices: any[], opts: ExportRowOptions = {})
       issueDate: inv.issueDate,
       dueDate: inv.dueDate,
       contactName,
-      contactTaxId: c?.taxId || '',
+      contactTaxId: c?.taxNumber || '',
       contactVatNumber: c?.vatNumber || '',
       currency: inv.currency,
       subtotal: inv.subtotal,

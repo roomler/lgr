@@ -116,10 +116,10 @@ export async function planBooksLeftovers(orgId: unknown): Promise<LeftoverPlan> 
     .map(a => ({ id: String(a._id), path: a.path, root: a.root }))
   bump('analytics to deactivate', analytics.length)
 
-  const people: any[] = await Contact.find({ orgId: oid(orgId), isActive: { $ne: false } }, { ...Object.fromEntries(NAME_FIELDS.map(f => [f, 1])), taxId: 1, vatNumber: 1 }).lean().exec()
+  const people: any[] = await Contact.find({ orgId: oid(orgId), isActive: { $ne: false } }, { ...Object.fromEntries(NAME_FIELDS.map(f => [f, 1])), taxNumber: 1, vatNumber: 1 }).lean().exec()
   const named = people.filter(c => NAME_FIELDS.some(f => isBroken(c[f])))
   bump('contacts with U+FFFD in the name', named.length)
-  const bare = named.filter(c => !c.taxId && !c.vatNumber)
+  const bare = named.filter(c => !c.taxNumber && !c.vatNumber)
   bump('left: the contact has an ЕИК or VAT number', named.length - bare.length)
 
   // An analytic planned here does not hold its contact; any other active analytic, or any document, does.
@@ -164,7 +164,7 @@ export async function applyBooksLeftovers(plan: LeftoverPlan, by: unknown, reaso
   }
   for (const c of plan.contacts) {
     const asRead = NAME_FIELDS.map(f => (c.was[f] != null ? { [f]: c.was[f] } : empty(f)))
-    const res = await Contact.updateOne({ _id: oid(c.id), orgId, isActive: { $ne: false }, $and: [...asRead, empty('taxId'), empty('vatNumber')] }, off).exec()
+    const res = await Contact.updateOne({ _id: oid(c.id), orgId, isActive: { $ne: false }, $and: [...asRead, empty('taxNumber'), empty('vatNumber')] }, off).exec()
     if (res.modifiedCount !== 1) { result.failed.push(`contact ${c.id}: changed since the plan, left alone`); continue }
     if (!await audit('contact', 'invoicing', c.id, c.name)) throw new Error(`the audit row for contact ${c.id} was not written; the change itself was`)
     result.contacts++

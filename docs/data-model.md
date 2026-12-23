@@ -208,14 +208,15 @@ Every model (except `Org`) uses the `tenantPlugin` which:
 | `lastName` | String | — | Contact last name |
 | `email` | String | — | Email address |
 | `phone` | String | — | Phone number |
-| `taxId` | String | — | Tax identification number |
+| `taxNumber` | String | — | The company's number (ЕИК); one field since #1588, `taxId` held it too |
+| `vatNumber` | String | — | VAT number |
 | `addresses` | [Object] | — | `type`, `street`, `city`, `state`, `postalCode`, `country`, `isDefault` |
 | `bankDetails` | [Object] | — | `bankName`, `accountNumber`, `iban`, `swift`, `currency`, `isDefault` |
 | `paymentTermsDays` | Number | default: 30 | Default payment terms |
 | `accountReceivableId` | ObjectId | ref: Account | AR account link |
 | `accountPayableId` | ObjectId | ref: Account | AP account link |
 
-**Indexes:** `{ orgId, type }`, `{ orgId, email }`, `{ orgId, companyName }`, `{ orgId, taxId }`
+**Indexes:** `{ orgId, type }`, `{ orgId, email }`, `{ orgId, companyName }`, `{ orgId, taxNumber }`, `{ orgId, vatNumber }`
 
 ### Invoice
 

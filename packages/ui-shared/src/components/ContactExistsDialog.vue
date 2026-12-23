@@ -44,7 +44,7 @@ const contact = defineModel<ContactOnFile | null>({ required: true })
 defineProps<{ canUse?: boolean; using?: boolean; /** The refused save was an edit (#1508). */ edited?: boolean }>()
 const emit = defineEmits<{ use: [] }>()
 
-const eik = computed(() => contact.value?.taxNumber || contact.value?.taxId || '')
+const eik = computed(() => contact.value?.taxNumber || '')
 const address = computed(() => {
   const list = contact.value?.addresses ?? []
   const a = list.find(x => x.isDefault) ?? list[0]

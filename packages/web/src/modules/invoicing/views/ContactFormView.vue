@@ -80,7 +80,7 @@
                 <v-text-field v-model="form.mobile" :label="$t('invoicing.mobile')" />
               </v-col>
               <v-col cols="12" md="4">
-                <v-text-field v-model="form.taxId" :label="$t('invoicing.taxId')" />
+                <v-text-field v-model="form.website" :label="$t('invoicing.website')" />
               </v-col>
             </v-row>
             <v-row dense>
@@ -113,9 +113,6 @@
                   type="number"
                   :suffix="$t('invoicing.days')"
                 />
-              </v-col>
-              <v-col cols="12" md="4">
-                <v-text-field v-model="form.website" :label="$t('invoicing.website')" />
               </v-col>
               <v-col cols="12" md="4">
                 <v-switch v-model="form.isActive" :label="$t('common.active')" color="primary" />
@@ -247,7 +244,6 @@ const form = reactive({
   email: '',
   phone: '',
   mobile: '',
-  taxId: '',
   taxNumber: '',
   vatNumber: '',
   registrationNumber: '',
@@ -485,7 +481,6 @@ async function loadContact() {
         email: contact.email || '',
         phone: contact.phone || '',
         mobile: contact.mobile || '',
-        taxId: contact.taxId || '',
         taxNumber: contact.taxNumber || '',
         vatNumber: contact.vatNumber || '',
         registrationNumber: contact.registrationNumber || '',
