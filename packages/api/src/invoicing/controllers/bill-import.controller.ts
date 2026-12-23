@@ -19,7 +19,7 @@ import { ocrExtract, ocrDraft } from 'services/biz/doc-import/ocr-client'
 import { toStored } from 'services/biz/files/stored-path'
 import { createDraftInvoice, convertDraftInvoice } from '../lib/bill-import.js'
 import { containedJoin, stampedUploadPath } from 'services/biz/files/safe-path'
-import { documentRefusal } from 'services/biz/doc-import/target-access'
+import { documentRefusal, mayRead } from 'services/biz/doc-import/target-access'
 import { getRepos } from 'services/context'
 import { mkdirSync, writeFileSync } from 'node:fs'
 
@@ -146,6 +146,10 @@ export const billImportController = new Elysia({ prefix: '/org/:orgId/bills/impo
         try {
           // #1551: an id names any draft, so the draft says which right issuing it takes.
           const draft = await getRepos().invoices.findOne({ id, orgId })
+          if (draft && !mayRead(user, draft)) {
+            results.push({ invoiceId: id, ok: false, error: 'not found' })
+            continue
+          }
           const refused = draft && documentRefusal(user, 'bill', { ...draft, reference: draft.reference || draft.invoiceNumber })
           if (refused) {
             results.push({ invoiceId: id, ok: false, ...refused })

@@ -190,6 +190,9 @@ is `targetRefusal`; what is saved is the document's `type` and `direction`, both
 supplier's bill under `sales_invoice`. So `commitDocuments` asks `itemRefusal` per item for both doors, and
 `/doc-import/convert` asks `documentRefusal` of the draft. A route passes `user`, never `user.id`: a bare id is asked
 nothing. Whatever else an item comes to name (an order and a stock note today) is asked in `itemRefusal`.
+⚠ `mapped` is whatever the body says and Mongoose casts `{ _id: 'incoming' }` to `'incoming'` as it saves, so
+`unreadableField` comes before the kind is read: a field a rule compares as a string is added there. A foreign id in a
+`ref:` field is refused by the reference guard; a query by an id of the body (`linkFile`) filters by the org itself.
 
 ⚠ **PlusMinus's own cost is NOT the cost** (2026-12-16): a store's `averagePrice` and its goods receipts value goods
 its own way, 0.65–4× the accountant's cost of goods invoice by invoice, and a store's months read as losses where the

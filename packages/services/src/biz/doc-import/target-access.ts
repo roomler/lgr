@@ -1,5 +1,6 @@
-import { kindOfDocument, type CapabilityId } from 'config/access'
-import { can } from '../access/evaluate'
+import { kindOfDocument, readsKind, type CapabilityId } from 'config/access'
+import { Invoice, StockMovement } from 'db/models'
+import { can, grantOf } from '../access/evaluate'
 import { orderLinkRefusal } from '../document/document-checks.js'
 import type { ImportTarget } from './types.js'
 
@@ -58,8 +59,8 @@ export function targetRefusal(user: ImportActor, target: ImportTarget) {
 
 /** What an imported document is, whatever page it came in by. */
 export type ImportedKind = ImportTarget | 'quote' | 'storno'
-/** What of an item the role may not import: the document itself, or something it names. */
-export type RefusedPart = ImportedKind | 'order' | 'stock_note'
+/** What of an item the role may not import: the document itself, or something it names. `unreadable`: nobody may (`unreadableField`). */
+export type RefusedPart = ImportedKind | 'order' | 'stock_note' | 'unreadable'
 
 const CAPABILITY_BY_KIND: Record<ImportedKind, readonly CapabilityId[]> = {
   ...CAPABILITY_BY_TARGET,
@@ -68,7 +69,7 @@ const CAPABILITY_BY_KIND: Record<ImportedKind, readonly CapabilityId[]> = {
   storno: ['cash-sales.storno', 'sales-docs.import'],
 }
 
-const NAME_OF: Record<RefusedPart, string> = {
+const NAME_OF: Record<Exclude<RefusedPart, 'unreadable'>, string> = {
   sales_invoice: 'a sales document',
   cash_sale: 'a cash sale',
   bill: 'a purchase',
@@ -90,18 +91,42 @@ export function kindOfImport(target: ImportTarget, doc: { type?: string | null; 
 }
 
 export interface DocumentRefusal {
-  code: 'capability_required'
+  code: 'capability_required' | 'document_unreadable'
   refused: RefusedPart
-  capabilities: readonly CapabilityId[]
+  capabilities?: readonly CapabilityId[]
   /** The document's own number, for a person to find it by. */
   reference?: string
   error: string
 }
 
-function refusal(user: ImportActor, part: RefusedPart, needs: readonly CapabilityId[], reference: unknown): DocumentRefusal | null {
+/** The document's own number, or nothing: `mapped` comes from the body, and an object there is no number. */
+const numberOf = (reference: unknown): string => (typeof reference === 'string' || typeof reference === 'number' ? String(reference).trim() : '')
+
+/** The model's own list of types: the save takes no other. */
+const typesOf = (model: { schema: any }): readonly unknown[] => model.schema.path('type').options.enum
+/** What else of `mapped` a check compares as it is, while the save casts it. */
+const COMPARED = ['reference', 'marker', 'contactId', 'fromWarehouseId', 'toWarehouseId'] as const
+/** A JSON object or array. An ObjectId of a stored analysis is neither. */
+const isJsonObject = (v: unknown): boolean => Array.isArray(v) || (!!v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype)
+
+/**
+ * The first field of `mapped` the import cannot read as it stands, or null. ⚠ `mapped` is whatever the body says, the
+ * rules here compare strings, and Mongoose casts `{ _id: 'incoming' }` to `'incoming'` as it saves: a kind read before
+ * this is asked is not the kind that is saved.
+ */
+export function unreadableField(target: ImportTarget, mapped: any): string | null {
+  const movement = target === 'movement'
+  const type = mapped?.type
+  if (typeof type !== 'string' || !typesOf(movement ? StockMovement : Invoice).includes(type)) return 'type'
+  // A cash sale is issued as outgoing whatever its direction says (`persistCashSale`), so it keeps any.
+  if (!movement && type !== 'cash_sale' && mapped.direction !== 'outgoing' && mapped.direction !== 'incoming') return 'direction'
+  return COMPARED.find(f => isJsonObject(mapped[f])) ?? null
+}
+
+function refusal(user: ImportActor, part: Exclude<RefusedPart, 'unreadable'>, needs: readonly CapabilityId[], reference: unknown): DocumentRefusal | null {
   const missing = needs.filter(c => !can(user, c))
   if (!missing.length) return null
-  const number = String(reference ?? '').trim()
+  const number = numberOf(reference)
   return {
     code: 'capability_required', refused: part, capabilities: missing,
     ...(number ? { reference: number } : {}),
@@ -119,8 +144,25 @@ export function documentRefusal(user: ImportActor, target: ImportTarget, doc: an
   return refusal(user, kind, CAPABILITY_BY_KIND[kind], doc?.reference)
 }
 
+/**
+ * May this session know of the document an id names? As `GET /invoices/:id` answers: one of a kind the role does not
+ * read is not found, so its number and its kind stay untold.
+ */
+export const mayRead = (user: ImportActor, doc: any): boolean => readsKind(grantOf(user), kindOfDocument(doc))
+
 /** `documentRefusal`, and what else the item names that a right of its own guards elsewhere in the app. */
-export function itemRefusal(user: ImportActor, target: ImportTarget, item: { mapped?: any; options?: { stockSource?: unknown } }): DocumentRefusal | null {
+export function itemRefusal(
+  user: ImportActor, target: ImportTarget, item: { mapped?: any; extraMovements?: any[]; options?: { stockSource?: unknown } },
+): DocumentRefusal | null {
+  for (const doc of [item.mapped, ...(target === 'movement' ? item.extraMovements ?? [] : [])]) {
+    const field = unreadableField(target, doc)
+    if (!field) continue
+    const number = numberOf(item.mapped?.reference)
+    return {
+      code: 'document_unreadable', refused: 'unreadable', ...(number ? { reference: number } : {}),
+      error: `${number || 'The document'} cannot be imported: its ${field} is not one an import writes. Analyze it again.`,
+    }
+  }
   const own = documentRefusal(user, target, item.mapped)
   if (own || target === 'movement') return own
   // As `POST /invoices`: a role without the orders links a document to none.

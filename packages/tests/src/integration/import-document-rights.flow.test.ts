@@ -3,7 +3,7 @@ import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { ROLE_TEMPLATES, templateGrant, type CapabilityId } from 'config/access'
 import { config } from 'config'
-import { BackgroundTask, Contact, DocFile, Invoice, Org, Role, StockMovement, User } from 'db/models'
+import { BackgroundTask, Contact, DocFile, File as FileModel, Invoice, Order, Org, Role, StockMovement, User } from 'db/models'
 import { tokenize } from 'services/biz/auth.service'
 import { itemRefusal, targetRefusal } from 'services/biz/doc-import/target-access'
 import type { ImportTarget } from 'services/biz/doc-import/types'
@@ -27,6 +27,9 @@ const ROLE_CAPS: Record<string, CapabilityId[]> = {
   // Both sides, and no orders: what an item names is asked apart from what it is.
   both: ['bills.view', 'bills.create', 'sales-docs.view', 'sales-docs.create', 'sales-docs.import', 'proforma.create', 'files.view', 'files.manage'],
   storekeeper: ['movements.create', 'files.view', 'files.manage'],
+  // Reads both, makes sales alone; and one that makes both and reads purchases alone.
+  clerk: ['bills.view', 'sales-docs.view', 'sales-docs.create', 'sales-docs.import'],
+  blind: ['bills.view', 'bills.create', 'sales-docs.create', 'sales-docs.import'],
 }
 
 let app: Elysia
@@ -70,6 +73,7 @@ const TILL_SAYS_INCOMING: Doc = { type: 'cash_sale', direction: 'incoming' }
 const BILL: Doc = { type: 'invoice', direction: 'incoming' }
 const QUOTE: Doc = { type: 'proforma', direction: 'outgoing' }
 const STORNO: Doc = { type: 'cash_storno', direction: 'outgoing' }
+const PAID_STORNO: Doc = { type: 'payment_storno', direction: 'outgoing' }
 
 function mapped(doc: Doc): Record<string, any> {
   return {
@@ -125,6 +129,7 @@ describe('the import dialog: each item of a commit is held to what it is', () =>
       [TILL_SAYS_INCOMING, 'cash_sale', ['sales-docs.create', 'sales-docs.import']],
       [QUOTE, 'quote', ['proforma.create', 'sales-docs.import']],
       [STORNO, 'storno', ['cash-sales.storno', 'sales-docs.import']],
+      [PAID_STORNO, 'storno', ['cash-sales.storno', 'sales-docs.import']],
     ]],
     ['seller', 'sales_invoice', [SALE, CREDIT, TILL], [[BILL, 'bill', ['bills.create']], [QUOTE, 'quote', ['proforma.create']], [STORNO, 'storno', ['cash-sales.storno']]]],
     ['seller', 'cash_sale', [TILL, SALE], [[BILL, 'bill', ['bills.create']]]],
@@ -174,7 +179,119 @@ describe('the import dialog: each item of a commit is held to what it is', () =>
   })
 })
 
+/** What a movement import writes: one receipt into the warehouse. */
+const receipt = (over: Record<string, unknown> = {}) => ({
+  type: 'receipt', toWarehouseId: warehouseId, date: '2026-12-01', notes: `Доставки (stokrazp:${++seq})`, marker: `stokrazp:${seq}`,
+  lines: [{ productId, productName: 'Гайка М8', quantity: 1, unitCost: 1 }], totalAmount: 1, newProducts: [], ...over,
+})
+
+describe('a kind the save would cast into another one is refused before it is read', () => {
+  const said = (field: string) => ({ ok: false, code: 'document_unreadable', refused: 'unreadable', error: expect.stringContaining(`its ${field} is not one`) })
+
+  it('type and direction: an object, an array, a word of another case, nothing at all; from any page, an administrator too', async () => {
+    const wrong: Array<[Record<string, unknown>, string]> = [
+      [{ type: 'invoice', direction: { _id: 'incoming' } }, 'direction'],
+      [{ type: 'invoice', direction: ['incoming'] }, 'direction'],
+      [{ type: 'invoice', direction: 'Incoming' }, 'direction'],
+      [{ type: 'invoice', direction: undefined }, 'direction'],
+      [{ type: { _id: 'cash_storno' }, direction: 'outgoing' }, 'type'],
+      [{ type: { _id: 'proforma' }, direction: 'outgoing' }, 'type'],
+      [{ type: ['cash_sale'], direction: 'outgoing' }, 'type'],
+      [{ type: 'Proforma', direction: 'outgoing' }, 'type'],
+      [{ type: undefined, direction: 'outgoing' }, 'type'],
+      [{ type: 'receipt', direction: 'outgoing' }, 'type'],
+    ]
+    for (const [who, target] of [['seller', 'sales_invoice'], ['seller', 'cash_sale'], ['buyer', 'bill'], ['admin', 'bill']] as const) {
+      const items = wrong.map(([doc]) => item(doc as Doc, { convert: true }))
+      const results = await commit(who, target, items)
+      expect(results).toMatchObject(wrong.map(([, field], i) => ({ ...said(field), reference: items[i].mapped.reference })))
+      expect(await Invoice.countDocuments({ orgId, reference: { $in: items.map(i => i.mapped.reference) } })).toBe(0)
+    }
+  })
+
+  it('a stock document, its second movement and its warehouses the same; a plain one is booked', async () => {
+    const before = await StockMovement.countDocuments({ orgId })
+    const items = [
+      { mapped: receipt({ type: { _id: 'dispatch' } }) }, { mapped: receipt({ type: 'invoice' }) },
+      { mapped: receipt(), extraMovements: [receipt({ type: { _id: 'dispatch' } })] }, { mapped: receipt({ toWarehouseId: { _id: warehouseId } }) },
+    ]
+    expect(await commit('storekeeper', 'movement', items)).toMatchObject([said('type'), said('type'), said('type'), said('toWarehouseId')])
+    expect(await StockMovement.countDocuments({ orgId })).toBe(before)
+    expect(await commit('storekeeper', 'movement', [{ mapped: receipt() }])).toMatchObject([{ ok: true }])
+  })
+
+  it('a number or a contact given as an object is not taken either', async () => {
+    const results = await commit('admin', 'bill', [{ mapped: { ...mapped(BILL), reference: { _id: '900900' } } }, { mapped: { ...mapped(BILL), contactId: { _id: contactId } } }])
+    expect(results).toMatchObject([said('reference'), said('contactId')])
+    expect(results[0].reference).toBeUndefined()
+    expect(await saved('900900')).toBe(0)
+  })
+})
+
+describe('another org\'s records', () => {
+  let theirs: Record<'contactId' | 'productId' | 'warehouseId' | 'orderId' | 'fileId', string>
+  const file = async (org: unknown) => String((await FileModel.create({
+    orgId: org, uploadedBy: adminId, originalName: 'a.pdf', storagePath: `a-${++seq}.pdf`, storageProvider: 'local', mimeType: 'application/pdf', size: 1, module: 'doc-import',
+  } as any) as any)._id)
+
+  beforeAll(async () => {
+    const other = await createTestOrg({ slug: 'import-rights-other' } as any)
+    const order: any = await Order.collection.insertOne({ orgId: other._id, orderNumber: 'O-1' } as any)
+    theirs = {
+      contactId: String((await createTestContact(other._id))._id), productId: String((await createTestProduct(other._id, { name: 'Чужд', sku: 'X1' } as any))._id),
+      warehouseId: String((await createTestWarehouse(other._id, { name: 'Чужд' } as any))._id), orderId: String(order.insertedId), fileId: await file(other._id),
+    }
+  })
+
+  it('named as contact, article, warehouse or order: nothing is saved, on a purchase, a till day and a stock document', async () => {
+    const line = (over: Record<string, unknown>) => ({ lines: [{ ...mapped(BILL).lines[0], ...over }] })
+    const naming: Array<[string, Record<string, unknown>]> = [
+      ['contactId', { contactId: theirs.contactId }], ['lines.productId', line({ productId: theirs.productId })], ['lines.productId', line({ productId: { _id: theirs.productId } })],
+      ['lines.warehouseId', line({ warehouseId: theirs.warehouseId })], ['orderId', { orderId: theirs.orderId }], ['orderId', { orderId: { _id: theirs.orderId } }],
+    ]
+    for (const doc of [BILL, TILL]) {
+      const items = naming.filter(([path]) => doc === BILL || path !== 'orderId').map(([path, over]) => [path, { mapped: { ...mapped(doc), ...over }, options: { adjustStock: false } }] as const)
+      const results = await commit('admin', 'bill', items.map(([, i]) => i))
+      expect(results).toMatchObject(items.map(([path]) => ({ ok: false, error: `${path}: not a record of this organization` })))
+      expect(await Invoice.countDocuments({ orgId, reference: { $in: items.map(([, i]) => i.mapped.reference) } })).toBe(0)
+    }
+    const before = await StockMovement.countDocuments({ orgId })
+    const stock = await commit('admin', 'movement', [
+      { mapped: receipt({ contactId: theirs.contactId }) }, { mapped: receipt({ toWarehouseId: theirs.warehouseId }) },
+      { mapped: receipt({ lines: [{ productId: theirs.productId, productName: 'x', quantity: 1, unitCost: 1 }] }) },
+    ])
+    expect(stock.map(r => r.ok)).toEqual([false, false, false])
+    expect(await StockMovement.countDocuments({ orgId })).toBe(before)
+  })
+
+  it('a file: the document is saved and only a file of its own org is tied to it', async () => {
+    const own = await file(orgId)
+    const [a, b, c] = await commit('buyer', 'bill', [{ ...item(BILL), fileId: theirs.fileId }, { ...item(BILL), fileId: own }]).then(async r => [...r, ...await commit('storekeeper', 'movement', [{ mapped: receipt(), fileId: theirs.fileId }])])
+    expect([a.ok, b.ok, c.ok]).toEqual([true, true, true])
+    const [foreign, mine] = [await FileModel.findById(theirs.fileId).lean() as any, await FileModel.findById(own).lean() as any]
+    expect([foreign.entityType, foreign.entityId]).toEqual([undefined, undefined])
+    expect([mine.entityType, String(mine.entityId)]).toEqual(['invoice', b.id])
+  })
+})
+
 describe('what else an item names', () => {
+  it('an order named by a line alone counts as one named by the document', async () => {
+    const m = mapped(BILL)
+    m.lines[0].orderRef = { orderId: '64b0000000000000000000ab' }
+    expect(await commit('both', 'bill', [{ mapped: m }])).toMatchObject([{ ok: false, refused: 'order', capabilities: ['orders.view'], reference: m.reference }])
+    expect(await saved(m.reference)).toBe(0)
+  })
+
+  it('a stock note\'s marker on a purchase finds no stock note, and hides no purchase already here', async () => {
+    const note: any = receipt()
+    expect(await commit('storekeeper', 'movement', [{ mapped: note }])).toMatchObject([{ ok: true }])
+    const bill = { mapped: { ...mapped(BILL), marker: note.marker } }
+    const [first] = await commit('buyer', 'bill', [bill])
+    expect(first).toMatchObject({ ok: true })
+    expect(await commit('buyer', 'bill', [bill])).toMatchObject([{ ok: false, duplicate: true, id: first.id }])
+    expect(await commit('storekeeper', 'movement', [{ mapped: note }])).toMatchObject([{ ok: false, duplicate: true }])
+  })
+
   it('an order: only with the orders, as POST /invoices; without one the same document is saved', async () => {
     const order = { orderId: '64b000000000000000000001', orderGroupId: '64b000000000000000000002' }
     const items = [item({ ...BILL, ...order }), item(BILL)]
@@ -219,13 +336,22 @@ describe('convert asks by the draft an id names', () => {
       const [no, yes] = [await draft(other), await draft(own)]
       const r = await convert(who, target, [no, yes])
       expect(r.status).toBe(200)
-      expect(r.json.results[0]).toMatchObject({ id: no, ok: false, code: 'capability_required', refused })
+      // Of a kind the role does not read: neither its number nor its kind.
+      expect(r.json.results[0]).toEqual({ id: no, ok: false, error: 'not found' })
       expect(r.json.results[1]).toMatchObject({ id: yes, ok: true })
       expect(r.json.converted).toBe(1)
       expect((await Invoice.findById(no).lean() as any).status).toBe('draft')
       expect((await Invoice.findById(yes).lean() as any).status).not.toBe('draft')
     })
   }
+
+  it('a draft it reads and may not issue is named; one it may issue and does not read is not found', async () => {
+    const [sale, bill] = [await draft(SALE), await draft(BILL)]
+    expect((await convert('clerk', 'sales_invoice', [bill])).json.results).toMatchObject([{ id: bill, ok: false, code: 'capability_required', refused: 'bill', reference: expect.any(String) }])
+    for (const target of ['sales_invoice', 'bill'] as const) expect((await convert('blind', target, [sale])).json.results).toEqual([{ id: sale, ok: false, error: 'not found' }])
+    expect((await Invoice.findById(sale).lean() as any).status).toBe('draft')
+    expect((await convert('blind', 'bill', [bill])).json.results).toMatchObject([{ id: bill, ok: true }])
+  })
 
   it('an id of nothing is not found, as before', async () => {
     expect((await convert('buyer', 'bill', ['64b0000000000000000000ff'])).json.results[0]).toMatchObject({ ok: false, error: 'not found' })
@@ -255,7 +381,10 @@ describe('the older door the import scripts use, /bills/import', () => {
   it('a sale read from the text is not saved for who has purchases alone; a purchase is, and an administrator saves both', async () => {
     const [ours, theirs] = ['123456786', '831826092']
     await Org.updateOne({ _id: orgId }, { $set: { taxNumber: ours } })
+    const people = await Contact.countDocuments({ orgId })
     const sale = await drafted('buyer', ours, theirs)
+    // The refusal comes before a contact is made.
+    expect(await Contact.countDocuments({ orgId })).toBe(people)
     expect([sale.saved, sale.said.invoiceId, /is a sales document: importing one is not part of your role/.test(sale.said.error)]).toEqual([0, undefined, true])
     expect(await drafted('buyer', theirs, ours)).toMatchObject({ saved: 1, said: { direction: 'incoming' } })
     expect(await drafted('admin', ours, theirs)).toMatchObject({ saved: 1, said: { direction: 'outgoing' } })
@@ -265,7 +394,7 @@ describe('the older door the import scripts use, /bills/import', () => {
     const row = async (doc: Doc) => String((await createTestInvoice(orgId as any, contactId as any, { ...mapped(doc), status: 'draft', invoiceNumber: `DR-B-${seq}` } as any) as any)._id)
     const [no, yes] = [await row(SALE), await row(BILL)]
     const { json } = await call('POST', '/bills/import/convert', 'buyer', { invoiceIds: [no, yes], adjustStock: false })
-    expect(json.results).toMatchObject([{ invoiceId: no, ok: false, code: 'capability_required', refused: 'sales_invoice' }, { invoiceId: yes, ok: true }])
+    expect(json.results).toEqual([{ invoiceId: no, ok: false, error: 'not found' }, expect.objectContaining({ invoiceId: yes, ok: true })])
     expect((await Invoice.findById(no).lean() as any).status).toBe('draft')
   })
 })

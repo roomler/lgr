@@ -76,10 +76,11 @@ export interface CommitResult {
 export const userIdOf = (by: string | ImportActor): string => (typeof by === 'string' ? by : String(by.id))
 
 /** Attach the uploaded source file to the document it produced, so the PDF stays reachable. */
-async function linkFile(fileId: string | undefined, entityType: string, entityId: string): Promise<void> {
+async function linkFile(orgId: string, fileId: string | undefined, entityType: string, entityId: string): Promise<void> {
   if (!fileId) return
   try {
-    await FileModel.updateOne({ _id: fileId } as any, { $set: { entityType, entityId } })
+    // ⚠ The id is the body's: a file of another org is never written.
+    await FileModel.updateOne({ _id: fileId, orgId } as any, { $set: { entityType, entityId } })
   } catch {
     // A missing/renamed File row must not fail a committed document.
   }
@@ -93,12 +94,13 @@ async function linkFile(fileId: string | undefined, entityType: string, entityId
  * draft, then dies on the unique index while issuing — leaving an orphan draft and a raw
  * Mongo error where a sentence would do.
  */
-async function duplicateGuard(orgId: string, item: CommitItem): Promise<CommitResult | null> {
+async function duplicateGuard(orgId: string, target: ImportTarget, item: CommitItem): Promise<CommitResult | null> {
   if (item.options?.allowDuplicate) return null
   const mapped = item.mapped as any
 
-  const hit = mapped?.marker
-    ? await findDuplicateMovement(orgId, mapped.marker)
+  // The marker is a stock document's own: read on a purchase, it would answer with a stock note's id and number.
+  const hit = target === 'movement'
+    ? await findDuplicateMovement(orgId, mapped?.marker || '')
     : mapped?.type === 'cash_sale'
       ? await findDuplicateCashSale(orgId, mapped.reference || '')
       : await findDuplicateInvoice(orgId, mapped?.reference || '', mapped?.type || 'invoice', mapped?.direction || 'outgoing')
@@ -122,13 +124,13 @@ async function commitInvoice(
   if (mapped.type === 'cash_sale') {
     const cs: any = await persistCashSale(orgId, userId, mapped, { adjustStock: item.options?.adjustStock !== false, history: item.options?.history === true })
     const csId = String(cs.id || cs._id)
-    await linkFile(item.fileId, 'invoice', csId)
+    await linkFile(orgId, item.fileId, 'invoice', csId)
     return { fileId: item.fileId, ok: true, id: csId, number: cs.invoiceNumber, issuedNumber: cs.invoiceNumber }
   }
 
   const invoice: any = await persistInvoiceDraft(orgId, userId, mapped)
   const id = String(invoice.id || invoice._id)
-  await linkFile(item.fileId, 'invoice', id)
+  await linkFile(orgId, item.fileId, 'invoice', id)
 
   // Re-checked here rather than trusted from the analysis: the складова разписка this invoice
   // was converted from is very often committed in the SAME batch, moments earlier, so at
@@ -193,7 +195,7 @@ async function commitMovement(
     }
   }
 
-  await linkFile(item.fileId, 'stock_movement', firstId!)
+  await linkFile(orgId, item.fileId, 'stock_movement', firstId!)
   return {
     fileId: item.fileId,
     ok: true,
@@ -227,7 +229,7 @@ export async function commitDocuments(
       // Before the duplicate check, which names a document the role may not read, and before a contact is made.
       const refused = typeof by === 'string' ? null : itemRefusal(by, target, items[i])
       if (refused) { out.push({ fileId: items[i].fileId, ok: false, ...refused }); continue }
-      const dup = await duplicateGuard(orgId, items[i])
+      const dup = await duplicateGuard(orgId, target, items[i])
       if (dup) { out.push(dup); continue }
       // #484: the contact the analysis only described, created or filled now, before the document names it.
       await settleMappedContact(orgId, items[i].mapped as any, userId)

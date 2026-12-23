@@ -48,10 +48,12 @@ export async function createDraftInvoice(
     orderId: opts.orderId,
     batchId,
     createMissingContact: true,
+    // #1551: read as a sale, it takes the right of a sale, whatever the page was. Without `by` nobody's session asks.
+    refuse: doc => {
+      const refused = opts.by && itemRefusal(opts.by, 'bill', { mapped: doc })
+      if (refused) throw new Error(refused.error)
+    },
   })
-  // #1551: read as a sale, it takes the right of a sale, whatever the page was. Without `by` nobody's session asks.
-  const refused = opts.by && itemRefusal(opts.by, 'bill', { mapped })
-  if (refused) throw new Error(refused.error)
   const invoice = await persistInvoiceDraft(orgId, userId, mapped)
   return {
     invoice,
