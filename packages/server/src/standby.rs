@@ -269,6 +269,15 @@ pub struct Taken {
     pub front: Front,
 }
 
+impl Taken {
+    fn spec_to_keep(&self) -> anyhow::Result<ChildSpec> {
+        Ok(self.spec.clone())
+    }
+    fn adopt(self) -> (Running, Front) {
+        (self.running, self.front)
+    }
+}
+
 enum Ctl {
     End(String),
     Kill,
@@ -525,7 +534,7 @@ Bun.serve({ unix: e.LGR_CONTROL_SOCKET, fetch(r) {
   if (new URL(r.url).pathname === '/stop') { setTimeout(() => process.exit(0), 10); return new Response('{}', { status: 202 }) }
   return Response.json({ ok: true, pid: process.pid, ...(standby ? { standby: said } : {}) })
 } })
-Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Response('', { status: mine(r) && r.headers.get('host') === 'localhost' ? 200 : 403 }) })
+Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Response('', { status: !mine(r) || r.headers.get('host') !== 'localhost' ? 403 : does === 'no ' + new URL(r.url).pathname ? 500 : 200 }) })
 "#;
 
     /// A version's directory, its API the double that `does`, and the data both share.
@@ -534,7 +543,7 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         std::fs::create_dir_all(home.join("package").join("app")).unwrap();
         std::fs::write(home.join("package").join("app").join("server.js"), DOUBLE).unwrap();
         std::fs::write(home.join("package").join("does.txt"), does).unwrap();
-        std::fs::write(home.join("HOME.json"), format!(r#"{{"name":"lgr-server","version":"{v}","target":"{}","files":1,"bytes":1}}"#, crate::install::this_target())).unwrap();
+        std::fs::write(home.join("HOME.json"), format!(r#"{{"name":"lgr-server","version":"{v}","target":"{}","files":1,"bytes":1,"apiKnowsStandby":true}}"#, crate::install::this_target())).unwrap();
         Paths { package: home.join("package"), home, data: root.join("data"), bun: PathBuf::from(if cfg!(windows) { "bun.exe" } else { "bun" }), chrome: None }
     }
 
@@ -645,15 +654,21 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         until("proven", || async { handle.report().state == "proven" }).await;
         let taken = handle.take().await.map_err(|e| panic!("{e}")).unwrap();
         tokio::time::sleep(s(4)).await;
-        assert!(alive(taken.running.child.id().unwrap()), "past the 60 seconds' stand-in, it lives");
+        assert!(alive(handle.report().pid.unwrap()), "past the 60 seconds' stand-in, it lives");
         assert!(handle.take().await.is_err(), "only once");
         let (front, was) = (&taken.front, &shop.serving);
         assert!(front.port != was.port && front.secret != was.secret && front.socket != was.socket);
         assert_eq!((front.egress_port, &front.egress_secret), (was.egress_port, &was.egress_secret));
-        let env = &taken.spec.env;
-        assert_eq!((env[MODE_ENV].as_str(), env["LGR_MIGRATIONS_CONTRACT"].as_str(), env["LGR_SERVER_VERSION"].as_str()), ("standby", "hold", "2.0.0"));
+        // What is kept once it serves: no word that it stands by, or its first crash would bring it back as a standby.
+        let kept = taken.spec_to_keep().unwrap();
+        assert_eq!((kept.env.get(MODE_ENV), kept.env["LGR_SERVER_VERSION"].as_str(), kept.name.as_str()), (None, "2.0.0", API_CHILD));
+        assert_eq!((kept.env["PORT"].as_str(), &kept.env["LGR_FRONT_SECRET"]), (front.port.to_string().as_str(), &front.secret));
         assert_eq!(crate::front::beside(front).unwrap().socket, was.socket, "the two names take turns");
-        end(taken.running, &taken.front, false).await;
+        let (running, front) = taken.adopt();
+        until("it is its taker's", || async { handle.over() }).await;
+        assert_eq!((handle.report().state, handle.report().pid), ("taken", None));
+        assert!(alive(running.child.id().unwrap()));
+        end(running, &front, false).await;
         shop.sup.shutdown().await;
     }
 
@@ -669,6 +684,98 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
         shop.untouched(first).await;
+        shop.sup.shutdown().await;
+    }
+
+    /// The review of step 1, 1 and 2: judged before a process is started.
+    #[tokio::test]
+    async fn none_is_started_of_a_home_that_cannot_be_read_or_whose_api_knows_no_standby() {
+        let shop = shop().await;
+        let first = shop.first().await.unwrap();
+        for (home, fault, reason) in [
+            (None, "attempt", "HOME.json"),
+            // It reads as no manifest: the environment would name the supervisor's own version, and the API repeat it.
+            (Some(r#"{"apiKnowsStandby":true}"#), "attempt", "not 2.0.0"),
+            (Some(r#"{"name":"lgr-server","version":"2.0.0","apiKnowsStandby":false}"#), "restart", "does not know how to stand by"),
+            (Some(r#"{"name":"lgr-server","version":"2.0.0"}"#), "restart", "does not know how to stand by"),
+        ] {
+            let plan = shop.plan("stands by", StepsFor::Window(s(60)));
+            let file = plan.paths.home.join("HOME.json");
+            match home {
+                Some(text) => std::fs::write(file, text).unwrap(),
+                None => std::fs::remove_file(file).unwrap(),
+            }
+            let _ = shop.sup.start_standby_by(&plan, QUICK, PLENTY);
+            let end = until_over(&shop).await;
+            assert_eq!((end["state"].as_str(), end["fault"].as_str(), end["pid"].as_u64()), (Some("refused"), Some(fault), None), "{home:?}: {end}");
+            assert!(end["reason"].as_str().unwrap().contains(reason), "{end}");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        shop.untouched(first).await;
+        shop.sup.shutdown().await;
+    }
+
+    async fn until_over(shop: &Shop) -> serde_json::Value {
+        until("refused or ended", || async { ["refused", "ended"].contains(&shop.standby()["state"].as_str().unwrap_or("")) }).await;
+        shop.standby()
+    }
+
+    /// The review of step 1, 5: each order began the look in progress again.
+    #[tokio::test]
+    async fn asked_for_again_and_again_before_its_proof_it_is_proven_all_the_same() {
+        let shop = shop().await;
+        let handle = Handle::start(&shop.plan("stands by", StepsFor::Window(s(60))), QUICK).unwrap();
+        let start = Instant::now();
+        let taken = loop {
+            match handle.take().await {
+                Ok(taken) => break taken,
+                Err(why) => assert_eq!(why, "the standby is not proven yet"),
+            }
+            assert!(start.elapsed() < s(15), "never proven while it is asked for");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        // 6: dropped by its taker, it cleans up after itself, and only then another may be started.
+        let (pid, socket) = (handle.report().pid.unwrap(), taken.front.socket.clone());
+        assert!(alive(pid) && socket.exists() && !handle.over());
+        drop(taken);
+        until("the dropped one is ended", || async { handle.report().state == "ended" }).await;
+        assert_eq!((handle.report().pid, handle.report().fault), (None, Some(Fault::Attempt)));
+        assert!(!alive(pid) && !socket.exists());
+        until("its slot is free", || async { handle.over() }).await;
+        shop.sup.shutdown().await;
+    }
+
+    /// The review of step 1, 7: who asked is gone before the answer, and who holds it is gone.
+    #[tokio::test]
+    async fn a_take_nobody_waits_for_and_a_handle_that_is_dropped_leave_no_process() {
+        let shop = shop().await;
+        for abandoned in [true, false] {
+            let handle = Handle::start(&shop.plan("stands by", StepsFor::Window(s(60))), QUICK).unwrap();
+            until("proven", || async { handle.report().state == "proven" }).await;
+            let (pid, report) = (handle.report().pid.unwrap(), handle.report.clone());
+            if abandoned {
+                let (tx, _) = oneshot::channel();
+                assert!(handle.ctl.send(Ctl::Take(tx)).await.is_ok());
+                until("the abandoned one is gone", || async { !alive(pid) }).await;
+                until("its slot is free", || async { handle.over() }).await;
+            } else {
+                drop(handle);
+                until("the dropped one is gone", || async { !alive(pid) }).await;
+            }
+            until("its end is said", || async { report.lock().unwrap().state == "ended" }).await;
+        }
+        shop.sup.shutdown().await;
+    }
+
+    /// The review of step 1, 7: the proof is its pages too, not its word alone.
+    #[tokio::test]
+    async fn one_whose_health_page_or_first_page_fails_is_never_proven() {
+        let shop = shop().await;
+        for page in ["/api/health", "/"] {
+            let handle = Handle::start(&shop.plan(&format!("no {page}"), StepsFor::Window(s(60))), Limits { proof: s(3), ..QUICK }).unwrap();
+            until("ended", || async { handle.report().state == "ended" }).await;
+            assert_eq!(handle.report().reason.unwrap(), format!("it was not proven within 3 s: {page} answered 500"));
+        }
         shop.sup.shutdown().await;
     }
 
