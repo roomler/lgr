@@ -8,7 +8,8 @@
  *    receipt printing through a fiscal bridge needs its socket to finish.
  * 2. The schedulers stop ticking, and give back the leases of their `one` jobs that are not mid-tick (FR-29.27): the
  *    next process takes each at its first tick.
- * 3. Wait until no fiscal operation and no request is in flight. A request that is not fiscal is waited for up to
+ * 3. Wait until no fiscal operation and no request is in flight, a request whose client has gone while its handler
+ *    runs included (#1283, `handlers-in-flight.ts`). A request that is not fiscal is waited for up to
  *    `LGR_STOP_WAIT_MS` (25 s); a fiscal operation until it ends, up to {@link FISCAL_STOP_WAIT_MS} (B44, a cap) on a
  *    master whose supervisor gives it (under systemd or the SCM), and `LGR_STOP_WAIT_MS` elsewhere
  *    ({@link fiscalStopWaitMs}: a pod's or a container's grace is shorter), and the requests then keep their
@@ -35,6 +36,7 @@ import { FISCAL_OPERATION_MAX_MS, fiscalInFlight } from 'fiscal/in-flight'
 import { config, nodeRole, type NodeRole } from 'config'
 import { haltSchedulers, releaseSchedulerLeases } from 'services/scheduler/registry'
 import { logger } from 'services/logger'
+import { handlersInFlight } from './handlers-in-flight.js'
 
 /**
  * B44: the longest the stop waits for a fiscal operation in flight, counted from the stop's start: a CAP, 1710 s, the
@@ -88,6 +90,8 @@ export interface StopDeps {
   role?: NodeRole
   /** How many fiscal operations are in flight: `fiscalInFlight` unless a test says otherwise. */
   fiscal?: () => number
+  /** How many request handlers run: `handlersInFlight` unless a test says otherwise. */
+  handlers?: () => number
   /** The clock the wait runs on: the real one unless a test says otherwise. */
   clock?: { now: () => number; sleep: (ms: number) => Promise<unknown> }
   closeControl?: () => void
@@ -187,12 +191,15 @@ async function run(reason: string, deps: StopDeps): Promise<void> {
 export async function waitForWork(deps: StopDeps, started?: number): Promise<{ fiscal: number; requests: number }> {
   const clock = deps.clock ?? { now: Date.now, sleep }
   const fiscal = deps.fiscal ?? fiscalInFlight
+  const handlers = deps.handlers ?? handlersInFlight
   started ??= clock.now()
   const fiscalLimit = started + fiscalStopWaitMs(deps.role ?? nodeRole(), deps.waitMs, deps.fiscalWaitMs ?? config.stop.fiscalWaitMs)
   let lastFiscal: number | undefined
   for (;;) {
     const now = clock.now()
-    const left = { fiscal: fiscal(), requests: Math.max(0, deps.server?.pendingRequests ?? 0) }
+    // #1283: both. Bun's count holds an answer still being sent, whose handler has settled; ours a handler that still
+    // runs, whose client has gone.
+    const left = { fiscal: fiscal(), requests: Math.max(handlers(), deps.server?.pendingRequests ?? 0) }
     if (left.fiscal > 0) lastFiscal = now
     if (left.fiscal === 0 && left.requests === 0) return left
     const deadline = left.fiscal > 0
