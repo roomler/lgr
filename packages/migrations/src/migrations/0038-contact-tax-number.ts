@@ -15,7 +15,7 @@ type Db = MigrationContext['db']
  *   digits, else `taxNumber` stays.
  * A `taxNumber` that is changed (not filled) gets an audit entry with both values, and a line in the log.
  *
- * Expand only: `taxId` stays as it is, so the release before reads what it read. `0039-contact-tax-id-drop` removes it.
+ * Expand only: `taxId` stays as it is, so the release before reads what it read. A contract step of a later release removes it.
  * Idempotent: a settled number is what the same rule gives again.
  */
 

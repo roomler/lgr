@@ -39,7 +39,6 @@ import { movementReversalNamesItsOriginal } from './migrations/0035-movement-rev
 import { regalSalesLinesNeedAnArticle } from './migrations/0036-regal-sales-lines-need-an-article.js'
 import { regalShopsRoundLines } from './migrations/0037-regal-shops-round-lines.js'
 import { contactTaxNumber } from './migrations/0038-contact-tax-number.js'
-import { contactTaxIdDrop } from './migrations/0039-contact-tax-id-drop.js'
 import FINGERPRINTS from './fingerprints.json' with { type: 'json' }
 
 /**
@@ -97,7 +96,6 @@ export const RELEASED: Migration[] = [
   regalSalesLinesNeedAnArticle,
   regalShopsRoundLines,
   contactTaxNumber,
-  contactTaxIdDrop,
 ]
 
 /**
@@ -130,7 +128,6 @@ export const CONTRACT: ReadonlySet<string> = new Set([
   '0020-legacy-access-archive-drop',
   '0022-drop-unused-indexes-fr30-5',
   '0025-leave-balance-year-key',
-  '0039-contact-tax-id-drop',
 ])
 
 /**

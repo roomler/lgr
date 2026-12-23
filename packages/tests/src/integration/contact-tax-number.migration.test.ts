@@ -4,12 +4,10 @@ import { createTestOrg } from '../helpers/factories'
 import { mongoose } from 'db/connection'
 import { contactTaxNumber, withOneTaxNumber } from 'config/contact-tax-number'
 import { contactTaxNumber as fill, settledNumber } from 'migrations/migrations/0038-contact-tax-number'
-import { contactTaxIdDrop as drop } from 'migrations/migrations/0039-contact-tax-id-drop'
 
 /**
  * #1588: a contact's company number is one field, `taxNumber`. 0038 puts it there while `taxId` still stands for the
- * release before; 0039 removes `taxId`, its mirror and its index. No number is lost, and another node's orgs are not
- * touched.
+ * release before. No number is lost, and another node's orgs are not touched.
  */
 
 beforeAll(async () => { await setupTestDB() }, 60_000)
@@ -52,7 +50,7 @@ describe('the one number of a contact in the old shape', () => {
   })
 })
 
-describe('0038 and 0039', () => {
+describe('0038-contact-tax-number', () => {
   async function seed() {
     const org = await createTestOrg()
     const other = await createTestOrg()
@@ -86,33 +84,5 @@ describe('0038 and 0039', () => {
     await fill.up(ctx(mine))
     expect(await all()).toEqual(after)
     expect(await db().collection('auditlogs').countDocuments({ 'actor.name': 'migration 0038-contact-tax-number' })).toBe(5)
-  })
-
-  it('0039 removes the old fields and the index, and fills first what the release before wrote since', async () => {
-    const { org, mine } = await seed()
-    await contacts().createIndex({ orgId: 1, taxId: 1 })
-    await fill.up(ctx(mine))
-    await contacts().insertOne({ orgId: org._id, type: 'customer', companyName: 'made since', taxId: '999000225', taxIdLower: '999000225' })
-    // A person corrected the number since: the old field does not outvote them.
-    await contacts().updateOne({ orgId: org._id, companyName: 'the same' }, { $set: { taxNumber: '999000233' } })
-    const theirs = await contacts().findOne({ companyName: 'another node\'s' })
-
-    const said: string[] = []
-    await drop.up(ctx(mine, m => said.push(m)))
-    const after = (await all()).filter(c => String(c.orgId) === String(org._id))
-    expect(after.some(c => 'taxId' in c || 'taxIdLower' in c)).toBe(false)
-    expect(Object.fromEntries(after.map(c => [c.companyName, c.taxNumber ?? '']))).toEqual({
-      ...Object.fromEntries(CASES.map(([name, , want]) => [name, want])), 'the same': '999000233', 'made since': '999000225',
-    })
-    expect(await contacts().findOne({ companyName: 'another node\'s' })).toEqual(theirs)
-    // Two companies, twice; a letter after the number; and the corrected one: each number that goes is said.
-    expect(said.filter(l => l.includes('goes')).length).toBe(4)
-    const indexes = async () => (await contacts().indexes()).map((i: any) => i.name)
-    expect(await indexes()).not.toContain('orgId_1_taxId_1')
-
-    const once = await all()
-    await drop.up(ctx(mine))
-    expect(await all()).toEqual(once)
-    expect((await drop.preview!(ctx(mine)))[0]).toBe('contacts that lose taxId: 0; first filled from it: 0')
   })
 })

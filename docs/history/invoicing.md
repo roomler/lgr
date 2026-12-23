@@ -1578,9 +1578,9 @@ or deleted; a supplier's documents keep working as before.
 - Owner: one field, Tax Number. Every reader and writer uses `taxNumber`, and the Tax ID box is gone from the contact page
   and the contact dialog. The list and the pickers find a contact by it.
 - **The data**: migration 0038 fills `taxNumber` from `taxId` where it is empty and settles the few that differ (the
-  digits of one number written two ways; of two numbers, the one the VAT number names), with an audit entry each. 0039, a
-  contract step, removes `taxId`, `taxIdLower` and the index. The release before prints the EIK from `taxId`: 0039 runs
-  once that release is gone, and going back to it needs `taxId` set from `taxNumber` first (the file says how).
+  digits of one number written two ways; of two numbers, the one the VAT number names), with an audit entry each. `taxId`
+  stays in the data, read by nothing, so that the release before still prints the EIK after a rollback; a contract step of
+  a later release removes it, with `taxIdLower` and the index (#1591).
 - **A restore** of an older backup brings the number back as `taxNumber` (`config/contact-tax-number`): the model's cast
   would have dropped it.
 - Kept under their old names, as they are not a contact's field: an employee's `taxId` (payroll), a books file's partner
