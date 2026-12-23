@@ -3931,3 +3931,31 @@ page and the web app's first page on loopback. Nothing calls it yet, and the sta
   a memory limit of the service's own the free memory cannot be said, so there is no standby.
 - The API's part: a standby opens its control socket before it connects, and says its `phase`: `starting`, `steps` or
   `ready`. As built by B51 it said nothing while its marked steps ran.
+
+Its review's mends (the same day), before anything calls it:
+
+- A good version was blamed when its `HOME.json` could not be read: the API repeats the version it is told, which is then
+  the supervisor's own. Refused now before a process is started, as an attempt; a version that knows no standby too, as
+  one that is switched to by a restart.
+- `steps` was said around the whole run of the migrations, the wait for the lock with it, so the three minutes had no
+  hold on it. The runner says which marked step runs.
+- Each ask for it began the look in progress anew, so one asked for often enough was never proven.
+- A taken standby stays watched until its taker adopts its process (`Taken::adopt`): dropped before, it is ended, its
+  socket file removed and its end said, and only then can another be started.
+- `POST /serve` refuses within seconds when the database does not answer; before, the driver waited 30 s, all it has.
+- `MemoryHigh=` counts as a limit of the service's own, for a second API only: the size of the database's cache is read
+  as before. On macOS neither figure is read, so there is no standby, and the status says so.
+
+## The graceful stop waits for its handlers (2026-12-23, B52, #1283)
+
+The stop waited for Bun's `pendingRequests`, which forgets a request as its client's connection closes, though the
+handler runs on. So a stop (a deploy's pod, a master's restart) while a sale ran whose page had been closed, or whose
+connection was cut after 30 s with no answer, ended the process in the middle of it: the invoice booked and counted in
+the session, its stock never taken (`integration/stop-waits-for-handlers.flow.test.ts`, on a real API).
+
+- The API counts its own handlers (`front/handlers-in-flight.ts`, Elysia's `wrap` as the first thing of the app): up at
+  the entry, before any hook, down as the handler settles, however it does. The promise is handed on as it is.
+- `graceful-stop.ts#waitForWork` waits while either count is up, within the bounds it had. `pendingRequests` stays,
+  since it holds a stream still being read, whose handler has settled. An open WebSocket is waited for by neither.
+- A handler that never settles, its client gone, now holds a stop to `LGR_STOP_WAIT_MS`, as one with its client there
+  always did, and past 1710 s from its start it is no longer counted.

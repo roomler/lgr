@@ -5177,6 +5177,7 @@
       "superseded": "ersetzt",
       "error": "Fehler"
     },
+    "refusedGuess": "Wir haben Ihre Firma im Text nicht gefunden, daher ist nicht sicher, ob es ein Einkauf oder ein Verkauf ist. Prüfen Sie den Beleg.",
     "refused": {
       "sales_invoice": "ein Verkaufsbeleg, den Ihre Rolle nicht importieren darf",
       "cash_sale": "ein Barverkauf, den Ihre Rolle nicht importieren darf",
@@ -5219,6 +5220,8 @@
       "tillOverlap": "Alle {n} Zeilen dieser Rechnung ({quantity} Stück) wurden an dem Tag schon über die Kasse verkauft. Ist es derselbe Verkauf, schalten Sie die Lagerbewegung aus, sonst geht die Ware zweimal ab.",
       "documentDiscount": "Der Rabatt von {percent}% auf das ganze Dokument ist auf die Zeilen verteilt.",
       "guessedDiscount": "Die Zeilen ergeben {gap} mehr als der Nettobetrag. Die Differenz wurde als Rabatt von {percent}% gewertet, der nicht im Dokument steht. Prüfen Sie die Zeilen.",
+      "stockNoteHidden": "Die Ware ist bereits mit einem Lagerschein abgegangen, auf den Sie keinen Zugriff haben. Dieser Beleg bucht sie daher nicht ein zweites Mal aus.",
+      "documentHidden": "ein Beleg, auf den Sie keinen Zugriff haben",
       "duplicateHere": "Dieser Beleg ist bereits im System",
       "duplicateDraft": "Bereits als Entwurf importiert ({number})",
       "duplicateIssued": "Bereits ausgestellt ({number})",
@@ -5338,6 +5341,7 @@
     },
     "review": {
       "notAnalyzed": "noch nicht analysiert",
+      "bookedHidden": "gebucht (Sie haben keinen Zugriff auf den Beleg)",
       "notAnalyzedText": "Text ausgelesen — noch nicht analysiert",
       "title": "Prüfen & buchen",
       "ok": "Bereit",

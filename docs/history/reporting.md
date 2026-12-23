@@ -171,7 +171,8 @@ no view and no endpoint.
   `contact-ledger` + `product-ledger` (thin adapters over the *existing* services behind
   `/invoicing/contacts/:id/ledger` and `/inventory/products/:id/ledger` — two implementations
   of "what did we sell this customer" would drift inside a release), `stock-levels` (per
-  warehouse, `belowMin` reorder filter, roll-up mode), `stock-movements` (the raw journal —
+  warehouse, `belowMin` reorder filter, roll-up mode; a deactivated product's levels are in no row and no total, #1576,
+  unless the product filter asks for the inactive ones; `inventory-valuation` the same, #1578: `stockedProductCondition`), `stock-movements` (the raw journal —
   unlike FR-07 it hides nothing: transfers, adjustments and production are the point),
   `order-sheet` (ORDO lines with ordered/received/outstanding — NOT the per-order supplier
   sheet at `/orders/:id/export`, which is a document and untouched).

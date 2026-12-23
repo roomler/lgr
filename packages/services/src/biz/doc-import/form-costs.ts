@@ -89,7 +89,7 @@ async function documentLines(orgId: string, userId: string, lines: FormLine[]): 
 }
 
 /** Goods that enter our stock from outside: what they are said to cost moves the article's average. */
-function comesIn(m: MovementSides, l: { quantity?: number }): boolean {
+export function comesIn(m: MovementSides, l: { quantity?: number }): boolean {
   if (m.type === 'dispatch' || m.type === 'production_out' || returnLeavesWarehouse(m)) return false
   if (m.type === 'transfer') return !!m.fromExternal && !m.toExternal
   // Without a To warehouse nothing comes in; a correction's goods do where it adds to it.

@@ -196,6 +196,24 @@ describe('what the dialog sends back is booked at the costs it left out', () => 
     expect(await Product.exists({ orgId, name: 'Никъде' })).toBeNull()
   })
 
+  it('#1556: goods that go out at a cost nobody knows are booked at 0, also of an article the document creates', async () => {
+    const free = async (name: string) => String((await createTestProduct(orgId as any, { name, sku: name, purchasePrice: 0 } as any) as any)._id)
+    const [out, back] = [await free('Без цена изход'), await free('Без цена вход')]
+    const note = { ...file('3000709233', [item('Без цена изход', 3), item('Никой', 2)]), filename: 'sklrazp_3000709233.pdf', text: 'СКЛАДОВА РАЗПИСКА 3000709233' }
+    const { results } = await analyze('keeper', [note, file('3000709234', [item('Гайка склад', 1), item('Без цена изход', -2)]), file('3000709235', [item('Без цена вход', 2)])])
+    expect(results[0].mapped).toMatchObject({ type: 'transfer', fromWarehouseId: warehouseId })
+    taskStore.clear()
+    await BackgroundTask.deleteMany({ orgId, type: 'doc-import-analyze' })
+    const [transfer, returned, arrives] = await commit('keeper', results)
+    expect([transfer.error, transfer.ok]).toEqual(['1 new product(s) created', true])
+    expect((await bookedLines(transfer.id)).lines.map((l: any) => [l.quantity, l.unitCost])).toEqual([[3, 0], [2, 0]])
+    expect(returned.ok).toBe(true)
+    expect((await bookedLines(returned.ids[1])).lines.map((l: any) => [String(l.productId), l.unitCost])).toEqual([[out, 0]])
+    // What comes in is still refused, by name.
+    expect(arrives).toMatchObject({ ok: false, code: 'cost_unknown', reference: 'stokrazp_3000709235' })
+    expect(await StockMovement.countDocuments({ orgId, 'lines.productId': back })).toBe(0)
+  })
+
   it('another person\'s analysis fills nothing', async () => {
     const { results } = await analyze('admin', [file('3000709241', [item('Чужда', 4)])])
     delete results[0].mapped.lines[0].unitCost

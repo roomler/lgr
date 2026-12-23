@@ -12,10 +12,11 @@ import { File as FileModel } from 'db/models'
 import { persistInvoiceDraft, persistCashSale, convertDraftInvoice } from './persist.js'
 import { persistMovement } from './persist-movement.js'
 import { findDuplicateCashSale, findDuplicateInvoice, findDuplicateMovement } from './dedupe.js'
-import { conversionWarning, findStockNoteConversion, linkNamedStockSource, linkStockSource } from './conversion.js'
+import { HIDDEN_CONVERSION, conversionWarning, findStockNoteConversion, linkNamedStockSource, linkStockSource } from './conversion.js'
 import { settleMappedContact } from './matching.js'
-import { withWithheldCosts } from './withheld-costs.js'
-import { itemRefusal, type ImportActor, type RefusedPart } from './target-access.js'
+import { analysisOf, withWithheldCosts } from './withheld-costs.js'
+import { validateReservationLineRefs } from '../document/document-checks.js'
+import { guessedRefusal, itemRefusal, mayReadMovements, type DocumentRefusal, type ImportActor, type RefusedPart } from './target-access.js'
 import type { ImportTarget, MappedInvoice, MappedMovement } from './types.js'
 
 export interface CommitItemOptions {
@@ -45,6 +46,8 @@ export interface CommitItem {
   /** A correction's second movement — booked alongside `mapped`. */
   extraMovements?: MappedMovement[]
   options?: CommitItemOptions
+  /** What the analysis said of the direction, where the caller holds it (Files): a refusal then says that it is a guess. */
+  uncertain?: boolean
 }
 
 export interface CommitResult {
@@ -62,7 +65,7 @@ export interface CommitResult {
   createdProductIds?: string[]
   /** Refused because the document is already in the system; `id`/`number` name the one that is. */
   duplicate?: boolean
-  /** Set when the document was recognised as a складова-разписка conversion and moved no stock. */
+  /** Set when the document was recognised as a складова-разписка conversion and moved no stock. ⚠ It holds the note's number: only to a role that reads stock documents. */
   stockSource?: string
   /** Why it was refused, when a person can be told in their language. */
   code?: string
@@ -70,6 +73,8 @@ export interface CommitResult {
   refused?: RefusedPart
   reference?: string
   capabilities?: readonly string[]
+  /** #1556: refused as a sale or a purchase, which was only a guess. */
+  guessed?: boolean
   error?: string
 }
 
@@ -117,6 +122,7 @@ async function commitInvoice(
   orgId: string,
   userId: string,
   item: CommitItem,
+  readsNotes: boolean,
 ): Promise<CommitResult> {
   const mapped = item.mapped as MappedInvoice
 
@@ -142,7 +148,7 @@ async function commitInvoice(
   if (named) await linkNamedStockSource(orgId, id, named)
 
   const result: CommitResult = { fileId: item.fileId, ok: true, id, number: invoice.invoiceNumber }
-  if (conversion) result.stockSource = conversion.marker
+  if (conversion && readsNotes) result.stockSource = conversion.marker
   if (item.options?.convert) {
     // A conversion's goods left on the разписка — issuing must not dispatch them again.
     const adjustStock = item.options.adjustStock !== false && !conversion && !named
@@ -154,7 +160,7 @@ async function commitInvoice(
   }
   // Same channel `commitMovement` uses for "created, but…": not a failure, but the operator has
   // to see that this document deliberately moved no stock.
-  if (conversion) result.error = [result.error, conversionWarning(conversion)].filter(Boolean).join('; ')
+  if (conversion) result.error = [result.error, readsNotes ? conversionWarning(conversion) : HIDDEN_CONVERSION].filter(Boolean).join('; ')
   return result
 }
 
@@ -210,6 +216,14 @@ async function commitMovement(
   }
 }
 
+/** `itemRefusal`; where the direction it was refused by is a guess of the analysis, it says so. */
+async function refusalOf(orgId: string, by: ImportActor, target: ImportTarget, item: CommitItem): Promise<DocumentRefusal | null> {
+  const refused = itemRefusal(by, target, item)
+  if (!refused || target === 'movement') return refused
+  const guessed = item.uncertain ?? (await analysisOf(orgId, userIdOf(by), item.fileId))?.uncertain
+  return guessed ? guessedRefusal(refused) : refused
+}
+
 /**
  * `by` is the session that commits: each item is held to the right of what it is (`itemRefusal`, #1551), and one the
  * role may not import is refused by name while the others are saved. ⚠ A route passes its `user`; a bare user id is a
@@ -229,7 +243,7 @@ export async function commitDocuments(
     try {
       // Before the duplicate check, which names a document the role may not read, and before a contact is made.
       let item = items[i]
-      const refused = typeof by === 'string' ? null : itemRefusal(by, target, item)
+      const refused = typeof by === 'string' ? null : await refusalOf(orgId, by, target, item)
       if (refused) { out.push({ fileId: items[i].fileId, ok: false, ...refused }); continue }
       const dup = await duplicateGuard(orgId, target, item)
       if (dup) { out.push(dup); continue }
@@ -238,6 +252,10 @@ export async function commitDocuments(
         const whole = await withWithheldCosts(orgId, userId, item)
         if ('refused' in whole) { out.push({ fileId: item.fileId, ok: false, ...whole.refused }); continue }
         item = whole.item
+      } else {
+        // #1556: a reservation is used up by a sales invoice alone, and no further than it reserves, as `POST /invoices` has it.
+        const misfit = await validateReservationLineRefs(orgId, item.mapped as MappedInvoice)
+        if (misfit) { out.push({ fileId: item.fileId, ok: false, error: misfit }); continue }
       }
       // #484: the contact the analysis only described, created or filled now, before the document names it.
       await settleMappedContact(orgId, item.mapped as any, userId)
@@ -245,7 +263,7 @@ export async function commitDocuments(
       if (target === 'movement') {
         out.push(await commitMovement(orgId, userId, item))
       } else {
-        out.push(await commitInvoice(orgId, userId, item))
+        out.push(await commitInvoice(orgId, userId, item, typeof by === 'string' || mayReadMovements(by)))
       }
     } catch (e: any) {
       out.push({ fileId: items[i].fileId, ok: false, error: String(e?.message || e) })

@@ -151,6 +151,11 @@ export interface RunOptions {
    * accepted here: the version that serves reads those records too.
    */
   standby?: boolean
+  /**
+   * B52: told the marked step a `standby` run begins, and null when it ended or failed. The supervisor sets the time of
+   * these apart, so it is said of the step alone: not of the records read, nor of the wait for the lock.
+   */
+  markedStep?: (id: string | null) => void
 }
 
 /**
@@ -542,7 +547,12 @@ async function runBeside(opts: RunOptions): Promise<RunResult> {
       log(c.since
         ? `Applying ${m.id} again beside the version that serves, to what was written since ${c.since.toISOString()}`
         : `Applying ${m.id} beside the version that serves: ${m.description}`)
-      await m.up(c)
+      opts.markedStep?.(m.id)
+      try {
+        await m.up(c)
+      } finally {
+        opts.markedStep?.(null)
+      }
       const durationMs = Date.now() - startedAt.getTime()
       if (p.does === 'again') {
         await coll.updateOne({ _id: m.id }, { $set: { ranFrom: startedAt } })

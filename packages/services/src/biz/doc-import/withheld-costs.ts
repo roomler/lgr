@@ -4,13 +4,16 @@
  * A role without `products.costs` is sent a mapping without them (`cost-view.ts`), and the dialog sends that mapping
  * back. An ABSENT cost is therefore a figure the person was not shown, never a cost of 0. It is taken from the analysis
  * the job kept, so the same document books the same whoever imports it, else from the article itself (`costsAt`).
- * ⚠ With neither the document is refused: a receipt booked at 0 pulls down the article's average cost.
+ * ⚠ With neither the document is refused where the goods come in: a receipt booked at 0 pulls down the article's average
+ * cost. Goods that go out, or move between our own warehouses, are booked at 0, as the movement form saves them (#1556).
  * The movement form, which saves its lines itself: `form-costs.ts`.
  */
 import { BackgroundTask } from 'db/models'
 import { taskStore } from '../../background/task.store.js'
 import { getRepos } from '../../context.js'
 import { costsAt } from '../warehouse.service.js'
+import { movementExternalSides } from '../external-warehouses.js'
+import { comesIn } from './form-costs.js'
 import type { DocumentRefusal } from './target-access.js'
 
 export const ANALYZE_JOB = 'doc-import-analyze'
@@ -55,6 +58,9 @@ export async function withWithheldCosts<T extends { fileId?: string; mapped?: an
   const analysis = await analysisOf(orgId, userId, item.fileId)
   const stored = [analysis?.mapped, ...(analysis?.extraMovements ?? [])]
   const filled: any[] = []
+  const sides = await Promise.all(sent.map(async m => ({ ...m, ...await movementExternalSides(orgId, m) })))
+  /** Does an article the document creates come in with it? It is described on the first movement, its lines may be on the second. */
+  const arrives = (name: unknown) => sent.some((m, i) => m?.lines?.some?.((l: any) => l && !l.productId && (l.sourceText === name || l.productName === name) && comesIn(sides[i], l)))
   for (const [i, m] of sent.entries()) {
     if (!lacks(m)) { filled.push(m); continue }
     const find = lineFinder(stored[i]?.lines ?? [])
@@ -71,7 +77,8 @@ export async function withWithheldCosts<T extends { fileId?: string; mapped?: an
     const warehouseId = m.toWarehouseId || m.fromWarehouseId
     const costs = open.some((l: any) => l.productId) && warehouseId
       ? await costsAt(orgId, String(warehouseId), open.map((l: any) => l.productId).filter(Boolean), getRepos()) : new Map<string, number>()
-    for (const l of open) l.unitCost = costs.get(String(l.productId))
+    for (const l of open) l.unitCost = costs.get(String(l.productId)) ?? (comesIn(sides[i], l) ? undefined : 0)
+    for (const p of newProducts) if (p && absent(p.cost) && !arrives(p.name)) p.cost = 0
     if (lacks({ lines, newProducts })) {
       const reference = typeof item.mapped?.reference === 'string' ? item.mapped.reference : ''
       return {

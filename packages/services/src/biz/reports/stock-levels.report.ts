@@ -13,7 +13,7 @@
 
 import { PRICE_DECIMALS, QTY_DECIMALS, roundTo } from 'config/price-precision'
 import { StockLevel } from 'db/models'
-import { productFilterParam, resolveReportProductIds } from '../report-filters.js'
+import { productFilterParam, stockedProductCondition } from '../report-filters.js'
 import {
   rowCapFor,
   type ReportColumn,
@@ -51,8 +51,9 @@ export async function runStockLevels(ctx: ReportHandlerContext): Promise<ReportR
   if (ctx.params.warehouseId) match.warehouseId = oid(ctx.params.warehouseId)
   // FR-30.14: the articles narrow the levels themselves, before anything is joined. FR-34.42: they are the Products
   // list's filters and the ones chosen (an old link's article or product group among them, FR-34.43), resolved to ids.
-  const productIds = await resolveReportProductIds(ctx.orgId, productFilterParam(ctx.params), ctx.caller)
-  if (productIds) match.productId = { $in: productIds.map(oid) }
+  // Deleted products are left out here too, before the cap and the totals.
+  const products = await stockedProductCondition(ctx.orgId, productFilterParam(ctx.params), ctx.caller)
+  if (products) match.productId = products
 
   const pipeline: any[] = [{ $match: match }]
 

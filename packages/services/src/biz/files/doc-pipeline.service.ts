@@ -2,7 +2,7 @@ import { DocFile, Warehouse, Invoice, StockMovement } from 'db/models'
 import { createAuditEntry } from '../audit-log.service.js'
 import { analyzeDocuments, profileForKind, type AnalyzeContext } from '../doc-import/analyze.js'
 import { commitDocuments, userIdOf } from '../doc-import/commit.js'
-import type { ImportActor } from '../doc-import/target-access.js'
+import { mayRead, mayReadMovements, type ImportActor } from '../doc-import/target-access.js'
 import { duplicateResultFor } from '../doc-import/duplicate-view.js'
 import { applyDeliveredPrices } from '../doc-import/persist-movement.js'
 import { judgeStored, storedComparedWithTotal } from '../doc-import/arithmetic.js'
@@ -325,10 +325,13 @@ export async function analyzeDocFile(orgId: string, userId: string, docFileId: s
  * this day" means all of it: one still `uploaded` (nothing to show yet but its state), one
  * `analyzed` (its full line detail), one already `committed` (plus the documents it booked). The
  * rows are the same shape the batch analyze returns, so the same table renders both.
+ *
+ * `reader`: whose review it is. What a document booked is named to who reads its kind, else only counted (#1556).
  */
 export async function storedAnalyses(
   orgId: string,
   filter: { docFileIds?: string[]; docDate?: string; docType?: string; status?: string },
+  reader?: ImportActor,
 ) {
   const q: Record<string, any> = { orgId, isActive: true }
   if (filter.docFileIds?.length) q._id = { $in: filter.docFileIds }
@@ -339,10 +342,12 @@ export async function storedAnalyses(
 
   // What the committed ones booked, resolved in two queries rather than one per document.
   const ids = docs.flatMap((d: any) => (d.committedIds || []).map(String))
-  const numbers = new Map<string, string>()
+  /** A number, or null for one the reader may not see. */
+  const numbers = new Map<string, string | null>()
   if (ids.length) {
-    for (const inv of await Invoice.find({ orgId, _id: { $in: ids } }).select('invoiceNumber').lean()) numbers.set(String(inv._id), (inv as any).invoiceNumber)
-    for (const mv of await StockMovement.find({ orgId, _id: { $in: ids } }).select('movementNumber').lean()) numbers.set(String(mv._id), (mv as any).movementNumber)
+    for (const inv of await Invoice.find({ orgId, _id: { $in: ids } }).select('invoiceNumber type direction').lean()) numbers.set(String(inv._id), !reader || mayRead(reader, inv) ? (inv as any).invoiceNumber : null)
+    const movements = !reader || mayReadMovements(reader)
+    for (const mv of await StockMovement.find({ orgId, _id: { $in: ids } }).select('movementNumber').lean()) numbers.set(String(mv._id), movements ? (mv as any).movementNumber : null)
   }
 
   return docs.map((doc: any) => {
@@ -351,7 +356,8 @@ export async function storedAnalyses(
     // to „Операция: Продажби" is a cash sale, which only the parsed sheet could reveal.
     const target = a?.target ?? targetForDocType(doc.docType)
     const booked = (doc.committedIds || []).map((id: any) => numbers.get(String(id))).filter(Boolean)
-    const base = { booked, committedTarget: doc.committedTarget ?? null, uploadedAt: doc.uploadedAt }
+    const bookedHidden = (doc.committedIds || []).filter((id: any) => numbers.get(String(id)) === null).length
+    const base = { booked, ...(bookedHidden ? { bookedHidden } : {}), committedTarget: doc.committedTarget ?? null, uploadedAt: doc.uploadedAt }
     // Nothing analyzed yet: report the state rather than an empty analysis, so the row reads
     // "uploaded — not analyzed" instead of looking like a document with no lines.
     if (!a?.mapped && !a?.error) {
@@ -446,7 +452,7 @@ export async function analyzeDocFilesBatch(
 function commitItemFor(doc: any, opts: { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean }) {
   const a: any = doc.analysis
   return {
-    fileId: String(doc.fileId), mapped: a.mapped, extraMovements: a.extraMovements,
+    fileId: String(doc.fileId), mapped: a.mapped, extraMovements: a.extraMovements, uncertain: !!a.uncertain,
     options: { convert: opts.convert ?? true, adjustStock: opts.adjustStock ?? true, createMissingProducts: true, allowDuplicate: opts.allowDuplicate ?? false },
   }
 }
@@ -582,7 +588,7 @@ export async function commitDocFilesBatch(
       if (booked?.ok) bulk.push(stampCommitted(orgId, userId, doc, booked))
       else if (booked?.duplicate) bulk.push(stampSuperseded(orgId, userId, doc, booked))
       const result = booked && typeof by !== 'string' ? duplicateResultFor(by, a.target, a.mapped, booked) : booked
-      results.push({ docFileId: String(id), docNumber: doc.docNumber, ok: !!result?.ok, duplicate: !!result?.duplicate, id: result?.id, number: result?.number, issuedNumber: result?.issuedNumber, stockSource: result?.stockSource, ...(result?.refused ? { code: result.code, refused: result.refused, reference: result.reference, capabilities: result.capabilities } : {}), error: result?.error })
+      results.push({ docFileId: String(id), docNumber: doc.docNumber, ok: !!result?.ok, duplicate: !!result?.duplicate, id: result?.id, number: result?.number, issuedNumber: result?.issuedNumber, stockSource: result?.stockSource, ...(result?.refused ? { code: result.code, refused: result.refused, reference: result.reference, capabilities: result.capabilities, guessed: result.guessed } : {}), error: result?.error })
     } catch (e: any) {
       results.push({ docFileId: String(id), docNumber: doc?.docNumber, ok: false, error: String(e?.message || e) })
     } finally {

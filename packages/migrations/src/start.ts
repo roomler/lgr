@@ -117,6 +117,8 @@ export interface StartOptions {
    * beside it run (`runner.ts#RunOptions.standby`), and what waits for a restart is said, never run.
    */
   standby?: boolean
+  /** B52: told which marked step of a standby's run runs, its run again at the serve included (`runner.ts`). */
+  markedStep?: (id: string | null) => void
   /**
    * B51 (left by B46, FR-20.123): what runs once the steps held for the confirmation ran (`releaseHeld`): the API's
    * verification of its indexes, told the version is settled, which builds the unique indexes that waited for it.
@@ -146,7 +148,7 @@ export async function migrateAtStart(o: StartOptions): Promise<RunResult> {
     log: o.log,
     contract,
     failedVersions: mode.failedVersions,
-    ...(standby ? { standby } : {}),
+    ...(standby ? { standby, markedStep: o.markedStep } : {}),
   })
   const result = await run(mode.contract, o.standby)
   sayDeferred(o, result)
