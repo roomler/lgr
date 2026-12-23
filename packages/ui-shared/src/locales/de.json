@@ -5185,6 +5185,7 @@
       "tillOverlap": "Alle {n} Zeilen dieser Rechnung ({quantity} Stück) wurden an dem Tag schon über die Kasse verkauft. Ist es derselbe Verkauf, schalten Sie die Lagerbewegung aus, sonst geht die Ware zweimal ab.",
       "documentDiscount": "Der Rabatt von {percent}% auf das ganze Dokument ist auf die Zeilen verteilt.",
       "guessedDiscount": "Die Zeilen ergeben {gap} mehr als der Nettobetrag. Die Differenz wurde als Rabatt von {percent}% gewertet, der nicht im Dokument steht. Prüfen Sie die Zeilen.",
+      "duplicateHere": "Dieser Beleg ist bereits im System",
       "duplicateDraft": "Bereits als Entwurf importiert ({number})",
       "duplicateIssued": "Bereits ausgestellt ({number})",
       "duplicateDay": "Dieser Tag ist bereits importiert ({number})",

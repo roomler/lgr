@@ -126,7 +126,7 @@
     "lgr/no-as-any": 3
   },
   "packages/api/src/files/controllers/file.controller.ts": {
-    "lgr/no-as-any": 11
+    "lgr/no-as-any": 10
   },
   "packages/api/src/front/control-socket.ts": {
     "lgr/catch-drops-error": 2
@@ -153,7 +153,7 @@
     "lgr/no-as-any": 3
   },
   "packages/api/src/invoicing/controllers/doc-import.controller.ts": {
-    "lgr/no-as-any": 6
+    "lgr/no-as-any": 5
   },
   "packages/api/src/invoicing/controllers/internal-order.controller.ts": {
     "lgr/no-as-any": 31
