@@ -15,8 +15,9 @@
  *
  * ⚠ A figure that reads right and is wrong is worse than one that is not read. So where ink and rule cannot be told
  * apart the ink stays, and the rule and all it is joined to with it: a 1 between two rules is near enough to the side
- * of a box ({@link sorted}). A line that belongs to no table stays too (an underline), and one that runs through
- * figures ({@link strikes}): what is struck out must not read as an amount.
+ * of a box ({@link sorted}). A line that belongs to no table stays too (an underline), one that runs through
+ * figures ({@link strikes}): what is struck out must not read as an amount, and one that figures hang into from below
+ * ({@link hung}).
  * The same arithmetic everywhere, so every platform makes the same picture. All figures are pixels at 300 dpi.
  */
 import { closeSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs'
@@ -41,6 +42,12 @@ const STRETCH = 100
 const NEAR = 6
 /** The stroke itself holds as much ink where it runs into its rule: a gap of one soft pixel holds less than this share. */
 const SAME_INK = 0.75
+/** How much lighter the row right below a rule may be than the next and still be a figure's own: a soft gap of a pixel is lighter. */
+const NO_GAP = 24
+/** So many figures of a row that hang into the rule above it keep the rule: an amount has three at least, a pair of brackets is two. */
+const HANGING = 3
+/** Or this share of them, where a row has fewer, and of each cell: of 1680.50 in old-style figures only the 6 and the 8 reach as high. */
+const HANGING_SHARE = 1 / 4
 /** No letter of a table is as high: 110 px are a figure of 36 points. */
 const MAX_LETTER = 110
 /** Rows without the stroke that a chain may step over: another rule, a bold letter that stands on this one. */
@@ -51,6 +58,12 @@ const MAX_LIGHT = 3
 export const MAX_PIXELS = 20_000_000
 /** A page of print has under 200 000 strokes. One with more than this is a photograph: left as it is. */
 const MAX_RUNS = 2_000_000
+/**
+ * So much is looked at to sort a page's strokes, in pixels and in pairs, and the page is left as it was: a count and not
+ * a time, or two machines would make two pictures. Of 2168 drawn pages, each a third of an A4, none had 3 million; a comb
+ * all over an A3 would have thousands of them.
+ */
+const MAX_WORK = 100_000_000
 /** How many rows are looked at between two breaths. */
 const BREATH = 50
 /** A rule's line is found anew every so many rows: print is not as straight as a ruler. */
@@ -395,7 +408,7 @@ function strikes(g: Uint8Array, w: number, h: number, r: Rule, down: Rule[]): bo
   for (let k = 0; k < n; k++) {
     const [x, a, b] = [r.first + k, r.from[k], r.to[k]]
     if (r.what[k] === END || a < THROUGH || b + THROUGH >= h) continue
-    if (down.some(o => { const j = ((a + b) >> 1) - o.first; return j >= 0 && j < o.what.length && x >= o.from[j] - 4 && x <= o.to[j] + 4 })) continue
+    if (sideOf(r, down, k, (a + b) >> 1)) continue
     const dark = (step: number, y: number) => { for (let d = 1; d <= THROUGH; d++) if (g[(y + d * step) * w + x] >= 255 - 2 * CONTRAST) return 0; return 1 }
     above[k] = dark(-1, a)
     below[k] = dark(1, b)
@@ -408,6 +421,58 @@ function strikes(g: Uint8Array, w: number, h: number, r: Rule, down: Rule[]): bo
     if (here >= STRUCK) return true
   }
   return false
+}
+
+/** The columns of the rule `r` where one that runs down meets it, a little wider: its ink there is no letter's. */
+function sideOf(r: Rule, down: Rule[], k: number, y: number): boolean {
+  const x = r.first + k
+  return down.some(o => { const j = y - o.first; return j >= 0 && j < o.what.length && x >= o.from[j] - 4 && x <= o.to[j] + 4 })
+}
+
+/**
+ * Do the figures of the row below touch it or hang into it? What lies in its band is gone, and a 7 without its bar is
+ * a 1 (7.00 x 10.00 = 70.00 became 1.00 x 10.00 = 10.00). How deep they hang cannot be told: ink in ink is not seen.
+ *
+ * Of a cell nearly all an amount's figures do, and of a name its capital, an accent, a slash: less than a quarter, and
+ * not counted. (Of the row, a long name in small letters would hide the amounts beside it.) What is counted keeps the rule
+ * from {@link HANGING} figures on, so that one that touches does not leave a whole good table ruled.
+ */
+function hung(g: Uint8Array, w: number, h: number, r: Rule, down: Rule[], marks: Uint8Array): boolean {
+  const n = r.what.length
+  const ink = (k: number, d: number) => { const y = r.to[k] + d; return y < h ? g[y * w + r.first + k] : 255 }
+  const DARK = 255 - 2 * CONTRAST
+  const print = Uint8Array.from({ length: n }, (_, k) => r.what[k] === END || sideOf(r, down, k, r.to[k] + 1) ? 0 : 1)
+  // The row of print ends where nothing is dark any more, or where the next rule is.
+  let high = 0
+  for (let dark = true; dark && high < MAX_LETTER; ) {
+    dark = false
+    high++
+    for (let k = 0; k < n; k++) {
+      if (!print[k] || ink(k, high) >= DARK) continue
+      if (high > 4 && marks[(r.to[k] + high) * w + r.first + k] & BAND) { dark = false; break }
+      dark = true
+    }
+  }
+  // Lower than any print: something of the row above that comes out below the rule.
+  if (high < MIN_BOX_SIDE) return false
+  let [here, of, all, row] = [0, 0, 0, 0]
+  let [from, to, touches, last] = [0, 0, false, -2]
+  for (let k = 0; k <= n; k++) {
+    let [a, b] = [0, 0]
+    if (k < n && print[k]) for (let d = 1; d < high; d++) if (ink(k, d) < DARK) { a ||= d; b = d }
+    if (a) {
+      if (last !== k - 1) [from, to, touches] = [a, b, false]
+      ;[from, to, last] = [Math.min(from, a), Math.max(to, b), k]
+      // It goes on: a comma's tail that comes through the rule from the row above does not.
+      if (a === 1 && ink(k, 1) <= ink(k, 2) + NO_GAP && ink(k, 3) < DARK) touches = true
+      continue
+    }
+    // A figure ends here. A comma, a dot and a minus are lower than half the row.
+    if (last === k - 1 && (to - from + 1) * 2 >= high) { of++; if (touches) here++ }
+    // And here a cell: at a side, or at a gap as wide as the row is high.
+    if (k === n || !print[k] || k - last === high) { if (here >= of * HANGING_SHARE) all += here; row += of; here = of = 0 }
+  }
+  return all >= HANGING || (all > 0 && all >= row * HANGING_SHARE)
 }
 
 /** A rule across that the stroke `d` runs into at the row `y0`, and whether it reaches it without a gap. */
@@ -430,6 +495,7 @@ function* sorted(g: Uint8Array, w: number, h: number, across: Rule[], strokes: R
   const joined = new Set<number>()
   const down: { rule: Rule; at: number }[] = []
   const sides: { rule: Rule; top: number; bottom: number; left: boolean; right: boolean }[] = []
+  let work = 0
   const ruleAt = (y: number, x: number) => across.findIndex(r => x >= r.first && x < r.first + r.what.length && y >= r.from[x - r.first] - 2 && y <= r.to[x - r.first] + 2)
 
   for (const [i, d] of strokes.entries()) {
@@ -495,6 +561,7 @@ function* sorted(g: Uint8Array, w: number, h: number, across: Rule[], strokes: R
     }
     if (cells > 1 && even && (same || corner(top.rule, bottom.rule))) { join(); continue }
     if (cells === 1 && even && same && corner(top.rule, bottom.rule)) sides.push({ rule: d, top: top.rule, bottom: bottom.rule, left: atEnd(top.rule, 0), right: atEnd(top.rule, 1) })
+    else if (cells === 1 && even && same && (work += across[top.rule].what.length * length) > MAX_WORK) return { across: [], down: [] }
     else if (cells === 1 && even && same && overPrint(across[top.rule], across[bottom.rule])) join()
     else unsure()
 
@@ -535,7 +602,12 @@ function* sorted(g: Uint8Array, w: number, h: number, across: Rule[], strokes: R
   across.forEach((r, i) => { if (!joined.has(i) && !across.some(o => o !== r && besides(r, o))) stay.add(i) })
   for (const [i, r] of across.entries()) {
     yield
-    if (!stay.has(i) && strikes(g, w, h, r, down.map(d => d.rule))) stay.add(i)
+    if (stay.has(i)) continue
+    const rules = down.map(d => d.rule)
+    if ((work += r.what.length * rules.length) > MAX_WORK) return { across: [], down: [] }
+    if (strikes(g, w, h, r, rules)) stay.add(i)
+    // Its table's other lines stay too, joined to it by sides or not: in the next row a single 6 may hang as deep.
+    else if (hung(g, w, h, r, rules, marks)) across.forEach((o, j) => { if (o === r || besides(r, o)) stay.add(j) })
   }
   const staying = new Set([...stay].map(known))
   return { across: across.filter((_, i) => !staying.has(known(i))), down: down.filter(d => d.at < 0 || !staying.has(known(d.at))).map(d => d.rule) }

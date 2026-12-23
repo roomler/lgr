@@ -245,7 +245,7 @@ describe('not one pixel of a figure goes with a rule', () => {
   }
 
   /** How many of the 12 pages with 1 or 2 px between figure and rule keep a rule: no more than now. */
-  const TIGHT = { box: 3, grid: 4, lines: 4, double: 4 }
+  const TIGHT = { box: 4, grid: 4, lines: 4, double: 4 }
   for (const kind of ['box', 'grid', 'lines', 'double'] as const) {
     it(`${kind}: at 0 to 8 px from the figures, straight and askew, sharp and soft, 1 to 6 px thick`, () => {
       const wrong: string[] = []
@@ -373,6 +373,65 @@ describe('not one pixel of a figure goes with a rule', () => {
     expect(of(words, [[96, 75, 400, 4], [16, 150, 503, 4]])).toBe(0)
   })
 
+  /** Three rows whose tops are `over` px below the rule above them (less than 0: in it), with a comma that stays clear. */
+  const hanging = (kind: 'lines' | 'grid', over: number, thick: number, words = ['7240,50', '70,12', '5']): { words: Box[]; rules: Box[]; h: number } => {
+    const pitch = thick + over + 33 + 14
+    const at = (i: number) => 24 + pitch * i
+    const down = kind === 'grid' ? [LEFT, 258, RIGHT - thick] : []
+    return {
+      words: [0, 1, 2].flatMap(i => words.flatMap((s, c) => text(s, [44, 290, 440][c], at(i) + thick + over))),
+      rules: [...[0, 1, 2, 3].map((i): Box => [LEFT, at(i), RIGHT - LEFT, thick]), ...down.map((x): Box => [x, at(0), thick, at(3) - at(0) + thick])],
+      h: at(3) + 60,
+    }
+  }
+
+  it('figures whose tops touch a rule or hang into it keep it and its table: a 7 without its bar is a 1', () => {
+    const wrong: string[] = []
+    for (const kind of ['lines', 'grid'] as const) {
+      for (const [thick, blur, angle] of [[4, false, 0], [4, true, 0], [6, true, 0.35], [3, false, 0.35], [8, false, 0]] as const) {
+        for (let deep = 0; deep <= 7; deep++) {
+          const t = hanging(kind, -deep, thick)
+          const n = took(layers(WIDE, t.h, t.words, t.rules, angle, blur)).rules
+          // Touching and askew it may be a pixel off; from one pixel in there is no doubt.
+          if (n && (deep || !angle)) wrong.push(`${kind}, ${thick} px, ${deep} in, ${angle}°${blur ? ', soft' : ''}: ${n} gone`)
+        }
+        const t = hanging(kind, 3, thick)
+        const n = took(layers(WIDE, t.h, t.words, t.rules, angle, blur)).rules
+        if (n !== t.rules.length) wrong.push(`${kind}, ${thick} px, 3 clear, ${angle}°${blur ? ', soft' : ''}: ${n} gone`)
+      }
+    }
+    expect(wrong).toEqual([])
+  })
+
+  it('one row whose figures hang in keeps the whole table, two single ones in a row of many do not', () => {
+    const [t, thick] = [hanging('lines', 6, 4, ['7240,505050']), 4]
+    const gone = (words: Box[]) => took(layers(WIDE, t.h, [...t.words, ...words], t.rules, 0, false)).rules
+    const second = t.rules[1][1] + thick
+    expect(gone([])).toBe(4)
+    // Three figures of a cell of their own, two pixels in.
+    expect(gone(text('777', 370, second - 2))).toBe(0)
+    // A tall bracket on both sides of an amount, and the tail of a comma that comes through the rule.
+    const two = hanging('lines', 6, 4, ['12,50', '50505050'])
+    expect(took(layers(WIDE, two.h, [...two.words, [36, second - 1, 4, 44], [166, second - 1, 4, 44]], two.rules, 0, false)).rules).toBe(4)
+    expect(gone([0, 1, 2, 3].map((i): Box => [60 + 24 * i, second - 8, 5, 9]))).toBe(4)
+    // Three of a long name's fifteen letters: its accents.
+    const long = hanging('lines', 6, 4, ['7240,5050505050'])
+    expect(took(layers(WIDE, long.h, [...long.words, ...[2, 5, 9].map((i): Box => [44 + 24 * (i + 1), second - 1, 5, 8])], long.rules, 0, false)).rules).toBe(4)
+  })
+
+  it('in a frame with one amount a single figure that hangs in keeps the frame', () => {
+    const frame = box(65, side(LEFT, 65), side(RIGHT - 4, 65))
+    const low = text('12,4', 200, 42)
+    expect(of(low, frame)).toBe(4)
+    expect(of([...low, [320, 26, 5, 49], [320, 26, 20, 5]], frame)).toBe(0)
+  })
+
+  it('a column of ones as high as a heading\'s is no rule, thicker than the rules they stand between', () => {
+    // 90 px, 30 points, and no higher letter stands so from rule to rule.
+    const rules = [0, 1, 2, 3].map((i): Box => [LEFT, 24 + 94 * i, RIGHT - LEFT, 4])
+    expect(took(layers(WIDE, 400, [0, 1, 2].map((i): Box => [200, 28 + 94 * i, 9, 90]), rules, 0, false))).toEqual({ lost: [], left: 1, rules: 0 })
+  })
+
   it('a line through the figures stays: a price struck out is no price', () => {
     for (const thick of [2, 4, 6]) {
       const t = table('lines', 10, thick, 20)
@@ -383,6 +442,22 @@ describe('not one pixel of a figure goes with a rule', () => {
       const g = table('grid', 10, thick, 20)
       expect(took(layers(WIDE, g.h, g.words, [...g.rules, [LEFT, y, RIGHT - LEFT, thick]], 0, false)).rules).toBe(0)
     }
+  })
+})
+
+describe('a page that would take too long', () => {
+  it('is left as it was: a comb, which has a table below it', () => {
+    /** Rows of strokes from rule to rule, each a possible side of a box, and four lines of a table. */
+    const comb = (rows: number) => {
+      const [w, h] = [2400, 30 * rows + 300]
+      const g = new Uint8Array(w * h).fill(255)
+      for (let y = 0; y < 30 * rows + 2; y++) for (let x = 40; x < w - 40; x++) if (y % 30 < 2 || (x + 7 * Math.trunc(y / 30)) % 17 < 2) g[y * w + x] = 0
+      for (let i = 0; i < 4; i++) for (let y = 0; y < 4; y++) g.fill(0, (30 * rows + 80 + 60 * i + y) * w + 100, (30 * rows + 80 + 60 * i + y) * w + 1000)
+      const before = g.slice()
+      return { rules: done(withoutRules(g, w, h)), same: Buffer.compare(g, before) === 0 }
+    }
+    expect(comb(4)).toEqual({ rules: 4, same: false })
+    expect(comb(20)).toEqual({ rules: 0, same: true })
   })
 })
 
