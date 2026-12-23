@@ -29,6 +29,7 @@ import { outsideRequest } from 'db/home/request-context'
 import { tillSellsHere } from '../lib/till-receipts.js'
 import { yesParts } from '../lib/till-turn.js'
 import { requestDesktopUpdate } from '../websocket/desktop.js'
+import { onGiveBack } from '../websocket/till-give-back.js'
 import { logger } from 'services/logger'
 import { parseVersion } from 'services/biz/desktop/version'
 import {
@@ -230,6 +231,9 @@ async function takeWord(desktop: any, word: any): Promise<WordTaken> {
     throw e
   }
 }
+
+// #1540: the turn given back, said on a device's bridge.
+onGiveBack(takeWord)
 
 const turnWordBody = t.Object({
   step: t.Union([t.Literal('installing'), t.Literal('started'), t.Literal('verdict'), t.Literal('give_back')]),

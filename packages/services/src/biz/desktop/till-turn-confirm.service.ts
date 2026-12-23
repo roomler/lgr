@@ -7,6 +7,7 @@ import { TurnDeadlineError, within } from './till-turn-deadline.js'
 import {
   TRIES, YES_BUDGET_MS, busyNo, endTurn, endedTurnOf, no, same, turnFree, writeIf, type BusyPath, type Till, type TurnAnswer, type TurnCtx,
 } from './till-turn.service.js'
+import { keepShut } from './till-turn-shut'
 
 export { TurnDeadlineError, within }
 
@@ -216,7 +217,8 @@ export async function confirmTurn(orgId: string, till: Till, input: { turn: stri
       if (t.step === 'confirmed') {
         // #1427 mend 1: a yes already kept, sealed or not (a confirm repeated, or racing this one), is never said again:
         // ended by its name, its parts given back, and the till asks again from the first question.
-        if (await bounded(endTurn(r, t.name, { 'turn.step': 'confirmed' }))) {
+        // #1540: a sealed one may have been heard, so its refusal stays until the till's word or its next ask.
+        if (await bounded(endTurn(r, t.name, { 'turn.step': 'confirmed' }, keepShut(t, now)))) {
           if (t.confirmId && t.deviceIds?.length) fire(ctx.parts.takeBack(orgId, t.deviceIds.map(String), t.confirmId), 'giving the parts of a yes back')
           return busy('kept_yes_met')
         }

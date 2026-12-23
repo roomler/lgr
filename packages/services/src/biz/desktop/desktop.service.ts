@@ -752,7 +752,7 @@ export async function revokeDesktop(
     await Desktop.deleteOne({ _id: desktop._id })
     await endDesktopFamilies(String(desktop._id))
     // #1287 (B56 mend 3, F3): a till gone on without keeps its devices refused no more once it is gone.
-    await releaseSilentRefused(orgId, String(desktop._id))
+    await releaseSilentRefused(orgId, String(desktop._id), undefined, true)
     return desktop
   }
 
@@ -762,7 +762,7 @@ export async function revokeDesktop(
   desktop.revokeReason = reason
   await desktop.save()
   // #1287 (B56 mend 3, F3): revoked, it will never speak again: its devices print again on the till they go to.
-  await releaseSilentRefused(orgId, String(desktop._id))
+  await releaseSilentRefused(orgId, String(desktop._id), undefined, true)
   // The sign-ins redeemed on it and its till's PIN sessions stop refreshing. A refresh re-reads the
   // row anyway (`loadActiveDesktop`); ending them here makes it show at once, with its reason.
   await endDesktopFamilies(String(desktop._id))

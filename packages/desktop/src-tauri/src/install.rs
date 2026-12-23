@@ -822,7 +822,14 @@ impl crate::update::TurnTill for TillHere<'_> {
         let dir = crate::paths::local_dir(self.app)?;
         let (_, saved) = crate::update::change_turn_at(&crate::update::turn_path(&dir), |t| t.held = Some(held));
         match &saved {
-            Ok(()) => self.info(&format!("turn {turn} of {version} kept at {step:?}")),
+            Ok(()) => {
+                if step == crate::update::HeldStep::Confirmed {
+                    // #1540: with no install begun by then the till opens its printer by itself.
+                    let at = procs::uptime().map(|now| now + crate::update::YES_OPEN_SECS);
+                    self.app.state::<crate::AppState>().bridge.open_at(at);
+                }
+                self.info(&format!("turn {turn} of {version} kept at {step:?}"))
+            }
             Err(e) => self.warn(&format!("turn {turn} of {version} at {step:?} is not kept ({e}); nothing acts on it")),
         }
         // Its word, if it has one now, at once rather than at the next 15 seconds.
@@ -832,6 +839,10 @@ impl crate::update::TurnTill for TillHere<'_> {
 
     fn acknowledged(&self, turn: &str) -> Result<(), String> {
         let (now, uptime) = (crate::update::now_unix(), procs::uptime());
+        // #1540: the till opened its printer at the yes's own end: nothing is installed under it.
+        if !self.app.state::<crate::AppState>().bridge.install_begins(uptime) {
+            return Err("the_yes_ran_out".into());
+        }
         self.change_held(turn, |h| {
             h.step = crate::update::HeldStep::Installing;
             h.since = now;

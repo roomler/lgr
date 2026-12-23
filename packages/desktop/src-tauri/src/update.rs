@@ -1320,6 +1320,9 @@ fn log_info(app: &tauri::AppHandle, msg: &str) {
 pub const NOTICE_SECS: u64 = 10;
 /// Section 4: `installing` acknowledged within this, or nothing is installed and the turn is given back.
 pub const INSTALLING_ACK_SECS: u64 = 50;
+/// #1540: from the yes kept, with no install begun, the till opens its printer by itself: the hub's 2
+/// minutes (`TAKE_BACK_MS`, from the question's arrival), less the 10 s its answer may take, less 5.
+pub const YES_OPEN_SECS: i64 = 120 - 10 - 5;
 /// Section 4: a kept word is said on every report, every this often, until it is acknowledged.
 pub const SAY_AGAIN_SECS: u64 = 15;
 /// Section 9: a refusal that names no `retryAfterSec` waits this.
@@ -1613,8 +1616,11 @@ impl HeldTurn {
     /// Whether the shell refuses its till's commands for it (section 4, "The shell's own refusal"):
     /// from a kept `confirmed`, `installing` or `going_back`, and a turn the hub ended while it refused.
     /// ⚠ Never from `failed` (the till sells there), `started`, a put-off yes or a legacy hold.
+    /// #1540: nor once its word is decided, which it is only when no installer of it runs or can still
+    /// start: the printer opens BEFORE the word is said, so a hub that heard it never sells on a till
+    /// whose shell still waits for the answer. The hub refuses until it hears.
     pub fn refuses(&self) -> bool {
-        !self.legacy && matches!(self.step, HeldStep::Confirmed | HeldStep::Installing | HeldStep::GoingBack | HeldStep::Unknown)
+        !self.legacy && self.word.is_none() && matches!(self.step, HeldStep::Confirmed | HeldStep::Installing | HeldStep::GoingBack | HeldStep::Unknown)
     }
 
     /// Section 6's table: by the step and the version the shell runs, what it does now.
@@ -1952,9 +1958,10 @@ pub fn take_turn(hub: &dyn TurnHub, till: &dyn TurnTill, version: &str) -> Resul
         return Ok(waits("turn_kept", SAY_AGAIN_SECS));
     }
     let runs = till.runs();
-    // Set while a second question went unanswered (or `busy` 0): no new command begins until the
-    // first question, asked again at once, has its answer (section 3).
-    let mut refusing = false;
+    // Set once a second question went unanswered (or `busy` 0). #1540: the till carries commands again
+    // then: a yes the hub sealed refuses there by itself until the first question ends it, and where it
+    // kept none it sells, so a shell still refusing would lose a receipt.
+    let mut unanswered = false;
     // A yes was had in this go: from here a 404 to the first question is no answer, never "no turn"
     // (#1418 mend 1, ruling 3), as at the second question (`TurnHub::confirm`).
     let mut had_yes = false;
@@ -1965,28 +1972,17 @@ pub fn take_turn(hub: &dyn TurnHub, till: &dyn TurnTill, version: &str) -> Resul
             Ok(TurnAnswer::NoTurn) if had_yes => Err("turn_route_gone".to_string()),
             answer => answer,
         };
-        if answer.is_err() && refusing {
+        if answer.is_err() && unanswered {
             if till.pause(NO_ANSWER_ASK_SECS) {
                 continue;
             }
-            till.lift_sales();
             return Ok(waits("no_answer", NO_ANSWER_ASK_SECS));
         }
         let turn = match answer {
             Ok(TurnAnswer::Yes { turn }) => turn,
-            other => {
-                let out = not_given(till, other);
-                if refusing {
-                    till.lift_sales();
-                }
-                return out;
-            }
+            other => return not_given(till, other),
         };
         had_yes = true;
-        if refusing {
-            // The first question's answer, after a second question with none: the refusal ends here.
-            till.lift_sales();
-        }
         // ⚠ Counts every first question of this go, answered or not (#1418 mend 1, ruling 8).
         if rounds > ROUNDS_MAX {
             // Not kept: nothing to give back, and the next ask ends that yes by its name.
@@ -1998,24 +1994,24 @@ pub fn take_turn(hub: &dyn TurnHub, till: &dyn TurnTill, version: &str) -> Resul
             return Ok(TurnOutcome::NotNow);
         }
         till.refuse_sales();
-        refusing = true;
+        unanswered = true;
         match hub.confirm(&Question::confirm(version, &turn, till.window())) {
             Ok(TurnAnswer::Yes { turn: named }) if named == turn => {
                 // Section 3: the turn's name and version on disk now, before `installing`. ⚠ Fail
                 // closed (#1418 mend 1, ruling 1): a yes not on disk is a yes not heard. Nothing is
-                // said, the refusal holds, and the first question is asked again (it ends that yes
+                // said, the refusal ends (#1540), and the first question is asked again (it ends that yes
                 // by its name) after the wait of a question with no answer.
                 if till.keep_turn(HeldTurn::confirmed(&turn, version, now_unix())).is_err() {
+                    till.lift_sales();
                     if till.pause(NO_ANSWER_ASK_SECS) {
                         continue;
                     }
-                    till.lift_sales();
                     return Ok(waits(TURN_NOT_KEPT, NO_ANSWER_ASK_SECS));
                 }
                 return install_under(hub, till, &turn, version);
             }
             // Its seal may have landed: the first question, at once, ends that yes by its name.
-            Ok(TurnAnswer::No { ref reason, retry_after_secs: 0 }) if reason == "busy" => continue,
+            Ok(TurnAnswer::No { ref reason, retry_after_secs: 0 }) if reason == "busy" => till.lift_sales(),
             // Every other no ends the turn on the hub (`stale` ends nothing, and names no turn of
             // ours): never confirmed again, the first question after `retryAfterSec`.
             Ok(TurnAnswer::No { reason, retry_after_secs }) => {
@@ -2032,7 +2028,7 @@ pub fn take_turn(hub: &dyn TurnHub, till: &dyn TurnTill, version: &str) -> Resul
             }
             // A yes of another name, an answer a second question never has, no answer, any other
             // HTTP answer: no answer. The first question at once (section 3).
-            _ => continue,
+            _ => till.lift_sales(),
         }
     }
 }
@@ -2153,11 +2149,12 @@ pub fn take_way_back(hub: &dyn TurnHub, till: &dyn TurnTill, h: &HeldTurn, back_
                 till.way_back_later(&h.turn, retry_after_secs);
                 return WayBack::Later;
             }
-            // `busy` 0, no answer, any other answer: the second question again at once, no new sale
-            // meanwhile (a sealed yes asked again is answered `yes`).
+            // `busy` 0, no answer, any other answer: the second question again at once (a sealed yes
+            // asked again is answered `yes`). #1540: carrying commands meanwhile, as `take_turn` does; at
+            // `going_back` the kept turn refuses on.
             _ => {
+                till.lift_sales();
                 if !till.pause(if first { 0 } else { NO_ANSWER_ASK_SECS }) {
-                    till.lift_sales();
                     return WayBack::Later;
                 }
                 first = false;
@@ -2479,6 +2476,8 @@ impl InHand {
 impl Drop for InHand {
     fn drop(&mut self) {
         TURN_IN_HAND.store(false, Ordering::SeqCst);
+        // #1540: a turn called off is given back at once, and the printer opened.
+        say_now();
     }
 }
 
@@ -3868,7 +3867,7 @@ mod turn_tests {
     }
 
     #[test]
-    fn a_second_question_with_no_answer_or_busy_0_asks_the_first_again_at_once_refusing_meanwhile() {
+    fn a_second_question_with_no_answer_or_busy_0_asks_the_first_again_at_once_carrying_commands_meanwhile() {
         for lost in [Err("timeout".to_string()), Err("turn_failed".to_string()), no("busy", 0), Ok(TurnAnswer::Yes { turn: "T0".into() })] {
             // The first question again at once: this time a refusal, which lifts the refusal.
             let t = till();
@@ -3877,7 +3876,7 @@ mod turn_tests {
             assert_eq!((h.count("ask"), h.count("confirm")), (2, 1), "{lost:?}: the first question again, never the second");
             let log = t.log.borrow().clone();
             let (refuse, second_ask, lift) = (t.at("refuse"), log.iter().rposition(|e| e == "asked").unwrap(), t.at("lift"));
-            assert!(refuse < second_ask && second_ask < lift, "{lost:?}: refused until the first question's answer: {log:?}");
+            assert!(refuse < lift && lift < second_ask, "{lost:?}: the till carries commands before it asks again (#1540): {log:?}");
             assert!(!log.iter().any(|e| e.starts_with("pause")), "{lost:?}: at once");
             assert!(t.held().is_none());
         }
@@ -3887,7 +3886,7 @@ mod turn_tests {
         let _ = take_turn(&h, &t, "1.2.3");
         let log = t.log.borrow().clone();
         assert_eq!(log.iter().filter(|e| *e == "pause 10").count(), 2, "{log:?}");
-        assert!(t.at("pause 10") < t.at("lift"), "the refusal held through every unanswered ask: {log:?}");
+        assert!(t.at("lift") < t.at("pause 10"), "nothing refused through the unanswered asks (#1540): {log:?}");
         // A yes again: the notice, the second question with a new name, never the old one.
         let t = till();
         let h = scripted(vec![yes(), Ok(TurnAnswer::Yes { turn: "T2".into() })], vec![Err("x".into()), Ok(TurnAnswer::Yes { turn: "T2".into() })], Some(true));
@@ -4001,24 +4000,24 @@ mod turn_tests {
         assert!(!refuses(HeldStep::Failed), "the till sells at `failed`");
         assert!(!refuses(HeldStep::Started) && !refuses(HeldStep::Asked));
         assert!(!HeldTurn { legacy: true, ..held(HeldStep::Installing) }.refuses());
-        // ⚠ An ended turn refuses as its step did, until its word is acknowledged.
+        // ⚠ An ended turn refuses as its step did, until its word is decided.
         assert!(HeldTurn { hub_ended: true, ..held(HeldStep::Installing) }.refuses());
     }
 
     #[test]
-    fn the_own_refusal_is_lifted_only_once_the_installer_is_known_ended_and_its_word_acknowledged() {
+    fn the_own_refusal_is_lifted_only_once_the_installer_is_known_ended_and_before_its_word_is_said() {
         let mut s = TurnState { held: Some(HeldTurn { hub_ended: true, ..held(HeldStep::Installing) }), ..Default::default() };
         // The installer may still run: nothing said, still refused, look after look.
         for _ in 0..3 {
             assert_eq!(s.decide("1.2.2", "", |_| false, T0), Next::Nothing);
             assert!(s.refuses() && s.word_to_say().is_none());
         }
-        // Known: the word, still refused until the hub has it.
+        // Known: the word, and the printer opens before the hub can hear it (#1540).
         assert_eq!(s.decide("1.2.2", "", |_| true, T0), Next::Say(TurnWord::give_back("T1")));
-        assert!(s.refuses());
+        assert!(!s.refuses());
         let w = s.word_to_say().cloned().unwrap();
         assert_eq!(s.heard(&w, &WordAck { step: WordStep::GiveBack, turn: "T1".into(), ack: false, acted: false }), Heard::Not);
-        assert!(s.refuses(), "not acknowledged: still refused");
+        assert!(!s.refuses() && s.word_to_say().is_some(), "not acknowledged: said again, the printer open");
         assert_eq!(s.heard(&w, &WordAck { step: WordStep::GiveBack, turn: "T1".into(), ack: true, acted: false }), Heard::Done);
         assert!(!s.refuses());
     }
@@ -4300,7 +4299,7 @@ mod turn_tests {
         let h = scripted(vec![yes()], vec![Err("x".into()), no("busy", 0), yes()], Some(true));
         assert_eq!(take_way_back(&h, &t, &failed, "1.2.2"), WayBack::Gone);
         assert_eq!((h.count("confirm"), h.count("ask")), (3, 0));
-        assert!(!t.did("lift"), "refused from the first second question to its yes");
+        assert!(t.did("lift") && *t.refusing.borrow(), "lifted between the questions (#1540), refused from the yes");
         // `turn_ended`, `stale`: never gone back under it.
         for ended in [Ok(TurnAnswer::TurnEnded { turn: "T1".into(), version: "1.2.3".into(), retry_after_secs: 10 }), no("stale", 60)] {
             let t = till();
@@ -4519,7 +4518,7 @@ mod turn_tests {
         let h = t.with_hub(scripted(vec![yes(), no("turn_held", 60)], vec![yes()], Some(true)));
         assert_eq!(take_turn(&h, &t, "1.2.3"), Ok(TurnOutcome::Waits { reason: "turn_held".into(), retry_after_secs: 60 }));
         assert!(h.words.borrow().is_empty() && !t.did("held") && !t.did("installer T1"), "{:?}", t.log.borrow());
-        assert!(t.at("not kept Confirmed T1") < t.at(&format!("pause {NO_ANSWER_ASK_SECS}")) && t.at(&format!("pause {NO_ANSWER_ASK_SECS}")) < t.at("lift"));
+        assert!(t.at("not kept Confirmed T1") < t.at("lift") && t.at("lift") < t.at(&format!("pause {NO_ANSWER_ASK_SECS}")));
         assert!(!*t.refusing.borrow() && t.held().is_none());
         // `installing` acknowledged and not kept: no installer, nothing more said, still refused; the
         // kept `confirmed` gives the turn back at the reporter's next tick.
@@ -4534,6 +4533,7 @@ mod turn_tests {
         let mut s = TurnState { held: t.held(), ..Default::default() };
         assert!(s.refuses());
         assert_eq!(s.decide("1.2.2", "", |_| false, T0), Next::Say(TurnWord::give_back("T1")));
+        assert!(!s.refuses(), "#1540: its word decided, the printer opens before the hub hears it");
         // The way back's `going_back` not kept: no way back, the refusal held.
         let failed = HeldTurn::own_turn("T1", "1.2.3", HeldStep::Failed, false, Some("1.2.2".into()), T0);
         let mut t = till();
@@ -4580,7 +4580,7 @@ mod turn_tests {
         let h = t.with_hub(scripted(vec![yes(), Ok(TurnAnswer::NoTurn), no("turn_held", 60)], vec![Err("x".into())], Some(true)));
         assert_eq!(take_turn(&h, &t, "1.2.3"), Ok(TurnOutcome::Waits { reason: "turn_held".into(), retry_after_secs: 60 }));
         assert_eq!(h.count("ask"), 3, "the 404 is asked again");
-        assert!(t.at(&format!("pause {NO_ANSWER_ASK_SECS}")) < t.at("lift"), "still refused through the 404: {:?}", t.log.borrow());
+        assert!(t.at("lift") < t.at(&format!("pause {NO_ANSWER_ASK_SECS}")), "commands carried meanwhile (#1540): {:?}", t.log.borrow());
         assert!(h.words.borrow().is_empty() && !t.did("installer T1"));
         // Before any yes, a 404 is the hub from before the turn: as built.
         assert_eq!(take_turn(&hub(Ok(TurnAnswer::NoTurn), yes(), Some(true)), &till(), "1.2.3"), Ok(TurnOutcome::NoTurn));

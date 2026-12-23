@@ -7,6 +7,16 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## The till's printer and the hub's sale never disagree (#1540), a turn that installed nothing asks for no proof (#1541)
+
+Found by the two-till field run `b56j` (2026-12-22, server 0.1.17). A till had its yes, installed nothing, and its
+`give_back` was lost. The hub took the turn back after 2 minutes and sold; the shell kept its printer shut until that word
+was answered. The sale was booked with no receipt, and the page blamed the line's speed. Now a sealed yes refuses the
+till's devices until the till is heard (`till-turn-shut.ts`), the shell opens its printer before it says its word, and by
+itself 105 seconds after the yes, and `give_back` goes on the bridge's ping too, the link the receipts take. The same run
+left every till with a device at `printer_unproven`: `deviceTillTook` stayed set by an install that never ran. The record
+now keeps who began (`deviceTook`), and a turn given back takes itself off.
+
 ## The server package (FR-20.25/FR-20.26, plan step P0b-9)
 
 What a master runs: `bun run build && bun run build:server && bun run check:package` →

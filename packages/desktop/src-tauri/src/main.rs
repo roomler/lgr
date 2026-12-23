@@ -539,6 +539,7 @@ fn report_extras(app: &AppHandle) -> update::ReportExtras {
     update::change_turn(app, |t| {
         // The protocol's section 5: a word never acknowledged may be given up after a day.
         if let Some(w) = t.drop_stale(now) {
+            app.state::<AppState>().bridge.gives_back(None);
             logger.warn(&format!("update: the hub never acknowledged {:?} of turn {} in a day; it is no longer said", w.step, w.turn));
             if !t.refuses() {
                 app.state::<AppState>().bridge.release_hold();
@@ -578,6 +579,7 @@ fn heard_word(app: &AppHandle, said: Option<&update::TurnWord>, answer: Option<&
         app.state::<AppState>().bridge.release_hold();
     }
     if heard == update::Heard::Done {
+        app.state::<AppState>().bridge.gives_back(None);
         logger.info(&format!("update: turn {} is over here; the till may ask for a turn again", word.turn));
         update::check_now(update::UpdateBy::Turn);
     } else {
@@ -591,8 +593,8 @@ fn decide_turn(app: &AppHandle) -> update::Next {
     let running = app.package_info().version.to_string();
     let refused = update::load_state(app).refused;
     let uninstaller = install::procs::uninstaller();
-    update::change_turn(app, |t| {
-        t.decide(
+    let (next, refuses) = update::change_turn(app, |t| {
+        let next = t.decide(
             &running,
             &refused,
             |h| {
@@ -602,8 +604,18 @@ fn decide_turn(app: &AppHandle) -> update::Next {
                 update::no_installer_runs(h, &install::procs::Here, uninstaller.as_deref(), &suffixes)
             },
             update::now_unix(),
-        )
-    })
+        );
+        (next, t.refuses())
+    });
+    if let update::Next::Say(word) = &next {
+        // #1540: the printer opens before the word is said, and the word goes on the bridges too.
+        let bridge = &app.state::<AppState>().bridge;
+        if !refuses {
+            bridge.release_hold();
+        }
+        bridge.gives_back((word.step == update::WordStep::GiveBack).then(|| word.turn.clone()));
+    }
+    next
 }
 
 /// B56 (the protocol's section 3): a turn kept at `failed`, or at `going_back` once no earlier
@@ -2306,6 +2318,9 @@ fn main() {
             let running = handle.package_info().version.to_string();
             let kept = update::change_turn(&handle, |t| {
                 t.at_start(&running);
+                // #1540: no installer reached a kept `confirmed`: its word now, and nothing refused for it.
+                // Every other step waits for the look (`decide_turn`).
+                t.decide(&running, "", |_| false, update::now_unix());
                 t.held.as_ref().map(|h| (h.turn.clone(), h.step, t.refuses()))
             });
             if let Some((turn, step, refuses)) = kept {
