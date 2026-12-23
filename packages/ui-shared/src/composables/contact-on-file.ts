@@ -5,7 +5,6 @@ export interface ContactOnFile {
   /** The number both hold, as compared: no spaces, no BG. */
   number: string
   type: string
-  taxId?: string
   taxNumber?: string
   vatNumber?: string
   isActive?: boolean

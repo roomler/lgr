@@ -48,8 +48,8 @@ beforeAll(async () => {
     { orgId: sf._id, code: 'SF', label: 'Магазин Б', docSeries: ['2000'] },
   ] } } })
 
-  const registered: any = await createTestContact(pz._id, { companyName: 'ТЕСТ КЛИЕНТ ООД', taxId: '999000191', vatNumber: 'BG999000191' } as any)
-  const unregistered: any = await createTestContact(pz._id, { companyName: 'ТЕСТ ДРУГ ЕООД', taxId: '123456786', vatNumber: undefined } as any)
+  const registered: any = await createTestContact(pz._id, { companyName: 'ТЕСТ КЛИЕНТ ООД', taxNumber: '999000191', vatNumber: 'BG999000191' } as any)
+  const unregistered: any = await createTestContact(pz._id, { companyName: 'ТЕСТ ДРУГ ЕООД', taxNumber: '123456786', vatNumber: undefined } as any)
   const service: any = await createTestProduct(pz._id, { type: 'service', taxRate: 20 } as any)
   const money = (net: number, vat: number) => ({ subtotal: net, discountTotal: 0, taxTotal: vat, total: net + vat, totalBase: net + vat, amountDue: net + vat })
 

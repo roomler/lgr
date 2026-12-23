@@ -36,7 +36,8 @@ interface IContact extends Document {
   phone?: string
   mobile?: string
   website?: string
-  taxId?: string
+  taxNumber?: string      // the ЕИК
+  vatNumber?: string
   registrationNumber?: string
   addresses: IContactAddress[]
   bankDetails: IContactBankDetail[]
@@ -72,7 +73,8 @@ interface IContact extends Document {
 | phone | String | TEXT | No | - | |
 | mobile | String | TEXT | No | - | |
 | website | String | TEXT | No | - | |
-| taxId / tax_id | String | TEXT | No | - | |
+| taxNumber / tax_number | String | TEXT | No | - | the ЕИК |
+| vatNumber / vat_number | String | TEXT | No | - | |
 | registrationNumber / registration_number | String | TEXT | No | - | |
 | currency | String | TEXT | No | - | |
 | paymentTermsDays / payment_terms_days | Number | INTEGER | Yes | 30 | |
@@ -187,4 +189,5 @@ later is counted the day it is added (as `other` until it gets a name).
 - `{ orgId: 1, type: 1 }`
 - `{ orgId: 1, email: 1 }`
 - `{ orgId: 1, companyName: 1 }`
-- `{ orgId: 1, taxId: 1 }`
+- `{ orgId: 1, taxNumber: 1 }`
+- `{ orgId: 1, vatNumber: 1 }`

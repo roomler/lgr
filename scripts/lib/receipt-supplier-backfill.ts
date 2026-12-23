@@ -99,12 +99,10 @@ interface KnownContact extends SupplierCandidate { tax: string[] }
  * The numbers a company is known to the state by, as comparable keys: its ЕИК (digits), and its VAT number (letters
  * and digits). A Bulgarian VAT number is „BG" and the ЕИК, so it also gives the ЕИК. Too short to be either: ignored.
  */
-function taxKeys(c: { taxId?: unknown; taxNumber?: unknown; vatNumber?: unknown }): string[] {
+function taxKeys(c: { taxNumber?: unknown; vatNumber?: unknown }): string[] {
   const keys = new Set<string>()
-  for (const v of [c.taxId, c.taxNumber]) {
-    const digits = String(v ?? '').replace(/\D/g, '')
-    if (digits.length >= 9) keys.add(`e:${digits}`)
-  }
+  const digits = String(c.taxNumber ?? '').replace(/\D/g, '')
+  if (digits.length >= 9) keys.add(`e:${digits}`)
   const vat = String(c.vatNumber ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '')
   if (vat.length >= 9) {
     keys.add(`v:${vat}`)
@@ -162,7 +160,7 @@ export async function planReceiptSupplierBackfill(orgId: string, opts: ReceiptSu
   const byWords = new Map<string, KnownContact[]>()
   const suppliersByTax = new Map<string, KnownContact[]>()
   const into = (map: Map<string, KnownContact[]>, key: string, c: KnownContact) => { if (key) map.set(key, [...(map.get(key) ?? []), c]) }
-  const contacts = Contact.find({ orgId } as any, { companyName: 1, type: 1, isActive: 1, taxId: 1, taxNumber: 1, vatNumber: 1, aliases: 1 }).lean().cursor() as AsyncIterable<any>
+  const contacts = Contact.find({ orgId } as any, { companyName: 1, type: 1, isActive: 1, taxNumber: 1, vatNumber: 1, aliases: 1 }).lean().cursor() as AsyncIterable<any>
   for await (const row of contacts) {
     const c: KnownContact = { id: String(row._id), companyName: row.companyName, type: row.type, isActive: row.isActive, aliases: row.aliases, tax: taxKeys(row) }
     into(byName, normalizeName(c.companyName), c)

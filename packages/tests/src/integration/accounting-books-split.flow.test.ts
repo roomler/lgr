@@ -272,7 +272,7 @@ describe('a store\'s contacts', () => {
     // Customer B only: not store A's customer, not the supplier, not a customer with an opening only.
     expect(await contactNames(group.store)).toEqual(['Клиент Б'])
     const made: any = await Contact.findOne({ orgId: group.store }).lean()
-    expect(made).toMatchObject({ type: 'customer', taxId: '000000022', vatNumber: 'BG000000022' })
+    expect(made).toMatchObject({ type: 'customer', taxNumber: '000000022', vatNumber: 'BG000000022' })
     const line = (await entries(group.store))[0].lines.find((l: any) => l.contactId)
     expect(String(line.contactId)).toBe(String(made._id))
   })
@@ -284,13 +284,13 @@ describe('a store\'s contacts', () => {
     // A, the supplier, B (through the bank), the till, and C (an opening balance). Not D: nothing names it.
     expect(await contactNames(group.home)).toEqual(['Доставчик А', 'Клиент А', 'Клиент Б', 'Клиент В', 'ОБОРОТ ОТ КАСОВИ ПРОДАЖБИ'].sort())
     const a: any = await Contact.findOne({ orgId: group.home, companyName: 'Клиент А' }).lean()
-    expect(a).toMatchObject({ type: 'customer', taxId: '000000011', taxNumber: '000000011' })
+    expect(a).toMatchObject({ type: 'customer', taxNumber: '000000011' })
     expect(a.addresses[0]).toMatchObject({ street: 'ул. Първа 1', city: 'Пример' })
     expect((await Contact.findOne({ orgId: group.home, companyName: 'Доставчик А' }).lean() as any).type).toBe('supplier')
   })
 
   it('a store\'s contact who both buys and sells is found for a customer, and keeps its type', async () => {
-    const both = await Contact.create({ orgId: group.store, type: 'both', companyName: 'Клиент Б ЕООД', taxId: '000000022' })
+    const both = await Contact.create({ orgId: group.store, type: 'both', companyName: 'Клиент Б ЕООД', taxNumber: '000000022' })
     const answer = await importAnalytics(group.store, { ...execute, items: ITEMS }, group.by)
     expect(answer.contacts).toMatchObject({ created: 0, linked: 1, deferred: 5 })
     expect(String((await AccountingAnalytic.findOne({ orgId: group.store, path: CUST_B }).lean() as any).contactId)).toBe(String(both._id))
@@ -305,13 +305,13 @@ describe('a store\'s contacts', () => {
 
   it('a supplier of the store is the company a customer of the books names: found by its number however it is written, and keeps its type', async () => {
     // The shop buys from this company and typed its number with spaces; the books sell to it.
-    const supplier = await Contact.create({ orgId: group.store, type: 'supplier', companyName: 'Клиент Б ООД', taxId: '000 000 022' })
+    const supplier = await Contact.create({ orgId: group.store, type: 'supplier', companyName: 'Клиент Б ООД', taxNumber: '000 000 022' })
     await importChart(group.store, { ...execute, accounts: CHART }, group.by)
     expect((await importAnalytics(group.store, { ...execute, items: ITEMS }, group.by)).contacts).toMatchObject({ created: 0, linked: 1, deferred: 5 })
     expect((await journal(group.store, '2025-03', MARCH)).split!.contacts).toEqual({ created: 0, linked: 0 })
 
     expect(await Contact.countDocuments({ orgId: group.store })).toBe(1)
-    expect(await Contact.findById(supplier._id).lean()).toMatchObject({ type: 'supplier', taxId: '000 000 022' })
+    expect(await Contact.findById(supplier._id).lean()).toMatchObject({ type: 'supplier', taxNumber: '000 000 022' })
     const line = (await entries(group.store))[0].lines.find((l: any) => l.contactId)
     expect(String(line.contactId)).toBe(String(supplier._id))
   })
@@ -319,7 +319,7 @@ describe('a store\'s contacts', () => {
   it('a number held only as a VAT number, or only in the form\'s ЕИК field, is found; a placeholder is not', async () => {
     const vat = await Contact.create({ orgId: group.store, type: 'customer', companyName: 'Клиент Б', vatNumber: 'BG 000000022' })
     const form = await Contact.create({ orgId: group.store, type: 'both', companyName: 'Клиент В', taxNumber: '000-000-033' })
-    await Contact.create({ orgId: group.store, type: 'customer', companyName: 'Някой', taxId: '000000000' })
+    await Contact.create({ orgId: group.store, type: 'customer', companyName: 'Някой', taxNumber: '000000000' })
     await importAnalytics(group.store, { ...execute, items: [...ITEMS, { path: 'КЛИЕНТИ:Без номер', taxId: '000 000 000' }] }, group.by)
     const linked = async (path: string) => (await AccountingAnalytic.findOne({ orgId: group.store, path }).lean() as any).contactId
     expect(String(await linked(CUST_B))).toBe(String(vat._id))
@@ -329,7 +329,7 @@ describe('a store\'s contacts', () => {
   })
 
   it('a store\'s own contacts are never filled in by the books', async () => {
-    const own = await Contact.create({ orgId: group.store, type: 'customer', companyName: 'Клиент Б', taxId: '000000022' })
+    const own = await Contact.create({ orgId: group.store, type: 'customer', companyName: 'Клиент Б', taxNumber: '000000022' })
     await importAnalytics(group.store, { ...execute, items: ITEMS }, group.by)
     await importAnalytics(group.store, { ...execute, items: ITEMS }, group.by)
     expect((await Contact.findById(own._id).lean() as any).vatNumber).toBeUndefined()
@@ -638,7 +638,7 @@ describe('over HTTP', () => {
     const made: any[] = await Contact.find({ orgId: group.store }).lean()
     expect(made).toHaveLength(1)
     expect(made[0]).toMatchObject({
-      companyName: 'Клиент Б', type: 'customer', taxId: '000000022', taxNumber: '000000022', vatNumber: 'BG000000022', representative: 'Лице Б',
+      companyName: 'Клиент Б', type: 'customer', taxNumber: '000000022', vatNumber: 'BG000000022', representative: 'Лице Б',
     })
     expect(made[0].addresses[0]).toMatchObject({ street: 'ул. Втора 2', city: 'Друго', country: 'BG' })
     const sale = (await entries(group.store))[0]

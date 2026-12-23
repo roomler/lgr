@@ -124,7 +124,7 @@ export async function buildOrderSheetCtx(input: {
       phone: (org as any)?.phone,
     },
     supplierName: lookup.contacts[String(group.supplierId)] || '',
-    supplierTaxId: (supplier as any)?.taxNumber || (supplier as any)?.taxId,
+    supplierTaxId: (supplier as any)?.taxNumber,
     productInfo: lookup.products,
     warehouseNames: lookup.warehouses,
     contactNames: lookup.contacts,

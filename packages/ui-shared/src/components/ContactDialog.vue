@@ -53,29 +53,26 @@
                 <v-text-field v-model="contact.mobile" :label="$t('invoicing.mobile')" />
               </v-col>
               <v-col cols="12" md="4">
-                <v-text-field v-model="contact.taxId" :label="$t('invoicing.taxId')" />
+                <v-text-field v-model="contact.website" :label="$t('invoicing.website')" />
               </v-col>
             </v-row>
             <v-row dense>
-              <v-col cols="12" sm="6" md="3">
+              <v-col cols="12" md="4">
                 <v-text-field v-model="contact.taxNumber" :label="$t('invoicing.taxNumber')">
                   <template #append-inner>
                     <v-btn icon="mdi-magnify" size="x-small" variant="text" :loading="lookingUp" :title="$t('invoicing.lookupCompany')" @click="doLookup(contact.taxNumber)" />
                   </template>
                 </v-text-field>
               </v-col>
-              <v-col cols="12" sm="6" md="3">
+              <v-col cols="12" md="4">
                 <v-text-field v-model="contact.vatNumber" :label="$t('invoicing.vatNumber')">
                   <template #append-inner>
                     <v-btn icon="mdi-magnify" size="x-small" variant="text" :loading="lookingUp" :title="$t('invoicing.lookupCompany')" @click="doLookup(contact.vatNumber)" />
                   </template>
                 </v-text-field>
               </v-col>
-              <v-col cols="12" sm="6" md="3">
+              <v-col cols="12" md="4">
                 <CompanyLookupSourceSelect v-model="lookupSource" />
-              </v-col>
-              <v-col cols="12" sm="6" md="3">
-                <v-text-field v-model="contact.website" :label="$t('invoicing.website')" />
               </v-col>
             </v-row>
 

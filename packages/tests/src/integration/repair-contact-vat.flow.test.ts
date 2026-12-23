@@ -28,11 +28,11 @@ beforeAll(async () => {
   user = await createTestUser(pz._id)
   await Org.updateOne({ _id: books._id }, { $set: { 'settings.accounting.books': { mode: 'books', branches: [{ orgId: pz._id, code: 'PZ', label: 'Магазин А', docSeries: ['3000'] }] } } })
 
-  contacts.none = await createTestContact(pz._id, { companyName: 'БЕЗ НОМЕР ЕООД', taxId: '999000191' } as any)
-  contacts.typo = await createTestContact(pz._id, { companyName: 'С ГРЕШКА ЕТ', taxId: '999000209', vatNumber: 'BG999000209Е' } as any)
-  contacts.other = await createTestContact(pz._id, { companyName: 'ДРУГ НОМЕР ООД', taxId: '999000217', vatNumber: 'BG111111111' } as any)
-  contacts.refused = await createTestContact(pz._id, { companyName: 'НЕРЕГИСТРИРАНА ЕООД', taxId: '999000225' } as any)
-  contacts.elsewhere = await createTestContact(pz._id, { companyName: 'ДРУГА ФИРМА ЕООД', taxId: '999000233' } as any)
+  contacts.none = await createTestContact(pz._id, { companyName: 'БЕЗ НОМЕР ЕООД', taxNumber: '999000191' } as any)
+  contacts.typo = await createTestContact(pz._id, { companyName: 'С ГРЕШКА ЕТ', taxNumber: '999000209', vatNumber: 'BG999000209Е' } as any)
+  contacts.other = await createTestContact(pz._id, { companyName: 'ДРУГ НОМЕР ООД', taxNumber: '999000217', vatNumber: 'BG111111111' } as any)
+  contacts.refused = await createTestContact(pz._id, { companyName: 'НЕРЕГИСТРИРАНА ЕООД', taxNumber: '999000225' } as any)
+  contacts.elsewhere = await createTestContact(pz._id, { companyName: 'ДРУГА ФИРМА ЕООД', taxNumber: '999000233' } as any)
 
   const rows: [string, any, string][] = [
     ['3000700001', contacts.none, 'BG999000191'],

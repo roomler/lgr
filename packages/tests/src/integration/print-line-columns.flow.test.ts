@@ -472,7 +472,7 @@ describe('a list\'s export: POST invoicing/export/list { lineColumns } (#1348)',
   it('the sheet prints the document\'s and the contact\'s fields, then the grid\'s columns in the order given', async () => {
     const w = await world()
     await w.invoice()
-    await Contact.updateOne({ orgId: w.orgId, companyName: 'Buyer One' }, { $set: { taxId: '201234567', vatNumber: 'BG201234567' } }).exec()
+    await Contact.updateOne({ orgId: w.orgId, companyName: 'Buyer One' }, { $set: { taxNumber: '201234567', vatNumber: 'BG201234567' } }).exec()
     const res = await w.raw('POST', '/invoicing/export/list', body({
       columns: ['number', 'contactName', 'contactTaxId', 'contactVatNumber'],
       lineColumns: ['tariffCode', 'qty', 'code', 'warehouse', 'lineSubtotal', 'lineTotal'],

@@ -13,7 +13,7 @@ const invoice = (over: Partial<RegisterDocument> = {}): RegisterDocument => ({
   // Two lines of 0.33: their VAT rounded one by one sums to 0.14, the document's is round(0.66 × 20%) = 0.13.
   subtotal: 0.66, discountTotal: 0, taxTotal: 0.13, total: 0.79,
   lines: [{ taxRate: 20 }, { taxRate: 20 }],
-  partner: { vatNumber: 'BG999000191', taxId: '999000191', name: 'ТЕСТ КЛИЕНТ ООД' },
+  partner: { vatNumber: 'BG999000191', taxNumber: '999000191', name: 'ТЕСТ КЛИЕНТ ООД' },
   ...over,
 })
 
@@ -46,16 +46,16 @@ describe('the sales register row of a document', () => {
 
   it('names the partner by its VAT number, else its ЕИК or ЕГН', () => {
     expect(rowOf(invoice()).partnerVat).toBe('BG999000191')
-    expect(rowOf(invoice({ partner: { taxId: '123456786' } })).partnerVat).toBe('123456786')
+    expect(rowOf(invoice({ partner: { taxNumber: '123456786' } })).partnerVat).toBe('123456786')
     expect(registerPartnerId({ vatNumber: ' bg 999 000 191 ' })).toBe('BG999000191')
     expect(registerPartnerId(undefined)).toBe('')
   })
 
   it('names a branch by its company\'s VAT number: a thirteen-digit БУЛСТАТ written as one is none', () => {
-    expect(rowOf(invoice({ partner: { vatNumber: 'BG 999 000 191 0012', taxId: '999 000 191 0012' } })).partnerVat).toBe('BG999000191')
+    expect(rowOf(invoice({ partner: { vatNumber: 'BG 999 000 191 0012', taxNumber: '999 000 191 0012' } })).partnerVat).toBe('BG999000191')
     expect(registerPartnerId({ vatNumber: 'BG9990001910012' })).toBe('BG999000191')
     // Its БУЛСТАТ alone is what it is: the register names it so, as it names any ЕИК.
-    expect(registerPartnerId({ taxId: '9990001910012' })).toBe('9990001910012')
+    expect(registerPartnerId({ taxNumber: '9990001910012' })).toBe('9990001910012')
     // A person's ten-digit number is one, and so is a foreign VAT number of any length.
     expect(registerPartnerId({ vatNumber: 'BG9990001919' })).toBe('BG9990001919')
     expect(registerPartnerId({ vatNumber: 'NL999000191B0012' })).toBe('NL999000191B0012')
@@ -129,7 +129,7 @@ describe('the derived register against the filed one', () => {
     const r = compareSalesRegister([derived(invoice({ taxTotal: 0.14, total: 0.80 }))], [filed()], owners)
     expect(r.counts).toEqual({ 'PZ imported: differs in vat': 1 })
     expect(r.details[0].deltas).toEqual({ base: 0, vat: 1 })
-    const partner = compareSalesRegister([derived(invoice({ partner: { taxId: '999000191' } }))], [filed()], owners)
+    const partner = compareSalesRegister([derived(invoice({ partner: { taxNumber: '999000191' } }))], [filed()], owners)
     expect(partner.counts).toEqual({ 'PZ imported: differs in partner': 1 })
   })
 

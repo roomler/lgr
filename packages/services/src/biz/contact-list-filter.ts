@@ -17,9 +17,10 @@ export function buildContactListFilter(orgId: string, query: ContactListQuery): 
   // Whether a text was searched: the document party picker then orders by name, not by recent use (owner, 2026-12-08).
   let searched = false
   if (query.search) {
+    // `taxNumber` (the ЕИК) has no mirror: it is digits, and the pattern of a field without one ignores case.
     // `aliases`: a contact is found by its other names too („Also known as"), in the list and in every picker.
     // `representative`: and by its МОЛ (FR-25a), through its mirror (`scripts/backfill-contact-representative-lower.ts`).
-    const searchFilter = buildSearchFilter(query.search as string, ['companyName', 'aliases', 'firstName', 'lastName', 'email', 'phone', 'taxId', 'vatNumber', 'representative'], {
+    const searchFilter = buildSearchFilter(query.search as string, ['companyName', 'aliases', 'firstName', 'lastName', 'email', 'phone', 'taxNumber', 'vatNumber', 'representative'], {
       lowered: {
         companyName: 'companyNameLower',
         aliases: 'aliasesLower',
@@ -27,7 +28,6 @@ export function buildContactListFilter(orgId: string, query: ContactListQuery): 
         firstName: 'firstNameLower',
         lastName: 'lastNameLower',
         email: 'emailLower',
-        taxId: 'taxIdLower',
         vatNumber: 'vatNumberLower',
       },
     })

@@ -104,7 +104,7 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
     preference applies to a match by name); two that merely share another name, or only the words, are `ambiguous`; only
     a deactivated contact fits: `inactive`. Each of those is an `ACT` of `daily.ts dry`, and nothing is written for it.
   - **What is written**: a contact nobody holds is created with what PlusMinus knows; a contact somebody holds is
-    FILLED WHERE EMPTY (ЕИК in `taxId` and `taxNumber`, VAT, phone, address, МОЛ in the notes), given the documents'
+    FILLED WHERE EMPTY (ЕИК in `taxNumber`, VAT, phone, address, МОЛ in the notes), given the documents'
     name as one of its other names when the match was made by number or by the words, and widened to `both` when the
     documents use it in a role no other contact of that number plays. **Nothing a person typed is overwritten, nothing
     is deleted or deactivated.** Twins that already exist are not merged either: that is a person's call on the contact

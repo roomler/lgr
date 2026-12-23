@@ -7,7 +7,6 @@ import { Contact } from 'db/models'
  */
 
 interface CompanyNumbers {
-  taxId?: string | null
   taxNumber?: string | null
   vatNumber?: string | null
 }
@@ -28,7 +27,7 @@ export function companyNumbers(c: CompanyNumbers): string[] {
   const vat = bare(c.vatNumber)
   const country = /^[A-Z]{2}(?=.*\d)/.exec(vat)?.[0]
   const foreign = country && country !== 'BG' ? country : ''
-  const own = [c.taxId, c.taxNumber].map(bare).filter(Boolean)
+  const own = [c.taxNumber].map(bare).filter(Boolean)
     .map(n => n.replace(/^BG(?=\d+$)/, ''))
     .map(n => (foreign && !n.startsWith(foreign) ? foreign + n : n))
   const branch = own.filter(n => /^\d{13}$/.test(n))
@@ -45,7 +44,6 @@ export interface ContactOnFile {
   companyName?: string
   firstName?: string
   lastName?: string
-  taxId?: string
   taxNumber?: string
   vatNumber?: string
   isActive?: boolean
@@ -69,8 +67,8 @@ export async function contactHoldingNumber(orgId: string, numbers: CompanyNumber
   })
   const found = await Contact.find({
     orgId,
-    $or: patterns.flatMap(p => [{ taxId: p }, { taxNumber: p }, { vatNumber: p }]),
-  }).select('type companyName firstName lastName taxId taxNumber vatNumber isActive addresses').sort({ _id: 1 }).lean<ContactOnFile[]>()
+    $or: patterns.flatMap(p => [{ taxNumber: p }, { vatNumber: p }]),
+  }).select('type companyName firstName lastName taxNumber vatNumber isActive addresses').sort({ _id: 1 }).lean<ContactOnFile[]>()
   const holding = found.flatMap((contact) => {
     const number = companyNumbers(contact).find(n => wanted.includes(n))
     return number ? [{ contact, number }] : []

@@ -12,7 +12,7 @@ import { DAY_MS, RETURN_DAYS, SUM_DAYS, pairPurchaseReceipts, type ReceiptPairin
  * Where it reads (R7): the filed purchase register (`VatRegisterEntry`, `ledger: 'books'`, `side: 'purchase'`) in the
  * HOME of the split, the month's and the twelve after it; the receipts and returns (`StockMovement`) in EVERY org of
  * the split, the home and each store of `branches`, each counted under its org; what a movement's `invoiceId` names
- * (`Invoice.direction`) and its supplier's numbers (`Contact.vatNumber`, `taxId`); the company's own numbers
+ * (`Invoice.direction`) and its supplier's numbers (`Contact.vatNumber`, `taxNumber`); the company's own numbers
  * (`Org.taxNumber`, `vatNumber`) of every org of the split.
  */
 
@@ -83,7 +83,7 @@ export async function pairPurchaseReceiptsOf(orgId: string, period: string): Pro
     .select('direction').lean<{ _id: unknown; direction?: string }[]>()).map(i => [String(i._id), i.direction]))
   const contactIds = [...new Set(docs.map(d => d.contactId).filter(Boolean).map(String))]
   const contacts = new Map((await Contact.find({ orgId: { $in: orgOids }, _id: { $in: contactIds.map(oid) } })
-    .select('vatNumber taxId').lean<{ _id: unknown; vatNumber?: string; taxId?: string }[]>()).map(c => [String(c._id), c]))
+    .select('vatNumber taxNumber').lean<{ _id: unknown; vatNumber?: string; taxNumber?: string }[]>()).map(c => [String(c._id), c]))
   const ownIds = (await Org.find({ _id: { $in: orgOids } }).select('taxNumber vatNumber').lean<{ taxNumber?: string; vatNumber?: string }[]>())
     .flatMap(o => [o.taxNumber, o.vatNumber]).filter((v): v is string => !!v)
 
@@ -97,7 +97,7 @@ export async function pairPurchaseReceiptsOf(orgId: string, period: string): Pro
       label: String(d.movementNumber ?? ''),
       type: d.type, status: d.status, date: d.date, amount, notes: d.notes,
       hasSupplier: !!d.contactId,
-      partnerIds: [c?.vatNumber, c?.taxId].filter((v): v is string => !!v),
+      partnerIds: [c?.vatNumber, c?.taxNumber].filter((v): v is string => !!v),
       ...(d.invoiceId ? { invoice: direction === 'outgoing' ? 'outgoing' as const : direction === 'incoming' ? 'incoming' as const : 'gone' as const } : {}),
       ...(d.reversedBy ? { reversed: true } : {}),
       ...(d.recordOnly ? { recordOnly: true } : {}),

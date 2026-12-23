@@ -51,7 +51,7 @@ async function world(name = 'ПРОБА ООД') {
   const orgId = String(org._id)
   const user = await createTestUser(org._id)
   const client = await createTestContact(org._id, {
-    companyName: 'Клиент Едно ЕООД', type: 'customer', taxId: '987654321', vatNumber: 'BG987654321', email: 'orders@klient.test', phone: '+359 88 000 0000',
+    companyName: 'Клиент Едно ЕООД', type: 'customer', taxNumber: '987654321', vatNumber: 'BG987654321', email: 'orders@klient.test', phone: '+359 88 000 0000',
   } as any)
   // Prices no quantity, date or number of the fixture repeats: none may reach the sheet.
   const bolt = await createTestProduct(org._id, { sku: 'TST-00001', name: 'ВИНТ М8Х25 - DIN 933', unit: 'pcs', sellingPrice: 7.31, purchasePrice: 4.57 } as any)

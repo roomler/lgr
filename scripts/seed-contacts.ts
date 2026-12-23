@@ -7,13 +7,13 @@
  * Files are typically Windows-1251 (CP1251) encoded — auto-detected (falls back from UTF-8).
  *
  * Mapping → Contact: type (from --type), companyName (ap minus the "PREFIX:" label),
- * taxId + taxNumber ← БУЛСТАТ (falling back to the digits of ИНДДС — the form's
+ * taxNumber ← БУЛСТАТ (falling back to the digits of ИНДДС — the form's
  * "Tax Number (EIK)" field reads taxNumber), vatNumber ← ИНДДС, phone ← ТЕЛЕФОН,
  * addresses[0] ← { street: АДРЕС, city: ГРАД (minus the "гр." label), country: BG },
  * representative ← МОЛ (FR-25a; earlier versions wrote it into notes as `МОЛ: <name>`, which
  * `scripts/backfill-contact-representative.ts` moves; notes are no longer written at all).
  *
- * Upsert key (idempotent): (orgId, type, taxId) when БУЛСТАТ present, else
+ * Upsert key (idempotent): (orgId, type, taxNumber) when БУЛСТАТ present, else
  * (orgId, type, vatNumber) when ИНДДС present, else (orgId, type, companyName).
  *
  * Usage:
@@ -86,8 +86,8 @@ function mapContact(item: any) {
   const p = item.params || {}
   const companyName = companyNameOf(clean(item.ap))
   const vatNumber = clean(p['ИНДДС'] || p['ИН ПО ДДС']) || undefined
-  // ЕИК: БУЛСТАТ when present, else the digits of ИНДДС (BG<eik>). Goes into BOTH
-  // taxId (match/search key) and taxNumber (the form's "Tax Number (EIK)" field).
+  // ЕИК: БУЛСТАТ when present, else the digits of ИНДДС (BG<eik>). It is the
+  // contact's taxNumber (the form's "Tax Number (EIK)" field).
   const eik = clean(p['БУЛСТАТ']) || clean(vatNumber).replace(/\D/g, '') || undefined
   const phone = clean(p['ТЕЛЕФОН']) || undefined
   const street = clean(p['АДРЕС'])
@@ -97,16 +97,16 @@ function mapContact(item: any) {
     : undefined
   const representative = clean(p['МОЛ']) || undefined
   return {
-    companyName, taxId: eik, taxNumber: eik, vatNumber, phone, addresses, representative,
-    companyNameLower: lowerBg(companyName), taxIdLower: lowerBg(eik), vatNumberLower: lowerBg(vatNumber),
+    companyName, taxNumber: eik, vatNumber, phone, addresses, representative,
+    companyNameLower: lowerBg(companyName), vatNumberLower: lowerBg(vatNumber),
     representativeLower: lowerBg(representative),
-    // Upsert key must match docs created by earlier seeder versions, which set taxId
+    // Upsert key must match docs created by earlier seeder versions, which set the number
     // only from БУЛСТАТ (never derived from ИНДДС) — key on the source field.
     srcEik: clean(p['БУЛСТАТ']) || undefined,
   }
 }
 function matchKey(c: ReturnType<typeof mapContact>): Record<string, string> {
-  if (c.srcEik) return { taxId: c.srcEik }
+  if (c.srcEik) return { taxNumber: c.srcEik }
   if (c.vatNumber) return { vatNumber: c.vatNumber }
   return { companyName: c.companyName }
 }
@@ -117,11 +117,11 @@ async function main() {
 
   const raw = readContactsJson(path.resolve(filePath))
   const mapped = raw.map(mapContact).filter(c => c.companyName)
-  const withEik = mapped.filter(c => c.taxId).length
+  const withEik = mapped.filter(c => c.taxNumber).length
   const withVat = mapped.filter(c => c.vatNumber).length
-  const nameOnly = mapped.filter(c => !c.taxId && !c.vatNumber).length
+  const nameOnly = mapped.filter(c => !c.taxNumber && !c.vatNumber).length
   console.log(`Parsed: ${mapped.length} contacts (${raw.length} rows) | with EIK: ${withEik} | with VAT: ${withVat} | name-only key: ${nameOnly}`)
-  for (const c of mapped.slice(0, 3)) console.log(`  ${c.companyName} | taxId=${c.taxId || '-'} vat=${c.vatNumber || '-'} phone=${c.phone || '-'}`)
+  for (const c of mapped.slice(0, 3)) console.log(`  ${c.companyName} | taxNumber=${c.taxNumber || '-'} vat=${c.vatNumber || '-'} phone=${c.phone || '-'}`)
   console.log()
 
   if (dryRun) { console.log('Dry run complete. Add --execute to upsert.'); return }

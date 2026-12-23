@@ -413,7 +413,7 @@ export async function generateTable189(data: {
   wsCont.columns = [
     { header: 'Type', key: 'type', width: 12 },
     { header: 'Company', key: 'companyName', width: 30 },
-    { header: 'Tax ID', key: 'taxId', width: 18 },
+    { header: 'Tax Number', key: 'taxNumber', width: 18 },
     { header: 'VAT #', key: 'vatNumber', width: 18 },
     { header: 'Active', key: 'isActive', width: 8 },
     { header: 'Created', key: 'createdAt', width: 14 },
@@ -424,7 +424,7 @@ export async function generateTable189(data: {
   for (const c of data.contacts) {
     wsCont.addRow({
       type: c.type, companyName: c.companyName || `${c.firstName} ${c.lastName}`,
-      taxId: c.taxId || '', vatNumber: c.vatNumber || '',
+      taxNumber: c.taxNumber || '', vatNumber: c.vatNumber || '',
       isActive: c.isActive ? 'Yes' : 'No',
       createdAt: c.createdAt ? formatDate(new Date(c.createdAt)) : '',
       updatedAt: c.updatedAt ? formatDate(new Date(c.updatedAt)) : '',

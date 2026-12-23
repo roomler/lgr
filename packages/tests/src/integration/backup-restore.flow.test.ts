@@ -325,6 +325,19 @@ describe('a bundle from another organisation (FR-13.32, AC 17)', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('Merge (FR-13.33, AC 18)', () => {
+  it('a bundle from before #1588 brings a contact\'s number back as its taxNumber, never as taxId', async () => {
+    const a = await orgWithAdmin('old-number-co')
+    await Contact.collection.insertOne({ orgId: a.org._id, type: 'customer', companyName: 'Стар', taxId: '999000191', taxIdLower: '999000191' } as any)
+    const { run } = await bundleFor(a.orgId)
+    await Contact.deleteMany({ orgId: a.orgId }).exec()
+
+    const source = { type: 'run' as const, runId: String(run._id) }
+    const inspection: any = await inspectBundle(a.orgId, source, actor(a))
+    await applyRestore(a.orgId, source, { mode: 'merge', inspectionId: String(inspection._id), actor: actor(a) })
+    const back: any = await Contact.findOne({ orgId: a.orgId }).lean()
+    expect([back.companyName, back.taxNumber, 'taxId' in back, 'taxIdLower' in back]).toEqual(['Стар', '999000191', false, false])
+  })
+
   it('restores only the documents that are missing, and updates nothing', async () => {
     const a = await orgWithAdmin('merge-co')
     const kept = await createTestContact(a.org._id as Types.ObjectId, { companyName: 'Остава' } as any)

@@ -47,7 +47,6 @@ export interface ContactFormState {
   phone?: string
   mobile?: string
   website?: string
-  taxId?: string
   taxNumber?: string
   vatNumber?: string
   registrationNumber?: string
@@ -68,7 +67,7 @@ export interface ContactFormState {
 
 const TEXT_FIELDS = [
   'companyName', 'firstName', 'lastName', 'email', 'phone', 'mobile', 'website',
-  'taxId', 'taxNumber', 'vatNumber', 'registrationNumber', 'notes', 'representative',
+  'taxNumber', 'vatNumber', 'registrationNumber', 'notes', 'representative',
 ] as const
 
 /**
@@ -172,7 +171,6 @@ export interface ContactDialogForm extends ContactFormState {
   email: string
   phone: string
   mobile: string
-  taxId: string
   taxNumber: string
   vatNumber: string
   website: string
@@ -196,7 +194,6 @@ export function contactDialogForm(contact?: Partial<ContactFormState> | null, ty
     email: c.email || '',
     phone: c.phone || '',
     mobile: c.mobile || '',
-    taxId: c.taxId || '',
     taxNumber: c.taxNumber || '',
     vatNumber: c.vatNumber || '',
     website: c.website || '',

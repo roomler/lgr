@@ -36,7 +36,7 @@ const ORG = {
 
 const CONTACT = {
   companyName: 'КЛИЕНТ ПРОБА ЕООД',
-  taxId: '000000025',
+  taxNumber: '000000025',
   vatNumber: 'BG000000025',
   addresses: [{ type: 'billing', street: 'бул. Пробен 2', city: 'Пробоград', country: 'BG', isDefault: true }],
 }

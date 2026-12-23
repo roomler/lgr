@@ -157,9 +157,9 @@ export async function planContactVat(orgId: unknown): Promise<ContactVatPlan[]> 
   for (const [id, s] of seen) {
     if (s.vat.size !== 1 || s.eik.size !== 1) continue
     const vatNumber = [...s.vat][0], eik = [...s.eik][0]
-    const c: any = await Contact.findOne({ _id: id, orgId }).select('companyName taxId vatNumber').lean()
-    if (!c || compactId(c.vatNumber) || !compactId(c.taxId)) continue
-    if (eik !== compactId(c.taxId) || vatNumber !== `BG${eik}`) continue
+    const c: any = await Contact.findOne({ _id: id, orgId }).select('companyName taxNumber vatNumber').lean()
+    if (!c || compactId(c.vatNumber) || !compactId(c.taxNumber)) continue
+    if (eik !== compactId(c.taxNumber) || vatNumber !== `BG${eik}`) continue
     plans.push({ id, name: c.companyName ?? '', vatNumber, invoices: s.invoices })
   }
   return plans

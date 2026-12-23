@@ -59,12 +59,12 @@ beforeAll(async () => {
   await setupTestDB()
   org = await createTestOrg()
   user = await createTestUser(org._id)
-  printedOne = await createTestContact(org._id, { companyName: PRINTED.name, taxId: PRINTED.eik } as any)
-  other = await createTestContact(org._id, { companyName: 'ТЕСТ КЛИЕНТ ЕООД', taxId: '999000209', vatNumber: 'BG999000209' } as any)
+  printedOne = await createTestContact(org._id, { companyName: PRINTED.name, taxNumber: PRINTED.eik } as any)
+  other = await createTestContact(org._id, { companyName: 'ТЕСТ КЛИЕНТ ЕООД', taxNumber: '999000209', vatNumber: 'BG999000209' } as any)
   bare = await createTestContact(org._id, { companyName: 'БЕЗ НОМЕР' } as any)
-  await createTestContact(org._id, { companyName: 'ДВОЙНИК 1', taxId: '999000225' } as any)
+  await createTestContact(org._id, { companyName: 'ДВОЙНИК 1', taxNumber: '999000225' } as any)
   await createTestContact(org._id, { companyName: 'ДВОЙНИК 2', taxNumber: '999000225' } as any)
-  await createTestContact(org._id, { companyName: 'САМО СНАБДИТЕЛ', type: 'supplier', taxId: '999000233' } as any)
+  await createTestContact(org._id, { companyName: 'САМО СНАБДИТЕЛ', type: 'supplier', taxNumber: '999000233' } as any)
 
   await imported('moved', '3000700101', other._id, PRINTED)
   // Its dispatch, as booking made it: naming the invoice's customer.
@@ -113,7 +113,7 @@ describe('repair-invoice-customer: an invoice back on the customer it prints', (
     // Two invoices of one new customer create it once, with the address the print gives.
     const creates = contactsToCreate(plans)
     expect([...creates.values()]).toEqual([{
-      type: 'customer', companyName: NEW.name, taxId: NEW.eik, taxNumber: NEW.eik, vatNumber: `BG${NEW.eik}`,
+      type: 'customer', companyName: NEW.name, taxNumber: NEW.eik, vatNumber: `BG${NEW.eik}`,
       addresses: [{ type: 'billing', street: 'ул. Тестова 1', city: 'ТЕСТОВ ГРАД', country: 'BG', isDefault: true }],
     }])
   })
@@ -132,7 +132,7 @@ describe('repair-invoice-customer: an invoice back on the customer it prints', (
     const created = new Map<string, string>()
     for (const [number, c] of contactsToCreate(plans)) created.set(number, await createContact(org._id, c, user._id, 'test'))
     for (const p of plans) {
-      const target = 'contactId' in p.target ? p.target.contactId : created.get(p.target.create.taxId!)!
+      const target = 'contactId' in p.target ? p.target.contactId : created.get(p.target.create.taxNumber!)!
       expect(await applyInvoiceCustomer(org._id, p, target, user._id, 'printed customer')).toBe(true)
     }
 
@@ -153,7 +153,7 @@ describe('repair-invoice-customer: an invoice back on the customer it prints', (
       expect(inv.billingAddress).toEqual({ street: 'ул. Тестова 1', city: 'ТЕСТОВ ГРАД', postalCode: '-', country: 'BG' })
     }
     const made: any = await Contact.findById(newId).lean()
-    expect([made.companyName, made.taxId, made.vatNumber, made.companyNameLower]).toEqual([NEW.name, NEW.eik, `BG${NEW.eik}`, NEW.name.toLocaleLowerCase('bg')])
+    expect([made.companyName, made.taxNumber, made.vatNumber, made.companyNameLower]).toEqual([NEW.name, NEW.eik, `BG${NEW.eik}`, NEW.name.toLocaleLowerCase('bg')])
     // What was left alone is where it was.
     for (const k of ['till', 'twins', 'supplier', 'person', 'draft']) expect(String((await Invoice.findById(ids[k]).lean() as any).contactId)).toBe(String(other._id))
 
@@ -170,14 +170,14 @@ describe('repair-invoice-customer: an invoice back on the customer it prints', (
   it('refuses to create a customer someone created in the meantime', async () => {
     const { plans } = await planInvoiceCustomers(org._id)
     expect(plans).toEqual([])
-    const c = { type: 'customer' as const, companyName: 'ВЕЧЕ ИМА', taxId: NEW.eik, taxNumber: NEW.eik, addresses: [] }
+    const c = { type: 'customer' as const, companyName: 'ВЕЧЕ ИМА', taxNumber: NEW.eik, addresses: [] }
     let refused: unknown
     try { await createContact(org._id, c, user._id, 'test') } catch (e) { refused = e }
     expect(String(refused)).toContain('holds that number by now')
   })
 
   it('does not move back an invoice the store re-issued to another customer after its PDF was imported', async () => {
-    const first = await createTestContact(org._id, { companyName: 'ПЪРВИ КЛИЕНТ ЕООД', taxId: '999000241' } as any)
+    const first = await createTestContact(org._id, { companyName: 'ПЪРВИ КЛИЕНТ ЕООД', taxNumber: '999000241' } as any)
     await imported('reissued', '3000700111', first._id, { name: 'ПЪРВИ КЛИЕНТ ЕООД', eik: '999000241' })
     const later: PrintedDocument[] = [{ invoiceNumber: 'INV-3000700111', customer: { name: PRINTED.name, company_id: PRINTED.eik, vat_id: `BG${PRINTED.eik}` } }]
     const { plans } = await planInvoiceCustomers(org._id, later)
@@ -196,8 +196,8 @@ describe('repair-invoice-customer: a company number written another way', () => 
   it('finds the contact holding it with spaces, and creates no second one', async () => {
     // An org of its own, so the counts above stay what they are.
     const org2: any = await createTestOrg()
-    const spaced = await createTestContact(org2._id, { companyName: 'ТЕСТ ИНТЕРВАЛИ ЕАД', taxId: '999 000 258', vatNumber: 'BG 999 000 258' } as any)
-    const wrong = await createTestContact(org2._id, { companyName: 'ТЕСТ ИНТЕРВАЛИ ООД', taxId: '999000266' } as any)
+    const spaced = await createTestContact(org2._id, { companyName: 'ТЕСТ ИНТЕРВАЛИ ЕАД', taxNumber: '999 000 258', vatNumber: 'BG 999 000 258' } as any)
+    const wrong = await createTestContact(org2._id, { companyName: 'ТЕСТ ИНТЕРВАЛИ ООД', taxNumber: '999000266' } as any)
     const inv: any = await createTestInvoice(org2._id, wrong._id, { invoiceNumber: 'INV-3000700201', status: 'sent' } as any)
     await DocFile.create({
       orgId: org2._id, docType: 'invoice', docNumber: '3000700201', docDate: '2026-09-15', status: 'committed', committedTarget: 'invoice',
@@ -217,7 +217,7 @@ describe('repair-invoice-customer: a company number written another way', () => 
 
     let refused: unknown
     try {
-      await createContact(org2._id, { type: 'customer', companyName: 'ВТОРИ', taxId: '999000258', taxNumber: '999000258', addresses: [] }, user._id, 'test')
+      await createContact(org2._id, { type: 'customer', companyName: 'ВТОРИ', taxNumber: '999000258', addresses: [] }, user._id, 'test')
     } catch (e) { refused = e }
     expect(String(refused)).toContain('holds that number by now')
     expect(await Contact.countDocuments({ orgId: org2._id })).toBe(2)
@@ -231,8 +231,8 @@ describe('repair-invoice-customer: a credit note\'s refund storno moves with it'
     // form (`document/movement-party.ts#carryPartyToReceipts`). The slip names nobody, so only our record says whose.
     const org3: any = await createTestOrg()
     const by = await createTestUser(org3._id)
-    const was = await createTestContact(org3._id, { companyName: 'ТЕСТ СТОРНО ООД', taxId: '999000274' } as any)
-    const right = await createTestContact(org3._id, { companyName: 'ТЕСТ СТОРНО ЕАД', taxId: '999000282' } as any)
+    const was = await createTestContact(org3._id, { companyName: 'ТЕСТ СТОРНО ООД', taxNumber: '999000274' } as any)
+    const right = await createTestContact(org3._id, { companyName: 'ТЕСТ СТОРНО ЕАД', taxNumber: '999000282' } as any)
     const note: any = await createTestInvoice(org3._id, was._id, { invoiceNumber: 'INV-2026-3000700501', type: 'credit_note', status: 'paid' } as any)
     const storno = (await mongoose.connection.db!.collection('invoices').insertOne({
       orgId: org3._id, invoiceNumber: 'CS-2026-00001', type: 'payment_storno', direction: 'outgoing', status: 'paid', contactId: was._id,

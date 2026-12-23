@@ -50,7 +50,7 @@ export interface RegisterDocument {
   taxTotal?: number
   total?: number
   lines?: RegisterLine[]
-  partner?: { vatNumber?: string; taxId?: string; name?: string }
+  partner?: { vatNumber?: string; taxNumber?: string; name?: string }
 }
 
 export type RegisterRefusal =
@@ -92,7 +92,7 @@ export function registerPartnerId(partner: RegisterDocument['partner']): string 
   const vat = compact(partner?.vatNumber)
   const branch = /^BG(\d{9})\d{4}$/.exec(vat)
   if (branch) return `BG${branch[1]}`
-  return vat || compact(partner?.taxId)
+  return vat || compact(partner?.taxNumber)
 }
 
 /** The document's number as the register carries it: its last ten digits, or nothing. */

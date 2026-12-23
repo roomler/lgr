@@ -85,7 +85,7 @@ beforeAll(async () => {
   await setupTestDB()
   org = await createTestOrg({ name: 'Касова фактура', slug: 'cash-sale-vat-test' } as any)
   user = await createTestUser(org._id)
-  contact = await createTestContact(org._id, { companyName: 'ТЕСТ КЛИЕНТ ООД', taxId: '999000191', vatNumber: 'BG999000191' } as any)
+  contact = await createTestContact(org._id, { companyName: 'ТЕСТ КЛИЕНТ ООД', taxNumber: '999000191', vatNumber: 'BG999000191' } as any)
   await world()
 }, 60_000)
 

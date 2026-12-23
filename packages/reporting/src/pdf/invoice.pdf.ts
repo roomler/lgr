@@ -318,7 +318,7 @@ export function buildInvoiceHtml(
     name: contactName(contact),
     city: contactAddr.city,
     street: contactAddr.street,
-    taxId: (contact as any)?.taxId || '',
+    taxId: (contact as any)?.taxNumber || '',
     vatId: (contact as any)?.vatNumber || '',
   }
   const [recipient, supplier] = inv.direction === 'incoming'

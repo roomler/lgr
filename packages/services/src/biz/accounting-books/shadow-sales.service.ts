@@ -189,7 +189,7 @@ export async function postShadowSales(orgId: string, opts: ShadowRunOptions): Pr
     products.set(id, !m ? { service: false } : POSTABLE_SOURCES.has(m.source as never) ? { service: false, ...(group ? { group } : {}) } : { service: false, suggestionOnly: true })
   }
   const contactIds = [...new Set(docs.map(d => d.contactId).filter(Boolean).map(String))]
-  const contacts = new Map((await Contact.find({ orgId: org, _id: { $in: contactIds.map(oid) } }).select('taxId vatNumber companyName firstName lastName').lean<any[]>()).map(c => [String(c._id), c]))
+  const contacts = new Map((await Contact.find({ orgId: org, _id: { $in: contactIds.map(oid) } }).select('taxNumber vatNumber companyName firstName lastName').lean<any[]>()).map(c => [String(c._id), c]))
   const partnerRows = await AccountingAnalytic.find({ orgId: org, root: { $in: partnerRoots }, contactId: { $in: contactIds.map(oid) } }).select('root contactId').lean<{ _id: unknown; root: string; contactId: unknown }[]>()
   const partnerOf = (contactId: string | undefined, root: string): PartnerFacts => {
     const found = partnerRows.filter(a => a.root === root && String(a.contactId) === contactId)
@@ -233,7 +233,7 @@ export async function postShadowSales(orgId: string, opts: ShadowRunOptions): Pr
       ...(d.status === 'voided' ? { voidedAt: voidedAt(d) } : {}), currency: d.currency,
       subtotal: d.subtotal, discountTotal: d.discountTotal, taxTotal: d.taxTotal, total: d.total,
       ...(d.contactId ? { contactId: String(d.contactId) } : {}),
-      partner: c ? { vatNumber: c.vatNumber, taxId: c.taxId, name: c.companyName || [c.firstName, c.lastName].filter(Boolean).join(' ') } : undefined,
+      partner: c ? { vatNumber: c.vatNumber, taxNumber: c.taxNumber, name: c.companyName || [c.firstName, c.lastName].filter(Boolean).join(' ') } : undefined,
       ...(d.cashSaleRef?.cashSaleId ? { tillSale: true } : {}),
       ...(d.paymentMethod ? { paymentMethod: String(d.paymentMethod) } : {}),
       ...(d.roundsLines ? { roundsLines: true } : {}),
