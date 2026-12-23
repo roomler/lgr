@@ -61,8 +61,8 @@ import {
 } from './zoned-time.js'
 import { logger } from 'services/logger'
 import { goesOutAgain, isFatalTransportError, unanswered } from './eltrade-transport.js'
-import { ELTRADE_CMD, cmdLabel } from './eltrade-commands.js'
-import { UNCLEAR_HINT, hasRun, printsOnce, type Proof } from './eltrade-ran.js'
+import { ELTRADE_CMD, askedAfterSilence, cmdLabel } from './eltrade-commands.js'
+import { UNCLEAR_HINT, UNSETTLED_RECEIPT, hasRun, leavesMoneyUnproven, type Proof } from './eltrade-ran.js'
 import { stagedPrint } from './print-stage.js'
 import type { AbandonOutcome } from 'services/biz/cash-register/print-verdict'
 
@@ -124,7 +124,7 @@ const TIMEOUT_MS = {
 
 /** 46h's read: opening a session asks it, and a device gone silent must not hold that up for minutes. */
 const SERVICE_CASH_READ_MS = 5_000
-/** A command that prints is asked about, never sent again, after a silence (`eltrade-ran.ts`, #1525). */
+/** After a silence one that moves money or a register is asked about, any other goes out again (`AFTER_SILENCE`, #1525). */
 const MAX_ATTEMPTS = 3
 /** The longest a report can take once it has the device's turn: its status read and itself, each with its retransmits. */
 export const REPORT_MAX_MS = (TIMEOUT_MS.standard + TIMEOUT_MS.report) * MAX_ATTEMPTS
@@ -403,6 +403,8 @@ interface ReceiptState {
   lastPaidCode: string | null
   /** What the device took so far. */
   paid: number
+  /** Nobody can prove its last payment, and LGR does not guess (`leavesMoneyUnproven`). */
+  unproven?: boolean
 }
 
 const newReceipt = (): ReceiptState => ({ expected: 0, remaining: null, lastPaidCode: null, paid: 0 })
@@ -428,6 +430,8 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
   private receipt: ReceiptState | null = null
   /** A service (non-fiscal) receipt this driver is printing: set before its 26h is sent. */
   private textReceipt = false
+  /** A receipt whose last payment nobody can prove was left open: a person finishes it, never this driver (#1525). */
+  private unsettled = false
   private diagnostics: EltradeDiagnostics | null = null
   private taxRates: (number | null)[] | null = null
   /** 46h's registers, while nothing else was sent since they were read. */
@@ -530,10 +534,10 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
     let problem = ''
     const before = this.lastStatus
     if (cmd !== ELTRADE_CMD.SERVICE_CASH) this.registers = null
-    // It went out, prints, and nothing came back: what goes out now is a question under its SEQ (`eltrade-ran.ts`).
+    // It went out, moves money or a register, and nothing came back: what goes out now is a question under its SEQ (`eltrade-ran.ts`).
     let asking = false
     const lost = () => {
-      if (asking || !printsOnce(cmd, data)) return
+      if (asking || !askedAfterSilence(cmd, data)) return
       asking = true
       frame = Buffer.from(buildIslFrame(seqByte, ELTRADE_CMD.GET_STATUS, encodeCp1251('X')))
     }
@@ -569,7 +573,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
           logger.warn({ deviceId: this.deviceId, cmd: cmdLabel(cmd), ran }, 'Eltrade: asked what became of a command with no answer')
           if (ran === 'unclear') {
             const { kind, message } = unanswered(problem)
-            throw new EltradeError(`Eltrade ${cmdLabel(cmd)}: ${message} ${UNCLEAR_HINT}`, kind, cmd)
+            throw Object.assign(new EltradeError(`Eltrade ${cmdLabel(cmd)}: ${message} ${UNCLEAR_HINT}`, kind, cmd), { unclear: true })
           }
           if (ran !== 'not') return { data: ran.ran, status: this.lastStatus }
           asking = false
@@ -598,7 +602,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
     }
 
     const { kind, message } = unanswered(problem)
-    throw new EltradeError(`Eltrade ${cmdLabel(cmd)}: ${message}`, kind, cmd)
+    throw Object.assign(new EltradeError(`Eltrade ${cmdLabel(cmd)}: ${message}`, kind, cmd), { unclear: asking })
   }
 
   private assertExecuted(cmd: number, status: EltradeStatus, opts: RequestOptions): void {
@@ -770,6 +774,8 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
       this.textReceipt = false
       await this.transact(ELTRADE_CMD.CLOSE_NON_FISCAL, '', { check: false, timeoutMs: TIMEOUT_MS.print })
     }
+    this.unsettled &&= status.fiscalReceiptOpen
+    if (this.unsettled) throw new EltradeError(UNSETTLED_RECEIPT, 'busy', undefined, status)
     if (status.fiscalReceiptOpen) {
       logger.warn({ deviceId: this.deviceId, next }, 'Eltrade: a fiscal receipt was left open by an interrupted sale — voiding it')
       this.receipt = null
@@ -797,6 +803,8 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
   async cancelFiscalReceipt(): Promise<AbandonOutcome | undefined> {
     const mine = this.receipt
     this.receipt = null
+    // ⚠ Before anything is asked: the device may still be silent, and what comes next must not finish it in cash either.
+    if (mine?.unproven) this.unsettled = true
     return this.serialize(async () => {
       const open = await this.primedTransact(ELTRADE_CMD.GET_STATUS, 'X', { check: false }).then(r => r.status.fiscalReceiptOpen, () => undefined)
       if (open === false) return undefined
@@ -815,6 +823,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
   private async voidFiscalReceipt(): Promise<AbandonOutcome | undefined> {
     const { status } = await this.primedTransact(ELTRADE_CMD.CANCEL_FISCAL, '', { check: false, timeoutMs: TIMEOUT_MS.print })
     if (!status.fiscalReceiptOpen) return 'voided'
+    if (this.unsettled) return undefined
     // 3Ch is refused once a payment has gone through; such a receipt can only be finished.
     // Leaving it open would block the device, so settle the remainder in cash and close it.
     logger.error({ deviceId: this.deviceId }, 'Eltrade: receipt could not be voided after a payment — completing it with the remainder in cash')
@@ -967,9 +976,10 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
       logger.info({ deviceId: this.deviceId, type }, 'Eltrade: nothing left to pay — payment skipped')
       return
     }
+    const sum = { paid: receipt.paid, tender, due: receipt.remaining }
     const { data } = await this.request(ELTRADE_CMD.TOTAL, `\t${mode}${tender.toFixed(2)}`, {
-      prints: true, timeoutMs: TIMEOUT_MS.print, proof: { kind: 'payment', paid: receipt.paid, tender, due: receipt.remaining },
-    })
+      prints: true, timeoutMs: TIMEOUT_MS.print, proof: { kind: 'payment', ...sum },
+    }).catch((e: unknown) => { receipt.unproven = leavesMoneyUnproven(e, sum); throw e })
     this.applyPaidCode(receipt, data, tender)
   }
 

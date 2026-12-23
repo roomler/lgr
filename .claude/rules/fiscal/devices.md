@@ -385,13 +385,20 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   (`eltrade-transport.ts`: 4Ah, 5Ah, 61h, 3Eh, 71h). Never add a command that prints, sells, moves cash or sets: after
   a power cycle the device may not know the SEQ, so a repeat can be a second receipt.
   On Windows Chromium says a break only when it starts a read, so the page can meet a plain silence instead: the next rule.
-- ⚠ **After a silence an Eltrade command that prints is asked about, never sent again** (#1525). The protocol has the
+- ⚠ **After a silence an Eltrade command that moves money or a register is asked about, never sent again** (#1525): 90h,
+  31h, 35h, 38h, a Z, cash in and out. Everything else goes out again as it was (an X, a fiscal-memory report, 36h, 26h,
+  2Ah, 27h, 33h): a second harmless slip is better than a failed one. One table says which: `AFTER_SILENCE`
+  (`eltrade-commands.ts`), and a new command that prints goes in it. The protocol has the
   device replay its last answer to a repeated SEQ, and does not say that it keeps the SEQ when its power goes: a line, a
   payment, a slip or a Z sent again to a printer that was off and on ran twice. What goes out instead is a status read
   UNDER THE COMMAND'S SEQ (`eltrade.ts#transact`): the device replays the lost answer, or answers the status and so knows
   no such SEQ, and `eltrade-ran.ts` decides by what it holds. ⚠ Never put another question before that one: any other SEQ
-  makes it forget. ⚠ `unclear` fails as a silence does and is never sent again or taken for done. A new command that
-  prints goes in `PRINTS` there. Only a NAK is answered with the frame itself: it says that the frame was not taken.
+  makes it forget. ⚠ `unclear` fails as a silence does and is never sent again or taken for done. Only a NAK is
+  answered with the frame itself: it says that the frame was not taken.
+- ⚠ **The program never puts money on a receipt to end it when a payment is unproven** (#1525, `leavesMoneyUnproven`): with
+  another payment taken or still to come, a silent 35h that 4Ch does not settle leaves the receipt OPEN, the sale
+  `unknown`, and the next sale or report is refused (409 `receipt_open`) until a person finishes the receipt on the device.
+  The driver remembers it (`unsettled`), so a new driver (the bridge connected again) clears it in cash like any leftover.
 - ⚠ **A close of ours is recorded by the socket's own close event, which Bun fires INSIDE `ws.close()`** (#1520):
   whoever needs the record written awaits `handleClose`, which gives a second caller the first one's promise. The stop
   marks each device lost, then frees its presence row, then closes. A stand-in socket fires no such event: a test of a

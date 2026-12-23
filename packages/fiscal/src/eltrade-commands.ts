@@ -56,4 +56,39 @@ const COMMAND_NAME: Record<number, string> = {
   0x90: 'open fiscal receipt',
 }
 
+/**
+ * #1525: what follows a silence after a command that prints. The one place that says which is which.
+ *
+ * - `ask`: it moves money or a register. It is never sent again on a chance: the device is asked what became of it
+ *   (`eltrade-ran.ts`), and where it cannot say, the document is in doubt and a person looks.
+ * - `again`: it goes out as it was, under its SEQ. A device that lost its power may print it twice, and a second harmless
+ *   slip is better than a failed one. ⚠ 36h is one of them though it prints in a fiscal receipt: it carries how an article
+ *   sold („5 x 0.00864") under a line given as one amount, which the receipt has nowhere else, so it is never left out.
+ *
+ * Any other command prints nothing and is sent again.
+ */
+export const AFTER_SILENCE: Readonly<Record<number, 'ask' | 'again' | ((data: string) => 'ask' | 'again')>> = {
+  [ELTRADE_CMD.OPEN_FISCAL]: 'ask', // a sale's, and a storno's
+  [ELTRADE_CMD.SALE]: 'ask',
+  [ELTRADE_CMD.TOTAL]: 'ask',
+  [ELTRADE_CMD.CLOSE_FISCAL]: 'ask',
+  [ELTRADE_CMD.DAILY_REPORT]: data => (data.startsWith('2') ? 'again' : 'ask'), // an X, and a Z
+  [ELTRADE_CMD.SERVICE_CASH]: data => (Number(data) === 0 ? 'again' : 'ask'), // the registers read, and cash in or out
+  [ELTRADE_CMD.PRINT_FISCAL_TEXT]: 'again',
+  [ELTRADE_CMD.SUBTOTAL]: 'again',
+  [ELTRADE_CMD.OPEN_NON_FISCAL]: 'again',
+  [ELTRADE_CMD.PRINT_NON_FISCAL_TEXT]: 'again',
+  [ELTRADE_CMD.CLOSE_NON_FISCAL]: 'again',
+  [ELTRADE_CMD.DETAILED_FM_REPORT_BY_NUMBER]: 'again',
+  [ELTRADE_CMD.SHORT_FM_REPORT_BY_NUMBER]: 'again',
+  [ELTRADE_CMD.DETAILED_FM_REPORT_BY_DATE]: 'again',
+  [ELTRADE_CMD.SHORT_FM_REPORT_BY_DATE]: 'again',
+}
+
+/** Whether a command that got no answer is asked about, rather than sent again. */
+export function askedAfterSilence(cmd: number, data: string): boolean {
+  const rule = AFTER_SILENCE[cmd]
+  return (typeof rule === 'function' ? rule(data) : rule) === 'ask'
+}
+
 export const cmdLabel = (cmd: number) => `"${COMMAND_NAME[cmd] ?? 'command'}" (${cmd.toString(16).toUpperCase()}h)`

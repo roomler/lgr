@@ -15,7 +15,7 @@
  * (`eltrade-transport.ts`, `STATE_READS`) or something that may have printed.
  *
  * ⚠ On Windows Chromium says a break only when it starts a read, so one under a command can pass for a plain silence.
- * The driver therefore never sends a printing command again after a silence either (`eltrade-ran.ts`, #1525).
+ * The driver therefore never sends one that moves money or a register again after a silence either (`AFTER_SILENCE`, #1525).
  */
 
 export interface SerialPortLike {

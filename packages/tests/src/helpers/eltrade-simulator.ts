@@ -136,6 +136,11 @@ export class EltradeSimulator {
   replaysSameCommandOnly = false
   /** 4Ch is not known to the unit. The protocol has it; no unit has been asked. */
   refuse4C = false
+  /** What 4Ch answers instead: a unit whose answer does not read. */
+  answer4C: string | null = null
+  /** 33h is not known to the unit after a power cut: nothing says what became of a first payment. */
+  refuse33AfterCut = false
+  private wasCut = false
   silent = false
   /** What a serial line costs per command: how two requests get to interleave. */
   latencyMs = 0
@@ -213,6 +218,7 @@ export class EltradeSimulator {
     this.offFor = this.powerCut?.silentFrames ?? 0
     if (this.powerCut?.losesReceipt) this.receipt = null
     this.powerCut = null
+    this.wasCut = true
     this.powerCycle()
     throw new Error('Serial read timeout — no answer from the device')
   }
@@ -380,6 +386,7 @@ export class EltradeSimulator {
         return ''
       }
       case 0x33:
+        if (this.refuse33AfterCut && this.wasCut) { flags.invalid = true; return '' }
         // "After the successful completion of [35h] the fiscal printer will not perform the commands 49 and 51".
         if (!this.receipt || this.receipt.payments.length) { flags.notAllowed = true; return '' }
         return [this.money(this.receipt.total, 10), ...GROUPS.map(g => this.money(
@@ -440,6 +447,7 @@ export class EltradeSimulator {
       case 0x4C: {
         // Open,Items,Amount[,Tender]: of the current receipt, or of the last one.
         if (this.refuse4C) { flags.invalid = true; return '' }
+        if (this.answer4C !== null) return this.answer4C
         const r = this.receipt ?? this.receipts.at(-1)
         const open = this.receipt || this.nonFiscalOpen ? '1' : '0'
         return [open, String(r?.sales.length ?? 0).padStart(4, '0'), this.money(r?.total ?? 0, 9), ...(text === 'T' ? [this.money(r?.paid ?? 0, 9)] : [])].join(',')

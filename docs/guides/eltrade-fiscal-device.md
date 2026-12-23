@@ -302,14 +302,40 @@ the slip's printed number against 71h (step 6 of the checklist).
 
 ### What a device can show without a receipt (#1525)
 
-Three frames that print nothing, on any unit with no receipt open and nobody selling. They say what a printer keeps when
-its power goes, which the protocol leaves open:
+`scripts/eltrade-memory-check.html` asks a printer three things the protocol leaves open, and prints nothing. One file: copy
+it to the till's PC and open it in Chrome or Edge. It sends 3Eh, 4Ah and 4Ch only (a test pins the list), and stops if a
+receipt is open. About two minutes, with nobody selling.
 
-1. 3Eh (the clock) under a SEQ, then 4Ah (the status) under the SAME SEQ. An answer that carries 3Eh: a repeated SEQ is
-   replayed whatever the command. One that carries 4Ah: this firmware compares the command too.
-2. 3Eh under a SEQ, the printer off and on, then 4Ah under the same SEQ, counting the seconds until it answers. 3Eh: the
-   SEQ outlives the power. 4Ah: it does not, as LGR assumes.
-3. 4Ch with `T`. The protocol answers `Open,Items,Amount,Tender`; a unit without it raises S0.1.
+**По български**
+
+1. Никой не продава. Затворете LGR във всички прозорци на компютъра: портът се държи от една програма.
+2. Принтерът е включен, на главното меню, без отворен бон.
+3. Отворете файла в Chrome или Edge, натиснете „Начало“ и изберете порта на принтера.
+4. Когато страницата каже, ИЗКЛЮЧЕТЕ принтера от неговия ключ (не вадете кабела) и натиснете „Изключен е“.
+5. Изчакайте 10 секунди.
+6. Когато страницата каже, ВКЛЮЧЕТЕ принтера и веднага натиснете „Включих го“.
+7. Изчакайте „Готово“, натиснете „Копирай“ и изпратете текста.
+8. Затворете страницата и отворете LGR. Ако нещо се е отпечатало, кажете: не бива.
+
+**In English**
+
+1. Nobody sells. Close LGR in every window on the PC: one program holds the port at a time.
+2. The printer is on, at its main menu, with no receipt open.
+3. Open the file in Chrome or Edge, press "Start" and pick the printer's port.
+4. When the page says so, turn the printer OFF at its own switch (leave the cable in) and press "It is off".
+5. Wait 10 seconds.
+6. When the page says so, turn the printer ON and at once press "I turned it on".
+7. Wait for "Done", press "Copy" and send the text.
+8. Close the page and open LGR. If anything printed, say so: nothing should.
+
+What the text says:
+
+| Line | Reads | If not |
+|---|---|---|
+| `=> 1` | a repeated SEQ is replayed whatever the command, so a lost answer comes back to LGR's question | this firmware compares the command too: LGR decides by the device's state instead (tested) |
+| `=> 2` | the SEQ does not outlive the power, as LGR assumes, and how many seconds the start took | it does: a repeat would have been safe, and the question is safe too |
+| `=> 3` | 4Ch answers `Open,Items,Amount,Tender`, so a second payment in doubt settles by itself | it does not: that receipt is left open for the seller |
 
 Whether an open receipt outlives a power cut needs a receipt. A service receipt (26h, 2Ah, off and on, 4Ah, 27h) shows it
-with no fiscal one, best on a unit that is not fiscalized.
+with no fiscal one, best on a unit that is not fiscalized. How a person finishes a part-paid receipt on the device's own
+keys is not in the protocol, and nobody has tried it.
