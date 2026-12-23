@@ -252,7 +252,10 @@ LGR implements СУПТО (Софтуер за Управление на Про�
 - Web Serial gives a COM port to ONE tab. A second tab's CONNECT fails with Chrome's NetworkError "Failed to
   open serial port". `useFiscalBridge` maps that to `errorCode: 'port_in_use'`, never status `error`: an
   `error` status marks the device record `error`, and the server then 503s every sale once no bridge holds
-  the device. `GET /fiscal/device` returns a live `connected` flag, and the terminal shows "connected in
+  the device. Since 2026-12-23 (#1598) the till writes no status at all: it wrote it on the organisation's
+  first `browser` device, whichever it had, a manager's browser with no Web Serial marked it `error`, and a cashier was refused
+  the PUT (403) at every load. The server records it: `online` as a bridge registers, `offline` as it goes, `error`
+  when a print fails. `GET /fiscal/device` returns a live `connected` flag, and the terminal shows "connected in
   another tab" (sales print through the tab that holds it). A POS tab left open reconnects by itself when
   the device is switched on, so a forgotten tab can be the one holding the port
 - POS sale / storno stock movements are numbered **latest `SM-<year>-NNNNN` + 1** (retried on a duplicate), like
