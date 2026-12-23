@@ -276,6 +276,15 @@ pub fn spawn(spec: &ChildSpec) -> std::io::Result<Running> {
 }
 
 impl Running {
+    /// B52: end the child's whole group at once, with no ask: a standby, when the supervisor itself stops.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub async fn kill(mut self) {
+        if let Some(pid) = self.child.id() {
+            self.kill_group(pid);
+        }
+        let _ = self.child.kill().await;
+    }
+
     /// Ask the child's group to stop, wait up to `grace`, then kill it. Returns its exit code.
     pub async fn stop(mut self, how: &Stop, grace: Duration) -> Option<i32> {
         let Some(pid) = self.child.id() else {

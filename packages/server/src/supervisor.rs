@@ -599,10 +599,20 @@ pub struct Supervisor {
     /// B44: the API's exits and time not served since this process started, and whether it is
     /// still under watch. The process's own ([`process_api_watch`]) in a supervisor that runs.
     api_watch: Arc<Mutex<ApiWatch>>,
+    /// B52: another version's API beside the one that serves, and what became of the last one.
+    standby: Mutex<StandbySlot>,
     /// #370: asked to stop and start again in place.
     reexec: tokio::sync::Notify,
     /// FR-20.18: setup applied a setting, or `setup reset` reopened it: start again in this process.
     reload: tokio::sync::Notify,
+}
+
+/// B52: at most one standby. `closed` once this round stops, under the same lock: none is started after that.
+#[derive(Default)]
+struct StandbySlot {
+    closed: bool,
+    handle: Option<crate::standby::Handle>,
+    refused: Option<crate::standby::Report>,
 }
 
 /// #1062: the version the update state points the service at, when it is not `runs`, the one this
@@ -629,7 +639,7 @@ pub struct Registrar {
 
 impl Supervisor {
     pub fn new(policy: Policy) -> Self {
-        Self { started: Instant::now(), policy, children: Mutex::new(vec![]), ingresses: Mutex::new(vec![]), api_control: Mutex::new(None), updates: Mutex::new(None), front: Mutex::new(serde_json::Value::Null), services: Mutex::new(vec![]), connections: Default::default(), lan: Mutex::new(None), registrar: Mutex::new(None), uplink: std::sync::Arc::new(Mutex::new(serde_json::json!({}))), releases: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), night_restart: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), database: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), home: Mutex::new(None), api_watch: Arc::new(Mutex::new(ApiWatch::new())), reexec: tokio::sync::Notify::new(), reload: tokio::sync::Notify::new() }
+        Self { started: Instant::now(), policy, children: Mutex::new(vec![]), ingresses: Mutex::new(vec![]), api_control: Mutex::new(None), updates: Mutex::new(None), front: Mutex::new(serde_json::Value::Null), services: Mutex::new(vec![]), connections: Default::default(), lan: Mutex::new(None), registrar: Mutex::new(None), uplink: std::sync::Arc::new(Mutex::new(serde_json::json!({}))), releases: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), night_restart: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), database: std::sync::Arc::new(Mutex::new(serde_json::Value::Null)), home: Mutex::new(None), api_watch: Arc::new(Mutex::new(ApiWatch::new())), standby: Default::default(), reexec: tokio::sync::Notify::new(), reload: tokio::sync::Notify::new() }
     }
 
     /// The supervisor of one round of [`run`]: each round of this process, a reload's too, shares the
@@ -830,6 +840,12 @@ impl Supervisor {
         status
     }
 
+    /// B52: what the status says of the standby: the one there, the last one's end, or why none was started.
+    fn standby_report(&self) -> Option<crate::standby::Report> {
+        let slot = self.standby.lock().unwrap();
+        slot.refused.clone().or_else(|| slot.handle.as_ref().map(|h| h.report()))
+    }
+
     pub fn status(&self) -> serde_json::Value {
         let children: Vec<_> = self.children.lock().unwrap().iter().map(|k| k.status.lock().unwrap().json()).collect();
         serde_json::json!({
@@ -860,6 +876,8 @@ impl Supervisor {
             // installed by a package that restarted nothing, and run from the service's next start.
             "homeVersion": self.home.lock().unwrap().as_ref().map(|(v, _)| v.clone()),
             "waitsForRestart": self.home.lock().unwrap().as_ref().and_then(|(v, root)| waits_for_restart(root.as_ref().and_then(|r| crate::install::UpdateState::load(r).ok()).as_ref(), v)),
+            // B52: the API that stands by beside the one that serves, or why the last did not. Null: none was asked for.
+            "standby": self.standby_report(),
             // #356: another machine claiming this server's LAN address (null off Linux).
             "addressCheck": crate::arp::status(),
             // B44: the API's exits and time not served since the switch, and whether the version that
@@ -894,6 +912,46 @@ impl Supervisor {
         }
     }
 
+    /// B52: start another version's API beside the one that serves (`standby.rs`). Refused, with the reason in the
+    /// status too, while the API does not run, with too little memory for a second one, or while one is there.
+    /// ⚠ Nothing calls it yet.
+    #[allow(dead_code)]
+    pub fn start_standby(&self, plan: &crate::standby::Plan) -> Result<(), String> {
+        self.start_standby_by(plan, Default::default(), |pid| (crate::preflight::free_ram(), crate::preflight::used_by(pid)))
+    }
+
+    /// [`Supervisor::start_standby`], with its limits and what reads the memory (free, and the process's) passed in.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn start_standby_by(&self, plan: &crate::standby::Plan, limits: crate::standby::Limits, memory: impl Fn(u32) -> (Option<u64>, Option<u64>)) -> Result<(), String> {
+        let mut slot = self.standby.lock().unwrap();
+        if slot.closed {
+            return Err("this server is stopping".into());
+        }
+        if slot.handle.as_ref().is_some_and(|h| !h.over()) {
+            return Err("another version's API stands by already".into());
+        }
+        let pid = self.children.lock().unwrap().iter().find_map(|k| {
+            let s = k.status.lock().unwrap();
+            (s.name == API_CHILD && s.state == State::Running).then_some(s.pid).flatten()
+        });
+        let started = pid.ok_or_else(|| "the API does not run".to_string()).and_then(|pid| {
+            let (free, api) = memory(pid);
+            crate::standby::enough_memory(free, api)?;
+            crate::standby::Handle::start(plan, limits).map_err(|e| format!("it could not be started: {e:#}"))
+        });
+        match started {
+            Ok(handle) => {
+                (slot.handle, slot.refused) = (Some(handle), None);
+                Ok(())
+            }
+            Err(why) => {
+                tracing::warn!(version = %plan.version, %why, "no API stands by");
+                slot.refused = Some(crate::standby::Report::refused(&plan.version, &why));
+                Err(why)
+            }
+        }
+    }
+
     /// Stop every child, the last started first, each fully before the next: the API stops while
     /// its database still answers, and mongod stops last and cleanly (FR-20.23). Stopping them all
     /// at once let mongod go first, under the API's last writes.
@@ -905,6 +963,15 @@ impl Supervisor {
                 i.abort();
             }
             tracing::info!(count = ingresses.len(), "closed the ingresses");
+        }
+        // B52: then the API that stands by, at once: it serves nobody, and the database must not stop under it.
+        let standby = {
+            let mut slot = self.standby.lock().unwrap();
+            slot.closed = true;
+            slot.handle.take()
+        };
+        if let Some(standby) = standby {
+            standby.kill().await;
         }
         let kept: Vec<Kept> = std::mem::take(&mut *self.children.lock().unwrap());
         for k in kept.into_iter().rev() {

@@ -43,6 +43,7 @@ mod setup;
 mod signatures;
 mod status_file;
 mod stop_limit;
+mod standby;
 mod supervisor;
 mod supto;
 mod tunnel;

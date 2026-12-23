@@ -1,0 +1,775 @@
+//! B52 (FR-20.20, `docs/architecture/updates-without-a-gap.md`, "The handover, step by step", steps 3 to 5): another
+//! version's API, started beside the one that serves, on the same database, with a port, a control socket and a front
+//! secret of its own. It stands by (`packages/api/src/front/standby.ts`) until it is told to serve.
+//!
+//! ⚠ It is no child of [`crate::supervisor::Supervisor`]'s list: that keeper starts again what exits, and counts its
+//! exits against the version that serves. A standby is started once and watched here, and every way out of [`tend`] ends
+//! its process: a second API left running would hold memory, a port and, told to serve by mistake, the leases.
+//!
+//! **Its limits** ([`Clock`]): three minutes to be proven, the time its marked migration steps run aside; those steps to
+//! the end of the update window ([`StepsFor`]); and, once proven, 60 seconds to be asked for.
+//!
+//! **Whose fault it is that there is none** ([`Fault`]): in doubt the attempt's, never the version's, so a port taken
+//! or a database away for a minute puts no good version on the failed list.
+//!
+//! ⚠ Nothing calls it yet: the supervisor's handover (B52's later steps) will. Until then every update, switch and start
+//! is as it was.
+#![allow(dead_code)]
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
+
+use crate::child::{ChildSpec, Running, Stop};
+use crate::config::Paths;
+use crate::front::Front;
+
+/// The word to the API (`front/standby.ts#API_MODE_ENV`).
+pub const MODE_ENV: &str = "LGR_API_MODE";
+/// How long a standby has to be proven, the time its marked steps run aside.
+pub const PROOF: Duration = Duration::from_secs(180);
+/// How long a proven standby waits to be asked for.
+pub const ASKED: Duration = Duration::from_secs(60);
+/// A person's way back has no update window. The version gone back to ran its marked steps before it was left, so what
+/// runs again is only what was written since, found by an index: seconds. Past three minutes, the proof's own time, the
+/// person is better served by the way back by a restart, whose gap is seconds too.
+pub const STEPS_WAY_BACK: Duration = Duration::from_secs(180);
+/// The grace of a standby that is ended: it serves nobody and holds nothing.
+const END_GRACE: Duration = Duration::from_secs(5);
+const LOOK_EVERY: Duration = Duration::from_millis(500);
+/// One ask of its status: its check reads every model, each for 5 s at most.
+const ASK: Duration = Duration::from_secs(20);
+
+/// How long the marked steps may run, from the standby's start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepsFor {
+    /// An update: until its window ends, so long from now.
+    Window(Duration),
+    /// A way back a person asked: [`STEPS_WAY_BACK`].
+    WayBack,
+}
+
+impl StepsFor {
+    fn bound(self) -> Duration {
+        match self {
+            StepsFor::Window(left) => left,
+            StepsFor::WayBack => STEPS_WAY_BACK,
+        }
+    }
+}
+
+/// What the end of a standby says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Fault {
+    /// This attempt failed: another is made at a later chance. Every doubt is this.
+    Attempt,
+    /// This version is switched to by a restart at the quiet gate (the design's row 7).
+    Restart,
+    /// The version is not what it says it is.
+    Version,
+}
+
+/// The limits, a field so that a test can shorten them.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub proof: Duration,
+    pub asked: Duration,
+    pub every: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self { proof: PROOF, asked: ASKED, every: LOOK_EVERY }
+    }
+}
+
+/// What one look at the standby said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Said {
+    /// Not proven yet, and why.
+    NotYet(String),
+    /// Its marked steps run.
+    Steps,
+    Proven,
+    /// It can never be proven.
+    Never(Fault, String),
+}
+
+/// When a standby is ended, by what the looks said. Every time is since its start.
+#[derive(Debug)]
+struct Clock {
+    limits: Limits,
+    steps_for: Duration,
+    /// How long its marked steps ran, up to the last look.
+    steps: Duration,
+    last: Duration,
+    in_steps: bool,
+    proven: Option<Duration>,
+    why: String,
+}
+
+impl Clock {
+    fn new(limits: Limits, steps_for: StepsFor) -> Self {
+        Self { limits, steps_for: steps_for.bound(), steps: Duration::ZERO, last: Duration::ZERO, in_steps: false, proven: None, why: "it has not answered yet".into() }
+    }
+
+    fn saw(&mut self, at: Duration, said: &Said) {
+        if self.in_steps {
+            self.steps += at.saturating_sub(self.last);
+        }
+        self.last = at;
+        self.in_steps = *said == Said::Steps;
+        match said {
+            Said::NotYet(why) => self.why.clone_from(why),
+            Said::Proven => self.proven = self.proven.or(Some(at)),
+            Said::Steps | Said::Never(..) => {}
+        }
+    }
+
+    /// When it is ended if nothing more is seen. Never without a limit: the steps' time that is set aside is itself
+    /// inside `steps_for`.
+    fn ends_at(&self) -> Duration {
+        match self.proven {
+            Some(at) => at + self.limits.asked,
+            None if self.in_steps => self.steps_for,
+            None => self.limits.proof + self.steps.min(self.steps_for),
+        }
+    }
+
+    fn over(&self) -> (Fault, String) {
+        match self.proven {
+            Some(_) => (Fault::Attempt, format!("it was proven, and not asked for the handover within {} s", self.limits.asked.as_secs())),
+            None if self.in_steps => (Fault::Restart, "its marked migration steps still ran when their time ended".into()),
+            None => (Fault::Attempt, format!("it was not proven within {} s: {}", self.limits.proof.as_secs(), self.why)),
+        }
+    }
+}
+
+/// What the standby's `/status` says of it (`front/standby.ts#standbyStatus`), for the version that was asked for.
+pub fn read_status(answer: &anyhow::Result<(u16, String)>, version: &str) -> Said {
+    let v: serde_json::Value = match answer {
+        Ok((200, body)) => match serde_json::from_str(body) {
+            Ok(v) => v,
+            Err(_) => return Said::NotYet("its status cannot be read".into()),
+        },
+        Ok((code, _)) => return Said::NotYet(format!("its control socket answered {code}")),
+        Err(e) => return Said::NotYet(format!("its control socket does not answer: {e:#}")),
+    };
+    let s = &v["standby"];
+    if s["mode"] != "standby" {
+        // ⚠ A version from before the standby would serve beside the one that serves: ended at once.
+        return Said::Never(Fault::Restart, "it does not stand by: this version does not know how".into());
+    }
+    if s["version"] != version {
+        return Said::Never(Fault::Version, format!("it says it is version {}, not {version}", s["version"].as_str().unwrap_or("unknown")));
+    }
+    // A version from before the word has none, and answers only once it is ready.
+    match s["phase"].as_str() {
+        Some("steps") => return Said::Steps,
+        Some("ready") | None => {}
+        Some(phase) => return Said::NotYet(format!("it is {phase}")),
+    }
+    let check = &s["check"];
+    let some = |v: &serde_json::Value| v.as_array().is_some_and(|a| !a.is_empty());
+    if some(&check["migrations"]["waiting"]) || some(&check["indexes"]["missing"]) {
+        return Said::Never(Fault::Restart, problems(check));
+    }
+    if check["ok"] != true {
+        // Not `Never`: a database slow for a moment fails a read, and the next check is ten seconds away.
+        return Said::NotYet(problems(check));
+    }
+    Said::Proven
+}
+
+fn problems(check: &serde_json::Value) -> String {
+    let said: Vec<&str> = check["problems"].as_array().into_iter().flatten().filter_map(|p| p.as_str()).collect();
+    if said.is_empty() { "its check of itself did not pass".into() } else { said.join(" ") }
+}
+
+/// The proof (the design's step 5): its status, then its health page and the web app's first page.
+async fn look(front: &Front, version: &str) -> Said {
+    let said = read_status(&crate::control::call(&front.socket, &front.secret, "GET", "/status", ASK).await, version);
+    if said != Said::Proven {
+        return said;
+    }
+    for path in ["/api/health", "/"] {
+        match tokio::time::timeout(ASK, crate::ingress::ask(front.port, &front.secret, path)).await {
+            Ok(Ok(200)) => {}
+            Ok(Ok(code)) => return Said::NotYet(format!("{path} answered {code}")),
+            Ok(Err(e)) => return Said::NotYet(format!("{path} did not answer: {e:#}")),
+            Err(_) => return Said::NotYet(format!("{path} did not answer in time")),
+        }
+    }
+    Said::Proven
+}
+
+/// The check of free memory (the design's "Memory and disk on the smallest machine"): one and a half times what the API
+/// that runs uses must be free. What cannot be read is a no.
+pub fn enough_memory(free: Option<u64>, api: Option<u64>) -> Result<(), String> {
+    let mb = |b: u64| b / (1024 * 1024);
+    let needed = api.filter(|&b| b > 0).map(|b| b.saturating_add(b / 2));
+    match (free, needed) {
+        (Some(free), Some(needed)) if free >= needed => Ok(()),
+        (Some(free), Some(needed)) => Err(format!("too little memory for a second API: {} MB free, {} MB needed", mb(free), mb(needed))),
+        (free, needed) => {
+            let say = |b: Option<u64>| b.map_or("not readable".to_string(), |b| format!("{} MB", mb(b)));
+            Err(format!("no second API, since the memory cannot be judged: free {}, needed {}", say(free), say(needed)))
+        }
+    }
+}
+
+/// What the status says of the last standby. It stays after its end, so that a shop's status says why no handover came.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    pub version: String,
+    /// `starting`, `steps`, `proven`, `taken`, `ended`, or `refused`: never started.
+    pub state: &'static str,
+    pub pid: Option<u32>,
+    pub reason: Option<String>,
+    pub fault: Option<Fault>,
+}
+
+impl Report {
+    pub fn refused(version: &str, reason: &str) -> Self {
+        Self { version: version.into(), state: "refused", pid: None, reason: Some(reason.into()), fault: Some(Fault::Attempt) }
+    }
+}
+
+/// What to start: another version's directory, beside the API that `serving` fronts.
+pub struct Plan {
+    pub paths: Paths,
+    pub version: String,
+    pub mongo_uri: Option<String>,
+    pub serving: Front,
+    pub steps: StepsFor,
+}
+
+impl Plan {
+    /// Its front and what to run.
+    fn prepare(&self) -> anyhow::Result<(Front, ChildSpec)> {
+        let front = crate::front::beside(&self.serving)?;
+        let mut spec = crate::config::api_spec(&self.paths, self.mongo_uri.as_deref(), Some(&front))?;
+        spec.name = "standby".into();
+        spec.env.insert(MODE_ENV.into(), "standby".into());
+        // Always held: whether the version is settled is judged when it serves (row 87).
+        spec.env.insert(crate::migration_hold::CONTRACT_ENV.into(), "hold".into());
+        Ok((front, spec))
+    }
+}
+
+/// A proven standby, handed to who asked for it: its process is theirs to end now.
+pub struct Taken {
+    pub running: Running,
+    pub spec: ChildSpec,
+    pub front: Front,
+}
+
+enum Ctl {
+    End(String),
+    Kill,
+    Take(oneshot::Sender<Result<Taken, String>>),
+}
+
+/// The standby as the supervisor holds it. Dropped, its channel closes and [`tend`] ends the process.
+pub struct Handle {
+    ctl: mpsc::Sender<Ctl>,
+    task: tokio::task::JoinHandle<()>,
+    report: Arc<Mutex<Report>>,
+}
+
+impl Handle {
+    pub fn start(plan: &Plan, limits: Limits) -> anyhow::Result<Self> {
+        let (front, spec) = plan.prepare()?;
+        let running = crate::child::spawn(&spec)?;
+        let pid = running.child.id();
+        tracing::info!(version = %plan.version, pid, port = front.port, "another version's API starts beside the one that serves");
+        let report = Arc::new(Mutex::new(Report { version: plan.version.clone(), state: "starting", pid, reason: None, fault: None }));
+        let (ctl, orders) = mpsc::channel(4);
+        let clock = Clock::new(limits, plan.steps);
+        let task = tokio::spawn(tend(running, spec, front, plan.version.clone(), clock, report.clone(), orders));
+        Ok(Self { ctl, task, report })
+    }
+
+    pub fn report(&self) -> Report {
+        self.report.lock().unwrap().clone()
+    }
+
+    /// Its process is gone, or was taken.
+    pub fn over(&self) -> bool {
+        self.task.is_finished()
+    }
+
+    /// End it, and wait until its process is gone.
+    pub async fn end(self, why: &str) {
+        let _ = self.ctl.send(Ctl::End(why.into())).await;
+        let _ = self.task.await;
+    }
+
+    /// End it at once, with no ask: the supervisor stops, and its database after it.
+    pub async fn kill(self) {
+        let _ = self.ctl.send(Ctl::Kill).await;
+        let _ = self.task.await;
+    }
+
+    /// Take the proven standby for the handover. One that is not proven stays as it is.
+    pub async fn take(&self) -> Result<Taken, String> {
+        let gone = || "the standby has ended".to_string();
+        let (tx, rx) = oneshot::channel();
+        self.ctl.send(Ctl::Take(tx)).await.map_err(|_| gone())?;
+        rx.await.map_err(|_| gone())?
+    }
+}
+
+enum Next {
+    Exited(Option<i32>),
+    Order(Option<Ctl>),
+    Looked(Said),
+    TimeUp,
+}
+
+/// Watch the standby until it is taken or ended. ⚠ Each return but the taken one has ended the process first.
+async fn tend(mut running: Running, spec: ChildSpec, front: Front, version: String, mut clock: Clock, report: Arc<Mutex<Report>>, mut orders: mpsc::Receiver<Ctl>) {
+    let start = Instant::now();
+    let set = |state: &'static str| report.lock().unwrap().state = state;
+    let (fault, why, kill) = loop {
+        let ends = start + clock.ends_at();
+        let proven = clock.proven.is_some();
+        let next = tokio::select! {
+            biased;
+            exit = running.child.wait() => Next::Exited(exit.ok().and_then(|s| s.code())),
+            _ = tokio::time::sleep_until(ends) => Next::TimeUp,
+            order = orders.recv() => Next::Order(order),
+            said = async {
+                tokio::time::sleep(clock.limits.every).await;
+                look(&front, &version).await
+            }, if !proven => Next::Looked(said),
+        };
+        match next {
+            Next::Exited(code) => break (Fault::Attempt, code.map_or("it was killed".into(), |c| format!("it exited with {c}")), false),
+            Next::TimeUp => {
+                let (fault, why) = clock.over();
+                break (fault, why, false);
+            }
+            Next::Order(Some(Ctl::Kill)) => break (Fault::Attempt, "the server stops".into(), true),
+            Next::Order(Some(Ctl::End(why))) => break (Fault::Attempt, why, false),
+            Next::Order(None) => break (Fault::Attempt, "nobody holds it any more".into(), false),
+            Next::Order(Some(Ctl::Take(reply))) if !proven => {
+                let _ = reply.send(Err("the standby is not proven yet".into()));
+            }
+            Next::Order(Some(Ctl::Take(reply))) => {
+                set("taken");
+                match reply.send(Ok(Taken { running, spec, front })) {
+                    Ok(()) => return,
+                    // Who asked is gone: nobody else would end it.
+                    Err(Ok(back)) => {
+                        end(back.running, &back.front, false).await;
+                        ended(&report, Fault::Attempt, "who asked for it was gone");
+                    }
+                    Err(Err(_)) => {}
+                }
+                return;
+            }
+            Next::Looked(Said::Never(fault, why)) => break (fault, why, false),
+            Next::Looked(said) => {
+                clock.saw(start.elapsed(), &said);
+                match said {
+                    Said::Steps => set("steps"),
+                    Said::Proven => {
+                        set("proven");
+                        tracing::info!(%version, "the API that stands by is proven");
+                    }
+                    _ => set("starting"),
+                }
+            }
+        }
+    };
+    end(running, &front, kill).await;
+    ended(&report, fault, &why);
+}
+
+fn ended(report: &Mutex<Report>, fault: Fault, why: &str) {
+    let mut r = report.lock().unwrap();
+    tracing::warn!(version = %r.version, ?fault, why, "the API that stood by is ended");
+    (r.state, r.pid, r.reason, r.fault) = ("ended", None, Some(why.into()), Some(fault));
+}
+
+async fn end(running: Running, front: &Front, kill: bool) {
+    if kill {
+        running.kill().await;
+    } else {
+        running.stop(&Stop::Control { socket: front.socket.clone(), secret: front.secret.clone(), fiscal_grace: END_GRACE }, END_GRACE).await;
+    }
+    let _: std::io::Result<()> = std::fs::remove_file::<&PathBuf>(&front.socket);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backoff::Policy;
+    use crate::supervisor::{Supervisor, API_CHILD};
+    use std::path::Path;
+
+    const fn s(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+    const MB: u64 = 1024 * 1024;
+
+    fn clock(steps: StepsFor) -> Clock {
+        Clock::new(Limits::default(), steps)
+    }
+
+    #[test]
+    fn a_standby_not_proven_in_three_minutes_is_over_and_the_attempt_is_blamed() {
+        let mut c = clock(StepsFor::Window(s(3600)));
+        assert_eq!(c.ends_at(), s(180));
+        c.saw(s(100), &Said::NotYet("its database does not answer".into()));
+        assert_eq!(c.ends_at(), s(180));
+        assert_eq!(c.over(), (Fault::Attempt, "it was not proven within 180 s: its database does not answer".into()));
+    }
+
+    #[test]
+    fn the_time_its_marked_steps_run_is_set_aside_up_to_the_windows_end() {
+        let mut c = clock(StepsFor::Window(s(3600)));
+        c.saw(s(10), &Said::Steps);
+        assert_eq!(c.ends_at(), s(3600), "while they run only the window ends it");
+        c.saw(s(1000), &Said::Steps);
+        assert_eq!(c.over(), (Fault::Restart, "its marked migration steps still ran when their time ended".into()));
+        // They ended at 1010: 1000 s of steps, and the three minutes for the rest.
+        c.saw(s(1010), &Said::NotYet("it is starting".into()));
+        assert_eq!(c.ends_at(), s(1180));
+        assert_eq!(c.over().0, Fault::Attempt);
+        // Steps that run on and off never pass the window and the three minutes.
+        for n in 0..100 {
+            c.saw(s(1100 + 200 * n), &Said::Steps);
+            c.saw(s(1200 + 200 * n), &Said::NotYet("it is starting".into()));
+        }
+        assert_eq!(c.ends_at(), s(3780));
+    }
+
+    #[test]
+    fn a_way_back_a_person_asked_gives_the_steps_three_minutes_of_their_own() {
+        let mut c = clock(StepsFor::WayBack);
+        c.saw(s(5), &Said::Steps);
+        assert_eq!(c.ends_at(), STEPS_WAY_BACK);
+    }
+
+    #[test]
+    fn a_proven_standby_waits_sixty_seconds_from_its_first_proof() {
+        let mut c = clock(StepsFor::Window(s(3600)));
+        c.saw(s(170), &Said::Proven);
+        c.saw(s(175), &Said::Proven);
+        assert_eq!(c.ends_at(), s(230));
+        assert_eq!(c.over(), (Fault::Attempt, "it was proven, and not asked for the handover within 60 s".into()));
+    }
+
+    /// What a standby of version 2.0.0 answers, with `f` changed in its `standby`.
+    fn status(f: impl Fn(&mut serde_json::Value)) -> anyhow::Result<(u16, String)> {
+        let mut v = serde_json::json!({ "mode": "standby", "version": "2.0.0", "phase": "ready", "check": {
+            "ok": true, "problems": [], "migrations": { "run": [], "held": [], "waiting": [] }, "indexes": { "missing": [] } } });
+        f(&mut v);
+        Ok((200, serde_json::json!({ "ok": true, "standby": v }).to_string()))
+    }
+
+    #[test]
+    fn its_status_is_read_for_the_version_asked_and_only_another_version_is_the_versions_fault() {
+        let read = |a: &anyhow::Result<(u16, String)>| read_status(a, "2.0.0");
+        assert_eq!(read(&status(|_| {})), Said::Proven);
+        assert_eq!(read(&status(|v| { v.as_object_mut().unwrap().remove("phase"); })), Said::Proven, "a version from before the word");
+        assert_eq!(read(&status(|v| { v["phase"] = "steps".into(); v["check"] = serde_json::Value::Null; })), Said::Steps);
+        assert_eq!(read(&status(|v| v["phase"] = "starting".into())), Said::NotYet("it is starting".into()));
+        assert!(matches!(read(&status(|v| v["version"] = "1.0.0".into())), Said::Never(Fault::Version, _)));
+        // Row 7: a step that waits, and an index its serve would build.
+        assert!(matches!(read(&status(|v| { v["check"]["ok"] = false.into(); v["check"]["migrations"]["waiting"] = serde_json::json!(["0099-x"]); })), Said::Never(Fault::Restart, _)));
+        assert!(matches!(read(&status(|v| { v["check"]["ok"] = false.into(); v["check"]["indexes"]["missing"] = serde_json::json!([{ "model": "Org" }]); })), Said::Never(Fault::Restart, _)));
+        // A check that failed may pass the next time: a slow database is not the version's fault.
+        assert_eq!(read(&status(|v| { v["check"]["ok"] = false.into(); v["check"]["problems"] = serde_json::json!(["1 model(s) could not be read: Org."]); })), Said::NotYet("1 model(s) could not be read: Org.".into()));
+        // A version that knows no standby serves beside the one that serves.
+        assert!(matches!(read(&Ok((200, r#"{"ok":true}"#.into()))), Said::Never(Fault::Restart, _)));
+        assert!(matches!(read(&Err(anyhow::anyhow!("refused"))), Said::NotYet(_)));
+        assert!(matches!(read(&Ok((503, String::new()))), Said::NotYet(_)));
+    }
+
+    #[test]
+    fn a_second_api_needs_one_and_a_half_times_what_the_first_uses_and_what_cannot_be_read_is_a_no() {
+        assert_eq!(enough_memory(Some(600 * MB), Some(400 * MB)), Ok(()));
+        assert_eq!(enough_memory(Some(599 * MB), Some(400 * MB)), Err("too little memory for a second API: 599 MB free, 600 MB needed".into()));
+        for (free, api) in [(None, Some(400 * MB)), (Some(9000 * MB), None), (Some(9000 * MB), Some(0)), (None, None)] {
+            let no = enough_memory(free, api).unwrap_err();
+            assert!(no.contains("cannot be judged") && no.contains("not readable"), "{no}");
+        }
+        let proc = "MemTotal:  9 kB\nMemAvailable:    2048 kB\n";
+        assert_eq!(crate::preflight::kb_line(proc, "MemAvailable:"), Some(2 * MB));
+        assert_eq!(crate::preflight::kb_line(proc, "VmSwap:"), None);
+        // And both are readable here, of this process.
+        assert!(crate::preflight::used_by(std::process::id()).unwrap() > MB);
+        assert!(crate::preflight::free_ram().is_none_or(|b| b > MB));
+    }
+
+    /// An API's double, run by the real Bun: what it does is `does.txt` in its package. It speaks the control socket and
+    /// the port as the API does, behind the front secret.
+    const DOUBLE: &str = r#"
+const { readFileSync, rmSync } = require('node:fs')
+const e = process.env, does = readFileSync('does.txt', 'utf8'), standby = e.LGR_API_MODE === 'standby' && does !== 'serves'
+if (does === 'exits') process.exit(3)
+const mine = r => r.headers.get('x-lgr-front') === e.LGR_FRONT_SECRET
+const check = { ok: true, problems: [], migrations: { waiting: [] }, indexes: { missing: [] } }
+const said = { mode: 'standby', version: e.LGR_SERVER_VERSION, phase: does === 'steps' ? 'steps' : 'ready', check, contract: e.LGR_MIGRATIONS_CONTRACT }
+rmSync(e.LGR_CONTROL_SOCKET, { force: true })
+Bun.serve({ unix: e.LGR_CONTROL_SOCKET, fetch(r) {
+  if (!mine(r)) return new Response('', { status: 403 })
+  if (new URL(r.url).pathname === '/stop') { setTimeout(() => process.exit(0), 10); return new Response('{}', { status: 202 }) }
+  return Response.json({ ok: true, pid: process.pid, ...(standby ? { standby: said } : {}) })
+} })
+Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Response('', { status: mine(r) && r.headers.get('host') === 'localhost' ? 200 : 403 }) })
+"#;
+
+    /// A version's directory, its API the double that `does`, and the data both share.
+    fn version(root: &Path, v: &str, does: &str) -> Paths {
+        let home = root.join(v);
+        std::fs::create_dir_all(home.join("package").join("app")).unwrap();
+        std::fs::write(home.join("package").join("app").join("server.js"), DOUBLE).unwrap();
+        std::fs::write(home.join("package").join("does.txt"), does).unwrap();
+        std::fs::write(home.join("HOME.json"), format!(r#"{{"name":"lgr-server","version":"{v}","target":"{}","files":1,"bytes":1}}"#, crate::install::this_target())).unwrap();
+        Paths { package: home.join("package"), home, data: root.join("data"), bun: PathBuf::from(if cfg!(windows) { "bun.exe" } else { "bun" }), chrome: None }
+    }
+
+    const QUICK: Limits = Limits { proof: s(60), asked: s(60), every: Duration::from_millis(100) };
+    const PLENTY: fn(u32) -> (Option<u64>, Option<u64>) = |_| (Some(4096 * MB), Some(400 * MB));
+
+    struct Shop {
+        dir: tempfile::TempDir,
+        sup: Supervisor,
+        serving: Front,
+    }
+
+    /// Version 1.0.0's API, kept by the supervisor and answering.
+    async fn shop() -> Shop {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = version(dir.path(), "1.0.0", "serves");
+        let serving = crate::front::prepare(&paths, &Default::default()).unwrap();
+        let sup = Supervisor::new(Policy { initial: Duration::from_millis(50), cap: Duration::from_millis(200), healthy: s(30) });
+        sup.add(crate::config::api_spec(&paths, None, Some(&serving)).unwrap());
+        sup.set_api_control(serving.socket.clone(), serving.secret.clone());
+        let shop = Shop { dir, sup, serving };
+        until("the first API answers", || async { shop.first().await.is_some() }).await;
+        shop
+    }
+
+    impl Shop {
+        /// The process that serves, as it answers on its own socket.
+        async fn first(&self) -> Option<u64> {
+            let (_, body) = crate::control::call(&self.serving.socket, &self.serving.secret, "GET", "/status", s(5)).await.ok()?;
+            serde_json::from_str::<serde_json::Value>(&body).ok()?["pid"].as_u64()
+        }
+
+        fn plan(&self, does: &str, steps: StepsFor) -> Plan {
+            Plan { paths: version(self.dir.path(), "2.0.0", does), version: "2.0.0".into(), mongo_uri: None, serving: self.serving.clone(), steps }
+        }
+
+        fn standby(&self) -> serde_json::Value {
+            self.sup.status()["standby"].clone()
+        }
+
+        async fn reaches(&self, state: &str) -> serde_json::Value {
+            until(state, || async { self.standby()["state"] == state }).await;
+            self.standby()
+        }
+
+        /// The first API was not touched: the same process, started once, still answering.
+        async fn untouched(&self, pid: u64) {
+            assert_eq!(self.first().await, Some(pid));
+            assert_eq!(self.sup.starts(API_CHILD), Some(1));
+        }
+    }
+
+    async fn until<F: std::future::Future<Output = bool>>(what: &str, cond: impl Fn() -> F) {
+        for _ in 0..600 {
+            if cond().await {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("not reached: {what}");
+    }
+
+    fn alive(pid: u32) -> bool {
+        crate::preflight::used_by(pid).is_some()
+    }
+
+    fn pid_of(report: &serde_json::Value) -> u32 {
+        report["pid"].as_u64().unwrap() as u32
+    }
+
+    #[tokio::test]
+    async fn two_processes_the_second_is_proven_beside_the_first_and_ended_when_nobody_asks() {
+        let shop = shop().await;
+        let first = shop.first().await.unwrap();
+        shop.sup.start_standby_by(&shop.plan("stands by", StepsFor::Window(s(60))), Limits { asked: s(2), ..QUICK }, PLENTY).unwrap();
+        let second = pid_of(&shop.reaches("proven").await);
+        assert!(alive(second) && second as u64 != first);
+        let again = shop.sup.start_standby_by(&shop.plan("stands by", StepsFor::WayBack), QUICK, PLENTY).unwrap_err();
+        assert_eq!(again, "another version's API stands by already");
+        let end = shop.reaches("ended").await;
+        assert_eq!(end["reason"], "it was proven, and not asked for the handover within 2 s");
+        assert_eq!(end["fault"], "attempt");
+        assert!(!alive(second));
+        assert!(!shop.serving.socket.with_file_name("api2.sock").exists());
+        shop.untouched(first).await;
+        shop.sup.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn two_processes_one_whose_marked_steps_run_past_their_time_is_ended() {
+        let shop = shop().await;
+        let first = shop.first().await.unwrap();
+        shop.sup.start_standby_by(&shop.plan("steps", StepsFor::Window(s(4))), QUICK, PLENTY).unwrap();
+        let second = pid_of(&shop.reaches("steps").await);
+        let end = shop.reaches("ended").await;
+        assert_eq!((end["fault"].as_str(), end["reason"].as_str()), (Some("restart"), Some("its marked migration steps still ran when their time ended")));
+        assert!(!alive(second));
+        shop.untouched(first).await;
+        shop.sup.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn two_processes_one_asked_for_in_time_is_not_ended_and_holds_its_own_front() {
+        let shop = shop().await;
+        let plan = shop.plan("stands by", StepsFor::Window(s(60)));
+        let handle = Handle::start(&plan, Limits { asked: s(3), ..QUICK }).unwrap();
+        assert_eq!(handle.take().await.err().as_deref(), Some("the standby is not proven yet"));
+        until("proven", || async { handle.report().state == "proven" }).await;
+        let taken = handle.take().await.map_err(|e| panic!("{e}")).unwrap();
+        tokio::time::sleep(s(4)).await;
+        assert!(alive(taken.running.child.id().unwrap()), "past the 60 seconds' stand-in, it lives");
+        assert!(handle.take().await.is_err(), "only once");
+        let (front, was) = (&taken.front, &shop.serving);
+        assert!(front.port != was.port && front.secret != was.secret && front.socket != was.socket);
+        assert_eq!((front.egress_port, &front.egress_secret), (was.egress_port, &was.egress_secret));
+        let env = &taken.spec.env;
+        assert_eq!((env[MODE_ENV].as_str(), env["LGR_MIGRATIONS_CONTRACT"].as_str(), env["LGR_SERVER_VERSION"].as_str()), ("standby", "hold", "2.0.0"));
+        assert_eq!(crate::front::beside(front).unwrap().socket, was.socket, "the two names take turns");
+        end(taken.running, &taken.front, false).await;
+        shop.sup.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn two_processes_one_that_exits_is_not_started_again_and_one_that_would_serve_is_ended() {
+        let shop = shop().await;
+        let first = shop.first().await.unwrap();
+        for (does, fault, reason) in [("exits", "attempt", "it exited with 3"), ("serves", "restart", "it does not stand by: this version does not know how")] {
+            shop.sup.start_standby_by(&shop.plan(does, StepsFor::Window(s(60))), QUICK, PLENTY).unwrap();
+            let end = shop.reaches("ended").await;
+            assert_eq!((end["fault"].as_str(), end["reason"].as_str(), end["pid"].as_u64()), (Some(fault), Some(reason), None), "{does}");
+            // The slot is free again once its task has ended.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        shop.untouched(first).await;
+        shop.sup.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn with_too_little_memory_none_is_started_and_the_status_says_the_figures() {
+        let shop = shop().await;
+        let first = shop.first().await.unwrap();
+        assert_eq!(shop.standby(), serde_json::Value::Null, "nobody asked for one");
+        let asked = std::cell::Cell::new(0);
+        let no = shop.sup.start_standby_by(&shop.plan("stands by", StepsFor::WayBack), QUICK, |pid| {
+            asked.set(pid);
+            (Some(300 * MB), Some(400 * MB))
+        });
+        assert!(no.is_err());
+        assert_eq!(asked.get() as u64, first, "what the API that runs uses");
+        assert_eq!(shop.standby()["state"], "refused");
+        assert_eq!(shop.standby()["reason"], "too little memory for a second API: 300 MB free, 600 MB needed");
+        assert!(!shop.serving.socket.with_file_name("api2.sock").exists());
+        shop.untouched(first).await;
+        shop.sup.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_stop_of_the_server_ends_the_standby_and_none_is_started_after() {
+        let shop = shop().await;
+        shop.sup.start_standby_by(&shop.plan("stands by", StepsFor::Window(s(60))), QUICK, PLENTY).unwrap();
+        let second = pid_of(&shop.reaches("proven").await);
+        shop.sup.shutdown().await;
+        assert!(!alive(second));
+        let late = shop.sup.start_standby_by(&shop.plan("stands by", StepsFor::WayBack), QUICK, PLENTY);
+        assert_eq!(late.unwrap_err(), "this server is stopping");
+    }
+
+    /// The supervisor of the next test, in a process of its own, which is killed.
+    #[tokio::test]
+    #[ignore = "a child process for the test below, not a test"]
+    async fn child_holds_a_standby() {
+        let Some(file) = std::env::var_os("LGR_TEST_STANDBY_PIDS") else { return };
+        let shop = shop().await;
+        shop.sup.start_standby_by(&shop.plan("stands by", StepsFor::Window(s(60))), QUICK, PLENTY).unwrap();
+        let second = pid_of(&shop.reaches("proven").await);
+        std::fs::write(file, format!("{} {second}", shop.first().await.unwrap())).unwrap();
+        tokio::time::sleep(s(60)).await;
+    }
+
+    /// The supervisor killed, not stopped: the standby goes the way the API that serves goes. On Windows by its job,
+    /// whose last handle was the supervisor's. On Linux by the service's cgroup, which systemd empties
+    /// (`KillMode=mixed`): shown here is that the standby is in it, as the API is.
+    #[tokio::test]
+    async fn a_supervisor_that_is_killed_leaves_no_standby() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pids");
+        let mut holder = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "standby::tests::child_holds_a_standby", "--ignored"])
+            .env("LGR_TEST_STANDBY_PIDS", &file)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        until("both APIs run", || async { std::fs::read_to_string(&file).is_ok_and(|t| t.contains(' ')) }).await;
+        let pids: Vec<u32> = std::fs::read_to_string(&file).unwrap().split(' ').map(|p| p.parse().unwrap()).collect();
+        assert!(pids.iter().all(|&p| alive(p)));
+        #[cfg(target_os = "linux")]
+        let groups: Vec<String> = pids.iter().copied().chain([holder.id()]).map(|p| std::fs::read_to_string(format!("/proc/{p}/cgroup")).unwrap()).collect();
+        holder.kill().unwrap();
+        holder.wait().unwrap();
+        #[cfg(windows)]
+        until("both APIs are gone", || async { pids.iter().all(|&p| !alive(p)) }).await;
+        #[cfg(target_os = "linux")]
+        {
+            for &p in &pids {
+                unsafe { libc::kill(p as i32, libc::SIGKILL) };
+            }
+            assert!(groups.iter().all(|g| *g == groups[2]), "{groups:?}");
+            assert!(include_str!("../packaging/linux/lgr-server.service").contains("\nKillMode=mixed\n"));
+        }
+    }
+
+    #[test]
+    fn a_versions_paths_are_its_own_directorys_and_only_for_the_version_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = version(dir.path(), "2.0.0", "stands by").home;
+        let of = |v: &str| Paths::of_version(&home, &dir.path().join("data"), v);
+        assert!(of("2.0.0").unwrap_err().to_string().contains("no Bun at"), "never the machine's Bun");
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        std::fs::write(home.join("bin").join(if cfg!(windows) { "bun.exe" } else { "bun" }), "").unwrap();
+        let paths = of("2.0.0").unwrap();
+        assert!(paths.bun.starts_with(&home) && paths.package == home.join("package") && paths.data == dir.path().join("data"));
+        assert!(of("3.0.0").unwrap_err().to_string().contains("holds version 2.0.0, not 3.0.0"));
+    }
+
+    /// Nothing calls it yet. The part that will changes this test in its own pull request.
+    #[test]
+    fn no_start_switch_or_update_starts_a_standby() {
+        for (file, text) in [("main.rs", include_str!("main.rs")), ("updates.rs", include_str!("updates.rs")), ("helper.rs", include_str!("helper.rs")), ("ipc.rs", include_str!("ipc.rs")), ("service.rs", include_str!("service.rs"))] {
+            assert!(!text.contains("start_standby") && !text.contains("standby::"), "{file}");
+        }
+        let calls = include_str!("supervisor.rs").matches("start_standby").count();
+        assert_eq!(calls, 4, "its two definitions, the call between them and a doc");
+        let dir = tempfile::tempdir().unwrap();
+        let paths = version(dir.path(), "1.0.0", "serves");
+        let front = crate::front::prepare(&paths, &Default::default()).unwrap();
+        assert!(!crate::config::api_spec(&paths, None, Some(&front)).unwrap().env.contains_key(MODE_ENV));
+    }
+}

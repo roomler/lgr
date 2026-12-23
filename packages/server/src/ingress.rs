@@ -525,6 +525,21 @@ pub async fn forward(mut req: Request<Incoming>, source: Source, peer: SocketAdd
     Response::from_parts(parts, body.boxed())
 }
 
+/// B52: the status one page of the API on `port` answers, asked from this machine as the console's requests are: the
+/// proof of an API that stands by, which no ingress sends to yet.
+#[cfg_attr(not(test), allow(dead_code))]
+pub async fn ask(port: u16, secret: &str, path: &str) -> anyhow::Result<u16> {
+    let stream = loopback(port).await?;
+    let mut req = Request::builder().uri(path).body(Empty::<Bytes>::new())?;
+    *req.headers_mut() = stamp(&HeaderMap::new(), Source::Console, IpAddr::from([127, 0, 0, 1]), secret, false);
+    req.headers_mut().insert(HOST, HeaderValue::from_static("localhost"));
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
+    let conn = tokio::spawn(conn);
+    let code = sender.send_request(req).await?.status().as_u16();
+    conn.abort();
+    Ok(code)
+}
+
 /// One connection: its requests go to `handle` with the peer's address, and its WebSocket upgrades
 /// stay open past the response. `socket` is the client's socket under `stream` (under its TLS too),
 /// which [`ClientWatch`] watches while a request of the connection is held.
