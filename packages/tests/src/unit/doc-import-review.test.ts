@@ -166,9 +166,9 @@ describe('what an analysis is given and what it leaves out (#1530)', () => {
     expect((await analyzeDocuments('org', 'bill', [{ fileId: 'a', filename: 'a.pdf', text }]))[0].error).toBe('cut')
     expect(cut).toEqual([0, MAX_TEXT])
   })
-  it('a price list’s printed prices, to a role without costs', () => {
-    const line = { productId: 'p', productName: 'Болт', quantity: 0, unitCost: 3 }
-    expect(withoutStockFigures({ docKind: 'goods_receipt', priceOnly: [{ ...line, printedPrice: 5 }] }).priceOnly).toEqual([line])
+  it('a price list’s printed prices and our costs (#1536), to a role without costs', () => {
+    const line = { productId: 'p', productName: 'Болт', quantity: 0 }
+    expect(withoutStockFigures({ docKind: 'goods_receipt', priceOnly: [{ ...line, unitCost: 3, printedPrice: 5 }] }).priceOnly).toEqual([line])
   })
 })
 

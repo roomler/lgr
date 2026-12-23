@@ -320,17 +320,20 @@ export async function bookLines(movement: IStockMovement, r: RepositoryRegistry,
  * What each of these articles costs in a warehouse, for goods that arrive saying nothing of their own:
  * today's average of its level there, so their arrival moves no average, then what the article is
  * bought at (as a return no dispatch prices, `invoicing.service#costNoDispatchSays`). An article with
- * neither is not in the answer. Also what an edit by a role that sees no costs prices a line it adds at
- * (`movement-edit.service`).
+ * neither is not in the answer. Of several warehouses the first that has an average says it. Also what a line costs that
+ * a role that sees no costs saves (`doc-import/form-costs`).
  */
-export async function costsAt(orgId: string, warehouseId: string, productIds: unknown[], r: RepositoryRegistry, session?: ClientSession): Promise<Map<string, number>> {
+export async function costsAt(orgId: string, warehouseId: string | readonly string[], productIds: unknown[], r: RepositoryRegistry, session?: ClientSession): Promise<Map<string, number>> {
   const ids = [...new Set(productIds.map(String))]
   // In order, not at once: both run in the booking's transaction (see `costingOfArticles`).
-  const levels = await r.stockLevels.findMany({ orgId, warehouseId, productId: { $in: ids } } as any, undefined, { select: ['productId', 'avgCost'], session })
+  const places = typeof warehouseId === 'string' ? [warehouseId] : warehouseId
+  const levels = await r.stockLevels.findMany({ orgId, warehouseId: { $in: places }, productId: { $in: ids } } as any, undefined, { select: ['productId', 'avgCost', 'warehouseId'], session })
   const products = await r.products.findMany({ orgId, id: { $in: ids } } as any, undefined, { select: ['purchasePrice'], session })
   const cost = new Map<string, number>()
   for (const p of products as any[]) if (Number(p.purchasePrice) > 0) cost.set(String(p.id), Number(p.purchasePrice))
-  for (const l of levels as any[]) if (Number(l.avgCost) > 0) cost.set(String(l.productId), Number(l.avgCost))
+  for (const place of [...places].reverse()) {
+    for (const l of levels as any[]) if (String(l.warehouseId) === String(place) && Number(l.avgCost) > 0) cost.set(String(l.productId), Number(l.avgCost))
+  }
   return cost
 }
 

@@ -14,6 +14,7 @@ import { persistMovement } from './persist-movement.js'
 import { findDuplicateCashSale, findDuplicateInvoice, findDuplicateMovement } from './dedupe.js'
 import { conversionWarning, findStockNoteConversion, linkNamedStockSource, linkStockSource } from './conversion.js'
 import { settleMappedContact } from './matching.js'
+import { withWithheldCosts } from './withheld-costs.js'
 import { itemRefusal, type ImportActor, type RefusedPart } from './target-access.js'
 import type { ImportTarget, MappedInvoice, MappedMovement } from './types.js'
 
@@ -227,17 +228,24 @@ export async function commitDocuments(
     await onProgress?.(i, items.length, `Committing ${i + 1}/${items.length}`)
     try {
       // Before the duplicate check, which names a document the role may not read, and before a contact is made.
-      const refused = typeof by === 'string' ? null : itemRefusal(by, target, items[i])
+      let item = items[i]
+      const refused = typeof by === 'string' ? null : itemRefusal(by, target, item)
       if (refused) { out.push({ fileId: items[i].fileId, ok: false, ...refused }); continue }
-      const dup = await duplicateGuard(orgId, target, items[i])
+      const dup = await duplicateGuard(orgId, target, item)
       if (dup) { out.push(dup); continue }
-      // #484: the contact the analysis only described, created or filled now, before the document names it.
-      await settleMappedContact(orgId, items[i].mapped as any, userId)
-      for (const extra of (items[i].extraMovements || []) as any[]) await settleMappedContact(orgId, extra, userId)
       if (target === 'movement') {
-        out.push(await commitMovement(orgId, userId, items[i]))
+        // #1536: what the role was not shown of the analysis it sends back.
+        const whole = await withWithheldCosts(orgId, userId, item)
+        if ('refused' in whole) { out.push({ fileId: item.fileId, ok: false, ...whole.refused }); continue }
+        item = whole.item
+      }
+      // #484: the contact the analysis only described, created or filled now, before the document names it.
+      await settleMappedContact(orgId, item.mapped as any, userId)
+      for (const extra of (item.extraMovements || []) as any[]) await settleMappedContact(orgId, extra, userId)
+      if (target === 'movement') {
+        out.push(await commitMovement(orgId, userId, item))
       } else {
-        out.push(await commitInvoice(orgId, userId, items[i]))
+        out.push(await commitInvoice(orgId, userId, item))
       }
     } catch (e: any) {
       out.push({ fileId: items[i].fileId, ok: false, error: String(e?.message || e) })

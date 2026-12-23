@@ -4280,6 +4280,7 @@
       "edit_posted": "{movementNumber} has its journal entry: revert it instead, which takes the entry back too.",
       "edit_layered_costing": "„{product}“ ({sku}) is costed {method}: an edit restores only an average cost. Nothing was changed.",
       "edit_count_warehouse": "{movementNumber} came with inventory count {countNumber}: its warehouse stays as it is.",
+      "cost_unknown": "The cost of „{product}“ ({sku}) is not known, so nothing was saved. Ask somebody whose role sees costs to enter its purchase price, or this movement.",
       "edit_short_stock": "„{product}“ ({sku}): {warehouse} holds {available}, and the edit would take {needed} away. Nothing was changed.",
       "edit_no_lines": "{movementNumber} would move nothing: revert it instead.",
       "movement_changed": "{movementNumber} was changed since you opened it: open it again.",
@@ -5180,7 +5181,8 @@
       "storno": "a storno, which your role may not import",
       "order": "the document is linked to an order, and orders are not part of your role",
       "stock_note": "the document is linked to a stock note, which only a role that makes sales documents may do",
-      "unreadable": "the import cannot read what this document is: analyze it again"
+      "unreadable": "the import cannot read what this document is: analyze it again",
+      "no_cost": "the cost of one of its lines is not known, so it was not imported: analyze it again"
     },
     "warn": {
       "isSale": "This document is a sale, but purchases are imported here.",
@@ -5354,6 +5356,9 @@
       "noSnapshot": "No storeAvailability snapshot uploaded for {d}"
     },
     "compare": {
+      "notYourRole": "Not compared: the comparison shows stock and costs, which are not part of your role.",
+      "costsNotYourRole": "Not compared: the comparison shows costs, which are not part of your role.",
+      "failed": "Not compared: {reason}",
       "qty": "Qty diffs",
       "price": "Price diffs",
       "missing": "Missing"

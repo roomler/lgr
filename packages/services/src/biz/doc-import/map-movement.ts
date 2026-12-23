@@ -161,6 +161,10 @@ async function productPriceMap(orgId: string, productIds: string[]): Promise<Map
   return out
 }
 
+/** A price as a margin over the purchase price, in percent; 0 where either is not known. */
+export const marginOver = (price: number, purchase: number): number =>
+  (purchase > 0 && price > 0 ? +(((price - purchase) / purchase) * 100).toFixed(1) : 0)
+
 /**
  * Price-tier slots for a NEW product: the delivery price in Доставна цена, sale tiers tagged by name.
  *
@@ -174,7 +178,7 @@ export function buildTiers(cost: number, tiers: Record<string, number> | undefin
     const price = name === 'Доставна цена' ? cost : (delivered[name] ?? 0)
     return {
       name,
-      percent: purchase > 0 && price > 0 ? +(((price - purchase) / purchase) * 100).toFixed(1) : 0,
+      percent: marginOver(price, purchase),
       finalPrice: price,
       manualOverride: price > 0,
       contactIds: [] as string[],
@@ -203,7 +207,7 @@ export function repriceTiers(existing: any[] | undefined, tiers: Record<string, 
     const t = slots.find((x: any) => x.name === name)
     if (!t || !(price > 0)) continue
     t.finalPrice = price
-    t.percent = costBasis > 0 ? +(((price - costBasis) / costBasis) * 100).toFixed(1) : 0
+    t.percent = marginOver(price, costBasis)
     t.manualOverride = true
     t.tags = t.tags?.length ? t.tags : [name]
     t.contactIds = t.contactIds || []

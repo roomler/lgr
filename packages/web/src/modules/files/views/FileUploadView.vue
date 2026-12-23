@@ -78,7 +78,8 @@
         </template>
         <template #item.act="{ item }">
           <div class="d-flex ga-1 flex-wrap align-center">
-            <template v-if="item.compare">
+            <span v-if="item.compare?.error" class="text-caption text-wrap" data-testid="not-compared">{{ notComparedText(item.compare, $t) }}</span>
+            <template v-else-if="item.compare">
               <v-chip size="x-small" color="warning" label>{{ $t('files.compare.qty') }}: {{ item.compare.qtyMismatches }}</v-chip>
               <v-chip size="x-small" color="info" label>{{ $t('files.compare.price') }}: {{ item.compare.priceMismatches }}</v-chip>
               <v-chip size="x-small" color="error" label>{{ $t('files.compare.missing') }}: {{ item.compare.missingFromLgr }}</v-chip>
@@ -211,7 +212,7 @@ import DocArithmetic from 'ui-shared/components/doc-import/DocArithmetic.vue'
 import DocLinePrice from 'ui-shared/components/doc-import/DocLinePrice.vue'
 import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
 import { documentPrice, isStockDocument, readFromHint, scanWithoutTotal, shownWarnings, storedPrice } from 'ui-shared/composables/useDocImport'
-import { kindText, refusedText, warningText } from 'ui-shared/composables/docWarningText'
+import { kindText, notComparedText, refusedText, warningText } from 'ui-shared/composables/docWarningText'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
 import { useAppStore } from '../store/app.store'
 
