@@ -235,7 +235,8 @@ it, whoever runs it.** That deploy needs four more steps (handover §5):
 
 - ⚠ **With nothing to cite, the 409 `no_receipt_to_storno` says which case it is** (`no-citation.ts`, #1247).
   `whyNoCitation` returns the receipt's kind (`no_number`, `other_kind`) or, with no receipt in LGR, what the invoice
-  says of its money: `unpaid`, `bank`, `imported`, `none` (paid before FR-23) or `no_invoice`. The body names the
+  says of its money: `unpaid`, `bank`, `imported`, `sale_no_receipt` (its till sale printed
+  none, #1566), `none` (paid before FR-23) or `no_invoice`. The body names the
   invoice (`invoice: { id, number }`). A new `reason` needs its key in `NO_RECEIPT_KEYS` (`receipt-refusal.ts`) and in
   the four locales: without them the screens show the general words. On any of these the document form offers
   „Издай по банков път" (`refundGoesByBank`, `issue-by-bank`), which sets the method, saves and issues.

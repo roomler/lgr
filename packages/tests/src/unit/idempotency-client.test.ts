@@ -73,8 +73,12 @@ describe('a sale recorded whose receipt is still to be sent (#1553)', () => {
     expect(attempt.headers(body)).toEqual(key)
   })
 
-  it('is said in the org\'s language, and any other request in progress in the server\'s words', () => {
+  it('is said in the org\'s language, and any other request in progress in words of its own', () => {
     expect(receiptRefusalKey({ code: 'idempotency_in_progress', reason: 'receipt_not_sent' })).toBe('cashRegister.receipt.notSentYet')
-    expect(receiptRefusalKey({ code: 'idempotency_in_progress' })).toBeNull()
+    // #1566: past its till's update's time, the way out is an administrator's, and the words say so.
+    expect(receiptRefusalKey({ code: 'idempotency_in_progress', reason: 'receipt_not_sent', why: 'till_updating', waits: true })).toBe('cashRegister.receipt.notSentTillWaits')
+    expect(receiptRefusalKey({ code: 'idempotency_in_progress', reason: 'receipt_not_sent', why: 'till_updating', waits: false })).toBe('cashRegister.receipt.notSentYet')
+    // #1566: a storno, a payment, an issue: nothing is known of it but that the same press is safe.
+    expect(receiptRefusalKey({ code: 'idempotency_in_progress' })).toBe('cashRegister.receipt.stillAtWork')
   })
 })

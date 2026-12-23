@@ -40,7 +40,7 @@ import {
 
 // FR-21: the till's device, its receipts and the price a device is given live with the cash-register
 // service's till side; re-exported for the tests and callers that import them from here.
-export { fiscalUnitPrice, formatNonFiscalLines } from '../lib/cash-register-till.js'
+export { fiscalUnitPrice } from '../lib/cash-register-till.js'
 export { stornoRefundBuckets } from 'services/biz/cash-register/register.service'
 
 // ── FR-09 (#18): end-of-day close ── in `../lib/session-close.ts`, shared with the automatic close (FR-9.11). Re-exported
