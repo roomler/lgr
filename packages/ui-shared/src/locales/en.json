@@ -3360,6 +3360,7 @@
       "deviceReceiptOpenMaybeInDoubtWaiting": "The fiscal device has a receipt open, so the Z-report did not run. It may be a sale of LGR's still in doubt: settle the sales in doubt under Cash Register Sales, then close the session again. If Cash Register Sales shows nothing in doubt, a manager finishes the receipt on the device, then closes the session again. Waiting to print on the device, not in doubt: {waiting}.",
       "deadSales": "Sales {numbers} stopped before they finished, and nothing can say whether their receipts printed. Their money counts in what is expected here: the close books it. Check the device, then settle each one under Cash Register Sales.",
       "deadSalesBooked": "Sales {numbers} stopped before they finished. Their money counts in what is expected here: the close books it.",
+      "deadSalesUnsent": "Sales {numbers} were recorded, but nothing of them was sent to the fiscal printer: they have no receipt, and the close does not print one. Their money counts in what is expected here: the close books it.",
       "deadDocuments": "{numbers} stopped before they finished. The close finishes them first: what they took or gave back counts in what is expected here. One that nothing can prove stops the close, for a person to settle.",
       "interruptedTitle": "The last close stopped during its Z-report",
       "closedAutomaticallyTitle": "Closed automatically",
@@ -3785,6 +3786,7 @@
       "saleInDoubt": "Nothing can prove whether this sale's fiscal receipt printed. Its money stands, and its storno waits until someone checks the device and says which.",
       "saleInDoubtRefused": "Nothing can prove whether the receipt of sale {number} printed, so a storno cannot say what it reverses. Nothing was reversed. Check the device, then settle it on its page under Cash Register Sales.",
       "saleInProgress": "This sale is still being rung up. Nothing was changed. Wait for it to finish, then try again.",
+      "notSentYet": "The sale is recorded, but its receipt has not been sent to the fiscal printer yet: the printer is not connected, or it is busy. Once it is ready, press the same button again: the receipt prints then, and the sale is not made twice.",
       "stornoInProgress": "This sale is already being reversed. Nothing new was started. Wait a moment, then look at it again.",
       "sessionClosing": "This session is being closed, so it takes nothing new. Nothing was rung up, reversed or printed. Wait for the close to finish, then open a new session.",
       "settleConfirmSale": {

@@ -1545,6 +1545,7 @@
       "deviceReceiptOpenMaybeInDoubtWaiting": "Auf dem Fiskalgerät ist ein Beleg offen, daher wurde der Z-Bericht nicht ausgeführt. Es kann ein noch ungeklärter Verkauf von LGR sein: Klären Sie die ungeklärten Verkäufe unter „Kassenverkäufe“ und schließen Sie dann die Sitzung erneut ab. Zeigt „Kassenverkäufe“ nichts Ungeklärtes, schließt ein Manager den Beleg am Gerät ab und schließt dann die Sitzung erneut ab. Warten auf den Druck am Gerät, nicht ungeklärt: {waiting}.",
       "deadSales": "Die Verkäufe {numbers} wurden vor ihrem Abschluss unterbrochen, und nichts kann sagen, ob ihre Belege gedruckt wurden. Ihr Geld zählt hier zum Erwartungswert: Der Abschluss bucht es. Prüfen Sie das Gerät und klären Sie dann jeden unter „Kassenverkäufe“.",
       "deadSalesBooked": "Die Verkäufe {numbers} wurden vor ihrem Abschluss unterbrochen. Ihr Geld zählt hier zum Erwartungswert: Der Abschluss bucht es.",
+      "deadSalesUnsent": "Die Verkäufe {numbers} sind gebucht, aber nichts davon wurde an den Fiskaldrucker gesendet: Sie haben keinen Beleg, und der Abschluss druckt keinen. Ihr Geld zählt hier zum Erwartungswert: Der Abschluss bucht es.",
       "deadDocuments": "{numbers} wurden vor ihrem Abschluss unterbrochen. Der Abschluss stellt sie zuerst fertig: Was sie eingenommen oder zurückgegeben haben, zählt hier zum Erwartungswert. Ein Dokument, das nichts beweisen kann, hält den Abschluss an, bis eine Person es klärt.",
       "interruptedTitle": "Der letzte Abschluss wurde während des Z-Berichts unterbrochen",
       "closedAutomaticallyTitle": "Automatisch geschlossen",
@@ -1970,6 +1971,7 @@
       "saleInDoubt": "Nichts kann belegen, ob der Fiskalbeleg dieses Verkaufs gedruckt wurde. Sein Geld bleibt, und sein Storno wartet, bis jemand das Gerät prüft und angibt, was zutrifft.",
       "saleInDoubtRefused": "Nichts kann belegen, ob der Beleg des Verkaufs {number} gedruckt wurde, daher weiß ein Storno nicht, was es rückgängig macht. Nichts wurde rückgängig gemacht. Prüfen Sie das Gerät und klären Sie den Verkauf auf seiner Seite unter Kassenverkäufe.",
       "saleInProgress": "Dieser Verkauf wird noch erfasst. Nichts wurde geändert. Warten Sie, bis er abgeschlossen ist, und versuchen Sie es erneut.",
+      "notSentYet": "Der Verkauf ist gebucht, aber sein Beleg wurde noch nicht an den Fiskaldrucker gesendet: Der Drucker ist nicht verbunden oder gerade beschäftigt. Sobald er bereit ist, drücken Sie dieselbe Schaltfläche erneut: Der Beleg wird dann gedruckt, und der Verkauf wird nicht doppelt gebucht.",
       "stornoInProgress": "Dieser Verkauf wird bereits storniert. Es wurde nichts Neues begonnen. Warten Sie einen Moment und sehen Sie ihn sich dann erneut an.",
       "sessionClosing": "Diese Sitzung wird gerade geschlossen und nimmt nichts Neues mehr an. Nichts wurde gebucht, storniert oder gedruckt. Warten Sie, bis der Abschluss fertig ist, und öffnen Sie dann eine neue Sitzung.",
       "settleConfirmSale": {

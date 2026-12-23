@@ -304,6 +304,26 @@ test.describe('A filled cart', () => {
     expect(transactions).toHaveLength(1)
   })
 
+  // #1553: the sale stands and its receipt was never sent: the same press, under the same key, prints it.
+  test('a receipt still to be sent keeps the basket and the key, and the next press ends it', async ({ page }) => {
+    await fillCart(page)
+    const keys: string[] = []
+    page.on('request', r => { if (r.method() === 'POST' && /\/transaction$/.test(r.url())) keys.push(r.headers()['idempotency-key'] ?? '') })
+    await onTheSale(page, route => route.fulfill({ status: 409, json: { code: 'idempotency_in_progress', reason: 'receipt_not_sent', why: 'fiscal_device_not_connected', message: 'x' } }))
+    await page.getByTestId('complete-sale').click()
+    await expect(page.getByTestId('sale-unknown')).toContainText('its receipt has not been sent to the fiscal printer yet', { timeout: 15000 })
+    await expect(page.getByTestId('sale-unknown')).not.toContainText('No answer from the server')
+    await expect(cartLine(page)).toHaveCount(1)
+
+    await page.unroute(SALE)
+    await page.getByTestId('complete-sale').click()
+    await expect(page.getByTestId('last-sale-number')).toBeVisible({ timeout: 15000 })
+    await expect(page.getByTestId('sale-unknown')).toHaveCount(0)
+    expect(keys).toHaveLength(2)
+    expect(keys[0]).toBeTruthy()
+    expect(keys[1]).toBe(keys[0])
+  })
+
   // What only the browser can ask about: F5, the tab closed, an address typed.
   test('F5 asks: staying keeps the cart, leaving reloads', async ({ page }) => {
     await fillCart(page)

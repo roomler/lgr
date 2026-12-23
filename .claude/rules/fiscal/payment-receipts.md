@@ -152,6 +152,13 @@ invoice still due until the courier pays).
   printed it refunds with no storno on the device (#281). A sale still running cannot either, fiscal or text
   (409 `sale_in_progress`): nothing of it is booked yet.
 
+- ⚠ **A sale nothing was sent of is proved not printed** (#1553, `unsent-sale.ts#neverSent`: `pending` with no
+  `fiscal.attemptedAt`, which is stored before a document's first command). Its keyed retry asks the printer's door first
+  and takes its lease after: with no printer, or one held, it answers 409 and the sale stays `pending`, for the next retry
+  to print. ⚠ That 409 is `idempotency_in_progress` (`reason: receipt_not_sent`): a till drops its key on any other
+  code, and its next press sells the basket twice. What ends it without printing (the close, a storno) writes `failed`,
+  never `unknown`. One with `attemptedAt` is `printOnce`'s, and none of this prints it.
+
 - ⚠ **A sale whose request died is finished before anything reads its session's figures or reverses it**
   (`saleProgress`, `finishDeadSale`), printing nothing: the rows count it and its session does not. Dead means no
   `completedAt`, never "`pending`": a sale can stop after its print. The close runs it before `expected`, the

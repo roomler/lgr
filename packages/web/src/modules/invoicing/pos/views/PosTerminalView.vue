@@ -130,7 +130,7 @@
               />
               <v-select v-model="paymentMethod" :label="$t('pos.paymentMethod')" :items="paymentMethods" item-title="title" item-value="value" hide-details class="mb-4" :disabled="basketFrozen" />
               <v-alert v-if="answerLost" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="sale-unknown">
-                {{ $t('pos.saleOutcomeUnknown') }}
+                {{ $t(receiptWaits ? 'cashRegister.receipt.notSentYet' : 'pos.saleOutcomeUnknown') }}
               </v-alert>
               <v-alert v-if="saleBlocked" type="warning" variant="tonal" density="compact" class="mb-3" data-testid="printer-required">
                 {{ warehouseHasDevice === false ? $t('pos.printerRequired.notConfigured') : $t('pos.printerRequired.notConnected') }}
@@ -269,6 +269,8 @@ const loading = ref(false)
 const selling = ref(false)
 /** The answer to a sale never came (`isOutcomeUnknown`): the sale may exist. Only a real answer ends this. */
 const answerLost = ref(false)
+/** #1553: the server did answer: the sale is recorded and its receipt is still to be sent, which the same press does. */
+const receiptWaits = ref(false)
 /**
  * A sale's basket holds still until its answer is in. A retry is the same sale only with the same
  * body (`createIdempotentAction`): any other body is a new key, and so a second sale. That is what
@@ -631,6 +633,7 @@ async function completeSale() {
       // The answer never came: the sale may have happened. Pressing Complete again sends the
       // same key and gets that sale back, rather than ringing the basket up a second time.
       answerLost.value = isOutcomeUnknown(e)
+      receiptWaits.value = e?.response?.data?.reason === 'receipt_not_sent'
       if (answerLost.value) throw Object.assign(e, { outcomeUnknown: true })
       throw e
     }
@@ -697,7 +700,7 @@ let settleLeave: ((leave: boolean) => void) | null = null
 /** What the question says. „Not sold yet" is true of a cart only until its sale is sent. */
 const leaveWords = computed(() => {
   if (selling.value) return { title: t('pos.leaveCart.printingTitle'), body: t('pos.leaveCart.printingBody') }
-  if (answerLost.value) return { title: t('pos.leaveCart.unknownTitle'), body: t('pos.leaveCart.unknownBody', { journal: t('nav.crSales') }) }
+  if (answerLost.value) return { title: t('pos.leaveCart.unknownTitle'), body: receiptWaits.value ? t('cashRegister.receipt.notSentYet') : t('pos.leaveCart.unknownBody', { journal: t('nav.crSales') }) }
   return { title: t('pos.leaveCart.title'), body: t('pos.leaveCart.body', { n: cart.value.length }) }
 })
 

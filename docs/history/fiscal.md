@@ -1396,3 +1396,24 @@ through its own `updateInOrg`, awaited, so off the org's home the read itself fa
 - **Off the org's home** the write guard refuses it, and that is said at debug: the read answers.
 - Tests: `integration/reads-that-write-device.flow.test.ts` (each GET records no write and keeps the reach at home, both
   answer off home and write nothing, the reach write names its org, `noteAnswered` writes outside the request).
+
+## A sale written and never sent to the printer (2026-12-23, #1553)
+
+Found by the review of #1549, on the simulator: the API's process ends between writing a till sale and its first command.
+Nobody saw it in production. The retry with the same key took the sale's lease before it looked for a printer, so one that
+came back sooner than the bridge ended the sale for good: 200, `unknown`, and no later retry printed. Under a till's
+update it became `failed` the same way. The close wrote `unknown` ("check whether the receipt printed") over a sale that
+nothing was ever sent of, and its storno waited for a person to look at a device that had never heard of it.
+
+- ⚠ **A sale nothing was sent of is proved not printed** (#1553, `unsent-sale.ts#neverSent`: `pending` with no
+  `fiscal.attemptedAt`). The retry asks the door a new sale asks (`assertPrinterConnected`, the update's mark with it),
+  then takes the lease; refused, 409 and the sale is as it was. A turn that does not come after that gives the lease back.
+- ⚠ That 409 is `idempotency_in_progress` (`reason: receipt_not_sent`): a till drops its key on any other
+  code, a page served before this change too. The till says it in its own words (`cashRegister.receipt.notSentYet`).
+- A lease given back could be overwritten by `keepLease`'s own first renewal, still on its way: what stops it now answers
+  once that has landed.
+- An org that sells with no printer is not held: there the retry ends the sale `failed`, its money booked, and the till
+  goes on.
+- A payment's receipt and a storno need none of it: with nothing sent they are voided and what they held goes back, so
+  the next press makes a new one.
+- Tests: `integration/unsent-sale.flow.test.ts`.

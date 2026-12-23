@@ -5,8 +5,9 @@ import { getRepos } from 'services/context'
 import { newSaleRounds, posLines } from 'services/biz/line-rounding'
 import { deviceTotals } from 'services/biz/cash-register/receipt-lines'
 import {
-  RegisterRefusal, insertRegisterDocument, originOf, runSaleSteps, settleKeyedDocument, type RegisterContext,
+  RegisterRefusal, insertRegisterDocument, originOf, runSaleSteps, type RegisterContext,
 } from 'services/biz/cash-register/register.service'
+import { resumeKeyedSale } from 'services/biz/cash-register/unsent-sale'
 import type { CashSaleRequest, CashSaleTill, CreateCtx } from 'services/biz/document/create-document.service'
 import { statusEntry } from 'services/biz/document/document-checks'
 import { refuse } from 'services/biz/document/refused'
@@ -54,6 +55,11 @@ async function cashSaleAnswer(c: CreateCtx, run: () => Promise<any>) {
   }
 }
 
+/** The door a joined sale that prints asks before it is written, and before a retry prints it (#1553). */
+const printerDoor = (c: CreateCtx) => async (context: RegisterContext): Promise<void> => {
+  if (c.joined && c.receipt) await assertPrinterConnected(c.orgId, String(c.joined.warehouseId), context)
+}
+
 /** A keyed cash sale a crash interrupted: the cash-register service finishes it. */
 async function resumeCashSale(existing: any, hash: string, c: CreateCtx) {
   // FR-21.31: a joined sale resumes in ITS session, with the receipt it asked for.
@@ -61,7 +67,7 @@ async function resumeCashSale(existing: any, hash: string, c: CreateCtx) {
   const resume: CreateCtx = reg.joinedFrom && reg.sessionId
     ? { ...c, joined: await POSSession.findOne({ _id: reg.sessionId, orgId: c.orgId }).lean().exec(), receipt: reg.fiscal?.mode }
     : c
-  return cashSaleAnswer(c, () => settleKeyedDocument(existing, hash, async () => cashSaleContext(resume), runSaleSteps))
+  return cashSaleAnswer(c, () => resumeKeyedSale(existing, hash, () => cashSaleContext(resume), printerDoor(resume)))
 }
 
 /**
@@ -118,7 +124,7 @@ async function createCashSale(sale: CashSaleRequest) {
     // A sale that asked its session's device for a receipt is refused when nothing would
     // print it, as the till's is — before anything is written.
     if (createCtx.joined && createCtx.receipt) {
-      await assertPrinterConnected(orgId, String(createCtx.joined.warehouseId), context)
+      await printerDoor(createCtx)(context)
       await assertOperatorFor(user, context.printer)
       assertJoinedSaleTender(body.paymentMethod || 'cash', context.printer)
       // FR-20.49 — Прил. 29 т. 8, as at the till: no receipt opens on a device not reached in two hours. A NEW
@@ -184,7 +190,7 @@ async function createCashSale(sale: CashSaleRequest) {
   return cashSaleAnswer(createCtx, async () => {
     const outcome = await insertRegisterDocument(orgId, fields, key ? { key, hash: hash! } : undefined)
     // A racing duplicate of this keyed request won the insert: answer as it does.
-    if ('existing' in outcome) return settleKeyedDocument(outcome.existing, hash!, async () => context, runSaleSteps)
+    if ('existing' in outcome) return resumeKeyedSale(outcome.existing, hash!, async () => context, printerDoor(createCtx))
     await upsertTags(orgId, 'invoice', body.tags)
     return runSaleSteps(context, String(outcome.inserted._id))
   })
