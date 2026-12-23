@@ -1340,8 +1340,6 @@ pub const ASK_AGAIN_SECS: u64 = 60;
 pub const NO_ANSWER_ASK_SECS: u64 = 10;
 /// The waits table: the shell's wait for an answer to a question.
 pub const QUESTION_SECS: u64 = 10;
-/// Section 5: a kept word never acknowledged may be given up after a day. Logged when it is.
-pub const KEPT_WORD_TTL_SECS: i64 = 24 * 60 * 60;
 /// A second question with no answer asks again; after this many rounds in one go the yes in hand is
 /// given back and the turn is asked for later.
 const ROUNDS_MAX: u32 = 3;
@@ -2343,14 +2341,20 @@ impl TurnState {
         }
     }
 
-    /// A word said for more than `KEPT_WORD_TTL_SECS` and never acknowledged: given up, with its turn.
-    pub fn drop_stale(&mut self, now: i64) -> Option<TurnWord> {
-        let stale = self.held.as_ref().is_some_and(|h| h.word_since.is_some_and(|s| now - s > KEPT_WORD_TTL_SECS));
-        if stale {
-            self.held.take().and_then(|h| h.word)
-        } else {
-            None
+    /// What the next report carries for the turn. ⚠ The word kept, however old it is (#1540): the hub
+    /// refuses the till's devices until it hears it, so a word is dropped only by its acknowledgement
+    /// (`heard`), never by age. A PC off from Saturday to Monday says it at its first report.
+    pub fn report(&mut self, window: Option<WindowWord>, promised: Option<&str>) -> ReportExtras {
+        ReportExtras { seq: self.next_seq(), window, turn: self.word_to_say().cloned(), update_wait: self.wait_now(promised) }
+    }
+
+    /// `held` in the place of the turn kept. #1540: at a yes, `bridge` is told when it opens its printer by
+    /// itself with no install begun: set before the hold begins (`hold_when_idle`), and before the disk.
+    pub fn keep(&mut self, held: HeldTurn, bridge: &crate::bridge::BridgeState) {
+        if held.step == HeldStep::Confirmed {
+            bridge.open_at(opens_at(self.held.as_ref(), &held.turn, held.uptime));
         }
+        self.held = Some(held);
     }
 
     /// Whether the shell refuses its till's commands for the turn kept (section 4).
@@ -2448,6 +2452,28 @@ pub fn change_turn<R>(app: &tauri::AppHandle, change: impl FnOnce(&mut TurnState
         Ok(dir) => change_turn_at(&turn_path(&dir), change).0,
         Err(_) => change(&mut TurnState::default()),
     }
+}
+
+/// A change of the turn `turn`, if it is the one kept, on disk at `path` or an error.
+pub fn change_held_at(path: &Path, turn: &str, change: impl FnOnce(&mut HeldTurn)) -> Result<(), String> {
+    let (found, saved) = change_turn_at(path, |t| t.held.as_mut().filter(|h| h.turn == turn).map(change).is_some());
+    if !found {
+        return Err(format!("{TURN_NOT_KEPT}: turn {turn} is not kept"));
+    }
+    saved
+}
+
+/// The hub acknowledged `installing`: kept, and the printer's own opening is off. An error: no installer may
+/// start. ⚠ #1540: never on a till that opened its printer at the yes's own end, which sells again.
+pub fn acknowledge_at(path: &Path, bridge: &crate::bridge::BridgeState, turn: &str, now: i64, uptime: Option<i64>) -> Result<(), String> {
+    if !bridge.install_begins(uptime) {
+        return Err("the_yes_ran_out".into());
+    }
+    change_held_at(path, turn, |h| {
+        h.step = HeldStep::Installing;
+        h.since = now;
+        h.uptime = uptime;
+    })
 }
 
 /// The next report number, kept in `dir` (the start guard's report, before there is an app).
@@ -4135,12 +4161,60 @@ mod turn_tests {
     }
 
     #[test]
-    fn a_word_never_acknowledged_in_a_day_is_given_up() {
-        let mut s = TurnState { held: Some(held(HeldStep::Confirmed)), ..Default::default() };
-        let _ = s.decide("1.2.2", "", |_| true, T0);
-        assert_eq!(s.drop_stale(T0 + KEPT_WORD_TTL_SECS), None);
-        assert_eq!(s.drop_stale(T0 + KEPT_WORD_TTL_SECS + 1), Some(TurnWord::give_back("T1")));
-        assert!(s.held.is_none());
+    fn a_word_decided_before_the_weekend_is_said_at_the_first_report_and_until_it_is_acknowledged() {
+        let dir = std::env::temp_dir().join(format!("lgr-1540-word-{}-{}", std::process::id(), now_unix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = turn_path(&dir);
+        // Saturday: the yes is kept, no install came of it, its word is decided; the PC goes off unheard.
+        change_turn_at(&path, |t| t.held = Some(held(HeldStep::Confirmed))).1.unwrap();
+        change_turn_at(&path, |t| t.decide("1.2.2", "", |_| true, T0)).1.unwrap();
+        // Monday, a new process: the look at its start, then its first report, and every one after it.
+        let monday = T0 + 2 * 24 * 3600;
+        assert_eq!(change_turn_at(&path, |t| t.decide("1.2.2", "", |_| true, monday)).0, Next::Say(TurnWord::give_back("T1")));
+        for _ in 0..3 {
+            assert_eq!(change_turn_at(&path, |t| t.report(None, None)).0.turn, Some(TurnWord::give_back("T1")));
+        }
+        let ack = WordAck { step: WordStep::GiveBack, turn: "T1".into(), ack: true, acted: true };
+        assert_eq!(change_turn_at(&path, |t| t.heard(&TurnWord::give_back("T1"), &ack)).0, Heard::Done);
+        assert_eq!(change_turn_at(&path, |t| t.report(None, None)).0.turn, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1540: the three wires of the shell that only a running app had.
+    #[test]
+    fn a_yes_kept_opens_the_printer_by_itself_and_an_acknowledgement_after_it_begins_no_install() {
+        let dir = std::env::temp_dir().join(format!("lgr-1540-yes-{}-{}", std::process::id(), now_unix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = turn_path(&dir);
+        let kept = |step| HeldTurn { uptime: Some(1_000), ..held(step) };
+        let yes = |bridge: &crate::bridge::BridgeState| {
+            change_turn_at(&path, |t| t.held = Some(kept(HeldStep::Asked))).1.unwrap();
+            change_turn_at(&path, |t| t.keep(HeldTurn { uptime: Some(1_004), ..kept(HeldStep::Confirmed) }, bridge)).1.unwrap();
+            assert!(bridge.hold_when_idle(std::time::Duration::ZERO));
+        };
+        // The acknowledgement comes after the printer opened: no installer, and the turn stays for its word.
+        let late = crate::bridge::BridgeState::default();
+        yes(&late);
+        assert_eq!(acknowledge_at(&path, &late, "T1", T0, Some(1_000 + YES_OPEN_SECS)), Err("the_yes_ran_out".into()));
+        assert_eq!(read_turn(&path).held.unwrap().step, HeldStep::Confirmed);
+        assert!(!late.held(), "the till sells again");
+        // In time: the install begins, on disk, and nothing opens the printer under it.
+        let in_time = crate::bridge::BridgeState::default();
+        yes(&in_time);
+        assert_eq!(acknowledge_at(&path, &in_time, "T1", T0, Some(1_000 + YES_OPEN_SECS - 1)), Ok(()));
+        assert_eq!(read_turn(&path).held.unwrap().step, HeldStep::Installing);
+        assert!(in_time.install_begins(Some(1_000_000)) && in_time.held(), "nothing opens the printer under an install");
+        assert!(acknowledge_at(&path, &in_time, "another", T0, Some(1_001)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_turn_let_go_has_its_word_said_at_once() {
+        let in_hand = InHand::take();
+        take_say_now();
+        drop(in_hand);
+        assert!(take_say_now());
+        assert!(!TURN_IN_HAND.load(Ordering::SeqCst));
     }
 
     // ── Section 6: one rule, at the start and on `own_turn` ─────────────────────────────────────

@@ -534,24 +534,7 @@ fn update_notice() -> Option<String> {
 /// till's window (row 40), the first word of the turn kept, and since when a fetched version waits.
 fn report_extras(app: &AppHandle) -> update::ReportExtras {
     let promised = app.state::<AppState>().pending.request().map(|r| r.version);
-    let now = update::now_unix();
-    let logger = &app.state::<AppState>().logger;
-    update::change_turn(app, |t| {
-        // The protocol's section 5: a word never acknowledged may be given up after a day.
-        if let Some(w) = t.drop_stale(now) {
-            app.state::<AppState>().bridge.gives_back(None);
-            logger.warn(&format!("update: the hub never acknowledged {:?} of turn {} in a day; it is no longer said", w.step, w.turn));
-            if !t.refuses() {
-                app.state::<AppState>().bridge.release_hold();
-            }
-        }
-        update::ReportExtras {
-            seq: t.next_seq(),
-            window: presence::window_word(),
-            turn: t.word_to_say().cloned(),
-            update_wait: t.wait_now(promised.as_deref()),
-        }
-    })
+    update::change_turn(app, |t| t.report(presence::window_word(), promised.as_deref()))
 }
 
 /// B56: the hub's answer to the word a report carried. A word is forgotten only when the hub

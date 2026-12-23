@@ -159,6 +159,9 @@ export function turnFree(turn: IRolloutTurn | null | undefined, now: number): bo
   return false
 }
 
+/** #1540: no word of the turn for longer than the 2 minutes, at whatever step. */
+export const turnQuiet = (turn: IRolloutTurn, now: number): boolean => now - ms(turn.lastWordAt) > TAKE_BACK_MS
+
 /**
  * Whether the holder's printing is refused now: from the yes at its second question until `started`, and from the yes
  * at its way back's own second question (`going_back`) until `started` under the version it went back to (#1434 mend
@@ -547,8 +550,31 @@ export async function endedTurnOf(orgId: string, till: Till, maxTimeMS?: number)
   return kept ? { answer: 'no', reason: 'turn_ended', turn: kept.name, version: kept.version, retryAfterSec: BUSY_AGAIN_SEC } : null
 }
 
-/** The first question: the turn, or why not. */
+/**
+ * The first question: the turn, or why not. #1540: a `no` (or `no_turn`) leaves the till no turn of its own at `asked`:
+ * its shell forgets that turn at this answer, so a second question still on its way under it would be a yes that nobody
+ * keeps. But for `busy`, which may have ended nothing, and which the shell asks again.
+ */
 export async function askTurn(orgId: string, till: Till, input: AskInput, ctx: TurnCtx): Promise<TurnAnswer> {
+  const answer = await askedTurn(orgId, till, input, ctx)
+  if (answer.answer === 'yes' || (answer.answer === 'no' && (answer.reason === 'busy' || answer.reason === 'own_turn'))) return answer
+  return (await forgetAsked(orgId, till, input, ctx)) ? answer : busyNo('out_of_tries')
+}
+
+/** The till's own turn at `asked` ended, and a yes sealed under it since the ask read it. False: it changed at every try. */
+async function forgetAsked(orgId: string, till: Till, input: AskInput, ctx: TurnCtx): Promise<boolean> {
+  const now = ctx.now ?? Date.now()
+  for (let i = 0; i < TRIES; i++) {
+    const r = await DesktopRollout.findOne({ orgId, 'turn.desktopId': till._id, 'turn.legacy': { $ne: true }, 'turn.step': { $in: ['asked', 'confirmed'] } }).lean<IDesktopRollout>()
+    if (!r?.turn) return true
+    if (r.turn.step === 'asked') {
+      if (await endTurn(r, r.turn.name)) return true
+    } else if ((await endedOwn(orgId, r, till, input, ctx, now)) === 'older') return true
+  }
+  return false
+}
+
+async function askedTurn(orgId: string, till: Till, input: AskInput, ctx: TurnCtx): Promise<TurnAnswer> {
   const now = ctx.now ?? Date.now()
   // #1434 (item 1): its own turn past its yes, of whatever version, before anything is asked of the version. Mend 2
   // (ruling 4): before the cloud's `no_turn` too, so a shell's ask at its next report, not at its start, gets its turn.

@@ -6,7 +6,7 @@ import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { fiscalForwarding } from 'fiscal/fiscal-route'
 import { receiptLeftOpen } from 'fiscal/receipt-left'
 import { DEAD_MS, POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
-import { deviceRefusedBy, tillRefusedBy, turnFree } from 'services/biz/desktop/till-turn.service'
+import { deviceRefusedBy, tillRefusedBy, turnQuiet } from 'services/biz/desktop/till-turn.service'
 import { refusalWaits } from 'services/biz/desktop/till-turn-shut'
 import { within, type YesParts } from 'services/biz/desktop/till-turn-confirm.service'
 import { RegisterRefusal } from 'services/biz/cash-register/register.service'
@@ -62,7 +62,7 @@ export async function assertTillNotUpdating(orgId: string, deviceId: string | un
   const desktopId = tillOfRequest()
   if (!deviceId && !desktopId) return
   if (!(await tillRefusedBy(orgId, { deviceId, desktopId }))) return
-  const waits = await refusalWaits(orgId, { deviceId, desktopId }, turn => turnFree(turn, Date.now()))
+  const waits = await refusalWaits(orgId, { deviceId, desktopId }, turn => turnQuiet(turn, Date.now()))
   throw new RegisterRefusal(409, { ...(waits ? TILL_UPDATE_WAITS : TILL_UPDATING) })
 }
 
