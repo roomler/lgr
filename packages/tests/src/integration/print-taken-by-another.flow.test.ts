@@ -511,3 +511,133 @@ describe('rules that stayed green when they were taken out (#1566)', () => {
     expect((await sessionOf(w)).totalCash).toBe(0)
   }, 60_000)
 })
+
+/**
+ * #1592: a print whose lease lapsed under it (its process stood still, its bridge went to another) wakes after another run
+ * proved that nothing printed and began again. Its error is about its own attempt, and ends that one alone.
+ */
+describe('a print that fails ends its own attempt, never one another run began since (#1592)', () => {
+  const OTHERS = new Date(Date.now() + 5_000)
+  const begins = (id: unknown) => set(id, { 'register.fiscal.attemptedAt': OTHERS })
+  const driver = (w: TillWorld): any => getPrinter(w.deviceId)
+  /** The document as the other run holds it: its own attempt, at work, and no word of this run's failure. */
+  const theirs = (doc: any) => {
+    expect([doc.status, doc.register.fiscal.state, doc.register.fiscal.attemptedAt]).toEqual(['paid', 'pending', OTHERS])
+    expect([doc.register.fiscal.inDoubt, doc.register.fiscal.error, doc.register.receiptError, doc.completedAt]).toEqual([undefined, undefined, undefined, undefined])
+  }
+
+  it('a sale the device refused at its open: not failed, so nobody prints it a second time', async () => {
+    const w = await tillWorld(app)
+    driver(w).openFiscalReceipt = async () => { await begins((await only(w, 'cash_sale'))._id); throw new Error('no answer') }
+    stillAtWork(await w.sell(1, {}, KEY))
+    theirs(await only(w, 'cash_sale'))
+    expect([(await sessionOf(w)).totalCash, (await w.stock()).quantity]).toEqual([0, 10])
+  }, 60_000)
+
+  it('a sale whose close got no answer: not unknown, for the other run is the one to say', async () => {
+    const w = await tillWorld(app)
+    const p = driver(w)
+    p.closeFiscalReceipt = async () => {
+      await begins((await only(w, 'cash_sale'))._id)
+      // Nothing can be read any more, so what is left of this attempt is a maybe.
+      p.getLastReceiptNumber = p.cancelFiscalReceipt = p.isReceiptOpen = async () => { throw new Error('no answer') }
+      throw new Error('no answer')
+    }
+    stillAtWork(await w.sell(1, {}, KEY))
+    theirs(await only(w, 'cash_sale'))
+    expect((await sessionOf(w)).totalCash).toBe(0)
+  }, 60_000)
+
+  it('a storno its driver would not send: not voided, and its sale not given back for a second one', async () => {
+    const w = await tillWorld(app)
+    const saleId = String((await w.sell(1)).json.transaction._id)
+    driver(w).printStornoReceipt = async () => {
+      await begins((await only(w, 'cash_storno'))._id)
+      throw Object.assign(new Error('it cites no number'), { printStage: 'refused' })
+    }
+    stillAtWork(await w.storno(saleId, KEY))
+    theirs(await only(w, 'cash_storno'))
+    expect([(await read(saleId)).register.stornoState, (await sessionOf(w)).totalCash]).toEqual(['full', 12])
+  }, 60_000)
+
+  it('a sale on a slip', async () => {
+    const w = await tillWorld(app)
+    driver(w).openNonFiscalReceipt = async () => { await begins((await only(w, 'cash_sale'))._id); throw new Error('no answer') }
+    stillAtWork(await w.sell(1, { text: true }, KEY))
+    theirs(await only(w, 'cash_sale'))
+    expect((await sessionOf(w)).totalCash).toBe(0)
+  }, 60_000)
+
+  it('a storno on a slip: not voided, and its sale not given back', async () => {
+    const w = await tillWorld(app)
+    w.sim!.unfiscalizedUnit = true
+    const saleId = String((await w.sell(1)).json.transaction._id)
+    driver(w).openNonFiscalReceipt = async () => { await begins((await only(w, 'cash_storno'))._id); throw new Error('no answer') }
+    stillAtWork(await w.storno(saleId, KEY))
+    theirs(await only(w, 'cash_storno'))
+    expect((await read(saleId)).register.stornoState).toBe('full')
+  }, 60_000)
+
+  it('a storno of a slip on a device that prints no slip now: the other run\'s record is not replaced by "none"', async () => {
+    const w = await tillWorld(app)
+    const saleId = String((await w.sell(1, { text: true })).json.transaction._id)
+    w.sim!.unfiscalizedUnit = false
+    const NONE = (u: any) => u?.$set?.['register.fiscal']?.state === 'none'
+    stillAtWork(await around(NONE, begins, () => w.storno(saleId, KEY)))
+    theirs(await only(w, 'cash_storno'))
+    expect([(await sessionOf(w)).totalCash, (await w.stock()).quantity]).toEqual([12, 9])
+  }, 60_000)
+
+  it('nor one that printed: its slip stands, and the storno is booked once', async () => {
+    const w = await tillWorld(app)
+    const saleId = String((await w.sell(1, { text: true })).json.transaction._id)
+    w.sim!.unfiscalizedUnit = false
+    const NONE = (u: any) => u?.$set?.['register.fiscal']?.state === 'none'
+    const r = await around(NONE, id => set(id, { 'register.fiscal.attemptedAt': OTHERS, 'register.fiscal.state': 'printed' }), () => w.storno(saleId, KEY))
+    expect(r.status).toBe(200)
+    expect((await only(w, 'cash_storno')).register.fiscal).toMatchObject({ state: 'printed', attemptedAt: OTHERS })
+    expect([(await sessionOf(w)).totalCash, (await w.stock()).quantity]).toEqual([0, 10])
+  }, 60_000)
+
+  it('a payment nothing can prove: not held for a person while the other run prints it', async () => {
+    const w = await tillWorld(app)
+    const inv = await draftOf(w, { method: 'bank_transfer' })
+    expect((await send(w, inv.id)).status).toBe(200)
+    const press = () => pay(w, inv.id, 24, 'cash', KEY)
+    // Its first request died with its attempt on the record, and the counter moved since: a maybe.
+    await around(ITS_ATTEMPT, async () => { throw new Error('the process ended') }, press, true)
+    const [first] = await receiptsOf(inv.id)
+    const lease = new Date(Date.now() + 90_000)
+    await set(first._id, { leaseUntil: PAST() })
+    w.sim!.lastDocNumber++
+    const HELD = (u: any) => u?.$set?.['register.fiscal.inDoubt'] === true
+    stillAtWork(await around(HELD, id => set(id, { 'register.fiscal.attemptedAt': OTHERS, leaseUntil: lease }), press))
+    const [receipt] = await receiptsOf(inv.id)
+    theirs(receipt)
+    // The other run's lease is its own.
+    expect(receipt.leaseUntil).toEqual(lease)
+    expect([(await raw(inv.id)).amountPaid, (await sessionOf(w)).totalCash]).toEqual([0, 0])
+  }, 60_000)
+
+  // Two more of the same kind (not in the ticket's four): a sale's retry that finds its own attempt cut short judges that one, and no later one.
+  const cutShort = async (w: TillWorld, meanwhile: () => void) => {
+    const press = () => w.sell(1, {}, KEY)
+    await around(ITS_ATTEMPT, async () => { throw new Error('the process ended') }, press, true)
+    await set((await only(w, 'cash_sale'))._id, { leaseUntil: PAST() })
+    meanwhile()
+    const MAYBE = (u: any) => u?.$set?.['register.fiscal.state'] === 'unknown'
+    stillAtWork(await around(MAYBE, begins, press))
+    theirs(await only(w, 'cash_sale'))
+    expect((await sessionOf(w)).totalCash).toBe(0)
+  }
+
+  it('a sale\'s retry that nothing can prove: not unknown while the other run prints it', async () => {
+    const w = await tillWorld(app)
+    await cutShort(w, () => { w.sim!.lastDocNumber++ })
+  }, 60_000)
+
+  it('nor where its retry finds no printer any more', async () => {
+    const w = await tillWorld(app)
+    await cutShort(w, forgetDevices)
+  }, 60_000)
+})
