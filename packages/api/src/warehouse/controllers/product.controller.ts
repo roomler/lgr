@@ -332,15 +332,16 @@ export const productController = new Elysia({ prefix: '/org/:orgId/warehouse/pro
     const existing = await r.products.findOne({ id, orgId } as any)
     if (!existing) return status(404, { message: 'Product not found' })
 
+    const entityName = (existing as any).name
     // Owner, 2026-12-23 (#1564): a product nothing uses goes for good, any other is deactivated.
     if (await removeUnusedProduct(orgId, id)) {
-      createAuditEntry({ orgId, userId: user.id, action: 'delete', module: 'warehouse', entityType: 'product', entityId: id, entityName: (existing as any).name })
+      createAuditEntry({ orgId, userId: user.id, action: 'delete', module: 'warehouse', entityType: 'product', entityId: id, entityName })
       return { message: 'Product deleted', deleted: true }
     }
 
     await r.products.updateInOrg(id, orgId, { isActive: false, deactivatedAt: new Date() } as any)
 
-    createAuditEntry({ orgId, userId: user.id, action: 'deactivate', module: 'warehouse', entityType: 'product', entityId: id, entityName: (existing as any).name })
+    createAuditEntry({ orgId, userId: user.id, action: 'deactivate', module: 'warehouse', entityType: 'product', entityId: id, entityName })
 
     return { message: 'Product deactivated', deleted: false }
   }, { isSignIn: true })
