@@ -7,7 +7,7 @@ import { getRepos } from 'services/context'
 import { tokenize } from 'services/biz/auth.service'
 import { commitDocuments } from 'services/biz/doc-import/commit'
 import { mapInvoiceExtraction } from 'services/biz/doc-import/map-invoice'
-import { createInvoiceStockMovement } from 'services/biz/invoicing.service'
+import { createInvoiceStockMovement, keepUnstatedPrices } from 'services/biz/invoicing.service'
 import { inTransaction } from 'services/biz/transaction'
 import { copyOfDocument, buildPayload } from '../../../web/src/modules/invoicing/composables/document-form/document-payload'
 import { DOCUMENT_CONFIGS } from '../../../web/src/modules/invoicing/composables/document-form/configs'
@@ -284,6 +284,13 @@ describe('the draft bill, which a person saves and receives', () => {
       await save(x.id, (await linesOf(x.id)).map(l => unaware(l, over)))
       expect([over, await marks(x.id)]).toEqual([over, [false]])
     }
+  })
+
+  it('a page that knows the mark says itself which lines have it, in whatever order; one that does not, in the order they were read', () => {
+    const line = (priceUnstated?: boolean) => ({ productId: 'p', sourceText: 'x', unitPrice: 0, ...(priceUnstated ? { priceUnstated } : {}) })
+    const stored = [line(), line(true)] as any
+    expect(keepUnstatedPrices([line(true), line()], stored).map(l => !!l.priceUnstated)).toEqual([true, false])
+    expect(keepUnstatedPrices([line(), line()], stored).map(l => !!l.priceUnstated)).toEqual([false, true])
   })
 
   it('a copy\'s goods come in as the original\'s would, and the mark is taken from a new bill', async () => {
