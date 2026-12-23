@@ -150,6 +150,8 @@ export const orgController = new Elysia({ prefix: '/org/:orgId' })
             deliveryRequiredPaymentMethods: t.Optional(t.Array(t.Union(PAYMENT_METHOD_KEYS.map(k => t.Literal(k))), { maxItems: PAYMENT_METHOD_KEYS.length })),
             // #1485: a line without an article on a sales document; unset is allowed (`config/zero-lines`).
             allowTypedLines: t.Optional(t.Boolean()),
+            // #1537: each line to the cent before the sum, on new documents; unset is no (`config/line-rounding`).
+            roundLines: t.Optional(t.Boolean()),
           })),
           payroll: t.Optional(t.Object({
             payFrequency: t.Optional(t.String()),

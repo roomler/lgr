@@ -10,10 +10,10 @@ import { computeTotals, round2 } from '../document-payload'
 import type { FormState, Line } from './state'
 
 export function useFormTotals(s: FormState) {
-  const { config, form, baseCurrency, localeCode, formatCurrency } = s
+  const { config, form, roundsLines, baseCurrency, localeCode, formatCurrency } = s
 
   // ── totals + formatting ──
-  const totals = computed(() => computeTotals(form.lines, config))
+  const totals = computed(() => computeTotals(form.lines, config, roundsLines.value))
   const subtotal = computed(() => totals.value.subtotal)
   const discountTotal = computed(() => totals.value.discountTotal)
   const taxTotal = computed(() => totals.value.taxTotal)
@@ -24,7 +24,7 @@ export function useFormTotals(s: FormState) {
 
   /** The line's gross for the lineTotal column, to the cent: the figure every print of the document shows for it. */
   function computeLineTotal(l: Line): number {
-    return lineFigures(l, config.line.hasDiscount).gross
+    return lineFigures(l, config.line.hasDiscount, roundsLines.value).gross
   }
   /**
    * The line's net amount for the lineSubtotal column: qty × unit price LESS the line discount,
@@ -33,7 +33,7 @@ export function useFormTotals(s: FormState) {
    * document reads (`config/line-amounts#lineFigures`, owner, 2026-12-12), so the page and the PDF say the same.
    */
   function computeLineSubtotal(l: Line): number {
-    return lineFigures(l, config.line.hasDiscount).net
+    return lineFigures(l, config.line.hasDiscount, roundsLines.value).net
   }
   function fmtCurrency(amount: number): string {
     return formatCurrency(amount, form.currency || baseCurrency.value, localeCode.value)

@@ -18,16 +18,16 @@ export interface TillCartLine {
 /**
  * What the till posts for its cart (`POST /trade/pos/session/:id/transaction`): each line's terms, its discount and the
  * amounts the server computes from them (`tillLineAmounts`), and the totals the screen shows (`tillTotals`), paid in
- * full by one method. The server totals the sale again with `computePosTotals` and keeps its own figures.
+ * full by one method. `rounds`: the org's rule, each line to the cent before the sum (#1537). The server totals the sale again with `computePosTotals` and keeps its own figures.
  */
-export function tillSaleBody(cart: TillCartLine[], method: string): PosSaleBody {
-  const totals = tillTotals(cart)
+export function tillSaleBody(cart: TillCartLine[], method: string, rounds = false): PosSaleBody {
+  const totals = tillTotals(cart, rounds)
   return {
     type: 'sale',
     lines: cart.map((c) => ({
       productId: c.productId, name: c.name, quantity: c.quantity, unitPrice: c.unitPrice,
       discount: c.discount || 0, taxRate: c.taxRate,
-      ...tillLineAmounts(c),
+      ...tillLineAmounts(c, rounds),
     })),
     subtotal: totals.subtotal, discountTotal: totals.discountTotal, taxTotal: totals.taxTotal, total: totals.total,
     payments: [{ method, amount: totals.total }], changeDue: 0,

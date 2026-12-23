@@ -1415,6 +1415,10 @@
     "inventorySettings": "Inventory Settings",
     "costingMethodOrgHint": "Default costing method for new products",
     "allowNegativeStock": "Allow Negative Stock",
+    "roundLines": {
+      "label": "Round each line to two decimals",
+      "hint": "On, quantity × price of each line is rounded to the cent, the net total is the sum of the rounded lines, and the VAT is computed on that sum and rounded. Off, only the totals are rounded. It counts for new invoices, offers, proformas, credit and debit notes, cash sales, bills and stock notes; a saved document keeps its amounts."
+    },
     "typedLines": {
       "title": "Sales documents",
       "allow": "Allow lines without an article",
@@ -1996,6 +2000,7 @@
         "direction": "Direction",
         "discount": "Discount",
         "discountTotal": "Discount total",
+        "roundsLines": "Lines rounded to the cent",
         "dispatchedQuantity": "Dispatched quantity",
         "displayPrefix": "Number prefix",
         "disposalDate": "Disposal date",

@@ -182,7 +182,7 @@
                     @update:model-value="onUnitCostChange(idx)"
                   />
                 </td>
-                <td v-else-if="col.key === 'total'" class="text-no-wrap" :class="lineCellAlign(col)" data-col="total">{{ fmtCurrency(line.quantity * (line.unitCost || 0)) }}</td>
+                <td v-else-if="col.key === 'total'" class="text-no-wrap" :class="lineCellAlign(col)" data-col="total">{{ fmtCurrency(lineValue(line)) }}</td>
                 <!-- A product column (a receipt with product update ON): the cell a supplier bill's product columns use, so
                      the two show a price alike, at four decimals (owner, 2026-12-07). A tier goes by its NAME, blank when
                      the article holds none of that name. -->
@@ -314,6 +314,7 @@ import { lineCellAlign, movementColumnStyle, movementFooter, useMovementLineColu
 import { isProductCodeKey, useLineProductCodes } from 'ui-shared/composables/line-product-codes'
 import { useMovementPrint } from '../composables/useMovementPrint'
 import { useBookedEdit } from '../composables/useBookedEdit'
+import { useMovementValues } from '../composables/useMovementValues'
 import { movementActionKeys, movementButton, type MovementActionKey, type MovementViewer } from '../composables/movement-actions'
 import { movementStateOf, partyChanged, type MovementState } from '../composables/movement-state'
 import { billHref, saleHref } from '../composables/movement-links'
@@ -581,8 +582,7 @@ function onGrSwitch(on: boolean | null) {
 // Auto-disable the toggle when type changes away from receipt.
 watch(() => form.value.type, (t) => { if (t !== 'receipt') grWithUpdate.value = false })
 
-const computedTotal = computed(() => form.value.lines.reduce((s: number, l: any) => s + l.quantity * (l.unitCost || 0), 0))
-
+const { lineValue, computedTotal, noteLoaded } = useMovementValues(() => appStore.currentOrg, () => form.value.lines)
 const { markSaved, markLoaded, tryRestore } = usePendingChanges({
   appId: 'inventory',
   entityType: 'stockMovement',
@@ -736,7 +736,7 @@ async function fetchItem(opts?: { stateOnly?: boolean }): Promise<boolean> {
     const { stockMovement: detail } = await getMovement(route.params.id as string)
     // The page names the movement by its SM- number (FR-22.29): the one read sends it as `number` too.
     movement.value = movementStateOf(detail, viewer)
-    bookedLoaded(detail)
+    bookedLoaded(detail); noteLoaded(detail)
     if (opts?.stateOnly) return true
     // ⚠ A booked movement names an external side in `externalFromWarehouseId` / `externalToWarehouseId`:
     // its stock fields name only the warehouses whose stock it moved. The page shows the side either way.
@@ -789,7 +789,7 @@ async function save(): Promise<string | null> {
       productId: l.productId,
       quantity: l.quantity,
       unitCost: l.unitCost || 0,
-      totalCost: l.quantity * (l.unitCost || 0),
+      totalCost: lineValue(l),
     })),
   }
 

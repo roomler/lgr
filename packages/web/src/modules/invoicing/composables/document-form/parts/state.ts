@@ -8,6 +8,7 @@
  * as it always did (FR-31 A1: the clean state is taken when the load resolves).
  */
 import { intlLocale } from 'ui-shared/format'
+import { documentRoundsLines, lineRoundingOf } from 'config/line-rounding'
 import { ref, reactive, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -51,6 +52,8 @@ export interface DocFormReactive {
   billingAddress: { street: string; city: string; state: string; postalCode: string; country: string }
   tags: string[]
   lines: Line[]
+  /** #1537: the rule of the invoice a new note corrects (`config/line-rounding`); null on any other document. */
+  sourceRoundsLines: boolean | null
 }
 
 export function emptyBillingAddress() {
@@ -238,7 +241,16 @@ export function useFormState(config: DocumentTypeConfig) {
     billingAddress: emptyBillingAddress(),
     tags: [],
     lines: [emptyLine()],
+    sourceRoundsLines: null,
   })
+
+  /**
+   * #1537: whether this document rounds each line to the cent before it sums them: a stored one's own rule, a new
+   * note's invoice's, else the org's.
+   */
+  const roundsLines = computed(() => (isEdit.value
+    ? documentRoundsLines(invoiceData.value)
+    : form.sourceRoundsLines ?? lineRoundingOf(appStore.currentOrg)))
 
   // ── the article's codes for their two line columns (`line-product-codes.ts`): read only while one is shown ──
   const lineCodes = useLineProductCodes({
@@ -362,7 +374,7 @@ export function useFormState(config: DocumentTypeConfig) {
     withProductUpdate, onWithProductUpdateChange, foreignBillCurrency, productUpdateOffered,
     grCategories, grColumnsVisible,
     docTaxRate, docWarehouseId, userDefaultWarehouseId, userDefaultWhKey, loadUserDefaultWarehouse,
-    emptyLine, form, selectedContact, paymentMethods, payMethodMemory, rememberedPaymentMethod, notesModel,
+    emptyLine, form, roundsLines, selectedContact, paymentMethods, payMethodMemory, rememberedPaymentMethod, notesModel,
     markSaved, markLoaded, tryRestore, rules, orgUrl,
     printNote, companionNote, companionNumbers, deliveryState, documentChanged, isDirtyNow, noteLoaded,
   }

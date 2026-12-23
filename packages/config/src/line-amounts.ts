@@ -6,7 +6,8 @@
  *
  * Import-pure: the forms and the server both read it.
  */
-import { fullPrecision, roundCents } from './pos-totals'
+import { fullPrecision, lineNet, roundCents } from './pos-totals'
+import { documentRoundsLines } from './line-rounding'
 
 /** What a line is sold on. Anything a form field can hold: blank or not a number counts as 0. */
 export interface LineTerms {
@@ -37,8 +38,15 @@ const num = (v: unknown): number => {
  *   net − net·discount%, then tax.
  * - non-discount (purchase invoice, cash sale): legacy expressions reproduced exactly
  *   (`qty·price·rate/100` and `qty·price·(1 + rate/100)`).
+ * - `rounds` (#1537, `config/line-rounding`): the net, the discount and the taxable are to the cent, and the VAT and
+ *   the gross stand on that taxable, unrounded.
  */
-export function lineAmounts(l: LineTerms, hasDiscount: boolean): LineAmounts {
+export function lineAmounts(l: LineTerms, hasDiscount: boolean, rounds = false): LineAmounts {
+  if (rounds) {
+    const { base, discount, net: taxable } = lineNet(num(l.quantity), num(l.unitPrice), hasDiscount ? num(l.discount) : 0, true)
+    const taxAmount = taxable * (num(l.taxRate) / 100)
+    return { net: base, discountAmount: discount, taxable, taxAmount, total: taxable + taxAmount }
+  }
   const net = num(l.quantity) * num(l.unitPrice)
   if (hasDiscount) {
     const discountAmount = net * (num(l.discount) / 100)
@@ -74,15 +82,22 @@ export interface LineFigures {
 /** To the cent, half away from zero (`roundCents`, the till's), and never -0. */
 const cents = (v: number): number => roundCents(v) || 0
 
+/** The rules a stored document's lines are read by: its form's (`lineHasDiscount`), and whether they are rounded (#1537). */
+export interface LineDocument {
+  type?: string | null
+  direction?: string | null
+  roundsLines?: unknown
+}
+
 /**
  * A line's figures as its document's page shows them and every print of the document prints them (owner, 2026-12-12):
  * the line's own terms, each to the cent on its own. Never the stored gross less the stored VAT: each of those was
  * rounded on its own, and their difference can sit a cent off the line's net (1 × 1.2143 at 20 %: 1.46 − 0.24 = 1.22,
  * where the line's net is 1.21).
  */
-export function lineFigures(l: LineTerms, hasDiscount: boolean): LineFigures {
-  const a = lineAmounts(l, hasDiscount)
-  return { net: cents(a.taxable), gross: cents(a.total) }
+export function lineFigures(l: LineTerms, hasDiscount: boolean, rounds = false): LineFigures {
+  const a = lineAmounts(l, hasDiscount, rounds)
+  return { net: cents(a.taxable), gross: cents(rounds ? fullPrecision(a.total) : a.total) }
 }
 
 /** A line's net, VAT and gross at full precision: what a page rounds only as it shows them (#1368). */
@@ -100,11 +115,11 @@ export interface LineMoney {
  */
 export function documentLineAmounts(
   l: LineTerms & { lineTotal?: unknown; taxAmount?: unknown },
-  doc: { type?: string | null; direction?: string | null },
+  doc: LineDocument,
 ): LineMoney {
   const hasDiscount = lineHasDiscount(doc.type, doc.direction)
   if (hasDiscount !== null) {
-    const a = lineAmounts(l, hasDiscount)
+    const a = lineAmounts(l, hasDiscount, documentRoundsLines(doc))
     return { net: fullPrecision(a.taxable), tax: fullPrecision(a.taxAmount), gross: fullPrecision(a.total) }
   }
   const gross = num(l.lineTotal)
@@ -118,7 +133,7 @@ export function documentLineAmounts(
  */
 export function documentLineFigures(
   l: LineTerms & { lineTotal?: unknown; taxAmount?: unknown },
-  doc: { type?: string | null; direction?: string | null },
+  doc: LineDocument,
 ): LineFigures {
   const a = documentLineAmounts(l, doc)
   return { net: cents(a.net), gross: cents(a.gross) }
@@ -130,7 +145,7 @@ export function documentLineFigures(
  * very amounts (`document-payload.ts`). A line's discount (the form's since 2026-12-13) comes off the way the
  * discount-aware forms take it, so the line's gross is the money its terms ask for.
  */
-export function cashSaleLineAmounts(l: LineTerms): { taxAmount: number; lineTotal: number } {
-  const a = lineAmounts(l, num(l.discount) !== 0)
+export function cashSaleLineAmounts(l: LineTerms, rounds = false): { taxAmount: number; lineTotal: number } {
+  const a = lineAmounts(l, num(l.discount) !== 0, rounds)
   return { taxAmount: fullPrecision(a.taxAmount), lineTotal: fullPrecision(a.total) }
 }

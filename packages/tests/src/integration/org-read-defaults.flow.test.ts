@@ -132,7 +132,7 @@ describe('the rate of a new article, in an org that stores no default VAT rate',
   })
 
   it('a bill made from a receipt reads the same rate for a line whose article is gone', async () => {
-    expect(await orgDefaults(orgId)).toEqual({ currency: 'EUR', vat: 20 })
+    expect(await orgDefaults(orgId)).toEqual({ currency: 'EUR', vat: 20, rounds: false })
   })
 
   it('and the rate the org does store wins over the model\'s', async () => {

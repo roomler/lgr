@@ -81,6 +81,8 @@ export interface InvoiceDocument {
   relatedInvoiceId?: string
   paymentMethod?: string
   lines: DocumentLine[]
+  /** #1537, the server's: each line is to the cent before the lines are summed (`config/line-rounding`). */
+  roundsLines?: boolean
   subtotal: number
   discountTotal?: number
   taxAmount?: number
@@ -349,7 +351,7 @@ export async function printDeliveryReceipt(id: string, headers: Headers): Promis
 export interface CashSaleInvoicing {
   cashSale: {
     id: string; number: string; issueDate: string; status: string; contactId: string | null
-    currency: string; total: number; paymentMethod: string
+    currency: string; total: number; paymentMethod: string; roundsLines?: boolean
   }
   /** Invoiced whole only: the sale names a customer. */
   wholeOnly: boolean

@@ -399,7 +399,7 @@ const {
   onSave, onSaveParty, submitCreate, onAddLedgerLines, orgUrl, warehouses,
   docWarehouseId, onDocWarehouseChange, pinDefaultWarehouse, isPinnedDefaultWarehouse,
   paymentMethods, fmtCurrency, subtotal, discountTotal, taxTotal, documentTotal, uniformTaxRate,
-  computeLineTotal, removeLine, addLine, resolvePriceForLine,
+  roundsLines, computeLineTotal, removeLine, addLine, resolvePriceForLine,
   onLinePriceChange, onLinePriceSelected, lineRefusalOf,
   loadError, refusal, dismissRefusal, loadDocument,
   columnPickerOpen, lineColumnEntries, isColActive, toggleCol, moveCol, reorderCol, selectAllCols, selectNoCols, resetColDefaults,
@@ -472,7 +472,7 @@ const registerTotals = computed(() => ({
 const lineGross = (l: any) => computePosTotals([{
   quantity: Number(l.quantity) || 0, unitPrice: Number(l.unitPrice) || 0, taxRate: Number(l.taxRate) || 0,
   discount: config.line.hasDiscount ? Number(l.discount) || 0 : 0,
-}]).total
+}], roundsLines.value).total
 // The invoice's test (`DocumentTotalsCard`): while the Discount column is on, or whenever a line has a discount, so a
 // subtotal and VAT never stand above a total they do not add up to.
 const showDiscount = computed(() => config.totals.showDiscountRow && (isColActive('discount') || discountTotal.value > 0))
