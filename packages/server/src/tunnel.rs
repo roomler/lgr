@@ -1170,8 +1170,8 @@ mod tests {
         until("answered, though nobody takes the answer", zero).await;
     }
 
-    /// The same with a body: the credit for the piece the API took waits for a place in the queue, and its request is
-    /// answered meanwhile. The credit still goes to global once there is a place.
+    /// The same with a body: the credit for the pieces the API took waits for a place in the queue, and its request is
+    /// answered meanwhile. The credit still goes to global once there is a place, for every piece.
     #[tokio::test]
     async fn a_request_with_a_body_is_answered_while_the_credit_for_it_waits_for_a_place_in_the_queue() {
         let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1181,6 +1181,8 @@ mod tests {
         tx.try_send(Message::text("full")).unwrap();
         let mut stuck = Tunnel::new(up, tx);
         stuck.control(&open_frame(1, "POST", true));
+        stuck.data(&encode(KIND_BODY, 1, false, b"a "));
+        stuck.data(&encode(KIND_BODY, 1, false, b"whole "));
         stuck.data(&encode(KIND_BODY, 1, true, b"sale"));
         let (mut s, _) = api.accept().await.unwrap();
         let (mut got, mut byte) = (vec![], [0u8; 1]);
@@ -1196,6 +1198,6 @@ mod tests {
         while let Message::Text(m) = next_out(&mut rx).await {
             granted += serde_json::from_str::<serde_json::Value>(m.as_str()).unwrap()["bytes"].as_u64().unwrap_or(0);
         }
-        assert_eq!(granted, 4, "its credit, before the end of its answer");
+        assert_eq!(granted, 12, "the credit for all it took, before the end of its answer");
     }
 }
