@@ -8,7 +8,7 @@
  * Out of `register.service.ts`, which is on the large-files list (FR-32.26).
  */
 import { Invoice } from 'db/models'
-import { RegisterRefusal, runSaleSteps, settleKeyedDocument, type RegisterContext } from './register.service.js'
+import { RegisterRefusal, SESSION_CLOSING, runSaleSteps, settleKeyedDocument, type RegisterContext } from './register.service.js'
 
 /** What stands on a sale finished with nothing sent (its close, its storno, a shop that sells without a printer). */
 export const NOTHING_SENT = 'The sale stopped before anything was sent to the fiscal printer, so its receipt was not printed.'
@@ -16,6 +16,61 @@ export const NOTHING_SENT = 'The sale stopped before anything was sent to the fi
 /** Nothing of this sale was ever sent to a printer, and nothing has decided that it will not be. */
 export function neverSent(doc: any): boolean {
   return doc?.type === 'cash_sale' && doc.register?.fiscal?.state === 'pending' && !doc.register.fiscal.attemptedAt
+}
+
+/** A finished sale whose receipt a person prints now (`print-later.ts`): its lease is that print's, whatever it prints. */
+export function printingLater(doc: any, now = Date.now()): boolean {
+  return doc?.type === 'cash_sale' && !!doc.completedAt && doc.register?.fiscal?.state === 'pending' && !!doc.leaseUntil && new Date(doc.leaseUntil).getTime() >= now
+}
+
+/** What a storno hears meanwhile, and one that read the sale before that print and claims it after. True of both. */
+export const SALE_RECEIPT_PRINTING = {
+  code: 'sale_receipt_printing',
+  message: 'The receipt of this sale is being printed, or has just been. Nothing was reversed. Try again in a moment.',
+} as const
+
+/**
+ * What a storno's claim asks of its sale: the print state it was decided from. Printed since (`print-later.ts`), the
+ * storno would print none, and the refund would leave with nothing on the device (#281). Null matches a sale with no state.
+ */
+export function asItWasRead(original: any): Record<string, unknown> {
+  return { 'register.fiscal.state': original?.register?.fiscal?.state ?? null }
+}
+
+/**
+ * What a write of the register block asks of the document as it stands. ⚠ Two runs can hold one sale: a print whose lease
+ * lapsed under it (its process stood still, its bridge went to another) wakes after the other printed. It writes neither
+ * "failed" nor another УНП over that.
+ */
+export function notOverPrinted(set: Record<string, unknown>): Record<string, unknown> {
+  const before = 'unp' in set || 'fiscal.mode' in set || ('fiscal.state' in set && set['fiscal.state'] !== 'printed')
+  return { ...(before ? { 'register.fiscal.state': { $ne: 'printed' } } : {}), ...('unp' in set ? { 'register.unp': { $in: [null, ''] } } : {}) }
+}
+
+/** The document's attempt as this run read it: another's that began since is that run's to judge. */
+export function sameAttempt(doc: any): Record<string, unknown> {
+  return { 'register.fiscal.attemptedAt': doc.register?.fiscal?.attemptedAt ?? null }
+}
+
+/**
+ * ⚠ The one write that lets a document print: `attemptedAt`, before its first command, only while it is still `pending`
+ * and nobody else began since it was read. Of two runs one gets it, and null means: send nothing.
+ */
+export function beginPrint(doc: any, counterBefore?: number): Promise<any | null> {
+  return Invoice.findOneAndUpdate(
+    { _id: doc._id, status: { $ne: 'voided' }, 'register.fiscal.state': 'pending', ...sameAttempt(doc) },
+    { $set: { 'register.fiscal.attemptedAt': new Date(), ...(counterBefore === undefined ? {} : { 'register.fiscal.counterBefore': counterBefore }) } },
+    { new: true },
+  ).lean().exec()
+}
+
+/** Why a receipt a person asked for does not print now, in one code: the sale stays exactly as it was, and the same press prints it later. */
+export function notNow(refused: { code?: unknown; message?: unknown }): RegisterRefusal {
+  return new RegisterRefusal(409, {
+    code: 'receipt_not_now',
+    ...(refused.code ? { why: String(refused.code) } : {}),
+    message: `The receipt was not sent to the fiscal printer, and the sale is as it was. ${refused.message ?? ''}`.trim(),
+  })
 }
 
 /** Why it cannot print now, by the code its door or its turn refused with: a door's own words say that nothing was written. */
@@ -45,19 +100,37 @@ export function receiptNotSent(refused: { code?: unknown; message?: unknown }): 
  * back office reads the document as finished (`settleCreate`).
  */
 export async function leaveUnsent(doc: any, e: any): Promise<RegisterRefusal> {
+  await lapse(doc)
+  const refusal = receiptNotSent({ code: e?.reason === 'till_updating' ? 'till_updating' : e?.code, message: e?.message })
+  if (e?.zOwed && e.refusal) refusal.body.zOwed = { ...e.refusal, message: e.message }
+  return refusal
+}
+
+/** One a person prints later (`print-later.ts`), whose session stopped taking anything: it stays, and is never removed. */
+export async function keepUnsent(doc: any): Promise<never> {
+  await lapse(doc)
+  throw new RegisterRefusal(409, { ...SESSION_CLOSING })
+}
+
+/** The same, when its number could not be drawn: its session is open, and the same press tries again. */
+export async function keepUnnumbered(doc: any): Promise<never> {
+  await lapse(doc)
+  throw notNow({ code: 'number_not_drawn', message: 'Its number could not be allocated after 3 attempts.' })
+}
+
+async function lapse(doc: any): Promise<void> {
   await Invoice.updateOne(
     { _id: doc._id, completedAt: { $exists: false }, 'register.fiscal.state': 'pending', 'register.fiscal.attemptedAt': null },
     { $set: { leaseUntil: new Date(Date.now() - 1) } },
   ).exec()
-  return receiptNotSent({ code: e?.reason === 'till_updating' ? 'till_updating' : e?.code, message: e?.message })
 }
 
 /**
  * The keyed retry of a sale (`settleKeyedDocument`). One nothing was sent of asks the `door` a new sale asks first, and
  * only then takes its lease: refused there, it is told so and stays as it was, for the next retry to print.
  */
-export function resumeKeyedSale(existing: any, hash: string, context: () => Promise<RegisterContext>, door: (c: RegisterContext) => Promise<void>): Promise<any> {
-  return settleKeyedDocument(existing, hash, context, (c, id) => runSaleSteps(c, id, { resumed: true }), async doc => {
+export function resumeKeyedSale(existing: any, hash: string, context: () => Promise<RegisterContext>, door: (c: RegisterContext) => Promise<void>, run = (c: RegisterContext, id: string) => runSaleSteps(c, id, { resumed: true })): Promise<any> {
+  return settleKeyedDocument(existing, hash, context, run, async doc => {
     if (!neverSent(doc)) return undefined
     // Somebody is at it now: its answer is waited for, like any document's.
     if (doc.leaseUntil && new Date(doc.leaseUntil).getTime() >= Date.now()) return 'wait'

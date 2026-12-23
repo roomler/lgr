@@ -234,6 +234,7 @@
     "./composables/useImageResize": "./src/composables/useImageResize.ts",
     "./cash-register/storno": "./src/cash-register/storno.ts",
     "./cash-register/receipt-refusal": "./src/cash-register/receipt-refusal.ts",
+    "./cash-register/print-later": "./src/cash-register/print-later.ts",
     "./cash-register/journal-kind": "./src/cash-register/journal-kind.ts",
     "./cash-register/till-word": "./src/cash-register/till-word.ts",
     "./cash-register/use-till-word-hold": "./src/cash-register/use-till-word-hold.ts",

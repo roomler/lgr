@@ -1,4 +1,4 @@
-import { FiscalRoute, deviceFromJournalDocument, deviceFromSettledDocument } from 'fiscal/fiscal-route'
+import { FiscalRoute, deviceFromJournalDocument, deviceFromSettledDocument, deviceFromUnsentSale } from 'fiscal/fiscal-route'
 import { Elysia, t } from 'elysia'
 import { AppAuthService } from '../auth/app-auth.service.js'
 import { orgDao } from 'services/dao/org.dao'
@@ -10,6 +10,7 @@ import { SETTLEABLE_TYPES, settleInDoubt } from 'services/biz/cash-register/sett
 import { RegisterRefusal } from 'services/biz/cash-register/register.service'
 import { can } from 'services/biz/access/evaluate'
 import { deviceless, settleDevice, stornoDoor } from '../lib/cash-register-till.js'
+import { printReceiptLater } from '../lib/print-later.js'
 
 /**
  * FR-21.12 — the cash-register journal („Касови продажби").
@@ -121,6 +122,19 @@ export const cashRegisterController = new Elysia({ prefix: '/org/:orgId/cash-reg
     },
     { isSignIn: true, fiscalDevice: deviceFromSettledDocument, body: t.Object({ printed: t.Boolean(), receiptNumber: t.Optional(t.String({ maxLength: 20 })), confirmNumber: t.Optional(t.Boolean()) }) },
   )
+  // #1553: the receipt of a sale nothing was ever sent of, once, while its session is open.
+  .post('/documents/:id/print-receipt', async ({ params: { orgId, id }, user, status }) => {
+    if (!user) return status(401, { message: 'Unauthorized' })
+    try {
+      const sale = await printReceiptLater(orgId, user, id)
+      if (!sale) return status(404, { message: 'Receipt not found' })
+      const { receiptError, fiscal } = sale.register
+      return { document: await getJournalDocument(orgId, id), printed: fiscal.state === 'printed', ...(receiptError ? { receiptError } : {}) }
+    } catch (e: any) {
+      if (e instanceof RegisterRefusal) return status(e.statusCode, e.body)
+      throw e
+    }
+  }, { isSignIn: true, fiscalDevice: deviceFromUnsentSale })
   .post(
     '/documents/:id/storno',
     async ({ params: { orgId, id }, body, user, status, headers }) => {

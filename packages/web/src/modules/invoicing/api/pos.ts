@@ -40,9 +40,14 @@ export interface PosSessionListParams {
   size?: number
   sortBy?: string
   sortOrder?: 'asc' | 'desc'
+  /** #1553: also the sales of the open sessions among them that nothing was sent of (`unsentSales`). */
+  unsent?: 'true'
 }
 
-export async function listPosSessions(params: PosSessionListParams): Promise<ListPage & { sessions: PosSession[] }> {
+/** #1553: a sale recorded with nothing of it sent to the printer. `running`: its request may still be at work. */
+export interface UnsentSale { id: string; number: string | null; total: number; currency: string; at: string; running?: true }
+
+export async function listPosSessions(params: PosSessionListParams): Promise<ListPage & { sessions: PosSession[]; unsentSales?: UnsentSale[] }> {
   const { data } = await httpClient.get(orgPath(BASE), { params })
   return data
 }
@@ -138,7 +143,9 @@ export interface ClosePreview {
   report: SessionReport
   openSessionsOnWarehouse: number
   unfinishedReceipts: UnfinishedReceipt[]
-  deadSales: Array<{ id: string; number: string | null; settles: boolean }>
+  deadSales: Array<{ id: string; number: string | null; settles: boolean; notSent?: true }>
+  /** #1553: whose receipt can still be printed, before the close. */
+  unsentSales?: UnsentSale[]
   deadDocuments: UnfinishedReceipt[]
   fiscalDevice: { id: string; name: string; deviceNumber: string; connected: boolean } | null
   /** #1266: the close will run no Z: the org needs no connected printer and nothing holds its device, so its Z is printed on it. */
