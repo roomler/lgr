@@ -1123,12 +1123,18 @@
         "reason_ref_required": "Eine Gutschrift oder Belastung nennt die Rechnung, die sie korrigiert.",
         "reporting_month_invalid": "Geben Sie einen Monat ein.",
         "date_invalid": "Geben Sie ein Datum ein.",
-        "link_incomplete": "Jede Verknüpfung braucht eine Art und eine Nummer."
+        "link_incomplete": "Jede Verknüpfung braucht eine Art und eine Nummer.",
+        "entry_unbalanced": "Soll und Haben sind verschieden. Berichtigen Sie die Zeilen des Buchungssatzes und buchen Sie ihn."
       },
       "postings": {
-        "owed": "{count} Buchungssätze werden von Belegen geschuldet und sind noch nicht gebucht. Sie werden von selbst erneut versucht.",
-        "failed": "{count} Buchungssätze konnten nach allen Versuchen nicht gebucht werden.",
-        "held": "{count} automatische Buchungssätze warten als Entwürfe: ihre Buchungsperiode ist abgeschlossen. Buchen Sie sie, sobald sie wieder offen ist, oder datieren Sie sie in eine offene.",
+        "owed": "{count} Buchungssatz wird von einem Beleg geschuldet und ist noch nicht gebucht. Er wird von selbst erneut versucht. | {count} Buchungssätze werden von Belegen geschuldet und sind noch nicht gebucht. Sie werden von selbst erneut versucht.",
+        "failed": "{count} Buchungssatz konnte nach allen Versuchen nicht gebucht werden. | {count} Buchungssätze konnten nach allen Versuchen nicht gebucht werden.",
+        "held": {
+          "period_closed": "{count} automatischer Buchungssatz wartet als Entwurf: seine Buchungsperiode ist abgeschlossen. Buchen Sie ihn, sobald sie wieder offen ist, oder datieren Sie ihn in eine offene. | {count} automatische Buchungssätze warten als Entwürfe: ihre Buchungsperiode ist abgeschlossen. Buchen Sie sie, sobald sie wieder offen ist, oder datieren Sie sie in eine offene.",
+          "unbalanced": "{count} automatischer Buchungssatz wartet als Entwurf: Soll und Haben sind verschieden. Prüfen Sie den Beleg, berichtigen Sie die Zeilen des Buchungssatzes und buchen Sie ihn. | {count} automatische Buchungssätze warten als Entwürfe: Soll und Haben sind verschieden. Prüfen Sie den Beleg, berichtigen Sie die Zeilen des Buchungssatzes und buchen Sie ihn.",
+          "ready": "{count} automatischer Buchungssatz wurde berichtigt und kann gebucht werden. | {count} automatische Buchungssätze wurden berichtigt und können gebucht werden.",
+          "original_held": "{count} automatischer Buchungssatz wartet als Entwurf: er storniert einen Buchungssatz, der noch nicht gebucht ist. Buchen Sie zuerst diesen. | {count} automatische Buchungssätze warten als Entwürfe: jeder storniert einen Buchungssatz, der noch nicht gebucht ist. Buchen Sie zuerst diesen."
+        },
         "show": "Anzeigen",
         "hide": "Ausblenden",
         "retry": "Erneut versuchen",
@@ -1159,6 +1165,14 @@
           "retry": "Nicht gebucht: wird erneut versucht",
           "failed": "Nicht gebucht",
           "not_due": "Wird gerade gebucht"
+        },
+        "reasons": {
+          "period_closed": "Die Buchungsperiode des {day} war abgeschlossen, als der Buchungssatz entstand. Er wird gebucht, sobald sie wieder offen ist, oder in eine offene datiert.",
+          "unbalanced": "Das Soll beträgt {debit}, das Haben {credit}: {difference} Unterschied.",
+          "ready": "Berichtigt und bereit zum Buchen.",
+          "correctLines": "Die Zeilen des Belegs ergeben nicht seinen Gesamtbetrag: prüfen Sie den Beleg, berichtigen Sie die Zeilen dieses Buchungssatzes und buchen Sie ihn.",
+          "voidOriginal": "Er storniert {entry}, der auch nicht ausgeglichen ist: stornieren Sie stattdessen diesen.",
+          "original_held": "Er storniert {entry}, der noch nicht gebucht ist: buchen Sie zuerst diesen."
         }
       }
     },
@@ -5160,7 +5174,12 @@
       "valueWithheld": "„{text}“: Menge {quantity} passt nicht zum Wert im Dokument. Prüfen Sie die Zeile vor dem Buchen.",
       "period": "Die Datei gilt für {covers}, Sie importieren aber {date}.",
       "tillOverlap": "Alle {n} Zeilen dieser Rechnung ({quantity} Stück) wurden an dem Tag schon über die Kasse verkauft. Ist es derselbe Verkauf, schalten Sie die Lagerbewegung aus, sonst geht die Ware zweimal ab.",
-      "documentDiscount": "Der Rabatt von {percent}% auf das ganze Dokument ist auf die Zeilen verteilt."
+      "documentDiscount": "Der Rabatt von {percent}% auf das ganze Dokument ist auf die Zeilen verteilt.",
+      "guessedDiscount": "Die Zeilen ergeben {gap} mehr als der Nettobetrag. Die Differenz wurde als Rabatt von {percent}% gewertet, der nicht im Dokument steht. Prüfen Sie die Zeilen.",
+      "duplicateDraft": "Bereits als Entwurf importiert ({number})",
+      "duplicateIssued": "Bereits ausgestellt ({number})",
+      "duplicateDay": "Dieser Tag ist bereits importiert ({number})",
+      "duplicateBooked": "Bereits gebucht ({number})"
     }
   },
   "files": {

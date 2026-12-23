@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'fs'
 import { join, resolve } from 'path'
 import { KIND_KEYS, STATE_KEYS, WARNING_KEYS, kindText, warningKey, warningText } from 'ui-shared/composables/docWarningText'
+import { shownWarnings } from 'ui-shared/composables/useDocImport'
 import { withoutStockFigures } from 'services/biz/doc-import/cost-view'
 import { tillOverlapWarning } from 'services/biz/doc-import/till-overlap'
 import { unmatchedPartnerWarning } from 'services/biz/doc-import/supplier-name'
@@ -12,8 +13,8 @@ const source = (p: string) => readFileSync(join(PACKAGES, p), 'utf8')
 /** The sentences `warnings.push('…')` can write in a file, each `${…}` as a 7, or as what a known one stands for. */
 function sentences(file: string): string[] {
   const stands: Array<[RegExp, string]> = [[/direction|expected\}? doc|\bexpected$/, 'incoming'], [/oppSide/, 'into'], [/oppType/, 'receipt']]
-  return [...source(`services/src/biz/doc-import/${file}`).matchAll(/(?:[wW]arnings\.push|onRefused\?\.)\(\s*(?:[\w.]+\s*\?\s*)?(['`])((?:(?!\1).)+)/g)]
-    .map(m => m[2]).filter(s => !s.startsWith('partner: ${'))
+  return [...source(`services/src/biz/doc-import/${file}`).matchAll(/(?:[wW]arnings\.push|onRefused\?\.)\(\s*(?:[\w.]+\s*\?\s*)?(['`])((?:(?!\1).)+)\1?(?:\s*:\s*(['`])((?:(?!\3).)+))?/g)]
+    .flatMap(m => [m[2], m[4]]).filter((s): s is string => !!s && !s.startsWith('partner: ${'))
     .map(s => s.replace(/\$\{((?:[^{}]|\{[^}]*\})*)\}/g, (_, e: string) => stands.find(([re]) => re.test(e))?.[1] ?? '7'))
 }
 
@@ -22,6 +23,20 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
     const all = ['analyze.ts', 'map-invoice.ts', 'map-movement.ts', 'map-cash-sale.ts', 'matching.ts'].flatMap(sentences)
     expect(all.length).toBeGreaterThan(22)
     expect(all.filter(s => !warningKey(s))).toEqual([])
+  })
+
+  it('a discount stated and one guessed, both halves of one `? :`; the guess is said once', () => {
+    const [stated, guessed] = ['documentDiscount', 'guessedDiscount'].map(k => sentences('map-invoice.ts').find(s => warningKey(s)?.key === k))
+    expect([!!stated, !!guessed]).toEqual([true, true])
+    const found = [{ figure: 'guessedDiscount', expected: 110, stated: 100 }] as any
+    expect(shownWarnings([stated!, guessed!], found)).toEqual([stated!])
+    expect(shownWarnings([stated!, guessed!], [{ figure: 'net', expected: 1, stated: 2 }] as any)).toHaveLength(2)
+    expect(shownWarnings([guessed!], null)).toEqual([guessed!])
+  })
+
+  it('why a document is a duplicate, each reason `dedupe.ts` gives', () => {
+    const reasons = [...source('services/src/biz/doc-import/dedupe.ts').matchAll(/(['`])(already (?:(?!\1).)+)\1/g)].map(m => m[2].replace(/\$\{[^}]*\}/g, 'x:1'))
+    expect(reasons.map(r => warningKey(`${r} (INV-7)`))).toEqual(['Draft', 'Issued', 'Day', 'Booked'].map(k => ({ key: `duplicate${k}`, params: { number: 'INV-7' } })))
   })
 
   it('says the figures of a line, and none to a role without costs', () => {
