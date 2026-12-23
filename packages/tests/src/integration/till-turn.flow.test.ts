@@ -342,7 +342,8 @@ describe('the refusal of the holder\'s printing (row 67)', () => {
     expect((await rollout(w)).turn).toBeNull()
     expect((await w.sell()).status).toBe(200)
     // And a part given refuses from that step on, before any record: no turn starts between the look and the yes.
-    expect(giveYesPart(w.deviceId, 'part', false)).toBe(true)
+    // The sale's own mark on the device goes with its request's end, right after its answer (#1545).
+    expect(await eventually(async () => giveYesPart(w.deviceId, 'part', false))).toBe(true)
     expect(yesPartHolds(w.deviceId)).toBe(true)
     expect(await captureRejection(deviceTurn(w.deviceId, async () => 1))).toBeInstanceOf(DeviceUpdatingError)
     takeYesPartBack(w.deviceId, 'part')
