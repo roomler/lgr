@@ -52,6 +52,9 @@ export interface IDocFile extends Document {
   supersededBy?: string       // the document that already carried this one's content (a re-export)
   createdProductIds?: Types.ObjectId[] // products this import created — the exact rollback set
   extractedText?: string      // OCR text (Phase 2)
+  /** #1530: where that text came from: the PDF's own text layer, or tesseract reading a scan. Absent on
+   *  a document read before it was recorded. */
+  extractMethod?: 'native' | 'tesseract'
   compareSummary?: unknown    // last storeAvailability auto-diff summary (Phase 2)
   analysis?: unknown          // last analyze/diff result (Phase 2/3)
   fileId?: Types.ObjectId  // ref to the generic File metadata row of the current version
@@ -100,6 +103,7 @@ const docFileSchema = new Schema<IDocFile>(
     supersededBy: { type: String },
     createdProductIds: [{ type: Schema.Types.ObjectId, ref: 'Product' }],
     extractedText: { type: String },
+    extractMethod: { type: String, enum: ['native', 'tesseract'] },
     compareSummary: { type: Schema.Types.Mixed },
     analysis: { type: Schema.Types.Mixed },
     fileId: { type: Schema.Types.ObjectId, ref: 'File' },

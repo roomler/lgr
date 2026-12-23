@@ -104,6 +104,10 @@ function isoDay(d: Date): string {
   return d.toISOString().slice(0, 10)
 }
 
+/** The document's own price beside a derived one: the review shows what the paper says (#1530). */
+const asPrinted = (printed: unknown, price: number): { printedPrice?: number } =>
+  printed != null && num(printed) !== price ? { printedPrice: num(printed) } : {}
+
 export async function mapInvoiceExtraction(
   orgId: string,
   draft: DraftResult,
@@ -251,7 +255,7 @@ export async function mapInvoiceExtraction(
           taxAmount: partTax,
           lineTotal: +(partNet + partTax).toFixed(2),
           warehouseId: part.warehouseId,
-          sourceText: desc,
+          sourceText: desc, ...asPrinted(li.unit_price, price),
           orderRef: {
             groupId: String(orderGroup._id),
             lineId: String(orderLine._id),
@@ -269,7 +273,7 @@ export async function mapInvoiceExtraction(
         productId: match?.productId, description: displayDesc, quantity: qty,
         unit, unitPrice: price, discount: 0,
         taxRate, taxAmount, lineTotal, warehouseId: match ? opts.warehouseId : undefined,
-        sourceText: desc,
+        sourceText: desc, ...asPrinted(li.unit_price, price),
       })
       perLine.push({ sourceText: desc, matched: !!match, productId: match?.productId, matchedBy })
     }
@@ -332,6 +336,7 @@ export async function mapInvoiceExtraction(
     for (const l of mapped.lines) {
       l.quantity = Math.abs(l.quantity)
       l.unitPrice = Math.abs(l.unitPrice)
+      if (l.printedPrice) l.printedPrice = Math.abs(l.printedPrice)
       l.taxAmount = Math.abs(l.taxAmount)
       l.lineTotal = Math.abs(l.lineTotal)
     }

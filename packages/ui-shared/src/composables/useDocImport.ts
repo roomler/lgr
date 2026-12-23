@@ -24,6 +24,28 @@ export interface ExtractedFile {
   error?: string
 }
 
+/** #1530: a scan, the PDF's own text layer, or read before that was recorded. */
+export type ReadFrom = 'scan' | 'text' | 'unknown'
+
+/** What to compare with the paper: the prices too, only where the screen shows the document's own. */
+export const readFromHint = (from: ReadFrom, prices: boolean) => `docImport.readFrom.${from}Hint${prices ? '' : 'Quantities'}`
+
+/**
+ * A figure that does not fit the others (`doc-import/arithmetic.ts`): `expected` from them, `stated` by the document.
+ * `unchecked` (it could not be judged) and `withheld` (the role sees no costs) hold no figure.
+ */
+export interface ArithmeticMismatch {
+  figure: 'line' | 'net' | 'vat' | 'total' | 'noVat' | 'guessedDiscount' | 'unchecked' | 'withheld'
+  expected?: number
+  stated?: number
+  line?: number
+  text?: string
+  quantity?: number
+  unitPrice?: number
+  /** `noVat`: the rate the lines were read at. `guessedDiscount`: the percent taken off them, which the document does not state. */
+  rate?: number
+}
+
 export interface LineDiagnostic {
   sourceText: string
   matched: boolean
@@ -39,6 +61,11 @@ export interface AnalyzedDoc {
   direction?: 'outgoing' | 'incoming'
   uncertain?: boolean
   validation?: { status: 'valid' | 'needs_review'; checks: any[] }
+  arithmetic?: ArithmeticMismatch[]
+  /** Its lines were compared with a total it prints (`doc-import/arithmetic.ts`). */
+  summed?: boolean
+  /** Set by the dialog, from the extraction step. */
+  readFrom?: ReadFrom
   duplicate?: { id: string; number: string; status?: string; reason: string }
   mapped?: any
   /** A correction books two movements from one document: the second ones (`doc-import/types.ts`). Sent back as read. */
@@ -59,6 +86,76 @@ export interface CommitResult {
   issuedNumber?: string
   error?: string
 }
+
+/** The kinds that move stock: the server's `MOVEMENT_KINDS` (`doc-import/detect.ts`), which this package cannot import. */
+const STOCK_KINDS = ['goods_receipt', 'correction', 'transfer_note', 'issue_note', 'store_operations']
+
+/** Is this a stock document? What it prints as price and value is then a cost (FR-27.11.D). */
+export const isStockDocument = (d: { target?: string | null; docKind?: string } | null | undefined): boolean =>
+  d?.target === 'movement' || STOCK_KINDS.includes(d?.docKind ?? '')
+
+/** What a role reads of a document's mismatches: of a stock document without costs, that there are some. */
+export function shownMismatches(found: ArithmeticMismatch[] | null | undefined, stock: boolean, seesCosts: boolean): ArithmeticMismatch[] {
+  if (!found?.length || !stock || seesCosts) return found ?? []
+  return found.every(m => m.figure === 'unchecked') ? found : [{ figure: 'withheld' }]
+}
+
+interface PricedLine { unitPrice?: number | null; printedPrice?: number | null }
+
+/** The document's own price of a mapped line: what it prints, else what its value gives. A stock document has only the
+ *  printed one, and that is a cost; `unitCost` is never it (#1530). */
+export const documentPrice = (l: PricedLine, seesCosts: boolean): number | null =>
+  l.unitPrice != null ? l.printedPrice ?? l.unitPrice : (seesCosts ? l.printedPrice : null) ?? null
+
+/** The price the commit stores, where it is not the one the document prints, to the four decimals a screen shows. */
+export const storedPrice = (stored: number | null | undefined, printed: number | null | undefined): number | null =>
+  stored != null && printed != null && stored.toFixed(4) !== printed.toFixed(4) ? stored : null
+
+/** The reader's own arithmetic: `doc.arithmetic` says it, with an allowance for rounding. */
+const ARITHMETIC = /^(line_\d+_arithmetic|lines_sum_net|totals_net_vat_gross)$/
+
+/** What the review says of a document in words, besides its arithmetic: a duplicate, the mapper's warnings, failed checks. */
+export function docWarnings(d: AnalyzedDoc): Array<{ text: string; severity: 'warning' | 'error' }> {
+  const out: Array<{ text: string; severity: 'warning' | 'error' }> = []
+  if (d.duplicate) out.push({ text: `${d.duplicate.reason} (${d.duplicate.number})`, severity: 'warning' })
+  for (const w of d.diagnostics?.warnings || []) out.push({ text: w, severity: 'warning' })
+  const judged = d.arithmetic && !d.arithmetic.some(m => m.figure === 'unchecked')
+  for (const c of d.validation?.checks || []) {
+    if (c.status === 'fail' && !(judged && ARITHMETIC.test(c.check))) out.push({ text: `${c.check}: ${c.details}`, severity: 'error' })
+  }
+  return out
+}
+
+/**
+ * A scan, or what may be one, with no total to check its lines against: a misread line that still multiplies is
+ * contradicted by nothing. The Files routes answer it (`noTotal`); the import dialog alone knows what was a scan.
+ */
+export function scanWithoutTotal(d: { readFrom?: ReadFrom | null; noTotal?: boolean; summed?: boolean; mapped?: unknown } | null | undefined): 'scan' | 'unknown' | null {
+  if (d?.readFrom !== 'scan' && d?.readFrom !== 'unknown') return null
+  return (d.noTotal ?? (!!d.mapped && d.summed === false)) ? d.readFrom : null
+}
+
+/** „Needs review" stands only beside words that say why: 3000 × 0.0213 = 64.00 is a rounded price, and nothing is said of it. */
+export const needsReview = (d: AnalyzedDoc): boolean => !!d.arithmetic?.length || !!scanWithoutTotal(d) || docWarnings(d).length > 0
+
+/** Selected when the review opens: what can be committed. A duplicate, an error figures that do not add up and a scan without a total are left to a person. */
+export const preselectedDocs = (docs: AnalyzedDoc[]): string[] =>
+  docs.filter(d => !d.error && !d.duplicate && !d.arithmetic?.length && !scanWithoutTotal(d)).map(d => d.fileId)
+
+/** The extraction step knows which texts came from an image; the analysis is given only the text. */
+export function markScans(docs: AnalyzedDoc[], extracted: Array<Pick<ExtractedFile, 'fileId' | 'method'>>): void {
+  const scans = new Set(extracted.filter(e => e.method === 'tesseract').map(e => e.fileId))
+  for (const d of docs) if (scans.has(d.fileId)) d.readFrom = 'scan'
+}
+
+/** In the Files review: opened with the lines in sight, because a person has to look at them. A scan's quantities and
+ *  prices are what is compared before the commit, and so are those of what may be one. */
+export const opensExpanded = (r: { hasBlocking?: boolean; unmatched?: number; readFrom?: ReadFrom | null }): boolean =>
+  !!r.hasBlocking || !!r.unmatched || r.readFrom === 'scan' || r.readFrom === 'unknown'
+
+/** Opened with the lines in sight: a scan, and figures that do not add up. */
+export const expandedDocs = (docs: AnalyzedDoc[]): string[] =>
+  docs.filter(d => d.mapped && (d.readFrom === 'scan' || d.arithmetic?.length)).map(d => d.fileId)
 
 /**
  * Filename prefix → the `kind` hint `analyzeOne` falls back to when the content-based detector
