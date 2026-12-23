@@ -124,13 +124,45 @@ export const YES_PART_MS = 15_000
 const yesParts = new Map<string, Map<string, number>>()
 
 /**
+ * #1545: how long the mark of a document on its way holds by itself. Its request's end takes it off; this bounds one
+ * whose request never ended. ⚠ Far above the writes between a door and its print: past it a yes may be given again, the
+ * print is then refused at the device's turn, and the document says so.
+ */
+export const ON_ITS_WAY_MS = 120_000
+/** The documents a door let through that have not ended, by device, each when it came by the monotonic clock. */
+const onTheirWay = new Map<string, Map<symbol, number>>()
+
+/**
+ * #1545: **a document that owes a receipt is on its way to the device**, from its door, before anything is written, until
+ * the returned function is called (its request's end): meanwhile no part of a yes is given for the device
+ * (`giveYesPart`). Without it a yes given while the document was being written refused its print, and a paid sale stood
+ * with no receipt. ⚠ Marked BEFORE the door reads whether a yes refuses it, so of the two one always sees the other.
+ * Nothing else reads it: it delays no document and sends nothing. In this process, as the turn is: a document that prints
+ * runs in the process that holds the device (FR-24.50), which is the one asked for the device's part.
+ */
+export function documentOnItsWay(deviceId: string, now = performance.now()): () => void {
+  const mark = Symbol(deviceId)
+  const marks = onTheirWay.get(deviceId) ?? new Map<symbol, number>()
+  marks.set(mark, now)
+  onTheirWay.set(deviceId, marks)
+  return () => {
+    marks.delete(mark)
+    if (!marks.size && onTheirWay.get(deviceId) === marks) onTheirWay.delete(deviceId)
+  }
+}
+
+function anyOnItsWay(deviceId: string, now: number): boolean {
+  return [...(onTheirWay.get(deviceId)?.values() ?? [])].some(at => now - at < ON_ITS_WAY_MS)
+}
+
+/**
  * #1287: this process's part of a yes for the device, given in the same step in which the device's turn shows no
  * receipt open (`open` says whether one is, by what this process's driver saw: `receipt-left.ts`). Synchronous on
  * purpose: no turn can be taken between the look and the yes, and from the yes every turn asked here is refused.
  * `name`: the confirm's own name for its part, never shared with another confirm.
  */
 export function giveYesPart(deviceId: string, name: string, open: boolean, now = performance.now()): boolean {
-  if (open || tails.has(deviceId)) return false
+  if (open || tails.has(deviceId) || anyOnItsWay(deviceId, now)) return false
   const parts = yesParts.get(deviceId) ?? new Map<string, number>()
   parts.set(name, now)
   yesParts.set(deviceId, parts)

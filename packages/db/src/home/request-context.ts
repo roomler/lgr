@@ -35,6 +35,8 @@ export interface RequestContext {
    * it is no longer the request's, and carries no request time limit.
    */
   done?: boolean
+  /** #1545: what runs once the response is sent (`atRequestEnd`). */
+  atEnd?: Array<() => void>
 }
 
 const storage = new AsyncLocalStorage<RequestContext | null>()
@@ -45,8 +47,19 @@ export function enterRequest(ctx: RequestContext): void {
 
 export function leaveRequest(): void {
   const ctx = storage.getStore()
-  if (ctx) ctx.done = true
+  if (ctx) {
+    ctx.done = true
+    for (const fn of ctx.atEnd?.splice(0) ?? []) fn()
+  }
   storage.enterWith(null)
+}
+
+/** `fn` once this request's response is sent. False outside a request, or after its end: nothing will call it. */
+export function atRequestEnd(fn: () => void): boolean {
+  const ctx = currentRequest()
+  if (!ctx || ctx.done) return false
+  ;(ctx.atEnd ??= []).push(fn)
+  return true
 }
 
 export function currentRequest(): RequestContext | null {
