@@ -10,6 +10,7 @@ import { syncOrderForInvoice } from '../reservation.service.js'
 import { isImmutableRegisterDocument, REGISTER_DOCUMENT_IMMUTABLE } from '../cash-register/immutability.js'
 import { freezeRefusal } from '../cash-register/payment-receipt.service.js'
 import { removalReversalNote } from 'config/movement-notes'
+import { mirrorLines, reversalShape } from '../movement-revert.service.js'
 import { confirmMovement } from '../warehouse.service.js'
 import { withMovementNumber } from '../movement-number.js'
 import { trashDocumentFile } from './doc-store.service.js'
@@ -135,11 +136,11 @@ async function planOne(orgId: string, doc: any, opts: DocDeleteOptions): Promise
       })
       continue
     }
-    const mv: any = await StockMovement.findOne({ orgId, _id: id }).select('movementNumber type status date lines createdAt invoiceId').lean()
+    const mv: any = await StockMovement.findOne({ orgId, _id: id }).select('movementNumber type status date lines createdAt invoiceId reversedBy').lean()
     if (mv) {
       const stale = uploadedAt && mv.createdAt && new Date(mv.createdAt) < uploadedAt
       if (stale) plan.provenanceMismatch = true
-      let action: DocDeleteAction = mv.status === 'cancelled' ? 'already_reversed' : !opts.rollback ? 'skip' : stale && !opts.force ? 'skip' : 'reverse'
+      let action: DocDeleteAction = mv.status === 'cancelled' || mv.reversedBy ? 'already_reversed' : !opts.rollback ? 'skip' : stale && !opts.force ? 'skip' : 'reverse'
       // FR-22 §5.4: a live document that took this movement as its stock — a bill made from the
       // receipt (`stockSource`, FR-22.31), an invoice converted from the note — moved nothing
       // itself. Reversing the movement under it would leave that document standing on goods
@@ -218,21 +219,23 @@ async function computeStockImpact(orgId: string, plans: DocDeletePlan[]): Promis
   return out.sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta))
 }
 
-/** Book the mirror of a completed movement so its stock effect nets to zero. */
+/**
+ * Book the mirror of a completed movement, as `movement-revert.service` does: at the costs it moved at, so that the average
+ * goes back to what it would be without the document, and with its journal entry swapped. ⚠ Taken out at the average, as
+ * until #1602, goods imported at 2.00 left their weight in the average for good, and the receipt's entry stood.
+ */
 async function reverseMovement(orgId: string, userId: string, mvId: string, docNumber: string): Promise<string> {
   const mv: any = await StockMovement.findOne({ orgId, _id: mvId }).lean()
   if (!mv) throw new Error(`movement ${mvId} not found`)
-  const lines = (mv.lines || []).map((l: any) => ({ productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, totalCost: l.totalCost }))
-  // Same unit costs as the original, so value nets out exactly (WAC stays put).
-  const mirror =
-    mv.toWarehouseId && mv.fromWarehouseId ? { type: 'transfer', fromWarehouseId: mv.toWarehouseId, toWarehouseId: mv.fromWarehouseId }
-    : mv.toWarehouseId ? { type: 'adjustment', fromWarehouseId: mv.toWarehouseId }
-    : { type: 'receipt', toWarehouseId: mv.fromWarehouseId }
+  const shape = reversalShape(mv)
+  if (!shape) throw new Error(`${mv.movementNumber} names no warehouse: it moved no stock to put back`)
+  const { negate: _negate, ...mirror } = shape
+  const lines = await mirrorLines(orgId, mv, shape)
   // One moment dates the mirror and gives its number its year (#1402).
   const at = new Date()
   const rev: any = await withMovementNumber(orgId, movementNumber => StockMovement.create({
     orgId, movementNumber, status: 'draft', date: at, ...mirror,
-    totalAmount: mv.totalAmount, lines, createdBy: userId,
+    totalAmount: r2(lines.reduce((s, l) => s + l.totalCost, 0)), lines, createdBy: userId, reversalOf: mv._id,
     notes: removalReversalNote(mv.movementNumber, docNumber),
   }), { day: at })
   await confirmMovement(String(rev._id))

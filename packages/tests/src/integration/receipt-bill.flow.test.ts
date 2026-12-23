@@ -989,11 +989,13 @@ describe('a receipt that still cannot be billed says why (FR-22.31a)', () => {
       uploadedAt: new Date(Date.now() - 3_600_000),
     } as any)
 
-    // The real rollback books the mirror: a `receipt` that names no supplier.
+    // The real rollback books the mirror, the transfer turned round.
     await deleteDocFiles(w.orgId, String(w.user._id), [String(doc._id)], { rollback: true, execute: true })
-    const mirror: any = await StockMovement.findOne({ orgId: w.orgId, type: 'receipt', status: 'completed', contactId: null }).lean().exec()
-    expect(mirror).toBeTruthy()
+    const mirror: any = await StockMovement.findOne({ orgId: w.orgId, reversalOf: outId }).lean().exec()
+    expect(mirror).toMatchObject({ type: 'transfer', status: 'completed', toWarehouseId: w.warehouse._id })
     expect(await w.stock(w.bolt)).toBe(10)
+    // One booked before #1602 is a `receipt` that names no supplier, and only its note says what it is.
+    await StockMovement.updateOne({ _id: mirror._id }, { $set: { type: 'receipt' }, $unset: { reversalOf: 1 } })
 
     expect(await page(w, mirror)).toMatchObject({ billable: false, notBillable: { code: 'receipt_is_reversal' } })
     expect((await w.fromReceipt([mirror._id], { contactId: String(w.supplier._id) })).json.code).toBe('receipt_is_reversal')

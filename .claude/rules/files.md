@@ -50,8 +50,8 @@ every route that sends a review passes it through `reviewFor` (`cost-view.ts`) f
 in what comes back is filled in by the server (`withheld-costs.ts`: the kept analysis, else the article, else refused, goods that go out 0):
 a screen that sends lines back leaves out the cost it was not sent (#1536). The movement form saves its lines itself
 (`form-costs.ts`, #1562): from a role without costs a 0 is no cost either, and goods that come in at a cost nobody knows
-are refused. So does Files → reconcile with `execute` (`costUnknown`, #1593); its preview answers. ⚠ Goods that come in never open an average at 0 in silence (#1571, `map-movement.ts#withArrivalCosts`): the
-average, else what the document says, else the purchase price, else a warning that holds the document back from the
+are refused. So does Files → reconcile with `execute` (`costUnknown`, #1593); its preview answers. ⚠ Goods that come in never open an average at 0 in silence (#1571, `map-movement.ts#withArrivalCosts`):
+what the document says, else the average, else the purchase price, else a warning that holds the document back from the
 pre-selection. What it says is `line-cost.ts#lineCost`, never the printed „Цена" (it stands before the discount, may be with
 VAT, per hundred or in leva): the value over the quantity, net, in the org's currency. A document that names no currency is in the org's, and the review says so; `exchangeRate` counts only where the currencies differ, in the ledger and the product group coverage too, and in a new document made of another (`config/document-rate`, #1587): older imports stored 1.95583 beside documents in euro. An article's price is in the org's currency, whatever its own `currency` says. A currency is believed only where the
 text shows it too, and nothing dated from 2026-01-01 on is turned from leva (documents in euro print leva beside it); what is
@@ -107,8 +107,15 @@ are asymmetric — a missed overlap shows up in tomorrow's reconciliation, a fal
 leaves stock in LGR that is no longer on the shelf and nothing catches it. It runs as a second pass
 over the batch, because a day is uploaded whole and the till export's own mapping does not exist
 until every document in the batch has been analyzed.
-**Costing rule:** existing product → `unitCost = current avgCost` (confirm-time WAC recompute
-is a no-op); new product → разписка `Цена` opens its avgCost.
+**Costing rule (#1602, 2026-12-23):** goods a разписка brings in come in at what it says they cost, and the average
+follows by weight. A cost over 2 times the average or under half of it (`config/cost-jump`) is said in the review and
+again in the import's answer (`CommitResult.warnings`); the document stays selected. ⚠ The average stays for a free
+line, one without a cost, a КОРЕКЦИЯ, a deliveries export, and a cost that is not certain (VAT, currency, price ×
+quantity ≠ value): that one waits as `statedCost` until a person takes it (`takeStatedCosts`). ⚠ Such a line is
+`atAverage`, and `persistMovement` reads the average again: a document before it in the batch may have moved it.
+⚠ A document taken back or replaced takes its goods out at the cost they came in at, never at the average:
+`doc-delete` books a reversal (`reversalOf`), `doc-reconcile` a `return` with `atOwnCost`, in before out, and only for
+lines marked `documentCost`. Goods an import before #1602 booked at the average are compared by quantity alone.
 **Pricing rule (2026-08-29, corrected 2026-08-31):** a разписка's `Цена` is the DELIVERY price and
 `Прод. цена` is what we sell for. `Прод. цена` → `sellingPrice`, and a line without one leaves it
 alone: filling it from `Цена` sets the price to what we paid (`scripts/receive-new-products.ts` still

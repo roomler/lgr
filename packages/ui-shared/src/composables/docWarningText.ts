@@ -39,6 +39,22 @@ const ROWS: Row[] = [
   ['noCostWithheld', /^"(?<text>.+)": neither the document nor the article states a price — only a role that sees costs/],
   ['freeLine', /^"(?<text>.+)": the document prints a value of 0 — it will be booked at a cost of 0/],
   ['freeLineWithheld', /^"(?<text>.+)": its cost is a person's to confirm — only a role that sees costs/],
+  // #1602: the average cost of an article that has one: moved far, or kept; each also as a role without costs is told it.
+  ['costJump', new RegExp(String.raw`^"(?<text>.+)": the document's cost of (?<cost>${N}) is far from the average cost of (?<average>${N}) — it will move`)],
+  ['costJumpWithheld', /^"(?<text>.+)": the document's cost is far from the article's average cost$/],
+  ['costJumpBooked', new RegExp(String.raw`^"(?<text>.+)": booked at (?<cost>${N}), far from the average cost of (?<average>${N}) it had$`)],
+  ['costJumpBookedWithheld', /^"(?<text>.+)": booked at a cost far from the article's average cost$/],
+  ['keptFree', new RegExp(String.raw`^"(?<text>.+)": the document prints a value of 0 — the average cost of (?<average>${N}) is kept$`)],
+  ['keptForeign', new RegExp(String.raw`^"(?<text>.+)": the document's price is in (?<currency>[^\s,]+), not in (?<base>\S+) — the average cost of (?<average>${N}) is kept$`)],
+  ['keptCurrency', new RegExp(String.raw`^"(?<text>.+)": it is not certain that the document's cost of (?<cost>${N}) is in (?<currency>\S+) — the average cost of (?<average>${N}) is kept$`)],
+  ['keptVat', new RegExp(String.raw`^"(?<text>.+)": it is not certain that the document's cost of (?<cost>${N}) is without VAT — the average cost of (?<average>${N}) is kept$`)],
+  ['keptFigures', new RegExp(String.raw`^"(?<text>.+)": the document's cost of (?<cost>${N}) does not follow from its price — the average cost of (?<average>${N}) is kept$`)],
+  ['keptExport', new RegExp(String.raw`^"(?<text>.+)": the cost of (?<cost>${N}) is an export's, not a delivery document's — the average cost of (?<average>${N}) is kept$`)],
+  ['costKeptWithheld', /^"(?<text>.+)": the article's average cost is kept$/],
+  // `files/doc-reconcile.service.ts`: a new version of a booked document states another cost.
+  ['costTakenBack', new RegExp(String.raw`^"(?<text>.+)": (?<quantity>${N}) booked at (?<was>${N}) go back, and come in at (?<is>${N}), as this version states$`)],
+  ['averageOff', /^"(?<text>.+)": goods were sold since at the old cost — the average cost cannot be put right by this, check it$/],
+  ['costTakenBackWithheld', new RegExp(String.raw`^"(?<text>.+)": (?<quantity>${N}) go back, and come in at the cost this version states$`)],
   // `line-cost.ts#currencyWarning`
   ['foreignPrice', /^"(?<text>.+)": the document's price is in (?<currency>[^\s,]+), not in (?<base>\S+) — VERIFY/],
   ['currencyUnsure', /^"(?<text>.+)": it is not certain that the document's price is in (?<currency>[^\s,]+), as it was read — VERIFY/],

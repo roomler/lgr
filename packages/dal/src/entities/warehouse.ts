@@ -167,6 +167,8 @@ export interface IStockMovementLine {
   costAllocations?: ICostAllocation[]
   resolvedUnitCost?: number
   costingMethod?: string
+  /** #1602: booked at the cost its imported document states (see the model). */
+  documentCost?: boolean
   /** The article's price at each level when the movement's prices were taken (`config/movement-prices`). */
   prices?: Array<{ level: string; price: number }>
 }

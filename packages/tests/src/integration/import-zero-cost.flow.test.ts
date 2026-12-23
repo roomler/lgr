@@ -90,15 +90,16 @@ beforeAll(async () => {
 afterAll(async () => { await Bun.sleep(200); await teardownTestDB() })
 
 describe('goods that come in', () => {
-  it('cost their average, else the price the document prints, else the purchase price; and nothing is asked of such a document', async () => {
+  it('cost the price the document prints, else the purchase price; and nothing is asked of such a document', async () => {
     for (const who of ['admin', 'keeper']) {
       const [d] = await analyze(who, [file([item(`Болт среден ${who}`, 2, 0.9), item(`Болт нищо ${who}`, 3, 0.6), item(`Болт купен ${who}`, 4)])])
-      expect(d.diagnostics.warnings).toEqual([])
-      if (who === 'admin') expect(d.mapped).toMatchObject({ totalAmount: 5.6, lines: [{ unitCost: 0.4 }, { unitCost: 0.6 }, { unitCost: 0.75 }] })
+      // More than twice its average of 0.4 (#1602): said, and to a role without costs without a figure.
+      expect(d.diagnostics.warnings).toEqual([`"Болт среден ${who}": ${who === 'admin' ? 'the document\'s cost of 0.9 is far from the average cost of 0.4 — it will move the average' : 'the document\'s cost is far from the article\'s average cost'}`])
+      if (who === 'admin') expect(d.mapped).toMatchObject({ totalAmount: 6.6, lines: [{ unitCost: 0.9 }, { unitCost: 0.6 }, { unitCost: 0.75 }] })
       const [r] = await commit(who, [d])
       expect(r).toMatchObject({ ok: true })
-      expect(await costsOf(r.id)).toEqual([0.4, 0.6, 0.75])
-      expect([await average(`Болт нищо ${who}`), await average(`Болт купен ${who}`)]).toEqual([0.6, 0.75])
+      expect(await costsOf(r.id)).toEqual([0.9, 0.6, 0.75])
+      expect([await average(`Болт среден ${who}`), await average(`Болт нищо ${who}`), await average(`Болт купен ${who}`)]).toEqual([expect.closeTo(5.8 / 12, 4), 0.6, 0.75])
     }
   })
 

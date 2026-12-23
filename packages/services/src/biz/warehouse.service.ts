@@ -27,6 +27,11 @@ export interface ConfirmMovementOptions {
    */
   layersRestored?: Set<string>
   /**
+   * What leaves takes its line's own cost out of the level's value, as a reversal's goods do (`moveLevel`): a new
+   * version of an imported document takes back goods it no longer names (#1602, `files/doc-reconcile.service`).
+   */
+  atOwnCost?: boolean
+  /**
    * The caller's transaction (FR-29.3): the booking joins it and starts none of its own. Its claim, its
    * levels, its layers and its status are then the caller's to commit or abort, and so is
    * `stock.movement.confirmed`, which the caller sends after its commit (`announceMovementConfirmed`).
@@ -255,7 +260,7 @@ export async function bookLines(movement: IStockMovement, r: RepositoryRegistry,
   const costing = await costingOfArticles(orgId, movement.lines.map(l => l.productId), r, { session, prices })
   // A reversal (owner, 2026-12-07, `movement-revert.service`) takes the goods back at what they moved at, and what it
   // takes out of a level takes that value with it: the average goes back to what it was (`moveLevel`).
-  const restoring = !!movement.reversalOf
+  const restoring = !!movement.reversalOf || opts?.atOwnCost === true
   const booking = (productId: unknown): BookingContext => ({ session, ...costing.get(String(productId)), ...(restoring ? { restoreAverage: true } : {}) })
 
   for (const line of movement.lines) {

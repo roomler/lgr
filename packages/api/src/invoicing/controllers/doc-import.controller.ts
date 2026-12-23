@@ -28,7 +28,7 @@ import { commitDocuments, type CommitItem } from 'services/biz/doc-import/commit
 import { withLineCostsOf } from 'services/biz/doc-import/history'
 import { grantOf } from 'services/biz/access/evaluate'
 import { seesCosts } from 'config/access'
-import { reviewFor } from 'services/biz/doc-import/cost-view'
+import { bookedFor, reviewFor } from 'services/biz/doc-import/cost-view'
 import { ANALYZE_JOB } from 'services/biz/doc-import/withheld-costs'
 import { duplicateResultFor } from 'services/biz/doc-import/duplicate-view'
 import { orderLinkRefusal } from 'services/biz/document/document-checks'
@@ -245,8 +245,8 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
     '/task/:taskId',
     async ({ params: { orgId, taskId }, user, status }) => {
       if (!user) return status(401, { message: 'Unauthorized' })
-      return await jobAnswer(user, orgId, taskId, IMPORT_JOBS, (type, result) => (type === ANALYZE_JOB && Array.isArray(result.results)
-        ? { ...result, results: result.results.map((r: any) => reviewFor(user, r, result.target)) } : result)) ?? status(404, { message: 'Task not found' })
+      return await jobAnswer(user, orgId, taskId, IMPORT_JOBS, (type, result) => (Array.isArray(result.results)
+        ? { ...result, results: result.results.map((r: any) => (type === ANALYZE_JOB ? reviewFor(user, r, result.target) : bookedFor(user, r))) } : result)) ?? status(404, { message: 'Task not found' })
     },
     { isSignIn: true },
   )
@@ -303,6 +303,8 @@ export const docImportController = new Elysia({ prefix: '/org/:orgId/doc-import'
             allowDuplicate: t.Optional(t.Boolean()),
             stockSource: t.Optional(t.Object({ marker: t.String(), docNumber: t.String() })),
             history: t.Optional(t.Boolean()),
+            // #1602: a person takes the costs that are not certain. `commitDocuments` asks the role for costs.
+            takeStatedCosts: t.Optional(t.Boolean()),
           })),
         })),
       }),

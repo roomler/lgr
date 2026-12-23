@@ -3,7 +3,7 @@ import { readFileSync } from 'fs'
 import { join, resolve } from 'path'
 import { KIND_KEYS, REFUSED_KEYS, STATE_KEYS, WARNING_KEYS, kindText, notComparedText, reconcileRefusedText, refusedText, warningKey, warningText } from 'ui-shared/composables/docWarningText'
 import { expandedDocs, preselectedDocs, shownWarnings } from 'ui-shared/composables/useDocImport'
-import { VAT_UNSURE, billCurrencyWarning, currencyWarning, freeLineWarning, misfitWarning, noCostWarning } from 'services/biz/doc-import/line-cost'
+import { VAT_UNSURE, averageKeptWarning, averageOffWarning, billCurrencyWarning, costJumpBooked, costJumpWarning, costTakenBackWarning, currencyWarning, freeLineWarning, misfitWarning, noCostWarning } from 'services/biz/doc-import/line-cost'
 import { withoutStockFigures } from 'services/biz/doc-import/cost-view'
 import { tillOverlapWarning } from 'services/biz/doc-import/till-overlap'
 import { HIDDEN_CONVERSION } from 'services/biz/doc-import/conversion'
@@ -81,6 +81,36 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
       expect([key, preselectedDocs([doc]), expandedDocs([doc])]).toEqual([key, [], ['f']])
     }
     expect(withheld(free)).not.toMatch(/value|cost of 0/)
+  })
+
+  it('#1602: what an import does to an average is said, with its figures and without; the document stays selected and opens', () => {
+    const A = 'Кран 1/2" — мед', kept = (because: any) => averageKeptWarning(A, 0.4, because)
+    const all: Array<[string, string, string, Record<string, string>]> = [
+      [costJumpWarning(A, 2, 0.4), 'costJump', 'costJumpWithheld', { cost: '2', average: '0.4' }],
+      [costJumpBooked(A, 2, 0.4), 'costJumpBooked', 'costJumpBookedWithheld', { cost: '2', average: '0.4' }],
+      [kept({ why: 'free' }), 'keptFree', 'costKeptWithheld', { average: '0.4' }],
+      [kept({ why: 'foreign', currency: 'USD', base: 'EUR' }), 'keptForeign', 'costKeptWithheld', { currency: 'USD', base: 'EUR', average: '0.4' }],
+      [kept({ why: 'currency', currency: 'BGN', cost: 0.00123456 }), 'keptCurrency', 'costKeptWithheld', { cost: '0.001235', currency: 'BGN', average: '0.4' }],
+      [kept({ why: 'vat', cost: 2 }), 'keptVat', 'costKeptWithheld', { cost: '2', average: '0.4' }],
+      [kept({ why: 'figures', cost: 2 }), 'keptFigures', 'costKeptWithheld', { cost: '2', average: '0.4' }],
+      [kept({ why: 'export', cost: 2 }), 'keptExport', 'costKeptWithheld', { cost: '2', average: '0.4' }],
+      [costTakenBackWarning(A, 10, 2, 3), 'costTakenBack', 'costTakenBackWithheld', { quantity: '10', was: '2', is: '3' }],
+    ]
+    for (const [w, key, bare, params] of all) {
+      expect(warningKey(w)).toEqual({ key, params: { text: A, ...params } })
+      const [withheld] = withoutStockFigures({ target: 'movement', warnings: [w] }).warnings
+      expect(warningKey(withheld)).toEqual({ key: bare, params: { text: A, ...(params.quantity ? { quantity: '10' } : {}) } })
+      if (/Booked|TakenBack/.test(key)) continue
+      for (const s of [w, withheld]) {
+        const doc = { fileId: 'f', filename: 'f.pdf', docKind: 'goods_receipt', mapped: { lines: [] }, diagnostics: { perLine: [], warnings: [s] } }
+        expect([key, preselectedDocs([doc]), expandedDocs([doc])]).toEqual([key, ['f'], ['f']])
+      }
+    }
+  })
+
+  it('#1602: goods sold on at a cost that is then corrected', () => {
+    const w = averageOffWarning('A')
+    expect([warningKey(w), withoutStockFigures({ target: 'movement', warnings: [w] }).warnings]).toEqual([{ key: 'averageOff', params: { text: 'A' } }, [w]])
   })
 
   it('the till’s overlap, a partner nobody knows, a direction; another text stays as it is', () => {

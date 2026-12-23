@@ -109,6 +109,23 @@ over the batch, because a day is uploaded whole and the till export's own mappin
 until every document in the batch has been analyzed.
 **Costing rule:** existing product → `unitCost = current avgCost` (confirm-time WAC recompute
 is a no-op); new product → разписка `Цена` opens its avgCost.
+
+**Since 2026-12-23 (#1602, the owner's decision) an import moves the average.** Goods a разписка brings in come in at
+what it says they cost (`line-cost.ts#lineCost`), as on a receipt entered by hand. Until then the average of an article
+that had one never followed the supplier's prices. What was built with it:
+- A cost over 2 times the average or under half of it (`config/cost-jump`) is said with both figures before the booking
+  and again in the import's answer; the document stays selected. A role without costs is told without a figure.
+- ⚠ The average stays for a free
+  line, one without a cost, a КОРЕКЦИЯ, a deliveries export, and a cost that is not
+  certain: that one waits as `statedCost` until a person takes it (`takeStatedCosts`, a tick on the document).
+- A line that keeps the average is `atAverage`, and the booking reads the average again: a document before it in the
+  batch may have moved it, and the analysis's figure would pull it back.
+- Files' removal booked an `adjustment` out at the average and posted no entry. With the average moved by the import
+  that left the document's weight in it, and the receipt's entry in the ledger. It books a reversal now.
+- A new version of a document compared quantities alone. Goods marked `documentCost` go back at the cost they came in
+  at, and where the version states another cost all of them go back and come in again at it, in before out. Goods booked
+  before this release are left at the average they came in at.
+
 **Pricing rule (2026-08-29, corrected 2026-08-31):** a разписка's `Цена` is the DELIVERY price and
 `Прод. цена` is what we sell for. `Прод. цена` → `sellingPrice`, and a line without one leaves it
 alone: filling it from `Цена` sets the price to what we paid (`scripts/receive-new-products.ts` still

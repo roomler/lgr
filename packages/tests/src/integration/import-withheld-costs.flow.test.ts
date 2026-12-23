@@ -140,6 +140,28 @@ describe('no route tells a role without costs a stock document\'s cost', () => {
     expect(JSON.stringify(await settled('doc-import', 'keeper', started)).match(COSTS)).toBeNull()
   })
 
+  it('#1602: what an import says of a cost far from the average, and the costs a person takes, by the role of who asks', async () => {
+    const p: any = await createTestProduct(orgId as any, { name: 'Скок', sku: 'JUMP' } as any)
+    await StockLevel.create({ orgId, productId: p._id, warehouseId, quantity: 10, avgCost: 0.1 } as any)
+    const send = async (who: string, number: string, line: any) => {
+      const [d] = (await analyze(who, [file(number, [line])])).results
+      return call('POST', '/doc-import/commit', who, { target: 'movement', items: [{ fileId: d.fileId, mapped: d.mapped, options: { adjustStock: true, takeStatedCosts: true } }] })
+    }
+    await caps({ $addToSet: { caps: 'products.costs' } })
+    const started = await send('keeper', '3000709291', item('Скок', 10))
+    expect((await settled('doc-import', 'keeper', started)).results[0].warnings).toEqual(['"Скок": booked at 0.8523, far from the average cost of 0.1 it had'])
+    await caps({ $pull: { caps: 'products.costs' } })
+    expect((await settled('doc-import', 'keeper', started)).results[0].warnings).toEqual(['"Скок": booked at a cost far from the article\'s average cost'])
+    // Price × quantity is not the value: only a role that sees costs takes such a cost.
+    const misread = { ...item('Скок', 10), total: 90 }
+    const average = async () => (await StockLevel.findOne({ orgId, productId: p._id }).lean() as any).avgCost
+    const before = await average()
+    expect((await settled('doc-import', 'keeper', await send('keeper', '3000709292', misread))).results[0]).toMatchObject({ ok: true })
+    expect(await average()).toBeCloseTo(before, 4)
+    expect((await settled('doc-import', 'admin', await send('admin', '3000709293', misread))).results[0]).toMatchObject({ ok: true })
+    expect(await average()).toBeCloseTo((30 * before + 90) / 40, 4)
+  })
+
   it('the comparison of a snapshot, which prints the delivery price, takes the costs', async () => {
     expect((await call('POST', `/files/${docFileId}/compare`, 'keeper')).json).toMatchObject({ code: 'capability_required', capabilities: ['products.costs'] })
   })
@@ -167,13 +189,13 @@ describe('what the dialog sends back is booked at the costs it left out', () => 
   it('a receipt with a returned line and a new article: the same for a role with costs and one without', async () => {
     const full = await roundTrip('admin', '3000709211')
     const without = await roundTrip('keeper', '3000709212')
-    expect(full.movements[0].lines.map((l: any) => l.unitCost)).toEqual([AVG, DELIVERY])
+    expect(full.movements[0].lines.map((l: any) => l.unitCost)).toEqual([DELIVERY, DELIVERY])
     expect(without).toEqual(full)
-    expect(without.avgCost).toBeCloseTo(AVG, 4)
+    expect(without.avgCost).toBeCloseTo((10 * AVG + 6 * DELIVERY) / 16, 4)
   })
 
   it('and after the server restarted', async () => {
-    expect((await roundTrip('keeper', '3000709213', false)).movements[0].lines[0].unitCost).toBeCloseTo(AVG, 4)
+    expect((await roundTrip('keeper', '3000709213', false)).movements[0].lines[0].unitCost).toBe(DELIVERY)
   })
 
   it('a line pointed at an article by hand takes the price of the document, as it does for a role with costs', async () => {
@@ -322,18 +344,17 @@ describe('the movement form, which saves an imported document\'s lines itself', 
   it('a line sent without a cost is saved at the analysis\'s, on both routes, and a draft keeps its own', async () => {
     const { results } = await analyze('keeper', [file('3000709251', [item('Гайка склад', 6), item('Ръчна', 4)])])
     const lines = results[0].mapped.lines.map((l: any) => ({ productId: nuts.keeper, quantity: l.quantity, totalCost: 0, importedFrom: { fileId: results[0].fileId, sourceText: l.sourceText } }))
-    const known = (await StockLevel.findOne({ orgId, productId: nuts.keeper }).lean() as any).avgCost
     for (const path of ['/warehouse/movement', '/warehouse/movement/with-update']) {
       const { status, json } = await call('POST', path, 'keeper', body(lines))
       expect({ path, status }).toEqual({ path, status: 200 })
       const id = json.stockMovement._id ?? json.stockMovement.id
       const saved = await bookedLines(id)
-      expect(saved.lines.map((l: any) => l.unitCost)).toEqual([known, DELIVERY])
-      expect(saved.totalAmount).toBeCloseTo(6 * known + 4 * DELIVERY, 1)
+      expect(saved.lines.map((l: any) => l.unitCost)).toEqual([DELIVERY, DELIVERY])
+      expect(saved.totalAmount).toBeCloseTo(10 * DELIVERY, 1)
       expect(saved.lines[0].importedFrom).toBeUndefined()
       const edit = await call('PUT', `/warehouse/movement/${id}`, 'keeper', { lines: [{ productId: nuts.keeper, quantity: 7, totalCost: 0 }], totalAmount: 0 })
       expect(edit.status).toBe(200)
-      expect((await bookedLines(id)).lines[0]).toMatchObject({ quantity: 7, unitCost: known })
+      expect((await bookedLines(id)).lines[0]).toMatchObject({ quantity: 7, unitCost: DELIVERY })
     }
   })
 })

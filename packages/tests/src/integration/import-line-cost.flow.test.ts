@@ -103,7 +103,9 @@ describe('what a line cost', () => {
     expect((await both({ quantity: 10, price: 2, value: 20 }, { vat_total: 0, gross_total: 40 })).marked).toEqual([])
     const s = await shop(); await s.known('Среден', 0, 0.4)
     const known = await mapMovementExtraction(s.orgId, extraction([{ name: 'Среден', quantity: 10, price: 2.4, value: 24 }], { gross_total: 24 }), 'goods_receipt', { warehouseId: s.warehouseId })
-    expect(known.warnings).toEqual([])
+    // An average it is not certain of is left, and the line says so (#1602).
+    expect(known.movements[0]!.lines[0]).toMatchObject({ unitCost: 0.4, statedCost: 2.4 })
+    expect(known.warnings).toEqual(['"Среден": it is not certain that the document\'s cost of 2.4 is without VAT — the average cost of 0.4 is kept'])
   })
   it('two VAT rates: each line by its own; where no rate gives the net and none is printed, a mark', async () => {
     const s = await shop()
@@ -199,14 +201,14 @@ describe('the currency of the document', () => {
 })
 
 describe('which cost an arrival is booked at', () => {
-  it('the average before all; the printed one before the purchase price; one mark for two lines of one article', async () => {
+  it('the printed one before the average and the purchase price; one mark for two lines of one article', async () => {
     const s = await shop()
     await s.known('Среден', 0.5, 0.4); await s.known('Купен', 0.75); await s.known('Нищо')
     const r = await mapMovementExtraction(s.orgId, extraction([
       { name: 'Среден', quantity: 10, price: 2, value: 20 }, { name: 'Купен', quantity: 2, price: 0.9, value: 1.8 }, { name: 'Купен', quantity: 2 },
       { name: 'Нищо', quantity: 1 }, { name: 'Нищо', quantity: 2 },
     ]), 'goods_receipt', { warehouseId: s.warehouseId })
-    expect(r.movements[0]!.lines.map(l => l.unitCost)).toEqual([0.4, 0.9, 0.75, 0, 0])
+    expect(r.movements[0]!.lines.map(l => l.unitCost)).toEqual([2, 0.9, 0.75, 0, 0])
     expect(r.warnings.filter(VERIFY)).toHaveLength(1)
   })
 

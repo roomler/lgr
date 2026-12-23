@@ -191,6 +191,11 @@
                   <DocReadFrom :from="r.readFrom" :prices="showsPrices(r)" class="mr-1 mb-1" />
                   <DocArithmetic :mismatches="r.arithmetic" :stock="isStockDocument(r)" :no-total="scanWithoutTotal(r)" />
                   <div v-for="(w, i) in shownWarnings(r.warnings, r.arithmetic)" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ warningText(w, t) }}</div>
+                  <v-checkbox
+                    v-if="r.statedCosts && r.committable"
+                    :model-value="takenCosts.has(r.docFileId)" :label="$t('docImport.takeStatedCosts', { n: r.statedCosts })"
+                    density="compact" hide-details data-testid="take-stated-costs" @update:model-value="toggleTakenCosts(r.docFileId)"
+                  />
                 </td>
               </tr>
               <!-- A phone has no room for that column: what a person must see before the commit goes under the row. -->
@@ -206,6 +211,11 @@
                   <DocReadFrom :from="r.readFrom" :prices="showsPrices(r)" class="mr-1 mb-1" />
                   <DocArithmetic :mismatches="r.arithmetic" :stock="isStockDocument(r)" :no-total="scanWithoutTotal(r)" />
                   <div v-for="(w, i) in shownWarnings(r.warnings, r.arithmetic)" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ warningText(w, t) }}</div>
+                  <v-checkbox
+                    v-if="r.statedCosts && r.committable"
+                    :model-value="takenCosts.has(r.docFileId)" :label="$t('docImport.takeStatedCosts', { n: r.statedCosts })"
+                    density="compact" hide-details data-testid="take-stated-costs" @update:model-value="toggleTakenCosts(r.docFileId)"
+                  />
                 </td>
               </tr>
               <tr v-if="expandedDocs.has(r.docFileId)">
@@ -441,7 +451,7 @@
                   <td class="text-right">{{ d.bookedNet }}</td>
                   <td class="text-right">{{ d.newNet }}</td>
                   <td class="text-right font-weight-medium">{{ d.delta > 0 ? '+' : '' }}{{ d.delta }}</td>
-                  <td><v-chip size="x-small" :color="changeColor(d.change)" label>{{ d.change }}</v-chip></td>
+                  <td><v-chip size="x-small" :color="changeColor(d.change)" label>{{ d.change === 'cost' ? $t('files.reconcile.costChange') : d.change }}</v-chip></td>
                 </tr>
               </tbody>
             </v-table>
@@ -482,7 +492,7 @@ import { useAppStore } from '../store/app.store'
 const { t } = useI18n()
 const route = useRoute()
 const appStore = useAppStore()
-const { showError, showSuccess } = useSnackbar()
+const { showError, showSnackbar, showSuccess } = useSnackbar()
 
 const viewMode = ref<'flat' | 'date'>('flat')
 const items = ref<any[]>([])
@@ -647,6 +657,9 @@ const reconcileResult = ref<any>(null)
 const reviewScope = ref('')
 const analyzeResults = ref<any[]>([])
 const commitSel = reactive(new Set<string>())
+/** The documents whose costs that are not certain the person takes: they then move the averages (#1602). */
+const takenCosts = reactive(new Set<string>())
+function toggleTakenCosts(id: string) { takenCosts.has(id) ? takenCosts.delete(id) : takenCosts.add(id) }
 const reviewCounts = computed(() => ({
   ok: analyzeResults.value.filter((r) => r.committable && !r.error).length,
   // The review now covers a whole selection or a whole day, so it has to account for documents
@@ -738,6 +751,7 @@ function openReview(results: any[]) {
   // Pre-select only what is genuinely clean. The server withholds its recommendation from any
   // document carrying a blocking warning, or figures that do not add up, however well its lines matched.
   commitSel.clear()
+  takenCosts.clear()
   expandedDocs.clear()
   analyzeResults.value.forEach((r) => { if (r.recommended) commitSel.add(r.docFileId) })
   // Anything needing attention opens already expanded — that is the point of the review step. A scan does
@@ -804,6 +818,7 @@ async function commitReviewed() {
   try {
     const res = await runJob(`${appStore.orgUrl()}/files/commit-batch`, {
       docFileIds: [...commitSel], adjustStock: options.adjustStock, allowDuplicate: options.allowDuplicate,
+      takeStatedCosts: [...takenCosts].filter((id) => commitSel.has(id)),
     })
     const results = res.results || []
     const ok = results.filter((r: any) => r.ok).length
@@ -812,6 +827,9 @@ async function commitReviewed() {
     const refused = failed.filter((r: any) => r.refused).map((r: any) => refusedText({ ...r, reference: r.reference || r.docNumber }, t))
     if (failed.length) showError([t('files.review.commitPartial', { ok, fail: failed.length }), ...refused].join('. '))
     else showSuccess(t('files.review.commitDone', { n: ok }))
+    // #1602: booked, and to be seen: goods at a cost far from their average. It stays until it is closed, as an error does.
+    const seen = results.flatMap((r: any) => (r.warnings || []).map((w: string) => `${r.docNumber}: ${warningText(w, t)}`))
+    if (seen.length) showSnackbar(seen.join('\n'), 'warning', -1)
     reviewOpen.value = false
     clearSelection()
     reloadAll()

@@ -515,7 +515,7 @@ describe('a review says what does not add up, and what was read from a scan (#15
     expect(byId(results, scan).lines[0]).toMatchObject({ matched: true, quantity: 10, unitPrice: 4.2 })
     expect(byId(results, sheet).lines[0]).toMatchObject({ matched: true, unitPrice: 1 })   // the sheet's own
     const stored: any = await DocFile.findById(scan._id).lean()
-    expect(stored.analysis.mapped.lines[0]).toMatchObject({ unitCost: 0.77, printedPrice: 4.2 })   // what is booked does not change
+    expect(stored.analysis.mapped.lines[0]).toMatchObject({ unitCost: 4.2, printedPrice: 4.2 })   // booked at what the document says (#1602), over an average of 0.77
     // Analysed before the price was kept.
     await DocFile.updateOne({ _id: scan._id }, { $unset: { 'analysis.mapped.lines.0.printedPrice': 1 } })
     expect((await storedAnalyses(orgId, { docFileIds: [String(scan._id)] }) as any[])[0].lines[0].unitPrice).toBeNull()

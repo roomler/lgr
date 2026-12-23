@@ -15,7 +15,7 @@ import {
 import { analyzeDocFile, commitDocFile, analyzeDocFilesBatch, commitDocFilesBatch, ocrDocFilesBatch, storedAnalyses } from 'services/biz/files/doc-pipeline.service'
 import { deleteDocFiles } from 'services/biz/files/doc-delete.service'
 import { reconcileDocFile } from 'services/biz/files/doc-reconcile.service'
-import { reviewFor } from 'services/biz/doc-import/cost-view'
+import { bookedFor, reviewFor } from 'services/biz/doc-import/cost-view'
 import { filesAuditFor, filesListFor } from 'services/biz/files/doc-audit-view'
 import { booksRefusal, compareRefusal } from 'services/biz/files/doc-access'
 import { queryAuditLogs } from 'services/biz/audit-log.service'
@@ -56,6 +56,8 @@ const resultFor = (user: any) => (type: string, result: any) => {
   if (type === 'files-analyze') return reviewFor(user, result)
   // What it asks of the costs quotes the lines' prices.
   if (type === 'files-reconcile') return reviewFor(user, result, 'movement')
+  if (type === 'files-commit') return bookedFor(user, result)
+  if (type === 'files-commit-batch' && Array.isArray(result.results)) return { ...result, results: result.results.map((r: any) => bookedFor(user, r)) }
   if (type === 'files-analyze-batch' && Array.isArray(result.results)) return { ...result, results: result.results.map((r: any) => reviewFor(user, r)) }
   return result
 }
@@ -242,14 +244,14 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const task = await startJob(orgId, user!.id, 'files-commit-batch', { count: ids.length })
       void (async () => {
         try {
-          const results = await commitDocFilesBatch(orgId, user!, ids, { convert: b.convert, adjustStock: b.adjustStock, allowDuplicate: b.allowDuplicate },
+          const results = await commitDocFilesBatch(orgId, user!, ids, { convert: b.convert, adjustStock: b.adjustStock, allowDuplicate: b.allowDuplicate, takeStatedCosts: b.takeStatedCosts },
             (d, tot, label) => updateProgress(task.id, tot ? Math.round((d / tot) * 100) : 100, `${d}/${tot} ${label}`))
           await completeJob(task.id, { results })
         } catch (e: any) { await failJob(task.id, String(e?.message || e)) }
       })()
       return { taskId: task.id }
     },
-    { isSignIn: true, body: t.Object({ docFileIds: t.Array(t.String()), convert: t.Optional(t.Boolean()), adjustStock: t.Optional(t.Boolean()), allowDuplicate: t.Optional(t.Boolean()) }) },
+    { isSignIn: true, body: t.Object({ docFileIds: t.Array(t.String()), convert: t.Optional(t.Boolean()), adjustStock: t.Optional(t.Boolean()), allowDuplicate: t.Optional(t.Boolean()), takeStatedCosts: t.Optional(t.Array(t.String())) }) },
   )
 
   // ── Read back the stored review rows for a selection or a whole date. Runs NO engine: opening
@@ -419,13 +421,13 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const task = await startJob(orgId, user!.id, 'files-commit', { docFileId: id })
       void (async () => {
         try {
-          const result = await commitDocFile(orgId, user!, id, { convert: b.convert, adjustStock: b.adjustStock, allowDuplicate: b.allowDuplicate })
+          const result = await commitDocFile(orgId, user!, id, { convert: b.convert, adjustStock: b.adjustStock, allowDuplicate: b.allowDuplicate, takeStatedCosts: b.takeStatedCosts })
           await completeJob(task.id, result)
         } catch (e: any) { await failJob(task.id, String(e?.message || e)) }
       })()
       return { taskId: task.id }
     },
-    { isSignIn: true, body: t.Optional(t.Object({ convert: t.Optional(t.Boolean()), adjustStock: t.Optional(t.Boolean()), allowDuplicate: t.Optional(t.Boolean()) })) },
+    { isSignIn: true, body: t.Optional(t.Object({ convert: t.Optional(t.Boolean()), adjustStock: t.Optional(t.Boolean()), allowDuplicate: t.Optional(t.Boolean()), takeStatedCosts: t.Optional(t.Boolean()) })) },
   )
 
   // ── Idempotent create/update/DELETE reconcile of a re-uploaded MOVEMENT doc. DRY-RUN unless

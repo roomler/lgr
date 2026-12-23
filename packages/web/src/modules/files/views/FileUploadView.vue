@@ -142,6 +142,11 @@
             </tbody>
           </v-table>
           <p v-if="unmatchedCount" class="text-caption text-error mt-2">{{ $t('files.reconcile.unmatchedWarn', { n: unmatchedCount }) }}</p>
+          <v-checkbox
+            v-if="statedCosts(current._analysis)"
+            v-model="current._takeStatedCosts" :label="$t('docImport.takeStatedCosts', { n: statedCosts(current._analysis) })"
+            density="compact" hide-details data-testid="take-stated-costs"
+          />
         </v-card-text>
         <v-card-actions>
           <v-spacer />
@@ -169,7 +174,7 @@
             </tr></thead>
             <tbody>
               <tr v-for="(d, i) in current._reconcile.deltas" :key="i">
-                <td><v-chip size="x-small" :color="changeColor(d.change)" label>{{ d.change }}</v-chip></td>
+                <td><v-chip size="x-small" :color="changeColor(d.change)" label>{{ d.change === 'cost' ? $t('files.reconcile.costChange') : d.change }}</v-chip></td>
                 <td class="text-caption">{{ d.sku }}</td>
                 <td class="text-caption">{{ d.name }}</td>
                 <td class="text-right">{{ d.bookedNet }}</td>
@@ -214,7 +219,7 @@ import { useAccess } from 'ui-shared/access/useAccess'
 import DocArithmetic from 'ui-shared/components/doc-import/DocArithmetic.vue'
 import DocLinePrice from 'ui-shared/components/doc-import/DocLinePrice.vue'
 import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
-import { documentPrice, isStockDocument, readFromHint, scanWithoutTotal, shownWarnings, storedPrice } from 'ui-shared/composables/useDocImport'
+import { documentPrice, isStockDocument, readFromHint, scanWithoutTotal, shownWarnings, statedCosts, storedPrice } from 'ui-shared/composables/useDocImport'
 import { kindText, notComparedText, reconcileRefusedText, refusedText, warningText } from 'ui-shared/composables/docWarningText'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
 import { useAppStore } from '../store/app.store'
@@ -222,7 +227,7 @@ import { useAppStore } from '../store/app.store'
 const { t } = useI18n()
 const router = useRouter()
 const appStore = useAppStore()
-const { showError, showSuccess } = useSnackbar()
+const { showError, showSnackbar, showSuccess } = useSnackbar()
 
 const files = ref<File[]>([])
 const uploading = ref(false)
@@ -308,8 +313,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 // analyze/commit/reconcile are background jobs (the OCR sidecar draft can take ~50s, past the
 // proxy read timeout). Fire → poll the task until completed/failed → return its result.
-async function runJob(url: string): Promise<any> {
-  const { data: started } = await httpClient.post(url)
+async function runJob(url: string, body?: Record<string, unknown>): Promise<any> {
+  const { data: started } = await httpClient.post(url, body)
   const taskId = started.taskId
   if (!taskId) return started // (defensive) a synchronous result
   for (let i = 0; i < 90; i++) { // up to ~3 min
@@ -326,6 +331,7 @@ async function analyze(item: any) {
   try {
     const data = await runJob(`${appStore.orgUrl()}/files/${item.docFileId}/analyze`)
     item._analysis = data
+    item._takeStatedCosts = false
     item.status = 'analyzed'
     current.value = item
     analysisDialog.value = true
@@ -337,11 +343,14 @@ async function analyze(item: any) {
 async function commit(item: any) {
   item._busy = true
   try {
-    const data = await runJob(`${appStore.orgUrl()}/files/${item.docFileId}/commit`)
+    const data = await runJob(`${appStore.orgUrl()}/files/${item.docFileId}/commit`, item._takeStatedCosts ? { takeStatedCosts: true } : undefined)
     if (data && data.ok === false) { showError(refusedText(data, t) || t('common.operationFailed')); return }
     item.status = 'committed'
     analysisDialog.value = false
-    showSuccess(t('files.committed', { n: data.issuedNumber || data.number || data.id }))
+    const done = t('files.committed', { n: data.issuedNumber || data.number || data.id })
+    // #1602: booked, and to be seen: goods at a cost far from their average. It stays until it is closed.
+    if (data.warnings?.length) showSnackbar([done, ...data.warnings.map((w: string) => warningText(w, t))].join('\n'), 'warning', -1)
+    else showSuccess(done)
   } catch (e: any) {
     showError(e?.response?.data?.message || e?.message || t('common.operationFailed'))
   } finally { item._busy = false }

@@ -105,6 +105,57 @@ export const misfits = (l: PrintedLine): boolean =>
 export const misfitWarning = (text: string, l: PrintedLine): string =>
   `"${text}": quantity ${l.quantity} × price ${l.price} = ${Math.abs(l.quantity * l.price!).toFixed(2)} but the document prints ${l.value} — VERIFY before committing`
 
+// ── #1602: goods that come in of an article that has an average cost ──
+
+/** A cost as a sentence names it: to four decimals, a small one to six. */
+const said = (cost: number) => +cost.toFixed(cost < 0.01 ? 6 : 4)
+
+/** The review's sentence of a cost far from the average (`config/cost-jump`): said, not asked. The document stays selected. */
+export const costJumpWarning = (text: string, cost: number, average: number): string =>
+  `"${text}": the document's cost of ${said(cost)} is far from the average cost of ${said(average)} — it will move the average`
+
+/** The same in the import's answer, of goods it has booked. */
+export const costJumpBooked = (text: string, cost: number, average: number): string =>
+  `"${text}": booked at ${said(cost)}, far from the average cost of ${said(average)} it had`
+
+/** What a new version of a document in Files does to goods booked at the cost the version before it stated. */
+export const costTakenBackWarning = (text: string, quantity: number, was: number, is: number): string =>
+  `"${text}": ${quantity} booked at ${said(was)} go back, and come in at ${said(is)}, as this version states`
+
+/** Said beside it where the goods were sold on since, at an average that cost had moved: what is left cannot give it back. */
+export const averageOffWarning = (text: string): string =>
+  `"${text}": goods were sold since at the old cost — the average cost cannot be put right by this, check it`
+
+/** Why a document's cost does not move an average by itself. */
+export type KeptBecause =
+  | { why: 'free' }
+  | { why: 'foreign'; currency: string; base: string }
+  | { why: 'currency'; currency: string; cost: number }
+  | { why: 'vat' | 'figures' | 'export'; cost: number }
+
+function reasonOf(k: KeptBecause): string {
+  switch (k.why) {
+    case 'free': return 'the document prints a value of 0'
+    case 'foreign': return `the document's price is in ${k.currency}, not in ${k.base}`
+    case 'currency': return `it is not certain that the document's cost of ${said(k.cost)} is in ${k.currency}`
+    case 'vat': return `it is not certain that the document's cost of ${said(k.cost)} is without VAT`
+    case 'figures': return `the document's cost of ${said(k.cost)} does not follow from its price`
+    case 'export': return `the cost of ${said(k.cost)} is an export's, not a delivery document's`
+  }
+}
+export const averageKeptWarning = (text: string, average: number, because: KeptBecause): string =>
+  `"${text}": ${reasonOf(because)} — the average cost of ${said(average)} is kept`
+
+/** The sentence is of an average cost: to whom sees no costs it is told without its figures (`cost-view.ts`). */
+export const ofAverage = (warning: string): boolean => /^"[\s\S]+": .*\bthe average cost of \S+ (?:— it will move the average|is kept|it had)$/.test(warning)
+
+/** Such a sentence without a figure. */
+export const withoutAverage = (warning: string): string => warning
+  .replace(/^("[\s\S]+": )the document's cost of \S+ is far from the average cost of \S+ — it will move the average$/, "$1the document's cost is far from the article's average cost")
+  .replace(/^("[\s\S]+": )booked at \S+, far from the average cost of \S+ it had$/, "$1booked at a cost far from the article's average cost")
+  .replace(/^("[\s\S]+": \S+) booked at \S+ go back, and come in at \S+, as this version states$/, '$1 go back, and come in at the cost this version states')
+  .replace(/^("[\s\S]+": ).+ — the average cost of \S+ is kept$/, "$1the article's average cost is kept")
+
 const LEV = /(?<!\p{L})(?:лв|лева|bgn)(?!\p{L})/iu
 const EURO = /€|(?<!\p{L})(?:eur|euro|евро)(?!\p{L})/iu
 

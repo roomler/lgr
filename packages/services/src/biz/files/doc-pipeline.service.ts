@@ -275,6 +275,8 @@ function docSummary(doc: any, target: ImportTarget | null, a: any) {
     matched, total: perLine.length, unmatched: perLine.length - matched,
     warnings, duplicate, committed: alreadyCommitted, uncertain: !!a?.uncertain, error,
     lines, hasBlocking, arithmetic, readFrom: from, noTotal,
+    // #1602: lines whose stated cost is not certain and stands beside the average they keep: a person may take it.
+    statedCosts: mappedLines.filter(l => l?.statedCost > 0).length,
     // Booked, but from DIFFERENT bytes than the ones on disk now. Not a duplicate to shrug at — a
     // correction waiting to be applied, which only `reconcile` can do (commit would double-book).
     staleBooking: isStaleBooking(doc),
@@ -449,11 +451,11 @@ export async function analyzeDocFilesBatch(
 }
 
 /** The engine CommitItem for a DocFile's stored analysis. */
-function commitItemFor(doc: any, opts: { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean }) {
+function commitItemFor(doc: any, opts: { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean; takeStatedCosts?: boolean }) {
   const a: any = doc.analysis
   return {
     fileId: String(doc.fileId), mapped: a.mapped, extraMovements: a.extraMovements, uncertain: !!a.uncertain,
-    options: { convert: opts.convert ?? true, adjustStock: opts.adjustStock ?? true, createMissingProducts: true, allowDuplicate: opts.allowDuplicate ?? false },
+    options: { convert: opts.convert ?? true, adjustStock: opts.adjustStock ?? true, createMissingProducts: true, allowDuplicate: opts.allowDuplicate ?? false, takeStatedCosts: opts.takeStatedCosts ?? false },
   }
 }
 
@@ -497,7 +499,7 @@ function stampSuperseded(orgId: string, userId: string, doc: any, result: any) {
 
 /** Commit the stored analysis via the engine (book stock / issue doc), stamp the DocFile. */
 /** `by`: `commitDocuments`'. */
-export async function commitDocFile(orgId: string, by: string | ImportActor, docFileId: string, opts: { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean } = {}) {
+export async function commitDocFile(orgId: string, by: string | ImportActor, docFileId: string, opts: { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean; takeStatedCosts?: boolean } = {}) {
   const doc = await DocFile.findOne({ orgId, _id: docFileId })
   if (!doc) throw new Error('DocFile not found')
   const a: any = doc.analysis
@@ -543,7 +545,8 @@ export async function ocrDocFilesBatch(
  */
 export async function commitDocFilesBatch(
   orgId: string, by: string | ImportActor, docFileIds: string[],
-  opts: { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean } = {},
+  /** `takeStatedCosts`: the documents whose costs that are not certain a person took (#1602). */
+  opts: { convert?: boolean; adjustStock?: boolean; allowDuplicate?: boolean; takeStatedCosts?: string[] } = {},
   onProgress?: (done: number, total: number, label: string) => void,
 ) {
   const userId = userIdOf(by)
@@ -584,11 +587,11 @@ export async function commitDocFilesBatch(
         continue
       }
       if (!a?.mapped) { results.push({ docFileId: String(id), docNumber: doc.docNumber, ok: false, error: 'Analyze the document first' }); continue }
-      const [booked] = await commitDocuments(orgId, by, a.target, [commitItemFor(doc, opts)])
+      const [booked] = await commitDocuments(orgId, by, a.target, [commitItemFor(doc, { ...opts, takeStatedCosts: opts.takeStatedCosts?.includes(String(id)) })])
       if (booked?.ok) bulk.push(stampCommitted(orgId, userId, doc, booked))
       else if (booked?.duplicate) bulk.push(stampSuperseded(orgId, userId, doc, booked))
       const result = booked && typeof by !== 'string' ? duplicateResultFor(by, a.target, a.mapped, booked) : booked
-      results.push({ docFileId: String(id), docNumber: doc.docNumber, ok: !!result?.ok, duplicate: !!result?.duplicate, id: result?.id, number: result?.number, issuedNumber: result?.issuedNumber, stockSource: result?.stockSource, ...(result?.refused ? { code: result.code, refused: result.refused, reference: result.reference, capabilities: result.capabilities, guessed: result.guessed } : {}), error: result?.error })
+      results.push({ docFileId: String(id), docNumber: doc.docNumber, ok: !!result?.ok, duplicate: !!result?.duplicate, id: result?.id, number: result?.number, issuedNumber: result?.issuedNumber, stockSource: result?.stockSource, ...(result?.refused ? { code: result.code, refused: result.refused, reference: result.reference, capabilities: result.capabilities, guessed: result.guessed } : {}), error: result?.error, ...(result?.warnings?.length ? { warnings: result.warnings } : {}) })
     } catch (e: any) {
       results.push({ docFileId: String(id), docNumber: doc?.docNumber, ok: false, error: String(e?.message || e) })
     } finally {

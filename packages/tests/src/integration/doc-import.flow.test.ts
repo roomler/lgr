@@ -471,7 +471,7 @@ function stockDraft(overrides: any, lines: any[]): DraftResult {
 }
 
 describe('doc-import — stock movements', () => {
-  it('books a стокова разписка as a completed receipt and leaves avgCost untouched', async () => {
+  it('books a стокова разписка as a completed receipt, and its price moves avgCost by weight (#1602)', async () => {
     const org = await createTestOrg({ taxNumber: ORG_EIK } as any)
     const user = await createTestUser(org._id)
     const wh = await createTestWarehouse(org._id)
@@ -493,8 +493,8 @@ describe('doc-import — stock movements', () => {
     expect(mapped.type).toBe('receipt')
     expect(mapped.toWarehouseId).toBe(String(wh._id))
     expect(mapped.marker).toBe('stokrazp:3000619107')
-    // THE costing rule: an existing product keeps its avgCost, so confirming is cost-neutral.
-    expect(mapped.lines[0].unitCost).toBe(5)
+    // THE costing rule: what the document says the goods cost, as on a receipt entered by hand.
+    expect(mapped.lines[0].unitCost).toBe(8.24)
 
     const [res] = await commitDocuments(String(org._id), String(user._id), 'movement', [
       { fileId: 'f1', mapped, options: { adjustStock: true } },
@@ -507,7 +507,7 @@ describe('doc-import — stock movements', () => {
 
     const sl: any = await StockLevel.findOne({ orgId: org._id, productId: product._id, warehouseId: wh._id }).lean()
     expect(sl.quantity).toBe(14)
-    expect(sl.avgCost).toBeCloseTo(5, 4) // unchanged — the whole point of the rule
+    expect(sl.avgCost).toBeCloseTo((10 * 5 + 4 * 8.24) / 14, 4)
   })
 
   it('rescues a stokrazp whose landscape title is fragmented (СТОКОВА … РАЗПИСКА) via the filename kind hint', async () => {

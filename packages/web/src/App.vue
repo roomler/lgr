@@ -21,7 +21,7 @@
     :timeout="snackbar.timeout"
     location="top"
   >
-    {{ snackbar.message }}
+    <span style="white-space: pre-line">{{ snackbar.message }}</span>
     <template #actions>
       <v-btn variant="text" @click="hideSnackbar">{{ $t('common.close') }}</v-btn>
     </template>

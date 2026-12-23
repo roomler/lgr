@@ -12,13 +12,14 @@ import { grantOf } from '../access/evaluate.js'
 import { duplicateFor, tillFor } from './duplicate-view.js'
 import type { ImportActor } from './target-access.js'
 import { isMovementKind } from './detect.js'
+import { withoutAverage } from './line-cost.js'
 import type { ArithmeticMismatch } from './arithmetic.js'
 
 /**
  * The mapper's two sentences about a quantity (`map-movement.ts`), without the price and the value they quote. And a line
- * that would be booked at 0 (#1571): a role without costs is not asked whether it costs 0, its commit is refused.
+ * that would be booked at 0 (#1571), or far from the article's average (#1602): a role without costs is not asked whether it costs 0, its commit is refused.
  */
-const withoutAmounts = (warning: string): string => warning
+export const withoutAmounts = (warning: string): string => withoutAverage(warning)
   .replace(/ × price \S+ = \S+ but the document prints \S+/, ' does not give the value the document prints')
   .replace(/(did not reconcile with the printed value) \S+/, '$1')
   .replace('the document prints a value of 0 — it will', 'its cost is a person\'s to confirm — it will')
@@ -39,7 +40,7 @@ function withoutNewCost(p: any, grant: Grant) {
 
 function withoutLineCosts(line: any, grant: Grant) {
   if (!line || typeof line !== 'object') return line
-  const { printedPrice: _price, free: _free, ...rest } = redactMovementLine(grant, line) as Record<string, any>
+  const { printedPrice: _price, free: _free, statedCost: _stated, ...rest } = redactMovementLine(grant, line) as Record<string, any>
   return rest.productUpdate ? { ...rest, productUpdate: redactProduct(grant, rest.productUpdate) } : rest
 }
 
@@ -67,6 +68,10 @@ export function reviewFor<T extends Record<string, any>>(user: ImportActor, r: T
   const grant = grantOf(user)
   return seesCosts(grant) ? said : withoutStockFigures(said, grant, target)
 }
+
+/** What an import booked, as who reads it may read it: its warnings name costs (#1602). */
+export const bookedFor = <T extends { warnings?: string[] } | null | undefined>(user: ImportActor, r: T): T =>
+  !r?.warnings?.length || seesCosts(grantOf(user)) ? r : { ...r, warnings: r.warnings.map(withoutAmounts) }
 
 /** A review row, a stored analysis or an import's answer; anything but a stock document comes back as it is. */
 export function withoutStockFigures<T extends Record<string, any>>(r: T, grant: Grant = null, target: unknown = r?.target): T {
@@ -97,6 +102,7 @@ export function withoutStockFigures<T extends Record<string, any>>(r: T, grant: 
   }
   if (r.mapped) out.mapped = withoutCosts(r.mapped, grant)
   if (Array.isArray(r.extraMovements)) out.extraMovements = r.extraMovements.map((m: any) => withoutCosts(m, grant))
+  delete out.statedCosts
   // A price list's lines are kept beside the mapping, which then has none.
   if (Array.isArray(r.priceOnly)) out.priceOnly = r.priceOnly.map((l: any) => withoutLineCosts(l, grant))
   return out as T

@@ -272,6 +272,15 @@
                     <td :colspan="columns.length" class="pa-3">
                       <div class="doc-review">
                         <DocWarnings :doc="item.doc" />
+                        <v-checkbox
+                          v-if="statedCosts(item.doc)"
+                          v-model="takenCosts"
+                          :value="item.fileId"
+                          :label="$t('docImport.takeStatedCosts', { n: statedCosts(item.doc) })"
+                          density="compact"
+                          hide-details
+                          data-testid="take-stated-costs"
+                        />
                         <LineReview :doc="item.doc" @pick="openPicker" />
                       </div>
                     </td>
@@ -314,6 +323,8 @@
                     <td class="text-body-2">
                       <span v-if="r.ok && !r.error" class="text-success">{{ $t('docImport.ok') }}</span>
                       <span v-else class="text-error">{{ refusedText(r, t) }}</span>
+                      <!-- Booked, and to be seen: goods at a cost far from their average (#1602). -->
+                      <div v-for="(w, j) in r.warnings || []" :key="j" class="text-warning">{{ warningText(w, t) }}</div>
                     </td>
                   </tr>
                 </tbody>
@@ -372,8 +383,8 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { httpClient } from '../composables/useHttpClient'
-import { expandedDocs, markScans, needsReview, preselectedDocs, useDocImport, MAX_IMPORT_FILES, type AnalyzedDoc, type ImportTarget } from '../composables/useDocImport'
-import { refusedText } from '../composables/docWarningText'
+import { expandedDocs, markScans, needsReview, preselectedDocs, statedCosts, useDocImport, MAX_IMPORT_FILES, type AnalyzedDoc, type ImportTarget } from '../composables/useDocImport'
+import { refusedText, warningText } from '../composables/docWarningText'
 import ProductPickerDialog from './ProductPickerDialog.vue'
 import DocWarnings from './doc-import/DocImportWarnings.vue'
 import LineReview from './doc-import/DocImportLines.vue'
@@ -430,6 +441,8 @@ const orderOptions = ref<any[]>([])
 const loadingOrders = ref(false)
 const selectedIds = ref<string[]>([])
 const expanded = ref<string[]>([])
+/** The documents whose costs that are not certain the person takes (#1602). */
+const takenCosts = ref<string[]>([])
 const convertNow = ref(false)
 const adjustStock = ref(true)
 const createMissingProducts = ref(true)
@@ -587,6 +600,7 @@ async function doAnalyze() {
     // add up stay unchecked. That one, and a scan, open with their lines in sight (#1530).
     selectedIds.value = preselectedDocs(docs)
     expanded.value = expandedDocs(docs)
+    takenCosts.value = []
     setAllFields(true)
   } catch {
     step.value = 1
@@ -610,6 +624,7 @@ async function doCommit() {
           createMissingProducts: createMissingProducts.value,
           // Duplicates are unchecked by default; ticking one is an explicit "yes, again".
           allowDuplicate: !!d.duplicate,
+          ...(takenCosts.value.includes(d.fileId) ? { takeStatedCosts: true } : {}),
         },
       })),
     )
@@ -707,6 +722,7 @@ watch(() => props.modelValue, (open) => {
   files.value = []
   selectedIds.value = []
   expanded.value = []
+  takenCosts.value = []
   convertNow.value = false
   adjustStock.value = true
   lineMode.value = 'replace'
