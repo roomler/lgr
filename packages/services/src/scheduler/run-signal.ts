@@ -12,11 +12,14 @@
  *
  * ⚠ A job that writes down for good that a call failed (a refusal, a failed state, an attempt counted) asks
  * {@link callCut} first, or runs that part with {@link neverCut}: a call cut here says nothing of the other server.
+ * ⚠ And again after it read an answer's body with the error swallowed: a call is cut between the head and the body too,
+ * and a 200 with no body then reads as a refusal.
  */
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 export interface ScheduledRun {
-  readonly signal: AbortSignal
+  /** Aborted by the pause. A live one again when the pause ends, unless the run has lost a call ({@link cutOr}). */
+  signal: AbortSignal
   /** A call of this run was ended or not begun because of the signal, or the run left its rest: it comes again. */
   cut: boolean
 }
@@ -57,6 +60,11 @@ export function leaveTheRest(): boolean {
   return true
 }
 
+/** The signal a call that begins now runs under, for {@link cutOr} once it failed: the run's own may be a live one by then. */
+export function pauseSignal(): AbortSignal | undefined {
+  return runs.getStore()?.signal
+}
+
 /**
  * One outbound call, given the signal it runs under: `own` (its deadline), and the scheduled run's when it is part of
  * one. Outside a run it is `call(own)`, nothing else.
@@ -64,21 +72,26 @@ export function leaveTheRest(): boolean {
 export async function cuttableCall<T>(own: AbortSignal, call: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const run = runs.getStore()
   if (!run) return call(own)
-  if (run.signal.aborted) {
+  const paused = run.signal
+  if (paused.aborted) {
     run.cut = true
     throw new RunPausedError()
   }
   try {
-    return await call(AbortSignal.any([own, run.signal]))
+    return await call(AbortSignal.any([own, paused]))
   } catch (e) {
-    throw cutOr(own, e)
+    throw cutOr(own, paused, e)
   }
 }
 
-/** What a call under `own` failed with, `e`, or that the pause cut it. Its own deadline passed first: that is what it was. */
-export function cutOr(own: AbortSignal, e: unknown): unknown {
+/**
+ * What a call under `own` and `paused` failed with, `e`, or that the pause cut it. Its own deadline passed first: that is
+ * what it was. A run that lost a call begins no other, though the pause is over by now: it is made again, whole.
+ */
+export function cutOr(own: AbortSignal, paused: AbortSignal | undefined, e: unknown): unknown {
   const run = runs.getStore()
-  if (!run?.signal.aborted || own.aborted) return e
+  if (!run || !paused?.aborted || own.aborted) return e
   run.cut = true
+  run.signal = paused
   return new RunPausedError()
 }

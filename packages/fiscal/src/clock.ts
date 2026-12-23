@@ -84,9 +84,10 @@ export async function verifyClock(over: Partial<ClockDeps> = {}): Promise<ClockC
     try {
       const t0 = d.now()
       // The scheduled time sync asks here: its ask ends when the schedulers are paused (#1283), and comes again.
-      const res = await cuttableCall(AbortSignal.timeout(5000), signal => d.fetch(source.url, { signal, headers: { 'cache-control': 'no-cache' } }))
-      const t1 = d.now()
-      const remote = await source.read(res)
+      const { t1, remote } = await cuttableCall(AbortSignal.timeout(5000), async signal => {
+        const res = await d.fetch(source.url, { signal, headers: { 'cache-control': 'no-cache' } })
+        return { t1: d.now(), remote: await source.read(res) }
+      })
       if (remote === null) {
         failures.push(`${source.name}: no time in the answer`)
         continue

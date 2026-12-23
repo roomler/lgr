@@ -1,3 +1,4 @@
+import { callCut } from '../../scheduler/run-signal.js'
 import { fetchWithTimeout } from '../outbound-fetch.js'
 import { CLOUD_TOO_OLD, CLOUD_UNREACHABLE } from './outbox-invite.js'
 import type { NodeToken } from './outbox-worker.js'
@@ -84,5 +85,7 @@ export async function postRevoke(token: NodeToken, message: RevokeMessage, { fet
     // Not JSON (a router's 404, a proxy's 5xx): the status decides.
     return null
   })
+  // #1283: cut in the body, for a handover: not heard, whatever its status.
+  if (callCut()) return { verdict: 'unreachable', delay: 'backoff', reason: `${CLOUD_UNREACHABLE}: the answer of lgrai.app was not read to its end` }
   return revokeVerdict(res.status, body, res.statusText)
 }

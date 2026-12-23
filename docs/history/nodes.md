@@ -4005,5 +4005,10 @@ Z, the ask of a till's printer). `POST /drain/end` ends it. Nothing asks either 
   made again. Without a word of their own, five jobs would have written the cut down: a night's backup done with no copy
   off the server, a mail waiting out its backoff, a person's request refused, the joins backing off, a move failed for
   good. The first four ask `callCut`; a move's calls are never cut, and hold a drain.
+- A call is cut between the head of its answer and the body too. Each reader that swallows a body's error asks `callCut`
+  after it: a 200 with no body had ended an invitation as refused, and a mail's 409 as failed, for good.
+- A run that lost no call goes on after the pause with calls that go through; one that lost a call begins no other.
+- A night's backup made again replaces what its first try left on Google Drive, which keeps two files of one name side by
+  side (`pruneDriveGenerations`): after any failure, on global too. An archive's earlier artifacts stay.
 - A run of several items (backups, closes of till sessions, mails, devices' clocks) begins no further one in the pause.
 - An audit entry written after its answer is counted, by the drain and by every stop, global's pods too (#1584).

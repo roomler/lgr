@@ -24,7 +24,7 @@ import {
   dropboxAdapter, onedriveAdapter, GOOGLE_DRIVE_SCOPE,
 } from 'services/biz/cloud-storage.service'
 import {
-  pushBundleToDrive, pruneDriveGenerations, remoteArtifactName, driveEnabled, driveRootFolder,
+  DRIVE_SECTION, pushBundleToDrive, pruneDriveGenerations, remoteArtifactName, driveEnabled, driveRootFolder,
 } from 'services/biz/backup/backup-destinations.service'
 
 const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex')
@@ -378,7 +378,7 @@ describe('the drive destination (FR-13.57/13.59)', () => {
       (url, init) => {
         if (url.includes('storageQuota')) return json({ storageQuota: { limit: String(15e9), usage: '0' } })
         if (url.includes('/files?') && (!init.method || init.method === 'GET')) {
-          return json({ files: url.includes('mimeType') ? [{ id: 'folder-1' }] : existing })
+          return json({ files: url.includes('mimeType+%3D') ? [{ id: 'folder-1' }] : existing })
         }
         if (url.includes('uploadType=resumable') && init.method === 'POST') {
           return new Response('', { status: 200, headers: { location: 'https://upload/s' } })
@@ -536,6 +536,33 @@ describe('the drive destination (FR-13.57/13.59)', () => {
     ]
     expect(await pruneDriveGenerations({ accessToken: 'at', refreshToken: 'rt' }, 'folder', 0)).toBe(0)
     expect(deleted).toHaveLength(0)
+  })
+
+  /** The night's artifact twice in the folder, `file-1` being the one this push made, with two older nights. */
+  const NIGHT = 'lgr-regal-pz-full-2026-09-09.ndjson.zst.sealed'
+  const remote = (id: string, name: string, at: string) => ({ id, name, mimeType: 'application/octet-stream', modifiedTime: `2026-09-10T${at}Z` })
+  const madeTwice = [
+    remote('file-1', NIGHT, '02:10:00'), remote('first-try', NIGHT, '02:00:00'),
+    remote('night-08', NIGHT.replace('09-09', '09-08'), '01:00:00'), remote('night-07', NIGHT.replace('09-09', '09-07'), '00:00:00'),
+  ]
+  const deletedIds = () => calls.filter(c => c.init.method === 'DELETE').map(c => c.url.split('/').pop())
+
+  it('a night made again replaces what its first try left, and pushes no older night out for it', async () => {
+    driveHappyPath([], madeTwice)
+    expect(await push()).toMatchObject({ status: 'reached', prunedCount: 2 })
+    expect(deletedIds().sort()).toEqual(['first-try', 'night-07'])
+  })
+
+  it('of two tries at once only the older goes, whichever looks: never both', async () => {
+    driveHappyPath([], [{ ...madeTwice[0]!, id: 'later-try', modifiedTime: '2026-09-10T02:20:00Z' }, ...madeTwice.slice(0, 1), ...madeTwice.slice(2, 3)])
+    await push()
+    expect(deletedIds()).toEqual([])
+  })
+
+  it('a fiscal year archived again keeps its earlier artifacts: they are counted, as ever', async () => {
+    driveHappyPath([], madeTwice.slice(0, 2))
+    await pushBundleToDrive({ orgId: 'o1', manifest, absolutePath: bundlePath, filename: NIGHT.replace('.sealed', ''), sha256: 'abc', keep: 2, section: DRIVE_SECTION.archive })
+    expect(deletedIds()).toEqual([])
   })
 
   it('puts the bundle under ONE owned root — LGR/Backups/<org>/<kind>, never Drive root', async () => {

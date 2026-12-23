@@ -560,6 +560,8 @@ async function callCloud(token: NodeToken, path: string, init: RequestInit, fetc
       // Not JSON (a router's 404, a proxy's 5xx): the status decides.
       return null
     })
+    // #1283: cut in the body, for a handover: no answer, whatever its status (`stopped`).
+    if (callCut()) return null
     return { status: res.status, body }
   } catch (e: any) {
     logger.warn({ err: String(e?.message ?? e) }, 'Joins: lgrai.app could not be reached this round')

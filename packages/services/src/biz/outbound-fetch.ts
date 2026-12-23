@@ -19,7 +19,7 @@
  * so a new outbound call cannot quietly skip this.
  */
 
-import { cutOr, cuttableCall } from '../scheduler/run-signal.js'
+import { cutOr, cuttableCall, pauseSignal } from '../scheduler/run-signal.js'
 
 export class OutboundTimeoutError extends Error {
   constructor(public host: string, public timeoutMs: number) {
@@ -53,6 +53,7 @@ export async function fetchWithTimeout(
   // A caller that never reads the body must not keep the process alive for the deadline.
   ;(timer as any).unref?.()
   const signal = init.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal
+  const paused = pauseSignal()
   try {
     const res = await cuttableCall(signal, s => fetchImpl(input, { ...init, signal: s }))
     if (until === 'headers') clearTimeout(timer)
@@ -61,7 +62,7 @@ export async function fetchWithTimeout(
       const lift = () => clearTimeout(timer)
       for (const m of ['json', 'text', 'arrayBuffer', 'blob', 'formData'] as const) {
         const orig = (res as any)[m]?.bind(res)
-        if (orig) (res as any)[m] = () => orig().catch((e: unknown) => { throw cutOr(signal, e) }).finally(lift)
+        if (orig) (res as any)[m] = () => orig().catch((e: unknown) => { throw cutOr(signal, paused, e) }).finally(lift)
       }
     }
     return res

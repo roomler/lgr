@@ -116,6 +116,12 @@ async function retryLater(item: any, now: Date, delayMs: number, error: string):
   )
 }
 
+/** #1283: its answer was cut in the body, for a handover: whatever its status, it was not heard. Each item leaves once. */
+async function againAtOnce(item: any, now: Date): Promise<'retry'> {
+  await retryLater(item, now, 0, `${CLOUD_UNREACHABLE}: the answer of lgrai.app was not read to its end: this server pauses its scheduled work`)
+  return 'retry'
+}
+
 export type DrainOutcome = 'sent' | 'failed' | 'retry' | 'idle' | 'no_token'
 
 /** Take an item to send: `sending` under a lease, one attempt more. */
@@ -155,6 +161,7 @@ export async function drainOne(now = new Date(), fetchImpl: typeof fetch = fetch
     return 'retry'
   }
   const body: any = await res.json().catch(() => ({}))
+  if (callCut()) return againAtOnce(item, now)
   const why = `${body?.code ?? res.status}: ${body?.message ?? res.statusText}`
   if (res.ok && body?.state === 'sent') {
     await settle(item, 'sent', now)
@@ -216,6 +223,7 @@ async function deliverInvite(item: any, token: NodeToken, now: Date, fetchImpl: 
     // Not JSON (a router's 404, a proxy's 5xx): the status decides.
     return null
   })
+  if (callCut()) return againAtOnce(item, now)
   const v = inviteVerdict(res.status, answer, res.statusText)
   if (v.verdict === 'sent') {
     await settle(item, 'sent', now, undefined, 'sending', v.answer)

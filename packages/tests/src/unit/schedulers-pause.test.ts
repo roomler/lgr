@@ -5,7 +5,7 @@
  *
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,6 +13,10 @@ import { forgetClockVerification, verifyClock } from 'fiscal/clock'
 import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
 import { syncAllFiscalDevices } from 'fiscal/time-sync.service'
 import { countWork, workInFlight } from 'services/background/work-in-flight'
+import * as shadow from 'services/biz/accounting-books/shadow-nightly.service'
+import * as backup from 'services/biz/backup/backup-runner.service'
+import * as digest from 'services/biz/digest/digest-runner.service'
+import * as numbers from 'services/biz/invoice-number-check.service'
 import { fetchWithTimeout } from 'services/biz/outbound-fetch'
 import { RunPausedError, asRun, leaveTheRest, neverCut } from 'services/scheduler/run-signal'
 import {
@@ -22,6 +26,7 @@ import {
 import { atWork } from '../../../api/src/front/at-work'
 import { startControlSocket } from '../../../api/src/front/control-socket'
 import { waitForWork } from '../../../api/src/front/graceful-stop'
+import { scheduledJobs } from '../../../api/src/scheduled-jobs'
 import { captureRejection } from '../helpers/capture-rejection'
 
 /** Takes a connection and never answers. */
@@ -104,7 +109,46 @@ describe('a run that is due in the pause', () => {
   })
 })
 
+test('the four jobs that ask for their hour are asked it of the moment they were due, not of the clock', async () => {
+  const due = new Date('2026-01-05T23:59:58Z')
+  const jobs = await scheduledJobs()
+  const wired = [
+    ['daily-digest', digest, 'digestTick', (d: Date) => [d]],
+    ['backup', backup, 'backupTick', (d: Date) => [d]],
+    ['shadow-sales', shadow, 'shadowNightlyTick', (d: Date) => [{ now: d }]],
+    ['invoice-number-check', numbers, 'invoiceNumberCheckTick', (d: Date) => [{ now: d }]],
+  ] as const
+  for (const [name, module, tick, args] of wired) {
+    const spy = spyOn(module as Record<string, any>, tick).mockImplementation(async () => undefined)
+    try {
+      const def = jobs.find(j => j.name === name)!
+      await def.load!()
+      await def.tick(due)
+      expect({ name, calls: spy.mock.calls }).toEqual({ name, calls: [args(due)] as any })
+    } finally {
+      spy.mockRestore()
+    }
+  }
+})
+
 describe('no pause outlives the supervisor that asked for it', () => {
+  test('a PC that slept in the pause: its ticks come before the pause\'s own timer, and nothing is made twice at once', async () => {
+    let atOnce = 0
+    let most = 0
+    let backups = 0
+    await startSchedulers([{
+      name: 'backup', where: 'every-pod', intervalMs: 200,
+      tick: async () => { backups++; most = Math.max(most, ++atOnce); await Bun.sleep(100); atOnce-- },
+    }])
+    pauseSchedulers()
+    await Bun.sleep(300)
+    expect(backups).toBe(0)
+    // Nothing of this process moves, and its clock goes on.
+    Bun.sleepSync(PAUSE_LEASE_MS)
+    await until('it was made', () => backups > 0)
+    expect({ most, paused: schedulersPaused() }).toEqual({ most: 1, paused: false })
+  }, 40_000)
+
   test('its own timer ends it, and what was due runs', async () => {
     let made = 0
     const j = job('digest', async () => { made++ })
@@ -203,6 +247,17 @@ describe('a run at work when the pause comes', () => {
     expect(j.h.cutShort).toBe(1)
   })
 
+  test('and so does the reading of the last source\'s answer', async () => {
+    const source = { name: 'halfway', url: `http://127.0.0.1:${halfway.port}/`, precisionMs: 1, read: async (res: Response) => Number(await res.text()) }
+    const j = job('fiscal-time-sync', () => verifyClock({ sources: [source] }))
+    const run = j.tick()
+    await Bun.sleep(100)
+    pauseSchedulers()
+    await run
+    forgetClockVerification()
+    expect(j.h.cutShort).toBe(1)
+  })
+
   test('the time sync asks no device in the pause', async () => {
     const asked: string[] = []
     const source = { name: 'x', url: 'http://x.test/', precisionMs: 1, read: async () => Date.now() }
@@ -229,6 +284,44 @@ describe('a run at work when the pause comes', () => {
     await run
     // Nor is a run that called nobody: it ended as ever, and is not made again.
     expect({ failures: j.h.failures, again: resumeSchedulers() }).toEqual({ failures: 0, again: 0 })
+  })
+
+  test('one that lost no call goes on after a pause that was called off: its calls go through, and it is made once', async () => {
+    let free!: () => void
+    const got: unknown[] = []
+    const j = job('replication', async () => {
+      await new Promise<void>(r => { free = r })
+      got.push(leaveTheRest())
+      got.push(await fetchWithTimeout('http://x.test/', {}, { timeoutMs: 1_000, fetchImpl: async (_u, i) => new Response(String(i!.signal!.aborted)) }).then(r => r.text()))
+      await fetchWithTimeout(SILENT, {}, { timeoutMs: 60_000 }).catch(() => { got.push('cut') })
+    })
+    const run = j.tick()
+    pauseSchedulers()
+    resumeSchedulers()
+    free()
+    await until('its call waits', () => got.length === 2)
+    expect({ got, runs: j.h.runs, cutShort: j.h.cutShort }).toEqual({ got: [false, 'false'], runs: 1, cutShort: undefined })
+    // And the next pause ends its calls as the first would have.
+    pauseSchedulers()
+    await run
+    expect({ last: got[2], cutShort: j.h.cutShort }).toEqual({ last: 'cut', cutShort: 1 })
+  })
+
+  test('one whose call was cut begins no other, though the pause is over before it hears of it, and is made again', async () => {
+    let n = 0
+    let begun = 0
+    const j = job('outbox', async () => {
+      if (++n > 1) return
+      await fetchWithTimeout(SILENT, {}, { timeoutMs: 60_000 }).catch(() => { /* swallowed, as many jobs do */ })
+      await fetchWithTimeout('http://x.test/', {}, { timeoutMs: 1_000, fetchImpl: async () => { begun++; return new Response('') } }).catch(() => { /* as above */ })
+    })
+    const run = j.tick()
+    await Bun.sleep(50)
+    pauseSchedulers()
+    resumeSchedulers()
+    await run
+    await settled()
+    expect({ n, begun, cutShort: j.h.cutShort }).toEqual({ n: 2, begun: 0, cutShort: 1 })
   })
 
   test('one that ends after the pause is made again then, not lost', async () => {
@@ -266,6 +359,18 @@ describe('what a timer begins by itself (an owed Z)', () => {
     begin('d1')
     expect(begun).toEqual(['d1', 'd2', 'd1'])
     await until('it ended', () => workInFlight().length === 0)
+  })
+
+  test('a timer that comes after a sleep, and so ends the pause itself, begins what it held back once', async () => {
+    const begun: string[] = []
+    const begin = (device: string) => beginByItself('owed-z', device, async () => { begun.push(device) })
+    pauseSchedulers()
+    begin('d1')
+    ahead += PAUSE_LEASE_MS
+    begin('d1')
+    expect(begun).toEqual(['d1'])
+    begin('d1')
+    expect(begun).toEqual(['d1', 'd1'])
   })
 
   test('nothing begins once the stop has halted the schedulers, neither at the end of a pause', async () => {

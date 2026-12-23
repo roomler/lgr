@@ -88,7 +88,8 @@ A person and their memberships (multi-org sign-in), each browser tab keeping its
 - ⚠ **A timer that begins work by itself goes through `scheduler/registry.ts#beginByItself`**, or it begins in a
   handover's pause (`POST /drain`), or after the stop.
 - ⚠ **A scheduled job that writes down for good that a call failed asks `scheduler/run-signal.ts#callCut` first**, or
-  runs that part with `neverCut`: the pause ends a run's network calls, and that says nothing of the other server.
+  runs that part with `neverCut`: the pause ends a run's network calls, and that says nothing of the other server. It asks
+  again after a body read whose error it swallows: a 200 cut in its body reads as an empty answer.
 - **Schedulers start independently** (FR-20.23): `unified.ts` hands them to
   `services/scheduler/registry.ts#startSchedulers`, each in its own `try`, each tick caught, each with a
   health record (`schedulerHealth()`). ⚠ They used to share one `try { } catch { }`, so a failed NTP check

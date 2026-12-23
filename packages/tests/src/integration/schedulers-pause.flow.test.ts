@@ -20,6 +20,7 @@ import { generateBackupKeyPair } from 'services/biz/backup/backup-crypto'
 import { backupTick } from 'services/biz/backup/backup-runner.service'
 import { forgetJoinRound, memberJoinsTick } from 'services/biz/identity/member-join-take.service'
 import { moveWorkerTick } from 'services/biz/move/move-worker.service'
+import { linkAlarmsTick, lastSelfAnswer } from 'services/biz/home/series-lock.service'
 import { oldCopyTick } from 'services/biz/move/old-copy-removal.service'
 import { outboxTick } from 'services/biz/relay/outbox-worker'
 import { asRun, type ScheduledRun } from 'services/scheduler/run-signal'
@@ -33,7 +34,7 @@ setDefaultTimeout(60_000)
 const NODE_ID = 'master-schedulerspause01'
 const saved = {
   role: config.node.role, id: config.node.id, tokenFile: config.outbox.tokenFile, uploads: config.upload.dir,
-  s3: { ...config.backup.s3 }, key: config.backup.encryptionPublicKey, fetch: globalThis.fetch,
+  s3: { ...config.backup.s3 }, drive: { ...config.backup.googleDrive }, key: config.backup.encryptionPublicKey, fetch: globalThis.fetch,
 }
 let tmp: string
 beforeAll(async () => {
@@ -52,6 +53,7 @@ afterEach(async () => {
   Object.assign(config.node, { role: saved.role, id: saved.id })
   Object.assign(config.outbox, { tokenFile: saved.tokenFile })
   Object.assign(config.backup.s3, saved.s3)
+  Object.assign(config.backup.googleDrive, saved.drive)
   config.backup.encryptionPublicKey = saved.key
   forgetAllHomes()
   await clearCollections()
@@ -82,6 +84,58 @@ function pausedAtFirstCall() {
     return new Promise<Response>((_, reject) => init.signal!.addEventListener('abort', () => reject(init.signal!.reason)))
   }) as unknown as typeof fetch
   return { run, stop, asked, waits }
+}
+
+/**
+ * A run whose call a pause ends between the head of its answer and the body: a real host sends `status` and one byte, no
+ * more. `path`: the call it is; every other answers `{}`.
+ */
+function pausedInTheBody(status: number, path: string) {
+  const stop = new AbortController()
+  const run: ScheduledRun = { signal: stop.signal, cut: false }
+  const asked: string[] = []
+  const host = Bun.serve({
+    hostname: '127.0.0.1', port: 0, idleTimeout: 0,
+    fetch: () => new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('{')) } }), { status, headers: { 'content-type': 'application/json' } }),
+  })
+  hosts.push(host)
+  const half = (async (url: string | URL, init: RequestInit) => {
+    const at = new URL(String(url)).pathname
+    asked.push(at)
+    if (at !== path) return Response.json({})
+    const res = await saved.fetch(`http://127.0.0.1:${host.port}${at}`, init)
+    setTimeout(() => stop.abort(new Error('paused')), 20)
+    return res
+  }) as unknown as typeof fetch
+  return { run, asked, half }
+}
+const hosts: Array<{ stop: (now: boolean) => unknown }> = []
+afterEach(() => { for (const h of hosts.splice(0)) h.stop(true) })
+
+/** A Google Drive with nothing but the folders and files this server put there. */
+function fakeDrive(files: Array<{ id: string; name: string; modifiedTime: string }>) {
+  let n = 0
+  const opened = new Map<string, string>()
+  return async (url: string, init: RequestInit = {}): Promise<Response> => {
+    const u = new URL(url)
+    if (u.host === 'oauth2.googleapis.com') return Response.json({ access_token: 'at', expires_in: 3600 })
+    if (u.searchParams.has('uploadType')) {
+      const session = `https://upload.googleapis.com/session/${++n}`
+      opened.set(session, JSON.parse(String(init.body)).name)
+      return new Response('', { headers: { location: session } })
+    }
+    if (opened.has(url)) {
+      const file = { id: `f${n}`, name: opened.get(url)!, modifiedTime: new Date(Date.now() + n * 1000).toISOString() }
+      files.push(file)
+      return Response.json(file)
+    }
+    if (init.method === 'DELETE') {
+      files.splice(files.findIndex(f => f.id === u.pathname.split('/').pop()), 1)
+      return new Response(null, { status: 204 })
+    }
+    if (u.pathname.endsWith('/about')) return Response.json({ storageQuota: {} })
+    return Response.json({ files: u.searchParams.get('q')!.includes('mimeType') ? [{ id: 'folder' }] : files })
+  }
 }
 
 describe('a call cut for a handover is not written down as a failure', () => {
@@ -128,6 +182,91 @@ describe('a call cut for a handover is not written down as a failure', () => {
     }
   })
 
+  it('a night cut after its copy reached Google Drive leaves one file there, and every older night', async () => {
+    const org = await createTestOrg()
+    await Org.updateOne({ _id: org._id }, { $set: { 'settings.timezone': 'UTC', 'settings.backup': { enabled: true, hour: 0 } } }).exec()
+    const slug = ((await Org.findById(org._id).lean()) as any).slug
+    const older = [1, 2].map(d => ({ id: `older${d}`, name: `lgr-${slug}-full-2026-01-0${d}.ndjson.zst.sealed`, modifiedTime: `2026-01-0${d}T03:00:00Z` }))
+    const files = [...older]
+    const drive = fakeDrive(files)
+    let answers = false
+    let puts = 0
+    globalThis.fetch = (async (url: string | URL, init: RequestInit = {}) => {
+      if (!String(url).startsWith('https://s3.test')) return drive(String(url), init)
+      puts++
+      if (answers) return new Response('')
+      return new Promise<Response>((_, reject) => init.signal!.addEventListener('abort', () => reject(init.signal!.reason)))
+    }) as unknown as typeof fetch
+    Object.assign(config.backup.s3, {
+      endpoint: 'https://s3.test', region: 'x', bucket: 'b', accessKeyId: 'a', secretAccessKey: 's', forcePathStyle: true, prefix: 'lgr', scope: 'all', keep: 0, objectLockMode: '',
+    })
+    Object.assign(config.backup.googleDrive, { refreshToken: 'rt', clientId: 'c', clientSecret: 's', folderName: 'LGR', keep: 3 })
+    config.backup.encryptionPublicKey = generateBackupKeyPair().publicKey
+    const def = { name: 'backup', where: 'every-pod' as const, intervalMs: 600_000, tick: (due: Date) => backupTick(due) }
+    const h = newSchedulerHealth(def)
+    const run = runTick(def, h, new Date())
+    await until('the second upload waits', () => puts === 1)
+    expect(files.length).toBe(3)
+    pauseSchedulers()
+    await run
+    answers = true
+    resumeSchedulers()
+    await until('it was made again', () => runningTicks().length === 0)
+    expect(h).toMatchObject({ runs: 2, cutShort: 1 })
+    expect((await BackupRun.findOne({}).lean() as any).status).toBe('completed')
+    expect({ older: files.filter(f => f.id.startsWith('older')).length, tonight: files.filter(f => !f.id.startsWith('older')).map(f => f.id) }).toEqual({ older: 2, tonight: ['f2'] })
+  })
+
+  /** Two items of the kind, due, on their sixth attempt: their backoff is half an hour. */
+  const twoItems = async (kind: 'mail' | 'invite' | 'revoke') => {
+    const org = await createTestOrg()
+    linkedMaster()
+    const now = new Date()
+    const item = (id: string, at: number) => {
+      const due = new Date(now.getTime() + at)
+      const row = { _id: id, orgId: org._id, kind, state: 'queued', attempts: 5, nextAt: due, payload: { to: 'a@b.test', subject: 's', html: 'h' }, createdAt: now, updatedAt: now }
+      if (kind !== 'revoke') return row
+      return { ...row, kind: 'invite', state: 'withdrawn', withdrawnAt: now, revoke: { state: 'owed', attempts: 5, nextAt: due, byIid: new mongoose.Types.ObjectId().toHexString() } }
+    }
+    await Outbox.collection.insertMany([item('i1', -2000), item('i2', -1000)] as any)
+  }
+  const itemsNow = async () => ((await Outbox.find({}).sort({ _id: 1 }).lean()) as any[]).map(r => {
+    const at = r.revoke ?? r
+    return { state: at.state, attempts: at.attempts, due: at.nextAt.getTime() <= Date.now() }
+  })
+  const RELAY = { mail: '/api/node/v1/relay/mail', invite: '/api/node/v1/relay/invites', revoke: '/api/node/v1/relay/invites/revoke' }
+
+  for (const [kind, status] of [['mail', 200], ['mail', 409], ['mail', 429], ['invite', 200], ['invite', 409], ['revoke', 200]] as const) {
+    it(`${kind}: cut between the head of a ${status} and its body, it is due again at once, and the one after it was not touched`, async () => {
+      await twoItems(kind)
+      const { run, asked, half } = pausedInTheBody(status, RELAY[kind])
+      globalThis.fetch = half
+      await asRun(run, () => outboxTick())
+      const state = kind === 'revoke' ? 'owed' : 'queued'
+      expect({ asked, items: await itemsNow(), cut: run.cut }).toEqual({ asked: [RELAY[kind]], items: [{ state, attempts: 6, due: true }, { state, attempts: 5, due: true }], cut: true })
+    })
+  }
+
+  for (const kind of ['invite', 'revoke'] as const) {
+    it(`${kind}: cut before any answer, the same`, async () => {
+      await twoItems(kind)
+      const { run, asked, waits } = pausedAtFirstCall()
+      globalThis.fetch = waits
+      await asRun(run, () => outboxTick())
+      const state = kind === 'revoke' ? 'owed' : 'queued'
+      expect({ asked, items: await itemsNow() }).toEqual({ asked: [RELAY[kind]], items: [{ state, attempts: 6, due: true }, { state, attempts: 5, due: true }] })
+    })
+  }
+
+  it('what lgrai.app says of this server, cut in its body, is not taken for an answer that says nothing', async () => {
+    linkedMaster()
+    await linkAlarmsTick((async () => Response.json({ mirrors: [] })) as unknown as typeof fetch)
+    const before = lastSelfAnswer()
+    const { run, half } = pausedInTheBody(200, '/api/node/v1/self')
+    expect(await asRun(run, () => linkAlarmsTick(half))).toBe(0)
+    expect({ body: lastSelfAnswer()!.body, same: lastSelfAnswer() === before, cut: run.cut }).toEqual({ body: { mirrors: [] }, same: true, cut: true })
+  })
+
   it('a mail is due again at once, and the mails after it were not touched', async () => {
     const org = await createTestOrg()
     linkedMaster()
@@ -168,6 +307,15 @@ describe('a call cut for a handover is not written down as a failure', () => {
     let again = 0
     await memberJoinsTick(new Date(), (async () => { again++; return Response.json({ items: [] }) }) as unknown as typeof fetch)
     expect(again).toBe(1)
+    forgetJoinRound()
+  })
+
+  it('nor when it is cut in the body of an answer', async () => {
+    linkedMaster()
+    forgetJoinRound()
+    const { run, half } = pausedInTheBody(503, '/api/node/v1/member-joins')
+    expect(await asRun(run, () => memberJoinsTick(new Date(), half))).toBe('unreachable')
+    expect(await memberJoinsTick(new Date(), (async () => Response.json({ items: [] })) as unknown as typeof fetch)).toBe('nothing')
     forgetJoinRound()
   })
 

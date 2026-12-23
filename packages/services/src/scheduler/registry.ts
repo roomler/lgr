@@ -61,7 +61,7 @@ export interface SchedulerHealth {
 const health = new Map<string, SchedulerHealth>()
 const timers: ReturnType<typeof setInterval>[] = []
 /** The jobs in mid-run here: when each began, on a clock that never moves back, and the word that ends its network calls. */
-const running = new Map<string, { began: number; stop: AbortController }>()
+const running = new Map<string, { began: number; run: ScheduledRun; stop: AbortController }>()
 /** The graceful stop has halted them: nothing begins any more, a run a pause put off neither. */
 let halted = false
 /** The `one` jobs whose lease this process took at its last tick: what its graceful stop gives back. */
@@ -176,7 +176,8 @@ const heldBack = new Map<string, () => void>()
  * #1283 (FR-20 B52): no scheduled run begins from now on, nor what a timer of the API begins by itself, until
  * {@link resumeSchedulers}, or until `PAUSE_LEASE_MS` pass with no further call. The network calls of the runs at work
  * end (`run-signal.ts`); their writes and their devices do not see it. Requests, bookings and the tasks a person started
- * go on. Every run that was due meanwhile, or that was cut short, is made once after it. Answers for how long it holds.
+ * go on. Every run that was due meanwhile, or that was cut short, is made once after it; one at work that lost no call goes
+ * on as if there had been no pause. Answers for how long it holds.
  */
 export function pauseSchedulers(): number {
   const now = performance.now()
@@ -214,6 +215,11 @@ export function resumeSchedulers(): number {
   owed.clear()
   heldBack.clear()
   if (halted) return 0
+  for (const r of running.values()) {
+    if (r.run.cut || !r.stop.signal.aborted) continue
+    r.stop = new AbortController()
+    r.run.signal = r.stop.signal
+  }
   logger.info({ runs: runs.map(r => r.def.name), timers: begins.length }, 'Schedulers go on')
   for (const r of runs) void runTick(r.def, r.h, r.due)
   for (const begin of begins) begin()
@@ -232,10 +238,14 @@ function owe(def: SchedulerDef, h: SchedulerHealth, due: Date): void {
  */
 export function beginByItself(name: string, key: string, run: () => Promise<unknown>): void {
   if (halted) return
+  const id = `${name} ${key}`
+  const wasHeld = heldBack.has(id)
   if (schedulersPaused()) {
-    heldBack.set(`${name} ${key}`, () => beginByItself(name, key, run))
+    heldBack.set(id, () => beginByItself(name, key, run))
     return
   }
+  // That very look ended the pause, and began it.
+  if (wasHeld) return
   countWork('timer', name, run).catch((e: unknown) => logger.warn({ timer: name, error: String((e as Error)?.message ?? e) }, 'What a timer began failed'))
 }
 
@@ -244,19 +254,21 @@ export function beginByItself(name: string, key: string, run: () => Promise<unkn
  * interval used to overlap itself), and for a `one` job only under its lease. Exported for the registry's tests.
  */
 export async function runTick(def: SchedulerDef, h: SchedulerHealth, due = new Date()): Promise<void> {
+  // ⚠ Asked first: this look may end a pause whose lease is over (a PC that slept), and begin this very job's owed run.
+  const paused = schedulersPaused()
   if (running.has(def.name)) {
     h.skippedOverlap++
     logger.info({ scheduler: def.name }, 'Scheduler tick skipped: the previous one is still running')
     return
   }
-  if (schedulersPaused()) {
+  if (paused) {
     h.putOff = (h.putOff ?? 0) + 1
     owe(def, h, due)
     return
   }
   const stop = new AbortController()
   const run: ScheduledRun = { signal: stop.signal, cut: false }
-  running.set(def.name, { began: performance.now(), stop })
+  running.set(def.name, { began: performance.now(), run, stop })
   try {
     if (def.where === 'one') {
       let held: boolean

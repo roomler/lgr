@@ -318,7 +318,7 @@ export async function pushBundleToDrive(opts: PushOptions): Promise<BackupDestin
       if (sha256(back) !== sealedSha) {
         // ⚠ Do NOT delete the bad remote copy. It is evidence, and a second upload can be
         // attempted alongside it; silently removing the only trace of a corruption is how a
-        // storage-side fault stays invisible.
+        // storage-side fault stays invisible. (The same night made again and uploaded whole replaces it.)
         return {
           name: 'google_drive',
           status: 'failed',
@@ -335,7 +335,9 @@ export async function pushBundleToDrive(opts: PushOptions): Promise<BackupDestin
     }
 
     // ── 6. Retention, last ───────────────────────────────────────────────────
-    const prunedCount = await pruneDriveGenerations(tokens, folderId, opts.keep ?? gd.keep)
+    // An archive's earlier artifacts of the same year are kept: only a night is replaced.
+    const night = (opts.section || DRIVE_SECTION.backups) === DRIVE_SECTION.backups ? uploaded.id : undefined
+    const prunedCount = await pruneDriveGenerations(tokens, folderId, opts.keep ?? gd.keep, night)
 
     logger.info(
       { orgId: opts.orgId, file: remoteName, bytes: sealed.length, verified, prunedCount },
@@ -373,14 +375,23 @@ export async function pushBundleToDrive(opts: PushOptions): Promise<BackupDestin
  * ⚠ Counted, never aged. `keep` is floored at 1 so a misconfigured `0` cannot empty the
  * folder, and a pruning failure is logged rather than thrown: retention is housekeeping, and
  * failing a completed upload over it would be the tail wagging the dog.
+ *
+ * ⚠ `night`: the file just uploaded, of a backup. Drive keeps two files of one name side by side, so a night made again
+ * (cut for a handover, #1283, or tried again after any other failure) left one more each time, and each pushed an older
+ * night out. What an earlier try left of that night goes, and nights are counted, not files. Only one Drive dates before
+ * `night` goes: of two tries at once, each looking, the later always stays.
  */
-export async function pruneDriveGenerations(tokens: CloudTokens, folderId: string, keep: number): Promise<number> {
+export async function pruneDriveGenerations(tokens: CloudTokens, folderId: string, keep: number, night?: string): Promise<number> {
   try {
     const files = (await googleDriveAdapter.listFiles(tokens, folderId))
       .filter(f => f.mimeType !== 'application/vnd.google-apps.folder')
       .sort((a, b) => (a.name < b.name ? 1 : a.name > b.name ? -1 : 0))
 
-    const victims = files.slice(Math.max(keep, 1))
+    const tonight = files.find(f => night !== undefined && f.id === night)
+    const nights = new Set([...new Set(files.map(f => f.name))].slice(0, Math.max(keep, 1)))
+    const victims = tonight
+      ? files.filter(f => !nights.has(f.name) || (f.name === tonight.name && f.modifiedAt < tonight.modifiedAt))
+      : files.slice(Math.max(keep, 1))
     let removed = 0
     for (const v of victims) {
       try {
