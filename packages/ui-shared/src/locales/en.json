@@ -5172,7 +5172,7 @@
       "superseded": "replaced",
       "error": "error"
     },
-    "refusedGuess": "Your company was not found in its text, so whether it is a purchase or a sale is a guess: check the document.",
+    "refusedGuess": "We did not find your company in the text, so it is not certain whether this is a purchase or a sale. Check the document.",
     "refused": {
       "sales_invoice": "a sales document, which your role may not import",
       "cash_sale": "a cash sale, which your role may not import",
@@ -5215,10 +5215,10 @@
       "tillOverlap": "All {n} lines of this invoice ({quantity} units) were already sold through the till that day. If it is the same sale, turn stock movement off, or the goods leave stock twice.",
       "documentDiscount": "The discount of {percent}% on the whole document is spread over its lines.",
       "guessedDiscount": "The lines come to {gap} more than the net total. The difference was taken as a discount of {percent}%, which the document does not state. Check the lines.",
-      "stockNoteHidden": "The goods already left with a stock note your role may not see, so this document moves no stock.",
-      "documentHidden": "a document your role may not see",
-      "noCost": "\"{text}\": neither the document nor the article has a price, so it will be booked at a cost of 0. Is it free? If not, enter the article's purchase price and analyze again.",
-      "noCostWithheld": "\"{text}\": neither the document nor the article has a price. Only somebody whose role sees costs may import it.",
+      "stockNoteHidden": "The goods have already left with a stock note you have no access to, so this document will not take them out a second time.",
+      "documentHidden": "a document you have no access to",
+      "noCost": "“{text}”: there is no price in the document or in the article, so it will come in at a cost of 0. If the goods are not free, enter a purchase price on the article and analyse the document again.",
+      "noCostWithheld": "“{text}”: there is no price in the document or in the article. Only a colleague with access to costs can import the document.",
       "duplicateHere": "This document is already in the system",
       "duplicateDraft": "Already imported as a draft ({number})",
       "duplicateIssued": "Already issued ({number})",
@@ -5338,7 +5338,7 @@
     },
     "review": {
       "notAnalyzed": "not analyzed yet",
-      "bookedHidden": "booked, but your role may not see as what",
+      "bookedHidden": "booked (you have no access to the document)",
       "notAnalyzedText": "text extracted — not analyzed yet",
       "title": "Review & commit",
       "ok": "Ready",

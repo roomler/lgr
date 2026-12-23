@@ -16,8 +16,7 @@ import { analyzeDocFile, commitDocFile, analyzeDocFilesBatch, commitDocFilesBatc
 import { deleteDocFiles } from 'services/biz/files/doc-delete.service'
 import { reconcileDocFile } from 'services/biz/files/doc-reconcile.service'
 import { reviewFor } from 'services/biz/doc-import/cost-view'
-import { supersededFor } from 'services/biz/doc-import/duplicate-view'
-import { filesAuditFor } from 'services/biz/files/doc-audit-view'
+import { filesAuditFor, filesListFor } from 'services/biz/files/doc-audit-view'
 import { booksRefusal, compareRefusal } from 'services/biz/files/doc-access'
 import { queryAuditLogs } from 'services/biz/audit-log.service'
 import { startJob, updateProgress, completeJob, failJob } from 'services/background/task.service'
@@ -190,7 +189,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
         docType: query.docType, docDate: query.docDate, status: query.status, search: query.search,
         page: query.page ? Number(query.page) : 0, size: query.size ? Number(query.size) : 50,
       })
-      return { ...list, docFiles: list.docFiles.map((d: any) => supersededFor(user!, d.analysis ? { ...d, analysis: reviewFor(user!, d.analysis) } : d)) }
+      return { ...list, docFiles: (await filesListFor(user!, orgId, list.docFiles)).map((d: any) => (d.analysis ? { ...d, analysis: reviewFor(user!, d.analysis) } : d)) }
     },
     { isSignIn: true },
   )

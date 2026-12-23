@@ -214,7 +214,7 @@ nothing. Whatever else an item comes to name (an order and a stock note today) i
 `ref:` field is refused by the reference guard; a query by an id of the body (`linkFile`) filters by the org itself.
 **What an import tells follows what the role reads**: the number of another document leaves only by way of
 `mayRead` / `mayReadMovements`, and a role that may not read it is told that there is one, never "nothing found" (#1556:
-`duplicate-view.ts` for an answer, `files/doc-audit-view.ts` for the trail of Files). A route that answers a job by its id goes through
+`duplicate-view.ts` for an answer, `files/doc-audit-view.ts` for the list and the trail of Files). A route that answers a job by its id goes through
 `background/job-answer.ts` (its own door's job types, and only who started it or an Administrator, else 404): ⚠ a new
 job type is added to its door's list, or its screen polls a 404. A duplicate leaves through `duplicateFor` /
 `duplicateResultFor`, without id or number for a role that does not read its kind.
