@@ -227,10 +227,11 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   precision"), so a new sale's lines no longer miss its rate's money by a cent each rounded on its own.
 
 - Web Serial gives a COM port to ONE tab. A second tab's CONNECT fails with Chrome's NetworkError "Failed to
-  open serial port". `useFiscalBridge` maps that to `errorCode: 'port_in_use'`, never status `error`: an
-  `error` status marks the device record `error`, and the server then 503s every sale once no bridge holds
-  the device. `GET /fiscal/device` returns a live `connected` flag, and the terminal shows "connected in
-  another tab" (sales print through the tab that holds it). A POS tab left open reconnects by itself when
+  open serial port". `useFiscalBridge` maps that to `errorCode: 'port_in_use'`, never status `error`: on
+  a device's page an `error` status marks the device record `error`, and the server then 503s every sale once no
+  bridge holds the device. ⚠ The till writes no status (#1598): the server does, `online` as a bridge registers,
+  `offline` as it goes, `error` when a print fails. `GET /fiscal/device` returns a live `connected` flag, and the
+  terminal shows "connected in another tab" (sales print through the tab that holds it). A POS tab left open reconnects by itself when
   the device is switched on, so a forgotten tab can be the one holding the port
 
 - POS sale / storno stock movements are numbered **latest `SM-<year>-NNNNN` + 1** (retried on a duplicate), like

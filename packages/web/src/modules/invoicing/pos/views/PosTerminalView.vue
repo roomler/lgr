@@ -240,7 +240,7 @@ import { useInvoiceLineColumns } from 'ui-shared/composables/useInvoiceLineColum
 import { tillSaleBody, type TillCartLine } from '../till-sale'
 import { useAppStore } from '../../store/app.store'
 import { listPosSessions, openPosSession, ringUpSale, type PosSaleAnswer, type PosSaleBody, type UnsentSale } from '../../api/pos'
-import { listFiscalDevices, recordFiscalDeviceStatus } from '../../api/fiscal-devices'
+import { listFiscalDevices } from '../../api/fiscal-devices'
 import { listWarehouses } from '../../api/warehouses'
 import { createIdempotentAction, isOutcomeUnknown } from 'ui-shared/composables/idempotency'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
@@ -305,23 +305,12 @@ const canSkipFiscal = computed(() => access.can('till.manage-sessions'))
 const warehouses = ref<Warehouse[]>([])
 const sessionWarehouseId = ref('')
 const sessions = ref<Session[]>([])
-watch(() => fiscalBridge.status.value, async (val) => {
-  if (val === 'error' && fiscalBridge.errorMessage.value) {
-    showError(fiscalBridge.errorMessage.value)
-    // Update device status in DB
-    try {
-      const dev = (await listFiscalDevices({ isActive: 'true' })).fiscalDevices.find((d) => d.connectionType === 'browser')
-      if (dev) await recordFiscalDeviceStatus(dev._id, 'error')
-    } catch { /* The device's status is a courtesy for the device list; the till already says it lost the printer. */ }
-  }
-  if (val === 'connected' && fiscalBridge.deviceNumber.value) {
-    showSuccess(t('pos.printerConnected'))
-    // Update device status in DB
-    try {
-      const dev = (await listFiscalDevices({ isActive: 'true' })).fiscalDevices.find((d) => d.connectionType === 'browser')
-      if (dev) await recordFiscalDeviceStatus(dev._id, 'online')
-    } catch { /* The device's status is a courtesy for the device list; the till already says it has the printer. */ }
-  }
+// ⚠ Only said here, never written on the device's row (#1598): the server records it by itself. A bridge that registers is
+// `online`, one that goes is `offline`, and a print that fails is `error`. This page wrote it on the organisation's first
+// device, whichever this till had, and a cashier's write was refused at every load.
+watch(() => fiscalBridge.status.value, (val) => {
+  if (val === 'error' && fiscalBridge.errorMessage.value) showError(fiscalBridge.errorMessage.value)
+  if (val === 'connected' && fiscalBridge.deviceNumber.value) showSuccess(t('pos.printerConnected'))
 })
 // #145: mobile and voucher are no longer offered at the till; the server still accepts them, so
 // transactions recorded with them before stay readable and reportable. Cash on delivery tenders
