@@ -93,9 +93,10 @@ export async function printReceiptLater(orgId: string, user: any, id: string): P
     if (now?.register?.fiscal?.state !== 'printed') throw new RegisterRefusal(409, NOT_WAITING)
     return now
   }
+  // ⚠ "Printed later" only of one that printed: what failed, or may have printed, is an attempt.
+  const isOut = now.register?.fiscal?.state === 'printed'
   createAuditEntry({
-    // ⚠ "Printed later" only of one that printed: what failed, or may have printed, is an attempt.
-    orgId, userId: user.id, operatorCode: user.operatorCode, action: now.register?.fiscal?.state === 'printed' ? 'print_receipt' : 'print_receipt_attempt', module: 'trade', entityType: 'pos_transaction',
+    orgId, userId: user.id, operatorCode: user.operatorCode, action: isOut ? 'print_receipt' : 'print_receipt_attempt', module: 'trade', entityType: 'pos_transaction',
     entityId: String(now._id), entityName: now.invoiceNumber, unpNumber: now.register?.unp,
     changes: [{ field: 'fiscal.state', oldValue: doc.register.fiscal.state, newValue: now.register?.fiscal?.state }],
   })
