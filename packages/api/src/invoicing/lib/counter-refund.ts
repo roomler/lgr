@@ -18,6 +18,7 @@ import { Invoice } from 'db/models'
 import { outstandingOf } from 'services/biz/invoice-payment'
 import { saleProgress } from 'services/biz/cash-register/in-doubt'
 import { PAYMENT_STORNO } from 'services/biz/cash-register/pos-union'
+import { endUnsentPrintOf } from 'services/biz/cash-register/print-later'
 import {
   PAYMENT_IN_PROGRESS, citeableElsewhere, citeableOn, claimantsOf, devicesThatCite, doubtRefusal, exceedsPaid, exceedsReceipts, fittingAmount, inDoubtRefusal, onOtherDevice, paymentStornoDocument,
   printsRefund, receiptInDoubt, receiptsOf, refundBacking, refundCap, refundNeed, runReceiptSteps, whyNoCitation, type ReceiptTender,
@@ -73,13 +74,15 @@ async function assertBacked(orgId: string, note: any, amount: number, deviceNumb
  * What a request that died left of the till sale behind this note. Its money stands (D-4), so it is booked
  * before anything reverses it, printing nothing, as at its own storno door: refunded first, the refund leaves
  * a drawer that never had it. An imported day has nothing to finish. One that cannot be finished stays what it
- * was, and `refundBacking` refuses it.
+ * was, and `refundBacking` refuses it. A later print that died before its first command ends here too, as at the close
+ * and the storno door (#1566): nothing was sent, so nobody has to say.
  */
 async function finishDeadSaleBehind(orgId: string, user: RegisterUser, note: any): Promise<void> {
   const invoice: any = await Invoice.findOne({ _id: note.relatedInvoiceId, orgId }, { 'cashSaleRef.cashSaleId': 1 }).lean().exec()
   if (!invoice?.cashSaleRef?.cashSaleId) return
   const sale: any = await Invoice.findOne({ _id: invoice.cashSaleRef.cashSaleId, orgId, type: 'cash_sale' }).lean().exec()
   if (saleProgress(sale) === 'dead' && originOf(sale) !== 'import') await finishDeadSale(orgId, user, sale)
+  else await endUnsentPrintOf(sale)
 }
 
 /**

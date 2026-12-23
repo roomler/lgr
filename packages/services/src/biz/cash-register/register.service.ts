@@ -56,7 +56,7 @@ import { deviceTotals } from './receipt-lines.js'
 import { movementLineValue } from '../line-rounding.js'
 import { PENDING_NUMBER, isPendingNumber } from './pending-number.js'
 import { datedAsItPrints, isMoneyDocument, numberDayOf } from './dated-as-it-prints.js'
-import { NOTHING_SENT, SALE_RECEIPT_PRINTING, asItWasRead, beginPrint, keepUnnumbered, keepUnsent, leaveUnsent, neverSent, notOverPrinted, printingLater, sameAttempt } from './unsent-sale.js'
+import { NOTHING_SENT, SALE_RECEIPT_PRINTING, STILL_AT_WORK, asItWasRead, assertDecided, beginPrint, keepUnnumbered, keepUnsent, leaveUnsent, neverSent, notOverPrinted, printingLater, sameAttempt, takenSince } from './unsent-sale.js'
 import { givesWayToOwedZ, notStarted, numberInTurn } from './owed-z-sale.js'
 
 export { PENDING_NUMBER, isPendingNumber }
@@ -244,11 +244,11 @@ export async function holdInDoubt(doc: any): Promise<any> {
   return held ?? Invoice.findById(doc._id).lean().exec()
 }
 
-/** What cannot print at all: `failed` if it never reached the device, otherwise nothing can prove it and it is held. */
+/** What cannot print at all: `failed` if it never reached the device (and no other run began since), else nothing can prove it and it is held. */
 export function couldNotPrint(doc: any, reason: string): Promise<any> {
   return doc.register?.fiscal?.attemptedAt
     ? holdInDoubt(doc)
-    : setRegister(doc._id, { 'fiscal.state': 'failed', 'fiscal.error': reason, receiptError: reason })
+    : setRegister(doc._id, { 'fiscal.state': 'failed', 'fiscal.error': reason, receiptError: reason }, sameAttempt(doc))
 }
 
 /**
@@ -268,7 +268,7 @@ export async function decideInterrupted(c: RegisterContext, doc: any, receiptErr
       return holdInDoubt(fresh)
     }
     logger.warn({ documentId: String(fresh._id), type: fresh.type }, 'Interrupted fiscal document did not print')
-    return setRegister(fresh._id, { 'fiscal.state': 'failed', 'fiscal.error': receiptError, receiptError })
+    return setRegister(fresh._id, { 'fiscal.state': 'failed', 'fiscal.error': receiptError, receiptError }, sameAttempt(fresh))
   }
   if (c.printer) await inTurn(c.printer, doc, decide)
   else await decide(doc)
@@ -456,7 +456,7 @@ async function printInTurn(printer: RegisterPrinter, doc: any, step: (fresh: any
     if (e?.code !== 'device_busy' || (opts.refuseOwedZ && await givesWayToOwedZ(doc, e, opts.refuseOwedZ === true ? undefined : opts.refuseOwedZ))) throw e
     if (opts.resumed && neverSent(doc)) throw await leaveUnsent(doc, e) // #1553
     const state = doc.register?.fiscal?.attemptedAt ? 'unknown' : 'failed'
-    return setRegister(doc._id, { 'fiscal.state': state, 'fiscal.error': e.message, receiptError: e.message })
+    return setRegister(doc._id, { 'fiscal.state': state, 'fiscal.error': e.message, receiptError: e.message }, sameAttempt(doc))
   }
 }
 
@@ -771,9 +771,10 @@ export async function runSaleSteps(c: RegisterContext, id: string, opts: { finis
       ? await printInTurn(printer, doc, async (fresh) => {
         if (notStarted(fresh) && !(await sessionIsOpen(fresh))) await (opts.kept ? keepUnsent : giveWayToTheClose)(fresh)
         const decided = await decideSaleMode(c, printer, fresh)
-        return decided.register?.fiscal?.state === 'pending' ? printSaleStep(c, decided) : decided
+        return decided.register?.fiscal?.state === 'pending' && !takenSince(fresh, decided) ? printSaleStep(c, decided) : decided
       }, { refuseOwedZ: opts.kept ? undefined : true, resumed: opts.resumed })
       : await printSaleStep(c, doc)
+    assertDecided(doc)
   }
 
   const sessionId = doc.register?.sessionId ? String(doc.register.sessionId) : c.session?.id
@@ -814,8 +815,7 @@ export async function runSaleSteps(c: RegisterContext, id: string, opts: { finis
     }
     doc = numbered
   }
-  // Derived state only (the order counters a sale consumes), re-derived by every later write of
-  // the order: a failure here must not leave a sale that moved its goods unfinished and unaudited.
+  // Derived state only (a sale's order counters), re-derived by the order's later writes: a failure here must not leave a sale that moved its goods unfinished.
   if (c.afterStock) {
     await c.afterStock(doc).catch((e: any) => logger.error({ documentId: String(doc._id), error: e?.message }, 'Cash-register afterStock failed'))
   }
@@ -929,7 +929,7 @@ export async function settleKeyedDocument(
     if (!leaseLapsed) break
     existing = doc
   }
-  throw new RegisterRefusal(409, { code: 'idempotency_in_progress', message: 'This request is still being processed — retry with the same Idempotency-Key.' })
+  throw new RegisterRefusal(409, { ...STILL_AT_WORK })
 }
 
 // ── Storno (D-2, §3.5) ───────────────────────────────────────────────────────
@@ -1399,7 +1399,7 @@ async function printStornoSlip(printer: RegisterPrinter, doc: any, giveBack: () 
     })
     if (mode !== 'text' || !printer.printsText) return setRegister(fresh._id, { fiscal: { state: 'none' }, receiptText: null })
     await registerOpeningFloat(printer, fresh.register?.sessionId)
-    await setRegister(fresh._id, { 'fiscal.attemptedAt': new Date() })
+    if (!(await beginPrint(fresh))) return Invoice.findById(fresh._id).lean().exec()
     try {
       await printer.printText(fresh)
       await printer.reached()
@@ -1430,8 +1430,7 @@ function lostItsClaim(doc: any, original: any): boolean {
  * Run whatever the storno has not done yet, then mark it complete.
  *
  * ⚠ #145: nothing is refunded until the device's answer is known.
- * - **`failed`**, proved to have left nothing: the sale is given back, the storno is voided, and the
- *   operator is told to retry.
+ * - **`failed`**, proved to have left nothing: the sale is given back, the storno voided, and the operator told to retry.
  * - **`unknown`** may be on the device, so it is neither of those: it keeps its claim on the sale, books
  *   no refund, no stock and no session totals, and is held (`holdInDoubt`). Voided and given back, the
  *   next press printed a second fiscal storno. A person settles it (`settleInDoubt`).
@@ -1491,6 +1490,7 @@ export async function runStornoSteps(c: RegisterContext, id: string): Promise<an
     }
   }
 
+  assertDecided(doc)
   if (doc.register?.fiscal?.state === 'unknown') return holdInDoubt(doc)
   if (doc.register?.fiscal?.state === 'failed') {
     if (isPendingNumber(doc.invoiceNumber)) doc = (await numberUnprinted(c.orgId, doc)) ?? doc // a turn that never came
