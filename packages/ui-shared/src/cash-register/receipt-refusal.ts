@@ -69,6 +69,14 @@ export function unpInNotes(notes: unknown): string {
   return m ? m[1].toUpperCase() : ''
 }
 
+/** #1553: why the receipt of a sale nothing was sent of does not print now, when it is not the printer that is away or busy. */
+const PRINT_NOT_NOW_KEYS: Record<string, string> = {
+  sale_in_progress: 'cashRegister.receipt.saleInProgress',
+  receipt_printing: 'cashRegister.receipt.printingNow',
+  number_not_drawn: 'cashRegister.receipt.printNoNumber',
+  seller_no_operator: 'cashRegister.receipt.printNoOperator',
+}
+
 /**
  * FR-9.12 (#1349): the device owes the Z of a session that closed by itself, and it did not print, by the refusal's
  * `reason`: it refused (`failed`), it may have printed and a manager must say (`unknown`), it does not answer (`away`).
@@ -108,8 +116,9 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'sale_in_progress': return 'cashRegister.receipt.saleInProgress'
     // #1553: a sale whose receipt is still to be sent: its button again prints it, and sells nothing twice.
     case 'idempotency_in_progress': return data.reason === 'receipt_not_sent' ? 'cashRegister.receipt.notSentYet' : null
-    // Part B: the receipt of a sale nothing was sent of, printed later. `why` is for a log: each asks for the same press again.
-    case 'receipt_not_now': return data.why === 'sale_in_progress' ? 'cashRegister.receipt.saleInProgress' : 'cashRegister.receipt.printNotNow'
+    // Part B: the receipt of a sale nothing was sent of, printed later: by its `why`, and the printer's for any other.
+    case 'receipt_not_now': return PRINT_NOT_NOW_KEYS[String(data.why)] ?? 'cashRegister.receipt.printNotNow'
+    case 'sale_receipt_printing': return 'cashRegister.receipt.stornoWhilePrinting'
     case 'sale_never_sent': return 'cashRegister.receipt.neverSentRefused'
     case 'receipt_not_waiting': return 'cashRegister.receipt.printNotWaiting'
     case 'receipt_session_closed': return 'cashRegister.receipt.printSessionClosed'

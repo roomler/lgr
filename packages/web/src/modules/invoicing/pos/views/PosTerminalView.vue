@@ -563,10 +563,12 @@ async function fetchSessions() {
 const unsent = ref<UnsentSale[]>([])
 const unsentRunning = computed(() => (selling.value ? [] : unsent.value.filter(s => s.running)))
 let unsentTimer: ReturnType<typeof setTimeout> | undefined
+/** The page is gone: an answer that lands after it sets no timer. */
+let left = false
 function takeUnsent(found: UnsentSale[] | undefined) {
   unsent.value = found ?? []
   clearTimeout(unsentTimer)
-  if (unsent.value.some(s => s.running)) unsentTimer = setTimeout(lookUnsent, 10_000)
+  if (!left && unsent.value.some(s => s.running)) unsentTimer = setTimeout(lookUnsent, 10_000)
 }
 async function lookUnsent() {
   const cashierId = appStore.user?.id || jwtUserId()
@@ -811,6 +813,7 @@ onUnmounted(() => {
   window.removeEventListener('beforeunload', askBeforeUnload)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   clearInterval(connectedElsewhereTimer)
+  left = true
   clearTimeout(unsentTimer)
 })
 </script>

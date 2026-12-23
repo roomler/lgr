@@ -163,8 +163,14 @@ invoice still due until the courier pays).
   no screen offers it. `withoutReceipt` is the one test of which sale, `WITHOUT_RECEIPT` the same as a filter: change both.
   A `pending` one takes its retry's path with `kept` (nothing that refuses it removes it: there is no basket); a finished
   `failed` one is claimed in the device's turn and only its receipt runs. The УНП names who sold, the trail who pressed.
-- ⚠ A storno that read the sale as never printed claims it only while it still is (`stillUnprinted`): printed in between, the
-  storno would print none and the refund leave with nothing on the device (#281).
+- ⚠ **One run prints a document: the one whose write of `attemptedAt` lands** (#1553, `unsent-sale.ts#beginPrint`): only while
+  it is `pending` with the attempt that run read; null means send nothing. A new path that prints begins with it. A run that
+  lost its lease writes neither `failed` nor a УНП over `printed` (`setRegister`, `notOverPrinted`).
+- ⚠ **A later print holds a lease on a finished sale** (`print-later.ts#holdPrint`): while it lives no second print claims the
+  sale, and a storno is refused (409 `sale_receipt_printing`). Lapsed with no `attemptedAt`, the close and the storno door end
+  the sale `failed` (`endUnsentPrints`); with `attemptedAt` it is a person's, and nothing ends it.
+- ⚠ **A storno claims its sale only in the print state it was decided from** (`asItWasRead`), and one that lost to a print stops
+  (`assertNotPrintedSince`): going round again with the old decision, a part was refunded with nothing on the device (#281).
 
 - ⚠ **A sale whose request died is finished before anything reads its session's figures or reverses it**
   (`saleProgress`, `finishDeadSale`), printing nothing: the rows count it and its session does not. Dead means no

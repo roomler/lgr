@@ -1428,8 +1428,17 @@ nothing was ever sent of, and its storno waited for a person to look at a device
   device's turn (`pending`, a lease), so two presses print one receipt; what stops it before its first command puts it back.
 - It prints on the sale's own device only, never "without a printer" whatever the org's switch, and the УНП and the receipt
   name who sold. The audit entry `print_receipt` names who pressed.
-- ⚠ A storno that read the sale as never printed claims it only while it still is (`stillUnprinted`): printed in between,
-  the storno would have printed none (#281).
+- ⚠ **One run prints a document: the one whose write of `attemptedAt` lands** (#1553, `unsent-sale.ts#beginPrint`): only while
+  it is `pending` with the attempt that run read; null means send nothing. A new path that prints begins with it. A run that
+  lost its lease writes neither `failed` nor a УНП over `printed` (`setRegister`, `notOverPrinted`).
+- ⚠ **A later print holds a lease on a finished sale** (`print-later.ts#holdPrint`): while it lives no second print claims the
+  sale, and a storno is refused (409 `sale_receipt_printing`). Lapsed with no `attemptedAt`, the close and the storno door end
+  the sale `failed` (`endUnsentPrints`); with `attemptedAt` it is a person's, and nothing ends it.
+- ⚠ **A storno claims its sale only in the print state it was decided from** (`asItWasRead`), and one that lost to a print stops
+  (`assertNotPrintedSince`): going round again with the old decision, a part was refunded with nothing on the device (#281).
+- What a refused press says is by its `why`: the printer (away, busy, its till updating), the sale still finishing, another print
+  of it at work, a number that could not be drawn, a seller with no operator code. The trail says `print_receipt` only of a
+  receipt that printed, and `print_receipt_attempt` of any other.
 - **Cash Register Sales** says "no receipt, nothing was sent", not "in doubt" (`fiscal.notSent`, `fiscal.printableBy`), and
   no `~pending:` as a number. **The close** offers the print and looks again. **The till** gets such sales with its list of
   sessions (`?unsent=true`), so a page load asks nothing more; only while one may still be running does it look again,
@@ -1437,4 +1446,4 @@ nothing was ever sent of, and its storno waited for a person to look at a device
   absent on a day with neither, and has no switch.
 - From the review of part A: the settle door refuses "printed" for a sale nothing was sent of (409 `sale_never_sent`), and the
   question on leaving the till says that the sale is recorded and where its receipt still prints.
-- Tests: `integration/print-later.flow.test.ts`, `daily-digest.flow.test.ts`, `e2e/tests/print-later.spec.ts`.
+- Tests: `integration/print-later.flow.test.ts`, `print-later-claims.flow.test.ts`, `daily-digest.flow.test.ts`, `e2e/tests/print-later.spec.ts`.

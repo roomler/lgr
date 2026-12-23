@@ -172,3 +172,25 @@ test('on a day like any other the till asks for its sessions once, and shows not
   expect(asked.n).toBe(1)
   await expect(page.getByTestId('unsent-sales')).toHaveCount(0)
 })
+
+test('an answer that lands after the till was left does not make it ask again', async ({ page }) => {
+  let asked = 0
+  let release!: () => void
+  const held = new Promise<void>(r => { release = r })
+  await page.route(LIST, async (route: any) => {
+    if (route.request().method() !== 'GET' || !route.request().url().includes('unsent=true')) return route.fallback()
+    asked++
+    const res = await route.fetch()
+    if (asked === 2) await held
+    await route.fulfill({ response: res, json: { ...(await res.json()), unsentSales: [{ ...SALE, running: true }] } })
+  })
+  await loginForApp(page, 'acme-corp', cashier.username, cashier.password)
+  await page.goto('/invoicing/cash-sales/new')
+  await expect(page.getByTestId('unsent-running')).toBeVisible({ timeout: 15000 })
+  await expect.poll(() => asked, { timeout: 15000 }).toBe(2)
+  await page.evaluate(() => { (document.querySelector('#app') as any).__vue_app__.config.globalProperties.$router.push('/invoicing/invoices') })
+  await expect(page.getByTestId('unsent-running')).toHaveCount(0)
+  release()
+  await page.waitForTimeout(12_000)
+  expect(asked).toBe(2)
+})

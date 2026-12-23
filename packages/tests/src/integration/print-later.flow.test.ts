@@ -7,6 +7,7 @@ import { createApiApp } from '../../../api/src/api.js'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { forgetDevices, reconnect, tillWorld, type TillWorld } from '../helpers/till-world'
 import { clerkSale, clerkSession, sessionOf, until } from '../helpers/receipt-world'
+import { dead, failed, opens, print, printed, read } from '../helpers/unsent-world'
 
 /**
  * #1553, part B: a person prints the receipt of a till sale nothing was ever sent of, once, while its session is open; and
@@ -15,7 +16,6 @@ import { clerkSale, clerkSession, sessionOf, until } from '../helpers/receipt-wo
  * NOTE: no `.rejects` / `.resolves` (Known Issues).
  */
 
-const KEY = 'key-of-the-unsent-sale'
 let app: any
 beforeAll(async () => {
   await setupTestDB()
@@ -25,46 +25,10 @@ beforeAll(async () => {
 afterAll(async () => { await teardownTestDB() }, 60_000)
 afterEach(async () => { forgetDevices(); await clearCollections() }, 30_000)
 
-const read = (id: unknown): Promise<any> => Invoice.findById(id).lean().exec()
-const printed = (w: TillWorld) => w.sim!.receipts.filter(r => !r.voided).length
-const opens = (w: TillWorld) => w.sim!.executed.filter(c => c.cmd === 0x90).length
-const print = (w: TillWorld, id: string, as?: string) => w.call('POST', `/cash-register/documents/${id}/print-receipt`, undefined, undefined, as)
 const row = async (w: TillWorld, id: string) => (await w.call('GET', `/cash-register/documents/${id}`)).json.row
 const unsent = async (w: TillWorld) => (await w.call('GET', '/trade/pos/session?unsent=true')).json.unsentSales
 const entries = (id: string) => AuditLog.find({ entityId: new Invoice.base.Types.ObjectId(id), action: 'print_receipt' }).lean().exec() as Promise<any[]>
 
-/** A sale of 12 whose process ended before the write `where` names. Its lease lapsed, unless `live`. */
-async function dead(w: TillWorld, o: { where?: (u: any) => boolean; live?: boolean; office?: boolean; key?: string } = {}): Promise<string> {
-  const where = o.where ?? ((u: any) => !!u?.$set?.['register.fiscal.attemptedAt'])
-  const real = Invoice.findOneAndUpdate
-  let done = false
-  ;(Invoice as any).findOneAndUpdate = function (filter: any, update: any, ...rest: any[]) {
-    if (done || !where(update)) return (real as any).call(Invoice, filter, update, ...rest)
-    done = true
-    const chain = { lean: () => chain, exec: async () => { throw new Error('the process ended') } }
-    return chain
-  }
-  try {
-    await (o.office ? w.cashierBackOfficeSale(1, { receipt: 'fiscal' }, KEY) : w.sell(1, {}, o.key ?? KEY))
-  } finally { (Invoice as any).findOneAndUpdate = real }
-  expect(done).toBe(true)
-  const sale: any = await Invoice.findOne({ orgId: w.oid, type: 'cash_sale' }).sort({ _id: -1 }).lean()
-  expect([sale.register.fiscal.state, sale.register.fiscal.attemptedAt, sale.completedAt]).toEqual(['pending', undefined, undefined])
-  if (!o.live) await Invoice.updateOne({ _id: sale._id }, { $set: { leaseUntil: new Date(Date.now() - 1000) } })
-  return String(sale._id)
-}
-
-/** A sale that finished with its receipt `failed` and nothing sent, as #1524 left four: the device did not say how it prints. */
-async function failed(w: TillWorld, key = KEY): Promise<string> {
-  const id = String((await w.sell(1, {}, key)).json.transaction._id)
-  await Invoice.updateOne({ _id: id }, {
-    $set: { 'register.fiscal.state': 'failed', 'register.fiscal.error': 'no answer', 'register.receiptError': 'no answer' },
-    $unset: { 'register.fiscal.attemptedAt': 1, 'register.fiscal.counterBefore': 1, 'register.fiscal.printedAt': 1, 'register.printedAt': 1, 'register.fiscal.receiptNo': 1, 'register.fiscalReceiptNumber': 1 },
-  })
-  w.sim!.executed.length = 0
-  w.sim!.receipts.length = 0
-  return id
-}
 const KINDS = [['pending', dead], ['failed', failed]] as const
 
 /** Another session owes the device its Z, and the device refuses to run it. */

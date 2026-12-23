@@ -56,7 +56,7 @@ import { deviceTotals } from './receipt-lines.js'
 import { movementLineValue } from '../line-rounding.js'
 import { PENDING_NUMBER, isPendingNumber } from './pending-number.js'
 import { datedAsItPrints, isMoneyDocument, numberDayOf } from './dated-as-it-prints.js'
-import { NOTHING_SENT, keepUnsent, leaveUnsent, neverSent, stillUnprinted } from './unsent-sale.js'
+import { NOTHING_SENT, SALE_RECEIPT_PRINTING, asItWasRead, beginPrint, keepUnnumbered, keepUnsent, leaveUnsent, neverSent, notOverPrinted, printingLater, sameAttempt } from './unsent-sale.js'
 import { givesWayToOwedZ, notStarted, numberInTurn } from './owed-z-sale.js'
 
 export { PENDING_NUMBER, isPendingNumber }
@@ -222,11 +222,11 @@ export async function tillSaleDocument(input: TillSaleInput): Promise<Record<str
 
 /**
  * Set fields of the register block, returning the document after the write. ⚠ A voided document takes
- * none: whatever comes back to it (a print that outlived its lease) reads it as it stands.
+ * none: whatever comes back to it (a print that outlived its lease) reads it as it stands. Nor does one that printed (`notOverPrinted`).
  */
-export async function setRegister(id: unknown, set: Record<string, unknown>): Promise<any> {
+export async function setRegister(id: unknown, set: Record<string, unknown>, only: Record<string, unknown> = {}): Promise<any> {
   const $set = Object.fromEntries(Object.entries(set).map(([k, v]) => [`register.${k}`, v]))
-  const written = await Invoice.findOneAndUpdate({ _id: id, status: { $ne: 'voided' } }, { $set }, { new: true }).lean().exec()
+  const written = await Invoice.findOneAndUpdate({ _id: id, status: { $ne: 'voided' }, ...notOverPrinted(set), ...only }, { $set }, { new: true }).lean().exec()
   return written ?? Invoice.findById(id).lean().exec()
 }
 
@@ -345,13 +345,13 @@ async function printOnce(printer: RegisterPrinter, doc: any, print: () => Promis
     // the earlier document's receipt, and its fallback finishing THAT one says nothing about this one.
     logger.error({ documentId: String(doc._id), error: e?.message }, 'Fiscal device could not be cleared: nothing of this document reached it')
     await printer.failed().catch(() => {})
-    return setRegister(doc._id, { 'fiscal.state': 'failed', 'fiscal.error': e?.message, receiptError: e?.message })
+    return setRegister(doc._id, { 'fiscal.state': 'failed', 'fiscal.error': e?.message, receiptError: e?.message }, sameAttempt(doc))
   }
   // A session's opening amount the device has not had yet, for the same reason: its slip moves the counter.
   await registerOpeningFloat(printer, doc.register?.sessionId)
-  // The counter goes on the record BEFORE this document touches the device.
+  // The counter goes on the record BEFORE this document touches the device: of two runs one writes it, and only that one prints.
   const counterBefore = await printer.lastReceiptNumber().catch(() => undefined)
-  await setRegister(doc._id, { 'fiscal.attemptedAt': new Date(), 'fiscal.counterBefore': counterBefore })
+  if (!(await beginPrint(doc, counterBefore))) return Invoice.findById(doc._id).lean().exec()
   await datedAsItPrints(doc)
   let receiptNo: string
   try {
@@ -488,7 +488,7 @@ export async function asFiscal(c: RegisterContext, printer: RegisterPrinter, doc
 export async function decideSaleMode(c: RegisterContext, printer: RegisterPrinter, doc: any): Promise<any> {
   const fiscal = doc.register?.fiscal
   if (fiscal?.attemptedAt && fiscal.mode !== 'text') return doc
-  const notPrinted = (receiptError: string) => setRegister(doc._id, { 'fiscal.state': 'failed', 'fiscal.error': receiptError, receiptError })
+  const notPrinted = (receiptError: string) => setRegister(doc._id, { 'fiscal.state': 'failed', 'fiscal.error': receiptError, receiptError }, sameAttempt(doc))
   let mode: ReceiptMode
   try {
     mode = await receiptMode(printer)
@@ -513,11 +513,11 @@ export async function printSaleStep(c: RegisterContext, doc: any): Promise<any> 
     if (!printer.printsText) {
       // It prints text because the device said so, and nobody has a switch for that.
       const receiptError = 'This fiscal device is not fiscalized and cannot print a text receipt, so the receipt was not printed.'
-      return setRegister(doc._id, { 'fiscal.state': 'failed', 'fiscal.error': receiptError, receiptError })
+      return setRegister(doc._id, { 'fiscal.state': 'failed', 'fiscal.error': receiptError, receiptError }, sameAttempt(doc))
     }
     await registerOpeningFloat(printer, doc.register?.sessionId)
     // A text receipt has no legal weight: an interrupted one is simply printed again.
-    await setRegister(doc._id, { 'fiscal.attemptedAt': new Date() })
+    if (!(await beginPrint(doc))) return Invoice.findById(doc._id).lean().exec()
     await datedAsItPrints(doc)
     try {
       await printer.printText(doc)
@@ -757,7 +757,7 @@ export async function runSaleSteps(c: RegisterContext, id: string, opts: { finis
   if (isPendingNumber(doc.invoiceNumber) && !numbersAfterStock(doc)) {
     const numbered = await numberPending(c.orgId, doc)
     if (!numbered) {
-      await (opts.kept ? keepUnsent : rollBack)(doc)
+      await (opts.kept ? keepUnnumbered : rollBack)(doc)
       throw new RegisterRefusal(409, { message: 'Could not allocate the cash-register number after 3 attempts' })
     }
     doc = numbered
@@ -993,9 +993,9 @@ export async function stornoRefusal(original: any, opts: { part?: boolean } = {}
   }
   // ⚠ Whatever it prints, fiscal or text. Nothing of it is booked yet, so a storno refunds money that never
   // landed, and the retry of the sale then books it and moves its stock with nothing to bring that back. One
-  // whose request died its door finishes first (`finishDeadSale`), so this is one still running.
-  if (saleProgress(original) || (original.register?.isFiscal && original.register?.fiscal?.state === 'pending')) {
-    return new RegisterRefusal(409, {
+  // whose request died its door finishes first (`finishDeadSale`), so this is one still running. Or its receipt is (#1553).
+  if (saleProgress(original) || printingLater(original) || (original.register?.isFiscal && original.register?.fiscal?.state === 'pending')) {
+    return new RegisterRefusal(409, !saleProgress(original) ? { ...SALE_RECEIPT_PRINTING } : {
       code: 'sale_in_progress',
       message: 'This sale is still being rung up, so there is nothing to reverse yet. Nothing was reversed. Wait for it to finish, then try again.',
     })
@@ -1173,7 +1173,7 @@ export async function claimForStorno(original: any, stornoId: ObjectId, plan: St
   const fits: any = fitsBudget(printedByRate(original), plan.want)
   return Invoice.findOneAndUpdate(
     {
-      _id: original._id, orgId: original.orgId, type: 'cash_sale', status: 'paid', 'register.stornoState': { $ne: 'full' }, ...stillUnprinted(original),
+      _id: original._id, orgId: original.orgId, type: 'cash_sale', status: 'paid', 'register.stornoState': { $ne: 'full' }, ...asItWasRead(original),
       $expr: { $and: [...fits.$expr.$and, ...asPlanRead(plan.read)] },
     },
     {

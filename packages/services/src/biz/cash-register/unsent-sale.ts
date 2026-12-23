@@ -18,12 +18,59 @@ export function neverSent(doc: any): boolean {
   return doc?.type === 'cash_sale' && doc.register?.fiscal?.state === 'pending' && !doc.register.fiscal.attemptedAt
 }
 
+/** A finished sale whose receipt a person prints now (`print-later.ts`): its lease is that print's, whatever it prints. */
+export function printingLater(doc: any, now = Date.now()): boolean {
+  return doc?.type === 'cash_sale' && !!doc.completedAt && doc.register?.fiscal?.state === 'pending' && !!doc.leaseUntil && new Date(doc.leaseUntil).getTime() >= now
+}
+
+/** What a storno hears meanwhile, and one that read the sale before that print and claims it after. True of both. */
+export const SALE_RECEIPT_PRINTING = {
+  code: 'sale_receipt_printing',
+  message: 'The receipt of this sale is being printed, or has just been. Nothing was reversed. Try again in a moment.',
+} as const
+
 /**
- * What a storno's claim asks of a sale it read as never printed: printed since (`print-later.ts`), its storno, decided from
- * the old reading, would print none, and the refund would leave with nothing on the device (#281).
+ * What a storno's claim asks of its sale: the print state it was decided from. Printed since (`print-later.ts`), the
+ * storno would print none, and the refund would leave with nothing on the device (#281). Null matches a sale with no state.
  */
-export function stillUnprinted(original: any): Record<string, unknown> {
-  return original?.register?.fiscal?.state === 'failed' ? { 'register.fiscal.state': 'failed' } : {}
+export function asItWasRead(original: any): Record<string, unknown> {
+  return { 'register.fiscal.state': original?.register?.fiscal?.state ?? null }
+}
+
+/**
+ * What a write of the register block asks of the document as it stands. ⚠ Two runs can hold one sale: a print whose lease
+ * lapsed under it (its process stood still, its bridge went to another) wakes after the other printed. It writes neither
+ * "failed" nor another УНП over that.
+ */
+export function notOverPrinted(set: Record<string, unknown>): Record<string, unknown> {
+  const before = 'unp' in set || 'fiscal.mode' in set || ('fiscal.state' in set && set['fiscal.state'] !== 'printed')
+  return { ...(before ? { 'register.fiscal.state': { $ne: 'printed' } } : {}), ...('unp' in set ? { 'register.unp': { $in: [null, ''] } } : {}) }
+}
+
+/** The document's attempt as this run read it: another's that began since is that run's to judge. */
+export function sameAttempt(doc: any): Record<string, unknown> {
+  return { 'register.fiscal.attemptedAt': doc.register?.fiscal?.attemptedAt ?? null }
+}
+
+/**
+ * ⚠ The one write that lets a document print: `attemptedAt`, before its first command, only while it is still `pending`
+ * and nobody else began since it was read. Of two runs one gets it, and null means: send nothing.
+ */
+export function beginPrint(doc: any, counterBefore?: number): Promise<any | null> {
+  return Invoice.findOneAndUpdate(
+    { _id: doc._id, status: { $ne: 'voided' }, 'register.fiscal.state': 'pending', ...sameAttempt(doc) },
+    { $set: { 'register.fiscal.attemptedAt': new Date(), ...(counterBefore === undefined ? {} : { 'register.fiscal.counterBefore': counterBefore }) } },
+    { new: true },
+  ).lean().exec()
+}
+
+/** Why a receipt a person asked for does not print now, in one code: the sale stays exactly as it was, and the same press prints it later. */
+export function notNow(refused: { code?: unknown; message?: unknown }): RegisterRefusal {
+  return new RegisterRefusal(409, {
+    code: 'receipt_not_now',
+    ...(refused.code ? { why: String(refused.code) } : {}),
+    message: `The receipt was not sent to the fiscal printer, and the sale is as it was. ${refused.message ?? ''}`.trim(),
+  })
 }
 
 /** Why it cannot print now, by the code its door or its turn refused with: a door's own words say that nothing was written. */
@@ -63,6 +110,12 @@ export async function leaveUnsent(doc: any, e: any): Promise<RegisterRefusal> {
 export async function keepUnsent(doc: any): Promise<never> {
   await lapse(doc)
   throw new RegisterRefusal(409, { ...SESSION_CLOSING })
+}
+
+/** The same, when its number could not be drawn: its session is open, and the same press tries again. */
+export async function keepUnnumbered(doc: any): Promise<never> {
+  await lapse(doc)
+  throw notNow({ code: 'number_not_drawn', message: 'Its number could not be allocated after 3 attempts.' })
 }
 
 async function lapse(doc: any): Promise<void> {
