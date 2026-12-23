@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'bun:test'
 import { createIdempotentAction, isOutcomeUnknown } from 'ui-shared/composables/idempotency'
+import { receiptRefusalKey } from 'ui-shared/cash-register/receipt-refusal'
 
 /**
  * The client half of #155: when a POS screen reuses its `Idempotency-Key`, and when it starts
@@ -58,5 +59,22 @@ describe('Idempotency-Key on the client', () => {
     for (let i = 0; i < 100; i++) seen.add(key(createIdempotentAction()))
     expect(seen.size).toBe(100)
     for (const k of seen) expect(k).toMatch(/^[A-Za-z0-9._:-]{8,128}$/)
+  })
+})
+
+describe('a sale recorded whose receipt is still to be sent (#1553)', () => {
+  const refused = (data: Record<string, unknown>) => ({ response: { status: 409, data } })
+
+  it('keeps the key, so that the next press prints that sale and does not make a second one', () => {
+    const attempt = createIdempotentAction()
+    const body = { lines: [1] }
+    const key = attempt.headers(body)
+    attempt.settle(refused({ code: 'idempotency_in_progress', reason: 'receipt_not_sent', why: 'fiscal_device_not_connected' }))
+    expect(attempt.headers(body)).toEqual(key)
+  })
+
+  it('is said in the org\'s language, and any other request in progress in the server\'s words', () => {
+    expect(receiptRefusalKey({ code: 'idempotency_in_progress', reason: 'receipt_not_sent' })).toBe('cashRegister.receipt.notSentYet')
+    expect(receiptRefusalKey({ code: 'idempotency_in_progress' })).toBeNull()
   })
 })

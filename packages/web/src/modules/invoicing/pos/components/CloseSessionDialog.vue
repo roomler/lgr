@@ -67,6 +67,16 @@
               {{ $t('pos.close.deadSales', { numbers: deadSales }) }}
             </v-alert>
             <v-alert
+              v-if="deadSalesUnsent"
+              type="warning"
+              variant="tonal"
+              density="compact"
+              class="mb-3"
+              data-testid="close-dead-sales-unsent"
+            >
+              {{ $t('pos.close.deadSalesUnsent', { numbers: deadSalesUnsent }) }}
+            </v-alert>
+            <v-alert
               v-if="deadSalesBooked"
               type="warning"
               variant="tonal"
@@ -361,7 +371,9 @@ function diffClass(method: string): string {
 const unfinishedReceipts = computed(() => (preview.value?.unfinishedReceipts ?? []).map((r: any) => r.number ?? r.invoice ?? r.id).join(', '))
 const namesOf = (sales: any[]) => sales.map((s: any) => s.number ?? s.id).join(', ')
 const deadSales = computed(() => namesOf((preview.value?.deadSales ?? []).filter((s: any) => s.settles)))
-const deadSalesBooked = computed(() => namesOf((preview.value?.deadSales ?? []).filter((s: any) => !s.settles)))
+const deadSalesBooked = computed(() => namesOf((preview.value?.deadSales ?? []).filter((s: any) => !s.settles && !s.notSent)))
+/** #1553: nothing of these was ever sent to the printer: they have no receipt, and the close prints none. */
+const deadSalesUnsent = computed(() => namesOf((preview.value?.deadSales ?? []).filter((s: any) => s.notSent)))
 const deadDocuments = computed(() => (preview.value?.deadDocuments ?? []).map((r: any) => r.number ?? r.invoice ?? r.id).join(', '))
 /** The Device reports menu's words (`GET …/device-report`): the device records only fiscal receipts. */
 const textNotOnDevice = computed(() => {

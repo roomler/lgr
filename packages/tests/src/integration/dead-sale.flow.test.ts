@@ -205,7 +205,8 @@ describe('the close finishes a sale whose request died (finding 3)', () => {
     expect((await close(w, 112)).status).toBe(200)
 
     expect(await sessionOf(w)).toMatchObject({ totalCash: 12, difference: 0 })
-    expect((await read(id)).register.fiscal.state).toBe('unknown')
+    // #1553: proved, so there is nothing for a person to say.
+    expect((await read(id)).register.fiscal.state).toBe('failed')
     expect(w.sim!.executed.filter(c => c.cmd === 0x90)).toHaveLength(0)
   })
 

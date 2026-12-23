@@ -56,6 +56,7 @@ import { deviceTotals } from './receipt-lines.js'
 import { movementLineValue } from '../line-rounding.js'
 import { PENDING_NUMBER, isPendingNumber } from './pending-number.js'
 import { datedAsItPrints, isMoneyDocument, numberDayOf } from './dated-as-it-prints.js'
+import { NOTHING_SENT, leaveUnsent, neverSent } from './unsent-sale.js'
 import { givesWayToOwedZ, notStarted, numberInTurn } from './owed-z-sale.js'
 
 export { PENDING_NUMBER, isPendingNumber }
@@ -443,16 +444,17 @@ export async function inTurn(printer: RegisterPrinter, doc: any, step: (fresh: a
       return step(fresh)
     })
   } finally {
-    stop()
+    await stop()
   }
 }
 
 /** A device that never came free printed nothing. A resume could not ask it, so that one is unknown. An owed Z: `owed-z-sale.ts`. */
-async function printInTurn(printer: RegisterPrinter, doc: any, step: (fresh: any) => Promise<any>, opts: { refuseOwedZ?: true | (() => Promise<unknown>) } = {}): Promise<any> {
+async function printInTurn(printer: RegisterPrinter, doc: any, step: (fresh: any) => Promise<any>, opts: { refuseOwedZ?: true | (() => Promise<unknown>); resumed?: boolean } = {}): Promise<any> {
   try {
     return await inTurn(printer, doc, step)
   } catch (e: any) {
     if (e?.code !== 'device_busy' || (opts.refuseOwedZ && await givesWayToOwedZ(doc, e, opts.refuseOwedZ === true ? undefined : opts.refuseOwedZ))) throw e
+    if (opts.resumed && neverSent(doc)) throw await leaveUnsent(doc, e) // #1553
     const state = doc.register?.fiscal?.attemptedAt ? 'unknown' : 'failed'
     return setRegister(doc._id, { 'fiscal.state': state, 'fiscal.error': e.message, receiptError: e.message })
   }
@@ -504,6 +506,7 @@ async function decideSaleMode(c: RegisterContext, printer: RegisterPrinter, doc:
 export async function printSaleStep(c: RegisterContext, doc: any): Promise<any> {
   const printer = c.printer
   if (!printer) {
+    if (neverSent(doc)) return couldNotPrint(doc, NOTHING_SENT) // #1553: proved, so nobody is asked
     return setRegister(doc._id, { 'fiscal.state': 'unknown', receiptError: 'The fiscal device is no longer connected — check whether the receipt printed.' })
   }
   if (doc.register?.fiscal?.mode === 'text') {
@@ -744,9 +747,9 @@ export async function giveWayToTheClose(doc: any): Promise<never> {
  * it. So a sale looks at its session once it is written, as the close looks at the session's documents once
  * it has claimed it: one of the two sees the other. Read as open, the close finds this sale and refuses; read as
  * not open, this sale gives way. It looks here first, with no number or УНП yet on a keyed sale, and again
- * in its turn on the device. `finishing`: a sale whose request died is no new sale, and its money stands (D-4).
+ * in its turn on the device. `finishing`: a sale whose request died is no new sale, and its money stands (D-4). `resumed`: its keyed retry.
  */
-export async function runSaleSteps(c: RegisterContext, id: string, opts: { finishing?: boolean } = {}): Promise<any> {
+export async function runSaleSteps(c: RegisterContext, id: string, opts: { finishing?: boolean; resumed?: boolean } = {}): Promise<any> {
   let doc: any = await Invoice.findOne({ _id: oid(id), orgId: oid(c.orgId) }).lean().exec()
   if (!doc) throw new RegisterRefusal(404, { message: 'Cash-register document not found' })
   if (!opts.finishing && notStarted(doc) && !(await sessionIsOpen(doc))) await giveWayToTheClose(doc)
@@ -769,7 +772,7 @@ export async function runSaleSteps(c: RegisterContext, id: string, opts: { finis
         if (notStarted(fresh) && !(await sessionIsOpen(fresh))) await giveWayToTheClose(fresh)
         const decided = await decideSaleMode(c, printer, fresh)
         return decided.register?.fiscal?.state === 'pending' ? printSaleStep(c, decided) : decided
-      }, { refuseOwedZ: true })
+      }, { refuseOwedZ: true, resumed: opts.resumed })
       : await printSaleStep(c, doc)
   }
 
@@ -833,8 +836,8 @@ export async function runSaleSteps(c: RegisterContext, id: string, opts: { finis
 
 /**
  * A sale whose request died, finished for whoever comes to it: a person settling it, its session's close, its
- * storno. It prints nothing: a receipt still `pending` goes `unknown`, as a keyed retry with no printer
- * leaves it, and its money stands (D-4). The till's rule on stock: its own check ran before the print, and
+ * storno. It prints nothing: a receipt still `pending` goes `unknown`, or `failed` with nothing
+ * ever sent (#1553), and its money stands (D-4). The till's rule on stock: its own check ran before the print, and
  * after it the dispatch must not fail.
  */
 export function finishSale(c: RegisterContext, id: string): Promise<any> {
@@ -900,13 +903,14 @@ export async function insertRegisterDocument(
  * finishing it. Never starts the sale a second time. Returns the document to answer with.
  *
  * `context` builds what resuming needs (the device, the session); it runs only when this request
- * takes the work over, and may refuse.
+ * takes the work over, and may refuse. `door` (#1553, `resumeKeyedSale`) comes before the lease: refused there, nothing changes.
  */
 export async function settleKeyedDocument(
   existing: any,
   hash: string,
   context: () => Promise<RegisterContext>,
   run: (c: RegisterContext, id: string) => Promise<any>,
+  door?: (doc: any) => Promise<RegisterContext | 'wait' | undefined>,
 ): Promise<any> {
   try {
     assertSameRequest(existing.requestHash, hash)
@@ -918,10 +922,12 @@ export async function settleKeyedDocument(
   // Held for a person: nothing is left for a retry to do, and it takes no lease it would only leave behind.
   if (existing.completedAt || existing.register?.fiscal?.inDoubt) return existing
   for (let round = 0; round < 2; round++) {
-    if (await takeLease(Invoice, orgId, existing._id)) return run(await context(), String(existing._id))
+    const ready = await door?.(existing)
+    if (ready !== 'wait' && await takeLease(Invoice, orgId, existing._id)) return run(ready ?? await context(), String(existing._id))
     const { doc, leaseLapsed } = await waitForCompletion(Invoice, orgId, existing._id)
     if (doc?.completedAt) return doc
     if (!leaseLapsed) break
+    existing = doc
   }
   throw new RegisterRefusal(409, { code: 'idempotency_in_progress', message: 'This request is still being processed — retry with the same Idempotency-Key.' })
 }

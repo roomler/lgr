@@ -106,6 +106,8 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'storno_in_progress': return 'cashRegister.receipt.stornoInProgress'
     case 'sale_receipt_in_doubt': return 'cashRegister.receipt.saleInDoubtRefused'
     case 'sale_in_progress': return 'cashRegister.receipt.saleInProgress'
+    // #1553: a sale whose receipt is still to be sent: its button again prints it, and sells nothing twice.
+    case 'idempotency_in_progress': return data.reason === 'receipt_not_sent' ? 'cashRegister.receipt.notSentYet' : null
     case 'session_closing': return 'cashRegister.receipt.sessionClosing'
     case 'receipt_number_required': return 'cashRegister.receipt.numberRequired'
     case 'receipt_number_taken': return 'cashRegister.receipt.numberTaken'
