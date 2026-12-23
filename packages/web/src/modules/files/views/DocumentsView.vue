@@ -189,7 +189,7 @@
                   <v-chip v-if="r.draftSource === 'parsed'" size="x-small" color="primary" label class="mr-1 mb-1" :title="$t('files.review.parsedHint')">{{ $t('files.review.parsed') }}</v-chip>
                   <DocReadFrom :from="r.readFrom" :prices="showsPrices(r)" class="mr-1 mb-1" />
                   <DocArithmetic :mismatches="r.arithmetic" :stock="isStockDocument(r)" :no-total="scanWithoutTotal(r)" />
-                  <div v-for="(w, i) in r.warnings" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ warningText(w, t) }}</div>
+                  <div v-for="(w, i) in shownWarnings(r.warnings, r.arithmetic)" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ warningText(w, t) }}</div>
                 </td>
               </tr>
               <!-- A phone has no room for that column: what a person must see before the commit goes under the row. -->
@@ -203,7 +203,7 @@
                   <v-chip v-if="r.draftSource === 'parsed'" size="x-small" color="primary" label class="mr-1 mb-1" :title="$t('files.review.parsedHint')">{{ $t('files.review.parsed') }}</v-chip>
                   <DocReadFrom :from="r.readFrom" :prices="showsPrices(r)" class="mr-1 mb-1" />
                   <DocArithmetic :mismatches="r.arithmetic" :stock="isStockDocument(r)" :no-total="scanWithoutTotal(r)" />
-                  <div v-for="(w, i) in r.warnings" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ warningText(w, t) }}</div>
+                  <div v-for="(w, i) in shownWarnings(r.warnings, r.arithmetic)" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ warningText(w, t) }}</div>
                 </td>
               </tr>
               <tr v-if="expandedDocs.has(r.docFileId)">
@@ -468,7 +468,7 @@ import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAccess } from 'ui-shared/access/useAccess'
 import DocArithmetic from 'ui-shared/components/doc-import/DocArithmetic.vue'
 import DocLinePrice from 'ui-shared/components/doc-import/DocLinePrice.vue'
-import { isStockDocument, opensExpanded, scanWithoutTotal, storedPrice } from 'ui-shared/composables/useDocImport'
+import { isStockDocument, opensExpanded, scanWithoutTotal, shownWarnings, storedPrice } from 'ui-shared/composables/useDocImport'
 import { kindText, stateText, warningText } from 'ui-shared/composables/docWarningText'
 import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'

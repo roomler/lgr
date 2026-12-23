@@ -8,6 +8,7 @@
  */
 import { computed, ref } from 'vue'
 import { httpClient } from './useHttpClient'
+import { warningKey } from './docWarningText'
 
 export type ImportTarget = 'sales_invoice' | 'bill' | 'cash_sale' | 'movement'
 
@@ -114,11 +115,15 @@ export const storedPrice = (stored: number | null | undefined, printed: number |
 /** The reader's own arithmetic: `doc.arithmetic` says it, with an allowance for rounding. */
 const ARITHMETIC = /^(line_\d+_arithmetic|lines_sum_net|totals_net_vat_gross)$/
 
+/** A guessed discount is said once: by the figures where they were judged, by its warning where they were not. */
+export const shownWarnings = (warnings: string[] | null | undefined, found: ArithmeticMismatch[] | null | undefined): string[] =>
+  (warnings ?? []).filter(w => !(found?.some(m => m.figure === 'guessedDiscount') && warningKey(w)?.key === 'guessedDiscount'))
+
 /** What the review says of a document in words, besides its arithmetic: a duplicate, the mapper's warnings, failed checks. */
 export function docWarnings(d: AnalyzedDoc): Array<{ text: string; severity: 'warning' | 'error' }> {
   const out: Array<{ text: string; severity: 'warning' | 'error' }> = []
   if (d.duplicate) out.push({ text: `${d.duplicate.reason} (${d.duplicate.number})`, severity: 'warning' })
-  for (const w of d.diagnostics?.warnings || []) out.push({ text: w, severity: 'warning' })
+  for (const w of shownWarnings(d.diagnostics?.warnings, d.arithmetic)) out.push({ text: w, severity: 'warning' })
   const judged = d.arithmetic && !d.arithmetic.some(m => m.figure === 'unchecked')
   for (const c of d.validation?.checks || []) {
     if (c.status === 'fail' && !(judged && ARITHMETIC.test(c.check))) out.push({ text: `${c.check}: ${c.details}`, severity: 'error' })

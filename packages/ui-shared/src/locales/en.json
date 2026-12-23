@@ -5172,7 +5172,12 @@
       "valueWithheld": "“{text}”: quantity {quantity} does not fit the value on the document. Check the line before you book it.",
       "period": "The file covers {covers}, but you are importing {date}.",
       "tillOverlap": "All {n} lines of this invoice ({quantity} units) were already sold through the till that day. If it is the same sale, turn stock movement off, or the goods leave stock twice.",
-      "documentDiscount": "The discount of {percent}% on the whole document is spread over its lines."
+      "documentDiscount": "The discount of {percent}% on the whole document is spread over its lines.",
+      "guessedDiscount": "The lines come to {gap} more than the net total. The difference was taken as a discount of {percent}%, which the document does not state. Check the lines.",
+      "duplicateDraft": "Already imported as a draft ({number})",
+      "duplicateIssued": "Already issued ({number})",
+      "duplicateDay": "This day is already imported ({number})",
+      "duplicateBooked": "Already booked ({number})"
     }
   },
   "files": {
