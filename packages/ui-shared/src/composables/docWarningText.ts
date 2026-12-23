@@ -37,6 +37,7 @@ const ROWS: Row[] = [
   // #1535: one it does not state, read from the figures. The analysis keeps the sentence as it is: the pre-selection reads its VERIFY.
   ['guessedDiscount', /^The lines come to (?<gap>[\d.]+) more than the total; read as a discount of (?<percent>[\d.]+) %, which the document does not state: VERIFY/],
   // `dedupe.ts`, with the number the review puts behind it.
+  ['duplicateHere', /^already in the system$/],
   ['duplicateDraft', /^already imported as a draft \((?<number>.+)\)$/],
   ['duplicateIssued', /^already issued \((?<number>.+)\)$/],
   ['duplicateDay', /^already imported \([^)]*\) \((?<number>.+)\)$/],

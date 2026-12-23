@@ -193,6 +193,10 @@ nothing. Whatever else an item comes to name (an order and a stock note today) i
 ⚠ `mapped` is whatever the body says and Mongoose casts `{ _id: 'incoming' }` to `'incoming'` as it saves, so
 `unreadableField` comes before the kind is read: a field a rule compares as a string is added there. A foreign id in a
 `ref:` field is refused by the reference guard; a query by an id of the body (`linkFile`) filters by the org itself.
+**What an import tells follows what the role reads**: a route that answers a job by its id goes through
+`background/job-answer.ts` (its own door's job types, and only who started it or an Administrator, else 404): ⚠ a new
+job type is added to its door's list, or its screen polls a 404. A duplicate leaves through `duplicateFor` /
+`duplicateResultFor`, without id or number for a role that does not read its kind.
 
 ⚠ **PlusMinus's own cost is NOT the cost** (2026-12-16): a store's `averagePrice` and its goods receipts value goods
 its own way, 0.65–4× the accountant's cost of goods invoice by invoice, and a store's months read as losses where the

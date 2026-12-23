@@ -67,7 +67,8 @@ export interface AnalyzedDoc {
   summed?: boolean
   /** Set by the dialog, from the extraction step. */
   readFrom?: ReadFrom
-  duplicate?: { id: string; number: string; status?: string; reason: string }
+  /** Without a number where the role does not read documents of that kind (#1551). */
+  duplicate?: { id?: string; number?: string; status?: string; reason: string }
   mapped?: any
   /** A correction books two movements from one document: the second ones (`doc-import/types.ts`). Sent back as read. */
   extraMovements?: unknown[]
@@ -125,7 +126,7 @@ export const shownWarnings = (warnings: string[] | null | undefined, found: Arit
 /** What the review says of a document in words, besides its arithmetic: a duplicate, the mapper's warnings, failed checks. */
 export function docWarnings(d: AnalyzedDoc): Array<{ text: string; severity: 'warning' | 'error' }> {
   const out: Array<{ text: string; severity: 'warning' | 'error' }> = []
-  if (d.duplicate) out.push({ text: `${d.duplicate.reason} (${d.duplicate.number})`, severity: 'warning' })
+  if (d.duplicate) out.push({ text: d.duplicate.number ? `${d.duplicate.reason} (${d.duplicate.number})` : d.duplicate.reason, severity: 'warning' })
   for (const w of shownWarnings(d.diagnostics?.warnings, d.arithmetic)) out.push({ text: w, severity: 'warning' })
   const judged = d.arithmetic && !d.arithmetic.some(m => m.figure === 'unchecked')
   for (const c of d.validation?.checks || []) {
