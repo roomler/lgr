@@ -15,6 +15,7 @@ import { DocFile, Invoice, StockMovement } from 'db/models'
 import { createMovementWithProductUpdates, updateMovementWithProductUpdates, GRValidationError } from 'services/biz/movement-with-update.service'
 import { createNumberedMovement, withMovementNumber } from 'services/biz/movement-number'
 import { withMovementAmounts } from 'services/biz/line-rounding'
+import { withFormCosts } from 'services/biz/doc-import/form-costs'
 import { MovementRevertError, revertMovement } from 'services/biz/movement-revert.service'
 import { editBookedMovement, MovementEditError, type BookedMovementEdit } from 'services/biz/movement-edit.service'
 import { changeMovementParty, MovementPartyError } from 'services/biz/movement-party-change'
@@ -153,6 +154,12 @@ function transferRefusal(
     return { status: 422, body: { code: 'transfer_needs_both_warehouses', message: 'A transfer moves goods from one warehouse to another: choose both.' } }
   }
   return null
+}
+
+/** #1536: where a line sent without a cost had one, by its place in the document's analysis or on the stored movement. */
+const COST_SOURCE = {
+  importedFrom: t.Optional(t.Object({ fileId: t.String(), sourceText: t.Optional(t.String()), line: t.Optional(t.Number()) })),
+  storedLine: t.Optional(t.Number()),
 }
 
 export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/movement' })
@@ -323,15 +330,19 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       if (notTransfer) return status(notTransfer.status, notTransfer.body)
       if (transferOnly(user)) for (const l of body.lines) { delete (l as any).productUpdate; delete (l as any).priceTiers }
 
-      const misfit = movementWarehouseRefusal({ ...body, ...await movementExternalSides(orgId, body) })
+      const sides = { ...body, ...await movementExternalSides(orgId, body) }
+      const misfit = movementWarehouseRefusal(sides)
       if (misfit) return status(422, misfit)
       // A negative quantity is an adjustment's, into its To warehouse (owner, 2026-12-07).
       const unsigned = movementQuantityRefusal(body)
       if (unsigned) return status(422, unsigned)
 
+      const costed = await withFormCosts(orgId, user.id, body, { seesCosts: seesCosts(grantOf(user)), sides })
+      if ('refused' in costed) return status(422, costed.refused)
+
       // A number the caller chose is saved or refused as it is. Otherwise the org's next one, and when another
       // movement took that at the same moment, the one after it (`createNumberedMovement`).
-      const draft = { ...await withMovementAmounts(orgId, body), status: 'draft', createdBy: user.id, ...(requestId ? { requestId } : {}) }
+      const draft = { ...await withMovementAmounts(orgId, costed.body), status: 'draft', createdBy: user.id, ...(requestId ? { requestId } : {}) }
       let movement
       try {
         movement = body.movementNumber
@@ -371,7 +382,9 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
           productId: t.String(),
           // Signed on an adjustment into its To warehouse, and only there (`movementQuantityRefusal`).
           quantity: t.Number(),
-          unitCost: t.Number({ minimum: 0 }),
+          // #1536: left out by a page that was not shown it; the server fills it in (`form-costs`).
+          unitCost: t.Optional(t.Number({ minimum: 0 })),
+          ...COST_SOURCE,
           totalCost: t.Number(),
           batchNumber: t.Optional(t.String()),
           serialNumbers: t.Optional(t.Array(t.String())),
@@ -402,16 +415,19 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       }
       const first = await replay()
       if (first) return first
-      const misfit = movementWarehouseRefusal({ ...body, ...await movementExternalSides(orgId, body) })
+      const sides = { ...body, ...await movementExternalSides(orgId, body) }
+      const misfit = movementWarehouseRefusal(sides)
       if (misfit) return status(422, misfit)
-      const amounts = await withMovementAmounts(orgId, body)
+      const costed = await withFormCosts(orgId, user.id, body, { seesCosts: seesCosts(grantOf(user)), sides })
+      if ('refused' in costed) return status(422, costed.refused)
+      const amounts = await withMovementAmounts(orgId, costed.body)
       // The product updates and the movement are one transaction, so a number another movement took at the same
       // moment undoes both, and both are written again under the next number.
       const write = async (movementNumber: string) => ({
         movementNumber,
         ...await createMovementWithProductUpdates(
           { ...amounts, orgId, movementNumber, createdBy: user.id, ...(requestId ? { requestId } : {}) } as any,
-          (body.productUpdates || []) as any,
+          (amounts.productUpdates || []) as any,
         ),
       })
       try {
@@ -454,7 +470,9 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
         lines: t.Array(t.Object({
           productId: t.String(),
           quantity: t.Number({ minimum: 0 }),
-          unitCost: t.Number({ minimum: 0 }),
+          // #1536: left out by a page that was not shown it; the server fills it in (`form-costs`).
+          unitCost: t.Optional(t.Number({ minimum: 0 })),
+          ...COST_SOURCE,
           totalCost: t.Number({ minimum: 0 }),
           batchNumber: t.Optional(t.String()),
           serialNumbers: t.Optional(t.Array(t.String())),
@@ -590,27 +608,43 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
       // The movement as it would stand after this edit. A warehouse the body does not mention
       // stays; `null` clears it, which is how a draft saved with the wrong side gets repaired.
       // A booked movement keeps an external side apart, in `externalFromWarehouseId` / `externalToWarehouseId`.
+      const bookedSides = {
+        fromWarehouseId: existing.fromWarehouseId ?? (booked ? existing.externalFromWarehouseId : undefined),
+        toWarehouseId: existing.toWarehouseId ?? (booked ? existing.externalToWarehouseId : undefined),
+      }
       const after = {
         type: existing.type,
-        fromWarehouseId: body.fromWarehouseId === undefined ? (existing.fromWarehouseId ?? (booked ? existing.externalFromWarehouseId : undefined)) : body.fromWarehouseId,
-        toWarehouseId: body.toWarehouseId === undefined ? (existing.toWarehouseId ?? (booked ? existing.externalToWarehouseId : undefined)) : body.toWarehouseId,
+        fromWarehouseId: body.fromWarehouseId === undefined ? bookedSides.fromWarehouseId : body.fromWarehouseId,
+        toWarehouseId: body.toWarehouseId === undefined ? bookedSides.toWarehouseId : body.toWarehouseId,
       }
       const notTransfer = transferRefusal(user, after, { warehouses: true })
       if (notTransfer) return status(notTransfer.status, notTransfer.body)
 
-      const misfit = movementWarehouseRefusal({ ...after, ...await movementExternalSides(orgId, after) })
+      const sides = { ...after, ...await movementExternalSides(orgId, after) }
+      const misfit = movementWarehouseRefusal(sides)
       if (misfit) return status(422, misfit)
       // The lines as they would stand, on the sides as they would stand: a draft's side may change without its lines.
       const unsigned = movementQuantityRefusal({ ...after, lines: body.lines ?? existing.lines })
       if (unsigned) return status(422, unsigned)
 
       // Inline product-master updates (receipts only) ride the edit in one transaction.
-      const productUpdates = (body as any).productUpdates as any[] | undefined
+      let productUpdates = (body as any).productUpdates as any[] | undefined
       delete (body as any).productUpdates
       // The version the page loaded: a booked movement's only (`movement-edit.service`), never written onto a draft.
       const revision = body.revision
       delete body.revision
-      Object.assign(body, await withMovementAmounts(orgId, body)) // #1537
+      const showsCosts = seesCosts(grantOf(user))
+      // A booked movement's lines keep their costs for a role that sees none, in the edit's own transaction.
+      if (!booked || showsCosts) {
+        const stored = { ...existing, ...bookedSides }
+        const costed = await withFormCosts(orgId, user.id, { ...body, productUpdates }, {
+          seesCosts: showsCosts, sides, stored: { ...stored, ...await movementExternalSides(orgId, stored) },
+        })
+        if ('refused' in costed) return status(422, costed.refused)
+        const { productUpdates: withMargins, ...fields } = await withMovementAmounts(orgId, costed.body) // #1537
+        productUpdates = withMargins
+        Object.assign(body, fields)
+      }
 
       if (booked) {
         if (Array.isArray(productUpdates) && productUpdates.length > 0) {
@@ -618,7 +652,7 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
         }
         try {
           const edit: BookedMovementEdit = { ...(body as BookedMovementEdit), ...(revision !== undefined ? { revision } : {}) }
-          const done = await editBookedMovement(orgId, id, edit, user.id, { keepCosts: !can(user, 'products.costs') })
+          const done = await editBookedMovement(orgId, id, edit, user.id, { keepCosts: !showsCosts })
           if (!done) return status(404, { message: 'Stock movement not found' })
           // FR-27.11.C.1 / C.2: no cost and no total for a role without them, as the page reads the movement.
           const grant = grantOf(user)
@@ -668,7 +702,9 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
           productId: t.String(),
           // Signed on an adjustment into its To warehouse, and only there (`movementQuantityRefusal`).
           quantity: t.Number(),
-          unitCost: t.Number({ minimum: 0 }),
+          // #1536: left out by a page that was not shown it; the server fills it in (`form-costs`).
+          unitCost: t.Optional(t.Number({ minimum: 0 })),
+          ...COST_SOURCE,
           totalCost: t.Number(),
           batchNumber: t.Optional(t.String()),
           serialNumbers: t.Optional(t.Array(t.String())),

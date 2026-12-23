@@ -74,6 +74,8 @@ export const STOCK_REFUSAL_CODES = [
   'edit_short_stock',
   'edit_no_lines',
   'movement_changed',
+  // #1562: a line that brings goods in, saved by a role that sees no costs, at a cost nobody knows (`doc-import/form-costs`).
+  'cost_unknown',
   // Owner, 2026-12-08: a deactivated contact as a new document's party (`services/biz/inactive-contact.ts`).
   'contact_inactive',
 ] as const

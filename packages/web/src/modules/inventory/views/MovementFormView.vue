@@ -314,7 +314,7 @@ import { lineCellAlign, movementColumnStyle, movementFooter, useMovementLineColu
 import { isProductCodeKey, useLineProductCodes } from 'ui-shared/composables/line-product-codes'
 import { useMovementPrint } from '../composables/useMovementPrint'
 import { useBookedEdit } from '../composables/useBookedEdit'
-import { useMovementValues } from '../composables/useMovementValues'
+import { costToSend, importedCost, storedCost, useMovementValues } from '../composables/useMovementValues'
 import { movementActionKeys, movementButton, type MovementActionKey, type MovementViewer } from '../composables/movement-actions'
 import { movementStateOf, partyChanged, type MovementState } from '../composables/movement-state'
 import { billHref, saleHref } from '../composables/movement-links'
@@ -686,18 +686,18 @@ const importCurrentForm = computed(() => ({ ...form.value }))
  * overwrites the quantity with whatever is currently on hand — the opposite of what a
  * delivery note says.
  */
-function applyImportedMovement(payload: { fields: Record<string, any>; lines: any[]; lineMode: 'replace' | 'append' | 'keep' }) {
+function applyImportedMovement(payload: { fields: Record<string, any>; lines: any[]; lineMode: 'replace' | 'append' | 'keep'; doc?: { fileId: string } }) {
   for (const [k, v] of Object.entries(payload.fields || {})) {
     if (v === undefined || v === null || v === '') continue
     ;(form.value as any)[k] = v
   }
 
   if (payload.lineMode !== 'keep' && payload.lines?.length) {
-    const mapped = payload.lines.map((l: any) => ({
+    const mapped = payload.lines.map((l: any, at: number) => ({
       productId: l.productId || '',
       productName: l.productName || l.sourceText || '',
       quantity: Number(l.quantity) || 0,
-      unitCost: Number(l.unitCost) || 0,
+      ...importedCost(l, payload.doc?.fileId, at),
       stockQty: null as number | null,
       productUpdate: l.productUpdate || {},
       priceTiers: l.priceTiers || [],
@@ -747,7 +747,7 @@ async function fetchItem(opts?: { stateOnly?: boolean }): Promise<boolean> {
         toWarehouseId: detail.toWarehouseId || detail.externalToWarehouseId || null,
         toGuessed: false,
         contactId: detail.contactId || undefined, date: detail.date?.split('T')[0] || '', notes: detail.notes || '',
-        lines: (detail.lines || []).map((l: any) => ({ productId: l.productId, productName: l.productName || '', quantity: l.quantity, unitCost: l.unitCost, stockQty: null, productUpdate: l.productUpdate || {}, priceTiers: l.priceTiers || [] })),
+        lines: (detail.lines || []).map((l: any, at: number) => ({ productId: l.productId, productName: l.productName || '', quantity: l.quantity, ...storedCost(l, at), stockQty: null, productUpdate: l.productUpdate || {}, priceTiers: l.priceTiers || [] })),
       }
       const wasOn = grWithUpdate.value
       syncGrWithUpdateFromLines()
@@ -788,7 +788,7 @@ async function save(): Promise<string | null> {
     lines: form.value.lines.filter((l: any) => l.productId).map((l: any) => ({
       productId: l.productId,
       quantity: l.quantity,
-      unitCost: l.unitCost || 0,
+      ...costToSend(l),
       totalCost: lineValue(l),
     })),
   }

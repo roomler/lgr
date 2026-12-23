@@ -45,8 +45,12 @@ document's own text (`arithmetic-text.ts`), and only a number at its PLACE expla
 its word, with its percent sign), never any number left on the row: the 10 of М10 hid misread prices. A document that
 charges no VAT keeps a flag of its own (`noVat`), because its lines are stored with 20 %. The review shows a stock
 document's `printedPrice`, never `unitCost`, which is our average cost. A stock document's price and value are costs:
-every route that sends a review passes it through `withoutStockFigures` (`cost-view.ts`) for a role without
-`products.costs`. The text is parsed once per document and a line reads only the rows that print its figures (1000
+every route that sends a review passes it through `reviewFor` (`cost-view.ts`) for who READS it: a job keeps the whole
+(`jobAnswer`'s `view`), and `/ws/tasks` never carries a result. ⚠ A cost is left out, never sent as 0, and one ABSENT
+in what comes back is filled in by the server (`withheld-costs.ts`: the kept analysis, else the article, else refused):
+a screen that sends lines back leaves out the cost it was not sent (#1536). The movement form saves its lines itself
+(`form-costs.ts`, #1562): from a role without costs a 0 is no cost either, and goods that come in at a cost nobody knows
+are refused. The text is parsed once per document and a line reads only the rows that print its figures (1000
 lines took 107 s): a new rule reads `figuresOf`, never `doc.rows`. Judging never throws: `unchecked`. A scan with no
 total to compare is not pre-selected (`noTotal`): a misread line can still multiply. `DocFile.extractMethod`
 says whether the text came from a scan; a document read before 2026-12-22 has none, and the review says so.

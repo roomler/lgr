@@ -59,8 +59,8 @@ export function targetRefusal(user: ImportActor, target: ImportTarget) {
 
 /** What an imported document is, whatever page it came in by. */
 export type ImportedKind = ImportTarget | 'quote' | 'storno'
-/** What of an item the role may not import: the document itself, or something it names. `unreadable`: nobody may (`unreadableField`). */
-export type RefusedPart = ImportedKind | 'order' | 'stock_note' | 'unreadable'
+/** What of an item the role may not import: the document itself, or something it names. `unreadable`: nobody may (`unreadableField`); `no_cost`: a cost is not known (`withheld-costs.ts`). */
+export type RefusedPart = ImportedKind | 'order' | 'stock_note' | 'unreadable' | 'no_cost'
 
 const CAPABILITY_BY_KIND: Record<ImportedKind, readonly CapabilityId[]> = {
   ...CAPABILITY_BY_TARGET,
@@ -69,7 +69,7 @@ const CAPABILITY_BY_KIND: Record<ImportedKind, readonly CapabilityId[]> = {
   storno: ['cash-sales.storno', 'sales-docs.import'],
 }
 
-const NAME_OF: Record<Exclude<RefusedPart, 'unreadable'>, string> = {
+const NAME_OF: Record<Exclude<RefusedPart, 'unreadable' | 'no_cost'>, string> = {
   sales_invoice: 'a sales document',
   cash_sale: 'a cash sale',
   bill: 'a purchase',
@@ -91,7 +91,7 @@ export function kindOfImport(target: ImportTarget, doc: { type?: string | null; 
 }
 
 export interface DocumentRefusal {
-  code: 'capability_required' | 'document_unreadable'
+  code: 'capability_required' | 'document_unreadable' | 'cost_unknown'
   refused: RefusedPart
   capabilities?: readonly CapabilityId[]
   /** The document's own number, for a person to find it by. */
@@ -123,7 +123,7 @@ export function unreadableField(target: ImportTarget, mapped: any): string | nul
   return COMPARED.find(f => isJsonObject(mapped[f])) ?? null
 }
 
-function refusal(user: ImportActor, part: Exclude<RefusedPart, 'unreadable'>, needs: readonly CapabilityId[], reference: unknown): DocumentRefusal | null {
+function refusal(user: ImportActor, part: Exclude<RefusedPart, 'unreadable' | 'no_cost'>, needs: readonly CapabilityId[], reference: unknown): DocumentRefusal | null {
   const missing = needs.filter(c => !can(user, c))
   if (!missing.length) return null
   const number = numberOf(reference)

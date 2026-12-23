@@ -524,6 +524,7 @@ describe("a snapshot's diff takes what reading stock takes", () => {
     expect(stored.docType).toBe('store_availability')
     expect(stored.outcome).toBe('created')
     expect(String(stored.compare?.error).startsWith('Not part of your role')).toBe(true)
+    expect(stored.compare?.code).toBe('permission_required') // What the page words the reason by: of costs alone it is `capability_required`.
     expect(stored.compare.snapshotRows).toBeUndefined()
     const storedRow = await docRow(stored.docFileId)
     expect(storedRow.compareSummary ?? null).toBeNull()
