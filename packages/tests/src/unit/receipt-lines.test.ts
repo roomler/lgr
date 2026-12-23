@@ -831,8 +831,11 @@ describe('the refusal, in words', () => {
   it('a receipt that does not print now says why: the printer only when it is the printer (#1553)', () => {
     const said = (why?: string) => receiptRefusalKey({ code: 'receipt_not_now', why })
     expect([said(), said('fiscal_device_not_connected'), said('till_updating'), said('device_busy')]).toEqual(Array(4).fill('cashRegister.receipt.printNotNow'))
-    const keys = ['sale_in_progress', 'receipt_printing', 'number_not_drawn', 'seller_no_operator'].map(said)
-    expect(new Set([...keys, said()]).size).toBe(5)
+    // #1566: its till's update is past its time: only a person ends that wait, and the words say who.
+    const waits = (w: boolean) => receiptRefusalKey({ code: 'receipt_not_now', why: 'till_updating', waits: w })
+    expect(waits(false)).toBe('cashRegister.receipt.printNotNow')
+    const keys = [...['sale_in_progress', 'receipt_printing', 'number_not_drawn', 'seller_no_operator'].map(said), waits(true)]
+    expect(new Set([...keys, said()]).size).toBe(6)
     for (const [name, messages] of Object.entries({ en, bg, de, mk } as Record<string, any>)) {
       for (const key of keys) expect(typeof key!.split('.').reduce((at: any, part) => at?.[part], messages), `${name}: ${key}`).toBe('string')
     }
@@ -851,7 +854,7 @@ describe('the refusal, in words', () => {
       'cashRegister.receipt.listReceipts', 'cashRegister.receipt.listStornos',
       'cashRegister.receipt.noReceiptUnpaid', 'cashRegister.receipt.noReceiptByBank', 'cashRegister.receipt.noReceiptImported',
       'cashRegister.receipt.noReceiptNoInvoice', 'cashRegister.receipt.noReceiptOfSale', 'cashRegister.receipt.issueByBank',
-      'cashRegister.receipt.notSentTillWaits', 'pos.receiptUnknown', 'pos.receiptUnknownSlip', 'pos.receiptPrintedCheck', 'pos.receiptNotPrinted',
+      'cashRegister.receipt.notSentTillWaits', 'cashRegister.receipt.stillAtWork', 'pos.receiptUnknown', 'pos.receiptUnknownSlip', 'pos.receiptPrintedCheck', 'pos.receiptNotPrinted',
     ]) {
       for (const [name, messages] of Object.entries(locales)) {
         const text = key.split('.').reduce((at: any, part) => at?.[part], messages)

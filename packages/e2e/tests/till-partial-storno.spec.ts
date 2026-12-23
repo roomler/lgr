@@ -179,9 +179,9 @@ test.describe('FR-23 R3 — the till\'s partial storno', () => {
     const path = `/cash-register/documents/${sale.id}/storno`
     const keys: string[] = []
     page.on('request', r => { if (r.method() === 'POST' && r.url().endsWith(path)) keys.push(r.headers()['idempotency-key'] ?? '') })
-    await page.route(`**${path}`, route => (route.request().method() === 'POST' ? route.fulfill({ status: 409, json: { code: 'idempotency_in_progress', message: 'still at work' } }) : route.fallback()))
+    await page.route(`**${path}`, route => (route.request().method() === 'POST' ? route.fulfill({ status: 409, json: { code: 'idempotency_in_progress', message: 'x' } }) : route.fallback()))
     await page.getByTestId('storno-confirm').click()
-    await expect(page.getByText('still at work').first()).toBeVisible()
+    await expect(page.getByText('This is still being done. Wait a moment, then press the same button again: nothing is done twice.').first()).toBeVisible()
     await expect(page.getByTestId('storno-confirm')).toBeEnabled()
     await page.unroute(`**${path}`)
 

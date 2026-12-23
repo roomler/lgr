@@ -210,9 +210,9 @@ test.describe('FR-23 R2 — a storno for a refund on a credit note', () => {
     // #1566: another run is printing it: the dialog stays, and the next press is the same request.
     const keys: string[] = []
     page.on('request', r => { if (r.method() === 'POST' && /\/invoices\/[^/]+\/payments$/.test(r.url())) keys.push(r.headers()['idempotency-key'] ?? '') })
-    await page.route('**/invoices/*/payments', route => (route.request().method() === 'POST' ? route.fulfill({ status: 409, json: { code: 'idempotency_in_progress', message: 'still at work' } }) : route.fallback()))
+    await page.route('**/invoices/*/payments', route => (route.request().method() === 'POST' ? route.fulfill({ status: 409, json: { code: 'idempotency_in_progress', message: 'x' } }) : route.fallback()))
     await dialog.getByTestId('payment-save').click()
-    await expect(page.getByText('still at work').first()).toBeVisible()
+    await expect(page.getByText('This is still being done. Wait a moment, then press the same button again: nothing is done twice.').first()).toBeVisible()
     await expect(dialog.getByTestId('payment-save')).toBeEnabled()
     await page.unroute('**/invoices/*/payments')
 

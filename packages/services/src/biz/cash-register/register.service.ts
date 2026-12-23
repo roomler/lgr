@@ -971,11 +971,11 @@ export async function stornoRefusal(original: any, opts: { part?: boolean } = {}
     if (held) return new RegisterRefusal(409, stornoInDoubtRefusal(held))
   }
   if (original.register?.stornoState === 'full') {
-    // A claim with no storno yet: one being written right now, or one that died, whose age has not lapsed.
+    // A claim with no storno yet (being written, or dead and its age not lapsed), or one not finished, which may still fail
+    // and give the sale back (#1566). ⚠ By its lease too: one from before `completedAt` has neither, and was done long ago.
     const ids = original.register?.stornoedBy ?? []
-    if (ids.length && !(await Invoice.exists({ _id: { $in: ids }, orgId: original.orgId }).exec())) {
-      return new RegisterRefusal(409, { code: 'storno_in_progress', message: 'This sale is already being reversed' })
-    }
+    const its: any[] = await Invoice.find({ _id: { $in: ids }, orgId: original.orgId }, { completedAt: 1, leaseUntil: 1 }).lean().exec()
+    if (ids.length && (!its.length || its.some(s => !s.completedAt && s.leaseUntil))) return new RegisterRefusal(409, { code: 'storno_in_progress', message: 'This sale is already being reversed' })
     return new RegisterRefusal(400, { message: 'Original transaction is already cancelled' })
   }
   // ⚠ Read as not printed it refunds with no storno on the device, which #281 forbids: a person says first.

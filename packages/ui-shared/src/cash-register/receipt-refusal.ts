@@ -76,6 +76,8 @@ const PRINT_NOT_NOW_KEYS: Record<string, string> = {
   receipt_printing: 'cashRegister.receipt.printingNow',
   number_not_drawn: 'cashRegister.receipt.printNoNumber',
   seller_no_operator: 'cashRegister.receipt.printNoOperator',
+  // #1566: `till_updating` with `waits`: the update is past its time, and only the till's word or an administrator ends it.
+  till_update_waits: 'cashRegister.receipt.printTillWaits',
 }
 
 /**
@@ -118,10 +120,10 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     // #1553: a sale whose receipt is still to be sent: its button again prints it, and sells nothing twice.
     // `waits`: its till's update is past its time, and an administrator can release the printer (#1566).
     case 'idempotency_in_progress':
-      if (data.reason !== 'receipt_not_sent') return null
+      if (data.reason !== 'receipt_not_sent') return 'cashRegister.receipt.stillAtWork'
       return data.waits ? 'cashRegister.receipt.notSentTillWaits' : 'cashRegister.receipt.notSentYet'
     // Part B: the receipt of a sale nothing was sent of, printed later: by its `why`, and the printer's for any other.
-    case 'receipt_not_now': return PRINT_NOT_NOW_KEYS[String(data.why)] ?? 'cashRegister.receipt.printNotNow'
+    case 'receipt_not_now': return PRINT_NOT_NOW_KEYS[data.waits ? 'till_update_waits' : String(data.why)] ?? 'cashRegister.receipt.printNotNow'
     case 'sale_receipt_printing': return 'cashRegister.receipt.stornoWhilePrinting'
     case 'sale_never_sent': return 'cashRegister.receipt.neverSentRefused'
     case 'receipt_not_waiting': return 'cashRegister.receipt.printNotWaiting'

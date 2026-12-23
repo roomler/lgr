@@ -86,10 +86,11 @@ export function assertDecided(doc: any): void {
 }
 
 /** Why a receipt a person asked for does not print now, in one code: the sale stays exactly as it was, and the same press prints it later. */
-export function notNow(refused: { code?: unknown; message?: unknown }): RegisterRefusal {
+export function notNow(refused: { code?: unknown; message?: unknown; waits?: unknown }): RegisterRefusal {
   return new RegisterRefusal(409, {
     code: 'receipt_not_now',
     ...(refused.code ? { why: String(refused.code) } : {}),
+    ...(typeof refused.waits === 'boolean' ? { waits: refused.waits } : {}), // #1566: as `receiptNotSent` keeps it
     message: `The receipt was not sent to the fiscal printer, and the sale is as it was. ${refused.message ?? ''}`.trim(),
   })
 }

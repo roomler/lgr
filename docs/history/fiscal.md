@@ -1465,7 +1465,12 @@ Found by the review of #1557, on the simulator. Nobody saw it in production.
 - Of a sale whose receipt is `unknown` the screens no longer say "not printed": `saleReceiptMessage` says that it is not known,
   to look at the paper and to settle it on its page (a slip has no settle door, so only the paper is named). One that printed
   with a warning says that it printed.
-- A sale's retry under a till's update keeps `waits`, and the till then names who can release it (`notSentTillWaits`).
+- A sale's retry under a till's update keeps `waits`, and so does its receipt printed later: the screens then name who can
+  release the printer (`notSentTillWaits`, `printTillWaits`).
+- A second storno of a sale whose first is not finished answers 409 `storno_in_progress`, not 400 "already cancelled": the first
+  may still fail and give the sale back. A storno from before `completedAt` has no lease either, and still answers the 400.
+- The till says "recorded, without a receipt" only on `reason: receipt_not_sent`. A sale answered 503 `fiscal_holder_unreachable`
+  may be recorded, and is said so. Any other `idempotency_in_progress` has words of its own (`stillAtWork`): the same press is safe.
 - `cash-register-till.ts` was at its 1000 lines: the slip's text is in `cash-register-slip.ts`.
 - Tests: `integration/print-taken-by-another.flow.test.ts`, with one test for each of five rules of #1553 that could be taken
   out with every test green.

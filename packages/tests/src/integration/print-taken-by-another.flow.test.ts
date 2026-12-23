@@ -1,7 +1,9 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
 import { DesktopRollout, Invoice, POSSession } from 'db/models'
-import { setTurnRefusal } from 'fiscal/device-turn'
+import { DeviceUpdatingError, setTurnRefusal } from 'fiscal/device-turn'
+import { getPrinter } from 'fiscal/fiscal-device.service'
 import { runReceiptSteps } from 'services/biz/cash-register/payment-receipt.service'
+import { printUnsent } from 'services/biz/cash-register/print-later'
 import { runSaleSteps, runStornoSteps, type RegisterContext } from 'services/biz/cash-register/register.service'
 import { NOTHING_SENT } from 'services/biz/cash-register/unsent-sale'
 import { LEASE_MS } from 'services/biz/hot-path-key'
@@ -9,6 +11,7 @@ import { isOutcomeUnknown } from 'ui-shared/composables/idempotency'
 import { createApiApp } from '../../../api/src/api.js'
 import { refusalOfRecord } from '../../../api/src/lib/till-turn.js'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
+import { captureRejection } from '../helpers/capture-rejection'
 import { forgetDevices, tillWorld, type TillWorld } from '../helpers/till-world'
 import { draftOf, line, pay, raw, receiptsOf, send, sessionOf, until } from '../helpers/receipt-world'
 import { dead, failed, opens, print, printed, read } from '../helpers/unsent-world'
@@ -234,7 +237,7 @@ describe('what a dead request left, begun again by its own retry as somebody els
 
     const began = new Date()
     const r = await around(u => u?.$set?.['register.fiscal.state'] === 'failed', () => set(_id, { 'register.fiscal.attemptedAt': began }), () => w.storno(saleId, 'another-press-of-the-storno'))
-    expect(r.status).toBe(400) // the sale is claimed, as for any storno at work
+    expect(r).toMatchObject({ status: 409, json: { code: 'storno_in_progress' } }) // the sale is claimed, as for any storno at work
     const storno = await only(w, 'cash_storno')
     expect([storno.status, storno.register.fiscal.state, storno.register.fiscal.inDoubt, storno.register.fiscal.attemptedAt]).toEqual(['paid', 'pending', undefined, began])
     expect((await read(saleId)).register.stornoState).toBe('full')
@@ -242,7 +245,69 @@ describe('what a dead request left, begun again by its own retry as somebody els
   }, 60_000)
 })
 
+describe('a second storno while the first is not finished (#1566)', () => {
+  it('is told that the sale is being reversed, and "already cancelled" only once the first is done', async () => {
+    const w = await tillWorld(app)
+    const saleId = String((await w.sell(1)).json.transaction._id)
+    stillAtWork(await taken(() => w.storno(saleId, KEY)))
+    const first = await only(w, 'cash_storno')
+    for (const key of ['another-press-of-the-storno', undefined]) {
+      expect(await w.storno(saleId, key)).toMatchObject({ status: 409, json: { code: 'storno_in_progress' } })
+    }
+    expect([(await only(w, 'cash_storno'))._id, printed(w)]).toEqual([first._id, 1])
+
+    await otherRunFinishes(w, String(first._id), runStornoSteps)
+    const after = await w.storno(saleId, 'a-press-after-it-was-done')
+    expect([after.status, after.json.message]).toEqual([400, 'Original transaction is already cancelled'])
+    expect((await only(w, 'cash_storno'))._id).toEqual(first._id)
+  }, 60_000)
+
+  it('the first may still fail, and then the sale can be reversed', async () => {
+    const w = await tillWorld(app)
+    const saleId = String((await w.sell(1)).json.transaction._id)
+    stillAtWork(await taken(() => w.storno(saleId, KEY)))
+    const { _id } = await only(w, 'cash_storno')
+    expect(await w.storno(saleId, 'while-it-runs')).toMatchObject({ status: 409, json: { code: 'storno_in_progress' } })
+    await set(_id, { 'register.fiscal.state': 'failed', 'register.fiscal.error': 'no paper' })
+    const c: RegisterContext = { orgId: w.orgId, user: { id: String(w.user._id), operatorCode: '0001' }, session: null, printer: null, allowNegative: true, audit: { module: 'trade', entityType: 'pos_transaction' } }
+    await runStornoSteps(c, String(_id))
+    expect((await read(_id)).status).toBe('voided')
+    expect((await w.storno(saleId, 'after-it-failed')).status).toBe(200)
+    expect(printed(w)).toBe(2)
+  }, 60_000)
+
+  it('one from before stornos were marked complete has neither mark nor lease: it was done long ago', async () => {
+    const w = await tillWorld(app)
+    const saleId = String((await w.sell(1)).json.transaction._id)
+    expect((await w.storno(saleId, KEY)).status).toBe(200)
+    await Invoice.updateOne({ _id: (await only(w, 'cash_storno'))._id }, { $unset: { completedAt: 1, leaseUntil: 1 } }).exec()
+    const r = await w.storno(saleId, 'another-press-of-the-storno')
+    expect([r.status, r.json.message]).toEqual([400, 'Original transaction is already cancelled'])
+  }, 60_000)
+})
+
 describe('a sale whose receipt waits for its till\'s update (#1566)', () => {
+  it('printed later, it says so too, finished or not, and a refusal in the device\'s turn passes on what it knows', async () => {
+    for (const make of [dead, failed]) {
+      const w = await tillWorld(app)
+      const id = await make(w)
+      await DesktopRollout.create({
+        orgId: w.oid, version: '9.9.9',
+        silentRefused: [{ name: 'a-till', desktopId: new Invoice.base.Types.ObjectId(), deviceIds: [w.deviceId], at: new Date() }],
+      } as any)
+      expect(await print(w, id)).toMatchObject({ status: 409, json: { code: 'receipt_not_now', why: 'till_updating', waits: true } })
+      expect(printed(w)).toBe(0)
+      if (make === failed) {
+        for (const waits of [true, undefined]) {
+          const operation = async () => { throw Object.assign(new DeviceUpdatingError(w.deviceId), waits === undefined ? {} : { waits }) }
+          const e: any = await captureRejection(printUnsent({ orgId: w.orgId, printer: { operation } } as any, id))
+          expect([e.body.code, e.body.why, e.body.waits]).toEqual(['receipt_not_now', 'till_updating', waits])
+        }
+      }
+      forgetDevices()
+    }
+  }, 60_000)
+
   it('its retry says whether only a person ends the wait, as the first press did', async () => {
     const w = await tillWorld(app)
     const id = await dead(w, { key: KEY })
@@ -295,6 +360,14 @@ describe('a refund at the counter of a till sale with no receipt (#1566)', () =>
       expect(await pay(w, note.id, 12)).toMatchObject({ status: 409, json: { code: 'no_receipt_to_storno', reason: 'sale_no_receipt' } })
       forgetDevices()
     }
+  }, 60_000)
+
+  it('one of an imported day says that it was imported, whose receipt the other system printed', async () => {
+    const w = await tillWorld(app)
+    const id = await failed(w)
+    const { note } = await credited(w, id)
+    await set(id, { 'register.fiscal.state': 'none', 'register.origin': 'import' })
+    expect(await pay(w, note.id, 12)).toMatchObject({ status: 409, json: { code: 'no_receipt_to_storno', reason: 'imported' } })
   }, 60_000)
 
   it('one whose receipt prints now is waited for, and left to the run that prints it, fiscal or not', async () => {
@@ -388,6 +461,37 @@ describe('rules that stayed green when they were taken out (#1566)', () => {
     expect(r.json.receiptError).toBeUndefined()
     expect((await read(id)).register).toMatchObject({ fiscalReceiptNumber: '0000042', fiscal: { state: 'printed', receiptNo: '0000042' } })
     expect((await read(id)).register.fiscal.error).toBeUndefined()
+  }, 60_000)
+
+  it('a sale that is gone after its print step is told as one at work, and nothing is booked', async () => {
+    const w = await tillWorld(app)
+    stillAtWork(await around(ITS_ATTEMPT, id => Invoice.deleteOne({ _id: id }).exec(), () => w.sell(1, {}, KEY)))
+    expect([await Invoice.countDocuments({ orgId: w.oid, type: 'cash_sale' }), (await sessionOf(w)).totalCash, printed(w)]).toEqual([0, 0, 0])
+  }, 60_000)
+
+  it('a device that cannot be cleared ends as failed only its own attempt, never one another run began', async () => {
+    const w = await tillWorld(app)
+    const driver: any = getPrinter(w.deviceId)
+    const attempt = new Date()
+    driver.clearLeftovers = async () => {
+      await set((await only(w, 'cash_sale'))._id, { 'register.fiscal.attemptedAt': attempt })
+      throw new Error('it cannot be cleared')
+    }
+    stillAtWork(await w.sell(1, {}, KEY))
+    const now = await only(w, 'cash_sale')
+    expect([now.register.fiscal.state, now.register.fiscal.attemptedAt, now.register.receiptError, now.completedAt]).toEqual(['pending', attempt, undefined, undefined])
+    expect([(await sessionOf(w)).totalCash, opens(w)]).toEqual([0, 0])
+  }, 60_000)
+
+  it('a device that prints no text ends as failed only its own attempt, never one another run began', async () => {
+    const w = await tillWorld(app)
+    ;(getPrinter(w.deviceId) as any).openNonFiscalReceipt = undefined
+    const attempt = new Date()
+    const IS_TEXT = (u: any) => u?.$set?.['register.fiscal.mode'] === 'text'
+    stillAtWork(await around(IS_TEXT, id => set(id, { 'register.fiscal.attemptedAt': attempt }), () => w.sell(1, { text: true }, KEY), true))
+    const now = await only(w, 'cash_sale')
+    expect([now.register.fiscal.state, now.register.fiscal.attemptedAt, now.register.receiptError, now.completedAt]).toEqual(['pending', attempt, undefined, undefined])
+    expect([(await sessionOf(w)).totalCash, slips(w)]).toEqual([0, 0])
   }, 60_000)
 
   it('a device that does not say how it prints ends as failed only its own attempt, never one another run began', async () => {
