@@ -413,7 +413,7 @@
     <v-dialog v-model="reconcileOpen" max-width="880" scrollable>
       <v-card>
         <v-card-title class="text-subtitle-1">
-          {{ $t('files.reconcile.title') }} — {{ reconcileDoc?.docType }} {{ reconcileDoc?.docNumber }}
+          {{ $t('files.reconcile.title') }} — {{ kindText(reconcileDoc?.docType, t) }} {{ reconcileDoc?.docNumber }}
           <v-chip size="x-small" label class="ml-2">v{{ reconcileResult?.version ?? reconcileDoc?.version }}</v-chip>
         </v-card-title>
         <v-card-text>
@@ -428,7 +428,7 @@
           <!-- What the version does is read again with it: the table then says what a person is about to book. -->
           <v-checkbox
             v-if="reconcileResult?.statedCosts && !reconcileResult.executed"
-            :model-value="reconcileTake" :label="$t('docImport.takeStatedCosts', { n: reconcileResult.statedCosts }, reconcileResult.statedCosts)" :disabled="busy"
+            :model-value="reconcileTake" :label="$t('files.reconcile.takeCosts', { n: reconcileResult.statedCosts }, reconcileResult.statedCosts)" :disabled="busy"
             density="compact" hide-details class="mb-3" data-testid="reconcile-take-costs" @update:model-value="reconcileOne(reconcileDoc, !!$event)"
           />
           <v-alert v-if="!(reconcileResult?.deltas || []).length" type="success" variant="tonal" density="compact">
@@ -848,7 +848,7 @@ async function commitReviewed() {
       ...(r.ok ? {} : { error: refusedText({ ...r, reference: undefined }, t) || t('common.operationFailed') }),
       warnings: (r.warnings || []).map((w: string) => warningText(w, t)),
     }))
-    noticesHeadline.value = failed.length ? t('files.review.commitPartial', { ok, fail: failed.length }) : t('files.review.commitDone', { n: ok })
+    noticesHeadline.value = failed.length ? t('files.review.commitPartial', { ok, fail: failed.length }) : t('files.review.commitDone', { n: ok }, ok)
     noticesOpen.value = notices.value.length > 0
     if (!notices.value.length) showSuccess(noticesHeadline.value)
     reviewOpen.value = false

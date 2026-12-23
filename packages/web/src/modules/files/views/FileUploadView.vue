@@ -194,7 +194,7 @@
           </v-alert>
           <v-checkbox
             v-if="current._reconcile?.statedCosts && !current._reconcile.executed"
-            :model-value="!!current._reconcileTake" :label="$t('docImport.takeStatedCosts', { n: current._reconcile.statedCosts }, current._reconcile.statedCosts)" :disabled="current._busy"
+            :model-value="!!current._reconcileTake" :label="$t('files.reconcile.takeCosts', { n: current._reconcile.statedCosts }, current._reconcile.statedCosts)" :disabled="current._busy"
             density="compact" hide-details class="mb-3" data-testid="reconcile-take-costs" @update:model-value="reconcile(current, false, !!$event)"
           />
         </v-card-text>

@@ -347,7 +347,7 @@
       </v-card-text>
 
       <v-divider />
-      <v-card-actions>
+      <v-card-actions class="flex-wrap">
         <v-btn v-if="step > 1 && step < 3" variant="text" prepend-icon="mdi-arrow-left" :disabled="busy" @click="step--">
           {{ $t('common.back') }}
         </v-btn>
