@@ -14,7 +14,7 @@ import { buildDailyDigest } from 'services/biz/digest/daily-digest.service'
 import { renderDigestHtml, digestSubject, DIGEST_I18N } from 'services/biz/digest/daily-digest.render'
 import { isSectionError, DIGEST_CAPS } from 'services/biz/digest/daily-digest.types'
 import { runDigestForOrg, resolveRecipients, STALE_CLAIM_MS } from 'services/biz/digest/digest-runner.service'
-import { DigestRun, Org, User } from 'db/models'
+import { DigestRun, Org, Product, User } from 'db/models'
 import { paginateQuery } from 'services/utils/pagination'
 import type { Types } from 'mongoose'
 
@@ -387,6 +387,24 @@ describe('FR-11.3 — the user list must not ship password hashes', () => {
     await createTestUser(org._id as any, { email: 'y@test.local' })
     const unprojected = await paginateQuery(User as any, { orgId: org._id }, {})
     expect((unprojected.items[0] as any).password).toBeTruthy()
+  })
+})
+
+describe('deleted products (#1559)', () => {
+  it('leaves a deactivated product out of the stock rows and the count, and in the day\'s materials', async () => {
+    const { orgId, nut, wh, org } = await seedDay()
+    // Below every live level: unfiltered it would be the first row.
+    const gone = await createTestProduct(org._id as Types.ObjectId, { sku: 'GONE-1', name: 'Gone', isActive: false } as any)
+    await createTestStockLevel(org._id as Types.ObjectId, gone._id as Types.ObjectId, wh._id as Types.ObjectId, { quantity: -3120, avgCost: 0 })
+    await Product.updateOne({ _id: nut._id, orgId: org._id }, { $set: { isActive: false, deactivatedAt: new Date() } })
+
+    const d = await buildDailyDigest(orgId, DAY)
+    const s: any = d.stock
+    expect(s.rows.map((r: any) => r.sku)).toEqual(['BOLT-1'])
+    expect(s.count).toBe(1)
+    expect(s.more).toBe(0)
+    // What came in that day is history: deleting the product later does not take it out.
+    expect((d.materials as any).loaded.rows.map((r: any) => r.sku)).toContain('NUT-1')
   })
 })
 
