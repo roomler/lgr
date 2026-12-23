@@ -297,7 +297,7 @@ describe('the draft bill, which a person saves and receives', () => {
     const id = await article('Копиран', { avgCost: 3 })
     const [r] = await commit('bill', await analyze('bill', bill([item('Копиран', 10), item('Копиран', 1, 0, 0)])), false)
     const source = (await call('GET', `/invoices/${r.id}`)).invoice
-    const body = JSON.parse(JSON.stringify(buildPayload({ ...copyOfDocument(source), issueDate: '2026-12-11', dueDate: '2026-12-11' } as any, DOCUMENT_CONFIGS.purchase_invoice)))
+    const body = JSON.parse(JSON.stringify(buildPayload({ ...copyOfDocument(source, 'EUR'), issueDate: '2026-12-11', dueDate: '2026-12-11' } as any, DOCUMENT_CONFIGS.purchase_invoice)))
     expect(body.lines.map((l: any) => l.priceUnstated)).toEqual([true, undefined])
     const { invoice } = await call('POST', '/invoices', body)
     await call('POST', `/invoices/${invoice.id ?? invoice._id}/receive`, {})

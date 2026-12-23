@@ -80,6 +80,7 @@ function noteForm(lines: any[]) {
     invoices: ref<any[]>([]),
     loadingContacts: ref(false),
     selectedContact: computed(() => null),
+    baseCurrency: ref('EUR'),
     emptyLine: () => ({ description: '', quantity: 1, unitPrice: 0 }),
   }
   const gr: any = { applyGRPriceCascade: () => {}, seedUnseededLines: async () => {} }

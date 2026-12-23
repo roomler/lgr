@@ -5234,6 +5234,7 @@
       "currencyUnsure": "„{text}“: Es ist nicht sicher, dass der Preis im Beleg in {currency} ist. Prüfen Sie ihn, bevor Sie buchen.",
       "foreignPrices": "Die Preise im Beleg sind in {currency}, nicht in {base}. Prüfen Sie sie, bevor Sie buchen.",
       "currencyUnsureAll": "Es ist nicht sicher, dass die Preise im Beleg in {currency} sind. Prüfen Sie sie, bevor Sie buchen.",
+      "noCurrency": "Der Beleg nennt keine Währung. Es wird {base} angenommen, die Währung Ihrer Organisation.",
       "vatUnsure": "Es ist nicht sicher, dass die Preise im Beleg ohne MwSt. sind. Prüfen Sie sie, bevor Sie buchen.",
       "saleCost": "„{text}“: Bekannt ist nur der Preis, zu dem die Ware verkauft wurde, daher wird sie mit ihm als Kosten eingebucht. Prüfen Sie ihn, bevor Sie buchen.",
       "duplicateHere": "Dieser Beleg ist bereits im System",

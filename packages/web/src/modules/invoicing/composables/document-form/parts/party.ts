@@ -20,7 +20,7 @@ import type { FormProductUpdate } from './product-update'
 import type { FormProducts } from './products'
 
 export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricing, gr: FormProductUpdate, products: FormProducts) {
-  const { config, isEdit, form, contacts, warehouses, invoices, loadingContacts, selectedContact, emptyLine, invoiceStatus } = s
+  const { config, isEdit, form, contacts, warehouses, invoices, loadingContacts, selectedContact, emptyLine, invoiceStatus, baseCurrency } = s
   const { syncDocLevelFromLines } = lines
   const { priceOptionsCache, docPriceKey, useLastPrice, reResolveLinePrices } = pricing
   const { seedUnseededLines } = gr
@@ -95,7 +95,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
           const { invoice } = await getDocument(newId)
           // The user may have picked another invoice while this one loaded.
           if (form.relatedInvoiceId !== newId) return
-          const note = noteFromInvoice(invoice)
+          const note = noteFromInvoice(invoice, baseCurrency.value)
           form.sourceRoundsLines = note.sourceRoundsLines
           if (note.lines.length) {
             form.lines = note.lines as Line[]
@@ -131,7 +131,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
   async function prefillFromInvoice(id: string) {
     try {
       const { invoice } = await getDocument(id)
-      const note = noteFromInvoice(invoice)
+      const note = noteFromInvoice(invoice, baseCurrency.value)
       form.sourceRoundsLines = note.sourceRoundsLines
       form.contactId = note.contactId
       await ensureSelectedContactLoaded(invoice.contactId)
@@ -160,7 +160,7 @@ export function useFormParty(s: FormState, lines: FormLines, pricing: FormPricin
   async function prefillFromCopy(id: string) {
     try {
       const { invoice: source } = await getDocument(id)
-      const copy = copyOfDocument(source)
+      const copy = copyOfDocument(source, baseCurrency.value)
       form.contactId = copy.contactId
       await ensureSelectedContactLoaded(source.contactId)
       if (copy.currency) form.currency = copy.currency

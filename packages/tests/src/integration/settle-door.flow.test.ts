@@ -92,7 +92,7 @@ async function receipt(w: TillWorld) {
   await send(w, d.id)
   const invoice = await raw(d.id)
   const body = receiptBody({ doc: invoice, amount: d.total, whole: false, printsText: true, receipts: [] })!
-  const document = paymentReceiptDocument({
+  const document = paymentReceiptDocument({ baseCurrency: 'EUR',
     invoice, body, tender: { method: 'cash', amount: d.total, date: new Date() },
     session: { id: w.sessionId, warehouseId: String(w.warehouse._id) },
     user: { id: String(w.user._id), operatorCode: '0001' },

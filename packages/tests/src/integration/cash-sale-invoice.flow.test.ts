@@ -111,6 +111,20 @@ async function world() {
 }
 
 describe('an invoice for a cash sale', () => {
+  it('is at 1 in the org\'s own currency, also for a sale stored at the lev\'s rate; in another it keeps the sale\'s (#1587)', async () => {
+    const w = await world()
+    for (const [base, rate, whole] of [['EUR', 1, true], ['EUR', 1, false], ['BGN', 1.95583, true]] as const) {
+      await w.org.updateOne({ $set: { 'settings.baseCurrency': base } })
+      const cs = await w.cashSale([[w.bolt, 2, 10], [w.nut, 3, 5]])
+      await Invoice.updateOne({ _id: cs._id, orgId: w.orgId }, { $set: { exchangeRate: 1.95583, totalBase: +(cs.total * 1.95583).toFixed(2) } })
+      const res = await w.toInvoice(cs._id, { contactId: String(w.customer._id), ...(whole ? {} : { lines: [{ lineId: w.lineId(cs, 0), quantity: 1 }] }) })
+      const inv = await w.load(res.json.invoice.id)
+      expect([base, inv.total, inv.exchangeRate, inv.totalBase]).toEqual([base, whole ? 42 : 12, rate, +(inv.total * rate).toFixed(2)])
+      // The sale itself is not touched.
+      expect((await w.load(cs._id)).exchangeRate).toBe(1.95583)
+    }
+  })
+
   it('copies the whole sale, is born paid, and moves no stock and posts nothing', async () => {
     const w = await world()
     const cs = await w.cashSale([[w.bolt, 2, 10], [w.nut, 3, 5]], { paymentMethod: 'card' })

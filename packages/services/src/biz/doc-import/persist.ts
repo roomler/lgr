@@ -5,13 +5,14 @@
  * single-document path can run without touching the database.
  */
 import { getRepos } from '../../context.js'
-import { Product, SupplierProductAlias, normalizeAlias, Warehouse } from 'db/models'
+import { Org, Product, SupplierProductAlias, normalizeAlias, Warehouse } from 'db/models'
 import { matchProductsExact } from './matching.js'
 import { logger } from '../../logger/logger.js'
 import { createInvoiceStockMovement, unbookableStockLines, unbookableStockMessage } from '../invoicing.service.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { ensureSequenceAtLeast } from '../sequence.service.js'
 import { numberYear } from '../org-day.js'
+import { documentRate } from 'config/document-rate'
 import { isImportedDocument } from '../cash-register/imported-document.js'
 import { lineRuleRefusal } from '../document/line-rules.js'
 import { syncOrderForInvoice } from '../reservation.service.js'
@@ -100,6 +101,12 @@ async function resolveRelatedInvoice(orgId: string, mapped: MappedInvoice): Prom
   return hit.id
 }
 
+/** An analysis kept from before #1587 carries the lev's rate beside a document in the org's own currency. */
+async function rateOf(orgId: string, mapped: MappedInvoice): Promise<number> {
+  const org = await Org.findById(orgId, { 'settings.baseCurrency': 1 }).lean()
+  return documentRate(mapped, org?.settings?.baseCurrency)
+}
+
 export async function persistInvoiceDraft(
   orgId: string,
   userId: string,
@@ -108,6 +115,7 @@ export async function persistInvoiceDraft(
   const r = getRepos()
   await matchLinesCreatedSinceAnalysis(orgId, mapped)
   const relatedInvoiceId = await resolveRelatedInvoice(orgId, mapped)
+  const exchangeRate = await rateOf(orgId, mapped)
   const issueDate = mapped.issueDate ? new Date(mapped.issueDate) : new Date()
   // The draft number's year is its issue date's (#1402).
   const draftNumber = await getNextDraftInvoiceNumber(orgId, mapped.direction, mapped.type, issueDate)
@@ -125,13 +133,13 @@ export async function persistInvoiceDraft(
     ...(relatedInvoiceId ? { relatedInvoiceId } : {}),
     issueDate, dueDate,
     currency: mapped.currency,
-    exchangeRate: mapped.exchangeRate,
+    exchangeRate,
     lines: mapped.lines,
     subtotal: mapped.subtotal,
     discountTotal: 0,
     taxTotal: mapped.taxTotal,
     total: mapped.total,
-    totalBase: +(mapped.total * mapped.exchangeRate).toFixed(2),
+    totalBase: +(mapped.total * exchangeRate).toFixed(2),
     amountDue: mapped.total,
     amountPaid: 0,
     paymentMethod: mapped.paymentMethod,
@@ -173,6 +181,7 @@ export async function persistCashSale(
   await matchLinesCreatedSinceAnalysis(orgId, mapped)
   const issueDate = mapped.issueDate ? new Date(mapped.issueDate) : new Date()
 
+  const exchangeRate = await rateOf(orgId, mapped)
   // FR-21 (D-4): a till day is a cash-register document (origin `import`), written by the one
   // service: numbered from CASH_SALE, its stock dispatched through the invoice path — below zero
   // if need be, since the export can name goods the warehouse has not booked yet — and taken back
@@ -186,13 +195,13 @@ export async function persistCashSale(
     issueDate,
     dueDate: issueDate,
     currency: mapped.currency,
-    exchangeRate: mapped.exchangeRate,
+    exchangeRate,
     lines: mapped.lines,
     subtotal: mapped.subtotal,
     discountTotal: 0,
     taxTotal: mapped.taxTotal,
     total: mapped.total,
-    totalBase: +(mapped.total * mapped.exchangeRate).toFixed(2),
+    totalBase: +(mapped.total * exchangeRate).toFixed(2),
     amountPaid: mapped.total,
     amountDue: 0,
     paidAt: new Date(),

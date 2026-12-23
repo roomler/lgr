@@ -51,6 +51,7 @@
  * (`refund-budget.ts`), both before a number is drawn. Past the print it goes as a receipt goes.
  */
 import { isQuoteType } from 'config/constants'
+import { documentRate } from 'config/document-rate'
 import { Invoice, POSSession } from 'db/models'
 import { assertHomeIsHere } from 'db/home/home'
 import { createAuditEntry } from '../audit-log.service.js'
@@ -354,13 +355,15 @@ interface PaymentReceiptInput {
   session: RegisterSession
   user: RegisterUser
   printer: RegisterPrinter
+  /** The org's: a receipt in it is at a rate of 1, whatever its document was stored with (#1587). */
+  baseCurrency: string | undefined
 }
 
 /** The receipt's document: what the device is about to print, under its session. */
 export function paymentReceiptDocument(input: PaymentReceiptInput): Record<string, any> {
   const { invoice, body, tender, session, user, printer } = input
   const now = new Date()
-  const exchangeRate = Number(invoice.exchangeRate) || 1
+  const exchangeRate = documentRate(invoice, input.baseCurrency)
   return {
     orgId: invoice.orgId,
     type: PAYMENT_RECEIPT,
@@ -1018,14 +1021,11 @@ async function refundableOn(orgId: string, note: any): Promise<number> {
  */
 const reasonOf = (note: any) => ((note.lines || []).some((l: any) => l.productId) ? 'customer_return' : 'tax_base_reduction')
 
-export interface PaymentStornoInput {
+/** The receipt's input, for a note. */
+export interface PaymentStornoInput extends Omit<PaymentReceiptInput, 'invoice' | 'body'> {
   note: any
   cited: any
   take: ByRate
-  tender: ReceiptTender
-  session: RegisterSession
-  user: RegisterUser
-  printer: RegisterPrinter
 }
 
 /**
@@ -1035,7 +1035,7 @@ export interface PaymentStornoInput {
 export function paymentStornoDocument(input: PaymentStornoInput): Record<string, any> {
   const { note, cited, take, tender, session, user, printer } = input
   const body = refundBody(note, take, printer.lineNameMax)
-  const base = paymentReceiptDocument({ invoice: note, body, tender: { ...tender, amount: body.total }, session, user, printer })
+  const base = paymentReceiptDocument({ invoice: note, body, tender: { ...tender, amount: body.total }, session, user, printer, baseCurrency: input.baseCurrency })
   const { paidInvoiceId: _id, paidInvoiceNumber: _number, ...register } = base.register
   const reg = cited.register || {}
   return {
