@@ -47,6 +47,15 @@ function lineFinder(stored: any[]) {
   }
 }
 
+/** The answer of a document that would book goods at a cost nobody knows, to a person whose role sees no costs. */
+export function costUnknown(number: unknown): DocumentRefusal {
+  const reference = typeof number === 'string' ? number : ''
+  return {
+    code: 'cost_unknown', refused: 'no_cost', ...(reference ? { reference } : {}),
+    error: `${reference || 'The document'} cannot be booked: the cost of one of its lines is not known. Somebody whose role sees costs has to import it, or enter the article's purchase price; then analyze it again.`,
+  }
+}
+
 /**
  * A stock document's item with every cost it was sent without, or why it cannot be booked. One that lacks none comes back
  * as it is. `seesCosts`: whether the person was shown the costs. ⚠ From one who was not, a 0 on goods that come in is no
@@ -88,15 +97,7 @@ export async function withWithheldCosts<T extends { fileId?: string; mapped?: an
     // A line the document says is free is not booked at what the article costs, in silence: a person who sees costs decides.
     for (const l of open) l.unitCost = (l.free ? undefined : costs.get(String(l.productId))) ?? (comesIn(sides[i], l) ? undefined : 0)
     for (const p of newProducts) if (p && absent(p.cost) && !arrives(p.name)) p.cost = 0
-    if (lacks({ lines, newProducts })) {
-      const reference = typeof item.mapped?.reference === 'string' ? item.mapped.reference : ''
-      return {
-        refused: {
-          code: 'cost_unknown', refused: 'no_cost', ...(reference ? { reference } : {}),
-          error: `${reference || 'The document'} cannot be booked: the cost of one of its lines is not known. Somebody whose role sees costs has to import it, or enter the article's purchase price; then analyze it again.`,
-        },
-      }
-    }
+    if (lacks({ lines, newProducts })) return { refused: costUnknown(item.mapped?.reference) }
     filled.push({ ...m, lines, newProducts })
   }
   return { item: { ...item, mapped: filled[0], ...(item.extraMovements ? { extraMovements: filled.slice(1) } : {}) } }
