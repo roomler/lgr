@@ -179,6 +179,7 @@ async function analyzeStockDocument(
     warehouseId: context.warehouseId,
     movementType: context.movementType as any,
     date: context.date,
+    text: item.text,
   })
   if (!movements.length) {
     // A price-only разписка read perfectly and books nothing — that is an outcome, not a failure,

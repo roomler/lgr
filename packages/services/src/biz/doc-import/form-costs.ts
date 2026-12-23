@@ -27,7 +27,7 @@ export interface FormLine {
   importedFrom?: { fileId: string; sourceText?: string; line?: number }
   storedLine?: number
 }
-interface KeptLine { productId?: unknown; quantity?: number; unitCost?: number; totalCost?: number; sourceText?: string; priceTiers?: any[] }
+interface KeptLine { productId?: unknown; quantity?: number; unitCost?: number; totalCost?: number; sourceText?: string; priceTiers?: any[]; free?: boolean }
 
 /** A movement's type and its sides as they would stand, each with whether it is another site's (`external-warehouses`). */
 export interface MovementSides {
@@ -128,7 +128,8 @@ export async function costsOfLines(
     const cost = known(stated) && (stated > 0 || !enters) ? stated
       // A 0 on the stored line is somebody's word for goods that came in. Of goods that did not, it says only that nobody knew.
       : kept && known(kept.unitCost) && (kept.unitCost > 0 || !enters || comesIn(stored!, kept)) ? kept.unitCost
-        : article.get(String(l.productId))
+        // A line its document prints a value of 0 for is not saved at what the article costs in silence (#1571).
+        : doc?.free && enters ? undefined : article.get(String(l.productId))
     if (cost === undefined && enters) return { unknown: l }
     costs.push(cost ?? 0)
   }

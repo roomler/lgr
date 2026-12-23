@@ -124,6 +124,17 @@ describe('a received bill whose quantity is edited', () => {
     expect(m.lines[0].quantity).toBe(50)
     expect((await w.stock()).quantity).toBe(50)
   })
+
+  it('#1571: in leva, its goods still cost the org\'s currency after the edit', async () => {
+    const w = await tillWorld(app, { device: false, stock: 0 })
+    const d = await issued(w, 5, { extra: { direction: 'incoming', currency: 'BGN', exchangeRate: 1 / 1.95583 } })
+    const cost = +(10 / 1.95583).toFixed(8)
+    expect((await movementsOf(d.id))[0].lines[0].resolvedUnitCost).toBeCloseTo(cost, 7)
+    expect((await put(w, d.id, [line(w, 7)])).status).toBe(200)
+    const [m] = await movementsOf(d.id)
+    expect([m.revision, m.lines[0].quantity, m.lines[0].unitCost]).toEqual([1, 7, 10])
+    expect(m.lines[0].resolvedUnitCost).toBeCloseTo(cost, 7)
+  })
 })
 
 describe('a bill received before its line had an article (#1510)', () => {

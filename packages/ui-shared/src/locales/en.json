@@ -5182,7 +5182,7 @@
       "order": "the document is linked to an order, and orders are not part of your role",
       "stock_note": "the document is linked to a stock note, which only a role that makes sales documents may do",
       "unreadable": "the import cannot read what this document is: analyze it again",
-      "no_cost": "the cost of one of its lines is not known, so it was not imported: analyze it again"
+      "no_cost": "the cost of one of its lines is not known, so it was not imported. Ask somebody whose role sees costs to import it, or to enter the article's purchase price, then analyze it again"
     },
     "warn": {
       "isSale": "This document is a sale, but purchases are imported here.",
@@ -5216,6 +5216,16 @@
       "guessedDiscount": "The lines come to {gap} more than the net total. The difference was taken as a discount of {percent}%, which the document does not state. Check the lines.",
       "stockNoteHidden": "The goods have already left with a stock note you have no access to, so this document will not take them out a second time.",
       "documentHidden": "a document you have no access to",
+      "noCost": "“{text}”: there is no price in the document or in the article, so it will come in at a cost of 0. If the goods are not free, enter a purchase price on the article and analyse the document again.",
+      "noCostWithheld": "“{text}”: there is no price in the document or in the article. Only a colleague with access to costs can import the document.",
+      "freeLine": "“{text}”: the value in the document is 0, so it will come in at a cost of 0. Check that the goods really are free.",
+      "freeLineWithheld": "“{text}”: the cost has to be confirmed. Only a colleague with access to costs can import the document.",
+      "foreignPrice": "“{text}”: the price in the document is in {currency}, not in {base}. Check the cost before you book it.",
+      "currencyUnsure": "“{text}”: it is not certain that the price in the document is in {currency}. Check it before you book it.",
+      "foreignPrices": "The prices in the document are in {currency}, not in {base}. Check them before you book it.",
+      "currencyUnsureAll": "It is not certain that the prices in the document are in {currency}. Check them before you book it.",
+      "vatUnsure": "It is not certain that the prices in the document are without VAT. Check them before you book it.",
+      "saleCost": "“{text}”: only the price the goods were sold at is known, so they will come in at that cost. Check it before you book it.",
       "duplicateHere": "This document is already in the system",
       "duplicateDraft": "Already imported as a draft ({number})",
       "duplicateIssued": "Already issued ({number})",

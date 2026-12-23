@@ -302,15 +302,19 @@ const CHARGE_FIGURES = 2
 /** The amounts tried of each kind, and the nothing: every pair of them with every third is one sum. */
 const AMOUNTS = 20
 
-/** What the text takes off the sum of the lines, or adds to it, before the net: each amount after its own word. */
-export function sumExplained(doc: DocumentText, sum: number, net: number, tolerance: number): boolean {
+/** What the text takes off the sum of the lines, or adds to it, before the net: each amount after its own word. Null: it does not explain the net. */
+export function sumParts(doc: DocumentText, sum: number, net: number, tolerance: number): { discount: number; advance: number; charge: number } | null {
   const total = Math.abs(sum)
   const money = (word: RegExp, most?: number) => named(doc.rows, word, most).filter(t => !t.percent && (t.decimals === 2 || (t.currency && !t.decimals)) && t.n > 0).map(t => t.n)
   const discounts = DISCOUNTS.flatMap(re => named(doc.rows, re)).filter(t => t.n > 0 && (t.percent || t.decimals === 2)).map(t => (t.percent ? (total * t.n) / 100 : t.n))
   const some = (ns: number[]) => [0, ...new Set(ns)].slice(0, AMOUNTS + 1)
   const advances = some(money(ADVANCE)), charges = some(money(CHARGE, CHARGE_FIGURES))
-  return some(discounts).some(d => advances.some(a => charges.some(c => (d || a || c) && Math.abs(total - d - a + c - Math.abs(net)) <= tolerance)))
+  for (const discount of some(discounts)) for (const advance of advances) for (const charge of charges) {
+    if ((discount || advance || charge) && Math.abs(total - discount - advance + charge - Math.abs(net)) <= tolerance) return { discount, advance, charge }
+  }
+  return null
 }
+export const sumExplained = (doc: DocumentText, sum: number, net: number, tolerance: number): boolean => !!sumParts(doc, sum, net, tolerance)
 
 /** An advance taken off after the VAT: „Общо 120.00, приспаднат аванс 50.00, за плащане 70.00". */
 export function advanceExplains(doc: DocumentText, off: number, tolerance: number): boolean {

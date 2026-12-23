@@ -2,7 +2,8 @@ import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'fs'
 import { join, resolve } from 'path'
 import { KIND_KEYS, REFUSED_KEYS, STATE_KEYS, WARNING_KEYS, kindText, notComparedText, refusedText, warningKey, warningText } from 'ui-shared/composables/docWarningText'
-import { shownWarnings } from 'ui-shared/composables/useDocImport'
+import { expandedDocs, preselectedDocs, shownWarnings } from 'ui-shared/composables/useDocImport'
+import { VAT_UNSURE, billCurrencyWarning, currencyWarning, misfitWarning, noCostWarning } from 'services/biz/doc-import/line-cost'
 import { withoutStockFigures } from 'services/biz/doc-import/cost-view'
 import { tillOverlapWarning } from 'services/biz/doc-import/till-overlap'
 import { HIDDEN_CONVERSION } from 'services/biz/doc-import/conversion'
@@ -16,7 +17,7 @@ const source = (p: string) => readFileSync(join(PACKAGES, p), 'utf8')
 /** The sentences `warnings.push('…')` can write in a file, each `${…}` as a 7, or as what a known one stands for. */
 function sentences(file: string): string[] {
   const stands: Array<[RegExp, string]> = [[/direction|expected\}? doc|\bexpected$/, 'incoming'], [/oppSide/, 'into'], [/oppType/, 'receipt']]
-  return [...source(`services/src/biz/doc-import/${file}`).matchAll(/(?:[wW]arnings\.push|onRefused\?\.)\(\s*(?:[\w.]+\s*\?\s*)?(['`])((?:(?!\1).)+)\1?(?:\s*:\s*(['`])((?:(?!\3).)+))?/g)]
+  return [...source(`services/src/biz/doc-import/${file}`).matchAll(/(?:(?:[wW]arnings\.push|onRefused\?\.)\(|\bask\('\w+', l,)\s*(?:[\w.]+\s*\?\s*)?(['`])((?:(?!\1).)+)\1?(?:\s*:\s*(['`])((?:(?!\3).)+))?/g)]
     .flatMap(m => [m[2], m[4]]).filter((s): s is string => !!s && !s.startsWith('partner: ${'))
     .map(s => s.replace(/\$\{((?:[^{}]|\{[^}]*\})*)\}/g, (_, e: string) => stands.find(([re]) => re.test(e))?.[1] ?? '7'))
 }
@@ -49,6 +50,37 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
     expect(warningKey(filtered)).toEqual({ key: 'valueWithheld', params: { text: 'Болт М10', quantity: '5' } })
     const wrapped = '"Болт": quantity -79 did not reconcile with the printed value 7943 — read as -7943 (wrapped-number truncation)'
     for (const s of [wrapped, withoutStockFigures({ target: 'movement', warnings: [wrapped] }).warnings[0]]) expect(warningKey(s)).toEqual({ key: 'wrapped', params: { text: 'Болт', read: '-79', quantity: '-7943' } })
+  })
+
+  it('#1571: a line nobody states a price of: that it will be booked at 0, and to a role without costs that it may not', () => {
+    const w = noCostWarning('7')
+    expect(warningKey(w)).toEqual({ key: 'noCost', params: { text: '7' } })
+    const [filtered] = withoutStockFigures({ target: 'movement', warnings: [w] }).warnings
+    expect(warningKey(filtered)).toEqual({ key: 'noCostWithheld', params: { text: '7' } })
+    for (const s of [w, filtered]) {
+      const doc = { fileId: 'f', filename: 'f.pdf', docKind: 'goods_receipt', mapped: { lines: [] }, diagnostics: { perLine: [], warnings: [s] } }
+      expect([preselectedDocs([doc]), expandedDocs([doc])]).toEqual([[], ['f']])
+      expect(preselectedDocs([{ ...doc, diagnostics: { perLine: [], warnings: [] } }])).toEqual(['f'])
+    }
+  })
+
+  it('#1571: a free line, figures that do not agree and a currency hold the document back from the pre-selection', () => {
+    const free = sentences('map-movement.ts').find(s => warningKey(s)?.key === 'freeLine')!
+    const withheld = (w: string) => withoutStockFigures({ target: 'movement', warnings: [w] }).warnings[0]
+    const all: Array<[string, string]> = [
+      [free, 'freeLine'], [withheld(free), 'freeLineWithheld'],
+      [currencyWarning('A', { currency: 'USD', rate: 1, foreign: true }, 'EUR')!, 'foreignPrice'], [currencyWarning('A', { currency: 'BGN', rate: 1, unsure: true }, 'EUR')!, 'currencyUnsure'],
+      [misfitWarning('A', { quantity: 10, price: 2, value: 15 }), 'value'],
+      [billCurrencyWarning({ currency: 'USD', rate: 1, foreign: true }, 'EUR')!, 'foreignPrices'], [billCurrencyWarning({ currency: 'EUR', rate: 1, unsure: true }, 'EUR')!, 'currencyUnsureAll'],
+      [VAT_UNSURE, 'vatUnsure'], [sentences('map-movement.ts').find(s => warningKey(s)?.key === 'saleCost')!, 'saleCost'],
+    ]
+    expect([currencyWarning('A', { currency: 'EUR', rate: 1 }, 'EUR'), billCurrencyWarning({ currency: 'EUR', rate: 1 }, 'EUR')]).toEqual([null, null])
+    for (const [w, key] of all) {
+      expect([warningKey(w)?.key, w.includes('VERIFY before committing')]).toEqual([key, true])
+      const doc = { fileId: 'f', filename: 'f.pdf', docKind: 'goods_receipt', mapped: { lines: [] }, diagnostics: { perLine: [], warnings: [w] } }
+      expect([key, preselectedDocs([doc]), expandedDocs([doc])]).toEqual([key, [], ['f']])
+    }
+    expect(withheld(free)).not.toMatch(/value|cost of 0/)
   })
 
   it('the till’s overlap, a partner nobody knows, a direction; another text stays as it is', () => {
