@@ -12,8 +12,8 @@
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { createServer, type Server, type Socket } from 'node:net'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { connect, createServer, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { MongoMemoryReplSet } from 'mongodb-memory-server'
@@ -166,6 +166,7 @@ describe('B51: an API started as a standby', () => {
       const status = await (await control(socket, '/status')).json() as any
       expect(status.standby.mode).toBe('standby')
       expect(status.standby.version).toBe(VERSION)
+      expect(status.standby.phase).toBe('ready')
       expect(status.standby.check.ok).toBe(true)
       expect(status.standby.check.problems).toEqual([])
       expect(status.standby.check.database).toBe(true)
@@ -496,6 +497,129 @@ describe('B51: told to serve', () => {
       startAs({})
     }
   })
+})
+
+/**
+ * A way to the database that carries everything until the API's words hold `stallAt`, then nothing more: what the API
+ * asked there is never answered, so its start stays at that point. '' stalls from the first byte.
+ */
+async function stallingDatabase(stallAt: string): Promise<{ port: number; stalled: () => boolean; close: () => void }> {
+  const to = new URL(mongo.getUri().replace('mongodb://', 'http://').split(',')[0]!)
+  let stalled = false
+  const open = new Set<Socket>()
+  const keep = (s: Socket) => { open.add(s); s.on('error', () => {}); s.on('close', () => open.delete(s)) }
+  const server = createServer(client => {
+    keep(client)
+    if (!stallAt) { stalled = true; return }
+    const db = connect(Number(to.port), '127.0.0.1')
+    keep(db)
+    client.on('data', d => {
+      if (d.includes(stallAt)) stalled = true
+      if (!stalled) db.write(d)
+    })
+    db.on('data', d => { if (!stalled) client.write(d) })
+    client.on('close', () => db.destroy())
+  })
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
+  return { port: (server.address() as { port: number }).port, stalled: () => stalled, close: () => { for (const s of open) s.destroy(); server.close() } }
+}
+
+/** An API process that need not come up (`startNode` waits for its health page). */
+function startsOnly(socket: string, mongoUri: string, env: Record<string, string>) {
+  return Bun.spawn([process.execPath, 'src/unified.ts'], {
+    cwd: join(import.meta.dir, '../../../api'),
+    env: {
+      ...process.env as Record<string, string>, NODE_ENV: 'production', LGR_NODE_ROLE: 'master', LGR_NODE_ID: NODE_ID, MONGODB_URI: mongoUri,
+      HOST: '127.0.0.1', PORT: '0', JWT_SECRET: random(), DESKTOP_TOKEN_SECRET: random(), NODE_TOKEN_SECRET: random(), UPLOAD_DIR: join(scratch, 'up'),
+      MIGRATIONS_AUTO: 'true', LGR_FRONT_SECRET: SECRET, LGR_CONTROL_SOCKET: socket, LGR_MIGRATIONS_CONTRACT: 'hold', LGR_SERVER_VERSION: VERSION, ...env,
+    },
+    stdout: 'ignore', stderr: 'ignore',
+  })
+}
+
+async function until(what: string, cond: () => boolean | Promise<boolean>, ms = 60_000): Promise<void> {
+  for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(100)) if (await cond()) return
+  throw new Error(`not within ${ms} ms: ${what}`)
+}
+
+const phaseOf = async (socket: string): Promise<string | null> =>
+  control(socket, '/status').then(async r => (await r.json() as any).standby?.phase ?? null, () => null)
+
+describe('B52: a standby answers its supervisor from before it is ready', () => {
+  test('before the database answers: it says it starts, refuses the serve and takes the stop; an API with no word opens its control socket no sooner than before', async () => {
+    const database = await stallingDatabase('')
+    const uri = `mongodb://127.0.0.1:${database.port}/early?directConnection=true`
+    const [socket, usual] = [join(scratch, 'e.sock'), join(scratch, 'u.sock')]
+    const standing = startsOnly(socket, uri, { LGR_API_MODE: 'standby' })
+    const normal = startsOnly(usual, uri, {})
+    try {
+      await until('the standby answers its status', async () => (await phaseOf(socket)) === 'starting')
+      const status = await (await control(socket, '/status')).json() as any
+      expect(status).toMatchObject({ ok: false, pid: standing.pid, standby: { mode: 'standby', version: VERSION, phase: 'starting', check: null } })
+      const refused = await control(socket, '/serve', { method: 'POST' })
+      expect(refused.status).toBe(500)
+      expect(await refused.json()).toMatchObject({ serving: false, code: 'standby_starting', phase: 'starting' })
+      // The one that starts as today is as far (both wait for the database), and has no socket yet.
+      await until('the normal start waits for the database', () => database.stalled())
+      await Bun.sleep(1500)
+      expect(normal.exitCode).toBeNull()
+      expect(existsSync(usual)).toBe(false)
+      expect((await control(socket, '/stop', { method: 'POST' })).status).toBe(202)
+      expect(await standing.exited).toBe(0)
+    } finally {
+      standing.kill()
+      normal.kill()
+      await Promise.all([standing.exited, normal.exited])
+      database.close()
+    }
+  }, 120_000)
+
+  test('while its marked steps run it says so, refuses the serve, holds no lease and touches no fiscal device', async () => {
+    const name = 'standby-steps'
+    await versionBefore(name)
+    await builtAsBefore(name, FiscalDevice)
+    const device = { _id: new ObjectId(), orgId: new ObjectId(), name: 'Printer', serverHeldAt: new Date(), connectionType: 'tcp', isActive: true }
+    await client.db(name).collection(FiscalDevice.collection.collectionName).insertOne(device)
+    const changes = await watch(name)
+    // Its run of the migrations is never answered: it stays there, as with a long marked step.
+    const database = await stallingDatabase(COLLECTION)
+    const socket = join(scratch, 's.sock')
+    const node = startsOnly(socket, `mongodb://127.0.0.1:${database.port}/${name}?directConnection=true`, { LGR_API_MODE: 'standby' })
+    let seen: string[] = []
+    try {
+      await until('its marked steps run', async () => database.stalled() && (await phaseOf(socket)) === 'steps')
+      const refused = await control(socket, '/serve', { method: 'POST' })
+      expect(refused.status).toBe(500)
+      expect(await refused.json()).toMatchObject({ serving: false, code: 'standby_starting', phase: 'steps' })
+      // Time for what a serve would start: its schedulers' leases, the devices it marks lost and opens.
+      await Bun.sleep(1500)
+      expect(await phaseOf(socket)).toBe('steps')
+      expect((await control(socket, '/stop', { method: 'POST' })).status).toBe(202)
+      expect(await node.exited).toBe(0)
+    } finally {
+      node.kill()
+      await node.exited
+      database.close()
+      seen = await changes.stop()
+    }
+    // No lease, no device marked or opened: not one write.
+    expect(seen).toEqual([])
+    expect(await client.db(name).collection(FiscalDevice.collection.collectionName).findOne({ _id: device._id })).toEqual(device)
+  }, 120_000)
+
+  test('a standby whose start fails ends by itself, though its control socket is open', async () => {
+    const database = await stallingDatabase('')
+    database.close()
+    const node = startsOnly(join(scratch, 'f.sock'), `mongodb://127.0.0.1:${database.port}/away?directConnection=true&serverSelectionTimeoutMS=1500`, { LGR_API_MODE: 'standby' })
+    try {
+      const code = await Promise.race([node.exited, Bun.sleep(60_000).then(() => 'still runs')])
+      expect(code).not.toBe('still runs')
+      expect(code).not.toBe(0)
+    } finally {
+      node.kill()
+      await node.exited
+    }
+  }, 90_000)
 })
 
 describe('B51: the word that makes a standby, and what it answers', () => {
