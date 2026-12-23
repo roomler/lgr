@@ -664,7 +664,9 @@ async function completeSale() {
       // The answer never came: the sale may have happened. Pressing Complete again sends the
       // same key and gets that sale back, rather than ringing the basket up a second time.
       answerLost.value = isOutcomeUnknown(e)
-      receiptWaits.value = (answerLost.value && receiptRefusalKey(e?.response?.data)) || ''
+      // ⚠ Only what says that the sale is recorded: a lost answer says nothing of it, whatever code came in its place (#1566).
+      const said = e?.response?.data
+      receiptWaits.value = (said?.reason === 'receipt_not_sent' && receiptRefusalKey(said)) || ''
       if (answerLost.value) throw Object.assign(e, { outcomeUnknown: true })
       throw e
     }

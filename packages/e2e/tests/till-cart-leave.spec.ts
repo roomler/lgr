@@ -346,13 +346,40 @@ test.describe('A filled cart', () => {
       await route.fulfill({ status: 409, json: { code: 'idempotency_in_progress', message: 'x' } })
     })
     await page.getByTestId('complete-sale').click()
-    await expect(page.getByTestId('sale-unknown')).toBeVisible({ timeout: 15000 })
+    await expect(page.getByTestId('sale-unknown')).toContainText('the sale may already be recorded', { timeout: 15000 })
     await expect(cartLine(page)).toHaveCount(1)
     await page.unroute(SALE)
     await page.getByTestId('complete-sale').click()
     await expect(page.getByTestId('last-sale-number')).toBeVisible({ timeout: 15000 })
     expect(keys).toHaveLength(2)
     expect(keys[1]).toBe(keys[0])
+    const { transactions } = await apiGet(cashier.session, `/trade/pos/session/${tillId}/transaction`)
+    expect(transactions).toHaveLength(1)
+  })
+
+  // #1566: the server that holds the printer took the sale and its answer was lost on the way (503): nothing is known, and
+  // neither "nothing was changed" nor "recorded, without a receipt" is said.
+  test('a sale whose printer\'s server stopped answering may be recorded, and the same press does not sell it twice', async ({ page }) => {
+    await fillCart(page)
+    await onTheSale(page, async route => {
+      await route.fetch()
+      await route.fulfill({ status: 503, json: { code: 'fiscal_holder_unreachable', message: 'x' } })
+    })
+    await page.getByTestId('complete-sale').click()
+    const said = page.getByTestId('sale-unknown')
+    await expect(said).toContainText('the sale may already be recorded', { timeout: 15000 })
+    await expect(said).toContainText('it will not ring the basket up twice')
+    await expect(said).not.toContainText('Nothing was changed')
+    await expect(cartLine(page)).toHaveCount(1)
+
+    await menu(page, /Outgoing/, 'Sales Documents')
+    await expect(dialog(page)).toContainText('may already be booked')
+    await expect(dialog(page)).not.toContainText('without a receipt')
+    await stayed(page)
+
+    await page.unroute(SALE)
+    await page.getByTestId('complete-sale').click()
+    await expect(page.getByTestId('last-sale-number')).toBeVisible({ timeout: 15000 })
     const { transactions } = await apiGet(cashier.session, `/trade/pos/session/${tillId}/transaction`)
     expect(transactions).toHaveLength(1)
   })
