@@ -64,6 +64,7 @@ const RAW_DRIVER_FILES: Record<string, string> = {
   'services/src/biz/backup/backup-status.service.ts': "reads the database's own statistics, which no model has",
   'services/src/biz/access/live.ts': UNNAMED,
   'api/src/api.ts': UNNAMED,
+  'api/src/front/standby.ts': 'a ping before it serves, which names no collection',
   'api/src/unified.ts': MIGRATIONS,
   'api/src/websocket/uplink.ts': UNNAMED,
   'migrations/src/cli.ts': MIGRATIONS,

@@ -406,7 +406,7 @@ describe('B51: told to serve', () => {
       expect(answer.serving).toBe(false)
       expect(answer.error).toContain('Org slug_1')
       expect(answer.error).toContain('switched to by a restart')
-      expect(Object.keys(answer.took)).toEqual(['migrate', 'indexCheck'])
+      expect(Object.keys(answer.took)).toEqual(['database', 'migrate', 'indexCheck'])
       const status = await (await control(socket, '/status')).json() as any
       expect(status.standby.mode).toBe('standby')
       expect(status.schedulers).toEqual([])
@@ -438,7 +438,7 @@ describe('B51: told to serve', () => {
       const res = await control(socket, '/serve', { method: 'POST' })
       const answer = await res.json() as any
       expect({ status: res.status, serving: answer.serving, error: answer.error }).toEqual({ status: 200, serving: true, error: undefined })
-      expect(Object.keys(answer.took)).toEqual(['migrate', 'indexCheck', 'markLost', 'checks', 'indexes'])
+      expect(Object.keys(answer.took)).toEqual(['database', 'migrate', 'indexCheck', 'markLost', 'checks', 'indexes', 'databaseStill'])
       await stopThrough(socket, node)
       stopped = true
     } finally {
@@ -454,6 +454,10 @@ describe('B51: told to serve', () => {
     let following!: () => void
     const followed = new Promise<void>(resolve => { following = resolve })
     const steps = (fail?: string): ServeSteps => ({
+      database: async () => {
+        said.push('database')
+        if (fail === 'database' || (fail === 'database later' && said.includes('indexes'))) throw new Error('The database does not answer this API')
+      },
       markLost: async () => { said.push(`lost ${isStandby()}`) },
       migrate: async () => { said.push('migrate'); return fail === 'waits' ? { applied: [], waiting: ['0099-x'] } : { applied: [], caughtUp: ['0098-y'] } },
       indexCheck: async () => { said.push('indexCheck'); return fail === 'index' ? [{ model: 'VatRegisterEntry', index: 'vat_row_frozen_unique' }] : [] },
@@ -464,7 +468,7 @@ describe('B51: told to serve', () => {
       afterWord: async () => { said.push(`after the word ${isStandby()}`); following() },
     })
     try {
-      for (const fail of ['waits', 'index', 'checks']) {
+      for (const fail of ['database', 'waits', 'index', 'checks', 'database later']) {
         startAs({ LGR_API_MODE: 'standby' })
         said.length = 0
         const answer = await serve(steps(fail), log)
@@ -473,10 +477,11 @@ describe('B51: told to serve', () => {
         expect(said).not.toContain('handlers true')
         expect(said.some(s => s.startsWith('after the word'))).toBe(false)
         // A serve refused for a step that waits writes nothing: no device marked lost (B51 mend 1).
-        if (fail === 'waits') expect(said).toEqual(['migrate'])
+        if (fail === 'database') expect(said).toEqual(['database'])
+        if (fail === 'waits') expect(said).toEqual(['database', 'migrate'])
         // #1448: nor one refused for an index it would build.
         if (fail === 'index') {
-          expect(said).toEqual(['migrate', 'indexCheck'])
+          expect(said).toEqual(['database', 'migrate', 'indexCheck'])
           expect(answer.error).toContain('VatRegisterEntry vat_row_frozen_unique')
         }
       }
@@ -488,7 +493,7 @@ describe('B51: told to serve', () => {
       const answer = await asked
       expect(answer).toMatchObject({ serving: true, atWord: { schedulers: 0, devicesOpen: 0 }, migrations: { applied: [], caughtUp: ['0098-y'] } })
       // The answer is out before anything follows the word.
-      expect(said).toEqual(['migrate', 'indexCheck', 'lost true', 'checks', 'indexes', 'atWord', 'handlers true'])
+      expect(said).toEqual(['database', 'migrate', 'indexCheck', 'lost true', 'checks', 'indexes', 'database', 'atWord', 'handlers true'])
       await followed
       expect(said.at(-1)).toBe('after the word false')
       expect(await serve(steps(), log)).toMatchObject({ serving: true })

@@ -134,6 +134,16 @@ Nothing calls it yet: `Supervisor::start_standby` is for the handover that B52's
   it answers there reads memory only. A new handler that needs the database goes in the full ones, put over these in the
   same object; `/serve` stays refused (`standby_starting`) until they are.
 - ⚠ **In doubt the attempt is at fault, never the version** (`standby.rs#Fault`): a version on the failed list is never
-  tried again by itself. Only a standby that says it is another version is the version's fault.
+  tried again by itself. Only a standby that says it is another version is the version's fault, and the API only repeats
+  what it was told: `Plan::spec` refuses a home whose version cannot be read, which would tell it the supervisor's own.
+- ⚠ **A version is started as a standby only when its `HOME.json` says `apiKnowsStandby: true`** (`Plan::prepare`): one
+  that knows none builds its indexes and migrates before anything can be asked of it. No release says it yet
+  (`scripts/assemble-server-home.ts` writes false): the release whose server hands over does.
+- ⚠ **What is kept of a standby that serves is `Taken::spec_to_keep`**, asked once the switch is recorded, never the spec
+  it was started by: its `LGR_API_MODE=standby` would bring the only API back from its first crash as a standby.
+- ⚠ **`steps` is said only while a marked step runs** (`migrations/runner.ts#RunOptions.markedStep`): never while the
+  records are read or the lock is waited for, whose time counts in the three minutes.
+- ⚠ **Nothing looks at a proven standby again**, so the serve asks the database first, and once more right before its
+  word (`front/standby.ts#databaseAnswers`, 5 s): the checks between go on past one that went away.
 - ⚠ **A supervisor that is killed takes the standby with it as it takes the API**: by the job on Windows, by the
   service's cgroup on Linux (`KillMode=mixed`). Never start one outside `child.rs#spawn`.

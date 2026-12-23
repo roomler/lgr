@@ -216,7 +216,7 @@ pub fn enough_memory(free: Option<u64>, api: Option<u64>) -> Result<(), String> 
         (Some(free), Some(needed)) if free >= needed => Ok(()),
         (Some(free), Some(needed)) => Err(format!("too little memory for a second API: {} MB free, {} MB needed", mb(free), mb(needed))),
         (free, needed) => {
-            let say = |b: Option<u64>| b.map_or("not readable".to_string(), |b| format!("{} MB", mb(b)));
+            let say = |b: Option<u64>| b.map_or("cannot be read".to_string(), |b| format!("{} MB", mb(b)));
             Err(format!("no second API, since the memory cannot be judged: free {}, needed {}", say(free), say(needed)))
         }
     }
@@ -235,12 +235,13 @@ pub struct Report {
 }
 
 impl Report {
-    pub fn refused(version: &str, reason: &str) -> Self {
-        Self { version: version.into(), state: "refused", pid: None, reason: Some(reason.into()), fault: Some(Fault::Attempt) }
+    pub fn refused(version: &str, fault: Fault, reason: &str) -> Self {
+        Self { version: version.into(), state: "refused", pid: None, reason: Some(reason.into()), fault: Some(fault) }
     }
 }
 
 /// What to start: another version's directory, beside the API that `serving` fronts.
+#[derive(Clone)]
 pub struct Plan {
     pub paths: Paths,
     pub version: String,
@@ -250,10 +251,26 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// Its front and what to run.
-    fn prepare(&self) -> anyhow::Result<(Front, ChildSpec)> {
-        let front = crate::front::beside(&self.serving)?;
-        let mut spec = crate::config::api_spec(&self.paths, self.mongo_uri.as_deref(), Some(&front))?;
+    /// This version's API behind `front`, as any start of it: no word that it stands by, and the contract steps judged
+    /// now. ⚠ The version it is told is read from its `HOME.json`, and is the supervisor's own when that cannot be read
+    /// (`updates.rs#running_version`): refused then, or a good version would be blamed for saying what it was told.
+    fn spec(&self, front: &Front) -> anyhow::Result<ChildSpec> {
+        let spec = crate::config::api_spec(&self.paths, self.mongo_uri.as_deref(), Some(front))?;
+        let told = spec.env.get("LGR_SERVER_VERSION").map_or("", String::as_str);
+        anyhow::ensure!(told == self.version, "its home reads as version {told}, not {}", self.version);
+        Ok(spec)
+    }
+
+    /// Its front and what to run. A version that knows no standby is never started as one: it would build its indexes
+    /// and run its migrations beside the version that serves before anything could be asked of it.
+    fn prepare(&self) -> Result<(Front, ChildSpec), (Fault, String)> {
+        let attempt = |e: anyhow::Error| (Fault::Attempt, format!("it could not be started: {e:#}"));
+        let lines = crate::install::ReleaseLines::read(&self.paths.home).map_err(attempt)?;
+        if lines.api_knows_standby != Some(true) {
+            return Err((Fault::Restart, format!("version {} does not know how to stand by: it is switched to by a restart", self.version)));
+        }
+        let front = crate::front::beside(&self.serving).map_err(attempt)?;
+        let mut spec = self.spec(&front).map_err(attempt)?;
         spec.name = "standby".into();
         spec.env.insert(MODE_ENV.into(), "standby".into());
         // Always held: whether the version is settled is judged when it serves (row 87).
@@ -262,19 +279,37 @@ impl Plan {
     }
 }
 
-/// A proven standby, handed to who asked for it: its process is theirs to end now.
+/// A proven standby, handed to who asked for it. Dropped before it is adopted, its process is ended, its socket file
+/// removed and the status says so; until then no other can be started ([`Handle::over`]).
 pub struct Taken {
-    pub running: Running,
-    pub spec: ChildSpec,
+    /// Its process, and the way back to [`tend`], which ends it.
+    live: Option<(Running, oneshot::Sender<Running>)>,
     pub front: Front,
+    plan: Plan,
 }
 
 impl Taken {
-    fn spec_to_keep(&self) -> anyhow::Result<ChildSpec> {
-        Ok(self.spec.clone())
+    /// What the supervisor keeps of it once it serves: the spec of a start as any other. ⚠ Never the standby's own, whose
+    /// first crash would bring the only API back as a standby. Asked once the switch is recorded: whether the contract
+    /// steps are held is judged at the ask (`config.rs#update_env`).
+    pub fn spec_to_keep(&self) -> anyhow::Result<ChildSpec> {
+        self.plan.spec(&self.front)
     }
-    fn adopt(self) -> (Running, Front) {
-        (self.running, self.front)
+
+    /// Its process, the taker's to end from here on.
+    pub fn adopt(mut self) -> (Running, Front) {
+        let (running, _) = self.live.take().expect("taken once, and adopted once");
+        (running, self.front.clone())
+    }
+}
+
+impl Drop for Taken {
+    fn drop(&mut self) {
+        let Some((running, back)) = self.live.take() else { return };
+        // Its watcher is gone when the server stops: the process ends with `running`, which is dropped here.
+        if back.send(running).is_err() {
+            let _ = std::fs::remove_file(&self.front.socket);
+        }
     }
 }
 
@@ -292,15 +327,15 @@ pub struct Handle {
 }
 
 impl Handle {
-    pub fn start(plan: &Plan, limits: Limits) -> anyhow::Result<Self> {
+    pub fn start(plan: &Plan, limits: Limits) -> Result<Self, (Fault, String)> {
         let (front, spec) = plan.prepare()?;
-        let running = crate::child::spawn(&spec)?;
+        let running = crate::child::spawn(&spec).map_err(|e| (Fault::Attempt, format!("it could not be started: {e}")))?;
         let pid = running.child.id();
         tracing::info!(version = %plan.version, pid, port = front.port, "another version's API starts beside the one that serves");
         let report = Arc::new(Mutex::new(Report { version: plan.version.clone(), state: "starting", pid, reason: None, fault: None }));
         let (ctl, orders) = mpsc::channel(4);
         let clock = Clock::new(limits, plan.steps);
-        let task = tokio::spawn(tend(running, spec, front, plan.version.clone(), clock, report.clone(), orders));
+        let task = tokio::spawn(tend(running, plan.clone(), front, clock, report.clone(), orders));
         Ok(Self { ctl, task, report })
     }
 
@@ -308,7 +343,7 @@ impl Handle {
         self.report.lock().unwrap().clone()
     }
 
-    /// Its process is gone, or was taken.
+    /// Its process is gone, or its taker's ([`Taken::adopt`]).
     pub fn over(&self) -> bool {
         self.task.is_finished()
     }
@@ -342,9 +377,18 @@ enum Next {
 }
 
 /// Watch the standby until it is taken or ended. ⚠ Each return but the taken one has ended the process first.
-async fn tend(mut running: Running, spec: ChildSpec, front: Front, version: String, mut clock: Clock, report: Arc<Mutex<Report>>, mut orders: mpsc::Receiver<Ctl>) {
+async fn tend(mut running: Running, plan: Plan, front: Front, mut clock: Clock, report: Arc<Mutex<Report>>, mut orders: mpsc::Receiver<Ctl>) {
     let start = Instant::now();
     let set = |state: &'static str| report.lock().unwrap().state = state;
+    let one_look = |every: Duration| {
+        let (front, version) = (front.clone(), plan.version.clone());
+        Box::pin(async move {
+            tokio::time::sleep(every).await;
+            look(&front, &version).await
+        })
+    };
+    // Kept across the orders: one begun anew at each would never end while it is asked for again and again.
+    let mut looking = one_look(clock.limits.every);
     let (fault, why, kill) = loop {
         let ends = start + clock.ends_at();
         let proven = clock.proven.is_some();
@@ -353,10 +397,7 @@ async fn tend(mut running: Running, spec: ChildSpec, front: Front, version: Stri
             exit = running.child.wait() => Next::Exited(exit.ok().and_then(|s| s.code())),
             _ = tokio::time::sleep_until(ends) => Next::TimeUp,
             order = orders.recv() => Next::Order(order),
-            said = async {
-                tokio::time::sleep(clock.limits.every).await;
-                look(&front, &version).await
-            }, if !proven => Next::Looked(said),
+            said = &mut looking, if !proven => Next::Looked(said),
         };
         match next {
             Next::Exited(code) => break (Fault::Attempt, code.map_or("it was killed".into(), |c| format!("it exited with {c}")), false),
@@ -372,25 +413,41 @@ async fn tend(mut running: Running, spec: ChildSpec, front: Front, version: Stri
             }
             Next::Order(Some(Ctl::Take(reply))) => {
                 set("taken");
-                match reply.send(Ok(Taken { running, spec, front })) {
-                    Ok(()) => return,
-                    // Who asked is gone: nobody else would end it.
-                    Err(Ok(back)) => {
-                        end(back.running, &back.front, false).await;
-                        ended(&report, Fault::Attempt, "who asked for it was gone");
+                let (back, mut returned) = oneshot::channel();
+                // Who asked may be gone: the answer is dropped then, and its process comes back too.
+                let _ = reply.send(Ok(Taken { live: Some((running, back)), front: front.clone(), plan }));
+                loop {
+                    tokio::select! {
+                        back = &mut returned => {
+                            match back {
+                                Ok(running) => {
+                                    end(running, &front, false).await;
+                                    ended(&report, Fault::Attempt, "who asked for it let it go");
+                                }
+                                // Its taker's own from here on: what follows of it is not told here.
+                                Err(_) => report.lock().unwrap().pid = None,
+                            }
+                            return;
+                        }
+                        order = orders.recv() => match order {
+                            Some(Ctl::Take(reply)) => {
+                                let _ = reply.send(Err("the standby is taken already".into()));
+                            }
+                            // Nobody holds it here, or the server stops: its taker ends it, and it dies with its taker.
+                            _ => return,
+                        },
                     }
-                    Err(Err(_)) => {}
                 }
-                return;
             }
             Next::Looked(Said::Never(fault, why)) => break (fault, why, false),
             Next::Looked(said) => {
+                looking = one_look(clock.limits.every);
                 clock.saw(start.elapsed(), &said);
                 match said {
                     Said::Steps => set("steps"),
                     Said::Proven => {
                         set("proven");
-                        tracing::info!(%version, "the API that stands by is proven");
+                        tracing::info!(version = %plan.version, "the API that stands by is proven");
                     }
                     _ => set("starting"),
                 }
@@ -509,14 +566,18 @@ mod tests {
         assert_eq!(enough_memory(Some(599 * MB), Some(400 * MB)), Err("too little memory for a second API: 599 MB free, 600 MB needed".into()));
         for (free, api) in [(None, Some(400 * MB)), (Some(9000 * MB), None), (Some(9000 * MB), Some(0)), (None, None)] {
             let no = enough_memory(free, api).unwrap_err();
-            assert!(no.contains("cannot be judged") && no.contains("not readable"), "{no}");
+            assert!(no.contains("cannot be judged") && no.contains("cannot be read"), "{no}");
         }
         let proc = "MemTotal:  9 kB\nMemAvailable:    2048 kB\n";
         assert_eq!(crate::preflight::kb_line(proc, "MemAvailable:"), Some(2 * MB));
         assert_eq!(crate::preflight::kb_line(proc, "VmSwap:"), None);
         // And both are readable here, of this process.
+        #[cfg(not(target_os = "macos"))]
         assert!(crate::preflight::used_by(std::process::id()).unwrap() > MB);
         assert!(crate::preflight::free_ram().is_none_or(|b| b > MB));
+        // On macOS neither is read: no second API there, and the status says why.
+        #[cfg(target_os = "macos")]
+        assert_eq!((crate::preflight::free_ram(), crate::preflight::used_by(std::process::id())), (None, None));
     }
 
     /// An API's double, run by the real Bun: what it does is `does.txt` in its package. It speaks the control socket and
@@ -607,6 +668,9 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
     }
 
     fn alive(pid: u32) -> bool {
+        #[cfg(target_os = "macos")]
+        return unsafe { libc::kill(pid as i32, 0) } == 0;
+        #[cfg(not(target_os = "macos"))]
         crate::preflight::used_by(pid).is_some()
     }
 
@@ -843,11 +907,12 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         holder.wait().unwrap();
         #[cfg(windows)]
         until("both APIs are gone", || async { pids.iter().all(|&p| !alive(p)) }).await;
+        #[cfg(unix)]
+        for &p in &pids {
+            unsafe { libc::kill(p as i32, libc::SIGKILL) };
+        }
         #[cfg(target_os = "linux")]
         {
-            for &p in &pids {
-                unsafe { libc::kill(p as i32, libc::SIGKILL) };
-            }
             assert!(groups.iter().all(|g| *g == groups[2]), "{groups:?}");
             assert!(include_str!("../packaging/linux/lgr-server.service").contains("\nKillMode=mixed\n"));
         }

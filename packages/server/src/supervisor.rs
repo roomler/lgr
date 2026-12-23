@@ -934,19 +934,20 @@ impl Supervisor {
             let s = k.status.lock().unwrap();
             (s.name == API_CHILD && s.state == State::Running).then_some(s.pid).flatten()
         });
-        let started = pid.ok_or_else(|| "the API does not run".to_string()).and_then(|pid| {
+        let attempt = |why: String| (crate::standby::Fault::Attempt, why);
+        let started = pid.ok_or_else(|| attempt("the API does not run".into())).and_then(|pid| {
             let (free, api) = memory(pid);
-            crate::standby::enough_memory(free, api)?;
-            crate::standby::Handle::start(plan, limits).map_err(|e| format!("it could not be started: {e:#}"))
+            crate::standby::enough_memory(free, api).map_err(attempt)?;
+            crate::standby::Handle::start(plan, limits)
         });
         match started {
             Ok(handle) => {
                 (slot.handle, slot.refused) = (Some(handle), None);
                 Ok(())
             }
-            Err(why) => {
+            Err((fault, why)) => {
                 tracing::warn!(version = %plan.version, %why, "no API stands by");
-                slot.refused = Some(crate::standby::Report::refused(&plan.version, &why));
+                slot.refused = Some(crate::standby::Report::refused(&plan.version, fault, &why));
                 Err(why)
             }
         }
