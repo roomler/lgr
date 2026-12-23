@@ -50,7 +50,7 @@ async function stockQty(orgId: string, productId: string, warehouseId: any): Pro
  * What goods without an average cost, that a reconcile brings in: as the document's own analysis has it (`map-movement.ts`),
  * else the purchase price. And what the analysis asks a person of these lines, or that nobody states a price of them.
  */
-async function arrivalOf(orgId: string, movements: any[], warnings: string[], productId: string, name: string): Promise<{ cost: number; marks: string[] }> {
+async function arrivalOf(orgId: string, movements: any[], warnings: string[], productId: string, name: string): Promise<{ cost: number; free: boolean; marks: string[] }> {
   const said = movements.filter(m => m?.toWarehouseId).flatMap(m => m.lines ?? []).filter((l: any) => String(l.productId) === productId)
   const quantity = said.reduce((s: number, l: any) => s + Number(l.quantity), 0)
   let cost = quantity ? +(said.reduce((s: number, l: any) => s + Number(l.quantity) * (Number(l.unitCost) || 0), 0) / quantity).toFixed(6) : 0
@@ -62,7 +62,7 @@ async function arrivalOf(orgId: string, movements: any[], warnings: string[], pr
   // A sentence that names no line is said of the whole document.
   const texts = said.map((l: any) => `"${l.sourceText ?? l.productName}": `)
   const marks = said.length ? warnings.filter(w => w.includes('VERIFY before committing') && (!w.startsWith('"') || texts.some(t => w.startsWith(t)))) : []
-  return { cost, marks: cost || free || marks.some(w => texts.some(t => w === noCostWarning(t.slice(1, -3)))) ? marks : [...marks, noCostWarning(name)] }
+  return { cost, free, marks: cost || free || marks.some(w => texts.some(t => w === noCostWarning(t.slice(1, -3)))) ? marks : [...marks, noCostWarning(name)] }
 }
 
 export interface ReconcileDelta { productId: string; sku?: string; name?: string; bookedNet: number; newNet: number; delta: number; change: 'create' | 'update' | 'delete' }
@@ -136,12 +136,12 @@ export async function reconcileDocFile(orgId: string, by: string | ImportActor, 
 
   // #1571: what comes in never opens an average at 0 in silence: what the document says it cost, else what it is bought at.
   // Said in the preview too: a person decides before it is booked.
-  const arriving = new Map<string, number>()
+  const arriving = new Map<string, { cost: number; free: boolean }>()
   const marks = new Set<string>()
   for (const d of deltas) {
     if (d.delta < 0 || (wh && (await stockQty(orgId, d.productId, wh._id)).avgCost)) continue
     const arrival = await arrivalOf(orgId, newMovs, analyzed.diagnostics?.warnings ?? [], d.productId, d.name || d.sku || d.productId)
-    arriving.set(d.productId, arrival.cost)
+    arriving.set(d.productId, arrival)
     for (const w of arrival.marks) marks.add(w)
   }
 
@@ -165,8 +165,9 @@ export async function reconcileDocFile(orgId: string, by: string | ImportActor, 
     }
   }
   // #1593: as the import. Only somebody whose role sees costs may let goods in at 0, said to be free or not; `force` is about lines.
-  if (typeof by !== 'string' && !seesCosts(grantOf(by)) && [...arriving.values()].some(cost => !(cost > 0))) {
-    return { ...preview, ...costUnknown(newMovs[0]?.reference || doc.docNumber) }
+  // ⚠ Nor where a paid line of the same article hides the free one in one cost for both.
+  if (typeof by !== 'string' && !seesCosts(grantOf(by)) && [...arriving.values()].some(a => a.free || !(a.cost > 0))) {
+    return { ...preview, ...costUnknown(doc.docNumber) }
   }
   // Nothing to book — but an EXECUTED reconcile that finds no difference has just proved the booking
   // matches these bytes, which is precisely what clears the "needs reconcile" flag. Without this a
@@ -199,7 +200,7 @@ export async function reconcileDocFile(orgId: string, by: string | ImportActor, 
     const lines: any[] = []
     for (const d of set) {
       const { avgCost } = await stockQty(orgId, d.productId, wh._id)
-      const unitCost = avgCost || type !== 'receipt' ? avgCost : arriving.get(d.productId) ?? 0
+      const unitCost = avgCost || type !== 'receipt' ? avgCost : arriving.get(d.productId)?.cost ?? 0
       lines.push({ productId: d.productId, quantity: Math.abs(d.delta), unitCost, totalCost: round2(Math.abs(d.delta) * unitCost) })
     }
     const mv: any = await withMovementNumber(orgId, movementNumber => StockMovement.create({ orgId, movementNumber, type, status: 'draft', date: bookDate, [whField]: wh._id, totalAmount: round2(lines.reduce((s, l) => s + l.totalCost, 0)), notes: reconcileNote(doc.originalName, doc.version, marker), lines, createdBy: userId }), { day: bookDate })

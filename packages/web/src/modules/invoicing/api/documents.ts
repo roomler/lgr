@@ -49,6 +49,8 @@ export interface DocumentLine {
   priceExplanation?: PriceStep[]
   orderRef?: LineOrderRef
   sourceText?: string
+  /** #1580: an imported bill's line whose document prints no price. */
+  priceUnstated?: boolean
   cashSaleLineId?: string
   /** FR-30.10: the one read (`GET /:id`) names each line's article. */
   productName?: string

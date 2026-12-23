@@ -3,11 +3,15 @@ import { describe, it, expect } from 'bun:test'
 // web app (not a workspace dependency / not symlinked in node_modules), so we reach the
 // source file by path rather than by package name. The module has zero runtime imports
 // (only `import type`, which bun elides), so this loads cleanly.
+import { readFileSync } from 'fs'
+import { resolve } from 'path'
 import {
   buildPayload,
+  buildPayloadLines,
   buildProductUpdates,
   computeTotals,
   copyOfDocument,
+  unpricedGoods,
   noteFromInvoice,
   linesFromRelatedInvoice,
   MAX_PRICE_TIERS,
@@ -386,7 +390,7 @@ describe('copyOfDocument — „Копирай" starts a new draft as another do
     lines: [{
       productId: 'p-1', description: 'Bolt', quantity: 3, unit: 'box', unitPrice: 12.5, discount: 10, taxRate: 20,
       warehouseId: 'w-1', priceExplanation: [{ type: 'base', price: 12.5 }],
-      orderRef: { reservationId: 'res-1' }, sourceText: 'OCR', cashSaleLineId: 'csl-1',
+      orderRef: { reservationId: 'res-1' }, sourceText: 'OCR', priceUnstated: true, cashSaleLineId: 'csl-1',
     }],
   }
 
@@ -409,7 +413,15 @@ describe('copyOfDocument — „Копирай" starts a new draft as another do
       expect(c).not.toHaveProperty(k)
     }
     // A copy must not draw on the reservations the original consumed, nor carry its import wording.
-    for (const k of ['orderRef', 'sourceText', 'cashSaleLineId']) expect(c.lines[0]).not.toHaveProperty(k)
+    for (const k of ['orderRef', 'sourceText', 'priceUnstated', 'cashSaleLineId']) expect(c.lines[0]).not.toHaveProperty(k)
+  })
+
+  it('keeps the mark of a line whose document prints no price while it has none, and names its goods (#1580)', () => {
+    const line = (over: object) => ({ productId: 'p', description: 'Bolt', quantity: 1, unitPrice: 0, ...over })
+    const c = copyOfDocument({ lines: [line({ priceUnstated: true }), line({ priceUnstated: true, unitPrice: 2, description: 'Nut' }), line({ description: 'Gift' })] }, 'EUR')
+    expect(c.lines.map(l => l.priceUnstated)).toEqual([true, undefined, undefined])
+    expect(unpricedGoods([...c.lines, ...c.lines, { description: 'Text', unitPrice: 0, priceUnstated: true }] as any)).toBe('„Bolt“')
+    expect(unpricedGoods(undefined)).toBe('')
   })
 
   it('has its own rate only in another currency than the org\'s; so has a note of an invoice (#1587)', () => {
@@ -423,6 +435,17 @@ describe('copyOfDocument — „Копирай" starts a new draft as another do
     const c = copyOfDocument({ contactId: 'c-9', lines: [] }, 'EUR')
     expect(c).toMatchObject({ contactId: 'c-9', relatedInvoiceId: '', exchangeRate: 1, tags: [], lines: [] })
     expect(c).not.toHaveProperty('billingAddress')
+  })
+})
+
+describe('#1580: an imported bill\'s line the document prints no price of', () => {
+  const config = Object.values(DOCUMENT_CONFIGS).find(c => c.docType === 'purchase_invoice')!
+  const saved = (unitPrice: number) => buildPayloadLines([{ productId: 'p-1', description: 'Bolt', quantity: 3, unitPrice, taxRate: 20, priceUnstated: true }], config)[0]!.priceUnstated
+  it('stays marked as the form saves it, until a person gives it a price', () => {
+    expect([saved(0), saved(2)]).toEqual([true, undefined])
+    // Both ways a line enters the form: the import's document, and the stored one.
+    const load = readFileSync(resolve(import.meta.dir, '../../../web/src/modules/invoicing/composables/document-form/parts/load.ts'), 'utf8')
+    expect(load.match(/priceUnstated: l\.priceUnstated \|\| undefined/g)).toHaveLength(2)
   })
 })
 

@@ -3,7 +3,7 @@ import { readFileSync } from 'fs'
 import { join, resolve } from 'path'
 import { KIND_KEYS, REFUSED_KEYS, STATE_KEYS, WARNING_KEYS, kindText, notComparedText, reconcileRefusedText, refusedText, warningKey, warningText } from 'ui-shared/composables/docWarningText'
 import { expandedDocs, preselectedDocs, shownWarnings } from 'ui-shared/composables/useDocImport'
-import { VAT_UNSURE, billCurrencyWarning, currencyWarning, misfitWarning, noCostWarning } from 'services/biz/doc-import/line-cost'
+import { VAT_UNSURE, billCurrencyWarning, currencyWarning, freeLineWarning, misfitWarning, noCostWarning } from 'services/biz/doc-import/line-cost'
 import { withoutStockFigures } from 'services/biz/doc-import/cost-view'
 import { tillOverlapWarning } from 'services/biz/doc-import/till-overlap'
 import { HIDDEN_CONVERSION } from 'services/biz/doc-import/conversion'
@@ -65,7 +65,7 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
   })
 
   it('#1571: a free line, figures that do not agree and a currency hold the document back from the pre-selection', () => {
-    const free = sentences('map-movement.ts').find(s => warningKey(s)?.key === 'freeLine')!
+    const free = freeLineWarning('A')
     const withheld = (w: string) => withoutStockFigures({ target: 'movement', warnings: [w] }).warnings[0]
     const all: Array<[string, string]> = [
       [free, 'freeLine'], [withheld(free), 'freeLineWithheld'],
@@ -111,7 +111,8 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
     const t = (k: string) => `<${k}>`
     expect(refusedText({ refused: 'bill', reference: '42', error: 'English' }, t)).toBe('42: <docImport.refused.bill>')
     // #1593: a reconcile that booked nothing, on both screens of Files.
-    expect(reconcileRefusedText({ refused: 'no_cost', reference: '42', error: 'English' }, t)).toBe('42: <docImport.refused.no_cost>')
+    expect(reconcileRefusedText({ refused: 'no_cost', reference: '42', error: 'English' }, t)).toBe('42: <files.reconcile.noCost>')
+    expect(reconcileRefusedText({ refused: 'other', error: 'English' }, t)).toBe('English')
     expect(reconcileRefusedText({ blocked: true, unmatchedLines: 2 }, t)).toContain('files.reconcile.unmatchedBlock')
     expect(reconcileRefusedText({}, t)).toBeNull()
     for (const [view, answer] of [['DocumentsView', 'res'], ['FileUploadView', 'data']]) {

@@ -61,6 +61,8 @@ export interface LineInput {
   }
   /** Original OCR wording — round-tripped verbatim (feeds supplier alias learning). */
   sourceText?: string
+  /** An imported bill's line whose document prints no price (#1580) — round-tripped while the line has none. */
+  priceUnstated?: boolean
   /** An invoice for a cash sale (#171): the cash-sale line it invoices — round-tripped verbatim. */
   cashSaleLineId?: string
   resolvedPrice?: number
@@ -223,6 +225,7 @@ export function buildPayloadLines(
     // order reservation/receipt and the next order sync would release it.
     if (l.orderRef) out.orderRef = l.orderRef
     if (l.sourceText) out.sourceText = l.sourceText
+    if (l.priceUnstated && !l.unitPrice) out.priceUnstated = true
     if (l.cashSaleLineId) out.cashSaleLineId = l.cashSaleLineId
     return out
   })
@@ -288,6 +291,11 @@ export function noteFromInvoice(invoice: any, baseCurrency: string | undefined):
   }
 }
 
+/** #1580: the goods a bill's document prints no price for, by name, once each: '' when there are none. */
+export function unpricedGoods(lines: LineInput[] | undefined): string {
+  return [...new Set((lines ?? []).filter(l => l.priceUnstated && l.productId && !num(l.unitPrice)).map(l => `„${l.description}“`))].join(', ')
+}
+
 /**
  * FR-22.24 — „Копирай": a new draft that starts as another document — the same partner, lines,
  * prices, method, terms and notes — dated today and numbered when it is saved. Left behind: what
@@ -320,6 +328,8 @@ export function copyOfDocument(doc: any, baseCurrency: string | undefined): Requ
       taxRate: num(l.taxRate),
       warehouseId: l.warehouseId ? String(l.warehouseId) : undefined,
       priceExplanation: l.priceExplanation || undefined,
+      // #1580: its goods come in as the original's do, never at a 0 nobody stated.
+      ...(l.priceUnstated && !num(l.unitPrice) ? { priceUnstated: true } : {}),
       resolvedPrice: num(l.unitPrice),
       // The copied price is the document's: the price editor must not swap it for today's.
       loaded: true,

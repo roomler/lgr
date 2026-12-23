@@ -29,7 +29,7 @@ import { tierNameOfLabel } from 'config/price-tiers'
 import { Org, Product, StockLevel, Warehouse } from 'db/models'
 import { normalizeUomBg } from '../uom.utils.js'
 import { clean, num } from './detect.js'
-import { currencyWarning, documentCurrency, lineCost, misfits, misfitWarning, noCostWarning, paidShares, printedValue, VAT_UNSURE, type DocumentCurrency } from './line-cost.js'
+import { currencyWarning, documentCurrency, freeLineWarning, lineCost, misfits, misfitWarning, noCostWarning, paidShares, printedValue, VAT_UNSURE, type DocumentCurrency } from './line-cost.js'
 import { matchContact, matchProductsExact } from './matching.js'
 import { bgDateToIso, storeLeaf } from './parse-text.js'
 import { unmatchedPartnerWarning } from './supplier-name.js'
@@ -219,7 +219,7 @@ function withArrivalCosts(lines: MappedMovementLine[], from: Arrivals, warnings:
       if (from.vatUnsure) ask('vat', l, VAT_UNSURE)
       if (from.priceIs === 'sale' && !purchase) ask('cost', l, `"${text}": only the price it was sold at is known — it will be booked at that cost, VERIFY before committing`)
     }
-    if (free) ask('cost', l, `"${text}": the document prints a value of 0 — it will be booked at a cost of 0, VERIFY before committing`)
+    if (free) ask('cost', l, freeLineWarning(text))
     else if (!unitCost) ask('cost', l, noCostWarning(text))
     return { ...l, unitCost, ...(free ? { free: true } : {}) }
   })

@@ -3111,6 +3111,7 @@
     "maxLength": "Höchstens {max} Zeichen"
   },
   "invoicing": {
+    "priceUnstated": "Der Beleg nennt keinen Preis für: {items}. Die Ware wird mit ihren Durchschnittskosten bewertet, sonst mit dem Einkaufspreis des Artikels. Fehlt beides, wird sie mit 0 bewertet.",
     "documentType": "Belegart",
     "docType": {
       "invoice": "Rechnung",
@@ -5225,6 +5226,8 @@
       "documentHidden": "ein Beleg, auf den Sie keinen Zugriff haben",
       "noCost": "„{text}“: Weder im Beleg noch im Artikel steht ein Preis, daher wird die Ware mit 0 bewertet. Ist die Ware nicht kostenlos, tragen Sie beim Artikel einen Einkaufspreis ein und analysieren Sie den Beleg erneut.",
       "noCostWithheld": "„{text}“: Weder im Beleg noch im Artikel steht ein Preis. Den Beleg kann nur jemand importieren, der Zugriff auf die Kosten hat.",
+      "noCostBooked": "„{text}“: Weder im Beleg noch im Artikel steht ein Preis, daher wurde die Ware mit 0 bewertet. Prüfen Sie ihre Kosten.",
+      "freeLineBooked": "„{text}“: Der Wert im Beleg ist 0, daher wurde die Ware mit 0 bewertet. Prüfen Sie, ob die Ware wirklich kostenlos ist.",
       "freeLine": "„{text}“: Der Wert im Beleg ist 0, daher wird die Ware mit 0 bewertet. Prüfen Sie, ob die Ware wirklich kostenlos ist.",
       "freeLineWithheld": "„{text}“: Die Kosten müssen bestätigt werden. Den Beleg kann nur jemand importieren, der Zugriff auf die Kosten hat.",
       "foreignPrice": "„{text}“: Der Preis im Beleg ist in {currency}, nicht in {base}. Prüfen Sie die Kosten, bevor Sie buchen.",
@@ -5306,6 +5309,7 @@
       "bookedNet": "Gebucht",
       "newNet": "Jetzt",
       "noneStale": "Kein ausgewähltes Dokument hat eine veraltete Buchung.",
+      "noCost": "Die Differenz wurde nicht gebucht: Die Kosten einer eingehenden Ware sind nicht bekannt. Bitten Sie jemanden, dessen Rolle Kosten sieht, sie zu buchen oder den Einkaufspreis des Artikels einzutragen, und versuchen Sie es dann erneut.",
       "unmatchedBlock": "{n} Zeile(n) ohne Produktzuordnung — was diese Produkte jetzt halten sollen, ist unbekannt, nicht null. Anwenden könnte eine noch korrekte Buchung zurücknehmen. Zuerst die Zuordnung korrigieren."
     },
     "batch": {

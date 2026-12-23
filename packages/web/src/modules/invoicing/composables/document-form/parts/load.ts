@@ -70,6 +70,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
         orderRef: l.orderRef || undefined,
         // Original OCR wording — persisted, and what supplier alias learning trains on.
         sourceText: l.sourceText || undefined,
+        priceUnstated: l.priceUnstated || undefined,
         resolvedPrice: Number(l.unitPrice) || undefined,
         productUpdate: {},
         priceTiers: [],
@@ -114,6 +115,7 @@ export function useFormLoad(s: FormState, lines: FormLines, gr: FormProductUpdat
       priceExplanation: l.priceExplanation || undefined,
       orderRef: l.orderRef || undefined,
       sourceText: l.sourceText || undefined,
+      priceUnstated: l.priceUnstated || undefined,
       cashSaleLineId: l.cashSaleLineId || undefined,
       resolvedPrice: l.unitPrice || undefined,
       productUpdate: {},

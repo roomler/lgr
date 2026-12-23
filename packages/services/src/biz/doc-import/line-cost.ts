@@ -80,9 +80,16 @@ export function paidShares(ext: DocumentExtraction, text?: string): { of: (l: It
   return all(1 - (sumParts(readText(text ?? ''), sum, net, slack)?.discount ?? 0) / sum)
 }
 
+/** At a cost of 0: what the review asks before the commit, or what the commit's answer says of goods it has booked. */
+const atZero = (booked: boolean) => (booked ? 'it was booked at a cost of 0' : 'it will be booked at a cost of 0, VERIFY before committing')
+
 /** The review's sentence of goods that come in and nobody states a price of. */
-export const noCostWarning = (text: string): string =>
-  `"${text}": neither the document nor the article states a price — it will be booked at a cost of 0, VERIFY before committing`
+export const noCostWarning = (text: string, booked = false): string =>
+  `"${text}": neither the document nor the article states a price — ${atZero(booked)}`
+
+/** The same of goods the document says are free. */
+export const freeLineWarning = (text: string, booked = false): string =>
+  `"${text}": the document prints a value of 0 — ${atZero(booked)}`
 
 /** The review's sentence of such a document. */
 export const VAT_UNSURE = 'it is not certain that the document\'s prices are without VAT — VERIFY before committing'

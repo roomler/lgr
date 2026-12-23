@@ -114,6 +114,8 @@ export interface MappedInvoiceLine {
   warehouseId?: string
   /** Original OCR wording, round-tripped verbatim — feeds supplier alias learning. */
   sourceText?: string
+  /** #1580: a bill's line the document prints neither a price nor a value for (`IInvoiceLine.priceUnstated`). */
+  priceUnstated?: boolean
   /** #1530: the price the document prints, where `unitPrice` was derived from the line's value. For the review only. */
   printedPrice?: number
   orderRef?: {

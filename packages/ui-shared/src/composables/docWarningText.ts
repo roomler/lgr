@@ -32,6 +32,9 @@ const ROWS: Row[] = [
   ['value', new RegExp(String.raw`^"(?<text>.+)": quantity (?<quantity>${N}) × price (?<price>${N}) = (?<expected>${N}) but the document prints (?<stated>${N}) — VERIFY`)],
   ['valueWithheld', new RegExp(String.raw`^"(?<text>.+)": quantity (?<quantity>${N}) does not give the value the document prints — VERIFY`)],
   // #1571: goods that come in and nobody states a price of, or the document says are free; the second is for a role that sees no costs.
+  // What the import's answer says of goods it has booked already (`bill-costs.ts`).
+  ['noCostBooked', /^"(?<text>.+)": neither the document nor the article states a price — it was booked at a cost of 0/],
+  ['freeLineBooked', /^"(?<text>.+)": the document prints a value of 0 — it was booked at a cost of 0/],
   ['noCost', /^"(?<text>.+)": neither the document nor the article states a price — it will be booked at a cost of 0/],
   ['noCostWithheld', /^"(?<text>.+)": neither the document nor the article states a price — only a role that sees costs/],
   ['freeLine', /^"(?<text>.+)": the document prints a value of 0 — it will be booked at a cost of 0/],
@@ -113,6 +116,8 @@ export function refusedText(r: { refused?: string; reference?: string; guessed?:
 
 /** Why a reconcile that was to book booked nothing (`doc-reconcile.service.ts`), or null: a cost the role is not shown (#1593), or lines not read. */
 export function reconcileRefusedText(r: { refused?: string; reference?: string; error?: string; blocked?: boolean; unmatchedLines?: number }, t: (key: string, params: Record<string, any>) => string): string | null {
+  // Its own sentence: there is no import to repeat, and what is booked is the difference.
+  if (r.refused === 'no_cost') return `${r.reference ? `${r.reference}: ` : ''}${t('files.reconcile.noCost', {})}`
   if (r.refused) return refusedText(r, t)
   return r.blocked ? t('files.reconcile.unmatchedBlock', { n: r.unmatchedLines ?? 0 }) : null
 }
