@@ -230,7 +230,8 @@ if (config.front.controlSocket && config.front.secret) {
    * hand out what this API captured. B51: a standby gives none of them (404): it writes nothing, and captures nothing.
    * The handlers are read at each ask, so the serve (B51 step 3) adds them with `Object.assign(handlers, serving)`.
    */
-  const serving: Pick<ControlHandlers, 'replication' | 'migrations' | 'backup'> = {
+  const { pauseSchedulers, resumeSchedulers } = await import('services/scheduler/registry')
+  const serving: Pick<ControlHandlers, 'replication' | 'migrations' | 'backup' | 'drain'> = {
     // FR-20.64: the mirror's pages, for the supervisor to send on the bulk socket (P3-2b).
     replication: {
       status: async () => (await import('services/biz/replication/control')).replicationStatus(),
@@ -257,6 +258,13 @@ if (config.front.controlSocket && config.front.secret) {
       logger.info({ ok: result.ok, runs: result.runs.map(r => `${r.slug ?? r.orgId}:${r.status}`) }, 'Backup before an update')
       return { ...result }
     },
+    // #1283 (FR-20 B52): a handover's drain pauses the schedulers. A master's alone: global has no supervisor to ask.
+    ...(nodeRole() === 'master' ? {
+      drain: {
+        begin: () => ({ paused: true, leaseMs: pauseSchedulers() }),
+        end: () => ({ paused: false, begun: resumeSchedulers() }),
+      },
+    } : {}),
   }
   // B52: over the standby's first ones, in the object its control socket reads.
   const handlers: ControlHandlers = Object.assign(early ?? {}, {
@@ -457,9 +465,9 @@ async function startTasksAndSchedulers(): Promise<void> {
   })
 
   /** A scheduler whose module is imported when it starts, so a broken import fails only it. */
-  const lazy = <M>(load: () => Promise<M>, run: (m: M) => Promise<unknown>) => {
+  const lazy = <M>(load: () => Promise<M>, run: (m: M, due: Date) => Promise<unknown>) => {
     let mod: M
-    return { load: async () => { mod = await load() }, tick: () => run(mod) }
+    return { load: async () => { mod = await load() }, tick: (due: Date) => run(mod, due) }
   }
 
   const { startSchedulers } = await import('services/scheduler/registry')
@@ -480,7 +488,7 @@ async function startTasksAndSchedulers(): Promise<void> {
     // its hour has come. The immediate pass catches up today after a restart past the hour.
     {
       name: 'daily-digest', where: 'every-pod', intervalMs: config.digest.checkIntervalMs, immediate: true,
-      ...lazy(() => import('services/biz/digest/digest-runner.service'), m => m.digestTick()),
+      ...lazy(() => import('services/biz/digest/digest-runner.service'), (m, due) => m.digestTick(due)),
     },
     // FR-9.11 (#1349) — a till session somebody forgot closes by itself at its org's time, on the org's home. Every
     // pod: each closes on the devices it holds, and the close's own claim is the lock. The immediate pass catches up a
@@ -494,14 +502,14 @@ async function startTasksAndSchedulers(): Promise<void> {
     // night a restart missed is caught up by the next, whose window is the whole shadow.
     {
       name: 'shadow-sales', where: 'one', intervalMs: config.shadowSales.checkIntervalMs, immediate: false,
-      ...lazy(() => import('services/biz/accounting-books/shadow-nightly.service'), m => m.shadowNightlyTick()),
+      ...lazy(() => import('services/biz/accounting-books/shadow-nightly.service'), (m, due) => m.shadowNightlyTick({ now: due })),
     },
     // #994 (#929 §7.4) — each night (02:00 Sofia), on global and on every master, the invoices' stored running numbers
     // held against the numbers themselves, for every org homed here. Reads only; a mismatch is logged, audited, kept for
     // the health and fails the tick. `one`: its audit rows once. No immediate pass: the hour decides.
     {
       name: 'invoice-number-check', where: 'one', intervalMs: config.invoiceNumberCheck.checkIntervalMs, immediate: false,
-      ...lazy(() => import('services/biz/invoice-number-check.service'), m => m.invoiceNumberCheckTick()),
+      ...lazy(() => import('services/biz/invoice-number-check.service'), (m, due) => m.invoiceNumberCheckTick({ now: due })),
     },
     // FR-20.61 (P3-1b, P3-2b) — a master's capture of its own writes: one tailer under a lease, kept
     // running by this tick, and every org homed here captured. It ticks on every master because it
@@ -514,7 +522,7 @@ async function startTasksAndSchedulers(): Promise<void> {
     // FR-13.10 (#24) — per-org backups. The claim is the unique {orgId, kind, date} on BackupRun.
     {
       name: 'backup', where: 'every-pod', intervalMs: config.backup.checkIntervalMs, immediate: true,
-      ...lazy(() => import('services/biz/backup/backup-runner.service'), m => m.backupTick()),
+      ...lazy(() => import('services/biz/backup/backup-runner.service'), (m, due) => m.backupTick(due)),
     },
     // FR-13.43–13.46 (#24) — retention. Global and bounded by `batchSize`: a row 366 days old is
     // 366 days old in every timezone.

@@ -53,6 +53,7 @@ import { BackgroundTask, Identity, LocalCredential, NodeState, OrgHome, POSSessi
 import { HOME_CACHE_MS, forgetHome, thisNode } from 'db/home/home'
 import { logger } from '../../logger/logger.js'
 import { recordAuditEntry } from '../audit-log.service.js'
+import { leaveTheRest, neverCut } from '../../scheduler/run-signal.js'
 import { fetchWithTimeout } from '../outbound-fetch.js'
 import { readNodeToken, type NodeToken } from '../relay/outbox-worker.js'
 import { KEEPING_FILE, restoreFilesSidecar } from '../backup/backup-files.service.js'
@@ -965,7 +966,10 @@ export async function moveWorkerTick(now = new Date(), fetchImpl: Fetch = fetch,
       return 0
     }
     for (const m of moves) {
-      if (await oneMove(call, m, now, fiscalBusy).catch(e => {
+      // #1283: the schedulers are paused for a handover: no move's step begins now.
+      if (leaveTheRest()) break
+      // ⚠ Never cut: a copy that stops arriving is a move that FAILED, for good, and said so to lgrai.app.
+      if (await neverCut(() => oneMove(call, m, now, fiscalBusy)).catch(e => {
         logger.warn({ orgId: m?.orgId, moveId: m?.id, kind: m?.kind, err: e?.message ?? String(e) }, 'Move: this round failed for this move; the next round tries again')
         return false
       })) acted++

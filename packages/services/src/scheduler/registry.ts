@@ -8,10 +8,14 @@
  *
  * Now each one starts in its own `try`, its ticks are caught one by one, and each keeps a health
  * record (`schedulerHealth()`) for the master's control socket (P1) and for diagnosis.
+ *
+ * #1283 (FR-20 B52): and they can be paused, for the drain of a handover ({@link pauseSchedulers}). Only a master's
+ * supervisor asks for it, over the control socket; nothing on global does.
  */
 import { hostname } from 'node:os'
-import type { WorkItem } from '../background/work-in-flight.js'
+import { countWork, type WorkItem } from '../background/work-in-flight.js'
 import { logger } from '../logger/logger.js'
+import { RunPausedError, asRun, type ScheduledRun } from './run-signal.js'
 
 /**
  * FR-29.27: where a job may run. `every-pod`: each process runs it (its work is the process's own, or it claims its
@@ -24,7 +28,8 @@ export interface SchedulerDef {
   name: string
   /** 0 or less: disabled, as the `*_CHECK_INTERVAL_MS=0` settings already mean. */
   intervalMs: number
-  tick: () => Promise<unknown>
+  /** `due`: when the run was due, now but for one a pause put off: a job that asks for its hour or its day reads it. */
+  tick: (due: Date) => Promise<unknown>
   /** FR-29.27: every job says where it may run. */
   where: SchedulerWhere
   /** Run once at start (the catch-up pass most of them want after a restart). */
@@ -42,6 +47,9 @@ export interface SchedulerHealth {
   skippedOverlap: number
   /** FR-29.27: ticks not run because another process holds the job's lease (`one`). */
   skippedLease: number
+  /** #1283: runs put off by a pause, and runs a pause cut short. Each was made after it. Absent while there was none. */
+  putOff?: number
+  cutShort?: number
   startedAt?: Date
   lastRunAt?: Date
   lastOkAt?: Date
@@ -52,8 +60,10 @@ export interface SchedulerHealth {
 
 const health = new Map<string, SchedulerHealth>()
 const timers: ReturnType<typeof setInterval>[] = []
-/** The jobs in mid-run here, by when each began, on a clock that never moves back. */
-const running = new Map<string, number>()
+/** The jobs in mid-run here: when each began, on a clock that never moves back, and the word that ends its network calls. */
+const running = new Map<string, { began: number; stop: AbortController }>()
+/** The graceful stop has halted them: nothing begins any more, a run a pause put off neither. */
+let halted = false
 /** The `one` jobs whose lease this process took at its last tick: what its graceful stop gives back. */
 const leased = new Set<string>()
 
@@ -145,20 +155,108 @@ export function schedulerHealth(): SchedulerHealth[] {
 
 /** #1283: the jobs in mid-run in this process, and how long each has run. */
 export function runningTicks(now = performance.now()): WorkItem[] {
-  return [...running].map(([name, began]) => ({ name, ms: Math.max(0, now - began) }))
+  return [...running].map(([name, { began }]) => ({ name, ms: Math.max(0, now - began) }))
+}
+
+/** #1283: how long a pause lasts that nobody renews. The drain it is for takes five seconds at most. */
+export const PAUSE_LEASE_MS = 15_000
+/**
+ * The longest a pause lasts however often it is renewed: then it ends by itself, what it put off is made, and only an
+ * ask after that pauses again. So a supervisor that never stops asking keeps no backup and no digest from its run.
+ */
+export const PAUSE_MAX_MS = 60_000
+
+let pause: { began: number; until: number; timer: ReturnType<typeof setTimeout> } | undefined
+/** The runs the pause put off or cut short, one for each job, with the moment each was first due. */
+const owed = new Map<string, { def: SchedulerDef; h: SchedulerHealth; due: Date }>()
+/** What a timer would have begun by itself in the pause ({@link beginByItself}), one for each key. */
+const heldBack = new Map<string, () => void>()
+
+/**
+ * #1283 (FR-20 B52): no scheduled run begins from now on, nor what a timer of the API begins by itself, until
+ * {@link resumeSchedulers}, or until `PAUSE_LEASE_MS` pass with no further call. The network calls of the runs at work
+ * end (`run-signal.ts`); their writes and their devices do not see it. Requests, bookings and the tasks a person started
+ * go on. Every run that was due meanwhile, or that was cut short, is made once after it. Answers for how long it holds.
+ */
+export function pauseSchedulers(): number {
+  const now = performance.now()
+  if (pause && now >= pause.until) resumeSchedulers()
+  const began = pause?.began ?? now
+  if (pause) clearTimeout(pause.timer)
+  else logger.info({ running: [...running.keys()] }, 'Schedulers paused: a handover is asked for')
+  const until = Math.min(now + PAUSE_LEASE_MS, began + PAUSE_MAX_MS)
+  pause = { began, until, timer: setTimeout(schedulersPaused, until - now + 1) }
+  ;(pause.timer as { unref?: () => void }).unref?.()
+  for (const { stop } of running.values()) stop.abort(new RunPausedError())
+  return Math.round(until - now)
+}
+
+/**
+ * Whether the schedulers are paused. ⚠ A pause whose lease is over ends here, whoever asks: its own timer, a job's next
+ * tick, or the supervisor's next look. So none outlives its lease by a timer that did not come.
+ */
+export function schedulersPaused(): boolean {
+  if (pause && performance.now() >= pause.until) {
+    logger.warn({ pausedMs: Math.round(performance.now() - pause.began) }, 'The pause of the schedulers ended by itself: nobody renewed it')
+    resumeSchedulers()
+  }
+  return pause !== undefined
+}
+
+/** Ends the pause at once, and begins what it put off, in the order of the schedulers. How many. Nothing with no pause. */
+export function resumeSchedulers(): number {
+  if (!pause) return 0
+  clearTimeout(pause.timer)
+  pause = undefined
+  const order = [...health.keys()]
+  const runs = [...owed.values()].sort((a, b) => order.indexOf(a.def.name) - order.indexOf(b.def.name))
+  const begins = [...heldBack.values()]
+  owed.clear()
+  heldBack.clear()
+  if (halted) return 0
+  logger.info({ runs: runs.map(r => r.def.name), timers: begins.length }, 'Schedulers go on')
+  for (const r of runs) void runTick(r.def, r.h, r.due)
+  for (const begin of begins) begin()
+  return runs.length + begins.length
+}
+
+/** A run that is made after the pause: once, with the moment it was first due. */
+function owe(def: SchedulerDef, h: SchedulerHealth, due: Date): void {
+  if (!halted && !owed.has(def.name)) owed.set(def.name, { def, h, due })
+}
+
+/**
+ * #1283: what a timer of the API begins by itself, with no request and no scheduler (a device's owed Z once it is held
+ * again): never after the stop began, in a pause after it, once for each `key`, and counted as work from its first
+ * read. Whatever it throws is its own to catch.
+ */
+export function beginByItself(name: string, key: string, run: () => Promise<unknown>): void {
+  if (halted) return
+  if (schedulersPaused()) {
+    heldBack.set(`${name} ${key}`, () => beginByItself(name, key, run))
+    return
+  }
+  countWork('timer', name, run).catch((e: unknown) => logger.warn({ timer: name, error: String((e as Error)?.message ?? e) }, 'What a timer began failed'))
 }
 
 /**
  * One tick. FR-29.27: never while the previous one of this job is still running in this process (a tick slower than its
  * interval used to overlap itself), and for a `one` job only under its lease. Exported for the registry's tests.
  */
-export async function runTick(def: SchedulerDef, h: SchedulerHealth): Promise<void> {
+export async function runTick(def: SchedulerDef, h: SchedulerHealth, due = new Date()): Promise<void> {
   if (running.has(def.name)) {
     h.skippedOverlap++
     logger.info({ scheduler: def.name }, 'Scheduler tick skipped: the previous one is still running')
     return
   }
-  running.set(def.name, performance.now())
+  if (schedulersPaused()) {
+    h.putOff = (h.putOff ?? 0) + 1
+    owe(def, h, due)
+    return
+  }
+  const stop = new AbortController()
+  const run: ScheduledRun = { signal: stop.signal, cut: false }
+  running.set(def.name, { began: performance.now(), stop })
   try {
     if (def.where === 'one') {
       let held: boolean
@@ -176,20 +274,33 @@ export async function runTick(def: SchedulerDef, h: SchedulerHealth): Promise<vo
         return
       }
       leased.add(def.name)
+      // The pause came while the lease was asked for: the run has not begun, and does not.
+      if (schedulersPaused()) {
+        h.putOff = (h.putOff ?? 0) + 1
+        run.cut = true
+        return
+      }
     }
     h.lastRunAt = new Date()
     h.runs++
     try {
-      await def.tick()
+      await asRun(run, () => def.tick(due))
+      if (run.cut) throw new RunPausedError()
       h.lastOkAt = new Date()
       h.lastError = undefined
     } catch (e: any) {
       h.failures++
       h.lastError = String(e?.message ?? e).slice(0, 500)
-      logger.warn({ scheduler: def.name, error: h.lastError }, 'Scheduler tick failed')
+      if (run.cut) h.cutShort = (h.cutShort ?? 0) + 1
+      logger.warn({ scheduler: def.name, error: h.lastError }, run.cut ? 'Scheduler tick cut short by the pause: made again after it' : 'Scheduler tick failed')
     }
   } finally {
     running.delete(def.name)
+    if (run.cut) {
+      // Past the pause already (it outlasted it): again at once, with calls that go through.
+      if (schedulersPaused()) owe(def, h, due)
+      else if (!halted) void runTick(def, h, due)
+    }
   }
 }
 
@@ -225,12 +336,24 @@ export async function startSchedulers(defs: SchedulerDef[]): Promise<SchedulerHe
  * backup or digest begins while the process is going down. A tick already running finishes.
  */
 export function haltSchedulers(): void {
+  halted = true
   for (const t of timers.splice(0)) clearInterval(t)
+  // #1283: what a pause put off is the next process's.
+  owed.clear()
+  heldBack.clear()
+}
+
+/** Tests only: a stop that ran in this process is forgotten. */
+export function forgetHalt(): void {
+  halted = false
 }
 
 /** Tests only: stop every timer this module started and forget the records. */
 export function stopSchedulers(): void {
   haltSchedulers()
+  if (pause) clearTimeout(pause.timer)
+  pause = undefined
+  halted = false
   health.clear()
   running.clear()
   leased.clear()

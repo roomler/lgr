@@ -3991,3 +3991,19 @@ running first, from memory in one go. For the drain of a handover, which will as
 - On a quiet master with its schedulers on, 8 of 870 asks named something, and two empty answers in a row came within
   0.5 s of any moment.
 - The graceful stop is as it was: it waits for requests and fiscal work, not for tasks (#1584).
+
+## The schedulers pause for a handover (2026-12-23, B52, #1283)
+
+`POST /drain` on a master's control socket: no scheduled run begins, nor what a timer of the API begins by itself (an owed
+Z, the ask of a till's printer). `POST /drain/end` ends it. Nothing asks either yet. Global answers 404: nothing pauses there.
+
+- It holds 15 s from the last ask and 60 s at most, then ends by itself: by its timer, or by the next look of anybody.
+  `GET /work` says `paused`.
+- A run that was due in it is made once after it, with the moment it was due, which a job that asks for its hour or its
+  day reads (the digest, the backup, the two checks of the night). A stop leaves it to the next process.
+- The network calls of a run at work end (`scheduler/run-signal.ts`), its writes and its devices do not, and the run is
+  made again. Without a word of their own, five jobs would have written the cut down: a night's backup done with no copy
+  off the server, a mail waiting out its backoff, a person's request refused, the joins backing off, a move failed for
+  good. The first four ask `callCut`; a move's calls are never cut, and hold a drain.
+- A run of several items (backups, closes of till sessions, mails, devices' clocks) begins no further one in the pause.
+- An audit entry written after its answer is counted, by the drain and by every stop, global's pods too (#1584).

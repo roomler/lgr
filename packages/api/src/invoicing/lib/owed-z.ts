@@ -26,6 +26,7 @@ import { FiscalDevice, POSSession } from 'db/models'
 import { logger } from 'services/logger'
 import { createAuditEntry, systemActor } from 'services/biz/audit-log.service'
 import { registerOpeningFloat } from 'services/biz/cash-register/opening-float'
+import { beginByItself } from 'services/scheduler/registry'
 import { getPrinter, isDeviceConnected, onDeviceHeld } from 'fiscal/fiscal-device.service'
 import { deviceTurn, setTurnOpener } from 'fiscal/device-turn'
 import { fiscalOperation } from 'fiscal/in-flight'
@@ -604,12 +605,13 @@ export function installOwedZ(): void {
   setNotTheDevices(notTheDevices)
   onDeviceHeld((deviceId) => {
     // After the bridge's own start-up, and never in the caller's way. What fails stays owed for the next turn.
-    const timer = setTimeout(() => {
+    // #1283: never once the stop began, and after a handover's pause: what is owed stays on its record either way.
+    const timer = setTimeout(() => beginByItself('owed-z', deviceId, async () => {
       if (!isDeviceConnected(deviceId)) return
-      printOwedZ(deviceId)
+      await printOwedZ(deviceId)
         .then(r => { if (r.error) logger.warn({ deviceId, error: r.error }, 'Owed Z-report did not print on reconnect') })
         .catch((e: unknown) => logger.warn({ deviceId, error: String(e) }, 'Owed Z-report: the look on reconnect failed'))
-    }, RECONNECT_DELAY_MS)
+    }), RECONNECT_DELAY_MS)
     ;(timer as { unref?: () => void }).unref?.()
   })
 }

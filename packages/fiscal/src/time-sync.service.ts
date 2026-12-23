@@ -22,6 +22,7 @@
  */
 
 import { logger } from 'services/logger'
+import { leaveTheRest } from 'services/scheduler/run-signal'
 import { mongoose } from 'db/connection'
 import { FiscalDevice } from 'db/models'
 import { getActiveDeviceIds, getPrinter } from './fiscal-device.service.js'
@@ -84,6 +85,8 @@ export async function syncAllFiscalDevices(): Promise<DeviceSyncResult> {
   }
 
   for (const deviceId of deviceIds) {
+    // #1283: paused for a handover: no device is asked now. The cycle comes again after it, and sets them all.
+    if (leaveTheRest()) break
     try {
       const printer = getPrinter(deviceId)
       const theirs = await printer.readDateTime()

@@ -13,18 +13,17 @@
  * | `fiscal` | a receipt, a report, a command of a fiscal device | `fiscal/in-flight.ts` |
  * | `task` | a background task, its last write included | `background/task.store.ts` |
  * | `run` | a scheduled job in mid-run | `scheduler/registry.ts` |
+ * | `audit` | an audit entry nobody waits for, written after its answer | `biz/audit-log.service.ts` |
+ * | `timer` | what a timer of the API began by itself: an owed Z, the ask of a till's printer | `scheduler/registry.ts#beginByItself` |
  * | `event` | what follows a booking after its answer: its journal entry | `events/event-bus.ts` |
  * | `control` | what this socket was asked to do: a backup, a resend, the serve | `control-socket.ts` |
  * | `migrations` | the held contract steps, which go on after `/migrations/release` answered | `migrations/start.ts` |
  *
  * What is not in it, on purpose: an open WebSocket and the replication capture, which never end by themselves; the
  * pages of the mirror, read again from the next API; the tasks of the database's rows, which a process that died leaves
- * as `processing`; the start-up tasks, which each start makes again; an audit entry written after its answer (#1584);
- * what a socket's message or close sets going (`fiscal-bridge.ts#setupFiscalBridgeWS`, `desktop.ts
- * #desktopSocketHandlers`), the probe of a bridge's device among it (`probeBridgeDevice`: it prints nothing, and goes
- * around the fiscal count); and the timers that begin work by themselves (the owed Z of a device held again,
- * `owed-z.ts#installOwedZ`; the ask of a till's printer, `till-printer-ask.ts`), whose commands to the device are in
- * the fiscal count once they run.
+ * as `processing`; the start-up tasks, which each start makes again; and what
+ * a socket's message or close sets going (`fiscal-bridge.ts#setupFiscalBridgeWS`, `desktop.ts#desktopSocketHandlers`),
+ * the probe of a bridge's device among it (`probeBridgeDevice`: it prints nothing, and goes around the fiscal count).
  *
  * ⚠ One answer that nothing is at work is not enough: a request whose client has gone may wait in this API's socket,
  * unread. The drain asks until two answers in a row, 100 ms apart, say so, with the ingress's own count at zero for both.
@@ -35,12 +34,14 @@ import { fiscalRunningMs } from 'fiscal/in-flight'
 import { releaseRunningMs } from 'migrations/start'
 import { taskStore } from 'services/background/task.store'
 import { workInFlight } from 'services/background/work-in-flight'
-import { runningTicks } from 'services/scheduler/registry'
+import { runningTicks, schedulersPaused } from 'services/scheduler/registry'
 import { handlersRunning } from './handlers-in-flight.js'
 
 export interface AtWork {
   /** Nothing is at work. Never true while {@link work} names something. */
   idle: boolean
+  /** `POST /drain`'s pause holds: no scheduled run can begin before the next ask. An `idle` without it promises nothing. */
+  paused: boolean
   /** How many things are at work, those past {@link NAMED_MAX} included. */
   count: number
   /** Each by name, the one that has run longest first; `ms` is null where how long is not known. */
@@ -51,6 +52,8 @@ export interface AtWork {
 export const NAMED_MAX = 50
 
 export function atWork(server: { pendingRequests?: number } | null | undefined): AtWork {
+  // First: a pause whose lease is over ends here, and what it put off is then in the counts below.
+  const paused = schedulersPaused()
   const now = performance.now()
   const handlers = handlersRunning(now)
   const timed = [
@@ -69,5 +72,5 @@ export function atWork(server: { pendingRequests?: number } | null | undefined):
     .map(w => ({ what: w.what, name: w.name, ms: Math.round(w.ms) as number | null }))
   if (sending) named.push({ what: 'answer', name: sending === 1 ? '1 answer' : `${sending} answers`, ms: null })
   const count = timed.length + sending
-  return { idle: count === 0, count, work: named }
+  return { idle: count === 0, paused, count, work: named }
 }

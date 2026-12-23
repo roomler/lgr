@@ -3,6 +3,7 @@ import { Identity, LocalCredential, Outbox, Role, User, type OutboxJoin } from '
 import { homeOf, thisNode } from 'db/home/home'
 import type { ClientSession } from 'mongoose'
 import { logger } from '../../logger/logger.js'
+import { callCut } from '../../scheduler/run-signal.js'
 import { giveStartingRole, roleHistoryEntry } from '../access/role.service.js'
 import { createAuditEntry, systemActor } from '../audit-log.service.js'
 import { isLinkedMaster } from '../node/link.js'
@@ -569,6 +570,8 @@ async function callCloud(token: NodeToken, path: string, init: RequestInit, fetc
 /** A call that was not answered 200: the round backs off, and says why. */
 function stopped(r: { status: number; body: any } | null, now: number): JoinRound | null {
   if (r && r.status === 200) return null
+  // #1283: cut for a handover, not refused: no backoff, the round comes again after it.
+  if (!r && callCut()) return 'unreachable'
   round.failures++
   round.nextAt = now + backoff(round.failures)
   if (!r) return 'unreachable'

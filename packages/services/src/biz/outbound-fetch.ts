@@ -12,9 +12,14 @@
  *   client (an installer download): a slow but healthy transfer must not be cut off, while a
  *   host that never answers still fails.
  *
+ * A call of a scheduled run also ends when the schedulers are paused for a handover (#1283, `scheduler/run-signal.ts`),
+ * with `RunPausedError`, its body's reading included. A request's calls never do.
+ *
  * ⚠ `unit/outbound-timeouts.test.ts` fails on any `fetch(` in server code that has no deadline,
  * so a new outbound call cannot quietly skip this.
  */
+
+import { cutOr, cuttableCall } from '../scheduler/run-signal.js'
 
 export class OutboundTimeoutError extends Error {
   constructor(public host: string, public timeoutMs: number) {
@@ -49,14 +54,14 @@ export async function fetchWithTimeout(
   ;(timer as any).unref?.()
   const signal = init.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal
   try {
-    const res = await fetchImpl(input, { ...init, signal })
+    const res = await cuttableCall(signal, s => fetchImpl(input, { ...init, signal: s }))
     if (until === 'headers') clearTimeout(timer)
     else {
       // The deadline also covers reading the body; it is lifted once the body has been read.
       const lift = () => clearTimeout(timer)
       for (const m of ['json', 'text', 'arrayBuffer', 'blob', 'formData'] as const) {
         const orig = (res as any)[m]?.bind(res)
-        if (orig) (res as any)[m] = () => orig().finally(lift)
+        if (orig) (res as any)[m] = () => orig().catch((e: unknown) => { throw cutOr(signal, e) }).finally(lift)
       }
     }
     return res

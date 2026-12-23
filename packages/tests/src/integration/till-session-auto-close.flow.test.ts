@@ -20,6 +20,7 @@ import { TremolRefusedError, parseTremolResponse } from 'fiscal/tremol'
 import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
 import { DeviceBusyError, deviceTurn } from 'fiscal/device-turn'
 import { drainPostings } from 'services/biz/postings/posting.service'
+import { haltSchedulers, pauseSchedulers, resumeSchedulers, stopSchedulers } from 'services/scheduler/registry'
 import { fiscalFailure } from 'fiscal/errors'
 import { receiptRefusalKey, receiptRefusalMessage, sessionReportError } from 'ui-shared/cash-register/receipt-refusal'
 import { config } from 'config'
@@ -531,6 +532,29 @@ describe('an owed Z prints once, when its device is back, before its next receip
     reconnect(w)
     await new Promise(r => setTimeout(r, 1_500))
     expect(zs(w)).toBe(1)
+  })
+
+  it('#1283: a device held again in a handover\'s pause: not then, once after it, and never once the stop began', async () => {
+    const w = await owing()
+    try {
+      pauseSchedulers()
+      reconnect(w)
+      reconnect(w)
+      await new Promise(r => setTimeout(r, RECONNECT_DELAY_MS + 500))
+      expect({ asked: zAsked(w), status: (await sessionOf(w.sessionId)).fiscalStatus }).toEqual({ asked: 0, status: 'owed' })
+      resumeSchedulers()
+      await until(async () => (await sessionOf(w.sessionId)).fiscalStatus === 'closed', 'the owed Z printed after the pause')
+      await new Promise(r => setTimeout(r, 1_500))
+      expect(zs(w)).toBe(1)
+
+      const v = await owing()
+      reconnect(v)
+      haltSchedulers()
+      await new Promise(r => setTimeout(r, RECONNECT_DELAY_MS + 500))
+      expect({ asked: zAsked(v), status: (await sessionOf(v.sessionId)).fiscalStatus }).toEqual({ asked: 0, status: 'owed' })
+    } finally {
+      stopSchedulers()
+    }
   })
 
   it('a new session\'s float and its first sale wait for it: the Z goes first, with the old day\'s totals', async () => {
