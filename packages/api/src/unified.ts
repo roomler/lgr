@@ -33,7 +33,7 @@ import { frontRefusal } from './front/front-guard.js'
 import { tunnelRouter } from './tunnel/router.js'
 import { startControlSocket, type ControlHandlers } from './front/control-socket.js'
 import { fiscalAnswer, gracefulStop, isStopping } from './front/graceful-stop.js'
-import { isStandby, serve, standbyRefusal, standbyStatus, startAs } from './front/standby.js'
+import { isStandby, serve, standbyPhase, standbyRefusal, standbyStatus, startAs, startingHandlers } from './front/standby.js'
 
 // B51: an API the supervisor starts beside the one that serves, on the same database, stands by until it is told to
 // serve, and writes nothing the version before cannot live with (`front/standby.ts`). Every `standby` below is a part
@@ -41,6 +41,10 @@ import { isStandby, serve, standbyRefusal, standbyStatus, startAs } from './fron
 const started = startAs(process.env)
 const standby = started.mode === 'standby'
 if (started.unknown) logger.error({ said: started.unknown }, 'LGR_API_MODE says what this version does not know: it stands by, and serves nothing until it is told to')
+
+// B52: a standby's control socket answers from here on, so the supervisor sees its marked steps run and can stop it.
+const early = standby && config.front.controlSocket && config.front.secret ? startingHandlers(() => process.exit(0)) : null
+const earlyControl = early ? startControlSocket(config.front.controlSocket!, config.front.secret!, early) : null
 
 // --- Connect to MongoDB once ---
 // B51: a standby builds no index and no collection: the version that serves reads them (a unique index binds it too).
@@ -55,6 +59,7 @@ if (config.migrations.auto) {
   const { mongoose } = await import('db/connection')
   const { migrateAtStart } = await import('migrations/start')
   const { homeScope } = await import('db/home/home')
+  if (standby) standbyPhase('steps')
   await migrateAtStart({
     db: mongoose.connection.db!,
     // FR-20.5: a migration runs for the orgs whose home is here; a master's orgs migrate on the master.
@@ -70,6 +75,7 @@ if (config.migrations.auto) {
     // unique indexes that waited for it are built.
     afterRelease: async () => (await import('db/indexes/verify')).verifyIndexes({ settled: true }),
   })
+  if (standby) standbyPhase('starting')
 }
 
 const repos = await createMongoRepositories({ backend: 'mongo' })
@@ -248,7 +254,8 @@ if (config.front.controlSocket && config.front.secret) {
       return { ...result }
     },
   }
-  const handlers: ControlHandlers = {
+  // B52: over the standby's first ones, in the object its control socket reads.
+  const handlers: ControlHandlers = Object.assign(early ?? {}, {
     status: async () => {
       const { schedulerHealth } = await import('services/scheduler/registry')
       const { fiscalInFlight } = await import('fiscal/in-flight')
@@ -345,9 +352,10 @@ if (config.front.controlSocket && config.front.secret) {
       },
     }, logger)) }),
     ...(standby ? {} : serving),
-  }
-  const control = startControlSocket(config.front.controlSocket, config.front.secret, handlers)
+  } satisfies ControlHandlers)
+  const control = earlyControl ?? startControlSocket(config.front.controlSocket, config.front.secret, handlers)
   stopDeps.closeControl = control.close
+  if (standby) standbyPhase('ready')
   logger.info({ socket: config.front.controlSocket }, 'Control socket listening')
 }
 

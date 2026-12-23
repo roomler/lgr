@@ -128,6 +128,19 @@ pub fn socket_path(data: &Path) -> Result<PathBuf> {
     Ok(socket)
 }
 
+/// B52: a front for a second API beside the one `serving` fronts: a port, a secret and a control socket of its own, and
+/// the rest the same. The two socket names take turns, so an API never unlinks the socket of the one it takes over from.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn beside(serving: &Front) -> Result<Front> {
+    let name = if serving.socket.file_name().is_some_and(|n| n == "api.sock") { "api2.sock" } else { "api.sock" };
+    let socket = serving.socket.with_file_name(name);
+    if socket.as_os_str().len() > crate::control::MAX_SOCKET_PATH {
+        bail!("{} is too long for a control socket (at most {} bytes)", socket.display(), crate::control::MAX_SOCKET_PATH);
+    }
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).context("finding a free loopback port for a second API")?.local_addr()?.port();
+    Ok(Front { secret: random_token(), port, socket, ..serving.clone() })
+}
+
 /// This boot's front.
 pub fn prepare(paths: &Paths, operator: &BTreeMap<String, String>) -> Result<Front> {
     let setup_port = match operator.get("SETUP_PORT") {

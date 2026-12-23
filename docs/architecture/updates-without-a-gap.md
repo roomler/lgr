@@ -616,9 +616,15 @@ minutes. `mongod` and its cache stay one (half a gigabyte of cache on a machine 
 - Before it starts a standby, the supervisor asks the system how much memory is free. With less
   than one and a half times what the API that runs uses, there is no handover: the update waits for
   the quiet gate and restarts, and there are never two APIs at once. The status says so.
+- What cannot be read counts as too little. The refusal says the figures, free and needed.
 - A standby that is not proven in three minutes, its marked steps aside, is stopped. So is one
   whose marked steps still run when the window ends, and one that is proven and is not asked for
-  the handover within 60 seconds (row 5).
+  the handover within 60 seconds (row 5). To tell its marked steps from a start that hangs, a
+  standby opens its control socket before it connects to the database, and says where its start is
+  (`packages/api/src/front/standby.ts#StandbyPhase`). Until it is ready it refuses to serve.
+- A way back that a person asks has no window. Its marked steps get three minutes from the start of
+  the standby: the version gone back to ran them before it was left, so only what was written since
+  is left to do, which takes seconds. Past that the way back is made by a restart.
 - The API that stops is not kept in standby afterwards (see the way back).
 - What the second API costs at the peak on a machine with 4 GB, on Ubuntu and on Windows 11, is
   measured by the lane of the block "The supervisor hands over".
@@ -1683,7 +1689,7 @@ the service stopped, the pointers moved, the service started, from disk and with
 | 2 | The bundle's `mongod` would not open the data. | The helper's judgement, before the backup. As built (`fcv.rs`). | Nothing. | Nothing changed. |
 | 3 | No backup. | The helper: no backup, no switch. As built. | Nothing. | Nothing changed. Tried at a later chance. |
 | 4 | Too little memory for a second API. | The supervisor, before it starts a standby. | Nothing. | No handover. The update waits for the quiet gate and restarts. |
-| 5 | The new API does not start in standby, or exits there. | The supervisor: its child's exit, or the three minutes. | Nothing. The version before serves throughout. | The standby is stopped. A fault of the version puts it on the failed list. A fault of the machine (no time, no memory) is an attempt that is made again. A standby that is proven and is not asked for the handover within 60 seconds, because the helper ended or the gate closed at step 6, is stopped too, and the update is tried again at a later chance. A marked step that still runs when the window ends stops the standby as well, and the version is then switched to by a restart at the quiet gate, as in row 7. |
+| 5 | The new API does not start in standby, or exits there. | The supervisor: its child's exit, or the three minutes. | Nothing. The version before serves throughout. | The standby is stopped. A version that says it is another than the one asked for goes on the failed list. Every other end is a fault of the attempt, which is made again: an exit or a failed read cannot tell a fault of the version from a port taken or a database away for a minute, so in doubt it is never the version's. A standby that is proven and is not asked for the handover within 60 seconds, because the helper ended or the gate closed at step 6, is stopped too, and the update is tried again at a later chance. A marked step that still runs when the window ends stops the standby as well, and the version is then switched to by a restart at the quiet gate, as in row 7. |
 | 6 | The proof fails: the new API cannot read a collection, its health page answers an error, it says another version. | The supervisor's proof, on loopback. | Nothing. | As 5. |
 | 7 | A step waits that is not marked. | The new API says so in standby. | Nothing. | The standby is stopped. The update is a restart at the quiet gate. |
 | 8 | A request or a fiscal command outlasts the drain. | The supervisor, in the hold. | The held requests wait up to five seconds, then go to the API that runs. | The handover is called off and nothing was stopped. Its standby is stopped, and the helper takes its mark back, writes down what held the handover, as the supervisor's answer names it, and since when that runs, and ends: it waits for no second try inside its run, which its unit on Ubuntu ends at 45 minutes. The supervisor wakes it again for that version no sooner than an hour after its last wake, as built (`WAKE_EVERY`, `packages/server/src/updates.rs`), when the handover's gate is open, so an update's handover is tried again in the same window, up to eight tries in the usual window of eight hours, each with a new standby. What holds every try of a window is row 60, which reads the record of the window's last call-off. A way back by handover that a person asks in the day is tried again as row 56 says. |

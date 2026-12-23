@@ -3918,3 +3918,16 @@ Desktops page names the till whose printer is waited for. **The ten minutes** ar
 the design ("What stays as built"); both pages say until when. **The log:** the "not acknowledged" after "the hub has
 Started" was the 0.1.18 source of the staged build, mended by #1471 since; "it installs anyway", said before the hub was
 asked, now says that the hub decides.
+
+## The supervisor starts a standby (2026-12-23, B52 step 1, #1283)
+
+`packages/server/src/standby.rs` starts another version's API from its own directory (`config.rs#Paths::of_version`)
+beside the one that serves, behind a front of its own (`front.rs#beside`), and proves it: its status, then its health
+page and the web app's first page on loopback. Nothing calls it yet, and the status's `standby` is null.
+
+- Its limits: 180 s to be proven, the time its marked steps run aside; those steps to the end of the update window, or
+  180 s in a way back a person asked; 60 s to be asked for once proven.
+- Before it, one and a half times what the API that runs uses must be free (`preflight.rs#free_ram`, `used_by`). Under
+  a memory limit of the service's own the free memory cannot be said, so there is no standby.
+- The API's part: a standby opens its control socket before it connects, and says its `phase`: `starting`, `steps` or
+  `ready`. As built by B51 it said nothing while its marked steps ran.
