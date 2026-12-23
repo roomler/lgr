@@ -1,7 +1,7 @@
 import { Elysia, t } from 'elysia'
 import { FiscalDevice, FiscalPresence } from 'db/models'
-import { currentRequest } from 'db/home/request-context'
-import { giveYesPart, setTurnRefusal, takeYesPartBack, type TurnRefusal } from 'fiscal/device-turn'
+import { atRequestEnd, currentRequest } from 'db/home/request-context'
+import { documentOnItsWay, giveYesPart, setTurnRefusal, takeYesPartBack, type TurnRefusal } from 'fiscal/device-turn'
 import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { fiscalForwarding } from 'fiscal/fiscal-route'
 import { receiptLeftOpen } from 'fiscal/receipt-left'
@@ -57,11 +57,22 @@ function tillOfRequest(): string | undefined {
 /**
  * A door that would print refuses, before anything is written, while the till that carries the device it prints on,
  * or whose token the request carries, is in its update.
+ *
+ * #1545: a document it lets through is on its way to the device until its request ends: no yes is given meanwhile, or
+ * the document would be written and its print refused. Marked before the look; a door that refuses takes its mark off.
  */
 export async function assertTillNotUpdating(orgId: string, deviceId: string | undefined): Promise<void> {
   const desktopId = tillOfRequest()
   if (!deviceId && !desktopId) return
-  if (!(await tillRefusedBy(orgId, { deviceId, desktopId }))) return
+  const over = deviceId ? documentOnItsWay(deviceId) : () => {}
+  let refused: string | null = 'unread'
+  try {
+    refused = await tillRefusedBy(orgId, { deviceId, desktopId })
+  } finally {
+    // Outside a request nothing would take the mark off.
+    if (refused || !atRequestEnd(over)) over()
+  }
+  if (!refused) return
   const waits = await refusalWaits(orgId, { deviceId, desktopId }, turn => turnQuiet(turn, Date.now()))
   throw new RegisterRefusal(409, { ...(waits ? TILL_UPDATE_WAITS : TILL_UPDATING) })
 }
