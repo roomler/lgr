@@ -28,6 +28,9 @@ The protocol a shell aligns to, whole: [`docs/architecture/the-turn-protocol.md`
   N, only the org's home writes it): ask and confirm are compare-and-sets on `rev`, so of two tills one wins (row 47).
   A turn taken back after 2 minutes, or a legacy hold run out, is read free by everyone (`turnFree`) and written so
   by the next write: never add a sweep that frees it, and never free one whose `installing` was acknowledged.
+- ⚠ **A door that prints calls `assertTillNotUpdating` before it writes** (#1545): it marks the device until the request ends
+  (`documentOnItsWay`, `atRequestEnd`), and no yes is given over a mark; a yes in that gap left a paid sale with no receipt.
+  Marked BEFORE the look, so one of the two always sees the other.
 - ⚠ **A free turn may still refuse** (#1540, `till-turn-shut.ts`): a sealed yes taken back after 2 minutes frees the turn,
   never the till's devices. Every write that takes a turn off its record merges `leftBy`/`keepShut`; never read `turnFree`
   as "it prints". Of the devices only: `tillRefusedBy` leaves it out by the till's token alone, or a shop that sells

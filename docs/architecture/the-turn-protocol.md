@@ -663,8 +663,12 @@ again (#1434 mend 3).
   answer keeps its printer shut while it asks again, with no turn kept and so no word, and its reports go on meanwhile. So a
   till of such a shell, stopped before it asked again and with automatic updates off, stays refused until an admin releases
   it. A shell of #1540 keeps the turn at `asked` and gives it back at its start.
-- **Between a sale's door and the device's turn the hub gives no part of the yes to what is on its way** (#1545): a sale let
-  through at the door just before the yes can meet the refusal at the device's turn. It is a gap of the hub's own.
+- **A document let through at its door is on its way to the device until its request ends** (#1545): the process that holds
+  the device gives no part of a yes meanwhile (`no` + `receipt_open`), 2 minutes at most for a request that never ends.
+  Every document that owes a receipt goes through that door: a sale, a storno, a back-office sale in a session, an invoice
+  in cash or on delivery, its payment, a refund. What stays: a till's line that moves to ANOTHER API process between the
+  two. The yes is that process's then, the print is refused at the device's turn, and the page says that no receipt
+  printed (a storno, a payment or a refund does not happen).
 - **A hub from before #1540** frees a yes after its 2 minutes; the shell has opened by then. A `started` or a `give_back`
   frees it as before, and the shell opened first.
 - **A till that recovers on the version it crash-looped on stays "stuck" on the Desktops page** (#1488), when its turn was a

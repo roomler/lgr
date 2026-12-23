@@ -7,6 +7,14 @@ Moved here whole from `CLAUDE.md` by FR-32.13 (#797), section by section and wor
 the rule file [`.claude/rules/nodes.md`](../../.claude/rules/nodes.md), which a session loads when it touches
 this area's files. A new trap goes there (or in `CLAUDE.md` if it is not one area's); what was built goes here.
 
+## No till's update yes between a document's door and its print (#1545)
+
+The door looked at the turn, then the document was written, then the print took the device's turn and looked again. A yes
+given between the two refused the print: a sale 200, paid, with no receipt; an invoice issued and unpaid. The door marks
+the device as having a document on its way (`fiscal/device-turn.ts#documentOnItsWay`) until the request's end, and the
+second question is answered `receipt_open` meanwhile. `till-turn-gap.flow.test.ts` asks it in that gap on each of the
+eight paths that owe a receipt. A browser's till sends its printer the same commands and gets the same answers.
+
 ## The till's printer and the hub's sale never disagree (#1540), a turn that installed nothing asks for no proof (#1541)
 
 Found by the two-till field run `b56j` (2026-12-22, server 0.1.17). A till had its yes, installed nothing, and its
