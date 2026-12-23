@@ -30,12 +30,13 @@ import { InventoryCount, Org, PostingJob, Product, StockLevel, Warehouse } from 
 import { getRepos } from '../context.js'
 import { createAuditEntry } from './audit-log.service.js'
 import { costingOfArticles } from './costing.service.js'
-import { externalWarehouseIds } from './external-warehouses.js'
+import { costsOfLines, costUnknown, type FormLine } from './doc-import/form-costs.js'
+import { movementExternalSides } from './external-warehouses.js'
 import { articlePrices, priceTakeChanges, pricesAtEdit } from './movement-prices.service.js'
 import { mirrorLines, movementHolderOf, type ReversalShape } from './movement-revert.service.js'
 import { postingKeyOf } from './postings/posting-rules.js'
 import { inTransaction } from './transaction.js'
-import { bookLines, costsAt } from './warehouse.service.js'
+import { bookLines } from './warehouse.service.js'
 
 export type MovementEditRefusalCode =
   | 'edit_not_completed'
@@ -49,6 +50,7 @@ export type MovementEditRefusalCode =
   | 'edit_count_warehouse'
   | 'edit_short_stock'
   | 'edit_no_lines'
+  | 'cost_unknown'
   | 'movement_changed'
 
 /** Why a booked movement is not edited, as the API answers it: a code the page words, and what it names. */
@@ -66,7 +68,10 @@ export class MovementEditError extends Error {
 export interface EditedLine {
   productId: string
   quantity: number
-  unitCost: number
+  /** Left out by a page that was not shown it, which says where it stood instead (`doc-import/form-costs`). */
+  unitCost?: number
+  importedFrom?: FormLine['importedFrom']
+  storedLine?: number
   totalCost?: number
   batchNumber?: string
   serialNumbers?: string[]
@@ -93,8 +98,9 @@ export interface BookedMovementEdit {
 
 export interface BookedMovementEditOptions {
   /**
-   * The caller sees no costs (FR-27.11.C.1): the page showed no line's cost and sends 0. Each line keeps what the
-   * movement had for its article, and an article it adds costs what it costs in the warehouse now (`costsAt`).
+   * The caller sees no costs (FR-27.11.C.1): the page showed no line's cost, and what it says of one is not read. Each
+   * line keeps its own, and an article it adds costs what it costs in the warehouse now (`doc-import/form-costs`, the
+   * draft's rule); one that comes in with a cost nobody knows refuses the edit.
    */
   keepCosts?: boolean
   /**
@@ -319,14 +325,16 @@ export async function editBookedMovement(
       if (!l.serialNumbers?.length && was.serialNumbers?.length) l.serialNumbers = was.serialNumbers
     }
     if (opts.keepCosts) {
-      const cost = new Map(original.lines.map(l => [String(l.productId), Number(l.unitCost) || 0]))
-      const added = lines.filter(l => !cost.has(String(l.productId))).map(l => String(l.productId))
-      // Priced where our stock is: the To side unless it is another company's (a transfer out to it), then the From.
-      const external = added.length ? await externalWarehouseIds(orgId, [to]) : new Set<string>()
-      const where = to && !external.has(String(to)) ? to : from
-      const here = added.length && where ? await costsAt(orgId, String(where), added, r, session) : new Map<string, number>()
-      for (const l of lines) {
-        l.unitCost = cost.get(String(l.productId)) ?? here.get(String(l.productId)) ?? 0
+      const type = original.type
+      const booked = { type, fromWarehouseId: bookedFrom, toWarehouseId: bookedTo, ...await movementExternalSides(orgId, { fromWarehouseId: bookedFrom, toWarehouseId: bookedTo }) }
+      const sides = { type, fromWarehouseId: from, toWarehouseId: to, ...await movementExternalSides(orgId, { fromWarehouseId: from, toWarehouseId: to }) }
+      const found = await costsOfLines(orgId, userId, edit.lines ?? lines, sides, { ...booked, lines: original.lines }, session)
+      if ('unknown' in found) {
+        const { code, message, ...named } = await costUnknown(orgId, found.unknown)
+        throw new MovementEditError(422, code, message, { movementNumber, ...named })
+      }
+      for (const [at, l] of lines.entries()) {
+        l.unitCost = found.costs[at]
         l.totalCost = round2(Number(l.quantity) * l.unitCost)
       }
     }

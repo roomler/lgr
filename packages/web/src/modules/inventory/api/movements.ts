@@ -83,7 +83,9 @@ export interface MovementLineBody {
   /** Left out where the role was not sent it: the server fills it in (#1536). */
   unitCost?: number
   totalCost: number
-  importedFrom?: { fileId: string; sourceText?: string }
+  importedFrom?: { fileId: string; sourceText?: string; line?: number }
+  /** Where the line stood on the stored movement. */
+  storedLine?: number
 }
 
 /** The body of `POST /`, as its schema declares it (the fields the form sends). */

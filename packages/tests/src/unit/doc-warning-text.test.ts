@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'fs'
 import { join, resolve } from 'path'
-import { KIND_KEYS, REFUSED_KEYS, STATE_KEYS, WARNING_KEYS, kindText, refusedText, warningKey, warningText } from 'ui-shared/composables/docWarningText'
+import { KIND_KEYS, REFUSED_KEYS, STATE_KEYS, WARNING_KEYS, kindText, notComparedText, refusedText, warningKey, warningText } from 'ui-shared/composables/docWarningText'
 import { shownWarnings } from 'ui-shared/composables/useDocImport'
 import { withoutStockFigures } from 'services/biz/doc-import/cost-view'
 import { tillOverlapWarning } from 'services/biz/doc-import/till-overlap'
@@ -77,5 +77,15 @@ describe('the mappers’ warnings in the reader’s language (#1530)', () => {
     expect(refusedText({ refused: 'bill', reference: '42', error: 'English' }, t)).toBe('42: <docImport.refused.bill>')
     expect(refusedText({ refused: 'order' }, t)).toBe('<docImport.refused.order>')
     expect(refusedText({ error: 'already issued' }, t)).toBe('already issued')
+  })
+
+  it('a snapshot that was not compared says why, in words every language has', () => {
+    const t = (key: string, params: Record<string, string>) => `<${key}>${params.reason ?? ''}`
+    expect(notComparedText({ error: 'English', code: 'capability_required' }, t)).toBe('<files.compare.notYourRole>')
+    expect(notComparedText({ error: 'No warehouse' }, t)).toBe('<files.compare.failed>No warehouse')
+    for (const locale of ['en', 'bg', 'de', 'mk']) {
+      const { compare } = JSON.parse(source(`ui-shared/src/locales/${locale}.json`)).files
+      expect([locale, !!compare.notYourRole, compare.failed.includes('{reason}')]).toEqual([locale, true, true])
+    }
   })
 })

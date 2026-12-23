@@ -4280,6 +4280,7 @@
       "edit_posted": "{movementNumber} has its journal entry: revert it instead, which takes the entry back too.",
       "edit_layered_costing": "„{product}“ ({sku}) is costed {method}: an edit restores only an average cost. Nothing was changed.",
       "edit_count_warehouse": "{movementNumber} came with inventory count {countNumber}: its warehouse stays as it is.",
+      "cost_unknown": "The cost of „{product}“ ({sku}) is not known, so nothing was saved. Ask somebody whose role sees costs to enter its purchase price, or this movement.",
       "edit_short_stock": "„{product}“ ({sku}): {warehouse} holds {available}, and the edit would take {needed} away. Nothing was changed.",
       "edit_no_lines": "{movementNumber} would move nothing: revert it instead.",
       "movement_changed": "{movementNumber} was changed since you opened it: open it again.",
@@ -5355,6 +5356,8 @@
       "noSnapshot": "No storeAvailability snapshot uploaded for {d}"
     },
     "compare": {
+      "notYourRole": "Not compared: the comparison shows stock and costs, which are not part of your role.",
+      "failed": "Not compared: {reason}",
       "qty": "Qty diffs",
       "price": "Price diffs",
       "missing": "Missing"

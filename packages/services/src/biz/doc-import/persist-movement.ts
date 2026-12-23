@@ -19,7 +19,7 @@ import { createNumberedMovement } from '../movement-number.js'
 import { createAuditEntry } from '../audit-log.service.js'
 import { createWithNextSku } from '../product-sku.service.js'
 import { purchasePriceForNewProduct } from 'config/price-tiers'
-import { buildTiers, repriceTiers, PROTECTED_TIERS } from './map-movement.js'
+import { buildTiers, marginOver, repriceTiers, PROTECTED_TIERS } from './map-movement.js'
 import { findSeparatorTwins } from './matching.js'
 import type { MappedMovement, NewProductDraft } from './types.js'
 
@@ -175,15 +175,18 @@ export async function applyDeliveredPrices(orgId: string, lines: MappedMovement[
       // Overlay by NAME onto what the product holds now. Assigning the staged array outright
       // would carry that array's cost slots over the product's, and a stale analysis would put
       // the разписка's Цена back into Доставна цена — the exact write this rule removes.
-      const prod: any = await Product.findOne({ orgId, _id: l.productId } as any, { priceTiers: 1 }).lean()
+      const prod: any = await Product.findOne({ orgId, _id: l.productId } as any, { priceTiers: 1, purchasePrice: 1 }).lean()
       const slots = (prod?.priceTiers?.length ? prod.priceTiers : buildTiers(0, {})).map((t: any) => ({ ...t }))
       for (const staged of l.priceTiers as any[]) {
         if (!staged?.name || PROTECTED_TIERS.has(staged.name)) continue
         const t = slots.find((x: any) => x.name === staged.name)
         if (!t || !(Number(staged.finalPrice) > 0)) continue
+        // A margin left out was not shown to who imports (#1536), and the analysis that had it is gone: a price that
+        // stays keeps its own, a new one has it over the purchase price.
+        const margin = staged.percent ?? (Number(t.finalPrice) === Number(staged.finalPrice) ? t.percent : marginOver(Number(staged.finalPrice), Number(prod?.purchasePrice) || 0))
         Object.assign(t, {
           finalPrice: Number(staged.finalPrice),
-          percent: Number(staged.percent) || 0,
+          percent: Number(margin) || 0,
           manualOverride: true,
           tags: t.tags?.length ? t.tags : [staged.name],
           contactIds: t.contactIds || [],

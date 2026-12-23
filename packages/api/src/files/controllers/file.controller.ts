@@ -130,7 +130,7 @@ export const filesController = new Elysia({ prefix: '/org/:orgId/files' })
       const compareBy: Record<string, any> = {}
       for (const r of results) {
         if (r.docFile.docType === 'store_availability' && !r.duplicate) {
-          if (compareDenied) { compareBy[String(r.docFile._id)] = { error: compareDenied.message }; continue }
+          if (compareDenied) { compareBy[String(r.docFile._id)] = { error: compareDenied.message, code: compareDenied.code }; continue }
           try { compareBy[String(r.docFile._id)] = (await runCompareForSnapshot(orgId, user!.id, String(r.docFile._id))).summary }
           catch (e) { compareBy[String(r.docFile._id)] = { error: (e as Error).message } }
         }

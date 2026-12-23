@@ -4280,6 +4280,7 @@
       "edit_posted": "{movementNumber} hat seine Journalbuchung: Nehmen Sie es stattdessen zurück, das nimmt auch die Buchung zurück.",
       "edit_layered_costing": "„{product}“ ({sku}) wird nach {method} bewertet: Eine Bearbeitung stellt nur einen Durchschnittspreis wieder her. Nichts wurde geändert.",
       "edit_count_warehouse": "{movementNumber} ist mit der Inventur {countNumber} entstanden: Sein Lager bleibt, wie es ist.",
+      "cost_unknown": "Die Kosten von „{product}“ ({sku}) sind nicht bekannt, daher wurde nichts gespeichert. Bitten Sie jemanden, dessen Rolle Kosten sieht, den Einkaufspreis oder diese Bewegung einzugeben.",
       "edit_short_stock": "„{product}“ ({sku}): {warehouse} hat {available}, und die Bearbeitung würde {needed} entnehmen. Nichts wurde geändert.",
       "edit_no_lines": "{movementNumber} würde nichts bewegen: Nehmen Sie es stattdessen zurück.",
       "movement_changed": "{movementNumber} wurde geändert, seit Sie es geöffnet haben: Öffnen Sie es erneut.",
@@ -5355,6 +5356,8 @@
       "noSnapshot": "Kein storeAvailability-Snapshot für {d} hochgeladen"
     },
     "compare": {
+      "notYourRole": "Nicht verglichen: Der Vergleich zeigt Bestände und Kosten, die nicht zu Ihrer Rolle gehören.",
+      "failed": "Nicht verglichen: {reason}",
       "qty": "Mengen-Diffs",
       "price": "Preis-Diffs",
       "missing": "Fehlend"

@@ -133,6 +133,19 @@ describe('/ws/tasks authentication (#154)', () => {
     expect(ws.has('pong')).toBe(true)
   })
 
+  it('says a finished job is finished, and never its result (#1536)', async () => {
+    const a = await sessionFor()
+    const ws = open()
+    await handleTasksMessage(ws, JSON.stringify({ type: 'auth', token: a.token }))
+    const taskId = emitTask(a.id)
+    taskStore.set(taskId, { ...taskStore.get(taskId)!, status: 'completed', progress: 100, result: { unitCost: 0.7731 } })
+
+    const { data } = ws.sent.filter(m => m.type === 'task:update').at(-1)!
+    expect(data).toMatchObject({ taskId, status: 'completed' })
+    expect(data).not.toHaveProperty('result')
+    expect(JSON.stringify(ws.sent)).not.toContain('0.7731')
+  })
+
   it('a second auth cannot move an authenticated socket to another user', async () => {
     const a = await sessionFor()
     const b = await sessionFor()

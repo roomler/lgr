@@ -30,17 +30,26 @@ export function useMovementValues(org: () => Parameters<typeof lineRoundingOf>[0
   }
 }
 
-interface ImportedFrom { fileId: string; sourceText?: string }
+/** Where a line without a cost had one: its place in the analysis of the document it came from, or on the stored note. */
+interface ImportedFrom { fileId: string; sourceText?: string; line?: number }
+interface CostSource { unitCost?: number; importedFrom?: ImportedFrom; storedLine?: number }
 
 /**
  * #1536: an imported line's cost. A role without costs is not sent it, and then it stays out: the server fills it in from
- * the analysis the line names. A 0 in its place would be booked, and pull down the article's average.
+ * the analysis the line names, by its place there (two lines may have the same words). `at` is that place.
  */
-export const importedCost = (l: { unitCost?: number | null; sourceText?: string }, fileId?: string): { unitCost?: number; importedFrom?: ImportedFrom } => {
+export const importedCost = (l: { unitCost?: number | null; sourceText?: string }, fileId?: string, at?: number): CostSource => {
   if (l.unitCost != null) return { unitCost: Number(l.unitCost) || 0 }
-  return { unitCost: undefined, ...(fileId ? { importedFrom: { fileId, sourceText: l.sourceText } } : {}) }
+  return { unitCost: undefined, ...(fileId ? { importedFrom: { fileId, sourceText: l.sourceText, line: at } } : {}) }
 }
 
-/** What a save says of a line's cost: nothing where the page was not sent one, of an imported line or of a stored one. */
-export const costToSend = (l: { unitCost?: number | null; importedFrom?: ImportedFrom }): { unitCost?: number; importedFrom?: ImportedFrom } =>
-  (l.unitCost == null ? (l.importedFrom ? { importedFrom: l.importedFrom } : {}) : { unitCost: l.unitCost || 0 })
+/** The same of a stored note's line, by its place on the note: an article may stand on two of its lines at two costs. */
+export const storedCost = (l: { unitCost?: number | null }, at: number): CostSource =>
+  (l.unitCost == null ? { unitCost: undefined, storedLine: at } : { unitCost: l.unitCost })
+
+/** What a save says of a line's cost: where the server finds it, when the page was not sent one. */
+export const costToSend = (l: { unitCost?: number | null; importedFrom?: ImportedFrom; storedLine?: number }): CostSource => {
+  if (l.unitCost != null) return { unitCost: l.unitCost || 0 }
+  if (l.importedFrom) return { importedFrom: l.importedFrom }
+  return l.storedLine === undefined ? {} : { storedLine: l.storedLine }
+}

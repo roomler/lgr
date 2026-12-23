@@ -5,6 +5,7 @@
  * back. An ABSENT cost is therefore a figure the person was not shown, never a cost of 0. It is taken from the analysis
  * the job kept, so the same document books the same whoever imports it, else from the article itself (`costsAt`).
  * ⚠ With neither the document is refused: a receipt booked at 0 pulls down the article's average cost.
+ * The movement form, which saves its lines itself: `form-costs.ts`.
  */
 import { BackgroundTask } from 'db/models'
 import { taskStore } from '../../background/task.store.js'
@@ -83,41 +84,4 @@ export async function withWithheldCosts<T extends { fileId?: string; mapped?: an
     filled.push({ ...m, lines, newProducts })
   }
   return { item: { ...item, mapped: filled[0], ...(item.extraMovements ? { extraMovements: filled.slice(1) } : {}) } }
-}
-
-type SentLine = { productId: string; quantity: number; unitCost?: number; totalCost: number; importedFrom?: { fileId: string; sourceText?: string } }
-type Costed<B> = B & { lines?: Array<SentLine & { unitCost: number }> }
-
-/**
- * The same for the movement form, which takes one document's lines and saves them itself: a line sent without a cost
- * gets it from the draft it stands on (`stored`), from the analysis it was imported from, else from the article. An
- * article with a cost nowhere is worth 0, as the form says of it to everybody.
- */
-export async function withFormCosts<B extends { lines?: SentLine[]; totalAmount?: number; fromWarehouseId?: string | null; toWarehouseId?: string | null }>(
-  orgId: string, userId: string, body: B, stored: any = null,
-): Promise<Costed<B>> {
-  const open = (body.lines ?? []).filter(l => absent(l.unitCost))
-  if (!body.lines || (!open.length && !body.lines.some(l => l.importedFrom))) return body as Costed<B>
-  const warehouseId = body.toWarehouseId || body.fromWarehouseId || stored?.toWarehouseId || stored?.fromWarehouseId
-  const costs = open.length && warehouseId ? await costsAt(orgId, String(warehouseId), open.map(l => l.productId), getRepos()) : new Map<string, number>()
-  const analyses = new Map<string, any>()
-  for (const l of open) {
-    const id = l.importedFrom?.fileId
-    if (id && !analyses.has(id)) analyses.set(id, await analysisOf(orgId, userId, id))
-  }
-  const costOf = (l: SentLine): number => {
-    const own = stored?.lines?.find((s: any) => String(s.productId) === String(l.productId))
-    if (known(own?.unitCost)) return own.unitCost
-    const from = l.importedFrom && analyses.get(l.importedFrom.fileId)
-    const line = from && [from.mapped, ...(from.extraMovements ?? [])].flatMap((m: any) => m?.lines ?? [])
-      .find((s: any) => s?.sourceText === l.importedFrom!.sourceText && (!s.productId || String(s.productId) === String(l.productId)))
-    return known(line?.unitCost) ? line.unitCost : costs.get(String(l.productId)) ?? 0
-  }
-  const lines = body.lines.map(({ importedFrom: _from, ...l }) => {
-    if (!absent(l.unitCost)) return l
-    const unitCost = costOf({ ...l, importedFrom: _from })
-    return { ...l, unitCost, totalCost: +(l.quantity * unitCost).toFixed(2) }
-  })
-  // The page summed what it was shown: the server's total is of the lines as they are saved.
-  return { ...body, lines, ...(open.length ? { totalAmount: +lines.reduce((s, l) => s + l.totalCost, 0).toFixed(2) } : {}) } as unknown as Costed<B>
 }
