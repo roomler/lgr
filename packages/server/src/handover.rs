@@ -247,14 +247,25 @@ async fn drain(sup: &Supervisor, way: &Way, api: &Asked, start: u32, limits: &Li
     let ends = Instant::now() + limits.drain;
     let mut empty = false;
     let mut held = vec![json!({ "what": "answer", "name": "the API that runs did not answer", "ms": null })];
-    loop {
-        match sup.child_now(API_CHILD) {
-            Some((true, starts)) if starts == start => {}
-            Some((true, _)) => return Err(CalledOff::attempt("the API that runs was started again while it was drained")),
-            Some((false, _)) => return Ok(Drained::Gone),
-            None => return Err(CalledOff::attempt("this server is stopping")),
+    // Beside each ask, never between two: one of an API that dies may take its whole two seconds, and by then its keeper has
+    // started it again.
+    let changed = || async {
+        loop {
+            match sup.child_now(API_CHILD) {
+                Some((true, starts)) if starts == start => tokio::time::sleep(limits.every).await,
+                Some((true, _)) => return Err(CalledOff::attempt("the API that runs was started again while it was drained")),
+                Some((false, _)) => return Ok(Drained::Gone),
+                None => return Err(CalledOff::attempt("this server is stopping")),
+            }
         }
-        match tokio::time::timeout_at(ends, look(way, api, !empty)).await {
+    };
+    loop {
+        let seen = tokio::select! {
+            biased;
+            changed = changed() => return changed,
+            seen = tokio::time::timeout_at(ends, look(way, api, !empty)) => seen,
+        };
+        match seen {
             Ok(Ok(Seen::Empty)) if empty => return Ok(Drained::Empty),
             Ok(Ok(Seen::Empty)) => empty = true,
             Ok(Ok(Seen::AtWork(work))) => (empty, held) = (false, work),
@@ -399,7 +410,7 @@ mod tests {
     use super::*;
     use crate::ingress::{Source, HOLD_BUDGET};
     use crate::install::Root;
-    use crate::standby::tests::{alive, said, shop, until, version, Shop, PLENTY, QUICK};
+    use crate::standby::tests::{alive, said, shop, shop_kept_by, until, version, Shop, PLENTY, QUICK};
     use crate::standby::StepsFor;
 
     const fn s(n: u64) -> Duration {
@@ -412,7 +423,10 @@ mod tests {
 
     /// Version 1.0.0 serves, 2.0.0 stands by, proven, and the attempt at it is marked. Its process.
     async fn stands_by() -> (Shop, u32) {
-        let shop = shop().await;
+        proven(shop().await).await
+    }
+
+    async fn proven(shop: Shop) -> (Shop, u32) {
         shop.sup.start_standby_by(&shop.plan("stands by", StepsFor::Window(s(60))), QUICK, PLENTY).unwrap();
         let pid = shop.reaches("proven").await["pid"].as_u64().unwrap() as u32;
         shop.save(shop.marked());
@@ -612,14 +626,15 @@ mod tests {
     /// Row 81: the API that runs exits by itself in the hold. It is not started again beside the new one, which serves.
     #[tokio::test]
     async fn an_api_that_exits_in_the_hold_is_followed_by_the_new_one() {
-        let (shop, second) = stands_by().await;
+        // The keeper's own backoff: it would start it again after 2 s.
+        let (shop, second) = proven(shop_kept_by(crate::backoff::Policy::default()).await).await;
         shop.tells("1.0.0", json!({ "work": [{ "what": "task", "name": "import", "ms": 5 }] }));
         let handing = shop.begins(Limits { drain: s(20), ..SHORT });
         shop.at("draining").await;
         let _ = crate::control::call(&shop.serving.socket, &shop.serving.secret, "GET", "/die", s(5)).await;
         assert_eq!(handing.await.unwrap(), Ok(()));
         assert_eq!(said(&shop.sup.status_with_api().await).0, second as u64);
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(2500)).await;
         assert_eq!(shop.wrote("1.0.0", "starts").len(), 1);
         shop.never_two();
         shop.sup.shutdown().await;

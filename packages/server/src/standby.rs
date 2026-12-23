@@ -709,10 +709,14 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
 
     /// Version 1.0.0's API, kept by the supervisor and answering.
     pub(crate) async fn shop() -> Shop {
+        shop_kept_by(Policy { initial: Duration::from_millis(50), cap: Duration::from_millis(200), healthy: s(30) }).await
+    }
+
+    pub(crate) async fn shop_kept_by(policy: Policy) -> Shop {
         let dir = tempfile::tempdir().unwrap();
         let paths = version(dir.path(), "1.0.0", "serves");
         let serving = crate::front::prepare(&paths, &Default::default()).unwrap();
-        let sup = Arc::new(Supervisor::new(Policy { initial: Duration::from_millis(50), cap: Duration::from_millis(200), healthy: s(30) }));
+        let sup = Arc::new(Supervisor::new(policy));
         // As `main.rs` starts it: version 1.0.0, settled long ago.
         let root = Root(dir.path().to_path_buf());
         UpdateState { current: "1.0.0".into(), last_known_good: "1.0.0".into(), ..Default::default() }.save(&root).unwrap();
