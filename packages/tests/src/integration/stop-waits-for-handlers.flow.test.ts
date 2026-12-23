@@ -10,7 +10,7 @@
  * NOTE: no `.rejects` / `.resolves` (Bun-on-Windows deadlock, see Known Issues).
  */
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -74,11 +74,11 @@ async function booked(w: Awaited<ReturnType<typeof shop>>) {
 }
 
 /** The API of this test's master, on its own control socket, and the drain's ask of it. */
-async function api(name: string) {
+async function api(name: string, env: Record<string, string> = {}) {
   const socket = join(scratch, name)
   const node = await startNode('master', scratch, {
     mongoUri: testDbUri(),
-    env: { JWT_SECRET: KEY, LGR_FRONT_SECRET: SECRET, LGR_CONTROL_SOCKET: socket, LGR_NODE_ID: NODE_ID },
+    env: { JWT_SECRET: KEY, LGR_FRONT_SECRET: SECRET, LGR_CONTROL_SOCKET: socket, LGR_NODE_ID: NODE_ID, ...env },
     probeHeaders: FRONT,
   })
   const work = async (): Promise<AtWork> => (await fetch('http://lgr-api/work', { unix: socket, headers: { 'x-lgr-front': SECRET } } as any)).json()
@@ -115,6 +115,37 @@ async function until(what: string, cond: () => Promise<boolean>): Promise<void> 
 }
 
 describe('#1283: what the API says is still at work', () => {
+  it('names an answer still being sent, whose handler has settled, until its client has it all', async () => {
+    // A file of the web app, more than the sockets between the two hold.
+    const ui = join(scratch, 'ui')
+    const bytes = 64 * 1024 * 1024
+    mkdirSync(join(ui, 'web', 'ui'), { recursive: true })
+    writeFileSync(join(ui, 'web', 'index.html'), '<html><head></head><body></body></html>')
+    writeFileSync(join(ui, 'web', 'ui', 'big.bin'), Buffer.alloc(bytes))
+    const a = await api('c.sock', { LGR_UI_ROOT: ui })
+    const { hostname, port } = new URL(a.node.url)
+    const client = connect(Number(port), hostname)
+    try {
+      client.on('error', () => {})
+      let got = 0
+      client.on('data', d => {
+        if (got === 0) client.pause() // it has begun, and its client reads no more of it
+        got += d.length
+      })
+      await a.drained(20_000) // its start-up is over
+      client.write(`GET /ui/big.bin HTTP/1.1\r\n${Object.entries({ ...FRONT, host: `${hostname}:${port}` }).map(([k, v]) => `${k}: ${v}`).join('\r\n')}\r\n\r\n`)
+      await until('the answer begins', async () => got > 0)
+      await Bun.sleep(500)
+      expect(await a.mine()).toEqual(['answer 1 answer'])
+      client.resume()
+      await until('the client has it all', async () => got > bytes)
+      await a.drained(5_000)
+    } finally {
+      client.destroy()
+      await a.node.kill()
+    }
+  }, 120_000)
+
   it('names a sale whose client has gone and an import that has answered, and says nothing is once they are booked', async () => {
     const w = await shop()
     // A task of a process that died, its row still in work: nothing here runs it, and it holds no handover.

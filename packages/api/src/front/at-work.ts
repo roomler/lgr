@@ -19,10 +19,17 @@
  *
  * What is not in it, on purpose: an open WebSocket and the replication capture, which never end by themselves; the
  * pages of the mirror, read again from the next API; the tasks of the database's rows, which a process that died leaves
- * as `processing`; the start-up tasks, which each start makes again; an audit entry written after its answer (#1584).
+ * as `processing`; the start-up tasks, which each start makes again; an audit entry written after its answer (#1584);
+ * what a socket's message or close sets going (`fiscal-bridge.ts#setupFiscalBridgeWS`, `desktop.ts
+ * #desktopSocketHandlers`), the probe of a bridge's device among it (`probeBridgeDevice`: it prints nothing, and goes
+ * around the fiscal count); and the timers that begin work by themselves (the owed Z of a device held again,
+ * `owed-z.ts#installOwedZ`; the ask of a till's printer, `till-printer-ask.ts`), whose commands to the device are in
+ * the fiscal count once they run.
  *
  * ⚠ One answer that nothing is at work is not enough: a request whose client has gone may wait in this API's socket,
  * unread. The drain asks until two answers in a row, 100 ms apart, say so, with the ingress's own count at zero for both.
+ * ⚠ Each ask on a connection of its own: over one kept for both, 16 of 150 requests began after the second empty answer,
+ * with one opened for each, none of 150.
  */
 import { fiscalRunningMs } from 'fiscal/in-flight'
 import { releaseRunningMs } from 'migrations/start'

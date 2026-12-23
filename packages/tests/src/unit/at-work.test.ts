@@ -209,6 +209,8 @@ test('a request\'s name keeps the path\'s own words only', () => {
   const x = 'http://h:1'
   expect(requestName('GET', `${x}/api/v1/invite/Ab3-xYz_9/accept?email=a@b.c#f`)).toBe('GET /api/v1/invite/:id/accept')
   expect(requestName('GET', `${x}/api/org/${ORG}/files/INV%200001.pdf`)).toBe('GET /api/org/:id/files/:id')
+  // Lowercase, and a digit in it: an id, a slug or a code, never a word of the path.
+  expect(requestName('GET', `${x}/api/invite/k3f9ab/files/shop-24`)).toBe('GET /api/invite/:id/files/:id')
   expect(requestName('GET', x)).toBe('GET /')
   expect(requestName(undefined, undefined)).toBe('a request')
 })
