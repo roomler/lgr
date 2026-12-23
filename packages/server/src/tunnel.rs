@@ -302,7 +302,7 @@ async fn http_stream(sid: u32, open: Open, up: Arc<Upstream>, mut rx: mpsc::Unbo
     // The hold (FR-20.124), as at every ingress: nothing is sent, and global's body frames wait unread
     // in `rx` (global sends no more than the window), until the API's port takes the request. A cancel
     // from global, its browser gone, drops this task and the request with it.
-    let Ok((tcp, place)) = up.way().dial(Source::Tunnel).await else {
+    let Ok((tcp, place, going)) = up.way().dial(Source::Tunnel).await else {
         not_sent(sid, &out).await;
         return;
     };
@@ -310,6 +310,7 @@ async fn http_stream(sid: u32, open: Open, up: Arc<Upstream>, mut rx: mpsc::Unbo
 
     let api_down = || error(sid, "api_down", "The server is starting or restarting. Try again in a moment.");
     let Ok((mut sender, conn)) = hyper::client::conn::http1::handshake::<_, ReqBody>(TokioIo::new(tcp)).await else {
+        drop(going);
         let _ = out.send(api_down()).await;
         return;
     };
@@ -327,6 +328,11 @@ async fn http_stream(sid: u32, open: Open, up: Arc<Upstream>, mut rx: mpsc::Unbo
     let response = sender.send_request(req);
     tokio::pin!(response);
     let mut head: Option<hyper::body::Incoming> = None;
+    let mut going = Some(going);
+    // What the API took of the body and global was not told yet. Told by an arm of its own below: awaited in place, a
+    // queue that is full kept an answered request on its way, and its answer unread.
+    let mut owed = 0;
+    let credit_of = |bytes: usize| text(serde_json::json!({ "t": "tun-credit", "sid": sid, "bytes": bytes }));
 
     loop {
         // What global granted, spent on what the API answered: a frame at a time, never past it.
@@ -364,11 +370,8 @@ async fn http_stream(sid: u32, open: Open, up: Arc<Upstream>, mut rx: mpsc::Unbo
                 match permit {
                     Ok(permit) => {
                         let chunk = pending.pop_front().expect("guarded");
-                        let n = chunk.len();
+                        owed += chunk.len();
                         permit.send(Ok(Frame::data(chunk)));
-                        if out.send(text(serde_json::json!({ "t": "tun-credit", "sid": sid, "bytes": n }))).await.is_err() {
-                            return;
-                        }
                     }
                     // The API stopped reading the body: what is left of it goes nowhere.
                     Err(_) => {
@@ -377,22 +380,33 @@ async fn http_stream(sid: u32, open: Open, up: Arc<Upstream>, mut rx: mpsc::Unbo
                     }
                 }
             }
-            r = &mut response, if head.is_none() => match r {
-                Ok(resp) => {
-                    let (parts, body) = resp.into_parts();
-                    let msg = serde_json::json!({ "t": "tun-head", "sid": sid, "status": parts.status.as_u16(), "headers": header_pairs(&parts.headers) });
-                    if out.send(text(msg)).await.is_err() {
+            place = out.reserve(), if owed > 0 => match place {
+                Ok(place) => place.send(credit_of(std::mem::take(&mut owed))),
+                Err(_) => return,
+            },
+            r = &mut response, if head.is_none() => {
+                // Its answer begins, or none comes: no longer on its way (row 83), however long global takes the answer.
+                drop(going.take());
+                match r {
+                    Ok(resp) => {
+                        let (parts, body) = resp.into_parts();
+                        let msg = serde_json::json!({ "t": "tun-head", "sid": sid, "status": parts.status.as_u16(), "headers": header_pairs(&parts.headers) });
+                        if out.send(text(msg)).await.is_err() {
+                            return;
+                        }
+                        head = Some(body);
+                    }
+                    Err(_) => {
+                        let _ = out.send(api_down()).await;
                         return;
                     }
-                    head = Some(body);
                 }
-                Err(_) => {
-                    let _ = out.send(api_down()).await;
-                    return;
-                }
-            },
+            }
             frame = async { head.as_mut().expect("guarded").frame().await }, if reading => match frame {
                 None => {
+                    if owed > 0 {
+                        let _ = out.send(credit_of(owed)).await;
+                    }
                     let _ = out.send(Message::binary(encode(KIND_BODY, sid, true, &[]))).await;
                     return;
                 }
@@ -447,18 +461,22 @@ async fn ws_stream(sid: u32, open: Open, up: Arc<Upstream>, mut rx: mpsc::Unboun
         dialed = way.dial(Source::Tunnel) => dialed,
         () = gone(&mut rx, &mut early) => return,
     };
-    let Ok((tcp, place)) = dialed else {
+    let Ok((tcp, place, going)) = dialed else {
         not_sent(sid, &out).await;
         return;
     };
     let Ok(mut request) = format!("ws://127.0.0.1:{}{}", place.port, open.path).into_client_request() else {
+        drop(going);
         let _ = out.send(error(sid, "bad_request", "The request cannot be read.")).await;
         return;
     };
     for (name, value) in open.api_headers(&place.secret).iter() {
         request.headers_mut().insert(name.clone(), value.clone());
     }
-    let (mut api, response) = match tokio_tungstenite::client_async(request, tcp).await {
+    let opened = tokio_tungstenite::client_async(request, tcp).await;
+    // Answered, or never: no longer on its way (row 83). An open socket is not.
+    drop(going);
+    let (mut api, response) = match opened {
         Ok(x) => x,
         Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
             let msg = serde_json::json!({ "t": "tun-head", "sid": sid, "status": resp.status().as_u16(), "headers": header_pairs(resp.headers()) });
@@ -1076,5 +1094,110 @@ mod tests {
         let mut till = tokio::net::TcpStream::connect(("127.0.0.1", lan)).await.unwrap();
         till.write_all(b"GET /api/x HTTP/1.1\r\nHost: kasa-1\r\nConnection: close\r\n\r\n").await.unwrap();
         until("the till's request is held", || way.held() == 3).await;
+    }
+
+
+    /// B52 (the design's row 83): the tunnel's two dials count as the shop's own does.
+    #[tokio::test]
+    async fn a_stream_is_on_its_way_until_its_answer_begins_and_the_count_comes_back_to_zero() {
+        let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (mut t, mut rx, way) = held_tunnel(api.local_addr().unwrap().port(), "t-way", Duration::from_secs(8), 8);
+        let zero = || way.on_the_way() == 0 && way.held() == 0;
+        let takes = || async {
+            let (mut s, _) = api.accept().await.unwrap();
+            let (mut head, mut byte) = (vec![], [0u8; 1]);
+            while !head.ends_with(b"\r\n\r\n") {
+                assert_eq!(s.read(&mut byte).await.unwrap(), 1);
+                head.push(byte[0]);
+            }
+            s
+        };
+        for kind in ["http", "ws"] {
+            let open = |sid: u32| {
+                let mut open = open_frame(sid, "GET", false);
+                open["kind"] = kind.into();
+                open
+            };
+            // Held, then sent, then answered: a refusal, for an upgrade.
+            way.hold();
+            t.control(&open(1));
+            until("it is held", || way.held() == 1).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(way.on_the_way(), 0, "{kind}: a held one is not on its way");
+            way.release();
+            let mut s = takes().await;
+            assert_eq!((way.on_the_way(), way.held()), (1, 0), "{kind}");
+            s.write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 4\r\n\r\nno").await.unwrap();
+            if kind == "http" {
+                assert_eq!(control_of(next_out(&mut rx).await)["status"], 403);
+                assert!(zero(), "its answer began, though it is not whole");
+            }
+            s.write_all(b"pe").await.unwrap();
+            drop(s);
+            until("it is answered", zero).await;
+            until("its stream ended", || t.streams.values().all(|h| h.tx.is_closed())).await;
+            while rx.try_recv().is_ok() {}
+            // The API ends after it took it.
+            t.control(&open(2));
+            let s = takes().await;
+            assert_eq!(way.on_the_way(), 1, "{kind}");
+            drop(s);
+            assert_eq!(control_of(next_out(&mut rx).await)["code"], "api_down");
+            assert!(zero(), "{kind}");
+            // Global cancels it: its browser went.
+            t.control(&open(3));
+            let _s = takes().await;
+            assert_eq!(way.on_the_way(), 1, "{kind}");
+            t.control(&serde_json::json!({ "t": "tun-cancel", "sid": 3 }));
+            until("the cancelled one is gone", zero).await;
+        }
+        // An open socket is no request on its way.
+        let mut open = open_frame(9, "GET", false);
+        open["kind"] = "ws".into();
+        t.control(&open);
+        let (tcp, _) = api.accept().await.unwrap();
+        assert_eq!(way.on_the_way(), 1);
+        let _ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        assert_eq!(control_of(next_out(&mut rx).await)["t"], "tun-ws-open");
+        assert!(zero());
+        // Global gone: its queue is full, and no answer can be said. Its request is no longer on its way all the same.
+        let (tx, _rx) = mpsc::channel(1);
+        tx.try_send(Message::text("full")).unwrap();
+        let mut stuck = Tunnel::new(Arc::new(Upstream { port: way.place().port, secret: "t-way".into() }), tx);
+        stuck.control(&open_frame(1, "GET", false));
+        let mut s = takes().await;
+        s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await.unwrap();
+        until("answered, though nobody takes the answer", zero).await;
+    }
+
+    /// The same with a body: the credit for the pieces the API took waits for a place in the queue, and its request is
+    /// answered meanwhile. The credit still goes to global once there is a place, for every piece.
+    #[tokio::test]
+    async fn a_request_with_a_body_is_answered_while_the_credit_for_it_waits_for_a_place_in_the_queue() {
+        let api = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up = Arc::new(Upstream { port: api.local_addr().unwrap().port(), secret: "t-credit".into() });
+        let way = up.way();
+        let (tx, mut rx) = mpsc::channel(1);
+        tx.try_send(Message::text("full")).unwrap();
+        let mut stuck = Tunnel::new(up, tx);
+        stuck.control(&open_frame(1, "POST", true));
+        stuck.data(&encode(KIND_BODY, 1, false, b"a "));
+        stuck.data(&encode(KIND_BODY, 1, false, b"whole "));
+        stuck.data(&encode(KIND_BODY, 1, true, b"sale"));
+        let (mut s, _) = api.accept().await.unwrap();
+        let (mut got, mut byte) = (vec![], [0u8; 1]);
+        while !got.ends_with(b"sale\r\n") {
+            assert_eq!(s.read(&mut byte).await.unwrap(), 1);
+            got.push(byte[0]);
+        }
+        assert_eq!(way.on_the_way(), 1, "the API has it, and has not answered");
+        s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await.unwrap();
+        until("answered, though the credit for its body cannot be said", || way.on_the_way() == 0).await;
+        assert_eq!(next_out(&mut rx).await, Message::text("full"));
+        let mut granted = 0;
+        while let Message::Text(m) = next_out(&mut rx).await {
+            granted += serde_json::from_str::<serde_json::Value>(m.as_str()).unwrap()["bytes"].as_u64().unwrap_or(0);
+        }
+        assert_eq!(granted, 12, "the credit for all it took, before the end of its answer");
     }
 }

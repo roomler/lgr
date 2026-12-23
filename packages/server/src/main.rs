@@ -622,6 +622,7 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
 
             // The ingresses last (FR-20.11): the console only while setup is not complete.
             let upstream = std::sync::Arc::new(ingress::Upstream { port: front.port, secret: front.secret.clone() });
+            sup.set_way(upstream.way());
             let console = !front::setup_complete(&paths.data);
             sup.set_front_info(serde_json::json!({
                 "apiPort": front.port,
