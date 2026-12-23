@@ -31,6 +31,8 @@ const CONTRAST = 48
 const EDGE = 12
 /** A shorter one is a rule too when it stands between two rules: the side of a box one row high. */
 const MIN_BOX_SIDE = 16
+/** The least that shows of a row of print below the rule it hangs into, in pixels: figures of 6 points, 18 high, 7 of them in the rule. */
+const MIN_PRINT = 12
 /** Lines across without sides are a table's when they are this long: an amount's underline is not. */
 const MIN_TABLE = 400
 /** A stroke that goes on so far above a line and below it runs through it: a letter that stands on one does not. */
@@ -454,7 +456,7 @@ function hung(g: Uint8Array, w: number, h: number, r: Rule, down: Rule[], marks:
     }
   }
   // Lower than any print: something of the row above that comes out below the rule.
-  if (high < MIN_BOX_SIDE) return false
+  if (high < MIN_PRINT) return false
   let [here, of, all, row] = [0, 0, 0, 0]
   let [from, to, touches, last] = [0, 0, false, -2]
   for (let k = 0; k <= n; k++) {

@@ -419,6 +419,21 @@ describe('not one pixel of a figure goes with a rule', () => {
     expect(took(layers(WIDE, long.h, [...long.words, ...[2, 5, 9].map((i): Box => [44 + 24 * (i + 1), second - 1, 5, 8])], long.rules, 0, false)).rules).toBe(4)
   })
 
+  it('figures of 6 points that hang in keep the rule too, though little of them shows below it', () => {
+    // Sevens 18 px high, with nothing in the row that reaches lower.
+    const small = (over: number): number => {
+      const [thick, pitch] = [4, 4 + 18 + 20]
+      const at = (i: number) => 24 + pitch * i
+      const sevens = [0, 1, 2].flatMap(i => [60, 300, 440].flatMap(x => [0, 1, 2, 3].flatMap((k): Box[] => {
+        const [l, y] = [x + 14 * k, at(i) + thick + over]
+        return [[l, y, 11, 3], [l + 7, y, 3, 18]]
+      })))
+      return took(layers(WIDE, at(3) + 60, sevens, [0, 1, 2, 3].map((i): Box => [LEFT, at(i), RIGHT - LEFT, thick]), 0, false)).rules
+    }
+    expect([-7, -6, -5, -4, -3].map(small)).toEqual([0, 0, 0, 0, 0])
+    expect(small(6)).toBe(4)
+  })
+
   it('in a frame with one amount a single figure that hangs in keeps the frame', () => {
     const frame = box(65, side(LEFT, 65), side(RIGHT - 4, 65))
     const low = text('12,4', 200, 42)
