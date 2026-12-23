@@ -339,7 +339,7 @@ async function hydrate(orgId: string, rows: JournalRow[]): Promise<void> {
   const warehouseName = name(warehouses, w => w.name || '')
   const sessionNumber = name(sessions, s => s.sessionNumber || '')
   const openTill = name(sessions.filter((s: any) => s.status === 'open'), s => String(s.cashierId))
-  const deviceName = new Map((devices as any[]).map(d => [d.deviceNumber, d.name]))
+  const deviceName = new Map<unknown, string>(devices.map((d: any) => [d.deviceNumber, d.name]))
   for (const r of rows) {
     if ((r.fiscal.failedReceipt || r.fiscal.byHand) && deviceName.get(r.fiscal.deviceNumber)) r.fiscal.deviceName = deviceName.get(r.fiscal.deviceNumber)
     if (r.contactId) {
