@@ -5010,6 +5010,10 @@
       "unknownHintQuantities": "This document was read before LGR recorded whether it is a scan. Compare the quantities with the document.",
       "native": "Text from the file"
     },
+    "noTotal": {
+      "scan": "Read from a scan, and there is no total to check the lines against: compare it with the paper.",
+      "unknown": "This may be a scan, and there is no total to check the lines against: compare it with the paper."
+    },
     "arithmetic": {
       "title": "The figures do not add up",
       "unchecked": "The figures could not be checked. Compare them with the document.",

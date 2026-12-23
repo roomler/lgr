@@ -187,7 +187,7 @@
                   <v-chip v-if="r.duplicate" size="x-small" color="orange" label class="mr-1 mb-1">{{ $t('files.review.duplicate') }}</v-chip>
                   <v-chip v-if="r.draftSource === 'parsed'" size="x-small" color="primary" label class="mr-1 mb-1" :title="$t('files.review.parsedHint')">{{ $t('files.review.parsed') }}</v-chip>
                   <DocReadFrom :from="r.readFrom" :prices="showsPrices(r)" class="mr-1 mb-1" />
-                  <DocArithmetic :mismatches="r.arithmetic" :stock="isStockDocument(r)" />
+                  <DocArithmetic :mismatches="r.arithmetic" :stock="isStockDocument(r)" :no-total="scanWithoutTotal(r)" />
                   <div v-for="(w, i) in r.warnings" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ w }}</div>
                 </td>
               </tr>
@@ -201,7 +201,7 @@
                   <v-chip v-if="r.duplicate" size="x-small" color="orange" label class="mr-1 mb-1">{{ $t('files.review.duplicate') }}</v-chip>
                   <v-chip v-if="r.draftSource === 'parsed'" size="x-small" color="primary" label class="mr-1 mb-1" :title="$t('files.review.parsedHint')">{{ $t('files.review.parsed') }}</v-chip>
                   <DocReadFrom :from="r.readFrom" :prices="showsPrices(r)" class="mr-1 mb-1" />
-                  <DocArithmetic :mismatches="r.arithmetic" :stock="isStockDocument(r)" />
+                  <DocArithmetic :mismatches="r.arithmetic" :stock="isStockDocument(r)" :no-total="scanWithoutTotal(r)" />
                   <div v-for="(w, i) in r.warnings" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ w }}</div>
                 </td>
               </tr>
@@ -466,7 +466,7 @@ import { downloadAsSession } from 'ui-shared/composables/useSessionDownload'
 import { useSnackbar } from 'ui-shared/composables/useSnackbar'
 import { useAccess } from 'ui-shared/access/useAccess'
 import DocArithmetic from 'ui-shared/components/doc-import/DocArithmetic.vue'
-import { isStockDocument } from 'ui-shared/composables/useDocImport'
+import { isStockDocument, scanWithoutTotal } from 'ui-shared/composables/useDocImport'
 import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
 import { useAppStore } from '../store/app.store'
@@ -643,7 +643,7 @@ const reviewCounts = computed(() => ({
   // that carry no analysis yet and for ones already booked — not only the commit candidates.
   pending: analyzeResults.value.filter((r) => r.analyzed === false && r.status !== 'committed').length,
   done: analyzeResults.value.filter((r) => r.status === 'committed').length,
-  warn: analyzeResults.value.filter((r) => (r.warnings?.length || 0) > 0 || (r.arithmetic?.length || 0) > 0 || r.unmatched > 0).length,
+  warn: analyzeResults.value.filter((r) => (r.warnings?.length || 0) > 0 || (r.arithmetic?.length || 0) > 0 || r.noTotal || r.unmatched > 0).length,
   dup: analyzeResults.value.filter((r) => r.duplicate).length,
   err: analyzeResults.value.filter((r) => r.error).length,
 }))

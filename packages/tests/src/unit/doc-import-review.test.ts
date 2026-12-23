@@ -2,9 +2,10 @@ import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { MOVEMENT_KINDS } from 'services/biz/doc-import/detect'
+import { comparedWithTotal, storedComparedWithTotal } from 'services/biz/doc-import/arithmetic'
 import { withoutStockFigures } from 'services/biz/doc-import/cost-view'
 import {
-  docWarnings, documentPrice, expandedDocs, isStockDocument, needsReview, preselectedDocs, shownMismatches,
+  docWarnings, documentPrice, expandedDocs, isStockDocument, needsReview, preselectedDocs, scanWithoutTotal, shownMismatches,
   type AnalyzedDoc, type ArithmeticMismatch,
 } from 'ui-shared/composables/useDocImport'
 
@@ -45,6 +46,41 @@ describe('what the import dialog selects and opens', () => {
   it('selects what adds up, and opens a scan and what does not', () => {
     expect(preselectedDocs(docs)).toEqual(['good', 'scan'])
     expect(expandedDocs(docs)).toEqual(['scan', 'wrong', 'unchecked', 'withheld'])
+  })
+})
+
+describe('a scan with no total to check its lines against (#1530)', () => {
+  const read = (extraction: any) => ({ extraction, validation: { status: 'valid', checks: [] } }) as any
+  const line = { description: 'Болт', quantity: 1, unit_price: 10, total: 10 }
+
+  it('was compared: a net, or an invoice’s total, and a value on every line', () => {
+    expect(comparedWithTotal(read({ line_items: [line], net_total: 10 }))).toBe(true)
+    expect(comparedWithTotal(read({ line_items: [line], gross_total: 12 }))).toBe(true)
+    expect(comparedWithTotal(read({ line_items: [{ ...line, total: null }], net_total: 10 }))).toBe(true)      // quantity × price
+    expect(comparedWithTotal(read({ line_items: [line, { description: 'заглавие' }], net_total: 10 }), true)).toBe(true)
+  })
+
+  it('was not: no net and no total, a zero one, no line, or a line without a value', () => {
+    expect(comparedWithTotal(read({ line_items: [line] }))).toBe(false)
+    expect(comparedWithTotal(read({ line_items: [line], net_total: 0 }))).toBe(false)
+    expect(comparedWithTotal(read({ line_items: [], net_total: 10 }))).toBe(false)
+    expect(comparedWithTotal(read({ line_items: [line, { description: 'Гайка', quantity: 5 }], net_total: 10 }))).toBe(false)
+    // A stock note is judged by its net and its printed values only.
+    expect(comparedWithTotal(read({ line_items: [line], gross_total: 12 }), true)).toBe(false)
+    expect(comparedWithTotal(read({ line_items: [{ ...line, total: null }], net_total: 10 }), true)).toBe(false)
+  })
+
+  it('of an older analysis, by the reader’s own check', () => {
+    const stored = (...checks: Array<[string, string]>) => storedComparedWithTotal({ validation: { status: 'valid', checks: checks.map(([check, status]) => ({ check, status, details: '' })) } as any })
+    expect([stored(['lines_sum_net', 'pass']), stored(['lines_sum_net', 'skip']), stored(), stored(['lines_sum_net', 'pass'], ['unchecked_quantities', 'warn'])]).toEqual([true, false, false, false])
+  })
+
+  it('the import dialog: a scan with a total is selected, one without is not and says why, a text document is not affected', () => {
+    const docs = [doc({ fileId: 'total', readFrom: 'scan', summed: true }), doc({ fileId: 'none', readFrom: 'scan', summed: false }), doc({ fileId: 'text', summed: false })]
+    expect(preselectedDocs(docs)).toEqual(['total', 'text'])
+    expect(docs.map(needsReview)).toEqual([false, true, false])
+    expect(docs.map(scanWithoutTotal)).toEqual([null, 'scan', null])
+    expect([scanWithoutTotal({ readFrom: 'unknown', noTotal: true }), scanWithoutTotal({ readFrom: 'scan', noTotal: false, mapped: {}, summed: false })]).toEqual(['unknown', null])
   })
 })
 
@@ -104,7 +140,7 @@ describe('the screens ask these, and nothing of their own', () => {
   it('every list of mismatches says whether the document is a stock one, and asks the role', () => {
     for (const [file, n] of [['ui-shared/src/components/doc-import/DocImportWarnings.vue', 1], ['web/src/modules/files/views/DocumentsView.vue', 2], ['web/src/modules/files/views/FileUploadView.vue', 1]] as const) {
       const uses = source(file).match(/<DocArithmetic [^>]*>/g) ?? []
-      expect({ file, uses: uses.length, gated: uses.filter(u => /:stock="isStockDocument\(/.test(u)).length }).toEqual({ file, uses: n, gated: n })
+      expect({ file, uses: uses.length, gated: uses.filter(u => /:stock="isStockDocument\(/.test(u) && /:no-total="scanWithoutTotal\(/.test(u)).length }).toEqual({ file, uses: n, gated: n })
     }
     expect(source('ui-shared/src/components/doc-import/DocArithmetic.vue')).toContain("shownMismatches(props.mismatches, props.stock, useAccess().can('products.costs'))")
     expect(source('ui-shared/src/components/doc-import/DocImportLines.vue')).toContain('documentPrice(l, seesCosts.value)')

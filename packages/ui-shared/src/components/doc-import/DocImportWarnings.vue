@@ -2,7 +2,7 @@
   <div v-if="rows.length || doc.arithmetic?.length || doc.readFrom === 'scan'" class="mb-3">
     <DocReadFrom :from="doc.readFrom" :prices="showsPrices" class="mb-1" />
     <div v-if="doc.readFrom === 'scan'" class="text-body-2 text-warning mb-1">{{ $t(readFromHint('scan', showsPrices)) }}</div>
-    <DocArithmetic :mismatches="doc.arithmetic" :stock="isStockDocument(doc)" class="text-body-2 mb-1" />
+    <DocArithmetic :mismatches="doc.arithmetic" :stock="isStockDocument(doc)" :no-total="scanWithoutTotal(doc)" class="text-body-2 mb-1" />
     <div v-for="(r, i) in rows" :key="i" class="text-body-2 mb-1" :class="r.severity === 'error' ? 'text-error' : 'text-warning'">
       <v-icon :icon="r.severity === 'error' ? 'mdi-close-circle-outline' : 'mdi-alert-outline'" size="x-small" class="mr-1" />
       {{ r.text }}
@@ -18,7 +18,7 @@
  */
 import { computed } from 'vue'
 import { useAccess } from '../../access/useAccess'
-import { docWarnings, documentPrice, isStockDocument, readFromHint, type AnalyzedDoc } from '../../composables/useDocImport'
+import { docWarnings, documentPrice, isStockDocument, readFromHint, scanWithoutTotal, type AnalyzedDoc } from '../../composables/useDocImport'
 import DocArithmetic from './DocArithmetic.vue'
 import DocReadFrom from './DocReadFrom.vue'
 

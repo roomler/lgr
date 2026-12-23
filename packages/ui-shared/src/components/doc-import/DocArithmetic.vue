@@ -6,6 +6,7 @@
     </div>
     <div v-for="(m, i) in shown" :key="i">{{ sentence(m) }}</div>
   </div>
+  <div v-if="noTotal" class="text-warning">{{ $t(`docImport.noTotal.${noTotal}`) }}</div>
 </template>
 
 <script setup lang="ts">
@@ -20,6 +21,8 @@ const props = defineProps<{
   mismatches?: ArithmeticMismatch[] | null
   /** A stock document: its value is a cost, so a role without costs reads only that it does not add up. */
   stock: boolean
+  /** A scan with no total to check its lines against (`scanWithoutTotal`). */
+  noTotal: 'scan' | 'unknown' | null
 }>()
 const { t } = useI18n()
 const shown = computed(() => shownMismatches(props.mismatches, props.stock, useAccess().can('products.costs')))

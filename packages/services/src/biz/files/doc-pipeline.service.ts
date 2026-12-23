@@ -3,7 +3,7 @@ import { createAuditEntry } from '../audit-log.service.js'
 import { analyzeDocuments, profileForKind, type AnalyzeContext } from '../doc-import/analyze.js'
 import { commitDocuments } from '../doc-import/commit.js'
 import { applyDeliveredPrices } from '../doc-import/persist-movement.js'
-import { judgeStored } from '../doc-import/arithmetic.js'
+import { judgeStored, storedComparedWithTotal } from '../doc-import/arithmetic.js'
 import { parseSpreadsheet } from '../doc-import/xlsx.js'
 import { mapWithConcurrency } from '../doc-import/ocr-client.js'
 import type { ImportTarget, DocKind } from '../doc-import/types.js'
@@ -165,7 +165,7 @@ async function buildAnalyzeItem(orgId: string, userId: string, doc: any): Promis
 function analysisRecord(target: ImportTarget, a: any, draftSource?: 'parsed' | 'llm') {
   return {
     target, draftSource, docKind: a.docKind, direction: a.direction, uncertain: a.uncertain,
-    duplicate: a.duplicate, validation: a.validation, arithmetic: a.arithmetic,
+    duplicate: a.duplicate, validation: a.validation, arithmetic: a.arithmetic, summed: a.summed,
     mapped: a.mapped, extraMovements: a.extraMovements, nothingToMove: a.nothingToMove,
     // A price-only разписка's whole payload. Dropping it here would make the commit a no-op again.
     priceOnly: a.priceOnly,
@@ -187,10 +187,21 @@ export function readFrom(
   return draftSource === 'parsed' || doc.status === 'committed' || doc.status === 'superseded' ? null : 'unknown'
 }
 
+/**
+ * #1530: a scan, or what may be one, whose lines were compared with no total of its own. A misread line that still
+ * multiplies is then contradicted by nothing, so a person compares it before the commit. A text layer is not misread.
+ */
+export function noTotalOf(from: ReturnType<typeof readFrom>, a: any): boolean {
+  return (from === 'scan' || from === 'unknown') && !!a?.mapped && !(a.summed ?? storedComparedWithTotal(a))
+}
+
+/** A booked document has nothing left to decide; one booked from other bytes has. */
+const isSettled = (doc: any) => (doc.status === 'committed' || doc.status === 'superseded') && !isStaleBooking(doc)
+
 /** The figures that do not add up: as judged by the analysis, or now, for one made before #1530. A booked
  *  document has nothing left to decide, so nothing is said of it; one booked from other bytes has. */
 export function arithmeticOf(doc: { extractedText?: string; status?: string }, a: any) {
-  if ((doc.status === 'committed' || doc.status === 'superseded') && !isStaleBooking(doc)) return []
+  if (isSettled(doc)) return []
   return (a?.arithmetic ?? (a ? judgeStored(a, doc.extractedText) : [])) as ReturnType<typeof judgeStored>
 }
 
@@ -230,6 +241,8 @@ function docSummary(doc: any, target: ImportTarget | null, a: any) {
   /** A warning that quotes this line's text belongs to this line. */
   const BLOCKING = /VERIFY before committing/i
   const arithmetic = arithmeticOf(doc, a)
+  const from = readFrom(doc, a?.draftSource)
+  const noTotal = !isSettled(doc) && noTotalOf(from, a)
   const lines = perLine.map((d: any, i: number) => {
     const m = mappedFor(d, i) || {}
     const mine = warnings.filter(w => d.sourceText && w.includes(`"${d.sourceText}"`))
@@ -255,7 +268,7 @@ function docSummary(doc: any, target: ImportTarget | null, a: any) {
     draftSource: a?.draftSource,
     matched, total: perLine.length, unmatched: perLine.length - matched,
     warnings, duplicate, committed: alreadyCommitted, uncertain: !!a?.uncertain, error,
-    lines, hasBlocking, arithmetic, readFrom: readFrom(doc, a?.draftSource),
+    lines, hasBlocking, arithmetic, readFrom: from, noTotal,
     // Booked, but from DIFFERENT bytes than the ones on disk now. Not a duplicate to shrug at — a
     // correction waiting to be applied, which only `reconcile` can do (commit would double-book).
     staleBooking: isStaleBooking(doc),
@@ -263,8 +276,8 @@ function docSummary(doc: any, target: ImportTarget | null, a: any) {
     reconcilable: isStaleBooking(doc) && target === 'movement',
     // Pre-select only what is genuinely clean. Matching every line is not enough on its own: a
     // document can match perfectly and still carry a "VERIFY before committing" quantity warning, or
-    // figures that do not add up (#1530).
-    recommended: !!a?.mapped && !error && !duplicate && !alreadyCommitted && !hasBlocking
+    // figures that do not add up, or be a scan with no total to check it against (#1530).
+    recommended: !!a?.mapped && !error && !duplicate && !alreadyCommitted && !hasBlocking && !noTotal
       && perLine.length > 0 && matched === perLine.length,
   }
 }
@@ -288,7 +301,8 @@ export async function analyzeDocFile(orgId: string, userId: string, docFileId: s
   doc.status = 'analyzed'
   await doc.save()
   createAuditEntry({ orgId, userId, action: 'analyze', module: 'files', entityType: 'DocFile', entityId: docFileId, entityName: doc.originalName, changes: [{ field: 'target', oldValue: null, newValue: target }, { field: 'docKind', oldValue: null, newValue: analyzed.docKind }, { field: 'lines', oldValue: null, newValue: (analyzed.diagnostics?.perLine || []).length }] })
-  return { target, analyzed, readFrom: readFrom(doc, item.draft || item.deterministic ? 'parsed' : 'llm') }
+  const from = readFrom(doc, item.draft || item.deterministic ? 'parsed' : 'llm')
+  return { target, analyzed, readFrom: from, noTotal: noTotalOf(from, analyzed) }
 }
 
 /**

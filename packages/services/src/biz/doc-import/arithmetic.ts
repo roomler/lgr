@@ -161,6 +161,25 @@ function stockNoteMismatches(draft: DraftResult, doc: Text): ArithmeticMismatch[
 }
 
 /**
+ * Were the lines compared with a total the document prints? A misread line can still multiply (7.00 × 10.00 read as
+ * 1.00 × 10.00 = 10.00), and only that total contradicts it. Without one, or with a line that prints no value, a scan
+ * is a person's to compare (`noTotal`, `doc-pipeline.service.ts`).
+ */
+export function comparedWithTotal(draft: DraftResult, stock = false): boolean {
+  const ext = draft?.extraction
+  const lines = (ext?.line_items ?? []).filter(l => l && (Number(l.quantity) || l.total != null))
+  // A stock note is judged by its net and its printed values alone (`judgeStockNote`).
+  const total = Number(ext?.net_total) || (stock ? 0 : Number(ext?.gross_total))
+  return !!total && lines.length > 0 && lines.every(l => l.total != null || (!stock && l.unit_price != null))
+}
+
+/** The same of an analysis made before it was kept: the reader's own check says whether it had a net to compare. */
+export function storedComparedWithTotal(a: { validation?: ValidationResult }): boolean {
+  const checks = (Array.isArray(a.validation?.checks) ? a.validation.checks : []).filter(Boolean)
+  return checks.some(c => c.check === 'lines_sum_net' && c.status !== 'skip') && !checks.some(c => c.check === 'unchecked_quantities')
+}
+
+/**
  * A document analysed before #1530 holds no verdict. Its totals are in its mapping; its lines are not,
  * because the mapper replaces a printed price that does not give the line's value. The reader's own check
  * quoted them: „3 × 10 = 30.0000 ≠ 50". They are judged again here, by this file's allowance. What the

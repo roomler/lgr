@@ -62,6 +62,8 @@ export interface AnalyzedDoc {
   uncertain?: boolean
   validation?: { status: 'valid' | 'needs_review'; checks: any[] }
   arithmetic?: ArithmeticMismatch[]
+  /** Its lines were compared with a total it prints (`doc-import/arithmetic.ts`). */
+  summed?: boolean
   /** Set by the dialog, from the extraction step. */
   readFrom?: ReadFrom
   duplicate?: { id: string; number: string; status?: string; reason: string }
@@ -117,12 +119,21 @@ export function docWarnings(d: AnalyzedDoc): Array<{ text: string; severity: 'wa
   return out
 }
 
-/** „Needs review" stands only beside words that say why: 3000 × 0.0213 = 64.00 is a rounded price, and nothing is said of it. */
-export const needsReview = (d: AnalyzedDoc): boolean => !!d.arithmetic?.length || docWarnings(d).length > 0
+/**
+ * A scan, or what may be one, with no total to check its lines against: a misread line that still multiplies is
+ * contradicted by nothing. The Files routes answer it (`noTotal`); the import dialog alone knows what was a scan.
+ */
+export function scanWithoutTotal(d: { readFrom?: ReadFrom | null; noTotal?: boolean; summed?: boolean; mapped?: unknown } | null | undefined): 'scan' | 'unknown' | null {
+  if (d?.readFrom !== 'scan' && d?.readFrom !== 'unknown') return null
+  return (d.noTotal ?? (!!d.mapped && d.summed === false)) ? d.readFrom : null
+}
 
-/** Selected when the review opens: what can be committed. A duplicate, an error and figures that do not add up are left to a person. */
+/** „Needs review" stands only beside words that say why: 3000 × 0.0213 = 64.00 is a rounded price, and nothing is said of it. */
+export const needsReview = (d: AnalyzedDoc): boolean => !!d.arithmetic?.length || !!scanWithoutTotal(d) || docWarnings(d).length > 0
+
+/** Selected when the review opens: what can be committed. A duplicate, an error figures that do not add up and a scan without a total are left to a person. */
 export const preselectedDocs = (docs: AnalyzedDoc[]): string[] =>
-  docs.filter(d => !d.error && !d.duplicate && !d.arithmetic?.length).map(d => d.fileId)
+  docs.filter(d => !d.error && !d.duplicate && !d.arithmetic?.length && !scanWithoutTotal(d)).map(d => d.fileId)
 
 /** Opened with the lines in sight: a scan, and figures that do not add up. */
 export const expandedDocs = (docs: AnalyzedDoc[]): string[] =>

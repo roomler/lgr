@@ -47,7 +47,8 @@ charges no VAT keeps a flag of its own (`noVat`), because its lines are stored w
 document's `printedPrice`, never `unitCost`, which is our average cost. A stock document's price and value are costs:
 every route that sends a review passes it through `withoutStockFigures` (`cost-view.ts`) for a role without
 `products.costs`. The text is parsed once per document and a line reads only the rows that print its figures (1000
-lines took 107 s): a new rule reads `figuresOf`, never `doc.rows`. Judging never throws: `unchecked`. `DocFile.extractMethod`
+lines took 107 s): a new rule reads `figuresOf`, never `doc.rows`. Judging never throws: `unchecked`. A scan with no
+total to compare is not pre-selected (`noTotal`): a misread line can still multiply. `DocFile.extractMethod`
 says whether the text came from a scan; a document read before 2026-12-22 has none, and the review says so.
 
 ⚠ **`store_operations` is the one docType that does not determine its own target** (2026-10-02).

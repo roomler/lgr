@@ -239,6 +239,8 @@ export interface AnalyzedDoc {
   validation?: ValidationResult
   /** #1530: the figures that do not add up (`arithmetic.ts`). Empty: they do. */
   arithmetic?: import('./arithmetic.js').ArithmeticMismatch[]
+  /** #1530: its lines were compared with a total it prints. False: a scan of it has to be compared by a person. */
+  summed?: boolean
   duplicate?: DuplicateHit
   mapped?: MappedInvoice | MappedMovement
   /**

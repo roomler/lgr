@@ -5010,6 +5010,10 @@
       "unknownHintQuantities": "Das Dokument wurde gelesen, bevor LGR festhielt, ob es ein Scan ist. Vergleichen Sie die Mengen mit dem Dokument.",
       "native": "Text aus der Datei"
     },
+    "noTotal": {
+      "scan": "Aus einem Scan gelesen, und es gibt keine Summe, mit der sich die Zeilen prüfen lassen: Vergleichen Sie das Dokument mit dem Papier.",
+      "unknown": "Das kann ein Scan sein, und es gibt keine Summe, mit der sich die Zeilen prüfen lassen: Vergleichen Sie das Dokument mit dem Papier."
+    },
     "arithmetic": {
       "title": "Die Beträge gehen nicht auf",
       "unchecked": "Die Beträge konnten nicht geprüft werden. Vergleichen Sie sie mit dem Dokument.",

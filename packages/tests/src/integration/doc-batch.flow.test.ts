@@ -445,13 +445,14 @@ describe('a review says what does not add up, and what was read from a scan (#15
   let stub: ReturnType<typeof Bun.serve>
   let method: 'native' | 'tesseract' = 'tesseract'
   let line: Record<string, unknown> = {}
+  let totals: Record<string, unknown> = { net_total: 42, vat_total: 8.4, gross_total: 50.4 }
   beforeAll(() => {
     stub = Bun.serve({
       port: 0, hostname: '127.0.0.1',
       fetch: (req) => req.url.endsWith('/extract')
         ? Response.json({ text: 'ФАКТУРА 3000709001 10.10.2026 БОЛТ', method, pages: 1 })
         : Response.json({
-            extraction: { document_number: '3000709001', issue_date: '2026-10-10', currency: 'EUR', supplier: {}, customer: { name: 'Клиент ЕООД' }, line_items: [line], net_total: 42, vat_total: 8.4, gross_total: 50.4 },
+            extraction: { document_number: '3000709001', issue_date: '2026-10-10', currency: 'EUR', supplier: {}, customer: { name: 'Клиент ЕООД' }, line_items: [line], ...totals },
             validation: { status: 'valid', checks: [] }, model: 'stub', engine: 'stub',
           }),
     })
@@ -525,6 +526,30 @@ describe('a review says what does not add up, and what was read from a scan (#15
     await commitDocFilesBatch(orgId, userId, [id])
     expect((await storedAnalyses(orgId, { docFileIds: [id] }) as any[])[0]).toMatchObject({ status: 'committed', arithmetic: [], hasBlocking: false })
     line = { description: 'БОЛТ', quantity: 12, unit_price: 3.5, vat_rate: 20, total: 42 }
+  })
+
+  it('a scan that prints no total is not recommended, one with a total is, and a text document without one is', async () => {
+    line = { description: 'БОЛТ', quantity: 1, unit_price: 10, vat_rate: 20, total: 10 }      // 7.00 × 10.00 = 70.00 on the paper
+    const printed = totals
+    const review = async (how: 'native' | 'tesseract', sums: Record<string, unknown>) => {
+      method = how; totals = sums
+      const ids = await invoicePdf()
+      const [row]: any[] = await analyzeDocFilesBatch(ids.orgId, ids.userId, [ids.id])
+      const [stored]: any[] = await storedAnalyses(ids.orgId, { docFileIds: [ids.id] })
+      expect([stored.recommended, stored.noTotal]).toEqual([row.recommended, row.noTotal])
+      return { ...ids, row }
+    }
+    expect((await review('tesseract', { net_total: 10, vat_total: 2, gross_total: 12 })).row).toMatchObject({ readFrom: 'scan', noTotal: false, recommended: true })
+    expect((await review('native', {})).row).toMatchObject({ readFrom: 'text', noTotal: false, recommended: true })
+    const none = await review('tesseract', {})
+    expect(none.row).toMatchObject({ readFrom: 'scan', noTotal: true, recommended: false, committable: true, arithmetic: [] })
+    expect((await analyzeDocFile(none.orgId, none.userId, none.id)).noTotal).toBe(true)
+    totals = printed
+    // Read before it was recorded whether it is a scan: the same.
+    await DocFile.updateOne({ _id: none.id }, { $unset: { extractMethod: 1, 'analysis.summed': 1 } })
+    expect((await storedAnalyses(none.orgId, { docFileIds: [none.id] }))[0]).toMatchObject({ readFrom: 'unknown', noTotal: true, recommended: false })
+    expect((await commitDocFilesBatch(none.orgId, none.userId, [none.id]))[0]).toMatchObject({ ok: true })
+    expect((await storedAnalyses(none.orgId, { docFileIds: [none.id] }))[0]).toMatchObject({ status: 'committed', noTotal: false })
   })
 
   it('„may be a scan" is said only of a document a person still has to compare', () => {

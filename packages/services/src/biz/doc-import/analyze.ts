@@ -6,7 +6,7 @@
  * against an open form. Because analysis is side-effect-free (bar contact creation, which
  * is opt-in), a user can analyse a folder, look at what it would do, and walk away.
  */
-import { judgeInvoice, judgeStockNote } from './arithmetic.js'
+import { comparedWithTotal, judgeInvoice, judgeStockNote } from './arithmetic.js'
 import { detectDocKind, detectNoteType, isMovementKind } from './detect.js'
 import { findDuplicateCashSale, findDuplicateInvoice, findDuplicateMovement } from './dedupe.js'
 import { mapInvoiceExtraction } from './map-invoice.js'
@@ -199,6 +199,7 @@ async function analyzeStockDocument(
     ...base,
     validation: draft.validation,
     arithmetic: judgeStockNote(draft, item.text),
+    summed: comparedWithTotal(draft, true),
     duplicate: duplicate || undefined,
     // The first movement carries the document; a correction's negative half rides along.
     mapped: movements[0],
@@ -340,6 +341,7 @@ async function analyzeOne(
     uncertain: result.uncertain,
     validation: draft.validation,
     arithmetic: judgeInvoice(mapped, draft, rawText),
+    summed: comparedWithTotal(draft),
     duplicate: duplicate || undefined,
     mapped,
     diagnostics: {
