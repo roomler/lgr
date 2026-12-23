@@ -1505,3 +1505,13 @@ settle door takes a receipt nothing can prove, and this one is proved not printe
 - A sale LGR printed whose device gave no number takes one at the same door. Until now only a payment's receipt did.
 - Two people, a print later and a storno at the same moment: one goes through, the others read why (`receipt_not_by_hand`).
 - Tests: `integration/printed-by-hand.flow.test.ts`, `e2e/tests/printed-by-hand.spec.ts`.
+
+### A run that wakes late judges its own attempt only (2026-12-23, #1592)
+
+What #1566 left: four writes that ended a document without asking whose attempt it holds. Found by review, on the simulator.
+
+- ⚠ **What ends a document as `failed`, `unknown` or held carries the attempt that run made or read** (#1592, `endFailed`,
+  `holdInDoubt`): a print that threw judges the document `beginPrint` gave it, never the one it read before. Without it a run that
+  woke late ended another run's print as `failed`, which a person may then print again. A write of the whole `fiscal` block
+  asks for the state too, because `notOverPrinted` sees only its fields.
+- Tests: `integration/print-taken-by-another.flow.test.ts`, one for each of the writes, two attempts on one document.

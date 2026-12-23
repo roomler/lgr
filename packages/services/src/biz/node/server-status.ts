@@ -161,14 +161,17 @@ export async function serverStatus(orgId: string, now = new Date()): Promise<Rec
   // #1062: a version installed by a package that restarted nothing. It runs, and the update helper
   // watches it, from the service's next start. Absent from a supervisor before #1062.
   const waitsForRestart = typeof sup?.waitsForRestart === 'string' && sup.waitsForRestart ? sup.waitsForRestart as string : null
+  // B52: after a handover another version's API serves under this supervisor. What an org is told runs is that one: null
+  // while they are one version, and from a supervisor that does not say.
+  const handedOverTo = typeof sup?.apiVersion === 'string' && typeof sup.homeVersion === 'string' && sup.apiVersion !== sup.homeVersion ? sup.apiVersion as string : null
   // Where desktops reach it, as the supervisor publishes it (FR-20.30): what pairing codes name.
   const lanUrl = currentLan().url ?? null
   return {
     supervisor: sup
       ? {
-          version: sup.version ?? null,
+          version: handedOverTo ?? sup.version ?? null,
           // #1062: the version its home says it is, which the update helper confirms an update by.
-          homeVersion: typeof sup.homeVersion === 'string' ? sup.homeVersion : null,
+          homeVersion: handedOverTo ?? (typeof sup.homeVersion === 'string' ? sup.homeVersion : null),
           uptimeSecs: sup.uptimeSecs ?? null,
           writtenAt,
           fresh: !!writtenAt && now.getTime() - writtenAt.getTime() < STALE_MS,
@@ -212,7 +215,7 @@ export async function serverStatus(orgId: string, now = new Date()): Promise<Rec
       mirror: sup?.registration?.server ?? null,
       linkLevel: sup?.registration?.linkLevel ?? null,
       desktops: desktops.length,
-      version: sup?.version ?? null,
+      version: handedOverTo ?? sup?.version ?? null,
       // FR-20.50: the SUPTO version that runs, as the supervisor says it.
       supto: u?.supto ?? null,
       // FR-20.47 (P3-8e): where an inspector reaches this server (Н-18 чл. 52и(1)).

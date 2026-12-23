@@ -8,7 +8,7 @@
  * Out of `register.service.ts`, which is on the large-files list (FR-32.26).
  */
 import { Invoice } from 'db/models'
-import { RegisterRefusal, SESSION_CLOSING, runSaleSteps, settleKeyedDocument, type RegisterContext } from './register.service.js'
+import { RegisterRefusal, SESSION_CLOSING, runSaleSteps, setRegister, settleKeyedDocument, type RegisterContext } from './register.service.js'
 
 /** What stands on a sale finished with nothing sent (its close, its storno, a shop that sells without a printer). */
 export const NOTHING_SENT = 'The sale stopped before anything was sent to the fiscal printer, so its receipt was not printed.'
@@ -71,6 +71,11 @@ export function beginPrint(doc: any, counterBefore?: number): Promise<any | null
     { $set: { 'register.fiscal.attemptedAt': new Date(), ...(counterBefore === undefined ? {} : { 'register.fiscal.counterBefore': counterBefore }) } },
     { new: true },
   ).lean().exec()
+}
+
+/** Not printed. ⚠ Of the attempt this run made or read, and no other: `doc` as `beginPrint` wrote it, where this run printed (#1592). */
+export function endFailed(doc: any, reason: string): Promise<any> {
+  return setRegister(doc._id, { 'fiscal.state': 'failed', 'fiscal.error': reason, receiptError: reason }, sameAttempt(doc))
 }
 
 /**

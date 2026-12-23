@@ -179,7 +179,7 @@ pub struct Facts<'a> {
     pub last_night: Option<&'a str>,
     /// The version the update helper watches (`attempting`), if any.
     pub watching: Option<&'a str>,
-    /// The version this service runs (its home's, `homeVersion`), when the supervisor knows it.
+    /// The version this service runs, when the supervisor knows it: its API's (B52).
     pub runs: Option<&'a str>,
     /// The update gate opened tonight: the helper's switch restarts the service anyway.
     pub update_installing: bool,
@@ -455,9 +455,14 @@ mod linux {
                 (Some(_), false) => api_facts(sup.api_control()).await,
                 _ => ApiFacts::default(),
             };
-            let watching = root.as_ref().and_then(|r| UpdateState::load(r).ok()).and_then(|s| s.attempting).map(|a| a.version);
             let said = sup.status();
-            let runs = said["homeVersion"].as_str().map(str::to_string);
+            // B52 (row 86): while another version's API serves, handed over to, none is made in place, whatever the state
+            // says: it would start this home's own API again. Read as a switch that is watched, which waits for the
+            // service's next start.
+            let watching = crate::serving::handed_over_to(&said)
+                .map(str::to_string)
+                .or_else(|| root.as_ref().and_then(|r| UpdateState::load(r).ok()).and_then(|s| s.attempting).map(|a| a.version));
+            let runs = Some(sup.serving().version()).filter(|v| !v.is_empty());
             let decision = decide(&Facts {
                 settings,
                 stale: &found.libraries,

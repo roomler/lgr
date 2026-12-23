@@ -170,6 +170,10 @@ invoice still due until the courier pays).
   `idempotency_in_progress` and books, voids and gives back nothing; that run does, and the same press gets it. A write that
   ends one as `failed` because nothing was sent carries `sameAttempt`, and an attempt seen only after the device said how it
   prints is not this run's to judge (`takenSince`).
+- ⚠ **What ends a document as `failed`, `unknown` or held carries the attempt that run made or read** (#1592, `endFailed`,
+  `holdInDoubt`): a print that threw judges the document `beginPrint` gave it, never the one it read before. Without it a run that
+  woke late ended another run's print as `failed`, which a person may then print again. A write of the whole `fiscal` block
+  asks for the state too, because `notOverPrinted` sees only its fields.
 - ⚠ **A later print holds a lease on a finished sale** (`print-later.ts#holdPrint`): while it lives no second print claims the
   sale, and a storno is refused (409 `sale_receipt_printing`). Lapsed with no `attemptedAt`, the close, the storno and
   the refund door end the sale `failed` (`endUnsentPrints`); with `attemptedAt` it is a person's, and nothing ends it.

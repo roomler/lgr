@@ -179,7 +179,8 @@ pub fn health_frame(status: &serde_json::Value, machine: Machine, lan: Option<&s
         .unwrap_or_default();
     let mut frame = serde_json::json!({
         "t": "health",
-        "versions": { "app": env!("CARGO_PKG_VERSION"), "protocol": 1 },
+        // B52: the API's, which lgrai.app shows and judges a move by. The hello's stays this supervisor's: it speaks the uplink.
+        "versions": { "app": crate::serving::handed_over_to(status).unwrap_or(env!("CARGO_PKG_VERSION")), "protocol": 1 },
         "uptimeSecs": status["uptimeSecs"],
         "children": children,
         "disk": { "freeBytes": machine.disk.map(|d| d.0), "totalBytes": machine.disk.map(|d| d.1) },
