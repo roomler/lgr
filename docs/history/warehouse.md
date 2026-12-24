@@ -875,3 +875,23 @@ goods leave, and the stock engine took them out, but the product ledger read eve
   To, stays goods in everywhere. The digest and the warehouse operations report already filed a return by its side;
   the contact ledger negates a return's value whichever way it went, as a credit note's line.
 - Tests: `integration/return-direction.flow.test.ts` (the ledger and SUPTO 18.8), `unit/biz/movement-valuation.test.ts`.
+
+## A movement whose document was voided is reverted and edited again (2026-12-24, #1618)
+
+Found by the lab of FR-20 B45: a goods receipt was billed, the bill voided, and the receipt could never be reverted.
+The refusal said "undo it there, with its document", and that document was voided. The void gave the receipt back
+(`invoiceId` off), but the voided bill keeps the list of what it was made from (`stockSource.movementIds`), and the
+holder's search read every document whatever its status.
+
+- **What holds a movement is one file now**, `services/biz/movement-holder.service.ts`, with the table of what each
+  document's void does to the goods. A voided bill made from receipts, a voided invoice made from stock notes (an
+  imported one converted from its note too) and a voided document that asked for a transfer moved nothing, and hold
+  nothing. A voided document that booked its own stock holds its movement and its void's for good: the void has undone
+  it (409 `movement_document_undone`). So does a till sale its storno took back whole.
+- **A void that did not finish still holds**: with active deliveries (FR-35 R5), 409 `movement_void_unfinished`. One cut
+  short before it gave the receipts back is finished by the revert, the edit or the change of party itself
+  (`finishReleaseOf`).
+- **A bill made at the same moment as a revert**: the claim of a receipt or a note asks that it was not reverted, and the
+  revert and the edit that nobody claimed it since they read it.
+- The DELETE of a draft movement keeps refusing under a voided document: it keeps that document's links whole.
+- Tests: `integration/movement-revert-after-void.flow.test.ts`.

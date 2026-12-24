@@ -4312,6 +4312,8 @@
       "revert_referenced": "{movementNumber} belongs to {document}: undo it there, with its document.",
       "revert_layered_costing": "„{product}“ ({sku}) is costed {method}: a reversal restores only an average cost. Nothing was booked.",
       "revert_short_stock": "„{product}“ ({sku}): {warehouse} holds {available}, and the reversal would take {needed} away. Nothing was booked.",
+      "movement_document_undone": "{movementNumber} belongs to {document}, which is already voided or fully returned: that also undid what it moved in the stock, so its movements are neither reverted nor changed. If the stock is not right, correct it with an adjustment.",
+      "movement_void_unfinished": "{document} is voided, but its deliveries are not reversed yet: reverse them, and then {movementNumber} can be reverted or changed.",
       "edit_booked_forbidden": "Your role does not edit completed movements: an administrator can allow it on the role's page (Roles and access).",
       "edit_not_completed": "{movementNumber} is not booked: a draft is edited as a draft.",
       "edit_is_reversal": "{movementNumber} reverts {originalNumber}: a reversal is not edited.",

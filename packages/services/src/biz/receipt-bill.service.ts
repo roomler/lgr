@@ -412,7 +412,7 @@ async function claimReceipts(orgId: string, billId: unknown, movements: any[], s
   for (const m of sorted) {
     const unnamed = !m.contactId
     const res = await StockMovement.updateOne(
-      { _id: m._id, orgId, type: 'receipt', status: 'completed', invoiceId: m.invoiceId ?? null, ...(unnamed ? { contactId: null } : {}) } as any,
+      { _id: m._id, orgId, type: 'receipt', status: 'completed', reversedBy: null, invoiceId: m.invoiceId ?? null, ...(unnamed ? { contactId: null } : {}) } as any,
       { $set: { invoiceId: billId, ...(unnamed ? { contactId: supplierId } : {}) } },
     ).exec()
     if (res.modifiedCount === 1) {

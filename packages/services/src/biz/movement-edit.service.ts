@@ -32,8 +32,9 @@ import { createAuditEntry } from './audit-log.service.js'
 import { costingOfArticles } from './costing.service.js'
 import { costsOfLines, costUnknown, type FormLine } from './doc-import/form-costs.js'
 import { movementExternalSides } from './external-warehouses.js'
+import { claimedAsRead, endedHolderRefusal, finishReleaseOf, movementHolder, type EndedHolderRefusal } from './movement-holder.service.js'
 import { articlePrices, priceTakeChanges, pricesAtEdit } from './movement-prices.service.js'
-import { mirrorLines, movementHolderOf, type ReversalShape } from './movement-revert.service.js'
+import { mirrorLines, type ReversalShape } from './movement-revert.service.js'
 import { postingKeyOf } from './postings/posting-rules.js'
 import { inTransaction } from './transaction.js'
 import { bookLines } from './warehouse.service.js'
@@ -52,6 +53,7 @@ export type MovementEditRefusalCode =
   | 'edit_no_lines'
   | 'cost_unknown'
   | 'movement_changed'
+  | EndedHolderRefusal['code']
 
 /** Why a booked movement is not edited, as the API answers it: a code the page words, and what it names. */
 export class MovementEditError extends Error {
@@ -173,9 +175,11 @@ async function refusalOf(orgId: string, m: IStockMovement, r: RepositoryRegistry
   if (m.recordOnly) {
     return new MovementEditError(409, 'edit_record_only', `${movementNumber} records goods another movement moved: there is nothing of its own to change`, { movementNumber })
   }
-  const holder = itsDocument ? null : await movementHolderOf(orgId, m)
+  const holder = itsDocument ? null : await movementHolder(orgId, m)
   if (holder) {
-    return new MovementEditError(409, 'edit_referenced', `${movementNumber} belongs to ${holder}: change it there, with its document`, { movementNumber, document: holder })
+    const ended = endedHolderRefusal(movementNumber, holder)
+    if (ended) return new MovementEditError(409, ended.code, ended.message, ended.params)
+    return new MovementEditError(409, 'edit_referenced', `${movementNumber} belongs to ${holder.name}: change it there, with its document`, { movementNumber, document: holder.name })
   }
   const marker = IMPORT_MARKER.exec(String(m.notes ?? ''))?.[1]
   if (marker) {
@@ -292,6 +296,7 @@ export async function editBookedMovement(
   const r = repos ?? getRepos()
   const org = await Org.findById(orgId, { 'settings.inventory.allowNegativeStock': 1 }).lean().exec()
   const mayGoNegative = org?.settings?.inventory?.allowNegativeStock === true
+  if (!opts.forDocument) await finishReleaseOf(orgId, movementId, userId)
 
   const done = await inTransaction(async (session) => {
     const original = await r.stockMovements.findOne({ id: movementId, orgId }, { session })
@@ -435,9 +440,10 @@ export async function editBookedMovement(
       set.totalAmount = edit.totalAmount
     }
     // ⚠ The version it read: a revert or another edit since then (each claims the same way) wins, and this one is told.
+    // So does a bill or an invoice made from it since: its lines are these.
     const saved = await r.stockMovements.updateInOrg(
       movementId, orgId, set,
-      { status: 'completed', reversedBy: { $exists: false }, revision: original.revision ?? { $exists: false } },
+      { status: 'completed', reversedBy: { $exists: false }, revision: original.revision ?? { $exists: false }, ...claimedAsRead(original) },
       { session, unset },
     )
     if (!saved) throw new MovementEditError(409, 'movement_changed', `${movementNumber} was changed a moment ago: open it again`, { movementNumber })

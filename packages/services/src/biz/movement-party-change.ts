@@ -4,7 +4,7 @@ import type { IStockMovement } from 'dal/entities'
 import { getRepos } from '../context.js'
 import { createAuditEntry } from './audit-log.service.js'
 import { inactiveContactRefusal } from './inactive-contact.js'
-import { movementHolder } from './movement-revert.service.js'
+import { finishReleaseOf, movementHolder } from './movement-holder.service.js'
 
 /**
  * #1391 (owner, 2026-12-19): a hand-made movement's contact changes when it is booked too. A party is no booking: no
@@ -44,6 +44,7 @@ export async function changeMovementParty(
 ): Promise<IStockMovement | null> {
   const r = getRepos()
   if (!mongoose.isValidObjectId(movementId)) return null
+  await finishReleaseOf(orgId, movementId, userId)
   const m: any = await StockMovement.findOne({ _id: movementId, orgId }).lean().exec()
   if (!m) return null
   const movementNumber = String(m.movementNumber ?? '')
@@ -54,7 +55,9 @@ export async function changeMovementParty(
       ? `${movementNumber}'s partner is fixed by its import from Files (${holder.name}): it does not change`
       : holder.kind === 'production_order'
         ? `${movementNumber}'s partner is fixed by its production order: it does not change`
-        : `${movementNumber} follows ${holder.name}: change the contact there, on its document`
+        : holder.ended === 'void_unfinished'
+          ? `${holder.name} is voided, but its deliveries are not reversed yet: reverse them, and then ${movementNumber} takes another contact`
+          : `${movementNumber} follows ${holder.name}: change the contact there, on its document`
     throw new MovementPartyError(409, 'movement_party_follows_document', message, { movementNumber, document: holder.name, holder: holder.kind })
   }
   // `null` clears the partner, as a booked edit's does: a hand-made movement may name nobody.

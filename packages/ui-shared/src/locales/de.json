@@ -4312,6 +4312,8 @@
       "revert_referenced": "{movementNumber} gehört zu {document}: Nehmen Sie sie dort zurück, mit ihrem Dokument.",
       "revert_layered_costing": "„{product}“ ({sku}) wird nach {method} bewertet: Eine Rücknahme stellt nur einen Durchschnittspreis wieder her. Es wurde nichts gebucht.",
       "revert_short_stock": "„{product}“ ({sku}): {warehouse} hat {available}, und die Rücknahme würde {needed} abbuchen. Es wurde nichts gebucht.",
+      "movement_document_undone": "{movementNumber} gehört zu {document}, das bereits storniert oder vollständig zurückgegeben ist: Damit ist auch seine Warenbewegung rückgängig gemacht, daher werden seine Bewegungen weder zurückgenommen noch geändert. Stimmt der Bestand nicht, berichtigen Sie ihn mit einer Korrektur.",
+      "movement_void_unfinished": "{document} ist storniert, aber seine Lieferungen sind noch nicht storniert: Stornieren Sie sie, dann kann {movementNumber} zurückgenommen oder geändert werden.",
       "edit_booked_forbidden": "Ihre Rolle bearbeitet keine abgeschlossenen Bewegungen: Ein Administrator kann es auf der Seite der Rolle erlauben (Rollen und Zugriff).",
       "edit_not_completed": "{movementNumber} ist nicht gebucht: Ein Entwurf wird als Entwurf bearbeitet.",
       "edit_is_reversal": "{movementNumber} nimmt {originalNumber} zurück: Eine Rücknahme wird nicht bearbeitet.",

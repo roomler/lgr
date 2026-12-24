@@ -60,6 +60,9 @@ export const STOCK_REFUSAL_CODES = [
   'revert_referenced',
   'revert_layered_costing',
   'revert_short_stock',
+  // #1618: one held by a document that was voided (`movement-holder.service`), told so to a revert and to an edit.
+  'movement_document_undone',
+  'movement_void_unfinished',
   // Owner, 2026-12-08: a booked movement that is not edited (`movement-edit.service`), and one changed since it was read.
   'edit_booked_forbidden',
   'edit_not_completed',
