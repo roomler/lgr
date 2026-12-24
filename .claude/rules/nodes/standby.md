@@ -103,10 +103,12 @@ Told to serve (`POST /serve`, `front/standby.ts#serve`, B51 step 3) and the devi
   up to 1710 s for a fiscal operation, its supervisor ends it 15 s later, its row lapses 20 s after that, and 20 s more
   for the stop being asked after this API's word). Past it, left to it with its mark. Another holder still there after
   the 20 s (`DEAD_MS`) is a person's: left to them, its mark removed. A stop of this process ends the wait (`stopping`).
+  One whose process is known to be gone (`holderIsGone`: this machine's, its number no process's) is not waited for: its
+  row is taken away. Never by `isOurs` alone there: an API that still prints would lose its printer.
   A person's Connect refused by a holder of kind `server` answers 409 and keeps the mark too (mend 1): removed, the
   reopen would find the device `gone` once that API let go.
-- ⚠ **The supervisor asks the API before to stop within 20 s of this API's word** (mend 1, a rule the supervisor's
-  block must meet; it is not built yet). `SERVER_HOLDER_WAIT_MS` counts one `DEAD_MS` (20 s) for that ask: a supervisor
+- ⚠ **The supervisor asks the API before to stop no later than 20 s after this API's word** (mend 1). As built it stops it
+  before the word (`handover.rs`). `SERVER_HOLDER_WAIT_MS` counts one `DEAD_MS` (20 s) for that ask: a supervisor
   that asks later leaves a device the API before still holds past the wait, left to it with its mark, and no printer
   opened until the next start or a person's Connect. A supervisor that needs longer raises the constant with it.
 
@@ -154,6 +156,14 @@ Nothing asks for it yet: `Supervisor::stand_by` and `Supervisor::hand_over` (`ha
 - ⚠ **An API that ended by itself within 10 min of its start is not named** (`instance.rs#SOON`): a job that ends its own API
   would get its lease back at each start and end the next one too, and the shop sold for seconds at a time. Its leases
   lapse. One the supervisor ended or asked to stop is always named.
+- ⚠ **After a power cut the names come from a file** (`data/state/apis`, `instance.rs#known_from`): those gone before, and one
+  that ran once it had run 10 min, by the same guard. Read only after this supervisor's own `mongod`, started on a free
+  port, has answered: no connection of before outlives that. Never with a database that is not its own.
+- ⚠ **What an API writes of an owed Z it tried to print names that try** (`owed-z.ts`, by `zOwed.attemptedAt`): a late "did not
+  print" of one that is gone would clear the newer try's record, and the next look would print a second Z. Only "it
+  printed" is written whatever the try.
+- ⚠ **The till's 2 minutes to come back count from the word to serve** (`front/standby.ts#servedForMs`), never from
+  `process.uptime()`: a standby may have waited longer than that. A new grace after a start asks the same.
 - ⚠ **On a master a presence row of another process is one that is gone** (`fiscal-presence.service.ts#isOurs`): ask it, never compare
   `POD_ID` or an address yourself. The API after a handover has another port, so a sale was sent to the dead one's and got a 501.
   ⚠ But `getFiscalContext` refuses on ANY live row: "ours" there reads as "no device", and the sale is finished without its receipt.
@@ -183,7 +193,9 @@ Nothing asks for it yet: `Supervisor::stand_by` and `Supervisor::hand_over` (`ha
   what it was told: `Plan::spec` refuses a home whose version cannot be read, which would tell it the supervisor's own.
 - ⚠ **A version is started as a standby only when its `HOME.json` says `apiKnowsStandby: true`** (`Plan::prepare`): one
   that knows none builds its indexes and migrates before anything can be asked of it. Every build says it
-  since 2026-12-24 (`scripts/assemble-server-home.ts`). Never true without `packages/tests/src/two-real` green, two real APIs
+  since 2026-12-24 (`scripts/assemble-server-home.ts`). And only when that version's `oldestSupervisor` is no newer than the
+  supervisor that runs, and this one's `oldestApi` no newer than that version; a line that is missing is a no. ⚠ Every
+  build still names itself in both, so every handover is refused as a restart's until B53 decides what they say. Never true without `packages/tests/src/two-real` green, two real APIs
   under the real supervisor (`LGR_TWO_REAL=1`). It lets a helper ask; none does yet (B53).
 - ⚠ **What is kept of a standby that serves is `Taken::spec_to_keep`**, asked once the switch is recorded, never the spec
   it was started by: its `LGR_API_MODE=standby` would bring the only API back from its first crash as a standby.

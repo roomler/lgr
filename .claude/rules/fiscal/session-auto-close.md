@@ -106,7 +106,7 @@ session carries). Tests:
   another Z.
 - ⚠ **The closing time is a window of 6 hours** (`closeMomentInWindow`): an org turning the close on mid-day closes
   nothing until that night. A device nothing holds is not owed a Z in the 30 s after its bridge dropped nor in a
-  process's first two minutes (`awayTooRecently`, asked again inside `closeSession`).
+  process's first two minutes of serving (`awayTooRecently`, from the word for a standby, asked again inside `closeSession`).
 - ⚠ **A refusal of an owed Z is `z_owed` with a `reason` and `sessions`** (`ZOwedError.refusal`); the screens map it
   (`receiptRefusalKey`), never its English. Inside a turn it is still `device_busy`; the sale, the storno and the payment
   receipt refuse it (`printInTurn` `refuseOwedZ`, `printReceiptStep`), removing the document nobody started, and a
