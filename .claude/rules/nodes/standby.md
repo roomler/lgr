@@ -144,6 +144,13 @@ Nothing asks for it yet: `Supervisor::stand_by` and `Supervisor::hand_over` (`ha
   stop of the server never cuts a switch that has begun (`handover.rs#stops`).
 - ⚠ **A phase added to a move goes into `moves-in-work.ts`**, in one of its two lists: one in neither would let a handover stop the
   API in the middle of a copy, which is a move failed for good.
+- ⚠ **What an API ended hard leaves behind is taken over only by its name** (`instance.rs`, `dead-holders.ts`): drawn at each start,
+  carried by its leases and its database connections, and said to the next API once its exit was read. Never by a process number,
+  which comes again, never on global, and never while the database still shows a connection of that name: a write of a
+  process that is gone can land seconds later. A new client of the database in the API takes `appNameOf` too, or its writes are
+  not seen by that look. The look covers the database only: what the process had sent to another server goes on.
+- ⚠ **On a master a presence row of another process is one that is gone** (`fiscal-presence.service.ts#isOurs`): ask it, never compare
+  `POD_ID` or an address yourself. The API after a handover has another port, so a sale was sent to the dead one's and got a 501.
 - ⚠ **The update state is the helper's to write**: the handover reads the attempt's mark, which stands until the helper has moved
   the pointer.
 
