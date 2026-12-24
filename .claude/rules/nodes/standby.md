@@ -148,9 +148,15 @@ Nothing asks for it yet: `Supervisor::stand_by` and `Supervisor::hand_over` (`ha
   carried by its leases and its database connections, and said to the next API once its exit was read. Never by a process number,
   which comes again, never on global, and never while the database still shows a connection of that name: a write of a
   process that is gone can land seconds later. A new client of the database in the API takes `appNameOf` too, or its writes are
-  not seen by that look. The look covers the database only: what the process had sent to another server goes on.
+  not seen by that look. The look covers the database only: what the process had sent to another server goes on. A write
+  still at work has 1 s to land (it may be a sale's `printed`), then it is ended; a transaction left open is ended
+  (`killSessions`) once none of its connections is there. 2 s in all, and 1 s for the write of the leases.
+- ⚠ **An API that ended by itself within 10 min of its start is not named** (`instance.rs#SOON`): a job that ends its own API
+  would get its lease back at each start and end the next one too, and the shop sold for seconds at a time. Its leases
+  lapse. One the supervisor ended or asked to stop is always named.
 - ⚠ **On a master a presence row of another process is one that is gone** (`fiscal-presence.service.ts#isOurs`): ask it, never compare
   `POD_ID` or an address yourself. The API after a handover has another port, so a sale was sent to the dead one's and got a 501.
+  ⚠ But `getFiscalContext` refuses on ANY live row: "ours" there reads as "no device", and the sale is finished without its receipt.
 - ⚠ **The update state is the helper's to write**: the handover reads the attempt's mark, which stands until the helper has moved
   the pointer.
 
