@@ -135,9 +135,10 @@ Nothing asks for it yet: `Supervisor::stand_by` and `Supervisor::hand_over` (`ha
   or late ask is no empty answer.
 - ⚠ **The API before is stopped in a handover by `POST /stop?onlyIfIdle=1`**, whose look and stop stand in one turn of its loop
   (`control-socket.ts`): an `await` put between them lets a print begin that the stop's short grace would cut.
-- ⚠ **The 5 s are a handover's grace only until fiscal work is seen**, and an answer of `/fiscal` that does not come or does not say
-  counts as seen (`child.rs#StopGrace::in_a_handover`): a receipt cut in two is worse than a shop that waits. So does the end of a
-  new API that was told to serve.
+- ⚠ **The 5 s are a handover's grace only until fiscal work is seen** (`child.rs#StopGrace::in_a_handover`): from then on the API's
+  own, as at any stop. A receipt cut in two is worse than a shop that waits. An answer of `/fiscal` that does not come or does not
+  say gives the API's own grace once, 40 s for the whole stop, the wait after the signal with it: an API that hangs never says, and
+  only one that said "fiscal" is waited for longer. The end of a new API that was told to serve goes by the same.
 - ⚠ **How a handover ended is judged by who serves** (`serving.rs`, the status's `apiVersion`), never by an answer that was lost. A
   stop of the server never cuts a switch that has begun (`handover.rs#stops`).
 - ⚠ **A phase added to a move goes into `moves-in-work.ts`**, in one of its two lists: one in neither would let a handover stop the
