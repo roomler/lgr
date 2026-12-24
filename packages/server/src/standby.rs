@@ -291,6 +291,7 @@ pub struct Taken {
     live: Option<(Running, oneshot::Sender<Returned>)>,
     /// The API before it, stopped for it.
     before: Option<Halted>,
+    told: bool,
     pub front: Front,
     plan: Plan,
 }
@@ -299,6 +300,7 @@ pub struct Taken {
 struct Returned {
     running: Running,
     before: Option<Halted>,
+    told: bool,
 }
 
 impl Taken {
@@ -317,6 +319,11 @@ impl Taken {
     /// The API before is stopped for this one, and starts again only when this one's process has ended or never served.
     pub fn hold_back(&mut self, before: Halted) {
         self.before = Some(before);
+    }
+
+    /// It is told to serve from here on, and may do so though it never says it: a print may run in it when it is ended.
+    pub fn told_to_serve(&mut self) {
+        self.told = true;
     }
 
     /// Its process runs no more, though nobody ended it.
@@ -343,7 +350,7 @@ impl Drop for Taken {
     fn drop(&mut self) {
         let Some((running, back)) = self.live.take() else { return };
         // Its watcher is gone when the server stops: the process ends with `running`, which is dropped here.
-        if let Err(returned) = back.send(Returned { running, before: self.before.take() }) {
+        if let Err(returned) = back.send(Returned { running, before: self.before.take(), told: self.told }) {
             let _ = std::fs::remove_file(&self.front.socket);
             drop(returned);
         }
@@ -374,7 +381,7 @@ impl Handle {
         let report = Arc::new(Mutex::new(Report { version: plan.version.clone(), state: "starting", pid, reason: None, fault: None }));
         let (ctl, orders) = mpsc::channel(4);
         let clock = Clock::new(limits, plan.steps);
-        let task = tokio::spawn(tend(running, plan.clone(), front, clock, report.clone(), orders));
+        let task = tokio::spawn(tend(running, spec, plan.clone(), front, clock, report.clone(), orders));
         Ok(Self { ctl, task, report })
     }
 
@@ -420,7 +427,7 @@ enum Next {
 }
 
 /// Watch the standby until it is taken or ended. ⚠ Each return but the taken one has ended the process first.
-async fn tend(mut running: Running, plan: Plan, front: Front, mut clock: Clock, report: Arc<Mutex<Report>>, mut orders: mpsc::Receiver<Ctl>) {
+async fn tend(mut running: Running, spec: ChildSpec, plan: Plan, front: Front, mut clock: Clock, report: Arc<Mutex<Report>>, mut orders: mpsc::Receiver<Ctl>) {
     let start = Instant::now();
     let set = |state: &'static str| report.lock().unwrap().state = state;
     let one_look = |every: Duration| {
@@ -458,15 +465,15 @@ async fn tend(mut running: Running, plan: Plan, front: Front, mut clock: Clock, 
                 set("taken");
                 let (back, mut returned) = oneshot::channel();
                 // Who asked may be gone: the answer is dropped then, and its process comes back too.
-                let _ = reply.send(Ok(Taken { live: Some((running, back)), before: None, front: front.clone(), plan }));
+                let _ = reply.send(Ok(Taken { live: Some((running, back)), before: None, told: false, front: front.clone(), plan }));
                 loop {
                     // What came back first: a stop of the server waits for the end of that process, as for any other.
                     tokio::select! {
                         biased;
                         back = &mut returned => {
                             match back {
-                                Ok(Returned { running, before }) => {
-                                    end(running, &front, false).await;
+                                Ok(Returned { running, before, told }) => {
+                                    end(running, &front, if told { End::Served(&spec) } else { End::Asked }).await;
                                     // Not before: two would serve.
                                     drop(before);
                                     ended(&report, Fault::Attempt, "who asked for it let it go");
@@ -501,7 +508,7 @@ async fn tend(mut running: Running, plan: Plan, front: Front, mut clock: Clock, 
             }
         }
     };
-    end(running, &front, kill).await;
+    end(running, &front, if kill { End::AtOnce } else { End::Asked }).await;
     ended(&report, fault, &why);
 }
 
@@ -511,11 +518,24 @@ fn ended(report: &Mutex<Report>, fault: Fault, why: &str) {
     (r.state, r.pid, r.reason, r.fault) = ("ended", None, Some(why.into()), Some(fault));
 }
 
-async fn end(running: Running, front: &Front, kill: bool) {
-    if kill {
-        running.kill().await;
-    } else {
-        running.stop(&Stop::Control { socket: front.socket.clone(), secret: front.secret.clone(), fiscal_grace: END_GRACE }, END_GRACE).await;
+/// How a standby is ended.
+enum End<'a> {
+    AtOnce,
+    /// It serves nobody and holds nothing.
+    Asked,
+    /// It was told to serve: whatever it said, it may serve and print, so it is stopped as the API before it is.
+    Served(&'a ChildSpec),
+}
+
+async fn end(running: Running, front: &Front, how: End<'_>) {
+    match how {
+        End::AtOnce => running.kill().await,
+        End::Asked => {
+            running.stop(&Stop::Control { socket: front.socket.clone(), secret: front.secret.clone(), fiscal_grace: END_GRACE }, END_GRACE).await;
+        }
+        End::Served(spec) => {
+            running.stop_in_a_handover(&spec.stop, spec.grace, END_GRACE, false).await;
+        }
     }
     let _: std::io::Result<()> = std::fs::remove_file::<&PathBuf>(&front.socket);
 }
@@ -638,7 +658,7 @@ pub(crate) mod tests {
 const { appendFileSync, existsSync, readFileSync, rmSync } = require('node:fs')
 // What it is told to answer, read at each ask, so that a test can change it.
 const tells = () => existsSync('tells.json') ? JSON.parse(readFileSync('tells.json', 'utf8')) : {}
-let paused = false, serves = false
+let paused = false, serves = false, stopped = 0
 setInterval(() => { if (existsSync('dies.txt')) { appendFileSync('gone.txt', '1'); process.exit(9) } }, 50)
 // It serves from now on. Two that do at one time are written down.
 const begins = () => {
@@ -658,12 +678,19 @@ const said = { mode: 'standby', version: e.LGR_SERVER_VERSION, phase: does === '
 rmSync(e.LGR_CONTROL_SOCKET, { force: true })
 Bun.serve({ unix: e.LGR_CONTROL_SOCKET, async fetch(r) {
   if (!mine(r)) return new Response('', { status: 403 })
-  const path = new URL(r.url).pathname
+  const { pathname: path, search } = new URL(r.url)
   appendFileSync('asked.txt', path + ' ')
-  if (path === '/stop' && tells().stop === 'hangs') return new Response('{}', { status: 202 })
-  if (path === '/stop') { setTimeout(() => process.exit(0), 10); return new Response('{}', { status: 202 }) }
-  if (path === '/die') process.exit(9)
   const t = tells()
+  // Something began since its last empty answer.
+  if (path === '/stop' && search && t.begun) return Response.json({ code: 'at_work', idle: false, count: t.begun.length, work: t.begun }, { status: 409 })
+  if (path === '/stop' && t.stop === 'hangs') return new Response('{}', { status: 202 })
+  // It takes so many ms to end by itself, and then says that nobody ended it.
+  if (path === '/stop') { stopped ||= Date.now(); setTimeout(() => { appendFileSync('whole.txt', '1'); process.exit(0) }, t.stop ?? 10); return new Response('{}', { status: 202 }) }
+  // A print goes on for so many ms after the stop was asked; or its answer does not come, or does not say.
+  if (path === '/fiscal' && t.fiscal === 'slow') return new Promise(() => {})
+  if (path === '/fiscal' && t.fiscal === 'unclear') return new Response('{}', { status: 500 })
+  if (path === '/fiscal') return Response.json({ fiscalInFlight: stopped && Date.now() - stopped < (t.fiscal ?? 0) ? 1 : 0 })
+  if (path === '/die') process.exit(9)
   if (t.old?.includes(path)) return new Response('{}', { status: 404 })
   if (path === '/moves') return Response.json({ inWork: t.moves ?? [] })
   if (path === '/drain') { paused = !t.unpaused; return Response.json({ paused: true, leaseMs: 15000 }) }
@@ -677,6 +704,7 @@ Bun.serve({ unix: e.LGR_CONTROL_SOCKET, async fetch(r) {
     if (t.serve === 'exits') process.exit(5)
     if (t.serve === 'begins and does not say it') { begins(); return new Promise(() => {}) }
     if (t.serve === 'says nothing' || t.serve === 'steps') return new Promise(() => {})
+    if (t.serve === 'answers with no word') return Response.json({})
     if (t.serve) return Response.json({ serving: false, error: t.serve }, { status: 500 })
     begins()
     return Response.json({ serving: true, version: e.LGR_SERVER_VERSION })
@@ -875,7 +903,7 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         until("it is its taker's", || async { handle.over() }).await;
         assert_eq!((handle.report().state, handle.report().pid), ("taken", None));
         assert!(alive(running.child.id().unwrap()));
-        end(running, &front, false).await;
+        end(running, &front, End::Asked).await;
         shop.sup.shutdown().await;
     }
 

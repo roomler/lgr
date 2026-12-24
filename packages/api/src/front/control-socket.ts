@@ -47,7 +47,11 @@ export interface ControlHandlers {
    * handover begins, and a drain is called off, while there is one. It reads the database. A master's only.
    */
   moves?: () => Promise<{ inWork: string[] }>
-  /** Begin the graceful stop. Called after the answer has gone out. */
+  /**
+   * Begin the graceful stop. Called after the answer has gone out, but for `POST /stop?onlyIfIdle=1` (FR-20.127, B52), a
+   * handover's: judged by {@link work} and begun in one turn of this loop, so nothing begins between, or refused with a
+   * 409 that names what is at work.
+   */
   stop: (reason: string) => void
   /**
    * FR-20.20 (plan step P1-8d): back up every org homed here, now, and answer once it is done. The
@@ -108,10 +112,10 @@ export function startControlSocket(path: string, secret: string, handlers: Contr
   // A socket left by a crash would make the bind fail, and its directory belongs to us alone.
   rmSync(path, { force: true })
   const answer = (request: Request): Promise<Response> => {
-    const { pathname } = new URL(request.url)
-    return WRITES.has(pathname) ? countWork('control', pathname, () => route(request, pathname)) : route(request, pathname)
+    const { pathname, searchParams } = new URL(request.url)
+    return WRITES.has(pathname) ? countWork('control', pathname, () => route(request, pathname, searchParams)) : route(request, pathname, searchParams)
   }
-  const route = async (request: Request, pathname: string): Promise<Response> => {
+  const route = async (request: Request, pathname: string, asked: URLSearchParams): Promise<Response> => {
     if (!secretMatches(request.headers.get(FRONT_HEADER), secret)) return json(403, { code: 'front_required' })
     if (request.method === 'GET' && pathname === '/work' && handlers.work) return json(200, handlers.work())
     if (request.method === 'POST' && pathname === '/drain' && handlers.drain) return json(200, handlers.drain.begin())
@@ -141,6 +145,13 @@ export function startControlSocket(path: string, secret: string, handlers: Contr
         if (e?.status === 400) return json(400, { code: 'bad_request', message: String(e.message ?? e) })
         throw e
       }
+    }
+    if (request.method === 'POST' && pathname === '/stop' && asked.has('onlyIfIdle') && handlers.work) {
+      // ⚠ No await between the look and the stop.
+      const work = handlers.work()
+      if (!work.idle) return json(409, { code: 'at_work', ...work })
+      handlers.stop('control socket, nothing at work')
+      return json(202, { ok: true, stopping: true })
     }
     if (request.method === 'POST' && pathname === '/stop') {
       // Answered first: the stop closes this socket, and the supervisor waits for the exit.
