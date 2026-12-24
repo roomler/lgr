@@ -297,8 +297,9 @@ export class TillBridge {
     ws.onclose = (e: any) => {
       this.closed.push({ at: Date.now(), code: e.code })
       if (this.over) return
+      // 1012, a server that starts again: at once (FR-24.44).
       const next = answered ? 0 : attempt + 1
-      setTimeout(() => { if (!this.over) this.connect(next) }, Math.min(1000 * 2 ** next, 30_000))
+      setTimeout(() => { if (!this.over) this.connect(next) }, e.code === 1012 ? 0 : Math.min(1000 * 2 ** next, 30_000))
     }
     ws.onerror = () => undefined // its close follows
   }
