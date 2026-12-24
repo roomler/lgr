@@ -52,7 +52,8 @@ async fn stand_by(sup: &Supervisor, data: &std::path::Path, mongo_uri: Option<St
     let root = crate::install::Root::here().ok_or_else(|| CalledOff::attempt("no versioned install"))?;
     let paths = Paths::of_version(&root.version_dir(&version), data, &version).map_err(|e| CalledOff::attempt(format!("{e:#}")))?;
     let serving = sup.serving().api().ok_or_else(|| CalledOff::attempt("no API serves"))?.front;
-    sup.stand_by(&Plan { paths, version, mongo_uri, serving, steps: StepsFor::Window(Duration::from_secs(600)) }).await
+    let supervisor = Paths::resolve().map_err(|e| CalledOff::attempt(format!("{e:#}")))?.home;
+    sup.stand_by(&Plan { paths, version, supervisor, mongo_uri, serving, steps: StepsFor::Window(Duration::from_secs(600)) }).await
 }
 
 fn said(done: Result<(), CalledOff>) -> Value {
