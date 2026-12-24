@@ -1,5 +1,5 @@
 import type { PrintStage } from 'services/biz/cash-register/print-verdict'
-import { runStoodStill, assertNotStoodStill } from './device-turn.js'
+import { assertNotStoodStill } from './device-turn.js'
 
 /**
  * How far a receipt got, on the error of a print that throws. It is what `verdictOfFailedPrint` reads
@@ -11,11 +11,12 @@ import { runStoodStill, assertNotStoodStill } from './device-turn.js'
  * #1617: a run that stood still reaches none. Before its open the device never saw it (`refused`), and before its first payment
  * no money of it is there: said from the look of a payment never sent, `paying` left a person to ask about nothing.
  */
-export async function stagedPrint<T>(print: (reached: (stage: PrintStage) => void) => Promise<T>): Promise<T> {
-  let stage: PrintStage = runStoodStill() ? 'refused' : 'opening'
+export async function stagedPrint<T>(print: (reached: (stage: PrintStage) => Promise<void>) => Promise<T>): Promise<T> {
+  let stage: PrintStage = 'refused'
   try {
-    assertNotStoodStill()
-    return await print((s) => { assertNotStoodStill(); stage = s })
+    await assertNotStoodStill()
+    stage = 'opening'
+    return await print(async (s) => { await assertNotStoodStill(); stage = s })
   } catch (e) {
     throw Object.assign(e instanceof Error ? e : new Error(String(e)), { printStage: stage })
   }

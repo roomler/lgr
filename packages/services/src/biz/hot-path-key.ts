@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { Model } from 'mongoose'
+import { logger } from '../logger/logger.js'
 
 /**
  * Idempotency for the hot path (FR-20.37, #155).
@@ -112,46 +113,150 @@ export async function takeLease(model: Model<any>, orgId: string, id: unknown): 
 }
 
 /**
- * #1617: past this a run no longer sends a printer anything on its lease. Short of the lease by what one command may take
- * and by what two machines' clocks may differ; two renewals of `keepLease` may fail before it.
+ * #1617: past this what a run holds is too old to send a printer anything on, until the database says that it is still its own.
+ * Short of the lease by what one command may take and by what two machines' clocks may differ; two renewals of `keepLease` may
+ * fail before it.
  */
 export const STOOD_STILL_MS = LEASE_MS - 20_000
 
-/** Its process stood still under a run that prints: nothing more is sent. ⚠ It says nothing of what was sent before. */
+/** What a run that prints held is not known to be its own any more: nothing more is sent. ⚠ It says nothing of what was sent before. */
 export class RunStoodStillError extends Error {
   readonly code = 'run_stood_still'
   constructor() {
-    super('LGR stood still while it was printing (the computer slept, or the server was stopped), so it sent nothing more to the fiscal device')
+    super('LGR stood still while it was printing (the computer slept, the server was stopped, or its database did not answer), so it sent nothing more to the fiscal device')
     this.name = 'RunStoodStillError'
   }
 }
 
-/** A moment by both clocks this process has. */
-const moment = () => ({ wall: Date.now(), steady: performance.now() })
+/** What a printer asks before each command of the run that prints on it (`fiscal/device-turn.ts`). */
+export interface Held {
+  /** By the clocks alone: too old to go on without asking, or lost. It reads nothing. */
+  late(): boolean
+  /** Whether it is lost, for good. Only where it is `late` does it ask the database. */
+  stoodStill(): Promise<boolean>
+}
+
+/** A moment by both clocks this process has. ⚠ Never one alone: `leaseClock` says what each of them hides. */
+export interface Moment { wall: number; steady: number }
+export const moment = (): Moment => ({ wall: Date.now(), steady: performance.now() })
+/** How long ago it was, by the clock that says longer. */
+export const since = (m: Moment): number => Math.max(Date.now() - m.wall, performance.now() - m.steady)
+
+/** #1626: how long a command waits to hear whether its device is still this process's, and how long after no answer it asks again. */
+const ANSWER_WITHIN_MS = 3_000
+const ASK_AGAIN_MS = 5_000
+
+/** What says that a device is this process's (`fiscal-presence.service.ts#watchDevice`). */
+export interface DeviceHeld {
+  /** Whether that is so old, by what is kept in memory, that another process may have the device by now. */
+  late(): boolean
+  /** Asks the database, and throws where it cannot be read. A yes makes it fresh, there and in memory. */
+  alone(): Promise<boolean>
+}
 
 /**
- * #1617: how old what a run holds is, read off the clock and never off the database. `stoodStill` is asked before each command
- * to a printer, and once true it stays true: another run may have the document by then, and another till the device.
+ * #1617: how old what a run holds is, read off the clock. While it is young nothing is asked, so an ordinary print reads no
+ * database for it.
  *
  * ⚠ By both clocks, and the older one counts. A sleeping PC stops the steady clock on Linux and not on Windows, and the wall
- * clock shows the sleep on both. A wall clock set back would hide a stall, and the steady one still shows it. Set forward, it
- * reads as a stall that never was: a receipt is not printed and somebody is told, which is the safe way round. What neither
+ * clock shows the sleep on both. A wall clock set back would hide a stall, and the steady one still shows it. What neither
  * shows is a virtual machine that was paused, until its clock is set right.
+ *
+ * ⚠ The clock alone does not say that it is lost. A database that was away lets no renewal land, and a clock set forward looks
+ * like a stall: nobody else had the device, and an ordinary receipt was cut. So where it is late, and only there, `stillOurs` is
+ * asked, once however many commands wait for it. Yes: the clock starts again, from before it was asked, and is looked at again,
+ * for its answer may have taken as long. No, or no answer: lost, and it stays lost whatever the database says later.
+ *
+ * #1626: and the `device`, whose row another process may take long before a lease lapses. It is the same look, asked earlier, and
+ * a no is a no. ⚠ But no answer is none: a database that is away for a minute lets no heartbeat land, and nobody else can take
+ * the device then either. So a command waits for it no longer than `ANSWER_WITHIN_MS`, and goes on while the lease is young. The
+ * question stays asked, and its no still counts when it comes.
  */
-export function leaseClock(maxMs = STOOD_STILL_MS) {
+export function leaseClock(stillOurs: () => Promise<boolean> = async () => false, maxMs = STOOD_STILL_MS, device?: DeviceHeld) {
   let from = moment()
   let lost = false
-  const age = () => { const now = moment(); return Math.max(now.wall - from.wall, now.steady - from.steady) }
-  const stoodStill = (): boolean => (lost ||= age() > maxMs)
+  let asking: Promise<void> | undefined
+  let askingDevice: Promise<void> | undefined
+  let goesOn = false
+  const age = () => since(from)
+  const late = () => lost || age() > maxMs || (!goesOn && !!device?.late())
+  const askDevice = async () => {
+    askingDevice ??= device!.alone().then(
+      (ours) => { if (!ours) lost = true; goesOn = false },
+      (e: any) => {
+        logger.warn({ error: e?.message }, 'Whether the fiscal device is still held here could not be read: the print goes on, as its lease is young')
+        goesOn = true
+        setTimeout(() => { goesOn = false }, ASK_AGAIN_MS).unref?.()
+      },
+    ).finally(() => { askingDevice = undefined })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([askingDevice, new Promise<void>(resolve => { timer = setTimeout(() => { goesOn = true; resolve() }, ANSWER_WITHIN_MS) })])
+    clearTimeout(timer)
+  }
+  const ask = async () => {
+    const sent = moment()
+    const ours = await stillOurs().catch((e: any) => {
+      logger.warn({ error: e?.message }, 'What a print holds could not be read: nothing more of it is sent')
+      return false
+    })
+    if (ours) from = sent
+    else lost = true
+  }
   return {
     age,
-    stoodStill,
+    late,
+    async stoodStill(): Promise<boolean> {
+      while (!lost && late()) await (age() > maxMs ? (asking ??= ask().finally(() => { asking = undefined })) : askDevice())
+      return lost
+    },
     /** Before a renewal is sent; what it answers is called once that renewal landed, and only then does it count, from when it was sent. */
     renewing() {
       const sent = moment()
-      return () => { if (!stoodStill()) from = sent }
+      return () => { if (!late()) from = sent }
     },
   }
+}
+
+/**
+ * What a lease alone does not say, asked where its clock is late. `stands`: what its document has to say besides the lease.
+ * `device`: whether nobody but this process has had it.
+ */
+export interface StillOurs { stands(): Record<string, unknown>; device: DeviceHeld }
+
+/**
+ * A lease renewed every `everyMs` for as long as the work under it runs. `mine`: every value this run may have left there, for a
+ * renewal whose answer was lost may have landed all the same. `which`: what a renewal asks of the lease that stands.
+ * One write at a time: a renewal beside the question would change the lease it asks about.
+ */
+function renewed(model: Model<any>, where: Record<string, unknown>, lease: Date | null, everyMs: number, which: (mine: Date[], age: number) => Record<string, unknown>, its?: StillOurs) {
+  const mine: Date[] = lease ? [lease] : []
+  let last: Promise<unknown> = Promise.resolve()
+  const inLine = <T>(step: () => Promise<T>): Promise<T> => {
+    const done = last.then(step)
+    last = done.catch(() => { /* the next one, or the lease lapses, which is the safe way round */ })
+    return done
+  }
+  const write = async (leaseUntil: Record<string, unknown>, also: Record<string, unknown> = {}): Promise<boolean> => {
+    const next = new Date(Date.now() + LEASE_MS)
+    mine.push(next)
+    return !!(await model.updateOne({ ...where, ...also, leaseUntil }, { $set: { leaseUntil: next } }).exec())?.matchedCount
+  }
+  /**
+   * ⚠ The document and the device, both. The document may still be this run's while another till has printed on the device, whose
+   * receipt is what is open there now. And the device may have been this process's all along while another run printed the document,
+   * or a person gave it up. A document that never had a lease is asked about and gets none.
+   */
+  const clock = leaseClock(its && (async () => await inLine(async () => {
+    if (await write({ $in: [...mine] }, its.stands())) return true
+    return !lease && !!await model.exists({ ...where, ...its.stands(), leaseUntil: null }).exec()
+  }) && await its.device.alone()), undefined, its?.device)
+  const renew = () => {
+    void inLine(async () => {
+      const landed = clock.renewing()
+      if (await write(which([...mine], clock.age()))) landed()
+    }).catch(() => { /* `inLine` goes on after it */ })
+  }
+  return { mine, clock, renew, timer: setInterval(renew, everyMs), last: () => last }
 }
 
 /**
@@ -160,26 +265,31 @@ export function leaseClock(maxMs = STOOD_STILL_MS) {
  * lapses under it: a lapsed lease reads as a dead request, and what finishes a dead request would
  * then finish a live one. A process that dies stops renewing, which is what a lease is for.
  * What stops it answers once the last renewal has landed: whoever gives the lease back after it is not overwritten (#1553).
- * Its `stoodStill` is what a printer is asked with (`leaseClock`, #1617). ⚠ Woken after its lease lapsed, it renews it only
- * while it stands lapsed: another run's is not this one's to renew.
+ * Its `held` is what a printer asks (`leaseClock`, #1617), and `its` what is asked for it then. ⚠ Woken after its lease lapsed,
+ * it renews it only while it stands lapsed: another run's is not this one's to renew.
  */
-export function keepLease(model: Model<any>, id: unknown, everyMs = LEASE_MS / 3): (() => Promise<unknown>) & { stoodStill: () => boolean } {
-  let last: Promise<unknown> = Promise.resolve()
-  const clock = leaseClock()
-  const renew = () => {
-    const landed = clock.renewing()
-    last = model.updateOne(
-      { _id: id, completedAt: { $exists: false }, leaseUntil: clock.age() < LEASE_MS ? { $exists: true } : { $lt: new Date() } },
-      { $set: { leaseUntil: new Date(Date.now() + LEASE_MS) } },
-    ).exec().then(landed).catch(() => { /* the next one, or the lease lapses, which is the safe way round */ })
-  }
-  renew()
-  const timer = setInterval(renew, everyMs)
-  timer.unref?.()
+export function keepLease(model: Model<any>, id: unknown, everyMs = LEASE_MS / 3, its?: StillOurs & { lease?: Date | null }): (() => Promise<unknown>) & { held: Held } {
+  const kept = renewed(model, { _id: id, completedAt: { $exists: false } }, its?.lease ?? null, everyMs, (_, age) => (age < LEASE_MS ? { $exists: true } : { $lt: new Date() }), its)
+  kept.renew()
+  kept.timer.unref?.()
   return Object.assign(() => {
-    clearInterval(timer)
-    return last
-  }, { stoodStill: clock.stoodStill })
+    clearInterval(kept.timer)
+    return kept.last()
+  }, { held: kept.clock })
+}
+
+/**
+ * The same of a lease the caller wrote itself, just now, which is its name: it renews no other's. What stops it answers every
+ * value it may stand at, for a filter that gives back this run's and no other's.
+ */
+export function holdLease(model: Model<any>, where: Record<string, unknown>, lease: Date, everyMs = LEASE_MS / 3, its?: StillOurs): (() => Promise<Date[]>) & { held: Held } {
+  const kept = renewed(model, where, lease, everyMs, mine => ({ $in: mine }), its)
+  kept.timer.unref?.()
+  return Object.assign(async () => {
+    clearInterval(kept.timer)
+    await kept.last()
+    return kept.mine
+  }, { held: kept.clock })
 }
 
 /** How long a duplicate waits for the request doing the work before answering 409. */

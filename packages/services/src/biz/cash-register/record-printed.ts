@@ -22,9 +22,10 @@ import { notOverSettled, sameAttempt } from './unsent-sale.js'
  * now, and should it die first, the next touch or the close finds it by that lapsing.
  *
  * ⚠ #1617: `doc` as `beginPrint` wrote it. A number another run's receipt stands printed with is never written over, and
- * neither is a document that was given up: this one's goes beside it, and a person is told (`besideIt`).
+ * neither is a document that was given up: this one's goes beside it, and a person is told (`besideIt`). `look`: what is said
+ * of one whose number could not be read (`stood-still.ts#numberLeft`).
  */
-export async function recordPrinted(doc: any, receiptNo: string | undefined): Promise<any> {
+export async function recordPrinted(doc: any, receiptNo: string | undefined, look?: string): Promise<any> {
   const known = receiptNo && receiptNo !== 'unknown' ? String(receiptNo) : undefined
   const now = new Date()
   const write = (where: Record<string, unknown>, also: Record<string, unknown> = {}) => Invoice.findOneAndUpdate(
@@ -33,8 +34,9 @@ export async function recordPrinted(doc: any, receiptNo: string | undefined): Pr
       $set: {
         'register.fiscal.state': 'printed', 'register.fiscal.printedAt': now, 'register.printedAt': now, ...also,
         ...(known ? { 'register.fiscal.receiptNo': known, 'register.fiscalReceiptNumber': known } : {}),
+        ...(look ? { 'register.receiptError': look } : {}),
       },
-      $unset: { 'register.fiscal.inDoubt': 1, 'register.fiscal.error': 1, 'register.receiptError': 1 },
+      $unset: { 'register.fiscal.inDoubt': 1, 'register.fiscal.error': 1, ...(look ? {} : { 'register.receiptError': 1 }) },
     },
     { new: true },
   ).lean().exec()
@@ -50,9 +52,9 @@ export async function recordPrinted(doc: any, receiptNo: string | undefined): Pr
   return printedByHand(stands) ? printedTwice(stands, known, now) : besideIt(stands, known, now)
 }
 
-/** Not over the receipt another run printed of the same document: its attempt is not this one's. What a person settled is `notOverSettled`'s. */
+/** Not over the receipt another run printed of the same document: its attempt is not this one's. */
 const notOverAnothers = (doc: any) => ({
-  $nor: [{ 'register.fiscal.state': 'printed', 'register.settled.printed': { $ne: true }, 'register.fiscal.attemptedAt': { $ne: doc.register?.fiscal?.attemptedAt ?? null } }],
+  $nor: [{ 'register.fiscal.state': 'printed', 'register.fiscal.attemptedAt': { $ne: doc.register?.fiscal?.attemptedAt ?? null } }],
 })
 
 /**

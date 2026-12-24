@@ -208,9 +208,37 @@ for (const [size, viewport] of [['desktop', { width: 1366, height: 850 }], ['pho
     const came = page.getByTestId('receipt-came-out')
     await expect(came).toContainText('излязъл бон с номер 1233, а записаният номер е 1234', { timeout: 15000 })
     await expect(came.getByRole('button')).toHaveCount(0)
+    // LGR printed the one on record itself, and the server takes no other number for it: the page does not ask for one.
+    await expect(came).not.toContainText('въведете номера')
+    await expect(page.getByTestId('receipt-correct-number')).toHaveCount(0)
     expect(s.sent).toEqual([])
     await wide(page)
     await shot(page, `by-hand-11-came-out-${size}`)
+  })
+
+  test(`and where a person typed the one on record, it can be corrected, and the page says so (${size}, in Bulgarian, #1617)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    await salePage(page, { state: 'printed', numberTyped: true, receiptNumber: '1234', cameOut: { receiptNumber: '1233', at: '2026-12-23T08:06:00.000Z' } }, () => ({ json: {} }))
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    await expect(page.getByTestId('receipt-came-out')).toContainText('Ако бонът е един, въведете номера му тук.', { timeout: 15000 })
+    await expect(page.getByTestId('receipt-correct-number')).toBeVisible()
+    await wide(page)
+  })
+
+  for (const kind of ['sale', 'storno']) test(`a ${kind} that printed and whose number LGR could not read: said, and asked for only where it can be given (${size}, in Bulgarian, #1617)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    await salePage(page, { state: 'printed', numberUnread: true, ...(kind === 'sale' ? { numberMissing: true } : {}) }, () => ({ json: {} }), kind)
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    const unread = page.getByTestId('receipt-number-unread')
+    await expect(unread).toContainText('LGR не можа да прочете номера му', { timeout: 15000 })
+    await expect(unread.getByText('Добавете номера тук.')).toHaveCount(kind === 'sale' ? 1 : 0)
+    await expect(page.getByTestId('receipt-correct-number')).toHaveCount(kind === 'sale' ? 1 : 0)
+    await wide(page)
+    await shot(page, `by-hand-12-unread-${kind}-${size}`)
   })
 
   test(`LGR's own receipt may have come out: a person is asked to look, and nothing is claimed (${size}, in Bulgarian)`, async ({ page }) => {

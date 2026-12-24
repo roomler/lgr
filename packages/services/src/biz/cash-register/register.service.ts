@@ -48,7 +48,8 @@ import type { RegisterPrinter } from './printer.js'
 import { receiptMoment, saleInDoubt, saleProgress } from './in-doubt.js'
 import { UNPROVED_STORNO_STATES } from './counting.js'
 import { provedNotPrinted } from './print-verdict.js'
-import { judgeLeft, leaveText } from './stood-still.js'
+import { asOneRun, attemptIs, turnBegun } from './held.js'
+import { judgeLeft, leaveText, numberLeft } from './stood-still.js'
 import { receiptMode, type ReceiptMode } from './receipt-mode.js'
 import { registerOpeningFloat } from './opening-float.js'
 import { budgetClaims, fitsBudget, printedByRate } from './refund-budget.js'
@@ -363,7 +364,7 @@ async function printOnce(printer: RegisterPrinter, doc: any, print: () => Promis
   } catch (e: any) {
     return afterFailedPrint(printer, begun, counterBefore, e)
   }
-  return recordPrinted(begun, receiptNo)
+  return recordPrinted(begun, ...await numberLeft(printer, begun, counterBefore, receiptNo))
 }
 
 /** What the device says now, as far as it can. */
@@ -423,16 +424,19 @@ async function afterFailedPrint(printer: RegisterPrinter, doc: any, before: numb
  * ⚠ One another run began meanwhile is left to it (`assertOurs`, against `doc` as it was read before the wait).
  */
 export async function inTurn(printer: RegisterPrinter, doc: any, step: (fresh: any) => Promise<any>): Promise<any> {
-  const stop = keepLease(Invoice, doc._id)
-  try {
-    return await printer.operation(async () => {
-      const fresh: any = assertOurs(doc, await Invoice.findById(doc._id).lean().exec())
-      if (!fresh || fresh.status === 'voided' || fresh.register?.fiscal?.state !== 'pending') return fresh ?? doc
-      return step(fresh)
-    }, { stoodStill: stop.stoodStill })
-  } finally {
-    await stop()
-  }
+  return asOneRun(printer.deviceNumber, doc, async (its) => {
+    const stop = keepLease(Invoice, doc._id, undefined, { ...its, lease: doc.leaseUntil })
+    try {
+      return await printer.operation(async () => {
+        const fresh: any = assertOurs(doc, await Invoice.findById(doc._id).lean().exec())
+        if (!fresh || fresh.status === 'voided' || fresh.register?.fiscal?.state !== 'pending') return fresh ?? doc
+        turnBegun(fresh.register.fiscal.attemptedAt)
+        return step(fresh)
+      }, { held: stop.held })
+    } finally {
+      await stop()
+    }
+  })
 }
 
 /** A device that never came free printed nothing. A resume could not ask it, so that one is unknown. An owed Z: `owed-z-sale.ts`. */
@@ -458,6 +462,7 @@ async function printInTurn(printer: RegisterPrinter, doc: any, step: (fresh: any
 export async function asFiscal(c: RegisterContext, printer: RegisterPrinter, doc: any, also: Record<string, unknown> = {}): Promise<any> {
   const operatorCode = c.user.operatorCode ?? doc.register?.operatorCode
   if (!operatorCode) throw new Error('This user has no operator code, and a fiscal receipt names its operator.')
+  if ('fiscal.attemptedAt' in also) attemptIs(null)
   return setRegister(doc._id, {
     isFiscal: true, 'fiscal.mode': 'fiscal', ...also,
     ...(doc.register?.unp ? {} : { unp: await generateUNP(c.orgId, printer.deviceNumber, operatorCode as string) }),

@@ -47,8 +47,8 @@ const LANDED: Record<string, (push: any, set: any) => boolean> = {
 }
 
 /**
- * While it stood still its clock went on: past any lease, which the test itself makes lapse. Only the steady clock, for the
- * wall clock is what this process shares with the test's.
+ * While it stood still its clock went on: past any lease, which the test itself makes lapse, or by what the test says. Only
+ * the steady clock, for the wall clock is what this process shares with the test's.
  */
 const STOOD_STILL_MS = 130_000
 let ahead = 0
@@ -88,7 +88,7 @@ const api = createApiApp()
 
 let device = ''
 process.on('message', async (m: any) => {
-  if (m.goOn) { if (!m.onTime) ahead += STOOD_STILL_MS; goOn?.(); return }
+  if (m.goOn) { if (!m.onTime) ahead += m.by ?? STOOD_STILL_MS; goOn?.(); return }
   if (m.device) {
     if (device) unregisterPrinter(device)
     device = m.device

@@ -17,7 +17,7 @@ import { Contact, FiscalDevice, Invoice, POSSession, StockMovement, User, Wareho
 import { localDayWindow, BULGARIAN_TIME_ZONE } from '../local-day.js'
 import { LEASE_MS } from '../hot-path-key.js'
 import { whyNotByHand } from './by-hand.js'
-import { moneyMissing, printedByHand, receiptNumberMissing, saleInDoubt } from './in-doubt.js'
+import { moneyMissing, numberUnread, printedByHand, receiptNumberMissing, saleInDoubt } from './in-doubt.js'
 import { sameReceipt } from './record-printed.js'
 import { neverSent } from './unsent-sale.js'
 import { atWork, withoutReceipt } from './print-later.js'
@@ -114,6 +114,8 @@ export interface JournalRow {
     numberTyped?: boolean
     /** A fiscal receipt that stands printed with no number from the device: a person can bring it off the slip. */
     numberMissing?: boolean
+    /** #1617: its number could not be read, and its page says so. A storno's too, which nobody can bring one. */
+    numberUnread?: boolean
     /** #1583: a person printed its receipt on the device by hand and said so: LGR did not print it. */
     byHand?: boolean
     /** #1608: LGR's own receipt came out after all, so two are on paper for this sale. Its number, where the device gave one. */
@@ -318,11 +320,12 @@ function fromDocument(doc: any, moved: Set<string>): JournalRow {
       ...(withoutReceipt(doc) && !atWork(doc) ? { notSent: true } : {}),
       ...(reg.settled?.receiptNumber ? { numberTyped: true } : {}),
       ...(receiptNumberMissing(doc) ? { numberMissing: true } : {}),
+      ...(numberUnread(doc) ? { numberUnread: true } : {}),
       ...(printedByHand(doc) ? { byHand: true } : {}),
       // The same number is the same slip: whoever typed it had LGR's own in hand.
       ...secondReceipt('alsoPrinted', reg.settled?.alsoPrinted, reg.settled?.receiptNumber),
       ...secondReceipt('mayHavePrinted', reg.settled?.mayHavePrinted, reg.settled?.receiptNumber),
-      ...secondReceipt('cameOut', reg.fiscal?.alsoPrinted, doc.status === 'voided' ? undefined : reg.fiscalReceiptNumber),
+      ...secondReceipt('cameOut', reg.fiscal?.alsoPrinted, reg.fiscalReceiptNumber),
       ...(whyNotByHand(doc) === null ? { failedReceipt: true } : {}),
     },
     stock: reg.stockError ? 'error' : moved.has(id) || reg.movementId ? 'moved' : 'none',

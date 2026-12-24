@@ -298,6 +298,7 @@ describe('the hub lets go of an organisation\'s bridges when it leaves (#1222)',
     const ws = await registered(t)
     try {
       const status = getPrinter(t.deviceId).getStatus()
+      await Bun.sleep(0) // It looks before it sends (#1617).
       const command = ws.last('fiscal:command')
       expect(command?.commandId).toBeTruthy()
       await homeState(t.orgId, 'freezing')
@@ -519,6 +520,7 @@ describe('the hub\'s tick through a move (#1222)', () => {
     const ws = await registered(t)
     try {
       const status = getPrinter(t.deviceId).getStatus()
+      await Bun.sleep(0) // It looks before it sends (#1617).
       const command = ws.last('fiscal:command')
       await homeState(t.orgId, 'freezing')
       await presenceTick()
@@ -538,6 +540,7 @@ describe('the hub\'s tick through a move (#1222)', () => {
 
       // Routed again, it is as any bridge: at the next move away with a command out, out of the routing at once.
       const next = getPrinter(t.deviceId).getStatus()
+      await Bun.sleep(0) // It looks before it sends (#1617).
       const second = ws.last('fiscal:command')
       expect(second?.commandId).not.toBe(command.commandId)
       await homeState(t.orgId, 'freezing')

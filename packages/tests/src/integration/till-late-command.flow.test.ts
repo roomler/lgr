@@ -116,10 +116,13 @@ describe('begun, and nothing of it sent (#1617)', () => {
     // Its session's close ends it: finished, and nothing of it was sent.
     await Invoice.updateOne({ _id }, { $set: { completedAt: new Date(), 'register.fiscal.state': 'failed', 'register.fiscal.error': 'x', 'register.receiptError': 'x' }, $unset: { leaseUntil: 1 } }).exec()
     await first.goOn()
-    const later = await other.stopped(`/cash-register/documents/${_id}/print-receipt`, {}, undefined, 'begun')
-    const sent = w.sim!.executed.length
-    await later.goOn()
-    expect(w.sim!.executed.length).toBe(sent)
+    // In its turn and before it has asked the device how it prints, and once it has begun: neither sends anything.
+    for (const place of ['failed-check', 'begun']) {
+      const later = await other.stopped(`/cash-register/documents/${_id}/print-receipt`, {}, undefined, place)
+      const sent = w.sim!.executed.length
+      await later.goOn()
+      expect([place, w.sim!.executed.length]).toEqual([place, sent])
+    }
     expect((await the(w, 'cash_sale')).register.fiscal).toMatchObject({ state: 'failed', error: expect.stringMatching(STOOD_STILL) })
   }, 90_000)
 })
@@ -299,6 +302,21 @@ describe('a receipt that came out, and a document that says otherwise (#1617)', 
       expect((await the(w, c.type)).register.fiscal.alsoPrinted).toBeUndefined()
     }, 90_000)
   }
+
+  it('one that gave no number, over what a person settled, and a second slip: nothing is said', async () => {
+    const { w, first } = await stoodStill('a sale', 'begun')
+    const begun = await the(w, 'cash_sale')
+    await first.goOn()
+    await Invoice.updateOne({ _id: begun._id }, { $set: { 'register.fiscal.state': 'printed', 'register.settled': { printed: true, receiptNumber: '55', at: new Date() }, 'register.fiscalReceiptNumber': '55' } }).exec()
+    await recordPrinted(begun, undefined)
+    expect((await the(w, 'cash_sale')).register.fiscal.alsoPrinted).toBeUndefined()
+    const slip = await stoodStill('a sale on a slip', 'begun')
+    const its = await the(slip.w, 'cash_sale')
+    await slip.c.press()
+    await slip.first.goOn()
+    await recordPrinted(its, undefined)
+    expect((await the(slip.w, 'cash_sale')).register.fiscal.alsoPrinted).toBeUndefined()
+  }, 90_000)
 
   for (const kind of ['a storno', 'a payment']) {
     it(`${kind} a person settled as not printed, and its run knows that it was: said on its page and on the trail`, async () => {

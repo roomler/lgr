@@ -10,6 +10,7 @@
  * Import-pure: types only.
  */
 
+import type { Held } from '../hot-path-key.js'
 import type { AbandonOutcome } from './print-verdict.js'
 
 /** A cash-register document as the service hands it to the device: the `Invoice` row. */
@@ -75,17 +76,17 @@ export interface RegisterPrinter {
   failed(): Promise<void>
   /** What its service cash adds up to since its last Z, where its driver can say (`opening-float.ts`). */
   readServiceCash?(): Promise<{ serviceIn: number }>
-  /** Service cash in. `accepted: false`: the device moved nothing. Throws when nobody knows. `stoodStill` as `operation` takes it. */
-  moveServiceCash?(amount: number, stoodStill?: () => boolean): Promise<{ accepted: boolean }>
+  /** Service cash in. `accepted: false`: the device moved nothing. Throws when nobody knows. `held` as `operation` takes it. */
+  moveServiceCash?(amount: number, held: Held): Promise<{ accepted: boolean }>
   /**
    * One fiscal operation from the first command to the last, so a graceful stop cannot split it (FR-20.23).
    * `waitMs`: how long the device's turn is waited for before `device_busy`; its own default otherwise.
-   * `stoodStill` (#1617): what the run holds says of its age (`leaseClock`). Asked before every command: once it is too old,
-   * each throws `RunStoodStillError` and nothing is sent.
+   * `held` (#1617): what the run holds (`leaseClock`), asked before every command: once it is lost, each throws
+   * `RunStoodStillError` and nothing is sent.
    */
-  operation<T>(fn: () => Promise<T>, opts?: { waitMs?: number; stoodStill?: () => boolean }): Promise<T>
-  /** Whether that has been answered yes in this operation: what is on the device now may be another run's. */
-  stoodStill?(): boolean
+  operation<T>(fn: () => Promise<T>, opts?: { waitMs?: number; held?: Held }): Promise<T>
+  /** Whether it is lost in this operation: what is on the device now may be another run's. */
+  stoodStill?(): Promise<boolean>
   /**
    * What is left to do then, with commands going out again. `alone`: nobody but this process has had the device since `since`,
    * so what is open on it is what this run opened. ⚠ Without it `run` reads the device and closes nothing.

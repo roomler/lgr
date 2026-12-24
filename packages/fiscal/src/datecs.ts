@@ -177,9 +177,9 @@ class DatecsTransport {
   async sendCommand(cmd: number, data: string = ''): Promise<string> {
     if (!this.socket) throw new Error('Not connected to fiscal device')
 
+    await assertNotStoodStill() // #1617
     this.seq = (this.seq + 1) % 0xFF
     const frame = buildFrame(this.seq, cmd, data)
-    assertNotStoodStill() // #1617
 
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('Fiscal device timeout')), 10000)
@@ -309,18 +309,18 @@ export class DatecsFiscalPrinter implements IFiscalPrinter {
     payment: { type: FiscalPaymentType; amount: number },
   ): Promise<FiscalStornoResult> {
     return stagedPrint(async (reached) => {
-      reached('refused')
+      await reached('refused')
       // A payment this driver cannot print is refused before the storno receipt is opened.
       paymentCode(PAYMENT_CODE, payment.type, DRIVER)
       // Nor is one with no number to cite: "undefined" or "unknown" was sent to the device as it stood.
       if (!/^\d+$/.test(String(originalReceiptNumber ?? ''))) throw new Error('This sale has no fiscal receipt number on record, so its storno has nothing to cite. Nothing was sent to the device.')
-      reached('opening')
+      await reached('opening')
       // Open storno receipt with reason and original receipt reference
       const dateStr = formatDatecsDate(originalDate)
       const reasonCode = STORNO_REASON_CODE[reason]
       const stornoData = `${operatorCode}\t${operatorCode}\t${unpNumber}\t${reasonCode}\t${originalReceiptNumber}\t${dateStr}\t${originalUNP}`
       await this.transport.sendCommand(CMD.OPEN_STORNO, stornoData)
-      reached('lines')
+      await reached('lines')
 
       // Print each storno line (negative quantities)
       for (const line of lines) {
@@ -328,9 +328,9 @@ export class DatecsFiscalPrinter implements IFiscalPrinter {
       }
 
       // Payment and close
-      reached('paying')
+      await reached('paying')
       await this.printPayment(payment.type, -payment.amount)
-      reached('closing')
+      await reached('closing')
       const data = await this.transport.sendCommand(CMD.CLOSE_RECEIPT)
       const parts = data.split(',')
 

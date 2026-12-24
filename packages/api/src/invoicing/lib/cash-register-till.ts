@@ -38,7 +38,7 @@ import { fiscalCapabilities, lineNameMaxOf, unsupportedReason } from 'fiscal/cap
 import { receiptMode } from 'services/biz/cash-register/receipt-mode'
 import { mapTaxRateToVatGroup } from 'fiscal/vat-groups'
 import { fiscalOperation } from 'fiscal/in-flight'
-import { assertNotStoodStill, deviceTurn, inDeviceTurn, lookingAnew, runStoodStill, whileHeld } from 'fiscal/device-turn'
+import { deviceTurn, inDeviceTurn, lookingAnew, runStoodStill, whileHeld } from 'fiscal/device-turn'
 // FR-9.12: a Z a session's close owes its device goes first in each turn on it (installed on import).
 import { printOwedZOfDevice, readZEvidence, type ZEvidence } from './owed-z.js'
 import { printerForOperation } from 'fiscal/bridge-hold'
@@ -150,7 +150,6 @@ export function tillPrinter(orgId: string, fiscal: NonNullable<FiscalCtx>, user:
     async fiscalized() {
       const status = await p.getStatus()
       // A driver reports a read that failed as `connected: false`, which says nothing about the device.
-      if (status.connected === false) assertNotStoodStill() // Nothing was asked of it (#1617).
       if (status.connected === false) throw new Error(status.errors?.[0] || 'The device did not answer.')
       return status.fiscalized
     },
@@ -166,16 +165,16 @@ export function tillPrinter(orgId: string, fiscal: NonNullable<FiscalCtx>, user:
       const lines: any[] = linesOnDevice(doc, documentText(doc, fiscal.lineNameMax), { texts: fiscal.printsFiscalText })
       return stagedPrint(async (reached) => {
         await p.openFiscalReceipt(operatorCode, operatorName, doc.register?.unp)
-        reached('lines')
+        await reached('lines')
         for (const line of lines) {
           const taxRate = line.taxRate ?? 0
           await p.printSaleLine(line.description, line.quantity, fiscalUnitPrice(line.unitPrice, taxRate), mapTaxRateToVatGroup(taxRate), line.discount || undefined, taxRate, line.note)
         }
         // FR-23: the invoice a whole payment is for, under its lines. Only ever on a device that can.
         if (doc.register?.receiptText) await p.printFiscalText?.(doc.register.receiptText)
-        reached('paying')
+        await reached('paying')
         for (const payment of payments) await p.printPayment(payment.type, payment.amount)
-        reached('closing')
+        await reached('closing')
         const { fiscalReceiptNumber } = await p.closeFiscalReceipt()
         return fiscalReceiptNumber
       })
@@ -239,7 +238,7 @@ export function tillPrinter(orgId: string, fiscal: NonNullable<FiscalCtx>, user:
     },
     async failed() {
       // #1617: it was this run that stood still, and a device marked in error refuses every sale.
-      if (runStoodStill()) return
+      if (await runStoodStill()) return
       await r.fiscalDevices.update(fiscal.deviceId, { status: 'error' } as any)
     },
     // Counted from the moment it is asked for, so a graceful stop waits for one still in the queue.
@@ -255,14 +254,15 @@ export function tillPrinter(orgId: string, fiscal: NonNullable<FiscalCtx>, user:
     },
     stoodStill: runStoodStill,
     async afterStandingStill(since, run) {
-      const alone = await heldAllAlong({ orgId, deviceNumber: fiscal.deviceNumber }, since).catch((e: any) => {
+      const stillOurs = () => heldAllAlong({ orgId, deviceNumber: fiscal.deviceNumber }, since)
+      const alone = await stillOurs().catch((e: any) => {
         logger.warn({ deviceNumber: fiscal.deviceNumber, error: e?.message }, 'Who held the fiscal device meanwhile could not be read: nothing on it is closed')
         return false
       })
-      return lookingAnew(() => run(alone))
+      return lookingAnew(alone ? stillOurs : undefined, () => run(alone))
     },
     readServiceCash: p.readServiceCash && (() => p.readServiceCash!()),
-    moveServiceCash: p.moveServiceCash && ((amount, stoodStill = () => false) => whileHeld(stoodStill, () => p.moveServiceCash!(amount))),
+    moveServiceCash: p.moveServiceCash && ((amount, held) => whileHeld(held, () => p.moveServiceCash!(amount))),
   }
 }
 
@@ -273,7 +273,7 @@ const FLOAT_TURN_WAIT_MS = 5_000
 const floatPrinterOf = (p: IFiscalPrinter, deviceNumber: string): FloatPrinter => ({
   deviceNumber,
   readServiceCash: p.readServiceCash && (() => p.readServiceCash!()),
-  moveServiceCash: p.moveServiceCash && ((amount, stoodStill = () => false) => whileHeld(stoodStill, () => p.moveServiceCash!(amount))),
+  moveServiceCash: p.moveServiceCash && ((amount, held) => whileHeld(held, () => p.moveServiceCash!(amount))),
 })
 
 /** Whether a session opening with `openingBalance` owes it to a device: one stands in its warehouse that can take it (#473). */

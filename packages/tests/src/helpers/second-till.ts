@@ -74,8 +74,8 @@ export async function secondTill() {
       open.catch(() => {})
       const first = await Promise.race([next<string>('stopped').then(at => ({ at })), answer.then(a => ({ a }))])
       if (!('at' in first)) throw new Error(`it never came to "${stop}": ${JSON.stringify(first.a)}`)
-      // `onTime`: it was held up only, and what it holds is still its own.
-      return { goOn: (opts: { onTime?: boolean } = {}) => { child.send({ goOn: true, ...opts }); return answer } }
+      // `onTime`: it was held up only, and what it holds is still its own. `by`: how long it stood, by its own clock.
+      return { goOn: (opts: { onTime?: boolean; by?: number } = {}) => { child.send({ goOn: true, ...opts }); return answer } }
     },
     async stop() {
       wire.stop(true)

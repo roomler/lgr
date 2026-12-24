@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
 import { AuditLog, DesktopRollout, FiscalDevice, Invoice, POSSession, User } from 'db/models'
 import { registerPrinter } from 'fiscal/fiscal-device.service'
 import { EltradeFiscalPrinter } from 'fiscal/eltrade'
-import { holdPrint } from 'services/biz/cash-register/print-later'
+import { holdLease } from 'services/biz/hot-path-key'
 import { NOTHING_SENT } from 'services/biz/cash-register/unsent-sale'
 import { createApiApp } from '../../../api/src/api.js'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
@@ -164,14 +164,14 @@ describe('two runs of a later print (#1553)', () => {
     const where = { _id: id, orgId: w.oid }
     const lease = new Date(Date.now() + 50)
     await set(id, { leaseUntil: lease })
-    const stop = holdPrint(where, lease, 20)
+    const stop = holdLease(Invoice, where, lease, 20)
     const kept = async () => new Date((await read(id)).leaseUntil).getTime()
     await until(async () => (await kept()) > Date.now() + 60_000, 'its renewal')
     const others = new Date(Date.now() + 5_000)
     await set(id, { leaseUntil: others })
     await new Promise(r => setTimeout(r, 120))
     expect(await kept()).toBe(others.getTime())
-    expect((await stop()).getTime()).not.toBe(others.getTime())
+    expect((await stop()).map(Number)).not.toContain(others.getTime())
   }, 60_000)
 
   it('a sale given up and reversed while its print stood still is not printed when it wakes', async () => {
