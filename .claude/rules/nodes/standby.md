@@ -11,6 +11,7 @@ paths:
   - "packages/fiscal/src/device-turn.ts"
   - "packages/tests/src/integration/{standby-start,migrations-standby,fiscal-server-held,declared-indexes}.flow.test.ts"
   - "packages/tests/src/unit/migration-kinds.test.ts"
+  - "packages/tests/src/two-real/**"
 ---
 
 # Rules and traps: Nodes: masters, the supervisor, the mirror, desktops: An API that stands by
@@ -135,9 +136,10 @@ Nothing asks for it yet: `Supervisor::stand_by` and `Supervisor::hand_over` (`ha
   or late ask is no empty answer.
 - ⚠ **The API before is stopped in a handover by `POST /stop?onlyIfIdle=1`**, whose look and stop stand in one turn of its loop
   (`control-socket.ts`): an `await` put between them lets a print begin that the stop's short grace would cut.
-- ⚠ **The 5 s are a handover's grace only until fiscal work is seen**, and an answer of `/fiscal` that does not come or does not say
-  counts as seen (`child.rs#StopGrace::in_a_handover`): a receipt cut in two is worse than a shop that waits. So does the end of a
-  new API that was told to serve.
+- ⚠ **The 5 s are a handover's grace only until fiscal work is seen** (`child.rs#StopGrace::in_a_handover`): from then on the API's
+  own, as at any stop. A receipt cut in two is worse than a shop that waits. An answer of `/fiscal` that does not come or does not
+  say gives the API's own grace once, 40 s for the whole stop, the wait after the signal with it: an API that hangs never says, and
+  only one that said "fiscal" is waited for longer. The end of a new API that was told to serve goes by the same.
 - ⚠ **How a handover ended is judged by who serves** (`serving.rs`, the status's `apiVersion`), never by an answer that was lost. A
   stop of the server never cuts a switch that has begun (`handover.rs#stops`).
 - ⚠ **A phase added to a move goes into `moves-in-work.ts`**, in one of its two lists: one in neither would let a handover stop the
@@ -168,7 +170,8 @@ Nothing asks for it yet: `Supervisor::stand_by` and `Supervisor::hand_over` (`ha
   what it was told: `Plan::spec` refuses a home whose version cannot be read, which would tell it the supervisor's own.
 - ⚠ **A version is started as a standby only when its `HOME.json` says `apiKnowsStandby: true`** (`Plan::prepare`): one
   that knows none builds its indexes and migrates before anything can be asked of it. No release says it yet
-  (`scripts/assemble-server-home.ts` writes false): the release whose server hands over does.
+  (`scripts/assemble-server-home.ts` writes false): the release whose server hands over does. Never true without
+  `packages/tests/src/two-real` green, two real APIs under the real supervisor (`LGR_TWO_REAL=1`).
 - ⚠ **What is kept of a standby that serves is `Taken::spec_to_keep`**, asked once the switch is recorded, never the spec
   it was started by: its `LGR_API_MODE=standby` would bring the only API back from its first crash as a standby.
 - ⚠ **`steps` is said only while a marked step runs** (`migrations/runner.ts#RunOptions.markedStep`): never while the
