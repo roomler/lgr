@@ -181,8 +181,7 @@ export async function settleCameOut(c: RegisterContext, doc: any, answer: CameOu
   const its = cameOutOf(doc)
   if (!its) return null
   const heard = (now: any) => {
-    const said = cameOutOf(now)
-    if (said?.said?.answer !== answer || +said.at !== +its.at) throw new RegisterRefusal(409, { ...CAME_OUT_ANSWERED })
+    if (cameOutOf(now)?.said?.answer !== answer) throw new RegisterRefusal(409, { ...CAME_OUT_ANSWERED })
     return now
   }
   if (its.said) return heard(doc)

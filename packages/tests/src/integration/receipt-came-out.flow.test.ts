@@ -119,6 +119,14 @@ describe('what the door asks of whoever says it (#1617)', () => {
     expect((await say(w, id, 'none')).status).toBe(200)
   }, 60_000)
 
+  it('answered before: whoever says it from an older page hears so, whatever the device is doing', async () => {
+    const { w, id } = await cameOut('a sale')
+    expect((await say(w, id, 'reversed')).status).toBe(200)
+    w.sim!.receipt = { voided: false } as any
+    expect((await say(w, id, 'reversed')).status).toBe(200)
+    expect((await say(w, id, 'none')).json.code).toBe('came_out_answered')
+  }, 60_000)
+
   it('a document nobody asks it of, one whose number was corrected to it since, a word that is none, and who may not settle', async () => {
     const w = await tillWorld(app)
     const plain = String((await KINDS['a sale'](w))._id)
