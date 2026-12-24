@@ -642,6 +642,8 @@ pub fn api_spec_managed(paths: &Paths, mongo_uri: Option<&str>, front: Option<&c
                 ("LGR_FRONT_SECRET".to_string(), f.secret.clone()),
                 ("LGR_FRONT_HOSTS".to_string(), f.hosts.join(",")),
                 ("LGR_CONTROL_SOCKET".to_string(), f.socket.to_string_lossy().into_owned()),
+                // FR-20.127: a name of its own, drawn at each start (`instance.rs`).
+                (crate::instance::INSTANCE_ENV.to_string(), String::new()),
                 // FR-20.53: no direct internet call. Out through the egress proxy, which applies the
                 // machine's proxy rules; loopback stays direct.
                 ("HTTPS_PROXY".to_string(), crate::egress::proxy_url(f.egress_port, &f.egress_secret)),
@@ -1158,6 +1160,7 @@ mod tests {
         let bare = api_spec(&paths, None, None).unwrap();
         assert_eq!(bare.stop, crate::child::Stop::Signal);
         assert!(!bare.env.contains_key("HTTPS_PROXY"));
+        assert!(!bare.env.contains_key(crate::instance::INSTANCE_ENV));
         assert_eq!(bare.env["PORT"], "4100");
     }
 

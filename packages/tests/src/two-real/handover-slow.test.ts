@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { Shop } from './handover-shop'
-import { BEFORE, NEXT, until, type Asked } from './supervised'
+import { BEFORE, NEXT, type Asked } from './supervised'
 
 /**
  * B52 (FR-20.127): a handover between two real APIs whose database takes no write for a while. The API before cannot give
@@ -49,6 +49,19 @@ describe.skipIf(!enabled)('B52: a handover whose new API is slow to serve (FR-20
     await shop.everySaleOnce()
   }, 180_000)
 
+  test('it exits after it was told to serve: the version before serves again, with every job', async () => {
+    const { standby, asked, goesOn } = await handsOverOnAHeldDatabase()
+    process.kill(standby, 'SIGKILL')
+    const off = await asked.finally(goesOn)
+    expect(off).toMatchObject({ ok: false, fault: 'attempt', kind: 'exit' })
+    const at = Date.now()
+    first = await shop.servesAndPrints(BEFORE)
+    console.log(`B52 exit after the word: it sold ${Date.now() - at} ms after (${off.reason})`)
+    await shop.jobsAreTakenBy(first)
+    server.state({ current: BEFORE, attempting: false })
+    await shop.everySaleOnce()
+  }, 180_000)
+
   test('its word comes near the 30 s: it serves, sells and prints', async () => {
     const { standby, asked, goesOn } = await handsOverOnAHeldDatabase()
     const told = Date.now()
@@ -60,6 +73,6 @@ describe.skipIf(!enabled)('B52: a handover whose new API is slow to serve (FR-20
     expect(await shop.servesAndPrints(NEXT)).toBe(standby)
     await shop.everySaleOnce()
     console.log(`B52 late: it sold ${Date.now() - told} ms after the word`)
-    await until('its first job to run', async () => (await server.status()).api.schedulers.some((j: any) => j.runs > 0), 30_000, 500)
+    await shop.jobsAreTakenBy(standby)
   }, 180_000)
 })

@@ -22,7 +22,7 @@ import { saleNumberMissing } from 'services/biz/cash-register/by-hand'
 import { RECEIPT_DEVICE_AWAY, auditStoppedSettlement } from 'services/biz/cash-register/settle.service'
 import type { RegisterPrinter } from 'services/biz/cash-register/printer'
 import { clientKeyIs, takeLease } from 'services/biz/hot-path-key'
-import { POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
+import { isOurs, livePresence } from 'services/biz/fiscal-presence.service'
 import {
   RegisterRefusal, SESSION_CLOSING, claimForStorno, markStornoWritten, finishInterruptedStorno, finishSale, insertRegisterDocument, invoicedRefusal, newDocumentId, originOf, printedAsText, printedFiscally,
   releaseOrphanClaims, releaseStornoClaim, runStornoSteps, settleKeyedDocument, stornoClaimed, stornoDocument, stornoInDoubtRefusal, stornoRefusal,
@@ -503,7 +503,7 @@ export async function settleDevice(orgId: string, user: RegisterUser, doc: any):
   // ⚠ FR-24.52: held elsewhere is never "not here". The route hops to the holder first, so this is a
   // request no hop reached. A row naming this process, with nothing connected, is a bridge that just went.
   const row = await livePresence({ orgId, deviceNumber: String(deviceNumber) })
-  if (row && row.podId !== POD_ID) {
+  if (row && !isOurs(row)) {
     throw new RegisterRefusal(503, { code: 'fiscal_holder_unreachable', message: `Fiscal device "${device.name}" is connected to another server process. Nothing was done; try again.` })
   }
   throw new RegisterRefusal(409, { ...RECEIPT_DEVICE_AWAY })

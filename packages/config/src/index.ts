@@ -236,6 +236,11 @@ const DESKTOP_TOKEN_DEV_FALLBACK = 'lgr-dev-desktop-token-secret'
 /** ⚠ Distinct from both, for the same reason. */
 const NODE_TOKEN_DEV_FALLBACK = 'lgr-dev-node-token-secret'
 
+/** FR-20.127: the names a supervisor draws for the processes of its API, by commas, 32 hexadecimal digits each. Anything else is none. */
+export function instanceNames(raw: string | null | undefined): string[] {
+  return (raw || '').split(',').map(n => n.trim()).filter(n => /^[0-9a-f]{32}$/.test(n))
+}
+
 /**
  * FR-20.16 — the supervisor's per-boot front secret. Unset means no supervisor stands in front of
  * this API (global, a developer's machine, the tests), and the front checks are off.
@@ -388,6 +393,12 @@ export const config = {
     hosts: (process.env.LGR_FRONT_HOSTS || '').split(',').map(h => h.trim().toLowerCase()).filter(Boolean),
     /** The control socket (AF_UNIX): status and stop, never a TCP port (FR-20.16). */
     controlSocket: (process.env.LGR_CONTROL_SOCKET || '').trim() || undefined,
+    /**
+     * FR-20.127: this process's own name, and those of the APIs before it that the supervisor knows are gone
+     * (`packages/server/src/instance.rs`, `services/scheduler/dead-holders.ts`).
+     */
+    instance: instanceNames(process.env.LGR_API_INSTANCE)[0],
+    gone: instanceNames(process.env.LGR_API_GONE),
     /**
      * FR-20.29 — the LAN ingress, when the supervisor has opened one: the address a pairing code
      * names (`https://192.168.1.10:4443`), and the fingerprint of the master's own CA

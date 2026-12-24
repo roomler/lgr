@@ -20,6 +20,7 @@
  */
 import { chmodSync, mkdirSync, rmSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { instanceNames } from 'config'
 import { countWork } from 'services/background/work-in-flight'
 import type { AtWork } from './at-work.js'
 import { FRONT_HEADER, secretMatches } from './front-guard.js'
@@ -74,9 +75,9 @@ export interface ControlHandlers {
   migrations?: { release: () => Promise<Record<string, unknown>> }
   /**
    * B51 step 3: the supervisor's word to an API that stands by to serve (`front/standby.ts#serve`), in the handover's
-   * hold. Answers once it serves (`serving: true`, the word), or why it does not (500: it stays a standby).
+   * hold, with the names of the APIs it knows are gone (`?gone=`, FR-20.127). Answers once it serves (`serving: true`, the word), or why it does not (500: it stays a standby).
    */
-  serve?: () => Promise<{ serving: boolean } & Record<string, unknown>>
+  serve?: (gone: string[]) => Promise<{ serving: boolean } & Record<string, unknown>>
 }
 
 export interface ReplicationHandlers {
@@ -128,7 +129,7 @@ export function startControlSocket(path: string, secret: string, handlers: Contr
     if (request.method === 'GET' && pathname === '/status') return json(200, await handlers.status())
     if (request.method === 'GET' && pathname === '/setup' && handlers.setup) return json(200, await handlers.setup())
     if (request.method === 'POST' && pathname === '/serve' && handlers.serve) {
-      const answer = await handlers.serve()
+      const answer = await handlers.serve(instanceNames(asked.get('gone')))
       return json(answer.serving ? 200 : 500, answer)
     }
     if (request.method === 'POST' && pathname === '/migrations/release' && handlers.migrations) return json(200, await handlers.migrations.release())

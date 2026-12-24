@@ -4,7 +4,7 @@ import { deviceTurnTaken } from 'fiscal/device-turn'
 import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { fiscalForwarding } from 'fiscal/fiscal-route'
 import { receiptLeftOpen } from 'fiscal/receipt-left'
-import { POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
+import { isOurs, livePresence } from 'services/biz/fiscal-presence.service'
 import { noteHubAnswering, tillSells, type TillSells } from 'services/biz/desktop/till-sells.service'
 
 /**
@@ -44,7 +44,7 @@ export async function receiptOpenOn(orgId: string, deviceId: string, signal?: Ab
   const self = forwarding?.self?.() ?? null
   // Held here, by an earlier run of this process at this address, or by nobody: this process's own count, which
   // also sees a document waiting here for a bridge that has just dropped.
-  if (!row || row.podId === POD_ID || (!!self && row.podAddr === self)) return receiptOpenHere(deviceId)
+  if (!row || isOurs(row, self)) return receiptOpenHere(deviceId)
   if (!forwarding || !row.podAddr) return null
   const deadline = signal ? AbortSignal.any([AbortSignal.timeout(ASK_MS), signal]) : AbortSignal.timeout(ASK_MS)
   const question = new Request(`${row.podAddr}${RECEIPT_OPEN_PATH}/${encodeURIComponent(deviceId)}`, { signal: deadline })

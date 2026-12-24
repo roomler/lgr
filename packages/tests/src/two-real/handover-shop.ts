@@ -159,6 +159,16 @@ export class Shop {
     await until(`the handover to be at ${state}`, async () => (await this.server.status()).handover?.state === state, 60_000, 20)
   }
 
+  /** Every job is one's that runs, soon after its start: none waits for the lease of a process that is gone (`dead-holders.ts`). */
+  async jobsAreTakenBy(pid: number): Promise<void> {
+    const at = Date.now()
+    const taken = await until(`the jobs to be ${pid}'s`, async () => { const l = await this.leases(); return Object.values(l).every(x => x.pid === pid) && l }, 15_000)
+    expect(Object.keys(taken).length).toBeGreaterThan(5)
+    const { schedulers } = (await this.server.status()).api
+    console.log(`B52 leases: all ${Object.keys(taken).length} taken, seen ${Date.now() - at} ms after its first sale`)
+    expect(schedulers.filter((j: any) => j.skippedLease > 0)).toEqual([])
+  }
+
   /** The shop's clients, all at once, until `stop`: a page every 50 ms, a new customer every 200, sales one after another. */
   work(o: { sells?: boolean } = {}) {
     const [asked, saved, sold]: Answer[][] = [[], [], []]

@@ -52,8 +52,10 @@ describe.skipIf(!enabled)('B52: a handover that is called off gives the shop bac
     const off = await server.ask({ do: 'handOver' })
     goesOn()
     shop.till.sim.beforeCommand = null
-    // The sale's own request, which the ingress still counts: asked before the API's account of its work.
-    expect(off).toMatchObject({ fault: 'attempt', held: [{ what: 'request' }] })
+    // The receipt first, though the ingress counts its sale as a request.
+    expect(off).toMatchObject({ fault: 'attempt', kind: null })
+    expect(off.held![0]!.what).toBe('fiscal')
+    expect((await server.status()).handover.held[0].what).toBe('fiscal')
     expect(await sale).toMatchObject({ status: 200 })
     await before(off, standby, false)
     const { longest, refused } = await work.stop()

@@ -37,6 +37,11 @@ function hookWarmup(): void {
   mongoose.connection.on('reconnected', () => { void warmupSchemas() })
 }
 
+/** FR-20.127: every connection of a master's API carries the API's name (`services/scheduler/dead-holders.ts`). */
+const APP_NAME = 'lgr-api#'
+export const appNameOf = (instance: string) => APP_NAME + instance
+export const instanceOfAppName = (name: unknown): string | undefined => (typeof name === 'string' && name.startsWith(APP_NAME) ? name.slice(APP_NAME.length) : undefined)
+
 /**
  * `readOnly`: registering a model builds its indexes and its collection, unless told not to. B51: an API that stands
  * by beside the one that serves connects so (`api/src/front/standby.ts`): it builds no index, not even a plain one,
@@ -45,7 +50,10 @@ function hookWarmup(): void {
 export async function connectDB(opts: { readOnly?: boolean } = {}): Promise<typeof mongoose> {
   if (isConnected) return mongoose
   hookWarmup()
-  const conn = await mongoose.connect(config.mongodb.uri, opts.readOnly ? { autoIndex: false, autoCreate: false } : {})
+  const conn = await mongoose.connect(config.mongodb.uri, {
+    ...(opts.readOnly ? { autoIndex: false, autoCreate: false } : {}),
+    ...(config.front.instance ? { appName: appNameOf(config.front.instance) } : {}),
+  })
   isConnected = true
   return conn
 }

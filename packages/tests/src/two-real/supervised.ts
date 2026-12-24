@@ -156,7 +156,7 @@ export class Supervised {
   }
 
   /** Asks the supervisor's driver, and waits for its answer. */
-  async ask(what: { do: 'standBy'; version: string } | { do: 'handOver' }, ms = 120_000): Promise<Asked> {
+  async ask(what: { do: 'standBy'; version: string } | { do: 'handOver'; waits?: number }, ms = 120_000): Promise<Asked> {
     const [ask, answer] = [join(this.data, 'two-real.ask'), join(this.data, 'two-real.answer')]
     rmSync(answer, { force: true })
     writeFileSync(`${ask}.t`, JSON.stringify(what))

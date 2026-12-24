@@ -79,6 +79,7 @@ impl std::fmt::Debug for Stop {
 /// A running child and what is needed to take it down whole.
 pub struct Running {
     pub child: Child,
+    named: Option<crate::instance::Named>,
     #[cfg(windows)]
     job: job::Job,
 }
@@ -281,6 +282,10 @@ pub fn spawn(spec: &ChildSpec) -> std::io::Result<Running> {
         .envs(&spec.env)
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
+    let named = crate::instance::Named::of(&spec.env);
+    if let Some(named) = &named {
+        cmd.envs(named.env());
+    }
     if let Some(path) = &spec.log {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -311,10 +316,10 @@ pub fn spawn(spec: &ChildSpec) -> std::io::Result<Running> {
         if let Some(pid) = child.id() {
             job.assign(pid)?;
         }
-        Ok(Running { child, job })
+        Ok(Running { child, named, job })
     }
     #[cfg(unix)]
-    Ok(Running { child })
+    Ok(Running { child, named })
 }
 
 /// B52: the ask of a stop that is refused, with a 409 and what is at work, when anything is: judged and begun in one turn of
@@ -331,7 +336,21 @@ pub enum IfIdle {
     Unknown,
 }
 
+/// Whoever held it, and however it ended: its exit was read, so it is gone, or nothing is said of it.
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let (Some(named), Ok(Some(_))) = (&self.named, self.child.try_wait()) {
+            named.is_gone();
+        }
+    }
+}
+
 impl Running {
+    #[cfg(test)]
+    pub fn name(&self) -> Option<&str> {
+        self.named.as_ref().map(crate::instance::Named::as_str)
+    }
+
     /// B52: ask it to stop only if nothing is at work.
     pub async fn stop_if_idle(&self, how: &Stop) -> IfIdle {
         let Stop::Control { socket, secret, .. } = how else { return IfIdle::Unknown };

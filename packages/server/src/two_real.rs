@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::config::Paths;
-use crate::handover::{CalledOff, Limits};
+use crate::handover::{CalledOff, Limits, Switched};
 use crate::standby::{Plan, StepsFor};
 use crate::supervisor::Supervisor;
 
@@ -24,7 +24,8 @@ compile_error!("the feature `two-real` lets a file on the disk ask for a handove
 #[serde(tag = "do", rename_all = "camelCase")]
 enum Ask {
     StandBy { version: String },
-    HandOver,
+    /// `waits`: so many ms between the word of the new API and the switch, for a test to end something in it.
+    HandOver { waits: Option<u64> },
 }
 
 pub async fn run(sup: Arc<Supervisor>, data: PathBuf, mongo_uri: Option<String>) {
@@ -35,7 +36,10 @@ pub async fn run(sup: Arc<Supervisor>, data: PathBuf, mongo_uri: Option<String>)
         let _ = std::fs::remove_file(&ask);
         let done = match serde_json::from_str(&text) {
             Ok(Ask::StandBy { version }) => stand_by(&sup, &data, mongo_uri.clone(), version).await,
-            Ok(Ask::HandOver) => sup.hand_over(Limits::default()).await,
+            Ok(Ask::HandOver { waits }) => {
+                let switched = waits.map_or(Switched::GoesOn, |ms| Switched::WaitsBefore(Duration::from_millis(ms)));
+                sup.hand_over(Limits { switched, ..Limits::default() }).await
+            }
             Err(e) => Err(CalledOff::attempt(format!("not an ask: {e}"))),
         };
         // Renamed over, so it is never read half written.
