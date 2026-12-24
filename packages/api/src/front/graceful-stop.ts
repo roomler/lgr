@@ -155,6 +155,9 @@ async function run(reason: string, deps: StopDeps): Promise<void> {
     logger.warn({ error: e?.message }, 'Stopping the HTTP listener failed')
   }
   haltSchedulers()
+  // FR-20.127: a turn of the loop, for the answer to the control socket's ask that began this stop in its own turn
+  // (`control-socket.ts`, `onlyIfIdle`): a stop with nothing to wait for closes that socket before the answer is out.
+  await sleep(0)
   await giveLeasesBack()
 
   // B44 (the fresh review of #1370, F7): counted from the stop's start, the leases' 2 s inside it.

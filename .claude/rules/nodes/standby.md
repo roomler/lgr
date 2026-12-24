@@ -125,7 +125,25 @@ Known limits (the review of steps 3 and 4):
 
 ## The supervisor's side of a standby (B52, `packages/server/src/standby.rs`)
 
-Nothing calls it yet: `Supervisor::start_standby` is for the handover that B52's later steps build.
+Nothing asks for it yet: `Supervisor::stand_by` and `Supervisor::hand_over` (`handover.rs`) are for the helper (B53).
+
+- ⚠ **What starts the API before again is a value, `Halted`, and it goes with the new API's process** (`Taken::hold_back`): let go
+  before that process is gone, two serve; kept past it, nobody does. Never hand it on another way, nor forget it.
+- ⚠ **The hold ends by `handover.rs#Hold`'s drop**, never by a call on the good way alone: a way out that forgets it holds every
+  till's request to its ten seconds, for good.
+- ⚠ **A drain ends on two empty answers in a row**, each asked anew, with the ingresses' count at zero and `paused` true. A failed
+  or late ask is no empty answer.
+- ⚠ **The API before is stopped in a handover by `POST /stop?onlyIfIdle=1`**, whose look and stop stand in one turn of its loop
+  (`control-socket.ts`): an `await` put between them lets a print begin that the stop's short grace would cut.
+- ⚠ **The 5 s are a handover's grace only until fiscal work is seen**, and an answer of `/fiscal` that does not come or does not say
+  counts as seen (`child.rs#StopGrace::in_a_handover`): a receipt cut in two is worse than a shop that waits. So does the end of a
+  new API that was told to serve.
+- ⚠ **How a handover ended is judged by who serves** (`serving.rs`, the status's `apiVersion`), never by an answer that was lost. A
+  stop of the server never cuts a switch that has begun (`handover.rs#stops`).
+- ⚠ **A phase added to a move goes into `moves-in-work.ts`**, in one of its two lists: one in neither would let a handover stop the
+  API in the middle of a copy, which is a move failed for good.
+- ⚠ **The update state is the helper's to write**: the handover reads the attempt's mark, which stands until the helper has moved
+  the pointer.
 
 - ⚠ **Which API serves has one owner, `serving.rs#Serving`, read at each use**: its version, its front, whether its
   start held the contract steps. Keep no copy of its port, socket, secret or version past one use, and never judge an API

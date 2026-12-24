@@ -12,9 +12,8 @@
 //! **Whose fault it is that there is none** ([`Fault`]): in doubt the attempt's, never the version's, so a port taken
 //! or a database away for a minute puts no good version on the failed list.
 //!
-//! ⚠ Nothing calls it yet: the supervisor's handover (B52's later steps) will. Until then every update, switch and start
-//! is as it was.
-#![allow(dead_code)]
+//! It is handed over to by `handover.rs`. ⚠ Nothing asks for either yet (the helper will, B53): every update, switch and
+//! start is as it was.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -26,6 +25,7 @@ use tokio::time::Instant;
 use crate::child::{ChildSpec, Running, Stop};
 use crate::config::Paths;
 use crate::front::Front;
+use crate::supervisor::Halted;
 
 /// The word to the API (`front/standby.ts#API_MODE_ENV`).
 pub const MODE_ENV: &str = "LGR_API_MODE";
@@ -44,6 +44,8 @@ const LOOK_EVERY: Duration = Duration::from_millis(500);
 const ASK: Duration = Duration::from_secs(20);
 
 /// How long the marked steps may run, from the standby's start.
+/// ⚠ Nothing names one yet: the helper's ask will (B53).
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepsFor {
     /// An update: until its window ends, so long from now.
@@ -281,11 +283,24 @@ impl Plan {
 
 /// A proven standby, handed to who asked for it. Dropped before it is adopted, its process is ended, its socket file
 /// removed and the status says so; until then no other can be started ([`Handle::over`]).
+///
+/// ⚠ What waits for its end ([`Taken::hold_back`]) goes with its process wherever that goes, and is let go only once the
+/// process is gone: the API before is started again by it, and never beside this one.
 pub struct Taken {
     /// Its process, and the way back to [`tend`], which ends it.
-    live: Option<(Running, oneshot::Sender<Running>)>,
+    live: Option<(Running, oneshot::Sender<Returned>)>,
+    /// The API before it, stopped for it.
+    before: Option<Halted>,
+    told: bool,
     pub front: Front,
     plan: Plan,
+}
+
+/// A process that comes back to [`tend`]. ⚠ Dropped in this order: the process, then what waited for its end.
+struct Returned {
+    running: Running,
+    before: Option<Halted>,
+    told: bool,
 }
 
 impl Taken {
@@ -301,10 +316,33 @@ impl Taken {
         &self.plan.paths
     }
 
-    /// Its process, the taker's to end from here on.
-    pub fn adopt(mut self) -> (Running, Front) {
+    /// The API before is stopped for this one, and starts again only when this one's process has ended or never served.
+    pub fn hold_back(&mut self, before: Halted) {
+        self.before = Some(before);
+    }
+
+    /// It is told to serve from here on, and may do so though it never says it: a print may run in it when it is ended.
+    pub fn told_to_serve(&mut self) {
+        self.told = true;
+    }
+
+    /// Its process runs no more, though nobody ended it.
+    pub fn gone(&mut self) -> bool {
+        self.live.as_mut().is_none_or(|(running, _)| !matches!(running.child.try_wait(), Ok(None)))
+    }
+
+    /// Its process has exited, with this code.
+    pub async fn exited(&mut self) -> Option<i32> {
+        match self.live.as_mut() {
+            Some((running, _)) => running.child.wait().await.ok().and_then(|s| s.code()),
+            None => None,
+        }
+    }
+
+    /// Its process, the taker's to end from here on, and what waits for that end.
+    pub fn adopt(mut self) -> (Running, Front, Option<Halted>) {
         let (running, _) = self.live.take().expect("taken once, and adopted once");
-        (running, self.front.clone())
+        (running, self.front.clone(), self.before.take())
     }
 }
 
@@ -312,13 +350,16 @@ impl Drop for Taken {
     fn drop(&mut self) {
         let Some((running, back)) = self.live.take() else { return };
         // Its watcher is gone when the server stops: the process ends with `running`, which is dropped here.
-        if back.send(running).is_err() {
+        if let Err(returned) = back.send(Returned { running, before: self.before.take(), told: self.told }) {
             let _ = std::fs::remove_file(&self.front.socket);
+            drop(returned);
         }
     }
 }
 
 enum Ctl {
+    /// Not asked for yet: the helper takes its ask back by it (B53).
+    #[allow(dead_code)]
     End(String),
     Kill,
     Take(oneshot::Sender<Result<Taken, String>>),
@@ -340,7 +381,7 @@ impl Handle {
         let report = Arc::new(Mutex::new(Report { version: plan.version.clone(), state: "starting", pid, reason: None, fault: None }));
         let (ctl, orders) = mpsc::channel(4);
         let clock = Clock::new(limits, plan.steps);
-        let task = tokio::spawn(tend(running, plan.clone(), front, clock, report.clone(), orders));
+        let task = tokio::spawn(tend(running, spec, plan.clone(), front, clock, report.clone(), orders));
         Ok(Self { ctl, task, report })
     }
 
@@ -354,6 +395,7 @@ impl Handle {
     }
 
     /// End it, and wait until its process is gone.
+    #[allow(dead_code)]
     pub async fn end(self, why: &str) {
         let _ = self.ctl.send(Ctl::End(why.into())).await;
         let _ = self.task.await;
@@ -366,11 +408,14 @@ impl Handle {
     }
 
     /// Take the proven standby for the handover. One that is not proven stays as it is.
-    pub async fn take(&self) -> Result<Taken, String> {
-        let gone = || "the standby has ended".to_string();
-        let (tx, rx) = oneshot::channel();
-        self.ctl.send(Ctl::Take(tx)).await.map_err(|_| gone())?;
-        rx.await.map_err(|_| gone())?
+    pub fn take(&self) -> impl std::future::Future<Output = Result<Taken, String>> + Send + 'static {
+        let ctl = self.ctl.clone();
+        async move {
+            let gone = || "the standby has ended".to_string();
+            let (tx, rx) = oneshot::channel();
+            ctl.send(Ctl::Take(tx)).await.map_err(|_| gone())?;
+            rx.await.map_err(|_| gone())?
+        }
     }
 }
 
@@ -382,7 +427,7 @@ enum Next {
 }
 
 /// Watch the standby until it is taken or ended. ⚠ Each return but the taken one has ended the process first.
-async fn tend(mut running: Running, plan: Plan, front: Front, mut clock: Clock, report: Arc<Mutex<Report>>, mut orders: mpsc::Receiver<Ctl>) {
+async fn tend(mut running: Running, spec: ChildSpec, plan: Plan, front: Front, mut clock: Clock, report: Arc<Mutex<Report>>, mut orders: mpsc::Receiver<Ctl>) {
     let start = Instant::now();
     let set = |state: &'static str| report.lock().unwrap().state = state;
     let one_look = |every: Duration| {
@@ -420,13 +465,17 @@ async fn tend(mut running: Running, plan: Plan, front: Front, mut clock: Clock, 
                 set("taken");
                 let (back, mut returned) = oneshot::channel();
                 // Who asked may be gone: the answer is dropped then, and its process comes back too.
-                let _ = reply.send(Ok(Taken { live: Some((running, back)), front: front.clone(), plan }));
+                let _ = reply.send(Ok(Taken { live: Some((running, back)), before: None, told: false, front: front.clone(), plan }));
                 loop {
+                    // What came back first: a stop of the server waits for the end of that process, as for any other.
                     tokio::select! {
+                        biased;
                         back = &mut returned => {
                             match back {
-                                Ok(running) => {
-                                    end(running, &front, false).await;
+                                Ok(Returned { running, before, told }) => {
+                                    end(running, &front, if told { End::Served(&spec) } else { End::Asked }).await;
+                                    // Not before: two would serve.
+                                    drop(before);
                                     ended(&report, Fault::Attempt, "who asked for it let it go");
                                 }
                                 // Its taker's own from here on: what follows of it is not told here.
@@ -459,7 +508,7 @@ async fn tend(mut running: Running, plan: Plan, front: Front, mut clock: Clock, 
             }
         }
     };
-    end(running, &front, kill).await;
+    end(running, &front, if kill { End::AtOnce } else { End::Asked }).await;
     ended(&report, fault, &why);
 }
 
@@ -469,17 +518,30 @@ fn ended(report: &Mutex<Report>, fault: Fault, why: &str) {
     (r.state, r.pid, r.reason, r.fault) = ("ended", None, Some(why.into()), Some(fault));
 }
 
-async fn end(running: Running, front: &Front, kill: bool) {
-    if kill {
-        running.kill().await;
-    } else {
-        running.stop(&Stop::Control { socket: front.socket.clone(), secret: front.secret.clone(), fiscal_grace: END_GRACE }, END_GRACE).await;
+/// How a standby is ended.
+enum End<'a> {
+    AtOnce,
+    /// It serves nobody and holds nothing.
+    Asked,
+    /// It was told to serve: whatever it said, it may serve and print, so it is stopped as the API before it is.
+    Served(&'a ChildSpec),
+}
+
+async fn end(running: Running, front: &Front, how: End<'_>) {
+    match how {
+        End::AtOnce => running.kill().await,
+        End::Asked => {
+            running.stop(&Stop::Control { socket: front.socket.clone(), secret: front.secret.clone(), fiscal_grace: END_GRACE }, END_GRACE).await;
+        }
+        End::Served(spec) => {
+            running.stop_in_a_handover(&spec.stop, spec.grace, END_GRACE, false).await;
+        }
     }
     let _: std::io::Result<()> = std::fs::remove_file::<&PathBuf>(&front.socket);
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::backoff::Policy;
     use crate::ingress::Upstream;
@@ -594,29 +656,68 @@ mod tests {
     /// the port as the API does, behind the front secret.
     const DOUBLE: &str = r#"
 const { appendFileSync, existsSync, readFileSync, rmSync } = require('node:fs')
+// What it is told to answer, read at each ask, so that a test can change it.
+const tells = () => existsSync('tells.json') ? JSON.parse(readFileSync('tells.json', 'utf8')) : {}
+let paused = false, serves = false, stopped = 0
+setInterval(() => { if (existsSync('dies.txt')) { appendFileSync('gone.txt', '1'); process.exit(9) } }, 50)
+// It serves from now on. Two that do at one time are written down.
+const begins = () => {
+  const alive = p => { try { process.kill(p, 0); return true } catch { return false } }
+  for (const p of existsSync('../../serve.txt') ? readFileSync('../../serve.txt', 'utf8').split(' ').filter(Boolean).map(Number) : []) if (p !== process.pid && alive(p)) appendFileSync('../../two.txt', p + '+' + process.pid + ' ')
+  appendFileSync('../../serve.txt', process.pid + ' ')
+  serves = true
+}
 appendFileSync('starts.txt', process.pid + ' ')
 const e = process.env, does = readFileSync('does.txt', 'utf8'), standby = e.LGR_API_MODE === 'standby' && does !== 'serves'
 if (does === 'exits') process.exit(3)
 if (does === 'refuses') process.exit(7)
+if (!standby) begins()
 const mine = r => r.headers.get('x-lgr-front') === e.LGR_FRONT_SECRET
 const check = { ok: true, problems: [], migrations: { waiting: [] }, indexes: { missing: [] } }
 const said = { mode: 'standby', version: e.LGR_SERVER_VERSION, phase: does === 'steps' ? 'steps' : 'ready', check, contract: e.LGR_MIGRATIONS_CONTRACT }
 rmSync(e.LGR_CONTROL_SOCKET, { force: true })
-Bun.serve({ unix: e.LGR_CONTROL_SOCKET, fetch(r) {
+Bun.serve({ unix: e.LGR_CONTROL_SOCKET, async fetch(r) {
   if (!mine(r)) return new Response('', { status: 403 })
-  const path = new URL(r.url).pathname
+  const { pathname: path, search } = new URL(r.url)
   appendFileSync('asked.txt', path + ' ')
-  if (path === '/stop') { setTimeout(() => process.exit(0), 10); return new Response('{}', { status: 202 }) }
+  const t = tells()
+  // Something began since its last empty answer.
+  if (path === '/stop' && search && t.begun) return Response.json({ code: 'at_work', idle: false, count: t.begun.length, work: t.begun }, { status: 409 })
+  if (path === '/stop' && t.stop === 'hangs') return new Response('{}', { status: 202 })
+  // It takes so many ms to end by itself, and then says that nobody ended it.
+  if (path === '/stop') { stopped ||= Date.now(); setTimeout(() => { appendFileSync('whole.txt', '1'); process.exit(0) }, t.stop ?? 10); return new Response('{}', { status: 202 }) }
+  // A print goes on for so many ms after the stop was asked; or its answer does not come, or does not say.
+  if (path === '/fiscal' && t.fiscal === 'slow') return new Promise(() => {})
+  if (path === '/fiscal' && t.fiscal === 'unclear') return new Response('{}', { status: 500 })
+  if (path === '/fiscal') return Response.json({ fiscalInFlight: stopped && Date.now() - stopped < (t.fiscal ?? 0) ? 1 : 0 })
   if (path === '/die') process.exit(9)
+  if (t.old?.includes(path)) return new Response('{}', { status: 404 })
+  if (path === '/moves') return Response.json({ inWork: t.moves ?? [] })
+  if (path === '/drain') { paused = !t.unpaused; return Response.json({ paused: true, leaseMs: 15000 }) }
+  if (path === '/drain/end') { paused = false; return Response.json({ paused: false, begun: 0 }) }
+  if (path === '/work') {
+    if (r.headers.get('connection') !== 'close') appendFileSync('../../kept.txt', path)
+    const work = t.work ?? []
+    return Response.json({ idle: !work.length, paused, count: work.length, work })
+  }
+  if (path === '/serve') {
+    if (t.serve === 'exits') process.exit(5)
+    if (t.serve === 'begins and does not say it') { begins(); return new Promise(() => {}) }
+    if (t.serve === 'says nothing' || t.serve === 'steps') return new Promise(() => {})
+    if (t.serve === 'answers with no word') return Response.json({})
+    if (t.serve) return Response.json({ serving: false, error: t.serve }, { status: 500 })
+    begins()
+    return Response.json({ serving: true, version: e.LGR_SERVER_VERSION })
+  }
   if (path === '/replication/page') return new Response(null, { status: 204 })
   if (path === '/migrations/release') return Response.json({ released: true, held: [] })
-  return Response.json({ ok: true, uptimeSecs: 1, pid: process.pid, as: [e.LGR_SERVER_VERSION, e.LGR_API_MODE ?? null, e.LGR_MIGRATIONS_CONTRACT ?? null], migrations: { failedVersions: existsSync('failed.txt') ? readFileSync('failed.txt', 'utf8').split(',') : [] }, ...(standby ? { standby: said } : {}) })
+  return Response.json({ ok: true, uptimeSecs: 1, pid: process.pid, as: [e.LGR_SERVER_VERSION, e.LGR_API_MODE ?? null, e.LGR_MIGRATIONS_CONTRACT ?? null], migrations: { failedVersions: existsSync('failed.txt') ? readFileSync('failed.txt', 'utf8').split(',') : [] }, ...(serves ? {} : { standby: { ...said, phase: t.serve === 'steps' ? 'steps' : said.phase } }) })
 } })
 Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Response('', { status: !mine(r) || r.headers.get('host') !== 'localhost' ? 403 : does === 'no ' + new URL(r.url).pathname ? 500 : 200 }) })
 "#;
 
     /// A version's directory, its API the double that `does`, and the data both share.
-    fn version(root: &Path, v: &str, does: &str) -> Paths {
+    pub(crate) fn version(root: &Path, v: &str, does: &str) -> Paths {
         let home = root.join(v);
         std::fs::create_dir_all(home.join("package").join("app")).unwrap();
         std::fs::write(home.join("package").join("app").join("server.js"), DOUBLE).unwrap();
@@ -625,21 +726,25 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         Paths { package: home.join("package"), home, data: root.join("data"), bun: PathBuf::from(if cfg!(windows) { "bun.exe" } else { "bun" }), chrome: None }
     }
 
-    const QUICK: Limits = Limits { proof: s(60), asked: s(60), every: Duration::from_millis(100) };
-    const PLENTY: fn(u32) -> (Option<u64>, Option<u64>) = |_| (Some(4096 * MB), Some(400 * MB));
+    pub(crate) const QUICK: Limits = Limits { proof: s(60), asked: s(60), every: Duration::from_millis(100) };
+    pub(crate) const PLENTY: fn(u32) -> (Option<u64>, Option<u64>) = |_| (Some(4096 * MB), Some(400 * MB));
 
-    struct Shop {
-        dir: tempfile::TempDir,
-        sup: Arc<Supervisor>,
-        serving: Front,
+    pub(crate) struct Shop {
+        pub dir: tempfile::TempDir,
+        pub sup: Arc<Supervisor>,
+        pub serving: Front,
     }
 
     /// Version 1.0.0's API, kept by the supervisor and answering.
-    async fn shop() -> Shop {
+    pub(crate) async fn shop() -> Shop {
+        shop_kept_by(Policy { initial: Duration::from_millis(50), cap: Duration::from_millis(200), healthy: s(30) }).await
+    }
+
+    pub(crate) async fn shop_kept_by(policy: Policy) -> Shop {
         let dir = tempfile::tempdir().unwrap();
         let paths = version(dir.path(), "1.0.0", "serves");
         let serving = crate::front::prepare(&paths, &Default::default()).unwrap();
-        let sup = Arc::new(Supervisor::new(Policy { initial: Duration::from_millis(50), cap: Duration::from_millis(200), healthy: s(30) }));
+        let sup = Arc::new(Supervisor::new(policy));
         // As `main.rs` starts it: version 1.0.0, settled long ago.
         let root = Root(dir.path().to_path_buf());
         UpdateState { current: "1.0.0".into(), last_known_good: "1.0.0".into(), ..Default::default() }.save(&root).unwrap();
@@ -657,17 +762,17 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
 
     impl Shop {
         /// The process that serves, as it answers on its own socket.
-        async fn first(&self) -> Option<u64> {
+        pub async fn first(&self) -> Option<u64> {
             let (_, body) = crate::control::call(&self.serving.socket, &self.serving.secret, "GET", "/status", s(5)).await.ok()?;
             serde_json::from_str::<serde_json::Value>(&body).ok()?["pid"].as_u64()
         }
 
-        fn plan(&self, does: &str, steps: StepsFor) -> Plan {
+        pub fn plan(&self, does: &str, steps: StepsFor) -> Plan {
             Plan { paths: version(self.dir.path(), "2.0.0", does), version: "2.0.0".into(), mongo_uri: None, serving: self.serving.clone(), steps }
         }
 
         /// What an API of `v` wrote of itself: `starts` or `asked`.
-        fn wrote(&self, v: &str, what: &str) -> Vec<String> {
+        pub fn wrote(&self, v: &str, what: &str) -> Vec<String> {
             let text = std::fs::read_to_string(self.dir.path().join(v).join("package").join(format!("{what}.txt"))).unwrap_or_default();
             text.split_whitespace().map(String::from).collect()
         }
@@ -681,12 +786,12 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         }
 
         /// The attempt at version 2.0.0 marked, the pointer not moved yet.
-        fn marked(&self) -> UpdateState {
+        pub fn marked(&self) -> UpdateState {
             let marked = Attempt { version: "2.0.0".into(), from: "1.0.0".into(), at: 1, by: "helper".into() };
             UpdateState { current: "1.0.0".into(), last_known_good: "1.0.0".into(), attempting: Some(marked), ..Default::default() }
         }
 
-        fn save(&self, state: UpdateState) {
+        pub fn save(&self, state: UpdateState) {
             state.save(&Root(self.dir.path().to_path_buf())).unwrap();
         }
 
@@ -711,19 +816,19 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
             self.sup.status()["standby"].clone()
         }
 
-        async fn reaches(&self, state: &str) -> serde_json::Value {
+        pub async fn reaches(&self, state: &str) -> serde_json::Value {
             until(state, || async { self.standby()["state"] == state }).await;
             self.standby()
         }
 
         /// The first API was not touched: the same process, started once, still answering.
-        async fn untouched(&self, pid: u64) {
+        pub async fn untouched(&self, pid: u64) {
             assert_eq!(self.first().await, Some(pid));
             assert_eq!(self.sup.starts(API_CHILD), Some(1));
         }
     }
 
-    async fn until<F: std::future::Future<Output = bool>>(what: &str, cond: impl Fn() -> F) {
+    pub(crate) async fn until<F: std::future::Future<Output = bool>>(what: &str, cond: impl Fn() -> F) {
         for _ in 0..600 {
             if cond().await {
                 return;
@@ -733,7 +838,7 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         panic!("not reached: {what}");
     }
 
-    fn alive(pid: u32) -> bool {
+    pub(crate) fn alive(pid: u32) -> bool {
         #[cfg(target_os = "macos")]
         return unsafe { libc::kill(pid as i32, 0) } == 0;
         #[cfg(not(target_os = "macos"))]
@@ -794,11 +899,11 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         assert_eq!((kept.env.get(MODE_ENV), kept.env["LGR_SERVER_VERSION"].as_str(), kept.name.as_str()), (None, "2.0.0", API_CHILD));
         assert_eq!((kept.env["PORT"].as_str(), &kept.env["LGR_FRONT_SECRET"]), (front.port.to_string().as_str(), &front.secret));
         assert_eq!(crate::front::beside(front).unwrap().socket, was.socket, "the two names take turns");
-        let (running, front) = taken.adopt();
+        let (running, front, _) = taken.adopt();
         until("it is its taker's", || async { handle.over() }).await;
         assert_eq!((handle.report().state, handle.report().pid), ("taken", None));
         assert!(alive(running.child.id().unwrap()));
-        end(running, &front, false).await;
+        end(running, &front, End::Asked).await;
         shop.sup.shutdown().await;
     }
 
@@ -1011,7 +1116,7 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
     }
 
     /// The API's own word in the status: which process, and the version, mode and contract word it was started with.
-    fn said(status: &serde_json::Value) -> (u64, String) {
+    pub(crate) fn said(status: &serde_json::Value) -> (u64, String) {
         (status["api"]["pid"].as_u64().unwrap_or(0), status["api"]["as"].to_string())
     }
 
@@ -1233,14 +1338,18 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         assert!(main.contains("sup.serving().first(&front, &mut api.env,"), "and holds its contract steps by the switch's rule");
     }
 
-    /// Nothing calls it yet. The part that will changes this test in its own pull request.
+    /// Nothing asks for a standby or a handover yet, over the pipe or by itself: with today's versions nothing changes. The
+    /// part that will (B53) changes this test in its own pull request.
     #[test]
     fn no_start_switch_or_update_starts_a_standby() {
         for (file, text) in [("main.rs", include_str!("main.rs")), ("updates.rs", include_str!("updates.rs")), ("helper.rs", include_str!("helper.rs")), ("ipc.rs", include_str!("ipc.rs")), ("service.rs", include_str!("service.rs"))] {
-            assert!(!text.contains("start_standby") && !text.contains("standby::") && !text.contains("switch_to("), "{file}");
+            for call in ["start_standby", "standby::", "switch_to(", "stand_by(", "sup.hand_over(", "handover::"] {
+                assert!(!text.contains(call), "{file}: {call}");
+            }
         }
-        let calls = include_str!("supervisor.rs").matches("start_standby").count();
-        assert_eq!(calls, 4, "its two definitions, the call between them and a doc");
+        let supervisor = include_str!("supervisor.rs").split("\nmod tests {").next().unwrap();
+        assert_eq!(supervisor.matches(".start_standby(").count(), 1, "`stand_by`, which asks for the moves first");
+        assert_eq!((supervisor.matches("stand_by(").count(), supervisor.matches("hand_over(").count()), (1, 1), "their definitions");
         let dir = tempfile::tempdir().unwrap();
         let paths = version(dir.path(), "1.0.0", "serves");
         let front = crate::front::prepare(&paths, &Default::default()).unwrap();

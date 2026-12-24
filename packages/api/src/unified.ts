@@ -231,7 +231,7 @@ if (config.front.controlSocket && config.front.secret) {
    * The handlers are read at each ask, so the serve (B51 step 3) adds them with `Object.assign(handlers, serving)`.
    */
   const { pauseSchedulers, resumeSchedulers } = await import('services/scheduler/registry')
-  const serving: Pick<ControlHandlers, 'replication' | 'migrations' | 'backup' | 'drain'> = {
+  const serving: Pick<ControlHandlers, 'replication' | 'migrations' | 'backup' | 'drain' | 'moves'> = {
     // FR-20.64: the mirror's pages, for the supervisor to send on the bulk socket (P3-2b).
     replication: {
       status: async () => (await import('services/biz/replication/control')).replicationStatus(),
@@ -264,6 +264,8 @@ if (config.front.controlSocket && config.front.secret) {
         begin: () => ({ paused: true, leaseMs: pauseSchedulers() }),
         end: () => ({ paused: false, begun: resumeSchedulers() }),
       },
+      // FR-20.127: no handover while a move is in work, by the move's own record.
+      moves: async () => ({ inWork: await (await import('services/biz/move/moves-in-work')).movesInWork() }),
     } : {}),
   }
   // B52: over the standby's first ones, in the object its control socket reads.
@@ -328,7 +330,7 @@ if (config.front.controlSocket && config.front.secret) {
     },
     // B44: the supervisor's ask each second while the API stops: the count in memory, nothing else.
     fiscal: fiscalAnswer,
-    // #1283 (FR-20 B52): what is still at work, for a handover's drain. Nothing asks it yet.
+    // #1283 (FR-20 B52): what is still at work, for a handover's drain.
     work: () => atWork(app.server),
     stop: stopNow,
     // FR-20.18 (#350): the setup console's view of this server: the orgs homed here, the desktops paired.

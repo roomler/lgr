@@ -1,7 +1,8 @@
 /**
  * #1283 (FR-20 B52): whether anything is still at work in this API, and what: the control socket's `GET /work`, which
  * the supervisor's drain asks every 100 ms before it stops this API for the next version's (the design's step 8,
- * `docs/architecture/updates-without-a-gap.md`). Nothing asks it yet.
+ * `docs/architecture/updates-without-a-gap.md`). The supervisor's handover asks it
+ * (`packages/server/src/handover.rs`), which nothing asks for yet.
  *
  * From memory only, in one go: no database, no await. So it answers in time on a loaded shop PC, and work that passes
  * from one count to the next (a request that starts a task, a task that posts to the books) is always in one of them.
