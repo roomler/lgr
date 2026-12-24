@@ -160,6 +160,12 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   form is sent the receipts' costs, its edit is refused in a bill's words). The paths that read
   `stockSource.movementIds` (the ledgers, the org move, `movesNoStock`, a rollback's guard) serve both.
 
+- ⚠ **Two kinds of invoice claim a stock note** (#1621): one made from it here (`dispatch:`) and an imported one
+  PlusMinus converted from it (`sklrazp:`, `sklisk:`, `doc-import/conversion.ts#linkStockSource`). What gives a claim
+  back or asks whether it still stands reads `claimedNoteIds` / `claimLeftByVoid`, never `isDispatchLinked`, which says
+  only how the invoice's form and edit behave. ⚠ A note that was reverted converts into no invoice: the import's search
+  leaves it out, or the goods would never leave.
+
 - ⚠ **A note carries costs, an invoice charges prices.** Lines take `resolvePrice` for that customer,
   with the trail; a note's `unitCost` never reaches an invoice, and the picker sends no amount at all.
 

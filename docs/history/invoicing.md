@@ -1586,3 +1586,21 @@ or deleted; a supplier's documents keep working as before.
 - Kept under their old names, as they are not a contact's field: an employee's `taxId` (payroll), a books file's partner
   row (`AnalyticItem.taxId`, which importers post), a print's party row, and the export column key `contactTaxId`, which
   people's saved column choices name.
+
+## An imported invoice converted from a stock note gives the note back (2026-12-24, #1621)
+
+- An import that finds the stock note a PlusMinus invoice was converted from writes the note's marker on the invoice
+  (`stockSource.marker: 'sklrazp:<n>'`) and the invoice's id on the note's movements (`invoiceId`). The void called
+  `releaseDispatchLinks`, which knew only the marker of an invoice made in LGR (`dispatch:`), so the id stayed: the note
+  read as booked by a voided invoice for ever, and the same invoice imported again sent its goods out a second time.
+- Now both kinds are given back by that one function, at a void, at the delete of a draft and at a Files rollback. No
+  goods move at the void, nor with the note's next invoice, imported or made from it.
+- ⚠ **Two kinds of invoice claim a stock note** (#1621): one made from it here (`dispatch:`) and an imported one
+  PlusMinus converted from it (`sklrazp:`, `sklisk:`, `doc-import/conversion.ts#linkStockSource`). What gives a claim
+  back or asks whether it still stands reads `claimedNoteIds` / `claimLeftByVoid`, never `isDispatchLinked`, which says
+  only how the invoice's form and edit behave. ⚠ A note that was reverted converts into no invoice: the import's search
+  leaves it out, or the goods would never leave.
+- A note left behind by an earlier void is free wherever it is asked for, and its next touch takes the claim off.
+- The importer books such a note as a `transfer` out of the warehouse, and an invoice made from a movement's page takes a
+  `dispatch` alone: from an imported note the next invoice is the imported one.
+- Tests: `integration/doc-conversion.flow.test.ts`.

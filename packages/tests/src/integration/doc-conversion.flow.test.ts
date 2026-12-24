@@ -9,12 +9,20 @@
  * of складова разписка 0000615713 and put 47 products out by exactly the note's quantity.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'bun:test'
+import { Elysia } from 'elysia'
+import jwt from '@elysiajs/jwt'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { createTestOrg, createTestUser, createTestWarehouse, createTestProduct, createTestStockLevel } from '../helpers/factories'
 import { analyzeDocuments } from 'services/biz/doc-import/analyze'
 import { commitDocuments } from 'services/biz/doc-import/commit'
 import { findStockNoteConversion } from 'services/biz/doc-import/conversion'
 import { reverseInvoiceStockMovement } from 'services/biz/invoicing.service'
+import { dispatchInvoicingFor, dispatchesOverlapping, invoiceableDispatchesOf } from 'services/biz/dispatch-invoice.service'
+import { invoiceController } from 'api/src/invoicing/controllers/invoice.controller'
+import { dispatchInvoiceController } from 'api/src/invoicing/controllers/dispatch-invoice.controller'
+import { movementController } from 'api/src/warehouse/controllers/movement.controller'
+import { config } from 'config'
+import { DEFAULT_ROLE_PERMISSIONS } from 'config/constants'
 import type { DraftResult, MappedInvoice, MappedMovement } from 'services/biz/doc-import/types'
 import { Contact, Invoice, StockLevel, StockMovement } from 'db/models'
 
@@ -240,5 +248,108 @@ describe('складова разписка → фактура conversion', () =
     const dispatches: any[] = await StockMovement.find({ orgId: ctx.org._id, type: 'dispatch' }).lean()
     expect(dispatches.length).toBe(1)
     expect(dispatches[0].lines.length).toBe(2)
+  })
+})
+
+// #1621: the conversion wrote the invoice's id on the note (`linkStockSource`), and the void of the invoice left it
+// there: `releaseDispatchLinks` knew an invoice made from notes in LGR (`dispatch:`) and not one converted by its import.
+describe('a converted invoice is voided (#1621)', () => {
+  const app = new Elysia().use(invoiceController).use(dispatchInvoiceController).use(movementController)
+  const signer = new Elysia().use(jwt({ name: 'jwt', secret: config.jwt.secret }))
+
+  async function call(ctx: any, method: string, path: string, body?: any) {
+    const orgId = String(ctx.org._id)
+    const token = await (signer as any).decorator.jwt.sign({
+      id: String(ctx.user._id), orgId, role: 'admin', email: 'admin@test.com', username: 'admin',
+      firstName: 'Мария', lastName: 'Иванова', permissions: DEFAULT_ROLE_PERMISSIONS.admin, ownRecordsModules: [],
+    })
+    const res = await app.handle(new Request(`http://localhost/org/${orgId}${path}`, {
+      method,
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }))
+    return { status: res.status, json: await res.json().catch(() => null) as any }
+  }
+  const bolts = async (ctx: any) => (await StockLevel.findOne({ orgId: ctx.org._id, productId: ctx.bolt._id }).lean() as any).quantity
+  const notesOf = (ctx: any) => StockMovement.find({ orgId: ctx.org._id, notes: /sklrazp:/ }).lean().exec() as Promise<any[]>
+  const movements = (ctx: any) => StockMovement.countDocuments({ orgId: ctx.org._id })
+  async function convert(ctx: any, number: string) {
+    const [res] = await commitDocuments(String(ctx.org._id), String(ctx.user._id), 'sales_invoice', [
+      { mapped: await analyzeInvoice(ctx, number), options: { convert: true, adjustStock: true } },
+    ])
+    expect(res.issuedNumber).toBe(`INV-${number}`)
+    return res
+  }
+  /** The note as a dispatch, the type a stock note booked in LGR has: the importer books a transfer out. */
+  const asDispatch = (ctx: any) => StockMovement.updateMany({ orgId: ctx.org._id }, { $set: { type: 'dispatch' } }).exec()
+
+  it('gives the note back, and the invoice imported in its place takes it: no goods move', async () => {
+    const ctx = await scenario()
+    await bookNote(ctx)
+    const first = await convert(ctx, '3000703974')
+    expect((await notesOf(ctx)).map(m => String(m.invoiceId))).toEqual([String(first.id)])
+
+    expect((await call(ctx, 'POST', `/invoices/${first.id}/void`)).status).toBe(200)
+    expect((await notesOf(ctx)).map(m => m.invoiceId ?? null)).toEqual([null])
+    expect(await bolts(ctx)).toBe(700)
+
+    const next = await convert(ctx, '3000703999')
+    expect(next.stockSource).toBe('sklrazp:0000615713')
+    expect((await notesOf(ctx)).map(m => String(m.invoiceId))).toEqual([String(next.id)])
+    expect([await bolts(ctx), await movements(ctx)]).toEqual([700, 1])
+    // A second void of the first takes nothing from the invoice that holds the note now.
+    expect((await call(ctx, 'POST', `/invoices/${first.id}/void`)).status).toBe(400)
+    expect((await notesOf(ctx)).map(m => String(m.invoiceId))).toEqual([String(next.id)])
+  })
+
+  it('and an invoice made from the note in LGR takes it, and moves no goods either', async () => {
+    const ctx = await scenario()
+    await bookNote(ctx)
+    await asDispatch(ctx)
+    const first = await convert(ctx, '3000703974')
+    const [note] = await notesOf(ctx)
+    const held = await call(ctx, 'POST', '/invoicing/sales/from-dispatch', { movementIds: [String(note._id)] })
+    expect([held.status, held.json.code]).toEqual([409, 'dispatch_already_invoiced'])
+    expect((await call(ctx, 'POST', `/invoices/${first.id}/void`)).status).toBe(200)
+
+    const made = await call(ctx, 'POST', '/invoicing/sales/from-dispatch', { movementIds: [String(note._id)], locale: 'bg' })
+    expect([made.status, made.json?.message]).toEqual([200, undefined])
+    const sent = await call(ctx, 'POST', `/invoices/${made.json.invoice.id}/send`)
+    expect([sent.status, sent.json?.message]).toEqual([200, undefined])
+    expect([await bolts(ctx), await movements(ctx)]).toEqual([700, 1])
+  })
+
+  it('a note reverted after the void is no shipment any more: the next invoice sends its own goods', async () => {
+    const ctx = await scenario()
+    await bookNote(ctx)
+    const first = await convert(ctx, '3000703974')
+    expect((await call(ctx, 'POST', `/invoices/${first.id}/void`)).status).toBe(200)
+    const [note] = await notesOf(ctx)
+    expect((await call(ctx, 'POST', `/warehouse/movement/${note._id}/revert`)).status).toBe(200)
+    expect(await bolts(ctx)).toBe(1000)
+
+    const next = await convert(ctx, '3000703999')
+    expect(next.stockSource).toBeUndefined()
+    expect(await bolts(ctx)).toBe(700)
+  })
+
+  it('a note left behind by an earlier void is free wherever it is asked for', async () => {
+    const ctx = await scenario()
+    await bookNote(ctx)
+    await asDispatch(ctx)
+    const first = await convert(ctx, '3000703974')
+    // As the void left it until now: the invoice voided, the note still naming it.
+    await Invoice.updateOne({ _id: first.id }, { $set: { status: 'voided', voidedAt: new Date() } }).exec()
+    const [note] = await notesOf(ctx)
+    const orgId = String(ctx.org._id)
+
+    expect((await invoiceableDispatchesOf(orgId, String(note.contactId))).map(n => n.id)).toEqual([String(note._id)])
+    const typed: any = { type: 'invoice', direction: 'outgoing', status: 'draft', contactId: note.contactId, issueDate: new Date('2026-09-08'),
+      lines: [{ productId: ctx.bolt._id, warehouseId: ctx.wh._id, quantity: 300, description: 'Болт М16Х75' }] }
+    expect((await dispatchesOverlapping(orgId, typed))?.notes.map(n => n.id)).toEqual([String(note._id)])
+    expect((await findStockNoteConversion(orgId, await analyzeInvoice(ctx, '3000703999')))?.movementIds).toEqual([String(note._id)])
+    // Its page finishes the release.
+    expect((await dispatchInvoicingFor(orgId, note, String(ctx.user._id))).invoiceable).toBe(true)
+    expect((await notesOf(ctx)).map(m => m.invoiceId ?? null)).toEqual([null])
   })
 })

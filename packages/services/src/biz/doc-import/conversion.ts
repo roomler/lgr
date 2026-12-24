@@ -19,7 +19,7 @@
  *     do not guess);
  *   - the two product→quantity maps are equal, in both directions — a subset is not a conversion;
  *   - the note is dated on or before the invoice and inside `WINDOW_DAYS`;
- *   - no invoice is linked to that note yet;
+ *   - no invoice is linked to that note yet (one that was voided gave it back, #1621), and it was not reverted;
  *   - exactly one note matches. Two candidates mean we cannot tell which, so neither is used.
  *
  * Every one of those is a reason to say NO. A miss books a duplicate dispatch, which the daily
@@ -28,6 +28,8 @@
  */
 import { Invoice, StockMovement } from 'db/models'
 import { logger } from '../../logger/logger.js'
+import { claimLeftByVoid } from '../dispatch-invoice.service.js'
+import { invoicesOf } from '../receipt-bill.service.js'
 import type { MappedInvoice } from './types.js'
 
 /** How far back a разписка may sit behind the invoice it was converted into. */
@@ -101,6 +103,9 @@ export async function findStockNoteConversion(
       // Not filtered by movement type: the marker already says it is a note, and a разписка with
       // a negative line books its return half as a `receipt`, which a type filter would hide.
       status: 'completed',
+      // Taken back (and what took it back): it stays completed, and its goods are on the shelf again.
+      reversedBy: null,
+      reversalOf: null,
       date: { $gte: from, $lte: to },
     } as any,
     { movementNumber: 1, notes: 1, lines: 1, invoiceId: 1, fromWarehouseId: 1 },
@@ -126,10 +131,11 @@ export async function findStockNoteConversion(
     if (key) byNote.get(key)!.push(m)
   }
 
+  const holders = await invoicesOf(orgId, [...byNote.values()].flat())
   const hits: StockNoteConversion[] = []
   for (const [marker, movements] of byNote) {
     // Already accounted for by some other invoice.
-    if (movements.some(m => m.invoiceId)) continue
+    if (movements.some(m => m.invoiceId && !claimLeftByVoid(m, holders))) continue
     // Signed by the warehouse side, not by the movement type: a разписка carrying a negative line
     // books that half as a receipt INTO the warehouse, and counting it as a positive would
     // overstate the shipment by twice the line.
@@ -176,7 +182,8 @@ export const HIDDEN_CONVERSION = 'the goods already left with a stock note your 
  * The invoice gets `stockSource`, which is what makes it move no stock — see the guard in
  * `createInvoiceStockMovement`. The note's movements get `invoiceId`, which claims them (a second
  * invoice can no longer match the same note) and is also what FR-11.10's "sales with no stock
- * document" check `$lookup`s on, so a converted invoice stops reading as one.
+ * document" check `$lookup`s on, so a converted invoice stops reading as one. A void or a delete of the invoice takes the
+ * claim off (`releaseDispatchLinks`), and the note's next invoice, imported or made from it, moves no goods either.
  */
 export async function linkStockSource(orgId: string, invoiceId: string, hit: StockNoteConversion, detectedBy = 'lines'): Promise<void> {
   await Invoice.updateOne(
