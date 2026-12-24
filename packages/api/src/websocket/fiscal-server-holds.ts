@@ -5,7 +5,7 @@ import { buildConnectionConfig, connectDevice, disconnectDevice, isDeviceConnect
 import { deviceTurn } from 'fiscal/device-turn'
 import { FiscalTargetError } from 'fiscal/tcp-target'
 import { getRepos } from 'services/context'
-import { DEAD_MS, claimPresence, heartbeatPresence, releasePresence } from 'services/biz/fiscal-presence.service'
+import { DEAD_MS, claimPresence, heartbeatPresence, holderIsGone, releasePresence } from 'services/biz/fiscal-presence.service'
 import { logger } from 'services/logger'
 import { FISCAL_STOP_WAIT_MS, isStopping } from '../front/graceful-stop.js'
 import { podAddr } from '../tunnel/pod.js'
@@ -26,7 +26,7 @@ const holdKey = (orgId: string, deviceNumber: string) => `${orgId}:${deviceNumbe
  * Claim a device the server is about to open. Null when it is free; when not, its holder: its label, and its kind (a
  * holder of kind `server` is another process's API, this one's being the same principal).
  */
-export async function holdServerDevice(d: { orgId: string; deviceNumber: string; deviceId: string; label: string }): Promise<{ label: string; kind: string } | null> {
+export async function holdServerDevice(d: { orgId: string; deviceNumber: string; deviceId: string; label: string }): Promise<{ label: string; kind: string; podId: string; connId: string } | null> {
   const key = holdKey(d.orgId, d.deviceNumber)
   const connId = serverHolds.get(key)?.connId ?? randomUUID()
   const claim = await claimPresence(
@@ -34,7 +34,7 @@ export async function holdServerDevice(d: { orgId: string; deviceNumber: string;
     { kind: 'server', label: d.label },
     { connId, podAddr: podAddr() },
   )
-  if (!claim.ok) return { label: claim.holder.label, kind: claim.holder.kind }
+  if (!claim.ok) return { label: claim.holder.label, kind: claim.holder.kind, podId: claim.holder.podId, connId: claim.holder.connId }
   serverHolds.set(key, { orgId: d.orgId, deviceNumber: d.deviceNumber, deviceId: d.deviceId, connId })
   return null
 }
@@ -119,7 +119,8 @@ export const SERVER_HOLDER_WAIT_MS = FISCAL_STOP_WAIT_MS + 15_000 + 2 * DEAD_MS
  * The wait for its holder (#1448): a presence row an ended process left lapses within `DEAD_MS`, which is `waitMs`; a
  * holder of kind `server` is the API before this one, which lets the device go only at the end of its stop: waited for
  * up to `serverWaitMs` ({@link SERVER_HOLDER_WAIT_MS}), the device opened once that row goes, and still held then, it is
- * left to it WITH its mark. Another holder still there after `waitMs` is a person's: left to it, its mark removed. A
+ * left to it WITH its mark. FR-20.127: one of kind `server` whose process is known to be gone (`holderIsGone`: it was ended
+ * hard, with its connection to the device) is not waited for: its row is taken away. Another holder still there after `waitMs` is a person's: left to it, its mark removed. A
  * stop of this process ends the wait (`stopping`, the mark kept).
  *
  * ⚠ The list is read once, and a device may be opened long after: once held, each is READ AGAIN in the device's turn,
@@ -178,7 +179,9 @@ export async function reopenServerHeld(o: { waitMs?: number; serverWaitMs?: numb
         continue
       }
       try {
-        const heldBy = await holdServerDevice({ orgId, deviceNumber, deviceId: String(d._id), label: d.name || 'the server' })
+        const hold = () => holdServerDevice({ orgId, deviceNumber, deviceId: String(d._id), label: d.name || 'the server' })
+        let heldBy = await hold()
+        if (heldBy?.kind === 'server' && holderIsGone(heldBy) && await releasePresence({ orgId, deviceNumber }, heldBy.connId)) heldBy = await hold()
         if (heldBy) {
           // #1448: another process's API keeps it until its stop lets it go: waited for longer, and never forgotten.
           const server = heldBy.kind === 'server'

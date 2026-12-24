@@ -81,9 +81,18 @@ export function startAs(env: Record<string, string | undefined> = process.env): 
   const said = apiModeFromEnv(env)
   state = { mode: said.mode, since: new Date(), version: env.LGR_SERVER_VERSION?.trim() || null }
   check = null
+  servesFrom = 0
   phase = said.mode === 'standby' ? 'starting' : 'ready'
   stepRuns = false
   return said
+}
+
+/** On the process's own clock, in seconds: when it was told to serve; 0, its start, when it was never a standby. */
+let servesFrom = 0
+
+/** How long this API has served, in ms, on a clock that never moves back: since its start, or since the word to serve. */
+export function servedForMs(): number {
+  return (process.uptime() - servesFrom) * 1000
 }
 
 /** Whether this API stands by: it writes nothing and serves nothing but its proof. */
@@ -313,6 +322,7 @@ export function serve(steps: ServeSteps, log: { info: (o: object, m: string) => 
       // The word, with nothing awaited between it and the writers it gives.
       steps.handlers()
       state = { ...state, mode: 'serve', since: new Date() }
+      servesFrom = process.uptime()
       check = null
       setTimeout(() => {
         steps.afterWord().catch(e => log.error({ err: e instanceof Error ? e.message : String(e) }, 'What follows the word that it serves failed'))

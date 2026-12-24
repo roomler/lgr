@@ -16,6 +16,7 @@ import { SESSION_CLOSING, bookedOnItsSession, releaseOrphanClaimsOfSession } fro
 import { isDeviceConnected, lostHereAt } from 'fiscal/fiscal-device.service'
 import { isOurs, livePresence } from 'services/biz/fiscal-presence.service'
 import { fiscalSelf } from 'fiscal/fiscal-route'
+import { servedForMs } from '../../front/standby.js'
 import { config } from 'config'
 import type { ZReportResult } from 'fiscal/types'
 import { buildSessionReport, reportErrorCode, reportErrorRef, type SessionReport } from 'services/biz/cash-register/session-report'
@@ -314,13 +315,13 @@ export const RECENTLY_LOST_MS = 30_000
 
 /**
  * FR-9.11: why a device nothing holds here must not be owed a Z yet, or null. A bridge lost in the last 30 s may be
- * coming back, and in a process that has only just started the bridges have not re-registered yet
+ * coming back, and in a process that has only just begun to serve the bridges have not re-registered yet
  * (`config.sessionAutoClose.bridgeGraceMs`): owing the Z then would leave it for later seconds before it could print.
  */
 export function awayTooRecently(deviceId: string, now = Date.now()): 'bridge_just_lost' | 'bridges_returning' | null {
   const lost = lostHereAt(deviceId)
   if (lost !== undefined && now - lost < RECENTLY_LOST_MS) return 'bridge_just_lost'
-  if (process.uptime() * 1000 < config.sessionAutoClose.bridgeGraceMs) return 'bridges_returning'
+  if (servedForMs() < config.sessionAutoClose.bridgeGraceMs) return 'bridges_returning'
   return null
 }
 

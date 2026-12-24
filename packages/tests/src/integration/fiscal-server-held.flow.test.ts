@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test'
 import { createServer, type Server, type Socket } from 'node:net'
+import { hostname } from 'node:os'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { config } from 'config'
@@ -338,6 +339,32 @@ async function heldByAnother(id: string, extra: Record<string, unknown> = {}) {
     connId: `theirs-${id}`, connectedAt: new Date(), heartbeatAt: new Date(Date.now() + 60_000), ...extra,
   } as any)
 }
+
+describe('FR-20.127: a holder that is known to be gone', () => {
+  test('the API before, ended hard: its row is live for 20 s more, and the device is opened at once', async () => {
+    const { orgId, warehouseId } = await shop()
+    const [ended, runs] = [await device(orgId, warehouseId, { serverHeldAt: new Date() }), await device(orgId, warehouseId, { serverHeldAt: new Date() })]
+    const child = Bun.spawn([process.execPath, '-e', '0'])
+    await child.exited
+    await heldByAnother(ended, { podId: `${hostname()}#${child.pid}` })
+    // One that runs is waited for, though it is of this machine.
+    await heldByAnother(runs, { podId: `${hostname()}#${process.ppid}` })
+    const at = Date.now()
+    const out = await reopenServerHeld({ waitMs: 1_500, serverWaitMs: 1_500, pollMs: 100 })
+    expect(out.map(o => o.outcome)).toEqual(['opened', 'held-elsewhere'])
+    expect({ open: isDeviceConnected(ended), other: isDeviceConnected(runs) }).toEqual({ open: true, other: false })
+    expect(Date.now() - at).toBeLessThan(5_000)
+  }, 30_000)
+
+  test('a bridge\'s row is waited for all the same: the till may come back with it', async () => {
+    const { orgId, warehouseId } = await shop()
+    const id = await device(orgId, warehouseId, { serverHeldAt: new Date() })
+    const child = Bun.spawn([process.execPath, '-e', '0'])
+    await child.exited
+    await heldByAnother(id, { kind: 'user', instanceId: 'tab-1', podId: `${hostname()}#${child.pid}` })
+    expect((await reopenServerHeld({ waitMs: 500, pollMs: 100 }))[0]!.outcome).toBe('held-elsewhere')
+  }, 30_000)
+})
 
 /** Each socket the printer accepted that the server has not closed, once the closes have arrived. */
 async function openSockets(): Promise<number> {

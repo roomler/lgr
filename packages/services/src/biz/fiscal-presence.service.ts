@@ -33,6 +33,18 @@ export function isOurs(row: { podId: string; podAddr?: string | null }, self?: s
   return row.podId === POD_ID || config.node.role === 'master' || (!!self && row.podAddr === self)
 }
 
+/** Whether the process a row names is known to be gone: one of this machine, whose number no process has now. */
+export function holderIsGone(row: { podId: string }): boolean {
+  const [host, pid] = row.podId.split('#')
+  if (host !== hostname() || !Number(pid)) return false
+  try {
+    process.kill(Number(pid), 0)
+    return false
+  } catch (e) {
+    return (e as { code?: string }).code === 'ESRCH'
+  }
+}
+
 export interface FiscalHolder {
   kind: FiscalHolderKind
   label: string
