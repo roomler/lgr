@@ -201,6 +201,18 @@ invoice still due until the courier pays).
   cites it (`receipt_number_cited`). ⚠ The first two are questions for the same reason: `confirmNumber`, audited as
   `confirmedOver`, goes through. Digits and a citation never do.
 
+- ⚠ **A receipt a person printed on the device by hand is said, never guessed, and only of a sale that stands `failed`** (#1583,
+  `by-hand.ts`, the settle door with `byHand`): the claim asks all of it again in one write, prints nothing, and moves no money
+  and no stock. A reader tells it from LGR's own by `printedByHand`, never by `fiscal.state`, which is `printed` for both.
+- ⚠ **A storno cites the moment of the receipt, never the sale's** (#1583, `receiptMoment`): one printed later, or by hand, is
+  hours after it. A new door that cites reads it there. The slip's moment is not earlier than the sale nor in the future, ten
+  minutes apart for the clocks (`momentOffSlip`).
+- ⚠ **A receipt number is digits** (`hasReceiptNumber`; older documents hold the word "unknown"). A sale that stands printed with
+  none is refused its storno before the claim (409 `sale_number_missing`), and takes it at the settle door (`receiptNumberMissing`).
+- ⚠ **The one number of LGR's a mark by hand draws is the УНП of a sale that has none** (#1583, `withItsUnp`: its turn on the
+  device never came): in the mark's own transaction, so one that loses draws none.
+- ⚠ **A run that wakes never writes its number over what a person settled** (#1583, `notOverSettled`, in `recordPrinted`).
+
 - ⚠ **A request that died** (`finishInterruptedReceipt`, `finishInterruptedStorno`, which NEVER print). A lease lapsed is not a
   dead request by itself: `keepLease` renews it for as long as a print waits or runs. A dead receipt is
   given up only if it never reached the device, or the device confirms the counter unmoved AND nothing

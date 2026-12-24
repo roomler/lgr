@@ -47,6 +47,15 @@ export function notOverPrinted(set: Record<string, unknown>): Record<string, unk
   return { ...(before ? { 'register.fiscal.state': { $ne: 'printed' } } : {}), ...('unp' in set ? { 'register.unp': { $in: [null, ''] } } : {}) }
 }
 
+/**
+ * What the record of a print asks of its document: that no person settled meanwhile what it printed. ⚠ A run can wake long
+ * after its lease (its process stood still), and the number off the slip is what a storno may cite by then. One settled "not
+ * printed" takes it: that it printed is news. So does a payment's receipt settled with no number; a sale with none was printed by hand.
+ */
+export function notOverSettled(doc: any): Record<string, unknown> {
+  return doc?.type === 'cash_sale' ? { 'register.settled.printed': { $ne: true } } : { 'register.settled.receiptNumber': { $in: [null, ''] } }
+}
+
 /** The document's attempt as this run read it: another's that began since is that run's to judge. */
 export function sameAttempt(doc: any): Record<string, unknown> {
   return { 'register.fiscal.attemptedAt': doc.register?.fiscal?.attemptedAt ?? null }

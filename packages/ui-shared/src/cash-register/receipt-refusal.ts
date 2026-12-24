@@ -2,8 +2,12 @@
  * FR-23 — what the person at the counter reads when a payment's receipt is refused or does not
  * print. The server's own message is English and names no way out; these are the org's language.
  *
- * Import-pure: the payment dialog, the issue flow and a unit test read it.
+ * Imports nothing but the formats: the payment dialog, the issue flow and a unit test read it.
  */
+import { formatDateTime } from '../format/format'
+
+/** Fiscal devices keep Bulgarian time, and the slip prints it. */
+export const SHOP_TIME_ZONE = 'Europe/Sofia'
 
 /**
  * Why a credit note's refund has no receipt to storno, by the refusal's `reason`. `none` and a reason an older or newer
@@ -90,6 +94,16 @@ const Z_OWED_KEYS: Record<string, string> = {
   away: 'cashRegister.receipt.zOwedAway',
 }
 
+/** #1583: why a sale does not take that its receipt was printed by hand, by the refusal's `why`. */
+const NOT_BY_HAND_KEYS: Record<string, string> = {
+  already: 'cashRegister.byHand.refused.already',
+  printed: 'cashRegister.byHand.refused.printed',
+  reversed: 'cashRegister.byHand.refused.reversed',
+  at_work: 'cashRegister.byHand.refused.atWork',
+  in_doubt: 'cashRegister.byHand.refused.inDoubt',
+  no_fiscal_receipt: 'cashRegister.byHand.refused.noFiscalReceipt',
+}
+
 /** A refusal's message key, or null when it is none of the receipt's and the server's text will do. */
 export function receiptRefusalKey(data: { code?: string; noSession?: boolean; deviceConfigured?: boolean; atIssue?: boolean; document?: string; reason?: string; why?: string; waits?: boolean; note?: boolean; zOnDevice?: boolean; gateOff?: boolean; elsewhere?: boolean; owedZ?: boolean; receipts?: unknown[]; waiting?: unknown[] } | null | undefined): string | null {
   switch (data?.code) {
@@ -130,6 +144,13 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'receipt_session_closed': return 'cashRegister.receipt.printSessionClosed'
     case 'receipt_not_yours': return 'cashRegister.receipt.printNotYours'
     case 'session_closing': return 'cashRegister.receipt.sessionClosing'
+    case 'receipt_not_by_hand': return NOT_BY_HAND_KEYS[String(data.why)] ?? null
+    case 'receipt_moment_required': return 'cashRegister.byHand.refused.moment'
+    case 'receipt_moment_before_sale': return 'cashRegister.byHand.refused.momentBeforeSale'
+    case 'receipt_moment_in_future': return 'cashRegister.byHand.refused.momentInFuture'
+    case 'seller_no_operator': return PRINT_NOT_NOW_KEYS.seller_no_operator
+    case 'receipt_number_unchecked': return 'cashRegister.byHand.refused.unchecked'
+    case 'sale_number_missing': return 'cashRegister.byHand.refused.stornoNeedsNumber'
     case 'receipt_number_required': return 'cashRegister.receipt.numberRequired'
     case 'receipt_number_taken': return 'cashRegister.receipt.numberTaken'
     case 'receipt_number_off_device': return 'cashRegister.receipt.numberOffDevice'
@@ -217,13 +238,15 @@ export function isFailedPrint(data: { code?: string } | null | undefined): boole
  * The receipts a refusal names: the one in doubt, or the ones a session cannot close over; the lines a price refusal
  * names; the invoice a credit note's refund has no receipt of (#1247).
  */
-export function receiptRefusalParams(data: { receipt?: { number?: string }; document?: string; receipts?: Array<{ id?: string; number?: string | null; invoice?: string }>; waiting?: Array<{ id?: string; number?: string | null }>; left?: number; deviceNumbers?: string[]; last?: number; lines?: Array<{ line?: number }>; invoice?: { number?: string }; sessions?: string[] } | null | undefined): { number: string; numbers: string; waiting: string; left: string; devices: string; last: string; lines: string; invoice: string; sessions: string } {
+export function receiptRefusalParams(data: { receipt?: { number?: string }; document?: string; receipts?: Array<{ id?: string; number?: string | null; invoice?: string }>; waiting?: Array<{ id?: string; number?: string | null }>; left?: number; deviceNumbers?: string[]; last?: number; lines?: Array<{ line?: number }>; invoice?: { number?: string }; sessions?: string[]; slipAt?: string; otherAt?: string } | null | undefined): { slipAt: string; otherAt: string; number: string; numbers: string; waiting: string; left: string; devices: string; last: string; lines: string; invoice: string; sessions: string } {
   const numbers = (data?.receipts ?? []).map(r => r.number ?? r.invoice ?? r.id ?? '').filter(Boolean).join(', ')
   // #1349 (eleventh review): the documents only waiting for the device's turn, named apart from those in doubt.
   const waiting = (Array.isArray(data?.waiting) ? data!.waiting : []).map(r => r?.number ?? r?.id ?? '').filter(Boolean).join(', ')
   const lines = (Array.isArray(data?.lines) ? data!.lines : []).map(l => l?.line).filter(n => n !== undefined && n !== null).join(', ')
   const sessions = (Array.isArray(data?.sessions) ? data!.sessions : []).filter(Boolean).join(', ')
-  return { number: data?.receipt?.number ?? data?.document ?? '', numbers, waiting, left: (Number(data?.left) || 0).toFixed(2), devices: (data?.deviceNumbers ?? []).join(', '), last: data?.last === undefined ? '' : String(data.last), lines, invoice: data?.invoice?.number ?? '', sessions }
+  // #1583: the slip's moment and the one it is held against, in the time a fiscal device keeps.
+  const [slipAt, otherAt] = [data?.slipAt, data?.otherAt].map(at => formatDateTime(at, { timeZone: SHOP_TIME_ZONE }))
+  return { slipAt, otherAt, number: data?.receipt?.number ?? data?.document ?? '', numbers, waiting, left: (Number(data?.left) || 0).toFixed(2), devices: (data?.deviceNumbers ?? []).join(', '), last: data?.last === undefined ? '' : String(data.last), lines, invoice: data?.invoice?.number ?? '', sessions }
 }
 
 /**
