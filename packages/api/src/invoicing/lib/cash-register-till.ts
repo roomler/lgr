@@ -88,6 +88,8 @@ export async function getFiscalContext(orgId: string, warehouseId: string, devic
     // ⚠ FR-24.52: "held elsewhere" is never "offline". A device another pod holds right now prints
     // there; a request that reached this pod anyway (a route that did not declare its device,
     // FR-24.50) is refused, and never completes without the receipt it should have.
+    // ⚠ Any live row, never `isOurs`: on a master that is true of the row an API that is gone left behind, whose bridge is
+    // on its way back, and the sale would be finished here without its receipt (FR-20.127, `dead-api-rows.flow.test.ts`).
     for (const d of devices) {
       if (await livePresence({ orgId, deviceNumber: String(d.deviceNumber) })) {
         throw Object.assign(

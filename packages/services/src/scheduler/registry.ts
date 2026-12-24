@@ -133,8 +133,8 @@ export function useLeaseReleaser(releaser: LeaseReleaser): void {
  * ⚠ A process that stops without this (a crash, a kill, a power cut) keeps its leases
  * until they lapse, `leaseMsOf` after its last renewal by the clock that wrote it, so a lease written while the clock
  * was ahead lapses that much later. The next process skips those jobs until then (`skippedLease` in
- * `schedulerHealth()`), but on a master whose supervisor read the end of the holder: `dead-holders.ts` takes those over
- * (FR-20.127). There is no other takeover: a process cannot tell a dead holder from a live one that is slow or whose
+ * `schedulerHealth()`), but on a master whose supervisor names the holder as gone: `dead-holders.ts` takes those over
+ * (FR-20.127; not of one that ended by itself soon after its start, `instance.rs#SOON`). There is no other takeover: a process cannot tell a dead holder from a live one that is slow or whose
  * clock is wrong, and taking a lease that has not lapsed would run a `one` job twice. Sooner by hand: set the job's
  * `leaseUntil` in `scheduler_leases` to the past, once no other process of this database runs.
  */
