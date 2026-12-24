@@ -64,6 +64,10 @@ session carries). Tests:
   prints on its device by hand. A manager who sees either compares the device's last Z (its number and time, the
   journal) with the session: two Zs need nothing more; a day with no Z of its own gets one printed now from the device
   page, before the next sale.
+- ⚠ **An owed Z goes out only with its try on record, and only while one is owed** (`owed-z.ts`, FR-20.127): settled between the
+  look and the record (a manager's word, another process's Z), nothing prints and the answer is `z: null`, a success with
+  `found`, never an error. A lost attempt is judged by the second read too, just before the next try's record. ⚠ That read goes
+  without the counter when a float of ours printed between the two: the float moved it.
 - ⚠ **The automatic close claims with the filter its pass read with** (`autoClosable`, in both): a claim on
   `status: 'open'` alone took a session a person's close had put back `zInDoubtAt` since the read, and printed a second
   Z. It closes on the device the session's documents printed on (`autoCloseDevice`), and a session on two devices, or
@@ -106,7 +110,7 @@ session carries). Tests:
   another Z.
 - ⚠ **The closing time is a window of 6 hours** (`closeMomentInWindow`): an org turning the close on mid-day closes
   nothing until that night. A device nothing holds is not owed a Z in the 30 s after its bridge dropped nor in a
-  process's first two minutes (`awayTooRecently`, asked again inside `closeSession`).
+  process's first two minutes of serving (`awayTooRecently`, from the word for a standby, asked again inside `closeSession`).
 - ⚠ **A refusal of an owed Z is `z_owed` with a `reason` and `sessions`** (`ZOwedError.refusal`); the screens map it
   (`receiptRefusalKey`), never its English. Inside a turn it is still `device_busy`; the sale, the storno and the payment
   receipt refuse it (`printInTurn` `refuseOwedZ`, `printReceiptStep`), removing the document nobody started, and a

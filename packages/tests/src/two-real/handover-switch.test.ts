@@ -68,4 +68,17 @@ describe.skipIf(!enabled)('B52: the end of an API, or of the server, while it is
     // Cut with the API it was on its way to.
     expect(await answer.catch(() => 502)).not.toBe(200)
   }, 180_000)
+
+  test('a power cut: the next start has every job at once, though nobody read the end of its API', async () => {
+    const held = (await shop.leases()).retention!
+    expect(held.left).toBeGreaterThan(3_600_000)
+    await server.powerCut()
+    const at = Date.now()
+    await server.start(BEFORE)
+    await until('the tills to come back', () => shop.till.registered.at(-1)! > at, 40_000)
+    const pid = await shop.servesAndPrints(BEFORE)
+    expect(pid).not.toBe(held.pid)
+    await shop.jobsAreTakenBy(pid)
+    await shop.everySaleOnce()
+  }, 180_000)
 })

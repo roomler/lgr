@@ -216,6 +216,9 @@ decides when and how, never which version.
   as the helper is the last known good version's, so the new API gets the environment an older
   supervisor builds.
 
+And in the `HOME.json` of the version that runs: the oldest API its supervisor starts. Both are read before the
+standby is started (`standby.rs#prepare`).
+
 A bundle that says neither is switched to by a restart, as today. So is the first version that
 carries the handover: the supervisor that runs before it cannot make one.
 

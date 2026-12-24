@@ -200,6 +200,16 @@ export class Supervised {
     this.proc = null
   }
 
+  /** The supervisor, its API and its database end at one moment, none of them told. */
+  async powerCut(): Promise<void> {
+    const { children } = await this.status()
+    this.proc!.kill('SIGKILL')
+    // On Windows they end with it, by its jobs; on Linux nothing here takes them with it, as the service's cgroup does.
+    for (const { pid } of children) if (pid) try { process.kill(pid, 'SIGKILL') } catch { /* it has ended */ }
+    await this.proc!.exited
+    this.proc = null
+  }
+
   async remove(): Promise<void> {
     await this.stop().catch(() => undefined)
     // Windows lets go of a process's files a moment after it.
