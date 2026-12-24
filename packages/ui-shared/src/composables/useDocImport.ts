@@ -90,6 +90,8 @@ export interface CommitResult {
   refused?: string
   reference?: string
   error?: string
+  /** #1602: booked, and this has to be seen of it: goods at a cost far from their average. */
+  warnings?: string[]
 }
 
 /** The kinds that move stock: the server's `MOVEMENT_KINDS` (`doc-import/detect.ts`), which this package cannot import. */
@@ -161,6 +163,17 @@ const otherDirection = (d: AnalyzedDoc): boolean => !!d.diagnostics?.warnings?.s
 const COST_TO_CONFIRM = new Set(['noCost', 'noCostWithheld', 'freeLine', 'freeLineWithheld', 'value', 'valueWithheld', 'foreignPrice', 'currencyUnsure', 'foreignPrices', 'currencyUnsureAll', 'vatUnsure', 'saleCost'])
 const costToConfirm = (d: AnalyzedDoc): boolean => !!d.diagnostics?.warnings?.some(w => COST_TO_CONFIRM.has(warningKey(w)?.key ?? ''))
 
+/**
+ * What the review says of an article's average cost (#1602): the document moves it far, or leaves it. Nothing is asked: the
+ * document stays selected, and opens with its lines in sight.
+ */
+const COST_TO_SEE = new Set(['costJump', 'costJumpWithheld', 'keptFree', 'keptForeign', 'keptCurrency', 'keptVat', 'keptFigures', 'keptExport', 'costKeptWithheld'])
+const costToSee = (d: AnalyzedDoc): boolean => !!d.diagnostics?.warnings?.some(w => COST_TO_SEE.has(warningKey(w)?.key ?? ''))
+
+/** How many of a stock document's lines state a cost that is not certain, beside the average they keep (#1602). A person may take it. */
+export const statedCosts = (d: { mapped?: any; extraMovements?: any[] } | null | undefined): number =>
+  [d?.mapped, ...(d?.extraMovements ?? [])].flatMap(m => m?.lines ?? []).filter((l: any) => l?.statedCost > 0).length
+
 /** The extraction step knows which texts came from an image; the analysis is given only the text. */
 export function markScans(docs: AnalyzedDoc[], extracted: Array<Pick<ExtractedFile, 'fileId' | 'method'>>): void {
   const scans = new Set(extracted.filter(e => e.method === 'tesseract').map(e => e.fileId))
@@ -172,9 +185,9 @@ export function markScans(docs: AnalyzedDoc[], extracted: Array<Pick<ExtractedFi
 export const opensExpanded = (r: { hasBlocking?: boolean; unmatched?: number; readFrom?: ReadFrom | null }): boolean =>
   !!r.hasBlocking || !!r.unmatched || r.readFrom === 'scan' || r.readFrom === 'unknown'
 
-/** Opened with the lines in sight: a scan, figures that do not add up, and a line whose cost a person has to confirm. */
+/** Opened with the lines in sight: a scan, figures that do not add up, and a line whose cost a person has to confirm or see. */
 export const expandedDocs = (docs: AnalyzedDoc[]): string[] =>
-  docs.filter(d => d.mapped && (d.readFrom === 'scan' || d.arithmetic?.length || costToConfirm(d))).map(d => d.fileId)
+  docs.filter(d => d.mapped && (d.readFrom === 'scan' || d.arithmetic?.length || costToConfirm(d) || costToSee(d))).map(d => d.fileId)
 
 /**
  * Filename prefix → the `kind` hint `analyzeOne` falls back to when the content-based detector

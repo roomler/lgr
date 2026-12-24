@@ -118,6 +118,13 @@ export function zoneOrBulgarian(zone: unknown): string {
   return knownTimeZone(zone) ?? BULGARIAN_TIME_ZONE
 }
 
+/** A moment as a shop's clock shows it: `14:05`, and `25.12. 00:03` where it is not on the day of `now` there. */
+export function shopClock(at: Date, timeZone: string, now: Date = new Date()): string {
+  const time = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at)
+  const [, month, day] = localDayOf(at, timeZone).split('-')
+  return localDayOf(at, timeZone) === localDayOf(now, timeZone) ? time : `${day}.${month}. ${time}`
+}
+
 /**
  * A from/to filter of calendar dates as the instants it covers in `timeZone`: from 00:00 of `from`
  * to the last millisecond of `to`, either end optional. A value that is not a calendar date bounds

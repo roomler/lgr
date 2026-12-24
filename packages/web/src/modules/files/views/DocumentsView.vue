@@ -191,6 +191,11 @@
                   <DocReadFrom :from="r.readFrom" :prices="showsPrices(r)" class="mr-1 mb-1" />
                   <DocArithmetic :mismatches="r.arithmetic" :stock="isStockDocument(r)" :no-total="scanWithoutTotal(r)" />
                   <div v-for="(w, i) in shownWarnings(r.warnings, r.arithmetic)" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ warningText(w, t) }}</div>
+                  <v-checkbox
+                    v-if="r.statedCosts && r.committable"
+                    :model-value="takenCosts.has(r.docFileId)" :label="$t('docImport.takeStatedCosts', { n: r.statedCosts }, r.statedCosts)"
+                    :disabled="!commitSel.has(r.docFileId)" density="compact" hide-details data-testid="take-stated-costs" @update:model-value="toggleTakenCosts(r.docFileId)"
+                  />
                 </td>
               </tr>
               <!-- A phone has no room for that column: what a person must see before the commit goes under the row. -->
@@ -206,6 +211,11 @@
                   <DocReadFrom :from="r.readFrom" :prices="showsPrices(r)" class="mr-1 mb-1" />
                   <DocArithmetic :mismatches="r.arithmetic" :stock="isStockDocument(r)" :no-total="scanWithoutTotal(r)" />
                   <div v-for="(w, i) in shownWarnings(r.warnings, r.arithmetic)" :key="i" :class="/VERIFY/i.test(w) ? 'text-error font-weight-medium' : 'text-warning'">⚠ {{ warningText(w, t) }}</div>
+                  <v-checkbox
+                    v-if="r.statedCosts && r.committable"
+                    :model-value="takenCosts.has(r.docFileId)" :label="$t('docImport.takeStatedCosts', { n: r.statedCosts }, r.statedCosts)"
+                    :disabled="!commitSel.has(r.docFileId)" density="compact" hide-details data-testid="take-stated-costs" @update:model-value="toggleTakenCosts(r.docFileId)"
+                  />
                 </td>
               </tr>
               <tr v-if="expandedDocs.has(r.docFileId)">
@@ -315,7 +325,7 @@
           <v-alert v-if="deletePlan.executed" :type="(deletePlan.warnings || []).length ? 'warning' : 'success'" density="compact" variant="tonal" class="mb-3">
             {{ $t('files.delete.done', { n: (deletePlan.deleted || []).length }) }}
             <span v-if="(deletePlan.reversals || []).length"> · {{ $t('files.delete.reversalsBooked') }}: {{ (deletePlan.reversals || []).join(', ') }}</span>
-            <div v-for="(w, i) in deletePlan.warnings || []" :key="i" class="text-caption">⚠ {{ w }}</div>
+            <div v-for="(w, i) in deletePlan.warnings || []" :key="i" class="text-caption">⚠ {{ warningText(w, t) }}</div>
           </v-alert>
           <v-alert v-else type="warning" density="compact" variant="tonal" class="mb-3">{{ $t('files.delete.warning') }}</v-alert>
 
@@ -341,7 +351,7 @@
                     <v-chip v-for="pr in p.products" :key="pr.id" size="x-small" :color="pr.action === 'deactivate' ? 'error' : 'grey'" label class="mr-1 mb-1">{{ pr.sku }} · {{ pr.action }}</v-chip>
                     <span v-if="!p.invoices.length && !p.movements.length" class="text-grey">{{ $t('files.delete.nothingBooked') }}</span>
                   </template>
-                  <div v-for="(w, i) in p.warnings" :key="i" class="text-warning">⚠ {{ w }}</div>
+                  <div v-for="(w, i) in p.warnings" :key="i" class="text-warning">⚠ {{ warningText(w, t) }}</div>
                 </td>
               </tr>
             </tbody>
@@ -402,8 +412,8 @@
     <!-- Reconcile dialog — the per-product delta between what this version SAYS and what is BOOKED -->
     <v-dialog v-model="reconcileOpen" max-width="880" scrollable>
       <v-card>
-        <v-card-title class="text-subtitle-1">
-          {{ $t('files.reconcile.title') }} — {{ reconcileDoc?.docType }} {{ reconcileDoc?.docNumber }}
+        <v-card-title class="text-subtitle-1 text-wrap">
+          {{ $t('files.reconcile.title') }} — {{ kindText(reconcileDoc?.docType, t) }} {{ reconcileDoc?.docNumber }}
           <v-chip size="x-small" label class="ml-2">v{{ reconcileResult?.version ?? reconcileDoc?.version }}</v-chip>
         </v-card-title>
         <v-card-text>
@@ -415,7 +425,16 @@
           <v-alert v-if="reconcileResult?.warnings?.length" type="warning" variant="tonal" density="compact" class="mb-3">
             <div v-for="(w, i) in reconcileResult.warnings" :key="i">{{ warningText(w, t) }}</div>
           </v-alert>
-          <v-alert v-if="!(reconcileResult?.deltas || []).length" type="success" variant="tonal" density="compact">
+          <!-- What the version does is read again with it: the table then says what a person is about to book. -->
+          <v-checkbox
+            v-if="reconcileResult?.statedCosts && !reconcileResult.executed"
+            :model-value="reconcileTake" :label="$t('files.reconcile.takeCosts', { n: reconcileResult.statedCosts }, reconcileResult.statedCosts)" :disabled="busy"
+            density="compact" hide-details class="mb-3" data-testid="reconcile-take-costs" @update:model-value="reconcileOne(reconcileDoc, !!$event)"
+          />
+          <v-alert v-if="reconcileResult?.otherStore" type="error" variant="tonal" density="compact" data-testid="reconcile-other-store">
+            {{ reconcileRefusedText(reconcileResult, t) }}
+          </v-alert>
+          <v-alert v-else-if="!(reconcileResult?.deltas || []).length" type="success" variant="tonal" density="compact">
             {{ $t('files.reconcile.noChange') }}
           </v-alert>
           <template v-else>
@@ -427,27 +446,30 @@
                 {{ $t('files.reconcile.booked') }}: {{ reconcileResult.bookedMovements.join(', ') }}
               </span>
             </v-alert>
-            <v-table density="compact">
+            <v-table density="compact" :class="{ 'phone-lines': xs }">
               <thead><tr>
+                <!-- A phone: what changes stands under the article, and the figures stay on the screen. -->
                 <th>{{ $t('files.reconcile.matched') }}</th>
-                <th class="text-right">{{ $t('files.reconcile.bookedNet') }}</th>
-                <th class="text-right">{{ $t('files.reconcile.newNet') }}</th>
-                <th class="text-right">{{ $t('files.reconcile.delta') }}</th>
-                <th>{{ $t('files.reconcile.change') }}</th>
+                <th class="text-right" :style="xs ? 'width:92px;font-size:11px;letter-spacing:0' : ''">{{ $t('files.reconcile.bookedNet') }}</th>
+                <th class="text-right" :style="xs ? 'width:50px' : ''">{{ $t('files.reconcile.newNet') }}</th>
+                <th class="text-right" :style="xs ? 'width:52px' : ''">{{ $t('files.reconcile.delta') }}</th>
+                <th v-if="!xs">{{ $t('files.reconcile.change') }}</th>
               </tr></thead>
               <tbody>
                 <tr v-for="d in reconcileResult.deltas" :key="d.productId">
-                  <td><span class="text-caption text-grey mr-1">{{ d.sku }}</span>{{ d.name }}</td>
+                  <td><span class="text-caption text-grey mr-1">{{ d.sku }}</span>{{ d.name }}
+                    <div v-if="xs"><v-chip size="x-small" :color="changeColor(d.change)" label>{{ d.change === 'cost' ? $t('files.reconcile.costChange') : d.change }}</v-chip></div>
+                  </td>
                   <td class="text-right">{{ d.bookedNet }}</td>
                   <td class="text-right">{{ d.newNet }}</td>
                   <td class="text-right font-weight-medium">{{ d.delta > 0 ? '+' : '' }}{{ d.delta }}</td>
-                  <td><v-chip size="x-small" :color="changeColor(d.change)" label>{{ d.change }}</v-chip></td>
+                  <td v-if="!xs"><v-chip size="x-small" :color="changeColor(d.change)" label>{{ d.change === 'cost' ? $t('files.reconcile.costChange') : d.change }}</v-chip></td>
                 </tr>
               </tbody>
             </v-table>
           </template>
         </v-card-text>
-        <v-card-actions>
+        <v-card-actions class="flex-wrap">
           <v-spacer />
           <v-btn variant="text" @click="reconcileOpen = false">{{ $t(reconcileResult?.executed ? 'common.close' : 'common.cancel') }}</v-btn>
           <v-btn
@@ -457,6 +479,8 @@
         </v-card-actions>
       </v-card>
     </v-dialog>
+
+    <BookedNotices v-model="noticesOpen" :headline="noticesHeadline" :rows="notices" />
   </v-container>
 </template>
 
@@ -477,6 +501,7 @@ import { isStockDocument, opensExpanded, scanWithoutTotal, shownWarnings, stored
 import { kindText, reconcileRefusedText, refusedText, stateText, warningText } from 'ui-shared/composables/docWarningText'
 import DocReadFrom from 'ui-shared/components/doc-import/DocReadFrom.vue'
 import HubPageHeader from 'ui-shell/components/HubPageHeader'
+import BookedNotices, { type BookedNotice } from '../components/BookedNotices.vue'
 import { useAppStore } from '../store/app.store'
 
 const { t } = useI18n()
@@ -643,10 +668,18 @@ const reviewOpen = ref(false)
 const reconcileOpen = ref(false)
 const reconcileDoc = ref<any>(null)
 const reconcileResult = ref<any>(null)
+/** The person takes the costs the average did not take unasked. */
+const reconcileTake = ref(false)
+const noticesOpen = ref(false)
+const noticesHeadline = ref('')
+const notices = ref<BookedNotice[]>([])
 /** The date whose documents the review is showing, when it was opened for a whole day. */
 const reviewScope = ref('')
 const analyzeResults = ref<any[]>([])
 const commitSel = reactive(new Set<string>())
+/** The documents whose costs that are not certain the person takes: they then move the averages (#1602). */
+const takenCosts = reactive(new Set<string>())
+function toggleTakenCosts(id: string) { takenCosts.has(id) ? takenCosts.delete(id) : takenCosts.add(id) }
 const reviewCounts = computed(() => ({
   ok: analyzeResults.value.filter((r) => r.committable && !r.error).length,
   // The review now covers a whole selection or a whole day, so it has to account for documents
@@ -738,6 +771,7 @@ function openReview(results: any[]) {
   // Pre-select only what is genuinely clean. The server withholds its recommendation from any
   // document carrying a blocking warning, or figures that do not add up, however well its lines matched.
   commitSel.clear()
+  takenCosts.clear()
   expandedDocs.clear()
   analyzeResults.value.forEach((r) => { if (r.recommended) commitSel.add(r.docFileId) })
   // Anything needing attention opens already expanded — that is the point of the review step. A scan does
@@ -766,21 +800,22 @@ function canReconcile(item: any) {
  * Always previewed first: the dry run names the per-product delta, and nothing is written until the
  * user confirms it. Committing instead would double-book — the original movement is still there.
  */
-async function reconcileOne(item: any) {
+async function reconcileOne(item: any, take = false) {
   busy.value = true
   try {
-    const preview = await runJob(`${appStore.orgUrl()}/files/${item.docFileId}/reconcile?execute=false`, {})
+    const preview = await runJob(`${appStore.orgUrl()}/files/${item.docFileId}/reconcile?execute=false${take ? '&takeStatedCosts=true' : ''}`, {})
+    reconcileTake.value = take
     reconcileDoc.value = item
     reconcileResult.value = preview
     reconcileOpen.value = true
-  } catch (e: any) { showError(e?.response?.data?.message || e?.message || t('common.operationFailed')) } finally { busy.value = false }
+  } catch (e: any) { showError(failText(e)) } finally { busy.value = false }
 }
 
 async function applyReconcile() {
   if (!reconcileDoc.value) return
   busy.value = true
   try {
-    const res = await runJob(`${appStore.orgUrl()}/files/${reconcileDoc.value.docFileId}/reconcile?execute=true`, {})
+    const res = await runJob(`${appStore.orgUrl()}/files/${reconcileDoc.value.docFileId}/reconcile?execute=true${reconcileTake.value ? '&takeStatedCosts=true' : ''}`, {})
     reconcileResult.value = res
     const notBooked = reconcileRefusedText(res, t)
     if (notBooked) { showError(notBooked); return }
@@ -789,7 +824,7 @@ async function applyReconcile() {
     // What it has to say of the costs stays in sight.
     reconcileOpen.value = !!res.warnings?.length
     await reloadAll()
-  } catch (e: any) { showError(e?.response?.data?.message || e?.message || t('common.operationFailed')) } finally { busy.value = false }
+  } catch (e: any) { showError(failText(e)) } finally { busy.value = false }
 }
 
 /** Batch: preview every stale document in the selection, one after another. */
@@ -799,23 +834,33 @@ async function reconcileSelected() {
   await reconcileOne(stale[0])
 }
 
+/** Why it failed, in the reader's language where the table knows it: somebody else has the document in hand. */
+const failText = (e: any): string => warningText(e?.response?.data?.message || e?.message || t('common.operationFailed'), t)
+
 async function commitReviewed() {
   busy.value = true
   try {
     const res = await runJob(`${appStore.orgUrl()}/files/commit-batch`, {
       docFileIds: [...commitSel], adjustStock: options.adjustStock, allowDuplicate: options.allowDuplicate,
+      takeStatedCosts: [...takenCosts].filter((id) => commitSel.has(id)),
     })
     const results = res.results || []
     const ok = results.filter((r: any) => r.ok).length
     const failed = results.filter((r: any) => !r.ok)
-    // #1551: a document the role may not import is named; the others were booked.
-    const refused = failed.filter((r: any) => r.refused).map((r: any) => refusedText({ ...r, reference: r.reference || r.docNumber }, t))
-    if (failed.length) showError([t('files.review.commitPartial', { ok, fail: failed.length }), ...refused].join('. '))
-    else showSuccess(t('files.review.commitDone', { n: ok }))
+    // #1551: a document that was not booked is named, with why; the others were. #1602: and what was booked at a cost far
+    // from its average. In a dialog: thirty of them in a toast left a phone no way to close it.
+    notices.value = [...failed, ...results.filter((r: any) => r.ok && r.warnings?.length)].map((r: any) => ({
+      number: r.docNumber || r.reference || '—',
+      ...(r.ok ? {} : { error: refusedText({ ...r, reference: undefined }, t) || t('common.operationFailed') }),
+      warnings: (r.warnings || []).map((w: string) => warningText(w, t)),
+    }))
+    noticesHeadline.value = failed.length ? t('files.review.commitPartial', { ok, fail: failed.length }) : t('files.review.commitDone', { n: ok }, ok)
+    noticesOpen.value = notices.value.length > 0
+    if (!notices.value.length) showSuccess(noticesHeadline.value)
     reviewOpen.value = false
     clearSelection()
     reloadAll()
-  } catch (e: any) { showError(e?.response?.data?.message || e?.message || t('common.operationFailed')) } finally { busy.value = false }
+  } catch (e: any) { showError(failText(e)) } finally { busy.value = false }
 }
 
 // ── the day's snapshot diff, as the report it dumps beside the file ──
@@ -857,7 +902,7 @@ async function runDelete(execute: boolean) {
     deleteOpen.value = true
     return res
   } catch (e: any) {
-    showError(e?.response?.data?.message || e?.message || t('common.operationFailed'))
+    showError(failText(e))
     return null
   } finally { busy.value = false }
 }
@@ -903,6 +948,9 @@ onMounted(async () => {
 .phone-lines :deep(table) {
   table-layout: fixed;
   overflow-wrap: anywhere;
+}
+.phone-lines :deep(th) {
+  font-size: 12px;
 }
 .phone-lines :deep(td),
 .phone-lines :deep(th) {

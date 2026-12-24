@@ -1341,8 +1341,8 @@ import-pure) and `receipt-pairing.service.ts` (the month, read-only), and `scrip
   notes with no return.
 - ⚠ **A receipt is worth its lines' unit cost.** The API import (`receive-stock-api.ts` → `receive-new-products.ts`)
   books a receipt at the разписка's delivery prices, so `totalAmount` is the supplier's net. A receipt booked from a PDF
-  through Files takes an existing article's average cost, and the negative half of any разписка is booked at average
-  cost: their amounts are not the supplier's, and such a receipt or return pairs only by chance.
+  through Files before #1602 (2026-12-23) took an existing article's average cost, and the negative half of any
+  разписка is booked at average cost: their amounts are not the supplier's, and such a receipt or return pairs only by chance.
 - ⚠ **A whole-negative разписка names no supplier.** Its half is an adjustment with no contact, and no receipt carries
   its marker: it is counted as "no supplier named", never paired.
 

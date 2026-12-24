@@ -109,6 +109,46 @@ over the batch, because a day is uploaded whole and the till export's own mappin
 until every document in the batch has been analyzed.
 **Costing rule:** existing product → `unitCost = current avgCost` (confirm-time WAC recompute
 is a no-op); new product → разписка `Цена` opens its avgCost.
+
+**Since 2026-12-23 (#1602, the owner's decision) an import moves the average.** Goods a разписка brings in come in at
+what it says they cost (`line-cost.ts#lineCost`), as on a receipt entered by hand. Until then the average of an article
+that had one never followed the supplier's prices. What was built with it:
+- A cost over 2 times the average or under half of it (`config/cost-jump`) is said with both figures before the booking
+  and again in the import's answer; the document stays selected. A role without costs is told without a figure.
+- ⚠ The average stays for a free
+  line, one without a cost, a КОРЕКЦИЯ, a deliveries export, and a cost that is not
+  certain: that one waits as `statedCost` until a person takes it (`takeStatedCosts`, a tick on the document).
+- A line that keeps the average is `atAverage`, and the booking reads the average again: a document before it in the
+  batch may have moved it, and the analysis's figure would pull it back.
+- Files' removal booked an `adjustment` out at the average and posted no entry. With the average moved by the import
+  that left the document's weight in it, and the receipt's entry in the ledger. It books a reversal now.
+- A new version of a document compared quantities alone. A delivery's versions are compared line by line of an article now
+  (`files/doc-versions.ts`): goods at a cost the new version no longer states go back at it, what it states comes in at it, in
+  before out. One free line beside a misread one had made one cost of both, and the correction booked nothing.
+  Goods booked at the average (free, not certain, and all before this release) are compared by quantity; a cost the version
+  states for them is said, and taken by a person's tick (`POST /:id/reconcile?takeStatedCosts=true`).
+- An article in layers or at a standard cost is compared by quantity alone, as before; another price is said and not booked.
+  Its removal goes by an `adjustment`, as before, which posts no journal entry: the receipt's entry stands.
+- A removal took back the first commit alone, or nothing where a newer version had been reconciled. It takes back all that
+  the document booked (`files/doc-booked.ts`), in one transaction, and cancels a draft instead of mirroring it. The
+  provenance guard holds for a version nobody reconciled.
+- A reconcile books its movements and stamps the document in one transaction. A draft that one from before this left behind
+  is cancelled by the next run and no longer counted as booked.
+- Two people at one document at once booked it twice. A commit, a reconcile and a removal take one claim on it
+  (`files/doc-claim.ts`, `DocFile.claimedUntil`, ten minutes); the other person is told until when, on the shop's
+  clock. A reconcile and a removal check the claim in the transaction that books: one that lapsed books nothing. A server that
+  stops gives its claims back at once (`graceful-stop.ts`). The import dialogs of the lists have no `DocFile` and no claim.
+- An article at 0 or below has no value to take the document's out of: 0 at 0.40, 10 at a misread 20 and removed stayed at 20,
+  and the next goods without a cost came in at it. The booking keeps what it found (`StockMovement.lines.levelBefore`), and
+  a removal gives it back, unless another receipt with a cost came in since: then the average that one made stands. A new
+  version is worked out anew from it (`files/doc-average.ts`). Booked before the field, or sold until no value is left of what
+  remains: as it was, and the removal says that the average should be looked at.
+- A new version that names another store booked its difference there, and the goods of the first left a store they never came
+  into. It is not booked now, and says the way: remove the document, import it again. A name that matches no store (renamed
+  since) is the store of the booking.
+- A removal of 300 lines while the till sold one of their articles every 50 ms gave up after two minutes with the database's
+  own words. `inTransaction` says it in ours (`TransactionContendedError`): nothing was booked.
+
 **Pricing rule (2026-08-29, corrected 2026-08-31):** a разписка's `Цена` is the DELIVERY price and
 `Прод. цена` is what we sell for. `Прод. цена` → `sellingPrice`, and a line without one leaves it
 alone: filling it from `Цена` sets the price to what we paid (`scripts/receive-new-products.ts` still

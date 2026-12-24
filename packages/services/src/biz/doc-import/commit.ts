@@ -18,6 +18,7 @@ import { HIDDEN_CONVERSION, conversionWarning, findStockNoteConversion, linkName
 import { settleMappedContact } from './matching.js'
 import { stockKindOf } from '../invoicing.service.js'
 import { billCostWarnings } from './bill-costs.js'
+import { withoutAmounts } from './cost-view.js'
 import { analysisOf, withWithheldCosts } from './withheld-costs.js'
 import { validateReservationLineRefs } from '../document/document-checks.js'
 import { guessedRefusal, itemRefusal, mayReadMovements, type DocumentRefusal, type ImportActor, type RefusedPart } from './target-access.js'
@@ -42,6 +43,8 @@ export interface CommitItemOptions {
    * sales document keeps its number, a till day and a bill take a history number (`persist.ts`).
    */
   history?: boolean
+  /** #1602: a person takes the costs of a stock document that are not certain: they move the averages. Only from a role that sees costs. */
+  takeStatedCosts?: boolean
 }
 
 export interface CommitItem {
@@ -80,6 +83,8 @@ export interface CommitResult {
   /** #1556: refused as a sale or a purchase, which was only a guess. */
   guessed?: boolean
   error?: string
+  /** #1602: it was booked, and this has to be seen of it: goods at a cost far from their average. */
+  warnings?: string[]
 }
 
 /** The person of a session, or the id itself. */
@@ -176,6 +181,7 @@ async function commitMovement(
   orgId: string,
   userId: string,
   item: CommitItem,
+  seesCosts: boolean,
 ): Promise<CommitResult> {
   const mapped = item.mapped as MappedMovement
   // A correction books two movements from one document; both must land or neither is useful.
@@ -190,14 +196,16 @@ async function commitMovement(
   const allIds: string[] = []
   const createdProductIds: string[] = []
   let firstId: string | undefined
-  const notes: string[] = []
+  const notes: string[] = [], warnings: string[] = []
 
   for (const m of all) {
     const res = await persistMovement(orgId, userId, m, {
       createMissingProducts: item.options?.createMissingProducts === true,
       // Confirming is what writes stock; `adjustStock: false` books the draft only.
       confirm: item.options?.adjustStock !== false,
+      takeStatedCosts: seesCosts && item.options?.takeStatedCosts === true,
     })
+    warnings.push(...(seesCosts ? res.warnings : res.warnings.map(withoutAmounts)))
     firstId ??= res.id
     if (res.id) allIds.push(res.id)
     numbers.push(res.movementNumber)
@@ -221,6 +229,7 @@ async function commitMovement(
     createdProductIds: createdProductIds.length ? createdProductIds : undefined,
     // Not a failure — surfaced so "created, but…" is visible in the result table.
     error: notes.length ? notes.join('; ') : undefined,
+    ...(warnings.length ? { warnings } : {}),
   }
 }
 
@@ -244,7 +253,7 @@ export async function commitDocuments(
   items: CommitItem[],
   onProgress?: (done: number, total: number, label: string) => Promise<void> | void,
 ): Promise<CommitResult[]> {
-  const userId = userIdOf(by)
+  const userId = userIdOf(by), costs = typeof by === 'string' || seesCosts(grantOf(by))
   const out: CommitResult[] = []
   for (let i = 0; i < items.length; i++) {
     await onProgress?.(i, items.length, `Committing ${i + 1}/${items.length}`)
@@ -257,7 +266,7 @@ export async function commitDocuments(
       if (dup) { out.push(dup); continue }
       if (target === 'movement') {
         // #1536: what the role was not shown of the analysis it sends back.
-        const whole = await withWithheldCosts(orgId, userId, item, typeof by === 'string' || seesCosts(grantOf(by)))
+        const whole = await withWithheldCosts(orgId, userId, item, costs)
         if ('refused' in whole) { out.push({ fileId: item.fileId, ok: false, ...whole.refused }); continue }
         item = whole.item
       } else {
@@ -269,7 +278,7 @@ export async function commitDocuments(
       await settleMappedContact(orgId, item.mapped as any, userId)
       for (const extra of (item.extraMovements || []) as any[]) await settleMappedContact(orgId, extra, userId)
       if (target === 'movement') {
-        out.push(await commitMovement(orgId, userId, item))
+        out.push(await commitMovement(orgId, userId, item, costs))
       } else {
         out.push(await commitInvoice(orgId, userId, item, typeof by === 'string' || mayReadMovements(by)))
       }
