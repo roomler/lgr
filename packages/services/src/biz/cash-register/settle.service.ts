@@ -12,6 +12,8 @@
  *     with no digits to cite. Not printed makes it `failed`, whose storno prints nothing, which is true.
  *     A number a person typed is corrected at this door too, until something cites it.
  *   - **A till sale whose receipt failed** (#1583, `byHand`): a person printed one on the device by hand (`by-hand.ts`).
+ *   - **One that stands `printed` and in doubt at once** (#1608), which an older version left: its paper is proved, and only its
+ *     money is missing. One press books it (`bookPrinted`), nobody asks the device, and "not printed" is refused.
  *
  * ⚠ What they said is durable from the claim on, and the claim leaves a lease: a document is found by
  * its lapsing until `completedAt`. A settle that stops before the money is booked is finished by the
@@ -127,7 +129,13 @@ export interface SettleAnswer {
 /** A number is checked against the device's last one, and the device is not here to say. The number may wait. */
 const NUMBER_UNCHECKED = {
   code: 'receipt_number_unchecked',
-  message: 'The fiscal device is not connected, so the receipt number cannot be checked. Nothing was changed. Connect the device, or leave the number out and add it later.',
+  message: 'The fiscal device does not answer, so the receipt number cannot be checked. Nothing was changed. Connect the device, or bring the number later.',
+} as const
+
+/** #1608: a run of LGR's saw it print, so nobody has to say whether it did. */
+const RECEIPT_IS_PRINTED = {
+  code: 'receipt_is_printed',
+  message: 'The receipt of this document printed, and LGR has that on record: only its money was not booked. Nothing was changed. Confirm that it printed, and it is booked.',
 } as const
 
 /** "It did not print" and "a person printed it" are two answers. */
@@ -353,6 +361,41 @@ async function askDevice(device: RegisterPrinter, wantsLast: boolean): Promise<n
 }
 
 /**
+ * The device's last number, for one a person typed on a document whose print is no question any more. Not here, or here and
+ * silent (its bridge is connected, the device is off): either way only the number has to wait, so it says that (#1608).
+ */
+async function lastForNumber(doc: any, deviceOf?: (doc: any) => Promise<RegisterPrinter | null>): Promise<number | undefined> {
+  try {
+    const device = await deviceOf?.(doc)
+    return device ? await askDevice(device, true) : undefined
+  } catch (e: unknown) {
+    throw e instanceof RegisterRefusal && e.body.code === RECEIPT_DEVICE_AWAY.code ? new RegisterRefusal(409, { ...NUMBER_UNCHECKED }) : e
+  }
+}
+
+/**
+ * #1608: a storno or a payment's receipt that stands `printed` and in doubt at once. A run of an older version held it, and the
+ * one that printed it woke after: the money of it was left out. The paper is on record, so this asks nobody whether it
+ * printed, and writes neither its number nor its moment. What is left of it runs, its session and its payment, its goods once.
+ * ⚠ A storno was marked complete that way. It is open again, under a lease, until its refund is booked: stopped here, it is found.
+ */
+async function bookPrinted(c: RegisterContext, doc: any, printed: boolean): Promise<any | null> {
+  if (!printed) throw new RegisterRefusal(409, { ...RECEIPT_IS_PRINTED })
+  const now = new Date()
+  const claimed: any = await Invoice.findOneAndUpdate(
+    { _id: doc._id, orgId: oid(c.orgId), status: { $ne: 'voided' }, 'register.fiscal.state': 'printed', 'register.fiscal.inDoubt': true },
+    {
+      $set: { 'register.settled': { printed: true, by: oid(c.user.id), at: now }, leaseUntil: new Date(now.getTime() + LEASE_MS) },
+      $unset: { 'register.fiscal.inDoubt': 1, 'register.receiptError': 1, completedAt: 1 },
+    },
+    { new: true },
+  ).lean().exec()
+  if (!claimed) return resumeSettled(c, doc, printed)
+  await auditSettlement(c, claimed)
+  return FINISHES[claimed.type](c, String(claimed._id))
+}
+
+/**
  * #1583: a person printed the receipt of this sale on the device by hand (`by-hand.ts`). ⚠ The device is asked only when a
  * number was typed, to check it: LGR has nothing on the device to wait for, and a printer another program holds is one
  * LGR cannot reach, which is when this happens.
@@ -363,14 +406,7 @@ async function settleByHand(c: RegisterContext, doc: any, answer: SettleAnswer, 
   let slip: OffTheSlip | undefined
   if (String(answer.receiptNumber ?? '').trim()) {
     const at = momentOffSlip(doc, answer.printedAt)
-    // Not here, or here and silent (its bridge is connected, the device is off): either way only the number has to wait.
-    const last = await (async () => {
-      const device = await deviceOf?.(doc)
-      return device ? askDevice(device, true) : undefined
-    })().catch((e: unknown) => {
-      throw e instanceof RegisterRefusal && e.body.code === RECEIPT_DEVICE_AWAY.code ? new RegisterRefusal(409, { ...NUMBER_UNCHECKED }) : e
-    })
-    slip = { ...await typedReceiptNumber(doc, answer.receiptNumber, last, answer.confirmNumber), at }
+    slip = { ...await typedReceiptNumber(doc, answer.receiptNumber, await lastForNumber(doc, deviceOf), answer.confirmNumber), at }
   }
   const claimed = await writeByHand(c.orgId, doc, c.user.id, slip)
   await auditSettlement(c, claimed, doc.register.receiptError)
@@ -390,6 +426,7 @@ export async function settleInDoubt(c: RegisterContext, id: string, answer: Sett
   if (answer.byHand) return settleByHand(c, doc, answer, deviceOf)
   const isSale = doc.type === 'cash_sale'
   const inDoubt = isSale ? saleInDoubt(doc, now.getTime()) : !!doc.register?.fiscal?.inDoubt
+  if (!isSale && inDoubt && doc.register.fiscal.state === 'printed') return bookPrinted(c, doc, printed)
   // #1553: proved, whatever number is typed: nothing of it reached a printer, so another sale's number would be booked as its own.
   if (inDoubt && printed && neverSent(doc)) throw new RegisterRefusal(409, { ...SALE_NEVER_SENT })
   // A sale must say. A fiscal receipt may: without it the refund of a credit note has nothing to cite.
@@ -402,12 +439,12 @@ export async function settleInDoubt(c: RegisterContext, id: string, answer: Sett
   const numberless = receiptNumberMissing(doc)
   const corrects = (isSale || fiscalReceipt) && printed && !inDoubt && (!!doc.register?.settled?.receiptNumber || numberless) && answer.receiptNumber !== undefined
   let lastOnDevice: number | undefined
-  if (inDoubt || corrects) {
+  if (inDoubt) {
     const device = await deviceOf?.(doc)
     if (device) lastOnDevice = await askDevice(device, (isSale || brought) && printed)
   }
   if (corrects) {
-    const corrected = await correctReceiptNumber(c, doc, answer, lastOnDevice)
+    const corrected = await correctReceiptNumber(c, doc, answer, await lastForNumber(doc, deviceOf))
     // One whose settle stopped halfway is told the new number, and the same answer finishes it below.
     if (!corrected || corrected.completedAt) return corrected
     return resumeSettled(c, corrected, printed)

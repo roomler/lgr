@@ -143,13 +143,13 @@ export async function printReceipt(orgId: string, prepared: PreparedReceipt, doc
   if (!body) throw NOT_PRINTABLE('This document\'s money cannot be split per VAT rate.')
   const document = paymentReceiptDocument({ invoice: doc, body, tender, session: c.session!, user: c.user, printer: c.printer!, baseCurrency: prepared.baseCurrency })
   const outcome = await insertRegisterDocument(orgId, document, keyed)
-  if ('existing' in outcome) return settleKeyedDocument(outcome.existing, keyed!.hash, async () => c, (ctx, id) => runReceiptSteps(ctx, id))
-  return runReceiptSteps(c, String(outcome.inserted._id))
+  if ('existing' in outcome) return settleKeyedDocument(outcome.existing, keyed!.hash, async () => c, (ctx, id, leased) => runReceiptSteps(ctx, id, { leased }))
+  return runReceiptSteps(c, String(outcome.inserted._id), { leased: outcome.inserted })
 }
 
 /** The receipt a keyed request already made: replay it, finish it, or wait for it. */
 export function settleKeyedReceipt(orgId: string, user: RegisterUser, receipt: any, hash: string): Promise<any> {
-  return settleKeyedDocument(receipt, hash, () => documentContext(orgId, user, receipt), (c, id) => runReceiptSteps(c, id))
+  return settleKeyedDocument(receipt, hash, () => documentContext(orgId, user, receipt), (c, id, leased) => runReceiptSteps(c, id, { leased }))
 }
 
 /** The receipt holding this key, if a request with it already made one; or the first storno of a refund. */

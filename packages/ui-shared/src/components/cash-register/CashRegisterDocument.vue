@@ -31,8 +31,16 @@
     <v-alert v-if="notFound" type="warning" variant="tonal">{{ $t('cashRegister.detail.notFound') }}</v-alert>
 
     <template v-if="doc">
+      <!-- #1608: it printed, and LGR has that on record, but its money was left out: one press books it, and nobody looks at the device. -->
+      <v-alert v-if="unbooked" type="warning" variant="tonal" class="mb-4" data-testid="receipt-unbooked">
+        {{ $t(doc.row.kind === 'payment' ? 'cashRegister.receipt.paymentUnbooked' : 'cashRegister.receipt.stornoUnbooked') }}
+        <div v-if="canSettle" class="mt-2">
+          <v-btn size="small" variant="outlined" class="by-hand" :loading="settlingNow" data-testid="receipt-book-printed" @click="settle">{{ $t('cashRegister.receipt.bookPrinted') }}</v-btn>
+        </div>
+        <div v-else class="mt-2 text-caption">{{ $t('cashRegister.receipt.settleWho') }}</div>
+      </v-alert>
       <!-- FR-23: nothing could prove whether this receipt or storno printed. Someone looks at the device and says. -->
-      <v-alert v-if="doc.row.fiscal.inDoubt" type="warning" variant="tonal" class="mb-4" data-testid="receipt-in-doubt">
+      <v-alert v-else-if="doc.row.fiscal.inDoubt" type="warning" variant="tonal" class="mb-4" data-testid="receipt-in-doubt">
         {{ $t(`cashRegister.receipt.${settleWords.inDoubt}`) }}
         <div v-if="canSettle" class="mt-2 d-flex flex-wrap ga-2">
           <v-btn size="small" variant="outlined" data-testid="receipt-settle-printed" @click="settling = 'printed'">{{ $t('cashRegister.receipt.settlePrinted') }}</v-btn>
@@ -55,6 +63,10 @@
         <div v-if="canSayByHand" class="mt-2">
           <v-btn size="small" variant="outlined" class="by-hand" data-testid="receipt-by-hand" @click="byHandOpen = true">{{ $t('cashRegister.byHand.button') }}</v-btn>
         </div>
+      </v-alert>
+      <!-- #1608: printed by hand, and LGR's own came out after all. A person reverses one on the device: nothing here does. -->
+      <v-alert v-if="doc.row.fiscal.alsoPrinted" type="error" variant="tonal" class="mb-4" data-testid="receipt-twice">
+        {{ $t('cashRegister.byHand.twice', { byHand: doc.row.fiscal.receiptNumber || $t('cashRegister.byHand.twiceNoNumber'), lgr: doc.row.fiscal.alsoPrinted.receiptNumber || $t('cashRegister.byHand.twiceNoNumber') }) }}
       </v-alert>
       <ByHandDialog
         v-if="doc.row.fiscal.failedReceipt || doc.row.fiscal.byHand"
@@ -322,6 +334,8 @@ const settleWords = computed(() => (({
   refund: { inDoubt: 'refundInDoubt', confirm: 'settleConfirmRefund', done: 'refundSettled' },
   sale: { inDoubt: 'saleInDoubt', confirm: 'settleConfirmSale', done: 'saleSettled' },
 } as Record<string, { inDoubt: string; confirm: string; done: string }>)[doc.value?.row.kind] ?? { inDoubt: 'inDoubt', confirm: 'settleConfirm', done: 'settled' }))
+/** #1608: it stands printed, and in doubt all the same. A sale's money stands either way, so it is never one. */
+const unbooked = computed(() => !!doc.value?.row.fiscal.inDoubt && doc.value.row.fiscal.state === 'printed' && doc.value.row.kind !== 'sale')
 const settleNumber = ref('')
 // FR-27: the settle door's right, `cash-sales.settle` (a storno's roles).
 const canSettle = computed(() => can(accessGrant(), 'cash-sales.settle'))

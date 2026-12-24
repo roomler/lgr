@@ -317,7 +317,7 @@ test.describe('FR-23 — a receipt for a payment on an invoice', () => {
     })
     await page.route(`**/cash-register/documents/${receipt.id}`, async (route) => {
       const { json } = await call(cashier, 'GET', `/cash-register/documents/${receipt.id}`)
-      json.row.fiscal.inDoubt = true
+      Object.assign(json.row.fiscal, { state: 'unknown', inDoubt: true })
       return route.fulfill({ json })
     })
     let said: unknown

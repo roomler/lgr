@@ -754,7 +754,7 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
         // on one key, only the one whose insert wins ever draws one.
         const outcome = await insertRegisterDocument(orgId, document, key ? { key, hash: hash! } : undefined)
         if ('existing' in outcome) return await resume(outcome.existing)
-        return saleResponse(await runSaleSteps(c, String(outcome.inserted._id)))
+        return saleResponse(await runSaleSteps(c, String(outcome.inserted._id), { leased: outcome.inserted }))
       } catch (e: any) {
         if (e instanceof RegisterRefusal) return status(e.statusCode, e.body)
         throw e

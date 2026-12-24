@@ -78,7 +78,7 @@ import {
   saleInDoubtRefusal, setRegister, type RegisterContext, type RegisterSession, type RegisterUser,
 } from './register.service.js'
 import { givesWayToOwedZ, numberInTurn } from './owed-z-sale.js'
-import { assertDecided, printingLater, takenSince } from './unsent-sale.js'
+import { STILL_AT_WORK, assertDecided, assertLeaseOurs, assertOurs, printingLater, sameAttempt } from './unsent-sale.js'
 
 type ObjectId = InstanceType<typeof Invoice.base.Types.ObjectId>
 const oid = (v: unknown): ObjectId => new Invoice.base.Types.ObjectId(String(v))
@@ -414,7 +414,8 @@ export function paymentReceiptDocument(input: PaymentReceiptInput): Record<strin
 
 /**
  * Hold the receipt's amount on its invoice, atomically. False when it does not fit, or a claim stands
- * on the invoice (`fitsDue`): of a void and a payment at once, one gives way.
+ * on the invoice (`fitsDue`): of a void and a payment at once, one gives way. ⚠ Never for a receipt another run finished
+ * meanwhile: it gave its hold back, and one put there after that would stay on the invoice for good (#1608).
  */
 async function holdAmount(doc: any): Promise<boolean> {
   const invoiceId = documentIdOf(doc)
@@ -427,14 +428,12 @@ async function holdAmount(doc: any): Promise<boolean> {
     { $push: { receiptHolds: { receiptId: doc._id, amount } } },
     { new: true },
   ).lean().exec()
+  if (held && !(await Invoice.exists({ _id: doc._id, completedAt: null }).exec())) { await releaseHold(doc); throw new RegisterRefusal(409, { ...STILL_AT_WORK }) }
   return !!held || !!(await Invoice.exists({ _id: invoiceId, orgId: doc.orgId, 'receiptHolds.receiptId': doc._id }).exec())
 }
 
 async function releaseHold(doc: any): Promise<void> {
-  await Invoice.updateOne(
-    { _id: documentIdOf(doc), orgId: doc.orgId },
-    { $pull: { receiptHolds: { receiptId: doc._id } } },
-  ).exec()
+  await Invoice.updateOne({ _id: documentIdOf(doc), orgId: doc.orgId }, { $pull: { receiptHolds: { receiptId: doc._id } } }).exec()
 }
 
 /**
@@ -557,7 +556,7 @@ async function decideMode(c: RegisterContext, printer: RegisterPrinter, doc: any
   const mode = await receiptMode(printer)
   if (doc.type === PAYMENT_STORNO && (mode === 'text') === !!doc.register?.storno?.originalReceiptNumber) throw new NotCiteable(mode)
   if (mode === 'text') {
-    return fiscal?.mode === 'text' ? doc : setRegister(doc._id, { isFiscal: false, 'fiscal.mode': 'text' })
+    return fiscal?.mode === 'text' ? doc : setRegister(doc._id, { isFiscal: false, 'fiscal.mode': 'text' }, sameAttempt(doc))
   }
   if (fiscal?.attemptedAt) return holdInDoubt(doc)
   return asFiscal(c, printer, doc)
@@ -596,7 +595,7 @@ async function printReceiptStep(c: RegisterContext, doc: any): Promise<any> {
         // ⚠ Never text: the path of a device that went away.
         return couldNotPrint(fresh, `The device could not say how it prints, so the receipt was not printed: ${e?.message}`)
       }
-      return decided.register?.fiscal?.state === 'pending' && !takenSince(fresh, decided) ? printSaleStep(c, decided) : decided
+      return assertOurs(fresh, decided).register?.fiscal?.state === 'pending' ? printSaleStep(c, decided) : decided
     })
   } catch (e: any) {
     if (e?.code !== 'device_busy' || await givesWayToOwedZ(doc, e, giveBack)) throw e
@@ -612,8 +611,8 @@ async function printReceiptStep(c: RegisterContext, doc: any): Promise<any> {
  * Run whatever the receipt has not done yet, then mark it complete. `neverPrint`: what finishes a
  * request that died, which leaves a receipt that was not decided exactly as it found it.
  */
-export async function runReceiptSteps(c: RegisterContext, id: string, opts: { neverPrint?: boolean } = {}): Promise<any> {
-  let doc: any = await Invoice.findOne({ _id: oid(id), orgId: oid(c.orgId), type: { $in: MONEY_DOCUMENT_TYPES } }).lean().exec()
+export async function runReceiptSteps(c: RegisterContext, id: string, opts: { neverPrint?: boolean; leased?: any } = {}): Promise<any> {
+  let doc: any = assertLeaseOurs(opts.leased, await Invoice.findOne({ _id: oid(id), orgId: oid(c.orgId), type: { $in: MONEY_DOCUMENT_TYPES } }).lean().exec())
   if (!doc) throw new RegisterRefusal(404, { message: 'Receipt not found' })
   if (doc.status === 'voided') return doc
   if (opts.neverPrint && doc.register?.fiscal?.state === 'pending') return doc

@@ -1,0 +1,83 @@
+import { mongoose } from 'db/connection'
+import { Invoice } from 'db/models'
+import { createMongoRepositories } from 'dal-mongo'
+import { EltradeFiscalPrinter } from 'fiscal/eltrade'
+import { registerPrinter, unregisterPrinter } from 'fiscal/fiscal-device.service'
+import { initServiceContext } from 'services/context'
+import { createApiApp } from '../../../api/src/api.js'
+
+/**
+ * #1608: the second process of `till-two-processes.flow.test.ts` (`second-till.ts` starts it): the API on the test's own
+ * database, with the test's one simulated device behind HTTP. It answers the requests it is handed, and stands still at the
+ * place a request names until it is told to go on, as a process whose machine froze there.
+ */
+
+/** Where it can stand still: right before the query named here is sent. `held`: only once it wrote its document or took its lease. */
+const PLACES: Record<string, (q: { model: string; op: string; filter: any; set: any; push: any }) => boolean> = {
+  // The first read of the document its lease is on (or of the sale it reverses, a moment before).
+  lease: q => q.model === 'Invoice' && q.op === 'findOne' && !!q.filter._id && !!q.filter.orgId,
+  session: q => q.model === 'POSSession' && q.op === 'findOne' && q.filter.status === 'open' && !!q.filter._id,
+  hold: q => !!q.push?.receiptHolds,
+  // Of a document that prints nothing, whose session it looks at with no turn to look in.
+  'failed-check': q => q.model === 'POSSession' && !!q.filter._id && q.filter.status === 'open' && !q.filter.cashierId,
+  number: q => typeof q.set?.invoiceNumber === 'string',
+  // The document as its turn on the device finds it.
+  turn: q => q.model === 'Invoice' && q.op === 'findOne' && Object.keys(q.filter).join() === '_id',
+  unp: q => !!q.set?.['register.unp'],
+  mode: q => !!q.set?.['register.fiscal.mode'],
+  begin: q => q.set?.['register.fiscal.attemptedAt'] instanceof Date,
+  printed: q => q.set?.['register.fiscal.state'] === 'printed',
+  failed: q => q.set?.['register.fiscal.state'] === 'failed',
+  none: q => q.set?.['register.fiscal']?.state === 'none',
+}
+
+let place: string | undefined
+let held = false
+let goOn: (() => void) | undefined
+const tell = (m: unknown) => (process as any).send(m)
+
+const exec = mongoose.Query.prototype.exec
+mongoose.Query.prototype.exec = async function (this: any, ...args: any[]) {
+  const update = this.getUpdate?.() ?? {}
+  const q = { model: this.model.modelName, op: this.op, filter: this.getFilter(), set: update.$set, push: update.$push }
+  if (place && held && PLACES[place](q)) {
+    const at = place
+    place = undefined
+    await new Promise<void>(resolve => { goOn = resolve; tell({ stopped: at }) })
+  }
+  const out = await exec.apply(this, args as any)
+  if (q.model === 'Invoice' && q.op === 'findOneAndUpdate' && q.set?.leaseUntil && q.filter.$or && out) held = true
+  return out
+} as any
+const create = Invoice.create
+;(Invoice as any).create = async function (...args: any[]) {
+  const out = await (create as any).apply(Invoice, args)
+  held = true
+  return out
+}
+
+await mongoose.connect(process.env.MONGODB_URI!, { autoIndex: false, autoCreate: false })
+initServiceContext(await createMongoRepositories({ backend: 'mongo' }))
+const api = createApiApp()
+
+let device = ''
+process.on('message', async (m: any) => {
+  if (m.goOn) { goOn?.(); return }
+  if (m.device) {
+    if (device) unregisterPrinter(device)
+    device = m.device
+    registerPrinter(device, new EltradeFiscalPrinter(async frame => {
+      const res = await fetch(m.wire, { method: 'POST', body: new Uint8Array(frame), signal: AbortSignal.timeout(60_000) })
+      if (!res.ok) throw new Error(await res.text())
+      return Buffer.from(await res.arrayBuffer())
+    }, device))
+    tell({ ready: true })
+    return
+  }
+  place = m.stop
+  held = false
+  const res = await api.handle(new Request(m.url, { method: m.method, headers: m.headers, body: m.body }))
+  tell({ answer: { status: res.status, json: await res.json().catch(() => null) } })
+})
+process.on('disconnect', () => process.exit(0))
+tell({ up: true })

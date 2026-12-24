@@ -18,6 +18,7 @@ import { localDayWindow, BULGARIAN_TIME_ZONE } from '../local-day.js'
 import { LEASE_MS } from '../hot-path-key.js'
 import { whyNotByHand } from './by-hand.js'
 import { printedByHand, receiptNumberMissing, saleInDoubt } from './in-doubt.js'
+import { sameReceipt } from './record-printed.js'
 import { neverSent } from './unsent-sale.js'
 import { atWork, withoutReceipt } from './print-later.js'
 import { isPendingNumber } from './pending-number.js'
@@ -115,6 +116,8 @@ export interface JournalRow {
     numberMissing?: boolean
     /** #1583: a person printed its receipt on the device by hand and said so: LGR did not print it. */
     byHand?: boolean
+    /** #1608: LGR's own receipt came out after all, so two are on paper for this sale. Its number, where the device gave one. */
+    alsoPrinted?: { receiptNumber?: string; at: string }
     /** #1583: its receipt did not print, so whoever may settle can say that it was printed by hand. */
     failedReceipt?: boolean
     /** #1553: a sale nothing was ever sent of to the printer: no receipt, and nobody has to look at the device. */
@@ -302,6 +305,10 @@ function fromDocument(doc: any, moved: Set<string>): JournalRow {
       ...(reg.settled?.receiptNumber ? { numberTyped: true } : {}),
       ...(receiptNumberMissing(doc) ? { numberMissing: true } : {}),
       ...(printedByHand(doc) ? { byHand: true } : {}),
+      // The same number is the same slip: whoever typed it had LGR's own in hand.
+      ...(reg.settled?.alsoPrinted && !sameReceipt(reg.settled.alsoPrinted.receiptNumber, reg.settled.receiptNumber)
+        ? { alsoPrinted: { ...(reg.settled.alsoPrinted.receiptNumber ? { receiptNumber: reg.settled.alsoPrinted.receiptNumber } : {}), at: new Date(reg.settled.alsoPrinted.at).toISOString() } }
+        : {}),
       ...(whyNotByHand(doc) === null ? { failedReceipt: true } : {}),
     },
     stock: reg.stockError ? 'error' : moved.has(id) || reg.movementId ? 'moved' : 'none',

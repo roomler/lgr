@@ -56,9 +56,9 @@ describe('a SUPTO version travels only once declared (FR-20.50)', () => {
     expect(suptoOffer(' 2\n', ['2'])).toEqual({ version: '2', declared: true, enforced: true })
   })
 
-  it('FR-23 changed the database structure four times (R1: a `payment_receipt`; R2: a `payment_storno` in 18.2, 18.4 and 18.5, and `register.refundClaims`; R3: `stornoState: partial`, `register.stornoClaims`, `register.storno.partial`; its follow-ups: `stornoClaims[].cents`, `lines[].cashSaleLineId` naming a line by its place), and each is a new version; #473 made a sixth, `deviceFloat` on a session and service cash on the device; a seventh when a receipt named its articles, `register.printsArticles`; an eighth when a receipt could be printed by hand (#1583), `register.settled.byHand`', () => {
+  it('FR-23 changed the database structure four times (R1: a `payment_receipt`; R2: a `payment_storno` in 18.2, 18.4 and 18.5, and `register.refundClaims`; R3: `stornoState: partial`, `register.stornoClaims`, `register.storno.partial`; its follow-ups: `stornoClaims[].cents`, `lines[].cashSaleLineId` naming a line by its place), and each is a new version; #473 made a sixth, `deviceFloat` on a session and service cash on the device; a seventh when a receipt named its articles, `register.printsArticles`; an eighth when a receipt could be printed by hand (#1583), `register.settled.byHand`; a ninth when LGR\'s own could come out after it (#1608), `register.settled.alsoPrinted`', () => {
     // By hand, in the commit that makes such a change (the file's own rule). Declaring it is the owner's act.
-    expect(SUPTO_VERSION).toBe('8')
+    expect(SUPTO_VERSION).toBe('9')
     expect(SUPTO_DECLARED).toEqual([])
   })
 

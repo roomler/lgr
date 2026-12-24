@@ -1460,7 +1460,7 @@ Found by the review of #1557, on the simulator. Nobody saw it in production.
   run that lost `beginPrint` went on and booked the document while the other printed it.
 - A run whose turn on the device never came, or whose device did not say how it prints, ended the document as `failed` though
   another run had begun it: a storno was voided and its sale given back, a payment's money let go. Those writes now carry
-  `sameAttempt`, and an attempt that appears between a run's read and the device's answer is not judged by it (`takenSince`).
+  `sameAttempt`, and an attempt that appears between a run's read and the device's answer is not judged by it (`takenSince`, since #1608 `assertOurs`).
   A slip's storno begins with `beginPrint` too.
 - The refund door ends a later print that died before its first command (`endUnsentPrintOf`), and waits for one at work (409
   `payment_in_progress`). An invoice's till sale with no receipt (`failed`, `none`) is refused with `sale_no_receipt`, not
@@ -1515,3 +1515,29 @@ What #1566 left: four writes that ended a document without asking whose attempt 
   woke late ended another run's print as `failed`, which a person may then print again. A write of the whole `fiscal` block
   asks for the state too, because `notOverPrinted` sees only its fields.
 - Tests: `integration/print-taken-by-another.flow.test.ts`, one for each of the writes, two attempts on one document.
+
+### A run that stands still before its own attempt (2026-12-24, #1608)
+
+What #1592 left: a run that stopped before `beginPrint` (its process stood still past its lease) read the document again when it
+woke, with another run's attempt on it, and took that one for its own. Proved with two processes on one database and one
+simulated device: 38 of the 87 cases of the first list were wrong before.
+
+- ⚠ **A run asks whose the document is each time it reads it again** (#1608, `unsent-sale.ts#assertOurs`, against what it read
+  before it waited): after its number, in its turn, after the device said how it prints, and after every write that answers the
+  document. Its first read is held against its own lease (`assertLeaseOurs`, the document the lease's write answered, handed
+  down as `leased`). Another run's attempt taken for its own interrupted one was judged, held for a person, or printed again. A
+  new step that reads the document again asks it, and a caller of the steps hands down the lease it took.
+- ⚠ **What removes, ends or holds money for a document asks that it is no further than this run read it** (#1608, `noFurther` in
+  `endFailed` and `rollBack`; `holdAmount`): a storno that prints nothing has no attempt to tell two runs apart.
+- ⚠ **The paper takes the doubt off** (#1608, `record-printed.ts#recordPrinted`): a run that wakes and finds that it printed
+  books its document, held for a person or not, and one that knows nothing printed ends it (`endFailed`). One that stands `printed` and `inDoubt` was left by an older version: the settle
+  door books it with one press (`bookPrinted`), asks no device, and refuses "not printed" (409 `receipt_is_printed`).
+- ⚠ **Two receipts on paper, LGR's and one by hand, are said and never settled by LGR** (#1608, `register.settled.alsoPrinted`,
+  `receipt_printed_twice` on the trail): a person reverses one on the device. The same number is the same slip.
+- Whoever loses answers 409 `idempotency_in_progress`, also where the other run is done: the same press then gets the document.
+- The number of a sale (УНП) and the way it prints are written only over the attempt the run read.
+- A document held for a person is only ever one that nobody decided: `holdInDoubt` asks for `pending` or `unknown`.
+- A number corrected while the device is silent, or not here, answers `receipt_number_unchecked`, as its first entry does.
+- A storno settled after its session closed is on its own record and in no session's total: a closed session is never changed.
+- Tests: `integration/till-two-processes.flow.test.ts` (`helpers/second-till.ts` starts the second process and stops it at a named
+  place), and two of #1592's guards that had none, in `integration/print-taken-by-another.flow.test.ts`.

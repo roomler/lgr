@@ -192,7 +192,7 @@ async function createCashSale(sale: CashSaleRequest) {
     // A racing duplicate of this keyed request won the insert: answer as it does.
     if ('existing' in outcome) return resumeKeyedSale(outcome.existing, hash!, async () => context, printerDoor(createCtx))
     await upsertTags(orgId, 'invoice', body.tags)
-    return runSaleSteps(context, String(outcome.inserted._id))
+    return runSaleSteps(context, String(outcome.inserted._id), { leased: outcome.inserted })
   })
 }
 

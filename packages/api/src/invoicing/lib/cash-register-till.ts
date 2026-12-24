@@ -517,8 +517,10 @@ export async function settleDevice(orgId: string, user: RegisterUser, doc: any):
  */
 export async function finishInterruptedDocuments(orgId: string, user: RegisterUser, where: string | { sessionId: string } | { ids: unknown[] }): Promise<boolean> {
   let any = false
-  for (const doc of await interruptedDocuments(orgId, typeof where === 'string' ? { documentId: where } : where)) {
-    if (!(await takeLease(Invoice, orgId, doc._id))) continue
+  for (const { _id } of await interruptedDocuments(orgId, typeof where === 'string' ? { documentId: where } : where)) {
+    // ⚠ From here on as the lease's own write read it: what the list read may be another run's since (#1608).
+    const doc = await takeLease(Invoice, orgId, _id)
+    if (!doc) continue
     try {
       const c = await documentContext(orgId, user, doc)
       await auditStoppedSettlement(c, doc)
@@ -545,13 +547,14 @@ export async function finishDeadSales(orgId: string, user: RegisterUser, session
 }
 
 /** One sale whose request died. True when this request finished it. */
-export async function finishDeadSale(orgId: string, user: RegisterUser, doc: any): Promise<boolean> {
-  if (!(await takeLease(Invoice, orgId, doc._id))) return false
+export async function finishDeadSale(orgId: string, user: RegisterUser, dead: any): Promise<boolean> {
+  const doc = await takeLease(Invoice, orgId, dead._id)
+  if (!doc) return false
   try {
     const c = deviceless(orgId, user)
     // One a person settled, that stopped there: what they said reaches the trail however it ended.
     await auditStoppedSettlement(c, doc)
-    await finishSale(c, String(doc._id))
+    await finishSale(c, String(doc._id), doc)
     return true
   } catch (e: any) {
     logger.error({ orgId, documentId: String(doc._id), error: e?.message }, 'Interrupted sale could not be finished')
@@ -854,7 +857,7 @@ export async function stornoDoor(input: StornoDoorInput): Promise<ReturnType<typ
     }
     // #454: the claim's storno exists. Outside the block above: a failed mark must never give the sale back.
     await markStornoWritten(original, stornoId).catch(err => logger.warn({ err, stornoId: String(stornoId) }, 'Could not mark a storno claim as written'))
-    return answer(await runStornoSteps({ ...c, printer: printsReceipt || printsSlip ? c.printer : null }, String(inserted._id)))
+    return answer(await runStornoSteps({ ...c, printer: printsReceipt || printsSlip ? c.printer : null }, String(inserted._id), inserted))
   } catch (e: any) {
     if (e instanceof RegisterRefusal) return { status: e.statusCode, body: e.body }
     throw e

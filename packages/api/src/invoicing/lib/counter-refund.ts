@@ -281,7 +281,7 @@ async function nextPart(orgId: string, prepared: PreparedRefund, note: any, amou
   // or draws a number, as a sale does: read as open the close finds this storno and refuses, read as not open this
   // gives way. It looks again in its turn on the device (`printReceiptStep`).
   if (!(await sessionIsOpen(outcome.inserted))) await giveWayToTheClose(outcome.inserted)
-  return runReceiptSteps(c, String(outcome.inserted._id))
+  return runReceiptSteps(c, String(outcome.inserted._id), { leased: outcome.inserted })
 }
 
 /** What an answer says about a refund: its last storno as a receipt is said, and all of them. */

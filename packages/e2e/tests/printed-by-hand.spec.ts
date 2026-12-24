@@ -15,10 +15,10 @@ const shot = async (page: any, name: string) => {
 }
 
 /** The sale's page and list as the server answers them; `answer` is what the settle door says to each press. */
-async function salePage(page: any, first: Record<string, unknown>, answer: (body: any) => { status?: number; json: any; fiscal?: Record<string, unknown> }) {
+async function salePage(page: any, first: Record<string, unknown>, answer: (body: any) => { status?: number; json: any; fiscal?: Record<string, unknown> }, kind = 'sale') {
   const state = { fiscal: { isFiscal: true, unp: 'ED123456-0001-0000001', ...DEVICE, ...first } as Record<string, unknown>, sent: [] as any[] }
   const row = () => ({
-    id: SALE.id, store: 'invoice', number: 'CS-2026-00017', kind: 'sale', origin: 'pos', status: 'completed', date: SALE.at, hasTime: true, currency: 'EUR',
+    id: SALE.id, store: 'invoice', number: 'CS-2026-00017', kind, origin: 'pos', status: 'completed', date: SALE.at, hasTime: true, currency: 'EUR',
     subtotal: 31, discountTotal: 0, taxTotal: 6.2, total: 37.2, payments: [{ method: 'cash', amount: 37.2 }], paymentLabel: 'cash', cashierId: 'x', cashierName: 'Мария',
     fiscal: state.fiscal, stock: 'moved', invoices: [], invoicingState: 'none',
   })
@@ -182,4 +182,38 @@ for (const [size, viewport] of [['desktop', { width: 1366, height: 850 }], ['pho
     await expect(page.getByTestId('by-hand-dialog')).toHaveCount(0)
     expect(s.sent).toEqual([{ printed: true, receiptNumber: '1234', printedAt: '2026-12-23T11:40' }])
   })
+
+  test(`LGR's own receipt came out after all: both numbers, and that one is to be reversed by hand (${size}, in Bulgarian)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    const s = await salePage(page, { state: 'printed', byHand: true, receiptNumber: '1234', alsoPrinted: { receiptNumber: '1233', at: '2026-12-23T08:06:00.000Z' } }, () => ({ json: {} }))
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    const twice = page.getByTestId('receipt-twice')
+    await expect(twice).toContainText('Отпечатан ръчно: 1234. Отпечатан все пак и от LGR: 1233.', { timeout: 15000 })
+    await expect(twice).toContainText('трябва да се сторнира ръчно на фискалното устройство')
+    // It says it, and does nothing about it.
+    await expect(twice.getByRole('button')).toHaveCount(0)
+    expect(s.sent).toEqual([])
+    await wide(page)
+    await shot(page, `by-hand-9-twice-${size}`)
+  })
+
+  for (const [kind, says] of [['storno', 'върнатата сума липсва в сесията'], ['payment', 'плащането липсва по фактурата и в сесията']] as const) {
+    test(`a ${kind} that stands printed and in doubt: one press books it, and nobody is asked whether it printed (${size}, in Bulgarian)`, async ({ page }) => {
+      await page.setViewportSize(viewport)
+      await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+      const s = await salePage(page, { state: 'printed', inDoubt: true, receiptNumber: '0000777' }, () => ({ json: { document: {} }, fiscal: { state: 'printed', receiptNumber: '0000777' } }), kind)
+      await loginForApp(page)
+      await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+      await expect(page.getByTestId('receipt-unbooked')).toContainText(says, { timeout: 15000 })
+      await expect(page.getByTestId('receipt-in-doubt')).toHaveCount(0)
+      await expect(page.getByTestId('receipt-settle-not-printed')).toHaveCount(0)
+      await wide(page)
+      await shot(page, `unbooked-${kind}-${size}`)
+      await page.getByTestId('receipt-book-printed').click()
+      await expect(page.getByTestId('receipt-unbooked')).toHaveCount(0)
+      expect(s.sent).toEqual([{ printed: true }])
+    })
+  }
 }
