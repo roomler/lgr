@@ -133,6 +133,13 @@ Nothing asks for it yet: `Supervisor::stand_by` and `Supervisor::hand_over` (`ha
   till's request to its ten seconds, for good.
 - ⚠ **A drain ends on two empty answers in a row**, each asked anew, with the ingresses' count at zero and `paused` true. A failed
   or late ask is no empty answer.
+- ⚠ **The API before is stopped in a handover by `POST /stop?onlyIfIdle=1`**, whose look and stop stand in one turn of its loop
+  (`control-socket.ts`): an `await` put between them lets a print begin that the stop's short grace would cut.
+- ⚠ **The 5 s are a handover's grace only until fiscal work is seen**, and an answer of `/fiscal` that does not come or does not say
+  counts as seen (`child.rs#StopGrace::in_a_handover`): a receipt cut in two is worse than a shop that waits. So does the end of a
+  new API that was told to serve.
+- ⚠ **How a handover ended is judged by who serves** (`serving.rs`, the status's `apiVersion`), never by an answer that was lost. A
+  stop of the server never cuts a switch that has begun (`handover.rs#stops`).
 - ⚠ **A phase added to a move goes into `moves-in-work.ts`**, in one of its two lists: one in neither would let a handover stop the
   API in the middle of a copy, which is a move failed for good.
 - ⚠ **The update state is the helper's to write**: the handover reads the attempt's mark, which stands until the helper has moved

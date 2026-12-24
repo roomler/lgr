@@ -802,6 +802,9 @@ mod tests {
             // Its answer is who served, the word the helper judges by.
             assert_eq!(handing.await.unwrap().is_ok(), ["switching", "done"].contains(&step), "{step}");
             assert_eq!(shop.sup.serving().version(), if ["switching", "done"].contains(&step) { "2.0.0" } else { "1.0.0" }, "{step}");
+            if step == "switching" {
+                assert_eq!(shop.sup.status()["handover"]["state"], "done", "it went to its end, and was not cut");
+            }
             assert_eq!(shop.sup.hand_over(SHORT).await.unwrap_err().reason, "this server is stopping", "{step}");
             assert!(way.held() == 0, "{step}");
             shop.never_two();

@@ -2319,6 +2319,23 @@ mod tests {
         shop.sup.shutdown().await;
     }
 
+    /// B52: the task of a handover is lost with its answer once the new API serves: who serves is the answer.
+    #[tokio::test]
+    async fn a_handovers_lost_answer_is_who_serves() {
+        use crate::handover::{Limits, Switched};
+        use crate::standby::{tests as standby, StepsFor};
+        let shop = standby::shop().await;
+        shop.sup.start_standby_by(&shop.plan("stands by", StepsFor::WayBack), standby::QUICK, standby::PLENTY).unwrap();
+        shop.reaches("proven").await;
+        shop.save(shop.marked());
+        let sup = shop.sup.clone();
+        let asked = tokio::spawn(async move { sup.hand_over(Limits { switched: Switched::Waits(Duration::from_secs(60)), ..Default::default() }).await });
+        standby::until("the new API serves", || async { shop.sup.serving().version() == "2.0.0" }).await;
+        shop.sup.standby.lock().unwrap().handing.as_ref().unwrap().abort();
+        assert_eq!(asked.await.unwrap(), Ok(()));
+        shop.sup.shutdown().await;
+    }
+
     /// B52: a stop of the server returns when the handover it cut is gone, what it held let go: the database is stopped next.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stop_waits_for_the_end_of_the_handover_it_cuts() {

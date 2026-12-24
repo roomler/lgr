@@ -4048,8 +4048,13 @@ arrives, or calls it off, and the version before serves on. Nothing asks for it 
 that its API knows how to stand by, so with today's versions nothing changes.
 
 - In order: the refusals (no attempt marked at that version, a move of an organization in work, no proven standby); the pause of
-  the schedulers; the hold; the drain, 5 s; the API before stopped within a grace of 5 s; `POST /serve`, 30 s; the switch; the end
-  of the hold.
+  the schedulers; the hold; the drain, 5 s; the stop of the API before; `POST /serve`, 30 s; the switch; the end of the hold.
+- The API before is asked to stop only if nothing is at work in it (`POST /stop?onlyIfIdle=1`), judged and begun in one turn of its
+  loop: a print that a bridge began after the drain's last look is answered with a 409 that names it, and then nothing is stopped
+  and the handover is called off. An API that does not know the word stops as at any stop. Its grace is 5 s, until fiscal work is
+  seen in it: from then on it is that of any stop of it, up to the long one while it prints, and its ordinary one after the print
+  for what it still writes. An answer that does not come or does not say counts as a print. The new API, once told to serve, is
+  ended the same way: it may serve and print though it never said so.
 - The API's keeper has a new order, stop and wait (`Ctl::Halt`). What it answers with is a value: let go, it starts the API before
   again by its own spec. The value goes with the new API's process and is let go when that is gone, so a panic, a stop of the
   server and a call-off all end the same way: some API serves, and never two.
@@ -4057,11 +4062,14 @@ that its API knows how to stand by, so with today's versions nothing changes.
   the schedulers still paused. An API that exits by itself in the hold is followed by the new one (row 81).
 - `GET /moves` is new on a master's control socket: the moves in work by their own record, which `GET /work` cannot tell from the
   job's look for one every ten seconds. No standby is started and no API stopped beside one; one that cannot be read is no "none".
-- Whose fault it is: the version's when it exits or says nothing once told to serve, a restart's to mend while its marked steps
-  still run, the attempt's for everything else, one that says why it cannot serve among them.
-- It runs in a task of the supervisor's: an asker that goes cuts nothing, and a stop of the server ends it first. While it runs
-  `lgr-server restart api` is refused, and so is a second standby.
-- The status says it as `handover`: the step, why it was called off, what was still at work, how long the hold was.
+- Whose fault it is: a restart's to mend while its marked steps still run, else the attempt's. One that exits or says nothing once
+  told to serve is named by its `kind`, `exit` or `silent`, which the helper counts; one that says why it cannot serve has none,
+  nor has one that had exited before the word.
+- The drain watches the API that stands by too: one that dies in it ends the hold at once.
+- It runs in a task of the supervisor's: an asker that goes cuts nothing, and a stop of the server ends it first, but for a switch
+  that has begun, which goes to its end. After a panic who serves decides what is said, never that the task was lost. While it
+  runs `lgr-server restart api` is refused, and so is a second standby.
+- The status says it as `handover`: the step, why it was called off and its kind, what was still at work, how long the hold was.
 - The service's pointer and the attempt's mark are the helper's. Until the pointer moves, a start of the service is the version
   before's, with the attempt still marked.
 - Not built here: a run or a request that held every try of one window left out of the next (row 60), which needs what the helper
