@@ -16,7 +16,7 @@ import { createApiApp } from '../../../api/src/api.js'
  * Where it can stand still: right before the query named here is sent. `held`: only once it wrote its document or took its
  * lease. And `wire35`: right before it sends the device that command (35h).
  */
-const PLACES: Record<string, (q: { model: string; op: string; filter: any; set: any; push: any }) => boolean> = {
+const PLACES: Record<string, (q: { model: string; op: string; filter: any; set: any; push: any; whole: boolean }) => boolean> = {
   // The first read of the document its lease is on (or of the sale it reverses, a moment before).
   lease: q => q.model === 'Invoice' && q.op === 'findOne' && !!q.filter._id && !!q.filter.orgId,
   session: q => q.model === 'POSSession' && q.op === 'findOne' && q.filter.status === 'open' && !!q.filter._id,
@@ -24,14 +24,19 @@ const PLACES: Record<string, (q: { model: string; op: string; filter: any; set: 
   // Of a document that prints nothing, whose session it looks at with no turn to look in.
   'failed-check': q => q.model === 'POSSession' && !!q.filter._id && q.filter.status === 'open' && !q.filter.cashierId,
   number: q => typeof q.set?.invoiceNumber === 'string',
-  // The document as its turn on the device finds it.
-  turn: q => q.model === 'Invoice' && q.op === 'findOne' && Object.keys(q.filter).join() === '_id',
+  // The document as its turn on the device finds it: all of it. What a payment asks once it holds its money reads one field.
+  turn: q => q.model === 'Invoice' && q.op === 'findOne' && Object.keys(q.filter).join() === '_id' && q.whole,
   unp: q => !!q.set?.['register.unp'],
   mode: q => !!q.set?.['register.fiscal.mode'],
   begin: q => q.set?.['register.fiscal.attemptedAt'] instanceof Date,
   printed: q => q.set?.['register.fiscal.state'] === 'printed',
   failed: q => q.set?.['register.fiscal.state'] === 'failed',
   none: q => q.set?.['register.fiscal']?.state === 'none',
+}
+/** Or right after the write named here landed: its money is held on the invoice, its claim is on the receipt it cites. */
+const LANDED: Record<string, (push: any) => boolean> = {
+  held: push => !!push?.receiptHolds,
+  claimed: push => !!push?.['register.refundClaims'],
 }
 
 let place: string | undefined
@@ -47,9 +52,10 @@ function standStill(): Promise<void> {
 const exec = mongoose.Query.prototype.exec
 mongoose.Query.prototype.exec = async function (this: any, ...args: any[]) {
   const update = this.getUpdate?.() ?? {}
-  const q = { model: this.model.modelName, op: this.op, filter: this.getFilter(), set: update.$set, push: update.$push }
+  const q = { model: this.model.modelName, op: this.op, filter: this.getFilter(), set: update.$set, push: update.$push, whole: !Object.keys(this.projection() ?? {}).length }
   if (place && held && PLACES[place]?.(q)) await standStill()
   const out = await exec.apply(this, args as any)
+  if (place && held && out && LANDED[place]?.(q.push)) await standStill()
   if (q.model === 'Invoice' && q.op === 'findOneAndUpdate' && q.set?.leaseUntil && q.filter.$or && out) held = true
   return out
 } as any

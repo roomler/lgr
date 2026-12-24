@@ -51,6 +51,7 @@ const KINDS: Record<string, (w: TillWorld) => Promise<Case>> = {
 const PLACES: Record<string, string> = {
   lease: 'between its lease and its first read',
   number: 'before it writes the number',
+  held: 'once it held its money on the invoice',
   turn: 'before it reads the document in its turn on the device',
   session: 'once it read the document, before it asks for its session',
   unp: 'before it writes the number of the sale (УНП)',
@@ -63,7 +64,7 @@ const STOPS: Array<[string, string]> = [
   ...['lease', 'number', 'turn', 'session', 'mode', 'begin'].map((p): [string, string] => ['a sale on a slip', p]),
   ...['lease', 'number', 'turn', 'session', 'unp', 'begin'].map((p): [string, string] => ['a storno', p]),
   ...['lease', 'number', 'turn', 'session', 'begin'].map((p): [string, string] => ['a storno on a slip', p]),
-  ...['lease', 'number', 'turn', 'session', 'unp', 'begin'].map((p): [string, string] => ['a payment', p]),
+  ...['lease', 'held', 'number', 'turn', 'session', 'unp', 'begin'].map((p): [string, string] => ['a payment', p]),
 ]
 
 describe('a run that stood still before its own attempt, while another prints its document (#1608)', () => {

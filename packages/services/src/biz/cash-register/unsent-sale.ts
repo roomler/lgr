@@ -128,14 +128,14 @@ export function assertLeaseOurs(leased: any, now: any): any {
  * Asked right after a receipt or a refund took what it holds (its money on the invoice, its claim on the receipt it cites): that
  * nobody printed it, gave it up or removed it since, for whoever did gave back what it held, and what is put there after that stays
  * for good (#1608). ⚠ By its print's state and not its end: that is decided first, and given back after. `giveBack` hears
- * whether it was given up.
+ * that state, none for one removed: a document has one hold and one claim, whichever run put them there, and one that is not
+ * given up may still need them.
  */
-export async function assertStillPending(doc: any, giveBack: (ended: boolean) => Promise<unknown>): Promise<void> {
+export async function assertStillPending(doc: any, giveBack: (state: string | undefined) => Promise<unknown>): Promise<void> {
   const now: any = await Invoice.findById(doc._id, { 'register.fiscal.state': 1 }).lean().exec()
-  const state = now?.register?.fiscal?.state
-  const ended = !now || state === 'failed'
-  if (!ended && state === 'pending') return
-  await giveBack(ended)
+  const state: string | undefined = now?.register?.fiscal?.state
+  if (state === 'pending') return
+  await giveBack(state)
   throw new RegisterRefusal(409, { ...STILL_AT_WORK })
 }
 

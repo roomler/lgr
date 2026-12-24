@@ -18,15 +18,14 @@ export function notStarted(doc: any): boolean {
 
 /**
  * Throws the document's refusal when `e` is an owed Z's and the document, read afresh, never started: what it held is
- * given back (`giveBack`: a storno's claim on its sale, a receipt's hold), and it is removed, never voided. False
+ * given back (`giveBack`: a storno's claim on its sale, a receipt's hold; it may answer the document as it left it), and it is removed, never voided. False
  * otherwise: the turn's failure is then the device's being busy, as before. A sale, a storno, a payment receipt.
  */
-export async function givesWayToOwedZ(doc: any, e: any, giveBack?: () => Promise<unknown>): Promise<false> {
+export async function givesWayToOwedZ(doc: any, e: any, giveBack?: (doc: any) => Promise<unknown>): Promise<false> {
   if (!e?.zOwed || !e.refusal) return false
   const fresh: any = await Invoice.findById(doc._id).lean().exec()
   if (!fresh || !notStarted(fresh)) return false
-  await giveBack?.()
-  await rollBack(fresh)
+  await rollBack(await giveBack?.(fresh) ?? fresh)
   throw new RegisterRefusal(409, { ...e.refusal, message: e.message })
 }
 
@@ -35,11 +34,10 @@ export async function givesWayToOwedZ(doc: any, e: any, giveBack?: () => Promise
  * in that turn: one that gives way to it has drawn no number, nor a УНП (each drawn after this). A number that cannot be
  * drawn gives back what it held (`giveBack`), and the document never was, as before its turn.
  */
-export async function numberInTurn(orgId: string, doc: any, giveBack: () => Promise<unknown>): Promise<any> {
+export async function numberInTurn(orgId: string, doc: any, giveBack: (doc: any) => Promise<unknown>): Promise<any> {
   if (!isPendingNumber(doc.invoiceNumber)) return doc
   const numbered = await numberPending(orgId, doc)
   if (numbered) return numbered
-  await giveBack()
-  await rollBack(doc)
+  await rollBack(await giveBack(doc) ?? doc)
   throw new RegisterRefusal(409, { message: 'Could not allocate the cash-register number after 3 attempts' })
 }

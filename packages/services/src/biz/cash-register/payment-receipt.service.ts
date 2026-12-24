@@ -59,14 +59,14 @@ import { eventBus } from '../../events/event-bus.js'
 import { inTransaction } from '../transaction.js'
 import { enqueuePosting } from '../postings/posting.service.js'
 import { LEASE_MS } from '../hot-path-key.js'
-import { fitsDue, heldOn, isBeingVoided, outstandingOf, overpays, paymentPipeline, type PaymentRow } from '../invoice-payment.js'
+import { heldOn, isBeingVoided, outstandingOf, overpays, paymentPipeline, type PaymentRow } from '../invoice-payment.js'
 import { printsHere } from '../sale-counting.js'
 import { SETTLED_ON_ISSUE } from '../cash-settlement.service.js'
 import { receiptTookMoney, refundGaveMoney } from './counting.js'
 import { toPosTransaction } from './mapping.js'
 import { hasReceiptNumber, receiptMoment, saleInDoubt, saleProgress } from './in-doubt.js'
 import { MONEY_DOCUMENT_TYPES, PAYMENT_RECEIPT, PAYMENT_STORNO } from './pos-union.js'
-import { giveBackBudget, holdEnough, leftByRate, takeBudget, totalOf, wantedBy, type ByRate } from './refund-budget.js'
+import { holdEnough, leftByRate, takeBudget, totalOf, wantedBy, type ByRate } from './refund-budget.js'
 import type { RegisterPrinter } from './printer.js'
 import { grossByRate, receiptedByRate, refundBody, splitByRate, type ReceiptBody } from './receipt-lines.js'
 import { receiptMode } from './receipt-mode.js'
@@ -78,6 +78,7 @@ import {
   saleInDoubtRefusal, setRegister, type RegisterContext, type RegisterSession, type RegisterUser,
 } from './register.service.js'
 import { givesWayToOwedZ, numberInTurn } from './owed-z-sale.js'
+import { documentIdOf, giveBackCited, holdAmount, letGo, releaseHold } from './payment-hold.js'
 import { assertDecided, assertLeaseOurs, assertOurs, assertStillPending, printingLater, sameAttempt } from './unsent-sale.js'
 
 type ObjectId = InstanceType<typeof Invoice.base.Types.ObjectId>
@@ -171,8 +172,8 @@ const liveReceipts = (orgId: unknown, documentId: unknown) => ({
   orgId: oid(orgId), status: { $ne: 'voided' }, ...ofDocument(documentId),
 })
 
-/** The document whose money a receipt or a storno moves, and the number it printed for it. */
-export const documentIdOf = (doc: any) => doc.register?.refundOf ?? doc.register?.paidInvoiceId
+/** The document whose money a receipt or a storno moves (`payment-hold.ts`), and the number it printed for it. */
+export { documentIdOf }
 const documentNumberOf = (doc: any) => doc.register?.refundOfNumber ?? doc.register?.paidInvoiceNumber
 
 /** The receipts of a document that printed, are printing or may have printed, oldest first; a credit note's stornos. */
@@ -413,29 +414,6 @@ export function paymentReceiptDocument(input: PaymentReceiptInput): Record<strin
 }
 
 /**
- * Hold the receipt's amount on its invoice, atomically. False when it does not fit, or a claim stands
- * on the invoice (`fitsDue`): of a void and a payment at once, one gives way. ⚠ Never for one another run finished (`assertStillPending`).
- */
-async function holdAmount(doc: any): Promise<boolean> {
-  const invoiceId = documentIdOf(doc)
-  const amount = Number(doc.total) || 0
-  const held = await Invoice.findOneAndUpdate(
-    {
-      _id: invoiceId, orgId: doc.orgId, status: { $nin: ['draft', 'voided', 'cancelled', 'paid'] },
-      'receiptHolds.receiptId': { $ne: doc._id }, ...fitsDue(amount),
-    },
-    { $push: { receiptHolds: { receiptId: doc._id, amount } } },
-    { new: true },
-  ).lean().exec()
-  if (held) await assertStillPending(doc, () => releaseHold(doc))
-  return !!held || !!(await Invoice.exists({ _id: invoiceId, orgId: doc.orgId, 'receiptHolds.receiptId': doc._id }).exec())
-}
-
-async function releaseHold(doc: any): Promise<void> {
-  await Invoice.updateOne({ _id: documentIdOf(doc), orgId: doc.orgId }, { $pull: { receiptHolds: { receiptId: doc._id } } }).exec()
-}
-
-/**
  * Why this document takes no payment of `amount` now, or null when it does. One answer for one
  * condition, whichever door lost the race: the route's check, its atomic update, or a receipt's hold.
  * An overpayment is nothing anyone posts on purpose: the dialog offers the outstanding amount, the
@@ -577,11 +555,9 @@ class NotCiteable extends Error {
 async function printReceiptStep(c: RegisterContext, doc: any): Promise<any> {
   const printer = c.printer
   if (!printer) return couldNotPrint(doc, 'The fiscal device is no longer connected, so the receipt was not printed.')
-  // FR-9.12: what it holds, given back when it gives way to an owed Z, which went first in its turn: then it has no number.
-  const giveBack = async () => { await releaseHold(doc); await giveBackCited(doc) }
   try {
     return await inTurn(printer, doc, async (fresh) => {
-      fresh = await numberInTurn(c.orgId, fresh, giveBack)
+      fresh = await numberInTurn(c.orgId, fresh, letGo)
       // In the turn, so that a close finds this receipt or this receipt finds the close: money that
       // lands after the day was counted is in no session's drawer (`pos.controller.ts`, the close).
       const open = await POSSession.exists({ _id: fresh.register?.sessionId, status: 'open' }).exec()
@@ -597,7 +573,7 @@ async function printReceiptStep(c: RegisterContext, doc: any): Promise<any> {
       return assertOurs(fresh, decided).register?.fiscal?.state === 'pending' ? printSaleStep(c, decided) : decided
     })
   } catch (e: any) {
-    if (e?.code !== 'device_busy' || await givesWayToOwedZ(doc, e, giveBack)) throw e
+    if (e?.code !== 'device_busy' || await givesWayToOwedZ(doc, e, letGo)) throw e // FR-9.12: a Z went first in its turn, so it has no number.
     const read = doc
     // A turn that never came: numbered, as it was before its turn, for the moment it was written (#1402), and given up.
     if (isPendingNumber(doc.invoiceNumber)) doc = (await numberUnprinted(c.orgId, doc)) ?? doc
@@ -621,23 +597,20 @@ export async function runReceiptSteps(c: RegisterContext, id: string, opts: { ne
     if (!(await holdAmount(doc))) {
       const invoice: any = await Invoice.findOne({ _id: documentIdOf(doc), orgId: doc.orgId }).lean().exec()
       const refusal = await paymentRefusal(String(doc.orgId), invoice, Number(doc.total) || 0)
-      await rollBack(doc)
+      await rollBack(await letGo(doc))
       throw refusal ?? new RegisterRefusal(409, { ...PAYMENT_IN_PROGRESS })
     }
     // A later claim that does not fit gives way, and its hold goes with it.
     const refused = await takeFromCited(doc)
     if (refused) {
-      await releaseHold(doc)
-      await rollBack(doc)
+      await rollBack(await letGo(doc))
       throw refused
     }
     // One that prints is numbered in its turn (`printReceiptStep`), after an owed Z went first.
     if (!c.printer) {
       const numbered = await numberPending(c.orgId, doc)
       if (!numbered) {
-        await releaseHold(doc)
-        await giveBackCited(doc)
-        await rollBack(doc)
+        await rollBack(await letGo(doc))
         throw new RegisterRefusal(409, { message: 'Could not allocate the cash-register number after 3 attempts' })
       }
       doc = numbered
@@ -776,21 +749,17 @@ async function takeFromCited(doc: any): Promise<RegisterRefusal | null> {
     ])
     return exceedsReceipts(fittingAmount(note, stornos.filter((s: any) => String(s._id) !== String(doc._id)), now ? [now] : [], Number(doc.total) || 0))
   }
-  await assertStillPending(doc, async ended => { if (ended) await giveBackCited(doc) }) // ⚠ one document, one claim: what the other run printed keeps it
+  await assertStillPending(doc, async state => { if (!state || state === 'failed') await giveBackCited(doc) }) // ⚠ one document, one claim: what the other run printed keeps it
   const claimed: any = await Invoice.findOne({ _id: cited._id, orgId: doc.orgId }, { type: 1, createdAt: 1, issueDate: 1, 'register.fiscalReceiptNumber': 1, 'register.printedAt': 1, 'register.settled': 1, 'register.fiscal.attemptedAt': 1, 'register.foreignReceipt': 1 }).lean().exec()
   // #1248: a receipt a person brought is corrected until a claim stands; one corrected since the door read it never prints.
   const moved = citationMoved(doc, claimed)
-  if (moved) { await giveBackCited(doc); return moved }
+  if (moved) return moved // Its claim goes with it (`letGo`).
   const number = claimed?.register?.fiscalReceiptNumber
   if (number) {
     const at = receiptMoment(claimed)
     if (number !== doc.register.storno.originalReceiptNumber || +at !== +doc.register.storno.originalDate) await setRegister(doc._id, { 'storno.originalReceiptNumber': number, 'storno.originalDate': at })
   }
   return null
-}
-
-async function giveBackCited(doc: any): Promise<void> {
-  if (doc.type === PAYMENT_STORNO) await giveBackBudget(doc.register.storno.originalId, doc.orgId, doc._id)
 }
 
 /** Why what stands behind this note has nothing to cite, here or on any other device. */

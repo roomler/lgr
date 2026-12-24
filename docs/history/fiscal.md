@@ -1528,7 +1528,11 @@ simulated device: 38 of the 87 cases of the first list were wrong before.
   down as `leased`). Another run's attempt taken for its own interrupted one was judged, held for a person, or printed again. A
   new step that reads the document again asks it, and a caller of the steps hands down the lease it took.
 - ⚠ **What removes, ends or holds money for a document asks that it is no further than this run read it** (#1608, `noFurther` in
-  `endFailed` and `rollBack`; `assertStillPending` in `holdAmount` and `takeFromCited`): a storno that prints nothing has no attempt to tell two runs apart. A claim of a refund the other run printed stays.
+  `endFailed` and `rollBack`; `assertStillPending` in `holdAmount` and `takeFromCited`): a storno that prints nothing has no attempt to tell two runs apart.
+- ⚠ **What a receipt or a refund holds is its document's, never one run's** (#1608, `payment-hold.ts`): a run that wakes takes the
+  hold or the claim away only when the other gave the document up or removed it, and the hold once its payment is recorded. Held
+  for a person, or printed and not booked yet, both stay: taken away, the bank paid the same money and it was booked twice. One
+  that gives way ends its document first (`letGo`), then gives back, then removes it, and only while no run is further.
 - ⚠ **The paper takes the doubt off** (#1608, `record-printed.ts#recordPrinted`): a run that wakes and finds that it printed
   books its document, held for a person or not, and one that knows nothing printed ends it (`endFailed`). One that stands `printed` and `inDoubt` was left by an older version: the settle
   door books it with one press (`bookPrinted`), asks no device, and refuses "not printed" (409 `receipt_is_printed`).

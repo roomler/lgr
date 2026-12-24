@@ -56,6 +56,23 @@ export async function payment(w: TillWorld): Promise<Case> {
   }
 }
 
+/** An invoice paid on a receipt, and a credit note of it whose refund two runs make on one key. */
+export async function refund(w: TillWorld) {
+  const inv = await draftOf(w, { method: 'cash' })
+  expect((await send(w, inv.id)).status).toBe(200)
+  const note = await draftOf(w, { type: 'credit_note', method: 'bank_transfer', extra: { relatedInvoiceId: inv.id, contactId: inv.contactId } })
+  expect((await send(w, note.id)).status).toBe(200)
+  const receipt = await the(w, 'payment_receipt')
+  return {
+    note, press: (key = KEY) => pay(w, note.id, 24, 'cash', key),
+    claims: async () => ((await read(receipt._id)).register.refundClaims ?? []).length,
+    its: (): Promise<any> => Invoice.findOne({ orgId: w.oid, type: 'payment_storno', clientKey: KEY }).lean().exec() as any,
+  }
+}
+/** The write that claims what a receipt holds, and the one that holds the money. */
+export const CLAIM = (u: any) => !!u?.$push?.['register.refundClaims']
+export const HOLD = (u: any) => !!u?.$push?.receiptHolds
+
 /** Its lease runs out under it. The renewal it sent as it took its turn may still be on its way, and would undo that. */
 export const lapse = async (w: TillWorld, type: Kind) => {
   const { _id } = await the(w, type)

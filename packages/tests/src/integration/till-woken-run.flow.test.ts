@@ -12,7 +12,7 @@ import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { captureRejection } from '../helpers/capture-rejection'
 import { clerkSale, clerkSession, draftOf, gate, pay, raw, send, sessionOf, TODAY, until } from '../helpers/receipt-world'
 import { secondTill, type Answer, type SecondTill } from '../helpers/second-till'
-import { around, fiscalOf, KEY, lapse, payment, sale, settle, slipNow, storno, the, type Case } from '../helpers/two-runs'
+import { around, CLAIM, fiscalOf, HOLD, KEY, lapse, payment, refund, sale, settle, slipNow, storno, the, type Case } from '../helpers/two-runs'
 import { forgetDevices, tillWorld, type TillWorld } from '../helpers/till-world'
 import { dead, printed, read } from '../helpers/unsent-world'
 
@@ -132,6 +132,25 @@ describe('a sale a person settled while its own run stood still, and which only 
     const was = await read(id)
     await first.goOn()
     await same(id, was)
+  }, 90_000)
+
+  it('printed, with the number off LGR\'s own slip, while another till prints the next one: there is one receipt, and nothing is said', async () => {
+    const w = await world()
+    const clerk = await clerkSession(w)
+    const c = await sale(w)
+    const first = await other.stopped(c.path, c.body, KEY, 'wire38')
+    await lapse(w, c.type)
+    await c.press()
+    const { _id } = await the(w, c.type)
+    // It is out: somebody closed it on the device, and typed its number.
+    w.sim!.receipt = null
+    const number = String(++w.sim!.lastDocNumber)
+    expect((await settle(w, _id, { printed: true, receiptNumber: number })).status).toBe(200)
+    expect((await clerkSale(w, clerk, 1, 'key-of-the-clerk')).status).toBe(200)
+    const was = await read(_id)
+    await first.goOn()
+    await same(_id, was)
+    expect((await fiscalOf(w, _id)).mayHavePrinted).toBeUndefined()
   }, 90_000)
 
   it('a second receipt that did come out, its close unanswered: said as a maybe, with its number', async () => {
@@ -254,6 +273,21 @@ describe('what an older version left printed and in doubt, on the counter\'s wor
     }, 120_000)
   }
 
+  it('a storno whose settling process ended between its goods and its end: a lease finds it, and the goods are not taken twice', async () => {
+    const w = await world()
+    const { id, wakes } = await left(w, 'a storno')
+    const VOIDED = (u: any) => u?.$set?.status === 'voided'
+    expect((await around(VOIDED, async () => { throw new Error('the process ended') }, () => settle(w, id, { printed: false }))).status).toBe(500)
+    const stopped = await read(id)
+    expect([stopped.status, stopped.register.fiscal.state, stopped.completedAt, stopped.leaseUntil > new Date(), (await w.stock()).quantity]).toEqual(['paid', 'failed', undefined, true, 9])
+
+    await set(id, { leaseUntil: PAST() })
+    expect((await settle(w, id, { printed: false })).status).toBe(200)
+    const doc = await read(id)
+    expect([doc.status, doc.register.stockError, (await w.stock()).quantity, (await read(doc.relatedInvoiceId)).register.stornoState]).toEqual(['voided', undefined, 9, 'none'])
+    await wakes()
+  }, 90_000)
+
   it('a storno whose goods left again meanwhile: given up all the same, and it says that they could not be taken back', async () => {
     const w = await world()
     const { id, wakes } = await left(w, 'a storno')
@@ -302,22 +336,6 @@ describe('a run whose turn on the device never came, or that wakes before its cl
     expect((await read(saleId)).register.stornoState).toBe('full')
     expect([(await sessionOf(w)).totalCash, (await w.stock()).quantity]).toEqual([12, 9])
   }, 60_000)
-
-  /** An invoice paid on a receipt, and a credit note of it whose refund two runs make on one key. */
-  async function refund(w: TillWorld) {
-    const inv = await draftOf(w, { method: 'cash' })
-    expect((await send(w, inv.id)).status).toBe(200)
-    const note = await draftOf(w, { type: 'credit_note', method: 'bank_transfer', extra: { relatedInvoiceId: inv.id, contactId: inv.contactId } })
-    expect((await send(w, note.id)).status).toBe(200)
-    const receipt = await the(w, 'payment_receipt')
-    return {
-      note, press: (key = KEY) => pay(w, note.id, 24, 'cash', key),
-      claims: async () => ((await read(receipt._id)).register.refundClaims ?? []).length,
-      its: (): Promise<any> => Invoice.findOne({ orgId: w.oid, type: 'payment_storno', clientKey: KEY }).lean().exec() as any,
-    }
-  }
-  const CLAIM = (u: any) => !!u?.$push?.['register.refundClaims']
-  const HOLD = (u: any) => !!u?.$push?.receiptHolds
 
   for (const [what, when] of [['claims what its receipt holds', CLAIM], ['holds the money on its note', HOLD]] as const) {
     it(`a refund the other gave up, whose run then ${what}: nothing is left behind, and the refund is made again`, async () => {

@@ -175,7 +175,11 @@ invoice still due until the courier pays).
   down as `leased`). Another run's attempt taken for its own interrupted one was judged, held for a person, or printed again. A
   new step that reads the document again asks it, and a caller of the steps hands down the lease it took.
 - ⚠ **What removes, ends or holds money for a document asks that it is no further than this run read it** (#1608, `noFurther` in
-  `endFailed` and `rollBack`; `assertStillPending` in `holdAmount` and `takeFromCited`): a storno that prints nothing has no attempt to tell two runs apart. A claim of a refund the other run printed stays.
+  `endFailed` and `rollBack`; `assertStillPending` in `holdAmount` and `takeFromCited`): a storno that prints nothing has no attempt to tell two runs apart.
+- ⚠ **What a receipt or a refund holds is its document's, never one run's** (#1608, `payment-hold.ts`): a run that wakes takes the
+  hold or the claim away only when the other gave the document up or removed it, and the hold once its payment is recorded. Held
+  for a person, or printed and not booked yet, both stay: taken away, the bank paid the same money and it was booked twice. One
+  that gives way ends its document first (`letGo`), then gives back, then removes it, and only while no run is further.
 - ⚠ **What ends a document as `failed`, `unknown` or held carries the attempt that run made or read** (#1592, `endFailed`,
   `holdInDoubt`): a print that threw judges the document `beginPrint` gave it, never the one it read before. Without it a run that
   woke late ended another run's print as `failed`, which a person may then print again. A write of the whole `fiscal` block
