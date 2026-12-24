@@ -161,6 +161,20 @@ export async function heartbeatPresence(held: Array<PresenceKey & { connId: stri
   return lost
 }
 
+/**
+ * #1617: whether nobody but this process has held the device since `since`: its row names this process and is no younger. A
+ * row it lost and claimed back is a new one (`connectedAt`), and what was printed in between is anybody's. ⚠ One write, and it
+ * is a heartbeat: a process that stood still has a row the next to ask for the device may take, and from here on not before
+ * `DEAD_MS`.
+ */
+export async function heldAllAlong(key: PresenceKey, since: Date): Promise<boolean> {
+  const mine = await FiscalPresence.updateOne(
+    { orgId: new mongoose.Types.ObjectId(key.orgId), deviceNumber: key.deviceNumber, podId: POD_ID, connectedAt: { $lte: since }, evict: { $exists: false } },
+    { $set: { heartbeatAt: new Date() } },
+  ).exec()
+  return mine.matchedCount === 1
+}
+
 /** Let go of a device, only while the row is still this connection's. */
 export async function releasePresence(key: PresenceKey, connId: string): Promise<boolean> {
   const res = await FiscalPresence.deleteOne({ orgId: new mongoose.Types.ObjectId(key.orgId), deviceNumber: key.deviceNumber, connId }).exec()

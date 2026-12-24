@@ -120,6 +120,8 @@ export interface JournalRow {
     alsoPrinted?: { receiptNumber?: string; at: string }
     /** #1608: LGR's own receipt may have come out after a person settled the sale: only the device's counter says so. */
     mayHavePrinted?: { receiptNumber?: string; at: string }
+    /** #1617: a receipt of it came out that it does not stand printed with: its own number is another, or it was given up. */
+    cameOut?: { receiptNumber?: string; at: string }
     /** #1608: a storno or a payment that printed, whose money was left out: one press books it, and nobody looks at the device. */
     moneyMissing?: boolean
     /** #1583: its receipt did not print, so whoever may settle can say that it was printed by hand. */
@@ -266,10 +268,9 @@ function label(payments: JournalPayment[]): string {
   return [...new Set(payments.map(p => p.method.replace(/_/g, ' ')))].join(' + ')
 }
 
-/** LGR's receipt beside what a person said, unless its number is the one they gave. */
-function secondReceipt(key: 'alsoPrinted' | 'mayHavePrinted', settled: any) {
-  const its = settled?.[key]
-  if (!its || sameReceipt(its.receiptNumber, settled.receiptNumber)) return {}
+/** LGR's receipt beside the number the document has, unless it is the same one: a person who corrects it answers the question. */
+function secondReceipt(key: 'alsoPrinted' | 'mayHavePrinted' | 'cameOut', its: any, number: string | undefined) {
+  if (!its || sameReceipt(its.receiptNumber, number)) return {}
   return { [key]: { ...(its.receiptNumber ? { receiptNumber: its.receiptNumber as string } : {}), at: new Date(its.at).toISOString() } }
 }
 
@@ -319,8 +320,9 @@ function fromDocument(doc: any, moved: Set<string>): JournalRow {
       ...(receiptNumberMissing(doc) ? { numberMissing: true } : {}),
       ...(printedByHand(doc) ? { byHand: true } : {}),
       // The same number is the same slip: whoever typed it had LGR's own in hand.
-      ...secondReceipt('alsoPrinted', reg.settled),
-      ...secondReceipt('mayHavePrinted', reg.settled),
+      ...secondReceipt('alsoPrinted', reg.settled?.alsoPrinted, reg.settled?.receiptNumber),
+      ...secondReceipt('mayHavePrinted', reg.settled?.mayHavePrinted, reg.settled?.receiptNumber),
+      ...secondReceipt('cameOut', reg.fiscal?.alsoPrinted, doc.status === 'voided' ? undefined : reg.fiscalReceiptNumber),
       ...(whyNotByHand(doc) === null ? { failedReceipt: true } : {}),
     },
     stock: reg.stockError ? 'error' : moved.has(id) || reg.movementId ? 'moved' : 'none',

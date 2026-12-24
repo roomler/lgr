@@ -62,6 +62,7 @@ import {
 import { logger } from 'services/logger'
 import { goesOutAgain, isFatalTransportError, unanswered } from './eltrade-transport.js'
 import { stagedPrint } from './print-stage.js'
+import { assertNotStoodStill } from './device-turn.js'
 import type { AbandonOutcome } from 'services/biz/cash-register/print-verdict'
 
 export const ELTRADE_CMD = {
@@ -576,6 +577,7 @@ export class EltradeFiscalPrinter implements IFiscalPrinter {
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       logger.info({ deviceId: this.deviceId, cmd: cmdLabel(cmd), data, frame: toHex(frame), attempt }, 'Eltrade command SENT')
       let raw: Uint8Array
+      assertNotStoodStill() // #1617, each repeat too
       try {
         raw = new Uint8Array(await this.exchangeFn(frame, { protocol: 'isl', timeoutMs }))
       } catch (e: any) {

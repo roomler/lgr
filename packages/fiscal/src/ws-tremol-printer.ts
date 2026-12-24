@@ -20,6 +20,7 @@ import { buildTremolFrame, parseTremolResponse, readTremolClock, tremolClock, tr
 import { logger } from 'services/logger'
 import { formatDeviceDate, formatDeviceDateTime } from './zoned-time.js'
 import { stagedPrint } from './print-stage.js'
+import { assertNotStoodStill } from './device-turn.js'
 import type { SendCommandFn } from './ws-fiscal-printer.js'
 
 /** No cash on delivery: it is refused, never printed as cash. */
@@ -54,6 +55,7 @@ export class WsTremolFiscalPrinter implements IFiscalPrinter {
   private async sendRaw(cmd: number, data: string = ''): Promise<Buffer> {
     const frame = buildTremolFrame(this.nextSeq(), cmd, data)
     logger.info({ deviceId: this.deviceId, cmd, data, frameBytes: Array.from(frame).map(b => '0x' + b.toString(16).padStart(2, '0')).join(' '), frameLen: frame.length }, 'Tremol command SENT')
+    assertNotStoodStill() // #1617
     const responseBuffer = Buffer.from(await this.sendCommand(frame))
     logger.info({ deviceId: this.deviceId, cmd, responseBytes: Array.from(responseBuffer).map(b => '0x' + b.toString(16).padStart(2, '0')).join(' '), responseLen: responseBuffer.length }, 'Tremol raw response received')
     parseTremolResponse(responseBuffer)

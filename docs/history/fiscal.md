@@ -1550,7 +1550,37 @@ simulated device: 38 of the 87 cases of the first list were wrong before.
 - A storno settled after its session closed is on its own record and in no session's total: a closed session is never changed.
 - An older version's storno settled as not printed had brought its goods back: its return is reversed (`storno-goods.ts`). Sold since,
   they cannot be, and the storno says so (`register.stockError`).
-- Left as it is: when nobody touched a document while its run stood still, it takes the counter's word, another till's too. A turn is
-  one process's.
+- Left as it was then, until #1617 (below): when nobody touched a document while its run stood still, it took the counter's word, another
+  till's too. A turn is one process's.
 - Tests: `integration/till-woken-run.flow.test.ts` (what a run may say when it wakes) and `integration/till-two-processes.flow.test.ts` (`helpers/second-till.ts` starts the second process and stops it at a named
   place), and two of #1592's guards that had none, in `integration/print-taken-by-another.flow.test.ts`.
+
+### A run that stands still after its own attempt (2026-12-24, #1617)
+
+What #1608 left: a run that stopped after `beginPrint` woke and went on printing. One that had sent nothing yet printed a second
+receipt of a document another run had printed since; one between two lines put its goods on the receipt another till had open,
+and both sales got one number; the opening amount went out twice. 32 of the 36 cases of the first list were wrong before.
+
+- ⚠ **A run that stood still sends the printer nothing more** (#1617, `device-turn.ts#assertNotStoodStill`): how old what it holds
+  is, by both clocks of its process (`hot-path-key.ts#leaseClock`, 100 s of the 120 s lease), asked where a frame leaves a driver, repeats and
+  reads included, with no read of the database. A new driver takes the look too (`unit/print-look.test.ts`), and a new way to print on a lease hands
+  its `stoodStill` to `printer.operation`. Once late a run stays late, and its device is not marked in error.
+- ⚠ **What it left on the device is closed only where nobody else has had the device** (#1617, `stood-still.ts#judgeLeft`,
+  `heldAllAlong`: the presence row names this process and is older than the attempt). Eltrade then voids it. Otherwise it only
+  reads: what had no payment sent is `failed`, what had is `unknown` unless the counter stands and nothing is open. Datecs and Tremol cannot void,
+  and what they close is a real receipt, so there a person looks, always.
+- ⚠ **A number is never written over another run's** (#1617, `record-printed.ts#besideIt`, `register.fiscal.alsoPrinted`, `receipt_came_out` on
+  the trail): nor over a document given up, nor over what a person typed. It stands beside, the page says so, and a person decides.
+- ⚠ **The opening float goes out within 15 s of the read that proves it** (#1617, `opening-float.ts#SEND_WITHIN_MS`), or it stays owed.
+- What a clock that jumps does: a PC that slept reads as late, by the wall clock everywhere and by the steady one on Windows too. A wall
+  clock set forward past the limit reads as late: that receipt is not printed, or is voided, and somebody is told. Set back, it hides
+  nothing, for the steady clock goes on. Not seen: a virtual machine paused with both its clocks, until its clock is set right.
+- What no look closes: the instant between the look and the write, and a frame already handed to a till's page or its Desktop. The
+  next command is refused, so such an open or line is left on the device and no second receipt is finished.
+- A sale that stood still stands with its money and no receipt, as one whose print failed. A storno and a payment are given back.
+- A run that stood still in its turn before its own attempt asks the device nothing either.
+- `datedAsItPrints` dates only its own attempt: a woken run dated a receipt another had printed.
+- Left for #1617's next part: a shorter stall. A till's row on the device counts for 20 s (`DEAD_MS`), and a run is late after 100.
+- SUPTO version 10: `register.fiscal.alsoPrinted`.
+- Tests: `unit/print-look.test.ts` (each driver, the clocks, the verdicts) and `integration/till-late-command.flow.test.ts` (two processes; the
+  one that stood still wakes with its steady clock 130 s on).

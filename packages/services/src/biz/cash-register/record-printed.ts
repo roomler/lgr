@@ -20,12 +20,15 @@ import { notOverSettled, sameAttempt } from './unsent-sale.js'
  * ⚠ #1608: one another run held for a person (`holdInDoubt`) is in doubt no longer: left so, its storno was completed with its
  * refund in no session, and no door let a person say so. It gets its lease back too, which the hold took: this run books it
  * now, and should it die first, the next touch or the close finds it by that lapsing.
+ *
+ * ⚠ #1617: `doc` as `beginPrint` wrote it. A number another run's receipt stands printed with is never written over, and
+ * neither is a document that was given up: this one's goes beside it, and a person is told (`besideIt`).
  */
 export async function recordPrinted(doc: any, receiptNo: string | undefined): Promise<any> {
   const known = receiptNo && receiptNo !== 'unknown' ? String(receiptNo) : undefined
   const now = new Date()
   const write = (where: Record<string, unknown>, also: Record<string, unknown> = {}) => Invoice.findOneAndUpdate(
-    { _id: doc._id, status: { $ne: 'voided' }, ...notOverSettled(doc), ...where },
+    { _id: doc._id, status: { $ne: 'voided' }, ...notOverSettled(doc), ...notOverAnothers(doc), ...where },
     {
       $set: {
         'register.fiscal.state': 'printed', 'register.fiscal.printedAt': now, 'register.printedAt': now, ...also,
@@ -36,12 +39,50 @@ export async function recordPrinted(doc: any, receiptNo: string | undefined): Pr
     { new: true },
   ).lean().exec()
   // In this order: a hold only ever goes on under this run, so one that lands between the two is met by the second.
-  const written = await write({ 'register.fiscal.inDoubt': { $ne: true } })
+  const written: any = await write({ 'register.fiscal.inDoubt': { $ne: true } })
     ?? await write({ 'register.fiscal.inDoubt': true }, { leaseUntil: new Date(now.getTime() + LEASE_MS) })
-  if (written) return written
+  if (written) {
+    // A person said that it had not printed, and it takes the number all the same: that goes on the trail.
+    if (written.register.settled?.printed === false) await onTheTrail(written, 'receipt_came_out', 'not printed', known)
+    return written
+  }
   const stands: any = await Invoice.findById(doc._id).lean().exec()
-  return printedByHand(stands) ? printedTwice(stands, known, now) : stands
+  return printedByHand(stands) ? printedTwice(stands, known, now) : besideIt(stands, known, now)
 }
+
+/** Not over the receipt another run printed of the same document: its attempt is not this one's. What a person settled is `notOverSettled`'s. */
+const notOverAnothers = (doc: any) => ({
+  $nor: [{ 'register.fiscal.state': 'printed', 'register.settled.printed': { $ne: true }, 'register.fiscal.attemptedAt': { $ne: doc.register?.fiscal?.attemptedAt ?? null } }],
+})
+
+/**
+ * #1617: this run's receipt came out, and its document says otherwise: another run printed it too, it was given up as not
+ * printed, or a person typed another number for it. What stands is left as it is, for the money, a storno and an invoice go by
+ * it, and the number goes beside it, on the document's page and on the trail. ⚠ LGR cannot say which of them it is: a person
+ * looks, and reverses a second receipt on the device or corrects the number.
+ */
+async function besideIt(stands: any, number: string | undefined, at: Date): Promise<any> {
+  if (!stands) return stands
+  const has: string | undefined = stands.register.fiscalReceiptNumber
+  // A slip has no legal weight: a second one of a document that stands is no second receipt.
+  if (stands.status !== 'voided' && stands.register.fiscal?.mode === 'text') return stands
+  // One that stands with a number, and no number of ours to tell it from: one receipt, as far as anybody can say.
+  if (stands.status !== 'voided' && (sameReceipt(has, number) || (!number && stands.register.settled?.printed))) return stands
+  logger.error({ documentId: String(stands._id), status: stands.status, has, number }, 'A receipt came out that its document does not stand printed with')
+  const said: any = await Invoice.findOneAndUpdate(
+    { _id: stands._id },
+    { $set: { 'register.fiscal.alsoPrinted': { at, ...(number ? { receiptNumber: number } : {}) } } },
+    { new: true },
+  ).lean().exec()
+  await onTheTrail(stands, 'receipt_came_out', stands.status === 'voided' ? 'not printed' : has ?? null, number)
+  return said ?? stands
+}
+
+const onTheTrail = (doc: any, action: string, oldValue: string | null, number: string | undefined) => recordAuditEntry({
+  orgId: String(doc.orgId), actor: systemActor('cash-register-print'), action, module: 'trade', entityType: 'pos_transaction',
+  entityId: String(doc._id), entityName: doc.invoiceNumber, unpNumber: doc.register.unp,
+  changes: [{ field: 'receiptNumber', oldValue, newValue: number ?? null }],
+})
 
 /**
  * A print that threw, and that nothing proves: `printed` where the counter moved by one (its `number`), or `unknown`.
@@ -50,8 +91,9 @@ export async function recordPrinted(doc: any, receiptNo: string | undefined): Pr
  * any more: another till printed on the same device, and its receipt was read as this document's. So it is written only on
  * this run's own attempt while nobody decided anything, for a sale, a storno and a payment alike. It takes no doubt off, it
  * gives no number to what a person holds or settled, and it claims no second receipt: a sale's page asks a person to look.
+ * `maybe` (#1617): the number it would have, from a counter others may have moved: said to that person, never written as its own.
  */
-export async function recordUnproved(doc: any, said: { state: 'printed' | 'unknown'; number?: string; error: string; receiptError: string }): Promise<any> {
+export async function recordUnproved(doc: any, said: { state: 'printed' | 'unknown'; number?: string; maybe?: string; error: string; receiptError: string }): Promise<any> {
   const now = new Date()
   const written = await Invoice.findOneAndUpdate(
     { _id: doc._id, 'register.fiscal.state': 'pending', ...sameAttempt(doc) },
@@ -64,7 +106,7 @@ export async function recordUnproved(doc: any, said: { state: 'printed' | 'unkno
     },
     { new: true },
   ).lean().exec()
-  return written ?? mayHavePrinted(await Invoice.findById(doc._id).lean().exec(), said.number, now)
+  return written ?? mayHavePrinted(await Invoice.findById(doc._id).lean().exec(), said.number ?? said.maybe, now)
 }
 
 /**
@@ -97,11 +139,7 @@ async function printedTwice(sale: any, number: string | undefined, at: Date): Pr
     { $set: { 'register.settled.alsoPrinted': { at, ...(number ? { receiptNumber: number } : {}) } } },
     { new: true },
   ).lean().exec()
-  await recordAuditEntry({
-    orgId: String(sale.orgId), actor: systemActor('cash-register-print'), action: 'receipt_printed_twice', module: 'trade', entityType: 'pos_transaction',
-    entityId: String(sale._id), entityName: sale.invoiceNumber, unpNumber: sale.register.unp,
-    changes: [{ field: 'receiptNumber', oldValue: byHand ?? null, newValue: number ?? null }],
-  })
+  await onTheTrail(sale, 'receipt_printed_twice', byHand ?? null, number)
   return said ?? sale
 }
 

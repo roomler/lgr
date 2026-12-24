@@ -72,6 +72,10 @@
       <v-alert v-else-if="doc.row.fiscal.mayHavePrinted" type="warning" variant="tonal" class="mb-4" data-testid="receipt-maybe-twice">
         {{ $t('cashRegister.byHand.maybeTwice', { lgr: doc.row.fiscal.mayHavePrinted.receiptNumber || $t('cashRegister.byHand.twiceNoNumber') }) }}
       </v-alert>
+      <!-- #1617: a receipt of this document came out that it does not stand printed with. A person looks at the paper. -->
+      <v-alert v-if="doc.row.fiscal.cameOut" type="error" variant="tonal" class="mb-4" data-testid="receipt-came-out">
+        {{ $t(doc.row.status === 'voided' ? 'cashRegister.receipt.cameOutVoided' : 'cashRegister.receipt.cameOut', { number: doc.row.fiscal.receiptNumber || $t('cashRegister.byHand.twiceNoNumber'), lgr: doc.row.fiscal.cameOut.receiptNumber || $t('cashRegister.byHand.twiceNoNumber') }) }}
+      </v-alert>
       <ByHandDialog
         v-if="doc.row.fiscal.failedReceipt || doc.row.fiscal.byHand"
         v-model="byHandOpen"

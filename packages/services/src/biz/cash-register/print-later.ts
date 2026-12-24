@@ -13,7 +13,7 @@
  * What only the door has (the device, the session, who sold) it hands in: `api/src/invoicing/lib/print-later.ts`.
  */
 import { Invoice, User } from 'db/models'
-import { LEASE_MS } from '../hot-path-key.js'
+import { LEASE_MS, leaseClock } from '../hot-path-key.js'
 import { saleProgress } from './in-doubt.js'
 import { isPendingNumber } from './pending-number.js'
 import { NOTHING_SENT, SALE_RECEIPT_PRINTING, STILL_AT_WORK, neverSent, notNow, printingLater, resumeKeyedSale } from './unsent-sale.js'
@@ -116,22 +116,26 @@ export async function resumeUnsent(doc: any, context: () => Promise<RegisterCont
  * A device that answers late takes minutes, and a lease that lapsed under it would let a storno or a second print in.
  * Answers what stops it, which answers the lease as it stands.
  */
-export function holdPrint(where: Record<string, unknown>, lease: Date, everyMs = LEASE_MS / 3): () => Promise<Date> {
+export function holdPrint(where: Record<string, unknown>, lease: Date, everyMs = LEASE_MS / 3): (() => Promise<Date>) & { stoodStill: () => boolean } {
+  const clock = leaseClock()
   let mine = lease
   let last: Promise<unknown> = Promise.resolve()
   const timer = setInterval(() => {
     last = last.then(async () => {
+      const landed = clock.renewing()
       const next = new Date(Date.now() + LEASE_MS)
       const renewed = await Invoice.updateOne({ ...where, leaseUntil: mine }, { $set: { leaseUntil: next } }).exec()
-      if (renewed.matchedCount) mine = next
+      if (!renewed.matchedCount) return
+      mine = next
+      landed()
     }).catch(() => { /* the next one, or the lease lapses, which is the safe way round */ })
   }, everyMs)
   timer.unref?.()
-  return async () => {
+  return Object.assign(async () => {
     clearInterval(timer)
     await last
     return mine
-  }
+  }, { stoodStill: clock.stoodStill })
 }
 
 /** Another run is at this receipt now. */
@@ -158,11 +162,13 @@ export async function printUnsent(c: RegisterContext, id: unknown): Promise<{ do
       try {
         // Asked in the turn, as a new sale asks it: a close takes its session first and its Z after, in a turn of its own.
         if (!(await sessionIsOpen(before))) throw new RegisterRefusal(409, { ...SESSION_CLOSING })
-        const decided = await decideSaleMode(c, printer, await Invoice.findOne(where).lean().exec())
+        // #1617: from here on every command asks how old the claim is.
+        const held = <T>(step: () => Promise<T>) => printer.operation(step, { stoodStill: stop.stoodStill })
+        const decided = await held(async () => decideSaleMode(c, printer, await Invoice.findOne(where).lean().exec()))
         // ⚠ Claimed with no attempt, so one that stands here is another run's: never taken for this one's interrupted print.
         const lost = (d: any) => d.register?.fiscal?.state === 'pending' && !!d.register.fiscal.attemptedAt
         if (lost(decided)) throw beingPrinted()
-        const doc = decided.register?.fiscal?.state === 'pending' ? await printSaleStep(c, decided) : decided
+        const doc = decided.register?.fiscal?.state === 'pending' ? await held(() => printSaleStep(c, decided)) : decided
         // ⚠ And after it: a print that failed before its own attempt answers the document as another run has it by now (`endFailed`).
         if (lost(doc)) throw beingPrinted()
         return { doc, ran: true }

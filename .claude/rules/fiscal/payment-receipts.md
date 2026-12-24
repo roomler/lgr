@@ -232,6 +232,17 @@ invoice still due until the courier pays).
   that way and in doubt (it has `fiscal.error`, `in-doubt.ts#moneyMissing`) is settled as any, "not printed" too.
 - ⚠ **Two receipts on paper, LGR's and one by hand, are said and never settled by LGR** (#1608, `register.settled.alsoPrinted`,
   `receipt_printed_twice` on the trail): a person reverses one on the device. The same number is the same slip.
+- ⚠ **A run that stood still sends the printer nothing more** (#1617, `device-turn.ts#assertNotStoodStill`): how old what it holds
+  is, by both clocks of its process (`hot-path-key.ts#leaseClock`, 100 s of the 120 s lease), asked where a frame leaves a driver, repeats and
+  reads included, with no read of the database. A new driver takes the look too (`unit/print-look.test.ts`), and a new way to print on a lease hands
+  its `stoodStill` to `printer.operation`. Once late a run stays late, and its device is not marked in error.
+- ⚠ **What it left on the device is closed only where nobody else has had the device** (#1617, `stood-still.ts#judgeLeft`,
+  `heldAllAlong`: the presence row names this process and is older than the attempt). Eltrade then voids it. Otherwise it only
+  reads: what had no payment sent is `failed`, what had is `unknown` unless the counter stands and nothing is open. Datecs and Tremol cannot void,
+  and what they close is a real receipt, so there a person looks, always.
+- ⚠ **A number is never written over another run's** (#1617, `record-printed.ts#besideIt`, `register.fiscal.alsoPrinted`, `receipt_came_out` on
+  the trail): nor over a document given up, nor over what a person typed. It stands beside, the page says so, and a person decides.
+- ⚠ **The opening float goes out within 15 s of the read that proves it** (#1617, `opening-float.ts#SEND_WITHIN_MS`), or it stays owed.
 
 - ⚠ **A request that died** (`finishInterruptedReceipt`, `finishInterruptedStorno`, which NEVER print). A lease lapsed is not a
   dead request by itself: `keepLease` renews it for as long as a print waits or runs. A dead receipt is

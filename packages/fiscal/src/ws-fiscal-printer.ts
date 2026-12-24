@@ -25,6 +25,7 @@ import { paymentCode } from './types.js'
 import { buildFrame, formatDatecsDate, formatDatecsDateTime, parseDatecsDateTime, parseResponse, CMD } from './datecs.js'
 import { logger } from 'services/logger'
 import { stagedPrint } from './print-stage.js'
+import { assertNotStoodStill } from './device-turn.js'
 
 /** No cash on delivery: it is refused, never printed as cash. */
 const PAYMENT_CODE: Partial<Record<FiscalPaymentType, string>> = {
@@ -64,6 +65,7 @@ export class WebSocketFiscalPrinter implements IFiscalPrinter {
 
   private async send(cmd: number, data: string = ''): Promise<string> {
     const frame = buildFrame(this.nextSeq(), cmd, data)
+    assertNotStoodStill() // #1617
     const responseBuffer = await this.sendCommand(frame)
     const response = parseResponse(responseBuffer)
     return response.data

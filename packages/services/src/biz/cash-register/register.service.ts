@@ -47,7 +47,8 @@ import { unitsOf } from './copy.js'
 import type { RegisterPrinter } from './printer.js'
 import { receiptMoment, saleInDoubt, saleProgress } from './in-doubt.js'
 import { UNPROVED_STORNO_STATES } from './counting.js'
-import { provedNotPrinted, verdictOfFailedPrint } from './print-verdict.js'
+import { provedNotPrinted } from './print-verdict.js'
+import { judgeLeft, leaveText } from './stood-still.js'
 import { receiptMode, type ReceiptMode } from './receipt-mode.js'
 import { registerOpeningFloat } from './opening-float.js'
 import { budgetClaims, fitsBudget, printedByRate } from './refund-budget.js'
@@ -355,14 +356,14 @@ async function printOnce(printer: RegisterPrinter, doc: any, print: () => Promis
   const counterBefore = await printer.lastReceiptNumber().catch(() => undefined)
   const begun = await beginPrint(doc, counterBefore)
   if (!begun) return assertOurs(doc, await Invoice.findById(doc._id).lean().exec())
-  await datedAsItPrints(doc)
+  await datedAsItPrints(begun)
   let receiptNo: string
   try {
     receiptNo = await print()
   } catch (e: any) {
     return afterFailedPrint(printer, begun, counterBefore, e)
   }
-  return recordPrinted(doc, receiptNo)
+  return recordPrinted(begun, receiptNo)
 }
 
 /** What the device says now, as far as it can. */
@@ -399,10 +400,9 @@ async function afterFailedPrint(printer: RegisterPrinter, doc: any, before: numb
     logger.warn({ documentId: String(doc._id), error: e?.message }, 'Fiscal receipt refused before anything was sent')
     return endFailed(doc, e?.message)
   }
-  const abandoned = await printer.abandonReceipt().catch(() => undefined)
-  const { now, open } = await readDevice(printer)
-  const verdict = verdictOfFailedPrint({ stage: e?.printStage, before, now, open, abandoned })
-  logger.error({ documentId: String(doc._id), unp: doc.register?.unp, error: e?.message, stage: e?.printStage, before, now, open, verdict }, 'Fiscal receipt printing FAILED')
+  const { verdict, now, open, late, look, maybe } = await judgeLeft(printer, doc, before, e?.printStage, () => readDevice(printer))
+  const why = look ? `${e?.message}. ${look}` : e?.message
+  logger.error({ documentId: String(doc._id), unp: doc.register?.unp, error: e?.message, stage: e?.printStage, before, now, open, verdict, late }, 'Fiscal receipt printing FAILED')
   // ⚠ `printed` stands, and the failure is not dropped: a driver that finishes a part-paid receipt
   // tenders the rest in cash, whatever LGR recorded, so the device's day may not read as the document.
   if (verdict === 'printed') {
@@ -413,13 +413,13 @@ async function afterFailedPrint(printer: RegisterPrinter, doc: any, before: numb
   }
   // A device that refused a refund and took the receipt back is in working order: that was the law, not a fault.
   if (verdict !== 'failed' || !e?.refusedRefund) await printer.failed().catch(() => {})
-  if (verdict === 'failed') return endFailed(doc, e?.message)
-  return recordUnproved(doc, { state: 'unknown', error: e?.message, receiptError: `The receipt may have printed, so it will not be printed again. Check the device: ${e?.message}` })
+  if (verdict === 'failed') return endFailed(doc, why)
+  return recordUnproved(doc, { state: 'unknown', maybe, error: why, receiptError: `The receipt may have printed, so it will not be printed again. Check the device: ${why}` })
 }
 
 /**
  * `step`, in the document's turn on the device, on the document as it stands when the turn comes: it
- * may have been given up, or finished by a retry, while it waited. Its lease is renewed throughout.
+ * may have been given up, or finished by a retry, while it waited. Its lease is renewed throughout, and its age asked before each command (#1617).
  * ⚠ One another run began meanwhile is left to it (`assertOurs`, against `doc` as it was read before the wait).
  */
 export async function inTurn(printer: RegisterPrinter, doc: any, step: (fresh: any) => Promise<any>): Promise<any> {
@@ -429,7 +429,7 @@ export async function inTurn(printer: RegisterPrinter, doc: any, step: (fresh: a
       const fresh: any = assertOurs(doc, await Invoice.findById(doc._id).lean().exec())
       if (!fresh || fresh.status === 'voided' || fresh.register?.fiscal?.state !== 'pending') return fresh ?? doc
       return step(fresh)
-    })
+    }, { stoodStill: stop.stoodStill })
   } finally {
     await stop()
   }
@@ -508,14 +508,14 @@ export async function printSaleStep(c: RegisterContext, doc: any): Promise<any> 
     // A text receipt has no legal weight: an interrupted one is simply printed again.
     const begun = await beginPrint(doc)
     if (!begun) return assertOurs(doc, await Invoice.findById(doc._id).lean().exec())
-    await datedAsItPrints(doc)
+    await datedAsItPrints(begun)
     try {
       await printer.printText(doc)
       await printer.reached()
       logger.info({ documentId: String(doc._id), number: doc.invoiceNumber }, 'Receipt printed (non-fiscal text mode)')
-      return recordPrinted(doc, undefined)
+      return recordPrinted(begun, undefined)
     } catch (e: any) {
-      await printer.abandonText().catch(() => {})
+      await leaveText(printer, begun)
       logger.error({ documentId: String(doc._id), error: e?.message }, 'Receipt printing FAILED')
       await printer.failed().catch(() => {})
       return endFailed(begun, e?.message)
@@ -1398,9 +1398,9 @@ async function printStornoSlip(printer: RegisterPrinter, doc: any, giveBack: () 
       await printer.printText(fresh)
       await printer.reached()
       logger.info({ documentId: String(fresh._id), number: fresh.invoiceNumber }, 'Storno printed (non-fiscal text mode)')
-      return recordPrinted(fresh, undefined)
+      return recordPrinted(begun, undefined)
     } catch (e: any) {
-      await printer.abandonText().catch(() => {})
+      await leaveText(printer, begun)
       logger.error({ documentId: String(fresh._id), error: e?.message }, 'Storno slip printing FAILED')
       await printer.failed().catch(() => {})
       return endFailed(begun, e?.message)

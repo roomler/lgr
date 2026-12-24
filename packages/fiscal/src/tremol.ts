@@ -28,6 +28,7 @@ import { paymentCode } from './types.js'
 import { logger } from 'services/logger'
 import { formatDeviceDate, formatDeviceDateTime, parseDeviceDateTime } from './zoned-time.js'
 import { stagedPrint } from './print-stage.js'
+import { assertNotStoodStill } from './device-turn.js'
 
 // Tremol protocol constants
 const STX = 0x02
@@ -390,6 +391,7 @@ class TremolTransport {
 
     this.seq = (this.seq + 1) % 0x7F
     const frame = buildTremolFrame(this.seq, cmd, data)
+    assertNotStoodStill() // #1617
 
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('Tremol device timeout')), 10000)

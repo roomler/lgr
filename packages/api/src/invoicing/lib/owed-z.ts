@@ -29,7 +29,7 @@ import { createAuditEntry, systemActor } from 'services/biz/audit-log.service'
 import { registerOpeningFloat } from 'services/biz/cash-register/opening-float'
 import { beginByItself } from 'services/scheduler/registry'
 import { getPrinter, isDeviceConnected, onDeviceHeld } from 'fiscal/fiscal-device.service'
-import { deviceTurn, setTurnOpener } from 'fiscal/device-turn'
+import { deviceTurn, setTurnOpener, whileHeld } from 'fiscal/device-turn'
 import { fiscalOperation } from 'fiscal/in-flight'
 import { fiscalFailure, setNotTheDevices } from 'fiscal/errors'
 import { isDatabaseError } from '../../lib/server-error.js'
@@ -367,7 +367,7 @@ export async function settleOwedZInTurn(deviceId: string, actor: OwedZActor = nu
   const floatPrinter = {
     deviceNumber,
     readServiceCash: p.readServiceCash && (() => p.readServiceCash!()),
-    moveServiceCash: p.moveServiceCash && ((amount: number) => p.moveServiceCash!(amount)),
+    moveServiceCash: p.moveServiceCash && ((amount: number, stoodStill: () => boolean = () => false) => whileHeld(stoodStill, () => p.moveServiceCash!(amount))),
   }
   let floats = false
   for (const s of owing) {

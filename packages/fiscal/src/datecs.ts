@@ -32,6 +32,7 @@ import { paymentCode } from './types.js'
 import { logger } from 'services/logger'
 import { formatDeviceDateTime, parseDeviceDateTime } from './zoned-time.js'
 import { stagedPrint } from './print-stage.js'
+import { assertNotStoodStill } from './device-turn.js'
 
 // Datecs protocol constants
 const STX = 0x01
@@ -178,6 +179,7 @@ class DatecsTransport {
 
     this.seq = (this.seq + 1) % 0xFF
     const frame = buildFrame(this.seq, cmd, data)
+    assertNotStoodStill() // #1617
 
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('Fiscal device timeout')), 10000)

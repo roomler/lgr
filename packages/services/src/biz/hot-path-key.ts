@@ -112,27 +112,74 @@ export async function takeLease(model: Model<any>, orgId: string, id: unknown): 
 }
 
 /**
+ * #1617: past this a run no longer sends a printer anything on its lease. Short of the lease by what one command may take
+ * and by what two machines' clocks may differ; two renewals of `keepLease` may fail before it.
+ */
+export const STOOD_STILL_MS = LEASE_MS - 20_000
+
+/** Its process stood still under a run that prints: nothing more is sent. ⚠ It says nothing of what was sent before. */
+export class RunStoodStillError extends Error {
+  readonly code = 'run_stood_still'
+  constructor() {
+    super('LGR stood still while it was printing (the computer slept, or the server was stopped), so it sent nothing more to the fiscal device')
+    this.name = 'RunStoodStillError'
+  }
+}
+
+/** A moment by both clocks this process has. */
+const moment = () => ({ wall: Date.now(), steady: performance.now() })
+
+/**
+ * #1617: how old what a run holds is, read off the clock and never off the database. `stoodStill` is asked before each command
+ * to a printer, and once true it stays true: another run may have the document by then, and another till the device.
+ *
+ * ⚠ By both clocks, and the older one counts. A sleeping PC stops the steady clock on Linux and not on Windows, and the wall
+ * clock shows the sleep on both. A wall clock set back would hide a stall, and the steady one still shows it. Set forward, it
+ * reads as a stall that never was: a receipt is not printed and somebody is told, which is the safe way round. What neither
+ * shows is a virtual machine that was paused, until its clock is set right.
+ */
+export function leaseClock(maxMs = STOOD_STILL_MS) {
+  let from = moment()
+  let lost = false
+  const age = () => { const now = moment(); return Math.max(now.wall - from.wall, now.steady - from.steady) }
+  const stoodStill = (): boolean => (lost ||= age() > maxMs)
+  return {
+    age,
+    stoodStill,
+    /** Before a renewal is sent; what it answers is called once that renewal landed, and only then does it count, from when it was sent. */
+    renewing() {
+      const sent = moment()
+      return () => { if (!stoodStill()) from = sent }
+    },
+  }
+}
+
+/**
  * Keep a lease for as long as the work under it runs, renewed at once and then every `everyMs`.
  * Returns what stops it. A print queued behind a Z takes minutes, and a lease set once at the insert
  * lapses under it: a lapsed lease reads as a dead request, and what finishes a dead request would
  * then finish a live one. A process that dies stops renewing, which is what a lease is for.
  * What stops it answers once the last renewal has landed: whoever gives the lease back after it is not overwritten (#1553).
+ * Its `stoodStill` is what a printer is asked with (`leaseClock`, #1617). ⚠ Woken after its lease lapsed, it renews it only
+ * while it stands lapsed: another run's is not this one's to renew.
  */
-export function keepLease(model: Model<any>, id: unknown, everyMs = LEASE_MS / 3): () => Promise<unknown> {
+export function keepLease(model: Model<any>, id: unknown, everyMs = LEASE_MS / 3): (() => Promise<unknown>) & { stoodStill: () => boolean } {
   let last: Promise<unknown> = Promise.resolve()
+  const clock = leaseClock()
   const renew = () => {
+    const landed = clock.renewing()
     last = model.updateOne(
-      { _id: id, completedAt: { $exists: false }, leaseUntil: { $exists: true } },
+      { _id: id, completedAt: { $exists: false }, leaseUntil: clock.age() < LEASE_MS ? { $exists: true } : { $lt: new Date() } },
       { $set: { leaseUntil: new Date(Date.now() + LEASE_MS) } },
-    ).exec().catch(() => { /* the next one, or the lease lapses, which is the safe way round */ })
+    ).exec().then(landed).catch(() => { /* the next one, or the lease lapses, which is the safe way round */ })
   }
   renew()
   const timer = setInterval(renew, everyMs)
   timer.unref?.()
-  return () => {
+  return Object.assign(() => {
     clearInterval(timer)
     return last
-  }
+  }, { stoodStill: clock.stoodStill })
 }
 
 /** How long a duplicate waits for the request doing the work before answering 409. */
