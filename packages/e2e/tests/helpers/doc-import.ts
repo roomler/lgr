@@ -1,5 +1,6 @@
 import type { Page, Locator } from '@playwright/test'
 import { expect } from '@playwright/test'
+import { apiGet, apiPut, type ApiSession } from './api'
 
 /**
  * Helpers for the document-import specs.
@@ -8,6 +9,25 @@ import { expect } from '@playwright/test'
  * builds in a helper module but not in a spec file under this Playwright/Bun setup — which
  * is why no spec in this repo type-imports either.
  */
+
+/** The buyer's ЕИК on the invoice the OCR stub reads (`scripts/ocr-stub.ts`, the same variable and default). */
+const STUB_BUYER_EIK = process.env.OCR_STUB_ORG_EIK || '123456786'
+
+/**
+ * Make the org the buyer on the stub's invoice, and return what puts its tax number back.
+ *
+ * The seeded org has none. An import tells a purchase from a sale by the org's own ЕИК, so without one the supplier's
+ * invoice reads as a sale, and a sale is not ticked on the purchases page (#1550).
+ */
+export async function orgIsStubBuyer(session: ApiSession): Promise<() => Promise<void>> {
+  const before = (await apiGet(session, '')).org.taxNumber ?? ''
+  const set = async (taxNumber: string) => {
+    const res = await apiPut(session, '', { taxNumber })
+    if (!res.ok) throw new Error(`orgIsStubBuyer: PUT taxNumber → ${res.status}`)
+  }
+  await set(STUB_BUYER_EIK)
+  return () => set(before)
+}
 
 /** A minimal but structurally valid PDF — the OCR stub keys off the filename, not the bytes. */
 export const TINY_PDF = Buffer.from(

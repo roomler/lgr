@@ -1,6 +1,6 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
 import { loginForApp } from './helpers/login'
-import { apiDelete, apiLogin, apiGet, apiPost, type ApiSession } from './helpers/api'
+import { apiDelete, apiLogin, apiGet, apiPost, apiPut, type ApiSession } from './helpers/api'
 import { okJson } from './helpers/bills'
 import { rowAction } from './helpers/row-actions'
 import { lineValues } from './helpers/document-form'
@@ -259,9 +259,8 @@ test('a deactivated article: Sell and Reserve say why they are disabled; Receive
   const created = await apiPost(session, '/warehouse/product', { sku, name: `E2E actions ${stamp}`, category: 'General', type: 'goods', unit: 'pcs', purchasePrice: 4, sellingPrice: 9 })
   expect(created.ok, `create product: ${created.status}`).toBe(true)
   const made = (await created.json()).product
-  const off = await fetch(`${process.env.BASE_URL || 'http://localhost:4001'}/api/org/${session.orgId}/warehouse/product/${made._id}`, {
-    method: 'DELETE', headers: { Authorization: `Bearer ${session.token}` },
-  })
+  // Not DELETE: that removes an article nothing uses for good (#1564), and there is then no deactivated one to show.
+  const off = await apiPut(session, `/warehouse/product/${made._id}`, { isActive: false })
   expect(off.ok, `deactivate: ${off.status}`).toBe(true)
   const inactive = { ...made, isActive: false }
   const reason = 'The product is deactivated — activate it to sell or reserve it.'

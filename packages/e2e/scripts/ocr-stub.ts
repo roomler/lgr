@@ -14,7 +14,7 @@
  */
 const PORT = Number(process.env.OCR_STUB_PORT) || 8199
 
-/** The org identity the seeded test tenant uses — makes direction detection deterministic. */
+/** The buyer on the invoice. A spec gives the org this ЕИК (`tests/helpers/doc-import.ts#orgIsStubBuyer`): the seed gives none. */
 const ORG_EIK = process.env.OCR_STUB_ORG_EIK || '123456786'
 
 const SUPPLIER_INVOICE_TEXT = [
