@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
 import { Invoice } from 'db/models'
 import { setTurnRefusal } from 'fiscal/device-turn'
+import { letGo } from 'services/biz/cash-register/payment-hold'
 import { runReceiptSteps } from 'services/biz/cash-register/payment-receipt.service'
 import type { RegisterContext } from 'services/biz/cash-register/register.service'
 import { createApiApp } from '../../../api/src/api.js'
@@ -123,6 +124,20 @@ describe('a run that stood still once it held the money, while the other took th
       await bookedOnce(m.id)
     }, 90_000)
   }
+
+  it('a payment that gave way and was not removed any more: the same press again says why nothing was recorded', async () => {
+    const w = await world()
+    const m = await payment(w)
+    await around(HOLD, async () => { throw new Error('the process ended') }, m.press)
+    await letGo(await its(w))
+    await free(w)
+    const said = await m.press()
+    expect(said.status).toBe(503)
+    expect(said.json.message).toContain('It stopped before anything was sent to the fiscal printer')
+    expect(await m.left()).toEqual({ holds: 0, claims: 0 })
+    expect((await m.press('another-key')).status).toBe(200)
+    await bookedOnce(m.id)
+  }, 60_000)
 
   it('a receipt on delivery the other printed, which books nothing: its hold goes, so the courier\'s money can be recorded', async () => {
     const w = await world()

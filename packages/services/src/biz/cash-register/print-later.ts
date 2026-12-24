@@ -160,9 +160,12 @@ export async function printUnsent(c: RegisterContext, id: unknown): Promise<{ do
         if (!(await sessionIsOpen(before))) throw new RegisterRefusal(409, { ...SESSION_CLOSING })
         const decided = await decideSaleMode(c, printer, await Invoice.findOne(where).lean().exec())
         // ⚠ Claimed with no attempt, so one that stands here is another run's: never taken for this one's interrupted print.
-        // One another run begins after this read is found by the print step, whose own write then fails (`beginPrint`, `assertOurs`).
-        if (decided.register?.fiscal?.state === 'pending' && decided.register.fiscal.attemptedAt) throw beingPrinted()
-        return { doc: decided.register?.fiscal?.state === 'pending' ? await printSaleStep(c, decided) : decided, ran: true }
+        const lost = (d: any) => d.register?.fiscal?.state === 'pending' && !!d.register.fiscal.attemptedAt
+        if (lost(decided)) throw beingPrinted()
+        const doc = decided.register?.fiscal?.state === 'pending' ? await printSaleStep(c, decided) : decided
+        // ⚠ And after it: a print that failed before its own attempt answers the document as another run has it by now (`endFailed`).
+        if (lost(doc)) throw beingPrinted()
+        return { doc, ran: true }
       } catch (e) {
         // ⚠ Only while nothing was sent and the claim is still this one's: from `attemptedAt` on, what it left behind is a
         // person's to settle, never `failed`.

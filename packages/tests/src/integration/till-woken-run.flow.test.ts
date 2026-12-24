@@ -1,6 +1,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
 import { AuditLog, Invoice } from 'db/models'
 import { setTurnRefusal } from 'fiscal/device-turn'
+import { EltradeFiscalPrinter } from 'fiscal/eltrade'
+import { registerPrinter } from 'fiscal/fiscal-device.service'
 import { runReceiptSteps } from 'services/biz/cash-register/payment-receipt.service'
 import { recordPrinted } from 'services/biz/cash-register/record-printed'
 import { returnStornoStock, rollBack, runStornoSteps, type RegisterContext } from 'services/biz/cash-register/register.service'
@@ -14,7 +16,7 @@ import { clerkSale, clerkSession, draftOf, gate, pay, raw, send, sessionOf, TODA
 import { secondTill, type Answer, type SecondTill } from '../helpers/second-till'
 import { around, CLAIM, fiscalOf, HOLD, KEY, lapse, payment, refund, sale, settle, slipNow, storno, the, type Case } from '../helpers/two-runs'
 import { forgetDevices, tillWorld, type TillWorld } from '../helpers/till-world'
-import { dead, printed, read } from '../helpers/unsent-world'
+import { dead, failed, print, printed, read } from '../helpers/unsent-world'
 
 /**
  * #1608, what a run may say when it wakes: what only the device's counter told it proves nothing, for another till prints on
@@ -367,6 +369,23 @@ describe('a run whose turn on the device never came, or that wakes before its cl
     expect(await r.claims()).toBe(0)
   }, 60_000)
 })
+
+it('a later print that stood still in the clearing before it, which then fails, while another run prints the sale: it says so, and nothing of "not printed" (#1608)', async () => {
+  const w = await tillWorld(app)
+  await other.joins(w)
+  const id = await failed(w)
+  let b: Awaited<ReturnType<SecondTill['stopped']>> | undefined
+  const driver: any = new EltradeFiscalPrinter(w.sim!.exchange, w.deviceId)
+  driver.clearLeftovers = async () => {
+    await lapse(w, 'cash_sale')
+    b = await other.stopped(`/cash-register/documents/${id}/print-receipt`, {}, undefined, 'wire90')
+    throw new Error('Serial read timeout')
+  }
+  registerPrinter(w.deviceId, driver)
+  expect(await print(w, id)).toMatchObject({ status: 409, json: { code: 'receipt_not_now', why: 'receipt_printing' } })
+  expect(await b!.goOn()).toMatchObject({ status: 200, json: { printed: true } })
+  expect(printed(w)).toBe(1)
+}, 60_000)
 
 describe('a run hands down the lease it took, so that its first read is held against it (#1608)', () => {
   /** The request stands between its lease and its first read. `takes` begins to print, and is stopped at the device. */

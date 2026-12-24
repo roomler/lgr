@@ -15,6 +15,9 @@ import { giveBackBudget } from './refund-budget.js'
 import { RegisterRefusal } from './register.service.js'
 import { STILL_AT_WORK, assertStillPending, noFurther } from './unsent-sale.js'
 
+/** Said on one that ended here and was not removed any more: whoever presses again reads why nothing was recorded. */
+const GAVE_WAY = 'It stopped before anything was sent to the fiscal printer, so its receipt was not printed.'
+
 /** The document whose money a receipt or a storno moves. */
 export const documentIdOf = (doc: any) => doc.register?.refundOf ?? doc.register?.paidInvoiceId
 
@@ -53,7 +56,7 @@ export async function giveBackCited(doc: any): Promise<void> {
  * first, and only while no run is further: the hold is the other run's too, and one that finds it `failed` takes nothing more (#1608).
  */
 export async function letGo(doc: any): Promise<any> {
-  const ended = await Invoice.findOneAndUpdate({ _id: doc._id, orgId: doc.orgId, ...noFurther(doc) }, { $set: { 'register.fiscal.state': 'failed' } }, { new: true }).lean().exec()
+  const ended = await Invoice.findOneAndUpdate({ _id: doc._id, orgId: doc.orgId, ...noFurther(doc) }, { $set: { 'register.fiscal.state': 'failed', 'register.fiscal.error': GAVE_WAY, 'register.receiptError': GAVE_WAY } }, { new: true }).lean().exec()
   if (!ended && await Invoice.exists({ _id: doc._id, orgId: doc.orgId }).exec()) throw new RegisterRefusal(409, { ...STILL_AT_WORK })
   await releaseHold(doc)
   await giveBackCited(doc)
