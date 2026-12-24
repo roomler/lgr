@@ -1995,13 +1995,13 @@
       "notSent": "Von diesem Verkauf wurde nichts an den Fiskaldrucker gesendet, er hat also keinen Beleg. Der Beleg lässt sich drucken, solange die Sitzung des Verkaufs offen ist.",
       "neverSentRefused": "Von diesem Verkauf wurde nichts an den Fiskaldrucker gesendet, sein Beleg wurde also nicht gedruckt und es gibt keine Nummer einzugeben. Solange seine Sitzung offen ist, drucken Sie den Beleg von dieser Seite.",
       "cameOut": "Für dieses Dokument ist ein Beleg mit der Nummer {lgr} gedruckt worden, erfasst ist die Nummer {number}. Sehen Sie auf dem Papier nach. Gibt es zwei Belege, muss einer davon von Hand am Fiskalgerät storniert werden.",
-      "cameOutCorrect": "Gibt es nur einen, tragen Sie hier seine Nummer ein.",
+      "cameOutCorrect": "Gibt es nur einen und ist die erfasste Nummer falsch, korrigieren Sie die Nummer unten.",
       "numberUnread": "Dieser Beleg ist gedruckt, aber LGR konnte seine Nummer nicht lesen, sie ist also nicht erfasst. Sehen Sie auf dem Beleg nach.",
       "numberUnreadAdd": "Tragen Sie die Nummer hier ein.",
       "cameOutVoided": "Dieses Dokument ist als nicht gedruckt erfasst, sein Beleg ist aber doch noch gedruckt worden (seine Nummer: {lgr}). LGR storniert nichts selbst: Sehen Sie auf dem Papier nach und stornieren Sie den Beleg von Hand am Fiskalgerät.",
       "cameOutOfStanding": {
         "button": {
-          "none": "Es gibt nur einen Beleg",
+          "none": "Es gibt nur einen Beleg: {number}",
           "reversed": "Der andere ist am Gerät storniert"
         },
         "confirm": {
