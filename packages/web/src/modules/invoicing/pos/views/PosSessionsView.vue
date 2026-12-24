@@ -379,8 +379,10 @@ async function onPrintOwedZ(item: any, printed?: boolean) {
   owedAsk.value = null
   owedPrinting.value = item._id
   try {
-    await printOwedZ(item._id, printed)
-    showSuccess(t(printed ? 'pos.sessions.owedZSettled' : 'pos.sessions.owedZPrinted'))
+    const { found } = await printOwedZ(item._id, printed)
+    showSuccess(found
+      ? t('pos.device.reports.zOwedFound', { sessions: item.sessionNumber })
+      : t(printed ? 'pos.sessions.owedZSettled' : 'pos.sessions.owedZPrinted'))
     void fetchItems()
   } catch (e: any) {
     showError(receiptRefusalMessage(t, e, t('common.operationFailed')))

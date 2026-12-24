@@ -223,9 +223,10 @@ export async function printSessionReport(sessionId: string): Promise<{ printed: 
 
 /**
  * FR-9.12 (#1349): the Z a session closed by itself owes its device, printed now (a manager). `printed`: the manager's
- * word on an attempt that may have printed, after looking at the device.
+ * word on an attempt that may have printed, after looking at the device. `found`: it had been printed or settled
+ * already, and nothing printed now.
  */
-export async function printOwedZ(sessionId: string, printed?: boolean): Promise<{ session: any }> {
+export async function printOwedZ(sessionId: string, printed?: boolean): Promise<{ session: any; found?: boolean }> {
   const { data } = await httpClient.post(orgPath(`${BASE}/${sessionId}/owed-z`), printed === undefined ? {} : { printed })
   return data
 }

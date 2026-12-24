@@ -247,6 +247,8 @@ impl Report {
 pub struct Plan {
     pub paths: Paths,
     pub version: String,
+    /// The home of the supervisor that runs: whose version starts it, and what that says of the APIs it starts.
+    pub supervisor: PathBuf,
     pub mongo_uri: Option<String>,
     pub serving: Front,
     pub steps: StepsFor,
@@ -263,6 +265,27 @@ impl Plan {
         Ok(spec)
     }
 
+    /// Whether this supervisor and that API know each other, by both releases' own lines: the oldest supervisor that API
+    /// runs under, and the oldest API this supervisor starts. ⚠ A line that is missing or cannot be read is a no: every
+    /// release still names itself in both (`scripts/assemble-server-home.ts`), and is switched to by a restart.
+    fn known_to_each_other(&self, api: &crate::install::ReleaseLines) -> Result<(), (Fault, String)> {
+        let attempt = |e: anyhow::Error| (Fault::Attempt, format!("this server's own home cannot be read: {e:#}"));
+        let running = crate::install::HomeManifest::read(&self.supervisor).map_err(attempt)?.version;
+        let own = crate::install::ReleaseLines::read(&self.supervisor).map_err(attempt)?;
+        let reaches = |version: &str, oldest: &Option<String>| {
+            let oldest = oldest.as_deref().and_then(crate::version::parse);
+            crate::version::parse(version).zip(oldest).is_some_and(|(v, oldest)| crate::version::compare(&v, &oldest).is_ge())
+        };
+        let or = |line: &Option<String>| line.clone().unwrap_or("none it names".into());
+        if !reaches(&running, &api.oldest_supervisor) {
+            return Err((Fault::Restart, format!("the API of version {} runs under a supervisor of {} at the oldest, and this one is {running}: it is switched to by a restart", self.version, or(&api.oldest_supervisor))));
+        }
+        if !reaches(&self.version, &own.oldest_api) {
+            return Err((Fault::Restart, format!("this supervisor, version {running}, starts an API of {} at the oldest, and that one is {}: it is switched to by a restart", or(&own.oldest_api), self.version)));
+        }
+        Ok(())
+    }
+
     /// Its front and what to run. A version that knows no standby is never started as one: it would build its indexes
     /// and run its migrations beside the version that serves before anything could be asked of it.
     fn prepare(&self) -> Result<(Front, ChildSpec), (Fault, String)> {
@@ -273,6 +296,7 @@ impl Plan {
         }
         let front = crate::front::beside(&self.serving).map_err(attempt)?;
         let mut spec = self.spec(&front).map_err(attempt)?;
+        self.known_to_each_other(&lines)?;
         spec.name = "standby".into();
         spec.env.insert(MODE_ENV.into(), "standby".into());
         // Always held: whether the version is settled is judged when it serves (row 87).
@@ -725,7 +749,7 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         std::fs::create_dir_all(home.join("package").join("app")).unwrap();
         std::fs::write(home.join("package").join("app").join("server.js"), DOUBLE).unwrap();
         std::fs::write(home.join("package").join("does.txt"), does).unwrap();
-        std::fs::write(home.join("HOME.json"), format!(r#"{{"name":"lgr-server","version":"{v}","target":"{}","files":1,"bytes":1,"apiKnowsStandby":true}}"#, crate::install::this_target())).unwrap();
+        std::fs::write(home.join("HOME.json"), format!(r#"{{"name":"lgr-server","version":"{v}","target":"{}","files":1,"bytes":1,"apiKnowsStandby":true,"oldestSupervisor":"1.0.0","oldestApi":"1.0.0"}}"#, crate::install::this_target())).unwrap();
         Paths { package: home.join("package"), home, data: root.join("data"), bun: PathBuf::from(if cfg!(windows) { "bun.exe" } else { "bun" }), chrome: None }
     }
 
@@ -771,7 +795,7 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
         }
 
         pub fn plan(&self, does: &str, steps: StepsFor) -> Plan {
-            Plan { paths: version(self.dir.path(), "2.0.0", does), version: "2.0.0".into(), mongo_uri: None, serving: self.serving.clone(), steps }
+            Plan { paths: version(self.dir.path(), "2.0.0", does), version: "2.0.0".into(), supervisor: self.dir.path().join("1.0.0"), mongo_uri: None, serving: self.serving.clone(), steps }
         }
 
         /// What an API of `v` wrote of itself: `starts` or `asked`.
@@ -948,6 +972,33 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
             assert_eq!((end["state"].as_str(), end["fault"].as_str(), end["pid"].as_u64()), (Some("refused"), Some(fault), None), "{home:?}: {end}");
             assert!(end["reason"].as_str().unwrap().contains(reason), "{end}");
             tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        shop.untouched(first).await;
+        shop.sup.shutdown().await;
+    }
+
+    /// Ruling 31: each release's own line of the other: the API's of the supervisors it runs under, the supervisor's of the
+    /// APIs it starts.
+    #[tokio::test]
+    async fn none_is_started_where_the_supervisor_and_that_api_do_not_know_each_other() {
+        let shop = shop().await;
+        let first = shop.first().await.unwrap();
+        for (home, line, says, reason) in [
+            ("2.0.0", "oldestSupervisor", "\"1.0.1\"", "runs under a supervisor of 1.0.1 at the oldest, and this one is 1.0.0"),
+            ("2.0.0", "oldestSupervisor", "null", "runs under a supervisor of none it names"),
+            ("1.0.0", "oldestApi", "\"2.0.1\"", "starts an API of 2.0.1 at the oldest, and that one is 2.0.0"),
+            ("1.0.0", "oldestApi", "\"newest\"", "starts an API of newest"),
+            ("1.0.0", "oldestApi", "null", "starts an API of none it names"),
+        ] {
+            let plan = shop.plan("stands by", StepsFor::Window(s(60)));
+            let file = shop.dir.path().join(home).join("HOME.json");
+            let was = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, was.replace(&format!("\"{line}\":\"1.0.0\""), &format!("\"{line}\":{says}"))).unwrap();
+            let _ = shop.sup.start_standby_by(&plan, QUICK, PLENTY);
+            let end = until_over(&shop).await;
+            std::fs::write(&file, was).unwrap();
+            assert_eq!((end["state"].as_str(), end["fault"].as_str(), end["pid"].as_u64()), (Some("refused"), Some("restart"), None), "{end}");
+            assert!(end["reason"].as_str().unwrap().contains(reason), "{end}");
         }
         shop.untouched(first).await;
         shop.sup.shutdown().await;

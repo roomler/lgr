@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test'
 import { createServer, type Server, type Socket } from 'node:net'
+import { hostname } from 'node:os'
 import { Elysia } from 'elysia'
 import jwt from '@elysiajs/jwt'
 import { config } from 'config'
@@ -11,7 +12,8 @@ import {
   SERVER_HOLDER_WAIT_MS, heartbeatServerHolds, markServerHeldLost, releaseAllServerDevices, reopenServerHeld,
 } from '../../../api/src/websocket/fiscal-server-holds'
 import { FISCAL_STOP_WAIT_MS } from '../../../api/src/front/graceful-stop'
-import { DEAD_MS } from 'services/biz/fiscal-presence.service'
+import { openTurn } from '../../../api/src/invoicing/lib/owed-z'
+import { DEAD_MS, holderIsGone } from 'services/biz/fiscal-presence.service'
 import { getRepos } from 'services/context'
 import { deviceTurn, deviceTurnTaken, setTurnOpener, setTurnRefusal } from 'fiscal/device-turn'
 import * as deviceService from 'fiscal/fiscal-device.service'
@@ -339,6 +341,42 @@ async function heldByAnother(id: string, extra: Record<string, unknown> = {}) {
   } as any)
 }
 
+describe('FR-20.127: a holder that is known to be gone', () => {
+  test('the API before, ended hard: its row is live for 20 s more, and the device is opened at once', async () => {
+    const { orgId, warehouseId } = await shop()
+    const [ended, runs] = [await device(orgId, warehouseId, { serverHeldAt: new Date() }), await device(orgId, warehouseId, { serverHeldAt: new Date() })]
+    const child = Bun.spawn([process.execPath, '-e', '0'])
+    await child.exited
+    await heldByAnother(ended, { podId: `${hostname()}#${child.pid}` })
+    // One that runs is waited for, though it is of this machine.
+    await heldByAnother(runs, { podId: `${hostname()}#${process.ppid}` })
+    const at = Date.now()
+    const out = await reopenServerHeld({ waitMs: 1_500, serverWaitMs: 1_500, pollMs: 100 })
+    expect(out.map(o => o.outcome)).toEqual(['opened', 'held-elsewhere'])
+    expect({ open: isDeviceConnected(ended), other: isDeviceConnected(runs) }).toEqual({ open: true, other: false })
+    expect(Date.now() - at).toBeLessThan(5_000)
+  }, 30_000)
+
+  test('gone only by the word that no process has that number: one of another user is not', () => {
+    let code = 'EPERM'
+    const kill = spyOn(process, 'kill').mockImplementation(() => { throw Object.assign(new Error(code), { code }) })
+    try {
+      expect(holderIsGone({ podId: `${hostname()}#4` })).toBe(false)
+      code = 'ESRCH'
+      expect(holderIsGone({ podId: `${hostname()}#4` })).toBe(true)
+    } finally { kill.mockRestore() }
+  })
+
+  test('a bridge\'s row is waited for all the same: the till may come back with it', async () => {
+    const { orgId, warehouseId } = await shop()
+    const id = await device(orgId, warehouseId, { serverHeldAt: new Date() })
+    const child = Bun.spawn([process.execPath, '-e', '0'])
+    await child.exited
+    await heldByAnother(id, { kind: 'user', instanceId: 'tab-1', podId: `${hostname()}#${child.pid}` })
+    expect((await reopenServerHeld({ waitMs: 500, pollMs: 100 }))[0]!.outcome).toBe('held-elsewhere')
+  }, 30_000)
+})
+
 /** Each socket the printer accepted that the server has not closed, once the closes have arrived. */
 async function openSockets(): Promise<number> {
   await Bun.sleep(300)
@@ -496,7 +534,8 @@ describe('#1448: the turn of an open or a close prints nothing', () => {
       expect((await reopenServerHeld({ waitMs: 500, pollMs: 100 })).map(o => o.outcome)).toEqual(['opened'])
     } finally {
       setTurnRefusal(null)
-      setTurnOpener(null)
+      // The one the routes installed, never null: the files after this one in the process sell and close with it.
+      setTurnOpener(openTurn)
     }
     expect(isDeviceConnected(held)).toBe(true)
     expect(opened).toBe(0)
