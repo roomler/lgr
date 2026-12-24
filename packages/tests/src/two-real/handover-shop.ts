@@ -6,7 +6,7 @@ import { mongoose } from 'db/connection'
 import { Contact, Invoice, POSSession } from 'db/models'
 import { tokenize } from 'services/biz/auth.service'
 import { createTestFiscalDevice, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse } from '../helpers/factories'
-import { BEFORE, Supervised, TillBridge, until } from './supervised'
+import { BEFORE, Supervised, TillBridge, until, type Asked } from './supervised'
 
 /** A contract step that finds nothing to do in a shop: taken off the record, it waits as one no start has run. */
 export const CONTRACT_STEP = '0025-leave-balance-year-key'
@@ -14,10 +14,12 @@ export const CONTRACT_STEP = '0025-leave-balance-year-key'
 export const Z = 0x45
 export const PAYMENT = 0x35
 
+export const alive = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
+
 export interface Answer { at: number; ms: number; status: number; said?: string }
 
 export class Shop {
-  readonly server = new Supervised()
+  readonly server: Supervised
   orgId = ''
   token = ''
   sessionId = ''
@@ -29,6 +31,10 @@ export class Shop {
   other!: TillBridge
   /** Every sale answered 200, over the shop's whole life. */
   sales: string[] = []
+
+  constructor(o: { soonMs?: number } = {}) {
+    this.server = new Supervised(o)
+  }
 
   db() {
     return mongoose.connection.db!
@@ -153,6 +159,23 @@ export class Shop {
     const admin = mongoose.connection.getClient().db('admin')
     await admin.command({ fsync: 1, lock: true })
     return async () => { await admin.command({ fsyncUnlock: 1 }) }
+  }
+
+  /** `first` hands over, the database held from the drain on. The answer to come, and what lets the database go. */
+  async handsOverOnAHeldDatabase(first: number): Promise<{ standby: number; asked: Promise<Asked>; goesOn: () => Promise<void> }> {
+    const standby = await this.server.standBy()
+    const { answer, arrives } = this.onItsWay()
+    await Bun.sleep(200)
+    const asked = this.server.ask({ do: 'handOver' })
+    await this.handoverIs('draining')
+    // What ran when the schedulers were paused ends.
+    await Bun.sleep(1000)
+    const goesOn = await this.databaseHolds()
+    arrives()
+    expect(await answer).toBe(422)
+    await this.handoverIs('serving')
+    expect(alive(first)).toBe(false)
+    return { standby, asked, goesOn }
   }
 
   async handoverIs(state: string): Promise<void> {

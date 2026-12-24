@@ -84,15 +84,19 @@ describe.skipIf(!enabled)('B52: one real API hands over to another (FR-20.127)',
     second = pid
   }, 120_000)
 
-  test('ended hard: the shop sells again, and the next process takes its jobs over at once', async () => {
+  // Of one that ran long they are taken over at once: `handover-switch.test.ts`. A job that ends its own API would else end
+  // the next one at its start, and the next (`instance.rs#SOON`).
+  test('ended hard soon after its start: the shop sells again, and its jobs wait for the leases of the process that is gone', async () => {
     const before = await shop.leases()
     process.kill(second, 'SIGKILL')
     const at = Date.now()
     const pid = await shop.servesAndPrints(NEXT)
     console.log(`B52 killed: it sold ${Date.now() - at} ms after; the leases left then, in s: ${JSON.stringify(Object.fromEntries(Object.entries(before).map(([job, l]) => [job, Math.round(l.left / 1000)])))}`)
-    // Left alone, the retention's lapses after 18 hours.
-    expect(before.retention!.left).toBeGreaterThan(3_600_000)
-    await shop.jobsAreTakenBy(pid)
+    expect((await shop.leases()).retention!.pid).toBe(second)
+    // The mail's within the minute, the retention's after 18 hours.
+    expect(before.outbox!.left).toBeLessThanOrEqual(60_000)
+    const { schedulers } = (await server.status()).api
+    expect(schedulers.find((j: any) => j.name === 'retention')).toMatchObject({ state: 'running', runs: 0 })
     second = pid
   }, 120_000)
 

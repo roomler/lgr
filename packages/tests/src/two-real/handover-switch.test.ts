@@ -10,7 +10,8 @@ import { BEFORE, NEXT, until } from './supervised'
 const enabled = process.env.LGR_TWO_REAL === '1'
 
 describe.skipIf(!enabled)('B52: the end of an API, or of the server, while it is switched to (FR-20.127)', () => {
-  const shop = new Shop()
+  // An API that is ended here is one that ran long: what it held is taken over (`instance.rs#SOON`).
+  const shop = new Shop({ soonMs: 1 })
   const { server } = shop
 
   beforeAll(async () => { await shop.open(); await shop.servesAndPrints(BEFORE) }, 300_000)
