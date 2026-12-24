@@ -1,4 +1,5 @@
 import { hostname } from 'node:os'
+import { config } from 'config'
 import { mongoose } from 'db/connection'
 import { FiscalDevice, FiscalPresence, type FiscalHolderKind, type IFiscalPresence } from 'db/models'
 import { homeScope } from 'db/home/home'
@@ -21,6 +22,16 @@ export const DEAD_MS = 20_000
  * other's rows as its own and never forward. In Kubernetes the hostname is the pod's name.
  */
 export const POD_ID = `${hostname()}#${process.pid}`
+
+/**
+ * Whether a row is this process's part, though it may name another: its own; one an earlier run of it left at this address
+ * (`self`, lgr#555); and every one on a master, where one API serves. A row of another process there is one that is gone and
+ * could not take its rows back (FR-20.127: the API after a handover has a port of its own, so the address tells nothing).
+ * ⚠ Never ask such a process: on a master the call ends at the egress proxy, with a 501 for the person at the till.
+ */
+export function isOurs(row: { podId: string; podAddr?: string | null }, self?: string | null): boolean {
+  return row.podId === POD_ID || config.node.role === 'master' || (!!self && row.podAddr === self)
+}
 
 export interface FiscalHolder {
   kind: FiscalHolderKind

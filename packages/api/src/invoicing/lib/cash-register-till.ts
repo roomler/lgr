@@ -22,7 +22,7 @@ import { saleNumberMissing } from 'services/biz/cash-register/by-hand'
 import { RECEIPT_DEVICE_AWAY, auditStoppedSettlement } from 'services/biz/cash-register/settle.service'
 import type { RegisterPrinter } from 'services/biz/cash-register/printer'
 import { clientKeyIs, takeLease } from 'services/biz/hot-path-key'
-import { POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
+import { isOurs, livePresence } from 'services/biz/fiscal-presence.service'
 import {
   RegisterRefusal, SESSION_CLOSING, claimForStorno, markStornoWritten, finishInterruptedStorno, finishSale, insertRegisterDocument, invoicedRefusal, newDocumentId, originOf, printedAsText, printedFiscally,
   releaseOrphanClaims, releaseStornoClaim, runStornoSteps, settleKeyedDocument, stornoClaimed, stornoDocument, stornoInDoubtRefusal, stornoRefusal,
@@ -88,6 +88,8 @@ export async function getFiscalContext(orgId: string, warehouseId: string, devic
     // ⚠ FR-24.52: "held elsewhere" is never "offline". A device another pod holds right now prints
     // there; a request that reached this pod anyway (a route that did not declare its device,
     // FR-24.50) is refused, and never completes without the receipt it should have.
+    // ⚠ Any live row, never `isOurs`: on a master that is true of the row an API that is gone left behind, whose bridge is
+    // on its way back, and the sale would be finished here without its receipt (FR-20.127, `dead-api-rows.flow.test.ts`).
     for (const d of devices) {
       if (await livePresence({ orgId, deviceNumber: String(d.deviceNumber) })) {
         throw Object.assign(
@@ -503,7 +505,7 @@ export async function settleDevice(orgId: string, user: RegisterUser, doc: any):
   // ⚠ FR-24.52: held elsewhere is never "not here". The route hops to the holder first, so this is a
   // request no hop reached. A row naming this process, with nothing connected, is a bridge that just went.
   const row = await livePresence({ orgId, deviceNumber: String(deviceNumber) })
-  if (row && row.podId !== POD_ID) {
+  if (row && !isOurs(row)) {
     throw new RegisterRefusal(503, { code: 'fiscal_holder_unreachable', message: `Fiscal device "${device.name}" is connected to another server process. Nothing was done; try again.` })
   }
   throw new RegisterRefusal(409, { ...RECEIPT_DEVICE_AWAY })

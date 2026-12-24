@@ -144,6 +144,19 @@ Nothing asks for it yet: `Supervisor::stand_by` and `Supervisor::hand_over` (`ha
   stop of the server never cuts a switch that has begun (`handover.rs#stops`).
 - ⚠ **A phase added to a move goes into `moves-in-work.ts`**, in one of its two lists: one in neither would let a handover stop the
   API in the middle of a copy, which is a move failed for good.
+- ⚠ **What an API ended hard leaves behind is taken over only by its name** (`instance.rs`, `dead-holders.ts`): drawn at each start,
+  carried by its leases and its database connections, and said to the next API once its exit was read. Never by a process number,
+  which comes again, never on global, and never while the database still shows a connection of that name: a write of a
+  process that is gone can land seconds later. A new client of the database in the API takes `appNameOf` too, or its writes are
+  not seen by that look. The look covers the database only: what the process had sent to another server goes on. A write
+  still at work has 1 s to land (it may be a sale's `printed`), then it is ended; a transaction left open is ended
+  (`killSessions`) once none of its connections is there. 2 s in all, and 1 s for the write of the leases.
+- ⚠ **An API that ended by itself within 10 min of its start is not named** (`instance.rs#SOON`): a job that ends its own API
+  would get its lease back at each start and end the next one too, and the shop sold for seconds at a time. Its leases
+  lapse. One the supervisor ended or asked to stop is always named.
+- ⚠ **On a master a presence row of another process is one that is gone** (`fiscal-presence.service.ts#isOurs`): ask it, never compare
+  `POD_ID` or an address yourself. The API after a handover has another port, so a sale was sent to the dead one's and got a 501.
+  ⚠ But `getFiscalContext` refuses on ANY live row: "ours" there reads as "no device", and the sale is finished without its receipt.
 - ⚠ **The update state is the helper's to write**: the handover reads the attempt's mark, which stands until the helper has moved
   the pointer.
 
@@ -169,9 +182,9 @@ Nothing asks for it yet: `Supervisor::stand_by` and `Supervisor::hand_over` (`ha
   tried again by itself. Only a standby that says it is another version is the version's fault, and the API only repeats
   what it was told: `Plan::spec` refuses a home whose version cannot be read, which would tell it the supervisor's own.
 - ⚠ **A version is started as a standby only when its `HOME.json` says `apiKnowsStandby: true`** (`Plan::prepare`): one
-  that knows none builds its indexes and migrates before anything can be asked of it. No release says it yet
-  (`scripts/assemble-server-home.ts` writes false): the release whose server hands over does. Never true without
-  `packages/tests/src/two-real` green, two real APIs under the real supervisor (`LGR_TWO_REAL=1`).
+  that knows none builds its indexes and migrates before anything can be asked of it. Every build says it
+  since 2026-12-24 (`scripts/assemble-server-home.ts`). Never true without `packages/tests/src/two-real` green, two real APIs
+  under the real supervisor (`LGR_TWO_REAL=1`). It lets a helper ask; none does yet (B53).
 - ⚠ **What is kept of a standby that serves is `Taken::spec_to_keep`**, asked once the switch is recorded, never the spec
   it was started by: its `LGR_API_MODE=standby` would bring the only API back from its first crash as a standby.
 - ⚠ **`steps` is said only while a marked step runs** (`migrations/runner.ts#RunOptions.markedStep`): never while the

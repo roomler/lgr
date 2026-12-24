@@ -58,6 +58,12 @@ export class Supervised {
   private owners = new Map<number, number>()
   log = ''
 
+  /**
+   * `soonMs`: how soon after its start an API that ends by itself keeps its leases (`instance.rs#SOON`), whose ten minutes no
+   * test waits for. Left out, the ten minutes.
+   */
+  constructor(private o: { soonMs?: number } = {}) {}
+
   private home(version: string): string {
     return join(this.root, 'versions', version)
   }
@@ -101,6 +107,7 @@ export class Supervised {
       LGR_SERVER_MONGOD: process.env.LGR_SERVER_MONGOD ?? await MongoBinary.getPath(),
       LGR_SERVER_PIPE: `\\\\.\\pipe\\lgrho-${process.pid}-${this.mongodPort}`,
       LGR_SERVER_SOCKET: join(this.scratch, 's.sock'),
+      ...(this.o.soonMs === undefined ? {} : { LGR_TWO_REAL_SOON_MS: String(this.o.soonMs) }),
     })
   }
 
@@ -156,7 +163,7 @@ export class Supervised {
   }
 
   /** Asks the supervisor's driver, and waits for its answer. */
-  async ask(what: { do: 'standBy'; version: string } | { do: 'handOver' }, ms = 120_000): Promise<Asked> {
+  async ask(what: { do: 'standBy'; version: string } | { do: 'handOver'; waits?: number }, ms = 120_000): Promise<Asked> {
     const [ask, answer] = [join(this.data, 'two-real.ask'), join(this.data, 'two-real.answer')]
     rmSync(answer, { force: true })
     writeFileSync(`${ask}.t`, JSON.stringify(what))

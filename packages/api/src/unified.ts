@@ -336,7 +336,7 @@ if (config.front.controlSocket && config.front.secret) {
     // FR-20.18 (#350): the setup console's view of this server: the orgs homed here, the desktops paired.
     setup: async () => (await import('services/biz/node/setup-facts')).setupFacts(),
     // B51 step 3: the supervisor's word to serve (`front/standby.ts#serve`), in the handover's hold. Every part named here.
-    serve: async () => ({ ...(await serve({
+    serve: async gone => ({ ...(await serve({
       database: databaseAnswers,
       migrate: async () => (config.migrations.auto ? (await import('migrations/start')).runMarkedAgain() : null),
       // #1448: read again here, before anything is written: the supervisor's status may be 10 s old.
@@ -365,7 +365,7 @@ if (config.front.controlSocket && config.front.secret) {
           await (await import('migrations/start')).finishMarkedSteps({ db: mongoose.connection.db! })
             .catch((e: unknown) => logger.error({ err: e instanceof Error ? e.message : String(e) }, 'The marked migration steps could not be marked finished: the next run takes them again'))
         }
-        await startTasksAndSchedulers()
+        await startTasksAndSchedulers(gone)
       },
     }, logger)) }),
     ...(standby ? {} : serving),
@@ -418,7 +418,7 @@ mongoose.connection.on('reconnected', () => {
 // Each runs on its own. They used to share one `try { … } catch { }`: a throw in the data priming,
 // the fiscal reset or the first NTP check silently left every scheduler after it unstarted — no
 // backups, no digest, no retention until the next restart, and nothing in the logs.
-async function startTasksAndSchedulers(): Promise<void> {
+async function startTasksAndSchedulers(gone: string[] = config.front.gone): Promise<void> {
   // A stop asked for in the first 100 ms: nothing starts that the stop has already halted.
   if (isStopping()) return
   const once = async (name: string, run: () => Promise<unknown>) => {
@@ -468,6 +468,10 @@ async function startTasksAndSchedulers(): Promise<void> {
 
   const { startSchedulers } = await import('services/scheduler/registry')
   const { scheduledJobs } = await import('./scheduled-jobs.js')
+  // FR-20.127: first, so that each job's first tick finds its lease free. Nothing but the schedulers waits for it.
+  await (await import('services/scheduler/dead-holders')).takeOverFromGone(gone)
+  // A stop asked for meanwhile has halted them.
+  if (isStopping()) return
   await startSchedulers(await scheduledJobs())
   // B51 step 4 (row 94): on a master, beside its schedulers, each fiscal device it held over TCP before its stop, opened
   // again once no live presence row of another process holds it (20 s at most). At a start, and at a standby's serve
@@ -479,7 +483,7 @@ async function startTasksAndSchedulers(): Promise<void> {
 // B51: a standby starts no start-up task and no scheduler: no lease taken, no fiscal device opened (the time sync is
 // one), no index built by the verification, nothing written. Its serve (`front/standby.ts#serve`) starts them only
 // after its word that it serves, so an API ended before that word holds nothing.
-if (!standby) setTimeout(startTasksAndSchedulers, 100)
+if (!standby) setTimeout(() => { void startTasksAndSchedulers() }, 100)
 
 // Graceful shutdown (FR-20.23): the same stop as the control socket's — the listener closes, an
 // in-flight receipt finishes, the fiscal devices disconnect. `front/graceful-stop.ts`.

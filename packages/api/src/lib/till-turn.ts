@@ -5,7 +5,7 @@ import { documentOnItsWay, giveYesPart, setTurnRefusal, takeYesPartBack, type Tu
 import { isDeviceConnected } from 'fiscal/fiscal-device.service'
 import { fiscalForwarding } from 'fiscal/fiscal-route'
 import { receiptLeftOpen } from 'fiscal/receipt-left'
-import { DEAD_MS, POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
+import { DEAD_MS, isOurs, livePresence } from 'services/biz/fiscal-presence.service'
 import { deviceRefusedBy, tillRefusedBy, turnQuiet } from 'services/biz/desktop/till-turn.service'
 import { refusalWaits } from 'services/biz/desktop/till-turn-shut'
 import { within, type YesParts } from 'services/biz/desktop/till-turn-confirm.service'
@@ -108,7 +108,7 @@ async function holderElsewhere(orgId: string, deviceId: string, left: () => numb
   const row = await within(livePresence({ orgId, deviceNumber: String(device.deviceNumber) }, { maxTimeMS: bound(left) }), left)
   const forwarding = fiscalForwarding()
   const self = forwarding?.self?.() ?? null
-  const mine = (r: { podId: string; podAddr?: string | null }) => r.podId === POD_ID || (!!self && r.podAddr === self)
+  const mine = (r: { podId: string; podAddr?: string | null }) => isOurs(r, self)
   if (!row) {
     // No live row: granted here only when no other process's row went stale within `STALE_HOLDER_MS`.
     const recent = await within(FiscalPresence.findOne(

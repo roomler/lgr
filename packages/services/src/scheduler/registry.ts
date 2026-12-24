@@ -13,6 +13,7 @@
  * supervisor asks for it, over the control socket; nothing on global does.
  */
 import { hostname } from 'node:os'
+import { config } from 'config'
 import { countWork, type WorkItem } from '../background/work-in-flight.js'
 import { logger } from '../logger/logger.js'
 import { RunPausedError, asRun, type ScheduledRun } from './run-signal.js'
@@ -67,8 +68,8 @@ let halted = false
 /** The `one` jobs whose lease this process took at its last tick: what its graceful stop gives back. */
 const leased = new Set<string>()
 
-/** This process, as a lease names it. */
-export const SCHEDULER_HOLDER = `${hostname()}#${process.pid}`
+/** This process, as a lease names it. On a master with the name its supervisor drew for it: a process number comes again. */
+export const SCHEDULER_HOLDER = [hostname(), process.pid, ...(config.front.instance ? [config.front.instance] : [])].join('#')
 
 /** Takes or renews the lease of a `one` job for `ms`; false when another process holds it. Replaceable for tests. */
 export type LeaseTaker = (name: string, holder: string, ms: number) => Promise<boolean>
@@ -129,10 +130,11 @@ export function useLeaseReleaser(releaser: LeaseReleaser): void {
  * Call it once the timers are halted, so no tick starts after it. A tick still running keeps its lease, which lapses
  * as before: another process must not run that job beside it. Never throws.
  *
- * ⚠ Accepted, not fixed (2026-11-23): a process that stops without this (a crash, a kill, a power cut) keeps its leases
+ * ⚠ A process that stops without this (a crash, a kill, a power cut) keeps its leases
  * until they lapse, `leaseMsOf` after its last renewal by the clock that wrote it, so a lease written while the clock
  * was ahead lapses that much later. The next process skips those jobs until then (`skippedLease` in
- * `schedulerHealth()`). There is no takeover: a process cannot tell a dead holder from a live one that is slow or whose
+ * `schedulerHealth()`), but on a master whose supervisor names the holder as gone: `dead-holders.ts` takes those over
+ * (FR-20.127; not of one that ended by itself soon after its start, `instance.rs#SOON`). There is no other takeover: a process cannot tell a dead holder from a live one that is slow or whose
  * clock is wrong, and taking a lease that has not lapsed would run a `one` job twice. Sooner by hand: set the job's
  * `leaseUntil` in `scheduler_leases` to the past, once no other process of this database runs.
  */

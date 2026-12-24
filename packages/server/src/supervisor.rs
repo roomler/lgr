@@ -1620,6 +1620,74 @@ mod tests {
         sup.shutdown().await;
     }
 
+    /// FR-20.127: an API is told which of those before it are gone: one whose exit was read, and never one let go before.
+    #[tokio::test]
+    async fn an_api_is_told_the_names_of_those_known_to_be_gone() {
+        let mut spec = sleeper(API_CHILD);
+        spec.env.insert(crate::instance::INSTANCE_ENV.into(), String::new());
+        let name_of = |running: &child::Running| running.name().unwrap().to_string();
+        let ended = child::spawn(&spec).unwrap();
+        let first = name_of(&ended);
+        assert!(!crate::instance::gone().contains(&first), "it runs");
+        ended.kill().await;
+        assert!(crate::instance::gone().contains(&first));
+        let let_go = child::spawn(&spec).unwrap();
+        let second = name_of(&let_go);
+        drop(let_go);
+        assert!(first != second && !crate::instance::gone().contains(&second), "nobody read its exit");
+        // A child of another kind has none.
+        assert!(child::spawn(&sleeper("other")).unwrap().name().is_none());
+    }
+
+    /// F1 of the review of #1613: an API whose own job ends it runs that job at each start it is given the lease for. So one
+    /// that ends by itself soon after its start is not named to the next: its leases lapse.
+    #[tokio::test]
+    async fn an_api_that_ended_by_itself_soon_after_its_start_is_not_named() {
+        let mut spec = shell(API_CHILD, "exit 3");
+        spec.env.insert(crate::instance::INSTANCE_ENV.into(), String::new());
+        let named = |name: &str| crate::instance::gone().contains(name);
+        let mut soon = child::spawn(&spec).unwrap();
+        let name = soon.name().unwrap().to_string();
+        soon.child.wait().await.unwrap();
+        // Nor by a stop that comes after it.
+        soon.stop(&spec.stop, spec.grace).await;
+        assert!(!named(&name));
+        let mut long = child::spawn(&spec).unwrap();
+        long.ran_long();
+        let name = long.name().unwrap().to_string();
+        long.child.wait().await.unwrap();
+        drop(long);
+        assert!(named(&name), "one that ran long is");
+        // And one the supervisor stopped, however soon.
+        let mut sleeps = sleeper(API_CHILD);
+        sleeps.env.insert(crate::instance::INSTANCE_ENV.into(), String::new());
+        let stopped = child::spawn(&sleeps).unwrap();
+        let name = stopped.name().unwrap().to_string();
+        stopped.stop(&sleeps.stop, sleeps.grace).await;
+        assert!(named(&name));
+    }
+
+    #[tokio::test]
+    async fn an_api_that_crashes_again_and_again_is_never_named_to_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let script = "echo %LGR_API_INSTANCE%;%LGR_API_GONE%.>>starts.txt& exit 3";
+        #[cfg(unix)]
+        let script = "echo \"$LGR_API_INSTANCE;$LGR_API_GONE.\" >> starts.txt; exit 3";
+        let mut spec = shell(API_CHILD, script);
+        spec.cwd = dir.path().to_path_buf();
+        spec.env.insert(crate::instance::INSTANCE_ENV.into(), String::new());
+        let sup = Supervisor::start(vec![spec], FAST);
+        wait_for(&sup, |s| s["children"][0]["starts"].as_u64() >= Some(4)).await;
+        sup.shutdown().await;
+        let starts = std::fs::read_to_string(dir.path().join("starts.txt")).unwrap();
+        let starts: Vec<_> = starts.lines().map(|l| l.split_once(';').unwrap()).collect();
+        assert!(starts.len() >= 3 && starts.iter().all(|(name, _)| name.len() == 32), "{starts:?}");
+        for (name, _) in &starts {
+            assert!(starts.iter().all(|(_, gone)| !gone.contains(name)), "{starts:?}");
+        }
+    }
+
     /// B44: a restart the supervisor was asked for, and its own stop, are no exits of the API.
     #[tokio::test]
     async fn a_restart_asked_for_is_no_exit() {
