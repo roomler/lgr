@@ -3,7 +3,7 @@ import { mongoose } from 'db/connection'
 import { FiscalDevice, Invoice, POSSession } from 'db/models'
 import { isDeviceConnected, lostHereAt } from './fiscal-device.service.js'
 import { holdForBridge, justLost } from './bridge-hold.js'
-import { POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
+import { isOurs, livePresence } from 'services/biz/fiscal-presence.service'
 import { logger } from 'services/logger'
 
 /**
@@ -22,8 +22,8 @@ import { logger } from 'services/logger'
  *  - a hop that arrives where the device has just left: 409 `fiscal_holder_moved`, nothing done, and the
  *    person presses again, as the message says. No client retries it. ⚠ A hop is never forwarded again.
  *
- * On one pod, and on a master, the row always names this process: nothing is ever forwarded. That
- * includes the row an earlier run of this process left at this address. When the API restarts, the
+ * On one pod, and on a master, the row is always this process's part (`isOurs`): nothing is ever forwarded. That
+ * includes the row an earlier run of this process left at this address, and on a master at any. When the API restarts, the
  * dead run's row stays live for a few seconds under another `podId`. A hop there would only come back
  * here (lgr#555: on a master it went to the egress proxy, which answered 501).
  *
@@ -92,8 +92,8 @@ export async function decideFiscal(target: FiscalTarget | null, opts: { hop: boo
   if (!target) return { run: 'here' }
   if (isDeviceConnected(target.deviceId)) return { run: 'here' }
   const row = await livePresence({ orgId: target.orgId, deviceNumber: target.deviceNumber })
-  // This process's row, or one an earlier run of it left at this same address (see the header).
-  const mine = !!row && (row.podId === POD_ID || (!!opts.self && row.podAddr === opts.self))
+  // This process's row, or one an earlier run of it left, or any on a master (see the header).
+  const mine = !!row && isOurs(row, opts.self)
   if (!row || mine) {
     // Nobody holds it anywhere: the handler's own rule applies. A hop finding it gone moved on.
     return opts.hop && !mine ? { refuse: 409, code: 'fiscal_holder_moved' } : { run: 'here' }

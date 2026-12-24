@@ -14,7 +14,7 @@ import { Invoice, Org, POSSession } from 'db/models'
 import { loadPosRows } from 'services/biz/cash-register/pos-union'
 import { SESSION_CLOSING, bookedOnItsSession, releaseOrphanClaimsOfSession } from 'services/biz/cash-register/register.service'
 import { isDeviceConnected, lostHereAt } from 'fiscal/fiscal-device.service'
-import { POD_ID, livePresence } from 'services/biz/fiscal-presence.service'
+import { isOurs, livePresence } from 'services/biz/fiscal-presence.service'
 import { fiscalSelf } from 'fiscal/fiscal-route'
 import { config } from 'config'
 import type { ZReportResult } from 'fiscal/types'
@@ -238,7 +238,7 @@ export async function autoCloseDevice(orgId: string, session: any): Promise<{ de
 export async function deviceHeldNow(orgId: string, device: { id: string; deviceNumber?: string }): Promise<'held_here' | 'held_elsewhere' | null> {
   if (isDeviceConnected(device.id)) return 'held_here'
   const row: any = await livePresence({ orgId, deviceNumber: String(device.deviceNumber) })
-  if (row && row.podId !== POD_ID && !(fiscalSelf() && row.podAddr === fiscalSelf())) return 'held_elsewhere'
+  if (row && !isOurs(row, fiscalSelf())) return 'held_elsewhere'
   return null
 }
 

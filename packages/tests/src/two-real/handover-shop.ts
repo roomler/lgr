@@ -6,7 +6,7 @@ import { mongoose } from 'db/connection'
 import { Contact, Invoice, POSSession } from 'db/models'
 import { tokenize } from 'services/biz/auth.service'
 import { createTestFiscalDevice, createTestOrg, createTestProduct, createTestStockLevel, createTestUser, createTestWarehouse } from '../helpers/factories'
-import { BEFORE, Supervised, TillBridge, until } from './supervised'
+import { BEFORE, Supervised, TillBridge, until, type Asked } from './supervised'
 
 /** A contract step that finds nothing to do in a shop: taken off the record, it waits as one no start has run. */
 export const CONTRACT_STEP = '0025-leave-balance-year-key'
@@ -14,10 +14,12 @@ export const CONTRACT_STEP = '0025-leave-balance-year-key'
 export const Z = 0x45
 export const PAYMENT = 0x35
 
+export const alive = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
+
 export interface Answer { at: number; ms: number; status: number; said?: string }
 
 export class Shop {
-  readonly server = new Supervised()
+  readonly server: Supervised
   orgId = ''
   token = ''
   sessionId = ''
@@ -29,6 +31,10 @@ export class Shop {
   other!: TillBridge
   /** Every sale answered 200, over the shop's whole life. */
   sales: string[] = []
+
+  constructor(o: { soonMs?: number } = {}) {
+    this.server = new Supervised(o)
+  }
 
   db() {
     return mongoose.connection.db!
@@ -155,8 +161,35 @@ export class Shop {
     return async () => { await admin.command({ fsyncUnlock: 1 }) }
   }
 
+  /** `first` hands over, the database held from the drain on. The answer to come, and what lets the database go. */
+  async handsOverOnAHeldDatabase(first: number): Promise<{ standby: number; asked: Promise<Asked>; goesOn: () => Promise<void> }> {
+    const standby = await this.server.standBy()
+    const { answer, arrives } = this.onItsWay()
+    await Bun.sleep(200)
+    const asked = this.server.ask({ do: 'handOver' })
+    await this.handoverIs('draining')
+    // What ran when the schedulers were paused ends.
+    await Bun.sleep(1000)
+    const goesOn = await this.databaseHolds()
+    arrives()
+    expect(await answer).toBe(422)
+    await this.handoverIs('serving')
+    expect(alive(first)).toBe(false)
+    return { standby, asked, goesOn }
+  }
+
   async handoverIs(state: string): Promise<void> {
     await until(`the handover to be at ${state}`, async () => (await this.server.status()).handover?.state === state, 60_000, 20)
+  }
+
+  /** Every job is one's that runs, soon after its start: none waits for the lease of a process that is gone (`dead-holders.ts`). */
+  async jobsAreTakenBy(pid: number): Promise<void> {
+    const at = Date.now()
+    const taken = await until(`the jobs to be ${pid}'s`, async () => { const l = await this.leases(); return Object.values(l).every(x => x.pid === pid) && l }, 15_000)
+    expect(Object.keys(taken).length).toBeGreaterThan(5)
+    const { schedulers } = (await this.server.status()).api
+    console.log(`B52 leases: all ${Object.keys(taken).length} taken, seen ${Date.now() - at} ms after its first sale`)
+    expect(schedulers.filter((j: any) => j.skippedLease > 0)).toEqual([])
   }
 
   /** The shop's clients, all at once, until `stop`: a page every 50 ms, a new customer every 200, sales one after another. */

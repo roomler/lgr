@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { instanceNames, readFrontSecret } from './front-env.js'
 
 export const PLANS = {
   free: {
@@ -236,17 +237,7 @@ const DESKTOP_TOKEN_DEV_FALLBACK = 'lgr-dev-desktop-token-secret'
 /** ⚠ Distinct from both, for the same reason. */
 const NODE_TOKEN_DEV_FALLBACK = 'lgr-dev-node-token-secret'
 
-/**
- * FR-20.16 — the supervisor's per-boot front secret. Unset means no supervisor stands in front of
- * this API (global, a developer's machine, the tests), and the front checks are off.
- */
-function readFrontSecret(raw: string | undefined): string | undefined {
-  const secret = (raw ?? '').trim()
-  if (!secret) return undefined
-  // The supervisor makes 43 characters. Anything short was typed by a person, and is guessable.
-  if (secret.length < 32) throw new Error('LGR_FRONT_SECRET must be at least 32 characters.')
-  return secret
-}
+export { instanceNames }
 
 export const config = {
   node: {
@@ -388,6 +379,12 @@ export const config = {
     hosts: (process.env.LGR_FRONT_HOSTS || '').split(',').map(h => h.trim().toLowerCase()).filter(Boolean),
     /** The control socket (AF_UNIX): status and stop, never a TCP port (FR-20.16). */
     controlSocket: (process.env.LGR_CONTROL_SOCKET || '').trim() || undefined,
+    /**
+     * FR-20.127: this process's own name, and those of the APIs before it that the supervisor knows are gone
+     * (`packages/server/src/instance.rs`, `services/scheduler/dead-holders.ts`).
+     */
+    instance: instanceNames(process.env.LGR_API_INSTANCE)[0],
+    gone: instanceNames(process.env.LGR_API_GONE),
     /**
      * FR-20.29 — the LAN ingress, when the supervisor has opened one: the address a pairing code
      * names (`https://192.168.1.10:4443`), and the fingerprint of the master's own CA

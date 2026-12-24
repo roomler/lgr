@@ -4044,8 +4044,8 @@ stops, leaves who serves as it was. Nothing calls it yet, and with one API every
 ## The supervisor hands over (2026-12-24, FR-20.127, B52, #1283)
 
 `Supervisor::hand_over` (`handover.rs`) changes the API that serves for the one that stands by, while the ingresses hold what
-arrives, or calls it off, and the version before serves on. Nothing asks for it yet: the helper will (B53), and no release says
-that its API knows how to stand by, so with today's versions nothing changes.
+arrives, or calls it off, and the version before serves on. Nothing asks for it yet: the helper will (B53), and no release before
+2026-12-24 says that its API knows how to stand by, so with today's versions nothing changes.
 
 - In order: the refusals (no attempt marked at that version, a move of an organization in work, no proven standby); the pause of
   the schedulers; the hold; the drain, 5 s; the stop of the API before; `POST /serve`, 30 s; the switch; the end of the hold.
@@ -4081,7 +4081,16 @@ that its API knows how to stand by, so with today's versions nothing changes.
   API's before the last of the one before. Then its first ordinary start, its hard end, the service started again with the mark on,
   a word that it serves 26 s after it was told, one that does not come, and three call-offs. Both versions are one package, so it
   shows nothing of a marked step or of a new index.
-- An API that is ended hard keeps the leases of its jobs, as at any crash: the shop sells again in seconds, but the mail, the mirror
-  and a move's step wait up to a minute, the retention sweep up to 18 hours. Nothing takes a lease over.
+- An API that is ended hard kept the leases of its jobs, as at any crash: the shop sold again in seconds, but the mail, the mirror
+  and a move's step waited up to a minute, the retention sweep up to 18 hours. Since the next change the next API takes them over at
+  once, when its supervisor read the end of the one before: each process of the API has a name, its leases and its database
+  connections carry it. A write of it that is still at work has 1 s to land, then it is ended, and a transaction it left open is
+  ended with it; when that is not shown in 2 s the leases lapse as before. A supervisor that starts again after a power cut knows
+  nobody's end, so there they lapse still.
+- And they lapse still when that API ended by itself within 10 min of its start. A review showed why: with a job that ended its own API
+  1 s after it began, each next API took the job's lease over and ended the same way, and in 150 s the shop answered 17 of 349 looks.
+  Left with its lease, the job waits and the shop sells.
+- The same change: a sale right after an API was ended hard in a handover was sent to that API's port, by its presence row, and came
+  back with a 501. On a master such a row is one of a process that is gone, and the sale waits for the bridge.
 - Not built here: a run or a request that held every try of one window left out of the next (row 60), which needs what the helper
   writes down; the device of a bridge that registers in a drain left unprobed (row 9), after B57.

@@ -20,6 +20,7 @@ mod handover;
 mod helper;
 mod https;
 mod ingress;
+mod instance;
 mod lan_clone;
 mod install;
 mod ipc;

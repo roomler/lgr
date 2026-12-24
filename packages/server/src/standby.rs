@@ -676,6 +676,8 @@ const mine = r => r.headers.get('x-lgr-front') === e.LGR_FRONT_SECRET
 const check = { ok: true, problems: [], migrations: { waiting: [] }, indexes: { missing: [] } }
 const said = { mode: 'standby', version: e.LGR_SERVER_VERSION, phase: does === 'steps' ? 'steps' : 'ready', check, contract: e.LGR_MIGRATIONS_CONTRACT }
 rmSync(e.LGR_CONTROL_SOCKET, { force: true })
+appendFileSync('instance.txt', e.LGR_API_INSTANCE + ' ')
+appendFileSync('gone-at-start.txt', (e.LGR_API_GONE || 'none') + ' ')
 Bun.serve({ unix: e.LGR_CONTROL_SOCKET, async fetch(r) {
   if (!mine(r)) return new Response('', { status: 403 })
   const { pathname: path, search } = new URL(r.url)
@@ -701,6 +703,7 @@ Bun.serve({ unix: e.LGR_CONTROL_SOCKET, async fetch(r) {
     return Response.json({ idle: !work.length, paused, count: work.length, work })
   }
   if (path === '/serve') {
+    appendFileSync('gone.txt', (new URLSearchParams(search).get('gone') || 'none') + ' ')
     if (t.serve === 'exits') process.exit(5)
     if (t.serve === 'begins and does not say it') { begins(); return new Promise(() => {}) }
     if (t.serve === 'says nothing' || t.serve === 'steps') return new Promise(() => {})

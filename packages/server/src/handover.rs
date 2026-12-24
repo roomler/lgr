@@ -45,6 +45,8 @@ pub const SERVE: Duration = Duration::from_secs(30);
 const AGAIN: Duration = Duration::from_secs(20);
 /// One ask of an API's control socket that it answers from memory, or from one small read.
 const ASK: Duration = Duration::from_secs(2);
+/// How long the API has to name what held the drain, once its time is over.
+const NAMING: Duration = Duration::from_millis(300);
 /// The job whose step of a move is told from its look for one only by the move's own record.
 const MOVE_JOB: &str = "move-worker";
 
@@ -57,13 +59,17 @@ pub struct Limits {
     pub serve: Duration,
     pub again: Duration,
     /// What becomes of the task of the handover once the keeper has the new API.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "two-real"))]
     pub switched: Switched,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "two-real"))]
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy)]
 pub enum Switched {
+    /// The new API has said that it serves, and nothing goes to it yet.
+    #[cfg_attr(not(feature = "two-real"), allow(dead_code))]
+    WaitsBefore(Duration),
     GoesOn,
     Panics,
     Waits(Duration),
@@ -71,7 +77,7 @@ pub enum Switched {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { drain: DRAIN, every: EVERY, grace: GRACE, serve: SERVE, again: AGAIN, #[cfg(test)] switched: Switched::GoesOn }
+        Self { drain: DRAIN, every: EVERY, grace: GRACE, serve: SERVE, again: AGAIN, #[cfg(any(test, feature = "two-real"))] switched: Switched::GoesOn }
     }
 }
 
@@ -339,10 +345,25 @@ async fn drain(sup: &Supervisor, way: &Way, api: &Asked, start: u32, taken: &mut
             Err(_) => {}
         }
         if Instant::now() + limits.every >= ends {
+            let held = named_by_the_api(api, held).await;
             return Err(CalledOff::attempt(format!("something was still at work after {} s: {}", limits.drain.as_secs_f32(), names(&held))).holding(held));
         }
         tokio::time::sleep(limits.every).await;
     }
+}
+
+/// What held the drain to its end, with what the API itself says is at work, a receipt first: the ingress counts the sale
+/// it is printed for as a request, and has no name for it. The shop is held for no more than [`NAMING`] by the ask.
+async fn named_by_the_api(api: &Asked, held: Vec<Value>) -> Vec<Value> {
+    if held.iter().any(|w| w["what"] != "request") {
+        return held;
+    }
+    let said = tokio::time::timeout(NAMING, api.ask("GET", "/work")).await;
+    let mut all = said.ok().and_then(Result::ok).and_then(|v| v["work"].as_array().cloned()).unwrap_or_default();
+    all.extend(held);
+    all.sort_by_key(|w| w["what"] != "fiscal");
+    all.dedup();
+    all
 }
 
 /// The word to serve (the design's step 10), and whose fault it is that it is not taken (row 10): a restart's to mend, when
@@ -352,8 +373,10 @@ async fn serve(taken: &mut Taken, version: &str, limit: Duration) -> Result<(), 
     let exited = |code: Option<i32>| CalledOff::after_the_word(Kind::Exit, format!("told to serve, version {version} {}", code.map_or("was killed".into(), |c| format!("exited with {c}"))));
     taken.told_to_serve();
     let since = Instant::now();
+    // With the API before, whose end was read, and any since this one was started.
+    let word = format!("/serve?gone={}", crate::instance::gone());
     let answer = tokio::select! {
-        answer = tokio::time::timeout(limit, crate::control::call(&api.socket, &api.secret, "POST", "/serve", limit)) => answer,
+        answer = tokio::time::timeout(limit, crate::control::call(&api.socket, &api.secret, "POST", &word, limit)) => answer,
         code = taken.exited() => return Err(exited(code)),
     };
     match answer {
@@ -449,9 +472,14 @@ pub async fn run(sup: &Supervisor, version: &str, take: impl Future<Output = Res
         return Err(off);
     }
 
+    #[cfg(any(test, feature = "two-real"))]
+    if let Switched::WaitsBefore(for_so_long) = limits.switched {
+        tokio::time::sleep(for_so_long).await;
+    }
     sup.switch_to(taken, spec).await.map_err(CalledOff::attempt)?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "two-real"))]
     match limits.switched {
+        Switched::WaitsBefore(_) => {}
         Switched::GoesOn => {}
         Switched::Panics => panic!("a panic of the test, after the keeper took the new API"),
         Switched::Waits(for_so_long) => tokio::time::sleep(for_so_long).await,
@@ -618,6 +646,11 @@ mod tests {
         assert_eq!(order, ["/moves", "/drain", "/moves", "/stop"], "refused first, paused, asked again in the drain, stopped");
         assert_eq!((shop.asked("2.0.0", "/serve"), shop.asked("2.0.0", "/migrations/release")), (1, 0));
         shop.never_two();
+        // It is told that the API before is gone, by the name that one was started by: not before its end, and then at the word.
+        let (before, new) = (shop.wrote("1.0.0", "instance"), shop.wrote("2.0.0", "instance"));
+        assert!(before.len() == 1 && before[0].len() == 32 && new[0].len() == 32 && before != new, "{before:?} {new:?}");
+        assert!(!shop.wrote("2.0.0", "gone-at-start")[0].contains(&before[0]));
+        assert!(shop.wrote("2.0.0", "gone")[0].contains(&before[0]) && !shop.wrote("2.0.0", "gone")[0].contains(&new[0]));
         // It is the API as any other now, and its steps are held at its next start too.
         assert!(shop.sup.restart(API_CHILD).await.ok);
         until("started again", || async { said(&shop.sup.status_with_api().await).1 == r#"["2.0.0",null,"hold"]"# }).await;
@@ -643,6 +676,21 @@ mod tests {
         shop.before_serves(first, false).await;
         assert_eq!(shop.sup.status()["handover"]["held"][0]["ms"], 900);
         shop.untouched(first as u64).await;
+        shop.sup.shutdown().await;
+    }
+
+    /// The sale a receipt prints for is a request too, which the ingress counts and cannot name: the receipt is said first.
+    #[tokio::test]
+    async fn a_receipt_in_print_is_named_though_its_sale_is_on_its_way() {
+        let (shop, _) = stands_by().await;
+        shop.tells("1.0.0", json!({ "work": [{ "what": "request", "name": "POST /sale", "ms": 950 }, { "what": "fiscal", "name": "fiscal", "ms": 900 }] }));
+        let (_stream, _, _going) = shop.sup.way().unwrap().dial(Source::Lan).await.unwrap();
+        let off = shop.begins(SHORT).await.unwrap().unwrap_err();
+        let whats: Vec<_> = off.held.iter().map(|w| w["what"].as_str().unwrap()).collect();
+        assert_eq!(whats, ["fiscal", "request", "request"], "{off:?}");
+        assert!(off.reason.contains("fiscal"), "{off:?}");
+        assert_eq!(shop.sup.status()["handover"]["held"][0]["what"], "fiscal");
+        assert_eq!(shop.asked("1.0.0", "/stop"), 0);
         shop.sup.shutdown().await;
     }
 
