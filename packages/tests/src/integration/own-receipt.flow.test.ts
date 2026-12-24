@@ -278,6 +278,43 @@ describe('what the door asks of them (#1617)', () => {
     expect(await unchanged(id, () => own(w, id, { printed: true, receiptNumber: '0050' }))).toMatchObject({ status: 422, json: { code: 'own_receipt_is_by_hand' } })
   })
 
+  for (const typed of ['50', '0050']) it(`its number corrected to the one of the receipt by hand (${typed}): there is one slip, taken as "there is none"`, async () => {
+    const { w, id } = await maybe({ byHand: true, slip: '50' })
+    expect((await own(w, id, { printed: true, receiptNumber: '41' })).status).toBe(200)
+    const was = await besides(w, id)
+    const r = await own(w, id, { printed: true, receiptNumber: typed, corrects: '41' })
+    expect(r.status).toBe(200)
+    const { fiscal } = r.json.document.row
+    expect([fiscal.byHand, fiscal.receiptNumber, fiscal.alsoPrinted, fiscal.mayHavePrinted]).toEqual([true, '50', undefined, undefined])
+    expect(await besides(w, id)).toBe(was)
+    const said = await trail(id)
+    expect([String(said.at(-1).userId), said.at(-1).changes.map((c: any) => [c.field, c.oldValue, c.newValue])]).toEqual([String(w.user._id), [['printed', 'yes', 'no'], ['receiptNumber', '41', null]]])
+    // Pressed again, and "there is none": the same answer. Its number: the other one.
+    for (const same of [{ printed: true, receiptNumber: typed, corrects: '41' }, { printed: false }]) expect((await own(w, id, same)).status).toBe(200)
+    expect((await own(w, id, { printed: true, receiptNumber: '42' })).json.code).toBe('own_receipt_answered')
+    expect(await trail(id)).toHaveLength(said.length)
+  })
+
+  it('and not while the device holds a receipt open, nor from a page that saw another number', async () => {
+    const { w, id } = await maybe({ byHand: true, slip: '50' })
+    expect((await own(w, id, { printed: true, receiptNumber: '41' })).status).toBe(200)
+    const was = await read(id)
+    expect((await own(w, id, { printed: true, receiptNumber: '50', corrects: '40' })).json.code).toBe('own_receipt_answered')
+    w.sim!.receipt = { voided: false } as any
+    expect((await own(w, id, { printed: true, receiptNumber: '50', corrects: '41' })).json.code).toBe('receipt_open_on_device')
+    expect(await read(id)).toEqual(was)
+  })
+
+  it('what the device told LGR after a person had said that there was none is not theirs to correct', async () => {
+    const { w, id } = await maybe({ byHand: true, slip: '50' })
+    expect((await own(w, id, { printed: false })).status).toBe(200)
+    await Invoice.updateOne({ _id: id }, { $set: { 'register.settled.alsoPrinted': { at: new Date(), receiptNumber: '0000041' } } }).exec()
+    expect((await fiscalOf(w, id)).alsoPrinted.correctable).toBeUndefined()
+    const was = await read(id)
+    expect((await own(w, id, { printed: true, receiptNumber: '50', corrects: '0000041' })).json.code).toBe('own_receipt_answered')
+    expect(await read(id)).toEqual(was)
+  })
+
   it('a receipt open on the device: neither answer is final yet', async () => {
     const { w, id } = await maybe()
     w.sim!.receipt = { voided: false } as any

@@ -1753,6 +1753,7 @@
         "own_receipt_checked": "LGR's own receipt checked",
         "receipt_by_hand": "Receipt printed by hand on the device",
         "receipt_came_out": "A receipt came out that the document does not have",
+        "came_out_checked": "A receipt that came out: checked",
         "receipt_printed_twice": "Two receipts on paper for one sale",
         "settle_receipt": "Receipt settled",
         "storno": "Storno",
@@ -2228,6 +2229,7 @@
         "printed": "Printed",
         "printedAt": "Printed on",
         "receiptError": "Print error",
+        "secondReceipt": "Second receipt",
         "priority": "Priority",
         "productId": "Product",
         "productionOrderId": "Production order",
@@ -3822,6 +3824,36 @@
       "numberUnread": "This receipt printed, and LGR could not read its number, so the number is not on record. Look at the slip.",
       "numberUnreadAdd": "Add the number here.",
       "cameOutVoided": "This document is on record as not printed, and its receipt came out after all (its number: {lgr}). LGR reverses nothing by itself: look at the paper, and reverse the receipt on the fiscal device, by hand.",
+      "cameOutOfStanding": {
+        "button": {
+          "none": "There is one receipt only",
+          "reversed": "The other one is reversed on the device"
+        },
+        "confirm": {
+          "none": "You looked at the fiscal device, and it holds one receipt for this document: the one on record ({number}). No money moves and no number changes. This cannot be undone.",
+          "reversed": "The other receipt (its number: {lgr}) was reversed on the fiscal device, by hand, and the one on record ({number}) stands. No money moves and no number changes. This cannot be undone."
+        },
+        "said": {
+          "none": "LGR recorded a second receipt for this document (its number: {lgr}). A person looked at the fiscal device and said that there is one only: the one on record ({number}).",
+          "reversed": "A second receipt came out for this document (its number: {lgr}). A person said that it was reversed on the fiscal device, by hand. The one on record ({number}) stands."
+        }
+      },
+      "cameOutOfVoided": {
+        "button": {
+          "none": "There is no such receipt",
+          "reversed": "It is reversed on the device"
+        },
+        "confirm": {
+          "none": "You looked at the fiscal device, and it holds no receipt of this document. No money moves, and the document stays voided. This cannot be undone.",
+          "reversed": "The receipt of this document (its number: {lgr}) was reversed on the fiscal device, by hand. No money moves, and the document stays voided. This cannot be undone."
+        },
+        "said": {
+          "none": "LGR recorded that a receipt came out for this voided document (its number: {lgr}). A person looked at the fiscal device and said that there is no such receipt.",
+          "reversed": "A receipt came out for this voided document (its number: {lgr}). A person said that it was reversed on the fiscal device, by hand."
+        }
+      },
+      "cameOutDone": "Your answer about the receipt is recorded",
+      "cameOutAnswered": "Somebody has already answered this, or it has changed since. Nothing was changed. Load the page again.",
       "notSentClosed": "This sale has no receipt: nothing of it was sent to the fiscal printer.",
       "notSentShort": "No receipt, nothing was sent",
       "printLater": "Print receipt",
@@ -3951,6 +3983,7 @@
         "sessionClosed": "The session of this sale is not open any more. The report it keeps does not change: it still counts the sale as not printed.",
         "correct": "Correct the number of LGR's receipt",
         "confirmCorrect": "Type the number of LGR's own receipt as it is on the slip. The audit trail keeps both.",
+        "correctIsByHand": "If it is the one printed by hand, type its number ({byHand}): there is no second receipt then.",
         "confirmPrinted": "LGR's own receipt of this sale is on paper. Type its number off the slip. The page will show it, and LGR reverses nothing by itself.",
         "confirmNone": "You looked at the fiscal device, and LGR's own receipt of this sale is not there. The page will not ask again. This cannot be undone.",
         "done": "LGR's own receipt: your answer is recorded",

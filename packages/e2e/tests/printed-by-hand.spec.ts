@@ -200,7 +200,7 @@ for (const [size, viewport] of [['desktop', { width: 1366, height: 850 }], ['pho
     await shot(page, `by-hand-9-twice-${size}`)
   })
 
-  test(`a receipt came out under another number than the one on record: both are said, and nothing is done (${size}, in Bulgarian, #1617)`, async ({ page }) => {
+  test(`a receipt came out under another number than the one on record: both are said, and a person answers (${size}, in Bulgarian, #1617)`, async ({ page }) => {
     await page.setViewportSize(viewport)
     await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
     const s = await salePage(page, { state: 'printed', receiptNumber: '1234', cameOut: { receiptNumber: '1233', at: '2026-12-23T08:06:00.000Z' } }, () => ({ json: {} }))
@@ -208,7 +208,7 @@ for (const [size, viewport] of [['desktop', { width: 1366, height: 850 }], ['pho
     await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
     const came = page.getByTestId('receipt-came-out')
     await expect(came).toContainText('излязъл бон с номер 1233, а записаният номер е 1234', { timeout: 15000 })
-    await expect(came.getByRole('button')).toHaveCount(0)
+    await expect(came.getByRole('button')).toHaveText(['Бонът е само един', 'Другият е сторниран на устройството'])
     // LGR printed the one on record itself, and the server takes no other number for it: the page does not ask for one.
     await expect(came).not.toContainText('въведете номера')
     await expect(page.getByTestId('receipt-correct-number')).toHaveCount(0)
@@ -226,6 +226,42 @@ for (const [size, viewport] of [['desktop', { width: 1366, height: 850 }], ['pho
     await expect(page.getByTestId('receipt-came-out')).toContainText('Ако бонът е един, въведете номера му тук.', { timeout: 15000 })
     await expect(page.getByTestId('receipt-correct-number')).toBeVisible()
     await wide(page)
+  })
+
+  for (const [name, voided, pressed, said, confirms] of [
+    ['one', false, 'none', 'бонът е само един: записаният (1234)', 'само един бон: записаният (1234)'],
+    ['reversed', false, 'reversed', 'той е сторниран ръчно на фискалното устройство. Записаният (1234) остава', 'Другият бон (номерът му: 1233) е сторниран'],
+    ['voided', true, 'none', 'няма такъв бон', 'документът остава анулиран'],
+    ['voided-reversed', true, 'reversed', 'той е сторниран ръчно на фискалното устройство', 'Бонът за този документ (номерът му: 1233) е сторниран'],
+  ] as const) test(`and whoever looked answers: said in the past, and nothing is asked (${name}, ${size}, in Bulgarian, #1617)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    const cameOut = { receiptNumber: '1233', at: '2026-12-23T08:06:00.000Z' }
+    const fiscal = voided ? { state: 'failed' } : { state: 'printed', numberTyped: true, receiptNumber: '1234' }
+    let presses = 0
+    const s = await salePage(page, { ...fiscal, cameOut }, body => ++presses === 1
+      ? { status: 409, json: { code: 'receipt_open_on_device', message: 'open' } } : { json: { document: {} }, fiscal: { ...fiscal, cameOut: { ...cameOut, said: body.cameOut } } }, voided ? 'payment' : 'sale', voided ? { status: 'voided' } : {})
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    await expect(page.getByTestId('came-out-none')).toHaveText(voided ? 'Няма такъв бон' : 'Бонът е само един', { timeout: 15000 })
+    await wide(page)
+    await shot(page, `came-${name}-1-asks-${size}`)
+    await page.getByTestId(`came-out-${pressed}`).click()
+    await expect(page.getByText(confirms)).toBeVisible()
+    await expect(page.getByTestId('receipt-settle-number')).toHaveCount(0)
+    await shot(page, `came-${name}-2-sure-${size}`)
+    await page.getByTestId('receipt-settle-confirm').click()
+    // Refused: the question stands.
+    await expect(page.getByTestId('receipt-came-out')).toBeVisible()
+    await page.getByTestId(`came-out-${pressed}`).click()
+    await page.getByTestId('receipt-settle-confirm').click()
+    const past = page.getByTestId('receipt-came-out-said')
+    await expect(past).toContainText(said)
+    await expect(past.getByRole('button')).toHaveCount(0)
+    await expect(page.getByTestId('receipt-came-out')).toHaveCount(0)
+    expect(s.sent).toEqual([{ printed: true, cameOut: pressed }, { printed: true, cameOut: pressed }])
+    await wide(page)
+    await shot(page, `came-${name}-3-said-${size}`)
   })
 
   for (const kind of ['sale', 'storno']) test(`a ${kind} that printed and whose number LGR could not read: said, and asked for only where it can be given (${size}, in Bulgarian, #1617)`, async ({ page }) => {
@@ -288,6 +324,25 @@ for (const [size, viewport] of [['desktop', { width: 1366, height: 850 }], ['pho
     await page.getByTestId('receipt-settle-confirm').click()
     await expect(page.getByTestId('receipt-twice')).toContainText('и от LGR: 1232.')
     expect(s.sent.slice(2)).toEqual([{ printed: true, ownReceipt: true, corrects: '1233', receiptNumber: '1232' }, { printed: true, ownReceipt: true, corrects: '1233', receiptNumber: '1232', confirmNumber: true }])
+  })
+
+  test(`its number corrected to the one printed by hand: there is one slip, and no second is shown (#1617, ${size}, in Bulgarian)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    const byHand = { state: 'printed', byHand: true, receiptNumber: '1234' }
+    const s = await salePage(page, { ...byHand, alsoPrinted: { receiptNumber: '1233', at: '2026-12-23T08:06:00.000Z', correctable: true } }, () => ({ json: { document: {} }, fiscal: byHand }))
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    await page.getByTestId('own-receipt-correct').click({ timeout: 15000 })
+    await expect(page.getByText('въведете неговия номер (1234): тогава втори бон няма')).toBeVisible()
+    await input(page, 'receipt-settle-number').fill('1234')
+    await shot(page, `own-8-is-by-hand-${size}`)
+    await page.getByTestId('receipt-settle-confirm').click()
+    await expect(page.getByTestId('receipt-twice')).toHaveCount(0)
+    await expect(page.getByTestId('journal-document-receipt-number')).toContainText('1234')
+    expect(s.sent).toEqual([{ printed: true, ownReceipt: true, corrects: '1233', receiptNumber: '1234' }])
+    await wide(page)
+    await shot(page, `own-9-one-slip-${size}`)
   })
 
   test(`and says that there is none, of a sale settled as not printed: the page asks no more (#1617, ${size}, in Bulgarian)`, async ({ page }) => {

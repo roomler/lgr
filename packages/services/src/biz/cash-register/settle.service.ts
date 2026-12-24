@@ -12,6 +12,8 @@
  *     with no digits to cite. Not printed makes it `failed`, whose storno prints nothing, which is true.
  *     A number a person typed is corrected at this door too, until something cites it.
  *   - **A till sale whose receipt failed** (#1583, `byHand`): a person printed one on the device by hand (`by-hand.ts`).
+ *   - **Any of them, of which one more receipt came out** (#1617, `cameOut`): a person says that there is none, or that it was
+ *     reversed on the device (`own-receipt.ts#settleCameOut`).
  *   - **One that stands `printed` and in doubt at once** (#1608), which an older version left: its paper is proved, and only its
  *     money is missing. One press books it (`bookPrinted`), nobody asks the device, and "not printed" is refused. ⚠ Where only
  *     the device's counter said that it printed (`moneyMissing`), it is in doubt like every other: a person looks, and says either.
@@ -53,7 +55,7 @@ import { recordAuditEntry } from '../audit-log.service.js'
 import { LEASE_MS, takeLease } from '../hot-path-key.js'
 import { assertByHand, momentOffSlip, withItsUnp, writeByHand, type OffTheSlip } from './by-hand.js'
 import { moneyMissing, momentTyped, numberUnread, printedByHand, receiptNumberMissing, saleInDoubt, saleInDoubtFilter, saleProgress } from './in-doubt.js'
-import { settleOwnReceipt } from './own-receipt.js'
+import { settleCameOut, settleOwnReceipt } from './own-receipt.js'
 import { STILL_AT_WORK, neverSent } from './unsent-sale.js'
 import { runReceiptSteps } from './payment-receipt.service.js'
 import { PAYMENT_RECEIPT, PAYMENT_STORNO } from './pos-union.js'
@@ -114,6 +116,9 @@ const SALE_NEVER_SENT = {
   message: 'Nothing of this sale was sent to the fiscal printer, so its receipt did not print and it has no number. While its session is open, print the receipt from its page.',
 }
 
+/** #1617: of a receipt that came out beside the one on record: there is none, or it was reversed on the device. */
+export type CameOutAnswer = 'none' | 'reversed'
+
 /**
  * What a person says about a document in doubt. `receiptNumber`: off the slip, for a sale that printed, and for a
  * receipt when they have it. `confirmNumber`: the slip says this number, whatever it collides with (`typedReceiptNumber`).
@@ -128,6 +133,8 @@ export interface SettleAnswer {
   ownReceipt?: boolean
   /** With `ownReceipt`: the number on record beside the sale's that `receiptNumber` replaces, typed wrong; empty where none is. */
   corrects?: string
+  /** #1617: this answers for a receipt that came out beside what the document stands with, and nothing else is read of the answer. */
+  cameOut?: CameOutAnswer
   /** With the number of a receipt printed by hand, or of LGR's own that becomes the sale's: the date and time on its slip (`YYYY-MM-DDTHH:mm`, in Bulgarian time). */
   printedAt?: string
 }
@@ -458,6 +465,7 @@ export async function settleInDoubt(c: RegisterContext, id: string, answer: Sett
   const { printed } = answer
   const doc: any = await Invoice.findOne({ _id: oid(id), orgId: oid(c.orgId), type: { $in: SETTLEABLE_TYPES } }).lean().exec()
   if (!doc) return null
+  if (answer.cameOut) return settleCameOut(c, doc, answer.cameOut, deviceOf)
   if (answer.ownReceipt) return settleOwnReceipt(c, doc, answer, deviceOf)
   if (answer.byHand) return settleByHand(c, doc, answer, deviceOf)
   const isSale = doc.type === 'cash_sale'

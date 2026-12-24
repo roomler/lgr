@@ -1582,13 +1582,13 @@ storno gave its sale back before it was ended; and one that gave way was removed
   close or the retry finds what is left.
 - A sale still draws its number before its turn, and one that gives way there leaves a gap of one in CS (accepted, #1349).
 - The number typed for LGR's own receipt is held to all a sale's is. The number of the receipt by hand is that slip, and is refused
-  (`own_receipt_is_by_hand`). "There is none" is not taken while the device holds a receipt open; a device that is away leaves it to the person.
+  as the first answer (`own_receipt_is_by_hand`). As a correction (`corrects`) it is taken: there is one slip, so "there is none". "There is none" is not taken while the device holds a receipt open; a device that is away leaves it to the person.
 - Typed wrong, the number, the date and the time of the sale's own are corrected where every typed number is, until a storno or an invoice
   cites it (`in-doubt.ts#momentTyped`). One that stands beside is corrected at its own door, by naming the number it replaces (`corrects`):
-  only one a person typed, or one with no number, never what the device told LGR. An invoice made before the answer stays as it is.
+  only a number a person typed, or one with no number, never what the device told LGR. An invoice made before the answer stays as it is.
 - A voided storno of an older version whose goods were taken back shows so in the list and on its page (`stock: takenBack`), and
   not as moved. Goods that could not be taken back stay an error until somebody takes them back.
-- Tests: `integration/storno-gives-way.flow.test.ts` (two processes), `integration/own-receipt.flow.test.ts`, `e2e/tests/printed-by-hand.spec.ts`.
+- Tests: `integration/storno-gives-way.flow.test.ts` (two processes), `integration/own-receipt.flow.test.ts`, `integration/receipt-came-out.flow.test.ts`, `e2e/tests/printed-by-hand.spec.ts`.
 
 ### A run that stands still after its own attempt (2026-12-24, #1617)
 
@@ -1610,6 +1610,10 @@ and both sales got one number; the opening amount went out twice. 32 of the 36 c
   and what they close is a real receipt, so there a person looks, always.
 - ⚠ **A number is never written over another run's** (#1617, `record-printed.ts#besideIt`, `register.fiscal.alsoPrinted`, `receipt_came_out` on
   the trail): nor over a document given up, nor over what a person typed. It stands beside, the page says so, and a person decides.
+- ⚠ **What became of it is a person's to say** (#1617, `own-receipt.ts#settleCameOut`, the settle door with `cameOut`): there is no second
+  receipt, or it was reversed on the device. No money moves and no number changes: `alsoPrinted.said` and its entry on the trail
+  (`came_out_checked`) are one write, the page says it in the past and asks nothing, and the opposite is refused (409 `came_out_answered`).
+  One more receipt that comes out after it is asked about again.
 - ⚠ **A receipt that ended and whose number was not read says so** (#1617, `stood-still.ts#numberLeft`, `in-doubt.ts#numberUnread`): read
   after a stall only where the device was its own all along and the counter moved by one. Otherwise a person looks at the slip.
 - ⚠ **The opening float goes out within 15 s of the read that proves it** (#1617, `opening-float.ts#SEND_WITHIN_MS`), or its attempt and its
@@ -1630,7 +1634,7 @@ and both sales got one number; the opening amount went out twice. 32 of the 36 c
 - A sale that stood still stands with its money and no receipt, as one whose print failed. A storno and a payment are given back.
 - A run that stood still in its turn before its own attempt asks the device nothing either.
 - `datedAsItPrints` dates only its own attempt: a woken run dated a receipt another had printed.
-- SUPTO version 10: `register.fiscal.alsoPrinted`.
+- SUPTO version 10: `register.fiscal.alsoPrinted`. Version 11: `alsoPrinted.said`.
 - Tests: `unit/print-look.test.ts` (each driver, the clocks, the verdicts) and `integration/till-late-command.flow.test.ts` (two processes; the
   one that stood still wakes with its steady clock 130 s on), and `integration/till-short-stall.flow.test.ts` (25 to 130 s, with another
   till on the device meanwhile and with none, and a database that is away).

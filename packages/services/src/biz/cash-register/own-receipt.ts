@@ -11,6 +11,10 @@
  *    the kept report of a closed session counts the sale as not printed, and an invoice made meanwhile carries no number.
  *  - **Beside a receipt by hand, or of a sale reversed meanwhile with nothing printed**: it stands beside what was said
  *    (`alsoPrinted`), for a person to reverse on the device (#1608). Typed wrong, it is corrected here, by naming the one it replaces.
+ *    Corrected to the number of the receipt by hand, it is that slip, and there is none of LGR's.
+ *
+ * And of any document, a receipt that came out beside what it stands with (`register.fiscal.alsoPrinted`, `cameOut`): there is no
+ * second one, or it was reversed on the device (`settleCameOut`). That changes nothing of the document but what is said of it.
  */
 import type { ClientSession } from 'mongoose'
 import { AuditLog, Invoice } from 'db/models'
@@ -22,18 +26,20 @@ import { printedByHand } from './in-doubt.js'
 import type { RegisterPrinter } from './printer.js'
 import { sameReceipt } from './record-printed.js'
 import { RegisterRefusal, finishSale, type RegisterContext } from './register.service.js'
-import { RECEIPT_DEVICE_AWAY, SALE_BEING_FINISHED, askDevice, lastForNumber, typedReceiptNumber, type SettleAnswer } from './settle.service.js'
+import { RECEIPT_DEVICE_AWAY, SALE_BEING_FINISHED, askDevice, lastForNumber, typedReceiptNumber, type CameOutAnswer, type SettleAnswer } from './settle.service.js'
 
 const ACTION = 'own_receipt_checked'
 type DeviceOf = (doc: any) => Promise<RegisterPrinter | null>
 
-/** A person answered it before, for this sale. */
-const saidByPerson = (doc: any) => AuditLog.exists({ orgId: doc.orgId, entityId: doc._id, action: ACTION }).exec()
+/** A person answered it before, for this sale; `number`: and typed this one. */
+const saidByPerson = (doc: any, number?: string) => AuditLog.exists({
+  orgId: doc.orgId, entityId: doc._id, action: ACTION, ...(number ? { changes: { $elemMatch: { field: 'receiptNumber', newValue: number } } } : {}),
+}).exec()
 
 /** Whether the number beside the sale's is a person's to correct: they typed it, or LGR never had one. What the device told LGR stands. */
 export async function alsoPrintedCorrectable(doc: any): Promise<boolean> {
   const its = doc.register?.settled?.alsoPrinted
-  return !!its && (!its.receiptNumber || !!await saidByPerson(doc))
+  return !!its && (!its.receiptNumber || !!await saidByPerson(doc, its.receiptNumber))
 }
 
 /** LGR's own receipt as a person said it: beside the sale's, or as the sale's own. */
@@ -52,6 +58,10 @@ const SAME_AS_BY_HAND = {
   code: 'own_receipt_is_by_hand',
   message: 'This is the number of the receipt printed by hand, so it is no second receipt. Nothing was changed. If there is no other receipt of this sale on the device, say that there is none.',
 }
+
+/** The number on record beside the sale's, corrected to the one of the receipt by hand: that is one slip, so there is none of LGR's. */
+const oneSlip = (doc: any, answer: SettleAnswer): boolean => answer.corrects !== undefined && isByHand(doc, answer)
+const isByHand = (doc: any, answer: SettleAnswer) => sameReceipt(doc.register?.settled?.receiptNumber, String(answer.receiptNumber ?? '').trim())
 
 /** What a second press hears: the first answer when it said the same, the refusal when it said the other; null when nobody asked. */
 async function saidBefore(doc: any, answer: SettleAnswer): Promise<any | null> {
@@ -78,17 +88,18 @@ async function questionOf(doc: any, answer: SettleAnswer): Promise<{ at: Date; n
  */
 export async function settleOwnReceipt(c: RegisterContext, doc: any, answer: SettleAnswer, deviceOf?: DeviceOf, again = true): Promise<any | null> {
   const question = await questionOf(doc, answer)
-  if (!question) return saidBefore(doc, answer)
+  const out = answer.printed && !oneSlip(doc, answer)
+  if (!question) return saidBefore(doc, { ...answer, printed: out })
   const why = whyNotByHand(doc)
-  if (answer.printed && (why === 'at_work' || why === 'in_doubt')) throw new RegisterRefusal(409, { ...SALE_BEING_FINISHED })
-  const typed = answer.printed ? await offTheSlip(doc, answer, why === null, deviceOf) : undefined
-  if (!answer.printed) await nothingOpen(doc, deviceOf)
+  if (out && (why === 'at_work' || why === 'in_doubt')) throw new RegisterRefusal(409, { ...SALE_BEING_FINISHED })
+  const typed = out ? await offTheSlip(doc, answer, why === null, deviceOf) : undefined
+  if (!out) await nothingOpen(doc, deviceOf)
   const now = new Date()
   const written = await inTransaction(async (session: ClientSession) => {
     const sale: any = await Invoice.findOneAndUpdate(
       { _id: doc._id, orgId: doc.orgId, ...question.where, ...(typed?.at ? failedAndFree(doc, now) : {}) },
       typed?.at ? itsReceipt(c, doc, typed as OwnSlip, now) : {
-        $unset: { 'register.settled.mayHavePrinted': 1 },
+        $unset: { 'register.settled.mayHavePrinted': 1, ...(oneSlip(doc, answer) ? { 'register.settled.alsoPrinted': 1 } : {}) },
         ...(typed ? { $set: { 'register.settled.alsoPrinted': { at: question.at, receiptNumber: typed.number } } } : {}),
       },
       { new: true, session },
@@ -99,7 +110,7 @@ export async function settleOwnReceipt(c: RegisterContext, doc: any, answer: Set
       action: ACTION, module: c.audit.module, entityType: c.audit.entityType,
       entityId: String(doc._id), entityName: doc.invoiceNumber, unpNumber: doc.register.unp,
       changes: [
-        ...(answer.corrects === undefined ? [{ field: 'printed', oldValue: 'unknown', newValue: typed ? 'yes' : 'no' }] : []),
+        ...(answer.corrects === undefined || !out ? [{ field: 'printed', oldValue: answer.corrects === undefined ? 'unknown' : 'yes', newValue: out ? 'yes' : 'no' }] : []),
         ...(typed?.at && doc.register.receiptError ? [{ field: 'receiptError', oldValue: doc.register.receiptError, newValue: null }] : []),
         ...(typed?.at ? [{ field: 'printedAt', oldValue: null, newValue: typed.at.toISOString() }] : []),
         ...(typed || question.number ? [{ field: 'receiptNumber', oldValue: question.number ?? null, newValue: typed?.number ?? null }] : []),
@@ -118,7 +129,7 @@ interface OwnSlip { number: string; at: Date; confirmedOver?: string }
 
 /** The number off its slip, checked as every sale's is, and its date and time where it becomes the sale's own (`itsOwn`). */
 async function offTheSlip(doc: any, answer: SettleAnswer, itsOwn: boolean, deviceOf?: DeviceOf): Promise<Omit<OwnSlip, 'at'> & { at?: Date }> {
-  if (sameReceipt(doc.register.settled.receiptNumber, String(answer.receiptNumber ?? '').trim())) throw new RegisterRefusal(422, { ...SAME_AS_BY_HAND })
+  if (isByHand(doc, answer)) throw new RegisterRefusal(422, { ...SAME_AS_BY_HAND })
   const typed = await typedReceiptNumber(doc, answer.receiptNumber, await lastForNumber(doc, deviceOf), answer.confirmNumber)
   return itsOwn ? { ...typed, at: momentOffSlip(doc, answer.printedAt) } : typed
 }
@@ -147,4 +158,49 @@ async function nothingOpen(doc: any, deviceOf?: DeviceOf): Promise<void> {
   } catch (e: unknown) {
     if (!(e instanceof RegisterRefusal && e.body.code === RECEIPT_DEVICE_AWAY.code)) throw e
   }
+}
+
+/** The receipt that came out beside what this document stands with (`record-printed.ts#besideIt`), while it is another slip than the one on record. */
+export function cameOutOf(doc: any): { at: Date; receiptNumber?: string; said?: { answer: CameOutAnswer } } | undefined {
+  const its = doc.register?.fiscal?.alsoPrinted
+  return its && !sameReceipt(its.receiptNumber, doc.register.fiscalReceiptNumber) ? its : undefined
+}
+
+/** The other answer was given before, or one more receipt came out since. */
+const CAME_OUT_ANSWERED = {
+  code: 'came_out_answered',
+  message: 'Somebody has already answered this, or it has changed since. Nothing was changed. Load the page again.',
+}
+
+/**
+ * What a person who looked says of it, for a sale, a storno, a payment and a refund alike: there is no second receipt, or it was
+ * reversed on the device. ⚠ It moves no money, changes no number and is not taken back: the page says it, and asks nothing more.
+ * Of two people one answers, and the answer names the receipt as it was read: of one that came out since, nobody has said anything.
+ */
+export async function settleCameOut(c: RegisterContext, doc: any, answer: CameOutAnswer, deviceOf?: DeviceOf): Promise<any | null> {
+  const its = cameOutOf(doc)
+  if (!its) return null
+  const heard = (now: any) => {
+    const said = cameOutOf(now)
+    if (said?.said?.answer !== answer || +said.at !== +its.at) throw new RegisterRefusal(409, { ...CAME_OUT_ANSWERED })
+    return now
+  }
+  if (its.said) return heard(doc)
+  await nothingOpen(doc, deviceOf)
+  const written = await inTransaction(async (session: ClientSession) => {
+    const said: any = await Invoice.findOneAndUpdate(
+      { _id: doc._id, orgId: doc.orgId, 'register.fiscal.alsoPrinted.at': its.at, 'register.fiscal.alsoPrinted.said': { $exists: false } },
+      { $set: { 'register.fiscal.alsoPrinted.said': { answer, by: new Invoice.base.Types.ObjectId(c.user.id), at: new Date() } } },
+      { new: true, session },
+    ).lean().exec()
+    if (!said) return null
+    await insertAuditEntries([{
+      orgId: c.orgId, userId: c.user.id, operatorCode: c.user.operatorCode,
+      action: 'came_out_checked', module: c.audit.module, entityType: c.audit.entityType,
+      entityId: String(doc._id), entityName: doc.invoiceNumber, unpNumber: doc.register.unp,
+      changes: [{ field: 'secondReceipt', oldValue: its.receiptNumber ?? null, newValue: answer }],
+    }], session)
+    return said
+  })
+  return written ?? heard(await Invoice.findOne({ _id: doc._id, orgId: doc.orgId }).lean().exec())
 }

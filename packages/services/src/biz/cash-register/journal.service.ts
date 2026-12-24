@@ -17,7 +17,8 @@ import { Contact, FiscalDevice, Invoice, POSSession, StockMovement, User, Wareho
 import { localDayWindow, BULGARIAN_TIME_ZONE } from '../local-day.js'
 import { LEASE_MS } from '../hot-path-key.js'
 import { whyNotByHand } from './by-hand.js'
-import { alsoPrintedCorrectable } from './own-receipt.js'
+import { alsoPrintedCorrectable, cameOutOf } from './own-receipt.js'
+import type { CameOutAnswer } from './settle.service.js'
 import { moneyMissing, momentTyped, numberUnread, printedByHand, receiptNumberMissing, saleInDoubt } from './in-doubt.js'
 import { sameReceipt } from './record-printed.js'
 import { neverSent } from './unsent-sale.js'
@@ -126,8 +127,8 @@ export interface JournalRow {
     alsoPrinted?: { receiptNumber?: string; at: string; correctable?: boolean }
     /** #1608: LGR's own receipt may have come out after a person settled the sale: only the device's counter says so. */
     mayHavePrinted?: { receiptNumber?: string; at: string }
-    /** #1617: a receipt of it came out that it does not stand printed with: its own number is another, or it was given up. */
-    cameOut?: { receiptNumber?: string; at: string }
+    /** #1617: a receipt of it came out that it does not stand printed with: its own number is another, or it was given up. `said`: what a person who looked answered. */
+    cameOut?: { receiptNumber?: string; at: string; said?: CameOutAnswer }
     /** #1608: a storno or a payment that printed, whose money was left out: one press books it, and nobody looks at the device. */
     moneyMissing?: boolean
     /** #1583: its receipt did not print, so whoever may settle can say that it was printed by hand. */
@@ -275,9 +276,16 @@ function label(payments: JournalPayment[]): string {
 }
 
 /** LGR's receipt beside the number the document has, unless it is the same one: a person who corrects it answers the question. */
-function secondReceipt(key: 'alsoPrinted' | 'mayHavePrinted' | 'cameOut', its: any, number: string | undefined) {
+function secondReceipt(key: 'alsoPrinted' | 'mayHavePrinted', its: any, number: string | undefined) {
   if (!its || sameReceipt(its.receiptNumber, number)) return {}
   return { [key]: { ...(its.receiptNumber ? { receiptNumber: its.receiptNumber as string } : {}), at: new Date(its.at).toISOString() } }
+}
+
+/** The same of any document, with what a person who looked said of it (#1617). */
+function cameOut(doc: any): Pick<JournalRow['fiscal'], 'cameOut'> {
+  const its = cameOutOf(doc)
+  if (!its) return {}
+  return { cameOut: { ...(its.receiptNumber ? { receiptNumber: its.receiptNumber } : {}), at: new Date(its.at).toISOString(), ...(its.said ? { said: its.said.answer } : {}) } }
 }
 
 /**
@@ -346,7 +354,7 @@ function fromDocument(doc: any, moved: Set<string>, takenBack: Set<string>): Jou
       // The same number is the same slip: whoever typed it had LGR's own in hand.
       ...secondReceipt('alsoPrinted', reg.settled?.alsoPrinted, reg.settled?.receiptNumber),
       ...secondReceipt('mayHavePrinted', reg.settled?.mayHavePrinted, reg.settled?.receiptNumber),
-      ...secondReceipt('cameOut', reg.fiscal?.alsoPrinted, reg.fiscalReceiptNumber),
+      ...cameOut(doc),
       ...(whyNotByHand(doc) === null ? { failedReceipt: true } : {}),
     },
     stock: takenBack.has(id) ? 'takenBack' : reg.stockError ? 'error' : moved.has(id) || reg.movementId ? 'moved' : 'none',

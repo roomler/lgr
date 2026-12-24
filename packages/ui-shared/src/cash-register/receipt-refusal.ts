@@ -129,6 +129,7 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'receipt_is_printed': return 'cashRegister.receipt.isPrinted'
     case 'receipt_printed_after_all': return 'cashRegister.receipt.printedAfterAll'
     case 'own_receipt_answered': return 'cashRegister.byHand.own.answered'
+    case 'came_out_answered': return 'cashRegister.receipt.cameOutAnswered'
     case 'own_receipt_is_by_hand': return 'cashRegister.byHand.own.isByHand'
     case 'device_busy': return 'cashRegister.receipt.deviceBusy'
     case 'fiscal_holder_unreachable': return 'cashRegister.receipt.holderUnreachable'

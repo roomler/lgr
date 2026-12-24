@@ -154,8 +154,8 @@ export interface IInvoiceRegister {
     receiptNo?: string
     printedAt?: Date
     error?: string
-    /** #1617: a receipt of it that came out although it stands with another number, or as not printed. */
-    alsoPrinted?: { at: Date; receiptNumber?: string }
+    /** #1617: a receipt of it that came out although it stands with another number, or as not printed. `said`: whoever looked found none, or reversed it on the device. */
+    alsoPrinted?: { at: Date; receiptNumber?: string; said?: { answer: 'none' | 'reversed'; by: Types.ObjectId; at: Date } }
   }
   changeDue?: number
   sessionTotalsApplied?: boolean
@@ -473,6 +473,10 @@ const addressSchema = new Schema(
 
 /** #1608: LGR's own receipt beside what a person said of a sale. Absent until there is one. */
 const secondReceiptSchema = new Schema({ at: Date, receiptNumber: String }, { _id: false })
+const cameOutSchema = new Schema({
+  at: Date, receiptNumber: String,
+  said: { type: new Schema({ answer: { type: String, enum: ['none', 'reversed'] }, by: { type: Schema.Types.ObjectId, ref: 'User' }, at: Date }, { _id: false }) },
+}, { _id: false })
 
 const invoiceSchema = new Schema<IInvoice>(
   {
@@ -742,8 +746,8 @@ const invoiceSchema = new Schema<IInvoice>(
             error: String,
             /** FR-23: nothing can prove whether it printed: no money booked, until a person settles it. */
             inDoubt: Boolean,
-            /** #1617: a receipt of it that came out although it stands with another number, or as not printed. */
-            alsoPrinted: secondReceiptSchema,
+            /** #1617: a receipt of it that came out although it stands with another number, or as not printed, and what a person who looked said of it. */
+            alsoPrinted: cameOutSchema,
           },
           /** What the person who settled a document in doubt said, and who it was. A sale's number comes off its slip. */
           settled: { printed: Boolean, byHand: Boolean, by: { type: Schema.Types.ObjectId, ref: 'User' }, at: Date, receiptNumber: String, confirmedOver: String, alsoPrinted: secondReceiptSchema, mayHavePrinted: secondReceiptSchema },

@@ -7,7 +7,7 @@
 
 /** The actions: every one the live trail holds, and every one the code writes. */
 export const AUDIT_ACTIONS = [
-  'adopt', 'analyze', 'approve', 'auto_close', 'auto_close_left', 'auto_create', 'billed', 'bulk_price_adjust', 'calculate', 'cancel', 'close', 'close_interrupted',
+  'adopt', 'analyze', 'approve', 'auto_close', 'auto_close_left', 'auto_create', 'billed', 'bulk_price_adjust', 'calculate', 'came_out_checked', 'cancel', 'close', 'close_interrupted',
   'commit', 'compare', 'complete', 'confirm', 'convert', 'copy_reconcile', 'correct_receipt_number', 'create', 'deactivate', 'delete', 'email', 'execute',
   'export', 'file', 'foreign_receipt', 'generate', 'generate_external', 'import', 'in_use', 'invoiced', 'issue_overlap_acknowledged', 'login', 'logout',
   'mismatch', 'note', 'ocr', 'overwrite', 'own_receipt_checked', 'post', 'preempt', 'print_receipt', 'print_receipt_attempt', 'print_session_report', 'program_operator', 'program_payment_name',
@@ -54,7 +54,7 @@ export const AUDIT_FIELDS = [
   'purchasePrice', 'qtyMismatches', 'quantity', 'reExport', 'reason', 'receipt', 'receiptNumber', 'receipts', 'recordedSupplier',
   'reference', 'registrationCode', 'registrationNumber', 'relays', 'removed', 'representative', 'repricedLines', 'repricedProducts',
   'result', 'reversals', 'reversedMovements',
-  'revokedAt', 'role', 'salary', 'sellingPrice', 'settings', 'sku', 'snapshotRows', 'source', 'standardCost', 'startPath',
+  'revokedAt', 'role', 'salary', 'secondReceipt', 'sellingPrice', 'settings', 'sku', 'snapshotRows', 'source', 'standardCost', 'startPath',
   'state', 'status', 'stockSource', 'subtotal', 'supersededBy', 'supplierGroups', 'tags', 'target', 'tariffCode',
   'taxDepreciationRate', 'taxId', 'taxNumber', 'taxRate', 'taxTotal', 'terms', 'to', 'total', 'totalBase', 'twins', 'type',
   'unit', 'unlinked', 'updateRequested', 'updated', 'username', 'vatNumber', 'vatRows', 'version', 'voidedInvoices',
