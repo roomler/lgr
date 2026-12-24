@@ -1601,6 +1601,6 @@ or deleted; a supplier's documents keep working as before.
   only how the invoice's form and edit behave. ⚠ A note that was reverted converts into no invoice: the import's search
   leaves it out, or the goods would never leave.
 - A note left behind by an earlier void is free wherever it is asked for, and its next touch takes the claim off.
-- The importer books such a note as a `transfer` out of the warehouse, and „Make an invoice" on a movement's page takes a
+- The importer books such a note as a `transfer` out of the warehouse, and an invoice made from a movement's page takes a
   `dispatch` alone: from an imported note the next invoice is the imported one.
 - Tests: `integration/doc-conversion.flow.test.ts`.
