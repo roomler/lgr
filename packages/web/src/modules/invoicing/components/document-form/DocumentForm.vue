@@ -137,6 +137,17 @@
       </div>
     </v-alert>
 
+    <VoidUnfinishedAlert
+      v-if="isEdit"
+      :document-id="(route.params.id as string)"
+      :number="invoiceNumber"
+      :type="config.apiType"
+      :direction="config.direction"
+      :status="invoiceStatus"
+      :state="doc.deliveryState.value"
+      @changed="doc.deliveryState.value = $event"
+    />
+
     <!-- FR-22 §5.2: asked to be issued, and not issued — the draft says why. -->
     <v-alert
       v-if="issueError && isDraftDoc"
@@ -607,6 +618,7 @@ import type { PrintChoice, PrintDeliveryChoice } from '../../composables/documen
 import { printDeliverable, useDeliveryRequired } from '../../composables/deliveries'
 import PrintDeliveryOption from '../deliveries/PrintDeliveryOption.vue'
 import DocumentDeliveriesDialog from '../deliveries/DocumentDeliveriesDialog.vue'
+import VoidUnfinishedAlert from '../deliveries/VoidUnfinishedAlert.vue'
 
 const props = defineProps<{
   config: DocumentTypeConfig

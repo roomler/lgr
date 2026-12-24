@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
+import { rowOf } from './helpers/row-actions'
 import { signInForUx } from './helpers/ux-budget'
 import { activeContact, apiGet, apiLogin, apiPost, type ApiSession } from './helpers/api'
 import { collectDownloads, printDialog } from './helpers/form-action-bars'
@@ -11,6 +12,9 @@ import { collectDownloads, printDialog } from './helpers/form-action-bars'
  *   2. Its Deliveries button adds a second delivery for the rest, and a certificate (CERT) over both.
  *   3. The sales list's badge counts them (two deliveries, one certificate) and opens them all.
  *   4. A storno of one delivery from there says first that it reverses the certificate covering it, and does.
+ *
+ * And (#1620) an invoice whose void did not reverse its deliveries: the list and its page say so, and one press on
+ * either finishes it.
  *
  * The rules themselves (over-delivery, tenancy, numbering, R7) are held against the routes in
  * `integration/deliveries.flow`; this spec holds the screens to them.
@@ -156,5 +160,88 @@ test.describe('deliveries of a sales invoice (FR-35)', () => {
     await page.keyboard.press('Escape')
     await expect(badge).toHaveText('1')
     await expect(badge).toHaveClass(/text-warning/)
+  })
+
+  /**
+   * An issued invoice, wholly delivered with a certificate, that the page is told is voided: what a void whose storno of
+   * the deliveries failed leaves (`integration/deliveries.flow` makes that one in the database, and holds the route to
+   * finishing it). Only the reads are told so: a press on the screen reaches the real route, which voids the invoice
+   * and reverses its deliveries, and from then on every read is the server's.
+   */
+  async function halfVoided(page: Page, session: ApiSession) {
+    const inv = await issuedInvoice(session)
+    const [line] = (await deliveriesOf(session, inv.id)).lines
+    const made = await apiPost(session, '/invoicing/deliveries', { invoiceId: inv.id, lines: [{ lineId: line.lineId, quantity: 4 }], withCertificate: true })
+    expect(made.status, `delivery: ${made.status}`).toBeLessThan(300)
+    let told = true
+    const presses: number[] = []
+    let refuseNext = false
+    await page.route((url) => /\/api\/org\/[^/]+\/invoices(\/[^/]+)?$/.test(url.pathname), async (route) => {
+      if (route.request().method() !== 'GET' || !told) return route.fallback()
+      const response = await route.fetch()
+      const body = await response.json().catch(() => null)
+      for (const doc of [body?.invoice, ...(body?.invoices ?? [])]) if (String(doc?._id ?? doc?.id) === inv.id) doc.status = 'voided'
+      await route.fulfill({ response, json: body })
+    })
+    await page.route(`**/invoices/${inv.id}/void`, async (route) => {
+      if (refuseNext) {
+        refuseNext = false
+        presses.push(409)
+        return route.fulfill({ status: 409, json: { code: 'deliveries_not_reversed', message: `${inv.number} is voided, but its deliveries were not reversed. Void it again to reverse them.` } })
+      }
+      const response = await route.fetch()
+      told = false
+      presses.push(response.status())
+      await route.fulfill({ response })
+    })
+    return { ...inv, presses, refuseOnce: () => { refuseNext = true } }
+  }
+
+  /** The void is finished: the invoice voided, its one delivery and its certificate reversed. */
+  async function expectFinished(session: ApiSession, id: string) {
+    const state = await deliveriesOf(session, id)
+    expect([state.invoice.status, state.deliveryCount, state.certificateCount]).toEqual(['voided', 0, 0])
+    expect([...state.deliveries, ...state.certificates].map((x: any) => x.status)).toEqual(['storno', 'storno'])
+  }
+
+  test('a void whose deliveries still stand: the list says so, and one press finishes it', async ({ page }) => {
+    test.setTimeout(120_000)
+    const session = await apiLogin()
+    await signInForUx(page)
+    const inv = await halfVoided(page, session)
+    await page.goto(`/invoicing/invoices?q=${inv.number}`, { waitUntil: 'networkidle' })
+    const row = rowOf(page, inv.number)
+    await expect(row.getByTestId('void-unfinished')).toContainText('Доставките са в сила')
+
+    // Refused again: it is said, and the row still offers it.
+    inv.refuseOnce()
+    await row.getByTestId('void-finish').click()
+    await expect(page.getByText('its deliveries were not reversed')).toBeVisible()
+    await expect(row.getByTestId('void-finish')).toBeEnabled()
+
+    await row.getByTestId('void-finish').click()
+    await expect(row.getByTestId('void-unfinished')).toHaveCount(0)
+    await expect(row.getByTestId('deliveries-badge')).toHaveCount(0)
+    expect(inv.presses).toEqual([409, 200])
+    await expectFinished(session, inv.id)
+  })
+
+  test('and so does its page', async ({ page }) => {
+    test.setTimeout(120_000)
+    const session = await apiLogin()
+    await signInForUx(page)
+    const inv = await halfVoided(page, session)
+    await page.goto(`/invoicing/invoices/${inv.id}/edit`, { waitUntil: 'networkidle' })
+    const alert = page.getByTestId('void-unfinished')
+    await expect(alert).toContainText('Документът е анулиран, но доставките му още са в сила.')
+    await alert.getByTestId('void-finish').click()
+    await expect(alert).toHaveCount(0)
+    expect(inv.presses).toEqual([200])
+    await expectFinished(session, inv.id)
+
+    // Finished, it offers nothing, however it is opened.
+    await page.reload({ waitUntil: 'networkidle' })
+    await expect(page.getByTestId('document-deliveries').first()).toBeVisible()
+    await expect(page.getByTestId('void-unfinished')).toHaveCount(0)
   })
 })
