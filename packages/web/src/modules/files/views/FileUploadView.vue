@@ -170,17 +170,19 @@
             {{ reconcileRefusedText(current._reconcile, t) }}
           </v-alert>
           <p v-else-if="!current._reconcile?.deltas?.length" class="text-body-2 text-grey">{{ $t('files.reconcile.noChange') }}</p>
-          <!-- A phone: the article's number stands over its name, and the figures stay on the screen. -->
+          <!-- A phone: the article's number stands over its name, what changes under it, and the figures stay on the screen. -->
           <v-table v-else density="compact" :class="{ 'phone-lines': xs }">
             <thead><tr>
-              <th>{{ $t('files.reconcile.change') }}</th><th v-if="!xs">{{ $t('files.col.sku') }}</th><th :style="xs ? { width: '30%' } : undefined">{{ $t('files.col.name') }}</th>
-              <th class="text-right">{{ $t('files.reconcile.booked') }}</th><th class="text-right">{{ $t('files.reconcile.new') }}</th><th class="text-right">{{ $t('files.reconcile.delta') }}</th>
+              <th v-if="!xs">{{ $t('files.reconcile.change') }}</th><th v-if="!xs">{{ $t('files.col.sku') }}</th><th>{{ $t('docImport.product') }}</th>
+              <th class="text-right" :style="xs ? 'width:92px;font-size:11px;letter-spacing:0' : ''">{{ $t('files.reconcile.booked') }}</th><th class="text-right" :style="xs ? 'width:50px' : ''">{{ $t('files.reconcile.new') }}</th><th class="text-right" :style="xs ? 'width:52px' : ''">{{ $t('files.reconcile.delta') }}</th>
             </tr></thead>
             <tbody>
               <tr v-for="(d, i) in current._reconcile.deltas" :key="i">
-                <td><v-chip size="x-small" :color="changeColor(d.change)" label>{{ d.change === 'cost' ? $t('files.reconcile.costChange') : d.change }}</v-chip></td>
+                <td v-if="!xs"><v-chip size="x-small" :color="changeColor(d.change)" label>{{ d.change === 'cost' ? $t('files.reconcile.costChange') : d.change }}</v-chip></td>
                 <td v-if="!xs" class="text-caption">{{ d.sku }}</td>
-                <td class="text-caption"><div v-if="xs" class="text-grey">{{ d.sku }}</div>{{ d.name }}</td>
+                <td class="text-caption"><div v-if="xs" class="text-grey">{{ d.sku }}</div>{{ d.name }}
+                  <div v-if="xs"><v-chip size="x-small" :color="changeColor(d.change)" label>{{ d.change === 'cost' ? $t('files.reconcile.costChange') : d.change }}</v-chip></div>
+                </td>
                 <td class="text-right">{{ d.bookedNet }}</td>
                 <td class="text-right">{{ d.newNet }}</td>
                 <td class="text-right" :class="d.delta > 0 ? 'text-success' : 'text-error'">{{ d.delta > 0 ? '+' : '' }}{{ d.delta }}</td>

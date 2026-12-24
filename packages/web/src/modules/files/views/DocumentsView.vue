@@ -448,19 +448,22 @@
             </v-alert>
             <v-table density="compact" :class="{ 'phone-lines': xs }">
               <thead><tr>
-                <th :style="xs ? { width: '32%' } : undefined">{{ $t('files.reconcile.matched') }}</th>
-                <th class="text-right">{{ $t('files.reconcile.bookedNet') }}</th>
-                <th class="text-right">{{ $t('files.reconcile.newNet') }}</th>
-                <th class="text-right">{{ $t('files.reconcile.delta') }}</th>
-                <th>{{ $t('files.reconcile.change') }}</th>
+                <!-- A phone: what changes stands under the article, and the figures stay on the screen. -->
+                <th>{{ $t('files.reconcile.matched') }}</th>
+                <th class="text-right" :style="xs ? 'width:92px;font-size:11px;letter-spacing:0' : ''">{{ $t('files.reconcile.bookedNet') }}</th>
+                <th class="text-right" :style="xs ? 'width:50px' : ''">{{ $t('files.reconcile.newNet') }}</th>
+                <th class="text-right" :style="xs ? 'width:52px' : ''">{{ $t('files.reconcile.delta') }}</th>
+                <th v-if="!xs">{{ $t('files.reconcile.change') }}</th>
               </tr></thead>
               <tbody>
                 <tr v-for="d in reconcileResult.deltas" :key="d.productId">
-                  <td><span class="text-caption text-grey mr-1">{{ d.sku }}</span>{{ d.name }}</td>
+                  <td><span class="text-caption text-grey mr-1">{{ d.sku }}</span>{{ d.name }}
+                    <div v-if="xs"><v-chip size="x-small" :color="changeColor(d.change)" label>{{ d.change === 'cost' ? $t('files.reconcile.costChange') : d.change }}</v-chip></div>
+                  </td>
                   <td class="text-right">{{ d.bookedNet }}</td>
                   <td class="text-right">{{ d.newNet }}</td>
                   <td class="text-right font-weight-medium">{{ d.delta > 0 ? '+' : '' }}{{ d.delta }}</td>
-                  <td><v-chip size="x-small" :color="changeColor(d.change)" label>{{ d.change === 'cost' ? $t('files.reconcile.costChange') : d.change }}</v-chip></td>
+                  <td v-if="!xs"><v-chip size="x-small" :color="changeColor(d.change)" label>{{ d.change === 'cost' ? $t('files.reconcile.costChange') : d.change }}</v-chip></td>
                 </tr>
               </tbody>
             </v-table>
@@ -945,6 +948,9 @@ onMounted(async () => {
 .phone-lines :deep(table) {
   table-layout: fixed;
   overflow-wrap: anywhere;
+}
+.phone-lines :deep(th) {
+  font-size: 12px;
 }
 .phone-lines :deep(td),
 .phone-lines :deep(th) {
