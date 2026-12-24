@@ -413,7 +413,7 @@ async function claimDispatches(orgId: string, invoiceId: unknown, movements: any
   for (const m of sorted) {
     const unnamed = !m.contactId
     const res = await StockMovement.updateOne(
-      { _id: m._id, orgId, type: 'dispatch', status: 'completed', invoiceId: m.invoiceId ?? null, ...(unnamed ? { contactId: null } : {}) } as any,
+      { _id: m._id, orgId, type: 'dispatch', status: 'completed', reversedBy: null, invoiceId: m.invoiceId ?? null, ...(unnamed ? { contactId: null } : {}) } as any,
       { $set: { invoiceId, ...(unnamed ? { contactId: customerId } : {}) } },
     ).exec()
     if (res.modifiedCount === 1) {

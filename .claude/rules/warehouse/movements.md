@@ -208,6 +208,16 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   side already.
 - ⚠ **`movements.revert` is an extra, in no level and no built-in template** (`config/access` `EXTRAS`). In a level
   it would hand every manager-like role the power to undo booked stock.
+- ⚠ **A voided document is never simply left out of the holders** (#1618, `movement-holder.service#movementHolder`, the
+  one answer for a revert, an edit and a change of party). One MADE FROM the movement (`stockSource.movementIds`) or
+  that only asked for it (a transfer) moved nothing: voided, it holds the movement no more. One that BOOKED it has
+  undone it by its void's own movement, which carries the same `invoiceId` and no `reversalOf`: neither of the two is
+  ever reverted or edited (409 `movement_document_undone`), or the goods would move twice. A void whose deliveries
+  still stand (FR-35 R5) holds until they are reversed (`movement_void_unfinished`). A new field of a document that
+  names a movement is added there, with what its void does to the goods. The DELETE of a draft keeps its own list,
+  voided documents included: it asks who names the draft, not who holds stock.
+- ⚠ **A claim and a revert exclude each other**: the claim of a receipt or a note asks `reversedBy: null`, and the
+  revert's and the edit's own write ask the `invoiceId` they read. Without either, a bill stood on goods that had left.
 - A mirror carries no contact and no bill or invoice is ever made from it (`receipt_is_reversal`,
   `dispatch_is_reversal`); an adjustment's inventory count is cancelled with it.
 

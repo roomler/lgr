@@ -16,8 +16,8 @@
  *   the supplier pairing (`reversedBy`), and the reversal never enters them.
  * - **What it refuses.** A draft (deleted, not reverted), a reversal (not reverted again), one already reverted, a
  *   record of goods another movement moved, a movement another document holds (an invoice, a bill, a till sale, a
- *   Files import, a production order: undone there, with its document), an article costed in layers, and a
- *   reversal that would take away more than a warehouse holds, unless the organization allows negative stock.
+ *   Files import, a production order: undone there, with its document; what a voided one still holds, #1618, is
+ *   `movement-holder.service`'s to say), an article costed in layers, and a reversal that would take away more than a warehouse holds, unless the organization allows negative stock.
  * - **All or nothing.** The reversal, its booking, the original's `reversedBy` and the cancelled count of an adjustment
  *   are one transaction. Two reverts of one movement at once: the second finds it reverted.
  */
@@ -25,11 +25,12 @@ import { formatQtyText } from 'config/price-precision'
 import type { RepositoryRegistry } from 'dal'
 import type { IStockMovement, IStockMovementLine } from 'dal/entities'
 import type { ClientSession } from 'mongoose'
-import { DocFile, Invoice, Org, POSTransaction, Product, StockLevel, Warehouse } from 'db/models'
+import { Org, Product, StockLevel, Warehouse } from 'db/models'
 import { getRepos } from '../context.js'
 import { createAuditEntry } from './audit-log.service.js'
 import { costingOfArticles } from './costing.service.js'
 import { externalWarehouseIds } from './external-warehouses.js'
+import { claimedAsRead, endedHolderRefusal, finishReleaseOf, movementHolder, type EndedHolderRefusal } from './movement-holder.service.js'
 import { createNumberedMovement } from './movement-number.js'
 import { inTransaction } from './transaction.js'
 import { announceMovementConfirmed, confirmMovement } from './warehouse.service.js'
@@ -44,6 +45,7 @@ export type MovementRevertRefusalCode =
   | 'revert_layered_costing'
   | 'revert_short_stock'
   | 'movement_changed'
+  | EndedHolderRefusal['code']
 
 /** Why a movement is not reverted, as the API answers it: a code the screens word, and what it names. */
 export class MovementRevertError extends Error {
@@ -102,44 +104,6 @@ export function reversalShape(m: BookedSides): ReversalShape | null {
 const round2 = (n: number) => Math.round(n * 100) / 100
 const fmtQty = (n: number) => formatQtyText(n)
 
-/**
- * The document that holds this movement, by its number or name, or null. It is undone there, with its document, and
- * changed there too: an edit of a booked movement refuses it as well (`movement-edit.service`).
- */
-export async function movementHolderOf(orgId: string, m: IStockMovement): Promise<string | null> {
-  return (await movementHolder(orgId, m))?.name ?? null
-}
-
-/** What holds a movement: a document (an invoice, a bill, a register document), a Files import, a till sale or a production order. */
-export type MovementHolderKind = 'document' | 'file' | 'till_sale' | 'production_order'
-
-/** The holder of `m` with its kind (`movementHolderOf` gives its name alone), or null. */
-export async function movementHolder(orgId: string, m: IStockMovement): Promise<{ kind: MovementHolderKind; name: string } | null> {
-  const id = String(m.id)
-  if (m.invoiceId) {
-    const inv = await Invoice.findOne({ _id: m.invoiceId, orgId }, { invoiceNumber: 1 }).lean().exec()
-    return { kind: 'document', name: inv?.invoiceNumber || 'a document' }
-  }
-  if (m.productionOrderId) return { kind: 'production_order', name: 'a production order' }
-  const [doc, file, sale] = await Promise.all([
-    Invoice.findOne({
-      orgId,
-      $or: [
-        { pendingTransferIds: id },
-        { 'register.transfersToConfirm': id },
-        { 'register.movementId': id },
-        { 'stockSource.movementIds': id },
-      ],
-    }, { invoiceNumber: 1 }).lean().exec(),
-    DocFile.findOne({ orgId, committedIds: id }, { originalName: 1 }).lean().exec(),
-    POSTransaction.findOne({ orgId, movementId: id }, { transactionNumber: 1 }).lean().exec(),
-  ])
-  if (doc) return { kind: 'document', name: doc.invoiceNumber || 'a document' }
-  if (file) return { kind: 'file', name: file.originalName || 'a file in Files' }
-  if (sale) return { kind: 'till_sale', name: sale.transactionNumber || 'a till sale' }
-  return null
-}
-
 async function nameOfArticle(orgId: string, productId: string): Promise<{ product: string; sku: string }> {
   const p = await Product.findOne({ _id: productId, orgId }, { name: 1, sku: 1 }).lean().exec()
   return { product: String(p?.name ?? ''), sku: String(p?.sku ?? '') }
@@ -196,6 +160,7 @@ export async function revertMovement(
   opts: { forDocument?: string } = {},
 ): Promise<MovementRevertResult | null> {
   const r = repos ?? getRepos()
+  if (!opts.forDocument) await finishReleaseOf(orgId, movementId, userId)
   const original = await r.stockMovements.findOne({ id: movementId, orgId })
   if (!original) return null
   const movementNumber = original.movementNumber
@@ -220,9 +185,11 @@ export async function revertMovement(
     throw new MovementRevertError(409, 'revert_nothing_booked', `${movementNumber} names no warehouse: it moved no stock to put back`, { movementNumber })
   }
   const itsDocument = !!opts.forDocument && !!original.invoiceId && String(original.invoiceId) === opts.forDocument
-  const holder = itsDocument ? null : await movementHolderOf(orgId, original)
+  const holder = itsDocument ? null : await movementHolder(orgId, original)
   if (holder) {
-    throw new MovementRevertError(409, 'revert_referenced', `${movementNumber} belongs to ${holder}: undo it there, with its document`, { movementNumber, document: holder })
+    const ended = endedHolderRefusal(movementNumber, holder)
+    if (ended) throw new MovementRevertError(409, ended.code, ended.message, ended.params)
+    throw new MovementRevertError(409, 'revert_referenced', `${movementNumber} belongs to ${holder.name}: undo it there, with its document`, { movementNumber, document: holder.name })
   }
 
   // Layers would have to be put back one by one, at their own costs: only the average is (all organizations are WAC).
@@ -288,8 +255,9 @@ export async function revertMovement(
 
     // ⚠ The claim: one reversal per movement. A second revert under way meets the first one's mark here. And the
     // version it mirrored: an edit that committed since this read the lines (`movement-edit.service`) changed them.
+    // And held as it was read: a bill or an invoice made from it since stands on these goods.
     const claimed = await r.stockMovements.findOneAndUpdate(
-      { id: String(original.id), orgId, status: 'completed', reversedBy: { $exists: false }, revision: original.revision ?? { $exists: false } },
+      { id: String(original.id), orgId, status: 'completed', reversedBy: { $exists: false }, revision: original.revision ?? { $exists: false }, ...claimedAsRead(original) },
       { reversedBy: String(draft.id), reversedAt: new Date() },
       { session },
     )

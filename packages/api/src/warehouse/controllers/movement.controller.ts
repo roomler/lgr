@@ -846,7 +846,9 @@ export const movementController = new Elysia({ prefix: '/org/:orgId/warehouse/mo
    * #448: a draft saved by mistake, or left behind by a field test, can go. It never moved anything,
    * and confirming it would. Only a DRAFT, and only one nothing else names: those are taken off by
    * whatever drew them up (a sale's or an issue's transfers, a bill's receipts, a Files import), and
-   * removing one under them would leave that document pointing at nothing.
+   * removing one under them would leave that document pointing at nothing. ⚠ So a voided document counts here
+   * too, unlike for a revert (#1618, `movement-holder.service`): it still names the draft, and its page would
+   * link to nothing. A receipt or note a void gave back is never a draft: only a booked one is claimed.
    */
   .delete('/:id', async ({ params: { orgId, id }, user, status }) => {
     if (!user) return status(401, { message: 'Unauthorized' })
