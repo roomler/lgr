@@ -495,17 +495,20 @@ export async function recordPayment(c: RegisterContext, doc: any): Promise<void>
 /**
  * A receipt that did not print: the amount goes back to the invoice and no payment is recorded.
  * Numbered, it stays a voided document, its number and УНП accounted for (SUPTO 18.5); one that
- * never got as far as a number leaves nothing behind.
+ * never got as far as a number leaves nothing behind. ⚠ One that has a УНП and no number is numbered, and stays too (#1617).
  */
 async function giveUp(c: RegisterContext, read: any): Promise<any> {
   // ⚠ Its first run may have found meanwhile that it printed (#1617).
-  const doc = await givingUp(read)
+  let doc = await givingUp(read)
   if (doc.status === 'voided') return doc
   await releaseHold(doc)
   await giveBackCited(doc)
   if (isPendingNumber(doc.invoiceNumber)) {
-    await rollBack(doc)
-    return { ...doc, status: 'voided', completedAt: new Date() }
+    if (!doc.register?.unp) {
+      await rollBack(doc)
+      return { ...doc, status: 'voided', completedAt: new Date() }
+    }
+    doc = (await numberUnprinted(c.orgId, doc)) ?? doc
   }
   return voidGivenUp(doc, c.user.id, 'receipt_not_printed')
 }
