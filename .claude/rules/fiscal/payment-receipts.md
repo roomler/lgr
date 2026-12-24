@@ -180,6 +180,14 @@ invoice still due until the courier pays).
   hold or the claim away only when the other gave the document up or removed it, and the hold once its payment is recorded. Held
   for a person, or printed and not booked yet, both stay: taken away, the bank paid the same money and it was booked twice. One
   that gives way ends its document first (`letGo`), then gives back, then removes it, and only while no run is further.
+- ⚠ **What gives way ends its document first, a till storno too** (#1617, `give-up.ts#giveWay`, `payment-hold.ts#letGo`): ended, then its
+  sale, its hold and its claim given back, then removed. Given back first, a sale was free for a second storno while another run printed this one.
+- ⚠ **No number drawn leaves with its document** (#1617, SUPTO): a storno, a payment's receipt or a refund's storno that gives way
+  under a number stays, voided, with its УНП, and one removed while its number was being drawn is put back under it
+  (`putBackVoided`). `noFurther` asks for the number too. A sale with a УНП is never removed: its retry or its close finishes it.
+- ⚠ **"Not printed" stands only while nothing proves that it did** (#1617, `give-up.ts#givingUp`): what gives a document up marks it
+  first (`register.cancelledAt`), only of one that still stands `failed`, and gives back and voids after that. One its first run
+  found printed meanwhile, booked or not, is left to that run, and whoever said it reads 409 `receipt_printed_after_all`.
 - ⚠ **What ends a document as `failed`, `unknown` or held carries the attempt that run made or read** (#1592, `endFailed`,
   `holdInDoubt`): a print that threw judges the document `beginPrint` gave it, never the one it read before. Without it a run that
   woke late ended another run's print as `failed`, which a person may then print again. A write of the whole `fiscal` block
@@ -232,6 +240,9 @@ invoice still due until the courier pays).
   that way and in doubt (it has `fiscal.error`, `in-doubt.ts#moneyMissing`) is settled as any, "not printed" too.
 - ⚠ **Two receipts on paper, LGR's and one by hand, are said and never settled by LGR** (#1608, `register.settled.alsoPrinted`,
   `receipt_printed_twice` on the trail): a person reverses one on the device. The same number is the same slip.
+- ⚠ **Whether LGR's own receipt came out is a person's to say, and moves nothing** (#1617, `own-receipt.ts`, the settle door with
+  `ownReceipt`): there is none, or its number, which stands beside what was settled (`alsoPrinted`). The answer and its entry on
+  the trail (`own_receipt_checked`) are one write; pressed twice it is one answer, and the opposite is refused (409 `own_receipt_answered`).
 
 - ⚠ **A request that died** (`finishInterruptedReceipt`, `finishInterruptedStorno`, which NEVER print). A lease lapsed is not a
   dead request by itself: `keepLease` renews it for as long as a print waits or runs. A dead receipt is

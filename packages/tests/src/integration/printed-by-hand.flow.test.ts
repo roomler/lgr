@@ -392,8 +392,8 @@ describe('what a storno cites, and what the door takes (#1583, the review)', () 
     const w = await tillWorld(app)
     const { id, lgr } = await asleep(w, async id => expect((await settle(w, id, { printed: false })).status).toBe(200))
     expect((await read(id)).register).toMatchObject({ fiscalReceiptNumber: lgr, fiscal: { state: 'printed' } })
-    // A payment's receipt settled with no number takes the device's too.
-    expect(notOverSettled({ type: 'payment_receipt' })).toEqual({ 'register.settled.receiptNumber': { $in: [null, ''] } })
+    // A payment's receipt settled with no number takes the device's too, until it is being given up (#1617).
+    expect(notOverSettled({ type: 'payment_receipt' })).toEqual({ 'register.settled.receiptNumber': { $in: [null, ''] }, 'register.cancelledAt': null })
   }, 60_000)
 })
 

@@ -1554,3 +1554,29 @@ simulated device: 38 of the 87 cases of the first list were wrong before.
   one process's.
 - Tests: `integration/till-woken-run.flow.test.ts` (what a run may say when it wakes) and `integration/till-two-processes.flow.test.ts` (`helpers/second-till.ts` starts the second process and stops it at a named
   place), and two of #1592's guards that had none, in `integration/print-taken-by-another.flow.test.ts`.
+
+### What gives way, and what a person says did not print (2026-12-24, #1617)
+
+What #1608's reviews left. A person's "not printed" could void a document its first run had found printed a moment before; a till
+storno gave its sale back before it was ended; and one that gave way was removed with a number another run had drawn for it.
+
+- ⚠ **"Not printed" stands only while nothing proves that it did** (#1617, `give-up.ts#givingUp`): what gives a document up marks it
+  first (`register.cancelledAt`), only of one that still stands `failed`, and gives back and voids after that. One its first run
+  found printed meanwhile, booked or not, is left to that run, and whoever said it reads 409 `receipt_printed_after_all`.
+- ⚠ **What gives way ends its document first, a till storno too** (#1617, `give-up.ts#giveWay`, `payment-hold.ts#letGo`): ended, then its
+  sale, its hold and its claim given back, then removed. Given back first, a sale was free for a second storno while another run printed this one.
+- ⚠ **No number drawn leaves with its document** (#1617, SUPTO): a storno, a payment's receipt or a refund's storno that gives way
+  under a number stays, voided, with its УНП, and one removed while its number was being drawn is put back under it
+  (`putBackVoided`). `noFurther` asks for the number too. A sale with a УНП is never removed: its retry or its close finishes it.
+- ⚠ **Whether LGR's own receipt came out is a person's to say, and moves nothing** (#1617, `own-receipt.ts`, the settle door with
+  `ownReceipt`): there is none, or its number, which stands beside what was settled (`alsoPrinted`). The answer and its entry on
+  the trail (`own_receipt_checked`) are one write; pressed twice it is one answer, and the opposite is refused (409 `own_receipt_answered`).
+- A till storno ended hard once it is ended keeps its sale for a lease: the sale's next storno, its session's close or its own retry
+  then finds it, voids it, and the sale can be reversed. Ended hard once its sale is free, the sale is reversed at once, and the
+  close or the retry finds what is left.
+- A sale still draws its number before its turn, and one that gives way there leaves a gap of one in CS (accepted, #1349).
+- The number typed for LGR's own receipt is held to all a sale's is. The number of the receipt by hand is that slip, and is refused
+  (`own_receipt_is_by_hand`). "There is none" is not taken while the device holds a receipt open; a device that is away leaves it to the person.
+- A voided storno of an older version whose goods were taken back shows so in the list and on its page (`stock: takenBack`), and
+  not as moved. Goods that could not be taken back stay an error until somebody takes them back.
+- Tests: `integration/storno-gives-way.flow.test.ts` (two processes), `integration/own-receipt.flow.test.ts`, `e2e/tests/printed-by-hand.spec.ts`.

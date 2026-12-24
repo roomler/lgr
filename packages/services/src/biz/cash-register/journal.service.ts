@@ -425,7 +425,7 @@ export async function listJournal(q: JournalQuery): Promise<JournalPage> {
     (await StockMovement.distinct('invoiceId', { orgId: oid(q.orgId), invoiceId: { $in: (docs as any[]).map(d => d._id) } }).exec())
       .map(String),
   )
-  const takenBack = await goodsTakenBack(q.orgId, docs as any[])
+  const takenBack = await goodsTakenBack(q.orgId, docs)
   const rows = (docs as any[]).map(d => fromDocument(d, movedIds, takenBack))
   await hydrate(q.orgId, rows)
   return { rows, total, page, size, totalPages: Math.ceil(total / size) }

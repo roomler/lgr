@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { loginForApp } from './helpers/login'
+import { closeColumnPicker } from './helpers/table'
 
 /**
  * #1583: on a till sale's page, a person says that its receipt was printed on the device by hand. The sale is answered here
@@ -15,12 +16,12 @@ const shot = async (page: any, name: string) => {
 }
 
 /** The sale's page and list as the server answers them; `answer` is what the settle door says to each press. */
-async function salePage(page: any, first: Record<string, unknown>, answer: (body: any) => { status?: number; json: any; fiscal?: Record<string, unknown> }, kind = 'sale') {
+async function salePage(page: any, first: Record<string, unknown>, answer: (body: any) => { status?: number; json: any; fiscal?: Record<string, unknown> }, kind = 'sale', extra: Record<string, unknown> = {}) {
   const state = { fiscal: { isFiscal: true, unp: 'ED123456-0001-0000001', ...DEVICE, ...first } as Record<string, unknown>, sent: [] as any[] }
   const row = () => ({
     id: SALE.id, store: 'invoice', number: 'CS-2026-00017', kind, origin: 'pos', status: 'completed', date: SALE.at, hasTime: true, currency: 'EUR',
     subtotal: 31, discountTotal: 0, taxTotal: 6.2, total: 37.2, payments: [{ method: 'cash', amount: 37.2 }], paymentLabel: 'cash', cashierId: 'x', cashierName: 'Мария',
-    fiscal: state.fiscal, stock: 'moved', invoices: [], invoicingState: 'none',
+    fiscal: state.fiscal, stock: 'moved', invoices: [], invoicingState: 'none', ...extra,
   })
   await page.route(/\/cash-register\/documents(\?.*)?$/, (route: any) => route.fulfill({ json: { rows: [row()], total: 1, page: 0, size: 25, totalPages: 1 } }))
   await page.route(`**/cash-register/documents/${SALE.id}`, (route: any) => route.fulfill({ json: { row: row(), lines: [], related: [], movements: [] } }))
@@ -211,6 +212,85 @@ for (const [size, viewport] of [['desktop', { width: 1366, height: 850 }], ['pho
     await expect(page.getByTestId('receipt-twice')).toHaveCount(0)
     await wide(page)
     await shot(page, `by-hand-10-maybe-twice-${size}`)
+  })
+
+  test(`and the person who looked types its number: asked once more, then said beside the one by hand (#1617, ${size}, in Bulgarian)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    const s = await salePage(page, { state: 'printed', byHand: true, receiptNumber: '1234', mayHavePrinted: { at: '2026-12-23T08:06:00.000Z' } }, body => body.confirmNumber
+      ? { json: { document: {} }, fiscal: { state: 'printed', byHand: true, receiptNumber: '1234', alsoPrinted: { receiptNumber: '1233', at: '2026-12-23T08:06:00.000Z' } } }
+      : { status: 422, json: { code: 'receipt_number_taken', document: 'CS-2026-00009', message: 'taken' } })
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    await expect(page.getByTestId('own-receipt-printed')).toHaveText('Излязъл е', { timeout: 15000 })
+    await expect(page.getByTestId('own-receipt-none')).toHaveText('Няма такъв бон')
+    await wide(page)
+    await shot(page, `own-1-asks-${size}`)
+    await page.getByTestId('own-receipt-printed').click()
+    await expect(page.getByTestId('receipt-settle-confirm')).toBeDisabled()
+    await input(page, 'receipt-settle-number').fill('1233')
+    await shot(page, `own-2-number-${size}`)
+    await page.getByTestId('receipt-settle-confirm').click()
+    await expect(page.getByTestId('receipt-number-question')).toContainText('CS-2026-00009')
+    await page.getByTestId('receipt-settle-confirm').click()
+    await expect(page.getByTestId('receipt-twice')).toContainText('Отпечатан ръчно: 1234. Отпечатан все пак и от LGR: 1233.')
+    await expect(page.getByTestId('receipt-maybe-twice')).toHaveCount(0)
+    expect(s.sent).toEqual([{ printed: true, ownReceipt: true, receiptNumber: '1233' }, { printed: true, ownReceipt: true, receiptNumber: '1233', confirmNumber: true }])
+    await shot(page, `own-3-said-${size}`)
+  })
+
+  test(`and says that there is none, of a sale settled as not printed: the page asks no more (#1617, ${size}, in Bulgarian)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    let pressed = 0
+    const s = await salePage(page, { state: 'failed', failedReceipt: true, mayHavePrinted: { receiptNumber: '1233', at: '2026-12-23T08:06:00.000Z' } }, () => ++pressed === 1
+      ? { status: 409, json: { code: 'receipt_open_on_device', message: 'open' } } : { json: { document: {} }, fiscal: { state: 'failed', failedReceipt: true } })
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    await page.getByTestId('own-receipt-none').click({ timeout: 15000 })
+    await expect(page.getByTestId('receipt-settle-number')).toHaveCount(0)
+    await shot(page, `own-4-none-${size}`)
+    await page.getByTestId('receipt-settle-confirm').click()
+    // Refused: the question stands.
+    await expect(page.getByTestId('receipt-maybe-twice')).toBeVisible()
+    await page.getByTestId('own-receipt-none').click()
+    await page.getByTestId('receipt-settle-confirm').click()
+    await expect(page.getByTestId('receipt-maybe-twice')).toHaveCount(0)
+    expect(s.sent).toEqual([{ printed: false, ownReceipt: true }, { printed: false, ownReceipt: true }])
+  })
+
+  test(`it did come out, of a sale settled as not printed: a person reverses it, for its storno prints nothing (#1617, ${size}, in Bulgarian)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    await salePage(page, { state: 'failed', failedReceipt: true, alsoPrinted: { receiptNumber: '1233', at: '2026-12-23T08:06:00.000Z' } }, () => ({ json: {} }))
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    await expect(page.getByTestId('receipt-twice')).toContainText('все пак е излязъл (номерът му: 1233)', { timeout: 15000 })
+    // "LGR did not print it" is not said beside it, and one printed by hand can still be.
+    await expect(page.getByTestId('receipt-failed')).toHaveCount(0)
+    await expect(page.getByTestId('receipt-by-hand')).toHaveCount(1)
+    await wide(page)
+    await shot(page, `own-5-after-all-${size}`)
+  })
+
+  test(`a voided storno whose goods were taken back says so, on its page and in the list (#1617, ${size}, in Bulgarian)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    await salePage(page, { state: 'failed' }, () => ({ json: {} }), 'storno', { status: 'voided', stock: 'takenBack' })
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    await expect(page.getByText('Връщането е отменено')).toBeVisible({ timeout: 15000 })
+    await wide(page)
+    await shot(page, `stock-1-page-${size}`)
+    if (size === 'phone') return // The list's columns are cards there.
+    await page.goto('/invoicing/cash-sales')
+    await page.getByRole('button', { name: 'Колони', exact: true }).first().click()
+    const picker = page.getByRole('dialog').filter({ has: page.getByTestId('column-picker-close') })
+    await picker.locator('.v-list-item').filter({ hasText: /^Наличност$/ }).getByRole('checkbox').check()
+    await closeColumnPicker(picker)
+    await expect(page.getByRole('cell', { name: 'Връщането е отменено' })).toBeVisible()
+    await wide(page)
+    await shot(page, `stock-2-list-${size}`)
   })
 
   test(`a storno only the device's counter called printed: a person looks, and says either (${size}, in Bulgarian)`, async ({ page }) => {

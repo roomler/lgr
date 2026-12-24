@@ -716,11 +716,11 @@ function reachedDeviceOrDrawer(doc: any): boolean {
  * Remove a sale that failed before it reached the device or the drawer, and the transfers it asked for that it
  * never confirmed (#454): they are its own (`register.transfersToConfirm`), and nothing will confirm them now. One
  * it did confirm is a real movement and stays. ⚠ Only as this run read it: one another run prints, or finished, is no failure of this one (#1608).
- * Nor is one another run numbered since, or one with a УНП: that one stays as it is, for its retry or its session's close (#1617). ⚠ A
+ * Nor is one another run numbered since, or one with a УНП, whoever drew it: that one stays as it is, for its retry or its session's close (#1617). ⚠ A
  * sale this run numbered before its turn does go, and leaves a gap of one in CS (accepted, #1349).
  */
 export async function rollBack(doc: any): Promise<void> {
-  const gone = doc.register?.unp ? { deletedCount: 0 } : await Invoice.deleteOne({ _id: doc._id, orgId: doc.orgId, ...noFurther(doc) }).exec()
+  const gone = await Invoice.deleteOne({ _id: doc._id, orgId: doc.orgId, ...noFurther(doc), 'register.unp': { $in: [null, ''] } }).exec()
   if (!gone.deletedCount && await Invoice.exists({ _id: doc._id, orgId: doc.orgId }).exec()) throw new RegisterRefusal(409, { ...STILL_AT_WORK })
   await discardPendingTransfers(String(doc.orgId), doc.register?.transfersToConfirm)
 }

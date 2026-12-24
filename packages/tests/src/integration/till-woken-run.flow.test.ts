@@ -477,8 +477,10 @@ describe('guards that stayed green when they were taken out (#1608)', () => {
       await endFailed(before, 'the session closed')
       await same(doc._id, was)
     }
-    // As this run read it, it goes.
+    // As this run read it, it goes: not with a number of the sale (УНП) another run drew since (#1617).
     await set(doc._id, {}, { completedAt: 1, 'register.sessionTotalsApplied': 1 })
+    expect((await captureRejection(rollBack(before)) as any)?.body?.code).toBe('idempotency_in_progress')
+    await set(doc._id, {}, { 'register.unp': 1 })
     await rollBack(before)
     expect(await read(doc._id)).toBeNull()
   }, 60_000)

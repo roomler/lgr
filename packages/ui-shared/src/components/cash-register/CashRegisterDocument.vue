@@ -58,7 +58,7 @@
         </div>
       </v-alert>
       <!-- #1583: sent, and the printer did not print it: no printing later here, but a person may have printed it by hand. -->
-      <v-alert v-else-if="doc.row.fiscal.failedReceipt" type="warning" variant="tonal" class="mb-4" data-testid="receipt-failed">
+      <v-alert v-else-if="doc.row.fiscal.failedReceipt && !doc.row.fiscal.alsoPrinted" type="warning" variant="tonal" class="mb-4" data-testid="receipt-failed">
         {{ $t('cashRegister.byHand.failed') }}
         <div v-if="canSayByHand" class="mt-2">
           <v-btn size="small" variant="outlined" class="by-hand" data-testid="receipt-by-hand" @click="byHandOpen = true">{{ $t('cashRegister.byHand.button') }}</v-btn>
@@ -67,6 +67,10 @@
       <!-- #1608: LGR's own came out after all, beside one by hand or a sale settled as not printed (#1617). A person reverses it on the device: nothing here does. -->
       <v-alert v-if="doc.row.fiscal.alsoPrinted" type="error" variant="tonal" class="mb-4" data-testid="receipt-twice">
         {{ $t(doc.row.fiscal.byHand ? 'cashRegister.byHand.twice' : 'cashRegister.byHand.printedAfterAll', { byHand: doc.row.fiscal.receiptNumber || $t('cashRegister.byHand.twiceNoNumber'), lgr: doc.row.fiscal.alsoPrinted.receiptNumber || $t('cashRegister.byHand.twiceNoNumber') }) }}
+        <!-- In place of "LGR did not print it" above, which is no longer so. -->
+        <div v-if="canSayByHand" class="mt-2">
+          <v-btn size="small" variant="outlined" class="by-hand" data-testid="receipt-by-hand" @click="byHandOpen = true">{{ $t('cashRegister.byHand.button') }}</v-btn>
+        </div>
       </v-alert>
       <!-- #1608: and where only the device's counter says so, a person looks, and says it here (#1617). -->
       <v-alert v-else-if="doc.row.fiscal.mayHavePrinted" type="warning" variant="tonal" class="mb-4" data-testid="receipt-maybe-twice">

@@ -38,7 +38,8 @@ session carries). Tests:
   the sale, the back-office sale, the counter receipt and refund; `stornoDoor` for both storno routes), so a document is
   refused before it is written or claimed. ⚠ **Only the owed Z of the device the document prints on refuses it** (its
   `printer.deviceId`): asked of every device of the warehouse, a Z owed (or `unknown`) on D1 stopped the till on D2. A storno (keyed or keyless, `printingStorno`) and a receipt that print draw
-  their number, and a storno its УНП, in the turn after the owed Z (`numberInTurn`): one that gives way spends none.
+  their number, and a storno its УНП, in the turn after the owed Z (`numberInTurn`): one that gives way spends none, and one whose
+  number an earlier run drew stays under it, voided (#1617, `give-up.ts`).
   ⚠ **Only a sale can spend a CS number** (the till's sale, and a back-office sale joined to a session): it draws its
   number before its turn (its receipt needs it), so one that gives way to an owed Z met inside its turn (the device came
   back between the door and the turn) leaves a gap of one in CS, as a sale giving way to a close always has. Accepted
