@@ -3,6 +3,7 @@ import { config } from 'config'
 import { mongoose } from 'db/connection'
 import { FiscalDevice, FiscalPresence, type FiscalHolderKind, type IFiscalPresence } from 'db/models'
 import { homeScope } from 'db/home/home'
+import { moment, since as agoOf, type DeviceHeld, type Moment } from './hot-path-key.js'
 
 /**
  * FR-24.45–24.48: who holds a fiscal device, across every pod (`fiscal_presence`).
@@ -15,6 +16,28 @@ import { homeScope } from 'db/home/home'
 
 export const HEARTBEAT_MS = 5_000
 export const DEAD_MS = 20_000
+
+/** #1626: older than this, a row here may be another process's by now. Short of `DEAD_MS` by what one command and two machines' clocks take; two heartbeats may fail before it. */
+export const MAY_BE_TAKEN_MS = 15_000
+
+/**
+ * #1626: when this process last SENT a heartbeat of each row it holds that landed, a claim counted as one, so that a print need
+ * not read the database to know that its device is its own. `claimedAt`: the row's `connectedAt`.
+ */
+interface Beat { connId: string; kind: FiscalHolderKind; claimedAt: Date; at: Moment; gone?: boolean }
+const beats = new Map<string, Beat>()
+const beatKey = (key: PresenceKey) => `${key.orgId}:${key.deviceNumber}`
+function landed(key: PresenceKey, connId: string, at: Moment): void {
+  const beat = beats.get(beatKey(key))
+  if (beat?.connId === connId) beat.at = at
+}
+/** ⚠ A bridge that goes takes its line with it. A device the server opened over TCP still answers until it is closed, and that is after. */
+function letGo(key: PresenceKey, connId: string): void {
+  const beat = beats.get(beatKey(key))
+  if (beat?.connId !== connId) return
+  if (beat.kind === 'server') beat.gone = true
+  else beats.delete(beatKey(key))
+}
 
 /**
  * This process, as the rows name it: its host and its process id. ⚠ Not the hostname alone: two
@@ -102,6 +125,8 @@ export async function claimPresence(
   // ⚠ The unique index IS the rule: wait until it exists (Mongoose builds indexes in the background).
   await indexesReady()
   const now = new Date()
+  const at = moment()
+  const claimed = () => beats.set(beatKey(key), { connId: conn.connId, kind: holder.kind, claimedAt: now, at })
   const doc = {
     orgId: new mongoose.Types.ObjectId(key.orgId),
     deviceNumber: key.deviceNumber,
@@ -120,6 +145,7 @@ export async function claimPresence(
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       await FiscalPresence.create(doc)
+      claimed()
       return { ok: true, previous: null }
     } catch (e: any) {
       if (e?.code !== 11000) throw e
@@ -130,7 +156,10 @@ export async function claimPresence(
     if (isLive(row, now.getTime()) && !samePrincipal(row, holder) && !opts.takeover) return { ok: false, holder: row }
     // Replace only the row we read: if someone else replaced it meanwhile, read again.
     const replaced = await FiscalPresence.replaceOne({ _id: row._id, connId: row.connId }, doc).exec()
-    if (replaced.matchedCount === 1) return { ok: true, previous: row }
+    if (replaced.matchedCount === 1) {
+      claimed()
+      return { ok: true, previous: row }
+    }
   }
   const row = await FiscalPresence.findOne({ orgId: doc.orgId, deviceNumber: key.deviceNumber }).exec()
   return row ? { ok: false, holder: row } : { ok: true, previous: null }
@@ -146,13 +175,17 @@ export type LostReason = { connId: string; reason: 'taken_over' | 'released' | s
  */
 export async function heartbeatPresence(held: Array<PresenceKey & { connId: string }>): Promise<LostReason[]> {
   const now = new Date()
+  const at = moment()
   const lost: LostReason[] = []
   for (const h of held) {
     const res = await FiscalPresence.updateOne(
       { orgId: new mongoose.Types.ObjectId(h.orgId), deviceNumber: h.deviceNumber, connId: h.connId, evict: { $exists: false } },
       { $set: { heartbeatAt: now } },
     ).exec()
-    if (res.matchedCount === 1) continue
+    if (res.matchedCount === 1) { landed(h, h.connId, at); continue }
+    // Lost, and its line is only cut by whoever is told of it: a print has to hear of it first.
+    const beat = beats.get(beatKey(h))
+    if (beat?.connId === h.connId) beat.gone = true
     const row = await FiscalPresence.findOne({ orgId: new mongoose.Types.ObjectId(h.orgId), deviceNumber: h.deviceNumber }).lean().exec()
     if (row && row.connId === h.connId && row.evict) lost.push({ connId: h.connId, reason: row.evict.reason })
     else if (row) lost.push({ connId: h.connId, reason: 'taken_over', by: row.label })
@@ -161,8 +194,51 @@ export async function heartbeatPresence(held: Array<PresenceKey & { connId: stri
   return lost
 }
 
+/**
+ * #1617: whether nobody but this process has held the device since `since`: its row names this process and is no younger. A
+ * row it lost and claimed back is a new one (`connectedAt`), and what was printed in between is anybody's. ⚠ One write, and it
+ * is a heartbeat: a process that stood still has a row the next to ask for the device may take, and from here on not before
+ * `DEAD_MS`.
+ *
+ * ⚠ This process by its name, never `isOurs`: on a master that is true of every row. While a standby takes over (FR-20 B52) two
+ * APIs serve there, a till that reconnects gives its row to the new one at once, and a run of the old one that stood still would
+ * have taken the new one's device for its own. Nor does a run of the new one need an old row: it prints on what it claimed itself.
+ */
+export async function heldAllAlong(key: PresenceKey, since: Date): Promise<boolean> {
+  const at = moment()
+  const mine = await FiscalPresence.findOneAndUpdate(
+    { orgId: new mongoose.Types.ObjectId(key.orgId), deviceNumber: key.deviceNumber, podId: POD_ID, connectedAt: { $lte: since }, evict: { $exists: false } },
+    { $set: { heartbeatAt: new Date() } },
+  ).lean().exec()
+  if (mine) landed(key, mine.connId, at)
+  return !!mine
+}
+
+/**
+ * #1626: the device as the run in its turn now holds it, by the connection it prints on. `from()`: since when nobody else may
+ * have had it. Late where the last heartbeat is old, where this very connection lost its row, claimed back since or not,
+ * and where the server let go of a device of its own under the print (a stop that waits no longer).
+ *
+ * ⚠ Never late: a device this process has no row on, for there is nothing to grow old, and one whose connection is another by
+ * now (its page came back, it was let go), for a print keeps the printer it began on, and its commands go nowhere any more.
+ * Every device a till prints on has a row: a bridge claims before its printer is registered, and the server before it opens a TCP
+ * one. One that another process holds is printed on there (`fiscal-route.ts`).
+ */
+export function watchDevice(key: PresenceKey, from: () => Date): DeviceHeld {
+  const connId = beats.get(beatKey(key))?.connId
+  const mine = () => { const beat = beats.get(beatKey(key)); return beat?.connId === connId ? beat : undefined }
+  return {
+    late() {
+      const beat = mine()
+      return !!beat && (!!beat.gone || beat.claimedAt > from() || agoOf(beat.at) > MAY_BE_TAKEN_MS)
+    },
+    alone: async () => !mine()?.gone && await heldAllAlong(key, from()),
+  }
+}
+
 /** Let go of a device, only while the row is still this connection's. */
 export async function releasePresence(key: PresenceKey, connId: string): Promise<boolean> {
+  letGo(key, connId)
   const res = await FiscalPresence.deleteOne({ orgId: new mongoose.Types.ObjectId(key.orgId), deviceNumber: key.deviceNumber, connId }).exec()
   return res.deletedCount === 1
 }

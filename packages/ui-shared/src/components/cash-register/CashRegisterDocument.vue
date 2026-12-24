@@ -82,6 +82,17 @@
         </div>
         <div v-else class="mt-2 text-caption">{{ $t('cashRegister.receipt.settleWho') }}</div>
       </v-alert>
+      <!-- #1617: a receipt of this document came out that it does not stand printed with. A person looks at the paper. -->
+      <v-alert v-if="doc.row.fiscal.cameOut" type="error" variant="tonal" class="mb-4" data-testid="receipt-came-out">
+        {{ $t(doc.row.status === 'voided' ? 'cashRegister.receipt.cameOutVoided' : 'cashRegister.receipt.cameOut', { number: doc.row.fiscal.receiptNumber || $t('cashRegister.byHand.twiceNoNumber'), lgr: doc.row.fiscal.cameOut.receiptNumber || $t('cashRegister.byHand.twiceNoNumber') }) }}
+        <!-- Only where the door takes a number: of one LGR printed itself, and of a storno, it takes none. -->
+        <template v-if="canCorrectNumber">{{ $t('cashRegister.receipt.cameOutCorrect') }}</template>
+      </v-alert>
+      <!-- #1617: it printed, and LGR could not read its number. -->
+      <v-alert v-if="doc.row.fiscal.numberUnread" type="warning" variant="tonal" class="mb-4" data-testid="receipt-number-unread">
+        {{ $t('cashRegister.receipt.numberUnread') }}
+        <template v-if="canCorrectNumber">{{ $t('cashRegister.receipt.numberUnreadAdd') }}</template>
+      </v-alert>
       <ByHandDialog
         v-if="doc.row.fiscal.failedReceipt || doc.row.fiscal.byHand || doc.row.fiscal.momentTyped"
         v-model="byHandOpen"

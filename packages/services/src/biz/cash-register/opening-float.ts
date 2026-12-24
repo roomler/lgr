@@ -1,6 +1,8 @@
 import { POSSession } from 'db/models'
 import { logger } from '../../logger/logger.js'
 import { createAuditEntry } from '../audit-log.service.js'
+import { heldAllAlong } from '../fiscal-presence.service.js'
+import { leaseClock } from '../hot-path-key.js'
 import type { RegisterPrinter } from './printer.js'
 
 /**
@@ -38,6 +40,14 @@ import type { RegisterPrinter } from './printer.js'
 export type FloatPrinter = Pick<RegisterPrinter, 'deviceNumber' | 'readServiceCash' | 'moveServiceCash'>
 
 const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100
+
+/**
+ * #1617: how long after the read of `ServIn` the amount may still go out. A process that stood still longer sends nothing: the
+ * amount stays owed, and another may have registered it. Unless the attempt it wrote still stands and nobody else has had the
+ * device since that read: then what it read is still so. ⚠ Shorter than what lets another process take the device
+ * (`DEAD_MS`), for this holds no lease; too short only leaves it to the next turn.
+ */
+const SEND_WITHIN_MS = 15_000
 
 /** The device said it did not run the command, or the driver never sent it. */
 const neverRan = (e: any) => e?.kind === 'rejected' || e?.kind === 'input'
@@ -82,6 +92,9 @@ export async function registerOpeningFloat(printer: FloatPrinter, sessionId: unk
     const { deviceNumber } = printer
     const float = session.deviceFloat
     const amount = round2(session.openingBalance)
+    const readAt = new Date()
+    const clock = leaseClock(async () => !!await POSSession.exists({ _id: session._id, 'deviceFloat.state': 'pending', 'deviceFloat.deviceNumber': deviceNumber, 'deviceFloat.serviceInBefore': serviceIn }).exec()
+      && await heldAllAlong({ orgId: String(session.orgId), deviceNumber }, readAt), SEND_WITHIN_MS)
     const { serviceIn } = await printer.readServiceCash()
     const sentHere = float.deviceNumber === deviceNumber && typeof float.serviceInBefore === 'number'
     if (sentHere && serviceIn >= round2(float.serviceInBefore + amount)) {
@@ -89,10 +102,15 @@ export async function registerOpeningFloat(printer: FloatPrinter, sessionId: unk
       return await settled(session, deviceNumber)
     }
 
-    await POSSession.updateOne({ _id: session._id }, { $set: { 'deviceFloat.deviceNumber': deviceNumber, 'deviceFloat.serviceInBefore': serviceIn } }).exec()
+    // ⚠ Only over the attempt it read: another's record is what proves that one's slip (#1617).
+    const begun = await POSSession.updateOne(
+      { _id: session._id, 'deviceFloat.state': 'pending', 'deviceFloat.deviceNumber': float.deviceNumber ?? null, 'deviceFloat.serviceInBefore': float.serviceInBefore ?? null },
+      { $set: { 'deviceFloat.deviceNumber': deviceNumber, 'deviceFloat.serviceInBefore': serviceIn } },
+    ).exec()
+    if (!begun.matchedCount) return
     let accepted: boolean
     try {
-      ({ accepted } = await printer.moveServiceCash(amount))
+      ({ accepted } = await printer.moveServiceCash(amount, clock))
     } catch (e: any) {
       if (!neverRan(e)) throw e
       logger.warn({ sessionId: String(session._id), deviceNumber, error: e?.message }, 'Opening float not taken by the device: it stays owed')

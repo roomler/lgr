@@ -1434,7 +1434,7 @@ nothing was ever sent of, and its storno waited for a person to look at a device
 - ⚠ **One run prints a document: the one whose write of `attemptedAt` lands** (#1553, `unsent-sale.ts#beginPrint`): only while
   it is `pending` with the attempt that run read; null means send nothing. A new path that prints begins with it. A run that
   lost its lease writes neither `failed` nor a УНП over `printed` (`setRegister`, `notOverPrinted`).
-- ⚠ **A later print holds a lease on a finished sale** (`print-later.ts#holdPrint`): while it lives no second print claims the
+- ⚠ **A later print holds a lease on a finished sale** (`hot-path-key.ts#holdLease`): while it lives no second print claims the
   sale, and a storno is refused (409 `sale_receipt_printing`). Lapsed with no `attemptedAt`, the close, the storno and
   the refund door end the sale `failed` (`endUnsentPrints`); with `attemptedAt` it is a person's, and nothing ends it.
 - ⚠ **A storno claims its sale only in the print state it was decided from** (`asItWasRead`), and one that lost to a print stops
@@ -1550,8 +1550,8 @@ simulated device: 38 of the 87 cases of the first list were wrong before.
 - A storno settled after its session closed is on its own record and in no session's total: a closed session is never changed.
 - An older version's storno settled as not printed had brought its goods back: its return is reversed (`storno-goods.ts`). Sold since,
   they cannot be, and the storno says so (`register.stockError`).
-- Left as it is: when nobody touched a document while its run stood still, it takes the counter's word, another till's too. A turn is
-  one process's.
+- Left as it was then, until #1617 (below): when nobody touched a document while its run stood still, it took the counter's word, another
+  till's too. A turn is one process's.
 - Tests: `integration/till-woken-run.flow.test.ts` (what a run may say when it wakes) and `integration/till-two-processes.flow.test.ts` (`helpers/second-till.ts` starts the second process and stops it at a named
   place), and two of #1592's guards that had none, in `integration/print-taken-by-another.flow.test.ts`.
 
@@ -1589,3 +1589,48 @@ storno gave its sale back before it was ended; and one that gave way was removed
 - A voided storno of an older version whose goods were taken back shows so in the list and on its page (`stock: takenBack`), and
   not as moved. Goods that could not be taken back stay an error until somebody takes them back.
 - Tests: `integration/storno-gives-way.flow.test.ts` (two processes), `integration/own-receipt.flow.test.ts`, `e2e/tests/printed-by-hand.spec.ts`.
+
+### A run that stands still after its own attempt (2026-12-24, #1617)
+
+What #1608 left: a run that stopped after `beginPrint` woke and went on printing. One that had sent nothing yet printed a second
+receipt of a document another run had printed since; one between two lines put its goods on the receipt another till had open,
+and both sales got one number; the opening amount went out twice. 32 of the 36 cases of the first list were wrong before.
+
+- ⚠ **A run that stood still, and may have lost what it holds, sends the printer nothing more** (#1617, #1626, `device-turn.ts#assertNotStoodStill`,
+  `hot-path-key.ts#leaseClock`): looked at by both clocks of the process where a frame leaves a driver, repeats and reads included. Its lease
+  is late after 100 s of 120, its device 15 s after the last heartbeat that landed (`fiscal-presence.service.ts#watchDevice`, kept in
+  memory). Late is not lost: the database is asked once, and only then, whether both are its own still: the document by its attempt and a
+  lease this run wrote, the device by its row (`cash-register/held.ts`, `heldAllAlong`). Yes: it goes on. No: it stays late, and its device is not marked in error.
+  ⚠ No answer about the lease is a no. No answer about the device alone is none, within 3 s: a database away for a minute cuts no receipt.
+  A new driver takes the look (`unit/print-look.test.ts`), awaited, with nothing awaited after it; a new way to print on a lease runs
+  `asOneRun` and hands its `held` to `printer.operation`. ⚠ `heldAllAlong` asks for this process, never `isOurs`, which is true of every row on a master.
+- ⚠ **What it left on the device is closed only where nobody else has had the device** (#1617, `stood-still.ts#judgeLeft`,
+  `heldAllAlong`: the presence row names this process and is older than the attempt). Eltrade then voids it. Otherwise it only
+  reads: what had no payment sent is `failed`, what had is `unknown` unless the counter stands and nothing is open. Datecs and Tremol cannot void,
+  and what they close is a real receipt, so there a person looks, always.
+- ⚠ **A number is never written over another run's** (#1617, `record-printed.ts#besideIt`, `register.fiscal.alsoPrinted`, `receipt_came_out` on
+  the trail): nor over a document given up, nor over what a person typed. It stands beside, the page says so, and a person decides.
+- ⚠ **A receipt that ended and whose number was not read says so** (#1617, `stood-still.ts#numberLeft`, `in-doubt.ts#numberUnread`): read
+  after a stall only where the device was its own all along and the counter moved by one. Otherwise a person looks at the slip.
+- ⚠ **The opening float goes out within 15 s of the read that proves it** (#1617, `opening-float.ts#SEND_WITHIN_MS`), or its attempt and its
+  device are asked about as above, and with no yes it stays owed. Its own limit: it holds no lease, and its open waits for no device.
+- What a clock that jumps does: a PC that slept reads as late, by the wall clock everywhere and by the steady one on Windows too. A wall
+  clock set forward reads as late, is asked about, and the receipt prints. Set back, it hides nothing, for the steady clock goes on.
+  Not seen: a virtual machine paused with both its clocks, until its clock is set right.
+- Why late asks (the first review of #1625): a database away for more than a minute under a long receipt, or a PC's clock set forward,
+  cut an ordinary receipt although nobody else had the device. Why both are asked: The document may still be this run's while another till
+  has printed on the device, and the device this process's all along while a person gave the document up. Still cut: a print whose database
+  is away when its lease is 100 s old, and is not back within the 30 s its driver waits.
+- A shorter stall (#1626): lgrai.app runs two API processes, and one may take a device 20 s after the other's last heartbeat
+  (`DEAD_MS`), long before a lease lapses. A yes is a heartbeat too, so nobody takes the device right after it. Never late by this: a
+  device with no row here (in production every printer has one: a page's, a Desktop's, the server's own over TCP), and one whose page
+  has come back on another connection, for that print's commands go nowhere. One held by the other process prints there.
+- What no look closes: the instant between the look and the write, and a frame already handed to a till's page or its Desktop. The
+  next command is refused, so such an open or line is left on the device and no second receipt is finished.
+- A sale that stood still stands with its money and no receipt, as one whose print failed. A storno and a payment are given back.
+- A run that stood still in its turn before its own attempt asks the device nothing either.
+- `datedAsItPrints` dates only its own attempt: a woken run dated a receipt another had printed.
+- SUPTO version 10: `register.fiscal.alsoPrinted`.
+- Tests: `unit/print-look.test.ts` (each driver, the clocks, the verdicts) and `integration/till-late-command.flow.test.ts` (two processes; the
+  one that stood still wakes with its steady clock 130 s on), and `integration/till-short-stall.flow.test.ts` (25 to 130 s, with another
+  till on the device meanwhile and with none, and a database that is away).

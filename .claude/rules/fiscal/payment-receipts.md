@@ -192,7 +192,7 @@ invoice still due until the courier pays).
   `holdInDoubt`): a print that threw judges the document `beginPrint` gave it, never the one it read before. Without it a run that
   woke late ended another run's print as `failed`, which a person may then print again. A write of the whole `fiscal` block
   asks for the state too, because `notOverPrinted` sees only its fields.
-- ⚠ **A later print holds a lease on a finished sale** (`print-later.ts#holdPrint`): while it lives no second print claims the
+- ⚠ **A later print holds a lease on a finished sale** (`hot-path-key.ts#holdLease`): while it lives no second print claims the
   sale, and a storno is refused (409 `sale_receipt_printing`). Lapsed with no `attemptedAt`, the close, the storno and
   the refund door end the sale `failed` (`endUnsentPrints`); with `attemptedAt` it is a person's, and nothing ends it.
 - ⚠ **A storno claims its sale only in the print state it was decided from** (`asItWasRead`), and one that lost to a print stops
@@ -249,6 +249,24 @@ invoice still due until the courier pays).
 - ⚠ **A sale with a УНП whose turn did not come tells its till why, on the code it keeps its basket on** (#1617, `unsent-sale.ts#keepDrawn`):
   `idempotency_in_progress` with `receipt_not_sent`, and the owed Z or `session_closing`, its lease let go. On `z_owed` or `session_closing`
   as the code, the till drops its key, and the next press sells the basket twice.
+- ⚠ **A run that stood still, and may have lost what it holds, sends the printer nothing more** (#1617, #1626, `device-turn.ts#assertNotStoodStill`,
+  `hot-path-key.ts#leaseClock`): looked at by both clocks of the process where a frame leaves a driver, repeats and reads included. Its lease
+  is late after 100 s of 120, its device 15 s after the last heartbeat that landed (`fiscal-presence.service.ts#watchDevice`, kept in
+  memory). Late is not lost: the database is asked once, and only then, whether both are its own still: the document by its attempt and a
+  lease this run wrote, the device by its row (`cash-register/held.ts`, `heldAllAlong`). Yes: it goes on. No: it stays late, and its device is not marked in error.
+  ⚠ No answer about the lease is a no. No answer about the device alone is none, within 3 s: a database away for a minute cuts no receipt.
+  A new driver takes the look (`unit/print-look.test.ts`), awaited, with nothing awaited after it; a new way to print on a lease runs
+  `asOneRun` and hands its `held` to `printer.operation`. ⚠ `heldAllAlong` asks for this process, never `isOurs`, which is true of every row on a master.
+- ⚠ **What it left on the device is closed only where nobody else has had the device** (#1617, `stood-still.ts#judgeLeft`,
+  `heldAllAlong`: the presence row names this process and is older than the attempt). Eltrade then voids it. Otherwise it only
+  reads: what had no payment sent is `failed`, what had is `unknown` unless the counter stands and nothing is open. Datecs and Tremol cannot void,
+  and what they close is a real receipt, so there a person looks, always.
+- ⚠ **A number is never written over another run's** (#1617, `record-printed.ts#besideIt`, `register.fiscal.alsoPrinted`, `receipt_came_out` on
+  the trail): nor over a document given up, nor over what a person typed. It stands beside, the page says so, and a person decides.
+- ⚠ **A receipt that ended and whose number was not read says so** (#1617, `stood-still.ts#numberLeft`, `in-doubt.ts#numberUnread`): read
+  after a stall only where the device was its own all along and the counter moved by one. Otherwise a person looks at the slip.
+- ⚠ **The opening float goes out within 15 s of the read that proves it** (#1617, `opening-float.ts#SEND_WITHIN_MS`), or its attempt and its
+  device are asked about as above, and with no yes it stays owed. Its own limit: it holds no lease, and its open waits for no device.
 
 - ⚠ **A request that died** (`finishInterruptedReceipt`, `finishInterruptedStorno`, which NEVER print). A lease lapsed is not a
   dead request by itself: `keepLease` renews it for as long as a print waits or runs. A dead receipt is

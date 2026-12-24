@@ -378,7 +378,7 @@
     "lgr/no-as-any": 1
   },
   "packages/services/src/biz/cash-register/register.service.ts": {
-    "lgr/catch-drops-error": 11,
+    "lgr/catch-drops-error": 8,
     "lgr/no-as-any": 2
   },
   "packages/services/src/biz/cash-register/settle.service.ts": {

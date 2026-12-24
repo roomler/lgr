@@ -28,6 +28,7 @@ import { paymentCode } from './types.js'
 import { logger } from 'services/logger'
 import { formatDeviceDate, formatDeviceDateTime, parseDeviceDateTime } from './zoned-time.js'
 import { stagedPrint } from './print-stage.js'
+import { assertNotStoodStill } from './device-turn.js'
 
 // Tremol protocol constants
 const STX = 0x02
@@ -388,6 +389,7 @@ class TremolTransport {
   async sendCommandRaw(cmd: number, data: string = ''): Promise<Buffer> {
     if (!this.socket) throw new Error('Not connected to Tremol device')
 
+    await assertNotStoodStill() // #1617
     this.seq = (this.seq + 1) % 0x7F
     const frame = buildTremolFrame(this.seq, cmd, data)
 
@@ -528,12 +530,12 @@ export class TremolFiscalPrinter implements IFiscalPrinter {
     payment: { type: FiscalPaymentType; amount: number },
   ): Promise<FiscalStornoResult> {
     return stagedPrint(async (reached) => {
-      reached('refused')
+      await reached('refused')
       // A payment this driver cannot print is refused before the storno receipt is opened.
       paymentCode(PAYMENT_CODE, payment.type, DRIVER)
       // This driver closes a sale before it can ask for its number, so a sale may have none to cite.
       if (!/^\d+$/.test(String(originalReceiptNumber ?? ''))) throw new Error('This sale has no fiscal receipt number on record, so its storno has nothing to cite. Nothing was sent to the device.')
-      reached('opening')
+      await reached('opening')
       // Command 30h with storno format:
       // OpNum;OpPass;ReceiptFormat;PrintVAT;StornoRcpPrintType;StornoReason;RelatedToRcpNum;RelatedToRcpDateTime;FMNum$UNP
       // The receipt it cites, as the device printed it: in Bulgarian time, never the pod's UTC.
@@ -542,15 +544,15 @@ export class TremolFiscalPrinter implements IFiscalPrinter {
 
       const stornoData = `1;0000;1;1;E;${reasonCode};${originalReceiptNumber};${dateTimeStr};$${unpNumber}`
       await this.transport.sendCommand(TREMOL_CMD.OPEN_FISCAL_RECEIPT, stornoData)
-      reached('lines')
+      await reached('lines')
 
       for (const line of lines) {
         await this.printSaleLine(line.name, -line.quantity, line.price, line.vatGroup, line.discount)
       }
 
-      reached('paying')
+      await reached('paying')
       await this.printPayment(payment.type, -payment.amount)
-      reached('closing')
+      await reached('closing')
       await this.transport.sendCommand(TREMOL_CMD.CLOSE_RECEIPT)
 
       let receiptNumber = 'unknown'

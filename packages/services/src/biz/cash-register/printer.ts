@@ -10,6 +10,7 @@
  * Import-pure: types only.
  */
 
+import type { Held } from '../hot-path-key.js'
 import type { AbandonOutcome } from './print-verdict.js'
 
 /** A cash-register document as the service hands it to the device: the `Invoice` row. */
@@ -65,6 +66,8 @@ export interface RegisterPrinter {
    * and `print-verdict.ts` takes it from there. R2's `payment_storno` gets this for nothing.
    */
   abandonReceipt(): Promise<AbandonOutcome | undefined>
+  /** Whether it can void an open receipt. One that cannot closes it, and that receipt is real. */
+  readonly voids?: boolean
   /** Close a text receipt left half-printed. Best effort. */
   abandonText(): Promise<void>
   /** The device answered: it is online. */
@@ -73,11 +76,20 @@ export interface RegisterPrinter {
   failed(): Promise<void>
   /** What its service cash adds up to since its last Z, where its driver can say (`opening-float.ts`). */
   readServiceCash?(): Promise<{ serviceIn: number }>
-  /** Service cash in. `accepted: false`: the device moved nothing. Throws when nobody knows. */
-  moveServiceCash?(amount: number): Promise<{ accepted: boolean }>
+  /** Service cash in. `accepted: false`: the device moved nothing. Throws when nobody knows. `held` as `operation` takes it. */
+  moveServiceCash?(amount: number, held: Held): Promise<{ accepted: boolean }>
   /**
    * One fiscal operation from the first command to the last, so a graceful stop cannot split it (FR-20.23).
    * `waitMs`: how long the device's turn is waited for before `device_busy`; its own default otherwise.
+   * `held` (#1617): what the run holds (`leaseClock`), asked before every command: once it is lost, each throws
+   * `RunStoodStillError` and nothing is sent.
    */
-  operation<T>(fn: () => Promise<T>, opts?: { waitMs?: number }): Promise<T>
+  operation<T>(fn: () => Promise<T>, opts?: { waitMs?: number; held?: Held }): Promise<T>
+  /** Whether it is lost in this operation: what is on the device now may be another run's. */
+  stoodStill?(): Promise<boolean>
+  /**
+   * What is left to do then, with commands going out again. `alone`: nobody but this process has had the device since `since`,
+   * so what is open on it is what this run opened. ⚠ Without it `run` reads the device and closes nothing.
+   */
+  afterStandingStill?<T>(since: Date, run: (alone: boolean) => Promise<T>): Promise<T>
 }

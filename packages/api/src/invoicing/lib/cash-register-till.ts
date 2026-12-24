@@ -22,7 +22,7 @@ import { saleNumberMissing } from 'services/biz/cash-register/by-hand'
 import { RECEIPT_DEVICE_AWAY, auditStoppedSettlement } from 'services/biz/cash-register/settle.service'
 import type { RegisterPrinter } from 'services/biz/cash-register/printer'
 import { clientKeyIs, takeLease } from 'services/biz/hot-path-key'
-import { isOurs, livePresence } from 'services/biz/fiscal-presence.service'
+import { heldAllAlong, isOurs, livePresence } from 'services/biz/fiscal-presence.service'
 import {
   RegisterRefusal, SESSION_CLOSING, claimForStorno, markStornoWritten, finishInterruptedStorno, finishSale, insertRegisterDocument, invoicedRefusal, newDocumentId, originOf, printedAsText, printedFiscally,
   releaseOrphanClaims, releaseStornoClaim, runStornoSteps, settleKeyedDocument, stornoClaimed, stornoDocument, stornoInDoubtRefusal, stornoRefusal,
@@ -38,7 +38,7 @@ import { fiscalCapabilities, lineNameMaxOf, unsupportedReason } from 'fiscal/cap
 import { receiptMode } from 'services/biz/cash-register/receipt-mode'
 import { mapTaxRateToVatGroup } from 'fiscal/vat-groups'
 import { fiscalOperation } from 'fiscal/in-flight'
-import { deviceTurn, inDeviceTurn } from 'fiscal/device-turn'
+import { deviceTurn, inDeviceTurn, lookingAnew, runStoodStill, whileHeld } from 'fiscal/device-turn'
 // FR-9.12: a Z a session's close owes its device goes first in each turn on it (installed on import).
 import { printOwedZOfDevice, readZEvidence, type ZEvidence } from './owed-z.js'
 import { printerForOperation } from 'fiscal/bridge-hold'
@@ -165,16 +165,16 @@ export function tillPrinter(orgId: string, fiscal: NonNullable<FiscalCtx>, user:
       const lines: any[] = linesOnDevice(doc, documentText(doc, fiscal.lineNameMax), { texts: fiscal.printsFiscalText })
       return stagedPrint(async (reached) => {
         await p.openFiscalReceipt(operatorCode, operatorName, doc.register?.unp)
-        reached('lines')
+        await reached('lines')
         for (const line of lines) {
           const taxRate = line.taxRate ?? 0
           await p.printSaleLine(line.description, line.quantity, fiscalUnitPrice(line.unitPrice, taxRate), mapTaxRateToVatGroup(taxRate), line.discount || undefined, taxRate, line.note)
         }
         // FR-23: the invoice a whole payment is for, under its lines. Only ever on a device that can.
         if (doc.register?.receiptText) await p.printFiscalText?.(doc.register.receiptText)
-        reached('paying')
+        await reached('paying')
         for (const payment of payments) await p.printPayment(payment.type, payment.amount)
-        reached('closing')
+        await reached('closing')
         const { fiscalReceiptNumber } = await p.closeFiscalReceipt()
         return fiscalReceiptNumber
       })
@@ -222,6 +222,7 @@ export function tillPrinter(orgId: string, fiscal: NonNullable<FiscalCtx>, user:
       )
       return result.fiscalReceiptNumber
     },
+    voids: !!p.cancelFiscalReceipt,
     async abandonReceipt() {
       if (p.cancelFiscalReceipt) return p.cancelFiscalReceipt()
       // Drivers without a cancel keep the old best-effort close. If it goes through, that receipt is
@@ -236,6 +237,8 @@ export function tillPrinter(orgId: string, fiscal: NonNullable<FiscalCtx>, user:
       await r.fiscalDevices.update(fiscal.deviceId, { lastCommunicationAt: new Date(), status: 'online' } as any)
     },
     async failed() {
+      // #1617: it was this run that stood still, and a device marked in error refuses every sale.
+      if (await runStoodStill()) return
       await r.fiscalDevices.update(fiscal.deviceId, { status: 'error' } as any)
     },
     // Counted from the moment it is asked for, so a graceful stop waits for one still in the queue.
@@ -249,8 +252,17 @@ export function tillPrinter(orgId: string, fiscal: NonNullable<FiscalCtx>, user:
         return fn()
       }, opts))
     },
+    stoodStill: runStoodStill,
+    async afterStandingStill(since, run) {
+      const stillOurs = () => heldAllAlong({ orgId, deviceNumber: fiscal.deviceNumber }, since)
+      const alone = await stillOurs().catch((e: any) => {
+        logger.warn({ deviceNumber: fiscal.deviceNumber, error: e?.message }, 'Who held the fiscal device meanwhile could not be read: nothing on it is closed')
+        return false
+      })
+      return lookingAnew(alone ? stillOurs : undefined, () => run(alone))
+    },
     readServiceCash: p.readServiceCash && (() => p.readServiceCash!()),
-    moveServiceCash: p.moveServiceCash && ((amount) => p.moveServiceCash!(amount)),
+    moveServiceCash: p.moveServiceCash && ((amount, held) => whileHeld(held, () => p.moveServiceCash!(amount))),
   }
 }
 
@@ -261,7 +273,7 @@ const FLOAT_TURN_WAIT_MS = 5_000
 const floatPrinterOf = (p: IFiscalPrinter, deviceNumber: string): FloatPrinter => ({
   deviceNumber,
   readServiceCash: p.readServiceCash && (() => p.readServiceCash!()),
-  moveServiceCash: p.moveServiceCash && ((amount) => p.moveServiceCash!(amount)),
+  moveServiceCash: p.moveServiceCash && ((amount, held) => whileHeld(held, () => p.moveServiceCash!(amount))),
 })
 
 /** Whether a session opening with `openingBalance` owes it to a device: one stands in its warehouse that can take it (#473). */

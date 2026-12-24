@@ -1,4 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { MAY_BE_TAKEN_MS } from 'services/biz/fiscal-presence.service'
+import { RunStoodStillError, leaseClock, type Held } from 'services/biz/hot-path-key'
 
 /**
  * One turn per fiscal device, in the process holding it.
@@ -215,6 +217,55 @@ export function setTurnOpener(fn: TurnOpener | null): void {
 const tails = new Map<string, Promise<unknown>>()
 const holding = new AsyncLocalStorage<ReadonlySet<string>>()
 
+/**
+ * #1617: what the run whose turn this is holds (`hot-path-key.ts#leaseClock`), and whether it stood still for longer than that lasts.
+ * A turn is this process's alone. One that stood still wakes in it, and by then another process may print on the device:
+ * its next line went on that till's receipt, and a receipt it had not opened yet was a second one for its sale.
+ */
+const looks = new AsyncLocalStorage<Held>()
+
+/** Whether this run stood still: from then on it sends the device nothing. False where nothing is held (a Z, a report, a status read). */
+export async function runStoodStill(): Promise<boolean> {
+  const held = looks.getStore()
+  return !!held?.late() && await held.stoodStill()
+}
+
+/**
+ * ⚠ The one look, and **every driver takes it where a frame leaves it**, right before it is written, a repeat of a frame and a
+ * read included (`unit/print-look.test.ts` holds each of them to it). It reads two clocks, and a database only where they say
+ * late (`leaseClock`), so it costs a sale nothing. ⚠ Awaited, and nothing awaited between it and the write. What it cannot see:
+ * a process that stops in the instant between this and the write, and a frame a till's page or its Desktop was already handed.
+ */
+export async function assertNotStoodStill(): Promise<void> {
+  if (await runStoodStill()) throw new RunStoodStillError()
+}
+
+/** Both of them. ⚠ Asking one takes time the other's clock counts, so both are looked at again until neither is late. */
+const both = (a: Held, b: Held): Held => {
+  const late = () => a.late() || b.late()
+  return {
+    late,
+    async stoodStill() {
+      while (late()) if (await a.stoodStill() || await b.stoodStill()) return true
+      return false
+    },
+  }
+}
+
+/** Runs `run` with `held` asked before each command, on top of what is asked already. */
+export function whileHeld<T>(held: Held, run: () => Promise<T>): Promise<T> {
+  const outer = looks.getStore()
+  return looks.run(outer ? both(outer, held) : held, run)
+}
+
+/**
+ * What a run that stood still still has to ask the device, to say what it left there: commands go out again, on a clock of their
+ * own. `stillOurs`, where it may close what is open: asked again before another process can have taken the device.
+ */
+export function lookingAnew<T>(stillOurs: (() => Promise<boolean>) | undefined, run: () => Promise<T>): Promise<T> {
+  return looks.run(stillOurs ? leaseClock(stillOurs, MAY_BE_TAKEN_MS) : leaseClock(), run)
+}
+
 /** Whether this async context holds the device's turn. (#869: only an operation that does not is an outermost one.) */
 export function inDeviceTurn(deviceId: string): boolean {
   return !!holding.getStore()?.has(deviceId)
@@ -236,9 +287,13 @@ export function deviceTurnTaken(deviceId: string): boolean {
  * fiscal-server-holds.ts`). It queues with every other turn, so an open and a close of one device never interleave, and
  * neither lands inside a document; and it is refused by nothing a print is refused by (a till's update, #1287) and runs
  * no opener (an owed Z, #1349), which would print.
+ *
+ * `held` (#1617): what is asked before each command `run` sends. Not of the opener's, which is no document of this run's.
  */
-export async function deviceTurn<T>(deviceId: string, run: (opened?: unknown) => Promise<T>, opts: { waitMs?: number; noOpener?: boolean; printsNothing?: boolean } = {}): Promise<T> {
-  if (inDeviceTurn(deviceId)) return run()
+export async function deviceTurn<T>(deviceId: string, run: (opened?: unknown) => Promise<T>, opts: { waitMs?: number; noOpener?: boolean; printsNothing?: boolean; held?: Held } = {}): Promise<T> {
+  const { held } = opts
+  const work = held ? (opened?: unknown) => whileHeld(held, () => run(opened)) : run
+  if (inDeviceTurn(deviceId)) return work()
   // #1287: a part of a yes given here refuses before the turn is even queued, so a yes and a turn never cross.
   if (!opts.printsNothing && yesPartHolds(deviceId)) throw new DeviceUpdatingError(deviceId)
 
@@ -262,7 +317,7 @@ export async function deviceTurn<T>(deviceId: string, run: (opened?: unknown) =>
       if (!opts.printsNothing && refusal && await refusedNow(refusal, deviceId)) throw new DeviceUpdatingError(deviceId)
       // `noOpener`: the turn IS the opener's work, run by its own caller (`owed-z.ts#printOwedZ`).
       const opened = opener && !opts.noOpener && !opts.printsNothing ? await opener(deviceId) : undefined
-      return run(opened)
+      return work(opened)
     })
   } finally {
     clearTimeout(timer)

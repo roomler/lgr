@@ -1,6 +1,7 @@
 import { Invoice } from 'db/models'
 import { isPendingNumber } from './pending-number.js'
 import { orgTimeZone, yearOfDay } from '../org-day.js'
+import { sameAttempt } from './unsent-sale.js'
 
 /** The money of a document on the device: a payment's receipt, or a refund's storno (FR-23). */
 export const isMoneyDocument = (doc: any) => doc?.type === 'payment_receipt' || doc?.type === 'payment_storno'
@@ -26,11 +27,14 @@ export function numberDayOf(doc: any, at: Date): Date {
  * keyed last night and retried this morning is dated this morning; one numbered at 23:59:59 on 31 December and printed
  * at 00:00:03, or retried on 1 January, keeps 31 December's moment, as its 2026 number does. The receipt's own time
  * (`fiscal.printedAt`, the device's clock) is untouched.
+ *
+ * ⚠ #1617: `doc` as `beginPrint` wrote it, and only while that attempt stands: a run that stood still here dated a receipt
+ * another run had printed since.
  */
 export async function datedAsItPrints(doc: any, now: Date = new Date()): Promise<void> {
   if (!isMoneyDocument(doc)) return
   const at = await printDateOf(doc, now)
-  await Invoice.updateOne({ _id: doc._id, orgId: doc.orgId }, { $set: { issueDate: at, dueDate: at, paidAt: at, 'payments.0.date': at } }).exec()
+  await Invoice.updateOne({ _id: doc._id, orgId: doc.orgId, ...sameAttempt(doc) }, { $set: { issueDate: at, dueDate: at, paidAt: at, 'payments.0.date': at } }).exec()
 }
 
 /**

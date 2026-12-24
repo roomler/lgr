@@ -76,6 +76,16 @@ export function provedNotPrinted(p: Pick<FailedPrint, 'before' | 'now' | 'open'>
   return p.before !== undefined && p.before !== null && p.now === p.before && p.open === false
 }
 
+/**
+ * #1617: the same of a run that stood still past its lease, on a device others may have used since (`abandoned` is nothing: it
+ * closed nothing). No counter that moved says anything here. Before its money a receipt is on no paper, where every other
+ * document voids what it finds open (`voids`); a device that cannot void may have had it closed for it.
+ */
+export function verdictAfterStandingStill(p: FailedPrint, voids: boolean): PrintVerdict {
+  if (p.stage === 'refused' || p.stage === 'opening' || (p.stage === 'lines' && voids)) return 'failed'
+  return provedNotPrinted(p) ? 'failed' : 'unknown'
+}
+
 export function verdictOfFailedPrint(p: FailedPrint): PrintVerdict {
   if (p.abandoned === 'voided') return 'failed'
   const counted = p.before !== undefined && p.before !== null && p.now !== undefined

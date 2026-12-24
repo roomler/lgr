@@ -25,6 +25,7 @@ import { paymentCode } from './types.js'
 import { buildFrame, formatDatecsDate, formatDatecsDateTime, parseDatecsDateTime, parseResponse, CMD } from './datecs.js'
 import { logger } from 'services/logger'
 import { stagedPrint } from './print-stage.js'
+import { assertNotStoodStill } from './device-turn.js'
 
 /** No cash on delivery: it is refused, never printed as cash. */
 const PAYMENT_CODE: Partial<Record<FiscalPaymentType, string>> = {
@@ -63,6 +64,7 @@ export class WebSocketFiscalPrinter implements IFiscalPrinter {
   }
 
   private async send(cmd: number, data: string = ''): Promise<string> {
+    await assertNotStoodStill() // #1617
     const frame = buildFrame(this.nextSeq(), cmd, data)
     const responseBuffer = await this.sendCommand(frame)
     const response = parseResponse(responseBuffer)
@@ -145,26 +147,26 @@ export class WebSocketFiscalPrinter implements IFiscalPrinter {
     payment: { type: FiscalPaymentType; amount: number },
   ): Promise<FiscalStornoResult> {
     return stagedPrint(async (reached) => {
-      reached('refused')
+      await reached('refused')
       // A payment this driver cannot print is refused before the storno receipt is opened.
       paymentCode(PAYMENT_CODE, payment.type, DRIVER)
       // Nor is one with no number to cite: "undefined" or "unknown" was sent to the device as it stood.
       if (!/^\d+$/.test(String(originalReceiptNumber ?? ''))) throw new Error('This sale has no fiscal receipt number on record, so its storno has nothing to cite. Nothing was sent to the device.')
-      reached('opening')
+      await reached('opening')
       // The day of the receipt it cites, in Bulgarian time.
       const dateStr = formatDatecsDate(originalDate)
       const reasonCode = STORNO_REASON_CODE[reason]
 
       await this.send(CMD.OPEN_STORNO, `${operatorCode}\t${operatorCode}\t${unpNumber}\t${reasonCode}\t${originalReceiptNumber}\t${dateStr}\t${originalUNP}`)
-      reached('lines')
+      await reached('lines')
 
       for (const line of lines) {
         await this.printSaleLine(line.name, -line.quantity, line.price, line.vatGroup, line.discount)
       }
 
-      reached('paying')
+      await reached('paying')
       await this.printPayment(payment.type, -payment.amount)
-      reached('closing')
+      await reached('closing')
       const data = await this.send(CMD.CLOSE_RECEIPT)
       const parts = data.split(',')
 
