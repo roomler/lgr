@@ -186,8 +186,12 @@ mod tests {
         let mut before = none();
         before.known_from(file.clone());
         assert!(before.gone.is_empty(), "none is kept yet");
+        // Each is written as it is said: the power may go right after it.
+        let kept = || std::fs::read_to_string(&file).unwrap();
         before.is_gone(N[0]);
+        assert_eq!(kept(), N[0]);
         before.runs_long(N[1]);
+        assert_eq!(kept(), format!("{}\n{}", N[0], N[1]));
         // One that ran long and was let go with nothing known of its end: never said.
         before.runs_long(N[2]);
         before.is_not_said(N[2]);
@@ -199,10 +203,14 @@ mod tests {
         next.known_from(file.clone());
         assert_eq!((next.gone.clone(), next.runs_long.clone()), (vec![N[0].to_string(), N[1].into()], vec![N[3].to_string()]));
         // And nothing that is no name is said to an API.
-        std::fs::write(&file, format!("{} x,y\n{}\0", N[0], N[1])).unwrap();
+        std::fs::write(&file, format!("{} x,y\n{}\0\n{}\n{}", N[0], N[1], "x".repeat(32), &N[2][..25])).unwrap();
         let mut torn = none();
         torn.known_from(file);
         assert_eq!(torn.gone, [N[0]]);
+        // One that ran long and ended is gone, and runs no more.
+        torn.runs_long(N[3]);
+        torn.is_gone(N[3]);
+        assert_eq!((torn.gone.last().map(String::as_str), torn.runs_long.len()), (Some(N[3]), 0));
     }
 
     /// The guard of a crash loop, for a job that takes the machine down: only one that has run for that long is kept.

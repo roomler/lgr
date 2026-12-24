@@ -12,7 +12,8 @@ import {
   SERVER_HOLDER_WAIT_MS, heartbeatServerHolds, markServerHeldLost, releaseAllServerDevices, reopenServerHeld,
 } from '../../../api/src/websocket/fiscal-server-holds'
 import { FISCAL_STOP_WAIT_MS } from '../../../api/src/front/graceful-stop'
-import { DEAD_MS } from 'services/biz/fiscal-presence.service'
+import { openTurn } from '../../../api/src/invoicing/lib/owed-z'
+import { DEAD_MS, holderIsGone } from 'services/biz/fiscal-presence.service'
 import { getRepos } from 'services/context'
 import { deviceTurn, deviceTurnTaken, setTurnOpener, setTurnRefusal } from 'fiscal/device-turn'
 import * as deviceService from 'fiscal/fiscal-device.service'
@@ -356,6 +357,16 @@ describe('FR-20.127: a holder that is known to be gone', () => {
     expect(Date.now() - at).toBeLessThan(5_000)
   }, 30_000)
 
+  test('gone only by the word that no process has that number: one of another user is not', () => {
+    let code = 'EPERM'
+    const kill = spyOn(process, 'kill').mockImplementation(() => { throw Object.assign(new Error(code), { code }) })
+    try {
+      expect(holderIsGone({ podId: `${hostname()}#4` })).toBe(false)
+      code = 'ESRCH'
+      expect(holderIsGone({ podId: `${hostname()}#4` })).toBe(true)
+    } finally { kill.mockRestore() }
+  })
+
   test('a bridge\'s row is waited for all the same: the till may come back with it', async () => {
     const { orgId, warehouseId } = await shop()
     const id = await device(orgId, warehouseId, { serverHeldAt: new Date() })
@@ -523,7 +534,8 @@ describe('#1448: the turn of an open or a close prints nothing', () => {
       expect((await reopenServerHeld({ waitMs: 500, pollMs: 100 })).map(o => o.outcome)).toEqual(['opened'])
     } finally {
       setTurnRefusal(null)
-      setTurnOpener(null)
+      // The one the routes installed, never null: the files after this one in the process sell and close with it.
+      setTurnOpener(openTurn)
     }
     expect(isDeviceConnected(held)).toBe(true)
     expect(opened).toBe(0)

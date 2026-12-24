@@ -988,6 +988,7 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
             ("2.0.0", "oldestSupervisor", "null", "runs under a supervisor of none it names"),
             ("1.0.0", "oldestApi", "\"2.0.1\"", "starts an API of 2.0.1 at the oldest, and that one is 2.0.0"),
             ("1.0.0", "oldestApi", "\"newest\"", "starts an API of newest"),
+            ("1.0.0", "oldestApi", "null", "starts an API of none it names"),
         ] {
             let plan = shop.plan("stands by", StepsFor::Window(s(60)));
             let file = shop.dir.path().join(home).join("HOME.json");

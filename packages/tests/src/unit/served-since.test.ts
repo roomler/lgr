@@ -22,6 +22,11 @@ describe('the grace for the bridges', () => {
     startAs({ [API_MODE_ENV]: 'standby' })
     expect((await serve(steps, { info: () => {}, error: () => {} })).serving).toBe(true)
     expect(awayTooRecently('a-device')).toBe('bridges_returning')
+    // One that never stood by counts from its start again.
+    startAs({})
+    expect(awayTooRecently('a-device')).toBeNull()
+    startAs({ [API_MODE_ENV]: 'standby' })
+    await serve(steps, { info: () => {}, error: () => {} })
     await Bun.sleep(320)
     expect(awayTooRecently('a-device')).toBeNull()
   })
