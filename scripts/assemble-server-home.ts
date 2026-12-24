@@ -104,9 +104,10 @@ export function homeManifest(of: {
     mongodOpens: of.lock.mongod.opens,
     chrome: of.chrome,
     // FR-20.126, the five lines of a release, which the update helper of the version that runs judges
-    // (`packages/server/src/install.rs#ReleaseLines`). The first three are this build's own: its API knows no
-    // standby yet (B51), and runs only under its own supervisor, which starts only its own API.
-    apiKnowsStandby: false,
+    // (`packages/server/src/install.rs#ReleaseLines`). The first three are this build's own: its API knows how
+    // to stand by and to take over (B51, B52), which `packages/tests/src/two-real` proves on two real ones: never true
+    // without it. The next two still say that it runs only under its own supervisor, which starts only its own API.
+    apiKnowsStandby: true,
     oldestSupervisor: of.version,
     oldestApi: of.version,
     readsBack: of.release.readsBack,
