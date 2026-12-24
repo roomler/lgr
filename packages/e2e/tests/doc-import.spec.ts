@@ -1,8 +1,8 @@
 import { test, expect } from '@playwright/test'
 import ExcelJS from 'exceljs'
 import { loginForApp } from './helpers/login'
-import { apiLogin } from './helpers/api'
-import { openImportDialog, uploadAndExtract, cleanupImportedDoc } from './helpers/doc-import'
+import { apiGet, apiLogin } from './helpers/api'
+import { openImportDialog, uploadAndExtract, cleanupImportedDoc, orgIsStubBuyer } from './helpers/doc-import'
 import { tillCatalog } from './helpers/cash-register'
 
 /**
@@ -27,6 +27,13 @@ import { tillCatalog } from './helpers/cash-register'
  * hanging, so a misconfigured run fails fast and legibly instead of timing out.
  */
 
+// One worker for the file: its tests share the org's tax number, which is put back when they end.
+test.describe.configure({ mode: 'default' })
+
+let putTaxNumberBack: (() => Promise<void>) | undefined
+test.beforeAll(async () => { putTaxNumberBack = await orgIsStubBuyer(await apiLogin()) })
+test.afterAll(async () => { await putTaxNumberBack?.() })
+
 test.describe('Document import — batch', () => {
   test('imports a supplier invoice from the Bills list into a document', async ({ page }) => {
     await loginForApp(page)
@@ -46,9 +53,17 @@ test.describe('Document import — batch', () => {
     const row = dialog.locator('tr', { hasText: 'e2e-bill.pdf' })
     await expect(row).toBeVisible({ timeout: 120000 })
     await expect(row).toContainText('2000725757')
+    // The org is the buyer on it: a purchase, from the supplier it names.
+    await expect(row).toContainText('Purchase')
+    await expect(row).toContainText('ТЕСТ ДОСТАВЧИК')
 
+    // Ticked without a click: nothing on it is left for a person to confirm.
     await dialog.getByRole('button', { name: /^import 1$/i }).click()
     await expect(dialog.getByText(/document\(s\) created/i)).toBeVisible({ timeout: 120000 })
+
+    // What it made is a bill, not a sale of ours.
+    const { invoices } = await apiGet(await apiLogin(), '/invoices?size=50&search=2000725757')
+    expect(invoices.filter((i: any) => i.reference === '2000725757').map((i: any) => i.direction)).toEqual(['incoming'])
 
     // Leave the tenant as we found it, so the next run starts clean too.
     await cleanupImportedDoc(page)

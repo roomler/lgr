@@ -4053,8 +4053,10 @@ that its API knows how to stand by, so with today's versions nothing changes.
   loop: a print that a bridge began after the drain's last look is answered with a 409 that names it, and then nothing is stopped
   and the handover is called off. An API that does not know the word stops as at any stop. Its grace is 5 s, until fiscal work is
   seen in it: from then on it is that of any stop of it, up to the long one while it prints, and its ordinary one after the print
-  for what it still writes. An answer that does not come or does not say counts as a print. The new API, once told to serve, is
-  ended the same way: it may serve and print though it never said so.
+  for what it still writes. An answer that does not come or does not say may hide a print, and gives its ordinary grace once, 40 s
+  from the stop's start to its end, the wait after the signal with it: until 2026-12-24 it counted as a print at each look, so an
+  API that hung held the shop for the whole fiscal grace, 1725 s, and on Linux twice. The new API, once told to serve, is ended the
+  same way: it may serve and print though it never said so.
 - The API's keeper has a new order, stop and wait (`Ctl::Halt`). What it answers with is a value: let go, it starts the API before
   again by its own spec. The value goes with the new API's process and is let go when that is gone, so a panic, a stop of the
   server and a call-off all end the same way: some API serves, and never two.
@@ -4072,5 +4074,14 @@ that its API knows how to stand by, so with today's versions nothing changes.
 - The status says it as `handover`: the step, why it was called off and its kind, what was still at work, how long the hold was.
 - The service's pointer and the attempt's mark are the helper's. Until the pointer moves, a start of the service is the version
   before's, with the attempt still marked.
+- **Proven on two real APIs** (`packages/tests/src/two-real`, in CI and on Windows by hand): `lgr-server run`, its own mongod and
+  the built package under two version numbers, asked for the handover by a build that no release compiles (`two_real.rs`). A page
+  asked every 50 ms, a customer saved every 200 ms and sales one after another are all answered; each receipt prints once; an owed
+  Z prints once, on the new API; what mongod's own log says of each write, by the process that sent it, shows none of the new
+  API's before the last of the one before. Then its first ordinary start, its hard end, the service started again with the mark on,
+  a word that it serves 26 s after it was told, one that does not come, and three call-offs. Both versions are one package, so it
+  shows nothing of a marked step or of a new index.
+- An API that is ended hard keeps the leases of its jobs, as at any crash: the shop sells again in seconds, but the mail, the mirror
+  and a move's step wait up to a minute, the retention sweep up to 18 hours. Nothing takes a lease over.
 - Not built here: a run or a request that held every try of one window left out of the next (row 60), which needs what the helper
   writes down; the device of a bridge that registers in a drain left unprobed (row 9), after B57.

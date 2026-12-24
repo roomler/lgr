@@ -16,6 +16,10 @@ name = "lgr_server_msi"
 path = "src/msi.rs"
 crate-type = ["cdylib"]
 
+[features]
+# B52: the test with two real APIs asks this build for a handover (`two_real.rs`). Never in a release: it does not compile.
+two-real = []
+
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

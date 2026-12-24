@@ -49,6 +49,8 @@ mod standby;
 mod supervisor;
 mod supto;
 mod tunnel;
+#[cfg(feature = "two-real")]
+mod two_real;
 mod updates;
 mod uplink;
 mod version;
@@ -609,6 +611,8 @@ fn run_round(runtime: &tokio::runtime::Runtime, shutdown: std::pin::Pin<&mut imp
                 }
             };
             let mut api = config::api_spec(&api_paths, mongo_uri.as_deref(), Some(&front)).map_err(config_error)?;
+            #[cfg(feature = "two-real")]
+            sup.add_service(tokio::spawn(two_real::run(sup.clone(), paths.data.clone(), mongo_uri.clone())));
             held.extend(api.log.clone());
             let root = install::Root::here();
             let first = sup.serving().first(&front, &mut api.env, root.as_ref().map(install::UpdateState::load).as_ref());
