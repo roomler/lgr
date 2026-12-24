@@ -112,9 +112,15 @@ export function judgeLostZ(before: ZEvidence, now: ZEvidence): 'printed' | 'not_
   return 'unknown'
 }
 
+/**
+ * FR-20.127: the sessions still owing, each only while the try on its record is the one this process looked at (or none
+ * was). An API that is gone can still have a write of its try on the way, and it lands on that try, never on a newer one.
+ */
+const onTheTryOf = (owing: any[]) => ({ fiscalStatus: 'owed', $or: owing.map(s => ({ _id: s._id, 'zOwed.attemptedAt': s.zOwed?.attemptedAt ?? null })) })
+
 /** The attempt on record, with what the device said before it; what it could not say is cleared. */
-function attemptUpdate(evidence: ZEvidence): Record<string, unknown> {
-  const set: Record<string, unknown> = { 'zOwed.attemptedAt': new Date() }
+function attemptUpdate(evidence: ZEvidence, attemptedAt: Date): Record<string, unknown> {
+  const set: Record<string, unknown> = { 'zOwed.attemptedAt': attemptedAt }
   const unset: Record<string, 1> = {}
   for (const k of ['counterBefore', 'registersBefore'] as const) {
     if (evidence[k] === undefined) unset[`zOwed.${k}`] = 1
@@ -326,7 +332,7 @@ export async function settleOwedZInTurn(deviceId: string, actor: OwedZActor = nu
     const now = asked.evidence
     const verdict = asked.noReads ? 'unknown' : judgeLostZ(before, now)
     if (verdict === 'unknown') {
-      await POSSession.updateMany({ _id: { $in: owing.map(s => s._id) }, fiscalStatus: 'owed' }, { $set: { 'zOwed.state': 'unknown' } }).exec()
+      await POSSession.updateMany(onTheTryOf(owing), { $set: { 'zOwed.state': 'unknown' } }).exec()
       throw mayHavePrinted(owing)
     }
     if (verdict === 'printed') {
@@ -351,18 +357,24 @@ export async function settleOwedZInTurn(deviceId: string, actor: OwedZActor = nu
 
   const evidence = await readZEvidence(p)
   const known = evidenceKnown(evidence)
-  await POSSession.updateMany(
-    { _id: { $in: owing.map(s => s._id) }, fiscalStatus: 'owed' },
-    attemptUpdate(evidence),
-  ).exec()
+  const attemptedAt = new Date()
+  // This try's record alone (`onTheTryOf`).
+  const thisTry = { _id: { $in: owing.map(s => s._id) }, fiscalStatus: 'owed', 'zOwed.attemptedAt': attemptedAt }
+  const notTried = { $unset: { 'zOwed.attemptedAt': 1, 'zOwed.counterBefore': 1, 'zOwed.registersBefore': 1 } } as const
+  const begun = await POSSession.updateMany(onTheTryOf(owing), attemptUpdate(evidence, attemptedAt)).exec()
+  // Another process has begun a try since the look: its Z may be printing. Its record says so to the next look.
+  if (begun.matchedCount < owing.length && (await owingOn(deviceId)).some(s => s.zOwed?.attemptedAt && +s.zOwed.attemptedAt !== +attemptedAt)) {
+    // Nothing went out: no session keeps this try on its record.
+    await POSSession.updateMany(thisTry, notTried).exec()
+    throw notPrinted(owing, 'another attempt to print it has begun')
+  }
   let z: ZReportResult
   try {
     z = await p.printDailyZReport()
   } catch (e: any) {
     const message = String(e?.message || 'Fiscal device error').slice(0, 300)
-    const ids = owing.map(s => s._id)
     if (!zMayHavePrinted(e)) {
-      await POSSession.updateMany({ _id: { $in: ids }, fiscalStatus: 'owed' }, { $set: { 'zOwed.error': message }, $unset: { 'zOwed.attemptedAt': 1, 'zOwed.counterBefore': 1, 'zOwed.registersBefore': 1 } }).exec()
+      await POSSession.updateMany(thisTry, { $set: { 'zOwed.error': message }, ...notTried }).exec()
       logger.warn({ deviceId, error: message }, 'Owed Z-report did not print: it stays owed')
       throw notPrinted(owing, message)
     }
@@ -370,7 +382,7 @@ export async function settleOwedZInTurn(deviceId: string, actor: OwedZActor = nu
     // must they after a refusal with a paper or printer state (`zRefusedMidPrint`): nothing the device says can tell.
     const judged = known && !zRefusedMidPrint(e)
     await POSSession.updateMany(
-      { _id: { $in: ids }, fiscalStatus: 'owed' },
+      thisTry,
       { $set: { 'zOwed.error': message, ...(judged ? {} : { 'zOwed.state': 'unknown' }) } },
     ).exec()
     logger.error({ deviceId, error: message }, 'Owed Z-report: no answer, it may have printed')
