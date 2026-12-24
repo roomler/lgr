@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
 import { AuditLog, FiscalDevice, FiscalPresence, Invoice, POSSession } from 'db/models'
 import { recordPrinted } from 'services/biz/cash-register/record-printed'
 import { createApiApp } from '../../../api/src/api.js'
+import { floatInItsOwnTurn } from '../../../api/src/invoicing/lib/cash-register-till.js'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { clerkSale, clerkSession, gate, pay, raw, sessionOf, until } from '../helpers/receipt-world'
 import { secondTill, type Answer, type SecondTill } from '../helpers/second-till'
@@ -245,6 +246,36 @@ describe('the opening amount (#1617)', () => {
     await w.sell(1, {}, 'the-next-sale')
     expect([w.sim!.serviceSlips.length, w.sim!.serviceIn, (await sessionOf(w)).deviceFloat.state]).toEqual([1, 100, 'registered'])
   }, 90_000)
+})
+
+describe('the opening amount in a turn of its own, which holds no lease (#1617)', () => {
+  const steady = performance.now
+  afterEach(() => { performance.now = steady })
+  const owing = async () => {
+    const w = await tillWorld(app)
+    await POSSession.updateOne({ _id: w.sessionId }, { $set: { deviceFloat: { state: 'pending' } } }).exec()
+    w.sim!.serviceIn = 0; w.sim!.cash = 0; w.sim!.serviceSlips.length = 0
+    return w
+  }
+  it('stood still between the read and the amount, for less than any lease: not sent, and still owed', async () => {
+    const w = await owing()
+    w.sim!.beforeCommand = cmd => { if (cmd === 0x46) { w.sim!.beforeCommand = null; performance.now = () => steady.call(performance) + 20_000 } }
+    await floatInItsOwnTurn(w.deviceId, 'ED123456', w.sessionId)
+    expect([w.sim!.serviceSlips.length, (await sessionOf(w)).deviceFloat.state]).toEqual([0, 'pending'])
+    await floatInItsOwnTurn(w.deviceId, 'ED123456', w.sessionId)
+    expect([w.sim!.serviceSlips.length, (await sessionOf(w)).deviceFloat.state]).toEqual([1, 'registered'])
+  }, 60_000)
+  it('another run wrote its own attempt since it was read: that one stands, and nothing is sent over it', async () => {
+    const w = await owing()
+    let there = false
+    w.sim!.beforeCommand = async cmd => {
+      if (cmd !== 0x46 || there) return
+      there = true
+      await POSSession.updateOne({ _id: w.sessionId }, { $set: { 'deviceFloat.deviceNumber': 'ED123456', 'deviceFloat.serviceInBefore': 500 } }).exec()
+    }
+    await floatInItsOwnTurn(w.deviceId, 'ED123456', w.sessionId)
+    expect([w.sim!.serviceSlips.length, (await sessionOf(w)).deviceFloat.serviceInBefore]).toEqual([0, 500])
+  }, 60_000)
 })
 
 describe('a receipt that came out, and a document that says otherwise (#1617)', () => {

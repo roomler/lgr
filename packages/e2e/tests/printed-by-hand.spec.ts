@@ -199,6 +199,20 @@ for (const [size, viewport] of [['desktop', { width: 1366, height: 850 }], ['pho
     await shot(page, `by-hand-9-twice-${size}`)
   })
 
+  test(`a receipt came out under another number than the one on record: both are said, and nothing is done (${size}, in Bulgarian, #1617)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
+    const s = await salePage(page, { state: 'printed', receiptNumber: '1234', cameOut: { receiptNumber: '1233', at: '2026-12-23T08:06:00.000Z' } }, () => ({ json: {} }))
+    await loginForApp(page)
+    await page.goto(`/invoicing/cash-sales/${SALE.id}/view`)
+    const came = page.getByTestId('receipt-came-out')
+    await expect(came).toContainText('излязъл бон с номер 1233, а записаният номер е 1234', { timeout: 15000 })
+    await expect(came.getByRole('button')).toHaveCount(0)
+    expect(s.sent).toEqual([])
+    await wide(page)
+    await shot(page, `by-hand-11-came-out-${size}`)
+  })
+
   test(`LGR's own receipt may have come out: a person is asked to look, and nothing is claimed (${size}, in Bulgarian)`, async ({ page }) => {
     await page.setViewportSize(viewport)
     await page.addInitScript(() => localStorage.setItem('lgr_locale', 'bg'))
