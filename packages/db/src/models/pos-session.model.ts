@@ -106,7 +106,8 @@ export interface IPOSSession extends Document {
    * FR-9.12 (#1349): the Z this session's close could not run, because its device did not answer then
    * (`fiscalStatus: 'owed'`). It runs once, first in the device's next turn, and its answer lands here as a close's
    * does (`zReport`, `zReportNumber`, `fiscalClosedAt`, `fiscalStatus: 'closed'`). `attemptedAt`: an attempt went
-   * out, and what the device said before it (`counterBefore`, `registersBefore`) says later whether it printed.
+   * out, and what the device said before it (`counterBefore`, `registersBefore`) says later whether it printed;
+   * `attemptId` is that attempt's own, none on one of a version before 2026-12-24 (`owed-z.ts#isTry`).
    * `unknown`: it may have printed and the device cannot say: a manager settles it in POS Sessions.
    */
   zOwed?: {
@@ -118,6 +119,7 @@ export interface IPOSSession extends Document {
     /** What the device's cash registers held before the attempt (cash + ServIn + ServOut): a Z zeroes them. */
     registersBefore?: number
     attemptedAt?: Date
+    attemptId?: string
     error?: string
     printedAt?: Date
     settledBy?: Types.ObjectId
@@ -228,6 +230,7 @@ const posSessionSchema = new Schema<IPOSSession>(
           counterBefore: Number,
           registersBefore: Number,
           attemptedAt: Date,
+          attemptId: String,
           error: String,
           printedAt: Date,
           settledBy: { type: Schema.Types.ObjectId, ref: 'User' },

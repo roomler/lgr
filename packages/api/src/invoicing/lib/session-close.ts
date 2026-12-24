@@ -30,7 +30,7 @@ import { receiptOpenAnswer, receiptOpenOnDevice } from './z-receipt-open.js'
 import {
   CARRIES_LGRS_Z, CLOSE_NOT_RECORDED, CLOSE_NOT_RECORDED_ERROR, CLOSE_NOT_RECORDED_WITHOUT_FISCAL_ERROR, CLOSE_NOT_RECORDED_Z_ON_DEVICE_ERROR, SESSION_UNREAD, CLOSE_NOT_RUN_OWED_Z, Z_NOT_RECORDED, CLOSE_TAKEN_OVER, CLOSE_TAKEN_OVER_AFTER_OWED_Z, DEVICE_REFUSED_Z, Z_NOT_RUN, carriesLgrsZ, deviceName, lgrsZDevice, lgrsZOf, lgrsZOn, type LgrsZElsewhere,
 } from './close-not-recorded.js'
-import { OwedZOpenerError, ZOwedError, isHomeElsewhere, openerThrew, type OwedZSettled, deviceOwesZ, evidenceKnown, reportHasZ, zAnswerOf, zMayHavePrinted, zRefusedMidPrint, type ZEvidence } from './owed-z.js'
+import { OwedZOpenerError, ZOwedError, isHomeElsewhere, openerThrew, type OwedZSettled, deviceOwesZ, evidenceKnown, newTry, reportHasZ, zAnswerOf, zMayHavePrinted, zRefusedMidPrint, type ZEvidence } from './owed-z.js'
 
 // #1349 (eleventh review): what a close that could not be recorded says, and LGR's Z a session carries, live in
 // `close-not-recorded.ts` (this file is at its size limit, FR-32.26); re-exported for what read them here.
@@ -721,7 +721,7 @@ export async function closeSession(input: CloseInput): Promise<any> {
           error: String(message).slice(0, 300),
           // A refusal with a paper or printer state may have closed the day, and nothing the device says can tell: a
           // manager's, as one the device cannot judge (#1349, third review).
-          ...(maybe ? { attemptedAt: new Date(), ...evidence, ...(evidenceKnown(evidence) && !zRefusedMidPrint(e) ? {} : { state: 'unknown' }) } : {}),
+          ...(maybe ? { ...newTry(), ...evidence, ...(evidenceKnown(evidence) && !zRefusedMidPrint(e) ? {} : { state: 'unknown' }) } : {}),
         })
         logger.warn({ orgId, sessionId: id, deviceId: device.id, err: message, mayHavePrinted: maybe }, 'Automatic close: the Z-report did not print, and is owed on the device')
       } else {

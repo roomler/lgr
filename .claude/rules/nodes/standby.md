@@ -159,9 +159,10 @@ Nothing asks for it yet: `Supervisor::stand_by` and `Supervisor::hand_over` (`ha
 - ⚠ **After a power cut the names come from a file** (`data/state/apis`, `instance.rs#known_from`): those gone before, and one
   that ran once it had run 10 min, by the same guard. Read only after this supervisor's own `mongod`, started on a free
   port, has answered: no connection of before outlives that. Never with a database that is not its own.
-- ⚠ **What an API writes of an owed Z it tried to print names that try** (`owed-z.ts`, by `zOwed.attemptedAt`): a late "did not
+- ⚠ **What an API writes of an owed Z it tried to print names that try** (`owed-z.ts#onTheTryOf`): a late "did not
   print" of one that is gone would clear the newer try's record, and the next look would print a second Z. Only "it
-  printed" is written whatever the try.
+  printed" is written whatever the try. ⚠ A try is known by its time AND its id (`zOwed.attemptedAt`, `attemptId`), never the
+  id alone: a version before the id records and clears the time only, and leaves another try's id on the row.
 - ⚠ **The till's 2 minutes to come back count from the word to serve** (`front/standby.ts#servedForMs`), never from
   `process.uptime()`: a standby may have waited longer than that. A new grace after a start asks the same.
 - ⚠ **On a master a presence row of another process is one that is gone** (`fiscal-presence.service.ts#isOurs`): ask it, never compare

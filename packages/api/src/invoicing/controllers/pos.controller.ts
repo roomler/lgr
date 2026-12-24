@@ -542,7 +542,8 @@ export const posController = new Elysia({ prefix: '/org/:orgId/trade/pos' })
     if (!can(user, 'till.manage-sessions')) return status(403, { message: 'Only a manager can print a Z-report a session owes' })
     const done = await owedZDoor(orgId, id, body.printed, { userId: String(user.id), operatorCode: user.operatorCode })
     if ('refused' in done) return status(done.refused, done.body)
-    return { session: await getRepos().posSessions.findByIdInOrg(id, orgId) }
+    // `found`: it had been printed or settled already, and nothing printed now.
+    return { session: await getRepos().posSessions.findByIdInOrg(id, orgId), ...(done.found ? { found: true } : {}) }
   }, {
     isSignIn: true, fiscalDevice: deviceFromSession,
     body: t.Object({ printed: t.Optional(t.Boolean()) }),

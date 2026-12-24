@@ -4096,7 +4096,9 @@ arrives, or calls it off, and the version before serves on. Nothing asks for it 
     that runs once it has run 10 min, and reads it after its own `mongod` has answered: its port was free, so the one before had
     ended, and every connection to it. Proven by killing all three processes at once under the real supervisor.
   - An API that was ended while it printed an owed Z could write "it did not print" after the next one had begun its own try, and
-    clear that one's record. Each such write names its try now, and a try that finds a newer one on record prints nothing.
+    clear that one's record. Each such write names its try now, by its time and an id of its own. A try that finds a newer one on
+    record, or nothing owed any more, prints nothing: a manager's "printed by hand" while the returning device was being read gave an
+    empty Z before, and its number to the session. A try whose answer was lost is judged again just before the next one goes out.
   - A standby's waiting used up the till's 2 minutes to come back, so the automatic close could owe a Z right after a handover.
     They count from the word to serve.
   - A printer on the shop's network waited 20 s for the presence row of an API that had been ended hard. When that process is gone,

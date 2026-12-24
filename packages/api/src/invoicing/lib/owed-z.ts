@@ -22,6 +22,7 @@
  * One Z closes the device's day, so every session owing on the device is settled by it: two sessions of one warehouse
  * closed by themselves on the same night owe one Z.
  */
+import { randomUUID } from 'node:crypto'
 import { FiscalDevice, POSSession } from 'db/models'
 import { logger } from 'services/logger'
 import { createAuditEntry, systemActor } from 'services/biz/audit-log.service'
@@ -112,15 +113,31 @@ export function judgeLostZ(before: ZEvidence, now: ZEvidence): 'printed' | 'not_
   return 'unknown'
 }
 
+/** A try to print: its time, and an id of its own, since two processes can begin one in the same millisecond. */
+export interface ZTry { attemptedAt: Date; attemptId: string }
+export const newTry = (): ZTry => ({ attemptedAt: new Date(), attemptId: randomUUID() })
+
+/**
+ * Whether the try on a session's record is this one. ⚠ By both, never by the id alone: a version before the id (its pods
+ * run beside the new ones for the minutes of a deploy) records and clears the time only, and leaves another try's id.
+ */
+const isTry = (s: any, t: ZTry): boolean => !!s.zOwed?.attemptedAt && +s.zOwed.attemptedAt === +t.attemptedAt && s.zOwed.attemptId === t.attemptId
+
 /**
  * FR-20.127: the sessions still owing, each only while the try on its record is the one this process looked at (or none
  * was). An API that is gone can still have a write of its try on the way, and it lands on that try, never on a newer one.
  */
-const onTheTryOf = (owing: any[]) => ({ fiscalStatus: 'owed', $or: owing.map(s => ({ _id: s._id, 'zOwed.attemptedAt': s.zOwed?.attemptedAt ?? null })) })
+const onTheTryOf = (owing: any[]) => ({
+  fiscalStatus: 'owed',
+  $or: owing.map(s => ({ _id: s._id, 'zOwed.attemptedAt': s.zOwed?.attemptedAt ?? null, 'zOwed.attemptId': s.zOwed?.attemptId ?? null })),
+})
+
+/** Nothing of the try stays on record. */
+const NOT_TRIED = { 'zOwed.attemptedAt': 1, 'zOwed.attemptId': 1, 'zOwed.counterBefore': 1, 'zOwed.registersBefore': 1 } as const
 
 /** The attempt on record, with what the device said before it; what it could not say is cleared. */
-function attemptUpdate(evidence: ZEvidence, attemptedAt: Date): Record<string, unknown> {
-  const set: Record<string, unknown> = { 'zOwed.attemptedAt': attemptedAt }
+function attemptUpdate(evidence: ZEvidence, t: ZTry): Record<string, unknown> {
+  const set: Record<string, unknown> = { 'zOwed.attemptedAt': t.attemptedAt, 'zOwed.attemptId': t.attemptId }
   const unset: Record<string, 1> = {}
   for (const k of ['counterBefore', 'registersBefore'] as const) {
     if (evidence[k] === undefined) unset[`zOwed.${k}`] = 1
@@ -264,11 +281,11 @@ async function printedWith(owing: any[], z: ZReportResult | null, actor: OwedZAc
       audit(s, z ? 'z_report' : 'z_report_found', actor, num ?? s.sessionNumber)
       continue
     }
-    // A manager settled it by hand while this Z was printing (`settleOwedZByHand`): it stays settled, and the device's
-    // answer, kept nowhere else, is kept on it.
+    // A manager settled it by hand while this Z was printing (`settleOwedZByHand`), or another process found it printed
+    // before this answer came: it stays as it is, and the device's answer, kept nowhere else, is kept on it.
     if (num || answer) {
       const kept = await POSSession.findOneAndUpdate(
-        { _id: s._id, fiscalStatus: 'closed', 'zOwed.state': 'settled', zReport: { $exists: false }, zReportNumber: { $exists: false } },
+        { _id: s._id, fiscalStatus: 'closed', 'zOwed.state': { $in: ['settled', 'printed'] }, zReport: { $exists: false }, zReportNumber: { $exists: false } },
         { $set: { ...(num ? { zReportNumber: num } : {}), ...(answer ? { zReport: answer } : {}) } },
       ).exec()
       if (kept) {
@@ -294,8 +311,9 @@ export async function reportHasZ(id: unknown, num: string | undefined): Promise<
 }
 
 /**
- * What the owed Z of a turn settled: the sessions it closed the day of, and the device's answer, or null when an attempt
- * whose answer was lost was found to have printed (nothing printed now).
+ * What the owed Z of a turn settled: the sessions it closed the day of, and the device's answer, or null when nothing
+ * printed now: an attempt whose answer was lost was found to have printed, or somebody else had settled it by the time
+ * this one began (a manager's word, another process's Z).
  */
 export interface OwedZSettled { sessions: string[]; z: ZReportResult | null }
 
@@ -322,15 +340,14 @@ export async function settleOwedZInTurn(deviceId: string, actor: OwedZActor = nu
   // An attempt whose answer was lost: what the device says now decides whether it printed (`judgeLostZ`). Nothing of
   // LGR printed on it since, because everything waits for this Z.
   const attempted = owing.find(s => s.zOwed?.attemptedAt)
-  if (attempted) {
+  const foundPrinted = async (asked: Awaited<ReturnType<typeof askDevice>>): Promise<OwedZSettled | undefined> => {
+    if (!attempted) return undefined
     const before: ZEvidence = { counterBefore: attempted.zOwed.counterBefore, registersBefore: attempted.zOwed.registersBefore }
-    const asked = await askDevice(p)
     // A device whose every read goes unanswered is not there to ask (its bridge dropped and is not yet unregistered):
     // the next look asks again. ⚠ A driver with no reads at all (a Datecs, a Tremol) can never say: the attempt is
     // `unknown` at once, for a manager, rather than asked again on every turn for ever.
     if (asked.silent) throw away(owing)
-    const now = asked.evidence
-    const verdict = asked.noReads ? 'unknown' : judgeLostZ(before, now)
+    const verdict = asked.noReads ? 'unknown' : judgeLostZ(before, asked.evidence)
     if (verdict === 'unknown') {
       await POSSession.updateMany(onTheTryOf(owing), { $set: { 'zOwed.state': 'unknown' } }).exec()
       throw mayHavePrinted(owing)
@@ -340,7 +357,10 @@ export async function settleOwedZInTurn(deviceId: string, actor: OwedZActor = nu
       await printedWith(owing, null, actor)
       return { sessions: sessionsOf(owing), z: null }
     }
+    return undefined
   }
+  const found = attempted && await foundPrinted(await askDevice(p))
+  if (found) return found
 
   // The floats they still owe go before the Z, as at a close: it is the last document that can show them (#473). ⚠ Only
   // after a lost attempt is judged: a float's slip lands in the registers that judgement reads.
@@ -349,24 +369,38 @@ export async function settleOwedZInTurn(deviceId: string, actor: OwedZActor = nu
     readServiceCash: p.readServiceCash && (() => p.readServiceCash!()),
     moveServiceCash: p.moveServiceCash && ((amount: number) => p.moveServiceCash!(amount)),
   }
+  let floats = false
   for (const s of owing) {
     if (s.deviceFloat?.state === 'pending') {
+      floats = true
       for (let look = 0; look < 2; look++) await registerOpeningFloat(floatPrinter, s._id, { owedZ: true })
     }
   }
 
-  const evidence = await readZEvidence(p)
+  const asked = await askDevice(p)
+  const { evidence } = asked
+  // The lost attempt's Z may have landed since it was judged: this read is judged as that one was. ⚠ Not by the counter
+  // when a float of ours may have moved it.
+  const landed = attempted && await foundPrinted(floats ? { ...asked, evidence: { registersBefore: evidence.registersBefore } } : asked)
+  if (landed) return landed
   const known = evidenceKnown(evidence)
-  const attemptedAt = new Date()
+  const mine = newTry()
   // This try's record alone (`onTheTryOf`).
-  const thisTry = { _id: { $in: owing.map(s => s._id) }, fiscalStatus: 'owed', 'zOwed.attemptedAt': attemptedAt }
-  const notTried = { $unset: { 'zOwed.attemptedAt': 1, 'zOwed.counterBefore': 1, 'zOwed.registersBefore': 1 } } as const
-  const begun = await POSSession.updateMany(onTheTryOf(owing), attemptUpdate(evidence, attemptedAt)).exec()
-  // Another process has begun a try since the look: its Z may be printing. Its record says so to the next look.
-  if (begun.matchedCount < owing.length && (await owingOn(deviceId)).some(s => s.zOwed?.attemptedAt && +s.zOwed.attemptedAt !== +attemptedAt)) {
-    // Nothing went out: no session keeps this try on its record.
-    await POSSession.updateMany(thisTry, notTried).exec()
-    throw notPrinted(owing, 'another attempt to print it has begun')
+  const thisTry = { _id: { $in: owing.map(s => s._id) }, fiscalStatus: 'owed', 'zOwed.attemptedAt': mine.attemptedAt, 'zOwed.attemptId': mine.attemptId }
+  // ⚠ Never over a try given to a manager since the look (`unknown`).
+  const begun = await POSSession.updateMany({ ...onTheTryOf(owing), 'zOwed.state': 'owed' }, attemptUpdate(evidence, mine)).exec()
+  if (begun.matchedCount < owing.length) {
+    const left = await owingOn(deviceId)
+    // Settled since the look, by a manager or by another process's Z: one more would be empty, its number on the session.
+    if (!left.length) return { sessions: sessionsOf(owing), z: null }
+    // Another process has begun a try since the look: its Z may be printing. Its record says so to the next look.
+    if (left.some(s => s.zOwed?.attemptedAt && !isTry(s, mine))) {
+      // Nothing went out: no session keeps this try on its record.
+      await POSSession.updateMany(thisTry, { $unset: NOT_TRIED }).exec()
+      throw notPrinted(owing, 'another attempt to print it has begun')
+    }
+    // Still owed with no try on record (the one looked at was taken back): looked at again, so no Z goes out unrecorded.
+    if (!left.some(s => isTry(s, mine))) return settleOwedZInTurn(deviceId, actor, at)
   }
   let z: ZReportResult
   try {
@@ -374,7 +408,7 @@ export async function settleOwedZInTurn(deviceId: string, actor: OwedZActor = nu
   } catch (e: any) {
     const message = String(e?.message || 'Fiscal device error').slice(0, 300)
     if (!zMayHavePrinted(e)) {
-      await POSSession.updateMany(thisTry, { $set: { 'zOwed.error': message }, ...notTried }).exec()
+      await POSSession.updateMany(thisTry, { $set: { 'zOwed.error': message }, $unset: NOT_TRIED }).exec()
       logger.warn({ deviceId, error: message }, 'Owed Z-report did not print: it stays owed')
       throw notPrinted(owing, message)
     }
@@ -393,14 +427,17 @@ export async function settleOwedZInTurn(deviceId: string, actor: OwedZActor = nu
   return { sessions: sessionsOf(owing), z }
 }
 
-/** The owed Z of a device this process holds, in a turn of its own. False when nothing was owed or it did not print. */
-export async function printOwedZ(deviceId: string, actor: OwedZActor = null): Promise<{ printed: boolean; error?: string; refusal?: Record<string, unknown> }> {
+/**
+ * The owed Z of a device this process holds, in a turn of its own. False when nothing was owed or it did not print;
+ * `found` when it had been printed or settled already, and nothing printed now.
+ */
+export async function printOwedZ(deviceId: string, actor: OwedZActor = null): Promise<{ printed: boolean; found?: true; error?: string; refusal?: Record<string, unknown> }> {
   if (!(await deviceOwesZ(deviceId))) return { printed: false }
   try {
     // The turn's own work, so a manager's press names them as who settled it. As an opener (`settleAsOpener`): what it
     // throws that is not the device's refusal is the server's (eighteenth review).
-    await fiscalOperation(() => deviceTurn(deviceId, () => settleAsOpener(deviceId, actor), { noOpener: true }))
-    return { printed: true }
+    const done = await fiscalOperation(() => deviceTurn(deviceId, () => settleAsOpener(deviceId, actor), { noOpener: true }))
+    return { printed: true, ...(done?.z ? {} : { found: true as const }) }
   } catch (e: any) {
     // #1349 (sixteenth and eighteenth reviews): the server's own failure (the database's, a `TypeError` of ours, any throw
     // of the opener but the device's refusal): rethrown, so its 500 carries a ref and no raw text, never `z_owed`
@@ -445,7 +482,7 @@ export async function settleUnknownOwedZ(orgId: string, sessionId: string, print
   }
   await POSSession.updateMany(
     { _id: { $in: owing.map(o => o._id) }, fiscalStatus: 'owed', 'zOwed.state': 'unknown' },
-    { $set: { 'zOwed.state': 'owed' }, $unset: { 'zOwed.attemptedAt': 1, 'zOwed.counterBefore': 1, 'zOwed.registersBefore': 1 } },
+    { $set: { 'zOwed.state': 'owed' }, $unset: NOT_TRIED },
   ).exec()
   for (const o of owing) audit(o, 'z_owed_not_printed', actor)
   return true
@@ -481,9 +518,9 @@ export const RECONNECT_DELAY_MS = 1_000
  * `POST /trade/pos/session/:id/owed-z` (a manager): the session's owed Z, printed now, or the manager's word
  * (`printed`): on an attempt that may have printed, whether it did; on a plain owed Z, `printed: true` says it was
  * printed on the device by hand, or its device is gone (`settleOwedZByHand`). What it refuses, and why; `{ ok }` when
- * the session owes nothing any more.
+ * the session owes nothing any more, `found` when it was so already and nothing printed now.
  */
-export async function owedZDoor(orgId: string, sessionId: string, printed: boolean | undefined, actor: NonNullable<OwedZActor>): Promise<{ ok: true } | { refused: 404 | 409; body: Record<string, unknown> }> {
+export async function owedZDoor(orgId: string, sessionId: string, printed: boolean | undefined, actor: NonNullable<OwedZActor>): Promise<{ ok: true; found?: true } | { refused: 404 | 409; body: Record<string, unknown> }> {
   // An id that is no session's id is no session: 404, never a cast error's 500.
   const session: any = /^[0-9a-f]{24}$/i.test(sessionId) ? await POSSession.findOne({ _id: sessionId, orgId }).lean().exec() : null
   if (!session) return { refused: 404, body: { message: 'POS session not found' } }
@@ -507,7 +544,7 @@ export async function owedZDoor(orgId: string, sessionId: string, printed: boole
   }
   const done = await printOwedZ(deviceId, actor)
   if (done.refusal) return { refused: 409, body: done.refusal }
-  return { ok: true }
+  return { ok: true, ...(done.found ? { found: true as const } : {}) }
 }
 
 /**
