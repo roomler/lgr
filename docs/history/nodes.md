@@ -4044,8 +4044,8 @@ stops, leaves who serves as it was. Nothing calls it yet, and with one API every
 ## The supervisor hands over (2026-12-24, FR-20.127, B52, #1283)
 
 `Supervisor::hand_over` (`handover.rs`) changes the API that serves for the one that stands by, while the ingresses hold what
-arrives, or calls it off, and the version before serves on. Nothing asks for it yet: the helper will (B53), and no release before
-2026-12-24 says that its API knows how to stand by, so with today's versions nothing changes.
+arrives, or calls it off, and the version before serves on. Nothing asks for it yet: the helper will (B53), and no release says
+that its API knows how to stand by, so with today's versions nothing changes.
 
 - In order: the refusals (no attempt marked at that version, a move of an organization in work, no proven standby); the pause of
   the schedulers; the hold; the drain, 5 s; the stop of the API before; `POST /serve`, 30 s; the switch; the end of the hold.

@@ -25,7 +25,7 @@ describe('the five lines of a release (FR-20.126)', () => {
     const release = readReleaseFile()
     const lock = readRuntimeLock()
     const written = JSON.parse(JSON.stringify(homeManifest({ version: '1.2.3', target: 'linux-x64', supto: '1', lock, chrome: null, release, files: 1, bytes: 1 })))
-    expect(written).toMatchObject({ apiKnowsStandby: true, oldestSupervisor: '1.2.3', oldestApi: '1.2.3', readsBack: release.readsBack, oldestDesktop: release.oldestDesktop })
+    expect(written).toMatchObject({ apiKnowsStandby: false, oldestSupervisor: '1.2.3', oldestApi: '1.2.3', readsBack: release.readsBack, oldestDesktop: release.oldestDesktop })
     // `null` is written, not left out: the line is said, and says no desktop app in particular.
     expect('oldestDesktop' in written).toBe(true)
   })
