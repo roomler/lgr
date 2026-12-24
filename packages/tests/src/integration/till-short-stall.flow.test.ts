@@ -212,6 +212,23 @@ describe('an ordinary print, in the process that holds its device (#1626)', () =
     const { answer } = await asked(async () => { throw new Error('the database is away') }, () => w.sell(1, {}, KEY))
     expect([answer.json.receiptError, w.sim!.receipt?.sales.length]).toEqual([expect.stringMatching(/stood still.*another till may have used the device since/), 1])
   }, 60_000)
+  it('it lost its document, and stands still again while it takes its own receipt off: by then another may have the device, and nothing is voided', async () => {
+    for (const taken of [false, true]) {
+      const w = await here(130_000)
+      const jumps = w.sim!.beforeCommand!
+      let lines = 0, again = 0
+      w.sim!.beforeCommand = async cmd => {
+        await jumps(cmd)
+        if (cmd === 0x31 && !lines++) { await Invoice.updateOne({ orgId: w.oid, type: 'cash_sale' }, { $set: { 'register.fiscal.attemptedAt': new Date(Date.now() - 5_000) } }).exec(); return }
+        if (!lines || again++) return
+        performance.now = () => steady.call(performance) + 155_000
+        if (taken) await FiscalPresence.updateOne({ orgId: w.oid }, { $set: { podId: 'another#1' } }).exec()
+      }
+      await w.sell(1, {}, KEY)
+      expect([taken, again > 0, !!w.sim!.receipt, w.sim!.receipts.some(r => r.voided)]).toEqual([taken, true, taken, !taken])
+      performance.now = steady
+    }
+  }, 60_000)
   it('its opening amount, 20 s after the read it goes by: not in that document\'s turn, for no row says that the device was its own', async () => {
     const w = await tillWorld(app)
     await POSSession.updateOne({ _id: w.sessionId }, { $set: { deviceFloat: { state: 'pending' } } }).exec()
@@ -226,6 +243,24 @@ describe('an ordinary print, in the process that holds its device (#1626)', () =
     w.sim!.serviceIn = 0; w.sim!.cash = 0; w.sim!.serviceSlips.length = 0
     expect((await w.sell(1, {}, KEY)).json.receiptError).toBeUndefined()
     expect([w.sim!.serviceSlips.length, paper(w).length]).toEqual([1, 1])
+  }, 60_000)
+  it('unless it went out on the shop\'s other device meanwhile', async () => {
+    const w = await here(0)
+    await POSSession.updateOne({ _id: w.sessionId }, { $set: { deviceFloat: { state: 'pending' } } }).exec()
+    w.sim!.serviceIn = 0; w.sim!.cash = 0; w.sim!.serviceSlips.length = 0
+    const real = POSSession.updateOne
+    const write = (f: any, u: any) => (real as any).call(POSSession, f, u).exec()
+    ;(POSSession as any).updateOne = (f: any, u: any, ...rest: any[]) => {
+      if (u.$set?.['deviceFloat.serviceInBefore'] === undefined) return (real as any).call(POSSession, f, u, ...rest)
+      return { exec: async () => {
+        const begun = await write(f, u)
+        await write({ _id: w.sessionId }, { $set: { 'deviceFloat.state': 'registered', 'deviceFloat.deviceNumber': 'ED999999' } })
+        performance.now = () => steady.call(performance) + 20_000
+        return begun
+      } }
+    }
+    try { await w.sell(1, {}, KEY) } finally { (POSSession as any).updateOne = real }
+    expect([w.sim!.serviceSlips.length, paper(w).length]).toEqual([0, 1])
   }, 60_000)
   it('its till came back while it waited for its turn: it prints on that one, and what was before its turn is nothing to it', async () => {
     const w = await here(130_000)
@@ -343,6 +378,14 @@ describe('whose row it is (#1626)', () => {
       await releasePresence(k, 'conn-1')
       expect([kind, d.late(), await d.alone()]).toEqual([kind, kind === 'server', false])
     }
+    // Its row still stands where the delete did not land, and it is let go all the same.
+    const stays = key()
+    await claim(stays, 'server')
+    const d2 = watchDevice(stays, () => new Date())
+    const real = FiscalPresence.deleteOne
+    ;(FiscalPresence as any).deleteOne = () => ({ exec: async () => { throw new Error('the database is away') } })
+    try { await releasePresence(stays, 'conn-1').catch(() => {}) } finally { (FiscalPresence as any).deleteOne = real }
+    expect([d2.late(), await d2.alone(), await FiscalPresence.countDocuments(stays)]).toEqual([true, false, 1])
     // Lost to another process: the line still stands for a moment, and a print hears of it first.
     const lost = key()
     await claim(lost)

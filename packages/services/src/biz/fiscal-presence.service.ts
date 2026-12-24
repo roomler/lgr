@@ -203,12 +203,11 @@ export async function heartbeatPresence(held: Array<PresenceKey & { connId: stri
  * ⚠ This process by its name, never `isOurs`: on a master that is true of every row. While a standby takes over (FR-20 B52) two
  * APIs serve there, a till that reconnects gives its row to the new one at once, and a run of the old one that stood still would
  * have taken the new one's device for its own. Nor does a run of the new one need an old row: it prints on what it claimed itself.
- * `connId`: and by this very connection.
  */
-export async function heldAllAlong(key: PresenceKey, since: Date, connId?: string): Promise<boolean> {
+export async function heldAllAlong(key: PresenceKey, since: Date): Promise<boolean> {
   const at = moment()
   const mine = await FiscalPresence.findOneAndUpdate(
-    { orgId: new mongoose.Types.ObjectId(key.orgId), deviceNumber: key.deviceNumber, podId: POD_ID, connectedAt: { $lte: since }, evict: { $exists: false }, ...(connId ? { connId } : {}) },
+    { orgId: new mongoose.Types.ObjectId(key.orgId), deviceNumber: key.deviceNumber, podId: POD_ID, connectedAt: { $lte: since }, evict: { $exists: false } },
     { $set: { heartbeatAt: new Date() } },
   ).lean().exec()
   if (mine) landed(key, mine.connId, at)
@@ -233,7 +232,7 @@ export function watchDevice(key: PresenceKey, from: () => Date): DeviceHeld {
       const beat = mine()
       return !!beat && (!!beat.gone || beat.claimedAt > from() || agoOf(beat.at) > MAY_BE_TAKEN_MS)
     },
-    alone: async () => !mine()?.gone && await heldAllAlong(key, from(), connId),
+    alone: async () => !mine()?.gone && await heldAllAlong(key, from()),
   }
 }
 
