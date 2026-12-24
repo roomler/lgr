@@ -1546,7 +1546,7 @@ simulated device: 38 of the 87 cases of the first list were wrong before.
 - A storno settled after its session closed is on its own record and in no session's total: a closed session is never changed.
 - An older version's storno settled as not printed had brought its goods back: its return is reversed (`storno-goods.ts`). Sold since,
   they cannot be, and the storno says so (`register.stockError`).
-- ⚠ Left as it is: a document nobody touched while its run stood still still takes the counter's word, another till's too. A turn is
+- Left as it is: when nobody touched a document while its run stood still, it takes the counter's word, another till's too. A turn is
   one process's.
 - Tests: `integration/till-woken-run.flow.test.ts` (what a run may say when it wakes) and `integration/till-two-processes.flow.test.ts` (`helpers/second-till.ts` starts the second process and stops it at a named
   place), and two of #1592's guards that had none, in `integration/print-taken-by-another.flow.test.ts`.
