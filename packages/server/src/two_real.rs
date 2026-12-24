@@ -1,4 +1,4 @@
-//! B52, for one test only (`packages/tests/src/two-node/handover.test.ts`): what the update helper will ask for a handover
+//! B52, for one test only (`packages/tests/src/two-real/handover.test.ts`): what the update helper will ask for a handover
 //! (B53), asked by a file, so that the test drives the supervisor a shop runs, its `mongod`, its ingresses and two real
 //! APIs. Only in a build with the feature `two-real`, which no release can have (below).
 //!

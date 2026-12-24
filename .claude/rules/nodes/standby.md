@@ -11,6 +11,7 @@ paths:
   - "packages/fiscal/src/device-turn.ts"
   - "packages/tests/src/integration/{standby-start,migrations-standby,fiscal-server-held,declared-indexes}.flow.test.ts"
   - "packages/tests/src/unit/migration-kinds.test.ts"
+  - "packages/tests/src/two-real/**"
 ---
 
 # Rules and traps: Nodes: masters, the supervisor, the mirror, desktops: An API that stands by
@@ -169,7 +170,8 @@ Nothing asks for it yet: `Supervisor::stand_by` and `Supervisor::hand_over` (`ha
   what it was told: `Plan::spec` refuses a home whose version cannot be read, which would tell it the supervisor's own.
 - ⚠ **A version is started as a standby only when its `HOME.json` says `apiKnowsStandby: true`** (`Plan::prepare`): one
   that knows none builds its indexes and migrates before anything can be asked of it. No release says it yet
-  (`scripts/assemble-server-home.ts` writes false): the release whose server hands over does.
+  (`scripts/assemble-server-home.ts` writes false): the release whose server hands over does. Never true without
+  `packages/tests/src/two-real` green, two real APIs under the real supervisor (`LGR_TWO_REAL=1`).
 - ⚠ **What is kept of a standby that serves is `Taken::spec_to_keep`**, asked once the switch is recorded, never the spec
   it was started by: its `LGR_API_MODE=standby` would bring the only API back from its first crash as a standby.
 - ⚠ **`steps` is said only while a marked step runs** (`migrations/runner.ts#RunOptions.markedStep`): never while the

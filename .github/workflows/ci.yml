@@ -464,6 +464,9 @@ jobs:
           if [ -n "$found" ]; then export LGR_SERVER_TEST_MONGOD="$found"; fi
           echo "mongod for the bootstrap test: ${found:-none, so it is skipped}"
           cargo test
+          # B52: the same supervisor, which a test may ask for a handover (two_real.rs). No release compiles with it.
+          cargo clippy --all-targets --features two-real -- -D warnings
+          cargo build --features two-real
 
       # FR-20.26 (plan step P0b-9): the package a master runs, built from the UIs built above, then
       # checked (AC 21, 66, 67), booted against a real database, and rebuilt to show that the same
@@ -517,6 +520,16 @@ jobs:
           LGR_TWO_NODE: '1'
           LGR_SERVER_PACKAGE: dist/lgr-server
           PDF_CHROME_NO_SANDBOX: '1'
+
+      # FR-20.127 (B52): the supervisor just built hands the shop over between two real APIs of the package just built, on a
+      # mongod of its own, with the shop at work; then calls it off. After "Two nodes", never beside it: it judges by
+      # how long a client waits.
+      - name: Two real APIs hand over
+        if: steps.same.outputs.skip != 'true'
+        run: bun test packages/tests/src/two-real --parallel=2 --env-file=.env.test --timeout 300000
+        env:
+          LGR_TWO_REAL: '1'
+          LGR_SERVER_PACKAGE: dist/lgr-server
 
       # LAST, so it exists only when everything above passed (.github/actions/same-tree).
       # It may fail (see the timings upload in `test-shard`): no marker only means master's run of
