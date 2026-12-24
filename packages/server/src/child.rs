@@ -80,6 +80,8 @@ impl std::fmt::Debug for Stop {
 pub struct Running {
     pub child: Child,
     named: Option<crate::instance::Named>,
+    /// The supervisor ends it, or has asked it to stop: its exit is not its own.
+    ended_here: bool,
     #[cfg(windows)]
     job: job::Job,
 }
@@ -316,10 +318,10 @@ pub fn spawn(spec: &ChildSpec) -> std::io::Result<Running> {
         if let Some(pid) = child.id() {
             job.assign(pid)?;
         }
-        Ok(Running { child, named, job })
+        Ok(Running { child, named, ended_here: false, job })
     }
     #[cfg(unix)]
-    Ok(Running { child, named })
+    Ok(Running { child, named, ended_here: false })
 }
 
 /// B52: the ask of a stop that is refused, with a 409 and what is at work, when anything is: judged and begun in one turn of
@@ -340,7 +342,7 @@ pub enum IfIdle {
 impl Drop for Running {
     fn drop(&mut self) {
         if let (Some(named), Ok(Some(_))) = (&self.named, self.child.try_wait()) {
-            named.is_gone();
+            named.is_gone(!self.ended_here);
         }
     }
 }
@@ -351,11 +353,24 @@ impl Running {
         self.named.as_ref().map(crate::instance::Named::as_str)
     }
 
+    #[cfg(test)]
+    pub fn ran_long(&mut self) {
+        self.named.as_mut().unwrap().ran_long();
+    }
+
+    /// The supervisor is about to end it. One that has exited already did so by itself.
+    fn ends_here(&mut self) {
+        self.ended_here |= matches!(self.child.try_wait(), Ok(None));
+    }
+
     /// B52: ask it to stop only if nothing is at work.
-    pub async fn stop_if_idle(&self, how: &Stop) -> IfIdle {
+    pub async fn stop_if_idle(&mut self, how: &Stop) -> IfIdle {
         let Stop::Control { socket, secret, .. } = how else { return IfIdle::Unknown };
         match tokio::time::timeout(STOP_ASK, crate::control::call(socket, secret, "POST", STOP_IF_IDLE, STOP_ASK)).await {
-            Ok(Ok((202, _))) => IfIdle::Stops,
+            Ok(Ok((202, _))) => {
+                self.ended_here = true;
+                IfIdle::Stops
+            }
             Ok(Ok((409, body))) => {
                 let said: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
                 IfIdle::AtWork(said["work"].as_array().cloned().unwrap_or_default())
@@ -370,6 +385,7 @@ impl Running {
     /// B52: end the child's whole group at once, with no ask: a standby, when the supervisor itself stops.
     #[cfg_attr(not(test), allow(dead_code))]
     pub async fn kill(mut self) {
+        self.ends_here();
         if let Some(pid) = self.child.id() {
             self.kill_group(pid);
         }
@@ -389,6 +405,7 @@ impl Running {
 
     async fn stop_by(mut self, how: &Stop, mut grace: StopGrace, asked: bool) -> Option<i32> {
         let since = tokio::time::Instant::now();
+        self.ends_here();
         let Some(pid) = self.child.id() else {
             return self.child.wait().await.ok().and_then(|s| s.code());
         };
@@ -702,7 +719,7 @@ mod tests {
         let asked = fake_api(&socket, 503);
         let stop = Stop::Control { socket, secret: "secret".into(), fiscal_grace: secs(30) };
         let spec = exits_after(6000, stop.clone(), secs(10));
-        let running = ready(&spec, dir.path()).await;
+        let mut running = ready(&spec, dir.path()).await;
         assert!(matches!(running.stop_if_idle(&stop).await, IfIdle::Unknown));
         let code = running.stop_in_a_handover(&stop, spec.grace, secs(2), false).await;
         let asked = asked.lock().unwrap().clone();
