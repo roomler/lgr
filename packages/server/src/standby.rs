@@ -1347,7 +1347,7 @@ Bun.serve({ hostname: '127.0.0.1', port: Number(e.PORT), fetch: r => new Respons
                 assert!(!text.contains(call), "{file}: {call}");
             }
         }
-        let supervisor = include_str!("supervisor.rs");
+        let supervisor = include_str!("supervisor.rs").split("\nmod tests {").next().unwrap();
         assert_eq!(supervisor.matches(".start_standby(").count(), 1, "`stand_by`, which asks for the moves first");
         assert_eq!((supervisor.matches("stand_by(").count(), supervisor.matches("hand_over(").count()), (1, 1), "their definitions");
         let dir = tempfile::tempdir().unwrap();
