@@ -2,7 +2,7 @@ import { seesCosts } from 'config/access'
 import { isCostJump } from 'config/cost-jump'
 import { reconcileMarker, reconcileNote } from 'config/movement-notes'
 import type { IStockMovement } from 'dal/entities'
-import { DocFile, StockMovement, StockLevel, Product, Warehouse } from 'db/models'
+import { DocFile, StockMovement, Product, Warehouse } from 'db/models'
 import type { ClientSession } from 'mongoose'
 import { getRepos } from '../../context.js'
 import { grantOf } from '../access/evaluate.js'
@@ -10,14 +10,15 @@ import { createAuditEntry } from '../audit-log.service.js'
 import { costingOfArticles } from '../costing.service.js'
 import { analyzeDocFile, targetForDocType } from './doc-pipeline.service.js'
 import { userIdOf } from '../doc-import/commit.js'
-import { averageOffWarning, costGivenUpWarning, costJumpWarning, costNotBookedWarning, costNotTakenWarning, costTakenBackWarning, keptAt, noCostWarning, ofAverage } from '../doc-import/line-cost.js'
+import { averageOffWarning, costGivenUpWarning, costJumpWarning, costNotBookedWarning, costNotTakenWarning, costStaysWarning, costTakenBackWarning, keptAt, noCostWarning, ofAverage } from '../doc-import/line-cost.js'
 import type { DocumentRefusal, ImportActor } from '../doc-import/target-access.js'
 import { costUnknown } from '../doc-import/withheld-costs.js'
 import { createNumberedMovement } from '../movement-number.js'
-import { inTransaction } from '../transaction.js'
+import { inTransaction, TransactionContendedError } from '../transaction.js'
 import { announceMovementConfirmed, confirmMovement, MovementClaimedError, unclaimedMovement } from '../warehouse.service.js'
+import { averageAfter, cameSince, foundBy, levelsOf, setAverage, type Level } from './doc-average.js'
 import { reconcileMovementsOf } from './doc-booked.js'
-import { withDocClaim } from './doc-claim.js'
+import { withDocClaim, type DocClaim } from './doc-claim.js'
 import { changes, compareVersions, together, type Part, type VersionChange, type VersionLine } from './doc-versions.js'
 
 /**
@@ -31,6 +32,10 @@ import { changes, compareVersions, together, type Part, type VersionChange, type
  * average, and the ledger, are then what this version alone would have made them. ⚠ Goods booked at the average (every
  * import before #1602) are compared by quantity, unless a person takes the new cost. ⚠ An article in layers or at a standard
  * cost, and goods that leave, are compared by quantity alone: another price of the first books nothing, and that is said.
+ * ⚠ Goods that opened a level (0 or below as they came in), or of which nothing is left before or after this, have no value
+ * there to take back or to add to: the average is then worked out anew from what the first booking found (`doc-average.ts`).
+ *
+ * The versions are compared in the store the goods were booked in. One that names another store is not booked: it says so.
  *
  * All of it is one transaction, and one person at a time (`doc-claim.ts`).
  *
@@ -63,16 +68,16 @@ const cameIn = (m: any) => !!m?.toWarehouseId && !m.fromWarehouseId
 
 /** An article's lines in these movements, those that take goods out again below 0. */
 function linesOf(movs: any[], productId: string): VersionLine[] {
-  return movs.flatMap(m => (m?.lines ?? []).filter(lineOf(productId)).map((l: any) => ({
+  return movs.flatMap(m => (m?.lines ?? []).filter(lineOf(productId)).map((l: any) => ({ l, stated: Number(l.statedCost ?? l.statedAsAverage) })).map(({ l, stated }: { l: any; stated: number }) => ({
     quantity: (m.toWarehouseId ? 1 : -1) * Number(l.quantity), cost: Number(l.resolvedUnitCost ?? l.unitCost) || 0,
-    documentCost: l.documentCost === true, ...(l.statedCost > 0 ? { statedCost: Number(l.statedCost) } : {}),
+    documentCost: l.documentCost === true, ...(stated > 0 ? { statedCost: stated } : {}),
   })))
 }
 
 /** The average a level would have without the goods this document booked at its own cost; 0 where nothing else is left. */
-function averageWithout(level: { qty: number; avgCost: number }, own: Part): number {
+function averageWithout(level: Level, own: Part): number {
   if (!own.quantity) return level.avgCost
-  const quantity = level.qty - own.quantity, worth = level.qty * level.avgCost - own.quantity * own.cost
+  const quantity = level.quantity - own.quantity, worth = level.quantity * level.avgCost - own.quantity * own.cost
   return quantity > 1e-6 && worth > 1e-6 ? +(worth / quantity).toFixed(6) : 0
 }
 
@@ -80,16 +85,14 @@ function averageWithout(level: { qty: number; avgCost: number }, own: Part): num
  * Whether the level is left with a value once these goods have gone back: sold on at a misread cost, they took it along,
  * and `moveLevel` then leaves the average where it is.
  */
-function holdsValue(level: { qty: number; avgCost: number }, back: Part, comes: Part): boolean {
-  const quantity = level.qty + comes.quantity
-  const value = level.qty > 0 ? level.qty * level.avgCost + comes.quantity * comes.cost : quantity * (comes.cost || level.avgCost)
+function holdsValue(level: Level, back: Part, comes: Part[]): boolean {
+  const quantity = level.quantity + together(comes).quantity, value = quantity * averageAfter(level, comes)
   return quantity - back.quantity <= 1e-6 || value - back.quantity * back.cost > 0
 }
 
-async function stockQty(orgId: string, productId: string, warehouseId: any, session?: ClientSession): Promise<{ qty: number; avgCost: number }> {
-  const sl: any = await StockLevel.findOne({ orgId, productId, warehouseId }, {}, session ? { session } : {}).lean()
-  return { qty: Number(sl?.quantity) || 0, avgCost: Number(sl?.avgCost) || 0 }
-}
+const NONE: Level = { quantity: 0, avgCost: 0 }
+/** The store a movement moved goods in: of a transfer, the one they went to. */
+const storeOf = (m: any): string => String(m?.toWarehouseId || m?.fromWarehouseId || '')
 
 /** The lines that bring an article in, how a sentence of each begins, and what a unit of them costs, by weight. */
 function saidOf(movements: any[], productId: string): { lines: any[]; texts: string[]; cost: number } {
@@ -140,8 +143,10 @@ export interface ReconcileResult extends Partial<DocumentRefusal> {
   statedCosts?: number
   /** Lines the analysis could not match. While this is > 0 the delta set is incomplete by definition. */
   unmatchedLines?: number
-  /** Execution refused because the read was incomplete — see blockedReason. */
+  /** Execution refused because the read was incomplete, or because of the store — see blockedReason. */
   blocked?: boolean; blockedReason?: string
+  /** This version names another store than the goods were booked in, or they are in more than one: nothing is compared. */
+  otherStore?: { booked: string; named: string }
 }
 
 export interface ReconcileOptions {
@@ -152,23 +157,28 @@ export interface ReconcileOptions {
 }
 
 /** What one article's goods do: go back and come in by the versions, or, compared by quantity alone, leave at the average. */
-interface Booking { back: VersionChange['back']; comes: Array<Part & { documentCost?: boolean }>; out: number }
+interface Booking {
+  back: VersionChange['back']; comes: Array<Part & { documentCost?: boolean }>; out: number
+  /** What the document's first goods found, where nothing else moved the average since, and all of it as it stands after this. */
+  alone?: { found: Level; at: number; stands: Part[] }
+}
 
 /** `by` is the session that asks. ⚠ A route passes its `user`; a bare user id is a caller without a session, and is refused nothing. */
 export async function reconcileDocFile(orgId: string, by: string | ImportActor, docFileId: string, opts: ReconcileOptions = {}): Promise<ReconcileResult> {
-  if (opts.execute) return withDocClaim(orgId, docFileId, doc => reconcile(orgId, by, doc, opts))
+  if (opts.execute) return withDocClaim(orgId, docFileId, (doc, claim) => reconcile(orgId, by, doc, opts, claim))
   const doc = await DocFile.findOne({ orgId, _id: docFileId })
   if (!doc) throw new Error('DocFile not found')
   return reconcile(orgId, by, doc, opts)
 }
 
-async function reconcile(orgId: string, by: string | ImportActor, doc: any, opts: ReconcileOptions): Promise<ReconcileResult> {
+async function reconcile(orgId: string, by: string | ImportActor, doc: any, opts: ReconcileOptions, claim?: DocClaim): Promise<ReconcileResult> {
   const userId = userIdOf(by), docFileId = String(doc._id)
   const execute = !!opts.execute, take = opts.takeStatedCosts === true && (typeof by === 'string' || seesCosts(grantOf(by)))
   if (targetForDocType(doc.docType) !== 'movement') throw new Error('Reconcile supports movement documents (receipt / correction / transfer / write-off) only')
 
-  // 1) new intended net — re-analyze the current version
-  const analyzed: any = (await analyzeDocFile(orgId, userId, docFileId)).analyzed
+  // 1) new intended net — re-analyze the current version, by the averages of the store its goods are in
+  const first: any = await StockMovement.findOne({ orgId, _id: { $in: doc.committedIds ?? [] }, status: { $ne: 'cancelled' }, reversedBy: null }).select('toWarehouseId fromWarehouseId').lean()
+  const analyzed: any = (await analyzeDocFile(orgId, userId, docFileId, first && storeOf(first) ? { warehouseId: storeOf(first) } : {})).analyzed
   const newMovs = [analyzed.mapped, ...(analyzed.extraMovements || [])].filter(Boolean)
   const newNet = netFromMovements(newMovs)
 
@@ -205,8 +215,20 @@ async function reconcile(orgId: string, by: string | ImportActor, doc: any, opts
   // consistent, not just the global total), falling back to the org default. Never an external
   // warehouse: it keeps no stock, and a completed movement names none in these two fields.
   const whs: any[] = await Warehouse.find({ orgId, isExternal: { $ne: true } }).lean()
-  const docWhId = newMovs.map((m: any) => m?.toWarehouseId || m?.fromWarehouseId).find(Boolean)
-  const wh = (docWhId && whs.find(w => String(w._id) === String(docWhId))) || whs.find(w => w.isDefault) || whs[0]
+  const stores = [...new Set(bookedReal.map(storeOf).filter(Boolean))], named = storeOf(newMovs.find((m: any) => m.namesWarehouse))
+  const docWhId = stores[0] || newMovs.map(storeOf).find(Boolean)
+  const wh = (docWhId && whs.find(w => String(w._id) === docWhId)) || whs.find(w => w.isDefault) || whs[0]
+  // ⚠ Never moved over by a new version: the goods of the first would go back out of a store they never came into. A name that
+  // matches none of ours is a store renamed since: the one of the booking.
+  if (stores.length > 1 || (stores.length && (String(wh?._id) !== stores[0] || (named && named !== stores[0])))) {
+    const names = new Map((await Warehouse.find({ orgId }).select('name').lean()).map(w => [String(w._id), String(w.name)]))
+    const otherStore = { booked: stores.map(id => names.get(id) ?? '—').join(', '), named: names.get(named || String(wh?._id)) ?? '—' }
+    return {
+      docNumber: doc.docNumber, version: doc.version, bookedMovements: bookedReal.map((m: any) => m.movementNumber),
+      deltas: [], creates: 0, updates: 0, deletes: 0, executed: false, unmatchedLines, warnings: [], blocked: true, otherStore,
+      blockedReason: `Booked in ${otherStore.booked}, and this version names ${otherStore.named}: it is not booked. Remove the document and import it again.`,
+    }
+  }
 
   // 3) per product: the delta, and what has to be booked for it
   const pids = [...new Set<string>([...newNet.keys(), ...bookedNet.keys()])]
@@ -219,26 +241,33 @@ async function reconcile(orgId: string, by: string | ImportActor, doc: any, opts
   const marks = new Set<string>()
   const said = (analyzed.diagnostics?.warnings ?? []) as string[]
   const delivery = ['goods_receipt', 'store_operations'].includes(String(analyzed.docKind))
+  const levels = await levelsOf(orgId, pids, wh?._id)
+  const founds = new Map(pids.flatMap(id => { const f = foundBy(bookedReal, id, wh?._id); return f ? [[id, f] as const] : [] }))
+  const own = bookedReal.map(m => m._id), since = await cameSince(orgId, wh?._id, new Map([...founds].map(([id, f]) => [id, f.at])), own)
+  const now = Date.now()
+  /** Articles whose average this cannot put right: said, and never `verified`. */
+  let off = false
   let statedCosts = 0
 
   for (const pid of pids) {
     const nv = newNet.get(pid) || 0, bv = bookedNet.get(pid) || 0, d = round6(nv - bv)
     const averaged = (costing.get(pid)?.method ?? 'wac') === 'wac'
     const was = linesOf(bookedReal, pid), is = linesOf(newMovs, pid)
-    const level = wh ? await stockQty(orgId, pid, wh._id) : { qty: 0, avgCost: 0 }
+    const level = levels.get(pid) ?? NONE, found = founds.get(pid) ?? { at: now, level }, alone = found.level && !since.get(pid)?.any ? found.level : undefined
     const article: any = await Product.findOne({ orgId, _id: pid }).select('name sku').lean()
     const name = article?.name?.trim() || article?.sku || pid
 
     // Line by line only what came in with a delivery and still would: goods that leave go at the average.
     // Nor a commit left a draft: its goods are not on the shelf to go back.
     const cameWithIt = averaged && delivery && is.every(l => l.quantity > 0) && committed.every(m => (cameIn(m) && m.status !== 'draft') || !m.lines?.some(lineOf(pid)))
-    const own = together(was.filter(l => l.documentCost)), average = averageWithout(level, own)
+    const average = alone ? alone.avgCost : averageWithout(level, together(was.filter(l => l.documentCost))) || (found.level?.avgCost ?? 0)
     const compare = (ticked: boolean) => (cameWithIt ? compareVersions(was, is, { take: ticked, keepsAverage: average > 0 }) : null)
     const change = compare(take)
     if (change) {
       const waits = JSON.stringify(compare(true)) !== JSON.stringify(compare(false))
       if (waits) statedCosts++
       for (const p of change.notTaken) marks.add(costNotTakenWarning(name, { quantity: p.quantity, cost: p.was }, p.cost))
+      for (const p of change.stays) marks.add(costStaysWarning(name, p))
       if (!changes(change)) {
         if (waits) for (const w of keptSaid(said, newMovs, pid, average || level.avgCost, take)) marks.add(w)
         continue
@@ -261,7 +290,9 @@ async function reconcile(orgId: string, by: string | ImportActor, doc: any, opts
           booking.comes.push({ quantity: change.comesKept, cost: kept.cost || (change.comes.length || arrival.free ? 0 : arrival.cost) })
         }
       }
-      if (booking.back.length && !holdsValue(level, together(booking.back), together(booking.comes))) marks.add(averageOffWarning(name))
+      const keptCost = booking.comes.find(p => !p.documentCost)?.cost ?? 0
+      if (alone && (alone.quantity <= 0 || level.quantity <= 0 || level.quantity + d <= 0)) booking.alone = { found: alone, at: found.at, stands: change.stands.map(p => ({ quantity: p.quantity, cost: p.cost ?? keptCost })) }
+      else if (booking.back.length && !holdsValue(level, together(booking.back), booking.comes)) { marks.add(averageOffWarning(name)); off = true }
       bookings.set(pid, booking)
     } else {
       // Another price of an article in layers or at a standard cost: what is booked stays, and the person is told.
@@ -314,6 +345,7 @@ async function reconcile(orgId: string, by: string | ImportActor, doc: any, opts
   // date) would ask to be reconciled for ever, and the flag would stop meaning anything.
   if (!deltas.length) {
     await inTransaction(async (session) => {
+      await claim?.hold(session)
       await dropHalfway(orgId, halfway, session)
       await settle(orgId, doc, [], session)
     })
@@ -335,13 +367,14 @@ async function reconcile(orgId: string, by: string | ImportActor, doc: any, opts
   const line = (productId: string, p: Part & { documentCost?: boolean }) => ({ productId, quantity: p.quantity, unitCost: p.cost, totalCost: round2(p.quantity * p.cost), ...(p.documentCost ? { documentCost: true } : {}) })
 
   const { booked, missed } = await inTransaction(async (session) => {
+    // ⚠ Ten minutes on, somebody else may have the document in hand: then nothing is booked.
+    await claim?.hold(session)
     await dropHalfway(orgId, halfway, session)
-    const before = new Map<string, { qty: number; avgCost: number }>()
-    for (const d of deltas) before.set(d.productId, await stockQty(orgId, d.productId, wh._id, session))
+    const ids = deltas.map(d => d.productId), before = await levelsOf(orgId, ids, wh._id, session)
     const all = [...bookings]
     const sets = [
       ['receipt', 'toWarehouseId', all.flatMap(([pid, b]) => b.comes.map(p => line(pid, p)))],
-      ['adjustment', 'fromWarehouseId', all.flatMap(([pid, b]) => (b.out ? [line(pid, { quantity: b.out, cost: before.get(pid)?.avgCost ?? 0 })] : []))],
+      ['adjustment', 'fromWarehouseId', all.flatMap(([pid, b]) => (b.out ? [line(pid, { quantity: b.out, cost: (before.get(pid) ?? NONE).avgCost })] : []))],
       ['return', 'fromWarehouseId', all.flatMap(([pid, b]) => b.back.map(p => line(pid, p)))],
     ] as const
     const booked: IStockMovement[] = []
@@ -351,12 +384,19 @@ async function reconcile(orgId: string, by: string | ImportActor, doc: any, opts
         type, status: 'draft', date: bookDate, [side]: String(wh._id), totalAmount: round2(lines.reduce((s, l) => s + l.totalCost, 0)),
         notes: reconcileNote(doc.originalName, doc.version, marker), lines, createdBy: userId,
       }, { session })
-      booked.push(await confirmMovement(String(draft.id), r, { session, ...(type === 'return' ? { atOwnCost: true } : {}) }))
+      booked.push(await confirmMovement(String(draft.id), r, { session, keepsLevel: true, ...(type === 'return' ? { atOwnCost: true } : {}) }))
+    }
+    const alone = all.flatMap(([pid, b]) => (b.alone ? [[pid, b.alone] as const] : []))
+    if (alone.length) {
+      const others = await cameSince(orgId, wh._id, new Map(alone.map(([pid, a]) => [pid, a.at])), [...own, ...booked.map(m => m.id)], session)
+      // Goods came in between the comparison and this: compared again, it is right.
+      if ([...others.values()].some(s => s.any)) throw new TransactionContendedError()
+      for (const [pid, a] of alone) await setAverage(orgId, pid, wh._id, averageAfter(a.found, a.stands), session)
     }
     // verify each product landed on booked_before + delta
-    const missed: string[] = []
+    const missed: string[] = [], landed = await levelsOf(orgId, ids, wh._id, session)
     for (const d of deltas) {
-      const after = (await stockQty(orgId, d.productId, wh._id, session)).qty, want = round6((before.get(d.productId)?.qty ?? 0) + d.delta)
+      const after = (landed.get(d.productId) ?? NONE).quantity, want = round6((before.get(d.productId) ?? NONE).quantity + d.delta)
       if (Math.abs(after - want) > 0.001) missed.push(`${d.sku}: got ${after}, want ${want}`)
     }
     await settle(orgId, doc, booked.map(m => String(m.id)), session)
@@ -366,7 +406,7 @@ async function reconcile(orgId: string, by: string | ImportActor, doc: any, opts
   for (const m of booked) announceMovementConfirmed(m)
   createAuditEntry({ orgId, userId, action: 'reconcile', module: 'files', entityType: 'DocFile', entityId: docFileId, entityName: doc.originalName, changes: deltas.map(d => ({ field: `${d.change}:${d.sku}`, oldValue: d.bookedNet, newValue: d.newNet })) })
 
-  return { ...preview, executed: true, bookedNow: booked.map(m => m.movementNumber), verified: missed.length === 0, warnings: [...missed, ...marks] }
+  return { ...preview, executed: true, bookedNow: booked.map(m => m.movementNumber), verified: missed.length === 0 && !off, warnings: [...missed, ...marks] }
 }
 
 /** The drafts a reconcile left that stopped halfway: this run books anew what they were to book. */

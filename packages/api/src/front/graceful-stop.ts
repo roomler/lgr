@@ -36,6 +36,7 @@ import { disconnectAll } from 'fiscal/fiscal-device.service'
 import { FISCAL_OPERATION_MAX_MS, fiscalInFlight } from 'fiscal/in-flight'
 import { config, nodeRole, type NodeRole } from 'config'
 import { workInFlight } from 'services/background/work-in-flight'
+import { releaseDocClaims } from 'services/biz/files/doc-claim'
 import { forgetHalt, haltSchedulers, releaseSchedulerLeases } from 'services/scheduler/registry'
 import { logger } from 'services/logger'
 import { handlersInFlight } from './handlers-in-flight.js'
@@ -165,7 +166,8 @@ async function run(reason: string, deps: StopDeps): Promise<void> {
   await within(Promise.resolve().then(deps.stopCapture ?? stopMasterCapture).catch((e: any) => {
     logger.warn({ error: e?.message }, 'Stopping the replication capture failed: its lease lapses by itself')
   }), STEP_MS)
-  await giveLeasesBack()
+  // #1602: with them the documents of Files a job still has in hand, in the same step: the B44 budget has no room for another.
+  await Promise.all([giveLeasesBack(), within(releaseDocClaims(), STEP_MS)])
 
   // B44: each within its STEP_MS, so the stop ends inside the supervisor's grace.
   await within(Promise.resolve().then(() => deps.closeBridges?.()).catch((e: any) => {

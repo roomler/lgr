@@ -159,24 +159,28 @@
     <!-- Reconcile dialog (dry-run preview → execute) -->
     <v-dialog v-model="reconcileDialog" max-width="860" scrollable>
       <v-card v-if="current">
-        <v-card-title class="text-subtitle-1">{{ $t('files.reconcile.title') }} — {{ current.name }} (v{{ current._reconcile?.version }})</v-card-title>
+        <v-card-title class="text-subtitle-1 text-wrap">{{ $t('files.reconcile.title') }} — {{ current.name }} (v{{ current._reconcile?.version }})</v-card-title>
         <v-card-text>
-          <div class="d-flex ga-2 mb-3">
+          <div class="d-flex flex-wrap ga-2 mb-3">
             <v-chip size="small" color="success" label>{{ $t('files.reconcile.creates') }}: {{ current._reconcile?.creates || 0 }}</v-chip>
             <v-chip size="small" color="info" label>{{ $t('files.reconcile.updates') }}: {{ current._reconcile?.updates || 0 }}</v-chip>
             <v-chip size="small" color="error" label>{{ $t('files.reconcile.deletes') }}: {{ current._reconcile?.deletes || 0 }}</v-chip>
           </div>
-          <p v-if="!current._reconcile?.deltas?.length" class="text-body-2 text-grey">{{ $t('files.reconcile.noChange') }}</p>
-          <v-table v-else density="compact">
+          <v-alert v-if="current._reconcile?.otherStore" type="error" density="compact" variant="tonal" data-testid="reconcile-other-store">
+            {{ reconcileRefusedText(current._reconcile, t) }}
+          </v-alert>
+          <p v-else-if="!current._reconcile?.deltas?.length" class="text-body-2 text-grey">{{ $t('files.reconcile.noChange') }}</p>
+          <!-- A phone: the article's number stands over its name, and the figures stay on the screen. -->
+          <v-table v-else density="compact" :class="{ 'phone-lines': xs }">
             <thead><tr>
-              <th>{{ $t('files.reconcile.change') }}</th><th>{{ $t('files.col.sku') }}</th><th>{{ $t('files.col.name') }}</th>
+              <th>{{ $t('files.reconcile.change') }}</th><th v-if="!xs">{{ $t('files.col.sku') }}</th><th :style="xs ? { width: '30%' } : undefined">{{ $t('files.col.name') }}</th>
               <th class="text-right">{{ $t('files.reconcile.booked') }}</th><th class="text-right">{{ $t('files.reconcile.new') }}</th><th class="text-right">{{ $t('files.reconcile.delta') }}</th>
             </tr></thead>
             <tbody>
               <tr v-for="(d, i) in current._reconcile.deltas" :key="i">
                 <td><v-chip size="x-small" :color="changeColor(d.change)" label>{{ d.change === 'cost' ? $t('files.reconcile.costChange') : d.change }}</v-chip></td>
-                <td class="text-caption">{{ d.sku }}</td>
-                <td class="text-caption">{{ d.name }}</td>
+                <td v-if="!xs" class="text-caption">{{ d.sku }}</td>
+                <td class="text-caption"><div v-if="xs" class="text-grey">{{ d.sku }}</div>{{ d.name }}</td>
                 <td class="text-right">{{ d.bookedNet }}</td>
                 <td class="text-right">{{ d.newNet }}</td>
                 <td class="text-right" :class="d.delta > 0 ? 'text-success' : 'text-error'">{{ d.delta > 0 ? '+' : '' }}{{ d.delta }}</td>
@@ -198,7 +202,7 @@
             density="compact" hide-details class="mb-3" data-testid="reconcile-take-costs" @update:model-value="reconcile(current, false, !!$event)"
           />
         </v-card-text>
-        <v-card-actions>
+        <v-card-actions class="flex-wrap">
           <v-spacer />
           <v-btn variant="text" @click="reconcileDialog = false">{{ $t('common.close') }}</v-btn>
           <v-btn
@@ -366,7 +370,7 @@ async function commit(item: any) {
       noticesOpen.value = true
     } else showSuccess(done)
   } catch (e: any) {
-    showError(e?.response?.data?.message || e?.message || t('common.operationFailed'))
+    showError(warningText(e?.response?.data?.message || e?.message || t('common.operationFailed'), t))
   } finally { item._busy = false }
 }
 

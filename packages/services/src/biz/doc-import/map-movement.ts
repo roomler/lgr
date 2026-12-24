@@ -243,7 +243,7 @@ function overAverage(l: MappedMovementLine, text: string, from: Arrivals): { lin
   if (!because) return { line: { ...l, unitCost: paid, documentCost: true }, ...(isCostJump(paid, average) ? { warning: costJumpWarning(text, paid, average) } : {}) }
   const warning = averageKeptWarning(text, average, because)
   if (because.why === 'free' || because.why === 'foreign') return { line: kept, warning }
-  return Math.abs(paid - average) < 1e-6 ? { line: kept } : { line: { ...kept, statedCost: paid }, warning }
+  return Math.abs(paid - average) < 1e-6 ? { line: { ...kept, statedAsAverage: paid } } : { line: { ...kept, statedCost: paid }, warning }
 }
 
 function keptBecause(l: MappedMovementLine, cost: number, from: Arrivals): KeptBecause | null {
@@ -529,6 +529,7 @@ export async function mapMovementExtraction(
       type,
       date,
       ...(side === 'to' ? { toWarehouseId: warehouseId } : { fromWarehouseId: warehouseId }),
+      ...(resolved ? { namesWarehouse: true } : {}),
       ...(partner ? { contactId: partner.contactId } : {}),
       ...(partner?.fill ? { contactFill: partner.fill } : {}),
       notes: suffix ? `${baseNotes} ${suffix}` : baseNotes,
@@ -694,6 +695,7 @@ export async function mapStoreOperations(
     type: 'receipt',
     date: opts.date,
     toWarehouseId: warehouseId,
+    ...(resolved ? { namesWarehouse: true } : {}),
     notes: deliveryNote(opts.date, marker),
     marker,
     ...(reference ? { reference } : {}),

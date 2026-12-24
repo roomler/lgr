@@ -135,8 +135,19 @@ that had one never followed the supplier's prices. What was built with it:
 - A reconcile books its movements and stamps the document in one transaction. A draft that one from before this left behind
   is cancelled by the next run and no longer counted as booked.
 - Two people at one document at once booked it twice. A commit, a reconcile and a removal take one claim on it
-  (`files/doc-claim.ts`, `DocFile.claimedUntil`, ten minutes); the other person is told. The import dialogs of the lists
-  have no `DocFile` and no claim.
+  (`files/doc-claim.ts`, `DocFile.claimedUntil`, ten minutes); the other person is told until when, on the shop's
+  clock. A reconcile and a removal check the claim in the transaction that books: one that lapsed books nothing. A server that
+  stops gives its claims back at once (`graceful-stop.ts`). The import dialogs of the lists have no `DocFile` and no claim.
+- An article at 0 or below has no value to take the document's out of: 0 at 0.40, 10 at a misread 20 and removed stayed at 20,
+  and the next goods without a cost came in at it. The booking keeps what it found (`StockMovement.lines.levelBefore`), and
+  a removal gives it back, unless another receipt with a cost came in since: then the average that one made stands. A new
+  version is worked out anew from it (`files/doc-average.ts`). Booked before the field, or sold until no value is left of what
+  remains: as it was, and the removal says that the average should be looked at.
+- A new version that names another store booked its difference there, and the goods of the first left a store they never came
+  into. It is not booked now, and says the way: remove the document, import it again. A name that matches no store (renamed
+  since) is the store of the booking.
+- A removal of 300 lines while the till sold one of their articles every 50 ms gave up after two minutes with the database's
+  own words. `inTransaction` says it in ours (`TransactionContendedError`): nothing was booked.
 
 **Pricing rule (2026-08-29, corrected 2026-08-31):** a разписка's `Цена` is the DELIVERY price and
 `Прод. цена` is what we sell for. `Прод. цена` → `sellingPrice`, and a line without one leaves it

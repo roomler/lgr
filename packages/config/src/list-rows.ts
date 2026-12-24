@@ -59,7 +59,7 @@ export const LIST_ROW_EXCLUDES: Record<ListRowsId, Record<string, 0>> = {
   // The list counts a movement's lines and, filtered to one article, sums its quantity: the rest of a line stays.
   movements: excluding([
     'lines.unitCost', 'lines.totalCost', 'lines.batchNumber', 'lines.expiryDate', 'lines.serialNumbers', 'lines.costAllocations',
-    'lines.resolvedUnitCost', 'lines.costingMethod', 'lines.productUpdate', 'lines.priceTiers',
+    'lines.resolvedUnitCost', 'lines.costingMethod', 'lines.levelBefore', 'lines.productUpdate', 'lines.priceTiers',
   ]),
 }
 

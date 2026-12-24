@@ -412,7 +412,7 @@
     <!-- Reconcile dialog — the per-product delta between what this version SAYS and what is BOOKED -->
     <v-dialog v-model="reconcileOpen" max-width="880" scrollable>
       <v-card>
-        <v-card-title class="text-subtitle-1">
+        <v-card-title class="text-subtitle-1 text-wrap">
           {{ $t('files.reconcile.title') }} — {{ kindText(reconcileDoc?.docType, t) }} {{ reconcileDoc?.docNumber }}
           <v-chip size="x-small" label class="ml-2">v{{ reconcileResult?.version ?? reconcileDoc?.version }}</v-chip>
         </v-card-title>
@@ -431,7 +431,10 @@
             :model-value="reconcileTake" :label="$t('files.reconcile.takeCosts', { n: reconcileResult.statedCosts }, reconcileResult.statedCosts)" :disabled="busy"
             density="compact" hide-details class="mb-3" data-testid="reconcile-take-costs" @update:model-value="reconcileOne(reconcileDoc, !!$event)"
           />
-          <v-alert v-if="!(reconcileResult?.deltas || []).length" type="success" variant="tonal" density="compact">
+          <v-alert v-if="reconcileResult?.otherStore" type="error" variant="tonal" density="compact" data-testid="reconcile-other-store">
+            {{ reconcileRefusedText(reconcileResult, t) }}
+          </v-alert>
+          <v-alert v-else-if="!(reconcileResult?.deltas || []).length" type="success" variant="tonal" density="compact">
             {{ $t('files.reconcile.noChange') }}
           </v-alert>
           <template v-else>
@@ -443,9 +446,9 @@
                 {{ $t('files.reconcile.booked') }}: {{ reconcileResult.bookedMovements.join(', ') }}
               </span>
             </v-alert>
-            <v-table density="compact">
+            <v-table density="compact" :class="{ 'phone-lines': xs }">
               <thead><tr>
-                <th>{{ $t('files.reconcile.matched') }}</th>
+                <th :style="xs ? { width: '32%' } : undefined">{{ $t('files.reconcile.matched') }}</th>
                 <th class="text-right">{{ $t('files.reconcile.bookedNet') }}</th>
                 <th class="text-right">{{ $t('files.reconcile.newNet') }}</th>
                 <th class="text-right">{{ $t('files.reconcile.delta') }}</th>
@@ -463,7 +466,7 @@
             </v-table>
           </template>
         </v-card-text>
-        <v-card-actions>
+        <v-card-actions class="flex-wrap">
           <v-spacer />
           <v-btn variant="text" @click="reconcileOpen = false">{{ $t(reconcileResult?.executed ? 'common.close' : 'common.cancel') }}</v-btn>
           <v-btn
@@ -854,7 +857,7 @@ async function commitReviewed() {
     reviewOpen.value = false
     clearSelection()
     reloadAll()
-  } catch (e: any) { showError(e?.response?.data?.message || e?.message || t('common.operationFailed')) } finally { busy.value = false }
+  } catch (e: any) { showError(failText(e)) } finally { busy.value = false }
 }
 
 // ── the day's snapshot diff, as the report it dumps beside the file ──
@@ -896,7 +899,7 @@ async function runDelete(execute: boolean) {
     deleteOpen.value = true
     return res
   } catch (e: any) {
-    showError(e?.response?.data?.message || e?.message || t('common.operationFailed'))
+    showError(failText(e))
     return null
   } finally { busy.value = false }
 }

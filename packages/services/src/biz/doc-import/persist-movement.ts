@@ -300,7 +300,7 @@ export async function persistMovement(
   let status = 'draft'
   if (opts.confirm !== false) {
     // Confirming is the only step that writes stock.
-    const confirmed = await confirmMovement(id)
+    const confirmed = await confirmMovement(id, undefined, { keepsLevel: true })
     status = (confirmed as any)?.status || 'completed'
   }
 

@@ -17,8 +17,9 @@ import { mirrorLines, reversalShape } from '../movement-revert.service.js'
 import { announceMovementConfirmed, confirmMovement, MovementClaimedError, unclaimedMovement } from '../warehouse.service.js'
 import { createNumberedMovement } from '../movement-number.js'
 import { inTransaction } from '../transaction.js'
+import { averagesOf } from './doc-average.js'
 import { reconcileMovementsOf } from './doc-booked.js'
-import { DocFileBusyError, withDocClaim } from './doc-claim.js'
+import { DocClaimLostError, DocFileBusyError, withDocClaim, type DocClaim } from './doc-claim.js'
 import { trashDocumentFile } from './doc-store.service.js'
 import { toStored } from './stored-path.js'
 
@@ -257,11 +258,19 @@ async function mirrorsOf(orgId: string, mv: any): Promise<Mirror[]> {
   ]
 }
 
-/** Take back all the stock of one document, or none of it. Answers the numbers of what it booked. */
-async function reverseMovements(orgId: string, userId: string, ids: string[], docNumber: string): Promise<string[]> {
-  if (!ids.length) return []
+/** The articles of a removal whose average cost could not be put back (`doc-average.ts`), by name: the first few. */
+async function averageUnknownWarning(orgId: string, docNumber: string, productIds: string[]): Promise<string> {
+  const named = await Product.find({ orgId, _id: { $in: productIds.slice(0, 5) } }).select('name sku').lean()
+  const names = named.map(p => String(p.name || p.sku || '').trim()).join(', ')
+  return `${docNumber}: the average cost of these articles could not be put back, check it: ${names}${productIds.length > named.length ? ` (+${productIds.length - named.length})` : ''}`
+}
+
+/** Take back all the stock of one document, or none of it. Answers the numbers of what it booked, and what a person has to look at. */
+async function reverseMovements(orgId: string, userId: string, ids: string[], docNumber: string, claim: DocClaim): Promise<{ numbers: string[]; warnings: string[] }> {
+  if (!ids.length) return { numbers: [], warnings: [] }
   const r = getRepos()
-  const booked = await inTransaction(async (session: ClientSession) => {
+  const { booked, unknown } = await inTransaction(async (session: ClientSession) => {
+    await claim.hold(session)
     const found: any[] = await StockMovement.find({ orgId, _id: { $in: ids } }, {}, { session }).lean()
     const gone = ids.find(id => !found.some(m => String(m._id) === id))
     if (gone) throw new Error(`movement ${gone} not found`)
@@ -269,11 +278,13 @@ async function reverseMovements(orgId: string, userId: string, ids: string[], do
       const { modifiedCount } = await StockMovement.updateOne({ orgId, _id: mv._id, status: 'draft', ...unclaimedMovement() }, { $set: { status: 'cancelled' } }, { session })
       if (!modifiedCount) throw new MovementClaimedError(mv.movementNumber)
     }
+    const costing = await costingOfArticles(orgId, found.flatMap(m => m.lines.map((l: any) => l.productId)))
+    const putAveragesBack = await averagesOf(orgId, found, id => (costing.get(id)?.method ?? 'wac') === 'wac', session)
     const mirrors: Mirror[] = []
     for (const mv of found.filter(m => m.status !== 'draft')) mirrors.push(...await mirrorsOf(orgId, mv))
     // What comes back in goes first: the level then holds the value the rest takes with it (`moveLevel`).
     mirrors.sort((a, b) => Number(b.bringsIn) - Number(a.bringsIn))
-    const out: IStockMovement[] = []
+    const booked: IStockMovement[] = []
     // One moment dates the mirrors and gives their numbers their year (#1402).
     const at = new Date()
     for (const { of: mv, draft } of mirrors) {
@@ -282,19 +293,19 @@ async function reverseMovements(orgId: string, userId: string, ids: string[], do
         status: 'draft', date: at, ...draft, totalAmount: r2(lines.reduce((s, l) => s + (l.totalCost ?? 0), 0)), createdBy: userId,
         notes: removalReversalNote(mv.movementNumber, docNumber),
       }, { session })
-      out.push(await confirmMovement(String(rev.id), r, { session }))
+      booked.push(await confirmMovement(String(rev.id), r, { session }))
       // ⚠ Reverted by hand a moment ago (`movement-revert.service`): taken back twice, the goods would be gone twice.
       const { matchedCount } = await StockMovement.updateOne(
-        { orgId, _id: mv._id, $or: [{ reversedBy: null }, { reversedBy: { $in: out.map(m => m.id) } }] } as any,
+        { orgId, _id: mv._id, $or: [{ reversedBy: null }, { reversedBy: { $in: booked.map(m => m.id) } }] } as any,
         { $set: { reversedBy: rev.id, reversedAt: new Date() } }, { session },
       )
       if (!matchedCount) throw new Error(`${mv.movementNumber} was reverted a moment ago`)
     }
-    return out
+    return { booked, unknown: await putAveragesBack() }
   })
   // After the commit (FR-29.7), as a confirm sends it.
   for (const m of booked) announceMovementConfirmed(m)
-  return booked.map(m => m.movementNumber)
+  return { numbers: booked.map(m => m.movementNumber), warnings: unknown.length ? [await averageUnknownWarning(orgId, docNumber, unknown)] : [] }
 }
 
 /** Void an issued invoice through the same path the invoicing controller uses. */
@@ -354,12 +365,13 @@ export async function deleteDocFiles(
   for (const [index, planned] of plans.entries()) {
     if (planned.blocked) { onProgress?.(++done, plans.length, planned.docNumber); continue }
     try {
-      await withDocClaim(orgId, planned.docFileId, async (claimed) => {
+      await withDocClaim(orgId, planned.docFileId, async (claimed, claim) => {
         // Planned again: what was read before the claim may have been booked, reconciled or removed since.
         const doc = claimed.toObject(), plan = plans[index] = await planOne(orgId, doc, options)
         if (plan.blocked) { warnings.push(`${plan.docNumber}: ${plan.blocked}`); return }
-        for (const i of plan.invoices) if (i.action === 'void') { await voidInvoice(orgId, userId, i.id); voided.push(i.number) }
-        reversals.push(...await reverseMovements(orgId, userId, plan.movements.filter(m => m.action === 'reverse').map(m => m.id), plan.docNumber))
+        for (const i of plan.invoices) if (i.action === 'void') { await claim.hold(); await voidInvoice(orgId, userId, i.id); voided.push(i.number) }
+        const reversed = await reverseMovements(orgId, userId, plan.movements.filter(m => m.action === 'reverse').map(m => m.id), plan.docNumber, claim)
+        reversals.push(...reversed.numbers); warnings.push(...reversed.warnings)
         for (const p of plan.products) if (p.action === 'deactivate') {
           await Product.updateOne({ orgId, _id: p.id } as any, { $set: { isActive: false, deactivatedAt: new Date() } })
           deactivated.push(p.sku || p.id)
@@ -382,7 +394,7 @@ export async function deleteDocFiles(
         })
       })
     } catch (e: any) {
-      warnings.push(e instanceof DocFileBusyError ? e.message : `${planned.docNumber}: ${String(e?.message || e)}`)
+      warnings.push(e instanceof DocFileBusyError || e instanceof DocClaimLostError ? e.message : `${planned.docNumber}: ${String(e?.message || e)}`)
     } finally {
       onProgress?.(++done, plans.length, planned.docNumber)
     }

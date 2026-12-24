@@ -118,10 +118,14 @@ quantity ≠ value): that one waits as `statedCost` until a person takes it (`ta
 **New versions and removals (#1602):** `files/doc-versions.ts` compares a delivery's versions line by line of an article, by
 the cost each line came in at, never one figure an article. ⚠ Goods booked at the average (`documentCost` not set: free, not
 certain, every import before #1602) are compared by quantity; a cost the new version states for them waits for the same tick.
-⚠ An article in layers or at a standard cost is compared by quantity alone. ⚠ What a document booked is `committedIds` and
+⚠ An article in layers or at a standard cost is compared by quantity alone. ⚠ Where a level is at 0 or below, before or after,
+it has no value to work the average out of: an import keeps what it found on its line (`levelBefore`), and
+`files/doc-average.ts` puts the average back, or works it out anew from there. It is a cost, and no answer carries it
+(`redactMovementLine`). ⚠ Versions are compared in the store the goods were booked in; one that names another is not booked.
+⚠ What a document booked is `committedIds` and
 its reconciles' movements (`files/doc-booked.ts`); a removal takes back all of it or none, in one transaction. ⚠ A commit, a
 reconcile and a removal run in `withDocClaim` (`files/doc-claim.ts`) on the row it hands them: a new writer of a document's
-bookings takes the same claim.
+bookings takes the same claim, and calls `claim.hold(session)` in the transaction that books: a claim lapses after ten minutes.
 **Pricing rule (2026-08-29, corrected 2026-08-31):** a разписка's `Цена` is the DELIVERY price and
 `Прод. цена` is what we sell for. `Прод. цена` → `sellingPrice`, and a line without one leaves it
 alone: filling it from `Цена` sets the price to what we paid (`scripts/receive-new-products.ts` still

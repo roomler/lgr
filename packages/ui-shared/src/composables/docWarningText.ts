@@ -61,8 +61,16 @@ const ROWS: Row[] = [
   ['costNotBooked', new RegExp(String.raw`^"(?<text>.+)": this version states a cost of (?<cost>${N}), and an article costed this way keeps what it was booked at$`)],
   ['costNotBookedWithheld', /^"(?<text>.+)": this version states another cost, and an article costed this way keeps what it was booked at$/],
   ['averageOff', /^"(?<text>.+)": goods were sold since at the old cost — the average cost cannot be put right by this, check it$/],
+  ['costStays', new RegExp(String.raw`^"(?<text>.+)": this version states no cost for certain, and the article has no average cost — (?<quantity>${N}) stay booked at (?<cost>${N})$`)],
+  ['costStaysWithheld', new RegExp(String.raw`^"(?<text>.+)": this version states no cost for certain, and the article has no average cost — (?<quantity>${N}) stay booked at the cost they came in at$`)],
+  // `files/doc-delete.service.ts`: a removal that could not put an average back.
+  ['averageUnknown', /^(?<number>.+): the average cost of these articles could not be put back, check it: (?<names>[^]+)$/],
   // `files/doc-claim.ts`: two people at one document of Files at once.
-  ['documentBusy', /^(?<number>.+) is being booked, reconciled or removed right now — try again in a moment$/],
+  ['documentBusy', /^(?<number>.+) is being booked, reconciled or removed right now — it is free again when that is done, by (?<until>.+) at the latest$/],
+  ['documentLate', /^(?<number>.+): this took longer than a document is held for one person — nothing was booked$/],
+  // `transaction.ts#TransactionContendedError`, and as a removal says it, under the document's number.
+  ['stockBusy', /^The same records were changed by others all the while\. Nothing was saved: try again$/],
+  ['stockBusyOf', /^(?<number>.+): The same records were changed by others all the while\. Nothing was saved: try again$/],
   ['documentGone', /^(?:.+: )?DocFile not found$/],
   // `line-cost.ts#currencyWarning`
   ['foreignPrice', /^"(?<text>.+)": the document's price is in (?<currency>[^\s,]+), not in (?<base>\S+) — VERIFY/],
@@ -140,9 +148,10 @@ export function refusedText(r: { refused?: string; reference?: string; guessed?:
 }
 
 /** Why a reconcile that was to book booked nothing (`doc-reconcile.service.ts`), or null: a cost the role is not shown (#1593), or lines not read. */
-export function reconcileRefusedText(r: { refused?: string; reference?: string; error?: string; blocked?: boolean; unmatchedLines?: number }, t: (key: string, params: Record<string, any>) => string): string | null {
+export function reconcileRefusedText(r: { refused?: string; reference?: string; error?: string; blocked?: boolean; unmatchedLines?: number; otherStore?: { booked: string; named: string } }, t: (key: string, params: Record<string, any>) => string): string | null {
   // Its own sentence: there is no import to repeat, and what is booked is the difference.
   if (r.refused === 'no_cost') return `${r.reference ? `${r.reference}: ` : ''}${t('files.reconcile.noCost', {})}`
   if (r.refused) return refusedText(r, t)
+  if (r.otherStore) return t('files.reconcile.otherStore', { ...r.otherStore, force: t('files.delete.optForce', {}), duplicate: t('files.batch.allowDuplicate', {}) })
   return r.blocked ? t('files.reconcile.unmatchedBlock', { n: r.unmatchedLines ?? 0 }) : null
 }

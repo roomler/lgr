@@ -40,7 +40,7 @@ function withoutNewCost(p: any, grant: Grant) {
 
 function withoutLineCosts(line: any, grant: Grant) {
   if (!line || typeof line !== 'object') return line
-  const { printedPrice: _price, free: _free, statedCost: _stated, ...rest } = redactMovementLine(grant, line) as Record<string, any>
+  const { printedPrice: _price, free: _free, statedCost: _stated, statedAsAverage: _same, ...rest } = redactMovementLine(grant, line) as Record<string, any>
   return rest.productUpdate ? { ...rest, productUpdate: redactProduct(grant, rest.productUpdate) } : rest
 }
 

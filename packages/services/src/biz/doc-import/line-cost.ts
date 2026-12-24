@@ -134,6 +134,10 @@ export const costNotTakenWarning = (text: string, booked: { quantity: number; co
 export const costNotBookedWarning = (text: string, cost: number): string =>
   `"${text}": this version states a cost of ${said(cost)}, and an article costed this way keeps what it was booked at`
 
+/** An article without an average: goods booked at a cost this version no longer states have none to be booked at instead. */
+export const costStaysWarning = (text: string, booked: { quantity: number; cost: number }): string =>
+  `"${text}": this version states no cost for certain, and the article has no average cost — ${booked.quantity} stay booked at ${said(booked.cost)}`
+
 /** Said beside it where the goods were sold on since, at an average that cost had moved: what is left cannot give it back. */
 export const averageOffWarning = (text: string): string =>
   `"${text}": goods were sold since at the old cost — the average cost cannot be put right by this, check it`
@@ -173,6 +177,7 @@ export const withoutAverage = (warning: string): string => warning
   .replace(/^("[\s\S]+": \S+) booked at \S+ go back, and what comes in is booked at the average cost of \S+$/, '$1 go back, and what comes in is booked at the average cost')
   .replace(/^("[\s\S]+": \S+) are booked at the average cost of \S+, not at the \S+ this version states$/, '$1 are booked at the average cost, not at the one this version states')
   .replace(/^("[\s\S]+": )this version states a cost of \S+, and an article costed this way keeps what it was booked at$/, '$1this version states another cost, and an article costed this way keeps what it was booked at')
+  .replace(/^("[\s\S]+": this version states no cost for certain, and the article has no average cost — \S+ stay booked at) \S+$/, '$1 the cost they came in at')
   .replace(/^("[\s\S]+": ).+ — the average cost of \S+ is kept$/, "$1the article's average cost is kept")
 
 const LEV = /(?<!\p{L})(?:лв|лева|bgn)(?!\p{L})/iu

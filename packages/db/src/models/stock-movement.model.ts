@@ -25,6 +25,11 @@ export interface IStockMovementLine {
   /** #1602: it was booked at the cost its imported document states, so a new version of the document takes it back at that. */
   documentCost?: boolean
   /**
+   * #1602: what the level held as an import brought this line in. A removal gives the average back where nothing of the
+   * goods is left to work it out from (`files/doc-average`). ⚠ A cost, and no answer needs it: `redactMovementLine` drops it for everybody.
+   */
+  levelBefore?: { quantity: number; avgCost: number }
+  /**
    * The article's price at each level when the movement's prices were taken (`pricesAt`): what „Print Stock Movement"
    * prints, at any levels, however often (`config/movement-prices`). Absent until they are taken.
    */
@@ -147,6 +152,7 @@ const stockMovementSchema = new Schema<IStockMovement>(
         resolvedUnitCost: Number,
         costingMethod: { type: String, enum: ['wac', 'fifo', 'lifo', 'fefo', 'standard'] },
         documentCost: Boolean,
+        levelBefore: { type: new Schema({ quantity: Number, avgCost: Number }, { _id: false }), default: undefined },
         // What a goods receipt DELIVERED for this product (Цена + the Цена1..Цена5 tiers off
         // the стокова разписка). Applied to the product master AND kept here, so reopening the
         // movement shows "With product update" with the prices it actually carried.
