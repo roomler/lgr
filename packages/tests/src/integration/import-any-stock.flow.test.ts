@@ -1,11 +1,13 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
 import { redactMovement } from 'config/access'
 import { listProjection } from 'config/list-rows'
+import { mongoose } from 'db/connection'
 import { StockLevel, StockMovement, Warehouse } from 'db/models'
 import { deleteDocFiles } from 'services/biz/files/doc-delete.service'
 import { analyzeDocFile, commitDocFile } from 'services/biz/files/doc-pipeline.service'
 import { reconcileDocFile } from 'services/biz/files/doc-reconcile.service'
 import { warningKey } from 'ui-shared/composables/docWarningText'
+import { captureRejection } from '../helpers/capture-rejection'
 import { createTestStockLevel, createTestWarehouse } from '../helpers/factories'
 import { booked, keys, modelReads, moved, receipt, shop, stored, version, type FileLine, type Shop } from '../helpers/import-shop'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
@@ -103,7 +105,7 @@ describe('an article that was at 0 or below, removed', () => {
     const s = await start(), id = await booked(s, [[B, 10, 20]])
     const [m] = await movements(s)
     expect([m.lines[0].levelBefore, !!id]).toEqual([{ quantity: 0, avgCost: 0.4 }, true])
-    for (const grant of [null, { caps: new Set(['movements.view']) }, { caps: new Set(['movements.view', 'products.view-costs']) }] as any[]) expect(JSON.stringify(redactMovement(grant, m))).not.toContain('levelBefore')
+    for (const grant of [{ all: true, caps: new Set() }, null, { caps: new Set(['movements.view']) }, { caps: new Set(['movements.view', 'products.costs']) }] as any[]) expect(JSON.stringify(redactMovement(grant, m))).not.toContain('levelBefore')
     expect(Object.keys(listProjection('movements', 'list')!)).toContain('lines.levelBefore')
   })
 })
@@ -147,6 +149,32 @@ describe('an article that was at 0 or below, a new version', () => {
     await version(id, 2, [[B, 10, 2]])
     const r = await reconcile(s, id)
     expect([r.verified, keys(r.warnings).includes('averageOff')]).toEqual([false, true])
+  })
+
+  it('sold out, and more: the level has nothing left to weigh with, and the average is what this version alone makes it', async () => {
+    const s = await start(3), id = await booked(s, [[B, 7, 30]])
+    await moved(s, B, 23)
+    await version(id, 2, [[B, 25, 2]])
+    const r = await reconcile(s, id)
+    expect([r.verified, keys(r.warnings).includes('averageOff'), await s.level(B)]).toEqual([true, false, [5, 1.8286]])
+  })
+
+  it('another receipt since: what is there weighs in, and goods that keep the average keep that one', async () => {
+    const s = await start(), id = await booked(s, [[B, 10, 20]])
+    await receipt(s, B, 10, 2)
+    await version(id, 2, [free(10)])
+    expect([(await reconcile(s, id)).verified, await s.level(B)]).toEqual([true, [20, 2]])
+  })
+
+  it('goods that come in between the comparison and the booking: nothing is booked, and once more it is right', async () => {
+    const s = await start(), id = await booked(s, [[B, 10, 20]])
+    await version(id, 2, [free(10)])
+    const real = mongoose.startSession
+    ;(mongoose as any).startSession = async (...a: any[]) => { (mongoose as any).startSession = real; await receipt(s, B, 10, 2); return (real as any).apply(mongoose, a) }
+    const error = await captureRejection(reconcile(s, id)) as Error
+    ;(mongoose as any).startSession = real
+    expect([warningKey(error.message)?.key, await s.level(B)]).toEqual(['stockBusy', [20, 11]])
+    expect([(await reconcile(s, id)).verified, await s.level(B)]).toEqual([true, [20, 2]])
   })
 
   it('an article that never had an average keeps the cost it came in at, and that is said', async () => {
