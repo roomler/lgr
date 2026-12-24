@@ -129,7 +129,8 @@ Every section stands here as it stood there. Why each one exists: [`docs/history
   every active delivery and certificate (`stornoDeliveriesOfDocument`). Numbers are never reused. ⚠ The void has no
   transaction, so that storno runs after it in one of its own; when it fails the route answers 409
   `deliveries_not_reversed`, and a void of a voided document with an active delivery finishes it
-  (`hasActiveDeliveries`). `GET /invoices/:id/deliveries` of an out-of-scope document is 404: it read any document of
+  (`hasActiveDeliveries`). The screens tell such a document by `config/deliveries#voidUnfinished` (voided, with a
+  count above 0) and offer that second void (#1620). `GET /invoices/:id/deliveries` of an out-of-scope document is 404: it read any document of
   the org, a supplier bill to a sales-only role among them.
 - **The three fields on the invoice are the server's**: the POST/PUT bodies do not declare them, so Elysia drops them
   (as `certificateNumber`). Not in `server-owned.ts`: that table is for the controllers that store a raw body, and

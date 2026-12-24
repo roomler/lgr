@@ -293,7 +293,12 @@
       "documentChanged": "The document's deliveries changed while you edited it.",
       "documentChangedAny": "The document changed while you edited it.",
       "reloadDocument": "Reload the document",
-      "voidRetry": "Void again"
+      "voidRetry": "Void again",
+      "voidUnfinished": "This document is voided, but its deliveries still stand.",
+      "voidUnfinishedShort": "Deliveries stand",
+      "voidFinish": "Reverse the deliveries",
+      "voidFinishShort": "Reverse",
+      "voidFinished": "The deliveries of {number} are reversed"
     }
   },
   "auth": {

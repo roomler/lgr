@@ -113,6 +113,8 @@
     <template #item.dueDate="{ item }">{{ formatDate(item.dueDate) }}</template>
     <template #item.status="{ item }">
       <StatusChip :status="item.status" :history="item.statusHistory" :color-fn="statusColor" />
+      <!-- #1620: voided, and its deliveries still stand. -->
+      <VoidUnfinishedMark v-if="isVoidUnfinished(item)" :busy="finishing === item._id" @finish="finishVoid(item)" />
     </template>
     <template #item.subtotal="{ item }">{{ fmtAmount(item, item.subtotal) }}</template>
     <template #item.taxTotal="{ item }">{{ fmtAmount(item, item.taxTotal) }}</template>
@@ -282,6 +284,9 @@ import { receiptRefusalMessage } from 'ui-shared/cash-register/receipt-refusal'
 import RecordPaymentDialog from '../components/RecordPaymentDialog.vue'
 import DocEmailBar from '../components/DocEmailBar.vue'
 import DocumentDeliveriesDialog from '../components/deliveries/DocumentDeliveriesDialog.vue'
+import VoidUnfinishedMark from '../components/deliveries/VoidUnfinishedMark.vue'
+import { useVoidFinish } from '../composables/void-finish'
+import { voidUnfinished as isUnfinishedVoid } from 'config/deliveries'
 import type { DeliveryState, DocumentDeliveryStatus } from '../api/deliveries'
 
 interface Invoice {
@@ -649,6 +654,10 @@ async function doVoid() {
   if (voidTarget.value && !(await voidInvoice(voidTarget.value))) return
   voidDialog.value = false
 }
+
+/** #1620: the void to finish from the row, once the dialog that said so is closed (or was never this person's). */
+const isVoidUnfinished = (item: Invoice) => isUnfinishedVoid({ ...item, direction: 'outgoing' })
+const { finishing, finish: finishVoid } = useVoidFinish(() => refresh())
 
 // ── FR-22.50 (D-8): what the list's Create makes ──
 const NEW_DOC: Record<string, { key: string; icon: string }> = {

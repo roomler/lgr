@@ -12,7 +12,7 @@ import { Delivery, DeliveryCertificate, Identity, Invoice, Org, OrgHome, Role, S
 import { forgetAllHomes } from 'db/home/home'
 import { sessionFor } from 'services/biz/auth.service'
 import { forgetMember, forgetRole } from 'services/biz/access/live'
-import { keepDeliveredLineIds } from 'config/deliveries'
+import { keepDeliveredLineIds, voidUnfinished } from 'config/deliveries'
 import { adoptLegacyCompanions } from 'services/biz/deliveries/delivery.service'
 import { deliveriesFromCompanionNumbers } from 'migrations/migrations/0034-deliveries-from-companion-numbers'
 
@@ -646,6 +646,40 @@ describe('what the review of FR-35 found', () => {
     expect(await w.stored(inv._id)).toEqual({ status: 'none', deliveries: 0, certificates: 0 })
     // With nothing left to reverse, a voided document is not voided twice.
     expect((await w.call('POST', `/invoices/${inv._id}/void`)).status).toBe(400)
+  }, 60_000)
+
+  it('a void left unfinished is told from the row the list reads, finished by whoever may void it, and by nobody twice (#1620)', async () => {
+    const w = await world()
+    const inv = await w.invoice()
+    const whole = await w.invoice()
+    const [bolt, nut] = await w.lineIds(inv._id)
+    const early = await w.deliver(inv._id, [[bolt!, 1]])
+    expect((await w.call('POST', `/invoicing/deliveries/${early.json.delivery._id}/storno`, { reason: 'Wrong truck' })).status).toBe(200)
+    await w.deliver(inv._id, [[bolt!, 2], [nut!, 1]], { withCertificate: true })
+    const unfinished = async () => {
+      const { json } = await w.call('GET', '/invoices?direction=outgoing&types=invoice&fields=list')
+      return json.invoices.filter((r: any) => voidUnfinished({ ...r, direction: 'outgoing' })).map((r: any) => String(r._id))
+    }
+    // Neither a document that stands with its deliveries nor one voided without any is unfinished.
+    expect((await w.call('POST', `/invoices/${whole._id}/void`)).status).toBe(200)
+    expect(await unfinished()).toEqual([])
+
+    await Invoice.updateOne({ _id: inv._id }, { $set: { status: 'voided', voidedAt: new Date() } }).exec()
+    expect(await unfinished()).toEqual([String(inv._id)])
+    expect(voidUnfinished((await w.call('GET', `/invoices/${inv._id}`)).json.invoice)).toBe(true)
+
+    const auditor = await member(w.org, 'nra_auditor')
+    expect((await w.call('POST', `/invoices/${inv._id}/void`, undefined, auditor.token)).status).toBe(403)
+    expect(await unfinished()).toEqual([String(inv._id)])
+
+    // Two presses at once: what stood is reversed once, and the delivery reversed before keeps its own reason.
+    const presses = await Promise.all([1, 2].map(() => w.call('POST', `/invoices/${inv._id}/void`)))
+    expect(presses.map(p => p.status)).toContain(200)
+    expect(await unfinished()).toEqual([])
+    const all: any[] = await Delivery.find({ orgId: w.orgId }).sort({ number: 1 }).lean().exec()
+    expect(all.map(d => [d.status, d.stornoReason])).toEqual([['storno', 'Wrong truck'], ['storno', 'The document was voided']])
+    expect((await w.call('POST', `/invoices/${inv._id}/void`)).status).toBe(400)
+    expect(await Delivery.find({ orgId: w.orgId }).sort({ number: 1 }).lean().exec()).toEqual(all)
   }, 60_000)
 
   it('the old print of a migrated PPP prints its delivery\'s lines, not the document\'s as they are now', async () => {

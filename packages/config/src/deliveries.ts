@@ -18,6 +18,17 @@ export function inDeliveryScope(doc: { type?: string | null; direction?: string 
 /** The document statuses a delivery cannot be made for: not issued yet, or reversed. */
 export const UNDELIVERABLE_STATUSES = ['draft', 'voided', 'cancelled'] as const
 
+/**
+ * #1620: whether a document is voided and deliveries or certificates of it still stand: a void whose storno of them
+ * failed (R5; the server's word is `hasActiveDeliveries`, and every write of a delivery keeps the two counts). Voiding
+ * it again finishes the storno, and only then.
+ */
+export function voidUnfinished(
+  doc: { type?: string | null; direction?: string | null; status?: string | null; deliveryCount?: number | null; certificateCount?: number | null } | null | undefined,
+): boolean {
+  return inDeliveryScope(doc) && doc?.status === 'voided' && ((doc.deliveryCount ?? 0) > 0 || (doc.certificateCount ?? 0) > 0)
+}
+
 export type DeliveryStatus = 'none' | 'partial' | 'full'
 export const DELIVERY_STATUSES: readonly DeliveryStatus[] = ['none', 'partial', 'full']
 

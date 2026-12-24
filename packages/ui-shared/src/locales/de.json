@@ -293,7 +293,12 @@
       "documentChanged": "Die Lieferungen des Belegs haben sich geändert, während Sie ihn bearbeitet haben.",
       "documentChangedAny": "Der Beleg hat sich geändert, während Sie ihn bearbeitet haben.",
       "reloadDocument": "Beleg neu laden",
-      "voidRetry": "Erneut stornieren"
+      "voidRetry": "Erneut stornieren",
+      "voidUnfinished": "Der Beleg ist storniert, aber seine Lieferungen gelten noch.",
+      "voidUnfinishedShort": "Lieferungen gelten noch",
+      "voidFinish": "Lieferungen stornieren",
+      "voidFinishShort": "Stornieren",
+      "voidFinished": "Die Lieferungen von {number} sind storniert"
     }
   },
   "auth": {

@@ -1447,6 +1447,18 @@ screens make of it.
   (a proforma's boxes as before; an invoice's old print 409 `companion_by_delivery`, the list's badge);
   `unit/org-save-payload`, `access-apps`, `seller-roles`, `module-manifests`, `document-form-actions`.
 
+## A void whose deliveries still stand is finished from the list and the page (2026-12-24, #1620)
+
+- A void whose storno of the deliveries failed ends 409 `deliveries_not_reversed`, and a second void finishes it. Only
+  the list's dialog offered that second void: once closed, the row was a voided one, which has no Void, and the
+  deliveries stood until somebody reversed them one by one.
+- **The list** says it under the status („Доставките са в сила") with „Сторнирай" beside it, and **the document's page** in
+  a warning with „Сторнирай доставките". One press, no question: the void itself was confirmed. The press is
+  `POST /invoices/:id/void`, so it needs the void's own right, and a role that only reads sees the words alone.
+- What tells such a document is on the row already (`status`, `deliveryCount`, `certificateCount`):
+  `config/deliveries#voidUnfinished`. A finished one offers nothing, and what was reversed before keeps its reason.
+- Tests: `integration/deliveries.flow.test.ts`, `e2e/tests/deliveries.spec.ts`.
+
 ## A document we issue takes no line at 0 (2026-12-21, #1485)
 
 Owner, 2026-12-21: a line with quantity 0 or unit price 0 is refused on sales invoices, offers, proformas, cash sales,
