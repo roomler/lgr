@@ -20,6 +20,7 @@ import { eventBus } from 'services/events/event-bus'
 import { newSchedulerHealth, runTick, stopSchedulers, useLeaseTaker } from 'services/scheduler/registry'
 import { NAMED_MAX, atWork, type AtWork } from '../../../api/src/front/at-work'
 import { startControlSocket } from '../../../api/src/front/control-socket'
+import { gracefulStop, resetGracefulStopForTests } from '../../../api/src/front/graceful-stop'
 import { countHandlers, requestName } from '../../../api/src/front/handlers-in-flight'
 
 const SECRET = 'at-work-test-secret'
@@ -213,4 +214,61 @@ test('a request\'s name keeps the path\'s own words only', () => {
   expect(requestName('GET', `${x}/api/invite/k3f9ab/files/shop-24`)).toBe('GET /api/invite/:id/files/:id')
   expect(requestName('GET', x)).toBe('GET /')
   expect(requestName(undefined, undefined)).toBe('a request')
+})
+
+describe('POST /stop?onlyIfIdle=1: a handover\'s stop, refused while anything is at work', () => {
+  const ask = (path: string, at: string) => fetch(`http://lgr-api${path}`, { method: 'POST', unix: at, headers: { 'x-lgr-front': SECRET } } as any)
+
+  test('a print that began after the drain\'s last look is named and nothing stops; idle, it stops in the same turn', async () => {
+    const said: string[] = []
+    // Whether anything could have begun between the look and the stop.
+    let between = false
+    const at = join(dir, 's.sock')
+    const own = startControlSocket(at, SECRET, {
+      status: () => ({}),
+      stop: () => { said.push(between ? 'stop, a turn later' : 'stop') },
+      work: () => { between = false; queueMicrotask(() => { between = true }); return atWork(app.server) },
+    })
+    try {
+      const print = fiscalOperation(held)
+      const no = await ask('/stop?onlyIfIdle=1', at)
+      expect(no.status).toBe(409)
+      expect(await no.json()).toMatchObject({ code: 'at_work', idle: false, count: 1, work: [{ what: 'fiscal' }] })
+      await Bun.sleep(30)
+      expect(said).toEqual([])
+      free()
+      await print
+      expect((await ask('/stop?onlyIfIdle=1', at)).status).toBe(202)
+      expect(said).toEqual(['stop'])
+      // Any other stop asks nobody.
+      const print2 = fiscalOperation(held)
+      expect((await ask('/stop', at)).status).toBe(202)
+      await until('it stops', () => said.length === 2)
+      free()
+      await print2
+    } finally {
+      free()
+      own.close()
+    }
+  })
+
+  test('the supervisor gets its answer from an API whose stop has nothing to wait for and closes the socket at once', async () => {
+    for (let i = 0; i < 20; i++) {
+      const at = join(dir, 'g' + i + '.sock')
+      let exited: number | undefined
+      const own = startControlSocket(at, SECRET, {
+        status: () => ({}),
+        work: () => atWork(app.server),
+        stop: reason => {
+          void gracefulStop(reason, { waitMs: 100, closeControl: () => own.close(), disconnectDevices: async () => {}, stopCapture: async () => {}, disconnect: async () => {}, exit: code => { exited = code } })
+        },
+      })
+      try {
+        expect((await ask('/stop?onlyIfIdle=1', at)).status).toBe(202)
+        await until('it exits', () => exited === 0)
+      } finally {
+        resetGracefulStopForTests()
+      }
+    }
+  })
 })

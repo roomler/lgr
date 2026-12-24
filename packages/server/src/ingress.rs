@@ -152,8 +152,7 @@ fn loopback(port: u16) -> Pin<Box<dyn Future<Output = std::io::Result<TcpStream>
 /// today (the design's rows 34 and 51).
 ///
 /// The supervisor turns the hold on and off ([`Way::hold`], [`Way::release`]) and changes the place
-/// ([`Way::send_to`]) around a handover: the block "The supervisor hands over" calls them, and until
-/// it is built only the tests do. Every restart of the API under a supervisor that runs is held
+/// ([`Way::send_to`]) around a handover (`handover.rs`). Every restart of the API under a supervisor that runs is held
 /// already, by the refusal of its port.
 pub struct Way {
     place: Mutex<Place>,
