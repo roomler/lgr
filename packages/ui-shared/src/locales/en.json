@@ -1746,6 +1746,7 @@
         "print_receipt": "Receipt printed later",
         "print_receipt_attempt": "Attempt to print a receipt later",
         "receipt_by_hand": "Receipt printed by hand on the device",
+        "receipt_printed_twice": "Two receipts on paper for one sale",
         "settle_receipt": "Receipt settled",
         "storno": "Storno",
         "supersede": "Superseded",
@@ -3769,6 +3770,10 @@
       "listStornos": "Stornos of this credit note",
       "inDoubtRefused": "Nothing can prove whether receipt {number} printed, so this cannot go on. Check the device, then settle it under Cash Register Sales.",
       "settleIt": "Settle it",
+      "stornoUnbooked": "This storno printed, but its money was not booked: the refund is missing from its session. Press the button, and it is booked. Nothing prints. The figures of a session that is closed by now stay as they are.",
+      "paymentUnbooked": "This receipt printed, but its money was not booked: the payment is missing from the invoice and the session. Press the button, and it is booked. Nothing prints. The figures of a session that is closed by now stay as they are.",
+      "bookPrinted": "It printed: book its money",
+      "isPrinted": "LGR has on record that this receipt printed. Only its money was not booked. Nothing was changed. Load the page again, then book it there.",
       "settlePrinted": "It printed",
       "settleNotPrinted": "It did not print",
       "settleWho": "A manager or an admin settles it.",
@@ -3919,6 +3924,9 @@
       "short": "Printed by hand",
       "numberIntro": "Type the number, the date and the time as they are on the slip. A storno cites them.",
       "bringNumber": "Type the receipt number as it is on the slip. A storno cites it.",
+      "twice": "Two receipts are on paper for this sale. Printed by hand: {byHand}. Printed by LGR after all: {lgr}. One of them has to be reversed on the fiscal device, by hand. LGR reverses neither by itself.",
+      "maybeTwice": "LGR's own receipt of this sale may have come out after all (its number: {lgr}). The fiscal device reported an error, so LGR cannot tell. Look at the device. If two receipts are on paper for this sale, one of them has to be reversed on the fiscal device, by hand.",
+      "twiceNoNumber": "no number on record",
       "refused": {
         "already": "It is noted already that this receipt was printed by hand. Nothing was changed.",
         "printed": "The receipt of this sale is printed. Nothing was changed.",
@@ -3929,7 +3937,7 @@
         "moment": "With the number, type the date and the time on the slip.",
         "momentBeforeSale": "The slip says {slipAt}, but the sale was made on {otherAt}. Its receipt cannot be from before it. Nothing was changed. Check the date and the time on the slip.",
         "momentInFuture": "The slip says {slipAt}, but it is only {otherAt} now. Nothing was changed. Check the date and the time on the slip.",
-        "unchecked": "The fiscal device is not connected, so the number cannot be checked. Nothing was changed. Connect the device, or leave the number empty and add it later.",
+        "unchecked": "The fiscal device does not answer, so the number cannot be checked. Nothing was changed. Connect the device, or enter the number later.",
         "stornoNeedsNumber": "The receipt of sale {number} has no number recorded, and a storno cites it. Nothing was reversed. Add the number off the slip on the page of the sale, then storno it."
       }
     },

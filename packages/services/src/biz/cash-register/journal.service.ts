@@ -17,7 +17,8 @@ import { Contact, FiscalDevice, Invoice, POSSession, StockMovement, User, Wareho
 import { localDayWindow, BULGARIAN_TIME_ZONE } from '../local-day.js'
 import { LEASE_MS } from '../hot-path-key.js'
 import { whyNotByHand } from './by-hand.js'
-import { printedByHand, receiptNumberMissing, saleInDoubt } from './in-doubt.js'
+import { moneyMissing, printedByHand, receiptNumberMissing, saleInDoubt } from './in-doubt.js'
+import { sameReceipt } from './record-printed.js'
 import { neverSent } from './unsent-sale.js'
 import { atWork, withoutReceipt } from './print-later.js'
 import { isPendingNumber } from './pending-number.js'
@@ -115,6 +116,12 @@ export interface JournalRow {
     numberMissing?: boolean
     /** #1583: a person printed its receipt on the device by hand and said so: LGR did not print it. */
     byHand?: boolean
+    /** #1608: LGR's own receipt came out after all, so two are on paper for this sale. Its number, where the device gave one. */
+    alsoPrinted?: { receiptNumber?: string; at: string }
+    /** #1608: LGR's own receipt may have come out after a person settled the sale: only the device's counter says so. */
+    mayHavePrinted?: { receiptNumber?: string; at: string }
+    /** #1608: a storno or a payment that printed, whose money was left out: one press books it, and nobody looks at the device. */
+    moneyMissing?: boolean
     /** #1583: its receipt did not print, so whoever may settle can say that it was printed by hand. */
     failedReceipt?: boolean
     /** #1553: a sale nothing was ever sent of to the printer: no receipt, and nobody has to look at the device. */
@@ -259,6 +266,13 @@ function label(payments: JournalPayment[]): string {
   return [...new Set(payments.map(p => p.method.replace(/_/g, ' ')))].join(' + ')
 }
 
+/** LGR's receipt beside what a person said, unless its number is the one they gave. */
+function secondReceipt(key: 'alsoPrinted' | 'mayHavePrinted', settled: any) {
+  const its = settled?.[key]
+  if (!its || sameReceipt(its.receiptNumber, settled.receiptNumber)) return {}
+  return { [key]: { ...(its.receiptNumber ? { receiptNumber: its.receiptNumber as string } : {}), at: new Date(its.at).toISOString() } }
+}
+
 function fromDocument(doc: any, moved: Set<string>): JournalRow {
   const reg = doc.register || {}
   const origin = originOf(doc)
@@ -293,15 +307,20 @@ function fromDocument(doc: any, moved: Set<string>): JournalRow {
       isFiscal: !!reg.isFiscal,
       state: fiscalStateOf(reg.fiscal?.state, reg.fiscalReceiptNumber),
       ...(reg.unp ? { unp: reg.unp } : {}),
-      ...(reg.fiscalReceiptNumber && !receiptNumberMissing(doc) ? { receiptNumber: reg.fiscalReceiptNumber } : {}),
+      // One a person has to settle has the counter's number at best, which may be another receipt's (#1608).
+      ...(reg.fiscalReceiptNumber && !receiptNumberMissing(doc) && (!reg.fiscal?.inDoubt || moneyMissing(doc)) ? { receiptNumber: reg.fiscalReceiptNumber } : {}),
       ...(reg.fiscalDeviceNumber ? { deviceNumber: reg.fiscalDeviceNumber } : {}),
       ...(reg.printedAt ? { printedAt: new Date(reg.printedAt).toISOString() } : {}),
       ...(reg.fiscal?.inDoubt || (saleInDoubt(doc) && !neverSent(doc)) ? { inDoubt: true } : {}),
+      ...(moneyMissing(doc) ? { moneyMissing: true } : {}),
       // #1553: proved, so nobody is asked: no receipt, nothing was sent.
       ...(withoutReceipt(doc) && !atWork(doc) ? { notSent: true } : {}),
       ...(reg.settled?.receiptNumber ? { numberTyped: true } : {}),
       ...(receiptNumberMissing(doc) ? { numberMissing: true } : {}),
       ...(printedByHand(doc) ? { byHand: true } : {}),
+      // The same number is the same slip: whoever typed it had LGR's own in hand.
+      ...secondReceipt('alsoPrinted', reg.settled),
+      ...secondReceipt('mayHavePrinted', reg.settled),
       ...(whyNotByHand(doc) === null ? { failedReceipt: true } : {}),
     },
     stock: reg.stockError ? 'error' : moved.has(id) || reg.movementId ? 'moved' : 'none',

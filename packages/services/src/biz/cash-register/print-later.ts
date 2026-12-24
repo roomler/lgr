@@ -16,7 +16,7 @@ import { Invoice, User } from 'db/models'
 import { LEASE_MS } from '../hot-path-key.js'
 import { saleProgress } from './in-doubt.js'
 import { isPendingNumber } from './pending-number.js'
-import { NOTHING_SENT, SALE_RECEIPT_PRINTING, neverSent, notNow, printingLater, resumeKeyedSale } from './unsent-sale.js'
+import { NOTHING_SENT, SALE_RECEIPT_PRINTING, STILL_AT_WORK, neverSent, notNow, printingLater, resumeKeyedSale } from './unsent-sale.js'
 import {
   RegisterRefusal, SESSION_CLOSING, decideSaleMode, originOf, printSaleStep, runSaleSteps, sessionIsOpen, stornoClaimed, type RegisterContext, type RegisterUser,
 } from './register.service.js'
@@ -98,9 +98,9 @@ export async function assertNotPrintedSince(original: any): Promise<void> {
 export async function resumeUnsent(doc: any, context: () => Promise<RegisterContext>, door: (c: RegisterContext) => Promise<void>): Promise<{ doc: any; ran: boolean }> {
   let ran = false
   try {
-    const done = await resumeKeyedSale(doc, doc.requestHash, context, door, (c, id) => {
+    const done = await resumeKeyedSale(doc, doc.requestHash, context, door, (c, id, leased) => {
       ran = true
-      return runSaleSteps(c, id, { resumed: true, kept: true })
+      return runSaleSteps(c, id, { resumed: true, kept: true, leased })
     })
     return { doc: done, ran }
   } catch (e: unknown) {
@@ -163,6 +163,7 @@ export async function printUnsent(c: RegisterContext, id: unknown): Promise<{ do
         const lost = (d: any) => d.register?.fiscal?.state === 'pending' && !!d.register.fiscal.attemptedAt
         if (lost(decided)) throw beingPrinted()
         const doc = decided.register?.fiscal?.state === 'pending' ? await printSaleStep(c, decided) : decided
+        // ⚠ And after it: a print that failed before its own attempt answers the document as another run has it by now (`endFailed`).
         if (lost(doc)) throw beingPrinted()
         return { doc, ran: true }
       } catch (e) {
@@ -181,6 +182,8 @@ export async function printUnsent(c: RegisterContext, id: unknown): Promise<{ do
   } catch (e: any) {
     // Its turn never came: the device is busy, owes a Z that did not print, or its till is updating.
     if (e?.zOwed && e.refusal) throw new RegisterRefusal(409, { ...e.refusal, message: e.message })
+    // Another run began it after this one's claim (`assertOurs`).
+    if (e instanceof RegisterRefusal && e.body.code === STILL_AT_WORK.code) throw beingPrinted()
     if (e?.code === 'device_busy') throw notNow({ code: e.reason === 'till_updating' ? 'till_updating' : e.code, message: e.message, waits: e.waits })
     throw e
   }

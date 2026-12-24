@@ -817,7 +817,7 @@ describe('the refusal, in words', () => {
   it('every refusal a door answers reads in all four languages: a missing key renders literally', () => {
     const codes = [
       'payment_in_progress', 'document_claimed', 'document_changed', 'issue_in_progress', 'fiscally_paid', 'receipt_currency', 'receipt_not_printable', 'document_not_issued',
-      'no_receipt_owed', 'receipt_in_doubt', 'storno_in_doubt', 'receipt_open_on_device', 'receipt_device_away', 'device_busy', 'fiscal_holder_unreachable', 'fiscal_holder_moved', 'storno_in_progress', 'sale_receipt_in_doubt', 'sale_in_progress', 'sale_receipt_printing', 'receipt_not_now', 'session_closing',
+      'no_receipt_owed', 'receipt_in_doubt', 'storno_in_doubt', 'receipt_open_on_device', 'receipt_device_away', 'receipt_is_printed', 'receipt_number_unchecked', 'device_busy', 'fiscal_holder_unreachable', 'fiscal_holder_moved', 'storno_in_progress', 'sale_receipt_in_doubt', 'sale_in_progress', 'sale_receipt_printing', 'receipt_not_now', 'session_closing',
       'receipt_number_required', 'receipt_number_taken', 'receipt_number_off_device', 'receipt_number_cited', 'delivery_receipt_owed', 'receipts_unfinished', 'close_interrupted', 'close_taken_over',
       'refund_exceeds_paid',
       'storno_exceeds_left', 'storno_exceeds_budget', 'storno_refund_mismatch', 'storno_line_unknown', 'storno_quantity_invalid', 'storno_not_splittable', 'storno_refund_not_positive',

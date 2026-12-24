@@ -2234,7 +2234,7 @@ describe('what backs a refund, in doubt: a person settles it, and it holds what 
       expect((await settle(w, id, true, undefined, '9999999')).json.code).toBe('receipt_number_off_device')
       expect((await settle(w, id, true, undefined, other)).json.code).toBe('receipt_number_taken')
       forgetDevices()
-      expect((await settle(w, id, true, undefined, '77')).json.code).toBe('receipt_device_away')
+      expect((await settle(w, id, true, undefined, '77')).json.code).toBe('receipt_number_unchecked')
 
       expect((await fresh(id)).register.fiscalReceiptNumber).toBeUndefined()
       expect(await trail(w)).toBeNull()
@@ -2357,7 +2357,7 @@ describe('what backs a refund, in doubt: a person settles it, and it holds what 
       expect((await settle(w, id, true, undefined, '9999999')).json.code).toBe('receipt_number_off_device')
       expect((await settle(w, id, true, undefined, other)).json.code).toBe('receipt_number_taken')
       forgetDevices()
-      expect((await settle(w, id, true, undefined, '78')).json.code).toBe('receipt_device_away')
+      expect((await settle(w, id, true, undefined, '78')).json.code).toBe('receipt_number_unchecked')
       expect((await fields(id)).number).toBe('77')
       expect(await corrected(w)).toBe(0)
     })

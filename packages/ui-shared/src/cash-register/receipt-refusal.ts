@@ -125,6 +125,8 @@ export function receiptRefusalKey(data: { code?: string; noSession?: boolean; de
     case 'storno_in_doubt': return 'cashRegister.receipt.stornoInDoubtRefused'
     case 'receipt_open_on_device': return 'cashRegister.receipt.openOnDevice'
     case 'receipt_device_away': return 'cashRegister.receipt.deviceAway'
+    // #1608: "it did not print" of one LGR saw print, whose money alone is missing.
+    case 'receipt_is_printed': return 'cashRegister.receipt.isPrinted'
     case 'device_busy': return 'cashRegister.receipt.deviceBusy'
     case 'fiscal_holder_unreachable': return 'cashRegister.receipt.holderUnreachable'
     case 'fiscal_holder_moved': return 'cashRegister.receipt.holderMoved'

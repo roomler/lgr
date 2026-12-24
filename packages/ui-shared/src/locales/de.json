@@ -1949,6 +1949,10 @@
       "listStornos": "Stornos dieser Gutschrift",
       "inDoubtRefused": "Nichts kann belegen, ob Beleg {number} gedruckt wurde, daher geht dies nicht weiter. Prüfen Sie das Gerät und klären Sie den Beleg unter Kassenverkäufe.",
       "settleIt": "Klären",
+      "stornoUnbooked": "Dieses Storno wurde gedruckt, aber sein Geld wurde nicht gebucht: Die Erstattung fehlt in der Sitzung. Drücken Sie die Schaltfläche, dann wird sie gebucht. Es wird nichts gedruckt. Die Zahlen einer bereits geschlossenen Sitzung bleiben, wie sie sind.",
+      "paymentUnbooked": "Dieser Beleg wurde gedruckt, aber sein Geld wurde nicht gebucht: Die Zahlung fehlt auf der Rechnung und in der Sitzung. Drücken Sie die Schaltfläche, dann wird sie gebucht. Es wird nichts gedruckt. Die Zahlen einer bereits geschlossenen Sitzung bleiben, wie sie sind.",
+      "bookPrinted": "Wurde gedruckt: Geld buchen",
+      "isPrinted": "In LGR ist erfasst, dass dieser Beleg gedruckt wurde. Nur sein Geld wurde nicht gebucht. Nichts wurde geändert. Laden Sie die Seite neu und buchen Sie es dort.",
       "settlePrinted": "Wurde gedruckt",
       "settleNotPrinted": "Wurde nicht gedruckt",
       "settleWho": "Das klärt ein Manager oder ein Administrator.",
@@ -2099,6 +2103,9 @@
       "short": "Von Hand gedruckt",
       "numberIntro": "Geben Sie Nummer, Datum und Uhrzeit so ein, wie sie auf dem Beleg stehen. Ein Storno nennt sie.",
       "bringNumber": "Geben Sie die Belegnummer so ein, wie sie auf dem Beleg steht. Ein Storno nennt sie.",
+      "twice": "Für diesen Verkauf gibt es zwei Belege auf Papier. Von Hand gedruckt: {byHand}. Doch noch von LGR gedruckt: {lgr}. Einer davon muss von Hand am Fiskalgerät storniert werden. LGR storniert keinen von beiden selbst.",
+      "maybeTwice": "Der Beleg von LGR für diesen Verkauf ist möglicherweise doch noch gedruckt worden (seine Nummer: {lgr}). Das Fiskalgerät hat einen Fehler gemeldet, daher kann LGR es nicht sagen. Sehen Sie am Gerät nach. Gibt es für diesen Verkauf zwei Belege auf Papier, muss einer davon von Hand am Fiskalgerät storniert werden.",
+      "twiceNoNumber": "keine Nummer erfasst",
       "refused": {
         "already": "Es ist schon vermerkt, dass dieser Beleg von Hand gedruckt wurde. Nichts wurde geändert.",
         "printed": "Der Beleg dieses Verkaufs ist gedruckt. Nichts wurde geändert.",
@@ -2109,7 +2116,7 @@
         "moment": "Geben Sie mit der Nummer auch Datum und Uhrzeit vom Beleg ein.",
         "momentBeforeSale": "Auf dem Beleg steht {slipAt}, der Verkauf war aber am {otherAt}. Sein Beleg kann nicht älter sein. Nichts wurde geändert. Prüfen Sie Datum und Uhrzeit auf dem Beleg.",
         "momentInFuture": "Auf dem Beleg steht {slipAt}, es ist aber erst {otherAt}. Nichts wurde geändert. Prüfen Sie Datum und Uhrzeit auf dem Beleg.",
-        "unchecked": "Das Fiskalgerät ist nicht verbunden, die Nummer lässt sich also nicht prüfen. Nichts wurde geändert. Verbinden Sie das Gerät, oder lassen Sie die Nummer leer und tragen Sie sie später ein.",
+        "unchecked": "Das Fiskalgerät antwortet nicht, daher lässt sich die Nummer nicht prüfen. Nichts wurde geändert. Verbinden Sie das Gerät oder tragen Sie die Nummer später ein.",
         "stornoNeedsNumber": "Für den Beleg von Verkauf {number} ist keine Nummer erfasst, und ein Storno nennt sie. Nichts wurde storniert. Tragen Sie die Nummer vom Beleg auf der Seite des Verkaufs ein und stornieren Sie ihn dann."
       }
     },
@@ -2482,6 +2489,7 @@
         "print_receipt": "Beleg nachträglich gedruckt",
         "print_receipt_attempt": "Versuch, einen Beleg nachträglich zu drucken",
         "receipt_by_hand": "Beleg von Hand am Gerät gedruckt",
+        "receipt_printed_twice": "Zwei Belege auf Papier für einen Verkauf",
         "settle_receipt": "Beleg abgeschlossen",
         "storno": "Storno",
         "supersede": "Ersetzt",

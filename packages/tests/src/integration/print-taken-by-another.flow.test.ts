@@ -10,9 +10,11 @@ import { LEASE_MS } from 'services/biz/hot-path-key'
 import { isOutcomeUnknown } from 'ui-shared/composables/idempotency'
 import { createApiApp } from '../../../api/src/api.js'
 import { refusalOfRecord } from '../../../api/src/lib/till-turn.js'
+import { settleDevice } from '../../../api/src/invoicing/lib/cash-register-till.js'
 import { setupTestDB, teardownTestDB, clearCollections } from '../setup'
 import { captureRejection } from '../helpers/capture-rejection'
 import { forgetDevices, tillWorld, type TillWorld } from '../helpers/till-world'
+import { around } from '../helpers/two-runs'
 import { draftOf, line, pay, raw, receiptsOf, send, sessionOf, until } from '../helpers/receipt-world'
 import { dead, failed, opens, print, printed, read } from '../helpers/unsent-world'
 
@@ -38,32 +40,6 @@ const PAST = () => new Date(Date.now() - 1000)
 const set = (id: unknown, $set: Record<string, unknown>, $unset: Record<string, 1> = {}) =>
   Invoice.updateOne({ _id: id }, { $set, ...(Object.keys($unset).length ? { $unset } : {}) }).exec()
 const close = (w: TillWorld, cash: number) => w.call('POST', `/trade/pos/session/${w.sessionId}/close`, { counted: { cash } })
-
-/** `run` once, right before the first write of an invoice that `when` names (`after`: right after it). */
-async function around<T>(when: (update: any) => boolean, run: (id: string) => Promise<unknown>, go: () => Promise<T>, after = false): Promise<T> {
-  const real = Invoice.findOneAndUpdate
-  let done = false
-  ;(Invoice as any).findOneAndUpdate = function (f: any, u: any, ...rest: any[]) {
-    if (done || !when(u)) return (real as any).call(Invoice, f, u, ...rest)
-    done = true
-    const write = () => (real as any).call(Invoice, f, u, ...rest).lean().exec()
-    const chain = {
-      lean: () => chain,
-      exec: async () => {
-        if (!after) { await run(String(f._id)); return write() }
-        const written = await write()
-        await run(String(f._id))
-        return written
-      },
-    }
-    return chain
-  }
-  try {
-    const out = await go()
-    expect(done).toBe(true)
-    return out
-  } finally { (Invoice as any).findOneAndUpdate = real }
-}
 
 /** Slips of text the device began: its open, the command that starts one. */
 const slips = (w: TillWorld) => w.sim!.executed.filter(c => c.cmd === 0x26).length
@@ -597,6 +573,68 @@ describe('a print that fails ends its own attempt, never one another run began s
     expect(r.status).toBe(200)
     expect((await only(w, 'cash_storno')).register.fiscal).toMatchObject({ state: 'printed', attemptedAt: OTHERS })
     expect([(await sessionOf(w)).totalCash, (await w.stock()).quantity]).toEqual([0, 10])
+  }, 60_000)
+
+  it('nor one the other run ended as not printed: it does not come back to life, its refund booked (#1608)', async () => {
+    const w = await tillWorld(app)
+    const saleId = String((await w.sell(1, { text: true })).json.transaction._id)
+    w.sim!.unfiscalizedUnit = false
+    const NONE = (u: any) => u?.$set?.['register.fiscal']?.state === 'none'
+    await around(NONE, id => set(id, { 'register.fiscal.state': 'failed', 'register.fiscal.error': 'the other run said so' }), () => w.storno(saleId, KEY))
+    const storno = await only(w, 'cash_storno')
+    expect([storno.status, storno.register.fiscal.state, storno.register.fiscal.error]).toEqual(['voided', 'failed', 'the other run said so'])
+    expect([(await sessionOf(w)).totalCash, (await w.stock()).quantity]).toEqual([12, 9])
+  }, 60_000)
+
+  it('a seller whose operator code is gone: not failed, while the other run prints it (#1608)', async () => {
+    const w = await tillWorld(app)
+    const id = await dead(w)
+    await Invoice.updateOne({ _id: id }, { $unset: { 'register.operatorCode': 1 }, $set: { 'register.fiscal.mode': 'fiscal' } }).exec()
+    const NO_CODE = (u: any) => /operator code/.test(u?.$set?.['register.fiscal.error'] ?? '')
+    const user = { id: String(w.user._id) }
+    const c: RegisterContext = {
+      orgId: w.orgId, user, session: null, printer: await settleDevice(w.orgId, user, await read(id)), allowNegative: true, audit: { module: 'trade', entityType: 'pos_transaction' },
+    }
+    const e: any = await captureRejection(around(NO_CODE, begins, () => runSaleSteps(c, id, { resumed: true })))
+    expect(e?.body?.code).toBe('idempotency_in_progress')
+    theirs(await only(w, 'cash_sale'))
+  }, 60_000)
+
+  it('a device that prints a slip, as this run was told: the receipt another run prints stays a fiscal one (#1608)', async () => {
+    const w = await tillWorld(app)
+    const IS_TEXT = (u: any) => u?.$set?.['register.fiscal.mode'] === 'text'
+    const fiscal = { 'register.isFiscal': true, 'register.fiscal.mode': 'fiscal', 'register.fiscal.attemptedAt': OTHERS }
+    stillAtWork(await around(IS_TEXT, id => set(id, fiscal), () => w.sell(1, { text: true }, KEY)))
+    const sale = await only(w, 'cash_sale')
+    theirs(sale)
+    expect([sale.register.isFiscal, sale.register.fiscal.mode, slips(w)]).toEqual([true, 'fiscal', 0])
+  }, 60_000)
+
+  it('a slip cut short, on a device made fiscal since: the attempt cleared is its own, never one another run began (#1608)', async () => {
+    const w = await tillWorld(app)
+    const press = () => w.sell(1, { text: true }, KEY)
+    await around(ITS_ATTEMPT, async () => { throw new Error('the process ended') }, press, true)
+    await set((await only(w, 'cash_sale'))._id, { leaseUntil: PAST() })
+    w.sim!.unfiscalizedUnit = false
+    const CLEARS = (u: any) => u?.$set?.['register.fiscal.attemptedAt'] === null
+    stillAtWork(await around(CLEARS, begins, () => w.sell(1, {}, KEY)))
+    theirs(await only(w, 'cash_sale'))
+    expect(opens(w)).toBe(0)
+  }, 60_000)
+
+  it('a payment its own run found printed, as this one was about to hold it: the paper stands (#1608)', async () => {
+    const w = await tillWorld(app)
+    const inv = await draftOf(w, { method: 'bank_transfer' })
+    expect((await send(w, inv.id)).status).toBe(200)
+    const press = () => pay(w, inv.id, 24, 'cash', KEY)
+    await around(ITS_ATTEMPT, async () => { throw new Error('the process ended') }, press, true)
+    const [first] = await receiptsOf(inv.id)
+    await set(first._id, { leaseUntil: PAST() })
+    w.sim!.lastDocNumber++
+    const HELD = (u: any) => u?.$set?.['register.fiscal.inDoubt'] === true
+    await around(HELD, id => set(id, { 'register.fiscal.state': 'printed', 'register.fiscalReceiptNumber': '0000042' }), press)
+    const [receipt] = await receiptsOf(inv.id)
+    expect([receipt.register.fiscal.state, receipt.register.fiscal.inDoubt, receipt.register.receiptError]).toEqual(['printed', undefined, undefined])
   }, 60_000)
 
   it('a payment nothing can prove: not held for a person while the other run prints it', async () => {

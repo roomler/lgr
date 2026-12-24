@@ -324,7 +324,7 @@ test.describe('FR-23 R2 — a storno for a refund on a credit note', () => {
     const receiptId = receipt.id
     await page.route(`**/cash-register/documents/${receiptId}`, async (route) => {
       const { json } = await call(cashier, 'GET', `/cash-register/documents/${receiptId}`)
-      json.row.fiscal.inDoubt = true
+      Object.assign(json.row.fiscal, { state: 'unknown', inDoubt: true })
       return route.fulfill({ json })
     })
     const said: unknown[] = []

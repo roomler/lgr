@@ -8,6 +8,7 @@
  * Out of `register.service.ts`, which is on the large-files list (FR-32.26).
  */
 import { Invoice } from 'db/models'
+import { LEASE_MS } from '../hot-path-key.js'
 import { RegisterRefusal, SESSION_CLOSING, runSaleSteps, setRegister, settleKeyedDocument, type RegisterContext } from './register.service.js'
 
 /** What stands on a sale finished with nothing sent (its close, its storno, a shop that sells without a printer). */
@@ -73,22 +74,70 @@ export function beginPrint(doc: any, counterBefore?: number): Promise<any | null
   ).lean().exec()
 }
 
-/** Not printed. ⚠ Of the attempt this run made or read, and no other: `doc` as `beginPrint` wrote it, where this run printed (#1592). */
-export function endFailed(doc: any, reason: string): Promise<any> {
-  return setRegister(doc._id, { 'fiscal.state': 'failed', 'fiscal.error': reason, receiptError: reason }, sameAttempt(doc))
+/**
+ * What ends or removes a document asks of it: that it is no further than this run read it. ⚠ A storno that prints nothing has no
+ * attempt to tell two runs apart: one that was finished meanwhile, its refund booked, was ended as `failed` when its session had
+ * closed, and its sale given back for a second refund (#1608). Its state tells one booked that way since, its totals one that is
+ * being finished, and its end one whose session had closed, which has no totals.
+ */
+export function noFurther(doc: any): Record<string, unknown> {
+  return { ...sameAttempt(doc), 'register.fiscal.state': doc.register?.fiscal?.state ?? null, completedAt: doc.completedAt ?? null, 'register.sessionTotalsApplied': doc.register?.sessionTotalsApplied ?? null }
 }
 
 /**
- * What this run read in its turn, and the document after the device said how it prints: an attempt that is there only now is
- * another run's. ⚠ Never taken for this one's interrupted print, which it would judge, or send again (#1566).
+ * Not printed. ⚠ Of the attempt this run made or read, and no other: `doc` as `beginPrint` wrote it, where this run printed (#1592).
+ * An attempt is enough to tell: a sale the close booked as `unknown` meanwhile is `failed` once its own run knows it. And one
+ * held for a person meanwhile is in doubt no longer, as one that printed is not (`recordPrinted`): this run ends it now (#1608).
  */
-export function takenSince(read: any, now: any): boolean {
-  const [was, is] = [read, now].map(d => d?.register?.fiscal?.attemptedAt)
-  return !!is && new Date(is).getTime() !== new Date(was ?? 0).getTime()
+export async function endFailed(doc: any, reason: string): Promise<any> {
+  const only = doc.register?.fiscal?.attemptedAt ? sameAttempt(doc) : noFurther(doc)
+  const ended = await setRegister(doc._id, { 'fiscal.state': 'failed', 'fiscal.error': reason, receiptError: reason }, only)
+  if (ended?.register?.fiscal?.state !== 'failed' || !ended.register.fiscal.inDoubt) return ended
+  return await Invoice.findOneAndUpdate(
+    { _id: doc._id, 'register.fiscal.state': 'failed', 'register.fiscal.inDoubt': true },
+    { $unset: { 'register.fiscal.inDoubt': 1 }, $set: { leaseUntil: new Date(Date.now() + LEASE_MS) } },
+    { new: true },
+  ).lean().exec() ?? ended
 }
 
 /** Another run is at this request's document. ⚠ A client keeps its key on this code alone (`isOutcomeUnknown`), so the same press gets what that run did. */
 export const STILL_AT_WORK = { code: 'idempotency_in_progress', message: 'This request is still being processed — retry with the same Idempotency-Key.' } as const
+
+/**
+ * `now`, the document as this run reads it again, while it is still this run's. `read`: as it read it before it waited, for
+ * its number, its turn or the device. An attempt that is there only now is another run's. ⚠ Asked of every such read before
+ * anything is done with it: taken for this run's own interrupted print it was judged, held, or sent a second time (#1566, #1608).
+ */
+export function assertOurs(read: any, now: any): any {
+  const [was, is] = [read, now].map(d => d?.register?.fiscal?.attemptedAt)
+  if (is && new Date(is).getTime() !== new Date(was ?? 0).getTime()) throw new RegisterRefusal(409, { ...STILL_AT_WORK })
+  return now
+}
+
+/**
+ * The same of a run's first read. `leased`: the document as the write that took its lease answered it, or its insert. The lease
+ * is its own token: it lapsed under this run and another took it, or that one is done and gave it back. ⚠ An attempt
+ * begun in between is in the first read already, so nothing after it could tell (#1608).
+ */
+export function assertLeaseOurs(leased: any, now: any): any {
+  if (leased && now && +new Date(leased.leaseUntil ?? 0) !== +new Date(now.leaseUntil ?? 0)) throw new RegisterRefusal(409, { ...STILL_AT_WORK })
+  return now
+}
+
+/**
+ * Asked right after a receipt or a refund took what it holds (its money on the invoice, its claim on the receipt it cites): that
+ * nobody printed it, gave it up or removed it since, for whoever did gave back what it held, and what is put there after that stays
+ * for good (#1608). ⚠ By its print's state and not its end: that is decided first, and given back after. `giveBack` hears
+ * that state, none for one removed: a document has one hold and one claim, whichever run put them there, and one that is not
+ * given up may still need them.
+ */
+export async function assertStillPending(doc: any, giveBack: (state: string | undefined) => Promise<unknown>): Promise<void> {
+  const now: any = await Invoice.findById(doc._id, { 'register.fiscal.state': 1 }).lean().exec()
+  const state: string | undefined = now?.register?.fiscal?.state
+  if (state === 'pending') return
+  await giveBack(state)
+  throw new RegisterRefusal(409, { ...STILL_AT_WORK })
+}
 
 /**
  * A document's print step is over. ⚠ One still `pending` was not printed by this run: another's attempt landed first
@@ -169,7 +218,7 @@ async function lapse(doc: any): Promise<void> {
  * The keyed retry of a sale (`settleKeyedDocument`). One nothing was sent of asks the `door` a new sale asks first, and
  * only then takes its lease: refused there, it is told so and stays as it was, for the next retry to print.
  */
-export function resumeKeyedSale(existing: any, hash: string, context: () => Promise<RegisterContext>, door: (c: RegisterContext) => Promise<void>, run = (c: RegisterContext, id: string) => runSaleSteps(c, id, { resumed: true })): Promise<any> {
+export function resumeKeyedSale(existing: any, hash: string, context: () => Promise<RegisterContext>, door: (c: RegisterContext) => Promise<void>, run = (c: RegisterContext, id: string, leased: any) => runSaleSteps(c, id, { resumed: true, leased })): Promise<any> {
   return settleKeyedDocument(existing, hash, context, run, async doc => {
     if (!neverSent(doc)) return undefined
     // Somebody is at it now: its answer is waited for, like any document's.

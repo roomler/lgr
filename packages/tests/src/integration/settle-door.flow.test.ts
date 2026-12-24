@@ -801,7 +801,8 @@ describe('a number typed off the slip (finding 7)', () => {
       expect((await settle(w, id, true, '9999999')).json.code).toBe('receipt_number_off_device')
       expect((await settle(w, id, true, other)).json.code).toBe('receipt_number_taken')
       forgetDevices()
-      expect((await settle(w, id, true, '2')).json.code).toBe('receipt_device_away')
+      // #1608: nobody asks what the device holds, only whether the number can be: said as the first entry of one says it.
+      expect((await settle(w, id, true, '2')).json.code).toBe('receipt_number_unchecked')
       expect((await fields(id)).number).toBe('1')
       expect(await AuditLog.countDocuments({ orgId: w.oid, action: 'correct_receipt_number' })).toBe(0)
     })

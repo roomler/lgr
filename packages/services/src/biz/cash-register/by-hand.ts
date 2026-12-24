@@ -123,6 +123,7 @@ async function claim(orgId: string, doc: any, by: string, slip: OffTheSlip | und
         'register.settled': {
           printed: true, byHand: true, by: new Id(by), at: now,
           ...(slip ? { receiptNumber: slip.number } : {}), ...(slip?.confirmedOver ? { confirmedOver: slip.confirmedOver } : {}),
+          ...(doc.register.settled?.mayHavePrinted ? { mayHavePrinted: doc.register.settled.mayHavePrinted } : {}), // #1608
         },
         'register.fiscal.state': 'printed',
         ...(slip ? { 'register.fiscal.receiptNo': slip.number, 'register.fiscalReceiptNumber': slip.number, 'register.fiscal.printedAt': slip.at, 'register.printedAt': slip.at } : {}),

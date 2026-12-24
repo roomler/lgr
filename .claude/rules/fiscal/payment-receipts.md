@@ -168,8 +168,18 @@ invoice still due until the courier pays).
   lost its lease writes neither `failed` nor a УНП over `printed` (`setRegister`, `notOverPrinted`).
 - ⚠ **A document still `pending` after its print step is another run's** (#1566, `unsent-sale.ts#assertDecided`): it answers 409
   `idempotency_in_progress` and books, voids and gives back nothing; that run does, and the same press gets it. A write that
-  ends one as `failed` because nothing was sent carries `sameAttempt`, and an attempt seen only after the device said how it
-  prints is not this run's to judge (`takenSince`).
+  ends one as `failed` because nothing was sent carries `sameAttempt`.
+- ⚠ **A run asks whose the document is each time it reads it again** (#1608, `unsent-sale.ts#assertOurs`, against what it read
+  before it waited): after its number, in its turn, after the device said how it prints, and after every write that answers the
+  document. Its first read is held against its own lease (`assertLeaseOurs`, the document the lease's write answered, handed
+  down as `leased`). Another run's attempt taken for its own interrupted one was judged, held for a person, or printed again. A
+  new step that reads the document again asks it, and a caller of the steps hands down the lease it took.
+- ⚠ **What removes, ends or holds money for a document asks that it is no further than this run read it** (#1608, `noFurther` in
+  `endFailed` and `rollBack`; `assertStillPending` in `holdAmount` and `takeFromCited`): a storno that prints nothing has no attempt to tell two runs apart.
+- ⚠ **What a receipt or a refund holds is its document's, never one run's** (#1608, `payment-hold.ts`): a run that wakes takes the
+  hold or the claim away only when the other gave the document up or removed it, and the hold once its payment is recorded. Held
+  for a person, or printed and not booked yet, both stay: taken away, the bank paid the same money and it was booked twice. One
+  that gives way ends its document first (`letGo`), then gives back, then removes it, and only while no run is further.
 - ⚠ **What ends a document as `failed`, `unknown` or held carries the attempt that run made or read** (#1592, `endFailed`,
   `holdInDoubt`): a print that threw judges the document `beginPrint` gave it, never the one it read before. Without it a run that
   woke late ended another run's print as `failed`, which a person may then print again. A write of the whole `fiscal` block
@@ -194,7 +204,7 @@ invoice still due until the courier pays).
   (`settleDevice`), never `documentContext` or `getFiscalContext`. Here: asked in its turn, and refused while a
   receipt is open on it (409 `receipt_open_on_device`, an X report clears it), because the next document voids it,
   or finishes it in cash if it took money, which prints it. Busy: 409 `device_busy`. A read that failed, or a device
-  not here: 409 `receipt_device_away`. Only a driver with no `isReceiptOpen` leaves it to the person. No row or
+  not here: 409 `receipt_device_away` (of a number alone, `receipt_number_unchecked`). Only a driver with no `isReceiptOpen` leaves it to the person. No row or
   `isActive: false`: the word stands, and that is the way out, by deactivating it on its page. A typed number is
   read against the device's last (`receipt_number_off_device`, ⚠ no lower bound: nobody has held a slip against
   71h), checked taken by device for 31 days either side, and corrected at this door until a storno or an invoice
@@ -212,6 +222,16 @@ invoice still due until the courier pays).
 - ⚠ **The one number of LGR's a mark by hand draws is the УНП of a sale that has none** (#1583, `withItsUnp`: its turn on the
   device never came): in the mark's own transaction, so one that loses draws none.
 - ⚠ **A run that wakes never writes its number over what a person settled** (#1583, `notOverSettled`, in `recordPrinted`).
+- ⚠ **The paper takes the doubt off** (#1608, `record-printed.ts#recordPrinted`): a run that wakes and finds that it printed
+  books its document, held for a person or not, and one that knows nothing printed ends it (`endFailed`). One that stands `printed` and `inDoubt` was left by an older version: the settle
+  door books it with one press (`bookPrinted`), asks no device, and refuses "not printed" (409 `receipt_is_printed`).
+- ⚠ **What only the counter says is never proof** (#1608, `recordUnproved`, the one place for a sale, a storno and a payment): a
+  print that threw is `printed` by a counter that moved by one only on its own attempt, still `pending`. A run that stood still
+  is in no turn, and another till's receipt moved it. It takes no doubt off, gives no number to what a person holds, and says of
+  a sale settled meanwhile only that LGR's own may have come out (`register.settled.mayHavePrinted`). An older document printed
+  that way and in doubt (it has `fiscal.error`, `in-doubt.ts#moneyMissing`) is settled as any, "not printed" too.
+- ⚠ **Two receipts on paper, LGR's and one by hand, are said and never settled by LGR** (#1608, `register.settled.alsoPrinted`,
+  `receipt_printed_twice` on the trail): a person reverses one on the device. The same number is the same slip.
 
 - ⚠ **A request that died** (`finishInterruptedReceipt`, `finishInterruptedStorno`, which NEVER print). A lease lapsed is not a
   dead request by itself: `keepLease` renews it for as long as a print waits or runs. A dead receipt is
